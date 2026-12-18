@@ -70,6 +70,14 @@ const JOIN_SHARE: (u64, u64) = (3, 4);
 /// refused behind a join, and what a client that acks nothing can hold on the server.
 const JOIN_IN_FLIGHT_BYTES: usize = 32 * 1024;
 
+/// The share of one send's budget a client's enters may spend as `Spawn`s on `events`
+/// (REPL-31): one half. Past it, in weight order, the rest go through the catch-up path as a
+/// join's do, so a teleport into a dense area is paced under the budget instead of put on
+/// `events` in debt. The client's own entities and [`crate::EnterPromptly`] ones always go on
+/// `events`, and the first of the others always goes. A constant, not a setting (the
+/// 2026-12-15 ruling); with data it may be set anywhere in [1/4, 1].
+const MASS_ENTER_SHARE: (u64, u64) = (1, 2);
+
 /// Seconds a catch-up batch may stay unacked before the join is given up and the client
 /// disconnected: `net.timeout_s`'s default. It bounds how long a client that acks nothing
 /// holds its batches and the indices of entities that despawned in flight.
@@ -115,8 +123,10 @@ struct Join {
     in_flight_bytes: usize,
     /// The next batch's `seq`.
     seq: u32,
-    /// Whether the batch with `remaining` 0 has gone: the join's last.
+    /// Whether the batch with `remaining` 0 has gone: the join's last, or a later round's.
     closed: bool,
+    /// Catch-up rounds a mass enter opened after the join closed (REPL-31).
+    rounds: u32,
     /// The ticks of the first walk and of the last batch's ack.
     began: Option<u64>,
     done: Option<u64>,
@@ -176,6 +186,8 @@ struct Record {
     owner: Option<ConnectionId>,
     /// Its `NetTeam`, as last gathered (REPL-06).
     team: Option<NetTeam>,
+    /// It held [`crate::EnterPromptly`] when it got its NetEntity (REPL-31).
+    prompt: bool,
 }
 
 /// Snapshot bits a client was sent, by class and by component (REPL-11). The bits of a body
@@ -415,6 +427,9 @@ struct Scratch {
     digest_state: StateBuf,
     nets: Vec<NetEntity>,
     spawns: Vec<NetEntity>,
+    /// A send's enters as the mass-enter share orders them (REPL-31): not prompt, then by
+    /// weight, the NetEntity and the `Spawn`'s bits.
+    enters: Vec<(bool, std::cmp::Reverse<u8>, NetEntity, u64)>,
     /// A view's dirty entities this send, sorted.
     dirty: Vec<NetEntity>,
     candidates: Vec<NetEntity>,
@@ -2231,6 +2246,7 @@ impl ReplicationServer {
             least_budget_bits: j.least_budget_bits,
             began_tick: j.began,
             done_tick: j.done,
+            rounds: j.rounds,
         })
     }
 
@@ -2587,6 +2603,7 @@ impl ReplicationServer {
                 template,
                 owner: world.get::<Owner>(entity).map(|o| o.0),
                 team: world.get::<NetTeam>(entity).copied(),
+                prompt: world.get::<crate::EnterPromptly>(entity).is_some(),
             },
         );
         self.by_entity.insert(entity, net);
@@ -3294,6 +3311,91 @@ fn join_queue(cx: &mut SendCtx<'_>, view: &mut ClientState, spawns: &mut Vec<Net
     view.join.queued = view.join.state.len() as u32;
 }
 
+/// Holds a send's enters to [`MASS_ENTER_SHARE`] of the client's budget (REPL-31). The client's
+/// own and [`crate::EnterPromptly`] entities stay in `spawns`, then the others by weight while
+/// their `Spawn`s fit the share; the first of them always stays. The rest are paced: added to
+/// the join's queue for `SpawnBatch`es on `blob` this send, a new catch-up round when the last
+/// one closed and every batch of it is acked, else held to the next send's enters. `spawns`
+/// is left in NetEntity order. Steady play, whose enters fit the share, changes nothing; a
+/// full-state source, whose budget is always spent, and the first walk (the join) are not
+/// paced.
+fn mass_enter(
+    cx: &mut SendCtx<'_>,
+    view: &mut ClientState,
+    spawns: &mut Vec<NetEntity>,
+    report: &mut SendReport,
+    put_bits: u64,
+) {
+    if spawns.len() < 2 || !view.join.started || matches!(cx.source, Source::Full(_)) {
+        return;
+    }
+    #[cfg(feature = "test-faults")]
+    if crate::faults::burst_join() || crate::faults::mass_enter_off() {
+        return;
+    }
+    // Half of one send's budget (the refill at the average rate), less what this send already
+    // put on `events`. Not what the budget holds now: a client whose snapshots keep the budget
+    // spent, as a saturated one's do, still takes its steady enters on `events`.
+    let share = (view.budget.send_bits(cx.tick_rate) * MASS_ENTER_SHARE.0 / MASS_ENTER_SHARE.1)
+        .saturating_sub(put_bits);
+    let tick = cx.tick;
+    let me = Some(cx.id);
+    let mut order = std::mem::take(&mut cx.scratch.enters);
+    order.clear();
+    let mut total = 0u64;
+    for &net in spawns.iter() {
+        let Some(prompt) = cx.table.get(&net).map(|r| r.prompt) else {
+            continue;
+        };
+        let prompt = prompt || cx.owner(net) == me;
+        let facts = cx.facts(net);
+        spawn_msg(cx, net, facts, report);
+        let bits = facts_get(&cx.scratch.spawn_at, tick, net, facts)
+            .and_then(|slot| cx.scratch.spawn_msgs.get(slot as usize))
+            .map_or(0, |m| u64::from(m.body_bits));
+        let q = cx
+            .ent_prio
+            .get(net.index() as usize)
+            .filter(|e| e.net == Some(net))
+            .map_or(priority::UNIT, |e| e.q);
+        let weight = priority::combine(view.rel.weight(net).unwrap_or(priority::UNIT), q);
+        total += bits;
+        order.push((!prompt, std::cmp::Reverse(weight), net, bits));
+    }
+    if total <= share {
+        cx.scratch.enters = order;
+        return;
+    }
+    order.sort_unstable();
+    // A new round may start once the last closed with nothing of it unacked: the client has
+    // every batch of it, so the next `seq` cannot arrive before the last round's last.
+    let paced_ok = !view.join.closed || view.join.flights.is_empty();
+    spawns.clear();
+    let mut spent = 0u64;
+    let mut kept_other = false;
+    for &(other, _, net, bits) in &order {
+        if !other || !kept_other || spent + bits <= share {
+            spent += bits;
+            kept_other |= other;
+            spawns.push(net);
+        } else if paced_ok {
+            if view.join.closed {
+                view.join.closed = false;
+                view.join.rounds += 1;
+            }
+            view.join.queue.push_back(net);
+            view.join.state.insert(net, None);
+            view.join.queued += 1;
+            report.mass_enter_paced += 1;
+        } else {
+            view.pending_spawn.push(net);
+            report.mass_enter_held += 1;
+        }
+    }
+    spawns.sort_unstable();
+    cx.scratch.enters = order;
+}
+
 /// Settles the join's batches with transport. An acked batch's entities enter the view as a
 /// sent `Spawn`'s do, with the values the batch carried as the view's stored ones; ownership
 /// is told again where it changed in flight; and one that died or left meanwhile gets its
@@ -3725,6 +3827,13 @@ fn send_client(
     // index is only reused once every view dropped it, so a reused index's `Despawn` always
     // went first.
     if reliable {
+        mass_enter(
+            cx,
+            view,
+            &mut spawns,
+            report,
+            (report.bytes - bytes_at_start) * 8,
+        );
         view.spawned.reserve(spawns.len());
         for (k, &net) in spawns.iter().enumerate() {
             if cx.table.get(&net).is_none() {

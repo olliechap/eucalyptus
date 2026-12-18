@@ -313,11 +313,18 @@ fn frames_result(frames: Frames) -> Result<Result<Vec<u8>, OnlineError>, OnlineE
         code: StatusCode::Internal,
         message: "no grpc-status".into(),
     };
-    let (data, trailers) = frames.finish()?;
+    let (mut data, trailers) = frames.finish()?;
     let Some(trailers) = trailers else {
+        wipe_payload(&mut data);
         return Ok(Err(no_status()));
     };
-    let lines = trailer_lines(&trailers)?;
+    let lines = match trailer_lines(&trailers) {
+        Ok(lines) => lines,
+        Err(err) => {
+            wipe_payload(&mut data);
+            return Err(err);
+        }
+    };
     let get = |name: &str, repeated: &'static str| {
         let mut values = lines
             .iter()
@@ -328,12 +335,39 @@ fn frames_result(frames: Frames) -> Result<Result<Vec<u8>, OnlineError>, OnlineE
             (value, None) => Ok(value),
         }
     };
-    let code = get("grpc-status", "a repeated grpc-status")?;
-    let message = get("grpc-message", "a repeated grpc-message")?;
+    let (code, message) = match (
+        get("grpc-status", "a repeated grpc-status"),
+        get("grpc-message", "a repeated grpc-message"),
+    ) {
+        (Ok(code), Ok(message)) => (code, message),
+        (Err(err), _) | (_, Err(err)) => {
+            wipe_payload(&mut data);
+            return Err(err);
+        }
+    };
     Ok(match code {
-        Some(code) => status(grpc_status(code)?, message, data),
-        None => Err(no_status()),
+        Some(code) => match grpc_status(code) {
+            Ok(code) => status(code, message, data),
+            Err(err) => {
+                wipe_payload(&mut data);
+                return Err(err);
+            }
+        },
+        None => {
+            wipe_payload(&mut data);
+            Err(no_status())
+        }
     })
+}
+
+/// Wipes a data frame's payload that will not reach the caller (ONLN-32): the reply failed, so
+/// nothing decodes it, and it may hold a login reply's token.
+fn wipe_payload(data: &mut Option<Vec<u8>>) {
+    if let Some(bytes) = data.as_mut() {
+        #[cfg(test)]
+        crate::join::wipe_hook::wiping("payload", bytes);
+        zeroize::Zeroize::zeroize(bytes);
+    }
 }
 
 fn frame(flag: u8, payload: &[u8]) -> Vec<u8> {
@@ -375,6 +409,10 @@ enum Body {
 type FramePayloads = (Option<Vec<u8>>, Option<Vec<u8>>);
 
 /// Splits a body into frames as bytes arrive, checking each declared length on its prefix.
+///
+/// A login reply's frame holds the player's account token, so the buffer never leaves an
+/// unwiped copy behind (ONLN-32): it grows by hand, wiping the old allocation, and its whole
+/// capacity is wiped on drop with any payload not handed on.
 #[derive(Debug, Default)]
 struct Frames {
     buf: Vec<u8>,
@@ -386,6 +424,16 @@ struct Frames {
 
 impl Frames {
     fn push(&mut self, bytes: &[u8]) -> Result<(), OnlineError> {
+        let needed = self.buf.len() + bytes.len();
+        if needed > self.buf.capacity() {
+            // Grow by hand, so the old allocation is wiped rather than freed by a realloc.
+            let mut grown = Vec::with_capacity(needed.max(2 * self.buf.capacity()));
+            grown.extend_from_slice(&self.buf);
+            #[cfg(test)]
+            crate::join::wipe_hook::wiping("frames_grown", &self.buf);
+            zeroize::Zeroize::zeroize(&mut self.buf);
+            self.buf = grown;
+        }
         self.buf.extend_from_slice(bytes);
         loop {
             if self.trailers.is_some() {
@@ -426,7 +474,13 @@ impl Frames {
                     if self.buf.len() < len {
                         return Ok(());
                     }
-                    let payload: Vec<u8> = self.buf.drain(..len).collect();
+                    let payload = self.buf[..len].to_vec();
+                    // Wiped where it lay before the rest moves down over it, so no part of
+                    // the payload is left in the buffer's spare capacity.
+                    #[cfg(test)]
+                    crate::join::wipe_hook::wiping("frame_taken", &self.buf[..len]);
+                    zeroize::Zeroize::zeroize(&mut self.buf[..len]);
+                    self.buf.drain(..len);
                     if flag == DATA {
                         self.data = Some(payload);
                     } else {
@@ -439,11 +493,26 @@ impl Frames {
     }
 
     /// The data frame's and the trailer frame's payloads, once the body ended on a boundary.
-    fn finish(self) -> Result<FramePayloads, OnlineError> {
+    fn finish(mut self) -> Result<FramePayloads, OnlineError> {
         if self.current.is_some() || !self.buf.is_empty() {
             return Err(transport("the reply ends mid-frame"));
         }
-        Ok((self.data, self.trailers))
+        Ok((self.data.take(), self.trailers.take()))
+    }
+}
+
+impl Drop for Frames {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        // The whole capacity: `drain` moves the bytes after a prefix down and leaves a copy of
+        // their tail in the spare capacity.
+        #[cfg(test)]
+        crate::join::wipe_hook::wiping("frames", &self.buf);
+        self.buf.zeroize();
+        wipe_payload(&mut self.data);
+        if let Some(trailers) = self.trailers.as_mut() {
+            trailers.zeroize();
+        }
     }
 }
 
@@ -469,7 +538,8 @@ impl Default for ResponseReader {
 impl ResponseReader {
     pub fn new() -> Self {
         Self {
-            http: http1::ResponseReader::new(MAX_REPLY_BYTES),
+            // A login reply holds the account token (ONLN-32).
+            http: http1::ResponseReader::wiping(MAX_REPLY_BYTES),
             head: None,
             head_status: None,
             body: None,
@@ -531,17 +601,31 @@ impl ResponseReader {
         while let Some(event) = self.http.next_event()? {
             match event {
                 Event::Head(head) => self.on_head(head)?,
-                Event::Body(bytes) => match &mut self.body {
-                    Some(Body::Frames(frames)) => frames.push(&bytes)?,
-                    Some(Body::Empty) if !bytes.is_empty() => {
-                        return Err(transport("a trailers-only reply with a body"));
+                Event::Body(bytes) => {
+                    // The wiping HTTP reader leaves the bodies it hands out to its caller.
+                    let bytes = zeroize::Zeroizing::new(bytes);
+                    #[cfg(test)]
+                    crate::join::wipe_hook::wiping("body", &bytes);
+                    match &mut self.body {
+                        Some(Body::Frames(frames)) => frames.push(&bytes)?,
+                        Some(Body::Empty) if !bytes.is_empty() => {
+                            return Err(transport("a trailers-only reply with a body"));
+                        }
+                        _ => {}
                     }
-                    _ => {}
-                },
+                }
                 Event::End { reusable } => {
-                    let result = self.interpret()?;
-                    // Anything already buffered past the end is an error.
-                    self.http.next_event()?;
+                    let mut result = self.interpret()?;
+                    // Anything already buffered past the end is an error, and the message
+                    // read is then never handed on.
+                    if let Err(err) = self.http.next_event() {
+                        if let Ok(bytes) = &mut result {
+                            #[cfg(test)]
+                            crate::join::wipe_hook::wiping("payload", bytes);
+                            zeroize::Zeroize::zeroize(bytes);
+                        }
+                        return Err(err.into());
+                    }
                     self.done = true;
                     return Ok(Some(Reply { result, reusable }));
                 }
@@ -603,11 +687,18 @@ fn grpc_status(code: &str) -> Result<u32, OnlineError> {
 
 /// The call's outcome for a `grpc-status`, its message and the data frame, if any. Its `Err` is
 /// always [`OnlineError::Status`].
-fn status(code: u32, message: Option<&str>, data: Option<Vec<u8>>) -> Result<Vec<u8>, OnlineError> {
+fn status(
+    code: u32,
+    message: Option<&str>,
+    mut data: Option<Vec<u8>>,
+) -> Result<Vec<u8>, OnlineError> {
     match StatusCode::from_grpc(code) {
-        Some(code) => Err(OnlineError::Status {
-            code,
-            message: message.map(decode_grpc_message).unwrap_or_default(),
+        Some(code) => Err({
+            wipe_payload(&mut data);
+            OnlineError::Status {
+                code,
+                message: message.map(decode_grpc_message).unwrap_or_default(),
+            }
         }),
         None => data.ok_or_else(|| OnlineError::Status {
             code: StatusCode::Internal,
@@ -842,6 +933,67 @@ mod tests {
         .into_bytes();
         out.extend_from_slice(body);
         out
+    }
+
+    /// A message holding an obviously fake account token, not one the services issued.
+    const TOKEN: &[u8] = b"fake-account-3d7a";
+
+    /// The wipe sites that held [`TOKEN`] while `bytes` were read as one reply.
+    fn wiped_reading(bytes: &[u8]) -> (Result<Reply, OnlineError>, Vec<&'static str>) {
+        crate::join::wipe_hook::watch(TOKEN);
+        let read = read_whole(bytes);
+        (read, crate::join::wipe_hook::held())
+    }
+
+    #[test]
+    fn a_failed_reply_wipes_the_message_it_never_hands_on() {
+        let data = frame(DATA, &[b"login-reply:".as_slice(), TOKEN].concat());
+        let with = |trailers: &[u8]| [data.clone(), frame(TRAILERS, trailers)].concat();
+        // A status error, a bad or repeated grpc-status, a bad trailer frame, no trailers:
+        // the call fails, so nothing decodes the message, and it is wiped here (ONLN-32).
+        let cases: [(&str, Vec<u8>, bool); 5] = [
+            ("error status", with(b"grpc-status:5\r\n"), false),
+            ("bad grpc-status", with(b"grpc-status:x\r\n"), true),
+            (
+                "repeated grpc-status",
+                with(b"grpc-status:0\r\ngrpc-status:0\r\n"),
+                true,
+            ),
+            ("bad trailer frame", with(&[0xff, b'\r', b'\n']), true),
+            ("no trailers", data.clone(), false),
+        ];
+        for (case, body, transport_fault) in cases {
+            let (read, held) = wiped_reading(&ok_reply(&body));
+            match read {
+                Err(OnlineError::Transport(_)) => assert!(transport_fault, "{case}"),
+                Ok(Reply {
+                    result: Err(OnlineError::Status { .. }),
+                    ..
+                }) => {
+                    assert!(!transport_fault, "{case}")
+                }
+                other => panic!("{case}: {other:?}"),
+            }
+            assert!(held.contains(&"payload"), "{case}: {held:?}");
+        }
+        // A reply that reads hands the message on, to be wiped by the client (ONLN-30).
+        let (read, held) = wiped_reading(&ok_reply(&with(b"grpc-status:0\r\n")));
+        assert!(read.unwrap().result.is_ok());
+        assert!(!held.contains(&"payload"), "{held:?}");
+    }
+
+    #[test]
+    fn a_reply_with_bytes_after_its_end_wipes_its_message() {
+        let body = [
+            frame(DATA, &[b"login-reply:".as_slice(), TOKEN].concat()),
+            frame(TRAILERS, b"grpc-status:0\r\n"),
+        ]
+        .concat();
+        let mut bytes = ok_reply(&body);
+        bytes.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
+        let (read, held) = wiped_reading(&bytes);
+        assert!(read.is_err());
+        assert!(held.contains(&"payload"), "{held:?}");
     }
 
     fn status_err(result: Result<Reply, OnlineError>) -> (StatusCode, String) {

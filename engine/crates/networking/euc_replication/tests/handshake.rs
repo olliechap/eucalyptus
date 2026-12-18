@@ -74,8 +74,8 @@ fn hello_rules_on_the_client() {
             matches!(
                 e,
                 ReplicationError::ProtocolVersion {
-                    local: 6,
-                    remote: 7
+                    local: 7,
+                    remote: 8
                 }
             )
         }),
@@ -84,7 +84,7 @@ fn hello_rules_on_the_client() {
             matches!(
                 e,
                 ReplicationError::ProtocolVersion {
-                    local: 6,
+                    local: 7,
                     remote: 1
                 }
             )
@@ -292,22 +292,22 @@ fn mismatched_wire_version_is_refused() {
     // Both directions: the client refuses a server's, and the server a client's.
     let mut raw = RawServer::new();
     let r = &raw.client.registry;
-    let m = raw.events(hello(7, r.schema_hash(), r.class_table_hash(), 60, 0));
+    let m = raw.events(hello(8, r.schema_hash(), r.class_table_hash(), 60, 0));
     assert!(matches!(
         raw.step(&[m]),
         Err(ReplicationError::ProtocolVersion {
-            local: 6,
-            remote: 7
+            local: 7,
+            remote: 8
         })
     ));
     let mut s = Session::new(0);
     let mut c = RawClient::new(&mut s);
     c.until_connected(&mut s);
     let r = &s.server.registry;
-    // A version 7 `Hello` may be longer; it is refused for its version, not its length.
-    let mut v7 = hello(7, r.schema_hash(), r.class_table_hash(), 0, 0);
-    v7.extend_from_slice(&[0; 8]);
-    c.send(s.channels.events, &v7);
+    // A version 8 `Hello` may be longer; it is refused for its version, not its length.
+    let mut v8 = hello(8, r.schema_hash(), r.class_table_hash(), 0, 0);
+    v8.extend_from_slice(&[0; 8]);
+    c.send(s.channels.events, &v8);
     c.run(&mut s, 4);
     assert!(!c.connected());
 }
@@ -322,7 +322,7 @@ fn a_version_4_peer_is_refused_cleanly() {
     assert!(matches!(
         raw.step(&[m]),
         Err(ReplicationError::ProtocolVersion {
-            local: 6,
+            local: 7,
             remote: 4
         })
     ));

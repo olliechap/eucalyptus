@@ -45,6 +45,7 @@ fn the_client_features_draw_whole_once_settled() {
             time: 0.0,
         })
         .expect("frame")
+        .clone()
     };
     // As the client does (F4): poll until ready, then draw off screen until a frame holds
     // nothing. The client's features make pipelines in their first frame (lighting's clustered

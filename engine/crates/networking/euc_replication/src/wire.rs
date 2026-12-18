@@ -70,7 +70,7 @@ use crate::{ComponentNetId, NetClass, NetEntity, ReplicationError};
 
 /// Replication's wire version, sent first in `Hello` and compared for equality. There is no
 /// negotiation, as in transport's MNP: any change to replication's wire format bumps it.
-pub const WIRE_VERSION: u16 = 6;
+pub const WIRE_VERSION: u16 = 7;
 
 /// Dynamic `NetEntity` indices stay below this; REPL-18's stable ids for level-placed entities
 /// sit at or above it. A REPL-03 client refuses a `Spawn` at or above it.
@@ -790,24 +790,24 @@ mod tests {
         let bytes = hello.encode();
         assert_eq!(bytes.len(), HELLO_BYTES);
         assert_eq!(Hello::decode(&bytes).unwrap(), hello);
-        // A version 3 `Hello` (the same length) and a version 7 one.
+        // A version 3 `Hello` (the same length) and a version 8 one.
         let mut v3 = bytes.clone();
         v3[1] = 3;
         assert!(matches!(
             Hello::decode(&v3),
             Err(ReplicationError::ProtocolVersion {
-                local: 6,
+                local: 7,
                 remote: 3
             })
         ));
-        let mut v7 = bytes.clone();
-        v7[1] = 7;
-        v7.push(0);
+        let mut v8 = bytes.clone();
+        v8[1] = 8;
+        v8.push(0);
         assert!(matches!(
-            Hello::decode(&v7),
+            Hello::decode(&v8),
             Err(ReplicationError::ProtocolVersion {
-                local: 6,
-                remote: 7
+                local: 7,
+                remote: 8
             })
         ));
         assert!(matches!(
