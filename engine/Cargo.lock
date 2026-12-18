@@ -1290,6 +1290,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_destruction"
+version = "0.1.0"
+dependencies = [
+ "euc_math",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "euc_diagnostics"
 version = "0.1.0"
 dependencies = [
