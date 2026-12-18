@@ -1,0 +1,22 @@
+// Approved: reviews/build13-ruling.md, qa-lead (delegated, 2026-12-18)
+//
+// The release matrix (BUILD-13): every build the engine ships, as a row with its kind, its
+// build profile in `ci/profiles.ron` and its rustc triple. `euc_build::ReleaseMatrix` reads this
+// file and refuses a Client or Server row whose profile does not ship, is on another side or
+// pins another target, and a Web row with a profile or a target outside wasm32.
+// `cargo run -p xtask -- release-matrix` prints it, and `cargo run -p xtask -- build --row <name>`
+// builds a native row after its shipping checks. The web row is built by `xtask web`, not by a
+// profile. A native row's name is its `euc_package::PlatformTarget::tag()`.
+//
+// This file is protected (`engine/ci`, qa-lead): a row added, changed or removed needs a person.
+// Console rows wait for BUILD-49.
+(
+    rows: [
+        (name: "windows-x86_64", kind: Client, profile: Some("client-ship"), target: "x86_64-pc-windows-msvc"),
+        (name: "linux-x86_64", kind: Client, profile: Some("client-ship"), target: "x86_64-unknown-linux-gnu"),
+        (name: "macos-aarch64", kind: Client, profile: Some("client-ship"), target: "aarch64-apple-darwin"),
+        (name: "server-linux-x86_64", kind: Server, profile: Some("server-ship"), target: "x86_64-unknown-linux-gnu"),
+        (name: "server-linux-aarch64", kind: Server, profile: Some("server-ship"), target: "aarch64-unknown-linux-gnu"),
+        (name: "web-wasm32", kind: Web, target: "wasm32-unknown-unknown"),
+    ],
+)
