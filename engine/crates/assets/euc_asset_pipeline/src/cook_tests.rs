@@ -4631,10 +4631,31 @@ fn the_web_client_cooks_bc_and_opus_in_range_chunks() {
     )
     .unwrap();
     assert_eq!(pc.header().range_chunks(), None);
-    // Only the web-client cook writes leaves; the build id names them only there (IO-22 C10).
-    assert_eq!(pc.header().flags & euc_io::package::FLAG_BLOCK_LEAVES, 0);
-    assert!(pc.block_leaves().is_none());
+    // Every release cook writes leaves, since packaging signs every package and signing needs
+    // them (IO-25; before it, only the web-client cook did).
+    assert_ne!(pc.header().flags & euc_io::package::FLAG_BLOCK_LEAVES, 0);
+    assert_eq!(pc.block_leaves().map(<[_]>::len), Some(pc.blocks().len()));
     assert_ne!(pc.header().build_id, header.build_id);
+    // A server cook too.
+    let server = Cooker::with_settings(&project.0, &project.content(), PipelineSettings::default())
+        .unwrap()
+        .cook(
+            &mut project.db(),
+            &CookTarget::pc_server(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    assert!(server.errors().is_empty(), "{:?}", server.errors());
+    let server = PackageReader::open(
+        &out.join("pc-server").join(crate::PACKAGE_FILE),
+        VerifyMode::Always,
+    )
+    .unwrap();
+    assert_ne!(
+        server.header().flags & euc_io::package::FLAG_BLOCK_LEAVES,
+        0
+    );
 }
 
 /// APIPE-50a: `web-client-etc2` cooks ETC2 and EAC RG11 textures in range chunks as

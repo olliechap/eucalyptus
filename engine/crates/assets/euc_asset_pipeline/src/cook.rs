@@ -836,8 +836,9 @@ impl Cooker {
             } else {
                 None
             },
-            // Only the web-client cook: a package read whole is checked against its root.
-            block_leaves: target.range_chunks,
+            // Every release package (IO-25): packaging signs each one, signing refuses a
+            // package without leaves, and a verified mount checks each block as it reads it.
+            block_leaves: true,
         })
     }
 

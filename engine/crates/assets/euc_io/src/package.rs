@@ -859,6 +859,12 @@ pub struct PackageReader {
     /// Every read checks its blocks' blake3 against their leaves, whatever `io.verify_blocks`
     /// and the first-read bit say: a package with leaves (IO-22).
     leaf_reads: bool,
+    /// The blake3 of the header (with [`FLAG_SIGNED`] set and the signature zeroed) and of the
+    /// bytes `HEADER_SIZE..data_off` exactly as this reader parsed them, taken at open for a
+    /// signed package (IO-25). The signature check hashes this, never a second read of the
+    /// file, so a file changed after open cannot pass one set of tables to the parser and
+    /// another to the check.
+    signed_prefix: Option<[u8; 32]>,
 }
 
 impl std::fmt::Debug for PackageReader {
@@ -884,6 +890,21 @@ impl PackageReader {
         verify: VerifyMode,
         reads: Arc<FileReads>,
     ) -> Result<Self, IoError> {
+        Self::open_inner(path, verify, reads, false)
+    }
+
+    /// Opens a package file to sign it: the digest the signature covers is taken from what
+    /// open reads even though the package is not signed yet.
+    pub(crate) fn open_to_sign(path: &Path) -> Result<Self, IoError> {
+        Self::open_inner(path, VerifyMode::Never, FileReads::portable(), true)
+    }
+
+    fn open_inner(
+        path: &Path,
+        verify: VerifyMode,
+        reads: Arc<FileReads>,
+        to_sign: bool,
+    ) -> Result<Self, IoError> {
         let name = path.display().to_string();
         let io = |err: std::io::Error| IoError::Read {
             path: name.clone(),
@@ -907,7 +928,20 @@ impl PackageReader {
             0 => Vec::new(),
             n => read_at(header.dict_off, n)?,
         };
-        Self::build(
+        let digest = if to_sign || header.flags & FLAG_SIGNED != 0 {
+            let parts = TableParts {
+                tables: &tables,
+                leaves: &leaves,
+                names: &names,
+                dicts: &dicts,
+            };
+            Some(signed_prefix(&header, &extents, parts, &mut |off, n| {
+                read_at(off, n)
+            })?)
+        } else {
+            None
+        };
+        let mut reader = Self::build(
             name,
             Source::File { file, reads },
             len,
@@ -917,7 +951,9 @@ impl PackageReader {
             &names,
             &dicts,
             verify,
-        )
+        )?;
+        reader.signed_prefix = digest;
+        Ok(reader)
     }
 
     /// Reads a package held in memory.
@@ -946,7 +982,20 @@ impl PackageReader {
             0 => Vec::new(),
             n => bytes[header.dict_off as usize..(header.dict_off + n) as usize].to_vec(),
         };
-        Self::build(
+        let digest = if header.flags & FLAG_SIGNED != 0 {
+            let parts = TableParts {
+                tables: &tables,
+                leaves: &leaves,
+                names: &names,
+                dicts: &dicts,
+            };
+            Some(signed_prefix(&header, &extents, parts, &mut |off, n| {
+                Ok(bytes[off as usize..(off + n) as usize].to_vec())
+            })?)
+        } else {
+            None
+        };
+        let mut reader = Self::build(
             name.to_string(),
             Source::Memory(bytes),
             len,
@@ -956,7 +1005,9 @@ impl PackageReader {
             &names,
             &dicts,
             verify,
-        )
+        )?;
+        reader.signed_prefix = digest;
+        Ok(reader)
     }
 
     /// Reads only the tables of a package `len` bytes long: `tables` is its first bytes, at
@@ -993,7 +1044,20 @@ impl PackageReader {
             0 => Vec::new(),
             n => tables[header.dict_off as usize..(header.dict_off + n) as usize].to_vec(),
         };
-        Self::build(
+        let digest = if header.flags & FLAG_SIGNED != 0 {
+            let parts = TableParts {
+                tables: &table_bytes,
+                leaves: &leaves,
+                names: &names,
+                dicts: &dicts,
+            };
+            Some(signed_prefix(&header, &extents, parts, &mut |off, n| {
+                Ok(tables[off as usize..(off + n) as usize].to_vec())
+            })?)
+        } else {
+            None
+        };
+        let mut reader = Self::build(
             name.to_string(),
             Source::Memory(tables.into()),
             len,
@@ -1003,7 +1067,9 @@ impl PackageReader {
             &names,
             &dicts,
             VerifyMode::Never,
-        )
+        )?;
+        reader.signed_prefix = digest;
+        Ok(reader)
     }
 
     /// Reads a package over HTTP range requests (IO-17): `bytes` holds its tables, and its
@@ -1023,7 +1089,20 @@ impl PackageReader {
             0 => Vec::new(),
             n => bytes.bytes_at(header.dict_off, n)?,
         };
-        Self::build(
+        let digest = if header.flags & FLAG_SIGNED != 0 {
+            let parts = TableParts {
+                tables: &tables,
+                leaves: &leaves,
+                names: &names,
+                dicts: &dicts,
+            };
+            Some(signed_prefix(&header, &extents, parts, &mut |off, n| {
+                bytes.bytes_at(off, n)
+            })?)
+        } else {
+            None
+        };
+        let mut reader = Self::build(
             name,
             Source::Ranged(bytes),
             len,
@@ -1033,7 +1112,9 @@ impl PackageReader {
             &names,
             &dicts,
             VerifyMode::Always,
-        )
+        )?;
+        reader.signed_prefix = digest;
+        Ok(reader)
     }
 
     /// The ranged source a package reads over HTTP, if it does.
@@ -1213,6 +1294,7 @@ impl PackageReader {
         // alone: over HTTP that is what makes a signed package's blocks authentic.
         let leaf_reads = leaves.is_some();
         Ok(Self {
+            signed_prefix: None,
             leaves,
             leaf_reads,
             name,
@@ -1233,6 +1315,12 @@ impl PackageReader {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The digest a signature covers besides the Merkle root, taken at open from the bytes
+    /// this reader parsed (IO-25); `None` for a package opened unsigned.
+    pub(crate) fn signed_prefix(&self) -> Option<[u8; 32]> {
+        self.signed_prefix
     }
 
     pub fn header(&self) -> &PackageHeader {
@@ -1601,6 +1689,57 @@ impl PackageReader {
 }
 
 /// Table extents checked against the file length.
+/// The table regions a reader parsed, in file order.
+struct TableParts<'a> {
+    tables: &'a [u8],
+    leaves: &'a [u8],
+    names: &'a [u8],
+    dicts: &'a [u8],
+}
+
+/// The bytes of padding between table regions hashed at a time.
+const GAP_PIECE: u64 = 1 << 20;
+
+/// The blake3 a package's signature covers besides its root (IO-25): the header with
+/// [`FLAG_SIGNED`] set and the signature zeroed, then `HEADER_SIZE..data_off`, built from the
+/// table regions the reader parsed and the padding between them, which `gap` reads (nothing
+/// parses padding, so where it comes from does not matter). The same bytes, in the same order,
+/// as hashing `HEADER_SIZE..data_off` whole.
+fn signed_prefix(
+    header: &PackageHeader,
+    extents: &Extents,
+    parts: TableParts<'_>,
+    gap: &mut dyn FnMut(u64, u64) -> Result<Vec<u8>, IoError>,
+) -> Result<[u8; 32], IoError> {
+    let mut signed = header.clone();
+    signed.flags |= FLAG_SIGNED;
+    signed.signature = Vec::new();
+    let mut hasher = ContentHash::hasher();
+    hasher.update(&signed.to_bytes());
+    let mut padding = |hasher: &mut euc_asset_db::ContentHasher, from: u64, to: u64| {
+        let mut at = from;
+        while at < to {
+            let n = (to - at).min(GAP_PIECE);
+            hasher.update(&gap(at, n)?);
+            at += n;
+        }
+        Ok::<(), IoError>(())
+    };
+    hasher.update(parts.tables);
+    hasher.update(parts.leaves);
+    let leaves_end = extents.leaves_off + extents.leaves_len;
+    padding(&mut hasher, leaves_end, header.names_off)?;
+    hasher.update(parts.names);
+    let names_end = header.names_off + header.names_len;
+    if extents.dicts_len > 0 {
+        padding(&mut hasher, names_end, header.dict_off)?;
+        hasher.update(parts.dicts);
+    } else {
+        padding(&mut hasher, names_end, header.data_off)?;
+    }
+    Ok(hasher.finish().0)
+}
+
 struct Extents {
     tables_len: u64,
     /// The block hash table ([`FLAG_BLOCK_LEAVES`]): right after the block table, 32 bytes a
@@ -2684,6 +2823,13 @@ mod tests {
             VerifyMode::Always,
         )
         .unwrap();
+        // As a build before IO-25 hashed it: the header, then `HEADER_SIZE..data_off` whole.
+        let mut signed = header.clone();
+        signed.flags |= FLAG_SIGNED;
+        signed.signature = Vec::new();
+        let mut prefix = signed.to_bytes();
+        prefix.extend_from_slice(&bytes[HEADER_SIZE as usize..header.data_off as usize]);
+        reader.signed_prefix = Some(ContentHash::of(&prefix).0);
         reader.header = header;
         reader
     }

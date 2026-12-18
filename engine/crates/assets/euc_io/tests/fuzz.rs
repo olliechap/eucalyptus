@@ -83,6 +83,8 @@ fn signed() -> Vec<u8> {
     let path = dir.join("signed.mpak");
     let mut writer = PackageWriter::new(7, 0);
     writer.set_zstd_level(3).unwrap();
+    // Signing needs the block hash table (IO-25).
+    writer.set_block_leaves(true);
     writer
         .add(asset(3, "euc.mesh", Some("m.bin"), vec![content(9000, 3)]))
         .unwrap();

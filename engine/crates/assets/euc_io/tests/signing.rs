@@ -41,10 +41,12 @@ impl Scratch {
         Self(dir)
     }
 
-    /// A package of two assets, one spanning several blocks.
+    /// A package of two assets, one spanning several blocks, with the block hash table signing
+    /// needs (IO-25).
     fn package(&self) -> PathBuf {
         let path = self.0.join("base.mpak");
         let mut writer = PackageWriter::new(7, 0);
+        writer.set_block_leaves(true);
         for (name, len) in [("a/small.bin", 100usize), ("a/large.bin", 200_000)] {
             writer
                 .add(PackageAsset {
@@ -65,6 +67,14 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// How many of the fixture's two assets fail their read as corrupt.
+fn corrupt_reads(vfs: &Vfs) -> usize {
+    ["a/small.bin", "a/large.bin"]
+        .into_iter()
+        .filter(|path| matches!(vfs.read(path), Err(IoError::Corrupt { .. })))
+        .count()
 }
 
 #[test]
@@ -97,20 +107,18 @@ fn tampered_block_refuses_mount() {
     sign_package(&path, &key).unwrap();
     let signed = std::fs::read(&path).unwrap();
 
-    // A byte of block data.
+    // A byte of block data: the mount reads no block (IO-25), and the block's signed leaf
+    // refuses it at every read.
     let mut bytes = signed.clone();
     let last = bytes.len() - 10;
     bytes[last] ^= 0x40;
     std::fs::write(&path, &bytes).unwrap();
     let vfs = Vfs::new();
-    let err = vfs
-        .mount_package_verified(&path, &key.verifying())
-        .unwrap_err();
-    assert!(
-        matches!(err, IoError::Corrupt { .. } | IoError::Package(_)),
-        "{err:?}"
-    );
-    assert!(vfs.mounts().is_empty());
+    vfs.mount_package_verified(&path, &key.verifying()).unwrap();
+    for _ in 0..3 {
+        assert_eq!(corrupt_reads(&vfs), 1);
+    }
+    let vfs = Vfs::new();
 
     // A byte of the tables, outside the blocks the Merkle root covers.
     let mut bytes = signed.clone();
@@ -165,9 +173,12 @@ fn a_package_in_memory_mounts_only_when_its_signature_checks() {
     let mut tampered = signed.clone();
     let last = tampered.len() - 10;
     tampered[last] ^= 0x40;
-    assert!(vfs
+    // The mount reads no block (IO-25); the changed one fails its read.
+    let tampered_vfs = Vfs::new();
+    tampered_vfs
         .mount_package_bytes_verified("content.mpak", tampered.into(), &key.verifying())
-        .is_err());
+        .unwrap();
+    assert_eq!(corrupt_reads(&tampered_vfs), 1);
     assert!(vfs.mounts().is_empty());
 
     vfs.mount_package_bytes_verified("content.mpak", signed.into(), &key.verifying())
@@ -196,6 +207,7 @@ fn a_signed_packages_range_chunk_is_covered_by_its_signature() {
     let path = scratch.0.join("chunked.mpak");
     let mut writer = PackageWriter::new(7, 0);
     writer.set_range_chunk(MIN_RANGE_CHUNK).unwrap();
+    writer.set_block_leaves(true);
     for (name, len) in [("a/small.bin", 100usize), ("a/large.bin", 200_000)] {
         writer
             .add(PackageAsset {
@@ -265,10 +277,6 @@ fn package_at(scratch: &Scratch, name: &str, chunks: bool, leaves: bool) -> Path
     path
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// IO-23: a non-zero byte anywhere past the header's known fields breaks the signature.
 #[test]
 fn a_reserved_header_byte_is_covered_by_the_signature() {
@@ -313,13 +321,30 @@ fn packages_signed_before_io23_keep_their_signatures() {
         ("chunked.mpak", true, false, GOLDEN_CHUNKED),
         ("leaves.mpak", true, true, GOLDEN_LEAVES),
     ] {
+        // The recorded signature, put in the header as signing put it then, still checks:
+        // packages without leaves can no longer be signed (IO-25), but their old signatures
+        // still verify.
         let path = package_at(&scratch, name, chunks, leaves);
-        sign_package(&path, &key).unwrap();
-        let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(hex(&bytes[94..158]), want, "{name}");
-        Vfs::new()
-            .mount_package_verified(&path, &key.verifying())
-            .unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        let flags = u16::from_le_bytes([bytes[6], bytes[7]]) | 2;
+        bytes[6..8].copy_from_slice(&flags.to_le_bytes());
+        for (i, byte) in bytes[94..158].iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&want[2 * i..2 * i + 2], 16).unwrap();
+        }
+        let reader =
+            euc_io::PackageReader::from_bytes(name, bytes.clone(), euc_io::VerifyMode::Always)
+                .unwrap();
+        euc_io::verify_package_signature(&reader, &key.verifying()).unwrap();
+        if leaves {
+            sign_package(&path, &key).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), bytes, "{name}");
+            Vfs::new()
+                .mount_package_verified(&path, &key.verifying())
+                .unwrap();
+        } else {
+            let err = sign_package(&path, &key).unwrap_err().to_string();
+            assert!(err.contains("re-cook"), "{err}");
+        }
     }
 }
 
@@ -354,4 +379,79 @@ fn signing_keeps_reserved_bytes_and_unknown_flags() {
     assert!(Vfs::new()
         .mount_package_verified(&path, &key.verifying())
         .is_err());
+}
+
+/// IO-25: the signature is checked against the tables the reader parsed, never a second read of
+/// the file. Forged tables parsed at open, with the genuine file put back before the check, are
+/// refused: a check that read the file again would pass them.
+#[test]
+fn a_file_swapped_after_open_is_refused() {
+    let scratch = Scratch::new("swap");
+    let path = scratch.package();
+    let key = TestKey::new(5);
+    sign_package(&path, &key).unwrap();
+    let genuine = std::fs::read(&path).unwrap();
+    let mut forged = genuine.clone();
+    // The first TOC entry's type code: the tables still parse.
+    forged[4096 + 16] ^= 0x01;
+    std::fs::write(&path, &forged).unwrap();
+    let reader = euc_io::PackageReader::open(&path, euc_io::VerifyMode::FirstRead).unwrap();
+    std::fs::write(&path, &genuine).unwrap();
+    let err = euc_io::verify_package_signature(&reader, &key.verifying()).unwrap_err();
+    assert!(err.to_string().contains("does not match"), "{err}");
+    // The genuine file, opened again, passes.
+    let reader = euc_io::PackageReader::open(&path, euc_io::VerifyMode::FirstRead).unwrap();
+    euc_io::verify_package_signature(&reader, &key.verifying()).unwrap();
+}
+
+/// IO-25: a block changed on disk after a verified mount, even after its first read, is refused
+/// at every later read: each read is checked against its signed leaf, not the first only.
+#[test]
+fn a_block_changed_after_mount_is_refused_at_every_read() {
+    let scratch = Scratch::new("after-mount");
+    let path = scratch.package();
+    let key = TestKey::new(5);
+    sign_package(&path, &key).unwrap();
+    let genuine = std::fs::read(&path).unwrap();
+    let vfs = Vfs::new();
+    vfs.mount_package_verified(&path, &key.verifying()).unwrap();
+    assert_eq!(corrupt_reads(&vfs), 0);
+    let mut changed = genuine.clone();
+    let last = changed.len() - 10;
+    changed[last] ^= 0x40;
+    std::fs::write(&path, &changed).unwrap();
+    for _ in 0..3 {
+        assert_eq!(corrupt_reads(&vfs), 1);
+    }
+    std::fs::write(&path, &genuine).unwrap();
+    assert_eq!(corrupt_reads(&vfs), 0);
+}
+
+/// IO-25: a package without its block hash table is never signed, and one signed before IO-25
+/// does not mount verified, from a file or from memory: re-cook it.
+#[test]
+fn a_package_without_leaves_is_not_signed_or_mounted_verified() {
+    let scratch = Scratch::new("no-leaves");
+    let path = package_at(&scratch, "plain.mpak", false, false);
+    let key = TestKey::new(5);
+    let err = sign_package(&path, &key).unwrap_err().to_string();
+    assert!(err.contains("re-cook"), "{err}");
+    // As a signer before IO-25 left it: the flag and a signature set.
+    let mut old = std::fs::read(&path).unwrap();
+    let flags = u16::from_le_bytes([old[6], old[7]]) | 2;
+    old[6..8].copy_from_slice(&flags.to_le_bytes());
+    old[94..158].fill(0x5a);
+    std::fs::write(&path, &old).unwrap();
+    let vfs = Vfs::new();
+    let err = vfs
+        .mount_package_verified(&path, &key.verifying())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("re-cook"), "{err}");
+    let err = vfs
+        .mount_package_bytes_verified("old.mpak", old.into(), &key.verifying())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("re-cook"), "{err}");
+    assert!(vfs.mounts().is_empty());
 }
