@@ -95,6 +95,7 @@ mod scene_spawn;
 #[cfg(feature = "gameplay-vfx")]
 mod smoke;
 mod starter;
+mod system_clipboard;
 mod telemetry;
 #[cfg(feature = "world")]
 mod texture_stream;

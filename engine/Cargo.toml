@@ -285,10 +285,22 @@ windows-sys = "0.61"
 # on itself and carries the advisory in its own deny.toml.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 wgpu = "31"
+# The desktop clipboard (PLAT-07, reviews/plat07-ruling.md), text only: no image support and no
+# wayland-data-control (Wayland goes through XWayland's bridge). MIT OR Apache-2.0. Only through
+# euc_platform's `window` feature.
+arboard = { version = "3.7", default-features = false }
 # The native Vulkan backend's bindings (RHI-10a), loading the Vulkan library at run time; the same
 # minor line wgpu 31 builds on, so the lock gains no crate.
 ash = "0.38"
 raw-window-handle = "0.6"
+# Screen readers (UI-12, reviews/ui12-ruling.md): AccessKit's tree types (MIT OR Apache-2.0) and its
+# winit adapter (Apache-2.0), used only through euc_platform's `accessibility` feature. The adapter
+# goes without its defaults, so AccessKit's Unix backend (`accesskit_unix`, which needs an async
+# runtime) is never linked; only the Windows and macOS adapters are (deny.toml bans it until UI-28).
+accesskit = "0.25"
+accesskit_winit = { version = "0.34", default-features = false, features = ["rwh_06"] }
+# The tests read AccessKit updates back into a checked tree (UI-12), a dev-dependency only.
+accesskit_consumer = "0.39"
 pollster = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # KTX2 containers: BCn and uncompressed levels (Apache-2.0).
@@ -375,7 +387,9 @@ opusic-sys = { version = "=0.7.5", features = ["no-simd", "no-runtime-feature-de
 # the exact versions, and security patches come in with `cargo update -p`.
 # The transport's packet AEAD (TRAN-11; reviews/tran11-expansion-review.md), only through euc_tls.
 ring = { version = "0.17.14", default-features = false }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# 0.23.48 deprecated ring's provider (no post-quantum key exchange); euc_tls allows that one call
+# until post-quantum key exchange is scheduled (TRAN-40).
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7.1"
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }
 # Async TLS for the online services (ONLN-18; reviews/onln18-plan-review.md, licence and qa-lead

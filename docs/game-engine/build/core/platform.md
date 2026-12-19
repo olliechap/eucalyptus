@@ -38,9 +38,13 @@
 - For IO-07 (done): `ReadQueue` (`reads.rs`, `reads_uring.rs`), batched file reads on io_uring
   on Linux or positional reads elsewhere, with `submit_reads`, `poll_completions`,
   `wait_completions` and `cancel`; IOCP is IO-18.
-- **Missing:** clipboard, file dialogs, macOS raw mouse, raw keyboard, GSO/GRO, `io_uring` datagrams, RIO,
-  power and thermal events, VFS mounts, consoles.
-  Settings: 13 keys, 6 live.
+- PLAT-07 (review): `Clipboard` (`clipboard.rs`, arboard behind `window`, the page's
+  `writeText` in a browser, an in-memory fallback) and `PowerMonitor` (`power.rs`, sysfs on Linux,
+  `GetSystemPowerStatus` on Windows, headless injection).
+- **Missing:** file dialogs (PLAT-40), macOS, Android and browser power (PLAT-41), paste in a
+  browser (PLAT-42), macOS raw mouse, raw keyboard, GSO/GRO, `io_uring` datagrams, RIO,
+  VFS mounts, consoles.
+  Settings: 14 keys, 7 live.
 
 ## Work packages
 
@@ -296,14 +300,49 @@ Still open:
 the P3b work packages waiting at `review`. Every dependency is `done`. Its `Person check:` bullets
 under Still open stay open as follow-ups.
 
-### PLAT-07 Clipboard, file dialogs, power and thermal events
+### PLAT-07 Clipboard, power and thermal events
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PLAT-01 | todo |
+| P5 | M | PLAT-01 | review |
 
-**Scope.** Runtime clipboard and file dialogs behind the `window` feature; power and thermal state
-with headless injection (`ThermalState::Serious`).
+**Scope.** Runtime clipboard behind the `window` feature; power and thermal state with headless
+injection (`ThermalState::Serious`). File dialogs moved to PLAT-40.
+
+**Ruling.** `reviews/plat07-ruling.md` (Decision Maker for Ollie, 2026-12-18): file dialogs split to
+PLAT-40; the clipboard is `arboard` 3.7 with default features off (no image data, no
+`wayland-data-control`: Wayland goes through XWayland), optional under `window`, native only, a
+wrapper of `euc_platform` in `deny.toml` and refused in servers by `xtask check-server`; power and
+thermal read sysfs on Linux and `GetSystemPowerStatus` on Windows with no crate; macOS, Android
+and browser power are PLAT-41; paste in a browser is PLAT-42; one setting, `plat.power_poll_s`.
+
+**Built.**
+- `Clipboard` (`clipboard.rs`): `open()` (no display is `Err(PlatformError::Clipboard)`, never a
+  panic), `in_memory()`, `get_text`, `set_text`, text only. In a browser `set_text` calls
+  `navigator.clipboard.writeText` without waiting and logs a refusal once; `get_text` is `None`.
+- `PowerMonitor` (`power.rs`): `PowerState { on_battery, battery_pct, saver }`,
+  `ThermalState { Nominal, Fair, Serious, Critical }`, `PowerEvent`; `poll(now_ns, &mut events)`
+  reads the OS at most every `plat.power_poll_s` seconds and sends an event only on a change;
+  `inject_power` and `inject_thermal` hold a value until `release_injection`. Linux reads
+  `/sys/class/power_supply` (energy-weighted percent over every battery) and thermal zones against
+  their trip points (`sysfs(root, poll_s)` takes another root for tests); Windows decodes
+  `GetSystemPowerStatus` (`decode_power_status`); elsewhere the defaults (on mains, Nominal).
+  These are the types the spec sketch's `PlatformEvent::Power` and `Thermal` will carry.
+- `euc_client`: `ClipboardSync` reads the OS clipboard into the UI tree only on the paste shortcut
+  and writes the tree's clipboard to the OS when it changes; an offscreen client, or one whose
+  `open` fails (logged once), uses the in-memory clipboard. The client polls power each frame,
+  logs changes and exposes `power()`, `power_mut()` and `power_events()`.
+
+**Tests.** `in_memory_clipboard_round_trips`, `clipboard_without_a_display_fails_cleanly` (a child
+process without `DISPLAY` or `WAYLAND_DISPLAY`), `os_clipboard_round_trips` (skips without a
+display, saying so), xtask's `a_shared_crate_with_the_clipboard_is_refused`, euc_client's
+`the_tree_and_the_system_clipboard_stay_in_step`; power: `headless_injects_thermal_serious`,
+`injection_pins_until_released`, `poll_respects_the_interval`, sysfs fixtures `ac_and_charging`,
+`discharging_two_batteries`, `desktop_without_battery`, `thermal_trips_map_to_states`, and
+`windows_power_status_decodes`, `power_poll_s_reads_and_clamps`.
+
+**Still open.** Person check: copy and paste both ways with another app on Windows, Linux X11,
+Linux GNOME Wayland and macOS; a laptop unplugged on Linux and Windows logs the change.
 
 **Spec.** Task slicing step 11.
 
@@ -2447,3 +2486,51 @@ on an Android phone in Chrome, fullscreen holds landscape when the phone is turn
 4. On ring overflow, motion may coalesce; buttons, keys and touch phases may not.
 5. Crash-hook callbacks do not allocate, lock or format strings.
 6. The public API exposes no `winit`, `libloading` or OS handle type except through `SurfaceHandle`.
+
+### PLAT-40 File dialogs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PLAT-07 | todo |
+
+**Goal.** Split from PLAT-07 by `reviews/plat07-ruling.md`. Open and save file dialogs that never
+block the frame.
+
+**Scope.** `rfd` 0.18 (MIT), default features off, `xdg-portal` on Linux (only `pollster`, no
+async runtime; never gtk3 or gtk4), behind `window`, a wrapper of `euc_platform` and refused in
+servers. `FileDialogs::request(FileDialogRequest) -> DialogTicket` and
+`poll() -> Option<(DialogTicket, Option<PathBuf>)>`: a guarded worker thread on Windows and Linux,
+the main thread through rfd's async dialog on macOS; in a browser an `<input type=file>` that gives
+bytes, not a path, and saving as a download. Confirm with `cargo tree` that no async runtime
+comes in; record the licence decision in AGENTS.md.
+
+**Tests.** A request and a cancelled dialog poll back without blocking (a stand-in backend); the
+server check refuses `rfd`; person check of an open and a save on each desktop.
+
+### PLAT-41 Power and thermal on macOS, Android and in a browser
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PLAT-07 | todo |
+
+**Goal.** Filed by `reviews/plat07-ruling.md`. PLAT-07 reads power on Linux and Windows only.
+
+**Scope.** macOS `NSProcessInfo.thermalState`, low power mode and IOPS power sources; Windows power
+notifications instead of polling; Android's thermal status and battery; the browser's Battery API
+where it exists. Same `PowerState`, `ThermalState` and `PowerEvent`.
+
+**Tests.** Each decoder as a pure function, as `decode_power_status`; person checks on each device.
+
+### PLAT-42 Paste in a browser
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PLAT-07, PLAT-26 | todo |
+
+**Goal.** Filed by `reviews/plat07-ruling.md`. In a browser `Clipboard::get_text` returns nothing,
+since `navigator.clipboard.readText` asks the player each time.
+
+**Scope.** Read the page's `paste` event on the canvas and hand its text to the client's
+`ClipboardSync` as the paste shortcut's text.
+
+**Tests.** In node with a stand-in `paste` event (as PLAT-38's page tests).

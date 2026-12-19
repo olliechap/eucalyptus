@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 
 use euc_memory::CountingAllocator;
 use euc_tilemap::{
-    DrawPass, MapLayer, MapObject, ObjectLayer, ObjectShape, PixelRect, PropertyValue, TileLayer,
-    TileMapAsset, TileSet, ValueLayer, EMPTY_TILE, FLIP_X,
+    write_chunked, ChunkOptions, ChunkSource, ChunkedMap, DrawPass, MapLayer, MapObject,
+    MemoryChunkSource, ObjectLayer, ObjectShape, PixelRect, PropertyValue, StreamMargins,
+    StreamedTileMap, TileLayer, TileMapAsset, TileSet, ValueLayer, EMPTY_TILE, FLIP_X,
 };
 use euc_verify_harness::fuzz::{round_trip, AllocProbe, Fuzzer, Target};
 
@@ -92,6 +93,69 @@ fn read_set(bytes: &[u8]) -> Result<TileSet, String> {
     TileSet::from_ron(text).map_err(|err| err.to_string())
 }
 
+/// A chunked map (TILE-05): every layer of the rich map streamed, in chunks of 16 cells.
+fn chunked_seed() -> Vec<u8> {
+    let mut asset = rich_map();
+    asset.width = 40;
+    asset.height = 20;
+    let mut ground = TileLayer::filled(40, 20, EMPTY_TILE);
+    for i in 0..400 {
+        ground.set(i % 40, i / 40 + 5, (i % 8) as u16);
+        ground.set_flip(i % 40, i / 40 + 5, (i % 8) as u8);
+    }
+    asset.map.layers[0].tiles = ground;
+    asset.values[0].width = 40;
+    asset.values[0].height = 20;
+    asset.values[0].values = (0..800).map(|i| (i % 5) as u8).collect();
+    let options = ChunkOptions {
+        chunk_cells: 16,
+        min_layer_cells: 2,
+    };
+    write_chunked(&asset, &options).unwrap()
+}
+
+/// What a game does with a chunked map: reads its prefix, streams it whole and draws it.
+fn read_chunks(bytes: &[u8]) {
+    let Ok(len) = ChunkedMap::prefix_len(bytes) else {
+        return;
+    };
+    let Some(prefix) = bytes.get(..len as usize) else {
+        return;
+    };
+    let Ok(map) = ChunkedMap::decode(prefix) else {
+        return;
+    };
+    // Only small maps are filled in whole: an empty chunk takes no bytes, so a map's cells
+    // are not bounded by its file's length (the import's limits bound them).
+    let cells: u64 = map
+        .streamed()
+        .map(|l| u64::from(l.width) * u64::from(l.height))
+        .sum();
+    if cells > 1 << 16 {
+        return;
+    }
+    if let Ok(asset) = ChunkedMap::load_whole(bytes) {
+        assert!(asset.validate().is_ok());
+    }
+    let margins = StreamMargins {
+        load_px: 0,
+        unload_px: 0,
+    };
+    let Ok(mut streamed) = StreamedTileMap::new(map, margins) else {
+        return;
+    };
+    let view = PixelRect::new(-8, -8, 400, 400);
+    let mut source = MemoryChunkSource::new(bytes.to_vec());
+    for _ in 0..3 {
+        streamed.update(&[view], (0, 0), &mut source as &mut dyn ChunkSource);
+    }
+    let sets = streamed.map().asset().tilesets.clone();
+    for pass in [DrawPass::Below, DrawPass::Above] {
+        let _ = streamed.visible_sets(&sets, view, (0, 0), 3, pass, Some(1));
+    }
+    let _ = streamed.value_cells(0, (0, 0), (16, 16), 1);
+}
+
 #[test]
 fn fuzz_decoders() {
     let maps = vec![
@@ -138,5 +202,10 @@ fn fuzz_decoders() {
                 }
             }
         }))
+        .target(Target::new(
+            "tilemap_chunks",
+            vec![chunked_seed()],
+            read_chunks,
+        ))
         .run_or_panic();
 }

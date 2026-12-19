@@ -4,6 +4,7 @@
 //! tools use it.
 
 use euc_input::{ActionMap, PlayerSlot};
+use euc_platform::a11y::A11yRequest;
 use euc_platform::{InputEvent, KeyCode, Modifiers};
 
 use crate::bridge::{ui_actions, UiInputBridge};
@@ -114,11 +115,22 @@ impl UiDriver {
     /// One frame: the menu context follows whether the tree wants input, the action map takes
     /// `events`, the bridge turns the actions into UI input and the tree updates.
     pub fn step(&mut self, events: &[InputEvent]) -> Vec<UiCommand> {
+        self.step_with(events, Vec::new())
+    }
+
+    fn step_with(&mut self, events: &[InputEvent], a11y: Vec<A11yRequest>) -> Vec<UiCommand> {
         self.bridge.sync(&mut self.map, self.tree.wants_input());
         self.map.sample(PLAYER, events, FRAME_DT);
-        let input = self.bridge.frame(&self.map, FRAME_DT);
+        let mut input = self.bridge.frame(&self.map, FRAME_DT);
+        input.a11y = a11y;
         self.frames += 1;
         self.tree.update(&mut self.cx, &input).commands
+    }
+
+    /// Runs one frame with a screen reader's request in its input, as a platform bridge
+    /// delivers it (UI-12). Returns the commands the UI sent: the same a key or click makes.
+    pub fn a11y(&mut self, request: A11yRequest) -> Vec<UiCommand> {
+        self.step_with(&[], vec![request])
     }
 
     /// Presses and releases `key` over two frames. Returns the commands the UI sent.

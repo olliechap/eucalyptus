@@ -18,7 +18,8 @@
 //! of [`Content::sounds`], are read together.
 //!
 //! [`Content::read`] gives the bytes of a file the cook packs as it is: a data file (`.ron`),
-//! a baked voxel field (`.voxbaked`, APIPE-49), or a plain file with an asset record (a font,
+//! a baked voxel field (`.voxbaked`, APIPE-49), a chunked tilemap (`.tilechunks`, TILE-05, read
+//! whole or by range through [`Content::io`]), or a plain file with an asset record (a font,
 //! a script, a style sheet). Files an importer
 //! reads are cooked into other formats, so asking `read` for one is an error in both modes.
 
@@ -293,10 +294,12 @@ impl Content {
     /// For a package over HTTP, asks for the chunks of the start set and says how far it has
     /// come; call it each frame until [`StartProgress::done`]. The start set is `paths` with
     /// everything each needs, as the cook's dependency index records it, so an asset never
-    /// arrives without its sub-assets; with no `paths`, it is the whole package, or as much of
-    /// it, from the start of its data, as fits the package's budget for fetched chunks
-    /// (`io.web_chunk_budget_mb`, IO-21). A named start set larger than that budget fails, naming
-    /// the setting and both sizes. A path the package does not hold fails with its name, and so
+    /// arrives without its sub-assets. With no `paths` it is the cook's start set, which the
+    /// index names when the cook had `cook.start_content` (IO-20); with neither, it is the whole
+    /// package, or as much of it, from the start of its data, as fits the package's budget for
+    /// fetched chunks (`io.web_chunk_budget_mb`, IO-21). Either way the index comes in first. A
+    /// named or cooked start set larger than that budget fails, naming the setting and both
+    /// sizes. A path the package does not hold fails with its name, and so
     /// does a chunk whose fetch failed (the next call asks for it again). Any other source is
     /// done at once. The start set's chunks are fetched with [`RangedBytes::prefetch`], so they
     /// are held as any chunk is, within the budget.
@@ -310,7 +313,7 @@ impl Content {
         let mut start = self.start.lock().unwrap_or_else(|p| p.into_inner());
         if start.is_none() {
             *start = match self.start_ranges(bytes, paths)? {
-                Some(ranges) => Some(Self::start_chunks(bytes, &ranges, paths.is_empty())?),
+                Some((ranges, whole)) => Some(Self::start_chunks(bytes, &ranges, whole)?),
                 None => None,
             };
         }
@@ -364,7 +367,7 @@ impl Content {
         if !whole {
             let mb = |b: u64| b.div_ceil(1024 * 1024);
             return Err(AssetError::Format(format!(
-                "{PACKAGE_FILE}: the start content needs {} MB fetched before the start, more than io.web_chunk_budget_mb ({} MB): name less start content or raise the setting",
+                "{PACKAGE_FILE}: the start content needs {} MB fetched before the start, more than io.web_chunk_budget_mb ({} MB): name less start content (in the game or in cook.start_content) or raise the setting",
                 mb(total),
                 mb(budget)
             )));
@@ -381,26 +384,32 @@ impl Content {
         Ok(kept)
     }
 
-    /// The file ranges of the start set, or `None` while the dependency index is still coming.
+    /// The file ranges of the start set, and whether they are the whole package (cut to the
+    /// budget, not refused past it), or `None` while the dependency index is still coming.
+    #[allow(clippy::type_complexity)]
     fn start_ranges(
         &self,
         bytes: &RangedBytes,
         paths: &[String],
-    ) -> Result<Option<Vec<std::ops::Range<u64>>>, AssetError> {
+    ) -> Result<Option<(Vec<std::ops::Range<u64>>, bool)>, AssetError> {
         let header = bytes.header();
-        if paths.is_empty() {
-            // To the last block's end, which the tables give, not the length the server gave.
-            return Ok(Some(
+        // To the last block's end, which the tables give, not the length the server gave.
+        let whole = || {
+            Ok(Some((
                 std::iter::once(header.data_off..bytes.data_end()).collect(),
-            ));
-        }
+                true,
+            )))
+        };
         let mount = self.ranged_reader()?;
         let missing = |what: String| AssetError::Io(euc_io::IoError::NotFound(what));
-        let index_id = mount.lookup_path(DEPENDENCY_INDEX).ok_or_else(|| {
-            missing(format!(
+        let Some(index_id) = mount.lookup_path(DEPENDENCY_INDEX) else {
+            if paths.is_empty() {
+                return whole();
+            }
+            return Err(missing(format!(
                 "{PACKAGE_FILE} has no dependency index ({DEPENDENCY_INDEX}): cook it for the web-client target"
-            ))
-        })?;
+            )));
+        };
         let span = mount.level_span(index_id, 0)?;
         match bytes.ready(span.start, span.end - span.start) {
             Ok(()) => {}
@@ -408,22 +417,31 @@ impl Content {
             Err(e) => return Err(e.into()),
         }
         let index = DependencyIndex::decode(&mount.read_level(index_id, 0)?)?;
-        let mut ranges = Vec::new();
+        // Named start content wins; then the cook's start set (IO-20); then the whole package.
+        let mut ids: Vec<AssetId> = Vec::new();
+        if paths.is_empty() {
+            if index.start.is_empty() {
+                return whole();
+            }
+            ids.extend(&index.start);
+        }
         for path in paths {
-            let ids = index
-                .assets
-                .get(path.as_str())
-                .ok_or_else(|| missing(format!("start content {path}: not in {PACKAGE_FILE}")))?;
-            for &id in ids {
-                for level in 0..=u8::MAX {
-                    if mount.level_block_count(id, level) == 0 {
-                        break;
-                    }
-                    ranges.push(mount.level_span(id, level)?);
+            ids.extend(
+                index.assets.get(path.as_str()).ok_or_else(|| {
+                    missing(format!("start content {path}: not in {PACKAGE_FILE}"))
+                })?,
+            );
+        }
+        let mut ranges = Vec::new();
+        for id in ids {
+            for level in 0..=u8::MAX {
+                if mount.level_block_count(id, level) == 0 {
+                    break;
                 }
+                ranges.push(mount.level_span(id, level)?);
             }
         }
-        Ok(Some(ranges))
+        Ok(Some((ranges, false)))
     }
 
     /// The reader of the package over HTTP this content is mounted on.
@@ -662,13 +680,18 @@ impl Content {
         }
     }
 
-    /// The bytes of a data file, a plain file or a baked voxel field (`.voxbaked`, APIPE-49),
-    /// each packed as it is (see the module notes).
+    /// The bytes of a data file, a plain file, a baked voxel field (`.voxbaked`, APIPE-49) or a
+    /// chunked tilemap (`.tilechunks`, TILE-05), each packed as it is (see the module notes).
     pub fn read(&self, path: &str) -> Result<Vec<u8>, AssetError> {
         let scope = LoadingScope::begin(format!("content {path}"));
         match self.locate(
             path,
-            &[types::DATA, types::FILE, types::VOXEL_BAKED],
+            &[
+                types::DATA,
+                types::FILE,
+                types::VOXEL_BAKED,
+                types::TILE_CHUNKS,
+            ],
             "read",
         )? {
             Found::Folder => self.fetch_path(path, StreamCategory::Misc, &scope),
@@ -1084,6 +1107,7 @@ impl Content {
                     types::DATA,
                     types::FILE,
                     types::VOXEL_BAKED,
+                    types::TILE_CHUNKS,
                 ];
                 let type_id = known
                     .into_iter()
@@ -1760,6 +1784,7 @@ mod without_import {
                 repeat: None,
                 events: Vec::new(),
             }],
+            marks: Vec::new(),
         };
         let sound = euc_audio_codec::encode_media(
             euc_audio_codec::MediaCodec::Pcm16,

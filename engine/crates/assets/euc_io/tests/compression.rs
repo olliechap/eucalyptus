@@ -503,6 +503,8 @@ fn signed_package(name: &str) -> (PathBuf, TestKey) {
     let path = dir.join("base.mpak");
     let mut writer = PackageWriter::new(7, 0);
     writer.set_zstd_level(9).unwrap();
+    // Signing needs the block hash table (IO-25).
+    writer.set_block_leaves(true);
     writer
         .set_dictionary("euc.texture", content(2048, 9))
         .unwrap();
@@ -543,8 +545,10 @@ fn tampered_compressed_block_refuses_mount() {
         .position(|b| b.codec == Codec::Zstd as u8)
         .unwrap();
     let start = reader.blocks()[index].offset as usize;
-    // A changed compressed byte, with and without its block hash fixed up: the Merkle root
-    // and the signature still catch it.
+    // A changed compressed byte, with and without its block hash fixed up: its signed leaf
+    // catches it when the block is read, every time, before it is decoded (IO-25: the mount
+    // itself reads no block).
+    let paths: Vec<String> = reader.assets().filter_map(|asset| asset.path).collect();
     for fix_hash in [false, true] {
         let mut bytes = signed.clone();
         bytes[start + 30] ^= 0x10;
@@ -553,8 +557,25 @@ fn tampered_compressed_block_refuses_mount() {
         }
         std::fs::write(&path, &bytes).unwrap();
         let vfs = Vfs::new();
-        assert!(vfs.mount_package_verified(&path, &verifying(&key)).is_err());
-        assert!(vfs.mounts().is_empty());
+        if fix_hash {
+            // The rewritten 32-bit hash is in the signed block table.
+            let err = vfs
+                .mount_package_verified(&path, &verifying(&key))
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("signature does not match"),
+                "{err}"
+            );
+            continue;
+        }
+        vfs.mount_package_verified(&path, &verifying(&key)).unwrap();
+        for _ in 0..2 {
+            let corrupt = paths
+                .iter()
+                .filter(|path| matches!(vfs.read(path), Err(IoError::Corrupt { .. })))
+                .count();
+            assert_eq!(corrupt, 1);
+        }
     }
     // A changed dictionary byte breaks the signature, which covers everything before the data.
     let mut bytes = signed.clone();

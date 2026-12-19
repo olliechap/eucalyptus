@@ -565,12 +565,97 @@ A person decides how credentials are held; the studio's network rule (AGENTS.md)
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | BUILD-08 | todo |
+| P5 | M | BUILD-08 | review |
 
-**Scope.** PC and future console targets as pipeline data; supply-chain checks on `cargo vet`
-imports.
+**Ruling.** `reviews/build13-ruling.md` (Decision Maker, 2026-12-18) split the WP: BUILD-13 is the
+release matrix for PC, dedicated server and web, with no console rows; the cargo-vet store is
+BUILD-48, signature checks on vet imports BUILD-49, and console rows BUILD-50. The ruling is the
+qa-lead sign-off (delegated) for the matrix file's six rows only; a later row change needs a
+person.
 
-**Spec.** [Evolution path](../../modules/build-ops/build-system.md#evolution-path) v3.
+**Goal.** Every build the engine ships is a row of data, so a check can run per shipping triple
+(BUILD-18) and `xtask build` can build a row by name. Nothing release-shaped existed: triples were
+hard-coded in `PlatformTarget::triple` (euc_package), `server.rs`'s `WEB_TARGET` and `web.rs`'s
+`TARGET`, no profile set `target`, and `xtask build` had no target flag.
+
+**Read first.** `reviews/build13-ruling.md`; `euc_build`'s `profile.rs`; `xtask/src/build.rs`;
+`euc_package`'s `target.rs` (`PlatformTarget::tag`, `triple`); `xtask/src/server.rs`
+(`WEB_TARGET`) and `web.rs` (`TARGET`).
+
+**Data.** `engine/ci/release-matrix.ron`, protected under `engine/ci`, carrying
+`// Approved: reviews/build13-ruling.md, qa-lead (delegated, 2026-12-18)`:
+
+| name | kind | profile | target |
+|---|---|---|---|
+| `windows-x86_64` | Client | `client-ship` | `x86_64-pc-windows-msvc` |
+| `linux-x86_64` | Client | `client-ship` | `x86_64-unknown-linux-gnu` |
+| `macos-aarch64` | Client | `client-ship` | `aarch64-apple-darwin` |
+| `server-linux-x86_64` | Server | `server-ship` | `x86_64-unknown-linux-gnu` |
+| `server-linux-aarch64` | Server | `server-ship` | `aarch64-unknown-linux-gnu` |
+| `web-wasm32` | Web | none | `wasm32-unknown-unknown` |
+
+A native row's name is its `PlatformTarget::tag()`. The web row is there because PKG-24 ships a
+web package; `xtask web` builds it, not a profile.
+
+**API.** `euc_build::release`, re-exported at the crate root:
+
+```rust
+pub const RELEASE_MATRIX: &str = "ci/release-matrix.ron";
+pub enum ReleaseKind { Client, Server, Web }            // serde; no Console variant
+pub struct ReleaseRow { pub name: String, pub kind: ReleaseKind, pub target: String,
+                        #[serde(default)] pub profile: Option<String> }
+pub struct ReleaseMatrix { pub rows: Vec<ReleaseRow> }
+impl ReleaseMatrix {
+    pub fn load(workspace: &Path) -> Result<Self, String>;
+    pub fn parse(text: &str) -> Result<Self, String>;
+    pub fn check(&self, profiles: &[BuildProfile], known_targets: &[&str]) -> Result<(), String>;
+    pub fn row(&self, name: &str) -> Option<&ReleaseRow>;
+    pub fn triples(&self, kinds: &[ReleaseKind]) -> Vec<&str>; // sorted, deduplicated
+}
+```
+
+`check` lists every problem, one per line: an empty matrix, a duplicate name, a target not in
+`known_targets`, a Client or Server row whose profile is missing, does not ship, is on another
+side or pins another `target`, a Web row with a profile or a non-`wasm32-*` target, and a second
+Web row. `euc_build` runs nothing: xtask passes in `rustc --print target-list`.
+
+Consumers: `cargo run -p xtask -- release-matrix [--json]` loads and checks the matrix against the
+profiles and rustc's list, then prints it; `xtask build --row <name>` puts the row's profile and
+target into the plan, so the closure, feature-tree and graph checks run for that triple and
+`--dry-run` shows `--target <triple>`, and it refuses a `--profile` naming another profile and a
+Web row; `triples(&[Client, Server])` is what BUILD-18 calls. No new pre-merge step (the checks
+are tests in the `test` step), `deny.toml` unchanged, and no settings.
+
+**Tests.** `euc_build`: `the_engine_release_matrix_loads`,
+`a_row_must_name_a_shipping_profile_of_its_side`, `a_web_row_names_no_profile_and_a_wasm_target`,
+`duplicate_row_names_are_refused`, `a_profile_pinned_to_another_triple_is_refused`,
+`an_unknown_target_is_refused`, `a_console_row_is_refused_until_it_has_a_wp` and
+`every_native_row_is_a_packaging_target`. `xtask`: `the_engine_release_matrix_passes_its_check`,
+`every_release_row_passes_its_shipping_checks`, `the_web_row_is_the_browser_target` and
+`build_row_arguments_parse`.
+
+**Done when.** `cargo test -p euc_build -p xtask`; `release-matrix` prints six rows;
+`build --row windows-x86_64 --dry-run` passes and shows `--target x86_64-pc-windows-msvc`;
+`build --row web-wasm32` is refused; `check-plan` and `check-settings` pass; and
+`cargo run -p xtask -- ci` ends `ci ok`, with any `--allow-missing` named in the PR.
+
+**Built (review).** `engine/ci/release-matrix.ron` with the six rows and the approval line;
+`euc_build::release` (`src/release.rs`) with the API above, re-exported at the crate root;
+`xtask release-matrix [--json]` (`xtask/src/release.rs`), which prints the rows and
+`release matrix: 6 rows, 4 native triples`; and `xtask build --row <name>` (`xtask/src/build.rs`),
+which checks the matrix first, then builds the row's profile with `target` set to the row's
+triple, so a shipping MSVC row gets `clang-cl` and the link-time strip as PKG-23 and TELE-06 say.
+`web.rs`'s `TARGET` is `pub(crate)` for the web-row test. Every listed test is in place; every
+Client and Server row passes its shipping checks offline.
+
+**Still open.** BUILD-18 (the per-triple server check) reads `triples(&[Client, Server])`. A
+real cross build needs the target's standard library and C toolchain, which is the caller's
+business. Rows beyond these six, consoles included (BUILD-50), need a person. `deny.toml`'s
+`webpki-root-certs` exception still calls wasm32 "a target the engine does not ship"; the exception
+holds (browser builds link no TLS, BUILD-31), and rewording it is the licence owner's change.
+
+**Spec.** [Evolution path](../../modules/build-ops/build-system.md#evolution-path) v3;
+`reviews/build13-ruling.md`.
 
 ### BUILD-14 v3 hermetic builds
 
@@ -2241,6 +2326,89 @@ for `nightly.ron`; a grep test fails on a workspace reader of a `ci/` path, or o
 that the table does not list. `cargo run -p xtask -- ci`.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the pre-merge gate).
+
+### BUILD-47 An x86-64-v3 `server-ship` build for dedicated servers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | — | todo |
+
+**Goal.** Filed by ENV-30's ruling (Decision Maker, 2026-12-17). Look at a `server-ship` target
+built for x86-64-v3 (AVX2) for dedicated servers, where buoyancy and other batched queries
+weigh most, so vectorised kernels get twice the lanes with no code change. Clients stay on the
+baseline target. Rust contracts no `a * b + c` into a fused multiply-add, so a v3 build must give
+the same bits as a v1 build; this WP proves it rather than assumes it.
+
+**Done when.** A decision written here on whether to ship it (with what it costs in build time
+and server hosts that lack AVX2); if yes, the profile, `the_same_water_gives_the_same_bits` and the
+determinism double run passing across a v1 and a v3 build, and `cargo run -p xtask -- ci`.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (profiles); ENV-30.
+
+### BUILD-48 The cargo-vet store and the vet step
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | — | blocked: decision (vet policy, BUILD-D6: version bumps and who records audits) |
+
+**Goal.** Filed by `reviews/build13-ruling.md` §2, split from BUILD-13. cargo-vet was never set
+up: there is no `supply-chain/`, no vet step, and only `euc_build`'s `tool_missing` and
+`install_hint` tests know the name. BUILD-D6 and the module spec ("an empty cargo-vet store with
+the first-party policy recorded by a human") reserve the vet policy to a person.
+
+**Scope** (decided by the ruling, so the WP is ready when a person answers). The store is
+`engine/supply-chain/`, started by `cargo vet init`, which makes each registry crate in the lock
+an exemption (a record that nothing was audited, not an audit); no imports and no `[[trusted]]`
+entries. A step `(name: "cargo vet", step: Cargo(["vet", "--locked", "--frozen"]), requires:
+Some("vet"))` after cargo deny, with a qa-lead sign-off on `pre-merge.ron`, which must run
+offline (check the flags against the installed cargo-vet; stop and ask if it cannot). A missing
+tool fails as cargo-deny does (BUILD-19) unless `--allow-missing vet`, and `tool_floor("vet")`
+becomes the version installed then, with its existing test changed to match.
+`engine/supply-chain` is added to `agents/protected-areas.ron` (owners `security`, `architect`;
+that file needs the architect). `xtask check-supply-chain` refuses any import or trusted entry,
+and any audit or post-baseline exemption whose `notes` do not name an existing `reviews/` file.
+CONTRIBUTING.md and AGENTS.md say agents never run `cargo vet certify`, `trust`, `import` or
+`regenerate`.
+
+**For a person to decide** (the ruling's recommendation in brackets): (a) does a new version of a
+crate already in the tree need a person? [Yes for a new major or minor line; for a patch bump,
+the person decides whether an agent may add an exemption citing the PR.] (b) Who records audits
+while `agents/people.ron` holds no roles? [Any named person, under their own name in `who`; never
+an agent or a delegated ruling (BUILD-D6).] (c) Which criteria? [cargo-vet's default,
+safe-to-deploy, for everything at first.]
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (Data formats, `vet` audits;
+BUILD-D6); `reviews/build13-ruling.md` §2.
+
+### BUILD-49 Signature checks on vet imports
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | S | BUILD-48 | blocked: decision (which audit sets to import; upstream publishes no signed audit format) |
+
+**Goal.** Filed by `reviews/build13-ruling.md` §2, split from BUILD-13: the module spec's v3 row,
+"supply-chain signature checks on vet imports".
+
+**Scope** (outline). Imports pinned in `imports.lock`, with each import's source and digest
+checked against an allow list a person keeps.
+
+**Spec.** [Evolution path](../../modules/build-ops/build-system.md#evolution-path) v3;
+`reviews/build13-ruling.md` §2.
+
+### BUILD-50 Console rows in the release matrix
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | XS | BUILD-13, PKG-10 | blocked: decision (console SDK access) |
+
+**Goal.** Filed by `reviews/build13-ruling.md` §3, split from BUILD-13, which ships no console
+rows: `ReleaseKind` has no console kind, and a `kind: Console` row fails to parse.
+
+**Scope** (outline). A `Console` kind, and triples from the vendor SDK, kept out of the repository
+if its licence requires it.
+
+**Spec.** [Evolution path](../../modules/build-ops/build-system.md#evolution-path) v3;
+`reviews/build13-ruling.md` §3.
 
 ## Module rules for implementers
 

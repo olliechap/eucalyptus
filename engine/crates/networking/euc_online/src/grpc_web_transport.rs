@@ -86,8 +86,10 @@ enum CallState {
     },
     /// On a connection the driver holds.
     InFlight,
-    /// The reply, kept until polled or [`REPLY_LINGER`] past the deadline.
-    Done(Result<Vec<u8>, OnlineError>),
+    /// The reply, kept until polled or [`REPLY_LINGER`] past the deadline. A login reply holds
+    /// the account token, so a reply the client never takes (cancelled, expired, or the
+    /// transport dropped) is wiped (ONLN-32); a polled one is the client's to wipe (ONLN-30).
+    Done(Result<Wiped, OnlineError>),
 }
 
 #[derive(Debug)]
@@ -229,7 +231,7 @@ impl OnlineTransport for GrpcWebTransport {
         match table.calls.get(&call).map(|c| &c.state) {
             None => CallPoll::Ready(Err(OnlineError::Cancelled)),
             Some(CallState::Done(_)) => match table.calls.remove(&call).map(|c| c.state) {
-                Some(CallState::Done(result)) => CallPoll::Ready(result),
+                Some(CallState::Done(result)) => CallPoll::Ready(result.map(Wiped::into_bytes)),
                 _ => CallPoll::Ready(Err(OnlineError::Cancelled)),
             },
             Some(_) => CallPoll::Pending,
@@ -456,7 +458,8 @@ mod native {
         /// A finished call: its result, and whether the connection can carry another.
         Finished {
             call: CallId,
-            result: Result<Vec<u8>, OnlineError>,
+            /// Wiped if it never reaches the table, as a call cancelled or timed out meanwhile.
+            result: Result<Wiped, OnlineError>,
             reusable: bool,
         },
     }
@@ -501,10 +504,11 @@ mod native {
         call: CallId,
         reader: &mut grpc_web::ResponseReader,
     ) -> Step {
-        let mut buf = [0u8; READ_CHUNK];
+        // Wiped when the read ends: a login reply's token passes through it (ONLN-32).
+        let mut buf = zeroize::Zeroizing::new([0u8; READ_CHUNK]);
         let finished = |reply: grpc_web::Reply| Step::Finished {
             call,
-            result: reply.result,
+            result: reply.result.map(|bytes| Wiped::new("reply", bytes)),
             reusable: reply.reusable,
         };
         let failed = |err: OnlineError| Step::Finished {
@@ -513,7 +517,7 @@ mod native {
             reusable: false,
         };
         loop {
-            let read = match stream.read(&mut buf) {
+            let read = match stream.read(&mut buf[..]) {
                 Ok(n) => n,
                 Err(err) if err.kind() == ErrorKind::WouldBlock => return Step::Keep,
                 Err(err) if err.kind() == ErrorKind::Interrupted => continue,
@@ -711,7 +715,7 @@ mod native {
             // 5. Results back to the table, and how many opens the connector should make.
             let mut table = lock(&self.table);
             for (call, result) in results {
-                // A call cancelled meanwhile is gone: its reply is dropped.
+                // A call cancelled meanwhile is gone: its reply is dropped, and wiped.
                 if let Some(entry) = table.calls.get_mut(&call)
                     && matches!(entry.state, CallState::InFlight)
                 {
@@ -1104,10 +1108,11 @@ mod native {
 
         /// A scripted in-memory stream: writes take at most `take` bytes and every other one
         /// returns `Ok(0)` or `WouldBlock`; reads return what the test queued, else
-        /// `WouldBlock`.
+        /// `WouldBlock`, or `Ok(0)` once `eof` is set and nothing is queued.
         #[derive(Default)]
         struct Script {
             take: usize,
+            eof: bool,
             stuck: bool,
             writes: usize,
             flushes: usize,
@@ -1122,7 +1127,11 @@ mod native {
             fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
                 let mut s = self.0.lock().unwrap();
                 if s.inbox.is_empty() {
-                    return Err(ErrorKind::WouldBlock.into());
+                    return if s.eof {
+                        Ok(0)
+                    } else {
+                        Err(ErrorKind::WouldBlock.into())
+                    };
                 }
                 let n = buf.len().min(s.inbox.len());
                 buf[..n].copy_from_slice(&s.inbox[..n]);
@@ -1251,6 +1260,124 @@ mod native {
             // Taken and flushed: the request buffer is wiped as the connection moves on to the reply.
             assert_eq!(crate::join::wipe_hook::held(), ["request"]);
             assert!(matches!(front.poll(call), CallPoll::Pending));
+        }
+
+        /// Starts a login on a scripted stream and drives until its request is written.
+        fn login_sent() -> (
+            GrpcWebTransport,
+            GrpcWebDriver,
+            Arc<Mutex<Script>>,
+            Instant,
+            CallId,
+        ) {
+            let (mut front, mut driver, script, t0) = scripted(Script {
+                take: 64,
+                ..Script::default()
+            });
+            let call = front
+                .start(
+                    Method::Login,
+                    None,
+                    b"x".to_vec(),
+                    t0 + Duration::from_secs(10),
+                )
+                .unwrap();
+            for _ in 0..200 {
+                driver.drive(t0);
+                if script.lock().unwrap().flushes >= 2 {
+                    break;
+                }
+            }
+            assert!(matches!(front.poll(call), CallPoll::Pending));
+            (front, driver, script, t0, call)
+        }
+
+        // An obviously fake account token inside a Login reply, not one the services issued.
+        const REPLY_TOKEN: &[u8] = b"fake-account-9e2b";
+
+        #[test]
+        fn a_login_reply_s_buffers_are_wiped_once_read() {
+            let message = [b"login-reply:".as_slice(), REPLY_TOKEN].concat();
+            let reply = grpc_web::encode_reply(&Ok(message.clone()));
+            let at = reply
+                .windows(REPLY_TOKEN.len())
+                .position(|w| w == REPLY_TOKEN)
+                .unwrap();
+            // In one read, every buffer it passes through holds the whole token: the HTTP
+            // reader's (wiped on drop), the body chunk it hands on, and the frame buffer where
+            // the payload lay. Cut inside the token over two reads, both readers' buffers grow
+            // and compact while holding part of it, and only the frame buffer ever holds it
+            // whole. The payload itself is the caller's to wipe (ONLN-30).
+            let one_read: &[&[u8]] = &[&reply];
+            let two_reads: &[&[u8]] = &[&reply[..at + 5], &reply[at + 5..]];
+            for (reads, sites) in [
+                (one_read, &["body", "frame_taken", "reader"][..]),
+                (two_reads, &["frame_taken"][..]),
+            ] {
+                let (mut front, mut driver, script, t0, call) = login_sent();
+                crate::join::wipe_hook::watch(REPLY_TOKEN);
+                for read in reads {
+                    assert!(matches!(front.poll(call), CallPoll::Pending));
+                    script.lock().unwrap().inbox = read.to_vec();
+                    driver.drive(t0);
+                }
+                assert_eq!(
+                    crate::join::wipe_hook::held(),
+                    sites,
+                    "{} reads",
+                    reads.len()
+                );
+                assert_eq!(front.poll(call), CallPoll::Ready(Ok(message.clone())));
+            }
+        }
+
+        #[test]
+        fn a_login_reply_the_client_never_takes_is_wiped() {
+            let message = [b"login-reply:".as_slice(), REPLY_TOKEN].concat();
+            let reply = grpc_web::encode_reply(&Ok(message));
+            // The reply lands and is kept for the client; it is then cancelled, expires past
+            // its linger, or the transport is dropped, all without a poll (ONLN-32).
+            for how in ["cancelled", "expired", "dropped"] {
+                let (mut front, mut driver, script, t0, call) = login_sent();
+                script.lock().unwrap().inbox = reply.clone();
+                driver.drive(t0);
+                crate::join::wipe_hook::watch(REPLY_TOKEN);
+                match how {
+                    "cancelled" => front.cancel(call),
+                    "expired" => {
+                        driver.drive(t0 + Duration::from_secs(10) + REPLY_LINGER * 2);
+                        assert_eq!(
+                            front.poll(call),
+                            CallPoll::Ready(Err(OnlineError::Cancelled))
+                        );
+                    }
+                    _ => drop((front, driver)),
+                }
+                assert_eq!(crate::join::wipe_hook::held(), ["reply"], "{how}");
+            }
+        }
+
+        #[test]
+        fn a_login_reply_cut_short_mid_frame_is_wiped() {
+            let (mut front, mut driver, script, t0, call) = login_sent();
+            let message = [b"login-reply:".as_slice(), REPLY_TOKEN, b":more"].concat();
+            let reply = grpc_web::encode_reply(&Ok(message));
+            let at = reply
+                .windows(REPLY_TOKEN.len())
+                .position(|w| w == REPLY_TOKEN)
+                .unwrap();
+            crate::join::wipe_hook::watch(REPLY_TOKEN);
+            // The token arrives, the rest of the frame does not: the peer closes.
+            {
+                let mut s = script.lock().unwrap();
+                s.inbox = reply[..at + REPLY_TOKEN.len() + 2].to_vec();
+                s.eof = true;
+            }
+            driver.drive(t0);
+            assert!(matches!(front.poll(call), CallPoll::Ready(Err(_))));
+            // The frame buffer held the unfinished payload and is wiped on drop with the HTTP
+            // reader's buffer.
+            assert_eq!(crate::join::wipe_hook::held(), ["body", "frames", "reader"]);
         }
 
         #[test]
