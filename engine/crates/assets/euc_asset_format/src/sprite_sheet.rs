@@ -39,6 +39,38 @@ pub const MAX_SHEET_TABLE_FRAMES: usize = 65_536;
 /// every one of 65,536 frames in two tags, such as an "all" tag beside per-clip tags. At four
 /// bytes an index it is 512 KiB.
 pub const MAX_SHEET_RUN_ENTRIES: usize = 2 * 65_536;
+/// The most marks (named boxes and points, APIPE-54) a sheet holds over all its frames.
+pub const MAX_SHEET_MARKS: usize = 2 * 65_536;
+/// The longest mark name, in bytes of UTF-8.
+pub const MAX_SHEET_MARK_NAME: usize = 64;
+
+/// A named box or point on one frame (APIPE-54): a hit box, a hurt box, an attach or muzzle
+/// point. The game reads it by name and gives it meaning; the engine names none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SheetMark {
+    /// The frame it is on: a table index for [`SheetLayout::Table`], and for
+    /// [`SheetLayout::Grid`] the cell `(clip * directions + direction) * columns + column`
+    /// (the cell's row-major place in the image), as [`SpriteSheetIr::frame_index`] gives it.
+    pub frame: u32,
+    /// 1 to [`MAX_SHEET_MARK_NAME`] bytes, unique within its frame.
+    pub name: String,
+    pub shape: MarkShape,
+}
+
+/// A mark's shape, in pixels from the frame's anchor, x right and y down as in the image, so a
+/// game adds it to where the sprite stands whatever the trim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MarkShape {
+    /// `at` is the top-left corner; `size` is non-zero both ways.
+    Rect {
+        at: [i32; 2],
+        size: [u32; 2],
+    },
+    Point([i32; 2]),
+}
+
+/// The smallest encoded mark: frame, a one-byte name with its length, kind and a point.
+const MIN_MARK_BYTES: usize = 4 + 4 + 1 + 1 + 8;
 
 /// Where a sheet's frames are in its texture.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +100,9 @@ pub struct SpriteSheetIr {
     pub clockwise: bool,
     pub layout: SheetLayout,
     pub clips: Vec<ClipIr>,
+    /// Named boxes and points on frames (APIPE-54), strictly ascending by `(frame, name)`
+    /// (names compared as bytes).
+    pub marks: Vec<SheetMark>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -214,8 +249,8 @@ impl ClipIr {
 }
 
 impl SpriteSheetIr {
-    /// The cooked form: `MSPR` version 2, the fields in a fixed little-endian layout (floats as
-    /// their bits), the layout, the clips, then the RGBA bytes as they are. The package
+    /// The cooked form: `MSPR` version 3, the fields in a fixed little-endian layout (floats as
+    /// their bits), the layout, the clips, the marks, then the RGBA bytes as they are. The package
     /// compresses its blocks, so the record does not.
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer::with_magic(b"MSPR", MSPR_VERSION);
@@ -258,11 +293,31 @@ impl SpriteSheetIr {
         for clip in &self.clips {
             put_clip(&mut w, clip);
         }
+        w.len(self.marks.len());
+        for mark in &self.marks {
+            w.u32(mark.frame);
+            w.str(&mark.name);
+            match mark.shape {
+                MarkShape::Rect { at, size } => {
+                    w.u8(0);
+                    w.u32(at[0] as u32);
+                    w.u32(at[1] as u32);
+                    w.u32(size[0]);
+                    w.u32(size[1]);
+                }
+                MarkShape::Point(at) => {
+                    w.u8(1);
+                    w.u32(at[0] as u32);
+                    w.u32(at[1] as u32);
+                }
+            }
+        }
         w.blob(&self.rgba);
         w.finish()
     }
 
-    /// Reads [`SpriteSheetIr::encode`]'s bytes, version 2, and version 1 records as a grid.
+    /// Reads [`SpriteSheetIr::encode`]'s bytes, version 3, version 2 records with no marks,
+    /// and version 1 records as a grid with no marks.
     pub fn decode(bytes: &[u8]) -> Result<Self, FormatError> {
         let (mut r, version) = Reader::with_magic(bytes, b"MSPR", MSPR_VERSION, "sprite sheet")?;
         let texture_size = [r.u32()?, r.u32()?];
@@ -304,6 +359,11 @@ impl SpriteSheetIr {
         for _ in 0..n {
             clips.push(get_clip(&mut r)?);
         }
+        let marks = if version >= 3 {
+            read_marks(&mut r)?
+        } else {
+            Vec::new()
+        };
         let rgba = r.blob()?;
         r.end()?;
         let need = u64::from(texture_size[0])
@@ -325,6 +385,7 @@ impl SpriteSheetIr {
             clockwise,
             layout,
             clips,
+            marks,
         };
         sheet.check()?;
         Ok(sheet)
@@ -334,8 +395,14 @@ impl SpriteSheetIr {
     /// [`SpriteSheetIr::decode`], and by the renderer before it uploads: `directions` is 1, 2,
     /// 4, 8 or 16; a grid's clips fit its columns; a table has one run list per clip, each with
     /// `directions` runs as long as the clip's `durations_ms`, and passes
-    /// [`check_sheet_table`].
+    /// [`check_sheet_table`]; the marks pass [`SpriteSheetIr::check_marks`].
     pub fn check(&self) -> Result<(), FormatError> {
+        self.check_layout()?;
+        self.check_marks()
+            .map_err(|why| FormatError::Format(format!("sprite sheet: {why}")))
+    }
+
+    fn check_layout(&self) -> Result<(), FormatError> {
         let bad = |why: String| FormatError::Format(format!("sprite sheet: {why}"));
         if !DIRECTIONS.contains(&self.directions) {
             return Err(bad(format!(
@@ -392,6 +459,138 @@ impl SpriteSheetIr {
             }
         }
     }
+}
+
+impl SpriteSheetIr {
+    /// How many frames a mark may name: the table's length, or a grid's cells over every
+    /// clip's rows.
+    pub fn frame_count(&self) -> u64 {
+        match &self.layout {
+            SheetLayout::Table { frames, .. } => frames.len() as u64,
+            SheetLayout::Grid { frame, .. } => {
+                let columns = self.texture_size[0].checked_div(frame[0]).unwrap_or(0);
+                self.clips.len() as u64 * u64::from(self.directions) * u64::from(columns)
+            }
+        }
+    }
+
+    /// The marks' rules: at most [`MAX_SHEET_MARKS`]; strictly ascending by `(frame, name)`
+    /// (so a name is unique within its frame); each frame one the sheet has; names 1 to
+    /// [`MAX_SHEET_MARK_NAME`] bytes; a rect non-empty; every edge within
+    /// [`MAX_SHEET_ANCHOR`] of the anchor, so it converts to `f32` exactly.
+    pub fn check_marks(&self) -> Result<(), String> {
+        check_sheet_marks(&self.marks, self.frame_count())
+    }
+
+    /// The frame a clip shows facing `direction` at its `frame_in_clip`th frame: a table
+    /// index, or a grid cell. `None` when any of them is out of range.
+    pub fn frame_index(&self, clip: usize, direction: u32, frame_in_clip: u32) -> Option<u32> {
+        let length = self.clips.get(clip)?.durations_ms.len();
+        if direction >= self.directions || frame_in_clip as usize >= length {
+            return None;
+        }
+        match &self.layout {
+            SheetLayout::Table { runs, .. } => runs
+                .get(clip)?
+                .get(direction as usize)?
+                .get(frame_in_clip as usize)
+                .copied(),
+            SheetLayout::Grid { frame, .. } => {
+                let columns = u64::from(self.texture_size[0].checked_div(frame[0])?);
+                let row = clip as u64 * u64::from(self.directions) + u64::from(direction);
+                u32::try_from(row * columns + u64::from(frame_in_clip)).ok()
+            }
+        }
+    }
+
+    /// The marks on one frame (a table index or grid cell), in name order.
+    pub fn marks_of(&self, frame: u32) -> &[SheetMark] {
+        let start = self.marks.partition_point(|m| m.frame < frame);
+        let end = self.marks.partition_point(|m| m.frame <= frame);
+        &self.marks[start..end]
+    }
+
+    /// The mark called `name` on one frame.
+    pub fn mark(&self, frame: u32, name: &str) -> Option<&SheetMark> {
+        let marks = self.marks_of(frame);
+        marks
+            .binary_search_by(|m| m.name.as_bytes().cmp(name.as_bytes()))
+            .ok()
+            .map(|i| &marks[i])
+    }
+
+    /// The marks on the frame a clip shows facing `direction` `elapsed_ms` after it starts
+    /// ([`ClipIr::frame_at`]); none when the clip or direction is out of range.
+    pub fn marks_at(&self, clip: usize, direction: u32, elapsed_ms: u64) -> &[SheetMark] {
+        let Some(playing) = self.clips.get(clip) else {
+            return &[];
+        };
+        self.frame_index(clip, direction, playing.frame_at(elapsed_ms))
+            .map_or(&[], |frame| self.marks_of(frame))
+    }
+}
+
+/// [`SpriteSheetIr::check_marks`] for a list on its own, against `frames` frames: for a reader
+/// (the `.msheet` one) that checks marks before it has the rest of the sheet.
+pub fn check_sheet_marks(marks: &[SheetMark], frames: u64) -> Result<(), String> {
+    if marks.len() > MAX_SHEET_MARKS {
+        return Err(format!(
+            "{} marks is more than {MAX_SHEET_MARKS}",
+            marks.len()
+        ));
+    }
+    let within = |v: i64| v.unsigned_abs() <= MAX_SHEET_ANCHOR as u64;
+    for (i, mark) in marks.iter().enumerate() {
+        let name = &mark.name;
+        if name.is_empty() || name.len() > MAX_SHEET_MARK_NAME {
+            return Err(format!(
+                "mark {name:?} on frame {} is not 1 to {MAX_SHEET_MARK_NAME} bytes",
+                mark.frame
+            ));
+        }
+        if u64::from(mark.frame) >= frames {
+            return Err(format!(
+                "mark {name:?} is on frame {}, but the sheet has {frames}",
+                mark.frame
+            ));
+        }
+        let edges_ok = match mark.shape {
+            MarkShape::Rect { at, size } => {
+                if size.contains(&0) {
+                    return Err(format!(
+                        "mark {name:?} on frame {} is an empty rect",
+                        mark.frame
+                    ));
+                }
+                let [x, y] = at.map(i64::from);
+                let [w, h] = size.map(i64::from);
+                within(x) && within(y) && within(x + w) && within(y + h)
+            }
+            MarkShape::Point(at) => at.iter().all(|&v| within(i64::from(v))),
+        };
+        if !edges_ok {
+            return Err(format!(
+                "mark {name:?} on frame {} reaches past {MAX_SHEET_ANCHOR} pixels",
+                mark.frame
+            ));
+        }
+        if let Some(before) = i.checked_sub(1).map(|b| &marks[b]) {
+            let order =
+                (before.frame, before.name.as_bytes()).cmp(&(mark.frame, mark.name.as_bytes()));
+            if order != std::cmp::Ordering::Less {
+                return Err(if order == std::cmp::Ordering::Equal {
+                    format!("frame {} has two marks named {name:?}", mark.frame)
+                } else {
+                    format!(
+                        "the marks are not in order of frame and name at {name:?} on \
+                         frame {}",
+                        mark.frame
+                    )
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A count used as a `u32` index.
@@ -492,8 +691,32 @@ fn check_table_parts(
 /// Directions a sheet may have.
 const DIRECTIONS: [u32; 5] = [1, 2, 4, 8, 16];
 
-/// The version [`SpriteSheetIr::encode`] writes; [`SpriteSheetIr::decode`] reads it and 1.
-const MSPR_VERSION: u16 = 2;
+/// The version [`SpriteSheetIr::encode`] writes; [`SpriteSheetIr::decode`] reads it, 2 and 1.
+const MSPR_VERSION: u16 = 3;
+
+/// A version 3 record's marks: the count bounded and checked against what is left before
+/// the `Vec` it sizes; their order and ranges are [`SpriteSheetIr::check_marks`]'s.
+fn read_marks(r: &mut Reader<'_>) -> Result<Vec<SheetMark>, FormatError> {
+    let n = r.len(MIN_MARK_BYTES)?;
+    if n > MAX_SHEET_MARKS {
+        return Err(r.err(&format!("{n} marks is more than {MAX_SHEET_MARKS}")));
+    }
+    let mut marks = Vec::with_capacity(n);
+    for _ in 0..n {
+        let frame = r.u32()?;
+        let name = r.str()?;
+        let shape = match r.u8()? {
+            0 => MarkShape::Rect {
+                at: [r.u32()? as i32, r.u32()? as i32],
+                size: [r.u32()?, r.u32()?],
+            },
+            1 => MarkShape::Point([r.u32()? as i32, r.u32()? as i32]),
+            _ => return Err(r.err("bad mark shape")),
+        };
+        marks.push(SheetMark { frame, name, shape });
+    }
+    Ok(marks)
+}
 
 /// A packed table: every count is checked against what is left and against its bound before
 /// the `Vec` it sizes; indices are not checked against the frames here (the renderer does).
@@ -696,6 +919,36 @@ mod tests {
                 anchor: [-1, 2],
             },
             clips: vec![idle()],
+            marks: Vec::new(),
+        }
+    }
+
+    fn rect(frame: u32, name: &str, at: [i32; 2], size: [u32; 2]) -> SheetMark {
+        SheetMark {
+            frame,
+            name: name.into(),
+            shape: MarkShape::Rect { at, size },
+        }
+    }
+
+    fn point(frame: u32, name: &str, at: [i32; 2]) -> SheetMark {
+        SheetMark {
+            frame,
+            name: name.into(),
+            shape: MarkShape::Point(at),
+        }
+    }
+
+    /// The table sheet with a hurt box on both frames, a hit box and a muzzle point on frame 1.
+    fn marked() -> SpriteSheetIr {
+        SpriteSheetIr {
+            marks: vec![
+                rect(0, "hurt", [-2, -8], [4, 8]),
+                rect(1, "hit", [1, -6], [5, 2]),
+                rect(1, "hurt", [-2, -7], [4, 7]),
+                point(1, "muzzle", [6, -5]),
+            ],
+            ..table()
         }
     }
 
@@ -715,9 +968,9 @@ mod tests {
 
     #[test]
     fn sheet_records_round_trip_and_hostile_bytes_error() {
-        for sheet in [grid(), table()] {
+        for sheet in [grid(), table(), marked()] {
             let bytes = sheet.encode();
-            assert_eq!(&bytes[..6], b"MSPR\x02\x00");
+            assert_eq!(&bytes[..6], b"MSPR\x03\x00");
             assert_eq!(SpriteSheetIr::decode(&bytes).unwrap(), sheet);
             for cut in 0..bytes.len() {
                 assert!(SpriteSheetIr::decode(&bytes[..cut]).is_err());
@@ -862,5 +1115,161 @@ mod tests {
         long.clips[0].durations_ms = vec![1, 1, 1];
         let err = long.check().unwrap_err().to_string();
         assert!(err.contains("3 frames but the grid has 2 columns"), "{err}");
+    }
+
+    /// A version 2 record: [`SpriteSheetIr::encode`]'s bytes before the marks.
+    fn version_2(sheet: &SpriteSheetIr) -> Vec<u8> {
+        let mut v3 = SpriteSheetIr {
+            marks: Vec::new(),
+            ..sheet.clone()
+        }
+        .encode();
+        // The empty marks list is the four bytes before the RGBA blob's length and bytes.
+        let blob = 4 + sheet.rgba.len();
+        let at = v3.len() - blob - 4;
+        assert_eq!(&v3[at..at + 4], &[0; 4]);
+        v3.drain(at..at + 4);
+        v3[4..6].copy_from_slice(&2u16.to_le_bytes());
+        v3
+    }
+
+    #[test]
+    fn a_version_2_record_decodes_with_no_marks() {
+        for sheet in [grid(), table()] {
+            assert_eq!(SpriteSheetIr::decode(&version_2(&sheet)).unwrap(), sheet);
+        }
+    }
+
+    #[test]
+    fn marks_are_found_through_a_playing_clip() {
+        let sheet = marked();
+        // Facing 0 the idle clip plays frames 0 then 1 (100 ms each); facing 1, frame 1 twice.
+        assert_eq!(sheet.frame_index(0, 0, 1), Some(1));
+        assert_eq!(sheet.frame_index(0, 2, 0), None, "past the directions");
+        assert_eq!(sheet.frame_index(0, 0, 2), None, "past the clip");
+        assert_eq!(sheet.frame_index(1, 0, 0), None, "past the clips");
+        let names =
+            |marks: &[SheetMark]| -> Vec<String> { marks.iter().map(|m| m.name.clone()).collect() };
+        assert_eq!(names(sheet.marks_at(0, 0, 50)), ["hurt"]);
+        assert_eq!(names(sheet.marks_at(0, 0, 150)), ["hit", "hurt", "muzzle"]);
+        assert_eq!(names(sheet.marks_at(0, 1, 50)), ["hit", "hurt", "muzzle"]);
+        assert!(sheet.marks_at(3, 0, 0).is_empty());
+        assert_eq!(
+            sheet.mark(1, "muzzle").map(|m| m.shape),
+            Some(MarkShape::Point([6, -5]))
+        );
+        assert_eq!(sheet.mark(0, "muzzle"), None);
+        assert_eq!(
+            sheet.mark(1, "hurt"),
+            Some(&rect(1, "hurt", [-2, -7], [4, 7]))
+        );
+    }
+
+    #[test]
+    fn a_grid_sheets_marks_are_on_its_cells() {
+        // Two clips facing two ways, three columns: clip 1 facing 1 is row 3, cells 9 to 11.
+        let mut sheet = SpriteSheetIr {
+            rgba: vec![0; 3 * 4 * 4],
+            texture_size: [3, 4],
+            directions: 2,
+            clips: vec![idle(), idle()],
+            marks: vec![point(10, "muzzle", [0, -1]), point(11, "muzzle", [1, -1])],
+            ..grid()
+        };
+        assert_eq!(sheet.frame_index(1, 1, 1), Some(10));
+        assert_eq!(
+            sheet.marks_at(1, 1, 150)[0].shape,
+            MarkShape::Point([0, -1])
+        );
+        assert!(sheet.marks_at(1, 0, 150).is_empty());
+        assert_eq!(SpriteSheetIr::decode(&sheet.encode()).unwrap(), sheet);
+        // Cell 12 is past the two clips' four rows of three.
+        sheet.marks.push(point(12, "muzzle", [0, 0]));
+        let err = sheet.check().unwrap_err().to_string();
+        assert!(err.contains("on frame 12, but the sheet has 12"), "{err}");
+    }
+
+    #[test]
+    fn marks_out_of_order_twice_or_out_of_range_are_refused() {
+        let refused = |marks: Vec<SheetMark>| -> String {
+            let sheet = SpriteSheetIr { marks, ..table() };
+            let err = sheet.check().unwrap_err().to_string();
+            let decoded = SpriteSheetIr::decode(&sheet.encode())
+                .unwrap_err()
+                .to_string();
+            assert_eq!(err, decoded, "decode checks too");
+            err
+        };
+        let err = refused(vec![point(1, "a", [0, 0]), point(0, "b", [0, 0])]);
+        assert!(err.contains("not in order of frame and name"), "{err}");
+        let err = refused(vec![point(0, "b", [0, 0]), point(0, "a", [0, 0])]);
+        assert!(err.contains("not in order"), "{err}");
+        let err = refused(vec![point(0, "a", [0, 0]), rect(0, "a", [0, 0], [1, 1])]);
+        assert!(err.contains("frame 0 has two marks named \"a\""), "{err}");
+        let err = refused(vec![point(2, "a", [0, 0])]);
+        assert!(err.contains("on frame 2, but the sheet has 2"), "{err}");
+        let err = refused(vec![point(0, "", [0, 0])]);
+        assert!(err.contains("not 1 to 64 bytes"), "{err}");
+        let err = refused(vec![point(0, &"x".repeat(65), [0, 0])]);
+        assert!(err.contains("not 1 to 64 bytes"), "{err}");
+        let err = refused(vec![rect(0, "a", [0, 0], [0, 3])]);
+        assert!(err.contains("empty rect"), "{err}");
+        // An edge past the bound, though its corner is inside.
+        let err = refused(vec![rect(0, "a", [MAX_SHEET_ANCHOR - 1, 0], [2, 1])]);
+        assert!(err.contains("reaches past 16777216 pixels"), "{err}");
+        let err = refused(vec![point(0, "a", [0, i32::MIN])]);
+        assert!(err.contains("reaches past"), "{err}");
+        // At the bound is inside.
+        let sheet = SpriteSheetIr {
+            marks: vec![rect(
+                0,
+                "a",
+                [-MAX_SHEET_ANCHOR, 0],
+                [2 * MAX_SHEET_ANCHOR as u32, 1],
+            )],
+            ..table()
+        };
+        assert_eq!(sheet.check(), Ok(()));
+    }
+
+    #[test]
+    fn hostile_marks_are_refused_before_allocating() {
+        // The marks count is the four bytes after the clips; a count past the bound, with the
+        // bytes to back it, and one the bytes cannot hold.
+        let sheet = table();
+        let base = sheet.encode();
+        let at = base.len() - (4 + sheet.rgba.len()) - 4;
+        let with_count = |count: u32, pad: usize| {
+            let mut bytes = base[..at].to_vec();
+            bytes.extend_from_slice(&count.to_le_bytes());
+            bytes.resize(bytes.len() + pad, 0);
+            bytes.extend_from_slice(&base[at + 4..]);
+            bytes
+        };
+        let many = with_count(
+            (MAX_SHEET_MARKS + 1) as u32,
+            (MAX_SHEET_MARKS + 1) * MIN_MARK_BYTES,
+        );
+        let err = SpriteSheetIr::decode(&many).unwrap_err().to_string();
+        assert!(err.contains("marks is more than 131072"), "{err}");
+        let err = SpriteSheetIr::decode(&with_count(u32::MAX, 0))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("length past the end"), "{err}");
+        // An unknown shape.
+        let mut bytes = marked().encode();
+        let shape = bytes
+            .windows(6)
+            .position(|w| w == b"\x04\0\0\0hu")
+            .expect("the first mark's name")
+            + 8;
+        bytes[shape] = 9;
+        let err = SpriteSheetIr::decode(&bytes).unwrap_err().to_string();
+        assert!(err.contains("bad mark shape"), "{err}");
+        // Every cut of a marked record errors.
+        let bytes = marked().encode();
+        for cut in 0..bytes.len() {
+            assert!(SpriteSheetIr::decode(&bytes[..cut]).is_err());
+        }
     }
 }

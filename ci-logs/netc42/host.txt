@@ -1,0 +1,4 @@
+host: Intel(R) Xeon(R) Processor @ 2.30GHz; 4 cores; cloud container (shared, another gate running beside the soaks)
+engine commit: 871da1827097 (NETC-42 branch; the docs commit after it changes no code). Command, one mode at a time:
+EUC_NETC42_MODE=<newest|led|out|statics> EUC_NETC42_SECONDS=600 EUC_NETC42_SEED=1 cargo test --release -p euc_verify_bots --test netc42_soaks -- --ignored --nocapture
+newest is main's behaviour (the proxy at its newest server pose) on this build.
