@@ -32,6 +32,7 @@ pub mod fixture;
 pub mod hitreg;
 pub mod net_soak;
 pub mod net_soak_udp;
+pub mod netc42;
 mod run;
 mod scripted;
 mod session;
