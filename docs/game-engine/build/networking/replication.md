@@ -3514,7 +3514,7 @@ is not `recovered`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REPL-10 | review |
+| P4 | M | REPL-10 | done |
 
 **Goal.** When one send's enters exceed a stated byte threshold (a teleport into a dense area),
 they go through REPL-10's catch-up path instead of `Spawn`s on `events` in debt. The P4
@@ -3570,6 +3570,8 @@ The replay golden and fuzz seeds were re-blessed for the version byte alone.
 **For a person.** Networking code, so a person reviews it. Points to check: the new round's
 gate (every batch of the last acked), the held enters, wire version 7 (REPL-18 moves to 8),
 and whether the first walk should stay unpaced.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 1: built in #1097. `MASS_ENTER_SHARE` as ruled (`reviews/p4-architect-questions-2026-12-15-ruling.md`); `tests/mass_enter.rs` passes; the review points (the round gate, held enters, wire version 7) confirmed by delegated review; the join's first walk stays unpaced. Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.
 
 ### REPL-34 Cargo-fuzz targets for the RPC and batch decoders
 

@@ -771,7 +771,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | UI-18 | review |
+| P4 | M | UI-18 | done |
 
 **Goal.** Every glyph of the engine font's printable ASCII set has a distance field, and
 `bench_msdf` comes in under the module's 150 µs hard limit a glyph, on the way to its 60 µs
@@ -946,6 +946,8 @@ Still open:
 - Not accepted (delegated, Decision Maker, 2026-11-29), reviews/done-sweep/batch33-ruling.md Q1: the Done when stands; UI-19 is reopened until `bench_msdf` is under 150 µs a glyph here (2,064,727 instructions a glyph at f176a02d, `extra-b33.log` L1032; about 1.2 M needed). Person check: accept `bench_msdf` over its 150 µs hard limit for now (about 220 µs a glyph
   here, 1.98 M instructions), with the work on jobs since UI-18, or hold UI-19 open until it
   meets the limit.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 5: built in #1099. UI-18 is `done`; the 150 µs clause is UI-27's (delegated ruling, 2026-12-17); `K` and `N` bytes approved (batch33 P11); the release `bench_msdf` and `xtask instr` pass at `40dede62e` (`ci-logs/dm/sweep9-ui19-40dede62.log`). Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.
 
 ### UI-20 Distance fields have no holes where contours meet
 

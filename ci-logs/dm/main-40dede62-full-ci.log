@@ -1,0 +1,371 @@
+# Full xtask ci at origin/main 40dede62e79a (condensed: step lines, failures, summary)
+# Run on a 4-core cloud container, CARGO_PROFILE_*_DEBUG=0, with --resume after container restarts.
+# The full log is 9.5 MB; this keeps every '==' step line, every 'test result' line's tally, and each failure in full.
+
+12:ci: a Vulkan driver is installed (/usr/share/vulkan/icd.d/asahi_icd.json), so GPU tests must find an adapter: EUC_REQUIRE_GPU=1
+13:ci: the Khronos validation layer 1.3.275 is installed (/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json, library libVkLayer_khronos_validation.so, a bare name the system library search resolves); validation layer 1.3.275 < 1.4.304, so tests run one at a time (RUST_TEST_THREADS=1) with it on; install a layer at 1.4.304 or later (CONTRIBUTING.md) to run them in parallel
+14:ci: debug: CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+15:== lockfile
+17:== format
+18:== clippy
+170:== clippy 2d client
+234:== clippy 2d client wasm32
+279:== clippy browser net client wasm32
+319:== clippy 3d net client wasm32
+362:== clippy client gameplay-vfx
+394:== clippy no opus
+407:== clippy online dev auth
+423:== clippy telemetry net
+439:== clippy telemetry debuginfo
+445:== clippy ui materials
+467:== clippy ui mono-font
+480:== clippy 2d client mono-font
+485:== clippy iso png
+491:== clippy gameplay world saves
+527:== build the session child
+605:== test
+713:=== RESTART Sat Dec 19 01:41:33 UTC 2026
+724:ci: a Vulkan driver is installed (/usr/share/vulkan/icd.d/asahi_icd.json), so GPU tests must find an adapter: EUC_REQUIRE_GPU=1
+725:ci: the Khronos validation layer 1.3.275 is installed (/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json, library libVkLayer_khronos_validation.so, a bare name the system library search resolves); validation layer 1.3.275 < 1.4.304, so tests run one at a time (RUST_TEST_THREADS=1) with it on; install a layer at 1.4.304 or later (CONTRIBUTING.md) to run them in parallel
+726:ci: debug: CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+727:== lockfile (passed at this stamp, log target/ci/logs/1797639660/00-lockfile.log)
+728:== format (passed at this stamp, log target/ci/logs/1797639660/01-format.log)
+729:== clippy (passed at this stamp, log target/ci/logs/1797639660/02-clippy.log)
+730:== clippy 2d client (passed at this stamp, log target/ci/logs/1797639660/03-clippy-2d-client.log)
+731:== clippy 2d client wasm32 (passed at this stamp, log target/ci/logs/1797639660/04-clippy-2d-client-wasm32.log)
+732:== clippy browser net client wasm32 (passed at this stamp, log target/ci/logs/1797639660/05-clippy-browser-net-client-wasm32.log)
+733:== clippy 3d net client wasm32 (passed at this stamp, log target/ci/logs/1797639660/06-clippy-3d-net-client-wasm32.log)
+734:== clippy client gameplay-vfx (passed at this stamp, log target/ci/logs/1797639660/07-clippy-client-gameplay-vfx.log)
+735:== clippy no opus (passed at this stamp, log target/ci/logs/1797639660/08-clippy-no-opus.log)
+736:== clippy online dev auth (passed at this stamp, log target/ci/logs/1797639660/09-clippy-online-dev-auth.log)
+737:== clippy telemetry net (passed at this stamp, log target/ci/logs/1797639660/10-clippy-telemetry-net.log)
+738:== clippy telemetry debuginfo (passed at this stamp, log target/ci/logs/1797639660/11-clippy-telemetry-debuginfo.log)
+739:== clippy ui materials (passed at this stamp, log target/ci/logs/1797639660/12-clippy-ui-materials.log)
+740:== clippy ui mono-font (passed at this stamp, log target/ci/logs/1797639660/13-clippy-ui-mono-font.log)
+741:== clippy 2d client mono-font (passed at this stamp, log target/ci/logs/1797639660/14-clippy-2d-client-mono-font.log)
+742:== clippy iso png (passed at this stamp, log target/ci/logs/1797639660/15-clippy-iso-png.log)
+743:== clippy gameplay world saves (passed at this stamp, log target/ci/logs/1797639660/16-clippy-gameplay-world-saves.log)
+744:== build the session child (passed at this stamp, log target/ci/logs/1797639660/17-build-the-session-child.log)
+745:== test
+816:=== RESTART Sat Dec 19 02:32:35 UTC 2026
+827:ci: a Vulkan driver is installed (/usr/share/vulkan/icd.d/asahi_icd.json), so GPU tests must find an adapter: EUC_REQUIRE_GPU=1
+828:ci: the Khronos validation layer 1.3.275 is installed (/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json, library libVkLayer_khronos_validation.so, a bare name the system library search resolves); validation layer 1.3.275 < 1.4.304, so tests run one at a time (RUST_TEST_THREADS=1) with it on; install a layer at 1.4.304 or later (CONTRIBUTING.md) to run them in parallel
+829:ci: debug: CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+830:== lockfile (passed at this stamp, log target/ci/logs/1797639660/00-lockfile.log)
+831:== format (passed at this stamp, log target/ci/logs/1797639660/01-format.log)
+832:== clippy (passed at this stamp, log target/ci/logs/1797639660/02-clippy.log)
+833:== clippy 2d client (passed at this stamp, log target/ci/logs/1797639660/03-clippy-2d-client.log)
+834:== clippy 2d client wasm32 (passed at this stamp, log target/ci/logs/1797639660/04-clippy-2d-client-wasm32.log)
+835:== clippy browser net client wasm32 (passed at this stamp, log target/ci/logs/1797639660/05-clippy-browser-net-client-wasm32.log)
+836:== clippy 3d net client wasm32 (passed at this stamp, log target/ci/logs/1797639660/06-clippy-3d-net-client-wasm32.log)
+837:== clippy client gameplay-vfx (passed at this stamp, log target/ci/logs/1797639660/07-clippy-client-gameplay-vfx.log)
+838:== clippy no opus (passed at this stamp, log target/ci/logs/1797639660/08-clippy-no-opus.log)
+839:== clippy online dev auth (passed at this stamp, log target/ci/logs/1797639660/09-clippy-online-dev-auth.log)
+840:== clippy telemetry net (passed at this stamp, log target/ci/logs/1797639660/10-clippy-telemetry-net.log)
+841:== clippy telemetry debuginfo (passed at this stamp, log target/ci/logs/1797639660/11-clippy-telemetry-debuginfo.log)
+842:== clippy ui materials (passed at this stamp, log target/ci/logs/1797639660/12-clippy-ui-materials.log)
+843:== clippy ui mono-font (passed at this stamp, log target/ci/logs/1797639660/13-clippy-ui-mono-font.log)
+844:== clippy 2d client mono-font (passed at this stamp, log target/ci/logs/1797639660/14-clippy-2d-client-mono-font.log)
+845:== clippy iso png (passed at this stamp, log target/ci/logs/1797639660/15-clippy-iso-png.log)
+846:== clippy gameplay world saves (passed at this stamp, log target/ci/logs/1797639660/16-clippy-gameplay-world-saves.log)
+847:== build the session child (passed at this stamp, log target/ci/logs/1797639660/17-build-the-session-child.log)
+848:== test
+985:test resources::tests::a_disk_store_writes_files_and_removes_its_directory ... ok
+986:test resources::tests::a_live_store_survives_another_servers_sweep ... ok
+987:test resources::tests::same_bytes_same_uri_and_ranges_reassemble ... ok
+988:test resources::tests::the_cap_drops_the_least_recently_used ... ok
+989:test resources::tests::two_kinds_with_one_hash_keep_their_own_files ... ok
+1725:test sources::tests::days_and_vendors ... ok
+1915:test cook_tests::lossy_or_wide_data_sources_are_refused ... ok
+2082:test texture::tests::hdr_sources_bc6h_cannot_hold_stay_rgba16f ... ok
+2616:test ci::tests::cargo_deny_below_0_20_counts_as_missing ... ok
+4921:test resources_can_be_taken_out ... ok
+5004:test value_changed_and_resources_by_name ... ok
+5124:test two_modules_settings_resources ... ok
+5148:test resources_and_events_the_set_lists_come_back ... ok
+5220:test mcp::tests::live_task_resources_answer_to_the_grants ... ok
+5242:test resources::tests::a_negative_offset_is_refused ... ok
+5243:test resources::tests::a_page_cut_inside_a_character_still_advances ... ok
+5244:test resources::tests::an_offset_past_u32_is_taken ... ok
+8081:test new_game::tests::starter_sources_are_checked_without_the_network ... ok
+9430:test the_cook_refuses_bad_sources ... ok
+9767:test ladders_come_from_tagged_sources_and_need_two_floors ... ok
+10549:test more_connections_than_the_limit_are_refused_across_sources ... ok
+11901:test sources_bring_agents_alive_out_of_view_and_send_them_back ... ok
+11968:test bands_follow_the_sources ... ok
+12210:test nodes_come_out_sources_first_with_ties_by_stable_id ... ok
+12356:     Running tests/sources.rs (/home/claude/tgt-p/debug/deps/sources-e3195cd139213f60)
+12491:     Running tests/sources.rs (/home/claude/tgt-p/debug/deps/sources-b60502622239b75b)
+12494:test a_bake_with_sources_is_the_same_for_any_worker_count ... ok
+12919:test resources_events_and_components_say_which_they_are ... ok
+13159:test translucency::tests::spans_merge_one_sources_equal_batches_only ... ok
+13477:test queue_records_sources_back_to_front_between_its_layers ... ok
+13749:test replay::container::tests::a_header_with_keyframe_sources_is_version_2_and_a_version_1_reader_refuses_it ... ok
+14367:test resources::tests::headless_buffer_texture_and_pipeline ... ok
+14416:test barriers::barriers_on_destroyed_resources_are_invalid_handles ... ok
+14448:test binding::rebinding_a_group_between_dispatches_switches_resources ... ok
+14454:test binding::whole_buffer_resources_have_no_range ... ok
+14531:test device::resources_can_be_created_from_many_threads ... ok
+14598:test lifetime::gpu_resources_build_raster_pipelines ... ok
+14599:test lifetime::gpu_resources_open_headless ... ok
+14600:test lifetime::gpu_resources_wrap_the_basics ... ok
+14611:test memory::aliased_resources_live_at_once_are_reported ... ok
+14615:test memory::placed_resources_count_in_the_report_and_free_their_heap ... ok
+14616:test memory::placed_resources_must_be_aligned_and_inside_their_heap ... ok
+14643:test pipelines::the_library_dedupes_sources ... ok
+14736:test readback::reads_of_destroyed_resources_are_invalid_handles ... ok
+14900:test destroyed_resources_free_after_the_gpu_finishes ... ok
+14905:test labelled_bytes_sum_live_resources_by_label_prefix ... ok
+15002:test resources::tests::a_collect_frees_only_serials_that_completed ... ok
+15003:test resources::tests::destroyed_memory_is_reused_only_after_its_serial_completes ... ok
+15068:test memory::aliased_resources_live_at_once_are_reported ... ok
+15072:test memory::placed_resources_count_in_the_report_and_free_their_heap ... ok
+15073:test memory::placed_resources_must_be_aligned_and_inside_their_heap ... ok
+15141:test small_resources_share_blocks_and_one_empty_block_is_kept ... ok
+15961:test far::tests::far_sources_built_a_tile_at_a_time_match_the_point_by_point_reference ... ok
+15998:test tests::new_refuses_bad_sources ... ok
+16084:test random_strokes_then_undo_give_the_sources_back_bit_for_bit ... ok
+16085:test redo_gives_the_same_sources_as_the_first_apply ... ok
+16202:test a_document_saves_and_opens_to_the_same_sources_and_cooks ... ok
+16698:test endpoint::tests::ipv6_sources_in_one_64_share_a_bucket ... ok
+16699:test endpoint::tests::ipv6_sources_in_two_64s_are_limited_apart ... ok
+16753:test server_io::tests::a_source_past_its_budget_is_dropped_and_sources_are_apart ... ok
+16754:test server_io::tests::a_sources_slots_come_from_a_keyed_hash ... ok
+16930:test a_trusted_sources_unframed_datagram_is_malformed ... ok
+17438:ci: test failed
+17439:GATE_EXIT 1
+17440:=== RERUN after flake in euc_verify the_checker_runs_a_parallel_world_on_threads Sat Dec 19 05:49:37 UTC 2026
+17451:ci: a Vulkan driver is installed (/usr/share/vulkan/icd.d/asahi_icd.json), so GPU tests must find an adapter: EUC_REQUIRE_GPU=1
+17452:ci: the Khronos validation layer 1.3.275 is installed (/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json, library libVkLayer_khronos_validation.so, a bare name the system library search resolves); validation layer 1.3.275 < 1.4.304, so tests run one at a time (RUST_TEST_THREADS=1) with it on; install a layer at 1.4.304 or later (CONTRIBUTING.md) to run them in parallel
+17453:ci: debug: CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+17454:== lockfile (passed at this stamp, log target/ci/logs/1797639660/00-lockfile.log)
+17455:== format (passed at this stamp, log target/ci/logs/1797639660/01-format.log)
+17456:== clippy (passed at this stamp, log target/ci/logs/1797639660/02-clippy.log)
+17457:== clippy 2d client (passed at this stamp, log target/ci/logs/1797639660/03-clippy-2d-client.log)
+17458:== clippy 2d client wasm32 (passed at this stamp, log target/ci/logs/1797639660/04-clippy-2d-client-wasm32.log)
+17459:== clippy browser net client wasm32 (passed at this stamp, log target/ci/logs/1797639660/05-clippy-browser-net-client-wasm32.log)
+17460:== clippy 3d net client wasm32 (passed at this stamp, log target/ci/logs/1797639660/06-clippy-3d-net-client-wasm32.log)
+17461:== clippy client gameplay-vfx (passed at this stamp, log target/ci/logs/1797639660/07-clippy-client-gameplay-vfx.log)
+17462:== clippy no opus (passed at this stamp, log target/ci/logs/1797639660/08-clippy-no-opus.log)
+17463:== clippy online dev auth (passed at this stamp, log target/ci/logs/1797639660/09-clippy-online-dev-auth.log)
+17464:== clippy telemetry net (passed at this stamp, log target/ci/logs/1797639660/10-clippy-telemetry-net.log)
+17465:== clippy telemetry debuginfo (passed at this stamp, log target/ci/logs/1797639660/11-clippy-telemetry-debuginfo.log)
+17466:== clippy ui materials (passed at this stamp, log target/ci/logs/1797639660/12-clippy-ui-materials.log)
+17467:== clippy ui mono-font (passed at this stamp, log target/ci/logs/1797639660/13-clippy-ui-mono-font.log)
+17468:== clippy 2d client mono-font (passed at this stamp, log target/ci/logs/1797639660/14-clippy-2d-client-mono-font.log)
+17469:== clippy iso png (passed at this stamp, log target/ci/logs/1797639660/15-clippy-iso-png.log)
+17470:== clippy gameplay world saves (passed at this stamp, log target/ci/logs/1797639660/16-clippy-gameplay-world-saves.log)
+17471:== build the session child (passed at this stamp, log target/ci/logs/1797639660/17-build-the-session-child.log)
+17472:== test
+17572:test resources::tests::a_disk_store_writes_files_and_removes_its_directory ... ok
+17573:test resources::tests::a_live_store_survives_another_servers_sweep ... ok
+17574:test resources::tests::same_bytes_same_uri_and_ranges_reassemble ... ok
+17575:test resources::tests::the_cap_drops_the_least_recently_used ... ok
+17576:test resources::tests::two_kinds_with_one_hash_keep_their_own_files ... ok
+18312:test sources::tests::days_and_vendors ... ok
+18502:test cook_tests::lossy_or_wide_data_sources_are_refused ... ok
+18669:test texture::tests::hdr_sources_bc6h_cannot_hold_stay_rgba16f ... ok
+19203:test ci::tests::cargo_deny_below_0_20_counts_as_missing ... ok
+21508:test resources_can_be_taken_out ... ok
+21591:test value_changed_and_resources_by_name ... ok
+21711:test two_modules_settings_resources ... ok
+21735:test resources_and_events_the_set_lists_come_back ... ok
+21807:test mcp::tests::live_task_resources_answer_to_the_grants ... ok
+21829:test resources::tests::a_negative_offset_is_refused ... ok
+21830:test resources::tests::a_page_cut_inside_a_character_still_advances ... ok
+21831:test resources::tests::an_offset_past_u32_is_taken ... ok
+24668:test new_game::tests::starter_sources_are_checked_without_the_network ... ok
+26017:test the_cook_refuses_bad_sources ... ok
+26354:test ladders_come_from_tagged_sources_and_need_two_floors ... ok
+27136:test more_connections_than_the_limit_are_refused_across_sources ... ok
+28488:test sources_bring_agents_alive_out_of_view_and_send_them_back ... ok
+28555:test bands_follow_the_sources ... ok
+28797:test nodes_come_out_sources_first_with_ties_by_stable_id ... ok
+28943:     Running tests/sources.rs (/home/claude/tgt-p/debug/deps/sources-e3195cd139213f60)
+29078:     Running tests/sources.rs (/home/claude/tgt-p/debug/deps/sources-b60502622239b75b)
+29081:test a_bake_with_sources_is_the_same_for_any_worker_count ... ok
+29506:test resources_events_and_components_say_which_they_are ... ok
+29746:test translucency::tests::spans_merge_one_sources_equal_batches_only ... ok
+30064:test queue_records_sources_back_to_front_between_its_layers ... ok
+30336:test replay::container::tests::a_header_with_keyframe_sources_is_version_2_and_a_version_1_reader_refuses_it ... ok
+30954:test resources::tests::headless_buffer_texture_and_pipeline ... ok
+31003:test barriers::barriers_on_destroyed_resources_are_invalid_handles ... ok
+31035:test binding::rebinding_a_group_between_dispatches_switches_resources ... ok
+31041:test binding::whole_buffer_resources_have_no_range ... ok
+31118:test device::resources_can_be_created_from_many_threads ... ok
+31185:test lifetime::gpu_resources_build_raster_pipelines ... ok
+31186:test lifetime::gpu_resources_open_headless ... ok
+31187:test lifetime::gpu_resources_wrap_the_basics ... ok
+31198:test memory::aliased_resources_live_at_once_are_reported ... ok
+31202:test memory::placed_resources_count_in_the_report_and_free_their_heap ... ok
+31203:test memory::placed_resources_must_be_aligned_and_inside_their_heap ... ok
+31230:test pipelines::the_library_dedupes_sources ... ok
+31323:test readback::reads_of_destroyed_resources_are_invalid_handles ... ok
+31487:test destroyed_resources_free_after_the_gpu_finishes ... ok
+31492:test labelled_bytes_sum_live_resources_by_label_prefix ... ok
+31589:test resources::tests::a_collect_frees_only_serials_that_completed ... ok
+31590:test resources::tests::destroyed_memory_is_reused_only_after_its_serial_completes ... ok
+31655:test memory::aliased_resources_live_at_once_are_reported ... ok
+31659:test memory::placed_resources_count_in_the_report_and_free_their_heap ... ok
+31660:test memory::placed_resources_must_be_aligned_and_inside_their_heap ... ok
+31728:test small_resources_share_blocks_and_one_empty_block_is_kept ... ok
+32548:test far::tests::far_sources_built_a_tile_at_a_time_match_the_point_by_point_reference ... ok
+32585:test tests::new_refuses_bad_sources ... ok
+32671:test random_strokes_then_undo_give_the_sources_back_bit_for_bit ... ok
+32672:test redo_gives_the_same_sources_as_the_first_apply ... ok
+32789:test a_document_saves_and_opens_to_the_same_sources_and_cooks ... ok
+33285:test endpoint::tests::ipv6_sources_in_one_64_share_a_bucket ... ok
+33286:test endpoint::tests::ipv6_sources_in_two_64s_are_limited_apart ... ok
+33340:test server_io::tests::a_source_past_its_budget_is_dropped_and_sources_are_apart ... ok
+33341:test server_io::tests::a_sources_slots_come_from_a_keyed_hash ... ok
+33517:test a_trusted_sources_unframed_datagram_is_malformed ... ok
+36400:test an_air_sources_spread_is_the_det_sin_formula_to_the_bit ... ok
+36460:test no_sources_and_bad_sources_want_nothing ... ok
+36477:test the_same_sources_and_levels_give_the_same_loads_and_evictions ... ok
+36612:test bad_sources_and_settings_are_refused_with_the_object_named ... ok
+36617:test sources_are_turned_scaled_and_mirrored_into_place ... ok
+36618:test the_proxies_do_not_depend_on_the_order_of_the_sources ... ok
+36646:test impostors_do_not_depend_on_the_order_of_the_sources ... ok
+38267:== foliage forest_dense gate
+38513:== test with debug info
+38514:debug-test: euc_package, euc_diagnostics, euc_platform, euc_telemetry, euc_anticheat_integrity with the profiles' debug setting, in /home/claude/tgt-p/ci-debug (deleted afterwards)
+39287:debug-test: the debug-info tests failed
+39288:ci: test with debug info failed
+39289:GATE_EXIT 1
+39290:=== RESUME after disk full at debug-info step Sat Dec 19 10:23:15 UTC 2026
+39301:ci: a Vulkan driver is installed (/usr/share/vulkan/icd.d/asahi_icd.json), so GPU tests must find an adapter: EUC_REQUIRE_GPU=1
+39302:ci: the Khronos validation layer 1.3.275 is installed (/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json, library libVkLayer_khronos_validation.so, a bare name the system library search resolves); validation layer 1.3.275 < 1.4.304, so tests run one at a time (RUST_TEST_THREADS=1) with it on; install a layer at 1.4.304 or later (CONTRIBUTING.md) to run them in parallel
+39303:ci: debug: CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+39304:== lockfile (passed at this stamp, log target/ci/logs/1797639660/00-lockfile.log)
+39305:== format (passed at this stamp, log target/ci/logs/1797639660/01-format.log)
+39306:== clippy (passed at this stamp, log target/ci/logs/1797639660/02-clippy.log)
+39307:== clippy 2d client (passed at this stamp, log target/ci/logs/1797639660/03-clippy-2d-client.log)
+39308:== clippy 2d client wasm32 (passed at this stamp, log target/ci/logs/1797639660/04-clippy-2d-client-wasm32.log)
+39309:== clippy browser net client wasm32 (passed at this stamp, log target/ci/logs/1797639660/05-clippy-browser-net-client-wasm32.log)
+39310:== clippy 3d net client wasm32 (passed at this stamp, log target/ci/logs/1797639660/06-clippy-3d-net-client-wasm32.log)
+39311:== clippy client gameplay-vfx (passed at this stamp, log target/ci/logs/1797639660/07-clippy-client-gameplay-vfx.log)
+39312:== clippy no opus (passed at this stamp, log target/ci/logs/1797639660/08-clippy-no-opus.log)
+39313:== clippy online dev auth (passed at this stamp, log target/ci/logs/1797639660/09-clippy-online-dev-auth.log)
+39314:== clippy telemetry net (passed at this stamp, log target/ci/logs/1797639660/10-clippy-telemetry-net.log)
+39315:== clippy telemetry debuginfo (passed at this stamp, log target/ci/logs/1797639660/11-clippy-telemetry-debuginfo.log)
+39316:== clippy ui materials (passed at this stamp, log target/ci/logs/1797639660/12-clippy-ui-materials.log)
+39317:== clippy ui mono-font (passed at this stamp, log target/ci/logs/1797639660/13-clippy-ui-mono-font.log)
+39318:== clippy 2d client mono-font (passed at this stamp, log target/ci/logs/1797639660/14-clippy-2d-client-mono-font.log)
+39319:== clippy iso png (passed at this stamp, log target/ci/logs/1797639660/15-clippy-iso-png.log)
+39320:== clippy gameplay world saves (passed at this stamp, log target/ci/logs/1797639660/16-clippy-gameplay-world-saves.log)
+39321:== build the session child (passed at this stamp, log target/ci/logs/1797639660/17-build-the-session-child.log)
+39322:== test (passed at this stamp, log target/ci/logs/1797659397/18-test.log)
+39323:== foliage forest_dense gate (passed at this stamp, log target/ci/logs/1797659397/19-foliage-forest-dense-gate.log)
+39324:== test with debug info
+39325:debug-test: euc_package, euc_diagnostics, euc_platform, euc_telemetry, euc_anticheat_integrity with the profiles' debug setting, in /home/claude/tgt-p/ci-debug (deleted afterwards)
+40475:debug-test ok, and /home/claude/tgt-p/ci-debug is removed
+40476:== clippy memory without leak sampling
+40478:== test transport without tools
+40552:test endpoint::tests::ipv6_sources_in_one_64_share_a_bucket ... ok
+40553:test endpoint::tests::ipv6_sources_in_two_64s_are_limited_apart ... ok
+40607:test server_io::tests::a_source_past_its_budget_is_dropped_and_sources_are_apart ... ok
+40608:test server_io::tests::a_sources_slots_come_from_a_keyed_hash ... ok
+40784:test a_trusted_sources_unframed_datagram_is_malformed ... ok
+40883:== test 2d client
+40984:== test client gameplay-vfx
+41029:== test no mesh cook
+41090:test cook_tests::lossy_or_wide_data_sources_are_refused ... ok
+41208:test texture::tests::hdr_sources_bc6h_cannot_hold_stay_rgba16f ... ok
+41262:== test no mesh cook with opus
+41302:test cook_tests::lossy_or_wide_data_sources_are_refused ... ok
+41419:test texture::tests::hdr_sources_bc6h_cannot_hold_stay_rgba16f ... ok
+41473:== test mesh cook without opus
+41557:test cook_tests::lossy_or_wide_data_sources_are_refused ... ok
+41723:test texture::tests::hdr_sources_bc6h_cannot_hold_stay_rgba16f ... ok
+41824:== test without default features
+41937:test texture::tests::hdr_sources_bc6h_cannot_hold_stay_rgba16f ... ok
+42447:test ladders_come_from_tagged_sources_and_need_two_floors ... ok
+43513:== test online dev auth
+43932:test more_connections_than_the_limit_are_refused_across_sources ... ok
+44026:== test telemetry net
+44218:== test telemetry debuginfo
+44240:== test ui materials
+44278:== test ui mono-font
+44293:== test 2d client panel sample
+44306:== test iso png
+44330:== test gameplay world saves
+44392:== test cell arenas web memory
+44565:== web storage
+44709:== determinism
+44999:== miri
+45874:== loom
+45876:== layer check
+45885:== server check
+45887:== det math check
+45889:== code pin check
+45891:== test-hooks check
+45896:== feature-gated tests check
+45901:== proto check
+45903:== settings check
+45908:== build plan check
+45910:== provenance check
+45916:== rustdoc
+46168:== fuzz clippy
+46310:== budgets check
+46319:== browser smoke
+46320:== web: web_smoke_2d (web-smoke-2d) for wasm32-unknown-unknown in release
+46469:== web: wasm-bindgen 0.2.130 --target web
+46475:== web smoke (webgpu): /home/claude/tgt-p/web-smoke/site in /usr/bin/google-chrome
+46486:== web smoke (gl): /home/claude/tgt-p/web-smoke/site in /usr/bin/google-chrome
+46497:== web smoke: a page without its package
+46498:== web smoke: a package over HTTP with start content
+46500:== web smoke: a package over HTTP with the cook's start set
+46502:== web smoke: a package over HTTP without start content
+46526:== browser net smoke
+46527:== web: web_net (web-net) for wasm32-unknown-unknown in release
+46744:== web: wasm-bindgen 0.2.130 --target web
+46745:== web net: the fixture server and the gateway
+46746:== web net: server 127.0.0.1:57811, gateway https://127.0.0.1:33589/play (sha-256 bca2eae7f0afb60ca1d3822571498149ae22a8dab593c6647de9dde5293e9449), page http://127.0.0.1:40151
+46749:== clippy browser crates wasm32
+46817:== wasm tests
+47133:== cargo deny
+114280:advisories ok, bans ok, licenses ok, sources ok
+114281:ci ok (resumed at 40dede62e79a: 20 steps passed earlier at this commit and tree, not run again; their logs: target/ci/logs/1797639660/00-lockfile.log, target/ci/logs/1797639660/01-format.log, target/ci/logs/1797639660/02-clippy.log, target/ci/logs/1797639660/03-clippy-2d-client.log, target/ci/logs/1797639660/04-clippy-2d-client-wasm32.log, target/ci/logs/1797639660/05-clippy-browser-net-cli
+114282:GATE_EXIT 0
+
+## test result tally (all runs in this log)
+ok lines: 2078
+FAILED: test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s
+FAILED: test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+## Failure 1 (run 1, test step): a timing flake; passed 150 of 150 isolated reruns (100 idle, 50 under 4 busy loops) and on the rerun of the test step
+
+     Running tests/determinism.rs (/home/claude/tgt-p/debug/deps/determinism-5121fd09b9c4deee)
+
+running 7 tests
+test a_divergence_names_its_tick_component_entity_and_system ... ok
+test a_packed_wave_order_holds_on_the_checkers_shuffled_jobs ... ok
+test a_start_order_dependence_fails_only_on_the_checkers_jobs ... ok
+test from_build_leaves_the_world_as_built ... ok
+test the_checker_runs_a_parallel_world_on_threads ... FAILED
+test the_seeded_fixture_world_holds_over_the_smoke_ticks ... ok
+test two_spawning_systems_hold_across_worker_counts ... ok
+
+failures:
+
+---- the_checker_runs_a_parallel_world_on_threads stdout ----
+
+thread 'the_checker_runs_a_parallel_world_on_threads' (32149) panicked at crates/ai-tooling/euc_verify/tests/determinism.rs:495:5:
+the 4-worker run ran every system on the checker's thread
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    the_checker_runs_a_parallel_world_on_threads
+
+## Failure 2: the debug-info step ran out of disk (No space left on device building SDL3); 41 GB of test binaries were deleted and the run resumed
+error: failed to build archive at `/home/claude/tgt-p/ci-debug/debug/deps/libx11rb_protocol-e89ae74516476d6b.rlib`: No space left on device (os error 28)
+
+error: could not compile `x11rb-protocol` (lib) due to 1 previous error
+
+## repro.rs's helper_that_fails FAILED line is the fixture failing on purpose inside a passing test
+
+## Final
+advisories ok, bans ok, licenses ok, sources ok
+ci ok (resumed at 40dede62e79a: 20 steps passed earlier at this commit and tree, not run again; their logs: target/ci/logs/1797639660/00-lockfile.log, target/ci/logs/1797639660/01-format.log, target/ci/logs/1797639660/02-clippy.log, target/ci/logs/1797639660/03-clippy-2d-client.log, target/ci/logs/1797639660/04-clippy-2d-client-wasm32.log, target/ci/logs/1797639660/05-clippy-browser-net-client-wasm32.log, target/ci/logs/1797639660/06-clippy-3d-net-client-wasm32.log, target/ci/logs/1797639660/07-clippy-client-gameplay-vfx.log, target/ci/logs/1797639660/08-clippy-no-opus.log, target/ci/logs/1797639660/09-clippy-online-dev-auth.log, target/ci/logs/1797639660/10-clippy-telemetry-net.log, target/ci/logs/1797639660/11-clippy-telemetry-debuginfo.log, target/ci/logs/1797639660/12-clippy-ui-materials.log, target/ci/logs/1797639660/13-clippy-ui-mono-font.log, target/ci/logs/1797639660/14-clippy-2d-client-mono-font.log, target/ci/logs/1797639660/15-clippy-iso-png.log, target/ci/logs/1797639660/16-clippy-gameplay-world-saves.log, target/ci/logs/1797639660/17-build-the-session-child.log, target/ci/logs/1797659397/18-test.log, target/ci/logs/1797659397/19-foliage-forest-dense-gate.log; tests serial: validation layer 1.3.275 < 1.4.304)
+GATE_EXIT 0
