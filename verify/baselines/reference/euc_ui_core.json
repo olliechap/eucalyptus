@@ -66,6 +66,19 @@
       "tolerance_pct": 5.0,
       "source_doc": "docs/game-engine/modules/gameplay/ui-runtime.md#performance-budgets",
       "updated_from": ""
+    },
+    {
+      "bench": "euc_ui_core::bench_locale_switch",
+      "metric": "Locale switch at runtime (500-widget menu, table parse included)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.1,
+      "hard_limit": 0.3,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/ui-runtime.md#performance-budgets",
+      "updated_from": ""
     }
   ]
 }

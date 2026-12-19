@@ -26,6 +26,8 @@ Clipboard is decided: arboard 3.7 (MIT OR Apache-2.0), default features off, onl
 
 Screen readers are decided: AccessKit (`accesskit` MIT OR Apache-2.0, `accesskit_winit` Apache-2.0), used only through `euc_platform`'s `accessibility` feature, with the Windows and macOS adapters only; `accesskit_unix` is banned until UI-28 because it needs an async runtime; no server links it. Ruling: reviews/ui12-ruling.md.
 
+Localisation is decided: ICU4X (`icu_plurals`, `icu_decimal`, `icu_locale`, 2.4 line, Unicode-3.0, already allowed) with compiled CLDR data, only through `euc_ui_core`; messages are MessageFormat 2 with an in-house parser; Fluent is not used. Ruling: reviews/ui11-ruling.md.
+
 ## Engine tools
 
 The engine's MCP server is `eucalyptus` in `.mcp.json`. Use it to read engine status and module specs, inspect and preview assets, and run headless sessions. When you work on a task from the board, set it to `in_progress`, add notes, and set it to `review` when you finish. A person marks it done. Setup and tools: `docs/agents.md`.

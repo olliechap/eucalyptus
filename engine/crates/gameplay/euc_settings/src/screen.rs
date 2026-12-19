@@ -26,8 +26,8 @@ use crate::controls::BindingSlot;
 use crate::menu::Page;
 use crate::player::{RowControl, RowInput, SettingsView};
 
-/// The screen's English text by string id. `settings.confirm` takes `{s}`, the seconds left;
-/// `settings.recommended` takes `{preset}`.
+/// The screen's English text by string id, as MessageFormat 2 messages (UI-11).
+/// `settings.confirm` takes `$s`, the seconds left; `settings.recommended` takes `$preset`.
 pub const SCREEN_STRINGS: [(&str, &str); 16] = [
     ("settings.title", "Settings"),
     ("settings.back", "Back"),
@@ -35,17 +35,20 @@ pub const SCREEN_STRINGS: [(&str, &str); 16] = [
     ("settings.revert", "Revert"),
     (
         "settings.confirm",
-        "Keep this display mode? It goes back in {s} s.",
+        "Keep this display mode? It goes back in {$s} s.",
     ),
     (
         "settings.custom",
         "Custom: rows were changed after choosing the preset.",
     ),
-    ("settings.recommended", "Recommended for this GPU: {preset}"),
+    (
+        "settings.recommended",
+        "Recommended for this GPU: {$preset}",
+    ),
     ("settings.refresh_highest", "Highest"),
     (
         "settings.look.counts",
-        "{counts} mouse counts per full turn at this DPI",
+        "{$counts} mouse counts per full turn at this DPI",
     ),
     (
         "settings.stick.left",
@@ -59,7 +62,7 @@ pub const SCREEN_STRINGS: [(&str, &str); 16] = [
     ("settings.bind.none", "Empty"),
     (
         "settings.bind.conflict",
-        "{control} is already used. Swap the two bindings?",
+        "{$control} is already used. Swap the two bindings?",
     ),
     ("settings.bind.swap", "Swap"),
     ("settings.bind.cancel", "Cancel"),
