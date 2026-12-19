@@ -43,8 +43,8 @@ pub use euc_platform::{ReadBackendChoice, ReadBackendKind};
 pub use file_reads::FileReads;
 pub use overlay::{IoOverlay, OverlayCategory};
 pub use package::{
-    PackageAsset, PackageCheck, PackageReader, PackageSummary, PackageWriter, StoredBlocks,
-    StoredRead, VerifyMode,
+    PackageAsset, PackageCheck, PackageDigest, PackageReader, PackageSummary, PackageWriter,
+    StoredBlocks, StoredRead, VerifyMode,
 };
 pub use residency::{
     distance_need, CategoryUsage, Eviction, ResidencyManager, ResidencyReport, ResidentInfo,
@@ -111,6 +111,17 @@ pub enum IoError {
     /// frame ([`Io::pump`]). A synchronous read gets this instead of waiting.
     #[error("{package}: {bytes} bytes are still being fetched")]
     Pending { package: String, bytes: u64 },
+    /// The package is not the one the page pins (IO-24): another release of it, validly made,
+    /// was served in its place.
+    #[error(
+        "`{package}` is not the package this build expects: it has digest `{found}` (build `{build_id:032x}`), the page pins `{expected}`; the server is serving another release of it (a rollback, or a deploy in progress)"
+    )]
+    WrongPackage {
+        package: String,
+        expected: String,
+        found: String,
+        build_id: u128,
+    },
 }
 
 /// What a mount is, for listings.

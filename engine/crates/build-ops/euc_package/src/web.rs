@@ -39,6 +39,12 @@ pub const CONTENT_ETC2_FILE: &str = "content-etc2.mpak";
 /// each a URL then its features separated by spaces. The browser client takes the first entry
 /// whose features the adapter has; the last needs none.
 pub const CONTENT_VARIANTS_META: &str = "euc-content-variants";
+/// The `<meta name>` under which the page pins each package it names (IO-24): entries separated
+/// by `;`, each a package URL exactly as the page names it, then its
+/// [`euc_io::package::PackageDigest`] in 64 lowercase hex digits. The browser client
+/// (`euc_client::CONTENT_DIGESTS_META`, the same literal) refuses a package whose digest is not
+/// the page's, on every route, with no fallback.
+pub const CONTENT_DIGESTS_META: &str = "euc-content-digests";
 /// wasm-bindgen's folder of inline JavaScript, imported by the module by relative path.
 pub const SNIPPETS_DIR: &str = "snippets";
 /// The program `pack_web` runs for `wasm-opt`, unless this variable names another.
@@ -125,12 +131,24 @@ pub struct WebFile {
     pub immutable: bool,
 }
 
+/// A content package the release ships and its page pins (IO-24).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebPackage {
+    /// Its path in the release, as the page names it.
+    pub path: String,
+    /// What the page's `euc-content-digests` meta pins it to.
+    pub digest: euc_io::package::PackageDigest,
+    pub build_id: u128,
+}
+
 /// A written release and its size report.
 #[derive(Clone, Debug)]
 pub struct WebRelease {
     pub dir: PathBuf,
     /// Sorted by path; the `.br` and `.gz` files are in their file's row.
     pub files: Vec<WebFile>,
+    /// The packages the page pins, BC first, then ETC2.
+    pub packages: Vec<WebPackage>,
     pub wasm_opt: WasmOptOutcome,
     /// The release's wasm, after `wasm-opt`.
     pub wasm_bytes: u64,
@@ -187,6 +205,12 @@ impl WebRelease {
             }
             WasmOptOutcome::Skipped => "wasm-opt: skipped (--no-wasm-opt)\n".to_string(),
         });
+        for package in &self.packages {
+            out.push_str(&format!(
+                "pins {}: digest {} (build {:032x})\n",
+                package.path, package.digest, package.build_id
+            ));
+        }
         out.push_str(&format!(
             "wasm: {:.2} MB of {} MB (package.web_max_wasm_mb)\n",
             self.wasm_bytes as f64 / MB as f64,
@@ -329,6 +353,17 @@ fn pack_web_with(
         )));
     }
 
+    // Every package the page will pin is checked whole before anything is written: a release
+    // never pins a package without leaves or with a corrupt block (IO-24).
+    let content_pin = content
+        .as_ref()
+        .map(|bytes| pin_package(CONTENT_FILE, bytes))
+        .transpose()?;
+    let etc2_pin = content_etc2
+        .as_ref()
+        .map(|bytes| pin_package(CONTENT_ETC2_FILE, bytes))
+        .transpose()?;
+
     let (wasm, wasm_opt) = match request.wasm_opt {
         WasmOpt::Skip => (wasm, WasmOptOutcome::Skipped),
         WasmOpt::Auto => optimise_wasm(wasm_opt, wasm)?,
@@ -345,8 +380,11 @@ fn pack_web_with(
         &format!("'{wasm_name}'"),
     )?;
     let module_name = hashed_name(MODULE_FILE, module.as_bytes());
+    // A page `xtask web` wrote pins its packages by their names beside it; the release names
+    // them by their hashed names and pins those instead.
+    let page = strip_meta(&page, PAGE_FILE, CONTENT_DIGESTS_META)?;
     let mut page = replace_once(
-        &page,
+        page.as_bytes(),
         PAGE_FILE,
         &format!("\"./{MODULE_FILE}\""),
         &format!("\"./{module_name}\""),
@@ -373,6 +411,32 @@ fn pack_web_with(
             &format!(
                 "<meta name=\"{CONTENT_VARIANTS_META}\" content=\"{}\">\n</head>",
                 content_variants(bc, etc2)
+            ),
+        )?;
+    }
+
+    let mut packages = Vec::new();
+    for (name, pin) in [(&content_name, content_pin), (&etc2_name, etc2_pin)] {
+        if let (Some(path), Some((digest, build_id))) = (name, pin) {
+            packages.push(WebPackage {
+                path: path.clone(),
+                digest,
+                build_id,
+            });
+        }
+    }
+    if !packages.is_empty() {
+        let entries: Vec<String> = packages
+            .iter()
+            .map(|p| format!("{} {}", p.path, p.digest))
+            .collect();
+        page = replace_once(
+            page.as_bytes(),
+            PAGE_FILE,
+            "</head>",
+            &format!(
+                "<meta name=\"{CONTENT_DIGESTS_META}\" content=\"{}\">\n</head>",
+                entries.join("; ")
             ),
         )?;
     }
@@ -451,10 +515,67 @@ fn pack_web_with(
     Ok(WebRelease {
         dir: out.to_path_buf(),
         files: written,
+        packages,
         wasm_opt,
         wasm_bytes,
         max_wasm_bytes: u64::from(request.max_wasm_mb) * MB,
     })
+}
+
+/// The digest and build id of the package `name` from the site (IO-24), after checking it
+/// whole: it must open, carry the block hash table (or no pin pins its blocks) and pass
+/// `verify_all`.
+fn pin_package(
+    name: &str,
+    bytes: &[u8],
+) -> Result<(euc_io::package::PackageDigest, u128), PackageError> {
+    let reader = euc_io::PackageReader::from_bytes(name, bytes.to_vec(), euc_io::VerifyMode::Never)
+        .map_err(|err| {
+            PackageError::Invalid(format!(
+                "{name} does not open as a package, so the release cannot pin it: {err}"
+            ))
+        })?;
+    if reader.block_leaves().is_none() {
+        return Err(PackageError::Invalid(format!(
+            "{name} has no block hash table, so the release cannot pin it: re-cook it for web-client"
+        )));
+    }
+    let check = reader
+        .verify_all()
+        .map_err(|err| PackageError::Invalid(format!("{name}: {err}")))?;
+    if !check.ok() {
+        return Err(PackageError::Invalid(format!(
+            "{name} has blocks that do not match its hashes (blocks {:?}), so the release does \
+             not pin it: re-cook it",
+            check.bad_blocks
+        )));
+    }
+    let digest = reader
+        .digest()
+        .map_err(|err| PackageError::Invalid(format!("{name}: {err}")))?;
+    Ok((digest, reader.header().build_id))
+}
+
+/// `text` without its `<meta name="name" ...>` tags and the line break after each.
+fn strip_meta(text: &[u8], file: &str, name: &str) -> Result<String, PackageError> {
+    let text =
+        std::str::from_utf8(text).map_err(|err| PackageError::format(file.to_string(), err))?;
+    let tag = format!("<meta name=\"{name}\"");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(&tag) {
+        out.push_str(&rest[..at]);
+        let Some(end) = rest[at..].find('>') else {
+            return Err(PackageError::format(
+                file.to_string(),
+                format!("its {name} meta does not end"),
+            ));
+        };
+        rest = &rest[at + end + 1..];
+        rest = rest.strip_prefix('\n').unwrap_or(rest);
+    }
+    out.push_str(rest);
+    Ok(out)
 }
 
 /// The page's ordered package list (APIPE-50 C8): BC where the adapter has it, ETC2 where it
@@ -660,7 +781,7 @@ mod tests {
         wasm.extend((0..wasm_len.saturating_sub(8)).map(|i| (i % 7) as u8));
         std::fs::write(dir.join(WASM_FILE), wasm).unwrap();
         if content {
-            std::fs::write(dir.join(CONTENT_FILE), vec![7u8; 4096]).unwrap();
+            std::fs::write(dir.join(CONTENT_FILE), mpak(7, true)).unwrap();
         }
         std::fs::write(
             dir.join("snippets/euc-1234/inline0.js"),
@@ -668,6 +789,37 @@ mod tests {
         )
         .unwrap();
         dir
+    }
+
+    /// A package as a `web-client` cook writes one (IO-24): range chunks and, with `leaves`, the
+    /// block hash table, its contents and build id from `build`.
+    fn mpak(build: u128, leaves: bool) -> Vec<u8> {
+        let mut writer = euc_io::PackageWriter::new(build, 0);
+        writer
+            .set_range_chunk(euc_io::package::MIN_RANGE_CHUNK)
+            .unwrap();
+        writer.set_zstd_level(3).unwrap();
+        writer.set_block_leaves(leaves);
+        writer
+            .add(euc_io::PackageAsset {
+                id: euc_asset_db::AssetId::from_path("a.bin"),
+                type_name: "euc.data".into(),
+                path: Some("a.bin".into()),
+                locality: 0,
+                levels: vec![(0..100_000u32)
+                    .map(|n| (n % 251) as u8 ^ build as u8)
+                    .collect()],
+            })
+            .unwrap();
+        writer.finish().unwrap()
+    }
+
+    /// The digest a reader of `bytes` gives.
+    fn digest_of(bytes: &[u8]) -> euc_io::package::PackageDigest {
+        euc_io::PackageReader::from_bytes("d", bytes.to_vec(), euc_io::VerifyMode::Never)
+            .unwrap()
+            .digest()
+            .unwrap()
     }
 
     fn request(site: PathBuf, max_wasm_mb: u32) -> WebPackRequest {
@@ -728,7 +880,7 @@ mod tests {
         );
         assert!(
             page.contains(&format!(
-                "<meta name=\"euc-content\" content=\"{}\">\n</head>",
+                "<meta name=\"euc-content\" content=\"{}\">\n<meta name=\"{CONTENT_DIGESTS_META}\"",
                 content.path
             )),
             "{page}"
@@ -766,7 +918,8 @@ mod tests {
     #[test]
     fn an_etc2_package_is_listed_after_bc_with_bc_as_the_fallback() {
         let site = site("variants", 64, true);
-        std::fs::write(site.join(CONTENT_ETC2_FILE), vec![9u8; 2048]).unwrap();
+        let etc2_bytes = mpak(9, true);
+        std::fs::write(site.join(CONTENT_ETC2_FILE), &etc2_bytes).unwrap();
         let out = temp("variants-out");
         let release = pack_web(&request(site.clone(), 16), &out).unwrap();
         let path = |from: &str| {
@@ -779,7 +932,7 @@ mod tests {
                 .clone()
         };
         let (bc, etc2) = (path(CONTENT_FILE), path(CONTENT_ETC2_FILE));
-        assert_eq!(etc2, hashed_name(CONTENT_ETC2_FILE, &[9u8; 2048]));
+        assert_eq!(etc2, hashed_name(CONTENT_ETC2_FILE, &etc2_bytes));
         let page = std::fs::read_to_string(out.join(PAGE_FILE)).unwrap();
         assert!(
             page.contains(&format!(
@@ -790,9 +943,116 @@ mod tests {
         );
         assert!(page.contains(&format!("<meta name=\"{CONTENT_META}\" content=\"{bc}\">")));
         let site = self::site("variants-alone", 64, false);
-        std::fs::write(site.join(CONTENT_ETC2_FILE), vec![9u8; 16]).unwrap();
+        std::fs::write(site.join(CONTENT_ETC2_FILE), mpak(9, true)).unwrap();
         let err = pack_web(&request(site, 16), &temp("variants-alone-out")).unwrap_err();
         assert!(err.to_string().contains("fallback"), "{err}");
+    }
+
+    /// IO-24: the page pins every package it names with the digest a reader of the released
+    /// file gives, one entry a URL; the report lists each digest and build id. A cook-shaped
+    /// package and its signed release pin alike, since signing leaves the digest as it was.
+    #[test]
+    fn the_page_pins_each_package_it_ships() {
+        // One package.
+        let site = site("pins", 64, true);
+        let out = temp("pins-out");
+        let release = pack_web(&request(site.clone(), 16), &out).unwrap();
+        let page = std::fs::read_to_string(out.join(PAGE_FILE)).unwrap();
+        assert_eq!(release.packages.len(), 1);
+        let bc = &release.packages[0];
+        let shipped = std::fs::read(out.join(&bc.path)).unwrap();
+        assert_eq!(bc.digest, digest_of(&shipped));
+        assert_eq!(bc.digest, digest_of(&mpak(7, true)), "the cook's package");
+        assert_eq!(bc.build_id, 7);
+        assert!(
+            page.contains(&format!(
+                "<meta name=\"{CONTENT_DIGESTS_META}\" content=\"{} {}\">\n</head>",
+                bc.path, bc.digest
+            )),
+            "{page}"
+        );
+        let report = release.report();
+        assert!(
+            report.contains(&format!(
+                "pins {}: digest {} (build {:032x})",
+                bc.path, bc.digest, 7
+            )),
+            "{report}"
+        );
+
+        // BC and ETC2: each URL once, though the variants list BC twice.
+        let site = self::site("pins-variants", 64, true);
+        std::fs::write(site.join(CONTENT_ETC2_FILE), mpak(9, true)).unwrap();
+        // A digests meta `xtask web` wrote for the dev names is replaced.
+        let dev_page = PAGE.replace(
+            "</head>",
+            &format!(
+                "<meta name=\"{CONTENT_DIGESTS_META}\" content=\"content.mpak {}\">\n</head>",
+                "0".repeat(64)
+            ),
+        );
+        std::fs::write(site.join(PAGE_FILE), dev_page).unwrap();
+        let out = temp("pins-variants-out");
+        let release = pack_web(&request(site, 16), &out).unwrap();
+        let page = std::fs::read_to_string(out.join(PAGE_FILE)).unwrap();
+        let [bc, etc2] = &release.packages[..] else {
+            panic!("{:?}", release.packages);
+        };
+        for package in [bc, etc2] {
+            let shipped = std::fs::read(out.join(&package.path)).unwrap();
+            assert_eq!(package.digest, digest_of(&shipped), "{}", package.path);
+        }
+        assert_eq!(etc2.build_id, 9);
+        assert_eq!(page.matches(CONTENT_DIGESTS_META).count(), 1, "{page}");
+        assert!(!page.contains("content.mpak "), "{page}");
+        assert!(
+            page.contains(&format!(
+                "<meta name=\"{CONTENT_DIGESTS_META}\" content=\"{} {}; {} {}\">",
+                bc.path, bc.digest, etc2.path, etc2.digest
+            )),
+            "{page}"
+        );
+        // Without a package the page pins none.
+        let site = self::site("pins-bare", 64, false);
+        let out = temp("pins-bare-out");
+        let release = pack_web(&request(site, 16), &out).unwrap();
+        assert!(release.packages.is_empty());
+        let page = std::fs::read_to_string(out.join(PAGE_FILE)).unwrap();
+        assert!(!page.contains(CONTENT_DIGESTS_META), "{page}");
+    }
+
+    /// IO-24: a package without leaves, one with a corrupt block and one that does not open are
+    /// refused before anything is written: a release never pins broken content.
+    #[test]
+    fn a_package_the_release_cannot_pin_is_refused_before_anything_is_written() {
+        let site = site("unpinnable", 64, false);
+        let out = temp("unpinnable-out");
+        std::fs::write(site.join(CONTENT_FILE), mpak(7, false)).unwrap();
+        let err = pack_web(&request(site.clone(), 16), &out)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("content.mpak has no block hash table") && err.contains("re-cook"),
+            "{err}"
+        );
+        assert!(!out.exists());
+        let mut corrupt = mpak(7, true);
+        let header =
+            euc_io::package::PackageHeader::read(&corrupt[..euc_io::package::HEADER_SIZE as usize])
+                .unwrap();
+        corrupt[header.data_off as usize + 100] ^= 1;
+        std::fs::write(site.join(CONTENT_FILE), &corrupt).unwrap();
+        let err = pack_web(&request(site.clone(), 16), &out)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("do not match its hashes"), "{err}");
+        assert!(!out.exists());
+        // The ETC2 package is checked too.
+        std::fs::write(site.join(CONTENT_FILE), mpak(7, true)).unwrap();
+        std::fs::write(site.join(CONTENT_ETC2_FILE), vec![9u8; 2048]).unwrap();
+        let err = pack_web(&request(site, 16), &out).unwrap_err().to_string();
+        assert!(err.contains("content-etc2.mpak does not open"), "{err}");
+        assert!(!out.exists());
     }
 
     #[test]

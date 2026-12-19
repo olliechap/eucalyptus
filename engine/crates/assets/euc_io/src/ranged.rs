@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_asset_db::AssetId;
 
-use crate::package::{PackageHeader, HEADER_SIZE};
+use crate::package::{PackageDigest, PackageHeader, HEADER_SIZE};
 use crate::IoError;
 
 /// Starts fetches of a package's bytes. A fetch completes later, on any thread or on a later
@@ -90,6 +90,8 @@ pub struct RangedBytes {
     tables: Arc<[u8]>,
     fetcher: Box<dyn RangeFetcher>,
     limits: RangedLimits,
+    /// The digest the page pins for this package (IO-24), checked by every reader opened on it.
+    pin: Option<PackageDigest>,
     chunks: Mutex<Chunks>,
 }
 
@@ -174,6 +176,7 @@ impl RangedBytes {
             tables,
             fetcher,
             limits: RangedLimits::default(),
+            pin: None,
             chunks: Mutex::new(Chunks::default()),
         })
     }
@@ -189,6 +192,20 @@ impl RangedBytes {
 
     pub fn limits(&self) -> RangedLimits {
         self.limits
+    }
+
+    /// The same package pinned to `digest` (IO-24): [`crate::PackageReader::from_ranged`] checks
+    /// it from the tables held here, before it returns and before any chunk past them is
+    /// fetched, so every reader made from these bytes is of the pinned package or fails with
+    /// [`IoError::WrongPackage`].
+    pub fn with_pin(mut self, digest: PackageDigest) -> Self {
+        self.pin = Some(digest);
+        self
+    }
+
+    /// The digest these bytes are pinned to, if any.
+    pub fn pin(&self) -> Option<PackageDigest> {
+        self.pin
     }
 
     /// The end of the last block, as the tables say: `data_off..data_end()` is every block.
