@@ -1879,6 +1879,7 @@ name = "euc_memory"
 version = "0.1.0"
 dependencies = [
  "euc_memory",
+ "euc_verify_harness",
  "libc",
  "mimalloc",
  "wasm-bindgen-test",
