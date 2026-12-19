@@ -7,6 +7,7 @@ use euc_reflect::settings::SettingValue;
 use euc_reflect::CVarRegistry;
 use serde::{Deserialize, Serialize};
 
+use crate::access::AccessTuning;
 use crate::control::Control;
 
 /// Radial treats the stick as one vector; axial treats each axis alone.
@@ -246,6 +247,8 @@ pub struct InputTuning {
     pub buffer_secs_default: f32,
     /// The binding preset the player picked.
     pub bindings_preset: String,
+    /// Hold assists and timing leniency (`input.access.*`, INPUT-11).
+    pub access: AccessTuning,
 }
 
 impl Default for InputTuning {
@@ -265,6 +268,7 @@ impl Default for InputTuning {
             vibration: 1.0,
             buffer_secs_default: 0.15,
             bindings_preset: "default".into(),
+            access: AccessTuning::default(),
         }
     }
 }
@@ -327,6 +331,7 @@ impl InputTuning {
         if let Some(preset) = get(BINDINGS_PRESET_KEY).and_then(|v| v.as_str().map(String::from)) {
             t.bindings_preset = preset;
         }
+        t.access = AccessTuning::from_settings(&get);
         t
     }
 
@@ -473,5 +478,38 @@ mod tests {
         let mut cvars = CVarRegistry::new();
         cvars.set(PAD_RIGHT_OUTER_KEY, "f64", &0.1f64).unwrap();
         assert!(close(InputTuning::from_cvars(&cvars).right_outer, 0.1));
+    }
+
+    #[test]
+    fn access_rows_read_from_settings() {
+        use crate::access::{
+            HoldAssist, HOLD_ASSIST_KEY, REPEAT_PRESS_SECS_KEY, TIMING_LENIENCY_KEY,
+        };
+        let read = |rows: &[(&str, SettingValue)]| {
+            InputTuning::from_settings(|key| {
+                rows.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())
+            })
+            .access
+        };
+        let none = read(&[]);
+        assert_eq!(none, AccessTuning::default());
+        assert_eq!(none.hold_assist, HoldAssist::Off);
+        assert!(close(none.repeat_press_secs, 0.5) && close(none.timing_leniency, 1.0));
+        let set = read(&[
+            (HOLD_ASSIST_KEY, SettingValue::Text("repeated_press".into())),
+            (REPEAT_PRESS_SECS_KEY, SettingValue::Float(0.8)),
+            (TIMING_LENIENCY_KEY, SettingValue::Float(2.5)),
+        ]);
+        assert_eq!(set.hold_assist, HoldAssist::RepeatedPress);
+        assert!(close(set.repeat_press_secs, 0.8) && close(set.timing_leniency, 2.5));
+        let toggle = read(&[(HOLD_ASSIST_KEY, SettingValue::Text("toggle".into()))]);
+        assert_eq!(toggle.hold_assist, HoldAssist::Toggle);
+        // Out of range or unknown values keep the defaults.
+        let bad = read(&[
+            (HOLD_ASSIST_KEY, SettingValue::Text("sometimes".into())),
+            (REPEAT_PRESS_SECS_KEY, SettingValue::Float(0.1)),
+            (TIMING_LENIENCY_KEY, SettingValue::Float(4.0)),
+        ]);
+        assert_eq!(bad, AccessTuning::default());
     }
 }
