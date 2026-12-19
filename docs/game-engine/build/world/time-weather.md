@@ -1118,6 +1118,10 @@ in `engine/layers.ron`. Choices made here:
 - **Memory.** `ShelterMap::heap_bytes` reports what the masks and their means hold (about 33
   KB a 128 m leaf at 1 m); it is not charged to a `MemTag`, since `euc_weather` does not link
   `euc_memory`.
+- **Tracy and `dlclose`.** Linking `euc_world` put Tracy's C++ client into `euc_script`'s plugin
+  host, and on Linux that client makes `dlclose` a no-op, so no plugin was unmapped. Tracy is
+  now behind `euc_diagnostics`' `tracy` feature, off by default, with `manual-lifetime`
+  (reviews/wthr09-dlclose-ruling-2026-12-19.md).
 
 **Measured.** `bench_wetness` on the 4-core cloud container (Xeon @ 2.30 GHz, release, 15
 samples): medians 0.196 to 0.234 ms over the last five runs, 0.196 ms in the final one,
