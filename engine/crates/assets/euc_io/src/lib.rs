@@ -658,9 +658,12 @@ impl Vfs {
         id
     }
 
-    /// Mounts a signed `.mpak` at [`priority::BASE`] after checking its signature with `key`
-    /// and every block against the Merkle root. A package that is unsigned, signed with another
-    /// key or changed after signing is refused and nothing is mounted.
+    /// Mounts a signed `.mpak` at [`priority::BASE`] after checking its signature with `key`.
+    /// The package must carry its block hash table (IO-25): the table is checked against the
+    /// signed Merkle root at open, and each block against its leaf on every read, before it is
+    /// decoded, so no block is read at mount. A package that is unsigned, has no table (cooked
+    /// before IO-25: re-cook it), or is signed with another key is refused and nothing is
+    /// mounted; a block changed after signing fails its read with [`IoError::Corrupt`].
     pub fn mount_package_verified(
         &self,
         path: &Path,
@@ -756,20 +759,22 @@ impl Vfs {
         reader: PackageReader,
         key: &VerifyingKey,
     ) -> Result<MountId, IoError> {
-        verify_package_signature(&reader, key)?;
-        let check = reader.verify_all()?;
-        if let Some(&block) = check.bad_blocks.first() {
-            return Err(IoError::Corrupt {
-                package: reader.name().to_string(),
-                block,
-            });
-        }
-        if !check.merkle_ok {
+        // Only a package with its block hash table mounts verified (IO-25): its leaves were
+        // checked against the root at open, the signature covers the root, and every read checks
+        // its blocks against their leaves before decoding, so nothing is hashed whole here.
+        if reader.header().flags & package::FLAG_SIGNED == 0 {
             return Err(IoError::Package(format!(
-                "{}: the blocks do not match the Merkle root",
+                "{}: the package is not signed",
                 reader.name()
             )));
         }
+        if reader.header().flags & package::FLAG_BLOCK_LEAVES == 0 {
+            return Err(IoError::Package(format!(
+                "{}: the package has no block hash table, so it cannot mount verified: re-cook it",
+                reader.name()
+            )));
+        }
+        verify_package_signature(&reader, key)?;
         Ok(self.mount(Box::new(PackageMount::new(reader)), priority::BASE))
     }
 

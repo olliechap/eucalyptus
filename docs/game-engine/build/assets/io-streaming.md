@@ -1553,14 +1553,81 @@ The milestone is provisional (the plan needs one): a person sets it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | IO-22 | todo |
+| P5 | M | IO-22, IO-23 | review |
 
-**Scope.** Filed by the IO-22 ruling (C13 iii). Every signed package carries the block hash
-table, not only `web-client` cooks, so a desktop or console verified mount checks blocks as it
+**Scope.** Filed by the IO-22 ruling (C13 iii). Every signed package carries the block hash table, not only `web-client` cooks, so a desktop or console verified mount checks blocks as it
 reads them instead of hashing the whole file at mount (`verify_all`); patch deltas and a
 DirectStorage path can use the leaves too. Decide the time-of-check to time-of-use gap of a local
 file read under `FirstRead`, which a local writer could swap after the first read. The milestone is provisional (the
 plan needs one): a person sets it.
+
+**Ruling (Decision Maker for Ollie, 2026-12-18, `reviews/io25-ruling.md`).** Every release cook
+writes leaves; `sign_package` refuses a package without them; verified file and memory mounts
+refuse one without them ("re-cook it"), check the signature and skip `verify_all`, relying on the
+per-read leaf check. The reader keeps the digest of the header and tables it parsed, and the
+signature check uses it, never a re-read (the gap was real: forged tables parsed, genuine ones put
+back before the check, passed). No separate security plan: the ruling and an adversarial review
+of the PR, which lists every path from a mounted package to decoded bytes. P5 confirmed; IO-23
+lands first. Patch deltas and DirectStorage use of the leaves are filed as IO-35 and IO-36.
+
+**Built.**
+- Cook: `release_layout` sets `block_leaves: true` on every target. `PackageWriter`'s default is
+  unchanged (`a_package_without_leaves_keeps_its_bytes` keeps its hash).
+- `sign_package` opens the package with `PackageReader::open_to_sign` and refuses one without
+  leaves. `Vfs::mount_reader_verified` refuses unsigned, then no leaves, then checks the
+  signature; it no longer calls `verify_all`.
+- `PackageReader::signed_prefix`: the blake3 of the header (signed flag set, signature zeroed)
+  and `HEADER_SIZE..data_off`, built at open from the table bytes the reader parsed and the
+  padding between them (read in 1 MiB pieces), for every signed package and for the signer;
+  `signing::message` uses it. The four constructors (file, memory, tables, ranged) take it.
+- Every path from a mounted package to decoded bytes goes through `stored_blocks` or
+  `stored_block` and so `check_block`, which checks the leaf on every read for a package with
+  leaves: `read_level`, `read_range`, `read_range_stored` (the decode stage's stored reads, which
+  `PackageMount` serves) and the ranged reads. A memory source's blocks are borrowed from an
+  immutable buffer; a file's and a ranged source's are copied before the check. Dictionaries are
+  read at open and covered by the signed digest. `verify_all` compares each block with its leaf
+  too.
+- Tests: `a_file_swapped_after_open_is_refused` (fails with the old re-read in `message`),
+  `a_block_changed_after_mount_is_refused_at_every_read`,
+  `a_package_without_leaves_is_not_signed_or_mounted_verified` (file, memory, sign),
+  `tampered_block_refuses_mount` and `a_package_in_memory_mounts_only_when_its_signature_checks`
+  (a changed block now mounts and fails its read, at every read: the mount reads no block),
+  `tampered_compressed_block_refuses_mount` (likewise; a rewritten xxh3 is in the signed block
+  table and fails the signature), `packages_signed_before_io23_keep_their_signatures` (the
+  recorded signatures still verify; signing a package without leaves is refused),
+  `the_web_client_cooks_bc_and_opus_in_range_chunks` (pc-client and pc-server packages carry
+  leaves). Packaging's fixtures write leaves as a release cook does.
+- Measured: a 64 MiB zstd-3 level read again from memory under `FirstRead`, one thread, on a
+  4-core container with a build running: about 640 MB/s with leaves, 975 MB/s without. No
+  budget covers it; the module's sustained need is 50 to 90 MB/s a source.
+- Not done: no console target exists in the cook's presets, so the second target checked is
+  `pc-server`. Mutants of the per-read leaf check and the no-leaves refusals are caught by the
+  IO-22 tests and the new refusal test; the post-sign `verify_all` is in `sign_package`
+  (unchanged) and `verify_install`, and is covered by `a_corrupt_package_is_not_signed`.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Data formats.
+
+### IO-35 Patch deltas use the block leaves
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | IO-25, IO-09 | todo |
+
+**Scope.** Filed by the IO-25 ruling. A patch compares an installed package's blocks with a new
+one's by their leaves, so unchanged blocks are kept without reading or hashing them again, and a
+patched package is checked block by block against its signed leaves.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Data formats.
+
+### IO-36 DirectStorage reads check the block leaves
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | IO-25, IO-08 | todo |
+
+**Scope.** Filed by the IO-25 ruling. When the DirectStorage backend lands (IO-08), a verified
+mount checks each block it decodes against its signed leaf, on bytes copied out of any buffer a
+writer can still change, as the portable path does.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Data formats.
 

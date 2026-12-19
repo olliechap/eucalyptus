@@ -388,8 +388,12 @@ fn a_verified_ranged_mount_refuses_a_package_it_cannot_check() {
     let trusted = VerifyingKey::from_bytes(key.public_key()).unwrap();
     let error = refused(&package_with(true), &trusted);
     assert!(error.contains("not signed"), "{error}");
-    // Signed before IO-22, or cooked without leaves: re-cook.
-    let old = signed(&package(), &key);
+    // Signed before IO-22, or cooked without leaves: re-cook. Signing now refuses such a
+    // package (IO-25), so its flag and a signature are set by hand, as an old signer set them.
+    let mut old = package();
+    let flags = u16::from_le_bytes([old[FLAGS_AT], old[FLAGS_AT + 1]]) | 2;
+    old[FLAGS_AT..FLAGS_AT + 2].copy_from_slice(&flags.to_le_bytes());
+    old[94..158].fill(0x5a);
     let error = refused(&old, &trusted);
     assert!(error.contains("re-cook it for web-client"), "{error}");
     // Unverified, both mount.
