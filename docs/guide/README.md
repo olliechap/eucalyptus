@@ -18,6 +18,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 |---|---|
 | Start a game, run it, test it | [Start a game](start.md) |
 | Draw menus, panels and text at screen resolution over a pixel canvas | [UI](ui.md) |
+| Translate the game's text: plurals, numbers, language switching, the missing-key check | [UI](ui.md#translate-my-games-text) |
 | Read keys, pads, the mouse, clicks and touch | [Input](input.md) |
 | Walk a character, collide, walk to a clicked point | [Movement](movement.md) |
 | Follow the player with the camera, top-down or isometric | [Camera](camera.md) |

@@ -38,11 +38,14 @@
   picked by `font-family: monospace` (UI-22, done).
 - Drawn touch controls (`TouchOverlay`, `TouchUi` with a "turn your phone" prompt,
   `thumb_layout`) over INPUT-19's touch view (UI-23, done).
+- Messages and locales (UI-11, review): MessageFormat 2 messages with CLDR plurals and numbers
+  (ICU4X, only in `euc_ui_core`), locale fallback through CLDR parents, a live pseudo-locale,
+  `lint_tables` and `xtask loc-check`, and `bench_locale_switch`.
 - **Missing:** style inheritance, box shadows, `em`
   units, field generation within its budget, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
   beyond the sample menu and HUD, most of the agent surface (`ui_dump`, `ui_focus`, `ui_press`,
-  `ui_text` and `ui_open` are built over the sample screens and `UiDriver`). Settings: 26 keys, 16 live.
+  `ui_text` and `ui_open` are built over the sample screens and `UiDriver`). Settings: 27 keys, 18 live.
 
 ## Work packages
 
@@ -406,16 +409,109 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, with #662 retro-reviewed (`reviews/done-sweep/retro-UI-10.md`, no B; S1 filed as UI-18); the golden approved (P14) and its provisional choices accepted (P17); carries: UI-18, a real GPU run to VER-20 (P15), the look to VER-23 (P16); record `reviews/done-sweep/UI-10.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
-### UI-11 Localisation for 10 languages
+### UI-11 Messages and locales (MessageFormat 2, plurals, numbers, missing-key lint)
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | XL | UI-10 | todo |
+| P5 | L | UI-10 | review |
 
-**Scope.** ICU message formatting, BiDi, complex-script shaping and line breaking, pseudo-locale.
-Gate: locale-switch budget; missing-key lint.
+**Goal.** Messages in ten languages with correct plurals, numbers and selects, locale fallback
+through CLDR parents, a live pseudo-locale, a missing-key lint a game's build can run, and the
+locale-switch budget measured. Ruling: reviews/ui11-ruling.md (points 2 to 11 are the API, data
+and tests).
 
-**Spec.** Task slicing step 8; Evolution path v2.
+**Read first.** That ruling; spec Localisation pipeline, Data formats, Performance budgets, UI-D6
+and UI-D7; `euc_ui_core/src/loc.rs`; REFL-06.
+
+**Done when.** Ruling point 15.
+
+**Review.** Ruling point 15, plus: when UI-12 has merged, accessibility names re-resolve on a
+locale switch, and `A11yUpdate::language` is the normalised tag.
+
+**Ruling.** reviews/ui11-ruling.md (Decision Maker, delegated, 2026-12-19): the outline's XL UI-11
+is split into seven packages. This first slice is messages and locales; BiDi, shaping and line
+breaking are UI-32, and the rest are UI-33 to UI-38 below. Messages are MessageFormat 2 with an
+in-house parser, not Fluent. ICU4X (`icu_plurals`, `icu_decimal`, `icu_locale`, 2.4 line,
+Unicode-3.0, already on `deny.toml`'s allow list) is approved with compiled data, only through
+`euc_ui_core`. The locale-switch budget row is "Locale switch at runtime (500-widget menu, table
+parse included)", 100 ms target and 300 ms hard limit, measured by `bench_locale_switch`. No font
+is added. UI-13 now depends on UI-11 and UI-32.
+
+**Built.**
+- `euc_ui_core::loc` is a folder (`mod.rs`, `mf2.rs`, `lint.rs`), re-exported by `euc_ui`.
+- `mf2.rs`: the MessageFormat 2 subset, parsed when a string is added to a table, so formatting
+  never parses. Simple messages with `{$var}`, `{$var :number}`, `{$var :integer}`,
+  `{$var :string}`, `{|literal|}`, number literals and the escapes `\{ \} \| \\`; complex
+  messages with `.input` declarations and a quoted pattern or `.match` over one or more
+  selectors (exact number keys win over plural categories; exactly one all-`*` variant).
+  `:number` and `:integer` take `select` (`plural`, `ordinal`, `exact`),
+  `minimumFractionDigits`, `maximumFractionDigits` and `useGrouping` (`auto`, `never`).
+  `.local`, markup, attributes and other functions are errors (`LocError::Unsupported`,
+  `UnknownFunction`, `BadOption`), as is `{name}` without `$` (`LocError::LegacyPlaceholder`).
+  `Message::parse`, `Message::variables`, `LocError` (`thiserror`), and `UiError::Loc { id,
+  error }` from `StringTable::insert` and `from_ron`.
+- Plural categories, locale digits, separators and grouping come from ICU4X's compiled CLDR data
+  (`icu_plurals`, `icu_decimal`, `icu_locale` 2.4, `default-features = false`,
+  `compiled_data`), built once when a locale is chosen. No ICU type is in a public signature:
+  the engine's `PluralCategory { Zero, One, Two, Few, Many, Other }` is.
+  `Strings::plural_category(n, ordinal)` and `plural_categories(ordinal)`. `deny.toml` bans the
+  three crates outside `euc_ui_core`, and AGENTS.md "Licences" records the decision.
+- A placeholder with no function formats as before (`LocArg`'s `Display`, no grouping). A missing
+  argument draws `{$name}` and is reported through `take_missing`; nothing panics.
+- Tables: a value is a message or `(text: "…", comment: "…", max_chars: Some(24), context: "…")`
+  (`StringEntry`; `StringTable::entry`, `message`, `ids`, `insert_entry`). A game keeps
+  `strings/<locale>/<feature>.ron`. Tags are normalised (`normalise_locale`: `pt_br` is
+  `pt-BR`); `set_locale("fr-CA")` with only `fr` loaded reads `fr` through CLDR parents
+  (`LocaleFallbacker`), and fails only when nothing in the chain is loaded. `Strings::locale()`
+  is the normalised tag asked for. A key served from the fallback (source) table while another
+  locale is current is drawn and reported by `take_missing` (UI-D7).
+- `BROWSER_STRINGS` and the Settings screen's `SCREEN_STRINGS` read `{$name}`; their doc
+  comments say so. The sample menu's text comes from `SAMPLE_MENU_STRINGS`, which
+  `sample_menu` adds as its `en` table (the goldens are unchanged).
+- `PseudoLoc::Expanded` accents a message's literal text only, never argument values, then pads
+  by 40%. `ui.pseudo_loc` is live: `UiSettings::pseudo_loc` reads `off` and `expanded` (`rtl`
+  reads as `off` until UI-32), and `apply` calls `set_pseudo`.
+- The lint: `lint_tables(source, others, code_ids) -> Vec<LocIssue>` with `LocIssueKind`
+  (errors `MissingKey`, `Syntax`, `UnknownVariable`, `BadLocale`; warnings `StaleKey`,
+  `PluralCategoryNotCovered`, `TooLong`) and `LocSeverity`; `StringTable::read_ron_lenient`
+  keeps entries that do not parse so the lint reports every one. `cargo run -p xtask --
+  loc-check --strings <dir> [--rust <dir>]… [--source en]` reads every locale folder, takes code
+  ids from REFL-06's scan of the `--rust` folders, prints every issue and exits 1 on an error.
+  `xtask check-deps` (so `ci`) runs a "loc check" step beside "loc key check" over
+  `euc_ui_core/tests/fixtures/strings/` (en, fr, ru, ar, ja; `fixture.*` ids, used by no game).
+- `bench_locale_switch` (`euc_ui_core/tests/bench_locale_switch.rs`, ignored, on
+  `euc_verify_harness::bench`): 50 panels of ten 16 px labels over generated 500-id `en` and
+  `fr` tables (French text 1.4 times longer, 50 plural matches, 50 `:number`); a sample parses
+  the `fr` RON, adds it, switches and updates to the first painted frame. In a release build in
+  this container: cold switch median 1.84 ms over 15 samples, warm switch (both tables loaded)
+  0.68 ms. `verify/baselines/reference/euc_ui_core.json` has the row with no samples.
+- Size: `xtask web`'s 2D fixture's `game_bg.wasm` went from 10,016,625 to 10,017,140 bytes
+  (+515 B; the fixture formats no message, so the CLDR data is not linked in), well under the
+  1 MB that would move per-locale data into UI-34.
+
+**Tests.** `euc_ui_core` (`tests/loc.rs`): `mf2_simple_messages_and_escapes`,
+`mf2_rejects_bad_syntax_without_panic` (with a `ui_message` target and MF2 seeds in
+`fuzz_decoders`), `mf2_legacy_placeholder_is_an_error`, `plural_categories_for_the_ten_locales`,
+`plural_select_uses_visible_fraction_digits`, `ordinal_select_in_english`,
+`exact_number_keys_beat_categories`, `string_select_for_gender`,
+`number_formatting_follows_the_locale`, `unannotated_placeholders_format_as_before`,
+`missing_argument_draws_fallback_and_is_reported`,
+`locale_tags_normalise_and_fall_back_through_cldr_parents`,
+`keys_served_from_the_fallback_table_are_reported_missing`,
+`pseudo_expanded_leaves_arguments_alone`, `rich_entries_read_with_comment_and_max_chars`,
+`lint_finds_each_issue_kind`; `lookup_formats_switches_and_reports_missing` now expects
+`menu.quit`, served from the fallback, to be reported; `the_generated_tables_switch_cleanly`
+beside the bench. `euc_ui` (`tests/loc.rs`): `engine_strings_are_valid_messages`,
+`locale_switch_relabels_the_sample_menu_and_browser`, `pseudo_loc_setting_is_read_and_applied`.
+`euc_settings`: `catalogue_strings_are_valid_messages`. `xtask`:
+`loc_check_passes_on_the_fixtures`, `loc_check_fails_on_a_missing_key`.
+
+**Still open.**
+- Plain `ar` formats with Latin digits: CLDR 46 made them Arabic's default, so the test checks
+  Arabic-Indic digits under `ar-EG` and `ar-u-nu-arab`, and Latin under `ar` and
+  `ar-u-nu-latn` (the ruling expected `ar` to give Arabic-Indic digits).
+- Accessibility names re-resolving on a locale switch is checked once UI-12 (#1110) merges.
+- The operating system's language (UI-36): `ui.locale` empty still selects the fallback table.
 
 ### UI-12 Accessibility tree
 
@@ -431,7 +527,7 @@ Gate: locale-switch budget; missing-key lint.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P7 | L | UI-11 | todo |
+| P7 | L | UI-11, UI-32 | todo |
 
 **Scope.** GPU atlas fill, a vector path if the budget needs it, world-space UI at city density.
 
@@ -1374,6 +1470,116 @@ passes to UI-13.
 
 **Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) ("Text"; the `bench_msdf` budget
 row); UI-10, UI-19.
+
+### UI-32 BiDi, scripts and line breaking
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | UI-11 | todo |
+
+**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md, points 9 and 12):
+- the crates in point 12: `unicode-bidi` 0.3, `default-features = false`, fed by
+  `icu_properties`' `unicode_bidi` feature (its `BidiDataSource` impl), so there is one Unicode
+  version; `icu_segmenter` 2.4 `LineSegmenter` for non-complex scripts, with CSS strictness for
+  Japanese and keep-all for Korean; `icu_locale`'s `LocaleDirectionality`; swash kept as the
+  shaper (`harfrust` is the named fallback only if swash fails the Arabic fixtures or
+  `bench_shape`; `unicode-linebreak` is not used);
+- runs by bidi level, script and font, with script, direction and language passed to swash, and
+  bracket mirroring in RTL runs;
+- line reordering, and `start`/`end` alignment by base direction;
+- `TextSystem::set_locale_fonts(locale, &[FontId])` chains;
+- the layout cache keyed by language and direction;
+- `PseudoLoc::Rtl` (ar-XB style);
+- `bench_shape` (its Latin and Arabic rows);
+- the test fonts in point 9 (Noto Sans Arabic Regular, and a subset of Noto Sans JP and SC holding
+  only the fixture characters, OFL-1.1 with `OFL.txt` and their copyright lines, under
+  `euc_ui_core/tests/fonts/`, dev-only);
+- the reading direction on `AccessibilityNode` if UI-12 has merged.
+
+Gate: the Arabic, Japanese and Korean fixtures draw with no missing glyphs, plus new goldens; the
+bench reruns with ar and ja.
+
+Still open:
+- Person check: the goldens, and an Arabic reader on the fixtures.
+
+**Spec.** Text; Open-source starting points; Evolution path v2.
+
+### UI-33 Right-to-left layout
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-32 | todo |
+
+**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md).
+- The root's direction mirrors flex rows, start and end edges, insets, spatial navigation's left
+  and right, and HUD anchors.
+- `direction: ltr` opts a subtree out (maps, media icons).
+- Pseudo-RTL passes layout on the sample menu, HUD and session browser (the Definition of done
+  line).
+
+**Spec.** Layout; Definition of done.
+
+### UI-34 Cooked tables and translators
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-11 | todo |
+
+**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md).
+- `.mloc` as the spec gives it, with zstd through `euc_compress`.
+- An asset-pipeline processor that runs `LocKeySet` and `lint_tables` at cook time.
+- XLIFF 2.0 and PO import and export (crate or in-house, decided then).
+- Per-locale streaming.
+- Per-locale CLDR blob data if UI-11's size note asks for it.
+
+**Spec.** Localisation pipeline; Data formats and schemas.
+
+### UI-35 Localisation agent tools
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-11 | todo |
+
+**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md). `ui_loc_audit {locale}` (missing
+keys, text overflowing its box, missing glyphs) and `ui_set_locale {locale}` returning ms, in
+`euc_ui`'s `tools` feature.
+
+**Spec.** Agent surface.
+
+### UI-36 The operating system's language
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | UI-11 | todo |
+
+**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md). `euc_platform::preferred_locales()`
+(desktop through `sys-locale` or the OS calls, decided then; the browser's `navigator.languages`),
+matched against the loaded tables when `ui.locale` is empty.
+
+**Spec.** Data formats and schemas (`ui.locale`); [platform](../../modules/core/platform.md).
+
+### UI-37 Dates, times and money
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | UI-11 | todo |
+
+**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md). `:datetime`, `:date` and `:time`
+through `icu_datetime`, and `:currency` (crate decided then).
+
+**Spec.** What to build 17.
+
+### UI-38 Scripts beyond the ten
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | M | UI-32 | todo |
+
+**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md). Thai, Lao, Khmer and Myanmar line
+breaking (ICU4X's LSTM or dictionary data, with its size decided then), Indic checks, colour
+emoji, hyphenation.
+
+**Spec.** Text; Evolution path.
 
 ## Module rules for implementers
 

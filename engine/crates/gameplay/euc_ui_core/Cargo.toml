@@ -19,6 +19,10 @@ euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 serde = { workspace = true }
 swash = { workspace = true }
+# Plural categories, locale numbers and CLDR parents (UI-11); this crate is their only wrapper.
+icu_decimal = { workspace = true }
+icu_locale = { workspace = true }
+icu_plurals = { workspace = true }
 taffy = { workspace = true }
 thiserror = { workspace = true }
 

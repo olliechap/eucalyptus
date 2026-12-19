@@ -78,6 +78,9 @@ deny = [
     { crate = "quinn-udp", wrappers = ["quinn"], reason = "TRAN-35" },
     { crate = "rustls-native-certs", wrappers = ["rustls-platform-verifier", "wtransport"], reason = "TRAN-35: the OS trust store only through euc_tls's verifier; wtransport's client path is unused" },
     { crate = "arboard", wrappers = ["euc_platform"], reason = "PLAT-07: the desktop clipboard, only through euc_platform's window feature (reviews/plat07-ruling.md)" },
+    { crate = "icu_plurals", wrappers = ["euc_ui_core"], reason = "UI-11: CLDR data only through euc_ui_core (reviews/ui11-ruling.md)" },
+    { crate = "icu_decimal", wrappers = ["euc_ui_core"], reason = "UI-11: CLDR data only through euc_ui_core (reviews/ui11-ruling.md)" },
+    { crate = "icu_locale", wrappers = ["euc_ui_core"], reason = "UI-11: CLDR data only through euc_ui_core (reviews/ui11-ruling.md)" },
     { crate = "sdl3-sys", wrappers = ["euc_platform"], reason = "PLAT-10: desktop gamepads only, inside euc_platform (delegated review 2026-11-01)" },
     { crate = "sdl3-src", wrappers = ["sdl3-sys"], reason = "PLAT-10: SDL is built from source by sdl3-sys" },
 ]

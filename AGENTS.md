@@ -24,6 +24,8 @@ Desktop gamepads are decided: SDL3 (Zlib), joystick, HIDAPI and sensor subsystem
 
 Clipboard is decided: arboard 3.7 (MIT OR Apache-2.0), default features off, only through `euc_platform`'s `window` feature; never in a server. Ruling: reviews/plat07-ruling.md.
 
+Localisation is decided: ICU4X (`icu_plurals`, `icu_decimal`, `icu_locale`, 2.4 line, Unicode-3.0, already allowed) with compiled CLDR data, only through `euc_ui_core`; messages are MessageFormat 2 with an in-house parser; Fluent is not used. Ruling: reviews/ui11-ruling.md.
+
 ## Engine tools
 
 The engine's MCP server is `eucalyptus` in `.mcp.json`. Use it to read engine status and module specs, inspect and preview assets, and run headless sessions. When you work on a task from the board, set it to `in_progress`, add notes, and set it to `review` when you finish. A person marks it done. Setup and tools: `docs/agents.md`.

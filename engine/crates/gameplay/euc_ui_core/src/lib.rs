@@ -30,7 +30,10 @@ pub use hud_data::{
     DamageArc, HudData, KillEntry, MapMarker, MapView, MarkerShape, Objective, ObjectiveState,
     ScreenMarker, TouchButtonLook, WorldMarkerKind,
 };
-pub use loc::{LocArg, PseudoLoc, StringTable, Strings, LOCALE_KEY};
+pub use loc::{
+    lint_tables, normalise_locale, LocArg, LocError, LocIssue, LocIssueKind, LocSeverity, Message,
+    PluralCategory, PseudoLoc, StringEntry, StringTable, Strings, LOCALE_KEY,
+};
 pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
 pub use style::{
@@ -57,6 +60,9 @@ pub use widget::{
 pub enum UiError {
     #[error("string table: {0}")]
     Strings(String),
+    /// A string that is not a valid message (UI-11's MessageFormat 2 subset).
+    #[error("string {id}: {error}")]
+    Loc { id: String, error: LocError },
     #[error("no string table for locale {0}")]
     UnknownLocale(String),
     #[error("font: {0}")]

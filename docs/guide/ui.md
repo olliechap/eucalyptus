@@ -92,6 +92,70 @@ Points that are easy to miss:
 The crate docs (`euc_ui`'s `lib.rs`) list every widget; `euc_ui::sample_menu` and `sample_hud`
 are two small screens to read.
 
+## Translate my game's text
+
+Player-facing text comes from string tables by id (`TextSource::key("shop.title")`, or
+`TextSource::Loc(LocKey::from_id("shop.price"), args)`), never from literals, so a player can
+switch language without a restart.
+
+**Folders.** Keep one folder per language, named by its BCP-47 tag, in the game's repository:
+`strings/en/shop.ron`, `strings/fr/shop.ron`, `strings/pt-BR/shop.ron`. Each file is a RON map
+of id to message, or to an entry with notes for translators:
+
+```ron
+{
+    "shop.title": (text: "Shop", comment: "The shop screen's heading.", max_chars: Some(20)),
+    "shop.price": "{$coins :integer} coins",
+}
+```
+
+Load each locale's files with `StringTable::from_ron(locale, &text)` (it fails on a message that
+is not valid, naming the id) and add them with `ui.strings_mut().add(table)`. The first table
+added is the source and the fallback. `ui.strings_mut().set_locale("fr-CA")` switches at run
+time; a locale with no table of its own reads its parent's (`fr-CA` reads `fr`, `pt-BR` reads
+`pt`), and tags are normalised (`pt_br` is `pt-BR`). `ui.locale` (the player's setting) does the
+same through `UiSettings::apply`. A key a locale lacks is drawn from the source table and
+reported by `ui.strings().take_missing()`; a key no table has draws as `⟦id⟧`.
+
+**Messages are MessageFormat 2** (the engine's subset). Arguments are `{$name}`; `{name}` without
+`$` is an error, not text. Write `\{`, `\}`, `\|` and `\\` for those characters.
+
+- Plurals: `.input {$count :integer} .match $count 0 {{No items}} one {{{$count} item}} * {{{$count} items}}`.
+  Each language uses its own categories (`one`, `few`, `many`, …; Russian needs `one`, `few`
+  and `many`, Arabic six); an exact number (`0`) wins over a category, and `*` is required.
+  `select=ordinal` gives 1st, 2nd, 3rd.
+- Numbers: `{$km :number maximumFractionDigits=1}` and `{$n :integer}` use the locale's digits
+  and separators (`1,234.5` in English, `1.234,5` in German); `useGrouping=never` drops the
+  separators. A placeholder with no function (`{$n}`) prints the value as it is.
+- Gender, or any other choice: pass it as an argument and select on it,
+  `.input {$g :string} .match $g female {{…}} male {{…}} * {{…}}`.
+
+**Pseudo-locale.** Set `ui.pseudo_loc` to `expanded` (or call
+`ui.strings_mut().set_pseudo(PseudoLoc::Expanded)`) to see every message accented and 40%
+longer, with argument values left as they are, and find text that overflows its box.
+
+**Check the tables in the game's build.** From an engine checkout at the game's pin:
+
+```bash
+cargo run -p xtask -- loc-check --strings <game>/strings --rust <game>/src
+```
+
+It reports, per locale, missing ids (from the source table and from the ids the code passes to
+`LocKey::from_id` and `TextSource::key`), messages that do not parse, variables a translation
+uses that the source does not, and bad folder names as errors (exit 1), and stale ids, plural
+categories left to `*` and text over `max_chars` as warnings. `euc_ui::lint_tables` is the same
+check as a function.
+
+**Fonts.** The engine's font (Ubuntu Light) covers Latin, Greek and Cyrillic: six of the ten
+languages the engine tests (en, fr, de, es, pt-BR and ru). Japanese, Korean, Chinese and
+Arabic need a font the game ships: Noto (OFL-1.1) is the recommendation. Noto CJK is roughly 5 to
+10 MB per weight per region and about 19 MB as the pan-CJK collection, so ship it only in a game
+that has those languages, from the game's own `content/`, and add it with
+`ui.text_system().add_font`. Arabic joins and runs right to left only once UI-32 lands (below).
+
 ## Not built yet
 
 - A paper theme: style sheets are the game's (a theme is a style sheet, not an engine change).
+- Right-to-left text and layout, script-aware line breaking and per-locale font chains (UI-32,
+  UI-33); the operating system's language when `ui.locale` is empty (UI-36); dates, times and
+  money in messages (UI-37); cooked tables and XLIFF or PO for translators (UI-34).

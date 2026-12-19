@@ -46,6 +46,10 @@ Test the simulation alone, draw offscreen in tests (`Client::headless`), and use
 `--replay` and `--record` for screenshots (guide page `checking-frames.md`). Show the person a
 screenshot when the change is visual.
 
+If the game has player-facing text, keep it in `strings/<locale>/` tables and run the engine's
+`cargo run -p xtask -- loc-check --strings <game>/strings --rust <game>/src` among the game's
+checks (guide page `ui.md`, "Translate my game's text"); never write UI text as literals.
+
 For the browser, use `xtask web` (guide page `web.md`): `--smoke`, or `--smoke --no-browser`
 where there is no Chromium. If the game keeps a page of its own, check it with `--page <file>`
 too, not with a script of your own.
