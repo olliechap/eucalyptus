@@ -41,6 +41,11 @@ pub const MAGIC: [u8; 4] = *b"MPAK";
 pub const VERSION: u16 = 2;
 pub const OLDEST_VERSION: u16 = 1;
 pub const HEADER_SIZE: u64 = 4096;
+/// Where the header's known fields end. Bytes from here to [`HEADER_SIZE`] are reserved: written
+/// as zero, kept as read ([`PackageHeader::reserved`]) and covered by the signature (IO-23). A new
+/// informational field may go there without a version bump; a field a reader must understand
+/// also sets a [`REQUIRED_FLAGS`] bit.
+pub const HEADER_FIELDS_END: u64 = 198;
 pub const BLOCK_ALIGN: u64 = 4096;
 pub const MAX_BLOCK: u32 = 64 * 1024;
 const TOC_ENTRY: u64 = 32;
@@ -147,6 +152,10 @@ pub struct PackageHeader {
     pub names_len: u64,
     /// The range chunk size when [`FLAG_RANGE_CHUNKS`] is set, else 0. Older writers leave it 0.
     pub range_chunk: u32,
+    /// The reserved bytes [`HEADER_FIELDS_END`]..[`HEADER_SIZE`] as read: zero from every writer
+    /// this build knows, kept so that re-serialising the header gives back the bytes it was
+    /// parsed from and the signature covers them (IO-23). Empty means all zero.
+    pub reserved: Vec<u8>,
 }
 
 impl PackageHeader {
@@ -209,6 +218,9 @@ impl PackageHeader {
         out.extend(self.names_off.to_le_bytes());
         out.extend(self.names_len.to_le_bytes());
         out.extend(self.range_chunk.to_le_bytes());
+        debug_assert_eq!(out.len() as u64, HEADER_FIELDS_END);
+        let reserved = (HEADER_SIZE - HEADER_FIELDS_END) as usize;
+        out.extend(&self.reserved[..self.reserved.len().min(reserved)]);
         out.resize(HEADER_SIZE as usize, 0);
         out
     }
@@ -246,6 +258,7 @@ impl PackageHeader {
         let names_off = r.u64()?;
         let names_len = r.u64()?;
         let range_chunk = r.u32()?;
+        let reserved = r.take((HEADER_SIZE - HEADER_FIELDS_END) as usize)?.to_vec();
         if flags & FLAG_RANGE_CHUNKS != 0
             && (!(MIN_RANGE_CHUNK..=MAX_RANGE_CHUNK).contains(&range_chunk)
                 || !u64::from(range_chunk).is_multiple_of(BLOCK_ALIGN))
@@ -273,6 +286,7 @@ impl PackageHeader {
             names_off,
             names_len,
             range_chunk,
+            reserved,
         })
     }
 }
@@ -678,6 +692,7 @@ impl PackageWriter {
             names_off,
             names_len: names.len() as u64,
             range_chunk: self.range_chunk,
+            reserved: Vec::new(),
         };
         let mut out = header.to_bytes();
         out.extend(toc);
@@ -2042,6 +2057,42 @@ impl<'a> Cursor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// IO-23: nothing a writer knows goes past [`HEADER_FIELDS_END`], and a header re-serialises
+    /// to the bytes it was parsed from, reserved bytes included.
+    #[test]
+    fn the_header_round_trips_its_reserved_bytes() {
+        let header = PackageHeader {
+            version: VERSION,
+            flags: !REQUIRED_FLAGS,
+            asset_count: u32::MAX,
+            sub_count: u32::MAX,
+            block_count: u32::MAX,
+            dict_count: u16::MAX,
+            toc_off: u64::MAX,
+            sub_off: u64::MAX,
+            block_off: u64::MAX,
+            dict_off: u64::MAX,
+            data_off: u64::MAX,
+            merkle_root: [0xff; 32],
+            signature: vec![0xff; 64],
+            build_id: u128::MAX,
+            platform: u32::MAX,
+            names_off: u64::MAX,
+            names_len: u64::MAX,
+            range_chunk: MIN_RANGE_CHUNK,
+            reserved: Vec::new(),
+        };
+        let bytes = header.to_bytes();
+        assert_eq!(bytes.len() as u64, HEADER_SIZE);
+        assert!(bytes[..HEADER_FIELDS_END as usize].ends_with(&MIN_RANGE_CHUNK.to_le_bytes()));
+        assert!(bytes[HEADER_FIELDS_END as usize..].iter().all(|b| *b == 0));
+        let mut raw = bytes.clone();
+        raw[HEADER_FIELDS_END as usize] = 7;
+        raw[HEADER_SIZE as usize - 1] = 9;
+        let parsed = PackageHeader::parse(&raw).unwrap();
+        assert_eq!(parsed.to_bytes(), raw);
+    }
 
     fn asset(n: u128, path: &str, levels: Vec<Vec<u8>>) -> PackageAsset {
         PackageAsset {

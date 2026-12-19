@@ -1492,7 +1492,7 @@ either way" is claimed as met.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | IO-03 | todo |
+| P5 | S | IO-03 | review |
 
 **Scope.** Filed by the IO-22 ruling (`reviews/io22-plan-ruling.md` C13 i). The signed message
 hashes the header as `to_bytes` re-serialises it, so header bytes past the last field this build
@@ -1503,6 +1503,37 @@ non-zero bytes past the last known field. Land it before any header field is add
 plan needs one): a person sets it.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Data formats.
+
+**Ruling (Decision Maker for Ollie, 2026-12-18).** Option A: hash the header bytes the reader
+parsed, with `FLAG_SIGNED` set and the signature zeroed, and have `sign_package` keep every other
+header byte. No separate security plan: the change keeps the message identical for honest
+packages, changes no format and only narrows what verifies, so the ruling plus an adversarial
+review of the PR is enough. Option B (refuse non-zero reserved bytes) is not added: it would
+make every older build refuse a package with a future informational header field. P5 confirmed as
+the milestone. Conditions: hash exactly the bytes parse read, never a re-read of the file; a
+named constant for the end of the known fields; tests that a changed byte at 198 and 4095
+refuses (in memory, on disk, over HTTP), that signatures recorded before the change still
+verify, that signing keeps a reserved byte and unknown informational flags and signing twice
+verifies, and that the old message fails at least one test; the docs below.
+
+**Built.**
+- `package::HEADER_FIELDS_END` (198). `PackageHeader::reserved` keeps bytes 198..4096 as parsed;
+  `to_bytes` writes them back, so a header round-trips byte for byte. Writers leave it empty
+  (zero).
+- `signing::message` is unchanged in shape: it re-serialises the parsed header, which now carries
+  its reserved bytes, so the hash covers all 4096 header bytes. No reader reads the header from the
+  file again to sign or verify. `sign_package` writes the parsed header back with only the flag
+  and signature changed.
+- Tests: `the_header_round_trips_its_reserved_bytes` (`package.rs`);
+  `a_reserved_header_byte_is_covered_by_the_signature`,
+  `packages_signed_before_io23_keep_their_signatures` (signatures of a plain, a range-chunked and
+  a block-leaves package recorded on main before the change),
+  `signing_keeps_reserved_bytes_and_unknown_flags` (`tests/signing.rs`);
+  `a_changed_reserved_header_byte_refuses_the_verified_mount_over_http` (`tests/ranged.rs`).
+  With the old `PackageHeader` (no reserved bytes) two of them fail and the golden one passes.
+- Not covered: a v1 golden (the writer writes only v2); v1 headers share the same layout, so the
+  same identity holds. The tables at `4096..data_off` of a file mount are read once at open and
+  once again when the signature is checked; that gap predates IO-23 and is noted for IO-25.
 
 ### IO-24 Pin the expected build and serve content at versioned URLs
 

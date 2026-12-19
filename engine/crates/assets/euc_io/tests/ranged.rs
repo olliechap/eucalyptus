@@ -360,6 +360,25 @@ fn a_signed_package_with_leaves_mounts_verified_over_http() {
     assert!(error.contains("signature does not match"), "{error}");
 }
 
+/// IO-23: a reserved header byte past the last known field is signed, so changing it refuses
+/// the verified mount over HTTP before anything is fetched.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_changed_reserved_header_byte_refuses_the_verified_mount_over_http() {
+    let key = test_key();
+    let trusted = VerifyingKey::from_bytes(key.public_key()).unwrap();
+    let file = signed(&package_with(true), &key);
+    for at in [euc_io::package::HEADER_FIELDS_END as usize, 4095] {
+        let mut changed = file.clone();
+        changed[at] = 1;
+        let error = refused(&changed, &trusted);
+        assert!(
+            error.contains("signature does not match"),
+            "byte {at}: {error}"
+        );
+    }
+}
+
 /// IO-22 C6, C11: no downgrade. A verified mount over HTTP refuses an unsigned package, a
 /// signed one without leaves ("re-cook"), and one whose leaves, root or flag were changed.
 #[test]

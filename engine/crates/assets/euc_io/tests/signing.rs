@@ -236,3 +236,122 @@ fn a_signed_packages_range_chunk_is_covered_by_its_signature() {
         assert!(vfs.mounts().is_empty(), "{what}");
     }
 }
+
+/// IO-23: the reserved header bytes past the last known field are signed.
+const FIELDS_END: usize = 198;
+
+/// A package like [`Scratch::package`], with range chunks and block leaves when asked.
+fn package_at(scratch: &Scratch, name: &str, chunks: bool, leaves: bool) -> PathBuf {
+    let path = scratch.0.join(name);
+    let mut writer = PackageWriter::new(7, 0);
+    if chunks {
+        writer
+            .set_range_chunk(euc_io::package::MIN_RANGE_CHUNK)
+            .unwrap();
+    }
+    writer.set_block_leaves(leaves);
+    for (name, len) in [("a/small.bin", 100usize), ("a/large.bin", 200_000)] {
+        writer
+            .add(PackageAsset {
+                id: AssetId::from_path(name),
+                type_name: "file".into(),
+                path: Some(name.into()),
+                locality: 0,
+                levels: vec![(0..len).map(|i| (i * 31 % 251) as u8).collect()],
+            })
+            .unwrap();
+    }
+    writer.write_to(&path).unwrap();
+    path
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// IO-23: a non-zero byte anywhere past the header's known fields breaks the signature.
+#[test]
+fn a_reserved_header_byte_is_covered_by_the_signature() {
+    let scratch = Scratch::new("reserved");
+    let path = scratch.package();
+    let key = TestKey::new(5);
+    sign_package(&path, &key).unwrap();
+    let signed = std::fs::read(&path).unwrap();
+    assert!(signed[FIELDS_END..4096].iter().all(|b| *b == 0));
+    for at in [FIELDS_END, 300, 4095] {
+        let mut changed = signed.clone();
+        changed[at] = 1;
+        let vfs = Vfs::new();
+        let err = vfs
+            .mount_package_bytes_verified("content.mpak", changed.clone().into(), &key.verifying())
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("signature does not match"),
+            "byte {at}: {err}"
+        );
+        std::fs::write(&path, &changed).unwrap();
+        let err = vfs
+            .mount_package_verified(&path, &key.verifying())
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("signature does not match"),
+            "byte {at}: {err}"
+        );
+        assert!(vfs.mounts().is_empty());
+    }
+}
+
+/// IO-23: the signed message did not change for an honest package, so a package signed before
+/// IO-23 still verifies. ed25519 is deterministic, so each signature here, recorded on main before
+/// the change, is the same only if the message is.
+#[test]
+fn packages_signed_before_io23_keep_their_signatures() {
+    let scratch = Scratch::new("golden");
+    let key = TestKey::new(5);
+    for (name, chunks, leaves, want) in [
+        ("plain.mpak", false, false, GOLDEN_PLAIN),
+        ("chunked.mpak", true, false, GOLDEN_CHUNKED),
+        ("leaves.mpak", true, true, GOLDEN_LEAVES),
+    ] {
+        let path = package_at(&scratch, name, chunks, leaves);
+        sign_package(&path, &key).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(hex(&bytes[94..158]), want, "{name}");
+        Vfs::new()
+            .mount_package_verified(&path, &key.verifying())
+            .unwrap();
+    }
+}
+
+const GOLDEN_PLAIN: &str = "4f0b717c3db732a431b1f15b18c4121d9ca77876a74f54299a6ea0d2b54d16d0116b193d062c18e28fe36f8a5cfe0f2fd1c160d6087ec0eafdcf392e73eb130d";
+const GOLDEN_CHUNKED: &str = "f376e1e6fc04eefb81bd019f8ee9ec7213d9bba17c4b6d38925d0ea9b625e1bb711d643ecdc4e52cd17f24290f6420a5b00fb6ca3c157723cd25ef573581e108";
+const GOLDEN_LEAVES: &str = "d181a751566804de9fc1074cbf8cb2f10123fb23c8776476544488a0b7fe22e879e4d60da90a3632a47b204130c02c4e69f1098f309a040c3941bacf1dd0e003";
+
+/// IO-23: signing keeps the reserved bytes and unknown informational flags a newer writer set,
+/// signs them, and signing again still verifies.
+#[test]
+fn signing_keeps_reserved_bytes_and_unknown_flags() {
+    let scratch = Scratch::new("keeps");
+    let path = scratch.package();
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[300] = 0x5a;
+    let flags = u16::from_le_bytes([bytes[6], bytes[7]]) | 0x0080;
+    bytes[6..8].copy_from_slice(&flags.to_le_bytes());
+    std::fs::write(&path, &bytes).unwrap();
+    let key = TestKey::new(5);
+    for _ in 0..2 {
+        sign_package(&path, &key).unwrap();
+        let signed = std::fs::read(&path).unwrap();
+        assert_eq!(signed[300], 0x5a);
+        assert_eq!(u16::from_le_bytes([signed[6], signed[7]]) & 0x0080, 0x0080);
+        Vfs::new()
+            .mount_package_verified(&path, &key.verifying())
+            .unwrap();
+    }
+    let mut cleared = std::fs::read(&path).unwrap();
+    cleared[300] = 0;
+    std::fs::write(&path, &cleared).unwrap();
+    assert!(Vfs::new()
+        .mount_package_verified(&path, &key.verifying())
+        .is_err());
+}
