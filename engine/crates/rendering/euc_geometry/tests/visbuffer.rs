@@ -70,6 +70,7 @@ impl Rig {
             })
             .expect("frame")
             .passes
+            .clone()
     }
 
     fn stats(&self) -> CullStats {

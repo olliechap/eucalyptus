@@ -1306,7 +1306,7 @@ review.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | ACHT-04 | todo |
+| P4 | XS | ACHT-04 | review |
 
 **Goal.** Opened by NETC-43's Scope ("If honest clients still hit it after this, anti-cheat's
 review opens on it"; `reviews/done-sweep/batch46-ruling-b.md`, NETC-43 addendum). After NETC-43,
@@ -1319,6 +1319,43 @@ the newest, or allow a bounded catch-up.
 
 **Done when.** A short analysis from those two runs' JSON, and a ruling. No engine change here: a
 change the ruling asks for is its own WP, with a security review.
+
+**Analysis.** From the JSON in the repository; the G3 run's file
+(`ci-logs/sweep2/netc43-g3/udp-seed2-loss1.json`) was never checked in, so its 3 are taken from
+the NETC-43 addendum and not re-read, and the newer NETC-55 runs stand in as the second data set.
+
+| Run | Synthesised ticks: flood cap | Margin drift | Server late ticks | Host overshoot max |
+|---|---|---|---|---|
+| NETC-45 seed 1 loss 1 (`ee87558d`) | 0 | | 10 | 30 ms |
+| NETC-45 seed 2 loss 1 (`ee87558d`) | 13 | 76 | 26 | 83 ms |
+| NETC-45 seed 3 loss 1 (`ee87558d`) | 0 | | 6 | 63 ms |
+| NETC-55 seeds 1, 2, 3 loss 1 (`57ffcb75`) | 0, 0, 0 | 0, 0, 0 | 1 (seed 2) | 9 ms (seed 2) |
+
+- *Whose bunches.* NETC-45 seed 2's 13 are spread over 11 of the 16 clients, one or two each
+  (clients 2 and 11 have two). One client's own burst of sends would show as several on that
+  client; one a client is spread over most clients, which is what the server's host holding every
+  connection's datagrams through one stall and handing them to the next tick looks like. The
+  same run's margin-drift events, which do carry ticks in `io_events`, bunch the same way: the
+  busiest 10-tick windows hold 10, 9 and 7 events over 3 to 6 clients each, with `after_poll_us`
+  of 1 to 28 ms. The host probe's 83 ms maximum overshoot is the largest of the three seeds and
+  that seed alone hit the cap.
+- *What it cost.* 13 of 675 synthesised inputs in 36,005 server ticks across 16 clients; none
+  within a tick of an unheard shot (`near_shots` and `far_shots` flood cap 0) and no
+  `anticheat.input` case above `Info`. A flood-capped frame is dropped and the tick's input is
+  synthesised, the same as a lost one, so an honest player sees one repeated input.
+- *Now.* At `57ffcb75` all three seeds have flood cap 0 and margin drift 0, with the host's worst
+  overshoot down to 9 ms and one late server tick: the bunches went away with the hitches, with
+  the cap unchanged.
+- *Limit.* The flood-capped ticks themselves are not in `io_events` (it lists margin drift,
+  take-frame and client-late causes), so "the host's hitch queued them" is inferred from the
+  spread over clients and the run that hit it, not read tick by tick.
+
+**Recommendation (for a person's ruling).** Keep `MAX_MESSAGES_PER_TICK` at 4 a tick, counted as
+now. Counting only frames past the newest, or a bounded catch-up after a stall, would let a client
+that holds its sends and releases them together through the same door, which is what the cap is
+there to shut; the honest cost seen was 13 repeated inputs in a hitching run and none since. If
+the cap shows again, the follow-up is a measurement, not a change: list flood-capped ticks in
+`io_events` with `after_poll_us` so the hitch link is read directly.
 
 ### ACHT-20 Projectiles launch from a validated origin
 

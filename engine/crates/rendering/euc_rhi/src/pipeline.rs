@@ -1650,7 +1650,14 @@ impl CacheInner {
                 still.push(entry);
                 continue;
             };
-            self.settle_compiled(entry.handle, &entry.label, entry.compiled, oom, validation);
+            self.settle_compiled(
+                entry.handle,
+                &entry.label,
+                entry.compiled,
+                oom,
+                validation,
+                "",
+            );
         }
         if !still.is_empty()
             && let Ok(mut settling) = self.settling.lock()
@@ -1722,7 +1729,12 @@ impl CacheInner {
             }
             None => {
                 let error = pollster::block_on(validation);
-                self.settle_compiled(job.handle, job.desc.label(), compiled, None, error);
+                let detail = if error.is_some() {
+                    compilation_detail(&job.sources, &modules)
+                } else {
+                    String::new()
+                };
+                self.settle_compiled(job.handle, job.desc.label(), compiled, None, error, &detail);
             }
         }
     }
@@ -1736,6 +1748,7 @@ impl CacheInner {
         compiled: CompiledPipeline,
         oom: Option<wgpu::Error>,
         error: Option<wgpu::Error>,
+        detail: &str,
     ) {
         let failure = match (&oom, &error) {
             (Some(oom), _) => {
@@ -1748,9 +1761,9 @@ impl CacheInner {
             (None, Some(error)) => {
                 self.errors.report(
                     ValidationKind::Backend,
-                    format!("pipeline {label}: {error}"),
+                    format!("pipeline {label}: {error}{detail}"),
                 );
-                Some(error.to_string())
+                Some(format!("{error}{detail}"))
             }
             (None, None) => None,
         };
@@ -1909,6 +1922,43 @@ impl Drop for CacheInner {
             let _ = self.save();
         }
     }
+}
+
+/// The compiler's messages for a failed compile's modules, each as `\n  ┌─ wgsl:LINE:COLUMN`
+/// and its text. Since wgpu 31 a module's validation error no longer carries the parse error
+/// and its location (they are read through `get_compilation_info`), and the material compiler
+/// maps `wgsl:LINE:COLUMN` back to its node or include (RHI-43). Native only: on a page the
+/// scopes settle on a later poll, and the message stays the backend's own.
+fn compilation_detail(
+    sources: &[(ContentHash, Arc<[u8]>)],
+    modules: &HashMap<ContentHash, wgpu::ShaderModule>,
+) -> String {
+    use std::fmt::Write as _;
+    let mut detail = String::new();
+    for (hash, _) in sources {
+        let Some(module) = modules.get(hash) else {
+            continue;
+        };
+        let info = pollster::block_on(module.get_compilation_info());
+        for message in info.messages {
+            if message.message_type != wgpu::CompilationMessageType::Error {
+                continue;
+            }
+            match message.location {
+                Some(at) => {
+                    let _ = write!(
+                        detail,
+                        "\n  ┌─ wgsl:{}:{}\n  {}",
+                        at.line_number, at.line_position, message.message
+                    );
+                }
+                None => {
+                    let _ = write!(detail, "\n  {}", message.message);
+                }
+            }
+        }
+    }
+    detail
 }
 
 #[cfg(test)]

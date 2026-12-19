@@ -12,8 +12,9 @@ ships = true
 
 [features]
 default = ["window", "gamepads"]
-# winit: windows, monitors and window input events. Clients and the studio turn it on.
-window = ["dep:winit"]
+# winit: windows, monitors and window input events, and arboard: the desktop clipboard
+# (PLAT-07). Clients and the studio turn it on.
+window = ["dep:winit", "dep:arboard"]
 # SDL3: the gamepad backend, on the pad thread (PLAT-10). Linux and Windows; on macOS it is
 # not built (PLAT-13). Without it `RawInput` runs headless.
 gamepads = ["dep:sdl3-sys"]
@@ -43,6 +44,8 @@ libc = { workspace = true }
 
 # Sockets and dynamic libraries are native only: a browser build (wasm32) has neither.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The desktop clipboard (PLAT-07), with `window`.
+arboard = { workspace = true, optional = true }
 libloading = { workspace = true }
 socket2 = { workspace = true }
 
@@ -66,7 +69,7 @@ gilrs = { workspace = true, optional = true }
 [target.'cfg(windows)'.dependencies]
 # The crash handler's exception path (PLAT-21): Diagnostics_Debug, Kernel, Storage_FileSystem,
 # Security, IO and SystemInformation.
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 euc_verify_harness = { workspace = true }

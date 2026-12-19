@@ -13,10 +13,17 @@ pub(crate) use crate::chunk::Chunk;
 pub(crate) const SPARSE_EMPTY: u32 = u32::MAX;
 
 /// Rows per 16 KiB chunk. Zero-sized types get 1024 rows per chunk.
-pub(crate) fn chunk_capacity<T>() -> usize {
-    (16 * 1024usize)
-        .checked_div(std::mem::size_of::<T>())
-        .map_or(1024, |rows| rows.max(1))
+pub(crate) const fn chunk_capacity<T>() -> usize {
+    let size = std::mem::size_of::<T>();
+    if size == 0 {
+        return 1024;
+    }
+    let rows = 16 * 1024 / size;
+    if rows == 0 {
+        1
+    } else {
+        rows
+    }
 }
 
 pub(crate) struct TypedCol<T> {
@@ -34,13 +41,15 @@ impl<T> TypedCol<T> {
         }
     }
 
+    #[inline]
     pub(crate) fn get(&self, index: usize) -> &T {
-        let cap = self.cap;
+        // A constant per `T`, so the division below is a multiply (ECS-30).
+        let cap = const { chunk_capacity::<T>() };
         &self.chunks[index / cap].as_slice()[index % cap]
     }
 
     pub(crate) fn get_mut(&mut self, index: usize) -> &mut T {
-        let cap = self.cap;
+        let cap = const { chunk_capacity::<T>() };
         &mut self.chunks[index / cap].as_mut_slice()[index % cap]
     }
 
@@ -53,20 +62,27 @@ impl<T> TypedCol<T> {
         &mut self.chunks
     }
 
+    // A column keeps at most one empty chunk after its last row (ECS-30), so a row that
+    // comes and goes at a chunk boundary, as in an archetype an entity passes through while
+    // its components are inserted one by one, does not allocate and zero a block each time.
+
     fn push(&mut self, value: T) {
-        if self.len.is_multiple_of(self.cap) {
+        let at = self.len / self.cap;
+        if at == self.chunks.len() {
             self.chunks.push(Chunk::with_capacity(self.cap));
         }
-        self.chunks.last_mut().expect("chunk").push(value);
+        self.chunks[at].push(value);
         self.len += 1;
     }
 
     fn pop(&mut self) -> T {
-        let value = self.chunks.last_mut().expect("chunk").pop().expect("value");
-        if self.chunks.last().is_some_and(Chunk::is_empty) {
-            self.chunks.pop();
-        }
+        let at = (self.len - 1) / self.cap;
+        let value = self.chunks[at].pop().expect("value");
         self.len -= 1;
+        if self.chunks[at].is_empty() {
+            // The chunk just emptied is the spare now; a spare after it goes.
+            self.chunks.truncate(at + 1);
+        }
         value
     }
 
@@ -123,6 +139,8 @@ pub(crate) trait Column: Any + Send + Sync {
     fn as_any_mut(&mut self) -> &mut dyn Any;
     fn push_erased(&mut self, value: Box<dyn Any + Send + Sync>);
     fn swap_remove_erased(&mut self, index: usize) -> Box<dyn Any + Send + Sync>;
+    /// Drops row `index` in place, moving the last row into it, without boxing it (ECS-30).
+    fn swap_remove_drop(&mut self, index: usize);
     /// Drops every row from `len` on, without boxing them.
     fn truncate_erased(&mut self, len: usize);
     fn clone_empty(&self) -> Box<dyn Column>;
@@ -149,6 +167,10 @@ impl<T: Send + Sync + 'static> Column for TypedCol<T> {
 
     fn swap_remove_erased(&mut self, index: usize) -> Box<dyn Any + Send + Sync> {
         Box::new(self.swap_remove(index))
+    }
+
+    fn swap_remove_drop(&mut self, index: usize) {
+        drop(self.swap_remove(index));
     }
 
     fn truncate_erased(&mut self, len: usize) {
@@ -277,6 +299,20 @@ impl Archetype {
         row
     }
 
+    /// [`Self::take_row`] for a row nobody keeps (a despawn): its values are dropped in their
+    /// columns, so nothing is boxed or allocated (ECS-30). Returns the entity moved into `row`.
+    pub(crate) fn drop_row(&mut self, row: usize) -> Option<Entity> {
+        let last = self.entities.len() - 1;
+        let swapped = (row != last).then(|| self.entities[last]);
+        self.entities.swap_remove(row);
+        for slot in &mut self.slots {
+            slot.column.swap_remove_drop(row);
+            slot.changed.swap_remove(row);
+            slot.added.swap_remove(row);
+        }
+        swapped
+    }
+
     pub(crate) fn take_row(&mut self, row: usize) -> (Option<Entity>, Vec<Part>) {
         let last = self.entities.len() - 1;
         let swapped = if row != last {
@@ -285,7 +321,8 @@ impl Archetype {
             None
         };
         self.entities.swap_remove(row);
-        let mut parts = Vec::with_capacity(self.slots.len());
+        // One more for the component an insert adds, so its push does not reallocate (ECS-30).
+        let mut parts = Vec::with_capacity(self.slots.len() + 1);
         for slot in &mut self.slots {
             parts.push(Part {
                 ty: slot.ty,
