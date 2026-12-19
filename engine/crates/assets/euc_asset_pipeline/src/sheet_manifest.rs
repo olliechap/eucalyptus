@@ -30,6 +30,13 @@
 //! clip `c` facing `d` is row `c * directions + d`. A table's clips have one run of frame
 //! indices per direction. `Some(..)` may be left out of optional fields (`implicit_some`).
 //!
+//! Format 2 (APIPE-54) adds `marks`, named boxes and points on frames, in any order:
+//! `marks: [(frame: 1, name: "hurt", rect: (-4, -14, 8, 14)), (frame: 1, name: "muzzle",
+//! point: (6, -9))]`. Each has a `rect` (x, y, width, height) or a `point` (x, y), in pixels
+//! from the frame's anchor, x right and y down; `frame` is a table index, or a grid's cell
+//! `(clip * directions + direction) * columns + column`. A name is 1 to 64 bytes and unique on
+//! its frame. Format 1 files still read, and a manifest with no marks is written as format 1.
+//!
 //! Reading is in steps, each refusing with the file named: the size, then `format` (a missing,
 //! zero or newer format is refused before anything else is read), then the whole file with
 //! unknown fields refused and every list bounded as it is read, then the fields, then the image
@@ -46,14 +53,17 @@ use crate::sprite_sheet::{
     MAX_SHEET_FRAMES, MAX_SHEET_SIDE,
 };
 use crate::{
-    import_sprite_sheet, AssetError, AssetFormat, ClipEvent, ClipIr, ClipMode, SheetFrame,
-    SheetLayout, SpriteSheetIr, MAX_SHEET_RUN_ENTRIES,
+    import_sprite_sheet, AssetError, AssetFormat, ClipEvent, ClipIr, ClipMode, MarkShape,
+    SheetFrame, SheetLayout, SheetMark, SpriteSheetIr, MAX_SHEET_MARKS, MAX_SHEET_RUN_ENTRIES,
 };
+use euc_asset_format::check_sheet_marks;
 
 /// The manifest format this engine reads and writes.
-pub const SHEET_MANIFEST_FORMAT: u32 = 1;
+pub const SHEET_MANIFEST_FORMAT: u32 = 2;
+/// The format a manifest with no marks is written in, which every reader since APIPE-18 reads.
+const PLAIN_MANIFEST_FORMAT: u32 = 1;
 /// The manifest importer's version; a change re-cooks every `.msheet` and no other source.
-pub const MSHEET_IMPORTER_VERSION: u32 = 1;
+pub const MSHEET_IMPORTER_VERSION: u32 = 2;
 /// The largest manifest read.
 pub const MAX_SHEET_MANIFEST_BYTES: usize = 16 << 20;
 /// The most clips a manifest lists.
@@ -77,6 +87,28 @@ pub struct SheetManifest {
     pub layout: ManifestLayout,
     #[serde(deserialize_with = "bounded_clips")]
     pub clips: Vec<ManifestClip>,
+    /// Named boxes and points on frames (format 2).
+    #[serde(
+        default,
+        deserialize_with = "bounded_marks",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub marks: Vec<ManifestMark>,
+}
+
+/// A named box or point on a frame: exactly one of `rect` and `point`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManifestMark {
+    /// A table index, or a grid cell.
+    pub frame: u32,
+    pub name: String,
+    /// x, y, width and height from the frame's anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rect: Option<(i32, i32, u32, u32)>,
+    /// x and y from the frame's anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point: Option<[i32; 2]>,
 }
 
 /// Which way direction 0 faces and which way the next turn, as REND-22's `DirectionOrder`.
@@ -273,6 +305,10 @@ fn bounded_durations<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u32>, D::Err
     capped(d, MAX_SHEET_RUN_ENTRIES, "durations in a clip")
 }
 
+fn bounded_marks<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ManifestMark>, D::Error> {
+    capped(d, MAX_SHEET_MARKS, "marks")
+}
+
 fn bounded_events<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ManifestEvent>, D::Error> {
     capped(d, MAX_MANIFEST_EVENTS, "events in a clip")
 }
@@ -349,8 +385,8 @@ impl SheetManifest {
                 return Err(sheet_error(
                     path,
                     format!(
-                        "format {n} is not one this engine reads; it reads format \
-                         {SHEET_MANIFEST_FORMAT}"
+                        "format {n} is not one this engine reads; it reads formats \
+                         {PLAIN_MANIFEST_FORMAT} and {SHEET_MANIFEST_FORMAT}"
                     ),
                 ))
             }
@@ -492,8 +528,51 @@ impl SheetManifest {
                 }
             }
         }
+        if !self.marks.is_empty() && self.format < SHEET_MANIFEST_FORMAT {
+            return bad(format!(
+                "marks need format: {SHEET_MANIFEST_FORMAT}; this file is format {}",
+                self.format
+            ));
+        }
+        self.sheet_marks(path)?;
         image_path(path, "image", &self.image)?;
         Ok(())
+    }
+
+    /// The marks as the record holds them, sorted by frame and name and checked as the record
+    /// checks them. A grid's cells are checked against the image when the sheet is made.
+    fn sheet_marks(&self, path: &str) -> Result<Vec<SheetMark>, AssetError> {
+        let mut marks = Vec::with_capacity(self.marks.len());
+        for mark in &self.marks {
+            let shape = match (mark.rect, mark.point) {
+                (Some((x, y, w, h)), None) => MarkShape::Rect {
+                    at: [x, y],
+                    size: [w, h],
+                },
+                (None, Some(at)) => MarkShape::Point(at),
+                _ => {
+                    return Err(sheet_error(
+                        path,
+                        format!(
+                            "mark {:?} on frame {} needs one of rect and point",
+                            mark.name, mark.frame
+                        ),
+                    ))
+                }
+            };
+            marks.push(SheetMark {
+                frame: mark.frame,
+                name: mark.name.clone(),
+                shape,
+            });
+        }
+        marks.sort_by(|a, b| (a.frame, a.name.as_bytes()).cmp(&(b.frame, b.name.as_bytes())));
+        let frames = match &self.layout {
+            ManifestLayout::Table { frames, .. } => frames.len() as u64,
+            ManifestLayout::Grid { .. } => u64::MAX,
+        };
+        check_sheet_marks(&marks, frames).map_err(|why| sheet_error(path, why))?;
+        Ok(marks)
     }
 
     /// A table frame's anchor: its own, else the sheet's moved back by its offset, else the
@@ -559,7 +638,11 @@ impl SheetManifest {
             SheetLayout::Grid { .. } => Vec::new(),
         };
         SheetManifest {
-            format: SHEET_MANIFEST_FORMAT,
+            format: if ir.marks.is_empty() {
+                PLAIN_MANIFEST_FORMAT
+            } else {
+                SHEET_MANIFEST_FORMAT
+            },
             image: image.to_string(),
             directions: ir.directions,
             facing: Facing {
@@ -587,6 +670,22 @@ impl SheetManifest {
                         .collect(),
                 })
                 .collect(),
+            marks: ir
+                .marks
+                .iter()
+                .map(|m| ManifestMark {
+                    frame: m.frame,
+                    name: m.name.clone(),
+                    rect: match m.shape {
+                        MarkShape::Rect { at, size } => Some((at[0], at[1], size[0], size[1])),
+                        MarkShape::Point(_) => None,
+                    },
+                    point: match m.shape {
+                        MarkShape::Point(at) => Some(at),
+                        MarkShape::Rect { .. } => None,
+                    },
+                })
+                .collect(),
         }
     }
 }
@@ -600,6 +699,7 @@ pub fn import_sheet_manifest(
     read: &mut dyn FnMut(&str) -> Result<Vec<u8>, AssetError>,
 ) -> Result<(SpriteSheetIr, Vec<String>), AssetError> {
     let manifest = SheetManifest::from_ron(path, text)?;
+    let marks = manifest.sheet_marks(path)?;
     let mut warnings = Vec::new();
     if let Some(importer) = importer {
         for key in importer.settings.keys() {
@@ -682,6 +782,7 @@ pub fn import_sheet_manifest(
                     .collect(),
             })
             .collect(),
+        marks,
     };
     sheet.check().map_err(|e| {
         let why = e.to_string();
@@ -969,15 +1070,16 @@ mod tests {
 
     #[test]
     fn newer_and_missing_format_are_refused() {
-        let newer = with(BLOB, "format: 1", "format: 2");
-        assert!(refused(&newer).contains("format 2 is not one this engine reads"));
+        let newer = with(BLOB, "format: 1", "format: 3");
+        assert!(refused(&newer)
+            .contains("format 3 is not one this engine reads; it reads formats 1 and 2"));
         // A newer format is refused before its unknown fields are.
         let newer = with(
             &newer,
             "    image:",
             "    colour_key: (1, 2, 3),\n    image:",
         );
-        assert!(refused(&newer).contains("format 2 is not one"));
+        assert!(refused(&newer).contains("format 3 is not one"));
         let zero = with(BLOB, "format: 1", "format: 0");
         assert!(refused(&zero).contains("format 0 is not one"));
         let missing = with(BLOB, "    format: 1,\n", "");
@@ -1180,5 +1282,111 @@ mod tests {
         );
         assert!(AssetFormat::SheetManifest.imported());
         assert!(!AssetFormat::SheetManifest.is_ron());
+    }
+
+    /// [`BLOB`] in format 2 with `marks` (the RON list's items) after its clips.
+    fn marked(marks: &str) -> String {
+        let text = with(BLOB, "format: 1", "format: 2");
+        let end = text.rfind("\n)").unwrap();
+        format!("{}\n    marks: [{marks}],{}", &text[..end], &text[end..])
+    }
+
+    #[test]
+    fn format_2_marks_are_read_sorted_and_checked() {
+        let text = marked(
+            r#"(frame: 1, name: "muzzle", point: (6, -9)), (frame: 1, name: "hurt", rect: (-4, -14, 8, 14)), (frame: 0, name: "hurt", rect: (-4, -16, 8, 16))"#,
+        );
+        let m = SheetManifest::from_ron(PATH, text.as_bytes()).unwrap();
+        let marks = m.sheet_marks(PATH).unwrap();
+        let order: Vec<(u32, &str)> = marks.iter().map(|k| (k.frame, k.name.as_str())).collect();
+        assert_eq!(order, [(0, "hurt"), (1, "hurt"), (1, "muzzle")]);
+        assert_eq!(marks[2].shape, MarkShape::Point([6, -9]));
+        // Format 1 has no marks.
+        let old = with(&text, "format: 2", "format: 1");
+        assert!(refused(&old).contains("marks need format: 2; this file is format 1"));
+        // One shape each, a name once a frame, a frame the table has, a name of 1 to 64 bytes.
+        let both = marked(r#"(frame: 0, name: "a", rect: (0, 0, 1, 1), point: (0, 0))"#);
+        assert!(refused(&both).contains("\"a\" on frame 0 needs one of rect and point"));
+        let neither = marked(r#"(frame: 0, name: "a")"#);
+        assert!(refused(&neither).contains("needs one of rect and point"));
+        let twice =
+            marked(r#"(frame: 2, name: "a", point: (0, 0)), (frame: 2, name: "a", point: (1, 1))"#);
+        assert!(refused(&twice).contains("frame 2 has two marks named \"a\""));
+        let past = marked(r#"(frame: 4, name: "a", point: (0, 0))"#);
+        assert!(refused(&past).contains("on frame 4, but the sheet has 4"));
+        let empty = marked(r#"(frame: 0, name: "", point: (0, 0))"#);
+        assert!(refused(&empty).contains("not 1 to 64 bytes"));
+        let flat = marked(r#"(frame: 0, name: "a", rect: (0, 0, 3, 0))"#);
+        assert!(refused(&flat).contains("empty rect"));
+        let unknown = marked(r#"(frame: 0, name: "a", point: (0, 0), kind: Hit)"#);
+        assert!(refused(&unknown).contains("kind"));
+    }
+
+    #[test]
+    fn a_manifest_without_marks_is_written_as_format_1() {
+        let m = SheetManifest::from_ron(PATH, BLOB.as_bytes()).unwrap();
+        assert_eq!(m.to_ron(), BLOB, "canonical format 1 files do not change");
+        let text = marked(
+            r#"(frame: 1, name: "muzzle", point: (6, -9)), (frame: 0, name: "hurt", rect: (-4, -16, 8, 16))"#,
+        );
+        let m = SheetManifest::from_ron(PATH, text.as_bytes()).unwrap();
+        let written = m.to_ron();
+        assert!(written.starts_with("(\n    format: 2,"), "{written}");
+        assert!(written.contains("rect: (-4, -16, 8, 16)"), "{written}");
+        assert_eq!(
+            SheetManifest::from_ron(PATH, written.as_bytes()).unwrap(),
+            m
+        );
+    }
+
+    // Needs the source importers (APIPE-41).
+    #[cfg(import)]
+    #[test]
+    fn marks_import_to_the_ir_and_back() {
+        let text = marked(
+            r#"(frame: 1, name: "muzzle", point: (6, -9)), (frame: 0, name: "hurt", rect: (-4, -16, 8, 16))"#,
+        );
+        let (sheet, _) = import(PATH, &text, &image(32, 18), None).unwrap();
+        assert_eq!(
+            sheet.mark(1, "muzzle").unwrap().shape,
+            MarkShape::Point([6, -9])
+        );
+        // "hop" facing 1 shows frame 1 first.
+        assert_eq!(sheet.marks_at(1, 1, 0)[0].name, "muzzle");
+        let back = SheetManifest::from_ir(&sheet, "blob.png");
+        assert_eq!(back.format, 2);
+        let (again, _) = import(PATH, &back.to_ron(), &image(32, 18), None).unwrap();
+        assert_eq!(again, sheet);
+    }
+
+    // Needs the source importers (APIPE-41).
+    #[cfg(import)]
+    #[test]
+    fn a_grid_marks_its_cells_checked_against_the_image() {
+        // WALK's 4x8 grid in an 8x16 image: two columns, rows for walk and wave; cell 1 is
+        // walk's second frame. Cell 4 is past the two clips' two rows of two.
+        let text = with(WALK, "format: 1", "format: 2");
+        let end = text.rfind("\n)").unwrap();
+        let text = format!(
+            "{}\n    marks: [(frame: 1, name: \"step\", point: (0, 0))],{}",
+            &text[..end],
+            &text[end..]
+        );
+        let walk_frames = |text: &str| {
+            with(
+                text,
+                "durations_ms: [100, 100, 150]",
+                "durations_ms: [100, 100]",
+            )
+        };
+        let text = walk_frames(&text);
+        let (sheet, _) = import(PATH, &text, &image(8, 16), None).unwrap();
+        assert_eq!(sheet.frame_index(0, 0, 1), Some(1));
+        assert_eq!(sheet.marks_at(0, 0, 150)[0].name, "step");
+        let past = with(&text, "frame: 1, name", "frame: 4, name");
+        let err = import(PATH, &past, &image(8, 16), None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("on frame 4, but the sheet has 4"), "{err}");
     }
 }

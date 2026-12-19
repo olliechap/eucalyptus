@@ -824,13 +824,20 @@ impl Cooker {
     /// How `target`'s release package is written (APIPE-38): the zstd level, and range chunks of
     /// `cook.web_range_chunk_kb` when the target asks for them.
     /// Such a package also carries the dependency index a browser uses to fetch a start set
-    /// (IO-17).
+    /// (IO-17), and lays the closure of `cook.start_content` out first (IO-20).
     fn release_layout(
         &self,
         target: &CookTarget,
         db: &AssetDb,
         report: &CookReport,
     ) -> Result<ReleaseLayout, AssetError> {
+        // The cook's start set (IO-20), only for a package read over HTTP: every other package
+        // is read from disk or whole and keeps its bytes.
+        let start = if target.range_chunks {
+            start_set(db, report, &self.settings.start_content)?
+        } else {
+            StartSet::default()
+        };
         Ok(ReleaseLayout {
             zstd_level: self.zstd_level,
             stream_tail_px: self.settings.stream_tail_px,
@@ -840,12 +847,13 @@ impl Cooker {
                 0
             },
             dependencies: if target.range_chunks {
-                Some(dependency_index(db, report)?)
+                Some(dependency_index(db, report, &start)?)
             } else {
                 None
             },
             // Only the web-client cook: a package read whole is checked against its root.
             block_leaves: target.range_chunks,
+            start,
         })
     }
 
@@ -2794,12 +2802,66 @@ struct ReleaseLayout {
     dependencies: Option<Vec<u8>>,
     /// Write the block hash table, so a browser checks each signed block it fetches (IO-22).
     block_leaves: bool,
+    /// The cook's start set (IO-20): laid out first and named in the dependency index.
+    start: StartSet,
+}
+
+/// The cook's start set (IO-20): the content paths `cook.start_content` names, sorted and
+/// without repeats, and every asset their sources' hard dependency closure cooked to.
+#[derive(Clone, Debug, Default)]
+struct StartSet {
+    roots: Vec<String>,
+    ids: BTreeSet<AssetId>,
+}
+
+/// The start set of `roots` (IO-20): every artifact of every source in their hard closure. A
+/// root the cook does not have fails the cook, naming it.
+fn start_set(db: &AssetDb, report: &CookReport, roots: &[String]) -> Result<StartSet, AssetError> {
+    let roots: BTreeSet<String> = roots.iter().cloned().collect();
+    if roots.is_empty() {
+        return Ok(StartSet::default());
+    }
+    let by_source: BTreeMap<AssetId, &SourceCook> = report
+        .sources
+        .iter()
+        .map(|source| (source.id, source))
+        .collect();
+    let mut sources = Vec::new();
+    for root in &roots {
+        let source = report
+            .sources
+            .iter()
+            .find(|source| &source.path == root && !source.artifacts.is_empty())
+            .ok_or_else(|| {
+                AssetError::Cook(format!(
+                    "cook.start_content names {root}, which this cook does not have"
+                ))
+            })?;
+        sources.push(source.id);
+    }
+    let mut ids = BTreeSet::new();
+    for dep in db
+        .graph()
+        .closure(&sources, euc_asset_db::EdgeMask::HARD, u32::MAX)
+    {
+        if let Some(source) = by_source.get(&dep) {
+            ids.extend(source.artifacts.iter().map(|artifact| artifact.id));
+        }
+    }
+    Ok(StartSet {
+        roots: roots.into_iter().collect(),
+        ids,
+    })
 }
 
 /// The dependency index of a package read over HTTP (IO-17): for each content path, every
 /// asset its source's hard dependency closure cooked to, its own sub-assets included, so a
 /// browser fetches an asset with everything it needs.
-fn dependency_index(db: &AssetDb, report: &CookReport) -> Result<Vec<u8>, AssetError> {
+fn dependency_index(
+    db: &AssetDb,
+    report: &CookReport,
+    start: &StartSet,
+) -> Result<Vec<u8>, AssetError> {
     let by_source: BTreeMap<AssetId, Vec<AssetId>> = report
         .sources
         .iter()
@@ -2840,6 +2902,7 @@ fn dependency_index(db: &AssetDb, report: &CookReport) -> Result<Vec<u8>, AssetE
             .assets
             .insert(source.path.clone(), ids.into_iter().collect());
     }
+    index.start = start.ids.iter().copied().collect();
     Ok(index.encode())
 }
 
@@ -2876,6 +2939,7 @@ fn write_release(
         range_chunk,
         dependencies,
         block_leaves,
+        start,
     } = layout;
     std::fs::create_dir_all(dir)
         .map_err(|e| AssetError::Cook(format!("{}: {e}", dir.display())))?;
@@ -2900,6 +2964,17 @@ fn write_release(
         build.field(b"dependencies");
         build.field(index);
     }
+    // The start roots change the layout (IO-20); a cook without them keeps its id.
+    if !start.roots.is_empty() {
+        build.field(b"start");
+        for root in &start.roots {
+            build.field(root.as_bytes());
+        }
+    }
+    // With a start set, its assets sit first in the data (locality 0) and the rest after
+    // (locality 1); without one every asset is 0, as before IO-20.
+    let locality =
+        |id: AssetId| -> u64 { u64::from(!start.ids.is_empty() && !start.ids.contains(&id)) };
     // Textures with mips above the tail are split into levels that stream by distance
     // (IO-06). Packages where nothing splits keep their bytes and ids.
     let mut split: BTreeMap<AssetId, Vec<Vec<u8>>> = BTreeMap::new();
@@ -2956,7 +3031,7 @@ fn write_release(
                     id: artifact.id,
                     type_name: artifact.type_id.clone(),
                     path: artifact.sub_path.is_none().then(|| source.path.clone()),
-                    locality: 0,
+                    locality: locality(artifact.id),
                     levels: split
                         .remove(&artifact.id)
                         .unwrap_or_else(|| vec![artifact.bytes.clone()]),
