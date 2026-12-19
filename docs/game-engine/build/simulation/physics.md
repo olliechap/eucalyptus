@@ -792,7 +792,7 @@ its margin stays and is counted (PHYS-06e); `debug_draw` draws nothing on a grid
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-06a, PHYS-16 | review |
+| P4 | L | PHYS-06a, PHYS-16 | done |
 
 **Goal.** A cell's static colliders arrive as one `StaticColliderBatch` and go into the world in
 one call whose tick-thread cost does not grow with the statics already loaded or with the batch's
@@ -938,6 +938,8 @@ spent summing the compound's mass properties.
 world's cooked-shape cache (prepare has no world). A world without a grid whose origin is not
 `(0, 0, 0)` moves the batch's tree on insert, a cost in its parts; grid worlds and worlds at the
 default origin never do. The full gate has not run on this branch yet.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 7: built in #1086. `bench_cell_insert` 0.036 ms (row 0.5 ms); `insert_cost_does_not_grow_with_loaded_batches` passes; `verify/baselines` unchanged. Insert into a non-grid world off the default origin is PHYS-51. Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.
 
 ### PHYS-06c Static colliders stream with their cells
 
@@ -1085,6 +1087,8 @@ batch keeps input order on any worker count without it.
 **Still open.** The release `bench_*` rows against a one-region run are not logged yet. The
 mover's merged view at a seam is built for each move there (it allocates); a cache of it per tick
 would make moves at a seam allocation-free too.
+
+**Held by delegated review** (Decision Maker, 2026-12-19), `reviews/done-sweep/sweep9-ruling.md` row 8: the release query and rewind `bench_*` rows against a one-region run are not logged. Stays `review`.
 
 ### PHYS-06e Bodies across region edges, seams and the seam gate
 
@@ -3002,6 +3006,25 @@ deterministic; PHYS-31's and PHYS-48's rows and pins unchanged.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (the core contact query); PHYS-31,
 PHYS-48.
+
+### PHYS-51 Insert a batch off the default origin without moving its tree
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-06b | todo |
+
+**Scope.** Filed by the delegated review that marked PHYS-06b (`reviews/done-sweep/sweep9-ruling.md`
+row 7). Inserting a static batch into a world without a grid whose origin is not `(0, 0, 0)` moves
+the batch's tree on insert, a cost in its parts; grid worlds and worlds at the default origin never
+do. Make that insert cost what a default-origin insert costs (prepare against the world's origin,
+or keep the batch's offset beside its tree), with `bench_cell_insert` run for a world off the
+origin.
+
+**Done when.** `insert_cost_does_not_grow_with_loaded_batches` has a case for a world without a
+grid off the default origin and passes; `bench_cell_insert` off the origin is within the
+0.5 ms row; `verify/baselines` unchanged; `cargo run -p xtask -- ci` passes.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (regions; Performance budgets).
 
 ## Module rules for implementers
 

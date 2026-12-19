@@ -1,0 +1,22 @@
+## UI-19 extra evidence at 40dede62e79a00bc59fe73202b136be26ee3e596 Sat Dec 19 12:15:46 UTC 2026
+$ cargo test --release -p euc_ui_core --test bench_msdf -- --include-ignored
+    Finished `release` profile [optimized] target(s) in 49.30s
+     Running tests/bench_msdf.rs (/home/claude/tgt-p/release/deps/bench_msdf-83e095be95a44f54)
+
+running 2 tests
+test latin_field_bytes_are_pinned ... ok
+euc_ui_core::bench_msdf: 1410 glyphs counted for the instruction report
+euc_ui_core::bench_msdf: median 314.3112 µs over 15 samples
+test bench_msdf ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+
+EXIT 0
+$ cargo run -p xtask -- instr --bench euc_ui_core:bench_msdf:bench_msdf
+    Finished `dev` profile [unoptimized] target(s) in 21.65s
+     Running `/home/claude/tgt-p/debug/xtask instr --bench 'euc_ui_core:bench_msdf:bench_msdf'`
+    Finished `release` profile [optimized] target(s) in 0.22s
+euc_ui_core::bench_msdf: run 1 of 1 under callgrind
+instructions counted by callgrind (valgrind-3.22.0) inside each bench's measured units, warm-up left out; compare with counts from the same valgrind version
+euc_ui_core::bench_msdf: 2,078,345 instructions a glyph over 1410 glyphs (2,930,467,128 counted; callgrind, valgrind-3.22.0)
+EXIT 0

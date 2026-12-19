@@ -2545,7 +2545,7 @@ test -p euc_ecs --lib chunk::` to the step, and make a change under `euc_ecs/src
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-08 | review |
+| P4 | M | ECS-08 | done |
 
 **Goal.** Off the P3b → P4 gate unless a person puts it on. Filed by the ECS-08 done ruling (`reviews/done-sweep/batch16-ruling-a.md`
 A3). The logged release medians (`ci-logs/done-sweep/extra-b16.log`:10 to :41) are past their hard limits by far: iteration
@@ -2611,6 +2611,8 @@ The other rows are unchanged (within noise), and these rows were already in thei
 tests.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (Performance budgets).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 6: built in #1093. Its three fixes measured; ruling: the hard limits stay absolute for the reference machine, no row restated. Snapshot, spawn and iteration are ECS-40, ECS-41 and ECS-42; the despawn rows and `bench_archetype_move` are ECS-43; the iteration rows' reference-machine run is carried to VER-20. Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.
 
 ### ECS-31 A restore decodes every row before it changes the world
 
@@ -2875,6 +2877,25 @@ slice) and keep the per-row path only for sparse columns and filters. Target: `b
 within 1.5 times a plain loop on the same runner.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (Queries; Performance budgets).
+
+### ECS-43 Despawn and archetype-move costs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ECS-30 | todo |
+
+**Scope.** Filed by the delegated review that marked ECS-30 (`reviews/done-sweep/sweep9-ruling.md`
+row 6). After ECS-30, `bench_despawn_batch` is 10.3 ms and `bench_despawn_tracked` 13.6 ms against
+a 4 ms limit, and `bench_archetype_move` is 192 ns against 120 ns (release, a 4-core container).
+Profile each, fix what the engine costs (per-row work in `drop_row` and `remove_from_storage`, the
+removal log's per-despawn work, the move's per-column copies), and log the rows before and after.
+The limits stay absolute for the reference machine; none is raised.
+
+**Done when.** The three rows are within their limits on the container, or each one past its limit
+is profiled with the remaining cost named and brought to a person; `cargo run -p xtask -- ci`
+passes.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (Performance budgets).
 
 ## Module rules for implementers
 
