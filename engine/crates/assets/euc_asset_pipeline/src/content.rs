@@ -1777,6 +1777,7 @@ mod without_import {
                 repeat: None,
                 events: Vec::new(),
             }],
+            marks: Vec::new(),
         };
         let sound = euc_audio_codec::encode_media(
             euc_audio_codec::MediaCodec::Pcm16,
