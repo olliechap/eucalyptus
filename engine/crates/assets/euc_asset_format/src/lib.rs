@@ -25,8 +25,9 @@ pub use etc::{
 };
 pub use half::{f16_to_f32, f32_to_f16};
 pub use sprite_sheet::{
-    check_sheet_table, ClipEvent, ClipIr, ClipMode, SheetClip, SheetFrame, SheetLayout,
-    SpriteSheetIr, MAX_SHEET_ANCHOR, MAX_SHEET_RUN_ENTRIES, MAX_SHEET_TABLE_FRAMES,
+    check_sheet_marks, check_sheet_table, ClipEvent, ClipIr, ClipMode, MarkShape, SheetClip,
+    SheetFrame, SheetLayout, SheetMark, SpriteSheetIr, MAX_SHEET_ANCHOR, MAX_SHEET_MARKS,
+    MAX_SHEET_MARK_NAME, MAX_SHEET_RUN_ENTRIES, MAX_SHEET_TABLE_FRAMES,
 };
 pub use texture::{CookedTexture, TextureFamily, TextureFormat, TextureUsage, MAX_TEXTURE_PIXELS};
 pub use texture_stream::{
