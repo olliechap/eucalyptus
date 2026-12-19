@@ -81,6 +81,23 @@ pub struct TemplateNode {
     pub bind: Vec<TemplateBinding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<TemplateNode>,
+    /// What a screen reader reads (UI-12): a name over the widget's label, or the node left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub a11y: Option<TemplateA11y>,
+}
+
+/// A template node's accessibility annotations (UI-12): a `Key` name for an icon-only button or
+/// an image that carries meaning, or `hidden` for decoration a screen reader should skip.
+///
+/// ```ron
+/// (widget: "Button", id: Some("close"), a11y: Some((label: Some(Key("menu.close")))))
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TemplateA11y {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<TemplateValue>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// A constant property value.
@@ -487,6 +504,19 @@ fn build(
     }
     for (prop, value) in &node.props {
         tree.set_prop(id, prop, prop_value(value, props)?);
+    }
+    if let Some(a11y) = &node.a11y {
+        if let Some(label) = &a11y.label {
+            let PropValue::Text(text) = prop_value(label, props)? else {
+                return Err(UiError::Template(
+                    "an a11y label is text: a Key, Raw or a text Prop".into(),
+                ));
+            };
+            tree.set_a11y_label(id, Some(text));
+        }
+        if a11y.hidden {
+            tree.set_a11y_hidden(id, true);
+        }
     }
     for binding in &node.bind {
         let (source, path) = match &binding.source {

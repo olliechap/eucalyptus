@@ -22,6 +22,12 @@
 //! properties (where things start, areas that trigger, wall outlines off the grid); those
 //! marked solid become blockers through [`TileMap::add_solids`], polygons as exact
 //! [`ConvexBlocker`] pieces.
+//!
+//! A map larger than memory is cooked as a chunked map ([`write_chunked`], `.tilechunks`): its
+//! large layers cut into square chunks a [`StreamedTileMap`] reads by byte range through
+//! `euc_io` around the game's views (TILE-05). It draws what is resident as the whole map would,
+//! and feeds a collision world's streamed regions from the same chunks; a game holds its fixed
+//! tick until [`StreamedTileMap::ready`] says the chunks the tick can read are in.
 
 #![forbid(unsafe_code)]
 
@@ -30,6 +36,10 @@ pub mod agent_surface;
 mod asset;
 #[cfg(test)]
 mod asset_tests;
+mod chunk_io;
+mod chunked;
+#[cfg(test)]
+mod chunked_tests;
 mod collision;
 mod convex;
 mod explore;
@@ -45,10 +55,20 @@ mod scope_tests;
 mod stream;
 #[cfg(test)]
 mod stream_tests;
+mod tile_stream;
+#[cfg(test)]
+mod tile_stream_tests;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::TilemapSurface;
 pub use asset::{TileMapAsset, ValueLayer, MAP_ASSET_VERSION};
+pub use chunk_io::{
+    ChunkSource, ChunkedMapOpen, IoChunkReads, IoChunks, MemoryChunkSource, TILE_CHUNK_TAG,
+};
+pub use chunked::{
+    write_chunked, ChunkKey, ChunkOptions, ChunkedMap, LayerRef, StreamedLayer, MAX_META_BYTES,
+    TILE_CHUNKS_EXTENSION, TILE_CHUNKS_MAGIC, TILE_CHUNKS_VERSION,
+};
 pub use collision::{
     Blocker, BlockerId, BlockerScope, CellClass, CellClasses, CellGrid, CollisionWorld, Moved,
     RayHit,
@@ -64,6 +84,10 @@ pub use objects::{
 pub use polygon::{convex_pieces, MAX_POLYGON_POINTS};
 pub use query::{overlap_arc, overlap_circle, Body, BodyHit, Sector};
 pub use stream::{RegionLoad, StreamChanges, StreamedGrid, StreamedRegions, MAX_STREAM_SPAN};
+pub use tile_stream::{
+    CellRead, StreamMargins, StreamedTileMap, TileStreamChanges, TileStreamStats, STREAM_BUDGET_MB,
+    STREAM_MAX_REQUESTS,
+};
 
 use std::collections::BTreeMap;
 
@@ -113,6 +137,8 @@ pub enum TilemapError {
     Object(String),
     #[error("map: {0}")]
     Map(String),
+    #[error("tile chunks: {0}")]
+    Chunks(String),
 }
 
 /// A rectangle in pixels.
@@ -520,27 +546,41 @@ impl TileLayer {
         origin: (i32, i32),
         tick: u64,
     ) -> Vec<TileDraw> {
-        let (tw, th) = (set.tile_width as i32, set.tile_height as i32);
-        let range = tile_range(view, origin, tw, th);
-        let (c0, c1) = (range.0.max(0), range.1.min(self.width as i32));
-        let (r0, r1) = (range.2.max(0), range.3.min(self.height as i32));
         let mut out = Vec::new();
+        self.each_visible(set, view, origin, tick, &mut |draw, _| out.push(draw));
+        out
+    }
+
+    /// [`visible`](Self::visible), handing each draw and the tile the layer holds there (before
+    /// animation) to `f`, in the same order.
+    pub(crate) fn each_visible(
+        &self,
+        set: &TileSet,
+        view: PixelRect,
+        origin: (i32, i32),
+        tick: u64,
+        f: &mut dyn FnMut(TileDraw, TileId),
+    ) {
+        let (tw, th) = (set.tile_width as i32, set.tile_height as i32);
+        let (c0, c1, r0, r1) = clipped_range(view, origin, tw, th, self.width, self.height);
         for row in r0..r1 {
             for col in c0..c1 {
                 if let Some(tile) = self.get(col, row).filter(|&t| t != EMPTY_TILE) {
-                    out.push(TileDraw {
-                        col,
-                        row,
-                        tile: set.frame(tile, tick),
-                        x: origin.0 + col * tw - view.x,
-                        y: origin.1 + row * th - view.y,
-                        set: 0,
-                        flip: self.flip(col, row),
-                    });
+                    f(
+                        TileDraw {
+                            col,
+                            row,
+                            tile: set.frame(tile, tick),
+                            x: origin.0 + col * tw - view.x,
+                            y: origin.1 + row * th - view.y,
+                            set: 0,
+                            flip: self.flip(col, row),
+                        },
+                        tile,
+                    );
                 }
             }
         }
-        out
     }
 }
 
@@ -789,9 +829,45 @@ impl TileMap {
         pass: DrawPass,
         above_flag: Option<u32>,
     ) -> Vec<TileDraw> {
+        self.draw_layers_with(
+            set_of,
+            |_, layer, set, view, at, tick, f| layer.tiles.each_visible(set, view, at, tick, f),
+            view,
+            origin,
+            tick,
+            pass,
+            above_flag,
+        )
+    }
+
+    /// The one per-layer loop [`TileMap::visible_sets`] and the streamed map's draw share
+    /// (TILE-05): `cells` hands each tile a layer shows, with the tile it holds there, for the
+    /// layer at that index in [`TileMap::layers`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_layers_with<'s>(
+        &self,
+        set_of: impl Fn(&MapLayer) -> Option<(u16, &'s TileSet)>,
+        mut cells: impl FnMut(
+            usize,
+            &MapLayer,
+            &TileSet,
+            PixelRect,
+            (i32, i32),
+            u64,
+            &mut dyn FnMut(TileDraw, TileId),
+        ),
+        view: PixelRect,
+        origin: (i32, i32),
+        tick: u64,
+        pass: DrawPass,
+        above_flag: Option<u32>,
+    ) -> Vec<TileDraw> {
         let tick = if self.animate { tick } else { 0 };
         let mut out = Vec::new();
-        for layer in self.layers.iter().filter(|l| !l.hidden) {
+        for (at_index, layer) in self.layers.iter().enumerate() {
+            if layer.hidden {
+                continue;
+            }
             let Some((index, set)) = set_of(layer) else {
                 continue;
             };
@@ -800,19 +876,15 @@ impl TileMap {
                 base.0.saturating_add(layer.offset.0),
                 base.1.saturating_add(layer.offset.1),
             );
-            for mut draw in layer.tiles.visible(set, view, at, tick) {
+            let mut push = |mut draw: TileDraw, held: TileId| {
                 draw.set = index;
-                let flagged = above_flag.is_some_and(|flag| {
-                    layer
-                        .tiles
-                        .get(draw.col, draw.row)
-                        .is_some_and(|tile| set.has(tile, flag))
-                });
+                let flagged = above_flag.is_some_and(|flag| set.has(held, flag));
                 let above = layer.order > 0 || flagged;
                 if above == (pass == DrawPass::Above) {
                     out.push(draw);
                 }
-            }
+            };
+            cells(at_index, layer, set, view, at, tick, &mut push);
         }
         out
     }
@@ -882,6 +954,24 @@ impl TilePattern {
         }
         out
     }
+}
+
+/// [`tile_range`] clipped to a layer of `width` by `height` cells.
+pub(crate) fn clipped_range(
+    view: PixelRect,
+    origin: (i32, i32),
+    tw: i32,
+    th: i32,
+    width: u32,
+    height: u32,
+) -> (i32, i32, i32, i32) {
+    let range = tile_range(view, origin, tw, th);
+    (
+        range.0.max(0),
+        range.1.min(width as i32),
+        range.2.max(0),
+        range.3.min(height as i32),
+    )
 }
 
 /// The columns and rows (start inclusive, end exclusive) a view overlaps, for tiles of `tw` by

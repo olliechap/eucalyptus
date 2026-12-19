@@ -304,3 +304,86 @@ fn a_static_mesh_outside_its_cell_or_layer_fails_the_command() {
         assert!(stderr.contains(why), "{stderr}");
     }
 }
+
+/// WPART-16: with atlases on, the command bakes each proxy's atlas from the materials and
+/// textures its own cook made, and writes it beside the proxy.
+#[test]
+fn world_hlod_writes_atlases_from_the_cooks_materials() {
+    use euc_world::{HlodAtlas, HlodDesc, WorldManifest, HLOD_ATLAS_KIND};
+    use euc_world_cook::{cook_world_hlod, HlodSettings};
+
+    let project = Project::new("atlas");
+    // A box painted from its OBJ's material library: generated, no content.
+    let painted = format!("mtllib paint.mtl\nusemtl red\n{}", box_obj(2.0));
+    std::fs::write(project.path().join("content/props/painted.obj"), painted).unwrap();
+    std::fs::write(
+        project.path().join("content/props/paint.mtl"),
+        "newmtl red\nKd 0.8 0.1 0.05\n",
+    )
+    .unwrap();
+    let world = "(world: \"e0c41157\", objects: [\n\
+        (guid: 1, cell: (0, 512, 512, 0), mesh: \"props/painted.obj\", position: (40.0, 0.0, 40.0), \
+         materials: [\"props/painted.obj#material/red\"]),\n\
+        (guid: 2, cell: (0, 513, 512, 0), mesh: \"props/painted.obj\", position: (170.0, 0.0, 40.0), \
+         materials: [\"props/painted.obj#material/red\"]),\n])\n";
+    let file = project.path().join("world.hlod.ron");
+    std::fs::write(&file, world).unwrap();
+    let out = project.path().join("out");
+    let settings = HlodSettings {
+        atlas_px: 64,
+        ..HlodSettings::default()
+    };
+    let report = cook_world_hlod(
+        project.path(),
+        &project.path().join("content"),
+        &file,
+        Some(&out),
+        &settings,
+    )
+    .unwrap();
+    assert!(report.proxies > 0);
+    let files = outputs(&project);
+    let (_, manifest) = files
+        .iter()
+        .find(|(name, _)| name.ends_with(".manifest"))
+        .unwrap();
+    let manifest = WorldManifest::open(manifest.clone()).unwrap();
+    let mut atlases = 0;
+    for cell in manifest.cells() {
+        let Some(desc) = manifest
+            .payloads(&cell)
+            .find(|p| p.kind == euc_world::HLOD_DESC_KIND)
+        else {
+            continue;
+        };
+        let desc = HlodDesc::decode(&files[&format!("{:032x}.hlod_desc", desc.asset.0)]).unwrap();
+        let atlas = manifest
+            .payloads(&cell)
+            .find(|p| p.kind == HLOD_ATLAS_KIND)
+            .expect("every proxy with a mesh lists its atlas");
+        assert_eq!(atlas.asset, desc.atlas);
+        assert!(desc.materials.is_empty());
+        let bytes = &files[&format!("{:032x}.hlod_atlas", atlas.asset.0)];
+        let parsed = HlodAtlas::parse(bytes).unwrap();
+        assert_eq!(parsed.px, 64);
+        // The paint is in the atlas: its mean colour is the material's red.
+        let albedo = euc_asset_pipeline::CookedTexture::decode(parsed.albedo).unwrap();
+        let rgba = albedo.level_rgba8(albedo.mips.len() - 1).unwrap();
+        assert!(rgba[0] > 150 && rgba[1] < 120 && rgba[2] < 100, "{rgba:?}");
+        atlases += 1;
+    }
+    assert!(atlases >= 2, "{atlases}");
+    // Atlases off, the default: no atlas is written.
+    let _ = std::fs::remove_dir_all(&out);
+    cook_world_hlod(
+        project.path(),
+        &project.path().join("content"),
+        &file,
+        Some(&out),
+        &HlodSettings::default(),
+    )
+    .unwrap();
+    assert!(!outputs(&project)
+        .keys()
+        .any(|name| name.ends_with(".hlod_atlas")));
+}

@@ -27,7 +27,9 @@ use euc_world::{
     ScriptedIo, SourcePriority, StepProgress, StreamConfig, StreamingPlanner, WorldError,
     WorldManifest,
 };
-use euc_world_cook::{build_hlod, HlodBuild, HlodSettings, HlodSource, ManifestBuilder};
+use euc_world_cook::{
+    build_hlod, HlodBuild, HlodSettings, HlodSource, ManifestBuilder, NoHlodMaterials,
+};
 use euc_world_render::{
     interpolate_opacity, HlodAssets, HlodFeature, HlodProxies, NoHlodAssets, HLOD_DRAW,
 };
@@ -246,6 +248,7 @@ pub fn city(side: i32, trees: bool) -> City {
                     rotation: Quat::from_axis_angle(Vec3::Y, (k as f32) * 0.3),
                     scale: Vec3::new(1.0, h, 1.0),
                     materials: vec![WALLS, ROOF],
+                    material_hashes: Vec::new(),
                     impostor: None,
                 });
             }
@@ -261,12 +264,21 @@ pub fn city(side: i32, trees: bool) -> City {
                     rotation: Quat::IDENTITY,
                     scale: Vec3::ONE,
                     materials: vec![LEAVES],
+                    material_hashes: Vec::new(),
                     impostor: Some(TREE_IMPOSTOR),
                 });
             }
         }
     }
-    let build = build_hlod(&grid, WORLD, &sources, &lib, &HlodSettings::default()).unwrap();
+    let build = build_hlod(
+        &grid,
+        WORLD,
+        &sources,
+        &lib,
+        &NoHlodMaterials,
+        &HlodSettings::default(),
+    )
+    .unwrap();
     let mut builder = ManifestBuilder::new(grid);
     for cell in sources.iter().map(|s| s.cell).collect::<BTreeSet<_>>() {
         builder.add_payload(cell, payload(ENTITIES, content_asset(cell), 4));

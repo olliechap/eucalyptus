@@ -75,3 +75,8 @@ harness = false
 [[test]]
 name = "world_rollback_alloc"
 harness = false
+
+# ECS-13: a warm retarget and the relation reads allocate nothing; the count runs alone.
+[[test]]
+name = "relations_alloc"
+harness = false

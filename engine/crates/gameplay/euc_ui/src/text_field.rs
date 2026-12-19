@@ -290,7 +290,9 @@ impl Widget for TextField {
             }
             UiEvent::Text(TextEdit::Key { key, select }) => self.key(*key, *select),
             // Left and right on a controller leave the field.
-            UiEvent::Adjust(_) | UiEvent::Pointer { .. } => EventResult::Ignored,
+            UiEvent::Adjust(_) | UiEvent::Pointer { .. } | UiEvent::SetValue(_) => {
+                EventResult::Ignored
+            }
         }
     }
 

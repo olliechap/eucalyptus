@@ -1342,3 +1342,95 @@ fn dot_dot_paths_are_refused_before_a_commit_touches_anything() {
         Some("a.png")
     );
 }
+
+// ----- cycle upkeep (ADB-07) -----
+
+/// Whether `deps.hard_cycle` is reported on `id` by a fresh on-save check.
+fn on_hard_cycle(db: &AssetDb, id: AssetId) -> bool {
+    db.check(Trigger::OnSave, None)
+        .for_asset(id)
+        .any(|result| result.rule == "deps.hard_cycle")
+}
+
+#[test]
+fn open_and_commit_keep_the_cycle_index() {
+    let scratch = Scratch::new("cycle_index");
+    let root = scratch.0.clone();
+    let ids: Vec<AssetId> = (0..4).map(|_| AssetId::new_v7()).collect();
+    // a → b hard, b → c build, c → a hard: a cycle through declared references; d → a soft
+    // and outside it.
+    let refs = [
+        vec![(ids[1], EdgeKind::Hard)],
+        vec![(ids[2], EdgeKind::Build)],
+        vec![(ids[0], EdgeKind::Hard)],
+        vec![(ids[0], EdgeKind::Soft)],
+    ];
+    for (n, (id, refs)) in ids.iter().zip(&refs).enumerate() {
+        let rel = format!("c/{n}.png");
+        scratch.file(&rel, rel.as_bytes());
+        let mut meta = MetaFile::new(*id, "texture", importer("png"));
+        meta.references = refs
+            .iter()
+            .map(|(id, kind)| DeclaredRef {
+                id: *id,
+                kind: *kind,
+            })
+            .collect();
+        let path = root.join(format!("{rel}.{META_EXTENSION}"));
+        meta.write(&path).unwrap();
+        age(&path, 1_000 + n as u64);
+    }
+    let cycle = vec![ids[0], ids[1], ids[2]];
+    let mut sorted = cycle.clone();
+    sorted.sort();
+    let expect_cycle = |db: &AssetDb, what: &str| {
+        assert_eq!(db.graph().cook_cycles(), [sorted.clone()], "{what}");
+        assert_eq!(db.graph().cook_cycles(), db.graph().cycles(EdgeMask::COOK));
+        for id in &cycle {
+            assert!(on_hard_cycle(db, *id), "{what}");
+        }
+        assert!(!on_hard_cycle(db, ids[3]), "{what}");
+    };
+
+    let first = AssetDb::open(&root, DbSettings::default()).unwrap();
+    assert!(!first.open_stats().cache_valid);
+    expect_cycle(&first, "an open");
+    expect_cycle(
+        &AssetDb::open_read_only(&root, DbSettings::default()).unwrap(),
+        "a read-only open",
+    );
+    let mut db = AssetDb::open(&root, DbSettings::default()).unwrap();
+    assert_eq!(db.open_stats().cached, 4, "{:?}", db.open_stats());
+    expect_cycle(&db, "a reopen from the cache");
+
+    // A commit that breaks the cycle clears it, and its on-save check says so.
+    let mut txn = db.write();
+    txn.set_references(ids[2], &[]);
+    let info = txn.commit().unwrap();
+    assert!(db.graph().cook_cycles().is_empty());
+    assert!(!db.graph().on_cook_cycle(ids[0]));
+    let on_save = info.on_save.expect("on-save checks run");
+    assert!(!on_save.results.iter().any(|r| r.rule == "deps.hard_cycle"));
+    assert!(!on_hard_cycle(&db, ids[0]));
+    // A commit that closes it again finds it.
+    let mut txn = db.write();
+    txn.set_references(
+        ids[2],
+        &[DeclaredRef {
+            id: ids[0],
+            kind: EdgeKind::Hard,
+        }],
+    );
+    let info = txn.commit().unwrap();
+    expect_cycle(&db, "a commit that closes it");
+    assert!(info
+        .on_save
+        .expect("on-save checks run")
+        .for_asset(ids[2])
+        .any(|r| r.rule == "deps.hard_cycle"));
+    // And a reopen agrees with the commits.
+    expect_cycle(
+        &AssetDb::open(&root, DbSettings::default()).unwrap(),
+        "a reopen after the commits",
+    );
+}
