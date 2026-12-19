@@ -37,7 +37,7 @@ pub(crate) struct TriggerState {
 }
 
 /// What the binding did this sample, from the reading.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Edges {
     pub actuated: bool,
     /// A press inside this sample, with its timestamp.
@@ -65,6 +65,44 @@ fn held(now_ns: u64, since_ns: u64) -> f32 {
 }
 
 impl Trigger {
+    /// The trigger under timing leniency `l` (`input.access.timing_leniency`, clamped to 1 to
+    /// 3; not a number is 1): a `Tap`'s `max_secs` and a `DoubleTap`'s `window_secs` are
+    /// multiplied by it. `hold_cap` is the shortest `Hold.secs` on the same control in the same
+    /// context: a lenient tap stops just under it, so a tap-or-hold pair never both fire, but
+    /// never under the game's own window. Every other trigger is unchanged.
+    pub(crate) fn lenient(self, l: f32, hold_cap: Option<f32>) -> Trigger {
+        let l = if l.is_finite() {
+            l.clamp(1.0, crate::access::TIMING_LENIENCY_MAX)
+        } else {
+            1.0
+        };
+        if l <= 1.0 {
+            return self;
+        }
+        match self {
+            Trigger::Tap { max_secs } => {
+                let mut stretched = max_secs * l;
+                if let Some(cap) = hold_cap {
+                    stretched = stretched
+                        .min(cap - crate::access::LENIENT_TAP_GAP_SECS)
+                        .max(max_secs);
+                }
+                Trigger::Tap {
+                    max_secs: stretched,
+                }
+            }
+            Trigger::DoubleTap { window_secs } => Trigger::DoubleTap {
+                window_secs: window_secs * l,
+            },
+            other => other,
+        }
+    }
+
+    /// True for the triggers a hold assist feeds: `Down` and `Hold`.
+    pub(crate) fn feeds_latch(self) -> bool {
+        matches!(self, Trigger::Down | Trigger::Hold { .. })
+    }
+
     pub(crate) fn step(self, state: &mut TriggerState, e: Edges, now_ns: u64) -> Outcome {
         // A press seen this sample, or a rise of an analog control.
         let press_ns = e

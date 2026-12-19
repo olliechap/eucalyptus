@@ -53,7 +53,13 @@ fn main() -> ExitCode {
         return ExitCode::from(64);
     };
     let content = content.unwrap_or_else(|| project.join("content"));
-    match euc_world_cook::cook_world_hlod(&project, &content, &world, out.as_deref()) {
+    match euc_world_cook::cook_world_hlod(
+        &project,
+        &content,
+        &world,
+        out.as_deref(),
+        &euc_world_cook::HlodSettings::default(),
+    ) {
         Ok(report) => {
             for line in report.lines() {
                 println!("{line}");

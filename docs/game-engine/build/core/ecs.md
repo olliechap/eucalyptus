@@ -1395,12 +1395,135 @@ given back, every body is back, and the panic reaches the caller.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | ECS-12a | todo |
+| P5 | L | ECS-12a, ECS-17 | review |
 
 **Scope.** Typed relations with maintained reverse indices, wildcard queries over relation targets,
 and cascading despawn rules per relation.
 
 **Resolution (delegated review, 2026-10-29).** Typed relations keep their reverse indices on the component hook table. ECS-13 should depend on ECS-17 as well as ECS-12. A person updates the dependency row.
+
+**Ruling (Decision Maker, 2026-12-18, `reviews/ecs13-ruling.md`).** Depends on ECS-12a and ECS-17,
+both done; ECS-12a's access model needs nothing new, because relations change only through
+`insert`, `remove`, `despawn` and commands and are read by ordinary queries. Split: ECS-13 keeps
+relations, the reverse index, despawn policies, wildcard reads and whole-world rollback; world
+snapshots are ECS-43 and several targets per kind ECS-44.
+
+- **API.** `DespawnPolicy { Cascade, Orphan, Forbid }`; `RelationKind: 'static` with
+  `const NAME: &'static str` (unique per world, orders kinds, ECS-43's column name) and
+  `const ON_DESPAWN: DespawnPolicy`; `Relation<R>` (`new(target)`, `target()`), the source's
+  component, one target per kind, retargeted with `insert` and dropped with `remove`;
+  `Related<R>` (`sources()`), the target's, kept by the engine, sorted by entity index, present
+  exactly while it has a source. Both `MUTABLE = false`, default storage, `Clone` (with
+  `clone_from` for `Related`), `Copy` (`Relation`), `PartialEq`, `Eq` and `Debug` by hand without
+  bounds on `R`. `World::target`, `sources`, `relations_of`, `relations_to`, `register_relation`
+  (idempotent); `WorldRollbackSetBuilder::relation`; `EcsError::RelationToSelf` and
+  `DespawnForbidden`.
+- **Reverse index on the hook table.** `Related<R>` is the reverse index, as `Children` is for
+  `ChildOf`, never a world-side map. A kind joins the table at its first store or
+  `register_relation` with two entries: `Relation<R>`'s (`check`, `on_insert`, `on_remove` and a
+  crate-private relation part: name, policy and monomorphic fn pointers) and `Related<R>`'s (a
+  `check` refusing with `EngineMaintained`; a public `remove` is refused too). `insert` learns of
+  a relation through a `#[doc(hidden)]` associated item on `Component`, read only in the
+  `!T::MUTABLE` branch.
+- **Insert.** `check` refuses a dead target (`Dead`) and the source itself (`RelationToSelf`);
+  the same target again is `Skip`; a new target unlinks the old, stores, links. Longer cycles are
+  allowed. Link and unlink edit `Related<R>` in place by binary search on entity index, never
+  cloning the list. A `NAME` another kind in the world uses, or `EntityGuid`/`ChildOf`, panics.
+- **Wildcard reads.** No new query machinery: (R, \*) is `Query<(Entity, &Relation<R>)>` with
+  `With`/`Without`, the targets of R `Query<(Entity, &Related<R>)>`, one target's sources
+  `world.sources::<R>(t)` with `QueryState::get`; (s, \*) and (\*, t) are `relations_of` and
+  `relations_to`, the hierarchy first as kind `"ChildOf"`, then the kinds in `NAME` byte order.
+  Neither allocates.
+- **Despawn policies and order.** `Cascade` despawns each live source, `Orphan` removes
+  `Relation<R>` from each (a removal, recorded if tracked), `Forbid` refuses a despawn that would
+  leave a live source outside the removed set relating into it, with nothing changed after the
+  reservation flush; the walk runs only while a `Forbid` kind is hooked. Per entity: public hooks;
+  engine `on_remove` hooks (relation entries in `NAME` order); removal records; mark dead; then,
+  depth-first, `Children` in index order, then each kind in `NAME` order with its sources in
+  index order; then storage. A dead entity is never revisited. The order does not depend on which
+  kind a world met first.
+- **Commands, rollback, restores.** Commands apply in queue order, a refused deferred operation is
+  dropped like every deferred error, and `insert` flushes reservations before its check.
+  `relation::<R>()` adds both types to a whole-world rollback set as built-in ops; a restore copies
+  them and runs no hook; a capture refuses an unlisted kind. Until ECS-43 the RON and binary
+  restores leave no relations, and the determinism hash does not see them.
+- **Hierarchy v2.** `ChildOf`/`Children` stay as they are (19 files in 11 crates use them by name
+  and pattern, with a pinned snapshot column and a cycle check). The hierarchy appears in the
+  relation API as built-in kind `"ChildOf"` with policy `Cascade`, and its cascade is the first
+  step of the one ordered cascade. No crate outside `euc_ecs` changes.
+- **Budgets.** Two rows, `bench_relation_link` (relate, retarget and unrelate, 100k sources over
+  1,000 targets, per op: ≤ 150 ns, hard limit 300 ns) and `bench_relation_cascade_despawn`
+  (1,000 targets with 100 `Cascade` sources each, 101k entities: ≤ 3 ms, hard limit 6 ms), with
+  empty samples and qa-lead sign-off delegated to the ruling. `bench_despawn_batch` and
+  `bench_despawn_tracked` stay within tolerance.
+
+**Built (review).** As ruled, with these choices:
+- **Files.** New `src/relation.rs` (kinds, entries, link, unlink, cascade, orphan, the `Forbid`
+  walk, the reads); `src/lib.rs` (`Component::RELATION`, `#[doc(hidden)]`, an
+  `Option<fn(&mut World)>` that registers the kind; `insert` and `remove` read it only when
+  `!T::MUTABLE`; `despawn` runs the walk and the policies; `EcsError`; a crate-private
+  `write_in_place` that `get_mut` now calls after its mutability check); `src/guid.rs`
+  (`ComponentHooks` gains `relation: Option<RelationEntry>`, `None` on the engine's three entries
+  and the public ones); `src/world_rollback.rs` (`relation::<R>()`; `bind` keeps built-in ops a
+  builder adds; a capture names an unlisted kind as `Relation<NAME>`). `ChildOf`, `Children`,
+  their hooks, check, column and MSNP version are unchanged.
+- **Table order.** A kind's two entries go after the engine's three and before the public
+  entries, among the kinds in `NAME` byte order, so `run_remove_hooks` unlinks kinds in that order
+  and `relations_of`, `relations_to` and the cascade read the table in that order.
+- **World fields.** Two flags only, `relation_kinds` (a world without a kind pays one branch per
+  despawned entity) and `forbid_kinds` (the walk's branch); no relation state outside
+  `Related<R>`.
+- **Cascade.** A dying entity's sources are copied kind by kind before it is marked dead (only
+  kinds with a source, so an entity with none allocates nothing), then applied after its
+  `Children`. A `Forbid` kind's sources are left to the cascade that reaches them: the walk showed
+  each is inside the despawn. The `Forbid` walk builds the set with a `BTreeSet` of indices and
+  reports the first offending source by target index, then kind name, then source index.
+- **Deviation.** `EcsError::DespawnForbidden`'s source field is `source_entity`, not `source`:
+  `thiserror` treats a field named `source` as the error's cause and does not build for a `u64`.
+  The relation part holds no `TypeId` of `Related<R>` (nothing reads it); `cascade` is one
+  non-generic function, as despawning a source does not depend on its kind.
+- **Benches** (`tests/bench.rs`, smoke runs at 10,000 sources and 100 × 100 in
+  `fixtures_run_in_smoke_mode`). On a cloud container, release: `bench_relation_link` 188 ns per
+  op (target 150, hard limit 300), `bench_relation_cascade_despawn` 12.1 ms (hard limit 6 ms; on
+  the same container `bench_despawn_batch`, 100k plain despawns, is 11.7 ms against its 4 ms hard
+  limit, so the miss is the container's, as ECS-30 records for the other despawn rows; not yet
+  run on the console-baseline machine). `bench_despawn_batch` 11.53 ms before and 11.72 ms after
+  (+1.6%), `bench_despawn_tracked` 14.31 ms before and 13.87 ms after (−3.1%), both within the 5%
+  tolerance. Rows in `verify/baselines/reference/euc_ecs.json` with empty samples, from
+  `budgets-sync --write`.
+
+**Tests.** `tests/relations.rs`: `relate_sets_target_and_reverse_index`,
+`retarget_moves_source_between_targets`, `removing_relation_unlinks_target`,
+`same_target_again_is_a_no_op`, `sources_are_sorted_by_index`, `dead_and_self_targets_are_refused`,
+`related_cannot_be_inserted_or_removed`, `duplicate_kind_name_panics`, `reserved_kind_names_panic`,
+`despawning_source_unlinks_target`, `cascade_despawns_sources_depth_first` (order pinned by removal
+records), `orphan_removes_relation_from_sources`, `forbid_refuses_despawn_with_world_unchanged`,
+`forbid_allows_sources_inside_the_despawn`, `deferred_forbidden_despawn_is_dropped`,
+`mutual_cascade_terminates`, `hierarchy_cascades_before_relations`,
+`kinds_cascade_in_name_order_whatever_first_met` (equal free lists and next ids),
+`wildcard_queries_over_targets`, `relations_of_and_to_list_every_kind`,
+`commands_relate_reserved_entities`, `relations_same_under_both_executors` (Deterministic; Parallel
+at 1, 2 and 8 workers; equal binary snapshots and relation lists),
+`world_rollback_restores_relations`, `snapshot_restore_leaves_no_relations`. `compile_fail`
+doctests for `get_mut` of `Relation<R>` and `Related<R>`. `tests/relations_alloc.rs`: 200 warm
+retargets between two targets that each keep a source, and the four reads, make 0 allocations.
+Unchanged and passing: `child_despawn_cascades`, `world_without_hierarchy_snapshots_as_before`,
+`only_hooked_types_join_the_hook_table`, `tests/hooks.rs`, `tests/world_rollback.rs`; `cargo test`
+for `euc_script`, `euc_vfx` (with `tests/attach.rs`), `euc_netcode`, `euc_animation`,
+`euc_physics` and `euc_anticheat`.
+
+**Still open.** Relations in world snapshots (ECS-43) and several targets per kind (ECS-44). The
+benches have not run on the console-baseline machine. The full `cargo run -p xtask -- ci` is for
+review. No crate uses relations yet; none may before ECS-43.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_ecs --all-features`; `cargo test` for `euc_script`, `euc_vfx`,
+`euc_netcode`, `euc_animation`, `euc_physics` and `euc_anticheat`; `cargo run -p xtask -- ci`.
+
+**Review.** No reverse index outside `Related<R>`, and no relation special case outside the hook
+table and the one cascade. Order is by `NAME` and entity index only. An unhooked or mutable
+insert costs what it did. No new `unsafe`, crates or settings.
 
 **Spec.** [What to build](../../modules/core/ecs.md#what-to-build) item 13, [Evolution path](../../modules/core/ecs.md#evolution-path) v3.
 
@@ -2612,7 +2735,7 @@ tests.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (Performance budgets).
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 6: built in #1093. Its three fixes measured; ruling: the hard limits stay absolute for the reference machine, no row restated. Snapshot, spawn and iteration are ECS-40, ECS-41 and ECS-42; the despawn rows and `bench_archetype_move` are ECS-43; the iteration rows' reference-machine run is carried to VER-20. Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 6: built in #1093. Its three fixes measured; ruling: the hard limits stay absolute for the reference machine, no row restated. Snapshot, spawn and iteration are ECS-40, ECS-41 and ECS-42; the despawn rows and `bench_archetype_move` are ECS-45; the iteration rows' reference-machine run is carried to VER-20. Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.
 
 ### ECS-31 A restore decodes every row before it changes the world
 
@@ -2878,7 +3001,37 @@ within 1.5 times a plain loop on the same runner.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (Queries; Performance budgets).
 
-### ECS-43 Despawn and archetype-move costs
+### ECS-43 Relations in world snapshots
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ECS-13 | todo |
+
+**Scope.** Filed by `reviews/ecs13-ruling.md` section 7. A built-in column per hooked relation
+kind, named `R::NAME`, written only while a live entity holds it; rows are the target's
+`Entity::to_bits` in 16 hex digits (as `ChildOf`), and the columns are in `schema_hash`. Restores
+check each column first (target alive in the header, not the entity itself; else
+`EcsError::Snapshot`, world unchanged), then insert through the hooks in index order.
+`restore_ron` refuses an unregistered kind, `restore_ron_known` skips and names it, and a plugin
+swap keeps relations; a kind's `NAME` may not equal a reflected name. A world with no relation
+snapshots byte for byte as before (pinned); the MSNP version is unchanged by it (ECS-40 owns the binary format); the state view and the hash see
+relations. ECS-14 checks, when it is expanded, whether shard handoff needs this.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (Relations; Data formats); ECS-13, ECS-16.
+
+### ECS-44 More than one target per kind
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | M | ECS-43 | todo |
+
+**Scope.** Filed by `reviews/ecs13-ruling.md` section 7. Flecs-style pairs: one source holds
+several targets of one relation kind. Start only when a module spec names a consumer. Until then,
+a game uses one kind per role, or an intermediate entity.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (Relations; Evolution path v3); ECS-13.
+
+### ECS-45 Despawn and archetype-move costs
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|

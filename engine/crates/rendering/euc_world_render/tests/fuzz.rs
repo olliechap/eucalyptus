@@ -30,6 +30,9 @@ fn desc() -> HlodDesc {
         bounds_max: [1.0, 1.0, 0.0],
         materials: vec![AssetId::NONE, AssetId(3)],
         impostors: Vec::new(),
+        atlas: AssetId::NONE,
+        atlas_px: 0,
+        emissive_scale: 0.0,
     }
 }
 

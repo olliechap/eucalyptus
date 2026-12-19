@@ -38,6 +38,8 @@
   picked by `font-family: monospace` (UI-22, done).
 - Drawn touch controls (`TouchOverlay`, `TouchUi` with a "turn your phone" prompt,
   `thumb_layout`) over INPUT-19's touch view (UI-23, done).
+- The accessibility tree, incremental updates, screen-reader requests as frame input, the audit
+  and `ui_a11y_audit`, and AccessKit's bridge on Windows and macOS (UI-12, review).
 - **Missing:** style inheritance, box shadows, `em`
   units, field generation within its budget, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
@@ -421,11 +423,36 @@ Gate: locale-switch budget; missing-key lint.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | UI-07 | todo |
+| P5 | L | UI-07 | review |
 
 **Scope.** An accessibility tree and the platform bridge. Gate: sample-menu audit.
 
-**Spec.** Task slicing step 9.
+**Ruling.** reviews/ui12-ruling.md (Decision Maker, 2026-12-18): the model in `euc_platform::a11y`, AccessKit through `euc_platform`'s `accessibility` feature with the Windows and macOS adapters only, requests as UI frame input, `ui.screen_reader`, the audit and its tool, and the follow-ups UI-28 to UI-31.
+
+**Spec.** Task slicing step 9; [ui-runtime.md](../../modules/gameplay/ui-runtime.md) "Accessibility"; [platform.md](../../modules/core/platform.md) Implementation status.
+
+**Done when** (from the ruling). `cargo test -p euc_ui_core -p euc_ui -p euc_platform --features euc_platform/accessibility`, `cargo run -p xtask -- check-server`, `check-settings`, `cargo check -p euc_platform --no-default-features --features window,accessibility --target x86_64-pc-windows-msvc` and `--target aarch64-apple-darwin`, then `cargo run -p xtask -- ci` with cargo-deny run.
+
+**Review.** The role mapping table (the spec's "Human review required"); requests produce the same commands as keys and clicks; no `cfg` in callers; no allocation with no screen reader; `accesskit_unix` absent from `Cargo.lock`'s resolve for every workspace build.
+
+**Built (review).**
+- `euc_platform::a11y` (always built): `A11yNodeId`, `A11yRole` (moved from `euc_ui_core`, with `Window`), `AccessibilityNode` (id, role, name, label, value, range, checked, disabled, modal, live, bounds, actions, children; `focused` moved to `A11yUpdate::focus`), `A11yRect`, `A11yRange`, `A11yLive`, `A11yActions`, `A11yAction`, `A11yRequest`, `A11yUpdate`. With `accessibility` (`window`, `accesskit` 0.25, `accesskit_winit` 0.34 without defaults on Windows and macOS only): `to_accesskit`, `request_from_accesskit`, `TOOLKIT_NAME`. `ScreenReaderBridge` (with `window`): `new`, `inactive`, `SUPPORTED`, `window_event`, `is_active`, `take_full_request`, `update`, `take_requests`; it does nothing off Windows and macOS or without the feature.
+- `euc_ui_core`: depends on `euc_platform` (no features) and re-exports `A11yRole` and `AccessibilityNode` at their old paths. `UiTree::accessibility_tree` replaces `accessibility()`; `a11y_id`, `a11y_node`, `a11y_revision`, `set_a11y_label`, `set_a11y_hidden`, `is_a11y_hidden`; `UiFrameInput::a11y` applied first in `handle_input`; `UiEvent::SetValue(f32)`; `Widget::range` and `Widget::live`; `A11yTracker` and `a11y_audit` with `A11yIssue` and `A11yIssueKind` (`src/a11y.rs`, `src/tree/a11y.rs`).
+- `euc_ui`: `Slider` takes `SetValue` and gives a range, `ProgressBar`, `Meter` and `RingMeter` give a 0..1 range, `Toast` and `Subtitle` are polite live regions; `TemplateNode::a11y` (`TemplateA11y { label, hidden }`); `UiDriver::a11y`; `SCREEN_READER_KEY`; the sample HUD names its meter and compass; the `ui_a11y_audit` tool beside `ui_dump` (catalogue regenerated).
+- `euc_client`: `euc_platform` with `accessibility` on native targets only; `open_window` opens hidden, makes the bridge and shows the window when `ui.screen_reader` is on and `ScreenReaderBridge::SUPPORTED`; `run.rs` passes every window event to the bridge first; `update_ui` takes requests into the frame's input, resets the tracker on a full-tree request and sends updates only while the bridge is active. `examples/a11y_menu.rs` opens the sample menu (with a slider) in a window for the person checks.
+- `ui.screen_reader` (Toggle, default true, Machine, restart, live) in `ui-runtime.settings.ron`.
+- `engine/Cargo.toml` and the lock: `accesskit` 0.25.2, `accesskit_winit` 0.34.3, `accesskit_consumer` 0.39.3 (dev), with `accesskit_windows`, `accesskit_macos` and `accesskit_ios` under the adapter; no other new crate. `deny.toml`: wrappers for `accesskit`, `accesskit_winit`, `accesskit_consumer` and the three adapters; `accesskit_unix` denied. `xtask/src/server.rs`: `accesskit` in `FORBIDDEN`. AGENTS.md "Licences" paragraph.
+- Choices where the ruling left room or the code disagreed: the bridge type exists with `window` (not only `accessibility`), so the browser client, which builds without `accessibility`, carries no `cfg`; `ScreenReaderBridge::inactive()` and `SUPPORTED` were added for headless clients and the hidden-window decision; a node with a value or range is not decoration (so `Compass` and `Minimap` are read, and the audit names them when unlabelled); `Toast`, the widget `ToastFeed` drives, is the polite one; the audit counts a node as a control by its role as well as its actions, so a disabled unnamed button is still found; `accesskit_ios` is in the lock for iOS targets (the adapter's dependency) and gets a wrapper entry.
+
+**Tests.** `euc_ui_core/tests/a11y.rs`: `a11y_ids_hold_across_frames_and_change_on_reuse`, `a11y_tree_has_one_root_and_matching_children`, `a11y_update_is_none_when_nothing_changed`, `a11y_update_sends_only_changed_nodes`, `a11y_label_override_and_hidden_subtree`, `a11y_requests_match_keys_and_clicks`, `a11y_set_value_clamps_and_snaps`, `a11y_requests_outside_scope_are_ignored`, `a11y_locale_switch_renames_nodes`. `euc_ui/tests/a11y.rs`: `sample_menu_passes_the_a11y_audit`, `sample_hud_tree_reads_without_an_os`, `audit_finds_an_unnamed_button`, `template_a11y_label_and_hidden`, `the_driver_replays_screen_reader_requests`; `agent_surface::tests::ui_a11y_audit_reads_the_sample_screens_clean`. `euc_platform/tests/a11y.rs` (feature `accessibility`, runs on Linux): `updates_build_a_valid_accesskit_tree`, `partial_updates_apply`, `requests_convert_from_accesskit`. `xtask`: `a_shared_crate_with_screen_readers_is_refused`. The HUD allocation test passes unchanged.
+
+**Still open:**
+- Person check: NVDA on Windows 10 or 11 (`cargo run -p euc_client --example a11y_menu --no-default-features`) reads the window's and menu's titles, each button, the toggle's state and the slider's value; Tab and arrow focus is announced; NVDA's activate and the slider's up and down work; the focus rectangle sits on the widget at 100% and 200% display scale.
+- Person check: VoiceOver on macOS does the same with VO-Space and VO-arrows.
+- Person check: the screen-reader role mapping (the table in the ui-runtime spec's "Accessibility", its "Human review required").
+- `cargo check -p euc_client` for `x86_64-pc-windows-msvc` and `aarch64-apple-darwin` could not run in the Linux container: `libmimalloc-sys`'s build script needs an MSVC toolchain (`lib.exe`) and an Apple clang (`-arch`), which the container does not have. `euc_platform`'s adapter code checks on both targets; the client's use of it is `cfg`-free and builds on Linux.
+- `cargo run -p xtask -- ci` was not run in full (hours); the targeted checks under Done when were.
+- Orca on Linux is carried by UI-28, not a condition of this WP.
 
 ### UI-13 v3: GPU atlas fill and dense world UI
 
@@ -1376,6 +1403,46 @@ passes to UI-13.
 
 **Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) ("Text"; the `bench_msdf` budget
 row); UI-10, UI-19.
+
+### UI-28 Linux screen readers (AT-SPI)
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-12 | todo |
+
+**Scope.** Orca reads and drives the UI on Linux through AT-SPI, by `accesskit_unix` behind `ScreenReaderBridge`. AccessKit's Unix adapter runs D-Bus on `async-io` (`async-executor`) or `tokio`, which `NO_ASYNC_RUNTIME` refuses for client crates and `deny.toml` bans (UI-12): it first needs a ruling on an exception for AccessKit's own D-Bus thread, or an upstream blocking backend. Carries the person check: Orca reads and drives the sample menu (`examples/a11y_menu.rs`).
+
+**Spec.** reviews/ui12-ruling.md point 15; [ui-runtime.md](../../modules/gameplay/ui-runtime.md) "Accessibility".
+
+### UI-29 Screen readers in the browser
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-12 | todo |
+
+**Scope.** A hidden ARIA DOM mirror of `A11yUpdate` from `euc_client/src/web.rs` through `web-sys` (AccessKit has no web backend), with requests from DOM focus and click entering `UiFrameInput::a11y`; `ScreenReaderBridge` stays a no-op type on wasm32.
+
+**Spec.** reviews/ui12-ruling.md points 8 and 15.
+
+### UI-30 Text editing by assistive technology
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-12 | todo |
+
+**Scope.** Caret and selection on `TextField`'s node, AccessKit's `SetTextSelection` and `ReplaceSelectedText` as requests, character bounds for the field, and list items with their position in the set.
+
+**Spec.** reviews/ui12-ruling.md point 15.
+
+### UI-31 Menu narration
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-12 | todo |
+
+**Scope.** `ui.narration` made live: a text-to-speech hook fed by focus and live-region changes from `A11yTracker`, for players without a screen reader.
+
+**Spec.** reviews/ui12-ruling.md point 15; the `ui.narration` setting.
 
 ## Module rules for implementers
 

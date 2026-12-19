@@ -71,7 +71,9 @@
 
 **Built (touch controls, UI-24 to UI-26, done).** `TouchUi::set_buttons` relabels the buttons in place through the overlay's `buttons` property (`HudData::TouchButtons`; `TouchButtonLook` now lives in `euc_ui_core`, re-exported by `euc_ui`), and the overlay skips a button whose view is `hidden` (INPUT-20). The prompt shows only while the view is `shown` (touch in use) or `TouchUi::force_prompt` is set. The rings' width is the overlay's `stroke-width` (default 2, times the scale). A game that needs no UI tree can paint the same controls into its 2D canvas with `euc_client::TouchCanvas` (KERN-48).
 
-**Still to do.** Field generation within its budget (on the GPU in v3, or a cheaper exact solver), fields for outlines the generator finds suspect (`K` and `N` of the engine font), BiDi and complex-script line breaking, template components, slots, `ForEach` and `If`, keyframe animations, world-space UI, and the rest of the agent surface (below). On the GPU: HDR10 (PQ) output, and goldens beyond the sample menu and HUD. GPU time is only measured on lavapipe (about 0.3 ms for 14 quads at 128 by 96); no budget is claimed. For the mission HUD: map tile streaming from an atlas, a per-pixel depth test or fading for nameplates partly behind the scene (one tap hides or shows a whole plate), camera-facing world-space quads for prompts. For the session browser: a list beyond the party's own session (when online services can list sessions), a search field, invites and kick on the screen. Golden captures of the mission HUD frame wait for a person to approve them. Drawing input glyph images in `Prompt` (`euc_input::InputGlyphs` gives each control's image path when a game supplies a glyph set; prompts show its label as text). The subtitle queue with timing, reading speed and line rules (`ui.subtitles.chars_per_second`, `max_lines`, `max_line_chars`), and sound captions. `ui.debug.layout` is read by key but stays off the live list until session settings arrive with Play. The rest of the debug overlay (focus path, binding sources, redraw heat), the accessibility settings and the screen-reader bridge.
+**Built (accessibility tree, UI-12, review).** Ruling: reviews/ui12-ruling.md. The tree's plain data lives in `euc_platform::a11y` (`A11yRole`, now with `Window`, and `AccessibilityNode` moved there and re-exported at their old paths; `A11yNodeId`, `A11yRect`, `A11yRange`, `A11yLive`, `A11yActions`, `A11yAction`, `A11yRequest`, `A11yUpdate`), so `euc_ui_core` depends on `euc_platform` directly. `UiTree::accessibility_tree` (it replaces `accessibility()`) builds the whole tree: the root is the tree's root with role `Window`, its children the visible screens (HUD screens, the top menu and every modal, never the `World` layer), parents before children in reading order. `display: none` and `UiTree::set_a11y_hidden` subtrees are left out, and so is decoration: a non-focusable image or group with no label, no value and nothing included under it (the crosshair, hit markers, damage arcs). Ids are `(generation << 32) | slot` (`UiTree::a11y_id`, `a11y_node`), so an id holds for a node's life and a reused slot gets a new one. A node carries its role, its name (`LocKey`) and label resolved through the tree's strings (pseudo-locale included), value, range (`Widget::range`: `Slider`, `ProgressBar`, `Meter`, `RingMeter`), checked, disabled, modal (a screen on the Modal layer), live (`Widget::live`: `Toast` and `Subtitle` are polite), bounds in the window's pixels, actions and children; focus and the locale's language are on the update. Actions: focus and scroll-into-view for focus candidates, activate for what the pointer reaches (the focus scope, or the HUD per UI-21), increment and decrement for sliders and choices, set-value where there is a range. `UiTree::set_a11y_label` names a node over its widget's label and `.mui` templates take an optional `a11y: Some((label: Some(Key(..)), hidden: true))` (`TemplateA11y`; the format version is unchanged). `A11yTracker` sends the whole tree first and after `reset`, then only the nodes that changed (a parent whose children changed is a changed node; removed nodes drop out of their parent), and `None` when nothing did; it builds nothing while `UiTree::a11y_revision` holds (a frame that repaints, lays out or moves focus, a strings revision, a `set_a11y_*` or `set_disabled` call raises it). A screen reader's requests arrive in `UiFrameInput::a11y` and are applied before text, back, navigation, accept and pointer: focus, activate (focusing as a click does), adjust, set-value (the new `UiEvent::SetValue`, which `Slider` clamps and snaps to its step) and scroll-into-view, each making the `UiCommand` the same key or click makes; a stale id, a hidden, covered or disabled node, or one without the action is ignored. `UiDriver::a11y` replays one. `a11y_audit` lists unnamed controls and meaningful images (`MissingName`), focusable nodes with no area (`EmptyBounds`) and sliders, choices and progress bars without a value (`MissingValue`); the sample menu and HUD audit clean (the sample HUD's meter and compass are named). The OS bridge is `euc_platform::a11y::ScreenReaderBridge` over AccessKit on Windows and macOS (platform spec); `euc_client` opens its window hidden, makes the bridge and shows the window when `ui.screen_reader` (new, live, on by default, at the next start) is on, passes it every window event, takes its requests into each `update_ui` frame and sends `A11yTracker` updates only while a screen reader is connected, so with none the UI does no accessibility work. The bridge mirrors the one tree `update_ui` is given; a game with several screen-space trees is not covered.
+
+**Still to do.** Field generation within its budget (on the GPU in v3, or a cheaper exact solver), fields for outlines the generator finds suspect (`K` and `N` of the engine font), BiDi and complex-script line breaking, template components, slots, `ForEach` and `If`, keyframe animations, world-space UI, and the rest of the agent surface (below). On the GPU: HDR10 (PQ) output, and goldens beyond the sample menu and HUD. GPU time is only measured on lavapipe (about 0.3 ms for 14 quads at 128 by 96); no budget is claimed. For the mission HUD: map tile streaming from an atlas, a per-pixel depth test or fading for nameplates partly behind the scene (one tap hides or shows a whole plate), camera-facing world-space quads for prompts. For the session browser: a list beyond the party's own session (when online services can list sessions), a search field, invites and kick on the screen. Golden captures of the mission HUD frame wait for a person to approve them. Drawing input glyph images in `Prompt` (`euc_input::InputGlyphs` gives each control's image path when a game supplies a glyph set; prompts show its label as text). The subtitle queue with timing, reading speed and line rules (`ui.subtitles.chars_per_second`, `max_lines`, `max_line_chars`), and sound captions. `ui.debug.layout` is read by key but stays off the live list until session settings arrive with Play. The rest of the debug overlay (focus path, binding sources, redraw heat) and the remaining accessibility settings. Screen readers: Linux (AT-SPI, UI-28), the browser (UI-29), text editing by assistive technology (UI-30), menu narration (`ui.narration`, UI-31), and contrast in the audit, which waits for the high-contrast theme.
 
 ## Purpose and scope
 
@@ -244,6 +246,23 @@ locale per package, streamed with the content that uses it. Runtime locale switc
 - The `AccessibilityNode` tree is derived from widgets (role, name from `LocKey`, value, state,
   actions, bounds) and diffed per frame; diffs go to the platform screen-reader bridge
   (AccessKit-class on desktop, platform APIs on consoles via [platform](../core/platform.md)).
+- Screen-reader role mapping (UI-12; a "Human review required" item): the engine's `A11yRole` to
+  AccessKit's role, which each adapter maps to UI Automation or NSAccessibility.
+
+  | `A11yRole` | Widgets | AccessKit role |
+  |---|---|---|
+  | `Window` | the tree's root | `Window` |
+  | `Screen` | a screen | `Pane`, or `Dialog` with `modal` on the Modal layer |
+  | `Group` | `Panel` and other containers | `GenericContainer` |
+  | `Text` | `Text`, `Prompt`, `Toast`, `Subtitle` | `Label` |
+  | `Button` | `Button` | `Button` |
+  | `CheckBox` | `Toggle` | `CheckBox` |
+  | `Slider` | `Slider` | `Slider` |
+  | `ComboBox` | `Choice` (a carousel, no drop-down) | `SpinButton` |
+  | `List` | `List`, `KillFeed`, `ObjectiveTracker` | `List` |
+  | `ProgressBar` | `ProgressBar`, `Meter`, `RingMeter` | `ProgressIndicator` |
+  | `Image` | `Image`, `Compass`, `Minimap`, decoration | `Image` |
+  | `TextField` | `TextField` | `TextInput` |
 - Semantic colour tokens (`danger`, `ally`, `enemy`, `objective`) are remapped per colour-vision
   mode; never encode meaning in colour alone (shape/icon redundancy is a lint rule on templates).
 - Subtitles: queue with priority (story dialogue > important barks > ambient), reading-speed rule
@@ -436,7 +455,7 @@ pub enum UiError {
 | [ecs](../core/ecs.md) | `Extract` schedule read access, `Changed<T>` ticks, `Events<T>` | `Events<UiCommand>` |
 | [reflection](../core/reflection.md) | Schemas and reflection paths for bindings, `CVar<T>`, `#[script_api]` attribute, `LocKey` | Widget and template schemas; string tables and lookup for `LocKey` |
 | [materials-shaders](../rendering/materials-shaders.md) | `MaterialDomain::Ui` for widget, text and diegetic-screen materials | — |
-| [platform](../core/platform.md) | Text/IME events, clipboard, safe-area insets, screen-reader bridge, on-screen keyboard | — |
+| [platform](../core/platform.md) | Text/IME events, clipboard, safe-area insets, the screen-reader tree's data and its bridge (`euc_platform::a11y`, `ScreenReaderBridge`, UI-12), on-screen keyboard | Accessibility updates for the bridge (`A11yTracker`), and the requests it queues applied as frame input |
 | [asset-database](../assets/asset-database.md), [asset-pipeline](../assets/asset-pipeline.md), [io-streaming](../assets/io-streaming.md) | `AssetRef`, font/template/string-table processors, streaming of string tables and CJK font subsets | UI asset types and processors |
 | [gameplay-framework](gameplay-framework.md) | ECS components read via reflection bindings (health, ammo, inventory, prompts, kill events) | `UiCommand`s handled by game systems (no crate edge either way) |
 | [player-settings](player-settings.md) | — | Menu screens, the Panel, Text, Button, Toggle, Slider, Choice, List and StickView widgets, `UiCommand`s and string tables for its Settings screen (`SettingsScreen`) |
@@ -451,7 +470,7 @@ pub enum UiError {
 
 - [reflection](../core/reflection.md): accepted. `LocKey(u64)` and its `const` hash live in `euc_reflect` and are re-exported here; this crate owns string tables, lookup and tooling. Input, gameplay, narrative and player settings store keys with no `euc_ui` edge.
 - [renderer](../rendering/renderer.md): expose HDR paper-white nits and output colour space in `FrameContext`, and a render-feature slot "after post/upscale, before present" at native output resolution.
-- [platform](../core/platform.md): screen-reader bridge (AccessKit-class on desktop; platform APIs on consoles), IME composition events, safe-area insets per window.
+- [platform](../core/platform.md): screen-reader bridge (AccessKit-class on desktop; platform APIs on consoles), IME composition events, safe-area insets per window. The desktop bridge is built on Windows and macOS (UI-12); Linux is UI-28, the browser UI-29, consoles stay in private backends.
 
 ## Performance budgets
 
@@ -503,7 +522,7 @@ but needs human licence approval.
 - **String pipeline**: XLIFF/PO round-trip, pseudo-locale (+40%, RTL mirror) in CI, missing-key report that fails the build for shipping locales.
 - **Input glyphs**: atlases for keyboard, Xbox, PlayStation, Switch and a generic pad, plus the rebinding table from [input](input.md).
 - **HUD and menu templates**: `.mui` / `.mss` for the shipping screens of the current phase (P1 title, mode select, play, pause, results and settings; P2 menus and HUD; P3 mission objectives and the session browser; P4 race boards and the world map; P5 the pager, the phone and 10-language loc).
-- **Platform bridges**: IME, safe area, on-screen keyboard, and the screen-reader bridge requested from [platform](../core/platform.md). Until that bridge exists, `AccessibilityNode` is still built and tested in-process.
+- **Platform bridges**: IME, safe area, on-screen keyboard, and the screen-reader bridge requested from [platform](../core/platform.md) (Windows and macOS since UI-12; Linux UI-28, browser UI-29). Headless, `AccessibilityNode` is still built and tested in-process.
 - **Renderer slot**: the "after post, before present" feature slot and HDR paper-white on `FrameContext` (interface request already in Integration points).
 - **Debug overlay**: layout boxes, focus path, binding source, redraw heat. Uses the `egui` path only for this developer view.
 - **Golden captures**: one HUD frame and one menu frame per theme, in [verification](../ai-tooling/verification.md)'s `GoldenStore`.
@@ -589,7 +608,7 @@ Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under `ui.`. Mut
 
 Invariants exposed to agents: the seven invariants above.
 
-Built so far (UI-04), with underscores as every MCP tool name has: `ui_dump` (the tree: `ui.tree` with labels, values and focus), `ui_text` (the text of the nodes a selector matches), `ui_focus` (by selector rather than id), `ui_press` (a menu key through the input bridge, which stands in for `ui.invoke` with the player's own path) and `ui_open`. They drive the server's own sample menu and HUD, not a running game's UI, which waits for sessions with a UI. `ui.widget`, `ui.screenshot`, `ui.loc_audit`, `ui.a11y_audit` and `ui.set_locale` are not built.
+Built so far (UI-04), with underscores as every MCP tool name has: `ui_dump` (the tree: `ui.tree` with labels, values and focus), `ui_text` (the text of the nodes a selector matches), `ui_focus` (by selector rather than id), `ui_press` (a menu key through the input bridge, which stands in for `ui.invoke` with the player's own path) and `ui_open`. They drive the server's own sample menu and HUD, not a running game's UI, which waits for sessions with a UI. `ui_a11y_audit` (UI-12) is `ui.a11y_audit` for the open sample screen: the accessibility tree's node and focusable counts and the audit's issues (missing name, empty bounds, missing value), without contrast. `ui.widget`, `ui.screenshot`, `ui.loc_audit` and `ui.set_locale` are not built.
 
 ## Evolution path
 
@@ -604,7 +623,7 @@ The header matches the roadmap: stub at P1, v1 at P2, v2 at P5, v3 at P7.
 ## Risks and open questions
 
 - **`LocKey` lives in `euc_reflect`.** Accepted (Interface requests). Crates outside UI import `euc_reflect::LocKey`, not the `euc_ui` re-export, so they gain no UI edge.
-- **Screen-reader bridge** is not in the platform crate yet. Mitigation: build `AccessibilityNode` now; the OS bridge is the platform request already filed.
+- **Screen-reader bridge** is built on Windows and macOS through AccessKit (UI-12), but no screen reader has read it yet (UI-12's person checks), and Linux waits on a ruling about AccessKit's async D-Bus thread (UI-28). Mitigation: the tree, its updates and its requests are tested headless, and the AccessKit conversion is fed to AccessKit's own tree checker on every target.
 - **Taffy cost** on the inventory grid. Mitigation: the wrap stays until layout exceeds 30% of UI CPU, which is the open-source table's replacement rule.
 - **HDR paper white** missing from `FrameContext`. Mitigation: SDR UI until the renderer request lands.
 - **MSDF on CJK** can blow the 64 MB atlas target. Mitigation: subset fonts per locale and LRU pages; the hard limit is 128 MB.

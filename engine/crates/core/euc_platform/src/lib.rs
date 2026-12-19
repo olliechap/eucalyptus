@@ -17,6 +17,8 @@
 //! gilrs on macOS, or from injected events in headless runs, and every event carries a
 //! timestamp on the [`now_ns`] timeline. SDL and gilrs are wrapped here and nowhere else.
 
+// The accessibility tree and the screen-reader bridge (UI-12).
+pub mod a11y;
 mod clipboard;
 mod crash;
 mod display;
