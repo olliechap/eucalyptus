@@ -23,6 +23,7 @@ pub mod output;
 pub mod profile;
 pub mod shaders;
 pub mod stack;
+pub mod study;
 pub mod timing;
 pub mod upscaler;
 pub mod volume;

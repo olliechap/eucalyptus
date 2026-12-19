@@ -8,6 +8,8 @@
     prefixes: ["ui."],
     settings: [
         (
+            // The operating system's language is not read yet: empty selects the fallback
+            // (source) table until UI-36 adds `euc_platform::preferred_locales()`.
             key: "ui.locale",
             name: "Language",
             help: "Language for all text. Empty follows the operating system's language. Switching takes effect without a restart.",
@@ -291,6 +293,8 @@
             spec: "Data formats and schemas",
         ),
         (
+            // Read by `UiSettings` since UI-11. `rtl` reads as `off` until UI-32 adds
+            // `PseudoLoc::Rtl`.
             key: "ui.pseudo_loc",
             name: "Pseudo-localisation",
             help: "Replaces text with a test locale to catch layout and missing-string problems. Expanded makes text 40% longer with accents.",
@@ -303,6 +307,7 @@
             default: "off",
             scope: Session,
             phase: 2,
+            live: true,
             spec: "Localisation pipeline",
         ),
         (

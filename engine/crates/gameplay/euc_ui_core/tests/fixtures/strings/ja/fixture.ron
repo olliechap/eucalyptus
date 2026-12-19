@@ -1,0 +1,8 @@
+// Test lines for the localisation tests (UI-11): generic, used by no game.
+{
+    "fixture.title": "テスト",
+    "fixture.items": ".input {$count :integer} .match $count 0 {{アイテムなし}} * {{アイテム{$count}個}}",
+    "fixture.joined": "{$name}がチームに参加しました",
+    "fixture.distance": "{$km :number maximumFractionDigits=1} km",
+    "fixture.place": "{$n :integer}位",
+}

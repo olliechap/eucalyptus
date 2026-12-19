@@ -20,6 +20,7 @@ mod gpu;
 mod graphs;
 mod hot;
 mod layers;
+mod loc_check;
 mod lockfile;
 mod manifest;
 mod mutants;
@@ -76,6 +77,7 @@ fn main() {
         Some("rustdoc") => rustdoc_cmd(args.collect()),
         Some("fuzz-clippy") => fuzz_clippy_cmd(args.collect()),
         Some("loc-keys") => loc_keys(args.collect()),
+        Some("loc-check") => loc_check(args.collect()),
         Some("check-hot-reload") => check_hot_reload(args.collect()),
         Some("codegen") => codegen(false),
         Some("hot-build") => hot_build(args.collect()),
@@ -136,6 +138,7 @@ fn main() {
             eprintln!(
                 "       cargo run -p xtask -- loc-keys [--list] [--rust <dir>]... [--strings <dir>]..."
             );
+            eprintln!("       {}", loc_check::USAGE);
             eprintln!("       cargo run -p xtask -- check-hot-reload [-p <crate>]...");
             eprintln!("       cargo run -p xtask -- codegen");
             eprintln!(
@@ -287,6 +290,8 @@ fn check_deps() {
         ),
         // Two localisation ids with one key, or a bad id, fails the build (REFL-06).
         ("loc key check", loc_key_scan(&root, &[], &[]).map(|_| ())),
+        // The string tables' lint over the engine's fixture tables (UI-11).
+        ("loc check", loc_check::check_fixtures(&root)),
     ];
     let mut failed = false;
     for (name, result) in checks {
@@ -367,6 +372,27 @@ fn loc_keys(args: Vec<String>) {
         Err(err) => {
             eprintln!("{err}");
             std::process::exit(1);
+        }
+    }
+}
+
+/// `xtask loc-check` (UI-11): lints a game's string tables and exits 1 on any error.
+fn loc_check(args: Vec<String>) {
+    let result = loc_check::Args::parse(args).and_then(|args| loc_check::run(&args));
+    match result {
+        Ok(report) => {
+            for issue in &report.issues {
+                println!("{issue}");
+            }
+            if report.errors() > 0 {
+                eprintln!("loc check failed: {}", loc_check::summary(&report));
+                std::process::exit(1);
+            }
+            println!("loc check ok: {}", loc_check::summary(&report));
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(2);
         }
     }
 }

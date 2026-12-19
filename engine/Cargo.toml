@@ -358,6 +358,12 @@ wasm-bindgen-futures = "0.4"
 wasm-bindgen-test = "0.3.80"
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
 swash = "0.2"
+# Localisation (UI-11, reviews/ui11-ruling.md): ICU4X (Unicode-3.0) with compiled CLDR data, for
+# plural categories, locale digits and grouping, and CLDR parent fallback. Only euc_ui_core depends
+# on them (deny.toml enforces it), and no `icu_*` type appears in its public API.
+icu_plurals = { version = "2.4", default-features = false, features = ["compiled_data"] }
+icu_decimal = { version = "2.4", default-features = false, features = ["compiled_data"] }
+icu_locale = { version = "2.4", default-features = false, features = ["compiled_data"] }
 # The pixel canvas's built-in debug font (MIT; glyph data public domain; REND-22). Only euc_renderer
 # depends on it (deny.toml enforces it).
 font8x8 = { version = "=0.3.1", default-features = false }
