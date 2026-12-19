@@ -360,6 +360,25 @@ fn a_signed_package_with_leaves_mounts_verified_over_http() {
     assert!(error.contains("signature does not match"), "{error}");
 }
 
+/// IO-23: a reserved header byte past the last known field is signed, so changing it refuses
+/// the verified mount over HTTP before anything is fetched.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_changed_reserved_header_byte_refuses_the_verified_mount_over_http() {
+    let key = test_key();
+    let trusted = VerifyingKey::from_bytes(key.public_key()).unwrap();
+    let file = signed(&package_with(true), &key);
+    for at in [euc_io::package::HEADER_FIELDS_END as usize, 4095] {
+        let mut changed = file.clone();
+        changed[at] = 1;
+        let error = refused(&changed, &trusted);
+        assert!(
+            error.contains("signature does not match"),
+            "byte {at}: {error}"
+        );
+    }
+}
+
 /// IO-22 C6, C11: no downgrade. A verified mount over HTTP refuses an unsigned package, a
 /// signed one without leaves ("re-cook"), and one whose leaves, root or flag were changed.
 #[test]
@@ -369,8 +388,12 @@ fn a_verified_ranged_mount_refuses_a_package_it_cannot_check() {
     let trusted = VerifyingKey::from_bytes(key.public_key()).unwrap();
     let error = refused(&package_with(true), &trusted);
     assert!(error.contains("not signed"), "{error}");
-    // Signed before IO-22, or cooked without leaves: re-cook.
-    let old = signed(&package(), &key);
+    // Signed before IO-22, or cooked without leaves: re-cook. Signing now refuses such a
+    // package (IO-25), so its flag and a signature are set by hand, as an old signer set them.
+    let mut old = package();
+    let flags = u16::from_le_bytes([old[FLAGS_AT], old[FLAGS_AT + 1]]) | 2;
+    old[FLAGS_AT..FLAGS_AT + 2].copy_from_slice(&flags.to_le_bytes());
+    old[94..158].fill(0x5a);
     let error = refused(&old, &trusted);
     assert!(error.contains("re-cook it for web-client"), "{error}");
     // Unverified, both mount.
@@ -916,4 +939,53 @@ fn asking_for_a_chunk_that_is_in_marks_it_used() {
     };
     assert!(has(0) && has(2), "the used chunk and the newest are kept");
     assert!(!has(1), "the least recently used went");
+}
+
+/// IO-20: an index without a start set has no trailer, so its bytes are as before.
+#[test]
+fn a_dependency_index_without_a_start_set_keeps_its_bytes() {
+    use euc_io::ranged::DependencyIndex;
+    let mut index = DependencyIndex::default();
+    index
+        .assets
+        .insert("a.scene".into(), vec![AssetId::from_path("a.scene")]);
+    let bytes = index.encode();
+    // count, then "a.scene": length, 7 bytes, one id.
+    assert_eq!(bytes.len(), 4 + 4 + 7 + 4 + 16);
+    assert_eq!(DependencyIndex::decode(&bytes).unwrap(), index);
+}
+
+/// IO-20: the start set round-trips in its trailer.
+#[test]
+fn a_dependency_index_with_a_start_set_round_trips() {
+    use euc_io::ranged::DependencyIndex;
+    let mut index = DependencyIndex::default();
+    let (a, b) = (AssetId::from_path("a.scene"), AssetId::from_path("b.png"));
+    index.assets.insert("a.scene".into(), vec![a, b]);
+    index.start = vec![a, b];
+    let bytes = index.encode();
+    assert_eq!(bytes.len(), 4 + 4 + 7 + 4 + 32 + 4 + 32);
+    assert_eq!(DependencyIndex::decode(&bytes).unwrap(), index);
+}
+
+/// IO-20: an empty trailer, a short one or bytes after it are malformed.
+#[test]
+fn a_bad_start_set_trailer_is_refused() {
+    use euc_io::ranged::DependencyIndex;
+    let mut index = DependencyIndex::default();
+    let a = AssetId::from_path("a.scene");
+    index.assets.insert("a.scene".into(), vec![a]);
+    index.start = vec![a];
+    let good = index.encode();
+    let mut extra = good.clone();
+    extra.push(0);
+    let mut empty = DependencyIndex {
+        start: Vec::new(),
+        ..index.clone()
+    }
+    .encode();
+    empty.extend_from_slice(&0u32.to_le_bytes());
+    for bad in [&good[..good.len() - 1], &extra[..], &empty[..]] {
+        assert!(DependencyIndex::decode(bad).is_err(), "{} bytes", bad.len());
+    }
 }

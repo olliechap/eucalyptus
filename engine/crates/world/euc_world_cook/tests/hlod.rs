@@ -11,13 +11,14 @@ use euc_world::{
 };
 use euc_world_cook::{
     build_hlod, hlod_asset_ids, HlodBuild, HlodError, HlodSettings, HlodSource, ManifestBuilder,
+    NoHlodMaterials,
 };
 
 mod common;
 use common::*;
 
 fn build(grid: &GridDesc, sources: &[HlodSource], settings: &HlodSettings) -> HlodBuild {
-    build_hlod(grid, WORLD, sources, &meshes(), settings).unwrap()
+    build_hlod(grid, WORLD, sources, &meshes(), &NoHlodMaterials, settings).unwrap()
 }
 
 /// The proxy's vertices in world space.
@@ -450,7 +451,15 @@ fn bad_sources_and_settings_are_refused_with_the_object_named() {
     let lib = meshes();
     let good = source(&grid, &lib, 9, HOUSE, at(10.0, 0.0, 20.0));
     let run = |sources: &[HlodSource]| {
-        build_hlod(&grid, WORLD, sources, &lib, &HlodSettings::default()).unwrap_err()
+        build_hlod(
+            &grid,
+            WORLD,
+            sources,
+            &lib,
+            &NoHlodMaterials,
+            &HlodSettings::default(),
+        )
+        .unwrap_err()
     };
     assert_eq!(
         run(&[good.clone(), good.clone()]),
@@ -505,6 +514,7 @@ fn bad_sources_and_settings_are_refused_with_the_object_named() {
         WORLD,
         std::slice::from_ref(&good),
         &garbage,
+        &NoHlodMaterials,
         &HlodSettings::default(),
     )
     .unwrap_err();
@@ -523,17 +533,40 @@ fn bad_sources_and_settings_are_refused_with_the_object_named() {
             ..HlodSettings::default()
         },
     ] {
-        let err =
-            build_hlod(&grid, WORLD, std::slice::from_ref(&good), &lib, &settings).unwrap_err();
+        let err = build_hlod(
+            &grid,
+            WORLD,
+            std::slice::from_ref(&good),
+            &lib,
+            &NoHlodMaterials,
+            &settings,
+        )
+        .unwrap_err();
         assert!(matches!(err, HlodError::BadSettings(_)), "{err}");
     }
     // An object at the top of the grid has no cell above it: no proxy, and no error.
     let mut top = good;
     top.cell = cell(7, 4, 4);
-    let built = build_hlod(&grid, WORLD, &[top], &lib, &HlodSettings::default()).unwrap();
+    let built = build_hlod(
+        &grid,
+        WORLD,
+        &[top],
+        &lib,
+        &NoHlodMaterials,
+        &HlodSettings::default(),
+    )
+    .unwrap();
     assert!(built.proxies.is_empty());
     assert_eq!(
-        build_hlod(&grid, WORLD, &[], &lib, &HlodSettings::default()).unwrap(),
+        build_hlod(
+            &grid,
+            WORLD,
+            &[],
+            &lib,
+            &NoHlodMaterials,
+            &HlodSettings::default()
+        )
+        .unwrap(),
         HlodBuild::default()
     );
 }

@@ -14,6 +14,19 @@
       "tolerance_pct": 5.0,
       "source_doc": "docs/game-engine/modules/world/tilemap.md#performance-budgets",
       "updated_from": ""
+    },
+    {
+      "bench": "euc_tilemap::bench_streamed_draw_1080p",
+      "metric": "One frame of a streamed map: `update` with no changes and both `visible_sets` passes, 1920 × 1080 view of 16 px tiles over 4 resident streamed layers of 1024 × 1024 cells in 32-cell chunks",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.001,
+      "hard_limit": 0.004,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/world/tilemap.md#performance-budgets",
+      "updated_from": ""
     }
   ]
 }

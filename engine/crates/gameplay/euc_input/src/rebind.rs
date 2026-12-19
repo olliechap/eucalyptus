@@ -8,6 +8,7 @@ use euc_math::Vec2;
 use euc_platform::{KeyCode, PadAxis, PadButton, RawInputEvent, RawInputKind, Side};
 use serde::{Deserialize, Serialize};
 
+use crate::access::{AccessibilityProfile, ActionAssist};
 use crate::action::{ActionId, ActionValueKind};
 use crate::context::{Binding, InputContext};
 use crate::control::{Control, ControlKey, DeviceFamily, CAPTURE_AXIS};
@@ -92,7 +93,8 @@ pub struct BindingOverride {
 }
 
 /// A player's bindings document: the preset plus the player's own changes, keyboard and
-/// gamepad apart. RON or JSON.
+/// gamepad apart, and the player's hold assist for each holdable action (version 2). RON or
+/// JSON; a version 1 document reads with no assists.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindingProfile {
     #[serde(default = "schema_version")]
@@ -103,10 +105,13 @@ pub struct BindingProfile {
     pub keyboard: Vec<BindingOverride>,
     #[serde(default)]
     pub gamepad: Vec<BindingOverride>,
+    /// The player's hold assist per action (INPUT-11), sorted by action name.
+    #[serde(default)]
+    pub accessibility: AccessibilityProfile,
 }
 
-/// The binding profile format version.
-pub const BINDING_PROFILE_VERSION: u32 = 1;
+/// The binding profile format version. 2 added `accessibility` (INPUT-11).
+pub const BINDING_PROFILE_VERSION: u32 = 2;
 
 fn schema_version() -> u32 {
     BINDING_PROFILE_VERSION
@@ -123,6 +128,7 @@ impl Default for BindingProfile {
             preset: default_preset(),
             keyboard: Vec::new(),
             gamepad: Vec::new(),
+            accessibility: AccessibilityProfile::default(),
         }
     }
 }
@@ -152,8 +158,9 @@ impl BindingProfile {
         }
     }
 
+    /// True with no binding changes and no hold assists.
     pub fn is_empty(&self) -> bool {
-        self.keyboard.is_empty() && self.gamepad.is_empty()
+        self.keyboard.is_empty() && self.gamepad.is_empty() && self.accessibility.is_empty()
     }
 }
 
@@ -420,18 +427,40 @@ impl ActionMap {
                 }
             }
         }
+        if let Some(choices) = self.hold_assists.get(&player) {
+            for (action, assist) in choices {
+                if let Some(info) = self.actions.get(action) {
+                    profile.accessibility.actions.push(ActionAssist {
+                        action: info.name.to_string(),
+                        assist: *assist,
+                    });
+                }
+            }
+            profile
+                .accessibility
+                .actions
+                .sort_by(|a, b| a.action.cmp(&b.action));
+        }
         profile
     }
 
-    /// Replaces the player's bindings with a document. Returns entries that name unknown
-    /// actions or put a control in the wrong family; those are skipped.
+    /// Replaces the player's bindings and hold assists with a document. Returns entries that
+    /// name unknown actions, put a control in the wrong family, or give an assist to an action
+    /// that is not a holdable button; those are skipped.
     pub fn apply_profile(&mut self, player: PlayerSlot, profile: &BindingProfile) -> Vec<String> {
         let mut overrides = Overrides::new();
-        let skipped = self.collect_overrides(profile, &mut overrides, None);
+        let mut skipped = self.collect_overrides(profile, &mut overrides, None);
         if !self.set_preset(player, &profile.preset) {
             self.player_preset.remove(&player);
         }
         self.overrides.insert(player, overrides);
+        self.hold_assists.remove(&player);
+        for choice in &profile.accessibility.actions {
+            let id = ActionId::from_name(&choice.action);
+            if !self.set_hold_assist(player, id, Some(choice.assist)) {
+                skipped.push(choice.action.clone());
+            }
+        }
         skipped
     }
 
@@ -741,5 +770,82 @@ impl ActionMap {
             self.rebind = None;
             self.rebind_results.insert(ticket, RebindStatus::Canceled);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::access::HoldAssist;
+    use crate::action::InputAction;
+
+    const AIM: InputAction = InputAction::button("play.aim").holdable();
+    const SPRINT: InputAction = InputAction::button("play.sprint").holdable();
+    const JUMP: InputAction = InputAction::button("play.jump");
+
+    #[test]
+    fn binding_profile_round_trips_hold_assists() {
+        let mut map = ActionMap::new(&[AIM, SPRINT, JUMP]);
+        let p = PlayerSlot(0);
+        assert!(map.set_hold_assist(p, SPRINT.id, Some(HoldAssist::RepeatedPress)));
+        assert!(map.set_hold_assist(p, AIM.id, Some(HoldAssist::Toggle)));
+        let profile = map.profile(p);
+        assert_eq!(profile.schema_version, 2);
+        assert_eq!(
+            profile.accessibility.actions,
+            [
+                ActionAssist {
+                    action: "play.aim".into(),
+                    assist: HoldAssist::Toggle
+                },
+                ActionAssist {
+                    action: "play.sprint".into(),
+                    assist: HoldAssist::RepeatedPress
+                },
+            ],
+            "sorted by action name"
+        );
+        let ron = profile.to_ron().unwrap();
+        assert!(
+            ron.contains("repeated_press") && ron.contains("toggle"),
+            "{ron}"
+        );
+        assert_eq!(BindingProfile::from_ron(&ron).unwrap(), profile);
+        let json = profile.to_json().unwrap();
+        assert!(json.contains("\"repeated_press\""), "{json}");
+        assert_eq!(BindingProfile::from_json(&json).unwrap(), profile);
+
+        let mut other = ActionMap::new(&[AIM, SPRINT, JUMP]);
+        assert!(other.apply_profile(p, &profile).is_empty());
+        assert_eq!(other.hold_assist(p, AIM.id), HoldAssist::Toggle);
+        assert_eq!(other.hold_assist(p, SPRINT.id), HoldAssist::RepeatedPress);
+        assert_eq!(other.profile(p), profile);
+
+        // A version 1 document reads, with no choices.
+        let v1 = r#"(schema_version: 1, preset: "default", keyboard: [], gamepad: [])"#;
+        let old = BindingProfile::from_ron(v1).unwrap();
+        assert_eq!(old.schema_version, 1);
+        assert!(old.accessibility.is_empty());
+        let old = BindingProfile::from_json(
+            r#"{"schema_version": 1, "preset": "default", "keyboard": [], "gamepad": []}"#,
+        )
+        .unwrap();
+        assert!(old.accessibility.is_empty());
+        assert!(other.apply_profile(p, &old).is_empty());
+        assert_eq!(other.hold_assist(p, AIM.id), HoldAssist::Off);
+
+        // An unknown action, or one that is not holdable, is skipped and named.
+        let mut odd = profile.clone();
+        odd.accessibility.actions.push(ActionAssist {
+            action: "play.missing".into(),
+            assist: HoldAssist::Toggle,
+        });
+        odd.accessibility.actions.push(ActionAssist {
+            action: "play.jump".into(),
+            assist: HoldAssist::Toggle,
+        });
+        assert_eq!(other.apply_profile(p, &odd), ["play.missing", "play.jump"]);
+        assert_eq!(other.hold_assist(p, JUMP.id), HoldAssist::Off);
+        assert_eq!(other.hold_assist(p, AIM.id), HoldAssist::Toggle);
     }
 }

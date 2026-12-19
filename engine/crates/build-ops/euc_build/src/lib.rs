@@ -1,6 +1,7 @@
 //! Names the checks the workspace already runs, and the CI graph as data ([`CiPipeline`],
 //! [`run_pipeline`], [`CiReport`]), the build profiles ([`BuildProfile`]), hot builds of plugin
-//! libraries and their lint ([`hot`]) and the codegen driver's steps ([`codegen`]).
+//! libraries and their lint ([`hot`]), the codegen driver's steps ([`codegen`]) and the release
+//! matrix ([`ReleaseMatrix`]).
 //! Signed store packages are not built here.
 
 #![forbid(unsafe_code)]
@@ -9,6 +10,7 @@ mod ci;
 pub mod codegen;
 pub mod hot;
 mod profile;
+mod release;
 pub mod resume;
 mod ship;
 mod test_features;
@@ -23,6 +25,7 @@ pub use profile::{
     BuildHost, BuildPaths, BuildProfile, BuildSettings, CargoPlan, DebugInfo, Lto, OptLevel,
     ProfileSide, DEV_ONLY_FEATURES, MSVC_CMAKE_GENERATOR, MSVC_C_COMPILER, PROFILES,
 };
+pub use release::{ReleaseKind, ReleaseMatrix, ReleaseRow, RELEASE_MATRIX};
 pub use ship::{check_shipped_features, enablers, forbidden_features, ShipTree};
 pub use test_features::{is_test_only_feature, TEST_FEATURE_PREFIX, TEST_ONLY_FIXTURES};
 

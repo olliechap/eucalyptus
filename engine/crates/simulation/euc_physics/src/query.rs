@@ -1507,6 +1507,48 @@ impl SweepShape {
     pub fn new(shape: &ShapeRef) -> Result<Self, PhysicsError> {
         crate::convert::shared_shape(shape).map(Self)
     }
+
+    /// Moves this shape from `from` (rotation `rot`) along `dir` up to `dist` against `other`
+    /// standing at `at` (rotation `at_rot`), outside any scene, and returns the distance to the
+    /// first contact (NETC-42: a led proxy stops at the client's own character, which is not a
+    /// collider). A start in contact that moves away from or along `other` is not a hit; one
+    /// that moves into it is a hit at 0. Allocates nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cast_against(
+        &self,
+        from: WorldPos,
+        rot: Quat,
+        dir: Vec3,
+        dist: f32,
+        other: &SweepShape,
+        at: WorldPos,
+        at_rot: Quat,
+    ) -> Option<f32> {
+        let dir = v3(dir).normalize_or_zero();
+        if dir == Vector::ZERO || !dist.is_finite() || dist < 0.0 {
+            return None;
+        }
+        // Relative to `from`, in f32: the two are a few metres apart.
+        let start = pose(Vec3::ZERO, rot);
+        let target = pose(at.relative_to(from), at_rot);
+        let opts = ShapeCastOptions {
+            max_time_of_impact: dist,
+            target_distance: 0.0,
+            stop_at_penetration: false,
+            compute_impact_geometry_on_penetration: true,
+        };
+        let hit = pq::cast_shapes(
+            &start,
+            dir,
+            &*self.0,
+            &target,
+            Vector::ZERO,
+            &*other.0,
+            opts,
+        )
+        .ok()??;
+        Some(hit.time_of_impact)
+    }
 }
 
 /// Options for crate-internal sweeps.

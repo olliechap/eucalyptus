@@ -98,6 +98,9 @@ fn town(half_cells: u32, proxies: bool) -> (WorldManifest, ScriptedIo) {
                     bounds_max: [100.0, 30.0, 100.0],
                     materials: vec![AssetId::NONE],
                     impostors: Vec::new(),
+                    atlas: AssetId::NONE,
+                    atlas_px: 0,
+                    emissive_scale: 0.0,
                 };
                 let bytes = desc.encode().unwrap();
                 builder.add_payload(

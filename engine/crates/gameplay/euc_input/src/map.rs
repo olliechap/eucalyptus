@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use euc_math::Vec2;
 use euc_platform::{InputEvent, PadAxis, RawInputEvent, Side};
 
+use crate::access::{HoldAssist, Latch, LatchEvent};
 use crate::action::{
     ActionId, ActionPhase, ActionState, ActionValue, ActionValueKind, InputAction,
 };
@@ -13,7 +14,7 @@ use crate::control::{stick_axes, ControlKey, PlayerControls};
 use crate::modifier::InputTuning;
 use crate::rebind::{Overrides, PendingRebind, RebindOptions, RebindStatus, RebindTicket};
 use crate::touch::{TouchButtonId, TouchControls, TouchLayout, TouchSetup, TouchView};
-use crate::trigger::{Edges, TriggerState};
+use crate::trigger::{Edges, Trigger, TriggerState};
 
 /// A local player index. Network identity belongs to gameplay and netcode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -38,6 +39,22 @@ struct BufferedPress {
     consumed: bool,
 }
 
+/// A binding that pass 1 of [`ActionMap::evaluate`] found live, with its reading.
+#[derive(Clone, Copy, Debug)]
+struct LiveBinding {
+    /// Index of its context in the sample's resolved contexts.
+    context: usize,
+    /// Index of the binding in its context.
+    binding: usize,
+    action: ActionId,
+    kind: ActionValueKind,
+    value: Vec2,
+    /// The physical edges.
+    edges: Edges,
+    /// The control was touched this sample.
+    fresh: bool,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct PlayerRuntime {
     pub controls: PlayerControls,
@@ -45,6 +62,21 @@ pub(crate) struct PlayerRuntime {
     states: BTreeMap<ActionId, ActionRecord>,
     buffer: BTreeMap<ActionId, VecDeque<BufferedPress>>,
     now_ns: u64,
+    /// Hold assist latches, one per assisted action (INPUT-11).
+    latches: BTreeMap<ActionId, Latch>,
+    /// Whether each binding feeding a latch was actuated at its last sample, and that
+    /// sample's number.
+    feed_actuated: BTreeMap<(u64, usize), (bool, u64)>,
+    /// `ActionMap::release_assists` was called: every latch clears at the next sample.
+    release_assists: bool,
+    /// Samples evaluated.
+    sample: u64,
+    // Buffers reused by every sample, so the passes allocate nothing once warm.
+    live: Vec<LiveBinding>,
+    latch_events: Vec<LatchEvent>,
+    latch_down: Vec<bool>,
+    keys: Vec<ControlKey>,
+    hold_keys: Vec<ControlKey>,
 }
 
 /// One context with the player's binding overrides applied.
@@ -72,6 +104,8 @@ pub struct ActionMap {
     pub(crate) next_ticket: u64,
     pub(crate) rebind_options: RebindOptions,
     touch: TouchSetup,
+    /// Each player's own hold assist per action, over their tuning's default (INPUT-11).
+    pub(crate) hold_assists: BTreeMap<PlayerSlot, BTreeMap<ActionId, HoldAssist>>,
 }
 
 impl ActionMap {
@@ -91,6 +125,7 @@ impl ActionMap {
             next_ticket: 1,
             rebind_options: RebindOptions::default(),
             touch: TouchSetup::default(),
+            hold_assists: BTreeMap::new(),
         }
     }
 
@@ -275,7 +310,9 @@ impl ActionMap {
 
     /// Returns the newest unconsumed press of `action` within `within_secs` of the latest
     /// sample and marks it consumed, so one press fires one ability. `within_secs <= 0` uses
-    /// the action's `buffer_secs`, then `input.buffer_secs_default`.
+    /// the action's `buffer_secs`, then `input.buffer_secs_default`, either one multiplied by
+    /// the player's timing leniency (`input.access.timing_leniency`); a window passed here is
+    /// used as it is.
     pub fn consume_buffered(
         &mut self,
         player: PlayerSlot,
@@ -285,10 +322,12 @@ impl ActionMap {
         let window = if within_secs > 0.0 {
             within_secs
         } else {
-            match self.actions.get(&action) {
+            let tuning = self.tuning(player);
+            let base = match self.actions.get(&action) {
                 Some(a) if a.buffer_secs > 0.0 => a.buffer_secs,
-                _ => self.tuning(player).buffer_secs_default,
-            }
+                _ => tuning.buffer_secs_default,
+            };
+            base * tuning.access.leniency()
         };
         let window_ns = crate::trigger::secs_to_ns(window);
         let runtime = self.players.get_mut(&player)?;
@@ -300,6 +339,65 @@ impl ActionMap {
             .find(|p| !p.consumed && now.saturating_sub(p.t_ns) <= window_ns)?;
         press.consumed = true;
         Some(press.t_ns)
+    }
+
+    /// Sets a player's hold assist for one action (INPUT-11): `Some` is the player's own
+    /// choice, `None` goes back to their default (`input.access.hold_assist`). Returns false,
+    /// and changes nothing, for an unknown action or one that is not a holdable button
+    /// ([`InputAction::holdable`]). A change clears the action's latch at the next sample.
+    pub fn set_hold_assist(
+        &mut self,
+        player: PlayerSlot,
+        action: ActionId,
+        assist: Option<HoldAssist>,
+    ) -> bool {
+        if !self.actions.get(&action).is_some_and(takes_assist) {
+            return false;
+        }
+        match assist {
+            Some(assist) => {
+                self.hold_assists
+                    .entry(player)
+                    .or_default()
+                    .insert(action, assist);
+            }
+            None => {
+                if let Some(choices) = self.hold_assists.get_mut(&player) {
+                    choices.remove(&action);
+                    if choices.is_empty() {
+                        self.hold_assists.remove(&player);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// The hold assist in force for a player's action: their own choice, else their default,
+    /// and always `Off` for an action that is not a holdable button.
+    pub fn hold_assist(&self, player: PlayerSlot, action: ActionId) -> HoldAssist {
+        match self.actions.get(&action) {
+            Some(info) => assist_in_force(
+                info,
+                self.hold_assists.get(&player),
+                self.tuning(player).access.hold_assist,
+            ),
+            None => HoldAssist::Off,
+        }
+    }
+
+    /// True when a hold assist's latch held the action at the latest sample.
+    pub fn assisted(&self, player: PlayerSlot, action: ActionId) -> bool {
+        self.players
+            .get(&player)
+            .and_then(|p| p.latches.get(&action))
+            .is_some_and(|latch| latch.assisted)
+    }
+
+    /// Releases every hold assist of a player at the next sample: each latched action reads
+    /// `Canceled`. A game calls it on death, a cutscene, or from the client's focus hook.
+    pub fn release_assists(&mut self, player: PlayerSlot) {
+        self.players.entry(player).or_default().release_assists = true;
     }
 
     /// Applies one slice of timestamped events for a player and evaluates every action at
@@ -412,20 +510,34 @@ impl ActionMap {
             .collect()
     }
 
+    /// Evaluates every action for a player at `now_ns`, in three passes: the live bindings
+    /// and their readings, then the hold assist latches, then the triggers.
     pub(crate) fn evaluate(&mut self, player: PlayerSlot, now_ns: u64) {
         let contexts = self.resolved_contexts(player);
         let tuning = self.tuning(player).clone();
         let kinds: BTreeMap<ActionId, ActionValueKind> =
             self.actions.iter().map(|(id, a)| (*id, a.kind)).collect();
-        let runtime = self.players.entry(player).or_default();
+        let Self {
+            actions,
+            players,
+            hold_assists,
+            ..
+        } = self;
+        let choices = hold_assists.get(&player);
+        let runtime = players.entry(player).or_default();
         runtime.now_ns = now_ns;
+        runtime.sample = runtime.sample.wrapping_add(1);
+        let sample = runtime.sample;
+        let mut live = std::mem::take(&mut runtime.live);
+        live.clear();
+        let mut keys = std::mem::take(&mut runtime.keys);
 
+        // Pass 1: which bindings are live, and what they read. Blocking and claims depend
+        // only on contexts and controls, never on trigger outcomes.
         let mut blocked_all = false;
         let mut blocked: BTreeSet<ControlKey> = BTreeSet::new();
         let mut claimed: BTreeMap<ActionId, Claim> = BTreeMap::new();
-        let mut keys = Vec::new();
-        let mut live_triggers = BTreeSet::new();
-        for context in &contexts {
+        for (ci, context) in contexts.iter().enumerate() {
             if blocked_all {
                 break;
             }
@@ -467,23 +579,7 @@ impl ActionMap {
                 } else {
                     value.x != 0.0 || value.y != 0.0
                 };
-                let edges = Edges {
-                    actuated,
-                    pressed_ns: reading.pressed_ns,
-                    released_ns: reading.released_ns,
-                };
-                let key = (context.id, i);
-                live_triggers.insert(key);
-                // A binding seen for the first time (its context was just pushed or
-                // unblocked) treats a control held from before as held, not as a new press.
-                let fresh = runtime.controls.touched_any(&keys);
-                let state = runtime.triggers.entry(key).or_insert_with(|| TriggerState {
-                    was_actuated: actuated && !fresh && edges.pressed_ns.is_none(),
-                    since_ns: now_ns,
-                    ..TriggerState::default()
-                });
-                let outcome = binding.trigger.step(state, edges, now_ns);
-                let claim = claimed.entry(binding.action).or_insert(Claim {
+                claimed.entry(binding.action).or_insert(Claim {
                     context: context.id,
                     phase: ActionPhase::Idle,
                     value: ActionValue::zero(kind),
@@ -491,43 +587,176 @@ impl ActionMap {
                     pressed_ns: None,
                     released_ns: None,
                 });
-                if rank(outcome.phase) > rank(claim.phase) {
-                    claim.phase = outcome.phase;
-                }
-                claim.held_secs = claim.held_secs.max(outcome.held_secs);
-                if reading.pressed_ns.is_some() || (outcome.phase == ActionPhase::Started) {
-                    claim.pressed_ns = reading.pressed_ns.or(Some(now_ns));
-                }
-                if reading.released_ns.is_some() {
-                    claim.released_ns = reading.released_ns;
-                }
-                if outcome.fire {
-                    claim.value = match kind {
-                        ActionValueKind::Button => ActionValue::Button(true),
-                        ActionValueKind::Axis1D => {
-                            let old = claim.value.as_f32();
-                            ActionValue::Axis1D(if value.x.abs() > old.abs() {
-                                value.x
-                            } else {
-                                old
-                            })
-                        }
-                        ActionValueKind::Axis2D => {
-                            let old = claim.value.as_vec2();
-                            ActionValue::Axis2D(if value.length() > old.length() {
-                                value
-                            } else {
-                                old
-                            })
-                        }
-                    };
-                }
+                live.push(LiveBinding {
+                    context: ci,
+                    binding: i,
+                    action: binding.action,
+                    kind,
+                    value,
+                    edges: Edges {
+                        actuated,
+                        pressed_ns: reading.pressed_ns,
+                        released_ns: reading.released_ns,
+                    },
+                    // A binding seen for the first time (its context was just pushed or
+                    // unblocked) treats a control held from before as held, not as a new
+                    // press.
+                    fresh: runtime.controls.touched_any(&keys),
+                });
             }
             blocked.extend(consumed_here);
             if context.consume == ConsumePolicy::All {
                 blocked_all = true;
             }
         }
+
+        // Pass 2: each assisted action's latch takes the physical edges of its live `Down`
+        // and `Hold` bindings, in timestamp order (INPUT-11).
+        let release_all = std::mem::take(&mut runtime.release_assists);
+        let window_ns = crate::trigger::secs_to_ns(tuning.access.repeat_press_secs);
+        for (id, info) in actions.iter() {
+            let assist = assist_in_force(info, choices, tuning.access.hold_assist);
+            if assist == HoldAssist::Off && !runtime.latches.contains_key(id) {
+                continue;
+            }
+            // The physical edges of the action's feeding bindings.
+            runtime.latch_events.clear();
+            runtime.latch_down.clear();
+            for b in live.iter().filter(|b| b.action == *id) {
+                let context = &contexts[b.context];
+                if !context.bindings[b.binding].trigger.feeds_latch() {
+                    continue;
+                }
+                let key = (context.id, b.binding);
+                let e = b.edges;
+                let was = match runtime.feed_actuated.get(&key) {
+                    Some((was, _)) => *was,
+                    None => e.actuated && !b.fresh && e.pressed_ns.is_none(),
+                };
+                runtime.feed_actuated.insert(key, (e.actuated, sample));
+                let press = e.pressed_ns.or((!was && e.actuated).then_some(now_ns));
+                let release = e
+                    .released_ns
+                    .or((was && !e.actuated && press.is_none()).then_some(now_ns));
+                let index = runtime.latch_down.len();
+                runtime.latch_down.push(was);
+                for (t_ns, pressed) in [(press, true), (release, false)] {
+                    if let Some(t_ns) = t_ns {
+                        runtime.latch_events.push(LatchEvent {
+                            t_ns,
+                            pressed,
+                            binding: index,
+                            context: context.id,
+                        });
+                    }
+                }
+            }
+            runtime
+                .latch_events
+                .sort_unstable_by_key(|e| (e.t_ns, !e.pressed, e.binding));
+            let latch = runtime.latches.entry(*id).or_default();
+            let changed = latch.assist != assist;
+            // The context that latched it no longer provides a live binding of the action:
+            // it was popped, or something above consumes it.
+            let source_lost = latch.source.is_some_and(|source| {
+                !live
+                    .iter()
+                    .any(|b| b.action == *id && contexts[b.context].id == source)
+            });
+            let was_active = runtime
+                .states
+                .get(id)
+                .is_some_and(|r| r.source.is_some() && r.state.phase.is_active());
+            let clear =
+                (latch.on && (release_all || source_lost)) || (changed && (latch.on || was_active));
+            latch.assist = assist;
+            if clear {
+                latch.clear(now_ns);
+            } else {
+                latch.step(
+                    &runtime.latch_events,
+                    &mut runtime.latch_down,
+                    window_ns,
+                    now_ns,
+                );
+            }
+        }
+        runtime.feed_actuated.retain(|_, (_, seen)| *seen == sample);
+
+        // Pass 3: the triggers, as before; an assisted action's `Down` and `Hold` bindings see
+        // the latch's edges instead of the physical ones.
+        let leniency = tuning.access.leniency();
+        let mut live_triggers = BTreeSet::new();
+        for b in &live {
+            let context = &contexts[b.context];
+            let binding = &context.bindings[b.binding];
+            let latch = runtime.latches.get(&b.action).copied();
+            let fed = binding.trigger.feeds_latch() && latch.is_some();
+            if fed && latch.is_some_and(|l| l.cleared) {
+                // A cleared latch's bindings sit this sample out and start clean.
+                continue;
+            }
+            let edges = match latch {
+                Some(l) if fed && l.assist != HoldAssist::Off => l.edges,
+                _ => b.edges,
+            };
+            let trigger = if leniency > 1.0 {
+                let cap = match binding.trigger {
+                    Trigger::Tap { .. } => {
+                        hold_cap(context, b.binding, &mut keys, &mut runtime.hold_keys)
+                    }
+                    _ => None,
+                };
+                binding.trigger.lenient(leniency, cap)
+            } else {
+                binding.trigger
+            };
+            let key = (context.id, b.binding);
+            live_triggers.insert(key);
+            let state = runtime.triggers.entry(key).or_insert_with(|| TriggerState {
+                was_actuated: edges.actuated && !b.fresh && edges.pressed_ns.is_none(),
+                since_ns: now_ns,
+                ..TriggerState::default()
+            });
+            let outcome = trigger.step(state, edges, now_ns);
+            let Some(claim) = claimed.get_mut(&b.action) else {
+                continue;
+            };
+            if rank(outcome.phase) > rank(claim.phase) {
+                claim.phase = outcome.phase;
+            }
+            claim.held_secs = claim.held_secs.max(outcome.held_secs);
+            if edges.pressed_ns.is_some() || (outcome.phase == ActionPhase::Started) {
+                claim.pressed_ns = edges.pressed_ns.or(Some(now_ns));
+            }
+            if edges.released_ns.is_some() {
+                claim.released_ns = edges.released_ns;
+            }
+            if outcome.fire {
+                let value = b.value;
+                claim.value = match b.kind {
+                    ActionValueKind::Button => ActionValue::Button(true),
+                    ActionValueKind::Axis1D => {
+                        let old = claim.value.as_f32();
+                        ActionValue::Axis1D(if value.x.abs() > old.abs() {
+                            value.x
+                        } else {
+                            old
+                        })
+                    }
+                    ActionValueKind::Axis2D => {
+                        let old = claim.value.as_vec2();
+                        ActionValue::Axis2D(if value.length() > old.length() {
+                            value
+                        } else {
+                            old
+                        })
+                    }
+                };
+            }
+        }
+        runtime.live = live;
+        runtime.keys = keys;
         // Bindings that were not evaluated forget their trigger state, so a context that comes
         // back starts clean.
         runtime
@@ -557,11 +786,17 @@ impl ActionMap {
                 .map(|c| c.context);
             let prev_source = prev.and_then(|p| p.source);
             let moved = claim.map(|c| c.context) != prev_source;
-            if was_active && moved && !state.phase.is_active() {
+            // A hold assist cleared this sample: a virtual release now.
+            let cleared = runtime.latches.get(&id).is_some_and(|l| l.cleared);
+            if was_active && (moved || cleared) && !state.phase.is_active() {
                 state = ActionState {
                     phase: ActionPhase::Canceled,
                     pressed_ns: state.pressed_ns,
-                    released_ns: state.released_ns,
+                    released_ns: if cleared {
+                        Some(now_ns)
+                    } else {
+                        state.released_ns
+                    },
                     ..ActionState::idle(kind)
                 };
                 source = None;
@@ -580,7 +815,55 @@ impl ActionMap {
             }
             runtime.states.insert(id, ActionRecord { state, source });
         }
+        // Latches of actions whose assist went off are done once they cleared.
+        runtime
+            .latches
+            .retain(|_, latch| latch.assist != HoldAssist::Off);
     }
+}
+
+/// Whether an action can take a hold assist: a holdable button.
+fn takes_assist(action: &InputAction) -> bool {
+    action.holdable && action.kind == ActionValueKind::Button
+}
+
+/// The hold assist in force for an action: the player's choice, else their default.
+fn assist_in_force(
+    action: &InputAction,
+    choices: Option<&BTreeMap<ActionId, HoldAssist>>,
+    default: HoldAssist,
+) -> HoldAssist {
+    if !takes_assist(action) {
+        return HoldAssist::Off;
+    }
+    choices
+        .and_then(|c| c.get(&action.id))
+        .copied()
+        .unwrap_or(default)
+}
+
+/// The shortest `Hold.secs` among the context's bindings on a control the binding at `index`
+/// also reads: a lenient tap on it stops under that hold.
+fn hold_cap(
+    context: &ResolvedContext,
+    index: usize,
+    keys: &mut Vec<ControlKey>,
+    other: &mut Vec<ControlKey>,
+) -> Option<f32> {
+    keys.clear();
+    context.bindings[index].control.keys(keys);
+    let mut cap: Option<f32> = None;
+    for binding in &context.bindings {
+        let Trigger::Hold { secs } = binding.trigger else {
+            continue;
+        };
+        other.clear();
+        binding.control.keys(other);
+        if other.iter().any(|k| keys.contains(k)) {
+            cap = Some(cap.map_or(secs, |c| c.min(secs)));
+        }
+    }
+    cap
 }
 
 struct Claim {

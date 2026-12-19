@@ -15,6 +15,7 @@ use euc_world::{
 };
 use euc_world_cook::{
     build_hlod, HlodBuild, HlodCooker, HlodError, HlodSettings, HlodSource, ManifestBuilder,
+    NoHlodMaterials,
 };
 
 mod common;
@@ -25,7 +26,7 @@ const HOUSE_IMPOSTOR: AssetId = AssetId(7_001);
 const SPHERE_IMPOSTOR: AssetId = AssetId(7_002);
 
 fn build(grid: &GridDesc, sources: &[HlodSource], settings: &HlodSettings) -> HlodBuild {
-    build_hlod(grid, WORLD, sources, &meshes(), settings).unwrap()
+    build_hlod(grid, WORLD, sources, &meshes(), &NoHlodMaterials, settings).unwrap()
 }
 
 /// A house with an impostor and a plain box, in two leaf cells of one level 1 cell.
@@ -194,12 +195,20 @@ fn the_impostor_level_is_a_setting() {
         impostor_level: 0,
         ..HlodSettings::default()
     };
-    let err = build_hlod(&grid, WORLD, &sources, &meshes(), &zero).unwrap_err();
+    let err = build_hlod(&grid, WORLD, &sources, &meshes(), &NoHlodMaterials, &zero).unwrap_err();
     assert!(matches!(err, HlodError::BadSettings(_)), "{err}");
     // An impostor must be an asset.
     let mut bad = sources;
     bad[0].impostor = Some(AssetId::NONE);
-    let err = build_hlod(&grid, WORLD, &bad, &meshes(), &HlodSettings::default()).unwrap_err();
+    let err = build_hlod(
+        &grid,
+        WORLD,
+        &bad,
+        &meshes(),
+        &NoHlodMaterials,
+        &HlodSettings::default(),
+    )
+    .unwrap_err();
     assert!(matches!(err, HlodError::Mesh { guid: 1, .. }), "{err}");
 }
 
@@ -357,6 +366,7 @@ fn the_cached_cook_places_the_same_impostors_and_rebuilds_only_the_chain_above_a
         grid: &grid,
         world: WORLD,
         meshes: &lib,
+        materials: &NoHlodMaterials,
         settings: HlodSettings::default(),
         runner: &runner,
         workers: 4,

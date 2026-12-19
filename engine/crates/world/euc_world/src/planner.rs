@@ -27,7 +27,11 @@ use euc_ecs::{Component, World};
 use euc_math::{DAabb, DVec3, Vec3, WorldPos};
 use euc_memory::PressureLevel;
 
-use crate::{CellId, CellStreamer, DataLayerId, GridDesc, SourcePriority};
+use crate::portal::{Reach, SearchScratch};
+use crate::{
+    CellId, CellStreamer, DataLayerId, GridDesc, InteriorConfig, InteriorId, InteriorWant,
+    PortalGraph, SourcePriority,
+};
 
 /// How a source moves, which decides how the planner looks ahead of it.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -311,6 +315,40 @@ pub struct PlanStats {
     pub prefetch_held: u32,
 }
 
+/// What one [`StreamingPlanner::plan_interiors`] call did (WPART-15).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct InteriorPlanStats {
+    /// Portals the searches looked at: the cost, which follows the portals near the sources.
+    pub portals_examined: u32,
+    /// Interiors some source reached within the keep radius.
+    pub reached: u32,
+    /// Interiors newly wanted, or wanted differently, this tick.
+    pub requested: u32,
+    /// Interiors no longer wanted this tick.
+    pub released: u32,
+    /// Interiors held back because the bytes in flight are at budget.
+    pub deferred: u32,
+    /// Interiors wanted loaded and wanted active after this tick.
+    pub wanted_loaded: u32,
+    pub wanted_active: u32,
+}
+
+/// What the sources make of one interior this tick.
+#[derive(Clone, Copy, Debug)]
+struct InteriorSeen {
+    distance: f64,
+    /// Wanted active now: a source inside, within the activate radius, or along open portals
+    /// within the stream radius.
+    active: bool,
+    /// Kept active, if it already is: the same within the keep margin.
+    keep_active: bool,
+    /// Within the stream radius.
+    load: bool,
+    /// The soonest tick a source reaches the activate radius.
+    due: Option<u64>,
+    pinned: bool,
+}
+
 /// How good a reason there is to load a cell: lower sorts first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 struct Score {
@@ -369,6 +407,18 @@ pub struct StreamingPlanner {
     pressure: PressureLevel,
     /// Scratch: cells a look-ahead sample reached and pressure held back this tick.
     held: BTreeSet<CellId>,
+    /// The interiors this planner wants, with the due tick it gave (WPART-15).
+    interior_wanted: BTreeMap<InteriorId, (InteriorWant, Option<u64>)>,
+    /// The hosts of those interiors: wanted past every budget, as the cell under a source is.
+    forced_hosts: BTreeSet<CellId>,
+    /// Interiors a source sees (an open path within the activate radius) or stands in, and
+    /// those a source stands in, as of the last interior plan.
+    interiors_seen: BTreeSet<InteriorId>,
+    interiors_occupied: BTreeSet<InteriorId>,
+    seen: BTreeMap<InteriorId, InteriorSeen>,
+    reaches: Vec<Reach>,
+    search: SearchScratch,
+    overlapping: Vec<InteriorId>,
 }
 
 impl StreamingPlanner {
@@ -385,7 +435,202 @@ impl StreamingPlanner {
             next_pin: 0,
             pressure: PressureLevel::Ok,
             held: BTreeSet::new(),
+            interior_wanted: BTreeMap::new(),
+            forced_hosts: BTreeSet::new(),
+            interiors_seen: BTreeSet::new(),
+            interiors_occupied: BTreeSet::new(),
+            seen: BTreeMap::new(),
+            reaches: Vec::new(),
+            search: SearchScratch::default(),
+            overlapping: Vec::new(),
         }
+    }
+
+    /// The interiors this planner wants, ascending by id, with what it wants of each.
+    pub fn wanted_interiors(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (InteriorId, InteriorWant)> + '_ {
+        self.interior_wanted
+            .iter()
+            .map(|(id, (want, _))| (*id, *want))
+    }
+
+    /// The tick the planner said `interior` is needed by, if it gave one.
+    pub fn interior_due_tick(&self, interior: InteriorId) -> Option<u64> {
+        self.interior_wanted
+            .get(&interior)
+            .and_then(|(_, due)| *due)
+    }
+
+    /// Interiors that, as of the last interior plan, a source sees through open portals within
+    /// the activate radius or stands in: the ones that pop in if they are not active.
+    pub fn interiors_seen(&self) -> impl ExactSizeIterator<Item = InteriorId> + '_ {
+        self.interiors_seen.iter().copied()
+    }
+
+    /// Interiors a source stands in, as of the last interior plan.
+    pub fn interiors_occupied(&self) -> impl ExactSizeIterator<Item = InteriorId> + '_ {
+        self.interiors_occupied.iter().copied()
+    }
+
+    /// One interior planning pass at `tick` (WPART-15), applied to `streamer` with
+    /// `set_interior_wanted`. Call it before [`Self::plan`], which then wants every wanted
+    /// interior's host past every budget.
+    ///
+    /// Per source, a shortest-path search over the portals of `graph` (see
+    /// [`crate::PortalGraph`]): an interior reached within the stream radius is wanted
+    /// loaded; it is wanted active within the activate radius, when every portal on a path to
+    /// it is open, or when the source is inside it. Wants are kept until 1.25 times the radius
+    /// (the keep margin). A loaded want is due when the source, at its speed (at least 1 m/s),
+    /// reaches the activate radius; an active one now. A pinned region's interiors are wanted
+    /// active. New wants wait while the bytes in flight are at budget, except the interior a
+    /// source stands in.
+    pub fn plan_interiors<B: AsRef<[u8]>>(
+        &mut self,
+        tick: u64,
+        sources: &[PlannerSource],
+        graph: &PortalGraph,
+        config: &InteriorConfig,
+        streamer: &mut CellStreamer<B>,
+    ) -> InteriorPlanStats {
+        let mut stats = InteriorPlanStats::default();
+        self.seen.clear();
+        self.interiors_seen.clear();
+        self.interiors_occupied.clear();
+        if graph.interior_count() == 0 {
+            self.forced_hosts.clear();
+            return stats;
+        }
+        let margin = 1.0 + f64::from(self.config.keep_margin.max(0.0));
+        let (act, st) = (
+            config.activate_radius_m.max(0.0),
+            config.stream_radius_m.max(0.0),
+        );
+        let limit = st * margin;
+        let tick_hz = f64::from(self.config.tick_hz.max(1));
+        let mut reaches = std::mem::take(&mut self.reaches);
+        for source in sources {
+            stats.portals_examined +=
+                graph.search(source.position, limit, &mut self.search, &mut reaches);
+            let v = source.velocity_m_s;
+            let (vx, vy, vz) = (f64::from(v.x), f64::from(v.y), f64::from(v.z));
+            let speed = (vx * vx + vy * vy + vz * vz).sqrt();
+            let speed = if speed.is_finite() {
+                speed.max(1.0)
+            } else {
+                1.0
+            };
+            for reach in &reaches {
+                let d = reach.distance;
+                let load = d <= st;
+                let seen = InteriorSeen {
+                    distance: d,
+                    active: reach.inside || d <= act || (reach.open && d <= st),
+                    keep_active: d <= act * margin || (reach.open && d <= limit),
+                    load,
+                    due: load.then(|| {
+                        let ticks = ((d - act).max(0.0) / speed * tick_hz).floor();
+                        tick.saturating_add(ticks as u64)
+                    }),
+                    pinned: false,
+                };
+                if reach.inside || (reach.open && d <= act) {
+                    self.interiors_seen.insert(reach.interior);
+                }
+                if reach.inside {
+                    self.interiors_occupied.insert(reach.interior);
+                }
+                self.seen
+                    .entry(reach.interior)
+                    .and_modify(|old| {
+                        old.distance = old.distance.min(d);
+                        old.active |= seen.active;
+                        old.keep_active |= seen.keep_active;
+                        old.load |= seen.load;
+                        old.due = match (old.due, seen.due) {
+                            (Some(a), Some(b)) => Some(a.min(b)),
+                            (a, b) => a.or(b),
+                        };
+                    })
+                    .or_insert(seen);
+            }
+        }
+        self.reaches = reaches;
+        // Pinned regions bring their interiors (a teleport into a building).
+        let mut overlapping = std::mem::take(&mut self.overlapping);
+        for bounds in self.pins.values() {
+            graph.interiors_overlapping(*bounds, &mut overlapping);
+            for &id in &overlapping {
+                let entry = self.seen.entry(id).or_insert(InteriorSeen {
+                    distance: 0.0,
+                    active: true,
+                    keep_active: true,
+                    load: true,
+                    due: None,
+                    pinned: true,
+                });
+                entry.pinned = true;
+            }
+        }
+        self.overlapping = overlapping;
+        stats.reached = self.seen.len() as u32;
+
+        // This tick's wants.
+        let old = std::mem::take(&mut self.interior_wanted);
+        let mut in_flight = streamer.in_flight_bytes();
+        for (&id, seen) in &self.seen {
+            let before = old.get(&id).copied();
+            let was = before.map(|(want, _)| want);
+            let active = seen.active
+                || seen.pinned
+                || (was == Some(InteriorWant::Active) && seen.keep_active);
+            let loaded = seen.load || (was.is_some() && seen.distance <= limit);
+            let (want, due) = if active {
+                let due = match before {
+                    Some((InteriorWant::Active, due)) => due,
+                    _ if seen.pinned => None,
+                    _ => Some(tick),
+                };
+                (InteriorWant::Active, due)
+            } else if loaded {
+                (
+                    InteriorWant::Loaded,
+                    seen.due.or(before.and_then(|(_, d)| d)),
+                )
+            } else {
+                continue;
+            };
+            if before.is_none() {
+                let urgent = self.interiors_occupied.contains(&id) || seen.pinned;
+                if !urgent && in_flight >= self.config.stream_inflight_bytes {
+                    stats.deferred += 1;
+                    continue;
+                }
+                in_flight = in_flight.saturating_add(graph.bytes(id));
+            }
+            if before != Some((want, due)) {
+                streamer.set_interior_wanted(id, Some(want), due);
+                stats.requested += 1;
+            }
+            self.interior_wanted.insert(id, (want, due));
+        }
+        for id in old.keys() {
+            if !self.interior_wanted.contains_key(id) {
+                streamer.set_interior_wanted(*id, None, None);
+                stats.released += 1;
+            }
+        }
+        self.forced_hosts.clear();
+        for (&id, (want, _)) in &self.interior_wanted {
+            match want {
+                InteriorWant::Loaded => stats.wanted_loaded += 1,
+                InteriorWant::Active => stats.wanted_active += 1,
+            }
+            if let Some(host) = graph.host(id) {
+                self.forced_hosts.insert(host);
+            }
+        }
+        stats
     }
 
     /// Pins `bounds`: from the next plan, every cell whose content can reach into it is wanted
@@ -479,6 +724,18 @@ impl StreamingPlanner {
         };
         for &cell in self.always.iter().flatten() {
             self.near.insert(cell, (standing, true));
+        }
+        // WPART-15: the host of a wanted interior is wanted past every budget.
+        let hosting = Score {
+            not_under_source: 0,
+            due_in_ticks: 0,
+            priority: 0,
+            distance_mm: 0,
+        };
+        for &cell in &self.forced_hosts {
+            if streamer.manifest().find(cell).is_some() {
+                self.near.insert(cell, (hosting, true));
+            }
         }
 
         let mut samples = std::mem::take(&mut self.samples);
