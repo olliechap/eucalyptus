@@ -32,6 +32,7 @@ mod fbx_import;
 pub mod generate;
 #[cfg(mesh)]
 mod gltf_import;
+pub mod heightmap;
 pub mod hot_reload;
 mod image_import;
 #[cfg(mesh)]
@@ -91,6 +92,7 @@ pub use fbx_import::{
 pub use generate::{GenerateCtx, GenerateReport, GeneratedFile, GeneratedSource, SourceGenerator};
 #[cfg(mesh)]
 pub use gltf_import::{encode_base64, import_gltf_scene, import_gltf_scene_within, make_glb};
+pub use heightmap::{decode_heightmap, Heightmap, MAX_HEIGHTMAP_SIDE};
 pub use hot_reload::{AssetChanged, ChangeKind, ContentWatch, HotReload};
 pub use image_import::{
     decode_data_texture, decode_jpeg_texture, decode_ktx2, decode_pixel_texture, decode_texture,
@@ -133,13 +135,14 @@ pub use scene_import::{FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION, OBJ_IMPORTER
 pub use settings::{ColorImages, CookExecution, PipelineSettings, FARM_BATCH_MISSES};
 pub use sheet_manifest::{
     import_sheet_manifest, Facing, FirstFacing, ManifestClip, ManifestEvent, ManifestFrame,
-    ManifestLayout, ManifestMode, SheetManifest, MAX_SHEET_MANIFEST_BYTES, MSHEET_IMPORTER_VERSION,
-    SHEET_MANIFEST_FORMAT,
+    ManifestLayout, ManifestMark, ManifestMode, SheetManifest, MAX_SHEET_MANIFEST_BYTES,
+    MSHEET_IMPORTER_VERSION, SHEET_MANIFEST_FORMAT,
 };
 pub use sprite_sheet::{
-    import_sprite_sheet, ClipEvent, ClipIr, ClipMode, SheetClip, SheetFrame, SheetLayout,
-    SpriteSheetIr, MAX_SHEET_FRAMES, MAX_SHEET_JSON_BYTES, MAX_SHEET_RUN_ENTRIES, MAX_SHEET_SIDE,
-    MAX_SHEET_TABLE_FRAMES, SPRITE_SHEET_IMPORTER_VERSION,
+    import_sprite_sheet, ClipEvent, ClipIr, ClipMode, MarkShape, SheetClip, SheetFrame,
+    SheetLayout, SheetMark, SpriteSheetIr, MAX_SHEET_FRAMES, MAX_SHEET_JSON_BYTES, MAX_SHEET_MARKS,
+    MAX_SHEET_MARK_NAME, MAX_SHEET_RUN_ENTRIES, MAX_SHEET_SIDE, MAX_SHEET_TABLE_FRAMES,
+    SPRITE_SHEET_IMPORTER_VERSION,
 };
 pub use texture::{
     bc4_decode_block, bc4_encode_block, bc6h_crossed_channels, bc6h_decode_block,

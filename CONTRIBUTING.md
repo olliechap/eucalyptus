@@ -26,7 +26,7 @@ sudo apt-get install pkg-config cmake libudev-dev libasound2-dev libxkbcommon-de
 
 `libudev-dev` lets SDL3, the gamepad backend, find and hot-plug pads (SDL builds without it when
 the header is missing, and then misses them) and `libasound2-dev` builds the audio backend; `cmake` (3.16 or later) builds libopus, the audio codec, and SDL3, the gamepad
-backend; `mesa-vulkan-drivers` gives GPU tests a software Vulkan device (lavapipe) on
+backend; the clipboard (arboard, X11 through x11rb) needs no system package of its own; `mesa-vulkan-drivers` gives GPU tests a software Vulkan device (lavapipe) on
 machines without a GPU, which the Vulkan loader finds like any other driver. On a host where it
 does not, point the loader at it in the shell before running anything
 (`export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json`): no engine code writes the process

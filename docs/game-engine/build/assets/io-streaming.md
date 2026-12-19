@@ -1295,14 +1295,71 @@ package in range chunks over HTTP with and without start content.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | IO-17 | todo |
+| P5 | M | IO-17 | review |
 
 **Goal.** Filed by the IO-17 design ruling. Today a game names its start content by path
 (`ClientDesc::start_content`). The cook already records a locality per asset; derive the start
 set from it (the first level's cells, say), so a game need not list paths, and write that set
 into the dependency index. Keep the rule that a named asset comes with its closure.
 
+**Goal (expanded at build time against the code).** The premise above did not hold:
+`PackageAsset::locality` exists and orders a package's data, but every writer passed 0, and no
+cook path puts world-partition cells into the content package (`euc_world_cook`'s output never
+reaches `write_release`; the asset pipeline is layer 1 and the world crates layer 3). Ruling
+(Decision Maker for Ollie, 2026-12-18, `reviews/io20-start-set-ruling.md`): set locality from
+cook-named start roots now, and file locality from cells as IO-34.
+- `cook.start_content` (asset pipeline setting, text, comma-separated content paths, default empty,
+  live), read into `PipelineSettings::start_content`, sorted without repeats.
+- Only targets with range chunks (`web-client`, `web-client-etc2`) apply it. Locality 0 for the
+  dependency index and every artifact of every source in the roots' hard closure
+  (`EdgeMask::HARD`); 1 for the rest, so the start set is one run at the start of the data. A root
+  the cook does not have fails the cook, naming it.
+- `DependencyIndex::start`: the start set's ids, sorted, in a trailer after the paths (`u32`
+  count, 16 bytes an id), written only when not empty. Decode takes no trailer or exactly one,
+  never an empty one, and nothing after it.
+- Build id: unchanged without start roots; with them, a `start` field and the sorted roots.
+- `Content::fetch_start`: named start content wins; else the index's start set (fetched as named
+  content is, refused past `io.web_chunk_budget_mb`); else the whole package cut to the budget.
+  The index comes in first either way.
+
+**Tests.**
+- `euc_io` `tests/ranged.rs`: `a_dependency_index_without_a_start_set_keeps_its_bytes`,
+  `a_dependency_index_with_a_start_set_round_trips`, `a_bad_start_set_trailer_is_refused`.
+- `euc_asset_pipeline` `cook_tests.rs`:
+  `a_web_client_start_set_is_its_paths_with_everything_they_need` extended: the cooked start set
+  equals the scene's closure and lies before every other asset; a second cook is byte-identical;
+  an empty start fetches the cooked set and leaves `far.png` out; named content wins; a cooked set
+  over the budget fails naming `io.web_chunk_budget_mb` and `cook.start_content`; the pc-client
+  package is byte-identical with and without the setting; a missing root fails naming it.
+  `start_content_reads_from_its_setting`.
+- `xtask web --smoke`: the fixture's package over HTTP with named start content, with the cook's
+  start set (`?start-content=none`, cells only, not the filler), and with neither (the whole
+  package).
+
+**Done when.** `cargo test -p euc_io -p euc_asset_pipeline`; `cargo run -p xtask -- web --smoke`;
+`cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Built.** As above. Deviations: a start path on a target without range chunks is ignored
+silently, without the cook-report line the ruling asked for, since `CookReport` has no field for
+notes and adding one is outside this WP; the setting's help says it applies to web cooks. The
+whole-package path now waits one frame for the index, so a package whose index names a start set
+is never fetched whole by mistake.
+
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-17.
+
+### IO-34 Locality from world-partition cells
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | IO-20 | todo |
+
+**Scope.** Filed by the IO-20 ruling (`reviews/io20-start-set-ruling.md`). Set each asset's
+locality from the world-partition cell that first hard-references it, as the module spec's
+package layout says, once the world cook writes cells into the content package. The asset
+pipeline stays free of world crates: a higher-layer caller passes the locality in (a
+`BTreeMap<AssetId, u64>`, say). The start set then can be a level's first cells.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Package layout.
 
 ### IO-21 Evict fetched range chunks under a budget
 

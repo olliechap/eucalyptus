@@ -940,3 +940,52 @@ fn asking_for_a_chunk_that_is_in_marks_it_used() {
     assert!(has(0) && has(2), "the used chunk and the newest are kept");
     assert!(!has(1), "the least recently used went");
 }
+
+/// IO-20: an index without a start set has no trailer, so its bytes are as before.
+#[test]
+fn a_dependency_index_without_a_start_set_keeps_its_bytes() {
+    use euc_io::ranged::DependencyIndex;
+    let mut index = DependencyIndex::default();
+    index
+        .assets
+        .insert("a.scene".into(), vec![AssetId::from_path("a.scene")]);
+    let bytes = index.encode();
+    // count, then "a.scene": length, 7 bytes, one id.
+    assert_eq!(bytes.len(), 4 + 4 + 7 + 4 + 16);
+    assert_eq!(DependencyIndex::decode(&bytes).unwrap(), index);
+}
+
+/// IO-20: the start set round-trips in its trailer.
+#[test]
+fn a_dependency_index_with_a_start_set_round_trips() {
+    use euc_io::ranged::DependencyIndex;
+    let mut index = DependencyIndex::default();
+    let (a, b) = (AssetId::from_path("a.scene"), AssetId::from_path("b.png"));
+    index.assets.insert("a.scene".into(), vec![a, b]);
+    index.start = vec![a, b];
+    let bytes = index.encode();
+    assert_eq!(bytes.len(), 4 + 4 + 7 + 4 + 32 + 4 + 32);
+    assert_eq!(DependencyIndex::decode(&bytes).unwrap(), index);
+}
+
+/// IO-20: an empty trailer, a short one or bytes after it are malformed.
+#[test]
+fn a_bad_start_set_trailer_is_refused() {
+    use euc_io::ranged::DependencyIndex;
+    let mut index = DependencyIndex::default();
+    let a = AssetId::from_path("a.scene");
+    index.assets.insert("a.scene".into(), vec![a]);
+    index.start = vec![a];
+    let good = index.encode();
+    let mut extra = good.clone();
+    extra.push(0);
+    let mut empty = DependencyIndex {
+        start: Vec::new(),
+        ..index.clone()
+    }
+    .encode();
+    empty.extend_from_slice(&0u32.to_le_bytes());
+    for bad in [&good[..good.len() - 1], &extra[..], &empty[..]] {
+        assert!(DependencyIndex::decode(bad).is_err(), "{} bytes", bad.len());
+    }
+}
