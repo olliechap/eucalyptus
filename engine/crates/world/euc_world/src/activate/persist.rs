@@ -1073,6 +1073,12 @@ impl Activation {
                     found = true;
                 }
             }
+            for interior in live.interiors.values_mut() {
+                if let Some(at) = interior.entities.iter().position(|e| *e == entity) {
+                    interior.entities.remove(at);
+                    found = true;
+                }
+            }
             if !found {
                 continue;
             }
@@ -1110,6 +1116,10 @@ impl Activation {
                     .layers
                     .values()
                     .any(|layer| layer.entities.contains(&entity))
+                || live
+                    .interiors
+                    .values()
+                    .any(|interior| interior.entities.contains(&entity))
         });
         if owned {
             return refuse("a cell already has the entity");

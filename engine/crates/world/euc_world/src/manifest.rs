@@ -9,50 +9,69 @@
 //! the bytes as they are (`B: AsRef<[u8]>`): nothing is copied or decoded up front, so the same
 //! code reads a `Vec<u8>` today and a memory map once `euc_io` has one.
 //!
-//! # Layout (version 1, little-endian)
+//! # Layout (version 2, little-endian)
 //!
 //! ```text
-//! header  64 B   magic "MWMF", version u16, header_len u16, schema_hash u64,
+//! header  72 B   magic "MWMF", version u16, header_len u16, schema_hash u64,
 //!                leaf_size_m f64, world_half_extent_m f64, slab_height_m f64,
 //!                levels u8, 3 zero bytes, cell_count u32, layer_count u16, kind_count u16,
-//!                payload_count u32, dep_count u32, 4 zero bytes
+//!                payload_count u32, dep_count u32, interior_count u32, portal_count u32,
+//!                4 zero bytes
 //! layers   8 B   id u32, priority i16, kind u8, flags u8          ascending by id, at most 64
 //! kinds    8 B   payload kind hash u64                             ascending
 //! cells   48 B   id u64, layers_mask u64, payload_first u32, payload_count u16, flags u16,
 //!                dep_first u32, dep_count u16, 2 zero bytes, min_y f32, max_y f32,
 //!                bytes u32, 4 zero bytes                           ascending by morton_key
 //! payloads 32 B  asset u128, stored_bytes u32, raw_bytes u32, kind u16, layer u16, level u8,
-//!                3 zero bytes                                      grouped by cell, in cell order
-//! deps    16 B   asset u128                                        grouped by cell, in cell order
+//!                3 zero bytes                                      grouped by cell, in cell order,
+//!                                                                  then by interior, in id order
+//! deps    16 B   asset u128                                        the same grouping
+//! interiors 80 B id u32, payload_count u16, dep_count u16, host u64, min f64×3, max f64×3,
+//!                payload_first u32, dep_first u32, bytes u32, 4 zero bytes   ascending by id
+//! portals 72 B   id u32, from u32, to u32 (u32::MAX: the exterior), kind u8, 1 zero byte,
+//!                flags u16, door u64 (0: none), centre f64×3, normal f32×3,
+//!                half_extents f32×2, 4 zero bytes                  ascending by id
 //! ```
+//!
+//! Version 2 (WPART-15) added the interior and portal tables and their header counts. An
+//! interior's payloads are base content (no data layer), and its host is the cell
+//! `GridDesc::assign` gives its bounds, which the manifest lists. Version 1 is refused with its
+//! version named: cooks are derived output, so a world is cooked again.
 //!
 //! The file has exactly one valid encoding of a given content: tables are sorted, ranges are
 //! contiguous and in cell order, padding is zero, and the length is exact. That is what lets a
 //! cook be compared byte for byte (module invariant 6).
 
 use euc_asset_db::AssetId;
+use euc_ecs::EntityGuid;
 use euc_math::{DAabb, DVec3, WorldPos};
 
-use crate::{CellId, DataLayerId, DataLayerKind, GridDesc, WorldError};
+use crate::portal::PORTAL_FLAGS;
+use crate::{
+    CellId, DataLayerId, DataLayerKind, GridDesc, InteriorId, InteriorRecord, PortalId, PortalKind,
+    PortalRecord, WorldError,
+};
 
 /// The first four bytes of a manifest.
 pub const MANIFEST_MAGIC: [u8; 4] = *b"MWMF";
 /// The manifest version this build reads and the cook writes.
-pub const MANIFEST_VERSION: u16 = 1;
+pub const MANIFEST_VERSION: u16 = 2;
 /// Identifies the record layout of [`MANIFEST_VERSION`]. A build refuses any other value, so a
 /// layout change that forgets to bump the version is still caught.
-pub const MANIFEST_SCHEMA_HASH: u64 = 0x4D57_4D46_0001_30A1;
+pub const MANIFEST_SCHEMA_HASH: u64 = 0x4D57_4D46_0002_15A2;
 /// Most data layers a world can have: a cell's `layers_mask` has one bit per layer.
 pub const MAX_LAYERS: usize = 64;
 
 /// Byte sizes and field offsets of the manifest, shared with the cook's writer.
 pub mod layout {
-    pub const HEADER_LEN: usize = 64;
+    pub const HEADER_LEN: usize = 72;
     pub const LAYER_LEN: usize = 8;
     pub const KIND_LEN: usize = 8;
     pub const CELL_LEN: usize = 48;
     pub const PAYLOAD_LEN: usize = 32;
     pub const DEP_LEN: usize = 16;
+    pub const INTERIOR_LEN: usize = 80;
+    pub const PORTAL_LEN: usize = 72;
 
     // Header.
     pub const H_MAGIC: usize = 0;
@@ -68,6 +87,8 @@ pub mod layout {
     pub const H_KIND_COUNT: usize = 50;
     pub const H_PAYLOAD_COUNT: usize = 52;
     pub const H_DEP_COUNT: usize = 56;
+    pub const H_INTERIOR_COUNT: usize = 60;
+    pub const H_PORTAL_COUNT: usize = 64;
 
     // Layer record.
     pub const L_ID: usize = 0;
@@ -98,6 +119,33 @@ pub mod layout {
     pub const P_LEVEL: usize = 28;
     /// `layer` value of a payload in no data layer: base content.
     pub const LAYER_NONE: u16 = u16::MAX;
+
+    // Interior record.
+    pub const I_ID: usize = 0;
+    pub const I_PAYLOAD_COUNT: usize = 4;
+    pub const I_DEP_COUNT: usize = 6;
+    pub const I_HOST: usize = 8;
+    pub const I_MIN: usize = 16;
+    pub const I_MAX: usize = 40;
+    pub const I_PAYLOAD_FIRST: usize = 64;
+    pub const I_DEP_FIRST: usize = 68;
+    pub const I_BYTES: usize = 72;
+
+    // Portal record.
+    pub const R_ID: usize = 0;
+    pub const R_FROM: usize = 4;
+    pub const R_TO: usize = 8;
+    pub const R_KIND: usize = 12;
+    pub const R_FLAGS: usize = 14;
+    pub const R_DOOR: usize = 16;
+    pub const R_CENTRE: usize = 24;
+    pub const R_NORMAL: usize = 48;
+    pub const R_HALF: usize = 60;
+    /// `to` of a portal to the exterior. No interior has this id.
+    pub const PORTAL_EXTERIOR: u32 = u32::MAX;
+    /// `kind` byte of a door and of an opening.
+    pub const PORTAL_DOOR: u8 = 0;
+    pub const PORTAL_OPENING: u8 = 1;
 }
 
 use layout::*;
@@ -117,6 +165,18 @@ pub const fn payload_kind_hash(name: &str) -> u64 {
         i += 1;
     }
     hash
+}
+
+/// Whether a portal's rectangle is one the manifest takes: a finite centre, a unit normal
+/// (within 1e-3) and finite, positive half extents.
+pub fn portal_shape_ok(centre: DVec3, normal: [f32; 3], half_extents: [f32; 2]) -> bool {
+    let finite = centre.x.is_finite() && centre.y.is_finite() && centre.z.is_finite();
+    let [x, y, z] = normal.map(f64::from);
+    let length = (x * x + y * y + z * z).sqrt();
+    // Written so a NaN fails.
+    let unit = (length - 1.0).abs() <= 1e-3;
+    let extents = half_extents.iter().all(|e| e.is_finite() && *e > 0.0);
+    finite && unit && extents
 }
 
 /// The byte a [`DataLayerKind`] is stored as.
@@ -237,6 +297,10 @@ pub struct WorldManifest<B = Vec<u8>> {
     cells_at: usize,
     payloads_at: usize,
     deps_at: usize,
+    interior_count: u32,
+    portal_count: u32,
+    interiors_at: usize,
+    portals_at: usize,
     /// For each level, the index of its first cell; one more entry than levels.
     level_starts: [u32; 17],
 }
@@ -269,12 +333,84 @@ fn zero(b: &[u8], at: usize, len: usize) -> bool {
     b[at..at + len].iter().all(|&v| v == 0)
 }
 
+fn f64_at(b: &[u8], at: usize) -> f64 {
+    f64::from_bits(u64_at(b, at))
+}
+
+fn f32_at(b: &[u8], at: usize) -> f32 {
+    f32::from_bits(u32_at(b, at))
+}
+
+fn dvec_at(b: &[u8], at: usize) -> DVec3 {
+    DVec3::new(f64_at(b, at), f64_at(b, at + 8), f64_at(b, at + 16))
+}
+
+/// Checks the payload and dependency group that starts at `at` of the payload table and runs
+/// `count` records: what the cells and interiors share. Returns the stored bytes and the
+/// layers the group's payloads are in.
+#[allow(clippy::too_many_arguments)]
+fn check_payloads(
+    b: &[u8],
+    payloads_at: usize,
+    first: u64,
+    count: u64,
+    kind_count: u16,
+    layer_count: u16,
+) -> Result<(u64, u64), WorldError> {
+    let mut bytes_sum = 0u64;
+    let mut seen_layers = 0u64;
+    let mut last_payload: Option<(u16, u16, u128, u8)> = None;
+    for p in first..first + count {
+        let at = payloads_at + p as usize * PAYLOAD_LEN;
+        let kind = u16_at(b, at + P_KIND);
+        let layer = u16_at(b, at + P_LAYER);
+        if kind >= kind_count {
+            return bad(format!("payload {p} has unknown kind index {kind}"));
+        }
+        if layer != LAYER_NONE {
+            if layer >= layer_count {
+                return bad(format!("payload {p} has unknown layer index {layer}"));
+            }
+            seen_layers |= 1 << layer;
+        }
+        if !zero(b, at + P_LEVEL + 1, 3) {
+            return bad(format!("payload {p} padding is not zero"));
+        }
+        let asset = u128_at(b, at + P_ASSET);
+        if asset == 0 {
+            return bad(format!("payload {p} has no asset"));
+        }
+        // Base content first (the none marker wraps to 0), then by layer index.
+        let order = (kind, layer.wrapping_add(1), asset, b[at + P_LEVEL]);
+        if last_payload.is_some_and(|last| order <= last) {
+            return bad(format!("payload {p} is out of order"));
+        }
+        last_payload = Some(order);
+        bytes_sum += u64::from(u32_at(b, at + P_STORED_BYTES));
+    }
+    Ok((bytes_sum, seen_layers))
+}
+
+fn check_deps(b: &[u8], deps_at: usize, first: u64, count: u64) -> Result<(), WorldError> {
+    let mut last_dep: Option<u128> = None;
+    for d in first..first + count {
+        let asset = u128_at(b, deps_at + d as usize * DEP_LEN);
+        if asset == 0 || last_dep.is_some_and(|last| asset <= last) {
+            return bad(format!("dependency {d} is out of order"));
+        }
+        last_dep = Some(asset);
+    }
+    Ok(())
+}
+
 impl<B: AsRef<[u8]>> WorldManifest<B> {
     /// Checks `bytes` and wraps them. Every fault is a [`WorldError::BadManifest`] that says
     /// what is wrong; no input panics.
     pub fn open(bytes: B) -> Result<Self, WorldError> {
         let b = bytes.as_ref();
-        if b.len() < HEADER_LEN {
+        // The magic and version first, so a file of another version is named as such even
+        // when its header is shorter than this one's.
+        if b.len() < H_HEADER_LEN {
             return bad(format!("{} bytes is shorter than the header", b.len()));
         }
         if b[H_MAGIC..H_MAGIC + 4] != MANIFEST_MAGIC {
@@ -283,8 +419,12 @@ impl<B: AsRef<[u8]>> WorldManifest<B> {
         let version = u16_at(b, H_VERSION);
         if version != MANIFEST_VERSION {
             return bad(format!(
-                "version {version}, and this build reads version {MANIFEST_VERSION}"
+                "version {version}, and this build reads version {MANIFEST_VERSION} \
+                 (cook the world again)"
             ));
+        }
+        if b.len() < HEADER_LEN {
+            return bad(format!("{} bytes is shorter than the header", b.len()));
         }
         if usize::from(u16_at(b, H_HEADER_LEN)) != HEADER_LEN {
             return bad("the header length is wrong");
@@ -292,7 +432,7 @@ impl<B: AsRef<[u8]>> WorldManifest<B> {
         if u64_at(b, H_SCHEMA_HASH) != MANIFEST_SCHEMA_HASH {
             return bad("the schema hash is not this build's");
         }
-        if !zero(b, H_LEVELS + 1, 3) || !zero(b, H_DEP_COUNT + 4, 4) {
+        if !zero(b, H_LEVELS + 1, 3) || !zero(b, H_PORTAL_COUNT + 4, 4) {
             return bad("header padding is not zero");
         }
         let grid = GridDesc {
@@ -309,6 +449,8 @@ impl<B: AsRef<[u8]>> WorldManifest<B> {
         let kind_count = u16_at(b, H_KIND_COUNT);
         let payload_count = u32_at(b, H_PAYLOAD_COUNT);
         let dep_count = u32_at(b, H_DEP_COUNT);
+        let interior_count = u32_at(b, H_INTERIOR_COUNT);
+        let portal_count = u32_at(b, H_PORTAL_COUNT);
         if usize::from(layer_count) > MAX_LAYERS {
             return bad(format!("{layer_count} layers is above {MAX_LAYERS}"));
         }
@@ -319,7 +461,9 @@ impl<B: AsRef<[u8]>> WorldManifest<B> {
         let cells_at = kinds_at + u64::from(kind_count) * KIND_LEN as u64;
         let payloads_at = cells_at + u64::from(cell_count) * CELL_LEN as u64;
         let deps_at = payloads_at + u64::from(payload_count) * PAYLOAD_LEN as u64;
-        let end = deps_at + u64::from(dep_count) * DEP_LEN as u64;
+        let interiors_at = deps_at + u64::from(dep_count) * DEP_LEN as u64;
+        let portals_at = interiors_at + u64::from(interior_count) * INTERIOR_LEN as u64;
+        let end = portals_at + u64::from(portal_count) * PORTAL_LEN as u64;
         if end != b.len() as u64 {
             return bad(format!(
                 "the tables need {end} bytes and the file has {}",
@@ -327,12 +471,14 @@ impl<B: AsRef<[u8]>> WorldManifest<B> {
             ));
         }
         // `end` fits the slice, so every offset fits usize.
-        let (layers_at, kinds_at, cells_at, payloads_at, deps_at) = (
+        let (layers_at, kinds_at, cells_at, payloads_at, deps_at, interiors_at, portals_at) = (
             layers_at as usize,
             kinds_at as usize,
             cells_at as usize,
             payloads_at as usize,
             deps_at as usize,
+            interiors_at as usize,
+            portals_at as usize,
         );
 
         let mut last_layer: Option<u32> = None;
@@ -410,54 +556,132 @@ impl<B: AsRef<[u8]>> WorldManifest<B> {
                 return bad(format!("cell {i} dependency range is wrong"));
             }
 
-            let mut bytes_sum = 0u64;
-            let mut seen_layers = 0u64;
-            let mut last_payload: Option<(u16, u16, u128, u8)> = None;
-            for p in next_payload..next_payload + cell_payloads {
-                let at = payloads_at + p as usize * PAYLOAD_LEN;
-                let kind = u16_at(b, at + P_KIND);
-                let layer = u16_at(b, at + P_LAYER);
-                if kind >= kind_count {
-                    return bad(format!("payload {p} has unknown kind index {kind}"));
-                }
-                if layer != LAYER_NONE {
-                    if layer >= layer_count {
-                        return bad(format!("payload {p} has unknown layer index {layer}"));
-                    }
-                    seen_layers |= 1 << layer;
-                }
-                if !zero(b, at + P_LEVEL + 1, 3) {
-                    return bad(format!("payload {p} padding is not zero"));
-                }
-                let asset = u128_at(b, at + P_ASSET);
-                if asset == 0 {
-                    return bad(format!("payload {p} has no asset"));
-                }
-                // Base content first (the none marker wraps to 0), then by layer index.
-                let order = (kind, layer.wrapping_add(1), asset, b[at + P_LEVEL]);
-                if last_payload.is_some_and(|last| order <= last) {
-                    return bad(format!("payload {p} is out of order"));
-                }
-                last_payload = Some(order);
-                bytes_sum += u64::from(u32_at(b, at + P_STORED_BYTES));
-            }
+            let (bytes_sum, seen_layers) = check_payloads(
+                b,
+                payloads_at,
+                next_payload,
+                cell_payloads,
+                kind_count,
+                layer_count,
+            )?;
             if seen_layers != mask {
                 return bad(format!("cell {i} layer mask does not match its payloads"));
             }
             if bytes_sum != u64::from(u32_at(b, at + C_BYTES)) {
                 return bad(format!("cell {i} byte total does not match its payloads"));
             }
-            let mut last_dep: Option<u128> = None;
-            for d in next_dep..next_dep + cell_deps {
-                let asset = u128_at(b, deps_at + d as usize * DEP_LEN);
-                if asset == 0 || last_dep.is_some_and(|last| asset <= last) {
-                    return bad(format!("dependency {d} is out of order"));
-                }
-                last_dep = Some(asset);
-            }
+            check_deps(b, deps_at, next_dep, cell_deps)?;
             next_payload += cell_payloads;
             next_dep += cell_deps;
         }
+
+        // Interiors: ascending by id, each owning the next group of payloads and dependencies.
+        let mut last_interior: Option<u32> = None;
+        let mut hosts = Vec::with_capacity(interior_count as usize);
+        for i in 0..interior_count {
+            let at = interiors_at + i as usize * INTERIOR_LEN;
+            let id = u32_at(b, at + I_ID);
+            if id == PORTAL_EXTERIOR || last_interior.is_some_and(|last| id <= last) {
+                return bad(format!("interior {i} is out of order"));
+            }
+            last_interior = Some(id);
+            if !zero(b, at + I_BYTES + 4, 4) {
+                return bad(format!("interior {i} padding is not zero"));
+            }
+            let (min, max) = (dvec_at(b, at + I_MIN), dvec_at(b, at + I_MAX));
+            let finite = [min.x, min.y, min.z, max.x, max.y, max.z]
+                .iter()
+                .all(|v| v.is_finite());
+            // Written so a NaN fails.
+            if !(finite && min.x <= max.x && min.y <= max.y && min.z <= max.z) {
+                return bad(format!("interior {i} has bad bounds"));
+            }
+            let bounds = DAabb {
+                min: WorldPos(min),
+                max: WorldPos(max),
+            };
+            let host = CellId::from_bits(u64_at(b, at + I_HOST));
+            let assigned = grid.assign(bounds);
+            if !assigned.contained || assigned.cell != host {
+                return bad(format!(
+                    "interior {i} host is not the cell its bounds assign to"
+                ));
+            }
+            hosts.push(host);
+            let payload_first = u64::from(u32_at(b, at + I_PAYLOAD_FIRST));
+            let count = u64::from(u16_at(b, at + I_PAYLOAD_COUNT));
+            if payload_first != next_payload || next_payload + count > u64::from(payload_count) {
+                return bad(format!("interior {i} payload range is wrong"));
+            }
+            let dep_first = u64::from(u32_at(b, at + I_DEP_FIRST));
+            let deps = u64::from(u16_at(b, at + I_DEP_COUNT));
+            if dep_first != next_dep || next_dep + deps > u64::from(dep_count) {
+                return bad(format!("interior {i} dependency range is wrong"));
+            }
+            let (bytes_sum, seen_layers) =
+                check_payloads(b, payloads_at, next_payload, count, kind_count, layer_count)?;
+            if seen_layers != 0 {
+                return bad(format!("interior {i} has a payload in a data layer"));
+            }
+            if bytes_sum != u64::from(u32_at(b, at + I_BYTES)) {
+                return bad(format!(
+                    "interior {i} byte total does not match its payloads"
+                ));
+            }
+            check_deps(b, deps_at, next_dep, deps)?;
+            next_payload += count;
+            next_dep += deps;
+        }
+        let has_interior = |id: u32| {
+            let (mut lo, mut hi) = (0u32, interior_count);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let got = u32_at(b, interiors_at + mid as usize * INTERIOR_LEN + I_ID);
+                match got.cmp(&id) {
+                    std::cmp::Ordering::Equal => return true,
+                    std::cmp::Ordering::Less => lo = mid + 1,
+                    std::cmp::Ordering::Greater => hi = mid,
+                }
+            }
+            false
+        };
+
+        // Portals: ascending by id, joining interiors the table has.
+        let mut last_portal: Option<u32> = None;
+        for i in 0..portal_count {
+            let at = portals_at + i as usize * PORTAL_LEN;
+            let id = u32_at(b, at + R_ID);
+            if last_portal.is_some_and(|last| id <= last) {
+                return bad(format!("portal {i} is out of order"));
+            }
+            last_portal = Some(id);
+            if b[at + R_KIND + 1] != 0 || !zero(b, at + R_HALF + 8, 4) {
+                return bad(format!("portal {i} padding is not zero"));
+            }
+            let from = u32_at(b, at + R_FROM);
+            let to = u32_at(b, at + R_TO);
+            if !has_interior(from) || (to != PORTAL_EXTERIOR && !has_interior(to)) {
+                return bad(format!(
+                    "portal {i} joins an interior the manifest does not have"
+                ));
+            }
+            if from == to {
+                return bad(format!("portal {i} joins an interior to itself"));
+            }
+            if b[at + R_KIND] > PORTAL_OPENING {
+                return bad(format!("portal {i} has unknown kind {}", b[at + R_KIND]));
+            }
+            if u16_at(b, at + R_FLAGS) & !PORTAL_FLAGS != 0 {
+                return bad(format!("portal {i} has unknown flags"));
+            }
+            let centre = dvec_at(b, at + R_CENTRE);
+            let normal = [0, 4, 8].map(|o| f32_at(b, at + R_NORMAL + o));
+            let half = [0, 4].map(|o| f32_at(b, at + R_HALF + o));
+            if !portal_shape_ok(centre, normal, half) {
+                return bad(format!("portal {i} has a bad rectangle"));
+            }
+        }
+
         if next_payload != u64::from(payload_count) || next_dep != u64::from(dep_count) {
             return bad("payloads or dependencies that no cell owns");
         }
@@ -475,7 +699,20 @@ impl<B: AsRef<[u8]>> WorldManifest<B> {
             cells_at,
             payloads_at,
             deps_at,
+            interior_count,
+            portal_count,
+            interiors_at,
+            portals_at,
             level_starts,
+        })
+        .and_then(|manifest: Self| {
+            // Every host is a cell of the manifest, so the streamer can want it.
+            for (i, host) in hosts.into_iter().enumerate() {
+                if manifest.find(host).is_none() {
+                    return bad(format!("interior {i} host {host} is not in the cell table"));
+                }
+            }
+            Ok(manifest)
         })
     }
 
@@ -669,12 +906,36 @@ impl<B: AsRef<[u8]>> WorldManifest<B> {
 
     /// The payloads of `cell`, ordered by kind, then base content before layers, then asset.
     pub fn payloads(&self, cell: &CellRecord) -> impl ExactSizeIterator<Item = PayloadRecord> + '_ {
+        self.payload_range(cell.payload_first, cell.payload_count)
+    }
+
+    /// The payloads of `interior`, in the same order as a cell's (WPART-15). All base content.
+    pub fn interior_payloads(
+        &self,
+        interior: &InteriorRecord,
+    ) -> impl ExactSizeIterator<Item = PayloadRecord> + '_ {
+        self.payload_range(interior.payload_first, interior.payload_count)
+    }
+
+    /// The assets `interior`'s content depends on, ascending.
+    pub fn interior_dependencies(
+        &self,
+        interior: &InteriorRecord,
+    ) -> impl ExactSizeIterator<Item = AssetId> + '_ {
+        self.dep_range(interior.dep_first, interior.dep_count)
+    }
+
+    fn payload_range(
+        &self,
+        first: u32,
+        count: u16,
+    ) -> impl ExactSizeIterator<Item = PayloadRecord> + '_ {
         let b = self.bytes.as_ref();
         // A record from another manifest could point outside this one.
-        let first = u64::from(cell.payload_first);
-        let fits = first + u64::from(cell.payload_count) <= u64::from(self.payload_count);
+        let first = u64::from(first);
+        let fits = first + u64::from(count) <= u64::from(self.payload_count);
         let count = if fits && self.kind_count > 0 {
-            usize::from(cell.payload_count)
+            usize::from(count)
         } else {
             0
         };
@@ -695,14 +956,125 @@ impl<B: AsRef<[u8]>> WorldManifest<B> {
 
     /// The assets `cell`'s content depends on, ascending.
     pub fn dependencies(&self, cell: &CellRecord) -> impl ExactSizeIterator<Item = AssetId> + '_ {
+        self.dep_range(cell.dep_first, cell.dep_count)
+    }
+
+    fn dep_range(&self, first: u32, count: u16) -> impl ExactSizeIterator<Item = AssetId> + '_ {
         let b = self.bytes.as_ref();
-        let first = u64::from(cell.dep_first);
-        let count = if first + u64::from(cell.dep_count) <= u64::from(self.dep_count) {
-            usize::from(cell.dep_count)
+        let first = u64::from(first);
+        let count = if first + u64::from(count) <= u64::from(self.dep_count) {
+            usize::from(count)
         } else {
             0
         };
         (0..count).map(move |i| AssetId(u128_at(b, self.deps_at + (first as usize + i) * DEP_LEN)))
+    }
+
+    /// Number of interiors (WPART-15).
+    pub fn interior_count(&self) -> u32 {
+        self.interior_count
+    }
+
+    /// Number of portals (WPART-15).
+    pub fn portal_count(&self) -> u32 {
+        self.portal_count
+    }
+
+    /// The interior at `index` in the manifest's interior table.
+    pub fn interior(&self, index: u32) -> Option<InteriorRecord> {
+        if index >= self.interior_count {
+            return None;
+        }
+        let b = self.bytes.as_ref();
+        let at = self.interiors_at + index as usize * INTERIOR_LEN;
+        Some(InteriorRecord {
+            index,
+            id: InteriorId(u32_at(b, at + I_ID)),
+            host: CellId::from_bits(u64_at(b, at + I_HOST)),
+            bounds: DAabb {
+                min: WorldPos(dvec_at(b, at + I_MIN)),
+                max: WorldPos(dvec_at(b, at + I_MAX)),
+            },
+            bytes: u32_at(b, at + I_BYTES),
+            payload_first: u32_at(b, at + I_PAYLOAD_FIRST),
+            payload_count: u16_at(b, at + I_PAYLOAD_COUNT),
+            dep_first: u32_at(b, at + I_DEP_FIRST),
+            dep_count: u16_at(b, at + I_DEP_COUNT),
+        })
+    }
+
+    /// Every interior, ascending by id.
+    pub fn interiors(&self) -> impl ExactSizeIterator<Item = InteriorRecord> + '_ {
+        (0..self.interior_count)
+            .filter_map(|i| self.interior(i))
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    /// The record of interior `id`. A binary search.
+    pub fn find_interior(&self, id: InteriorId) -> Option<InteriorRecord> {
+        let b = self.bytes.as_ref();
+        let (mut lo, mut hi) = (0u32, self.interior_count);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let got = u32_at(b, self.interiors_at + mid as usize * INTERIOR_LEN + I_ID);
+            match got.cmp(&id.0) {
+                std::cmp::Ordering::Equal => return self.interior(mid),
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+            }
+        }
+        None
+    }
+
+    /// The portal at `index` in the manifest's portal table.
+    pub fn portal(&self, index: u32) -> Option<PortalRecord> {
+        if index >= self.portal_count {
+            return None;
+        }
+        let b = self.bytes.as_ref();
+        let at = self.portals_at + index as usize * PORTAL_LEN;
+        let to = u32_at(b, at + R_TO);
+        let door = u64_at(b, at + R_DOOR);
+        Some(PortalRecord {
+            id: PortalId(u32_at(b, at + R_ID)),
+            from: InteriorId(u32_at(b, at + R_FROM)),
+            to: (to != PORTAL_EXTERIOR).then_some(InteriorId(to)),
+            kind: if b[at + R_KIND] == PORTAL_OPENING {
+                PortalKind::Opening
+            } else {
+                PortalKind::Door
+            },
+            flags: u16_at(b, at + R_FLAGS),
+            door: (door != 0).then_some(EntityGuid(door)),
+            centre: WorldPos(dvec_at(b, at + R_CENTRE)),
+            normal: [0, 4, 8].map(|o| f32_at(b, at + R_NORMAL + o)),
+            half_extents: [0, 4].map(|o| f32_at(b, at + R_HALF + o)),
+        })
+    }
+
+    /// Every portal, ascending by id.
+    pub fn portals(&self) -> impl ExactSizeIterator<Item = PortalRecord> + '_ {
+        (0..self.portal_count)
+            .filter_map(|i| self.portal(i))
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    /// The record of portal `id`. A binary search.
+    pub fn find_portal(&self, id: PortalId) -> Option<PortalRecord> {
+        let b = self.bytes.as_ref();
+        let (mut lo, mut hi) = (0u32, self.portal_count);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let got = u32_at(b, self.portals_at + mid as usize * PORTAL_LEN + R_ID);
+            match got.cmp(&id.0) {
+                std::cmp::Ordering::Equal => return self.portal(mid),
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+            }
+        }
+        None
     }
 }
 
@@ -761,8 +1133,8 @@ mod tests {
         b[0] = b'X';
         assert!(why(&b).contains("magic"));
         let mut b = good.clone();
-        b[H_VERSION] = 2;
-        assert!(why(&b).contains("version 2"));
+        b[H_VERSION] = 3;
+        assert!(why(&b).contains("version 3"));
         let mut b = good.clone();
         b[H_HEADER_LEN] = 65;
         assert!(why(&b).contains("header length"));
@@ -779,7 +1151,13 @@ mod tests {
         b[H_LEAF_SIZE..H_LEAF_SIZE + 8].copy_from_slice(&f64::NAN.to_le_bytes());
         assert!(why(&b).contains("grid"));
         // Counts the file is too short for, including ones that would overflow a u32 sum.
-        for at in [H_CELL_COUNT, H_PAYLOAD_COUNT, H_DEP_COUNT] {
+        for at in [
+            H_CELL_COUNT,
+            H_PAYLOAD_COUNT,
+            H_DEP_COUNT,
+            H_INTERIOR_COUNT,
+            H_PORTAL_COUNT,
+        ] {
             let mut b = good.clone();
             b[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
             assert!(why(&b).contains("tables need"), "count at {at}");
@@ -790,6 +1168,25 @@ mod tests {
         let mut b = good.clone();
         b.push(0);
         assert!(why(&b).contains("tables need"));
+    }
+
+    #[test]
+    fn version_1_is_refused_by_version() {
+        let mut b = empty_manifest();
+        b[H_VERSION..H_VERSION + 2].copy_from_slice(&1u16.to_le_bytes());
+        let why = why(&b);
+        assert!(why.contains("version 1"), "{why}");
+        assert!(
+            why.contains(&format!("reads version {MANIFEST_VERSION}")),
+            "{why}"
+        );
+        // A version-1 file is 8 bytes shorter: still refused by its version first.
+        let mut short = b.clone();
+        short.truncate(64);
+        assert!(super::tests::why(&short).contains("version 1"));
+        let mut b = empty_manifest();
+        b[H_PORTAL_COUNT + 4] = 1;
+        assert!(super::tests::why(&b).contains("padding"));
     }
 
     #[test]
@@ -810,6 +1207,11 @@ mod tests {
                     let _ = manifest.dependencies(&cell).count();
                     let _ = manifest.find(cell.id);
                 }
+                for interior in manifest.interiors() {
+                    let _ = manifest.interior_payloads(&interior).count();
+                    let _ = manifest.find_interior(interior.id);
+                }
+                let _ = manifest.portals().count();
             }
         }
     }

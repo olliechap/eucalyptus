@@ -11,8 +11,9 @@ use crate::hlod_runtime::has_content;
 use crate::stats::{state_index, CELL_STATES};
 use crate::{
     gather_sources, Activation, CellId, CellIo, CellPayloadKind, CellState, CellStreamer,
-    DataLayerId, DataLayerTable, HlodConfig, HlodRuntime, LayerContext, LayerState, PartitionRole,
-    PlanStats, PlannerConfig, PlannerSource, RegionPin, StreamConfig, StreamingPlanner, WorldError,
+    DataLayerId, DataLayerTable, HlodConfig, HlodRuntime, InteriorConfig, InteriorId,
+    InteriorPlanStats, LayerContext, LayerState, PartitionRole, PlanStats, PlannerConfig,
+    PlannerSource, PortalGraph, PortalId, RegionPin, StreamConfig, StreamingPlanner, WorldError,
     WorldManifest,
 };
 use crate::{
@@ -50,6 +51,13 @@ pub struct WorldPartition<B = Vec<u8>> {
     last_shift: Option<OriginShift>,
     /// Where the memory pressure each `update` answers comes from (WPART-30).
     pressure: PressureInput,
+    /// The world's interiors and portals, with door state (WPART-15).
+    portals: PortalGraph,
+    interior_config: InteriorConfig,
+    interior_plan: InteriorPlanStats,
+    /// The interiors seen or occupied and not active, last tick.
+    interiors_missing: BTreeSet<InteriorId>,
+    interiors_missing_scratch: BTreeSet<InteriorId>,
 }
 
 /// Where a [`WorldPartition`] takes the memory pressure it answers from (WPART-30). The level
@@ -81,6 +89,7 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         stream: StreamConfig,
     ) -> Self {
         let layers = DataLayerTable::from_manifest(role, &manifest);
+        let portals = PortalGraph::from_manifest(&manifest);
         let mut activation = Activation::new(role);
         for (layer, priority) in layers.priorities() {
             activation.set_layer_priority(layer, priority);
@@ -111,7 +120,56 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
             timeline: VecDeque::new(),
             last_shift: None,
             pressure: PressureInput::Memory,
+            portals,
+            interior_config: InteriorConfig::default(),
+            interior_plan: InteriorPlanStats::default(),
+            interiors_missing: BTreeSet::new(),
+            interiors_missing_scratch: BTreeSet::new(),
         }
+    }
+
+    /// The same partition with these interior radii. Call it before the first `update`.
+    pub fn with_interiors(mut self, config: InteriorConfig) -> Self {
+        self.interior_config = config;
+        self
+    }
+
+    /// The interior radii in use.
+    pub fn interior_config(&self) -> &InteriorConfig {
+        &self.interior_config
+    }
+
+    /// The world's portal graph, with door state: `interior_at`, `portals`, `portal_openness`
+    /// (WPART-15). What audio's propagation and anything else that walks the graph reads.
+    pub fn portal_graph(&self) -> &PortalGraph {
+        &self.portals
+    }
+
+    /// Sets a door's openness from gameplay, clamped to 0 to 1 ([`PortalGraph`]). False for a
+    /// portal the world does not have or a NaN. Streaming follows from the next `update`.
+    pub fn set_portal_openness(&mut self, portal: PortalId, openness: f32) -> bool {
+        self.portals.set_portal_openness(portal, openness)
+    }
+
+    /// Seals or unseals a portal: streaming never looks through a sealed one. False for a
+    /// portal the world does not have.
+    pub fn set_portal_sealed(&mut self, portal: PortalId, sealed: bool) -> bool {
+        self.portals.set_portal_sealed(portal, sealed)
+    }
+
+    /// The state of `interior`.
+    pub fn interior_state(&self, interior: InteriorId) -> CellState {
+        self.streamer.interior_state(interior)
+    }
+
+    /// What the last interior plan did.
+    pub fn interior_plan_stats(&self) -> InteriorPlanStats {
+        self.interior_plan
+    }
+
+    /// The interiors a source sees or stands in that were not active, as of the last `update`.
+    pub fn interior_pop_ins(&self) -> impl ExactSizeIterator<Item = InteriorId> + '_ {
+        self.interiors_missing.iter().copied()
     }
 
     /// Where the memory pressure each `update` answers comes from: the process's memory by
@@ -144,7 +202,8 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         settings: &PartitionSettings,
     ) -> Result<Self, WorldError> {
         let mut partition = Self::new(manifest, settings.role, settings.planner, settings.stream)
-            .with_hlod(settings.hlod);
+            .with_hlod(settings.hlod)
+            .with_interiors(settings.interiors);
         partition.origin = OriginPolicy::new(settings.origin)?;
         partition.activation =
             std::mem::take(&mut partition.activation).with_cell_arenas(settings.cell_arenas);
@@ -306,6 +365,14 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
             self.stats.origin_shifts += 1;
         }
         self.last_shift = shift;
+        // WPART-15: interiors first, so the plan wants their hosts.
+        self.interior_plan = self.planner.plan_interiors(
+            tick,
+            sources,
+            &self.portals,
+            &self.interior_config,
+            &mut self.streamer,
+        );
         let stats = self.planner.plan(tick, sources, &mut self.streamer);
         self.stats.pressure = pressure;
         self.stats.cells_shed_on_pressure += u64::from(stats.shed);
@@ -356,6 +423,40 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
             }
             self.timeline.push_back(transition);
         }
+        // Interiors' deadlines, the same way (WPART-15).
+        for change in self.streamer.drain_interior_changes() {
+            if change.state == CellState::Active
+                && let Some(due) = self.planner.interior_due_tick(change.interior)
+            {
+                if change.tick <= due {
+                    self.stats.deadlines_met += 1;
+                } else {
+                    self.stats.deadlines_missed += 1;
+                }
+            }
+        }
+        // Interior pop-ins (seen or occupied, not active) and holes (occupied, not active).
+        self.interiors_missing_scratch.clear();
+        let mut interior_holes = 0u64;
+        for id in self.planner.interiors_seen() {
+            if self.streamer.interior_state(id) != CellState::Active {
+                self.interiors_missing_scratch.insert(id);
+            }
+        }
+        for id in self.planner.interiors_occupied() {
+            if self.streamer.interior_state(id) != CellState::Active {
+                interior_holes += 1;
+            }
+        }
+        let interior_events = self
+            .interiors_missing_scratch
+            .iter()
+            .filter(|id| !self.interiors_missing.contains(id))
+            .count() as u64;
+        std::mem::swap(
+            &mut self.interiors_missing,
+            &mut self.interiors_missing_scratch,
+        );
 
         // Pop-ins and holes: content cells within a level's load radius of where a source is
         // now (not where it is expected to be) that are not active.
@@ -452,6 +553,15 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         stats.cells_deactivated = stream.deactivated;
         stats.entities_spawned = activation.entities_spawned;
         stats.entities_despawned = activation.entities_despawned;
+        stats.interiors = [0; 7];
+        for state in CELL_STATES {
+            stats.interiors[state_index(state)] =
+                self.streamer.interiors_in_state(state).count() as u32;
+        }
+        stats.interior_pop_ins_now = self.interiors_missing.len() as u32;
+        stats.interior_pop_in_ticks += self.interiors_missing.len() as u64;
+        stats.interior_pop_in_events += interior_events;
+        stats.interior_hole_ticks += interior_holes;
     }
 
     /// The partition's numbers as of the last `update`.
@@ -532,10 +642,18 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         self.planner.unpin(pin)
     }
 
-    /// Whether every cell with content that can reach into `bounds` is active, at every level:
-    /// the check before a teleport lands or a fade lifts. It never blocks. A region with no
-    /// content is ready.
+    /// Whether every cell with content that can reach into `bounds` is active, at every level,
+    /// and every interior whose bounds touch it (WPART-15): the check before a teleport lands
+    /// or a fade lifts. It never blocks. A region with no content is ready.
     pub fn is_region_ready(&self, bounds: DAabb) -> bool {
+        let mut interiors = Vec::new();
+        self.portals.interiors_overlapping(bounds, &mut interiors);
+        if interiors
+            .iter()
+            .any(|id| self.streamer.interior_state(*id) != CellState::Active)
+        {
+            return false;
+        }
         let manifest = self.streamer.manifest();
         let grid = manifest.grid();
         for level in 0..grid.levels {
