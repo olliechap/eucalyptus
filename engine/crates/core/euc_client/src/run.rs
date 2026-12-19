@@ -310,6 +310,7 @@ where
         let Some((client, game)) = self.running.as_mut() else {
             return;
         };
+        client.screen_reader_event(&event);
         // While the raw input thread owns the mouse, its buttons and wheel come from there.
         let raw_mouse = client.input.raw.raw_mouse_owns_mouse()
             && matches!(

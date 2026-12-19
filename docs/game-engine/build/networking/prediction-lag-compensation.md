@@ -2400,6 +2400,47 @@ history run across the jump.
 
 **Spec.** [prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md); NETC-26, GAME-24.
 
+### NETC-58 Led proxies: the bars NETC-42 missed
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | NETC-42 | todo |
+
+**Goal.** Filed by `reviews/netc42-bars-ruling-2026-12-18.md`. NETC-42 shipped option (a) of
+the 2026-12-15 ruling on one gate-soak seed that missed two of its bars: the largest NETC-42
+class correction was 1.375 m against at most 0.75 m, and class corrections of 0.25 m or more
+fell 39% where the bar is halved. Corrections of 0.25 m or more outside the class rose from
+1,012 to 2,466. This WP measures (a) properly, finds where those corrections come from, and
+tunes (a) until it meets the bars or comes back with figures for a ruling.
+
+**Scope.**
+- Gate soak (600 s, 16 clients, 100 ms, 1% loss, release) on seeds 1, 2 and 3 for main
+  (`Newest`), (a) `Led`, (c) `Out` and `LedStaticsOnly`. Logs go in `ci-logs/netc58/`.
+- The real-socket (UDP) soak, carried from NETC-42's Done-when: 600 s on a build of main from
+  before NETC-42, and on (a), on the same host. It needs no `test-net` comparator.
+- Trace the largest class correction (seed 1: client 14, frame 106, in both the smoke run and
+  the full run), and sort the corrections of 0.25 m or more outside the class by cause.
+- Tune within the ruling. Options: the lead cap (try 100 ms and 150 ms against 200 ms), leading
+  only proxies within reach of an owned pawn, or a change to the class's 5 cm and 10 cm
+  thresholds if the trace shows they misclassify. A constant changed here stays a named
+  constant, not a setting.
+- No client-only soft contact: that belongs to PHYS-37, with parity.
+
+**Done when.** On all three seeds and on the UDP soak, (a) as tuned meets every 2026-12-15 bar:
+- the largest class correction is at most 0.75 m;
+- class corrections of 0.25 m or more are halved against main;
+- total corrections rise by at most 10%;
+- no correction is over 2.0 m;
+- movement findings are unchanged;
+- parity is under 1 cm.
+
+Corrections of 0.25 m or more overall must also not rise against main. If no tuning meets
+these, the WP goes to review with the three-seed table for a ruling between (a) as built,
+statics-only, a default of `Newest`, or PHYS-37. If (a) has more corrections of 0.25 m or more
+overall than main on two seeds or more, the WP says so first. `cargo run -p xtask -- ci`.
+
+**Review.** A prediction change: networking code gets a person's review.
+
 ## Module rules for implementers
 
 1. The server decides every outcome; the client predicts and is corrected.
@@ -3914,7 +3955,7 @@ reviewer's ruling.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NETC-25 | todo |
+| P4 | S | NETC-25 | review |
 
 **Goal.** Decide with data. A tap held for one tick on a Single-fire weapon is lost when its
 frame runs synthesised: the next real frame no longer holds the button. The standard hardening
@@ -3927,6 +3968,56 @@ synthesised (its `synthesized` cause counts).
 with no lost press, and `cargo run -p xtask -- ci`.
 
 **Review.** An input-wire change: networking code gets a person's review.
+
+**Data (2026-12-16, for the plan ruling).** `one_tick_taps_at_one_percent_loss` (ignored, in
+`tests/input_pipeline.rs`) runs NETC-02's per-tick model for 200,000 ticks with a one-tick tap
+of a button every 11 ticks, at 1% loss, and counts taps whose tick ran on a synthesised frame:
+
+| lead, delay (ticks) | 1% independent loss | 1% in bursts (mean 4 packets) |
+|---|---|---|
+| 2, 1 | 2 of 18,172 lost | 141 of 18,172 lost (0.78%) |
+| 3, 1 | 0 | 108 (0.59%) |
+| 4, 2 | 0 | 109 (0.60%) |
+| 6, 4 | 0 | 104 (0.57%) |
+
+Independent loss almost never runs a tick synthesised (the redundant frames cover it); the same
+1% in bursts loses about one tap in 170 whatever the lead. So the WP's condition holds for bursty
+loss. Proposed plan for the ruling: each frame
+carries a 4-bit "presses since the last acked frame" count for each button the schema marks
+`tap` (none by default, so no frame grows), and the server, on the first real frame after a
+synthesised run, applies a press for each tapped button whose count rose while its frame was
+missing. Wire version bump; the anti-cheat input checks read the count as a press. For a person:
+rule on the plan (or on leaving it: 0.6% of taps under bursty 1% loss).
+
+**Ruling (delegated, Decision Maker, 2026-12-17).** Build it, as a wrapping counter rather than
+"presses since the last acked frame" (a count against the ack breaks when the ack is lost or
+late): 4 bits mod 16 per `tap` button, kept by the client with no ack state; on the first real
+frame after a synthesised run the server applies `(count − last real frame's count) mod 16`
+less that frame's own press, clamped to ⌈run/2⌉, with anything above counted for anti-cheat;
+the presses go through the normal fire-rate, claim and favour-cap path as `recovered_taps`.
+
+**Built (review).**
+- `euc_input`: `InputSchema::with_taps(names)` marks up to `MAX_TAP_BUTTONS` (16) buttons;
+  `InputFrame::tap_counts` (a nibble a tap button) is written after the buttons, one change bit
+  and the nibbles only when changed, only for a schema with taps; `count_taps` and `tap_count`.
+- `euc_netcode`: `InputHistory::set_tap_buttons` counts each pushed frame's presses from the
+  frame before it (the client plugin sets it from the schema); `ServerInputBuffer` recovers the
+  presses on the first real frame after a synthesised run (own press: down there and up in the
+  last real frame, which the run repeated), clamps them to ⌈run/2⌉ (`tap_overflow` counts the
+  rest) and puts each down on a real frame whose button is up after a tick it was up, so the game
+  sees it go down; one a tick at most, and a real press right after a recovered one waits a
+  tick so it is not read as a hold. Presses still waiting after 16 ticks are dropped.
+  `InputBufferStats::recovered_taps` and `tap_overflow`.
+- Deviations: no wire version bump. A schema without taps writes the same bytes and has the
+  same hash as before, so no golden, replay or fuzz seed moves; marking taps changes the schema
+  hash, which is how two ends that disagree are refused at connect. Recovered presses go into
+  the frame the game reads, so they take the normal fire path; anti-cheat is given the
+  `tap_overflow` count but no new finding yet.
+- Tests: `tap_counts_recover_taps_lost_to_bursty_loss` (bursty 1%, 40,000 ticks: taps lost
+  without counts, none with); `tap_counts_change_nothing_for_a_schema_without_taps`;
+  `tap_counts_survive_the_wire_and_wrap`; `forged_tap_counts_are_held_to_the_run`. The ignored
+  measurement now prints both: with counts, 0 taps lost in all eight runs of the table above.
+- Not done: a soak row, and an anti-cheat finding on `tap_overflow`.
 
 ### NETC-34 Verdict-only late claims
 
@@ -4524,7 +4615,7 @@ it and the next misprediction still counted, and `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | todo |
+| P4 | M | — | review |
 
 **Goal.** A client's prediction stops treating another player's newest received pose as where
 that player is now. Each client predicts its own pawn against the other pawns' kinematic
@@ -4551,3 +4642,70 @@ correction from this cause measured before and after, anti-cheat's movement find
 and `cargo run -p xtask -- ci`.
 
 **Review.** A prediction change: networking code gets a person's review.
+
+**Ruling (2026-12-15, `reviews/p4-architect-questions-2026-12-15-ruling.md`).** Ship (a):
+extrapolate remote proxies to the predicted tick, as the collision proxy in the predicted step
+and in re-simulation only, never for the drawn pose or for hit-reg. Pose each tick through
+`extrapolate`, capped at 200 ms (a named constant), and sweep it against statics. Measure (c),
+out of prediction, alongside as a test-faults comparator. No client-only soft contact (PHYS-37,
+with parity). Add a NETC-42 trace class, and run the soaks on main, (a) and (c). Bars for (a):
+the largest NETC-42 correction is at most 0.75 m in every run; corrections of 0.25 m or more are
+halved; total corrections rise by at most 10%; no correction is over 2.0 m; anti-cheat movement
+findings are unchanged; a parity test passes under 1 cm. If (a) fails and (c) passes, come back.
+
+**Built.** `euc_netcode::lead` (`src/lead.rs`):
+- `PROXY_LEAD_CAP_S` (0.2 s). For the predicted physics step of every predicted and
+  re-simulated tick, each remote entity with a pose, a collider and a kinematic body is posed
+  at that tick: its interpolation buffer sampled there (between states in a re-simulated tick,
+  run on past the newest through `extrapolate` by at most the cap), swept against statics from
+  its newest server pose (NETC-46's sweep, now shared as `sweep_pose`), and put back afterwards
+  with the kinematic target sync in gave it. `Prediction::lead_proxies_for(name)` leads them
+  for a named prediction system too; `euc_gameplay_net` names its pawn step, never the weapon
+  step. Nothing drawn moves: `VisualOffset` and interpolation read the buffers as before.
+- A led proxy stops where it meets the client's own character, short by its skin
+  (`Prediction::lead_stops_at`, which `euc_gameplay_net` gives each predicted pawn's capsule and
+  skin; physics' new `SweepShape::cast_against`). Without it the run-on walks into the client's
+  pawn and pushes it back by most of 200 ms of motion (the head-on test below: 0.80 m). This is
+  beyond the ruling's statics-only sweep, so the comparator below keeps the ruling's form.
+- `ProxyLeadMode` (`Led`, the default; `LedStaticsOnly`, `Newest` and `Out` only through
+  `faults::set_proxy_lead`, `test-net`), `ProxyLeadStats` and `last_leads()` on
+  `PredictionClient`. Physics gains `PhysicsWorld::kinematic_target`.
+- The soak's NETC-42 trace class (`euc_verify_bots::netc42`, on every report as `netc42`): a
+  correction with no synthesised input frame and no server push for that client in the 30
+  frames before it, and a frame in them where the client had its pawn within 5 cm of another
+  pawn's collision proxy (its led pose when led) while the server had them at least 10 cm
+  further apart. `tests/netc42_soaks.rs` (ignored) runs the gate soak in any mode.
+
+Tests: `euc_gameplay_net/tests/led_proxies.rs`. Two pawns passing at a 100 ms round trip: the
+led pose of the other is within 0.5 mm of the server's at the predicted tick over 102 steady
+ticks (the parity bar, under 1 cm). Head-on: largest correction 0.066 m led, 0.133 m at the
+newest pose, 0.803 m led against statics only, 0.162 m out of prediction.
+
+Soaks (deterministic gate soak, 16 clients, 600 s, seed 1, 100 ms round trip, 1% loss, release;
+`ci-logs/netc42/`):
+
+| | main (newest pose) | (a) led | (c) out of prediction | led, statics only |
+|---|---|---|---|---|
+| corrections | 56,725 | 37,036 (−35%) | 60,039 (+6%) | 38,316 (−32%) |
+| of 0.25 m or more | 2,155 | 3,160 (+47%) | 1,250 (−42%) | 2,568 (+19%) |
+| largest | 1.496 m | 1.538 m | 1.349 m | 1.287 m |
+| NETC-42 class | 17,970 | 4,425 | 19,938 | 3,963 |
+| class, 0.25 m or more | 1,143 | 694 (−39%) | 778 (−32%) | 609 (−47%) |
+| class, largest | 1.496 m | 1.375 m | 1.349 m | 1.287 m |
+| over 2 m | 0 | 0 | 0 | 0 |
+| movement findings (Review+) | 0 | 0 | 0 | 0 |
+| p50 / p99 correction | 0.047 / 0.485 m | 0.037 / 0.496 m | 0.061 / 0.444 m | 0.033 / 0.506 m |
+
+Against the bars, (a) passes parity (0.5 mm), total corrections (−35%), none over 2 m and
+movement findings (0, unchanged); it misses the largest class correction (1.375 m against
+0.75 m) and the halving of class corrections of 0.25 m or more (−39%). Its corrections of
+0.25 m or more outside the class rise (1,012 to 2,466). The ruling's own form, swept against
+statics only, does a little better on the soak than the stop at the client's pawn (class
+corrections of 0.25 m or more −47%, largest 1.287 m) though it is far worse head-on (0.80 m);
+it misses the same two bars. (c) misses them too (1.349 m, −32%). None passes, so this comes
+back for a ruling. The real-socket soak was not run: (c)
+and the statics-only form exist only under `test-net`, which no session host may link.
+
+**Ruling (Ollie, 2026-12-16; recorded in reviews/netc42-bars-ruling-2026-12-18.md).** Ship (a) as built, with the stop at the client's own characters, on the figures above. The class-largest and halving bars are not met and move to NETC-58, with the real-socket soak.
+
+**For a person.** A prediction change: networking code gets a person's review. The Decision Maker approved the code pins' pending_max raise (195 to 197) in the same ruling. Corrections of 0.25 m or more outside the class rise on seed 1 (1,012 to 2,466); NETC-58 looks into this first.

@@ -63,6 +63,8 @@ euc_verify_harness = { workspace = true }
 # The key and record-line tap for net-soak's key test (MCP-23 L7): dev-dependencies only, never in
 # net-soak's own build (xtask ci's feature-tree check).
 euc_verify_scenes = { workspace = true, features = ["test-hooks"] }
+# NETC-42's comparator soaks (tests/netc42_soaks.rs) switch the proxy lead: tests only.
+euc_netcode = { workspace = true, features = ["test-net"] }
 
 [lints.rust]
 unsafe_code = "forbid"

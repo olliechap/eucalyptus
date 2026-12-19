@@ -8,6 +8,12 @@
 //! direction runs of `clip`, in the order their tags first appear. Every clip has every
 //! direction, each with the same frame count.
 //!
+//! Every slice but `anchor` is a mark (APIPE-54) named as the slice, on each frame its keys
+//! cover: a key holds from its `frame` until the next key's, and a key `w` or `h` 0 hides the
+//! slice from there. A key with a `pivot` is a point at the bounds' corner plus the pivot (as
+//! the anchor slice is read); one without is a rect at its bounds, so a 1x1 slice is a 1x1
+//! rect. Marks are in pixels from the anchor, in the untrimmed frame, so trimming moves none.
+//!
 //! Ping-pong clips do not repeat their end frames (0 1 2 1 0 1 2 …). For them `repeat` counts
 //! passes in one direction, as Aseprite plays them: `repeat: 2` plays 0 1 2 1 0.
 
@@ -22,15 +28,16 @@ use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
 
 pub use euc_asset_format::{
-    ClipEvent, ClipIr, ClipMode, SheetClip, SheetFrame, SheetLayout, SpriteSheetIr,
-    MAX_SHEET_ANCHOR, MAX_SHEET_RUN_ENTRIES, MAX_SHEET_TABLE_FRAMES,
+    ClipEvent, ClipIr, ClipMode, MarkShape, SheetClip, SheetFrame, SheetLayout, SheetMark,
+    SpriteSheetIr, MAX_SHEET_ANCHOR, MAX_SHEET_MARKS, MAX_SHEET_MARK_NAME, MAX_SHEET_RUN_ENTRIES,
+    MAX_SHEET_TABLE_FRAMES,
 };
 
 use crate::ir::Pixels;
 use crate::{decode_texture, AssetError};
 
 /// The sprite sheet importer's version; a change re-cooks every sheet.
-pub const SPRITE_SHEET_IMPORTER_VERSION: u32 = 2;
+pub const SPRITE_SHEET_IMPORTER_VERSION: u32 = 3;
 /// The largest sheet description read.
 pub const MAX_SHEET_JSON_BYTES: usize = 16 << 20;
 /// The most frames a sheet description lists.
@@ -310,7 +317,10 @@ struct Slice {
 
 #[derive(Deserialize)]
 struct SliceKey {
-    bounds: Rect,
+    /// The Aseprite frame it holds from.
+    #[serde(default)]
+    frame: u32,
+    bounds: SliceBounds,
     #[serde(default)]
     pivot: Option<Point>,
 }
@@ -319,6 +329,15 @@ struct SliceKey {
 struct Rect {
     x: u32,
     y: u32,
+    w: u32,
+    h: u32,
+}
+
+/// A slice key's bounds, which may lie off the canvas.
+#[derive(Deserialize, Clone, Copy)]
+struct SliceBounds {
+    x: i32,
+    y: i32,
     w: u32,
     h: u32,
 }
@@ -656,7 +675,7 @@ pub fn import_sprite_sheet(
         .and_then(|s| s.keys.first())
         .map(|key| {
             let pivot = key.pivot.unwrap_or(Point { x: 0, y: 0 });
-            let at = |bound: u32, pivot: i32| i32::try_from(i64::from(bound) + i64::from(pivot));
+            let at = |bound: i32, pivot: i32| i32::try_from(i64::from(bound) + i64::from(pivot));
             match (at(key.bounds.x, pivot.x), at(key.bounds.y, pivot.y)) {
                 (Ok(x), Ok(y)) => Ok([x, y]),
                 _ => Err(sheet_error(path, "the anchor slice lies outside i32")),
@@ -665,6 +684,14 @@ pub fn import_sprite_sheet(
         .transpose()?
         .or(settings.anchor)
         .unwrap_or([(fw / 2) as i32, fh as i32]);
+    // The frames some clip plays, and their marks, before the image is read.
+    let mut used = vec![false; frames.len()];
+    for range in layout.iter().flat_map(|(_, rows)| rows) {
+        for i in range.clone() {
+            used[i] = true;
+        }
+    }
+    let mut frame_marks = slice_marks(path, &doc.meta.slices, &used, anchor)?;
     let image = image_path(path, "meta.image", &doc.meta.image)?;
     let (rgba, [tw, th]) = read_sheet_image(path, &image, read)?;
     for (i, frame) in frames.iter().enumerate() {
@@ -730,14 +757,10 @@ pub fn import_sprite_sheet(
     // the export's frame order, with frames of one rect and anchor (Aseprite's merged
     // duplicates) sharing the index of the first. Keyed by `(rect, anchor)` in a `BTreeMap`, so
     // the bytes are fixed by the input.
-    let mut used = vec![false; frames.len()];
-    for range in clips.iter().flat_map(|(_, rows)| rows) {
-        for i in range.clone() {
-            used[i] = true;
-        }
-    }
     let mut table: Vec<SheetFrame> = Vec::new();
-    let mut shared: BTreeMap<([u32; 4], [i32; 2]), u32> = BTreeMap::new();
+    let mut marks: Vec<SheetMark> = Vec::new();
+    type Shared = ([u32; 4], [i32; 2], Vec<(String, MarkShape)>);
+    let mut shared: BTreeMap<Shared, u32> = BTreeMap::new();
     let mut index_of = vec![0u32; frames.len()];
     for (i, frame) in frames.iter().enumerate().filter(|(i, _)| used[*i]) {
         let r = frame.frame;
@@ -758,11 +781,25 @@ pub fn import_sprite_sheet(
                 format!("frame {i}'s anchor is past {MAX_SHEET_ANCHOR} pixels"),
             ));
         };
-        let key = ([r.x, r.y, r.w, r.h], [ax, ay]);
-        index_of[i] = *shared.entry(key).or_insert_with(|| {
-            table.push(SheetFrame::new(key.0, key.1));
-            (table.len() - 1) as u32
-        });
+        let key = (
+            [r.x, r.y, r.w, r.h],
+            [ax, ay],
+            std::mem::take(&mut frame_marks[i]),
+        );
+        index_of[i] = match shared.get(&key) {
+            Some(&index) => index,
+            None => {
+                let index = table.len() as u32;
+                table.push(SheetFrame::new(key.0, key.1));
+                marks.extend(key.2.iter().map(|(name, shape)| SheetMark {
+                    frame: index,
+                    name: name.clone(),
+                    shape: *shape,
+                }));
+                shared.insert(key, index);
+                index
+            }
+        };
     }
     let runs = clips
         .iter()
@@ -783,6 +820,7 @@ pub fn import_sprite_sheet(
             runs,
         },
         clips: clips.into_iter().map(|(clip, _)| clip).collect(),
+        marks,
     };
     // The record's own checks, so a broken export fails at cook time with its file named.
     sheet.check().map_err(|e| {
@@ -790,6 +828,133 @@ pub fn import_sprite_sheet(
         sheet_error(path, why.strip_prefix("sprite sheet: ").unwrap_or(&why))
     })?;
     Ok((sheet, warnings))
+}
+
+/// Each export frame's marks from the slices other than `anchor`, sorted by name, for the
+/// frames some clip plays (`used`); the others are left empty. Refused, naming the slice: a
+/// name not 1 to [`MAX_SHEET_MARK_NAME`] bytes, keys out of order or past the frames, an edge
+/// past [`MAX_SHEET_ANCHOR`], two slices of one name on one frame, and more than
+/// [`MAX_SHEET_MARKS`] in all, counted before any is made.
+fn slice_marks(
+    path: &str,
+    slices: &[Slice],
+    used: &[bool],
+    anchor: [i32; 2],
+) -> Result<Vec<Vec<(String, MarkShape)>>, AssetError> {
+    let frames = used.len();
+    let marked: Vec<&Slice> = slices.iter().filter(|s| s.name != "anchor").collect();
+    // Used frames before each frame, so a key's span counts in one step.
+    let mut before = Vec::with_capacity(frames + 1);
+    before.push(0u64);
+    for &u in used {
+        before.push(before.last().copied().unwrap_or(0) + u64::from(u));
+    }
+    let span = |keys: &[SliceKey], k: usize| {
+        let end = keys.get(k + 1).map_or(frames, |next| next.frame as usize);
+        keys[k].frame as usize..end
+    };
+    let mut total = 0u64;
+    for slice in &marked {
+        let name = &slice.name;
+        if name.is_empty() || name.len() > MAX_SHEET_MARK_NAME {
+            return Err(sheet_error(
+                path,
+                format!("slice {name:?}: a mark's name is 1 to {MAX_SHEET_MARK_NAME} bytes"),
+            ));
+        }
+        for (k, key) in slice.keys.iter().enumerate() {
+            if key.frame as usize >= frames {
+                return Err(sheet_error(
+                    path,
+                    format!(
+                        "slice {name:?} has a key on frame {}, past the {frames} frames",
+                        key.frame
+                    ),
+                ));
+            }
+            if k > 0 && key.frame <= slice.keys[k - 1].frame {
+                return Err(sheet_error(
+                    path,
+                    format!(
+                        "slice {name:?}'s keys are not in frame order at frame {}",
+                        key.frame
+                    ),
+                ));
+            }
+        }
+        for k in 0..slice.keys.len() {
+            let key = &slice.keys[k];
+            if key.bounds.w == 0 || key.bounds.h == 0 {
+                continue;
+            }
+            let covers = span(&slice.keys, k);
+            total += before[covers.end] - before[covers.start];
+        }
+        if total > MAX_SHEET_MARKS as u64 {
+            return Err(sheet_error(
+                path,
+                format!("its slices put more than {MAX_SHEET_MARKS} marks on the frames"),
+            ));
+        }
+    }
+    let mut out: Vec<Vec<(String, MarkShape)>> = vec![Vec::new(); frames];
+    let from_anchor = |v: i64, a: i32| {
+        i32::try_from(v - i64::from(a))
+            .ok()
+            .filter(|v| v.unsigned_abs() <= MAX_SHEET_ANCHOR as u32)
+    };
+    for slice in &marked {
+        let name = &slice.name;
+        for k in 0..slice.keys.len() {
+            let key = &slice.keys[k];
+            let b = key.bounds;
+            if b.w == 0 || b.h == 0 {
+                continue;
+            }
+            let past = || {
+                sheet_error(
+                    path,
+                    format!(
+                        "slice {name:?} on frame {} reaches past {MAX_SHEET_ANCHOR} pixels \
+                         from the anchor",
+                        key.frame
+                    ),
+                )
+            };
+            let shape = match key.pivot {
+                Some(pivot) => MarkShape::Point([
+                    from_anchor(i64::from(b.x) + i64::from(pivot.x), anchor[0]).ok_or_else(past)?,
+                    from_anchor(i64::from(b.y) + i64::from(pivot.y), anchor[1]).ok_or_else(past)?,
+                ]),
+                None => {
+                    let at = [
+                        from_anchor(i64::from(b.x), anchor[0]).ok_or_else(past)?,
+                        from_anchor(i64::from(b.y), anchor[1]).ok_or_else(past)?,
+                    ];
+                    // The far edges, as the record's check would refuse them.
+                    from_anchor(i64::from(b.x) + i64::from(b.w), anchor[0]).ok_or_else(past)?;
+                    from_anchor(i64::from(b.y) + i64::from(b.h), anchor[1]).ok_or_else(past)?;
+                    MarkShape::Rect {
+                        at,
+                        size: [b.w, b.h],
+                    }
+                }
+            };
+            for i in span(&slice.keys, k).filter(|&i| used[i]) {
+                out[i].push((name.clone(), shape));
+            }
+        }
+    }
+    for (i, list) in out.iter_mut().enumerate() {
+        list.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        if let Some(twice) = list.windows(2).find(|w| w[0].0 == w[1].0) {
+            return Err(sheet_error(
+                path,
+                format!("two slices named {:?} are on frame {i}", twice[0].0),
+            ));
+        }
+    }
+    Ok(out)
 }
 
 fn clip_mode(path: &str, tag: &Tag) -> Result<ClipMode, AssetError> {
@@ -1469,5 +1634,168 @@ pub(crate) mod tests {
         assert_eq!(&bytes[..4], b"MSPR");
         assert_eq!(SpriteSheetIr::decode(&bytes).unwrap(), sheet);
         assert!(SpriteSheetIr::decode(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    /// A slice key: its frame, `[x, y, w, h]` and pivot.
+    type Key = (u32, [i64; 4], Option<[i32; 2]>);
+
+    /// A slice of Aseprite's export: its name and keys.
+    fn slice(name: &str, keys: &[Key]) -> Value {
+        let keys: Vec<Value> = keys
+            .iter()
+            .map(|(frame, b, pivot)| {
+                let mut key = json!({
+                    "frame": frame,
+                    "bounds": { "x": b[0], "y": b[1], "w": b[2], "h": b[3] }
+                });
+                if let Some([x, y]) = pivot {
+                    key["pivot"] = json!({ "x": x, "y": y });
+                }
+                key
+            })
+            .collect();
+        json!({ "name": name, "color": "#0000ffff", "keys": keys })
+    }
+
+    // Needs the source importers (APIPE-41).
+    #[cfg(import)]
+    #[test]
+    fn slices_become_marks_on_the_frames_their_keys_cover() {
+        // Four 2x2 frames, anchor at the bottom centre (1, 2). A hurt box on every frame,
+        // moving at frame 2; a muzzle point from frame 1, hidden from frame 3 by a 0x0 key; a
+        // 1x1 slice without a pivot, which is a 1x1 rect; and the anchor slice, which is no mark.
+        let (png, frames) = strip(4);
+        let doc = aseprite(
+            frames,
+            json!({ "slices": [
+                slice("hurt", &[(0, [0, 0, 2, 2], None), (2, [-1, 1, 3, 1], None)]),
+                slice("muzzle", &[(1, [1, 0, 1, 1], Some([1, 0])), (3, [0, 0, 0, 0], None)]),
+                slice("dot", &[(0, [1, 1, 1, 1], None)]),
+            ] }),
+        );
+        let (sheet, _) = import(&doc, &files(png), &[]).unwrap();
+        let rect = |at, size| MarkShape::Rect { at, size };
+        let on = |frame: u32| -> Vec<(String, MarkShape)> {
+            sheet
+                .marks_of(frame)
+                .iter()
+                .map(|m| (m.name.clone(), m.shape))
+                .collect()
+        };
+        let dot = ("dot".to_string(), rect([0, -1], [1, 1]));
+        let hurt0 = ("hurt".to_string(), rect([-1, -2], [2, 2]));
+        let hurt2 = ("hurt".to_string(), rect([-2, -1], [3, 1]));
+        let muzzle = ("muzzle".to_string(), MarkShape::Point([1, -2]));
+        assert_eq!(on(0), [dot.clone(), hurt0.clone()]);
+        assert_eq!(on(1), [dot.clone(), hurt0, muzzle.clone()]);
+        assert_eq!(on(2), [dot.clone(), hurt2.clone(), muzzle]);
+        assert_eq!(on(3), [dot, hurt2], "the 0x0 key hides the muzzle");
+        // Through the default clip as it plays: frame 2 starts at 100 + 101 ms.
+        assert_eq!(sheet.marks_at(0, 0, 201)[1].shape, hurt_shape(&sheet, 2));
+        // The record holds them, and they survive the cook's encoding.
+        assert_eq!(SpriteSheetIr::decode(&sheet.encode()).unwrap(), sheet);
+    }
+
+    #[cfg(import)]
+    fn hurt_shape(sheet: &SpriteSheetIr, frame: u32) -> MarkShape {
+        sheet.mark(frame, "hurt").unwrap().shape
+    }
+
+    // Needs the source importers (APIPE-41).
+    #[cfg(import)]
+    #[test]
+    fn merged_frames_with_different_marks_stay_apart() {
+        // Frames 0 and 2 are one image; a hit box on frame 2 alone keeps them two table frames,
+        // and frames 0 and 1, the same image with the same marks, share one.
+        let (png, _) = strip(2);
+        let frames = vec![
+            frame([0, 0, 2, 2], [0, 0], [2, 2], 100),
+            frame([0, 0, 2, 2], [0, 0], [2, 2], 100),
+            frame([0, 0, 2, 2], [0, 0], [2, 2], 100),
+        ];
+        let doc = aseprite(
+            frames,
+            json!({ "slices": [
+                slice("hit", &[(2, [0, 0, 1, 1], None)]),
+            ] }),
+        );
+        let (sheet, _) = import(&doc, &files(png), &[]).unwrap();
+        let SheetLayout::Table { frames, runs } = &sheet.layout else {
+            panic!("a table")
+        };
+        assert_eq!(frames.len(), 2);
+        assert_eq!(runs[0][0], [0, 0, 1]);
+        assert!(sheet.marks_of(0).is_empty());
+        assert_eq!(sheet.marks_of(1)[0].name, "hit");
+    }
+
+    #[test]
+    fn bad_slices_are_refused_naming_the_slice() {
+        let doc = |slices: Value| aseprite(strip_frames(3), json!({ "slices": slices }));
+        let err = refused(
+            &doc(json!([
+                slice("hit", &[(0, [0, 0, 1, 1], None)]),
+                slice("hit", &[(1, [0, 0, 1, 1], None)])
+            ])),
+            &[],
+        );
+        assert!(
+            err.contains("two slices named \"hit\" are on frame 1"),
+            "{err}"
+        );
+        let err = refused(
+            &doc(json!([slice(
+                "hit",
+                &[(1, [0, 0, 1, 1], None), (0, [0, 0, 1, 1], None)]
+            )])),
+            &[],
+        );
+        assert!(
+            err.contains("\"hit\"'s keys are not in frame order at frame 0"),
+            "{err}"
+        );
+        let err = refused(
+            &doc(json!([slice(
+                "hit",
+                &[(0, [0, 0, 1, 1], None), (0, [0, 0, 2, 2], None)]
+            )])),
+            &[],
+        );
+        assert!(err.contains("not in frame order"), "{err}");
+        let err = refused(&doc(json!([slice("hit", &[(3, [0, 0, 1, 1], None)])])), &[]);
+        assert!(err.contains("key on frame 3, past the 3 frames"), "{err}");
+        let err = refused(&doc(json!([slice("", &[(0, [0, 0, 1, 1], None)])])), &[]);
+        assert!(err.contains("1 to 64 bytes"), "{err}");
+        let long = "x".repeat(65);
+        let err = refused(&doc(json!([slice(&long, &[(0, [0, 0, 1, 1], None)])])), &[]);
+        assert!(err.contains("1 to 64 bytes"), "{err}");
+        // A far edge past the bound from the anchor (1, 2), though the corner is inside it.
+        let far = i64::from(MAX_SHEET_ANCHOR) + 1;
+        let err = refused(
+            &doc(json!([slice("hit", &[(0, [far, 0, 1, 1], None)])])),
+            &[],
+        );
+        assert!(err.contains("\"hit\" on frame 0 reaches past"), "{err}");
+        let err = refused(
+            &doc(json!([slice(
+                "hit",
+                &[(0, [0, 0, 1, 1], Some([i32::MAX, 0]))]
+            )])),
+            &[],
+        );
+        assert!(err.contains("reaches past"), "{err}");
+    }
+
+    #[test]
+    fn too_many_marks_are_refused_before_any_is_made() {
+        // Three slices on every one of 65,536 frames is 196,608 marks, past 131,072; each slice
+        // has one key, so the description stays small.
+        let frames = strip_frames(MAX_SHEET_FRAMES as u32);
+        let slices: Vec<Value> = ["a", "b", "c"]
+            .iter()
+            .map(|name| slice(name, &[(0, [0, 0, 1, 1], None)]))
+            .collect();
+        let err = refused(&aseprite(frames, json!({ "slices": slices })), &[]);
+        assert!(err.contains("more than 131072 marks"), "{err}");
     }
 }
