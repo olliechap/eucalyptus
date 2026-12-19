@@ -18,7 +18,9 @@ use crate::geom::{Color, Rect, Size};
 use crate::reactive::{ReactiveCx, Signal};
 use crate::style::TextAlign;
 use crate::tree::{UiNodeId, UiTree};
-use crate::widgets::{A11yRole, MeasureCx, PaintCx, PropValue, TextSource, Widget};
+use crate::widgets::{
+    unit_range, A11yLive, A11yRange, A11yRole, MeasureCx, PaintCx, PropValue, TextSource, Widget,
+};
 use crate::UiError;
 
 macro_rules! any_impl {
@@ -202,6 +204,9 @@ impl Widget for Meter {
     fn value(&self) -> Option<String> {
         Some(format!("{:.2}", self.value))
     }
+    fn range(&self) -> Option<A11yRange> {
+        Some(unit_range(self.value))
+    }
     any_impl!();
 }
 
@@ -289,6 +294,9 @@ impl Widget for RingMeter {
     }
     fn value(&self) -> Option<String> {
         Some(format!("{:.2}", self.value))
+    }
+    fn range(&self) -> Option<A11yRange> {
+        Some(unit_range(self.value))
     }
     any_impl!();
 }
@@ -397,6 +405,10 @@ impl Widget for Toast {
     }
     fn label(&self) -> Option<&TextSource> {
         Some(&self.text)
+    }
+    /// A polite live region: a screen reader reads each new line when it is idle (UI-12).
+    fn live(&self) -> A11yLive {
+        A11yLive::Polite
     }
     any_impl!();
 }
@@ -669,6 +681,10 @@ impl Widget for Subtitle {
     }
     fn label(&self) -> Option<&TextSource> {
         Some(&self.text)
+    }
+    /// A polite live region: a screen reader reads each new line when it is idle (UI-12).
+    fn live(&self) -> A11yLive {
+        A11yLive::Polite
     }
     any_impl!();
 }
