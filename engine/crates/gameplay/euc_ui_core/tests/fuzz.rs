@@ -4,8 +4,8 @@
 
 use euc_memory::CountingAllocator;
 use euc_ui_core::{
-    Color, LocArg, LocKey, PseudoLoc, States, StringTable, Strings, StyleSheet, StyleTarget,
-    DEFAULT_THEME,
+    Color, LocArg, LocKey, Message, PseudoLoc, States, StringTable, Strings, StyleSheet,
+    StyleTarget, DEFAULT_THEME,
 };
 use euc_verify_harness::fuzz::{AllocProbe, Fuzzer, Target};
 
@@ -64,11 +64,24 @@ fn text_of(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
 
 const STRINGS: &str = r#"{
     "menu.play": "Play",
-    "hud.ammo": "{count} / {max} rounds",
-    "hud.braces": "{{literal}} and }} and {unclosed",
+    "hud.ammo": "{$count :integer} / {$max :number maximumFractionDigits=1} rounds",
+    "hud.braces": "\\{literal\\} and \\} and {|quoted \\| bar|}",
     "hud.empty": "",
-    "greeting": "Grüße, {name}!",
+    "hud.count": (text: ".input {$count :number} .match $count 1 {{one}} one {{{$count} round}} * {{{$count} rounds}}", max_chars: Some(12)),
+    "greeting": "Grüße, {$name}!",
 }"#;
+
+/// MessageFormat 2 messages (UI-11), valid and not: the parser must never panic.
+const MESSAGES: [&str; 8] = [
+    "Play",
+    "{$n :number minimumFractionDigits=2 useGrouping=never} of {$m :integer}",
+    ".input {$g :string} .match $g female {{She}} male {{He}} * {{They}}",
+    ".input {$n :integer select=ordinal} .input {$k :string} .match $n $k one a {{1}} * * {{2}}",
+    "{{quoted}}",
+    "{name}",
+    ".local $x = {1} {{x}}",
+    "{$n :datetime} {#b}",
+];
 
 #[test]
 fn fuzz_decoders() {
@@ -92,6 +105,7 @@ fn fuzz_decoders() {
     for seed in &tables {
         assert!(StringTable::from_ron("en", &text_of(seed)).is_ok());
     }
+    let messages: Vec<Vec<u8>> = MESSAGES.iter().map(|m| m.as_bytes().to_vec()).collect();
     Fuzzer::new(Some(PROBE))
         // No writer: a sheet is authored text.
         .target(Target::new("ui_style_sheet", sheets, |bytes| {
@@ -114,10 +128,17 @@ fn fuzz_decoders() {
             let Ok(table) = StringTable::from_ron("en", &text_of(bytes)) else {
                 return;
             };
-            let keys: Vec<LocKey> = ["menu.play", "hud.ammo", "hud.braces", "greeting", "x"]
-                .iter()
-                .map(|id| LocKey::from_id(id))
-                .collect();
+            let keys: Vec<LocKey> = [
+                "menu.play",
+                "hud.ammo",
+                "hud.braces",
+                "hud.count",
+                "greeting",
+                "x",
+            ]
+            .iter()
+            .map(|id| LocKey::from_id(id))
+            .collect();
             let mut strings = Strings::new();
             strings.add(table);
             let args = [
@@ -132,6 +153,32 @@ fn fuzz_decoders() {
                 }
             }
             let _ = strings.audit("en");
+        }))
+        // A message alone: parsed, then formatted with every kind of argument.
+        .target(Target::new("ui_message", messages, |bytes| {
+            let Ok(message) = Message::parse(&text_of(bytes)) else {
+                return;
+            };
+            let mut table = StringTable::new("ru");
+            if table.insert("m", text_of(bytes)).is_err() {
+                return;
+            }
+            let mut strings = Strings::new();
+            strings.add(table);
+            let key = LocKey::from_id("m");
+            for value in [
+                LocArg::Int(21),
+                LocArg::Float(-0.5),
+                LocArg::Str("x".into()),
+            ] {
+                let args: Vec<(&str, LocArg)> = message
+                    .variables()
+                    .iter()
+                    .map(|v| (v.as_str(), value.clone()))
+                    .collect();
+                let _ = strings.format(key, &args);
+            }
+            let _ = strings.format(key, &[]);
         }))
         .run_or_panic();
 }

@@ -687,3 +687,25 @@ fn a_probe_that_never_lands_gives_up_unranked() {
     assert_eq!(pending.poll(), None, "and it stops");
     const { assert!(euc_settings::PROBE_GIVE_UP_POLLS >= 60) };
 }
+
+/// Every string the Settings screen shows, its own and the catalogue's names, help and options,
+/// is a valid MessageFormat 2 message (UI-11), so a game's table built from them loads.
+#[test]
+fn catalogue_strings_are_valid_messages() {
+    let catalogue = catalogue();
+    let lines: Vec<(String, String)> = euc_settings::SCREEN_STRINGS
+        .iter()
+        .map(|(id, text)| (id.to_string(), text.to_string()))
+        .chain(source_strings(&catalogue))
+        .collect();
+    assert!(lines.len() > euc_settings::SCREEN_STRINGS.len());
+    let bad: Vec<String> = lines
+        .iter()
+        .filter_map(|(id, text)| {
+            euc_ui::Message::parse(text)
+                .err()
+                .map(|err| format!("{id}: {err} in {text:?}"))
+        })
+        .collect();
+    assert!(bad.is_empty(), "{bad:#?}");
+}
