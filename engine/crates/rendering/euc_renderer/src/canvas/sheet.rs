@@ -978,6 +978,7 @@ mod tests {
                 anchor: [2, 4],
             },
             clips: vec![clip.clone()],
+            marks: Vec::new(),
         };
         let canvas = Canvas2d::default();
         let sheet = SpriteSheet::from_ir(&canvas, &ir).unwrap();
@@ -1064,6 +1065,7 @@ mod tests {
                 runs: vec![vec![vec![0, 2], vec![1, 2]], vec![vec![2], vec![0]]],
             },
             clips: vec![clip("walk", 2), clip("wave", 1)],
+            marks: Vec::new(),
         };
         let canvas = Canvas2d::default();
         let sheet = SpriteSheet::from_ir(&canvas, &ir).unwrap();
