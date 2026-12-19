@@ -1,0 +1,13 @@
+// Test lines for the localisation tests (UI-11): generic, used by no game.
+{
+    "fixture.title": (
+        text: "Fixture",
+        comment: "The heading of the test screen.",
+        max_chars: Some(24),
+        context: "test",
+    ),
+    "fixture.items": ".input {$count :integer} .match $count 0 {{No items}} one {{{$count} item}} * {{{$count} items}}",
+    "fixture.joined": ".input {$gender :string} .match $gender female {{{$name} joined her team}} male {{{$name} joined his team}} * {{{$name} joined their team}}",
+    "fixture.distance": "{$km :number maximumFractionDigits=1} km",
+    "fixture.place": ".input {$n :integer select=ordinal} .match $n one {{{$n}st}} two {{{$n}nd}} few {{{$n}rd}} * {{{$n}th}}",
+}
