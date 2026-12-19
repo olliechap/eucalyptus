@@ -5,6 +5,18 @@ use std::cell::Cell;
 
 thread_local! {
     static HIT_CONFIRMS_OFF: Cell<bool> = const { Cell::new(false) };
+    static PROXY_LEAD: Cell<crate::ProxyLeadMode> = const { Cell::new(crate::ProxyLeadMode::Led) };
+}
+
+/// NETC-42's comparators: on this thread, the client's prediction collides with remote proxies
+/// at their newest server pose ([`crate::ProxyLeadMode::Newest`], as before NETC-42) or with none
+/// of them ([`crate::ProxyLeadMode::Out`], option (c)), instead of led ones.
+pub fn set_proxy_lead(mode: crate::ProxyLeadMode) {
+    PROXY_LEAD.with(|c| c.set(mode));
+}
+
+pub(crate) fn proxy_lead() -> crate::ProxyLeadMode {
+    PROXY_LEAD.with(Cell::get)
 }
 
 /// NETC-32's pins switch: on this thread, the timing report is written and read as version 1

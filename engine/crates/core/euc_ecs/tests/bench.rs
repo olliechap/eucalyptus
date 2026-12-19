@@ -9,12 +9,16 @@
 //! `bench_changed_since` (ECS-11) times change iteration by `ComponentId` over 100k entities
 //! in 8 archetypes with 1% changed.
 //!
+//! `bench_relation_link` and `bench_relation_cascade_despawn` (ECS-13) time relating,
+//! retargeting and unrelating, and a `Cascade` despawn through relation sources.
+//!
 //! Not measured yet: `bench_change_ticks` (there is no untracked mutable path to compare with)
 //! and the memory-per-entity metric (an `ecs.memory` metric, not a benchmark).
 
 use euc_ecs::{
-    ChildOf, ColumnSnapshot, Component, Entity, EntityGuid, ExecutorMode, QueryState, Res,
-    RollbackSet, SpawnCommands, World, WorldDesc, WorldRollbackSet, WorldSnapshot,
+    ChildOf, ColumnSnapshot, Component, DespawnPolicy, Entity, EntityGuid, ExecutorMode,
+    QueryState, Relation, RelationKind, Res, RollbackSet, SpawnCommands, World, WorldDesc,
+    WorldRollbackSet, WorldSnapshot,
 };
 use euc_kernel::{JobSystem, Stopwatch};
 use euc_math::{Rng, StreamId};
@@ -625,6 +629,79 @@ fn fixtures_run_in_smoke_mode() {
 
     let (world, health, since) = changed_world(SMOKE);
     assert_eq!(count_changed(&world, health, since), SMOKE / 100);
+
+    let (mut world, targets, sources) = relation_world(100, SMOKE);
+    relation_link(&mut world, &targets, &sources);
+    assert!(world.sources::<OwnedBy>(targets[0]).is_empty());
+    relation_link(&mut world, &targets, &sources);
+
+    let (mut world, targets) = cascade_world(100, 100);
+    assert_eq!(world.alive_count(), 10_100);
+    despawn_targets(&mut world, &targets);
+    assert_eq!(world.alive_count(), 0);
+}
+
+/// A `Cascade` relation kind for the relation benches (ECS-13).
+struct OwnedBy;
+impl RelationKind for OwnedBy {
+    const NAME: &'static str = "OwnedBy";
+    const ON_DESPAWN: DespawnPolicy = DespawnPolicy::Cascade;
+}
+
+/// `targets` targets, then `sources` unrelated entities with an `A` each.
+fn relation_world(targets: usize, sources: usize) -> (World, Vec<Entity>, Vec<Entity>) {
+    let mut world = World::new(WorldDesc::default());
+    world.register_relation::<OwnedBy>();
+    let targets: Vec<Entity> = (0..targets).map(|_| world.spawn()).collect();
+    let sources: Vec<Entity> = (0..sources)
+        .map(|index| {
+            let entity = world.spawn();
+            world.insert(entity, A([index as u64; 4])).unwrap();
+            entity
+        })
+        .collect();
+    (world, targets, sources)
+}
+
+/// Relates every source to a target, retargets it to the next, and unrelates it: three ops
+/// per source.
+fn relation_link(world: &mut World, targets: &[Entity], sources: &[Entity]) {
+    let count = targets.len();
+    for (index, source) in sources.iter().enumerate() {
+        let target = targets[index % count];
+        world
+            .insert(*source, Relation::<OwnedBy>::new(target))
+            .unwrap();
+    }
+    for (index, source) in sources.iter().enumerate() {
+        let target = targets[(index + 1) % count];
+        world
+            .insert(*source, Relation::<OwnedBy>::new(target))
+            .unwrap();
+    }
+    for source in sources {
+        world.remove::<Relation<OwnedBy>>(*source).unwrap();
+    }
+}
+
+/// `targets` targets with `per_target` `Cascade` sources each.
+fn cascade_world(targets: usize, per_target: usize) -> (World, Vec<Entity>) {
+    let (mut world, targets, sources) = relation_world(targets, targets * per_target);
+    for (index, source) in sources.iter().enumerate() {
+        world
+            .insert(
+                *source,
+                Relation::<OwnedBy>::new(targets[index % targets.len()]),
+            )
+            .unwrap();
+    }
+    (world, targets)
+}
+
+fn despawn_targets(world: &mut World, targets: &[Entity]) {
+    for target in targets {
+        world.despawn(*target).unwrap();
+    }
 }
 
 // ---------- benchmarks ----------
@@ -878,5 +955,28 @@ fn bench_world_rollback_8() {
         &mut state,
         |(world, _)| p1_mispredict(world, &entities),
         |(world, ring)| p1_rollback_8(world, &set, ring),
+    );
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_relation_link() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
+    let (mut world, targets, sources) = relation_world(1_000, 100_000);
+    per_op("euc_ecs::bench_relation_link", sources.len() * 3, || {
+        relation_link(&mut world, &targets, &sources)
+    });
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_relation_cascade_despawn() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
+    timed(
+        "euc_ecs::bench_relation_cascade_despawn",
+        || cascade_world(1_000, 100),
+        |(world, targets)| despawn_targets(world, targets),
     );
 }
