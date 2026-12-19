@@ -580,11 +580,20 @@ pub const DEPENDENCY_INDEX_TYPE: &str = "euc.dependencies";
 /// asset and sub-assets and those of its hard dependencies, as the cook recorded them. A browser
 /// fetches a start set with it (`Content::fetch_start`) so a named asset never arrives without what it needs (IO-17).
 ///
+/// It also carries the cook's start set (IO-20): every asset the closure of the cook's start
+/// content (`cook.start_content`) cooked to, which a browser fetches first when the game names no
+/// start content of its own.
+///
 /// Encoded little-endian: a `u32` count of paths, then per path a `u32` length, its UTF-8
-/// bytes, a `u32` count of ids and 16 bytes per id. Paths and ids are sorted.
+/// bytes, a `u32` count of ids and 16 bytes per id. Paths and ids are sorted. When the start set
+/// is not empty, a trailer follows: a `u32` count of ids and 16 bytes per id, sorted. An index
+/// without a start set has no trailer, so its bytes are as before IO-20; a reader from before
+/// IO-20 refuses an index with one (a client ships with its package).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DependencyIndex {
     pub assets: BTreeMap<String, Vec<AssetId>>,
+    /// The cook's start set, sorted; empty when the cook named no start content.
+    pub start: Vec<AssetId>,
 }
 
 impl DependencyIndex {
@@ -596,6 +605,12 @@ impl DependencyIndex {
             out.extend_from_slice(path.as_bytes());
             out.extend_from_slice(&(ids.len() as u32).to_le_bytes());
             for id in ids {
+                out.extend_from_slice(&id.to_bytes());
+            }
+        }
+        if !self.start.is_empty() {
+            out.extend_from_slice(&(self.start.len() as u32).to_le_bytes());
+            for id in &self.start {
                 out.extend_from_slice(&id.to_bytes());
             }
         }
@@ -619,21 +634,34 @@ impl DependencyIndex {
         }
         let parse = || -> Option<Self> {
             let mut reader = Reader(bytes);
+            let ids = |reader: &mut Reader| -> Option<Vec<AssetId>> {
+                let count = reader.u32()?;
+                let ids = reader.take(count.checked_mul(16)?)?;
+                Some(
+                    ids.as_chunks::<16>()
+                        .0
+                        .iter()
+                        .map(|id| AssetId::from_bytes(*id))
+                        .collect(),
+                )
+            };
             let mut assets = BTreeMap::new();
             for _ in 0..reader.u32()? {
                 let len = reader.u32()?;
                 let path = std::str::from_utf8(reader.take(len)?).ok()?.to_owned();
-                let count = reader.u32()?;
-                let ids = reader.take(count.checked_mul(16)?)?;
-                let ids = ids
-                    .as_chunks::<16>()
-                    .0
-                    .iter()
-                    .map(|id| AssetId::from_bytes(*id))
-                    .collect();
-                assets.insert(path, ids);
+                assets.insert(path, ids(&mut reader)?);
             }
-            reader.0.is_empty().then_some(Self { assets })
+            // The start set's trailer, when there is one (IO-20): exactly one, never empty.
+            let start = if reader.0.is_empty() {
+                Vec::new()
+            } else {
+                let start = ids(&mut reader)?;
+                if start.is_empty() {
+                    return None;
+                }
+                start
+            };
+            reader.0.is_empty().then_some(Self { assets, start })
         };
         parse().ok_or_else(|| {
             IoError::Package(format!("{DEPENDENCY_INDEX}: malformed dependency index"))

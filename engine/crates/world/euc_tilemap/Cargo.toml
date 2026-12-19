@@ -20,6 +20,9 @@ euc_agent_surface = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
 euc_math = { workspace = true }
+# Chunked maps read their chunks by byte range through the IO service (TILE-05), as virtual
+# textures read their pages: from a folder, a package or HTTP alike.
+euc_io = { workspace = true }
 euc_reflect = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }

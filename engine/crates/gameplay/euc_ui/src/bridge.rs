@@ -212,6 +212,7 @@ impl UiInputBridge {
             pointer: map.cursor(p).map(|c| (c.x, c.y)),
             pointer_down: map.pressed(p, UI_POINT.id),
             text: Vec::new(),
+            a11y: Vec::new(),
         };
         self.accept_was = accept;
         self.back_was = back;
