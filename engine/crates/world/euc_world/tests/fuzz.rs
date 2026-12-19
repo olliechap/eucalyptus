@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use euc_asset_db::AssetId;
 use euc_ecs::EntityGuid;
-use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
 use euc_memory::CountingAllocator;
 use euc_reflect::{Patch, PatchOp, Path, Value};
 use euc_verify_harness::fuzz::{round_trip, AllocProbe, Fuzzer, Target};
@@ -15,9 +15,10 @@ use euc_world::{
     GridDesc, HlodAtlas, HlodDesc, HlodImpostor, InstanceList, InstanceTransform, LevelPayload,
     ManifestLayer, PartitionRole, PayloadRecord, StaticMesh, StaticMeshes, WorldManifest,
 };
+use euc_world::{InteriorId, PortalGraph, PortalId, PortalKind, PortalRecord, PORTAL_STARTS_OPEN};
 use euc_world_cook::{
-    EntityPayloadBuilder, InstanceDesc, InstanceListBuilder, InstanceOverride, LevelBuilder,
-    ManifestBuilder,
+    EntityPayloadBuilder, InstanceDesc, InstanceListBuilder, InstanceOverride, InteriorDesc,
+    LevelBuilder, ManifestBuilder,
 };
 
 #[global_allocator]
@@ -267,7 +268,41 @@ fn manifests() -> Vec<Vec<u8>> {
     rich.add_payload(cell(1, 1, 2), record(13, None, 0x13, 70));
     rich.add_dependency(cell(0, 3, 4), AssetId(0x99));
     rich.include_height(cell(0, 9, 4), -5.0, 120.0);
-    vec![empty.finish().unwrap(), rich.finish().unwrap()]
+    // WPART-15: a seed with interiors and portals, so the fuzzer damages those tables too.
+    let mut interiors = rich.clone();
+    let room = |x: f64| DAabb {
+        min: WorldPos(DVec3::new(x, 0.0, 10.0)),
+        max: WorldPos(DVec3::new(x + 10.0, 4.0, 20.0)),
+    };
+    interiors.add_interior(InteriorDesc {
+        id: InteriorId(1),
+        bounds: room(10.0),
+    });
+    interiors.add_interior(InteriorDesc {
+        id: InteriorId(2),
+        bounds: room(20.0),
+    });
+    let portal = |id: u32, from: u32, to: Option<u32>, x: f64| PortalRecord {
+        id: PortalId(id),
+        from: InteriorId(from),
+        to: to.map(InteriorId),
+        kind: PortalKind::Door,
+        flags: PORTAL_STARTS_OPEN,
+        door: Some(EntityGuid(0xD0 + u64::from(id))),
+        centre: WorldPos(DVec3::new(x, 1.0, 15.0)),
+        normal: [1.0, 0.0, 0.0],
+        half_extents: [0.5, 1.0],
+    };
+    interiors.add_portal(portal(1, 1, None, 10.0));
+    interiors.add_portal(portal(2, 1, Some(2), 20.0));
+    interiors.add_interior_payload(InteriorId(1), record(11, None, 0x20, 400));
+    interiors.add_interior_payload(InteriorId(2), record(13, None, 0x21, 90));
+    interiors.add_interior_dependency(InteriorId(2), AssetId(0x98));
+    vec![
+        empty.finish().unwrap(),
+        rich.finish().unwrap(),
+        interiors.finish().unwrap(),
+    ]
 }
 
 fn layer_tables() -> Vec<Vec<u8>> {
@@ -419,6 +454,23 @@ fn fuzz_decoders() {
                     let _ = manifest.descendants(cell(1, 1, 2), level);
                 }
                 let _ = manifest.cell(manifest.cell_count());
+                for record in manifest.interiors() {
+                    let _ = manifest.interior_payloads(&record).count();
+                    let _ = manifest.interior_dependencies(&record).count();
+                    let _ = manifest.find_interior(record.id);
+                }
+                for record in manifest.portals() {
+                    let _ = manifest.find_portal(record.id);
+                }
+                let _ = manifest.interior(manifest.interior_count());
+                let _ = manifest.portal(manifest.portal_count());
+                // And the graph built over it, as a partition does.
+                let graph = PortalGraph::from_manifest(&manifest);
+                let _ = graph.interior_at(WorldPos(DVec3::new(15.0, 1.0, 15.0)));
+                let mut links = Vec::new();
+                for id in graph.interiors().collect::<Vec<_>>() {
+                    graph.portals(id, &mut links);
+                }
             },
         ))
         .target(Target::new("world_layer_table", tables, |bytes| {

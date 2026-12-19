@@ -820,6 +820,8 @@ pub struct SoakReport {
     /// Every client's shot paths together (NETC-25, reported).
     pub shot_paths: ShotPaths,
     pub correction_distances: CorrectionDistances,
+    /// NETC-42's trace class, reported.
+    pub netc42: crate::netc42::Netc42Row,
     pub bytes: BytesBreakdown,
     pub failures: Vec<Failure>,
     pub passed: bool,
@@ -971,6 +973,7 @@ impl SoakReport {
             "  correction distance: p50 {:.3} m, p99 {:.3} m, max {:.3} m (snap distance {:.1} m)\n",
             d.p50_m, d.p99_m, d.max_m, self.budgets.snap_distance_m
         );
+        out += &crate::netc42::summary(&self.netc42);
         let y = &self.bytes;
         out += &format!(
             "  snapshot bytes, client {}: {} B/s over {} relevant entities ({:.0} B/s each); by component {:?}\n",
@@ -1897,6 +1900,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         verdict_breakdown: VerdictBreakdown::default(),
         shot_paths: ShotPaths::default(),
         correction_distances: CorrectionDistances::default(),
+        netc42: crate::netc42::Netc42Row::default(),
         bytes: BytesBreakdown::default(),
         failures: Vec::new(),
         passed: false,
@@ -1942,6 +1946,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
     let mut tracks: Vec<Track> = (0..n).map(|_| Track::default()).collect();
     let mut encounters = Encounters::default();
     let mut push_trace = PushTrace::new(n);
+    let mut netc42 = crate::netc42::Netc42Trace::new(n);
     for (i, t) in tracks.iter_mut().enumerate() {
         t.t0 = counters(&scene, i);
         t.edge = t.t0;
@@ -2087,6 +2092,11 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                 }
                 if event.severity >= Severity::Review
                     && event.kind == euc_anticheat::ViolationKind::Movement
+                {
+                    netc42.movement_finding();
+                }
+                if event.severity >= Severity::Review
+                    && event.kind == euc_anticheat::ViolationKind::Movement
                     && let SubjectId::Connection(c) = event.subject
                     && let Some(i) = (0..n).find(|&i| scene.conn(i).is_some_and(|x| x.0 == c))
                 {
@@ -2168,6 +2178,21 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         // Each client.
         {
             let server = lock(&scene.server_world);
+            // NETC-42's class: the server's pawns and push totals on this frame.
+            let server_at: Vec<Option<[f64; 3]>> = scene
+                .pawns
+                .iter()
+                .map(|&e| {
+                    server
+                        .get::<WorldTransform>(e)
+                        .map(|a| [a.position.0.x, a.position.0.y, a.position.0.z])
+                })
+                .collect();
+            for (i, &e) in scene.pawns.iter().enumerate() {
+                if let Some(m) = server.get::<euc_netcode::ServerMotion>(e) {
+                    netc42.pushed(i, frame, [m.pushed.x, m.pushed.y, m.pushed.z]);
+                }
+            }
             for i in 0..n {
                 let t = &mut tracks[i];
                 let row = &mut rows[i];
@@ -2182,6 +2207,9 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                 if push_trace.on {
                     push_trace.observe_client(i, frame, &mut lock(&scene.clients[i].world));
                 }
+                if let Some(client_gap) = netc42_client_gap(&scene, i) {
+                    netc42.gaps(i, frame, client_gap, server_gap(&server_at, i));
+                }
                 let now = counters_light(&scene, i);
                 if now.corrected > t.last.corrected {
                     row.corrections += 1;
@@ -2195,6 +2223,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                         .unwrap_or((0.0, 0.0));
                     row.max_correction_m = row.max_correction_m.max(moved);
                     push_trace.correction(i, frame, moved);
+                    netc42.correction(i, frame, moved);
                     corrected_m.push(moved);
                     row.max_drawn_snap_m = row.max_drawn_snap_m.max(drawn);
                     if f64::from(drawn) > budgets.snap_m {
@@ -2220,6 +2249,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                     t.synthesized_seen = stats.synthesized;
                     t.synthesized_at.push_back(server_tick);
                     push_trace.synthesized(i, frame);
+                    netc42.synthesised(i, frame);
                     if t.synthesized_at.len() > 64 {
                         t.synthesized_at.pop_front();
                     }
@@ -2833,6 +2863,14 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
     (encounters.start_overlaps, encounters.start_overlaps_total) = spread(&|t| t.start_overlaps);
     report.encounters = encounters;
     push_trace.print();
+    report.netc42 = netc42.row.clone();
+    for c in &scene.clients {
+        if let Some(st) = c.netcode.inspect(|p, _, _| p.proxy_lead_stats()) {
+            report.netc42.led_posed += st.posed;
+            report.netc42.led_met += st.met;
+            report.netc42.led_blocked += st.blocked;
+        }
+    }
     report.end_state.confirmed_hits = confirmed_hits;
     report.end_state.min_travel_m = tracks
         .iter()
@@ -2974,6 +3012,54 @@ fn up_lost(scene: &Scene, i: usize) -> Option<u64> {
 }
 
 /// The per-tick part of [`counters`]: prediction's corrections only.
+/// NETC-42's class: client `i`'s gap (surface to surface, flat) from its predicted pawn to the
+/// nearest other pawn's collision proxy: its led pose from the last predicted step when the
+/// prediction led one, else its pose in the client's world.
+fn netc42_client_gap(scene: &Scene, i: usize) -> Option<f64> {
+    let diameter = pawn_sizes().0;
+    let leads = scene.clients[i]
+        .netcode
+        .inspect(|p, _, _| p.last_leads().to_vec())
+        .unwrap_or_default();
+    let mut world = lock(&scene.clients[i].world);
+    let at = |w: &World, e: Entity| w.get::<WorldTransform>(e).map(|t| t.position.0);
+    let own = world
+        .query_filtered::<Entity, (With<Predicted>, With<NetPawn>)>()
+        .iter(&world)
+        .next()?;
+    let p = at(&world, own)?;
+    let others: Vec<Entity> = world
+        .query_filtered::<Entity, (With<NetPawn>, Without<Predicted>)>()
+        .iter(&world)
+        .collect();
+    let gap = others
+        .iter()
+        .filter_map(|&e| {
+            leads
+                .iter()
+                .find(|l| l.0 == e)
+                .map(|l| l.2 .0 .0)
+                .or_else(|| at(&world, e))
+        })
+        .map(|q| (p.x - q.x).hypot(p.z - q.z) - diameter)
+        .fold(f64::INFINITY, f64::min);
+    gap.is_finite().then_some(gap)
+}
+
+/// The server's gap from pawn `i` to its nearest other pawn on this frame (NETC-42's class).
+fn server_gap(at: &[Option<[f64; 3]>], i: usize) -> f64 {
+    let diameter = pawn_sizes().0;
+    let Some(p) = at.get(i).copied().flatten() else {
+        return f64::INFINITY;
+    };
+    at.iter()
+        .enumerate()
+        .filter(|&(j, _)| j != i)
+        .filter_map(|(_, q)| *q)
+        .map(|q| (p[0] - q[0]).hypot(p[2] - q[2]) - diameter)
+        .fold(f64::INFINITY, f64::min)
+}
+
 fn counters_light(scene: &Scene, i: usize) -> Counters {
     let mut c = Counters::default();
     if let Some(p) = scene.clients[i]

@@ -85,6 +85,9 @@ pub enum UiEvent {
     Pointer { x: f32, y: f32 },
     /// Text editing, for a widget that [`Widget::accepts_text`] and has focus.
     Text(TextEdit),
+    /// A screen reader set a numeric value (UI-12). A slider clamps and snaps it to its step;
+    /// other widgets ignore it.
+    SetValue(f32),
 }
 
 /// One text editing step, from typed characters, the IME or editing keys.
@@ -132,36 +135,9 @@ pub enum EventResult {
     Changed(PropValue),
 }
 
-/// Screen-reader roles.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum A11yRole {
-    Screen,
-    Group,
-    Text,
-    Button,
-    CheckBox,
-    Slider,
-    ComboBox,
-    List,
-    ProgressBar,
-    Image,
-    TextField,
-}
-
-/// One entry of the accessibility tree, in paint order.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AccessibilityNode {
-    pub role: A11yRole,
-    /// The localised name's key, when there is one.
-    pub name: Option<LocKey>,
-    /// The name in the current locale.
-    pub label: String,
-    pub value: Option<String>,
-    pub focused: bool,
-    pub disabled: bool,
-    pub checked: Option<bool>,
-    pub bounds: Rect,
-}
+/// Screen-reader roles and nodes live in `euc_platform::a11y` with the rest of the accessibility
+/// tree (UI-12); they are re-exported here at their old paths.
+pub use euc_platform::a11y::{A11yLive, A11yRange, A11yRole, AccessibilityNode};
 
 /// What a widget gets when it is measured.
 pub struct MeasureCx<'a> {
@@ -486,6 +462,16 @@ pub trait Widget: Any {
 
     fn checked(&self) -> Option<bool> {
         None
+    }
+
+    /// The numeric value and its range, for screen readers: sliders and meters.
+    fn range(&self) -> Option<A11yRange> {
+        None
+    }
+
+    /// How a screen reader announces changes: toasts and subtitles are polite live regions.
+    fn live(&self) -> A11yLive {
+        A11yLive::Off
     }
 
     /// True for a text field: while it has focus the tree sends it [`UiEvent::Text`].

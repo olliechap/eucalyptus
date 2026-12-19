@@ -1,5 +1,7 @@
 //! `xtask build --profile <name>` (BUILD-07): one Cargo build from a profile in
-//! `ci/profiles.ron`, after the shipping checks.
+//! `ci/profiles.ron`, after the shipping checks. `xtask build --row <name>` (BUILD-13) builds a
+//! native row of `ci/release-matrix.ron`: its profile with its target, so every check below runs
+//! for that triple. A cross build needs the target's standard library and C toolchain installed.
 //!
 //! A shipping server profile resolves each crate it builds from `cargo metadata` and refuses one
 //! that links a `client` or `tool` crate. Every shipping profile also reads each crate's
@@ -14,12 +16,15 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
 
-use euc_build::{BuildHost, BuildProfile, BuildSettings, CargoPlan};
+use euc_build::{BuildHost, BuildProfile, BuildSettings, CargoPlan, ReleaseKind};
 
 use crate::server;
 
 pub struct BuildArgs {
+    /// Empty when `--row` names the build: the row's profile is used.
     pub profile: String,
+    /// `--row`: a row of `ci/release-matrix.ron`.
+    pub row: Option<String>,
     pub packages: Vec<String>,
     pub dry_run: bool,
     pub time: bool,
@@ -29,6 +34,7 @@ impl BuildArgs {
     pub fn parse(args: Vec<String>) -> Result<Self, String> {
         let mut out = Self {
             profile: String::new(),
+            row: None,
             packages: Vec::new(),
             dry_run: false,
             time: false,
@@ -37,14 +43,15 @@ impl BuildArgs {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--profile" => out.profile = args.next().ok_or("--profile needs a name")?,
+                "--row" => out.row = Some(args.next().ok_or("--row needs a name")?),
                 "-p" | "--package" => out.packages.push(args.next().ok_or("-p needs a crate")?),
                 "--dry-run" => out.dry_run = true,
                 "--time" => out.time = true,
                 other => return Err(format!("build: unknown argument {other}")),
             }
         }
-        if out.profile.is_empty() {
-            return Err("build: --profile <name> is required".into());
+        if out.profile.is_empty() && out.row.is_none() {
+            return Err("build: --profile <name> or --row <name> is required".into());
         }
         Ok(out)
     }
@@ -57,7 +64,10 @@ pub fn host(root: &Path) -> BuildHost {
 
 /// The shipping checks and the Cargo plan for `args`.
 pub fn plan(root: &Path, args: &BuildArgs) -> Result<(BuildProfile, CargoPlan), String> {
-    let profile = BuildProfile::get(root, &args.profile)?;
+    let profile = match &args.row {
+        Some(row) => row_profile(root, row, &args.profile)?,
+        None => BuildProfile::get(root, &args.profile)?,
+    };
     if profile.ships {
         let packages = profile.packages(&args.packages);
         if packages.is_empty() {
@@ -92,6 +102,35 @@ pub fn plan(root: &Path, args: &BuildArgs) -> Result<(BuildProfile, CargoPlan), 
     }
     let plan = profile.plan(&args.packages, &BuildSettings::load(root), &host(root));
     Ok((profile, plan))
+}
+
+/// The profile that builds the release row `name`, with the row's target: the matrix is checked
+/// first, and a Web row or a `--profile` naming another profile is refused.
+fn row_profile(root: &Path, name: &str, asked: &str) -> Result<BuildProfile, String> {
+    let matrix = crate::release::load_checked(root)?;
+    let row = matrix.row(name).ok_or_else(|| {
+        let names: Vec<&str> = matrix.rows.iter().map(|r| r.name.as_str()).collect();
+        format!(
+            "{} has no row {name}; the rows are {}",
+            euc_build::RELEASE_MATRIX,
+            names.join(", ")
+        )
+    })?;
+    if row.kind == ReleaseKind::Web {
+        return Err(format!(
+            "row {name} is a Web row, built by `xtask web`, not by `xtask build`"
+        ));
+    }
+    // The matrix check holds a native row to name a profile.
+    let wanted = row.profile.as_deref().unwrap_or_default();
+    if !asked.is_empty() && asked != wanted {
+        return Err(format!(
+            "row {name} is built by profile {wanted}, not {asked}"
+        ));
+    }
+    let mut profile = BuildProfile::get(root, wanted)?;
+    profile.target = Some(row.target.clone());
+    Ok(profile)
 }
 
 /// The build of `packages` with the profile's features and target, as the shipping feature
@@ -234,6 +273,57 @@ mod tests {
             "{err}"
         );
         assert!(err.contains("euc_transport/tools (turned on by"), "{err}");
+    }
+
+    fn row_args(args: &[&str]) -> BuildArgs {
+        BuildArgs::parse(args.iter().map(|a| a.to_string()).collect()).unwrap()
+    }
+
+    #[test]
+    fn build_row_arguments_parse() {
+        let args = row_args(&["--row", "windows-x86_64", "--dry-run"]);
+        assert_eq!(args.row.as_deref(), Some("windows-x86_64"));
+        assert!(args.profile.is_empty() && args.dry_run);
+        assert!(BuildArgs::parse(vec!["--row".into()]).is_err());
+        // A row and its own profile build; another profile, a Web row or an unknown row do not.
+        let args = row_args(&["--row", "windows-x86_64", "--profile", "server-ship"]);
+        let err = plan(&root(), &args).unwrap_err();
+        assert_eq!(
+            err,
+            "row windows-x86_64 is built by profile client-ship, not server-ship"
+        );
+        let err = plan(&root(), &row_args(&["--row", "web-wasm32"])).unwrap_err();
+        assert!(err.contains("built by `xtask web`"), "{err}");
+        let err = plan(&root(), &row_args(&["--row", "macos-x86_64"])).unwrap_err();
+        assert!(err.contains("has no row macos-x86_64"), "{err}");
+    }
+
+    #[test]
+    fn every_release_row_passes_its_shipping_checks() {
+        let matrix = euc_build::ReleaseMatrix::load(&root()).unwrap();
+        let mut native = 0;
+        for row in &matrix.rows {
+            if row.kind == ReleaseKind::Web {
+                continue;
+            }
+            native += 1;
+            let mut args = row_args(&["--row", &row.name]);
+            if native == 1 {
+                // Naming the row's own profile too is allowed.
+                args.profile = row.profile.clone().unwrap();
+            }
+            let (profile, plan) =
+                plan(&root(), &args).unwrap_or_else(|err| panic!("{}: {err}", row.name));
+            assert_eq!(Some(&profile.name), row.profile.as_ref());
+            assert!(profile.ships, "{}", row.name);
+            let at = plan
+                .args
+                .iter()
+                .position(|a| a == "--target")
+                .unwrap_or_else(|| panic!("{}: no --target in {:?}", row.name, plan.args));
+            assert_eq!(plan.args[at + 1], row.target);
+        }
+        assert_eq!(native, 5);
     }
 
     #[test]

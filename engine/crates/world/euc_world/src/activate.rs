@@ -19,6 +19,7 @@ use euc_ecs::{Entity, World};
 use euc_memory::{ArenaSlice, ArenaView, CellArena, CellArenaConfig, CellArenas, CellMemory};
 
 mod instances;
+mod interiors;
 mod layers;
 mod parsed;
 mod persist;
@@ -36,9 +37,11 @@ use parsed::{parse_payloads, Parsed};
 
 use crate::entities::ENTITIES_KIND;
 use crate::instance::{InstancePlacer, INSTANCES_KIND, LEVEL_KIND};
+use interiors::LiveInterior;
+
 use crate::{
     payload_kind_hash, ActivationBudget, CellActivated, CellActivator, CellDeactivated, CellId,
-    DataLayerId, LoadedPayload, PartitionRole, StepProgress, WorldError,
+    DataLayerId, InteriorId, LoadedPayload, PartitionRole, StepProgress, WorldError,
 };
 
 /// Per-cell data owned by another module (terrain tiles, nav tiles, shelter masks), streamed
@@ -117,6 +120,43 @@ pub trait CellPayloadKind: Send + Sync + 'static {
     fn on_activate_staged(&mut self, cell: CellId, _staging: &CellStaging<'_>, world: &mut World) {
         self.on_activate(cell, world);
     }
+
+    /// Whether this kind's payloads may be part of an interior (WPART-15). False by default:
+    /// an interior with a payload of a kind that says no fails, and its host does not. A kind
+    /// that says yes implements [`Self::on_interior_loaded`] and the interior hooks it needs.
+    fn supports_interiors(&self) -> bool {
+        false
+    }
+
+    /// An interior's payload is here, as the interior starts activating on its active `host`:
+    /// decode and stage it, apart from the host's own data, on the heap. An error fails the
+    /// interior; [`Self::on_interior_unloaded`] is then called. The default refuses, for a kind
+    /// that says it supports interiors and forgets this.
+    fn on_interior_loaded(
+        &mut self,
+        host: CellId,
+        _interior: InteriorId,
+        _bytes: &[u8],
+        _world: &mut World,
+    ) -> Result<(), WorldError> {
+        Err(WorldError::PayloadDecode {
+            cell: host,
+            kind: self.name(),
+            reason: "the kind does not load interior payloads".into(),
+        })
+    }
+
+    /// Every entity of the interior is spawned: make what was staged for it live.
+    fn on_interior_activate(&mut self, _host: CellId, _interior: InteriorId, _world: &mut World) {}
+
+    /// The interior is going while its host stays: take its data out of use, and only that.
+    /// Called before the interior's entities are despawned.
+    fn on_interior_deactivate(&mut self, _host: CellId, _interior: InteriorId, _world: &mut World) {
+    }
+
+    /// Drop what was staged for the interior. Called once for every interior
+    /// `on_interior_loaded` was called for.
+    fn on_interior_unloaded(&mut self, _host: CellId, _interior: InteriorId, _world: &mut World) {}
 }
 
 /// Where a payload kind stages a cell's data (WPART-30): the cell's arena while the cell is
@@ -399,6 +439,8 @@ struct LiveCell {
     /// The bytes each kind stored in the cell's arena, by index into the registry, ascending
     /// (TERR-33). Only kinds that stored something have an entry.
     staged_bytes: BTreeMap<usize, u64>,
+    /// What each of the cell's interiors has live (WPART-15).
+    interiors: BTreeMap<InteriorId, LiveInterior>,
 }
 
 impl LiveCell {
@@ -520,6 +562,11 @@ impl Activation {
             live.entities
                 .iter()
                 .chain(live.layers.values().flat_map(|layer| layer.entities.iter()))
+                .chain(
+                    live.interiors
+                        .values()
+                        .flat_map(|interior| interior.entities.iter()),
+                )
                 .map(move |entity| (*cell, *entity))
         })
     }
@@ -534,6 +581,11 @@ impl Activation {
                         .layers
                         .values()
                         .map(|layer| layer.entities.len())
+                        .sum::<usize>()
+                    + live
+                        .interiors
+                        .values()
+                        .map(|interior| interior.entities.len())
                         .sum::<usize>()
             })
             .sum()
@@ -859,6 +911,23 @@ impl Activation {
                     live.entities.append(&mut layer.entities);
                 }
             }
+            // WPART-15: the streamer takes interiors down first; any still here go with the
+            // cell, their entities first.
+            for (interior, mut state) in std::mem::take(&mut live.interiors) {
+                if state.activated {
+                    for &index in state.kinds.iter().rev() {
+                        self.kinds[index]
+                            .1
+                            .on_interior_deactivate(cell, interior, world);
+                    }
+                }
+                for &index in state.kinds.iter().rev() {
+                    self.kinds[index]
+                        .1
+                        .on_interior_unloaded(cell, interior, world);
+                }
+                live.entities.append(&mut state.entities);
+            }
             if live.activated {
                 let loaded = live.loaded_kinds.clone();
                 for index in loaded.into_iter().rev() {
@@ -957,5 +1026,26 @@ impl CellActivator for WorldActivator<'_> {
     ) -> StepProgress {
         self.activation
             .deactivate_layer(cell, layer, budget, self.world)
+    }
+
+    fn activate_interior(
+        &mut self,
+        host: CellId,
+        interior: InteriorId,
+        payloads: &[LoadedPayload],
+        budget: &mut ActivationBudget,
+    ) -> Result<StepProgress, WorldError> {
+        self.activation
+            .activate_interior(host, interior, payloads, budget, self.world)
+    }
+
+    fn deactivate_interior(
+        &mut self,
+        host: CellId,
+        interior: InteriorId,
+        budget: &mut ActivationBudget,
+    ) -> StepProgress {
+        self.activation
+            .deactivate_interior(host, interior, budget, self.world)
     }
 }

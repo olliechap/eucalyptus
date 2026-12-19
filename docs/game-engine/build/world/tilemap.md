@@ -29,8 +29,11 @@
   `MapCooker`, the cook step `euc.tilemap.import`. `euc_tilemap` gained empty cells, flips,
   margin and spacing, several sets per map (`visible_sets`), layer offsets, hidden layers,
   layer properties, value layers and ellipse, polyline and tile objects.
-- **Missing:** autotile rules, Tiled templates, per-tile collision shapes, chunked layers,
-  the agent surface, the editor paint tool.
+- `src/chunked.rs`, `src/chunk_io.rs`, `src/tile_stream.rs` (TILE-05, review): chunked maps
+  (`.tilechunks`), read by range through `euc_io` and streamed around views by
+  `StreamedTileMap`; `MapCooker::cook_chunked` in `euc_tilemap_cook`. The crate depends on
+  `euc_io` too.
+- **Missing:** autotile rules, Tiled templates, per-tile collision shapes, the editor paint tool.
 
 v2 has no phase: it starts when a 2D game needs it. Its WPs sit under P4 as a placeholder and can
 move earlier.
@@ -686,11 +689,89 @@ for byte; the existing tests pass.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | TILE-02, IO-02 | todo |
+| P5 | L | TILE-02, IO-02 | review |
 
 **Scope.** Layers split into chunks that stream through `euc_io`, for maps larger than memory.
 
 **Spec.** What to build item 6; Evolution path v2.
+
+**Ruling.** `reviews/tile05-ruling.md` (Decision Maker, delegated, 2026-12-18) fixed the design:
+not through world partition; a fixed chunk size per map chosen at cook time; one new file,
+`MTCH` version 1 (`.tilechunks`), read by byte range through `euc_io` as virtual textures read
+their pages; a read-only `StreamedTileMap` that draws exactly as `TileMap` does where resident;
+collision fed from the same chunks inside TILE-15's `load` callback; and the simulation held on
+`ready` so load timing never reaches it. Follow-ups filed as TILE-16 to TILE-19.
+
+**Built (review).** As the ruling, in `euc_tilemap` (which now depends on `euc_io`, L3 to L1)
+and `euc_tilemap_cook`:
+- `src/chunked.rs`: `ChunkOptions` (`chunk_cells` 16 to 256, a power of two, default 32;
+  `min_layer_cells`, default 65,536), `LayerRef`, `ChunkKey` (ordered by layer, row, column),
+  `StreamedLayer`, `write_chunked` and `ChunkedMap` (`HEADER_BYTES`, `prefix_len`, `decode`,
+  `asset`, `chunk_cells`, `streamed`, `streamed_layer`, `chunk_range`, `data_end`,
+  `load_whole`). Tile layers with parallax `(1.0, 1.0)` and value layers whose cells are the
+  map's tiles stream when they hold at least `min_layer_cells` cells; the rest stays in the
+  meta. The reader checks sizes before it allocates and refuses a wrong magic, a newer version,
+  reserved bytes set, a chunk size outside the rules, tables that do not match the layers' sizes
+  or the meta (including a streamed layer with parallax or value cells of another size), a
+  length that is neither 0 nor the chunk's size, offsets that overflow, overlap the tables or
+  each other or run past the file, streamed layers past 16 M cells or past 64 M together, and a
+  chunk holding a tile past its set or a flip above 7. The meta is checked as
+  `TileMapAsset::validate` checks it (`validate_streamed`), with streamed layers' cells absent.
+- `src/chunk_io.rs`: `ChunkSource`, `IoChunkReads` / `IoChunks` (`IoSource::Path` ranges,
+  `StreamCategory::World`, tag `TILE_CHUNK_TAG` `"tile.chunk"`, `Deadline::Asap`, `Visible`
+  when urgent and `Near` otherwise), `MemoryChunkSource` (seeded delays, failures by offset, a
+  log of requests), `ChunkedMapOpen` (header then prefix, `Critical`, polled) and
+  `ChunkedMap::open` (waits, in a `LoadingScope`).
+- `src/tile_stream.rs`: `StreamMargins`, `CellRead`, `TileStreamChanges`, `TileStreamStats`,
+  `StreamedTileMap` (`new`, `map`, `margins`, `is_resident`, `apply_setting`, `update`,
+  `visible_sets`, `tile`, `value`, `ready`, `value_cells`, `tile_cells`, `stats`). `update` runs
+  the ruling's four steps; a chunk whose read arrives after it has left every unload area is let
+  go in step 1 rather than listed loaded and dropped in the same update. Empty chunks become
+  resident without a read and take no request slot. `TileMap::visible_sets` and the streamed
+  draw share one per-layer loop (`draw_layers_with`, over `TileLayer::each_visible`), so
+  `TileMap`'s output is unchanged.
+- Settings `tile.stream_budget_mb` and `tile.stream_max_requests` (section Streaming, live);
+  `apply_setting` also forwards `tile.animate` to the map's draw.
+- `euc_tilemap_cook`: `MapCooker::cook_chunked` and `double_cook_chunked`, the step
+  `CHUNKS_STEP` `"euc.tilemap.chunks"` at `CHUNKS_STEP_VERSION` 1, keyed on the import's inputs
+  and a `chunks` input (the options as RON).
+- `euc_asset_pipeline`: `AssetFormat::TileChunks` (`.tilechunks`, data, not imported),
+  `euc_asset_db::types::TILE_CHUNKS` `"euc.tilemap.chunks"`, importer `tilechunks` at
+  `TILE_CHUNKS_IMPORTER_VERSION` 1, packed as written; `Content::read` gives it whole.
+
+**Tests.** `src/chunked_tests.rs`: `chunked_map_round_trips_to_the_asset`,
+`writing_is_deterministic_and_empty_chunks_take_no_bytes`,
+`small_and_parallax_layers_stay_in_the_meta`, `the_prefix_reads_in_two_steps`,
+`newer_versions_are_refused`, `hostile_headers_and_tables_are_refused` (named refusals and
+3,000 seeded damages); the `tilemap_chunks` fuzz target in `tests/fuzz.rs`.
+`src/tile_stream_tests.rs`: `streamed_draw_equals_the_whole_map_when_resident`,
+`missing_chunks_draw_nothing_and_read_not_resident`,
+`loads_go_nearest_first_within_max_requests`,
+`chunks_past_the_unload_margin_drop_and_their_reads_cancel`,
+`the_budget_evicts_the_farthest_unwanted_chunk_and_never_a_wanted_one`,
+`failed_reads_are_reported_and_retried_after_leaving`,
+`ready_holds_until_every_chunk_under_the_area_is_resident`, `streamed_settings_apply`,
+`io_chunk_reads_read_ranges_through_euc_io` (a `MemoryMount` and a `DirMount`, inline and on IO
+threads), `a_walk_is_the_same_whatever_the_load_timing` (600 ticks of `move_circle` over
+`StreamedRegions` fed by `value_cells` under the hold rule, at 0 delay and two seeded delay
+scripts, bit for bit equal to each other and to a world fed from the whole map).
+`euc_tilemap_cook` `tests/cook.rs`: `chunked_cook_is_cached_and_double_cooks`,
+`chunked_cook_equals_import_then_write_chunked`. `euc_asset_pipeline`:
+`a_package_carries_tile_chunks`. Budget: `tests/bench_streamed_draw.rs`,
+`bench_streamed_draw_1080p` (0.67 ms median on the build container, optimised; target 1 ms,
+hard limit 4 ms).
+
+**Done when.** `cargo test -p euc_tilemap -p euc_tilemap_cook -p euc_gameplay_topdown -p
+euc_iso`; `cargo test -p euc_asset_pipeline a_package_carries_tile_chunks`; `cargo run -p xtask
+-- check-settings`; `cargo run -p xtask -- check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** `TileMap`'s draw output is unchanged; no simulation path reads a chunk without the
+`ready` hold; the reader refuses before it allocates; no query allocates per cell beyond its
+output.
+
+Still open:
+- The full `cargo run -p xtask -- ci` was not run by the implementer (the build container has
+  four cores); the WP's own tests, clippy and the named xtask checks were.
 
 ### TILE-06 Collision grid: chunks, blockers and queries
 
@@ -1151,6 +1232,55 @@ a region holds stays the game's.
 **Built.** As above. Tests in `scope_tests.rs`.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 13: MARK; built in #1045 (`e7c870d2f`); its code-pin rows signed off (qa-lead, delegated); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
+### TILE-16 The tilemap tools read chunked maps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | TILE-05, TILE-04 | todo |
+
+**Scope.** Filed by `reviews/tile05-ruling.md` point 12. `tilemap_info` and `tilemap_read` (and
+`tilemap_list` and `tilemap_validate`) read `.tilechunks` maps: info from the meta and tables,
+reads from the chunks under the rectangle. Paint stays on `.tilemap.ron`.
+
+**Spec.** Agent surface; TILE-05.
+
+### TILE-17 Edits to streamed layers at run time
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | TILE-05 | todo |
+
+**Scope.** Filed by `reviews/tile05-ruling.md` point 12. `StreamedTileMap` is read-only. A game
+edits a streamed layer's cells; a dirty chunk is pinned, or saved as a delta, and survives
+eviction, and its edits read back when it streams in again.
+
+**Spec.** What to build item 6; TILE-05.
+
+### TILE-18 Maps beyond the import limits
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | TILE-05, TILE-03 | todo |
+
+**Scope.** Filed by `reviews/tile05-ruling.md` point 12. Tiled `.world` files and LDtk
+multi-level worlds are assembled into one chunk file, with streamed layers allowed past
+`MAX_LAYER_CELLS`. With it, an `eucalyptus-cook` subcommand that calls `MapCooker` (missing since
+TILE-03).
+
+**Spec.** What to build items 5 and 6; TILE-03; TILE-05.
+
+### TILE-19 Streamed chunks in the IO residency and their layout
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | TILE-05 | todo |
+
+**Scope.** Filed by `reviews/tile05-ruling.md` point 12. Resident chunk bytes are charged to
+`ResidencyManager` (`StreamCategory::World`), so the IO overlay and `io_residency` show them.
+Chunks are laid out in Morton order if a measurement shows row-major costs reads.
+
+**Spec.** TILE-05; the IO module's residency.
 
 ## Module rules for implementers
 

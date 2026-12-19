@@ -1,0 +1,95 @@
+ADB-07 benches on the 4-core, 15 GB build container, release, --test-threads=1, rustc 1.99.0 (b940084d7 2026-09-28)
+Until the follow-up ruling: base = registry.rs as on origin/main b737a86d0; head = the Eytzinger reader (uncommitted worktree, since reverted). Stop-rule history first, final runs last.
+
+== base (registry.rs as on origin/main b737a86d0), 2026-12-18T21:01:42Z, 4 cores
+
+running 1 test
+test bench_mreg_resolve ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.22s
+
+peak VmHWM: 3 MiB; wall: .505689259 s; exit 0
+
+running 2 tests
+test bench_mreg_open_5m ... 5M corpus built in 33.2 s
+euc_asset_db::bench_mreg_open_5m: median 157.1771 ms over 15 samples
+ok
+test bench_mreg_resolve_5m ... euc_asset_db::bench_mreg_resolve_5m: median 448.1651 ns over 15 samples
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 44.29s
+
+peak VmHWM: 4015 MiB; wall: 44.849180220 s; exit 0
+test bench_mreg_resolve ... euc_asset_db::bench_mreg_resolve: median 119.2492 ns over 15 samples
+test bench_mreg_resolve ... euc_asset_db::bench_mreg_resolve: median 117.6317 ns over 15 samples
+
+== head (Eytzinger registry.rs), 2026-12-18T21:03:58Z
+test bench_mreg_resolve ... euc_asset_db::bench_mreg_resolve: median 99.5819 ns over 15 samples
+test bench_mreg_resolve ... euc_asset_db::bench_mreg_resolve: median 102.6088 ns over 15 samples
+
+running 2 tests
+test bench_mreg_open_5m ... 5M corpus built in 32.2 s
+euc_asset_db::bench_mreg_open_5m: median 211.9307 ms over 15 samples
+ok
+test bench_mreg_resolve_5m ... euc_asset_db::bench_mreg_resolve_5m: median 674.7872 ns over 15 samples
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 47.93s
+
+peak VmHWM: 4015 MiB; wall: 48.362772575 s; exit 0
+
+== experiment: Eytzinger with a plain load of slot 16k as a prefetch (not kept)
+test bench_mreg_resolve ... euc_asset_db::bench_mreg_resolve: median 93.8452 ns over 15 samples
+euc_asset_db::bench_mreg_resolve_5m: median 471.3466 ns over 15 samples
+
+== head, all ADB-07 benches, 2026-12-18T21:06:49Z
+
+running 6 tests
+test bench_cell_closure ... 5M corpus built in 31.7 s
+euc_asset_db::bench_cell_closure: median 19.4314 ms over 15 samples
+ok
+test bench_cycles_batch_1k_5m ... euc_asset_db::bench_cycles_batch_1k_5m: median 5.9099 ms over 15 samples
+ok
+test bench_cycles_edit_5m ... euc_asset_db::bench_cycles_edit_5m: median 0.0041 ms over 15 samples
+ok
+test bench_mreg_open_5m ... euc_asset_db::bench_mreg_open_5m: median 245.6217 ms over 15 samples
+ok
+test bench_mreg_resolve_5m ... euc_asset_db::bench_mreg_resolve_5m: median 614.5707 ns over 15 samples
+ok
+test bench_reverse_deps ... euc_asset_db::bench_reverse_deps: median 0.0587 ms over 15 samples
+ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 47.51s
+
+peak VmHWM: 3928 MiB; wall: 47.866969084 s; exit 0
+
+== base again (registry.rs from origin/main), 2026-12-18T21:07:50Z
+test bench_mreg_resolve ... euc_asset_db::bench_mreg_resolve: median 116.0761 ns over 15 samples
+euc_asset_db::bench_mreg_open_5m: median 168.9245 ms over 15 samples
+test bench_mreg_resolve_5m ... euc_asset_db::bench_mreg_resolve_5m: median 438.8221 ns over 15 samples
+
+== head again, 2026-12-18T21:08:40Z
+test bench_mreg_resolve ... euc_asset_db::bench_mreg_resolve: median 104.8714 ns over 15 samples
+euc_asset_db::bench_mreg_open_5m: median 211.2938 ms over 15 samples
+test bench_mreg_resolve_5m ... euc_asset_db::bench_mreg_resolve_5m: median 648.1204 ns over 15 samples
+
+
+Follow-up ruling (reviews/adb07-ruling.md): the Eytzinger reader is reverted; the runs above are the stop-rule history. Head below = base.
+
+== after the follow-up ruling: registry.rs reverted to origin/main b737a86d0 (head = base), 2026-12-18T21:16:08Z, 4 cores
+git diff origin/main -- engine/crates/assets/euc_asset_db/src/registry.rs: 0 lines
+euc_asset_db::bench_mreg_resolve: median 114.2118 ns over 15 samples
+euc_asset_db::bench_mreg_resolve: median 115.3479 ns over 15 samples
+running 6 tests
+5M corpus built in 30.1 s
+euc_asset_db::bench_cell_closure: median 17.0164 ms over 15 samples
+.euc_asset_db::bench_cycles_batch_1k_5m: median 5.0686 ms over 15 samples
+.euc_asset_db::bench_cycles_edit_5m: median 0.0034 ms over 15 samples
+.euc_asset_db::bench_mreg_open_5m: median 152.5965 ms over 15 samples
+.euc_asset_db::bench_mreg_resolve_5m: median 382.2755 ns over 15 samples
+.euc_asset_db::bench_reverse_deps: median 0.0576 ms over 15 samples
+.
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 40.55s
+exit 0; scale binary wall (all six benches): 40.819467626 s
+== resolve_5m alone, 2026-12-18T21:16:59Z
+euc_asset_db::bench_mreg_resolve_5m: median 454.3006 ns over 15 samples

@@ -158,6 +158,20 @@
             scope: Game,
             phase: 5,
             spec: "Data formats and schemas",
+            live: true,
+        ),
+        (
+            key: "world.interior_activate_radius_m",
+            name: "Interior activate radius",
+            help: "Interiors become live when this close to a streaming source along the portals, or when every portal on the way is open within the stream radius.",
+            section: "Streaming",
+            kind: Int(min: 2, max: 100),
+            default: 15,
+            unit: "m",
+            scope: Game,
+            phase: 5,
+            spec: "Interiors and portals",
+            live: true,
         ),
         (
             key: "world.activate_slice_entities",
@@ -363,6 +377,10 @@
         (
             then: NoMoreThan("world.load_radius_l2_m", "world.load_radius_l3_m"),
             why: "Each coarser level streams in from further away than the one below it.",
+        ),
+        (
+            then: NoMoreThan("world.interior_activate_radius_m", "world.interior_stream_radius_m"),
+            why: "An interior is staged before it is made live, so it loads from at least as far as it activates.",
         ),
     ],
 )

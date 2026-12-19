@@ -395,7 +395,7 @@ fn ring_meter_fills_clockwise_from_the_top_and_turns_alert_below_its_threshold()
         [0, 0, 0, 255],
         "outside the band"
     );
-    let a11y = ui.accessibility();
+    let a11y = ui.accessibility_tree().nodes;
     assert!(a11y.iter().any(|n| n.value.as_deref() == Some("0.25")));
 
     stamina.set(&mut cx, 0.1);

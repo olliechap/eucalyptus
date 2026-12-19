@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/world-partition.md](../../modules/world/world-partition.md) |
 | Crates | `euc_world`, `euc_world_cook` |
-| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, done); the spatial index and queries (WPART-12, done); data layers and level instances (WPART-10 and WPART-11, done); persistence hooks (WPART-13, done); HLOD proxies as merged meshes and impostor placements, cached per cell (WPART-08, WPART-19 and WPART-20, done) |
+| Level now | interiors and portals (WPART-15, review); the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, done); the spatial index and queries (WPART-12, done); data layers and level instances (WPART-10 and WPART-11, done); persistence hooks (WPART-13, done); HLOD proxies as merged meshes and impostor placements, cached per cell (WPART-08, WPART-19 and WPART-20, done) |
 | Next level | v1 (P4), interiors and in-house index (P5), batched server membership (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -43,12 +43,14 @@ generated world to stream, steer and read (WPART-21, done). Verification's strea
 pass the Target limits; in a release build the partition's update cost about 2.7 ms a tick there,
 which wants a profile before the P4 world. Memory's cell arenas (MEM-06, review) exist; staging a
 cell's data in one is WPART-22. Nav tiles stream as the `nav` payload kind from `euc_nav_world`
-(NAV-07, done). The
+(NAV-07, done). Interiors and portals (WPART-15, review) are in the manifest (version 2), searched per source
+through a `PortalGraph` with door state, and streamed and activated as a diff on their active
+host; their gate, `interior_hop`, is WPART-39. The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.
 
-Settings: 27 keys, 12 live (WPART-14 and later). Each WP makes the keys it reads live.
+Settings: 28 keys, 14 live. Each WP makes the keys it reads live.
 
 ## Work packages
 
@@ -3139,12 +3141,133 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | WPART-11 | todo |
+| P5 | L | WPART-11, WPART-13, WPART-14 | review |
 
-**Scope.** Interior cells keyed by an exterior cell and portal set, portal-graph streaming, at least
-50 seamless doors in the P5 city. Gate: the `interior_hop` bot.
+**Ruling.** Expanded by delegated ruling (Decision Maker, 2026-12-18):
+`reviews/wpart15-ruling.md`, D1 to D10. An interior is keyed to one exterior host cell (the cell
+`GridDesc::assign` gives its bounds) and is not a `CellId`; the manifest goes to version 2 with
+interior and portal tables; the planner searches a `PortalGraph` per source; interiors activate
+as a diff on the active host; the generated city with at least 50 doors and the `interior_hop`
+gate are WPART-39.
 
-**Spec.** Task slicing step 12; What to build item 13; Evolution path v2.
+**Goal.** Interior cells keyed by an exterior host cell and portal set, cooked in the world
+manifest, streamed through the portal graph by the D5 rule, activated as a diff on the active
+host, with door state from gameplay.
+
+**Read first.** `reviews/wpart15-ruling.md`; module spec What to build 13, "Interiors and portals",
+Task slicing 12, Evolution v2, Human review; `stream/layers.rs` (the model for interior slots);
+`activate/persist.rs`; `instance.rs`.
+
+**Change.** `euc_world`: `manifest.rs` (v2), `portal.rs` (new: records, `PortalGraph`, search),
+`stream/interiors.rs` (new), `stream.rs`, `planner.rs`, `activate.rs` (+ `activate/interiors.rs`),
+`partition.rs`, `stats.rs`, `settings.rs`, `lib.rs`; `euc_world_cook`: `manifest.rs`.
+
+**API.** As the ruling gives it: `PortalKind`, `PORTAL_STARTS_OPEN`, `PORTAL_STARTS_SEALED`,
+`InteriorRecord`, `PortalRecord`, `WorldManifest::{interiors, find_interior, interior_payloads,
+interior_dependencies, portals, find_portal}`, `PortalLink`, `PortalGraph::{interior_at, portals,
+portal_openness, portal_of_door, host}`, `InteriorConfig`, `InteriorWant`, `InteriorChange`,
+`CellStreamer::{set_interior_wanted, interior_state, drain_interior_changes, interior_counters}`,
+`CellActivator::{activate_interior, deactivate_interior}` (defaulted),
+`CellPayloadKind::{supports_interiors, on_interior_activate, on_interior_deactivate,
+on_interior_unloaded}` (defaulted), `WorldPartition::{portal_graph, set_portal_openness,
+set_portal_sealed, interior_state}`, the `StreamingStats` interior fields, and
+`ManifestBuilder::{add_interior, add_portal, add_interior_payload, add_interior_dependency}`.
+
+**Built.** Gate: WPART-39's `interior_hop`. WPART-15 is marked done only with WPART-39 at review
+or done (ruling D9). Provisional on: none (WPART-11, WPART-13 and WPART-14 are done).
+
+- *Manifest v2.* `MANIFEST_VERSION` is 2 with a new `MANIFEST_SCHEMA_HASH`. The header is 72 bytes
+  (it gains `interior_count` and `portal_count`, u32 each, and keeps 4 zero bytes at the end). Two
+  tables follow the dependencies: interiors (80 B: id, payload and dependency counts, host,
+  `f64` bounds, payload and dependency starts, stored bytes; ascending by id) and portals (72 B:
+  id, from, to with `u32::MAX` for the exterior, kind, flags, door guid or 0, `f64` centre,
+  `f32` normal and half extents; ascending by id). Interior payloads and dependencies sit after
+  every cell's, grouped by interior in id order. The reader checks every field once (zero
+  padding, exact length, ranges, base content only, the host is the cell `GridDesc::assign`
+  gives the bounds and is in the cell table, the portal's ends exist and differ, unit normal and
+  positive extents) and never panics. A version 1 file is refused by its version, before its
+  shorter header is measured, with "cook the world again".
+- *Cook.* `ManifestBuilder` takes `InteriorDesc { id, bounds }` and `PortalDesc` (an alias of
+  `PortalRecord`) in any order, computes each host and lists it in the cell table, and refuses in
+  `finish`: a duplicate interior or portal id with different values, a portal whose interior is
+  missing or that joins an interior to itself, a portal centre more than 0.5 m outside an
+  interior it joins, a non-unit or non-finite normal or extent, an interior with no portal or not
+  reachable from the exterior, an interior payload in a data layer, bounds that are not finite or
+  that no cell holds, and the reserved id `u32::MAX`. -0.0 is written as +0.0. Interior content
+  never feeds HLOD: the HLOD cook reads the world file's objects, not the manifest.
+- *`PortalGraph`.* Built once from the manifest, in sorted vectors, with exterior portals indexed
+  by the leaf cell under their centre and interiors by host cell. `interior_at` looks at the hosts
+  whose loose bounds hold the point and picks the smallest interior, then the lowest id. Door
+  state (openness 0 to 1, sealed) is held for every portal; `set_portal_openness` refuses an
+  unknown portal or a NaN and clamps; an opening always reads 1. The search is Dijkstra over
+  portals from the source's interior or the exterior, with straight 3D legs inside one space, by
+  `f64::total_cmp` then `PortalId`, never crossing a sealed portal and settling nothing past the
+  keep radius; it uses `BTreeMap`, `BTreeSet` and `BinaryHeap`, no hash container.
+- *Planning (D5).* `StreamingPlanner::plan_interiors` runs before `plan` each tick: an interior
+  reached within `world.interior_stream_radius_m` is wanted `Loaded`, within
+  `world.interior_activate_radius_m`, along open portals within the stream radius, or with a
+  source inside, `Active`; wants are kept to 1.25 times the radius. A loaded want is due when the
+  source at its speed (at least 1 m/s) reaches the activate radius; an active one when first
+  wanted. A pinned region's interiors are wanted active, and `is_region_ready` waits for them.
+  New wants wait while the bytes in flight are at budget, except an occupied or pinned interior.
+  The host of every wanted interior is wanted by `plan` past both budgets, as the cell under a
+  source is.
+- *Streaming.* `CellStreamer` keeps a slot per interior (`stream/interiors.rs`) through the cell
+  states; it reads and activates only while the host is `Active` and wanted, steps after the cells
+  on the same `ActivationBudget`, counts its reads in `in_flight_bytes`, retries a failed read
+  with the cell machine's backoff and fails the interior, never the host, out of retries or when
+  the activator refuses. A host whose interiors are not all `Unloaded` does not start to
+  deactivate. Interior deadlines count in `deadlines_met` and `deadlines_missed`.
+- *Activation.* `Activation::activate_interior` spawns an interior's entities and level instances
+  into a list of its own on the host's `LiveCell` (heap staging, no arena), with the base
+  content's rule for a guid that is already live; `deactivate_interior` reads each entity back
+  into the host's persistence and despawns it, newest first. Interior entities are in
+  `owned_entities`, `live_entities`, `release_entity` and `adopt_entity`'s checks. A kind whose
+  `supports_interiors` is false fails the interior with a `PayloadDecode` that names the kind.
+- *Stats.* `StreamingStats` gains `interiors: [u32; 7]`, `interior_pop_ins_now`,
+  `interior_pop_in_ticks`, `interior_pop_in_events` and `interior_hole_ticks` (D6), and `publish`
+  writes `euc.world.interior_pop_in` and `euc.world.interior_hole` (`WORLD_METRICS` has 14).
+- *Settings.* `world.interior_stream_radius_m` is live, and `world.interior_activate_radius_m` is
+  new (Int 2 to 100, default 15) and live, with a rule that it is no more than the stream radius;
+  `from_settings` refuses one above it.
+
+Deviations from the ruling, each the smallest that works: `CellPayloadKind` also gains
+`on_interior_loaded` (defaulted to an error), since the ruling's hooks had no step that hands a
+kind its bytes; `PartitionSettings` gains `interiors` and `WorldPartition` gains `with_interiors`,
+`interior_config`, `interior_plan_stats` and `interior_pop_ins`; the planner's API adds
+`plan_interiors`, `InteriorPlanStats`, `wanted_interiors`, `interior_due_tick`, `interiors_seen`
+and `interiors_occupied`; an interior is "open" when any path to it within the keep radius is
+open, not only the shortest.
+
+**Tests.** `euc_world_cook` (`tests/interiors.rs`): `interiors_and_portals_round_trip`,
+`one_encoding_for_any_order`, `the_builder_refuses_bad_interiors` (every D3 case),
+`the_reader_refuses_damaged_interior_tables`. `euc_world` unit: `version_1_is_refused_by_version`,
+`interior_at_picks_the_smallest_then_lowest_id`, `door_guids_map_to_portals`,
+`set_portal_openness_clamps_and_refuses_unknown`, `the_search_never_crosses_a_sealed_portal`;
+`tests/fuzz.rs` has a seed with interiors and portals and walks them and the graph.
+`tests/interiors.rs`: every test the ruling names, and `interior_radii_come_from_settings`. The
+manifest golden `GRID_TEST_HASH` and the fuzz seed `fuzz/seeds/world_manifest/empty` are the v2
+bytes.
+
+Still open:
+- WPART-39: the generated city with at least 50 doors and the `interior_hop` gate.
+- Person check: the MWMF v2 interior and portal tables (module "Human review required";
+  delegated to review by the ruling).
+- Carried to VER-20: the `euc.world.activate` span through the full `interior_hop` on the
+  reference machine (WPART-39).
+- Not built here, filed: portal frusta and HLOD inside (WPART-40); interiors from the world file,
+  drawn by `WorldStatics`, and the `world_portals` and `world_set_portal` tools (WPART-41).
+  `SpatialQuery` does not carry `interior_at`, `portals` or `portal_openness` until the partition
+  implements it (D7); audio's AUD-07 reads `PortalGraph`.
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook`; `cargo run -p xtask --
+check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** No `HashMap`/`HashSet` in the search or slots. Data-layer tests unchanged. The version
+bump caught by the schema hash. A failing test for each D3 refusal. Person check (delegated to
+review): the MWMF v2 interior and portal tables.
+
+**Spec.** Task slicing step 12; What to build item 13; Evolution path v2; "Interiors and portals".
 
 ### WPART-16 Scene-aware HLOD: baked material atlases
 
@@ -4299,6 +4422,68 @@ hard-coded reserve fails it; `cargo test -p euc_world` passes.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-13): `reviews/done-sweep/sweep4-ruling.md` row 4: MARK; built in #1057 (`58b090058`), reviewed in `reviews/p4w-pr1057-review.md` (APPROVE WITH CONDITIONS; its conditions met: C1 by the segmented gate below, C2 by the browser net smoke there and `ci-logs/p4w/batchA-web-net-gateway-adeab88.log`, `refused_datagram_size=0`); the pre-merge step "test cell arenas web memory" passes in the base (6 tests, "web-memory-test ok"), and `cargo test -p euc_world` in its test step; the restored hard-coded reserve fails it (`ci-logs/p4w/batchA-gate-b999c0f34.log`); qa-lead's sign-off of the `ci/pre-merge.ron` step is in the review; on the green base ci at #1057's head `adeab886b`, segmented (`reviews/done-sweep/sweep4-ruling.md`, "The base"): `ci-logs/p4w/batchA-affected-adeab88.log` (`xtask ci --affected --base origin/main` with `EUC_REQUIRE_GPU=1`; a change outside the crates, so every crate tested; every step from lockfile through the build plan check passed, the test step with the Khronos validation layer on; Miri skipped as not installed, which `xtask miri` allows when the change touches none of its paths; it stopped at the provenance check, which needs the full history, in a shallow clone), then `ci-logs/p4w/batchA-tail-adeab88.log` (provenance check through wasm tests at the same HEAD, each step's own ok line; browser smoke and browser net smoke in Chrome, 37 wasm tests) and `ci-logs/p4w/batchA-deny-adeab88.log` (cargo deny: advisories, bans, licences and sources ok); main `58b090058`'s tree differs from `adeab886b`'s only by #1058's docs, whose readers the marking's gate ran. Every dependency is `done`.
 
+### WPART-39 The `interior_hop` gate
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | WPART-15, VER-06 | todo |
+
+**Goal.** Filed by `reviews/wpart15-ruling.md` (D9). A streaming case walks a source through at
+least 50 doors of a generated city and fails on any interior pop-in, interior hole, spawn spike or
+leak. It is the gate for WPART-15 and the module's v2 "50 doors".
+
+**Change.** `euc_verify_bots/src/streaming.rs`, `tests/streaming.rs`.
+
+**API.** `StreamWorld` gains `interiors: u32` and `interior_entities: u32` (`#[serde(default)]`,
+0 keeps today's cases byte-identical); `StreamWorld::interior_city()`: 2 km of the current city
+(`half_cells: 8`), 64 buildings with a street door, every second one a back room behind an inner
+door (96 interiors), each room one instance of one cooked level of 600 entities, one in four
+street doors starting open and one in eight an Opening. `StreamRoute::InteriorHop { doors: u32,
+speed_mps: f64, open_within_m: f64 }`: walk the street, open each closed door at `open_within_m`
+(2 m), enter, cross to the back room if any, leave, close the door 2 m past it. `StreamCase`
+gains `interior_radii_m: Option<(f32, f32)>`. `StreamReport` gains `doors_passed`,
+`interior_pop_in_events`, `interior_pop_in_ticks`, `interior_hole_ticks`, `interiors_leaked`;
+`StreamLimits` gains `max_interior_pop_ins_per_10_min`, `max_interior_hole_ticks` (D6 values).
+`pub fn interior_hop() -> StreamCase` (64 doors at 5 m/s), added to `cases()`.
+
+**Tests.** `interior_hop_meets_the_target` (16 doors, debug); the ignored
+`the_full_length_cases_meet_the_target` adds `interior_hop()` and asserts `doors_passed >= 50`, so
+`gate.streaming_full` runs it nightly with no protected file changed;
+`the_gates_fail_when_streaming_is_made_worse` adds a slow disk with radii cut to (3, 2) m,
+failing on interior pop-ins by name; the round-trip and run-twice tests cover the new case.
+
+**Done when.** `cargo test -p euc_verify_bots`; `cargo run -p xtask -- ci`.
+
+**Review.** Limits are D6's spec rows, not a run's numbers. Person check, carried to VER-20 at
+done: the `euc.world.activate` span ≤ 1.0 ms (hard) through the full `interior_hop` on the
+reference machine.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) ("Interiors and portals",
+Testing); `reviews/wpart15-ruling.md`.
+
+### WPART-40 Portal frusta
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | WPART-15, WPART-09 | todo |
+
+**Scope.** Filed by `reviews/wpart15-ruling.md`. A source's view through an open portal activates
+what it sees, and exterior cells beyond the portal frustum drop to HLOD while a source is inside
+(module spec "Interiors and portals"), keeping invariant 2.
+
+**Spec.** "Interiors and portals"; `reviews/wpart15-ruling.md`.
+
+### WPART-41 Interiors cooked from the world file and drawn
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | WPART-15, WPART-35 | todo |
+
+**Scope.** Filed by `reviews/wpart15-ruling.md`. `interiors` and `portals` in `eucalyptus-cook
+world`'s file, per-interior `static_meshes`, `WorldStatics` supporting interiors, and
+`world_portals`/`world_set_portal` tools.
+
+**Spec.** "Interiors and portals"; `reviews/wpart15-ruling.md`.
 ### WPART-42 Textured HLOD proxies
 
 | Milestone | Size | Depends on | Status |
