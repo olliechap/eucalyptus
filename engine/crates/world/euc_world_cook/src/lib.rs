@@ -46,7 +46,7 @@ pub use instances::{
     check_instances, InstanceCheck, InstanceDesc, InstanceError, InstanceListBuilder,
     InstanceOverride, LevelBuilder,
 };
-pub use manifest::{ManifestBuilder, ManifestError};
+pub use manifest::{InteriorDesc, ManifestBuilder, ManifestError, PortalDesc, PORTAL_SLACK_M};
 pub use statics::{
     build_static_meshes, static_meshes_asset_id, StaticMeshBuild, StaticMeshError,
     StaticMeshObject, StaticMeshPayload,

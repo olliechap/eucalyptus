@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 use euc_ddc::{CookCtx, CookStep, StepInputs, StepRunner};
 
+use euc_tilemap::{write_chunked, ChunkOptions, TileMapAsset};
+
 use crate::{dependencies, ImportError, ImportOptions, MapFormat};
 
 /// The step's name in the cache.
@@ -12,7 +14,13 @@ pub const IMPORT_STEP: &str = "euc.tilemap.import";
 /// Bump when the same inputs cook to different bytes.
 pub const IMPORT_STEP_VERSION: u32 = 1;
 
-/// A cooked map: `TileMapAsset` RON, and what the import left out or changed.
+/// The chunked cook's name in the cache (TILE-05): the import, then `write_chunked`.
+pub const CHUNKS_STEP: &str = "euc.tilemap.chunks";
+/// Bump when the same inputs cook to different chunked bytes.
+pub const CHUNKS_STEP_VERSION: u32 = 1;
+
+/// A cooked map: `TileMapAsset` RON (or, from the chunked cook, a `.tilechunks` file), and
+/// what the import left out or changed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CookedMap {
     pub bytes: Vec<u8>,
@@ -27,11 +35,16 @@ pub struct MapCooker<'a> {
 
 struct ImportStep;
 
+/// The import, then the map cut into chunks (TILE-05).
+struct ChunksStep;
+
 /// Inputs other than the map's other files.
 const SOURCE: &str = "source";
 const PATH: &str = "path";
 const LEVEL: &str = "level";
 const OPTIONS: &str = "options";
+/// The chunked cook's [`ChunkOptions`], as RON.
+const CHUNKS: &str = "chunks";
 /// The prefix of each other file's input name; the rest is its content path.
 const FILE: &str = "file:";
 
@@ -45,29 +58,53 @@ impl CookStep for ImportStep {
     }
 
     fn run(&self, ctx: &mut CookCtx<'_>) -> Result<Vec<u8>, String> {
-        let text = |name: &str| -> Result<String, String> {
-            String::from_utf8(ctx.input(name)?.to_vec()).map_err(|_| format!("{name} is not UTF-8"))
-        };
-        let path = text(PATH)?;
-        let level = text(LEVEL)?;
-        let options: ImportOptions =
-            ron::from_str(&text(OPTIONS)?).map_err(|e| format!("import options: {e}"))?;
-        let source = ctx.input(SOURCE)?;
-        let mut files = BTreeMap::new();
-        let names: Vec<&str> = ctx.input_names().filter(|n| n.starts_with(FILE)).collect();
-        for name in names {
-            files.insert(name[FILE.len()..].to_string(), ctx.input(name)?.to_vec());
-        }
-        let imported = match MapFormat::from_path(&path) {
-            Some(MapFormat::Ldtk) => crate::import_ldtk(&path, source, &level, &files, &options),
-            _ => crate::import_tiled(&path, source, &files, &options),
-        }
-        .map_err(|e| e.to_string())?;
-        for warning in imported.warnings {
-            ctx.warn(warning);
-        }
-        Ok(imported.asset.to_ron().into_bytes())
+        Ok(import(ctx)?.to_ron().into_bytes())
     }
+}
+
+impl CookStep for ChunksStep {
+    fn name(&self) -> &'static str {
+        CHUNKS_STEP
+    }
+
+    fn version(&self) -> u32 {
+        CHUNKS_STEP_VERSION
+    }
+
+    fn run(&self, ctx: &mut CookCtx<'_>) -> Result<Vec<u8>, String> {
+        let chunks = String::from_utf8(ctx.input(CHUNKS)?.to_vec())
+            .map_err(|_| format!("{CHUNKS} is not UTF-8"))?;
+        let chunks: ChunkOptions =
+            ron::from_str(&chunks).map_err(|e| format!("chunk options: {e}"))?;
+        let asset = import(ctx)?;
+        write_chunked(&asset, &chunks).map_err(|e| e.to_string())
+    }
+}
+
+/// The import both steps run, its warnings handed to the cache.
+fn import(ctx: &mut CookCtx<'_>) -> Result<TileMapAsset, String> {
+    let text = |name: &str| -> Result<String, String> {
+        String::from_utf8(ctx.input(name)?.to_vec()).map_err(|_| format!("{name} is not UTF-8"))
+    };
+    let path = text(PATH)?;
+    let level = text(LEVEL)?;
+    let options: ImportOptions =
+        ron::from_str(&text(OPTIONS)?).map_err(|e| format!("import options: {e}"))?;
+    let source = ctx.input(SOURCE)?;
+    let mut files = BTreeMap::new();
+    let names: Vec<&str> = ctx.input_names().filter(|n| n.starts_with(FILE)).collect();
+    for name in names {
+        files.insert(name[FILE.len()..].to_string(), ctx.input(name)?.to_vec());
+    }
+    let imported = match MapFormat::from_path(&path) {
+        Some(MapFormat::Ldtk) => crate::import_ldtk(&path, source, &level, &files, &options),
+        _ => crate::import_tiled(&path, source, &files, &options),
+    }
+    .map_err(|e| e.to_string())?;
+    for warning in imported.warnings {
+        ctx.warn(warning);
+    }
+    Ok(imported.asset)
 }
 
 impl<'a> MapCooker<'a> {
@@ -108,6 +145,52 @@ impl<'a> MapCooker<'a> {
         let inputs = Inputs::read(path, level, options, read)?;
         self.runner
             .double_cook(&ImportStep, &inputs.step())
+            .map(|d| d.same())
+            .map_err(|e| ImportError::new(path, e.to_string()))
+    }
+}
+
+impl MapCooker<'_> {
+    /// Cooks the map at `path` as [`cook`](Self::cook) does, then cuts it into chunks with
+    /// `chunks` (TILE-05): the step `euc.tilemap.chunks`, keyed on the import's inputs and the
+    /// chunk options. The bytes are the `.tilechunks` file a game writes beside its content.
+    pub fn cook_chunked(
+        &self,
+        path: &str,
+        level: Option<&str>,
+        options: &ImportOptions,
+        chunks: &ChunkOptions,
+        read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+    ) -> Result<CookedMap, ImportError> {
+        chunks
+            .validate()
+            .map_err(|e| ImportError::new(path, e.to_string()))?;
+        let inputs = Inputs::read(path, level, options, read)?;
+        let chunks = chunks.to_ron();
+        let out = self
+            .runner
+            .run(&ChunksStep, &inputs.step().with(CHUNKS, chunks.as_bytes()))
+            .map_err(|e| ImportError::new(path, e.to_string()))?;
+        Ok(CookedMap {
+            bytes: out.bytes,
+            warnings: out.warnings,
+            cache_hit: out.cache_hit,
+        })
+    }
+
+    /// [`double_cook`](Self::double_cook) for the chunked cook.
+    pub fn double_cook_chunked(
+        &self,
+        path: &str,
+        level: Option<&str>,
+        options: &ImportOptions,
+        chunks: &ChunkOptions,
+        read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+    ) -> Result<bool, ImportError> {
+        let inputs = Inputs::read(path, level, options, read)?;
+        let chunks = chunks.to_ron();
+        self.runner
+            .double_cook(&ChunksStep, &inputs.step().with(CHUNKS, chunks.as_bytes()))
             .map(|d| d.same())
             .map_err(|e| ImportError::new(path, e.to_string()))
     }

@@ -5,6 +5,7 @@ use std::any::Any;
 use std::fmt;
 use std::str::FromStr;
 
+use crate::relation::RelationEntry;
 use crate::{decode_hex, ColumnSnap, Component, EcsError, Entity, ReflectReg, World, WorldSnap};
 
 /// The persistent identity of a placed or saved entity, stable across sessions, saves and source
@@ -159,7 +160,7 @@ impl euc_reflect::FromReflect for EntityGuid {
 pub(crate) const GUID_COLUMN: &str = "EntityGuid";
 
 /// What the world runs as a hooked component arrives on or leaves an entity, for the types whose
-/// bookkeeping it owns (only `EntityGuid` so far). Keyed by `TypeId`; crate-private, so callers
+/// bookkeeping it owns (`EntityGuid`, the hierarchy and relation kinds). Keyed by `TypeId`; crate-private, so callers
 /// never touch what the hooks maintain.
 ///
 /// A replace runs `check`, then `on_remove` of the old value, the store, then `on_insert`. Hooks
@@ -181,6 +182,9 @@ pub(crate) struct ComponentHooks {
     /// [`World::hook_public`] adds, which have no other field set; `insert` and `remove` call
     /// the type's hooks directly.
     pub(crate) despawn: Option<(&'static str, DespawnHook)>,
+    /// A relation kind's entry (ECS-13): set on `Relation<R>`'s and `Related<R>`'s entries,
+    /// which hold the kind's name, policy and functions for the one ordered cascade.
+    pub(crate) relation: Option<RelationEntry>,
 }
 
 /// A public type's despawn hook (ECS-17).
@@ -203,6 +207,7 @@ pub(crate) const GUID_HOOKS: ComponentHooks = ComponentHooks {
     on_remove: Some(guid_on_remove),
     reset: Some(guid_reset),
     despawn: None,
+    relation: None,
 };
 
 fn guid_check(world: &World, entity: Entity, value: &dyn Any) -> Result<HookVerdict, EcsError> {

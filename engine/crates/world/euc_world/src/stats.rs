@@ -70,6 +70,19 @@ pub struct StreamingStats {
     pub prefetch_held_on_pressure: u64,
     /// Released cells let go at Critical before their proxy was on screen.
     pub holds_dropped_on_pressure: u64,
+
+    /// Interiors in each state, indexed as [`state_index`] gives (WPART-15). `Unloaded` counts
+    /// only interiors that are wanted and waiting.
+    pub interiors: [u32; 7],
+    /// Interiors a source sees through open portals within the activate radius, or stands in,
+    /// that are not active, this tick.
+    pub interior_pop_ins_now: u32,
+    /// Interior-ticks of pop-in: `interior_pop_ins_now` summed over every tick.
+    pub interior_pop_in_ticks: u64,
+    /// Times an interior became seen or occupied while not active.
+    pub interior_pop_in_events: u64,
+    /// Interior-ticks a source stood in an interior that was not active.
+    pub interior_hole_ticks: u64,
 }
 
 /// Where `state` is in [`StreamingStats::cells`].
@@ -98,7 +111,7 @@ pub const CELL_STATES: [CellState; 7] = [
 
 /// The metrics [`StreamingStats::publish`] writes. Register them once with the engine's
 /// registry.
-pub const WORLD_METRICS: [MetricDesc; 12] = [
+pub const WORLD_METRICS: [MetricDesc; 14] = [
     MetricDesc::gauge("euc.world.cells_active", "count", "Cells that are active."),
     MetricDesc::gauge(
         "euc.world.cells_resident",
@@ -154,6 +167,16 @@ pub const WORLD_METRICS: [MetricDesc; 12] = [
         "euc.world.origin_shifts",
         "count",
         "Times the local origin moved.",
+    ),
+    MetricDesc::counter(
+        "euc.world.interior_pop_in",
+        "count",
+        "Times an interior a source sees or stands in was not active.",
+    ),
+    MetricDesc::counter(
+        "euc.world.interior_hole",
+        "count",
+        "Interior-ticks a source stood in an interior that was not active.",
     ),
 ];
 
@@ -225,6 +248,16 @@ impl StreamingStats {
             "euc.world.origin_shifts",
             self.origin_shifts,
             previous.origin_shifts,
+        );
+        count(
+            "euc.world.interior_pop_in",
+            self.interior_pop_in_events,
+            previous.interior_pop_in_events,
+        );
+        count(
+            "euc.world.interior_hole",
+            self.interior_hole_ticks,
+            previous.interior_hole_ticks,
         );
     }
 
