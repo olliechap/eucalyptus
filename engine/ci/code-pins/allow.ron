@@ -445,6 +445,7 @@
         (file: "crates/gameplay/euc_gameplay_weapons/src/weapon.rs", item: "HitscanView.cover", class: "pending: SCRIPT-32b", reason: "a hitscan cover test the weapons crate keeps"),
         (file: "crates/gameplay/euc_input/src/agent_surface.rs", item: "InputSurface.sessions", class: "host-only", reason: "the engine tools' session access and tables, provided by engine-mcp's own code"),
         (file: "crates/gameplay/euc_input/src/agent_surface.rs", item: "InputSurface::new", class: "host-only", reason: "the engine tools' session access and tables, provided by engine-mcp's own code"),
+        (file: "crates/gameplay/euc_input/src/access.rs", item: "AccessTuning::from_settings", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/gameplay/euc_input/src/assist.rs", item: "AimAssistRunner.source", class: "pending: SCRIPT-32b", reason: "an aim assist source the runner keeps"),
         (file: "crates/gameplay/euc_input/src/assist.rs", item: "AimAssistRunner::new", class: "pending: SCRIPT-32b", reason: "an aim assist source the runner keeps"),
         (file: "crates/gameplay/euc_input/src/assist.rs", item: "AimAssistSettings::from_settings", class: "call-only", reason: "called during the call; nothing kept"),
