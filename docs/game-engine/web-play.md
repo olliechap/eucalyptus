@@ -76,9 +76,14 @@ workers run CPU-only jobs. Whether it is built next follows VER-33's numbers by 
 A page has no file system. A 2D game's cooked package is small enough to fetch whole before the
 game starts and mount from memory (IO-16). A 3D game's is not: its reads go to an IO backend that
 issues HTTP range requests and completes on later frames (IO-17), with the package laid out for
-that (APIPE-38). The package's signature check runs either way. Not yet met over HTTP: a
+that (APIPE-38). Content integrity over HTTP is met by the page's pin (IO-24, review): a web
+release's page names each package's digest in `<meta name="euc-content-digests">`, and the
+client refuses any other package (an older release served in its place, or another build's
+tables) on every route, before any block is read, with no fallback; every range answer must
+keep the package's length, and a chunk from another build fails its block's leaf and is fetched
+again. The package's signature check runs either way. Not yet met over HTTP: a
 package read in range chunks can be checked block by block against its signature (IO-22,
-done), but `Content` has no trusted key yet, so it mounts unverified. Its fetched chunks are
+done), but `Content` has no trusted key yet, so it mounts unverified (IO-37). Its fetched chunks are
 kept within `io.web_chunk_budget_mb`, least recently used dropped first (IO-21, done), which a
 3D web game whose package is over about 1 GiB needs before it ships.
 
@@ -98,7 +103,8 @@ keeping one cooked sound format for every platform.
 ### Packaging and hosting
 
 `xtask web` builds a game into a folder (BUILD-30); `euc_package` makes the release form of it,
-size-optimised, hashed and precompressed (PKG-24). The folder works on any static host
+size-optimised, hashed and precompressed (PKG-24), its page pinning each package it ships
+(IO-24). The folder works on any static host
 (itch.io, GitHub Pages, a CDN): no server code for single-player.
 
 ### Online (accepted)
