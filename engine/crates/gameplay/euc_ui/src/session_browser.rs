@@ -318,11 +318,12 @@ fn distinct<'a>(values: impl Iterator<Item = &'a String>) -> Vec<String> {
     out
 }
 
-/// The screen's English text by string id. `sessions.row` takes `{name}`, `{mode}`,
-/// `{region}`, `{players}`, `{cap}` and `{ping}`; `sessions.row.unmeasured` all but `{ping}`;
-/// the `.party` forms are the same rows with the player's party in them, which say so in text
-/// as well as by colour (UI-16). `sessions.member` takes `{name}` and `{state}`, and
-/// `sessions.member.leading` the same for the leader, whose label stays whatever the state.
+/// The screen's English text by string id, as MessageFormat 2 messages (UI-11). `sessions.row`
+/// takes `$name`, `$mode`, `$region`, `$players`, `$cap` and `$ping`;
+/// `sessions.row.unmeasured` all but `$ping`; the `.party` forms are the same rows with the
+/// player's party in them, which say so in text as well as by colour (UI-16).
+/// `sessions.member` takes `$name` and `$state`, and `sessions.member.leading` the same for the
+/// leader, whose label stays whatever the state.
 pub const BROWSER_STRINGS: [(&str, &str); 26] = [
     ("sessions.title", "Sessions"),
     ("sessions.filter.mode", "Mode"),
@@ -331,19 +332,19 @@ pub const BROWSER_STRINGS: [(&str, &str); 26] = [
     ("sessions.filter.hide_full", "Hide full"),
     (
         "sessions.row",
-        "{name}  {mode}  {region}  {players}/{cap}  {ping} ms",
+        "{$name}  {$mode}  {$region}  {$players}/{$cap}  {$ping} ms",
     ),
     (
         "sessions.row.unmeasured",
-        "{name}  {mode}  {region}  {players}/{cap}",
+        "{$name}  {$mode}  {$region}  {$players}/{$cap}",
     ),
     (
         "sessions.row.party",
-        "{name}  {mode}  {region}  {players}/{cap}  {ping} ms  Your party",
+        "{$name}  {$mode}  {$region}  {$players}/{$cap}  {$ping} ms  Your party",
     ),
     (
         "sessions.row.unmeasured.party",
-        "{name}  {mode}  {region}  {players}/{cap}  Your party",
+        "{$name}  {$mode}  {$region}  {$players}/{$cap}  Your party",
     ),
     ("sessions.empty", "No sessions to show"),
     ("sessions.loading", "Looking for sessions"),
@@ -357,8 +358,8 @@ pub const BROWSER_STRINGS: [(&str, &str); 26] = [
     ("sessions.error.offline", "The service cannot be reached"),
     ("sessions.party", "Party"),
     ("sessions.party.none", "You are not in a party"),
-    ("sessions.member", "{name}  {state}"),
-    ("sessions.member.leading", "{name}  Leader  {state}"),
+    ("sessions.member", "{$name}  {$state}"),
+    ("sessions.member.leading", "{$name}  Leader  {$state}"),
     ("sessions.member.ready", "Ready"),
     ("sessions.member.not_ready", "Not ready"),
     ("sessions.member.offline", "Offline"),

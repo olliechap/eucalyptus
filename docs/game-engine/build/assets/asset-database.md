@@ -5,7 +5,7 @@
 | Module spec | [assets/asset-database.md](../../modules/assets/asset-database.md) |
 | Crates | `euc_asset_db` (L1); `euc_asset_db_index` is specified, not built |
 | Level now | v1 |
-| Next level | index cache, placeholders and agent surface (M1), runtime registry (P3a), generated content at scale (P4, review) |
+| Next level | v2 at scale (P5): cycle upkeep and 5M graph and registry budgets (ADB-07, review); tokenizer, branch switch, whole-database budgets and registry lookup at 5M (ADB-11 to ADB-14) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -25,6 +25,12 @@
 - ADB-06 (review): cached source hashes (`refresh_source_hashes`), duplicate sources
   (`duplicates`, `content.duplicate`, `asset_duplicates`), engine prop and foliage budget
   classes, and a 5,000-source volume test.
+- ADB-07 (review): `graph.rs` keeps the cook cycles (Hard and Build) up to date as edges change,
+  in batches for an open and a commit, so a save no longer makes a pass over the whole graph;
+  `tests/support/corpus.rs` generates a seeded graph and `.mreg` of any size, and
+  `tests/scale.rs` holds 50,000-asset correctness tests and six 5M-asset benches for `gate.perf`.
+  `bench_mreg_resolve_5m` measured about 440 ns with binary search on the shared container, over
+  the 300 ns hard limit; ADB-14.
 - **Missing:** placeholders by asset id, semantic search, the rest of the agent surface (moves, merges, redirects, closure, licence report, schema). `credits.rs` and
   `eucalyptus-cook provenance credits` write `CREDITS.md` from the database (ADB-04, done).
   Settings: 5 keys, 3 live.
@@ -285,10 +291,136 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | ADB-06 | todo |
+| P5 | L | ADB-06 | review |
 
-**Scope.** Asset-aware tokenizer, incremental strongly connected components, branch-switch fast path,
-Eytzinger `.mreg`, 5M-asset budgets.
+**Ruling.** `reviews/adb07-ruling.md` (Decision Maker, for the project owner and as qa-lead,
+2026-12-18): SPLIT. ADB-07 builds incremental cycle upkeep and the 5M graph and registry budgets.
+The tokenizer, the branch-switch fast path and the whole-database 5M budgets went to ADB-11, ADB-12
+and ADB-13. The follow-up ruling in the same file (the stop rule fired on the registry lookup)
+moved the faster registry lookup to ADB-14.
+
+**Goal.** Saving an asset no longer costs a pass over the whole dependency graph. The cost of cycle
+upkeep, reverse dependencies and cell closures, and of the runtime registry's lookup and open, is
+measured on a seeded 5M-asset graph and registry and gated in `gate.perf`.
+
+**Read first.** Module spec: Dependency graph, Runtime registry (and "Layering registries at
+mount", which stays Open), Data formats (`.mreg`), Performance budgets, Testing, What to build
+items 7, 17 and 21, Evolution path v2. `graph.rs`, `registry.rs`, `validate.rs` (`cycle_members`,
+`HardCycles`), `db.rs` (`open_with`, `rebuild_edges`, `commit`, `check`), `tests/registry.rs`
+(`bench_mreg_resolve`), `euc_verify_harness::bench`, `verify/gates/engine.ron` (`gate.perf`),
+`reviews/adb07-ruling.md`.
+
+**Change.**
+- `graph.rs`: cycle upkeep over Hard and Build edges. The state is `member: BTreeMap<AssetId,
+  AssetId>` (each member maps to its cycle's smallest id) and `cycles: BTreeMap<AssetId,
+  Vec<AssetId>>` (sorted members). `set_edges` compares the old and new cook edges. Outside a batch
+  it applies the change at once; inside a batch it collects the changed nodes and the added edges.
+  One step: R = the members of every stored cycle that holds a changed node; for each added edge
+  u→v, the dependents of u and the dependencies of v are walked in lockstep and their
+  intersection joins R (skipped when u has no cook dependents or v no cook dependencies, unless
+  u = v); Tarjan runs on the subgraph R induces, in id order; every stored cycle with a member in
+  R is dropped and each component found with more than one member or a self-loop is stored. A
+  batch that changes more than `max(FULL_PASS_MIN = 4,096, nodes / 8)` nodes runs a full pass
+  instead, with the same result. The doc comment gives the argument.
+- `db.rs`: `open_with` and `commit` wrap their edge rebuilds in a batch; `open_with` ends with a
+  full pass. `AssetDb::set_edges` (the cook's call) applies each change at once.
+- `validate.rs`: `cycle_members` reads the graph's members (no pass).
+- `tests/support/corpus.rs` (new): the seeded corpus generator (spec item 21), a graph and a
+  `.mreg` with the ruling's mix, planted cycles, `hot_texture` and `bench_cell`. No `.meta` files.
+- `tests/scale.rs` (new): the corpus tests and the benches.
+- No new crate, dependency, layer edge or setting. The `.mreg` file, `REGISTRY_VERSION`, the
+  writer, the reader and `fixture.mreg` do not change.
+
+**API.**
+
+```rust
+impl DependencyGraph {
+    pub fn cook_cycles(&self) -> Vec<Vec<AssetId>>; // equals cycles(EdgeMask::COOK), kept up to date
+    pub fn on_cook_cycle(&self, id: AssetId) -> bool;
+    pub fn begin_batch(&mut self);                  // nests; queries answer for the graph before it
+    pub fn end_batch(&mut self) -> CycleUpkeep;     // applies at the outermost end
+}
+pub struct CycleUpkeep { pub changed: usize, pub examined: usize, pub full_pass: bool }
+```
+
+**Tests.**
+- `graph.rs`: `incremental_cycles_match_a_full_pass` (10,000 seeded edits on 64 nodes, dense with
+  cycles, compared with a full pass after every edit, single and in batches, with the full-pass
+  threshold forced to 1 and to `usize::MAX`), `a_closing_edge_is_found_and_its_removal_clears_it`,
+  `cycles_merge_and_split`, `soft_edges_never_make_a_cook_cycle`, `self_loops_count`.
+- `tests.rs`: `open_and_commit_keep_the_cycle_index` (a planted cycle through declared references
+  gives `deps.hard_cycle` after an open, a read-only open and a reopen from the cache; a commit that
+  breaks the cycle clears it).
+- `tests/registry.rs`: `lookups_match_a_linear_scan` (every n from 0 to 70 and a 100,000-entry
+  registry: every id resolves as a linear scan of the file says, 10,000 random misses find nothing,
+  `entries()` is in file order). The golden and refusal tests are unchanged.
+- `tests/scale.rs`: `the_corpus_is_the_same_from_one_seed` (at 50,000: two builds are equal, the
+  counts match the mix, the planted cycles are exactly `cook_cycles()`) and
+  `incremental_cycles_hold_on_the_corpus` (at 50,000: 1,000 edits in batches of 100 agree with a
+  full pass).
+- Benches (`#[ignore]`d, run by `gate.perf`): `bench_cycles_edit_5m`, `bench_cycles_batch_1k_5m`,
+  `bench_reverse_deps`, `bench_cell_closure`, `bench_mreg_resolve_5m`, `bench_mreg_open_5m`. Each
+  takes `exclusive()`, asserts its fixture's shape before timing it, and shares one `OnceLock`
+  corpus at 5M.
+
+**Done when.**
+- `cargo test -p euc_asset_db -p euc_asset_pipeline -p euc_package`.
+- `cargo test --release -p euc_asset_db --test scale --test registry -- --ignored
+  --test-threads=1 bench_`, with the log in `ci-logs/adb07/`; `bench_mreg_resolve` and
+  `bench_mreg_resolve_5m` on the base and on the head, on one machine in one session.
+- `cargo run -p xtask -- budgets-sync --check`, `check-plan` and `check-settings`.
+- `cargo run -p xtask -- ci`.
+
+**Review.**
+- Cycle results equal a full pass, sorted and independent of batch size; `HardCycle` and
+  `deps.hard_cycle` are never weakened.
+- The `.mreg` bytes and version are unchanged; no budget limit is loosened.
+- The benches take `exclusive()`, and the scale binary's total wall time is in the PR.
+
+**Built (review).**
+- Cycle upkeep in `graph.rs` as under Change: `begin_batch` (nests), `end_batch`, `cook_cycles`,
+  `on_cook_cycle`, `CycleUpkeep` and `FULL_PASS_MIN`. `cycles(mask)` stays the full pass for any
+  mask and is the oracle in the tests. A save no longer makes a pass over the whole graph:
+  `cycle_members` reads the stored cycles, and a commit's edge changes are one batch.
+- `open_with` batches every sidecar's edges and ends with one full pass; a commit batches its
+  edge changes; the cook's `AssetDb::set_edges` applies each change at once.
+- The seeded corpus generator and the six benches, and the six budget rows in the module spec
+  with `verify/baselines/reference/euc_asset_db.json` synced from them (`budgets-sync --write`,
+  approved by the ruling as provisional first guesses). The rows for `bench_reverse_deps` and
+  `bench_cell_closure` now name the 5M-asset graph; their limits are unchanged.
+- The Eytzinger lookup in `registry.rs` was built and measured, then reverted: moved to ADB-14 by
+  reviews/adb07-ruling.md. At 5M it was about 45% slower than binary search (about 645 ns against
+  443 ns) and made the open slower (about 211 to 245 ms against 157 to 169 ms), though 13% faster
+  at 100,000 entries. `registry.rs` is as on `main`; its test is kept as
+  `lookups_match_a_linear_scan`.
+
+**Measured.** `ci-logs/adb07/adb07-benches.log`: the 4-core, 15 GB build container, release,
+`--test-threads=1`, medians of 15 samples, after the revert (head = base):
+
+| Bench | Median | Target / hard limit |
+|---|---|---|
+| `bench_cycles_edit_5m` | 0.0034 ms | 0.5 ms / 2 ms |
+| `bench_cycles_batch_1k_5m` | 5.07 ms | 50 ms / 200 ms |
+| `bench_reverse_deps` | 0.058 ms | 5 ms / 20 ms |
+| `bench_cell_closure` | 17.0 ms (19.4 ms in the earlier run) | 15 ms / 50 ms |
+| `bench_mreg_resolve_5m` | 382 ns and 454 ns (439 and 448 ns on the base earlier) | 100 ns / 300 ns |
+| `bench_mreg_open_5m` | 152.6 ms | 250 ms / 1 s |
+| `bench_mreg_resolve` (100,000) | 114 ns and 115 ns | 100 ns / 300 ns |
+
+- `bench_mreg_resolve_5m` measured about 440 ns with binary search on the shared container, over
+  the 300 ns hard limit; ADB-14. The miss is on the base, not caused here; the follow-up ruling
+  lifts the stop for this row only and keeps the row as approved, so `gate.perf` reports the
+  miss on machines like this one.
+- `bench_cell_closure` measured 17 to 19.4 ms, over its 15 ms target and inside its 50 ms limit;
+  ADB-13 owns bringing it to target through dense node indices.
+- The scale binary with all six benches: 40.8 s wall, of which the 5M corpus build is about
+  30 s; peak resident memory about 4 GB.
+
+Still open:
+- Person check: samples for the six rows on the reference runner (VER-20).
+- Person check: the six rows' numbers are provisional (reviews/adb07-ruling.md).
+- Person check: keep or restate the `bench_mreg_resolve_5m` row on reference samples
+  (reviews/adb07-ruling.md, follow-up).
 
 **Spec.** [Evolution path](../../modules/assets/asset-database.md#evolution-path) v2.
 
@@ -296,7 +428,7 @@ Eytzinger `.mreg`, 5M-asset budgets.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P7 | L | ADB-07 | todo |
+| P7 | L | ADB-07, ADB-12, ADB-13 | todo |
 
 **Scope.** A shared team index service per branch, provenance attestations signed by approvers,
 perceptual-hash duplicate detection.
@@ -375,6 +507,114 @@ left as they are.
 **Spec.** [asset-database.md](../../modules/assets/asset-database.md) (sidecar `.meta` files).
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #3; record `reviews/done-sweep/ADB-10.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
+
+### ADB-11 Asset-aware tokenizer and fuzzy search
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ADB-07 | todo |
+
+**Goal.** Filed by the ADB-07 ruling (`reviews/adb07-ruling.md`). Search finds assets by the words
+their names are made of, and the command palette matches names fuzzily.
+
+**Scope.**
+- Tokenizer rules:
+  - acronym runs split before a capitalised word (`HDRSky` becomes `hdr`, `sky`);
+  - letters and digits split while the joined form is kept (`lod0` gives `lod0`, `lod`, `0`);
+  - sizes and units stay one token (`2048px`, `4k`, `1024x1024`, `10m`);
+  - the file extension is a token of its own.
+- Extracted metadata words go into the index.
+- A trigram index for fuzzy matching in the command palette.
+- A labelled query set over generated names (no game content); `bench_search_text` on a record
+  corpus.
+- `tantivy` only if the expansion decides on it and its licence passes `deny.toml`.
+
+**Spec.** [Search](../../modules/assets/asset-database.md#search); Open-source starting points
+(`tantivy`); [Evolution path](../../modules/assets/asset-database.md#evolution-path) v2.
+
+### ADB-12 Branch-switch fast path
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ADB-07 | todo |
+
+**Goal.** Filed by the ADB-07 ruling (`reviews/adb07-ruling.md`). A branch switch or a storm of
+file changes updates the database from the list of changed paths, without walking the folders.
+
+**Scope.**
+- `AssetDb::refresh_paths(&mut self, changed: &[String]) -> RefreshStats`: re-reads only the
+  listed sidecars and sources (added, changed or removed), applies records, paths, text, the hash
+  index and the edges in one graph batch (ADB-07), and writes both caches once.
+- The caller supplies the list: the studio's VCS feed, a `git diff --name-only`, or the watcher.
+  The engine never runs git.
+- Skipped: the folder walk and its stats, unchanged sidecars, a full cycle pass, and rehashing
+  unchanged sources.
+- `ContentWatch` hands a poll of more than `assetdb.watch_storm_paths` changes (a new setting,
+  default 5,000, live in this WP) to one refresh.
+- ADB-07's corpus is written out as `.meta` files; `bench_incremental_1k` on 100,000 sidecars.
+- A test that a 1,000-path switch in a 100,000-asset folder equals a fresh open (records, edges,
+  cycles, caches).
+- A branch-switch row with the spec's 10 s as its hard limit.
+
+**Spec.** [Sources of truth](../../modules/assets/asset-database.md#sources-of-truth); Testing
+(branch switch); Open-source starting points (`notify`);
+[Evolution path](../../modules/assets/asset-database.md#evolution-path) v2.
+
+### ADB-13 Whole-database budgets at 5M
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | ADB-07, ADB-12 | todo |
+
+**Goal.** Filed by the ADB-07 ruling (`reviews/adb07-ruling.md`). Every budget row of the database
+has a bench at 5M assets, on a record store that does not hold 20M records in memory.
+
+**Scope.**
+- Benches for the rows that have none: `get` warm and cold, `by_path`, structured query, write
+  transaction, rebuild, and index bytes per asset.
+- Decide whether records stay in memory or move to the specified `euc_asset_db_index` store. A
+  new crate and dependency need a licence check against `deny.toml` and a ruling.
+- Dense node indices per session for graph walks.
+- `bench_cell_closure` to its 15 ms target, through dense node indices (ADB-07 measured 17 to
+  19.4 ms).
+- The flagship soak (5M sources, 20M records) as a nightly gate.
+
+**Spec.** [Index layout](../../modules/assets/asset-database.md#index-layout);
+[Threading and memory](../../modules/assets/asset-database.md#threading-and-memory);
+[Performance budgets](../../modules/assets/asset-database.md#performance-budgets); Open-source
+starting points (`redb`); [Evolution path](../../modules/assets/asset-database.md#evolution-path)
+v2.
+
+### ADB-14 Registry lookup at 5M
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ADB-07 | todo |
+
+**Goal.** Filed by the ADB-07 follow-up ruling (`reviews/adb07-ruling.md`). A lookup by id in the
+runtime registry stays within its budget at 5M assets.
+
+**Scope.**
+- Bring `bench_mreg_resolve_5m` under its 300 ns hard limit, with `bench_mreg_resolve` (100k) no
+  more than 5% slower than binary search and `bench_mreg_open_5m` inside 250 ms.
+- Measure every candidate against binary search, base and head, on one machine in one session.
+  Put the log in `ci-logs/`.
+- Candidates:
+  - (a) a cache-line static B-tree over the ids in memory;
+  - (b) a sampled top index over every Bth id, then a search within the block;
+  - (c) Eytzinger with a prefetch. This needs a person's ruling on an `unsafe` exception (for
+    example one audited function in a crate allowed `unsafe`). Without that ruling, (c) is out.
+- The `.mreg` bytes, `REGISTRY_VERSION` and the golden do not change. An in-file layout is the
+  spec's "Human review required: `.mreg` layout", and is a person's call.
+- Memory stays within 28 B per asset plus at most 1 B per asset of index.
+- `entries()` stays in file order.
+- The scratch prototype numbers in the ruling are a starting point, not a result. ADB-07 measured
+  plain Eytzinger at about 645 ns against binary search's 443 ns at 5M
+  (`ci-logs/adb07/adb07-benches.log`).
+
+**Spec.** [Runtime registry](../../modules/assets/asset-database.md#runtime-registry); Data formats
+(`.mreg`); [Performance budgets](../../modules/assets/asset-database.md#performance-budgets);
+[Evolution path](../../modules/assets/asset-database.md#evolution-path) v2.
 
 ## Module rules for implementers
 

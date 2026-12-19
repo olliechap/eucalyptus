@@ -279,7 +279,7 @@ Still open:
 |---|---|---|---|
 | P5 | M | INPUT-11 | todo |
 
-**Scope.** The accessibility page, ray-tracing rows, console presets.
+**Scope.** The accessibility page, ray-tracing rows, console presets, and a per-action hold assist choice for each holdable action (INPUT-11's `ActionMap::set_hold_assist`, kept in the binding profile; `reviews/input11-ruling.md` point 13).
 
 **Spec.** Evolution path v1 (P5).
 

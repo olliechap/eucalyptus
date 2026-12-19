@@ -1,9 +1,10 @@
 //! Reserved address space that commits pages as it grows.
 //!
 //! [`VirtualRange::reserve`] takes address space once and commits none of it. Commits grow from
-//! the start of the range, a page at a time or more, and stay until the range drops, so memory in
-//! a range never moves. A range made for a tag charges its committed bytes to that tag on
-//! [`MemorySystem`], and a commit over the tag's hard budget is refused.
+//! the start of the range, a page at a time or more, so memory in a range never moves.
+//! [`VirtualRange::decommit_to`] gives pages back from the top, never below what is in use; a
+//! page committed again reads zero (MEM-07). A range made for a tag charges its committed bytes
+//! to that tag on [`MemorySystem`], and a commit over the tag's hard budget is refused.
 //!
 //! On Linux a commit is advisory: `mprotect` makes the pages accessible, and under the default
 //! heuristic overcommit the kernel finds the memory when a page is first touched, so a commit
@@ -129,7 +130,47 @@ impl VirtualRange {
         self.used.set(0);
     }
 
+    /// The least a commit that grows by itself grows by ([`with_commit_step`](Self::with_commit_step)).
+    pub(crate) fn commit_step(&self) -> usize {
+        self.step
+    }
+
+    /// Gives back committed pages above max(`bytes`, [`used`](Self::used)), rounded up to a
+    /// page; returns the bytes given back and releases their charge. A whole-block (web) range
+    /// gives back 0. A decommit the OS refuses gives back nothing and keeps the charge (MEM-07).
+    ///
+    /// Pages go only from the top, so the range stays one committed span over one reserved one,
+    /// and a page committed again reads zero.
+    pub fn decommit_to(&mut self, bytes: usize) -> usize {
+        if WHOLE_BLOCKS {
+            return 0;
+        }
+        let have = self.committed.get();
+        let keep = bytes
+            .max(self.used.get())
+            .checked_next_multiple_of(self.page)
+            .map_or(self.reserved, |keep| keep.min(self.reserved));
+        if keep >= have {
+            return 0;
+        }
+        let give = have - keep;
+        // SAFETY: `keep..have` lies inside the reservation (`have <= reserved`), both ends are
+        // page multiples (`have` is, as every commit is, and `keep` was rounded up to a page, or
+        // is the reservation, itself a page multiple), and no allocation the range handed out
+        // reaches it: `keep >= used`, and `&mut self` means no borrow of the range is live.
+        if !unsafe { decommit(self.base.get().as_ptr().add(keep), give) } {
+            return 0;
+        }
+        // The charge goes only once the OS has taken the pages back.
+        self.committed.set(keep);
+        if let Some(tag) = self.tag {
+            MemorySystem::release(tag, give as u64);
+        }
+        give
+    }
+
     /// Bump-allocates `layout` from the range, committing more when it runs past the commit.
+    #[inline]
     pub fn alloc(&self, layout: Layout) -> Result<NonNull<u8>, MemoryError> {
         // With whole blocks, the first commit replaces the placeholder base with the block it
         // takes, which is aligned only to a page. An offset placed against the placeholder would
@@ -153,6 +194,7 @@ impl VirtualRange {
 
     /// Where `layout` goes after what is used: its offset from the base, aligned in memory, and
     /// its end. Refuses past the reservation.
+    #[inline]
     fn place(&self, layout: Layout) -> Result<(usize, usize), MemoryError> {
         let base = self.base.get().as_ptr() as usize;
         let offset = (base + self.used.get())
@@ -296,6 +338,32 @@ unsafe fn commit(ptr: *mut u8, bytes: usize) -> bool {
     unsafe { sys::commit(ptr, bytes) }
 }
 
+/// Decommits a page-aligned span at the top of a range's commit. Tests can make it refuse.
+/// A whole-block range never decommits ([`VirtualRange::decommit_to`] returns first).
+///
+/// # Safety
+///
+/// As [`sys::decommit`].
+#[cfg(not(any(all(target_arch = "wasm32", not(miri)), euc_web_memory)))]
+unsafe fn decommit(ptr: *mut u8, bytes: usize) -> bool {
+    #[cfg(test)]
+    if REFUSE_DECOMMITS.with(|n| n.replace(n.get().saturating_sub(1)) > 0) {
+        return false;
+    }
+    // SAFETY: the caller meets `sys::decommit`'s contract.
+    unsafe { sys::decommit(ptr, bytes) }
+}
+
+/// Whole-block ranges give nothing back; never called (`decommit_to` returns first).
+///
+/// # Safety
+///
+/// None; it touches nothing.
+#[cfg(any(all(target_arch = "wasm32", not(miri)), euc_web_memory))]
+unsafe fn decommit(_ptr: *mut u8, _bytes: usize) -> bool {
+    false
+}
+
 /// Takes a whole-block range's block ([`sys::take`]). Tests can make it refuse, through the
 /// same count as [`commit`].
 ///
@@ -341,6 +409,8 @@ const TEST_STRIDE: usize = 128 << 10;
 thread_local! {
     /// The next this many commits (or block takes) on this thread are refused, as if by the OS.
     static REFUSE_COMMITS: Cell<u32> = const { Cell::new(0) };
+    /// The next this many decommits on this thread are refused, as if by the OS (MEM-07).
+    static REFUSE_DECOMMITS: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Under Miri, which has no `mmap` with `PROT_NONE`, a range is one zeroed heap block and a
@@ -367,6 +437,17 @@ mod sys {
     ///
     /// None here; the signature is the other backends'.
     pub unsafe fn commit(_ptr: *mut u8, _bytes: usize) -> bool {
+        true
+    }
+
+    /// Zeroes the span, so a page committed again reads zero, as it does from the OS (MEM-07).
+    ///
+    /// # Safety
+    ///
+    /// `ptr..ptr + bytes` is inside a block from [`reserve`] and no live reference covers it.
+    pub unsafe fn decommit(ptr: *mut u8, bytes: usize) -> bool {
+        // SAFETY: the caller keeps the span inside our own block, which is writable throughout.
+        unsafe { ptr.write_bytes(0, bytes) };
         true
     }
 
@@ -471,6 +552,35 @@ mod sys {
         unsafe { libc::mprotect(ptr.cast(), bytes, libc::PROT_READ | libc::PROT_WRITE) == 0 }
     }
 
+    /// Gives `bytes` at `ptr` back to the OS and makes them inaccessible again, by mapping fresh
+    /// inaccessible pages over them, as [`reserve`] made them. That frees the pages on Linux and
+    /// macOS alike, where `MADV_DONTNEED` is only advisory on macOS, and a later [`commit`]
+    /// finds them zeroed (MEM-07). The new mapping has the reservation's flags, so the kernel
+    /// can merge it with the reserved span above it.
+    ///
+    /// A refusal (`ENOMEM`, say, past the process's mapping count) returns false; the caller
+    /// then keeps counting the span as committed and gives nothing back.
+    ///
+    /// # Safety
+    ///
+    /// `ptr..ptr + bytes` is page-aligned, inside a mapping from [`reserve`], and holds nothing
+    /// still in use: its contents are lost.
+    pub unsafe fn decommit(ptr: *mut u8, bytes: usize) -> bool {
+        // SAFETY: `MAP_FIXED` replaces exactly `ptr..ptr + bytes`, which the caller keeps inside
+        // our own mapping and holding nothing still in use, so no other memory is touched.
+        let mapped = unsafe {
+            libc::mmap(
+                ptr.cast(),
+                bytes,
+                libc::PROT_NONE,
+                libc::MAP_FIXED | libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | NORESERVE,
+                -1,
+                0,
+            )
+        };
+        mapped == ptr.cast()
+    }
+
     /// # Safety
     ///
     /// `ptr` and `bytes` are exactly a mapping from [`reserve`], not used again.
@@ -485,8 +595,8 @@ mod sys {
     use std::ptr::NonNull;
 
     use windows_sys::Win32::System::Memory::{
-        VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS,
-        PAGE_READWRITE,
+        VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE,
+        PAGE_NOACCESS, PAGE_READWRITE,
     };
     use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
 
@@ -518,6 +628,19 @@ mod sys {
     pub unsafe fn commit(ptr: *mut u8, bytes: usize) -> bool {
         // SAFETY: the caller keeps the range inside our own reservation.
         unsafe { !VirtualAlloc(ptr.cast(), bytes, MEM_COMMIT, PAGE_READWRITE).is_null() }
+    }
+
+    /// Decommits `bytes` at `ptr`: the pages go back to the OS and stay reserved; a later
+    /// [`commit`] finds them zeroed (MEM-07).
+    ///
+    /// # Safety
+    ///
+    /// `ptr..ptr + bytes` is page-aligned, inside a reservation from [`reserve`], and holds
+    /// nothing still in use: its contents are lost.
+    pub unsafe fn decommit(ptr: *mut u8, bytes: usize) -> bool {
+        // SAFETY: the caller keeps the span inside our own reservation and holding nothing
+        // still in use; `MEM_DECOMMIT` keeps the reservation.
+        unsafe { VirtualFree(ptr.cast(), bytes, MEM_DECOMMIT) != 0 }
     }
 
     /// # Safety
@@ -721,6 +844,150 @@ mod tests {
             before + range.page_size() as u64
         );
         REFUSE_COMMITS.with(|n| n.set(0));
+    }
+
+    // MEM-07: decommit. These need virtual-memory commits; the whole-block range's own test is
+    // `a_whole_block_range_decommits_nothing`.
+
+    #[test]
+    #[cfg(not(any(all(target_arch = "wasm32", not(miri)), euc_web_memory)))]
+    fn decommit_gives_pages_back_and_returns_the_charge() {
+        let _budgets = budgets();
+        let tag = MemTag(218);
+        let mut range = VirtualRange::reserve_tagged(1 << 20, tag).unwrap();
+        let page = range.page_size();
+        range.commit_to(512 << 10).unwrap();
+        assert_eq!(MemorySystem::reserved_bytes(tag), 512 << 10);
+        // Rounded up to a page: the page holding byte `page + 1` stays.
+        let given = range.decommit_to(page + 1);
+        assert_eq!(range.committed(), 2 * page);
+        assert_eq!(given, (512 << 10) - 2 * page);
+        assert_eq!(
+            MemorySystem::reserved_bytes(tag),
+            range.committed() as u64,
+            "the charge follows the pages"
+        );
+        // Nothing above the commit to give.
+        assert_eq!(range.decommit_to(4 * page), 0);
+        assert_eq!(range.decommit_to(0), 2 * page);
+        assert_eq!(
+            (range.committed(), MemorySystem::reserved_bytes(tag)),
+            (0, 0)
+        );
+        // The range still works after giving everything back.
+        let ptr = range.alloc(Layout::new::<u64>()).unwrap();
+        // SAFETY: 8 committed bytes aligned for a `u64`, handed out to nobody else.
+        unsafe { ptr.as_ptr().cast::<u64>().write(7) };
+        assert_eq!(MemorySystem::reserved_bytes(tag), range.committed() as u64);
+        drop(range);
+        assert_eq!(MemorySystem::reserved_bytes(tag), 0);
+    }
+
+    #[test]
+    #[cfg(not(any(all(target_arch = "wasm32", not(miri)), euc_web_memory)))]
+    fn decommit_never_goes_below_used() {
+        let mut range = VirtualRange::reserve(1 << 20).unwrap();
+        let page = range.page_size();
+        let used = 3 * page + 5;
+        range.commit_to(8 * page).unwrap();
+        let block = range
+            .alloc(Layout::from_size_align(used, 8).unwrap())
+            .unwrap();
+        // SAFETY: `used` committed bytes, handed out to nobody else.
+        unsafe { block.as_ptr().write_bytes(0x5A, used) };
+        let committed = range.committed();
+        assert!(committed >= 8 * page);
+        assert_eq!(range.decommit_to(0), committed - 4 * page);
+        assert_eq!(range.committed(), 4 * page, "the page under `used` stays");
+        // SAFETY: as above; the bytes below `used` were not given back.
+        unsafe {
+            assert_eq!(block.as_ptr().read(), 0x5A);
+            assert_eq!(block.as_ptr().add(used - 1).read(), 0x5A);
+        }
+        assert_eq!(range.decommit_to(0), 0, "nothing more above `used`");
+    }
+
+    #[test]
+    #[cfg(not(any(all(target_arch = "wasm32", not(miri)), euc_web_memory)))]
+    fn a_decommitted_page_commits_again_zeroed() {
+        let mut range = VirtualRange::reserve(1 << 20).unwrap();
+        let page = range.page_size();
+        range.commit_to(4 * page).unwrap();
+        let base = range.base().as_ptr();
+        // SAFETY: the first four pages are committed, and the range hands none out.
+        unsafe { base.write_bytes(0xEE, 4 * page) };
+        assert_eq!(range.decommit_to(page), 3 * page);
+        range.commit_to(4 * page).unwrap();
+        // SAFETY: the four pages are committed again.
+        unsafe {
+            assert_eq!(base.read(), 0xEE, "the kept page keeps its bytes");
+            for offset in page..4 * page {
+                assert_eq!(base.add(offset).read(), 0, "offset {offset}");
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(not(any(all(target_arch = "wasm32", not(miri)), euc_web_memory)))]
+    fn a_refused_recommit_after_decommit_returns_the_charge() {
+        let _budgets = budgets();
+        let tag = MemTag(219);
+        let mut range = VirtualRange::reserve_tagged(1 << 20, tag).unwrap();
+        range.commit_to(256 << 10).unwrap();
+        range.decommit_to(64 << 10);
+        assert_eq!(MemorySystem::reserved_bytes(tag), 64 << 10);
+        REFUSE_COMMITS.with(|n| n.set(1));
+        let err = range.commit_to(256 << 10).unwrap_err();
+        assert!(matches!(err, MemoryError::OutOfMemory { .. }), "{err}");
+        assert_eq!(range.committed(), 64 << 10);
+        assert_eq!(
+            MemorySystem::reserved_bytes(tag),
+            64 << 10,
+            "the charge is returned"
+        );
+        REFUSE_COMMITS.with(|n| n.set(0));
+        range.commit_to(256 << 10).unwrap();
+        assert_eq!(MemorySystem::reserved_bytes(tag), 256 << 10);
+        drop(range);
+        assert_eq!(MemorySystem::reserved_bytes(tag), 0);
+    }
+
+    #[test]
+    #[cfg(not(any(all(target_arch = "wasm32", not(miri)), euc_web_memory)))]
+    fn a_refused_decommit_gives_nothing_back_and_keeps_the_charge() {
+        let _budgets = budgets();
+        let tag = MemTag(227);
+        let mut range = VirtualRange::reserve_tagged(1 << 20, tag).unwrap();
+        range.commit_to(256 << 10).unwrap();
+        let base = range.base().as_ptr();
+        // SAFETY: the bytes are committed and the range hands none out.
+        unsafe { base.add((256 << 10) - 1).write(9) };
+        REFUSE_DECOMMITS.with(|n| n.set(1));
+        assert_eq!(range.decommit_to(0), 0);
+        assert_eq!(range.committed(), 256 << 10);
+        assert_eq!(MemorySystem::reserved_bytes(tag), 256 << 10);
+        // SAFETY: still committed.
+        assert_eq!(unsafe { base.add((256 << 10) - 1).read() }, 9);
+        assert_eq!(REFUSE_DECOMMITS.with(Cell::get), 0);
+        assert_eq!(range.decommit_to(0), 256 << 10);
+        assert_eq!(MemorySystem::reserved_bytes(tag), 0);
+    }
+
+    #[test]
+    #[cfg(any(all(target_arch = "wasm32", not(miri)), euc_web_memory))]
+    #[cfg_attr(target_family = "wasm", wasm_bindgen_test::wasm_bindgen_test)]
+    fn a_whole_block_range_decommits_nothing() {
+        let _budgets = budgets();
+        let tag = MemTag(228);
+        let mut range = VirtualRange::reserve_tagged(256 << 10, tag).unwrap();
+        assert_eq!(range.decommit_to(0), 0, "nothing committed");
+        range.alloc(Layout::new::<u64>()).unwrap();
+        range.reset();
+        assert_eq!(range.decommit_to(0), 0, "the block is linear memory");
+        assert_eq!(range.committed(), range.reserved());
+        assert_eq!(MemorySystem::reserved_bytes(tag), range.reserved() as u64);
+        drop(range);
+        assert_eq!(MemorySystem::reserved_bytes(tag), 0);
     }
 
     // MEM-20. The `whole_block_` tests run natively, on wasm32 (`xtask wasm-test`) and under

@@ -46,6 +46,10 @@ Test the simulation alone, draw offscreen in tests (`Client::headless`), and use
 `--replay` and `--record` for screenshots (guide page `checking-frames.md`). Show the person a
 screenshot when the change is visual.
 
+If the game has player-facing text, keep it in `strings/<locale>/` tables and run the engine's
+`cargo run -p xtask -- loc-check --strings <game>/strings --rust <game>/src` among the game's
+checks (guide page `ui.md`, "Translate my game's text"); never write UI text as literals.
+
 For each UI screen, a test asserts `euc_ui::a11y_audit(&ui.accessibility_tree())` is empty, so
 icon-only buttons, meters and meaningful images carry a screen-reader name (guide page `ui.md`,
 "Make menus readable by screen readers").
