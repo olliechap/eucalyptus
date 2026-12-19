@@ -2,8 +2,10 @@
 //! over-aligned blocks and budget reports.
 //!
 //! A binary installs [`EucAllocator`] as its `#[global_allocator]`; every allocation it makes is
-//! then charged to the thread's current tag ([`with_tag`]). [`VirtualRange`] reserves address space and
-//! commits it as it grows, under [`FrameArena::virtual_backed`]. Callers allocate through [`Arena`], [`Pool`] and
+//! then charged to the thread's current tag ([`with_tag`]). [`VirtualRange`] reserves address space,
+//! commits it as it grows and gives pages back ([`VirtualRange::decommit_to`]), under
+//! [`Arena::virtual_backed`] and [`FrameArena::virtual_backed`], which trims itself after a spike.
+//! Callers allocate through [`Arena`], [`Pool`] and
 //! [`AlignedBlock`] and record reservations on [`MemorySystem`]. A streamer keeps each world
 //! cell's data in a [`CellArena`] and gives it back in one call when the cell unloads
 //! ([`CellArenas`]). [`LeakTracker`] samples live
@@ -22,7 +24,7 @@ mod profile;
 mod tags;
 mod r#virtual;
 
-pub use arena::{AlignedBlock, Arena, FrameArena, CANARY_BYTES};
+pub use arena::{AlignedBlock, Arena, FrameArena, CANARY_BYTES, TRIM_INTERVAL_FRAMES};
 pub use budget::{
     BudgetReport, MemoryBudget, MemoryPressure, MemorySystem, PressureConfig, PressureLevel,
     PressureScope, SubscriptionId, TagReport, PRESSURE_HYSTERESIS_PCT, REFUSAL_HOLD_FRAMES,
