@@ -88,8 +88,9 @@ pub use entities::{
 };
 pub use grid::{CellAssignment, CellId, CellRange, GridDesc};
 pub use hlod::{
-    hlod_origin, HlodDesc, HlodImpostor, HLOD_DESC_KIND, HLOD_DESC_MAGIC, HLOD_DESC_VERSION,
-    HLOD_MESH_KIND,
+    hlod_origin, is_hlod_atlas_px, HlodAtlas, HlodDesc, HlodImpostor, HLOD_ATLAS_KIND,
+    HLOD_ATLAS_MAGIC, HLOD_ATLAS_MAX_PX, HLOD_ATLAS_MIN_PX, HLOD_ATLAS_VERSION, HLOD_DESC_KIND,
+    HLOD_DESC_MAGIC, HLOD_DESC_VERSION, HLOD_MESH_KIND,
 };
 pub use hlod_runtime::{
     has_content, is_hlod_kind, HlodConfig, HlodCounters, HlodDraw, HlodRuntime,

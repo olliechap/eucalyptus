@@ -394,6 +394,9 @@ pub fn generate(world: &StreamWorld) -> Result<(WorldManifest, ScriptedIo), Stri
                     bounds_max: [size * 0.5, 30.0, size * 0.5],
                     materials: vec![AssetId::NONE],
                     impostors: Vec::new(),
+                    atlas: AssetId::NONE,
+                    atlas_px: 0,
+                    emissive_scale: 0.0,
                 };
                 let bytes = desc.encode().map_err(|err| err.to_string())?;
                 builder.add_payload(cell, record(HLOD_DESC_KIND, desc_asset(cell), bytes.len()));

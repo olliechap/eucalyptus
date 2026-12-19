@@ -9,13 +9,16 @@
 //!   [`hlod_origin`]. Submesh `k` is drawn with material `k` of the descriptor. A proxy made of
 //!   impostors alone has no mesh.
 //! - [`HLOD_DESC_KIND`] (`"hlod_desc"`): this descriptor.
+//! - [`HLOD_ATLAS_KIND`] (`"hlod_atlas"`): the proxy's baked material atlas ([`HlodAtlas`],
+//!   `MHAT`), when the cook baked one (WPART-16). A proxy with an atlas has one submesh, its
+//!   first UV set is the atlas's, and it names no material.
 //!
 //! From the impostor level up (level 2 by default), an object that has an impostor asset is
 //! not merged into the mesh: the descriptor lists where to draw its impostor. The impostor
 //! assets are baked by geometry and are only named here.
 //!
-//! Layout, version 2, little-endian: 72 bytes, then 16 bytes per material, then 56 bytes per
-//! impostor:
+//! Layout, version 3, little-endian: 96 bytes, then 16 bytes per material, then 56 bytes per
+//! impostor. Version 2 had no atlas fields and is refused:
 //!
 //! ```text
 //!  0  magic "MHLD"
@@ -29,7 +32,11 @@
 //! 44  bounds min, 3 x f32, from the cell's HLOD origin
 //! 56  bounds max, 3 x f32
 //! 68  impostor count u32
-//! 72  material asset ids, 16 bytes each, strictly ascending; the zero id is the default material
+//! 72  atlas asset id, 16 bytes; zero when the proxy has no atlas
+//! 88  emissive scale f32: the emission the emissive atlas's 1.0 stands for; 0 without one
+//! 92  atlas side u16, in texels; 0 without an atlas
+//! 94  2 zero bytes
+//! 96  material asset ids, 16 bytes each, strictly ascending; the zero id is the default material
 //!     impostors, 56 bytes each: asset id (16), position 3 x f32 from the cell's HLOD origin,
 //!     rotation 4 x f32 (x, y, z, w), scale 3 x f32; ascending by asset id, then by the
 //!     numbers in that order
@@ -37,6 +44,23 @@
 //!
 //! A descriptor has one valid encoding, and [`HlodDesc::decode`] refuses anything else without
 //! panicking.
+//!
+//! The atlas container (`MHAT`, version 1), little-endian: 28 bytes, then the textures:
+//!
+//! ```text
+//!  0  magic "MHAT"
+//!  4  version u16
+//!  6  side u16, in texels: a power of two from 64 to 4096
+//!  8  flags u16: bit 0, an emissive texture follows
+//! 10  2 zero bytes
+//! 12  albedo, normal, orm and emissive lengths, u32 each; emissive 0 without the flag
+//! 28  the albedo, normal, orm and emissive textures, each a cooked texture (MTEX), in order
+//! ```
+//!
+//! Albedo and emissive are sRGB, normal and orm linear. The normal is `xyz * 0.5 + 0.5` in the
+//! proxy's space, which is world orientation, so a proxy needs no tangents; orm is occlusion,
+//! roughness and metallic, its alpha kept for the night mask (WPART-43). The emissive texture
+//! holds emission over the descriptor's emissive scale. The container is exactly its length.
 
 use euc_asset_db::AssetId;
 use euc_math::{DVec3, WorldPos};
@@ -48,10 +72,18 @@ use crate::{CellId, GridDesc, WorldError};
 pub const HLOD_MESH_KIND: u64 = payload_kind_hash("hlod");
 /// Payload kind of a cell's HLOD descriptor.
 pub const HLOD_DESC_KIND: u64 = payload_kind_hash("hlod_desc");
+/// Payload kind of a cell's baked HLOD material atlas (WPART-16).
+pub const HLOD_ATLAS_KIND: u64 = payload_kind_hash("hlod_atlas");
 pub const HLOD_DESC_MAGIC: [u8; 4] = *b"MHLD";
-pub const HLOD_DESC_VERSION: u16 = 2;
+pub const HLOD_DESC_VERSION: u16 = 3;
+pub const HLOD_ATLAS_MAGIC: [u8; 4] = *b"MHAT";
+pub const HLOD_ATLAS_VERSION: u16 = 1;
+/// The smallest and largest atlas side, in texels.
+pub const HLOD_ATLAS_MIN_PX: u16 = 64;
+pub const HLOD_ATLAS_MAX_PX: u16 = 4096;
 
-const HEADER_LEN: usize = 72;
+const HEADER_LEN: usize = 96;
+const ATLAS_HEADER_LEN: usize = 28;
 const IMPOSTOR_LEN: usize = 56;
 
 /// Where a cell's HLOD proxy positions are measured from: the centre of the cell on the ground
@@ -118,6 +150,20 @@ pub struct HlodDesc {
     pub materials: Vec<AssetId>,
     /// The objects drawn as impostors, in [`HlodImpostor::order`].
     pub impostors: Vec<HlodImpostor>,
+    /// The proxy's baked material atlas: the cell's [`HLOD_ATLAS_KIND`] payload.
+    /// [`AssetId::NONE`] when the proxy has none; with one, the proxy has a mesh and no
+    /// material.
+    pub atlas: AssetId,
+    /// The atlas's side in texels; 0 without an atlas.
+    pub atlas_px: u16,
+    /// The emission the emissive texture's 1.0 stands for; 0 when the atlas has no emissive
+    /// texture.
+    pub emissive_scale: f32,
+}
+
+/// Whether `px` is an atlas side: a power of two from 64 to 4096.
+pub fn is_hlod_atlas_px(px: u16) -> bool {
+    px.is_power_of_two() && (HLOD_ATLAS_MIN_PX..=HLOD_ATLAS_MAX_PX).contains(&px)
 }
 
 impl HlodDesc {
@@ -164,6 +210,24 @@ impl HlodDesc {
         if u32::try_from(self.impostors.len()).is_err() {
             return Err("more than 2^32 impostors".into());
         }
+        if self.atlas == AssetId::NONE {
+            if self.atlas_px != 0 || self.emissive_scale.to_bits() != 0 {
+                return Err("an atlas side or emissive scale without an atlas".into());
+            }
+        } else {
+            if self.mesh == AssetId::NONE {
+                return Err("an atlas without a proxy mesh".into());
+            }
+            if !self.materials.is_empty() {
+                return Err("an atlas proxy names materials".into());
+            }
+            if !is_hlod_atlas_px(self.atlas_px) {
+                return Err("the atlas side is not a power of two from 64 to 4096".into());
+            }
+            if !self.emissive_scale.is_finite() || self.emissive_scale.is_sign_negative() {
+                return Err("the emissive scale is not a finite value of 0 or more".into());
+            }
+        }
         Ok(())
     }
 
@@ -193,6 +257,10 @@ impl HlodDesc {
             out.extend(v.to_le_bytes());
         }
         out.extend((self.impostors.len() as u32).to_le_bytes());
+        out.extend(self.atlas.to_bytes());
+        out.extend(self.emissive_scale.to_le_bytes());
+        out.extend(self.atlas_px.to_le_bytes());
+        out.extend([0u8; 2]);
         for material in &self.materials {
             out.extend(material.to_bytes());
         }
@@ -233,6 +301,9 @@ impl HlodDesc {
         let mut cell = [0u8; 8];
         cell.copy_from_slice(&header[8..16]);
         let cell = u64::from_le_bytes(cell);
+        if header[94..96] != [0, 0] {
+            return Err(fail(cell, "its reserved bytes are not zero"));
+        }
         let impostor_count = u32_at(68) as usize;
         let impostors_at = HEADER_LEN + 16 * material_count;
         // In u64, so no count can overflow.
@@ -274,9 +345,109 @@ impl HlodDesc {
                 .map(|i| id_at(HEADER_LEN + 16 * i))
                 .collect(),
             impostors,
+            atlas: id_at(72),
+            atlas_px: u16::from_le_bytes([header[92], header[93]]),
+            emissive_scale: f32_at(88),
         };
         desc.check().map_err(|reason| desc.bad(reason))?;
         Ok(desc)
+    }
+}
+
+/// A proxy's baked material atlas (`MHAT`): four cooked textures (`MTEX`) of one side, read in
+/// place. The textures are not decoded here; a renderer decodes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HlodAtlas<'a> {
+    /// The side of every texture's top level, in texels.
+    pub px: u16,
+    /// Base colour, sRGB.
+    pub albedo: &'a [u8],
+    /// The surface normal in the proxy's space as `xyz * 0.5 + 0.5`, linear.
+    pub normal: &'a [u8],
+    /// Occlusion, roughness and metallic, linear; alpha is kept for the night mask.
+    pub orm: &'a [u8],
+    /// Emission over the descriptor's emissive scale, sRGB; only where a source emits.
+    pub emissive: Option<&'a [u8]>,
+}
+
+impl<'a> HlodAtlas<'a> {
+    /// Reads an atlas container. Never panics, whatever the bytes.
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, WorldError> {
+        let fail = |reason: &str| WorldError::PayloadDecode {
+            cell: CellId::from_bits(0),
+            kind: "hlod_atlas",
+            reason: reason.to_string(),
+        };
+        let Some(header) = bytes.get(..ATLAS_HEADER_LEN) else {
+            return Err(fail("shorter than its header"));
+        };
+        if header[..4] != HLOD_ATLAS_MAGIC {
+            return Err(fail("not an HLOD atlas"));
+        }
+        let u16_at = |at: usize| u16::from_le_bytes([header[at], header[at + 1]]);
+        let u32_at = |at: usize| {
+            u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
+        };
+        if u16_at(4) != HLOD_ATLAS_VERSION {
+            return Err(fail("written by another version"));
+        }
+        let px = u16_at(6);
+        if !is_hlod_atlas_px(px) {
+            return Err(fail("the side is not a power of two from 64 to 4096"));
+        }
+        let flags = u16_at(8);
+        if flags > 1 || u16_at(10) != 0 {
+            return Err(fail("unknown flags or reserved bytes"));
+        }
+        let emissive = flags & 1 == 1;
+        let lengths = [u32_at(12), u32_at(16), u32_at(20), u32_at(24)];
+        if lengths[..3].contains(&0) || (lengths[3] != 0) != emissive {
+            return Err(fail("a texture's length does not match the flags"));
+        }
+        // In u64, so no length can overflow.
+        let total: u64 = lengths.iter().map(|l| u64::from(*l)).sum();
+        if bytes.len() as u64 != ATLAS_HEADER_LEN as u64 + total {
+            return Err(fail("its length does not match its textures"));
+        }
+        let mut at = ATLAS_HEADER_LEN;
+        let mut blobs: [&'a [u8]; 4] = [&[]; 4];
+        for (blob, len) in blobs.iter_mut().zip(lengths) {
+            *blob = &bytes[at..at + len as usize];
+            at += len as usize;
+        }
+        if blobs
+            .iter()
+            .any(|blob| !blob.is_empty() && !blob.starts_with(b"MTEX"))
+        {
+            return Err(fail("a texture is not a cooked texture"));
+        }
+        Ok(Self {
+            px,
+            albedo: blobs[0],
+            normal: blobs[1],
+            orm: blobs[2],
+            emissive: emissive.then_some(blobs[3]),
+        })
+    }
+
+    /// The container's bytes: what [`Self::parse`] reads back.
+    pub fn encode(&self) -> Vec<u8> {
+        let emissive = self.emissive.unwrap_or(&[]);
+        let blobs = [self.albedo, self.normal, self.orm, emissive];
+        let mut out =
+            Vec::with_capacity(ATLAS_HEADER_LEN + blobs.iter().map(|b| b.len()).sum::<usize>());
+        out.extend(HLOD_ATLAS_MAGIC);
+        out.extend(HLOD_ATLAS_VERSION.to_le_bytes());
+        out.extend(self.px.to_le_bytes());
+        out.extend(u16::from(self.emissive.is_some()).to_le_bytes());
+        out.extend([0u8; 2]);
+        for blob in blobs {
+            out.extend((blob.len() as u32).to_le_bytes());
+        }
+        for blob in blobs {
+            out.extend(blob);
+        }
+        out
     }
 }
 
@@ -296,7 +467,28 @@ mod tests {
             bounds_max: [256.0, 80.5, 190.0],
             materials: vec![AssetId::NONE, AssetId(4), AssetId(9)],
             impostors: vec![impostor(3, 10.0), impostor(3, 20.0), impostor(8, -5.0)],
+            atlas: AssetId::NONE,
+            atlas_px: 0,
+            emissive_scale: 0.0,
         }
+    }
+
+    /// A proxy with a baked atlas: one submesh, no material.
+    fn with_atlas() -> HlodDesc {
+        HlodDesc {
+            materials: Vec::new(),
+            atlas: AssetId(0xA7),
+            atlas_px: 512,
+            emissive_scale: 3.5,
+            ..sample()
+        }
+    }
+
+    /// A stand-in cooked texture: the magic and some bytes.
+    fn mtex(fill: u8, len: usize) -> Vec<u8> {
+        let mut out = b"MTEX".to_vec();
+        out.resize(len, fill);
+        out
     }
 
     fn impostor(asset: u128, x: f32) -> HlodImpostor {
@@ -322,7 +514,7 @@ mod tests {
     fn a_descriptor_reads_back_what_was_written() {
         let desc = sample();
         let bytes = desc.encode().unwrap();
-        assert_eq!(bytes.len(), 72 + 3 * 16 + 3 * 56);
+        assert_eq!(bytes.len(), 96 + 3 * 16 + 3 * 56);
         assert_eq!(&bytes[..4], b"MHLD");
         assert_eq!(HlodDesc::decode(&bytes).unwrap(), desc);
         let none = HlodDesc {
@@ -331,7 +523,7 @@ mod tests {
             ..desc
         };
         let bytes = none.encode().unwrap();
-        assert_eq!(bytes.len(), 72);
+        assert_eq!(bytes.len(), 96);
         assert_eq!(HlodDesc::decode(&bytes).unwrap(), none);
         // A proxy of impostors alone has no mesh, and two objects may share a place.
         let mut only = meshless();
@@ -423,10 +615,14 @@ mod tests {
             patch(44, &1.0e9f32.to_le_bytes()),
             patch(68, &1u32.to_le_bytes()),
             patch(68, &u32::MAX.to_le_bytes()),
-            patch(72 + 16, &[0u8; 16]),
+            // An atlas side or emissive scale with no atlas; the reserved bytes.
+            patch(88, &1.0f32.to_le_bytes()),
+            patch(92, &512u16.to_le_bytes()),
+            patch(94, &[1]),
+            patch(96 + 16, &[0u8; 16]),
             // The second impostor moved before the first; an impostor with no asset.
-            patch(72 + 48 + 56 + 16, &1.0f32.to_le_bytes()),
-            patch(72 + 48, &[0u8; 16]),
+            patch(96 + 48 + 56 + 16, &1.0f32.to_le_bytes()),
+            patch(96 + 48, &[0u8; 16]),
         ] {
             assert!(HlodDesc::decode(&bytes).is_err());
         }
@@ -448,7 +644,7 @@ mod tests {
             // Half the cases keep a valid start, so the checks behind the magic run; a quarter
             // are good bytes with one byte changed.
             if case % 2 == 0 {
-                let keep = (rng.range_u32(4..73) as usize).min(bytes.len());
+                let keep = (rng.range_u32(4..97) as usize).min(bytes.len());
                 bytes[..keep].copy_from_slice(&good[..keep]);
             }
             if case % 4 == 1 {
@@ -464,6 +660,177 @@ mod tests {
     }
 
     #[test]
+    fn a_v3_descriptor_with_an_atlas_reads_back() {
+        let desc = with_atlas();
+        let bytes = desc.encode().unwrap();
+        assert_eq!(&bytes[4..6], &3u16.to_le_bytes());
+        assert_eq!(bytes.len(), 96 + 3 * 56);
+        assert_eq!(&bytes[72..88], &AssetId(0xA7).to_bytes());
+        assert_eq!(&bytes[88..92], &3.5f32.to_le_bytes());
+        assert_eq!(&bytes[92..94], &512u16.to_le_bytes());
+        assert_eq!(HlodDesc::decode(&bytes).unwrap(), desc);
+        // No emissive texture: a scale of 0.
+        let plain = HlodDesc {
+            emissive_scale: 0.0,
+            atlas_px: 64,
+            ..with_atlas()
+        };
+        assert_eq!(HlodDesc::decode(&plain.encode().unwrap()).unwrap(), plain);
+    }
+
+    #[test]
+    fn version_2_descriptors_are_refused() {
+        // A version 2 descriptor as WPART-20 wrote it: the 72-byte header, no atlas fields.
+        let desc = sample();
+        let v3 = desc.encode().unwrap();
+        let mut v2 = v3[..72].to_vec();
+        v2[4..6].copy_from_slice(&2u16.to_le_bytes());
+        v2.extend_from_slice(&v3[96..]);
+        let err = HlodDesc::decode(&v2).unwrap_err();
+        assert!(err.to_string().contains("another version"), "{err}");
+        // The v3 bytes with only the version changed back are refused too.
+        let mut relabelled = v3.clone();
+        relabelled[4..6].copy_from_slice(&2u16.to_le_bytes());
+        assert!(HlodDesc::decode(&relabelled).is_err());
+    }
+
+    #[test]
+    fn an_atlas_descriptor_with_materials_or_no_mesh_is_refused() {
+        let bad = [
+            HlodDesc {
+                materials: vec![AssetId(4)],
+                ..with_atlas()
+            },
+            HlodDesc {
+                mesh: AssetId::NONE,
+                triangle_count: 0,
+                ..with_atlas()
+            },
+            HlodDesc {
+                atlas_px: 0,
+                ..with_atlas()
+            },
+            HlodDesc {
+                atlas_px: 32,
+                ..with_atlas()
+            },
+            HlodDesc {
+                atlas_px: 768,
+                ..with_atlas()
+            },
+            HlodDesc {
+                atlas_px: 8192,
+                ..with_atlas()
+            },
+            HlodDesc {
+                emissive_scale: -1.0,
+                ..with_atlas()
+            },
+            HlodDesc {
+                emissive_scale: f32::INFINITY,
+                ..with_atlas()
+            },
+            HlodDesc {
+                atlas_px: 512,
+                ..sample()
+            },
+            HlodDesc {
+                emissive_scale: 1.0,
+                ..sample()
+            },
+        ];
+        for desc in bad {
+            assert!(desc.encode().is_err(), "{desc:?}");
+        }
+        // The same faults written into good bytes are refused by the reader.
+        let good = with_atlas().encode().unwrap();
+        let patch = |at: usize, with: &[u8]| {
+            let mut bytes = good.clone();
+            bytes[at..at + with.len()].copy_from_slice(with);
+            bytes
+        };
+        for bytes in [
+            patch(16, &[0u8; 16]),
+            patch(88, &(-2.0f32).to_le_bytes()),
+            patch(92, &100u16.to_le_bytes()),
+            patch(92, &0u16.to_le_bytes()),
+        ] {
+            assert!(HlodDesc::decode(&bytes).is_err());
+        }
+        // An atlas proxy that names a material.
+        let mut named = good[..96].to_vec();
+        named[6..8].copy_from_slice(&1u16.to_le_bytes());
+        named.extend_from_slice(&AssetId(4).to_bytes());
+        named.extend_from_slice(&good[96..]);
+        assert!(HlodDesc::decode(&named).is_err());
+    }
+
+    #[test]
+    fn an_atlas_container_reads_back_and_refuses_damage() {
+        let (albedo, normal, orm, emissive) = (mtex(1, 40), mtex(2, 33), mtex(3, 21), mtex(4, 9));
+        let atlas = HlodAtlas {
+            px: 256,
+            albedo: &albedo,
+            normal: &normal,
+            orm: &orm,
+            emissive: Some(&emissive),
+        };
+        let good = atlas.encode();
+        assert_eq!(good.len(), 28 + 40 + 33 + 21 + 9);
+        assert_eq!(&good[..4], b"MHAT");
+        assert_eq!(HlodAtlas::parse(&good).unwrap(), atlas);
+        let plain = HlodAtlas {
+            emissive: None,
+            ..atlas
+        };
+        let plain_bytes = plain.encode();
+        assert_eq!(HlodAtlas::parse(&plain_bytes).unwrap(), plain);
+        for len in 0..good.len() {
+            assert!(HlodAtlas::parse(&good[..len]).is_err(), "{len}");
+        }
+        let mut longer = good.clone();
+        longer.push(0);
+        assert!(HlodAtlas::parse(&longer).is_err());
+        let patch = |at: usize, with: &[u8]| {
+            let mut bytes = good.clone();
+            bytes[at..at + with.len()].copy_from_slice(with);
+            bytes
+        };
+        for bytes in [
+            patch(0, b"MHAX"),
+            patch(4, &2u16.to_le_bytes()),
+            patch(6, &100u16.to_le_bytes()),
+            patch(6, &32u16.to_le_bytes()),
+            patch(8, &0u16.to_le_bytes()),
+            patch(8, &3u16.to_le_bytes()),
+            patch(10, &[1]),
+            patch(12, &0u32.to_le_bytes()),
+            patch(24, &u32::MAX.to_le_bytes()),
+            patch(28, b"XTEX"),
+        ] {
+            assert!(HlodAtlas::parse(&bytes).is_err());
+        }
+        let mut rng = Rng::stream(0x4D48_4154, StreamId(2));
+        for case in 0..20_000 {
+            let len = rng.range_u32(0..200) as usize;
+            let mut bytes: Vec<u8> = (0..len).map(|_| rng.next_u32() as u8).collect();
+            if case % 2 == 0 {
+                let keep = (rng.range_u32(4..29) as usize).min(bytes.len());
+                bytes[..keep].copy_from_slice(&good[..keep]);
+            }
+            if case % 4 == 1 {
+                bytes = good.clone();
+                let at = rng.range_u32(0..good.len() as u32) as usize;
+                bytes[at] ^= 1 << rng.range_u32(0..8);
+            }
+            if let Ok(atlas) = HlodAtlas::parse(&bytes) {
+                // Whatever reads back is an atlas with exactly these bytes.
+                assert_eq!(atlas.encode(), bytes);
+            }
+        }
+    }
+
+    #[test]
     fn the_origin_is_the_cell_centre_on_the_ground() {
         let grid = GridDesc::default();
         let cell = CellId::new(1, 254, 259, 0).unwrap();
@@ -473,5 +840,7 @@ mod tests {
         assert_eq!(origin.0.z, bounds.min.0.z + 128.0);
         assert_eq!(origin.0.y, 0.0);
         assert_ne!(HLOD_MESH_KIND, HLOD_DESC_KIND);
+        assert_ne!(HLOD_ATLAS_KIND, HLOD_DESC_KIND);
+        assert_ne!(HLOD_ATLAS_KIND, HLOD_MESH_KIND);
     }
 }
