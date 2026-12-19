@@ -30,6 +30,8 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# PNG encoding for the colour_vision_study example (POST-33).
+euc_asset_pipeline = { workspace = true, features = ["import"] }
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 # FLIP for the render-scale quality tests.

@@ -1656,7 +1656,14 @@ mask from translucency.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | POST-06 | todo |
+| P5 | M | POST-06 | blocked: decision (vendor SDK licences, a person) |
+
+**Ruling (delegated, Decision Maker, 2026-12-19, `reviews/post20-29-ruling.md`).** Blocked until
+a person decides, per SDK, whether the engine may ship the plugin. Accepting a vendor licence is a
+legal agreement on the owner's behalf, so no agent and no delegated ruling can make this decision.
+Until then no agent downloads, links or wraps either SDK, or adds a `deny.toml` entry or notice
+for one. `deny.toml` does not cover a binary vendor runtime, so XeSS needs this decision even if
+parts of it are MIT.
 
 **Scope.** Split from POST-06. A person decides, per SDK, whether the engine may ship a plugin;
 no agent adds a vendor SDK (module spec "Human review required"; known trap "shipping vendor
@@ -2288,7 +2295,11 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | POST-28 | todo |
+| P5 | S | POST-28 | blocked: needs a person to run a study with protan, deutan and tritan participants |
+
+**Ruling (delegated, Decision Maker, 2026-12-19, `reviews/post20-29-ruling.md`).** Blocked until
+a person runs the study; an agent cannot. The stimuli and a blank record are POST-33, which does
+not unblock this WP.
 
 **Goal.** Filed by delegated review (Decision Maker, 2026-12-08, `reviews/done-sweep/post02-q7-post16-ruling.md` part 1, question 7e).
 Evidence that the correction helps, or does not, before any game calls it tested or its defaults or
@@ -2472,3 +2483,77 @@ validation layer reports an error during the run; the choice goes in the PR.
 **Spec.** [Post and upscaling](../../modules/rendering/post-upscaling.md), capture tools.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-14): `reviews/done-sweep/sweep7-ruling.md` row 5: MARK; built in #1076 (`b1f83e628`, the squash of PR head `47198d2ff`, whose tree `be01d689` equals the squash's), reviewed in `reviews/p4m-pr1076-review.md` (APPROVE; the protected-file sign-off for `euc_rhi`). Its gate, `ci-logs/p4m/post32/gate-47198d2f.log`, is a full `xtask ci` of that tree: plain `ci ok`, parallel on the 1.4.304 layer, 0 VUID and 0 SIGSEGV where main `d446d36a0`'s ci logged 04441 on `post.capture.Final`; `a_copy_only_texture_gets_no_view_and_still_copies` (it fails with a view for every texture) and `every_tool_example_runs_in_a_fresh_session` pass. Main then moved only by #1077 (docs). The review's follow-up is RHI-41 (todo): layer errors into the device's log, and `make_view` refusing a copy-only texture.
+
+### POST-33 Colour-vision study materials
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | POST-28 | review |
+
+**Goal.** Filed by `reviews/post20-29-ruling.md`. A person can run POST-29 without an engineer:
+every stimulus exists, with a blank record.
+
+**Scope.** Generated sRGB PNGs (no game content) of clips 1, 2 and 5 and a HUD-like panel, with
+the filter off and each correction at 0.25, 0.5 and 1, made through `ColorFilter::apply` (POST-28
+holds the GPU to it) or the GPU path; same/different pairs; a trial order from a stated seed. A
+test checks determinism and that strength 0 is the identity. The implementer picks an `euc_post`
+example or colour-filter arguments and a clip scene for `post_capture`.
+
+**Packet.** A "Running POST-29" section: the materials, POST-29's conditions unchanged, and a
+blank table (participant code, never a name; type and how it was found; display; POST-29's
+measures).
+
+**Not in scope.** Recruitment, consent, data protection and classifying participants: the person
+running the study owns them. No agent drafts a verdict or fills in the table. This WP does not
+unblock POST-29.
+
+**Review.** The renderer owner (a delegated review may approve it, since it is tooling).
+
+**Spec.** [Post and upscaling](../../modules/rendering/post-upscaling.md) (accessibility);
+`docs/game-engine/modules/rendering/reviews/post-accessibility.md`.
+
+**Built.** `euc_post::study` draws every stimulus in code from flat shapes in eight named sRGB
+colours (no game content) and puts each pixel through `ColorFilter::apply`, the CPU reference
+POST-28 holds the tonemap pass to: 8-bit sRGB is decoded to linear display RGB, filtered (the
+correction, then `fit_range`) and encoded back. No GPU is needed. The `colour_vision_study`
+example writes the materials:
+
+```text
+cargo run --release -p euc_post --example colour_vision_study [-- --out DIR] [--seed N]
+```
+
+The folder defaults to `engine/target/colour-vision-study` (outside git; 233 files, 1.5 MB) and
+the seed to `STUDY_SEED` = 33. The images are not checked in: they are made on demand, the same
+bytes on every run. The materials: `stimuli/<scene>/<condition>.png` for clip 1 (red, green,
+brown and orange as swatches, health bars, chips and map markers), clip 2 (blue against purple,
+yellow against pink, and each as markers on the other) and a HUD-like panel (bars, pips, status
+squares, a minimap and team chips), each with the filter off and with each correction at 0.25,
+0.5 and 1 (ten conditions); `clip5/<type>.png`, clip 5 as one sheet a correction, clips 1 and 2
+under off, 0.25, 0.5 and 1 from top to bottom; `pairs/<pair>/<condition>.png`, two patches on a
+mid grey for sixteen same/different pairs (eight a person with that vision may confuse, such as
+red-green, green-brown, blue-purple and yellow-pink, and eight of one colour twice);
+`reference/<scene>/<condition>-seen-<type>.png`, for the person running the study and not a
+stimulus, each of a type's conditions through that type's simulation at full severity, as clip 1
+asks; `trials-<type>.csv`, each pair under each of that type's four conditions once (64 trials),
+in a Fisher-Yates order driven by SplitMix64 from the seed and the type, with the answer key; and
+`README.txt`, which states the command, the seed and the layout. No filter shift, default, help
+text or claim changed. The packet has a "Running POST-29" section with the materials, POST-29's
+conditions as written and a blank results table.
+
+**Tests.** In `euc_post::study`: `the_materials_are_deterministic` (two runs give equal files, and
+another seed changes only the trial orders and the readme), `strength_zero_is_the_identity` (each
+correction at strength 0, and the filter off, gives the unfiltered bytes for every scene, and each
+studied strength changes clip 1), `a_trial_order_is_each_trial_once` (every pair under each of a
+type's conditions once, half of them same, shuffled, and a different order for each type) and
+`a_same_pair_stays_the_same_under_every_filter`. The example was run twice; the outputs match
+byte for byte.
+
+Still open:
+- The renderer owner's review (a delegated review may approve it, since it is tooling).
+- The pair images always put the first colour on the left; the trial order does not swap sides.
+  A person running the study who wants sides counterbalanced can ask for it.
+- The bytes are the same from run to run on one machine; `srgb_encode` and `srgb_decode` use
+  `powf`, so another platform's maths library could move a value by one step. The README's seed
+  and command, not the files, are the record.
+- POST-29 stays blocked on a person: no participant has seen these materials, and no agent
+  drafts a verdict or fills in the table.
