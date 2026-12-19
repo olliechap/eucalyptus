@@ -97,6 +97,7 @@ fn frame_reset(name: &str, arena: &mut impl Bump) {
 #[test]
 #[ignore = "a release measurement: run it with --ignored --nocapture"]
 fn bench_frame_alloc() {
+    let _alone = euc_verify_harness::bench::exclusive();
     frame_alloc(
         "virtual FrameArena",
         &mut FrameArena::virtual_backed(RESERVE, MemTag::Kernel).unwrap(),
@@ -110,6 +111,7 @@ fn bench_frame_alloc() {
 #[test]
 #[ignore = "a release measurement: run it with --ignored --nocapture"]
 fn bench_frame_reset() {
+    let _alone = euc_verify_harness::bench::exclusive();
     frame_reset(
         "virtual FrameArena",
         &mut FrameArena::virtual_backed(RESERVE, MemTag::Kernel).unwrap(),
