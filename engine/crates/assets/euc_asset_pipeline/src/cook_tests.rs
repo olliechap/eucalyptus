@@ -2299,7 +2299,7 @@ fn release_build_ids_differ_only_by_the_collider_fingerprint() {
         for field in crate::cook::build_id_fields(level, colliders) {
             build.field(&field);
         }
-        // Every release package carries the block leaves (IO-25).
+        // Every release package carries block leaves (IO-25), and its id names them.
         build.field(b"block leaves");
         for artifact in report.artifacts() {
             build.field(&artifact.hash.0);
