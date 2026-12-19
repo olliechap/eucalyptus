@@ -655,6 +655,10 @@ pub struct Prediction {
     /// draw components afterimages carry (NETC-46).
     pub(crate) lingering: Vec<(&'static str, crate::linger::LingerFn)>,
     pub(crate) linger_carried: Vec<(&'static str, crate::linger::CarryFn)>,
+    /// Prediction systems that run with remote proxies led to the tick (NETC-42).
+    pub(crate) led: Vec<&'static str>,
+    pub(crate) lead: crate::lead::ProxyLead,
+    pub(crate) lead_stops: Option<crate::LeadStops>,
 }
 
 /// How one predicted component of a matched spawn compares (NETC-16).
@@ -1021,9 +1025,61 @@ impl Prediction {
     }
 
     pub(crate) fn run_before(&mut self, world: &mut World, cx: &PredictionContext<'_>) {
-        for (_, system) in &mut self.before_physics {
+        for (name, system) in &mut self.before_physics {
+            let led = self.led.contains(name);
+            if led {
+                self.lead
+                    .forward(world, &mut self.samplers, self.lead_stops, cx.tick, false);
+            }
             system(world, cx);
+            if led {
+                self.lead.back(world, false);
+            }
         }
+    }
+
+    /// Poses the remote proxies at `tick` for the predicted physics step (NETC-42).
+    pub(crate) fn lead_forward(&mut self, world: &mut World, tick: u64) {
+        self.lead
+            .forward(world, &mut self.samplers, self.lead_stops, tick, true);
+    }
+
+    /// Puts the led proxies back.
+    pub(crate) fn lead_back(&mut self, world: &mut World) {
+        self.lead.back(world, true);
+        self.lead.prune(world);
+    }
+
+    /// Opts a prediction system (by the name it was added with) in to led proxies (NETC-42): while
+    /// it runs, the client's remote proxies' bodies are posed at the tick being predicted, as
+    /// they are for the predicted physics step. For the system that moves the client's own
+    /// characters against other ones; never for one that registers hits. Naming a system twice
+    /// does nothing.
+    pub fn lead_proxies_for(&mut self, name: &'static str) -> &mut Self {
+        if !self.led.contains(&name) {
+            self.led.push(name);
+        }
+        self
+    }
+
+    /// Names the client's own characters that a led proxy stops at (NETC-42): a remote proxy
+    /// run on past its newest state stops where it meets one, as the server's characters stop
+    /// at each other, rather than run on into it. For characters moved by queries, which have no
+    /// collider in the physics world. Setting it again replaces it.
+    pub fn lead_stops_at(&mut self, stops: crate::LeadStops) -> &mut Self {
+        self.lead_stops = Some(stops);
+        self
+    }
+
+    /// What leading remote proxies has done (NETC-42).
+    pub fn proxy_lead_stats(&self) -> crate::ProxyLeadStats {
+        self.lead.stats
+    }
+
+    /// The poses the last predicted physics step led remote proxies to: (entity, tick, pose)
+    /// (NETC-42).
+    pub fn last_leads(&self) -> &[(Entity, u64, (euc_math::WorldPos, euc_math::Quat))] {
+        &self.lead.last
     }
 
     pub(crate) fn run_after(&mut self, world: &mut World, cx: &PredictionContext<'_>) {

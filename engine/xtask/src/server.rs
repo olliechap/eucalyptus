@@ -20,7 +20,9 @@ use serde_json::Value;
 
 /// Packages a dedicated server must never link (README §7.1 rule 5: servers carry no window,
 /// GPU, audio device, gamepad or editor UI code).
-pub const FORBIDDEN: &[&str] = &["winit", "wgpu", "cpal", "gilrs", "egui", "sdl3-sys"];
+pub const FORBIDDEN: &[&str] = &[
+    "winit", "wgpu", "cpal", "gilrs", "egui", "sdl3-sys", "arboard",
+];
 
 /// Async runtimes. A game client or dedicated server runs its work on the kernel's job system,
 /// so no `shared`, `server` or `client` crate may link one: a second thread pool would compete
@@ -1562,6 +1564,33 @@ mod tests {
             )
             .add("sdl3-sys", None, json!({"default": []}), &[], &[]);
         assert!(check_metadata(&clean.json()).is_ok());
+    }
+
+    #[test]
+    fn a_shared_crate_with_the_clipboard_is_refused() {
+        // arboard is the desktop clipboard (PLAT-07), under platform's `window` feature: a
+        // shared crate that asks for it would put a display connection into a server.
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_sim",
+                Some("shared"),
+                json!({}),
+                &[("euc_platform", false, false, &["window"])],
+                &[],
+            )
+            .add(
+                "euc_platform",
+                Some("shared"),
+                json!({"default": ["window"], "window": ["dep:arboard"]}),
+                &[("arboard", true, true, &[])],
+                &[],
+            )
+            .add("arboard", None, json!({"default": []}), &[], &[]);
+        assert_eq!(
+            check_metadata(&fixture.json()).unwrap_err(),
+            "euc_sim (shared) links arboard, a forbidden package: euc_sim -> euc_platform -> arboard"
+        );
     }
 
     #[test]

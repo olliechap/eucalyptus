@@ -4181,7 +4181,7 @@ deterministic and bounded by the existing cap.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | APIPE-18 | todo |
+| P5 | M | APIPE-18 | review |
 
 **Scope.** Sheets carry named per-frame rects and points (hit and hurt boxes, attach points,
 muzzle points), which a game reads by name and gives meaning to. `.msheet` gains them in a new
@@ -4190,8 +4190,46 @@ muzzle points), which a game reads by name and gives meaning to. `.msheet` gains
 carry them, bounded as every list is. `ClipIr` playback gains a lookup of a frame's boxes. The
 engine names no box.
 
-**Spec.** The asset-pipeline module spec's sprite sheet paragraphs;
-`reviews/apipe18-manifest-ruling.md` F4 and F8; APIPE-17's Aseprite mapping table.
+**Spec.** The asset-pipeline module spec's sprite sheet paragraphs; `reviews/apipe54-ruling.md`
+(which stands in for `reviews/apipe18-manifest-ruling.md` F4 and F8, not in the repository);
+APIPE-17's Aseprite mapping table.
+
+**Ruling.** `reviews/apipe54-ruling.md` (Decision Maker for Ollie, 2026-12-18) accepted the
+implementer's design with changes: marks strictly ascending by frame and name, every rect edge
+within `MAX_SHEET_ANCHOR`, slice keys checked for frame order, the total counted over played
+frames before any mark is made, and three more tests.
+
+**Built.**
+- `euc_asset_format`: `SheetMark { frame, name, shape }`, `MarkShape::Rect { at, size }` and
+  `MarkShape::Point`, in pixels from the frame's anchor, x right and y down. `frame` is a table
+  index, or a grid cell `(clip * directions + direction) * columns + column`.
+  `SpriteSheetIr::marks`, checked by `check_sheet_marks` (at most `MAX_SHEET_MARKS`, 131,072;
+  strictly ascending by frame and name; frames the sheet has; names 1 to `MAX_SHEET_MARK_NAME`,
+  64, bytes; rects non-empty; every edge within `MAX_SHEET_ANCHOR`). Lookups: `frame_index`,
+  `marks_of`, `mark` and `marks_at` (through `ClipIr::frame_at`). `MSPR` v3 writes the marks
+  after the clips; `decode` bounds the count before it allocates and reads v2 and v1 with none.
+- Aseprite: every slice but `anchor` is a mark on each played frame its keys cover; a key holds
+  until the next, `w` or `h` 0 hides the slice, a key with a pivot is a point. Refused, naming the
+  slice: keys out of frame order or past the frames, a name not 1 to 64 bytes, an edge past the
+  bound, two slices of one name on a frame, more than 131,072 marks (counted before any is made,
+  and before the image is read). Duplicate frames merge only when their marks match.
+  `SPRITE_SHEET_IMPORTER_VERSION` 3: every Aseprite sheet's key moved
+  (`msheet_keys_on_its_own_input` pins the new one); PNG and other keys did not.
+- `.msheet` format 2: `marks: [(frame, name, rect: (x, y, w, h) | point: (x, y))]` in any order,
+  sorted and checked as read; refused in a format 1 file and with both or neither shape. `to_ron`
+  and `from_ir` write format 1 without marks, so existing files are unchanged.
+  `MSHEET_IMPORTER_VERSION` 2. The renderer ignores marks.
+
+**Tests.** `euc_asset_format`: `sheet_records_round_trip_and_hostile_bytes_error` (with marks),
+`a_version_2_record_decodes_with_no_marks`, `marks_are_found_through_a_playing_clip`,
+`a_grid_sheets_marks_are_on_its_cells`, `marks_out_of_order_twice_or_out_of_range_are_refused`,
+`hostile_marks_are_refused_before_allocating`, and a marked record among the fuzz seeds.
+Aseprite: `slices_become_marks_on_the_frames_their_keys_cover`,
+`merged_frames_with_different_marks_stay_apart`, `bad_slices_are_refused_naming_the_slice`,
+`too_many_marks_are_refused_before_any_is_made`. `.msheet`:
+`format_2_marks_are_read_sorted_and_checked`, `a_manifest_without_marks_is_written_as_format_1`,
+`marks_import_to_the_ir_and_back`, `a_grid_marks_its_cells_checked_against_the_image`. The cook:
+`msheet_and_aseprite_cook_the_same_record` now with slices.
 
 ### APIPE-50b The ETC2 web package on the GPU, the page's choice and measurements
 
