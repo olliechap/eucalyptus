@@ -17,7 +17,7 @@ pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.
 pub const DEFAULT_PORT: u16 = 8000;
 
 /// The browser target every web build uses.
-const TARGET: &str = "wasm32-unknown-unknown";
+pub(crate) const TARGET: &str = "wasm32-unknown-unknown";
 
 /// What `xtask web` was asked.
 #[derive(Debug, Default, PartialEq, Eq)]
