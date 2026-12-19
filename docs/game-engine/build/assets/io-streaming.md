@@ -1607,10 +1607,21 @@ Follow-ups filed: IO-37, PKG-33, PKG-34.
   `a_web_release_is_the_same_bytes_twice` passes. `xtask`
   `a_game_pages_package_pins_are_checked`, `the_dev_page_pins_its_packages_when_they_have_leaves`,
   `a_wrong_pin_must_stop_the_page_and_say_so`.
-- Mutants, each failing a test: the pin check dropped from `from_ranged` (the rollback test);
-  the digest without the header (`build_id` and reserved bytes in the sweep) or without the
-  tables (the path table in the sweep); a package without leaves accepted (the refusal tests);
-  `content_pin` giving `None` with the meta present (`a_page_that_pins_...`).
+- Mutants, each run and failing a test: the pin check dropped from `from_ranged` (the rollback
+  test and the no-leaves test over HTTP); the header left out of the hash (the sweep); the
+  tables, or the tables, leaves and paths, left out (the sweep); `digest` accepting a package
+  without leaves (a package signed before IO-22, whose signed prefix is taken, in
+  `a_package_without_leaves_cannot_be_pinned`). `content_pin` giving `None` with the meta
+  present fails `a_page_that_pins_must_pin_the_package_it_loads` by construction.
+- Smoke: `xtask web --smoke` (Chromium 1243, SwiftShader) passed: the dev page pinned and
+  played on WebGPU and WebGL2, the ranged package pinned three ways, and a wrong pin stopped
+  the page with the `WrongPackage` text fetched whole and over HTTP; the screenshot matched
+  the golden. `xtask web --smoke --package`: the release page pinned and played on WebGPU, and
+  its digest is the dev page's; the run then stops at `check_precompressed` ("content.<hash>.mpak
+  has a precompressed file beside it but came over the wire as 4096 of 4096 bytes": the
+  client's first `Range` request for the header), which fails the same way on main at
+  `ff383f20d`, so the release's GL run and negative cases did not run there. `--smoke
+  --no-browser`, dev and `--package`, passed with the pins checked.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), threat model and Data formats.
 

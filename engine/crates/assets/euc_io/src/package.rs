@@ -3099,6 +3099,15 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("cannot be pinned"), "{err}");
+        // Signed before IO-22, without leaves: its signed prefix is taken, but it still has no
+        // digest.
+        let mut old = pack(sample());
+        old[6] |= FLAG_SIGNED as u8;
+        old[94..158].fill(0x5a);
+        let old = PackageReader::from_bytes("old.mpak", old, VerifyMode::Never).unwrap();
+        assert!(old.signed_prefix().is_some());
+        let err = old.digest().unwrap_err().to_string();
+        assert!(err.contains("old.mpak has no block hash table"), "{err}");
         // Its leaves flag cleared, a package with leaves is refused the same way.
         let mut cleared = pack_pinned();
         cleared[6] &= !(FLAG_BLOCK_LEAVES as u8);
