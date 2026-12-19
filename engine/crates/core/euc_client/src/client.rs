@@ -424,6 +424,13 @@ impl OpenWindow {
 /// settings, input and sound. [`crate::run`] opens it and hands it to the game each frame.
 pub struct Client {
     program: String,
+    /// The UI's clipboard kept in step with the system's (PLAT-07).
+    clipboard: crate::system_clipboard::ClipboardSync,
+    /// The machine's power and thermal state, read each frame at most every
+    /// `plat.power_poll_s` (PLAT-07).
+    power: euc_platform::PowerMonitor,
+    /// What changed in this frame's power poll.
+    power_events: Vec<euc_platform::PowerEvent>,
     window: Option<WindowParts>,
     /// The size an offscreen client with no window draws at.
     headless_size: (u32, u32),
@@ -885,7 +892,15 @@ impl Client {
         low_latency.set_enabled(RhiSettings::from_lookup(&|k| settings.value(k)).low_latency_on());
         let mut latency = LatencyLog::new();
         latency.set_pacing_hook(Some(low_latency.clone()));
+        let power_poll_s = euc_platform::power_poll_s(desc.settings.game_values.values());
         Ok(Self {
+            clipboard: crate::system_clipboard::ClipboardSync::new(&program, desc.offscreen),
+            power: if desc.offscreen {
+                euc_platform::PowerMonitor::headless()
+            } else {
+                euc_platform::PowerMonitor::new(power_poll_s)
+            },
+            power_events: Vec::new(),
             program,
             jobs,
             window,
@@ -1050,6 +1065,11 @@ impl Client {
         // The game reads this frame's input from here on.
         let now = now_ns();
         self.latency.mark(LatencyPoint::InputSample, now);
+        self.power_events.clear();
+        self.power.poll(now, &mut self.power_events);
+        for event in &self.power_events {
+            report!("{}: {}", self.program, power_line(event));
+        }
         // While a hidden page is paused the clock holds (PLAT-38).
         let mut dt = self
             .page_pause
@@ -1206,7 +1226,9 @@ impl Client {
         // A screen reader's requests are frame input, as a key or click is (UI-12).
         self.screen_reader.take_requests(&mut self.a11y_requests);
         input.a11y.append(&mut self.a11y_requests);
+        self.clipboard.before(ui, &input);
         let out = ui.update(cx, &input);
+        self.clipboard.after(ui);
         if self.screen_reader.take_full_request() {
             self.a11y.reset();
         }
@@ -1225,6 +1247,21 @@ impl Client {
         if let Some(parts) = &self.window {
             self.screen_reader.window_event(&parts.window, event);
         }
+    }
+
+    /// The machine's power and thermal state (PLAT-07). Inject a state through
+    /// [`Client::power_mut`] to try a game's reaction to `ThermalState::Serious`, say.
+    pub fn power(&self) -> &euc_platform::PowerMonitor {
+        &self.power
+    }
+
+    pub fn power_mut(&mut self) -> &mut euc_platform::PowerMonitor {
+        &mut self.power
+    }
+
+    /// What changed in the power or thermal state at this frame's start: empty on most frames.
+    pub fn power_events(&self) -> &[euc_platform::PowerEvent] {
+        &self.power_events
     }
 
     /// Marks `point` now, for a game that steps its own simulation: the client marks the input
@@ -2516,6 +2553,26 @@ pub(crate) fn page_actions(pause: &mut PagePause, event: PageEvent) -> PageActio
         mute: Some(hidden),
         pause_audio: pause.pauses().then_some(hidden),
         restart_clock: !hidden,
+    }
+}
+
+/// A power or thermal change as the client logs it.
+fn power_line(event: &euc_platform::PowerEvent) -> String {
+    match event {
+        euc_platform::PowerEvent::Power(state) => {
+            let source = if state.on_battery {
+                "on battery"
+            } else {
+                "on mains power"
+            };
+            let level = state
+                .battery_pct
+                .map(|pct| format!(", battery {pct}%"))
+                .unwrap_or_default();
+            let saver = if state.saver { ", power saver on" } else { "" };
+            format!("power: {source}{level}{saver}")
+        }
+        euc_platform::PowerEvent::Thermal(state) => format!("thermal state: {state:?}"),
     }
 }
 

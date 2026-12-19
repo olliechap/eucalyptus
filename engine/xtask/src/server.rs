@@ -28,6 +28,7 @@ pub const FORBIDDEN: &[&str] = &[
     "gilrs",
     "egui",
     "sdl3-sys",
+    "arboard",
     "accesskit",
 ];
 
@@ -1618,6 +1619,33 @@ mod tests {
             )
             .add("sdl3-sys", None, json!({"default": []}), &[], &[]);
         assert!(check_metadata(&clean.json()).is_ok());
+    }
+
+    #[test]
+    fn a_shared_crate_with_the_clipboard_is_refused() {
+        // arboard is the desktop clipboard (PLAT-07), under platform's `window` feature: a
+        // shared crate that asks for it would put a display connection into a server.
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_sim",
+                Some("shared"),
+                json!({}),
+                &[("euc_platform", false, false, &["window"])],
+                &[],
+            )
+            .add(
+                "euc_platform",
+                Some("shared"),
+                json!({"default": ["window"], "window": ["dep:arboard"]}),
+                &[("arboard", true, true, &[])],
+                &[],
+            )
+            .add("arboard", None, json!({"default": []}), &[], &[]);
+        assert_eq!(
+            check_metadata(&fixture.json()).unwrap_err(),
+            "euc_sim (shared) links arboard, a forbidden package: euc_sim -> euc_platform -> arboard"
+        );
     }
 
     #[test]

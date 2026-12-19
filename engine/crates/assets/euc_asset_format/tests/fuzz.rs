@@ -4,8 +4,8 @@
 
 use euc_asset_format::wire::{Reader, Writer};
 use euc_asset_format::{
-    ClipEvent, ClipIr, ClipMode, CookedTexture, FormatError, SheetFrame, SheetLayout,
-    SpriteSheetIr, TextureFormat, TextureUsage,
+    ClipEvent, ClipIr, ClipMode, CookedTexture, FormatError, MarkShape, SheetFrame, SheetLayout,
+    SheetMark, SpriteSheetIr, TextureFormat, TextureUsage,
 };
 use euc_memory::CountingAllocator;
 use euc_verify_harness::fuzz::{round_trip, AllocProbe, Fuzzer, Target};
@@ -91,6 +91,7 @@ fn grid() -> SpriteSheetIr {
             anchor: [-1, 2],
         },
         clips: vec![idle()],
+        marks: Vec::new(),
     }
 }
 
@@ -139,6 +140,25 @@ fn sheets() -> Vec<Vec<u8>> {
     vec![
         grid().encode(),
         table().encode(),
+        SpriteSheetIr {
+            marks: vec![
+                SheetMark {
+                    frame: 0,
+                    name: "hurt".into(),
+                    shape: MarkShape::Rect {
+                        at: [-1, -2],
+                        size: [2, 2],
+                    },
+                },
+                SheetMark {
+                    frame: 1,
+                    name: "muzzle".into(),
+                    shape: MarkShape::Point([3, -1]),
+                },
+            ],
+            ..table()
+        }
+        .encode(),
         walk.encode(),
         version_1(),
     ]

@@ -19,6 +19,7 @@
 
 // The accessibility tree and the screen-reader bridge (UI-12).
 pub mod a11y;
+mod clipboard;
 mod crash;
 mod display;
 mod entropy;
@@ -40,6 +41,7 @@ mod net;
 )]
 mod pad_map;
 pub mod page;
+mod power;
 // SDL3 on the pad thread (PLAT-10): Linux and Windows. Without the `gamepads` feature, and on
 // macOS (PLAT-13), it never starts, so servers link no SDL.
 #[cfg(all(feature = "gamepads", any(target_os = "linux", windows)))]
@@ -77,6 +79,7 @@ use std::path::Path;
 
 use time::Instant;
 
+pub use clipboard::Clipboard;
 #[cfg(unix)]
 pub use crash::CONCURRENT_CRASH_WAIT_MS;
 pub use crash::{
@@ -104,6 +107,10 @@ pub use keys::KeyCode;
 pub use net::reuse_port_balances;
 #[cfg(not(target_arch = "wasm32"))]
 pub use net::{open_udp, DatagramBuf, PlatformUdp, UdpOptions};
+pub use power::{
+    decode_power_status, power_poll_s, PowerEvent, PowerMonitor, PowerState, ThermalState,
+    POWER_POLL_S_DEFAULT, POWER_POLL_S_RANGE,
+};
 pub use raw_mouse::{
     decode_raw_mouse, event_ring, EventConsumer, EventProducer, MouseBackend, RawMouseThread,
     RawOpener, RawSink, RawSource, BACKLOG_LIMIT,
@@ -350,6 +357,8 @@ pub enum PlatformError {
     Gamepad(String),
     #[error("io error on {path}: {message}")]
     Io { path: String, message: String },
+    #[error("clipboard: {0}")]
+    Clipboard(String),
 }
 
 impl PlatformError {

@@ -285,6 +285,10 @@ windows-sys = "0.61"
 # on itself and carries the advisory in its own deny.toml.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 wgpu = "31"
+# The desktop clipboard (PLAT-07, reviews/plat07-ruling.md), text only: no image support and no
+# wayland-data-control (Wayland goes through XWayland's bridge). MIT OR Apache-2.0. Only through
+# euc_platform's `window` feature.
+arboard = { version = "3.7", default-features = false }
 # The native Vulkan backend's bindings (RHI-10a), loading the Vulkan library at run time; the same
 # minor line wgpu 31 builds on, so the lock gains no crate.
 ash = "0.38"
