@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_post::color::{bake_lut, grade_color, lut_encode, srgb_decode, srgb_encode};
 use euc_post::exposure::{ev100_from_luminance, exposure_from_ev100};
+use euc_post::fsr::FSR_MIN_SCALE;
 use euc_post::{
     cas_sharpen, cas_sharpen_hdr, taa_history_bytes, taa_history_format, AccessSettings,
     ColorGrade, ColorVision, CubeLut, DofQuality, ExposureMode, HdrOutput, LutSpace, OutputMode,
@@ -1841,6 +1842,148 @@ fn taau_does_not_trail_a_moving_thin_wire() {
         assert!(taau.flip < bilinear.flip, "{scale}: {taau:?} {bilinear:?}");
     }
 }
+
+// POST-34: TAAU at 33%, and TAAU, FSR 1 and the bilinear fallback scored on the same scenes, so
+// POST-19's trigger and POST-10's evaluation have a standing measure. The bounds are lavapipe
+// measurements (in the comments) plus about 30%; a person confirms them on a real GPU (VER-23).
+
+/// One scene at one scale, every upscaler against the same supersampled reference.
+#[derive(Clone, Copy, Debug)]
+struct Compared {
+    taau: Scores,
+    /// FSR 1 (TAA at the render size, then EASU and RCAS), asked for the same scale.
+    fsr: Scores,
+    /// At FSR's 50% floor only: FSR asked for 33%, below the floor.
+    fsr_asked_33: Option<Scores>,
+    bilinear: Scores,
+}
+
+/// Renders `scene`'s supersampled reference once and scores TAAU, `fsr` and bilinear against it
+/// at `scale` after `frames` frames.
+fn compare_upscalers(scene: Scene, scale: f32, frames: u32) -> Option<Compared> {
+    let ev = scene_exposure(scene)?;
+    let goldens = run(scene, manual(ev), OUT * SUPERSAMPLE, frames, false)?;
+    let scores = |taa: bool, upscaler: &str, scale: f32| -> Option<Scores> {
+        let mut stack = manual(ev);
+        stack.taa.enabled = taa;
+        stack.upscale.scale = scale;
+        let name = SettingValue::Text(upscaler.into());
+        assert!(stack.apply_setting("r.post.upscaler", &name));
+        Some(score(&run(scene, stack, OUT, frames, true)?, &goldens))
+    };
+    let compared = Compared {
+        taau: scores(true, "taau", scale)?,
+        fsr: scores(true, "fsr", scale)?,
+        fsr_asked_33: if scale == FSR_MIN_SCALE {
+            Some(scores(true, "fsr", 0.33)?)
+        } else {
+            None
+        },
+        bilinear: scores(false, "taau", scale)?,
+    };
+    eprintln!("{scene:?} at {scale}: {compared:?}");
+    Some(compared)
+}
+
+/// The comparison as a table, one row a scene and scale: mean FLIP, then the ghost share.
+fn print_table(rows: &[(Scene, f32, Compared)]) {
+    eprintln!("| Scene | Scale | TAAU | FSR 1 | Bilinear |");
+    eprintln!("|---|---|---|---|---|");
+    for (scene, scale, c) in rows {
+        let cell = |s: &Scores| format!("{:.4}, ghost {:.2}%", s.flip, s.ghost * 100.0);
+        let fsr = if *scale < FSR_MIN_SCALE {
+            format!("{} (held at 50%)", cell(&c.fsr))
+        } else {
+            cell(&c.fsr)
+        };
+        eprintln!(
+            "| {scene:?} | {:.0}% | {} | {fsr} | {} |",
+            scale * 100.0,
+            cell(&c.taau),
+            cell(&c.bilinear)
+        );
+    }
+}
+
+#[test]
+fn taau_quality_at_33_percent() {
+    // Warm up for twice the 32 phases (the most there are: four times the base).
+    let mut rows = Vec::new();
+    for scene in [Scene::ThinWires, Scene::Pan, Scene::MovingWire] {
+        let Some(c) = compare_upscalers(scene, 0.33, 64) else {
+            return;
+        };
+        rows.push((scene, 0.33, c));
+    }
+    print_table(&rows);
+    let [(_, _, wires), (_, _, pan), (_, _, moving)] = rows[..] else {
+        unreachable!("three scenes")
+    };
+    assert!(wires.taau.flip <= TAAU_33_WIRES_FLIP, "{wires:?}");
+    assert!(wires.taau.flip <= 0.8 * wires.bilinear.flip, "{wires:?}"); // 0.50x
+    assert!(pan.taau.flip <= TAAU_33_PAN_FLIP, "{pan:?}");
+    assert!(pan.taau.flip <= 0.8 * pan.bilinear.flip, "{pan:?}"); // 0.54x
+                                                                  // The spec's ghosting bound; measured 0.74%.
+    assert!(moving.taau.ghost <= 0.01, "{moving:?}");
+    // Not better than bilinear here (0.0087 against 0.0085): a moving feature thinner than a
+    // render pixel fades in TAAU, the known thin-feature limit, and at 33% the wire is a sixth
+    // of a render pixel wide.
+    assert!(moving.taau.flip <= 1.1 * moving.bilinear.flip, "{moving:?}");
+}
+
+#[test]
+fn upscalers_compared_on_the_quality_scenes() {
+    let mut rows = Vec::new();
+    // Twice each scale's jitter phases (18 and 32).
+    for (scale, frames) in [(0.67, 36), (0.5, 64)] {
+        for scene in [Scene::ThinWires, Scene::Pan, Scene::MovingWire] {
+            let Some(c) = compare_upscalers(scene, scale, frames) else {
+                return;
+            };
+            rows.push((scene, scale, c));
+        }
+    }
+    print_table(&rows);
+    for (scene, scale, c) in &rows {
+        let (fsr, bilinear) = (c.fsr, c.bilinear);
+        match scene {
+            Scene::ThinWires | Scene::Pan => {
+                let bound = match (scene, *scale == 0.67) {
+                    (Scene::ThinWires, true) => FSR_67_WIRES_FLIP,
+                    (Scene::ThinWires, false) => FSR_50_WIRES_FLIP,
+                    (_, true) => FSR_67_PAN_FLIP,
+                    (_, false) => FSR_50_PAN_FLIP,
+                };
+                assert!(fsr.flip <= bound, "{scene:?} at {scale}: {c:?}");
+                assert!(
+                    fsr.flip <= 0.8 * bilinear.flip,
+                    "{scene:?} at {scale}: {c:?}"
+                );
+            }
+            // The spec's ghosting bound; measured 0.73% at 67% and 0.27% at 50%. Its FLIP is
+            // not bounded against bilinear: at 50% FSR 1 scores worse than bilinear on the
+            // moving wire (0.0129 against 0.0084), recorded in POST-34 for a person to weigh.
+            Scene::MovingWire => assert!(fsr.ghost <= 0.01, "{scale}: {c:?}"),
+        }
+        // FSR's floor is 50%: asked for 33%, it renders at 50% and draws the same.
+        if let Some(held) = c.fsr_asked_33 {
+            assert_eq!(held.flip, fsr.flip, "{scene:?}: {c:?}");
+            assert_eq!(held.ghost, fsr.ghost, "{scene:?}: {c:?}");
+        }
+    }
+    assert!(rows.iter().any(|(_, _, c)| c.fsr_asked_33.is_some()));
+}
+
+// TAAU at 33%: thin wires 0.0434 and pan 0.0422 (POST-34). The spec sets no ceiling at 33%; both
+// stay under its 0.10 one at 50%.
+const TAAU_33_WIRES_FLIP: f32 = 0.056;
+const TAAU_33_PAN_FLIP: f32 = 0.055;
+// FSR 1, TAA at the render size: thin wires 0.0178 at 67% and 0.0336 at 50%, pan 0.0298 and
+// 0.0404 (POST-34). TAAU measured 0.0159, 0.0246, 0.0289 and 0.0332 in the same runs.
+const FSR_67_WIRES_FLIP: f32 = 0.023;
+const FSR_50_WIRES_FLIP: f32 = 0.044;
+const FSR_67_PAN_FLIP: f32 = 0.039;
+const FSR_50_PAN_FLIP: f32 = 0.053;
 
 #[test]
 fn competitive_floor_holds_on_render_scale() {

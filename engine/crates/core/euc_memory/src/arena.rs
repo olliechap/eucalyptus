@@ -1,4 +1,4 @@
-//! Bump arenas, the frame arena and over-aligned blocks.
+//! Bump arenas, fixed or over reserved address space, the frame arena and over-aligned blocks.
 
 use std::alloc::Layout;
 #[cfg(debug_assertions)]
@@ -84,24 +84,37 @@ impl Canaries {
     }
 }
 
-/// Fixed-capacity bump allocator.
+/// Bump allocator over a fixed heap buffer or a reserved [`VirtualRange`].
 ///
 /// [`Arena::alloc`] takes `&self`, so many allocations can be live at once. [`Arena::reset`]
 /// takes `&mut self`, so every allocation has ended before the space is reused. Values are
 /// never dropped: use the arena for plain data, or drop values yourself before a reset.
 ///
+/// [`Arena::with_reserve`] holds a fixed buffer, charged to no budget. [`Arena::virtual_backed`]
+/// reserves address space once, commits pages as it fills and charges them to its tag, as frame
+/// and cell arenas do; [`Arena::trim`] gives pages back (MEM-07).
+///
 /// A debug build keeps [`CANARY_BYTES`] after each allocation, with alignment padding, and
 /// counts them in [`Arena::used_bytes`] and the high-water mark (MEM-14).
 pub struct Arena {
-    buf: Box<[UnsafeCell<MaybeUninit<u8>>]>,
-    cursor: Cell<usize>,
+    backing: Backing,
     high_water: Cell<usize>,
     tag: MemTag,
     #[cfg(debug_assertions)]
     canaries: Canaries,
 }
 
+/// What an [`Arena`] bumps through: one bump core for `Arena` and [`FrameArena`] (MEM-07).
+enum Backing {
+    Fixed {
+        buf: Box<[UnsafeCell<MaybeUninit<u8>>]>,
+        cursor: Cell<usize>,
+    },
+    Virtual(VirtualRange),
+}
+
 impl Arena {
+    /// An arena over a fixed heap buffer of `reserve_bytes`, charged to no budget.
     pub fn with_reserve(tag: MemTag, reserve_bytes: usize) -> Result<Self, MemoryError> {
         if reserve_bytes == 0 {
             return Err(MemoryError::OutOfMemory {
@@ -110,16 +123,35 @@ impl Arena {
                 available: 0,
             });
         }
-        Ok(Self {
-            buf: std::iter::repeat_with(|| UnsafeCell::new(MaybeUninit::uninit()))
-                .take(reserve_bytes)
-                .collect(),
-            cursor: Cell::new(0),
+        Ok(Self::over(
+            Backing::Fixed {
+                buf: std::iter::repeat_with(|| UnsafeCell::new(MaybeUninit::uninit()))
+                    .take(reserve_bytes)
+                    .collect(),
+                cursor: Cell::new(0),
+            },
+            tag,
+        ))
+    }
+
+    /// An arena over `reserve` bytes of address space, committed as it fills and charged to
+    /// `tag`. Running past the reservation or the tag's hard budget is an error, never an
+    /// abort (MEM-07).
+    pub fn virtual_backed(reserve: usize, tag: MemTag) -> Result<Self, MemoryError> {
+        Ok(Self::over(
+            Backing::Virtual(VirtualRange::reserve_tagged(reserve, tag)?),
+            tag,
+        ))
+    }
+
+    fn over(backing: Backing, tag: MemTag) -> Self {
+        Self {
+            backing,
             high_water: Cell::new(0),
             tag,
             #[cfg(debug_assertions)]
             canaries: Canaries::default(),
-        })
+        }
     }
 
     pub fn tag(&self) -> MemTag {
@@ -129,59 +161,109 @@ impl Arena {
     // Each call hands out a fresh region that no other borrow covers, so `&mut T` from `&self`
     // is sound here, as in `bumpalo`.
     #[allow(clippy::mut_from_ref)]
+    #[inline]
     pub fn alloc<T>(&self, value: T) -> Result<&mut T, MemoryError> {
-        let layout = Layout::new::<T>();
-        let base = self.buf.as_ptr() as usize;
-        // Align the address, not the offset: the buffer itself is only byte-aligned.
-        let offset = (base + self.cursor.get())
-            .checked_next_multiple_of(layout.align())
-            .map(|start| start - base);
-        // A debug build keeps `CANARY_BYTES` after the value for its canary (MEM-14).
-        let end = offset.and_then(|offset| offset.checked_add(layout.size() + CANARY_BYTES));
-        let (Some(offset), Some(end)) = (offset, end) else {
-            return Err(self.full(usize::MAX));
-        };
-        if end > self.buf.len() {
-            return Err(self.full(end));
+        let ptr = self.alloc_layout(Layout::new::<T>())?.cast::<T>();
+        // SAFETY: `ptr` is writable, aligned for `T`, sized for it, and no other live
+        // allocation covers it: the cursor only moves forward until `reset` or `trim`, which
+        // need `&mut self` and so cannot run while the returned borrow of `self` is live.
+        unsafe {
+            ptr.as_ptr().write(value);
+            Ok(&mut *ptr.as_ptr())
         }
-        self.cursor.set(end);
+    }
+
+    /// Bumps the cursor past `layout` and its canary, and returns the value's place. No lock
+    /// and no atomic: `Cell`s and, past the commit, the range's commit (module rule 2).
+    #[inline]
+    fn alloc_layout(&self, layout: Layout) -> Result<NonNull<u8>, MemoryError> {
+        let (ptr, end) = match &self.backing {
+            Backing::Fixed { buf, cursor } => {
+                let base = buf.as_ptr() as usize;
+                // Align the address, not the offset: the buffer itself is only byte-aligned.
+                let offset = (base + cursor.get())
+                    .checked_next_multiple_of(layout.align())
+                    .map(|start| start - base);
+                // A debug build keeps `CANARY_BYTES` after the value for its canary (MEM-14).
+                let end = offset.and_then(|offset| {
+                    offset.checked_add(layout.size().checked_add(CANARY_BYTES)?)
+                });
+                let (Some(offset), Some(end)) = (offset, end) else {
+                    return Err(self.full(usize::MAX));
+                };
+                if end > buf.len() {
+                    return Err(self.full(end));
+                }
+                cursor.set(end);
+                // SAFETY: `offset <= end <= buf.len()`, so the pointer is inside `buf` or one
+                // past its end (a zero-sized value in a release build), and not null. The bytes are `UnsafeCell`, so writing through a pointer derived
+                // from `&self` is allowed.
+                let ptr = unsafe {
+                    NonNull::new_unchecked(
+                        UnsafeCell::raw_get(buf.as_ptr().add(offset)).cast::<u8>(),
+                    )
+                };
+                (ptr, end)
+            }
+            Backing::Virtual(range) => {
+                // Room for the debug canary after the value (MEM-14).
+                let padded = layout
+                    .size()
+                    .checked_add(CANARY_BYTES)
+                    .and_then(|size| Layout::from_size_align(size, layout.align()).ok())
+                    .ok_or_else(|| self.full(usize::MAX))?;
+                let ptr = range.alloc(padded)?;
+                (ptr, range.used())
+            }
+        };
         self.high_water.set(self.high_water.get().max(end));
         #[cfg(debug_assertions)]
-        // SAFETY: `end - CANARY_BYTES..end` lies inside `buf`, past the value, and the cursor
-        // has just moved past it, so no other allocation covers it.
+        // SAFETY: `end - CANARY_BYTES..end` lies inside the backing, writable, past the value,
+        // and the cursor has just moved past it, so no other allocation covers it.
         unsafe {
             self.canaries.write(self.base(), end - CANARY_BYTES);
         }
-        // SAFETY: `offset..end` lies inside `buf`, is aligned for `T`, and no other live
-        // allocation covers it: the cursor only moves forward until `reset`, which needs
-        // `&mut self` and so cannot run while the returned borrow of `self` is live. The bytes
-        // are `UnsafeCell`, so writing through a pointer derived from `&self` is allowed.
-        unsafe {
-            let ptr = UnsafeCell::raw_get(self.buf.as_ptr().add(offset)).cast::<T>();
-            ptr.write(value);
-            Ok(&mut *ptr)
-        }
+        Ok(ptr)
     }
 
     fn full(&self, needed: usize) -> MemoryError {
         MemoryError::OutOfMemory {
             tag: self.tag.name(),
             needed,
-            available: self.buf.len(),
+            available: self.reserved_bytes(),
         }
     }
 
-    /// The buffer's start, with its provenance, for the canaries' offsets.
+    /// The backing's start, with its provenance, for the canaries' offsets. A whole-block
+    /// (web) range's base is a placeholder until its first commit, which comes before any
+    /// canary is written.
     #[cfg(debug_assertions)]
     fn base(&self) -> *mut u8 {
-        UnsafeCell::raw_get(self.buf.as_ptr()).cast::<u8>()
+        match &self.backing {
+            Backing::Fixed { buf, .. } => UnsafeCell::raw_get(buf.as_ptr()).cast::<u8>(),
+            Backing::Virtual(range) => range.base().as_ptr(),
+        }
     }
 
-    /// Rewinds the arena. A debug build first checks every allocation's canary (MEM-14).
+    /// Rewinds the arena. Committed pages stay committed. A debug build first checks every
+    /// allocation's canary (MEM-14).
     pub fn reset(&mut self) {
         #[cfg(debug_assertions)]
         self.canaries.check(self.base(), true);
-        self.cursor.set(0);
+        match &mut self.backing {
+            Backing::Fixed { cursor, .. } => cursor.set(0),
+            Backing::Virtual(range) => range.reset(),
+        }
+    }
+
+    /// Gives back committed pages above max(`keep_bytes`, [`used_bytes`](Self::used_bytes)),
+    /// rounded up to a page, and releases their charge; returns the bytes given back. A fixed
+    /// buffer, a whole-block (web) range and a refused decommit give back 0 (MEM-07).
+    pub fn trim(&mut self, keep_bytes: usize) -> usize {
+        match &mut self.backing {
+            Backing::Fixed { .. } => 0,
+            Backing::Virtual(range) => range.decommit_to(keep_bytes),
+        }
     }
 
     /// Checks every live allocation's canary now and counts the damaged ones (MEM-14); the
@@ -206,12 +288,40 @@ impl Arena {
     /// [`CANARY_BYTES`] and their alignment padding, so a debug arena fills sooner than a
     /// release one.
     pub fn used_bytes(&self) -> usize {
-        self.cursor.get()
+        match &self.backing {
+            Backing::Fixed { cursor, .. } => cursor.get(),
+            Backing::Virtual(range) => range.used(),
+        }
     }
 
     /// The most bytes ever in use at once, canaries included in a debug build.
     pub fn high_water_bytes(&self) -> usize {
         self.high_water.get()
+    }
+
+    /// Bytes backing the arena now: the fixed buffer, or the committed pages.
+    pub fn committed_bytes(&self) -> usize {
+        match &self.backing {
+            Backing::Fixed { buf, .. } => buf.len(),
+            Backing::Virtual(range) => range.committed(),
+        }
+    }
+
+    /// The most the arena can hold: the fixed buffer, or the reserved address space.
+    pub fn reserved_bytes(&self) -> usize {
+        match &self.backing {
+            Backing::Fixed { buf, .. } => buf.len(),
+            Backing::Virtual(range) => range.reserved(),
+        }
+    }
+
+    /// What a trim rounds to: the virtual range's commit step, at least a page; 1 for a fixed
+    /// buffer, which trims nothing.
+    fn trim_step(&self) -> usize {
+        match &self.backing {
+            Backing::Fixed { .. } => 1,
+            Backing::Virtual(range) => range.commit_step().max(range.page_size()),
+        }
     }
 }
 
@@ -296,64 +406,116 @@ impl std::fmt::Debug for AlignedBlock {
     }
 }
 
-/// Bump arena that a frame resets. Outstanding borrows end before [`FrameArena::begin_frame`].
+/// Frames between a frame arena's automatic trims: the spec's 600 (Frame allocator), the
+/// default of `mem.decommit_interval_frames` (MEM-07).
+pub const TRIM_INTERVAL_FRAMES: u32 = 600;
+
+/// Buckets in a frame arena's used-bytes histogram: one per power of two a `usize` spans.
+const TRIM_BUCKETS: usize = 64;
+
+/// Bump arena that a frame resets: an [`Arena`] plus its generation and trim state. Outstanding
+/// borrows end before [`FrameArena::begin_frame`].
 ///
 /// [`FrameArena::virtual_backed`] reserves its address space once and commits pages as the
 /// frame grows, so a frame never copies or reallocates, and a reset keeps the pages committed.
+/// Every [`TRIM_INTERVAL_FRAMES`] frames it gives back the pages above the 95th percentile of
+/// the frames' used bytes, so a spike's pages do not stay committed (MEM-07).
 pub struct FrameArena {
-    backing: Backing,
+    arena: Arena,
     generation: u64,
+    trim: TrimState,
 }
 
-enum Backing {
-    Fixed(Arena),
-    Virtual {
-        range: VirtualRange,
-        tag: MemTag,
-        #[cfg(debug_assertions)]
-        canaries: Canaries,
-    },
+/// A frame arena's automatic trim: a fixed log2 histogram of each frame's used bytes, so
+/// counting a frame allocates nothing.
+struct TrimState {
+    /// Frames between trims; 0 never trims.
+    interval: u32,
+    /// Frames counted since the last trim.
+    frames: u32,
+    /// Bucket 0 counts empty frames; bucket `k` frames that used `2^(k-1)..2^k` bytes, the
+    /// last bucket everything above.
+    buckets: [u32; TRIM_BUCKETS],
+}
+
+impl TrimState {
+    fn new() -> Self {
+        Self {
+            interval: TRIM_INTERVAL_FRAMES,
+            frames: 0,
+            buckets: [0; TRIM_BUCKETS],
+        }
+    }
+
+    fn clear(&mut self) {
+        self.frames = 0;
+        self.buckets = [0; TRIM_BUCKETS];
+    }
+
+    /// Counts a frame that used `used` bytes; at the interval, returns the bytes to keep (the
+    /// 95th-percentile bucket's upper bound) and starts counting again.
+    fn count(&mut self, used: usize) -> Option<usize> {
+        if self.interval == 0 {
+            return None;
+        }
+        let bucket = ((usize::BITS - used.leading_zeros()) as usize).min(TRIM_BUCKETS - 1);
+        self.buckets[bucket] += 1;
+        self.frames += 1;
+        if self.frames < self.interval {
+            return None;
+        }
+        // The smallest bucket at or below which 95% of the frames fall.
+        let rank = (u64::from(self.frames) * 95).div_ceil(100);
+        let mut seen = 0u64;
+        let bucket = self
+            .buckets
+            .iter()
+            .position(|count| {
+                seen += u64::from(*count);
+                seen >= rank
+            })
+            .unwrap_or(TRIM_BUCKETS - 1);
+        self.clear();
+        Some(match bucket {
+            0 => 0,
+            b if b < usize::BITS as usize => 1usize << b,
+            _ => usize::MAX,
+        })
+    }
 }
 
 impl FrameArena {
     /// A frame arena over a fixed heap buffer of `reserve_bytes`.
     pub fn with_reserve(tag: MemTag, reserve_bytes: usize) -> Result<Self, MemoryError> {
-        Ok(Self {
-            backing: Backing::Fixed(Arena::with_reserve(tag, reserve_bytes)?),
-            generation: 0,
-        })
+        Ok(Self::over(Arena::with_reserve(tag, reserve_bytes)?))
     }
 
     /// A frame arena over `reserve` bytes of address space, committed as it grows and charged
     /// to `tag`. Running past the reservation or the tag's hard budget is an error.
     pub fn virtual_backed(reserve: usize, tag: MemTag) -> Result<Self, MemoryError> {
-        Ok(Self {
-            backing: Backing::Virtual {
-                range: VirtualRange::reserve_tagged(reserve, tag)?,
-                tag,
-                #[cfg(debug_assertions)]
-                canaries: Canaries::default(),
-            },
-            generation: 0,
-        })
+        Ok(Self::over(Arena::virtual_backed(reserve, tag)?))
     }
 
-    /// Starts a frame. A debug build first checks every allocation's canary (MEM-14).
-    pub fn begin_frame(&mut self) {
-        match &mut self.backing {
-            Backing::Fixed(arena) => arena.reset(),
-            Backing::Virtual {
-                range,
-                #[cfg(debug_assertions)]
-                canaries,
-                ..
-            } => {
-                #[cfg(debug_assertions)]
-                canaries.check(range.base().as_ptr(), true);
-                range.reset()
-            }
+    fn over(arena: Arena) -> Self {
+        Self {
+            arena,
+            generation: 0,
+            trim: TrimState::new(),
         }
+    }
+
+    /// Starts a frame. A debug build first checks every allocation's canary (MEM-14). The
+    /// frame that ends is counted in the trim histogram, and every trim interval the arena
+    /// trims to the 95th percentile's bucket, rounded up to the commit step (MEM-07).
+    pub fn begin_frame(&mut self) {
+        let used = self.arena.used_bytes();
+        self.arena.reset();
         self.generation = self.generation.wrapping_add(1);
+        if let Some(keep) = self.trim.count(used) {
+            let step = self.arena.trim_step();
+            let keep = keep.checked_next_multiple_of(step).unwrap_or(usize::MAX);
+            self.arena.trim(keep);
+        }
     }
 
     pub fn generation(&self) -> u64 {
@@ -361,87 +523,46 @@ impl FrameArena {
     }
 
     pub fn tag(&self) -> MemTag {
-        match &self.backing {
-            Backing::Fixed(arena) => arena.tag(),
-            Backing::Virtual { tag, .. } => *tag,
-        }
+        self.arena.tag()
     }
 
     // As `Arena::alloc`: each call hands out a fresh region no other borrow covers.
     #[allow(clippy::mut_from_ref)]
+    #[inline]
     pub fn alloc<T>(&self, value: T) -> Result<&mut T, MemoryError> {
-        match &self.backing {
-            Backing::Fixed(arena) => arena.alloc(value),
-            Backing::Virtual {
-                range,
-                #[cfg(debug_assertions)]
-                canaries,
-                ..
-            } => {
-                let layout = Layout::new::<T>();
-                // Room for the debug canary after the value (MEM-14).
-                let padded = Layout::from_size_align(layout.size() + CANARY_BYTES, layout.align())
-                    .map_err(|_| MemoryError::OutOfMemory {
-                        tag: self.tag().name(),
-                        needed: usize::MAX,
-                        available: range.committed(),
-                    })?;
-                let ptr = range.alloc(padded)?.cast::<T>();
-                // SAFETY: `ptr` is committed, aligned for `T`, sized for it and its canary, and
-                // covered by no other live allocation: the range's cursor only moves forward
-                // until `begin_frame`, which needs `&mut self` and so cannot run while the
-                // returned borrow of `self` is live.
-                unsafe {
-                    ptr.as_ptr().write(value);
-                    #[cfg(debug_assertions)]
-                    canaries.write(
-                        range.base().as_ptr(),
-                        ptr.as_ptr().cast::<u8>().offset_from(range.base().as_ptr()) as usize
-                            + layout.size(),
-                    );
-                    Ok(&mut *ptr.as_ptr())
-                }
-            }
-        }
+        self.arena.alloc(value)
+    }
+
+    /// As [`Arena::trim`]: gives back the pages above max(`keep_bytes`, the frame's used bytes)
+    /// now, whatever the interval.
+    pub fn trim(&mut self, keep_bytes: usize) -> usize {
+        self.arena.trim(keep_bytes)
+    }
+
+    /// Frames between automatic trims, [`TRIM_INTERVAL_FRAMES`] unless set; 0 never trims.
+    /// Setting it starts the count again.
+    pub fn set_trim_interval(&mut self, frames: u32) {
+        self.trim.interval = frames;
+        self.trim.clear();
     }
 
     /// As [`Arena::check_canaries`], for this frame's allocations.
     pub fn check_canaries(&self) -> usize {
-        match &self.backing {
-            Backing::Fixed(arena) => arena.check_canaries(),
-            #[cfg(debug_assertions)]
-            Backing::Virtual {
-                range, canaries, ..
-            } => canaries.check(range.base().as_ptr(), false),
-            #[cfg(not(debug_assertions))]
-            Backing::Virtual { .. } => 0,
-        }
+        self.arena.check_canaries()
     }
 
     /// As [`Arena::guard_violations`].
     pub fn guard_violations(&self) -> u64 {
-        match &self.backing {
-            Backing::Fixed(arena) => arena.guard_violations(),
-            #[cfg(debug_assertions)]
-            Backing::Virtual { canaries, .. } => canaries.damaged.get(),
-            #[cfg(not(debug_assertions))]
-            Backing::Virtual { .. } => 0,
-        }
+        self.arena.guard_violations()
     }
 
     pub fn used_bytes(&self) -> usize {
-        match &self.backing {
-            Backing::Fixed(arena) => arena.used_bytes(),
-            Backing::Virtual { range, .. } => range.used(),
-        }
+        self.arena.used_bytes()
     }
 
     /// Bytes backing the arena now: the fixed buffer, or the committed pages.
     pub fn committed_bytes(&self) -> usize {
-        match &self.backing {
-            Backing::Fixed(arena) => arena.buf.len(),
-            Backing::Virtual { range, .. } => range.committed(),
-        }
+        self.arena.committed_bytes()
     }
 }
 
@@ -499,12 +620,7 @@ mod tests {
             arena.begin_frame();
             let _value = arena.alloc([7u16; 3]).unwrap();
             // One byte past the value, into its canary.
-            match &arena.backing {
-                Backing::Fixed(fixed) => fixed.canaries.scribble(fixed.base(), 0),
-                Backing::Virtual {
-                    range, canaries, ..
-                } => canaries.scribble(range.base().as_ptr(), 0),
-            }
+            arena.arena.canaries.scribble(arena.arena.base(), 0);
             assert_eq!(arena.guard_violations(), 0, "not checked yet");
             arena.begin_frame();
             assert_eq!(arena.guard_violations(), 1);
@@ -657,6 +773,237 @@ mod tests {
         };
         assert!(matches!(err, MemoryError::OutOfMemory { .. }), "{err}");
         assert!(frame.used_bytes() <= 64 * 1024);
+    }
+
+    // MEM-07: the virtual-backed `Arena` and trims. Each reserves at most 1 MiB, so it runs
+    // under Miri, except the 95th-percentile test, which reserves 64 MiB.
+
+    #[test]
+    #[cfg(not(any(all(target_arch = "wasm32", not(miri)), euc_web_memory)))]
+    fn virtual_arena_commits_as_it_grows_and_charges_its_tag() {
+        let _budgets = budgets();
+        let tag = MemTag(204);
+        let arena = Arena::virtual_backed(1 << 20, tag).unwrap();
+        assert_eq!(
+            (arena.committed_bytes(), arena.reserved_bytes()),
+            (0, 1 << 20)
+        );
+        assert_eq!(arena.tag(), tag);
+        let first = arena.alloc(7u64).unwrap();
+        let step = arena.committed_bytes();
+        assert!(step > 0 && step < 1 << 20, "a step, not the reserve");
+        assert_eq!(MemorySystem::reserved_bytes(tag), step as u64);
+        // Fill past the first step: the arena commits more and charges it.
+        while arena.used_bytes() <= step {
+            arena.alloc([3u8; 1024]).unwrap();
+        }
+        assert!(arena.committed_bytes() > step);
+        assert!(arena.committed_bytes() >= arena.used_bytes());
+        assert_eq!(
+            MemorySystem::reserved_bytes(tag),
+            arena.committed_bytes() as u64
+        );
+        assert_eq!(*first, 7, "earlier allocations never move");
+        assert_eq!(arena.high_water_bytes(), arena.used_bytes());
+        drop(arena);
+        assert_eq!(MemorySystem::reserved_bytes(tag), 0);
+    }
+
+    #[test]
+    #[cfg(not(any(all(target_arch = "wasm32", not(miri)), euc_web_memory)))]
+    fn virtual_arena_errors_past_its_reserve_and_budget() {
+        let _budgets = budgets();
+        // Past the reserve: an error, never an abort (invariant 4).
+        let arena = Arena::virtual_backed(64 << 10, MemTag(205)).unwrap();
+        let err = loop {
+            if let Err(err) = arena.alloc([0u8; 4096]) {
+                break err;
+            }
+        };
+        assert!(matches!(err, MemoryError::OutOfMemory { .. }), "{err}");
+        assert!(arena.used_bytes() <= 64 << 10);
+        // Past the tag's hard budget, well inside the reserve.
+        let tag = MemTag(206);
+        MemorySystem::init(vec![MemoryBudget {
+            tag,
+            soft_bytes: 0,
+            hard_bytes: 128 << 10,
+        }]);
+        let arena = Arena::virtual_backed(1 << 20, tag).unwrap();
+        let err = loop {
+            if let Err(err) = arena.alloc([0u8; 4096]) {
+                break err;
+            }
+        };
+        assert!(matches!(err, MemoryError::OutOfMemory { .. }), "{err}");
+        assert!(arena.committed_bytes() <= 128 << 10);
+        assert_eq!(
+            MemorySystem::reserved_bytes(tag),
+            arena.committed_bytes() as u64
+        );
+        drop(arena);
+        assert_eq!(MemorySystem::reserved_bytes(tag), 0);
+        MemorySystem::init(Vec::new());
+    }
+
+    #[test]
+    #[cfg(not(any(all(target_arch = "wasm32", not(miri)), euc_web_memory)))]
+    fn virtual_arena_reset_keeps_pages_and_trim_gives_them_back() {
+        let _budgets = budgets();
+        let tag = MemTag(207);
+        let mut arena = Arena::virtual_backed(1 << 20, tag).unwrap();
+        for n in 0..200u64 {
+            arena.alloc([n; 64]).unwrap();
+        }
+        let committed = arena.committed_bytes();
+        arena.reset();
+        assert_eq!(arena.used_bytes(), 0);
+        assert_eq!(
+            arena.committed_bytes(),
+            committed,
+            "a reset keeps the pages"
+        );
+        // A trim with live bytes keeps them.
+        let kept = arena.alloc([9u64; 64]).unwrap() as *mut [u64; 64];
+        let given = arena.trim(0);
+        assert!(given > 0 && given < committed);
+        assert_eq!(arena.committed_bytes(), committed - given);
+        assert!(
+            arena.committed_bytes() >= arena.used_bytes(),
+            "never below `used`"
+        );
+        assert_eq!(
+            MemorySystem::reserved_bytes(tag),
+            arena.committed_bytes() as u64,
+            "the charge follows the pages"
+        );
+        // SAFETY: `kept` is a live allocation below `used`, which a trim never gives back.
+        assert_eq!(unsafe { (*kept)[63] }, 9);
+        // Empty, a trim gives everything back; the arena commits again as it fills.
+        arena.reset();
+        assert_eq!(arena.trim(0), committed - given);
+        assert_eq!(
+            (arena.committed_bytes(), MemorySystem::reserved_bytes(tag)),
+            (0, 0)
+        );
+        assert_eq!(arena.trim(0), 0);
+        let again = arena.alloc([5u64; 64]).unwrap();
+        assert_eq!(again[0], 5);
+        assert!(arena.committed_bytes() > 0);
+        drop(arena);
+        assert_eq!(MemorySystem::reserved_bytes(tag), 0);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn virtual_arena_catches_an_overrun_with_its_canary() {
+        let _budgets = budgets();
+        let mut arena = Arena::virtual_backed(1 << 20, MemTag(208)).unwrap();
+        let _first = arena.alloc([1u8; 4]).unwrap();
+        let _second = arena.alloc(2u32).unwrap();
+        assert_eq!(arena.check_canaries(), 0);
+        // Overrun `_first` by one byte, into its canary.
+        arena.canaries.scribble(arena.base(), 0);
+        assert_eq!(arena.check_canaries(), 1);
+        arena.reset();
+        assert_eq!(arena.guard_violations(), 2, "the reset found it too");
+        // A canary written after a trim and a fresh commit is checked as well.
+        arena.trim(0);
+        let _third = arena.alloc(3u64).unwrap();
+        arena.canaries.scribble(arena.base(), 0);
+        arena.reset();
+        assert_eq!(arena.guard_violations(), 3);
+    }
+
+    #[test]
+    fn fixed_arena_trims_nothing() {
+        let mut arena = Arena::with_reserve(MemTag::Ecs, 4096).unwrap();
+        arena.alloc(1u64).unwrap();
+        assert_eq!(arena.trim(0), 0);
+        arena.reset();
+        assert_eq!(arena.trim(0), 0);
+        assert_eq!(
+            (arena.committed_bytes(), arena.reserved_bytes()),
+            (4096, 4096)
+        );
+        let mut frame = FrameArena::with_reserve(MemTag::Ecs, 4096).unwrap();
+        frame.alloc(1u64).unwrap();
+        frame.set_trim_interval(1);
+        frame.begin_frame();
+        assert_eq!(frame.trim(0), 0);
+        assert_eq!(frame.committed_bytes(), 4096);
+    }
+
+    /// A frame that uses about `bytes`, in 64 KiB values.
+    #[cfg(not(any(all(target_arch = "wasm32", not(miri)), euc_web_memory)))]
+    fn fill_frame(frame: &FrameArena, bytes: usize) {
+        for _ in 0..bytes / (64 << 10) {
+            frame.alloc([0u8; 64 << 10]).unwrap();
+        }
+    }
+
+    #[test]
+    #[cfg(not(any(all(target_arch = "wasm32", not(miri)), euc_web_memory)))]
+    // 64 MiB on Miri's heap backend (MEM-15).
+    #[cfg_attr(miri, ignore)]
+    fn frame_arena_trims_to_its_95th_percentile_after_a_spike() {
+        let _budgets = budgets();
+        let tag = MemTag(209);
+        let mut frame = FrameArena::virtual_backed(64 << 20, tag).unwrap();
+        assert_eq!(TRIM_INTERVAL_FRAMES, 600);
+        // 599 frames of 1 MiB and one of 32 MiB, counted by `begin_frame`, not by a clock.
+        for n in 1..=TRIM_INTERVAL_FRAMES {
+            fill_frame(&frame, if n == 300 { 32 << 20 } else { 1 << 20 });
+            let before = frame.committed_bytes();
+            frame.begin_frame();
+            if n < TRIM_INTERVAL_FRAMES {
+                assert_eq!(frame.committed_bytes(), before, "frame {n}: no trim yet");
+            }
+            if n == 300 {
+                assert!(frame.committed_bytes() >= 32 << 20, "the spike committed");
+            }
+        }
+        // 1 MiB and its canaries is in the 1..2 MiB bucket: the arena keeps 2 MiB.
+        assert_eq!(frame.committed_bytes(), 2 << 20);
+        assert_eq!(MemorySystem::reserved_bytes(tag), 2 << 20);
+        // The count starts again: the next interval of 1 MiB frames keeps the same.
+        for _ in 0..TRIM_INTERVAL_FRAMES {
+            fill_frame(&frame, 1 << 20);
+            frame.begin_frame();
+        }
+        assert_eq!(frame.committed_bytes(), 2 << 20);
+        drop(frame);
+        assert_eq!(MemorySystem::reserved_bytes(tag), 0);
+    }
+
+    #[test]
+    #[cfg(not(any(all(target_arch = "wasm32", not(miri)), euc_web_memory)))]
+    fn a_zero_trim_interval_never_trims() {
+        let _budgets = budgets();
+        let mut frames = [
+            FrameArena::virtual_backed(1 << 20, MemTag(253)).unwrap(),
+            FrameArena::virtual_backed(1 << 20, MemTag(254)).unwrap(),
+        ];
+        frames[0].set_trim_interval(0);
+        frames[1].set_trim_interval(8);
+        for frame in &mut frames {
+            // One spike of 512 KiB, then empty frames.
+            fill_frame(frame, 512 << 10);
+            frame.begin_frame();
+            for _ in 0..2 * 8 {
+                frame.begin_frame();
+            }
+        }
+        assert!(
+            frames[0].committed_bytes() >= 512 << 10,
+            "interval 0 keeps the spike's pages"
+        );
+        assert_eq!(
+            frames[1].committed_bytes(),
+            0,
+            "interval 8 trims them, so the test bites"
+        );
+        assert_eq!(MemorySystem::reserved_bytes(MemTag(254)), 0);
     }
 }
 

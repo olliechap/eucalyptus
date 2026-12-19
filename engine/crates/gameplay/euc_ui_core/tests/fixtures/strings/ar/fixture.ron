@@ -1,0 +1,8 @@
+// Test lines for the localisation tests (UI-11): generic, used by no game.
+{
+    "fixture.title": "تجربة",
+    "fixture.items": ".input {$count :integer} .match $count 0 {{لا عناصر}} zero {{{$count} عنصر}} one {{عنصر واحد}} two {{عنصران}} few {{{$count} عناصر}} many {{{$count} عنصرًا}} * {{{$count} عنصر}}",
+    "fixture.joined": ".input {$gender :string} .match $gender female {{انضمت {$name} إلى الفريق}} * {{انضم {$name} إلى الفريق}}",
+    "fixture.distance": "{$km :number maximumFractionDigits=1} كم",
+    "fixture.place": "المركز {$n :integer}",
+}

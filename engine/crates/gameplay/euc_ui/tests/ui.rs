@@ -35,7 +35,7 @@ fn strings() -> StringTable {
             "menu.title": "Paused",
             "menu.resume": "Resume",
             "menu.quit": "Quit",
-            "hud.height": "Height {m} m",
+            "hud.height": "Height {$m} m",
         }"#,
     )
     .unwrap()

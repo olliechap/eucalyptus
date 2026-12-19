@@ -1151,7 +1151,16 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | XL | POST-06 | todo |
+| P5 | XL | POST-06, BEH-15 | blocked: decision (a person approves the ML upscaler under D13, and BEH-15's euc_inference) |
+
+**Ruling (delegated, Decision Maker, 2026-12-19, `reviews/p5-xl-rendering-ruling.md`).**
+Blocked until a person approves the ML upscaler as a shipped feature (D13: only through
+`euc_inference`, off in deterministic and competitive modes) and BEH-15 builds `euc_inference`.
+When it is unblocked, split it before starting:
+- the dataset tool (16x supersampled captures of engine-rendered scenes only, with provenance);
+- the `euc_inference` integration behind `Upscaler` (name `ml`);
+- evaluation on POST-34's scenes against the spec's 0.06 bound at 50%.
+Training stays outside the engine.
 
 **Scope.** `euc_post_ml`: dataset tool, inference through `euc_inference`, evaluation. Training is
 outside the engine.
@@ -1162,7 +1171,18 @@ outside the engine.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | POST-06, RHI-07 | todo |
+| P5 | L | POST-06, RHI-07 | blocked: trigger (a game asks for frame generation; vendor generators wait on POST-20) |
+
+**Ruling (delegated, Decision Maker, 2026-12-19, `reviews/p5-xl-rendering-ruling.md`).**
+Deferred until a game records a need for frame generation, or the flagship 4K/60 target misses
+at 50% render scale on reference hardware. When it is unblocked, expand it into:
+(a) the `FrameGenerator` trait, a UI-less scene buffer with the HUD composited on generated
+    frames, and `added_latency_ms` through the kernel's latency markers (a person reviews the
+    markers);
+(b) the FSR 3 frame generation port (MIT: record the release, commit and `ported.ron` notice),
+    with interpolation quality tested offline against the rendered middle pose, and pacing and
+    latency as a person's run on a display.
+Vendor generators stay under POST-20. Competitive stays forbidden (POST-D3).
 
 **Scope.** Frame generation plugins with latency accounting; forbidden in competitive.
 
@@ -1636,7 +1656,20 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | XL | POST-06 | todo |
+| P5 | XL | POST-06 | blocked: trigger (TAAU misses a quality bound, or a game asks; reviews/p5-xl-rendering-ruling.md) |
+
+**Ruling (delegated, Decision Maker, 2026-12-19, `reviews/p5-xl-rendering-ruling.md`).**
+Deferred. On lavapipe, TAAU holds the spec's quality ceilings with room to spare at 67% and 50%,
+stays under the 50% ceiling at 33%, and beats FSR 1 on the same scenes (POST-34 keeps this
+comparison as a test). Unblock when any one of these happens:
+(1) VER-23's real-GPU run or an approved quality golden puts TAAU over a spec ceiling;
+(2) a foliage or particle scene shows ghosting over the spec's bound that a reactive or
+    transparency mask would fix;
+(3) a game records the need in its `docs/engine-improvements.md`;
+(4) a person refuses POST-10 under D13 and a 33% to 50% quality gap is measured.
+When it is unblocked, the first slice is the lock and accumulation CPU references, plus a
+`fsr2` plugin that passes POST-34's comparison. Record the FidelityFX release, its commit and
+its licence text, and add a `ported.ron` notice (PKG-25). FSR 4 stays out.
 
 **Scope.** Split from POST-06. Port the temporal FSR upscaler of the FidelityFX SDK (FSR 2.x or
 the FSR 3 upscaler; MIT; confirm the licence of the exact release and record its commit) into
@@ -1656,7 +1689,14 @@ mask from translucency.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | POST-06 | todo |
+| P5 | M | POST-06 | blocked: decision (vendor SDK licences, a person) |
+
+**Ruling (delegated, Decision Maker, 2026-12-19, `reviews/post20-29-ruling.md`).** Blocked until
+a person decides, per SDK, whether the engine may ship the plugin. Accepting a vendor licence is a
+legal agreement on the owner's behalf, so no agent and no delegated ruling can make this decision.
+Until then no agent downloads, links or wraps either SDK, or adds a `deny.toml` entry or notice
+for one. `deny.toml` does not cover a binary vendor runtime, so XeSS needs this decision even if
+parts of it are MIT.
 
 **Scope.** Split from POST-06. A person decides, per SDK, whether the engine may ship a plugin;
 no agent adds a vendor SDK (module spec "Human review required"; known trap "shipping vendor
@@ -2288,7 +2328,11 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | POST-28 | todo |
+| P5 | S | POST-28 | blocked: needs a person to run a study with protan, deutan and tritan participants |
+
+**Ruling (delegated, Decision Maker, 2026-12-19, `reviews/post20-29-ruling.md`).** Blocked until
+a person runs the study; an agent cannot. The stimuli and a blank record are POST-33, which does
+not unblock this WP.
 
 **Goal.** Filed by delegated review (Decision Maker, 2026-12-08, `reviews/done-sweep/post02-q7-post16-ruling.md` part 1, question 7e).
 Evidence that the correction helps, or does not, before any game calls it tested or its defaults or
@@ -2472,3 +2516,154 @@ validation layer reports an error during the run; the choice goes in the PR.
 **Spec.** [Post and upscaling](../../modules/rendering/post-upscaling.md), capture tools.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-14): `reviews/done-sweep/sweep7-ruling.md` row 5: MARK; built in #1076 (`b1f83e628`, the squash of PR head `47198d2ff`, whose tree `be01d689` equals the squash's), reviewed in `reviews/p4m-pr1076-review.md` (APPROVE; the protected-file sign-off for `euc_rhi`). Its gate, `ci-logs/p4m/post32/gate-47198d2f.log`, is a full `xtask ci` of that tree: plain `ci ok`, parallel on the 1.4.304 layer, 0 VUID and 0 SIGSEGV where main `d446d36a0`'s ci logged 04441 on `post.capture.Final`; `a_copy_only_texture_gets_no_view_and_still_copies` (it fails with a view for every texture) and `every_tool_example_runs_in_a_fresh_session` pass. Main then moved only by #1077 (docs). The review's follow-up is RHI-41 (todo): layer errors into the device's log, and `make_view` refusing a copy-only texture.
+
+### POST-33 Colour-vision study materials
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | POST-28 | review |
+
+**Goal.** Filed by `reviews/post20-29-ruling.md`. A person can run POST-29 without an engineer:
+every stimulus exists, with a blank record.
+
+**Scope.** Generated sRGB PNGs (no game content) of clips 1, 2 and 5 and a HUD-like panel, with
+the filter off and each correction at 0.25, 0.5 and 1, made through `ColorFilter::apply` (POST-28
+holds the GPU to it) or the GPU path; same/different pairs; a trial order from a stated seed. A
+test checks determinism and that strength 0 is the identity. The implementer picks an `euc_post`
+example or colour-filter arguments and a clip scene for `post_capture`.
+
+**Packet.** A "Running POST-29" section: the materials, POST-29's conditions unchanged, and a
+blank table (participant code, never a name; type and how it was found; display; POST-29's
+measures).
+
+**Not in scope.** Recruitment, consent, data protection and classifying participants: the person
+running the study owns them. No agent drafts a verdict or fills in the table. This WP does not
+unblock POST-29.
+
+**Review.** The renderer owner (a delegated review may approve it, since it is tooling).
+
+**Spec.** [Post and upscaling](../../modules/rendering/post-upscaling.md) (accessibility);
+`docs/game-engine/modules/rendering/reviews/post-accessibility.md`.
+
+**Built.** `euc_post::study` draws every stimulus in code from flat shapes in eight named sRGB
+colours (no game content) and puts each pixel through `ColorFilter::apply`, the CPU reference
+POST-28 holds the tonemap pass to: 8-bit sRGB is decoded to linear display RGB, filtered (the
+correction, then `fit_range`) and encoded back. No GPU is needed. The `colour_vision_study`
+example writes the materials:
+
+```text
+cargo run --release -p euc_post --example colour_vision_study [-- --out DIR] [--seed N]
+```
+
+The folder defaults to `engine/target/colour-vision-study` (outside git; 233 files, 1.5 MB) and
+the seed to `STUDY_SEED` = 33. The images are not checked in: they are made on demand, the same
+bytes on every run. The materials: `stimuli/<scene>/<condition>.png` for clip 1 (red, green,
+brown and orange as swatches, health bars, chips and map markers), clip 2 (blue against purple,
+yellow against pink, and each as markers on the other) and a HUD-like panel (bars, pips, status
+squares, a minimap and team chips), each with the filter off and with each correction at 0.25,
+0.5 and 1 (ten conditions); `clip5/<type>.png`, clip 5 as one sheet a correction, clips 1 and 2
+under off, 0.25, 0.5 and 1 from top to bottom; `pairs/<pair>/<condition>.png`, two patches on a
+mid grey for sixteen same/different pairs (eight a person with that vision may confuse, such as
+red-green, green-brown, blue-purple and yellow-pink, and eight of one colour twice);
+`reference/<scene>/<condition>-seen-<type>.png`, for the person running the study and not a
+stimulus, each of a type's conditions through that type's simulation at full severity, as clip 1
+asks; `trials-<type>.csv`, each pair under each of that type's four conditions once (64 trials),
+in a Fisher-Yates order driven by SplitMix64 from the seed and the type, with the answer key; and
+`README.txt`, which states the command, the seed and the layout. No filter shift, default, help
+text or claim changed. The packet has a "Running POST-29" section with the materials, POST-29's
+conditions as written and a blank results table.
+
+**Tests.** In `euc_post::study`: `the_materials_are_deterministic` (two runs give equal files, and
+another seed changes only the trial orders and the readme), `strength_zero_is_the_identity` (each
+correction at strength 0, and the filter off, gives the unfiltered bytes for every scene, and each
+studied strength changes clip 1), `a_trial_order_is_each_trial_once` (every pair under each of a
+type's conditions once, half of them same, shuffled, and a different order for each type) and
+`a_same_pair_stays_the_same_under_every_filter`. The example was run twice; the outputs match
+byte for byte.
+
+Still open:
+- The renderer owner's review (a delegated review may approve it, since it is tooling).
+- The pair images always put the first colour on the left; the trial order does not swap sides.
+  A person running the study who wants sides counterbalanced can ask for it.
+- The bytes are the same from run to run on one machine; `srgb_encode` and `srgb_decode` use
+  `powf`, so another platform's maths library could move a value by one step. The README's seed
+  and command, not the files, are the record.
+- POST-29 stays blocked on a person: no participant has seen these materials, and no agent
+  drafts a verdict or fills in the table.
+
+### POST-34 TAAU at 33%, and every upscaler compared on the quality scenes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | POST-06 | review |
+
+**Goal.** `r.post.scale` and `TAAU_CAPS` allow 33%, and no test covers it. FSR 1 and TAAU have
+never been scored on the same scenes. This WP adds both as tests, so POST-19's trigger and
+POST-10's evaluation have a standing measure. It changes no shader, setting or default.
+
+**Change.** `euc_post/tests/gpu.rs` only: a helper that renders each scene's supersampled
+reference once per scale and scores TAAU, `fsr` and bilinear against it. Docs: the table in
+the module spec's Implementation status.
+
+**Tests.**
+- `taau_quality_at_33_percent`: thin wires and pan each within its lavapipe measurement plus
+  about 30% and at most 0.8 times bilinear (measured 0.50x, 0.54x); the moving wire within the
+  spec's 1% ghost bound and 1.1 times bilinear (not better there: the known thin-feature
+  limit, said in a comment).
+- `upscalers_compared_on_the_quality_scenes`: at 67% and 50%, FSR 1 on thin wires and pan
+  within its measurement plus about 30% and at most 0.8 times bilinear; its moving-wire ghost
+  within 1%; FSR held at its 50% floor when asked for 33%; the table printed (`eprintln!`).
+- Every existing test passes unchanged.
+
+**Done when.** `cargo test -p euc_post --test gpu` on lavapipe; `cargo run -p xtask -- ci`.
+Render each reference once; the added GPU time stays near two minutes in debug.
+
+**Review.** Bounds are measurements plus about 30% (Person check: carried to VER-23 for a real
+GPU). No spec ceiling is added or changed; the test table may gain a measured 33% note only.
+
+Record, not fix: FSR 1 at 50% scores worse than bilinear on the moving wire (0.0129 against
+0.0084). Name it in the PR as a follow-up for a person to weigh.
+
+**Spec.** Testing and acceptance criteria (Golden quality); What to build items 2 and 3.
+
+Filed by the delegated ruling `reviews/p5-xl-rendering-ruling.md` (Decision Maker, 2026-12-19).
+
+**Built (review).** Tests only, in `euc_post/tests/gpu.rs`; no shader, setting or default
+changed. `compare_upscalers(scene, scale, frames)` renders the scene's 16x supersampled
+reference once, then scores TAAU, FSR 1 (`r.post.upscaler = "fsr"`, TAA at the render size)
+and the bilinear fallback against it with POST-03's `score`; at FSR's 50% floor it also scores
+FSR asked for 33%. `print_table` prints the comparison as a Markdown table. The existing TAAU
+tests and their comments are unchanged: their comments lag main (0.0172 there for thin wires
+at 67%, 0.0159 measured now), left as rule 1 asks.
+
+**Tests.** On lavapipe (llvmpipe, Mesa 25.2.8, LLVM 20.1.2), debug build, mean FLIP over the
+last 8 frames, ghost the share of pixels more than 0.1 luma off; the same numbers as the
+ruling's probe in every cell:
+
+| Scene | Scale | TAAU | FSR 1 | Bilinear |
+|---|---|---|---|---|
+| Thin wires | 67% | 0.0159 | 0.0178 | 0.0375 |
+| Thin wires | 50% | 0.0246 | 0.0336 | 0.0552 |
+| Thin wires | 33% | 0.0434 | 0.0336 (held at 50%) | 0.0876 |
+| Pan | 67% | 0.0289 | 0.0298 | 0.0396 |
+| Pan | 50% | 0.0332 | 0.0404 | 0.0540 |
+| Pan | 33% | 0.0422 | 0.0404 (held at 50%) | 0.0781 |
+| Moving wire | 67% | 0.0079, ghost 0.69% | 0.0076, 0.73% | 0.0086, 0.81% |
+| Moving wire | 50% | 0.0062, ghost 0.37% | 0.0129, 0.27% | 0.0084, 0.79% |
+| Moving wire | 33% | 0.0087, ghost 0.74% | 0.0129, 0.27% (held at 50%) | 0.0085, 0.78% |
+
+- `taau_quality_at_33_percent`: thin wires at most 0.056 (measured 0.0434) and 0.8 times
+  bilinear (0.50x); pan at most 0.055 (0.0422) and 0.8 times bilinear (0.54x); the moving
+  wire's ghost at most 1% (0.74%) and its FLIP at most 1.1 times bilinear (1.02x).
+- `upscalers_compared_on_the_quality_scenes`: FSR 1 on thin wires at most 0.023 at 67%
+  (0.0178) and 0.044 at 50% (0.0336), on pan at most 0.039 (0.0298) and 0.053 (0.0404), each at
+  most 0.8 times bilinear (0.47x, 0.61x, 0.75x, 0.75x); its moving-wire ghost at most 1% (0.73%,
+  0.27%); asked for 33%, FSR's scores equal its 50% ones on all three scenes.
+- The two tests take about 120 s together on 4 cores; `cargo test -p euc_post --test gpu`
+  passed twice in a row.
+
+Still open:
+- Person check: the bounds are lavapipe measurements plus about 30%; a run on a real GPU
+  confirms them (carried to VER-23).
+- Follow-up for a person to weigh, recorded and not fixed: FSR 1 at 50% scores worse than
+  bilinear on the moving wire (0.0129 against 0.0084).
