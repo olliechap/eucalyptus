@@ -28,7 +28,9 @@ use euc_tilemap::{TileAnimation, TileId, TileMapAsset};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use cook::{CookedMap, MapCooker, IMPORT_STEP, IMPORT_STEP_VERSION};
+pub use cook::{
+    CookedMap, MapCooker, CHUNKS_STEP, CHUNKS_STEP_VERSION, IMPORT_STEP, IMPORT_STEP_VERSION,
+};
 pub use ldtk::{import_ldtk, ldtk_levels};
 pub use tiled::import_tiled;
 

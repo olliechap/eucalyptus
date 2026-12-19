@@ -6,8 +6,8 @@ use std::any::Any;
 use euc_input::StickPreview;
 
 pub use euc_ui_core::widget::{
-    A11yRole, AccessibilityNode, EditKey, EventResult, List, MeasureCx, PaintCx, Panel, PropValue,
-    Screen, TextEdit, TextSource, UiEvent, Widget,
+    A11yLive, A11yRange, A11yRole, AccessibilityNode, EditKey, EventResult, List, MeasureCx,
+    PaintCx, Panel, PropValue, Screen, TextEdit, TextSource, UiEvent, Widget,
 };
 
 use crate::draw::{DrawCmd, ImageId};
@@ -23,6 +23,16 @@ macro_rules! any_impl {
             self
         }
     };
+}
+
+/// A 0..1 value as a screen reader's range: progress bars and meters.
+pub(crate) fn unit_range(value: f32) -> A11yRange {
+    A11yRange {
+        value: f64::from(value),
+        min: 0.0,
+        max: 1.0,
+        step: 0.0,
+    }
 }
 
 /// Text, wrapped to its width.
@@ -312,6 +322,8 @@ impl Widget for Slider {
                 let t = ((x - track.x) / track.w).clamp(0.0, 1.0);
                 self.set(self.min + t * (self.max - self.min))
             }
+            // A screen reader's value (UI-12), clamped and snapped like a drag.
+            UiEvent::SetValue(v) => self.set(*v),
             UiEvent::Activate | UiEvent::Text(_) => EventResult::Ignored,
         }
     }
@@ -339,6 +351,14 @@ impl Widget for Slider {
     }
     fn value(&self) -> Option<String> {
         Some(format!("{}", self.value))
+    }
+    fn range(&self) -> Option<A11yRange> {
+        Some(A11yRange {
+            value: f64::from(self.value),
+            min: f64::from(self.min),
+            max: f64::from(self.max),
+            step: f64::from(self.step),
+        })
     }
     any_impl!();
 }
@@ -414,7 +434,9 @@ impl Widget for Choice {
         match ev {
             UiEvent::Adjust(d) => self.step(*d),
             UiEvent::Activate => self.step(1),
-            UiEvent::Pointer { .. } | UiEvent::Text(_) => EventResult::Ignored,
+            UiEvent::Pointer { .. } | UiEvent::Text(_) | UiEvent::SetValue(_) => {
+                EventResult::Ignored
+            }
         }
     }
     fn focusable(&self) -> bool {
@@ -482,6 +504,9 @@ impl Widget for ProgressBar {
     }
     fn value(&self) -> Option<String> {
         Some(format!("{:.2}", self.value))
+    }
+    fn range(&self) -> Option<A11yRange> {
+        Some(unit_range(self.value))
     }
     any_impl!();
 }

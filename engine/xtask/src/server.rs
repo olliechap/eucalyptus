@@ -19,9 +19,17 @@ use std::path::Path;
 use serde_json::Value;
 
 /// Packages a dedicated server must never link (README §7.1 rule 5: servers carry no window,
-/// GPU, audio device, gamepad or editor UI code).
+/// GPU, audio device, gamepad, screen reader or editor UI code). `accesskit` is the screen-reader
+/// tree, behind euc_platform's client-only `accessibility` feature (UI-12).
 pub const FORBIDDEN: &[&str] = &[
-    "winit", "wgpu", "cpal", "gilrs", "egui", "sdl3-sys", "arboard",
+    "winit",
+    "wgpu",
+    "cpal",
+    "gilrs",
+    "egui",
+    "sdl3-sys",
+    "arboard",
+    "accesskit",
 ];
 
 /// Async runtimes. A game client or dedicated server runs its work on the kernel's job system,
@@ -1518,6 +1526,53 @@ mod tests {
             err,
             "euc_transport (shared) links winit, a forbidden package: euc_transport -> euc_platform -> winit"
         );
+    }
+
+    #[test]
+    fn a_shared_crate_with_screen_readers_is_refused() {
+        // AccessKit is the screen-reader bridge (UI-12): a client feature of platform's. A shared
+        // crate that asks for it would put it into a server.
+        let platform = json!({"accessibility": ["window", "dep:accesskit"], "window": []});
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_sim",
+                Some("shared"),
+                json!({}),
+                &[("euc_platform", false, false, &["accessibility"])],
+                &[],
+            )
+            .add(
+                "euc_platform",
+                Some("shared"),
+                platform.clone(),
+                &[("accesskit", true, true, &[])],
+                &[],
+            )
+            .add("accesskit", None, json!({}), &[], &[]);
+        assert_eq!(
+            check_metadata(&fixture.json()).unwrap_err(),
+            "euc_sim (shared) links accesskit, a forbidden package: euc_sim -> euc_platform -> accesskit"
+        );
+        // Without the feature, platform links no AccessKit.
+        let mut clean = Fixture::new();
+        clean
+            .add(
+                "euc_sim",
+                Some("shared"),
+                json!({}),
+                &[("euc_platform", false, false, &[])],
+                &[],
+            )
+            .add(
+                "euc_platform",
+                Some("shared"),
+                platform,
+                &[("accesskit", true, true, &[])],
+                &[],
+            )
+            .add("accesskit", None, json!({}), &[], &[]);
+        assert!(check_metadata(&clean.json()).is_ok());
     }
 
     #[test]

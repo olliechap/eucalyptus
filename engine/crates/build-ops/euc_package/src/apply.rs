@@ -707,6 +707,8 @@ mod tests {
     /// A `.mpak` with one noise asset per cell.
     fn mpak(cells: &[Vec<u8>]) -> Vec<u8> {
         let mut writer = euc_io::PackageWriter::new(9, 0);
+        // As a release cook writes it: signing needs the block hash table (IO-25).
+        writer.set_block_leaves(true);
         for (n, bytes) in cells.iter().enumerate() {
             writer
                 .add(euc_io::PackageAsset {
