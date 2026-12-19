@@ -53,6 +53,7 @@ mod erosion;
 mod far;
 mod foliage;
 pub mod forest;
+mod heightmap;
 mod junctions;
 mod preview;
 mod road_mesh;
@@ -93,6 +94,7 @@ pub use erosion::{
     MAX_TALUS_SLOPE,
 };
 pub use foliage::{FoliageScatter, ScatterExclusion, MAX_SCATTER_LATTICE_CELLS, SCATTER_ROUNDS};
+pub use heightmap::{heightmap_samples, MAX_HEIGHTMAP_SIDE};
 pub use junctions::{
     find_junctions, open_spans, Junction, JunctionArm, JunctionParams, JunctionSpan,
 };
@@ -170,6 +172,9 @@ impl SourceTile {
 pub enum TerrainCookError {
     #[error("bad grid: {0}")]
     BadGrid(String),
+    /// A heightmap import was refused (APIPE-11).
+    #[error("heightmap: {0}")]
+    Heightmap(String),
     #[error("bad source tile for cell {cell}: {reason}")]
     BadSource { cell: CellId, reason: &'static str },
     #[error("two source tiles for cell {0}")]

@@ -32,6 +32,7 @@ mod fbx_import;
 pub mod generate;
 #[cfg(mesh)]
 mod gltf_import;
+pub mod heightmap;
 pub mod hot_reload;
 mod image_import;
 #[cfg(mesh)]
@@ -91,6 +92,7 @@ pub use fbx_import::{
 pub use generate::{GenerateCtx, GenerateReport, GeneratedFile, GeneratedSource, SourceGenerator};
 #[cfg(mesh)]
 pub use gltf_import::{encode_base64, import_gltf_scene, import_gltf_scene_within, make_glb};
+pub use heightmap::{decode_heightmap, Heightmap, MAX_HEIGHTMAP_SIDE};
 pub use hot_reload::{AssetChanged, ChangeKind, ContentWatch, HotReload};
 pub use image_import::{
     decode_data_texture, decode_jpeg_texture, decode_ktx2, decode_pixel_texture, decode_texture,
