@@ -86,6 +86,9 @@ enum Retired {
 pub(crate) struct Resources {
     tables: RwLock<Tables>,
     retired: Mutex<Vec<(u64, Retired)>>,
+    /// What `collect_resources` frees this call, kept between calls so collecting
+    /// allocates nothing once it has grown (REND-56, as the `wgpu` backend's).
+    ready: Mutex<Vec<Retired>>,
     placed: Mutex<AliasTracker>,
     /// Placed resources alive: while 0, encoders note nothing for the aliasing check.
     placed_count: AtomicUsize,
@@ -1060,14 +1063,21 @@ impl Device {
 
     /// Frees what was destroyed before `completed` finished. Returns how many.
     pub(crate) fn collect_resources(&self, completed: u64) -> usize {
-        let ready: Vec<Retired> = {
+        // Only this function takes `ready`, and it takes it before `retired`.
+        let mut ready = self
+            .shared
+            .resources
+            .ready
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        ready.clear();
+        {
             let mut retired = self
                 .shared
                 .resources
                 .retired
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            let mut ready = Vec::new();
             retired.retain(|(serial, item)| {
                 if *serial <= completed {
                     ready.push(*item);
@@ -1076,14 +1086,13 @@ impl Device {
                     true
                 }
             });
-            ready
-        };
+        }
         if ready.is_empty() {
             return 0;
         }
         let raw = &self.shared.raw;
         let mut tables = self.shared.resources.write();
-        for item in &ready {
+        for item in ready.iter() {
             match *item {
                 Retired::Buffer(h) => {
                     if let Some(entry) = tables.buffers.free(h) {

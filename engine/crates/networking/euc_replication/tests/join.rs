@@ -37,8 +37,28 @@ fn populated(n: usize) -> (Session, Vec<Entity>) {
         s.server.world.insert(e, Label(i as u32)).unwrap();
         es.push(e);
     }
-    s.run(5);
+    settle(&mut s, 600);
     (s, es)
+}
+
+/// The clients already there take most of a mass spawn as a mass enter (REPL-31): steps until
+/// every one has it all, so a test's joiner is the only join running.
+fn settle(s: &mut Session, limit: u64) {
+    for _ in 0..limit {
+        s.step();
+        let settled = (0..s.clients.len()).all(|i| {
+            let st = s
+                .server
+                .core
+                .join_status(s.server_conn(i).unwrap())
+                .unwrap();
+            st.queued + st.in_flight + st.parked == 0 && s.check(i).is_ok()
+        });
+        if settled {
+            break;
+        }
+    }
+    s.run(5);
 }
 
 /// Steps until client `i`'s join is done and it holds what the server says, or `limit` ticks.
@@ -58,6 +78,12 @@ fn until_joined(s: &mut Session, i: usize, limit: u64) -> u64 {
 #[test]
 fn a_join_goes_in_batches_on_blob_and_completes() {
     let (mut s, _) = populated(700);
+    let before = s
+        .server
+        .core
+        .join_status(s.server_conn(0).unwrap())
+        .unwrap()
+        .entries;
     let joiner = s.add_client();
     let (mut batches, mut entries, mut overdrafts) = (0, 0, 0);
     for _ in 0..600 {
@@ -83,14 +109,15 @@ fn a_join_goes_in_batches_on_blob_and_completes() {
         .unwrap();
     assert_eq!((status.queued, status.in_flight, status.parked), (0, 0, 0));
     assert!(status.done_tick.is_some(), "{status:?}");
-    // The client that was there before the join got no batch.
+    // The client that was there before the join got no batch of it (its own batches were
+    // the mass enter of the 700, before).
     assert_eq!(
         s.server
             .core
             .join_status(s.server_conn(0).unwrap())
             .unwrap()
             .entries,
-        0
+        before
     );
 }
 
@@ -645,7 +672,7 @@ fn an_entity_larger_than_the_share_goes_alone_and_never_with_debt() {
         let e = s.spawn();
         s.server.world.insert(e, Big::filled(i64::MAX - i)).unwrap();
     }
-    s.run(5);
+    settle(&mut s, 3000);
     let joiner = s.add_client_with(None, &b);
     let (mut batches, mut entries, mut overdrafts, mut sends_with_two) = (0, 0, 0, 0);
     for _ in 0..3000 {

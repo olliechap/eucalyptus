@@ -142,42 +142,6 @@ pub struct FrameReport {
 }
 
 impl FrameReport {
-    /// Copies this report into `kept`, reusing its lists and their strings: what
-    /// [`Renderer::last_report`] keeps, without a fresh allocation for every pass name once the
-    /// frames repeat (REND-53).
-    fn keep_into(&self, kept: &mut FrameReport) {
-        let FrameReport {
-            frame,
-            passes,
-            culled,
-            barriers,
-            alias,
-            scene,
-            serial,
-            command_lists,
-            translucent_late,
-            staging,
-            counters,
-            pending_features,
-            rebuilding_features,
-            validation_records,
-        } = self;
-        kept.frame = *frame;
-        kept.passes.clone_from(passes);
-        kept.culled.clone_from(culled);
-        kept.barriers = *barriers;
-        kept.alias = Arc::clone(alias);
-        kept.scene.clone_from(scene);
-        kept.serial = *serial;
-        kept.command_lists = *command_lists;
-        kept.translucent_late = *translucent_late;
-        kept.staging.clone_from(staging);
-        kept.counters.clone_from(counters);
-        kept.pending_features.clone_from(pending_features);
-        kept.rebuilding_features.clone_from(rebuilding_features);
-        kept.validation_records = *validation_records;
-    }
-
     /// The value of the counter row named `name` (`vt.fallback_frames`), when a feature reported it.
     pub fn counter(&self, name: &str) -> Option<u64> {
         self.counters.iter().find(|r| r.is(name)).map(|r| r.value)
@@ -314,6 +278,27 @@ struct FrameScratch {
     input: Vec<View>,
     /// Views gone this frame (REND-46).
     gone: Vec<ViewId>,
+    /// The report the next frame fills: the one before [`Renderer::last_report`] (REND-56).
+    /// `None` until a second frame, so taking the scratch makes no report.
+    report: Option<FrameReport>,
+    /// A view's uniform bytes, while they are written (REND-56).
+    bytes: Vec<u8>,
+}
+
+/// Sets `kept` to `names`, reusing its strings: no allocation once the names repeat (REND-56).
+fn fill_names<'a>(kept: &mut Vec<String>, names: impl IntoIterator<Item = &'a str>) {
+    let mut len = 0;
+    for name in names {
+        match kept.get_mut(len) {
+            Some(kept) => {
+                kept.clear();
+                kept.push_str(name);
+            }
+            None => kept.push(name.to_owned()),
+        }
+        len += 1;
+    }
+    kept.truncate(len);
 }
 
 /// The milliseconds from `start` to `end` ticks: the ticks are subtracted as integers first,
@@ -929,8 +914,10 @@ impl Renderer {
         &self.render_world
     }
 
-    /// Renders one frame of `input.views` and submits it.
-    pub fn render(&mut self, input: &FrameInput<'_>) -> Result<FrameReport, RenderError> {
+    /// Renders one frame of `input.views` and submits it. The report is
+    /// [`Renderer::last_report`], borrowed: the renderer fills it in place each frame, so a
+    /// steady frame allocates no report (REND-56). Clone it to keep it past the next frame.
+    pub fn render(&mut self, input: &FrameInput<'_>) -> Result<&FrameReport, RenderError> {
         let device = self.device.clone();
         let jobs = self.jobs.clone();
         let zone = |name| jobs.as_ref().map(|jobs| jobs.zone(name));
@@ -1071,7 +1058,11 @@ impl Renderer {
                 Some(camera) => uniforms.with_prev_viewport(camera.render),
                 None => uniforms,
             };
-            device.write_buffer(buffer, 0, &uniforms.to_bytes())?;
+            // Into a list kept from frame to frame (REND-56).
+            let bytes = &mut scratch.bytes;
+            bytes.clear();
+            uniforms.write_bytes(bytes);
+            device.write_buffer(buffer, 0, bytes)?;
             view_buffers.push((view.id, buffer));
         }
 
@@ -1167,36 +1158,35 @@ impl Renderer {
         };
         let compiled = graph.compile_cached(&options, &mut self.graph_cache)?;
         compiled.write_json(self.frame, self.last_graph.get_or_insert_with(String::new));
-        let mut report = FrameReport {
-            frame: self.frame,
-            passes: compiled
-                .execution_order()
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            culled: compiled.culled().iter().map(|s| s.to_string()).collect(),
-            barriers: compiled.barrier_count(),
-            alias: compiled.alias_report_shared(),
-            scene: scene_stats,
-            serial: 0,
-            command_lists: 0,
-            staging: euc_rhi::StagingStats::default(),
-            translucent_late,
-            counters: Vec::new(),
-            pending_features: self
-                .features
+        // Filled in place: last frame but one's report, its lists and pass-name strings reused,
+        // so a steady frame makes none of them anew (REND-56).
+        let mut report = scratch.report.take().unwrap_or_default();
+        report.frame = self.frame;
+        fill_names(&mut report.passes, compiled.executed_names());
+        fill_names(&mut report.culled, compiled.culled_names());
+        report.barriers = compiled.barrier_count();
+        report.alias = compiled.alias_report_shared();
+        report.scene = scene_stats;
+        report.serial = 0;
+        report.command_lists = 0;
+        report.staging = euc_rhi::StagingStats::default();
+        report.translucent_late = translucent_late;
+        report.counters.clear();
+        report.pending_features.clear();
+        report.pending_features.extend(
+            self.features
                 .iter()
                 .filter(|slot| slot.enabled && slot.held)
-                .map(|slot| slot.feature.name())
-                .collect(),
-            rebuilding_features: self
-                .features
+                .map(|slot| slot.feature.name()),
+        );
+        report.rebuilding_features.clear();
+        report.rebuilding_features.extend(
+            self.features
                 .iter()
                 .filter(|slot| slot.enabled && slot.feature.rebuilding())
-                .map(|slot| slot.feature.name())
-                .collect(),
-            validation_records: 0,
-        };
+                .map(|slot| slot.feature.name()),
+        );
+        report.validation_records = 0;
         for slot in &self.features {
             if slot.live() && slot.feature.reports_counters() {
                 let feature = slot.feature.name();
@@ -1219,7 +1209,7 @@ impl Renderer {
         frame_ctx.jobs.clone_from(&jobs);
         // A timed frame records into one list: the timer's slots are in recording order.
         let mut timer = if self.timing_passes() {
-            self.timing_pool(compiled.execution_order().len() as u32)
+            self.timing_pool(compiled.executed_names().len() as u32)
                 .map(|(pool, slots)| PassTimer::with_pool(pool, slots))
         } else {
             None
@@ -1323,6 +1313,9 @@ impl Renderer {
                 },
             );
         }
+        let mut executed = executed;
+        self.graph_cache.recycle(&mut executed);
+        self.pool.recycle(executed);
         scratch.context = frame_ctx;
         scratch.input = frame_views;
         self.scratch = scratch;
@@ -1343,8 +1336,9 @@ impl Renderer {
         {
             self.unproven = false;
         }
-        // Into the kept report's lists, so its names reuse last frame's strings (REND-53).
-        report.keep_into(&mut self.last_report);
+        // The new report becomes the kept one; the old one's lists wait for the next frame.
+        std::mem::swap(&mut self.last_report, &mut report);
+        self.scratch.report = Some(report);
         if let Some(refusal) = refusal {
             let euc_rhi::BackendRefusal {
                 pass,
@@ -1358,7 +1352,7 @@ impl Renderer {
                 refused,
             });
         }
-        Ok(report)
+        Ok(&self.last_report)
     }
 
     /// The last frame's output for `view`: its [`OUTPUT`], or [`crate::SHADOW_DEPTH`] for a

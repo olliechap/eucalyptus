@@ -10,6 +10,7 @@ mod commands;
 mod device;
 mod formats;
 mod instance;
+mod labels;
 mod lifetime;
 mod memory;
 mod pipelines;

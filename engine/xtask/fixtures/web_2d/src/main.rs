@@ -229,7 +229,8 @@ fn main() -> ExitCode {
         concat!(env!("CARGO_MANIFEST_DIR"), "/content"),
     ));
     // A package in range chunks is read over HTTP once the cells are in; the smoke's
-    // `?start-content=none` page fetches the whole package first instead (IO-17).
+    // `?start-content=none` page fetches the cook's start set first instead, or the whole
+    // package when the cook named none (IO-17, IO-20).
     if !start_content_none() {
         desc.start_content = vec![CELLS.to_string()];
     }

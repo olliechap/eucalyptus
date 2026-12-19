@@ -254,6 +254,7 @@ pub mod faults;
 mod input;
 mod interp;
 mod lagcomp;
+mod lead;
 mod limits;
 mod linger;
 mod plugin;
@@ -290,6 +291,7 @@ pub use confirm::{
     CONFIRM_SEEN_CAP, HIT_CONFIRM_INBOX_CAP, MAX_CONFIRM_AGE_TICKS,
 };
 pub use euc_netcode_macros::{Interpolated, PredictedComponent};
+pub use lead::{LeadStops, ProxyLeadMode, ProxyLeadStats, PROXY_LEAD_CAP_S};
 pub use limits::{FireLimits, MissingLimits, MovementEnvelope, NetValidation, ValidationLimits};
 pub use record::{FireBucket, MotionDiscontinuity, ServerMotion, ServerRecord, FIRE_SLACK_S};
 

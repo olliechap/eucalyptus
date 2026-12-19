@@ -128,6 +128,20 @@
             spec: "Cook graph and cache keys",
         ),
         (
+            // IO-20: a web-client package lays these paths' hard closure out first and names it
+            // as its start set, which a browser fetches before the game starts.
+            key: "cook.start_content",
+            name: "Web start content",
+            help: "Content paths, separated by commas, that a browser build needs before the game starts: its first level or scene, say. The web-client cook puts each with everything it needs at the start of the package and records them as its start set, and a browser fetches that set first, then the rest as it is read. A game that names its own start content in code overrides it. Empty fetches as much of the package as the chunk budget holds. A path the cook does not have fails the cook.",
+            section: "Cooking",
+            kind: Text,
+            default: "",
+            scope: Project,
+            phase: 5,
+            live: true,
+            spec: "Cook graph and cache keys",
+        ),
+        (
             key: "cook.hot_reload_debounce_ms",
             name: "Hot reload delay",
             help: "How long to wait after a source file changes before re-importing it, so a burst of saves cooks once.",

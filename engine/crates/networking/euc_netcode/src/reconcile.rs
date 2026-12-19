@@ -651,6 +651,16 @@ impl PredictionClient {
         &self.stats
     }
 
+    /// What leading remote proxies has done (NETC-42).
+    pub fn proxy_lead_stats(&self) -> crate::ProxyLeadStats {
+        self.prediction.proxy_lead_stats()
+    }
+
+    /// The poses the last predicted physics step led remote proxies to (NETC-42).
+    pub fn last_leads(&self) -> &[(Entity, u64, (euc_math::WorldPos, euc_math::Quat))] {
+        self.prediction.last_leads()
+    }
+
     /// What the newest `reconcile` did.
     pub fn last_report(&self) -> &ReconcileReport {
         &self.last
@@ -1353,6 +1363,7 @@ impl PredictionClient {
         self.bodies.retain(|b| fresh.binary_search(b).is_err());
         let dt = 1.0 / f64::from(self.config.tick_hz.max(1));
         let pool = step_pool(world, &self.fallback);
+        self.prediction.lead_forward(world, tick);
         if let Some(mut physics) = world.remove_resource::<PhysicsWorld>() {
             self.predicted_pool = Some(pool.mode());
             if let Err(e) = physics.step_subset(&pool, dt, &self.bodies) {
@@ -1360,6 +1371,7 @@ impl PredictionClient {
             }
             world.insert_resource(physics);
         }
+        self.prediction.lead_back(world);
         self.prediction.run_after(world, &cx);
     }
 
