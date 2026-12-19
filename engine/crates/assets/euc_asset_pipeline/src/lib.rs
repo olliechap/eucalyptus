@@ -71,7 +71,8 @@ pub use cook::{
     importer_for, is_notice_file, texture_preview, texture_usage, texture_usage_in, Artifact,
     CookMode, CookReport, CookTarget, CookedScene, CookedSceneTexture, Cooker, GateStats,
     MemoryGate, MemoryPermit, SourceCook, COOKED_DIR, COOK_MANIFEST_FILE, LICENCE_REPORT_JSON,
-    LICENCE_REPORT_MD, NOTICES_DIR, PACKAGE_FILE, REGISTRY_FILE, VOXEL_BAKED_IMPORTER_VERSION,
+    LICENCE_REPORT_MD, NOTICES_DIR, PACKAGE_FILE, REGISTRY_FILE, TILE_CHUNKS_IMPORTER_VERSION,
+    VOXEL_BAKED_IMPORTER_VERSION,
 };
 pub use cook::{open_prunable_cache, shared_lifecycle_rule};
 pub use ddc::{
@@ -575,10 +576,12 @@ pub enum AssetFormat {
     SheetManifest,
     /// `.voxbaked`: a baked voxel field (`MVXB`, voxel), packed as it is (APIPE-49).
     VoxelBaked,
+    /// `.tilechunks`: a chunked tilemap (`MTCH`, tilemap), packed as it is (TILE-05).
+    TileChunks,
 }
 
 impl AssetFormat {
-    pub const ALL: [AssetFormat; 25] = [
+    pub const ALL: [AssetFormat; 26] = [
         AssetFormat::Png,
         AssetFormat::Wav,
         AssetFormat::Gltf,
@@ -604,6 +607,7 @@ impl AssetFormat {
         AssetFormat::SpriteSheet,
         AssetFormat::SheetManifest,
         AssetFormat::VoxelBaked,
+        AssetFormat::TileChunks,
     ];
 
     /// The format for a file's extension, ignoring case. `.sheet.json` is a sprite sheet, and
@@ -654,6 +658,7 @@ impl AssetFormat {
             AssetFormat::SpriteSheet => "sheet.json",
             AssetFormat::SheetManifest => "msheet",
             AssetFormat::VoxelBaked => "voxbaked",
+            AssetFormat::TileChunks => "tilechunks",
         }
     }
 
@@ -732,6 +737,7 @@ impl AssetFormat {
             AssetFormat::SpriteSheet => "Sprite sheet",
             AssetFormat::SheetManifest => "Sprite sheet manifest",
             AssetFormat::VoxelBaked => "Baked voxel field",
+            AssetFormat::TileChunks => "Chunked tilemap",
         }
     }
 }

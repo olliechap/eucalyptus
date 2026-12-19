@@ -476,6 +476,9 @@ impl CookReport {
 /// The version of the `.voxbaked` row, which packs a baked voxel field as it is (APIPE-49).
 pub const VOXEL_BAKED_IMPORTER_VERSION: u32 = 1;
 
+/// The version of the `.tilechunks` row, which packs a chunked tilemap as it is (TILE-05).
+pub const TILE_CHUNKS_IMPORTER_VERSION: u32 = 1;
+
 /// The importer that reads a path: (asset type, importer name, importer version).
 pub fn importer_for(path: &str) -> Option<(&'static str, &'static str, u32)> {
     match AssetFormat::of(Path::new(path))? {
@@ -499,6 +502,11 @@ pub fn importer_for(path: &str) -> Option<(&'static str, &'static str, u32)> {
         AssetFormat::VoxelBaked => {
             Some((types::VOXEL_BAKED, "voxbaked", VOXEL_BAKED_IMPORTER_VERSION))
         }
+        AssetFormat::TileChunks => Some((
+            types::TILE_CHUNKS,
+            "tilechunks",
+            TILE_CHUNKS_IMPORTER_VERSION,
+        )),
         _ => None,
     }
 }
@@ -2097,6 +2105,16 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             outputs.push(Output::main(
                 job.id,
                 types::VOXEL_BAKED,
+                &stem(&job.path),
+                job.bytes.clone(),
+            ));
+        }
+        // A chunked tilemap is packed as it is, under its own type, so a game reads its
+        // chunks by byte range from the package as from the folder (TILE-05).
+        types::TILE_CHUNKS => {
+            outputs.push(Output::main(
+                job.id,
+                types::TILE_CHUNKS,
                 &stem(&job.path),
                 job.bytes.clone(),
             ));
