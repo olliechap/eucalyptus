@@ -12,8 +12,9 @@ ships = true
 
 [features]
 default = ["window", "gamepads"]
-# winit: windows, monitors and window input events. Clients and the studio turn it on.
-window = ["dep:winit"]
+# winit: windows, monitors and window input events, and arboard: the desktop clipboard
+# (PLAT-07). Clients and the studio turn it on.
+window = ["dep:winit", "dep:arboard"]
 # SDL3: the gamepad backend, on the pad thread (PLAT-10). Linux and Windows; on macOS it is
 # not built (PLAT-13). Without it `RawInput` runs headless.
 gamepads = ["dep:sdl3-sys"]
@@ -28,8 +29,15 @@ test-net = []
 # thread that writes a report and see each handler entry. Enabled from dev-dependencies only; a
 # normal build has no gate at all (PLAT-02).
 test-crash-gate = []
+# Screen readers (UI-12): `a11y::ScreenReaderBridge` over AccessKit's winit adapter, on Windows
+# (UI Automation) and macOS (NSAccessibility). Elsewhere the bridge is the same type and does
+# nothing; Linux waits on UI-28 and the browser on UI-29. The plain-data tree in `a11y` needs no
+# feature.
+accessibility = ["window", "dep:accesskit", "dep:accesskit_winit"]
 
 [dependencies]
+# The screen-reader tree's wire types (UI-12, `accessibility`). MIT OR Apache-2.0.
+accesskit = { workspace = true, optional = true }
 euc_reflect = { workspace = true }
 # A seed from the system's randomness (PLAT-36). MIT OR Apache-2.0.
 getrandom = { workspace = true }
@@ -43,6 +51,8 @@ libc = { workspace = true }
 
 # Sockets and dynamic libraries are native only: a browser build (wasm32) has neither.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The desktop clipboard (PLAT-07), with `window`.
+arboard = { workspace = true, optional = true }
 libloading = { workspace = true }
 socket2 = { workspace = true }
 
@@ -62,17 +72,25 @@ sdl3-sys = { workspace = true, optional = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 gilrs = { workspace = true, optional = true }
 
+# AccessKit's winit adapter (UI-12, `accessibility`), on the two desktops it has a backend for
+# without an async runtime. Apache-2.0.
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+accesskit_winit = { workspace = true, optional = true }
+
 # Raw Input on the raw input thread (PLAT-05).
 [target.'cfg(windows)'.dependencies]
 # The crash handler's exception path (PLAT-21): Diagnostics_Debug, Kernel, Storage_FileSystem,
 # Security, IO and SystemInformation.
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 euc_verify_harness = { workspace = true }
 # The unit tests reach `force_recv_buffer` (TRAN-27), and tests/crash.rs the crash handler's
 # test gate (PLAT-02).
 euc_platform = { path = ".", default-features = false, features = ["test-net", "test-crash-gate"] }
+# The AccessKit conversion tests feed updates into AccessKit's own tree, which rejects a
+# malformed one (UI-12).
+accesskit_consumer = { workspace = true }
 # tests/fp_environment.rs sets the FP control register and checks math's detector sees it.
 euc_math = { workspace = true }
 # tests/crash.rs reads the reports back with diagnostics' own reader.
@@ -86,6 +104,11 @@ wasm-bindgen-futures = { workspace = true }
 libc = { workspace = true }
 
 # PLAT-05's person check: the raw mouse rate on a real mouse.
+# The AccessKit conversions (UI-12): `cargo test -p euc_platform --features accessibility`.
+[[test]]
+name = "a11y"
+required-features = ["accessibility"]
+
 [[example]]
 name = "raw_mouse_rate"
 required-features = ["window"]

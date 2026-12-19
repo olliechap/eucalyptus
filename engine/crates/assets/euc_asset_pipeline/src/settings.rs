@@ -1,5 +1,6 @@
 //! The pipeline settings the code reads (`asset-pipeline.settings.ron`).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use euc_reflect::settings::{SettingValue, Values};
@@ -98,6 +99,10 @@ pub struct PipelineSettings {
     /// most this many pixels together as its level 0, and each larger mip as a level of its
     /// own that streams by distance (IO-06). 0 writes every texture as one level.
     pub stream_tail_px: u32,
+    /// `cook.start_content`: the content paths a `web-client` package lays out first, with
+    /// their hard dependency closure, and names as its start set, which a browser fetches
+    /// before the game starts when the game names none (IO-20). Sorted, without repeats.
+    pub start_content: Vec<String>,
     /// `ddc.shared_url`: the team's shared cache: a folder every machine can reach (a path or
     /// `file:///path`), an S3-compatible bucket (`s3://bucket/prefix`) or an HTTP cache
     /// (`https://host/path`). Empty uses the local cache only.
@@ -134,6 +139,7 @@ impl Default for PipelineSettings {
             vt_fallback_px: 256,
             web_range_chunk_kb: 1024,
             stream_tail_px: euc_asset_format::DEFAULT_STREAM_TAIL_PX,
+            start_content: Vec::new(),
             ddc_shared_url: String::new(),
             ddc_shared_write: false,
             ddc_shared_timeout_ms: 5000,
@@ -200,6 +206,15 @@ impl PipelineSettings {
         }
         if let Some(v) = int("cook.stream_tail_px") {
             out.stream_tail_px = v.min(4096) as u32;
+        }
+        if let Some(SettingValue::Text(paths)) = values.get("cook.start_content") {
+            let paths: BTreeSet<String> = paths
+                .split(',')
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .map(str::to_string)
+                .collect();
+            out.start_content = paths.into_iter().collect();
         }
         if let Some(SettingValue::Text(url)) = values.get("ddc.shared_url") {
             out.ddc_shared_url = url.trim().to_string();

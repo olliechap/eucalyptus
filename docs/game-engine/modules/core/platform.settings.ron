@@ -165,6 +165,20 @@
             spec: "Data formats and schemas",
         ),
         (
+            // PLAT-07: how often the power monitor reads the OS's power and thermal state.
+            key: "plat.power_poll_s",
+            name: "Power check interval",
+            help: "How often the game reads whether the machine runs on battery and how hot it runs, and reports a change. Reading costs little, but more often than every few seconds gains nothing.",
+            section: "System",
+            kind: Int(min: 1, max: 60),
+            default: 5,
+            unit: "s",
+            scope: Game,
+            phase: 5,
+            live: true,
+            spec: "What to build",
+        ),
+        (
             key: "plat.watch_files",
             name: "Watch files",
             help: "Runs the file-watcher thread that drives hot reload. Dev builds turn it on, and shipping builds never watch.",

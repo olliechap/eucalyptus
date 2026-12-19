@@ -2320,20 +2320,30 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-02 | todo |
+| P5 | M | CHAR-02, MAT-09 | todo |
 
-**Scope.** `gbuffer.extended` holds a model's `extra_gbuffer_bytes` (0..=8; `Rg32Uint` or
-`Rgba8Uint`, the WP decides). It is created only when a registered model needs it and one of its
-materials is resident, never cleared; pipelines without extra bytes write it with mask 0, and
-lighting reads it only for ids that declare extra bytes. Model id 15 means "the real id is here".
-The WP solves the 32 B/sample colour attachment floor one of three ways: require adapters that
-report more bytes per sample, with each model's thin encoding as its fallback; write the target
-from a compute visibility-buffer resolve as a storage texture, outside the attachment limit; or
-repack the thin G-buffer toward the spec's denser layout. MAT-11 and CHAR-10 depend on it; CHAR-03
-only if eyes need a separate iris normal, CHAR-11 only if cloth is anisotropic.
+**Scope.** Extra per-pixel bytes for shading models that the thin G-buffer cannot hold. Expand
+this WP together with MAT-11, against the bytes MAT-11's first model (or CHAR-10's hair)
+declares. Deferred on 2026-12-18 because no registered model needs extra bytes yet and both firm
+consumers wait on MAT-09. Decided (reviews/rend15-extended-gbuffer-ruling.md):
+- `gbuffer.extended` is `Rg32Uint`: a model's `extra_gbuffer_bytes` (1..=8), little-endian from
+  `x` bit 0. It is a sixth colour target, attached only where the device reports
+  `max_color_attachment_bytes_per_sample` of at least 40 (`DeviceCaps` gains the field, in both
+  backends). Elsewhere (the web profile, Apple2 and 3) no pass attaches it, and each model shades
+  from its thin encoding. A compute resolve and a repack are rejected.
+- Only a pass that draws pixels of a model with extra bytes attaches it. Every pipeline in such a
+  pass declares it, with write mask 0 if it writes none. Other passes and `GBUFFER_COLORS` keep
+  five targets.
+- The graph creates it in a frame only when such a pass declares a write. It is never cleared,
+  and aliasing is allowed. Lighting reads a texel only where the pixel's model word names a
+  registered model with extra bytes. With no target, lighting binds a fallback and tells the
+  model its bytes are absent.
+- Standard frames, and frames of models without extra bytes, stay bit-identical, and no material
+  module's hash changes.
+- The id-15 escape is REND-58, not this WP.
 
-**Spec.** Renderer spec, Data formats (thin G-buffer); `reviews/char02-skin-gbuffer-decision.md`,
-Follow-up WP.
+**Spec.** Renderer spec, Data formats (thin G-buffer); materials spec, shading-model ids and the
+2026-10-26 resolution under "4-bit shading models"; reviews/rend15-extended-gbuffer-ruling.md.
 
 ### REND-16 Two-sided default materials
 
@@ -5272,6 +5282,20 @@ measured figures, debug and release.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (Invariants item 8, Known traps);
 REND-56's Built and Still open.
+
+### REND-58 The model id 15 escape
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | S | REND-15 | todo |
+
+**Scope.** Once ids 1..=14 are all assigned, model word id 15 means the real id is in
+`gbuffer.extended`: bits 24..32 of `y` hold it (16..=255), the word keeps its 7 parameter bits,
+and an escaped model has at most 7 extra bytes. The registry accepts ids 16..=255 only with the
+target, and lighting dispatches on the real id. The WP decides what an escaped model draws on a
+device without the target. Filed by the REND-15 ruling (reviews/rend15-extended-gbuffer-ruling.md).
+
+**Spec.** Materials spec, "4-bit shading models" (a v3 change owned by the renderer).
 
 ## Module rules for implementers
 

@@ -255,7 +255,7 @@ const FIXTURE_CELL: u32 = 16;
 /// blocks compressed, so the browser smoke passes only when the client fetched the package,
 /// mounted it from memory and decoded it. Generated here, so no content is checked in.
 pub fn fixture_package() -> Result<Vec<u8>, String> {
-    fixture_package_with(false)
+    fixture_package_with(false, false)
 }
 
 /// Incompressible bytes in the fixture's package in range chunks, in chunks of their own, which
@@ -264,12 +264,14 @@ const FIXTURE_FILLER: &str = "fixture/filler.bin";
 const FIXTURE_FILLER_LEN: usize = 256 * 1024;
 
 /// The fixture's package as the `web-client` cook writes one (IO-17): in 64 KiB range chunks,
-/// with filler the game never reads and the dependency index its start set comes from.
-pub fn fixture_ranged_package() -> Result<Vec<u8>, String> {
-    fixture_package_with(true)
+/// with filler the game never reads and the dependency index its start set comes from. With
+/// `start`, as a cook with `cook.start_content` naming the cells writes it (IO-20): the cells
+/// first and the index naming them as its start set.
+pub fn fixture_ranged_package(start: bool) -> Result<Vec<u8>, String> {
+    fixture_package_with(true, start)
 }
 
-fn fixture_package_with(ranged: bool) -> Result<Vec<u8>, String> {
+fn fixture_package_with(ranged: bool, start: bool) -> Result<Vec<u8>, String> {
     let width = FIXTURE_CELL * FIXTURE_COLOURS.len() as u32;
     let rgba: Vec<u8> = (0..FIXTURE_CELL)
         .flat_map(|_| (0..width).flat_map(|x| FIXTURE_COLOURS[(x / FIXTURE_CELL) as usize]))
@@ -315,13 +317,16 @@ fn fixture_package_with(ranged: bool) -> Result<Vec<u8>, String> {
                 id: filler,
                 type_name: euc_asset_db::types::FILE.into(),
                 path: Some(FIXTURE_FILLER.into()),
-                locality: 0,
+                locality: u64::from(start),
                 levels: vec![bytes],
             })
             .map_err(error)?;
         let mut index = DependencyIndex::default();
         index.assets.insert(FIXTURE_CELLS.into(), vec![cells]);
         index.assets.insert(FIXTURE_FILLER.into(), vec![filler]);
+        if start {
+            index.start = vec![cells];
+        }
         writer
             .add(euc_io::PackageAsset {
                 id: euc_asset_db::AssetId::from_path(DEPENDENCY_INDEX),
@@ -2281,7 +2286,8 @@ fn missing_package(page: &mut crate::cdp::Page, dir: &Path, port: u16) -> Result
 
 /// The fixture plays its package in range chunks over HTTP (IO-17): with its start content, the
 /// page fetches the cells and what they need, not the filler, before the game starts; without
-/// (`?start-content=none`), the whole package.
+/// (`?start-content=none`), the cook's start set when the package names one (IO-20), else the
+/// whole package.
 fn ranged_package(page: &mut crate::cdp::Page, dir: &Path, port: u16) -> Result<(), String> {
     let ranged = dir.join("ranged");
     fs::create_dir_all(&ranged).map_err(|err| format!("{}: {err}", ranged.display()))?;
@@ -2301,20 +2307,28 @@ fn ranged_package(page: &mut crate::cdp::Page, dir: &Path, port: u16) -> Result<
         fs::copy(entry.path(), ranged.join(&name))
             .map_err(|err| format!("{}: {err}", entry.path().display()))?;
     }
-    let bytes = fixture_ranged_package()?;
-    let header =
-        euc_io::package::PackageHeader::read(&bytes[..euc_io::package::HEADER_SIZE as usize])
+    let result = (|| -> Result<(), String> {
+        // Named start content wins over the cook's start set; without either the whole
+        // package comes in (IO-20).
+        for (query, start, whole, what) in [
+            ("", true, false, "with start content"),
+            (
+                "?start-content=none",
+                true,
+                false,
+                "with the cook's start set",
+            ),
+            ("?start-content=none", false, true, "without start content"),
+        ] {
+            let bytes = fixture_ranged_package(start)?;
+            let header = euc_io::package::PackageHeader::read(
+                &bytes[..euc_io::package::HEADER_SIZE as usize],
+            )
             .map_err(|err| err.to_string())?;
-    let data = bytes.len() as u64 - header.data_off;
-    let result = fs::write(ranged.join(&package), &bytes)
-        .map_err(|err| format!("{}: {err}", ranged.display()))
-        .and_then(|()| {
-            for (query, whole) in [("", false), ("?start-content=none", true)] {
-                let what = if whole {
-                    "without start content"
-                } else {
-                    "with start content"
-                };
+            let data = bytes.len() as u64 - header.data_off;
+            fs::write(ranged.join(&package), &bytes)
+                .map_err(|err| format!("{}: {err}", ranged.display()))?;
+            {
                 println!("== web smoke: a package over HTTP {what}");
                 let seen = page.events.len();
                 page.call(
@@ -2337,8 +2351,9 @@ fn ranged_package(page: &mut crate::cdp::Page, dir: &Path, port: u16) -> Result<
                 })?;
                 println!("web smoke: {what}, {fetched} of {data} bytes in before the start");
             }
-            Ok(())
-        });
+        }
+        Ok(())
+    })();
     let _ = fs::remove_dir_all(&ranged);
     result
 }

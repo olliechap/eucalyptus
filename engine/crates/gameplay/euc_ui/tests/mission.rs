@@ -591,6 +591,6 @@ fn a_mission_hud_frame_renders_on_the_canvas() {
     assert!(lit > 3000, "{lit} pixels drawn");
     let (shapes, glyphs, images, clips) = ui.draw_list().stats();
     assert!(shapes > 10 && glyphs > 20 && images == 1 && clips >= 1);
-    let a11y = ui.accessibility();
+    let a11y = ui.accessibility_tree().nodes;
     assert!(a11y.iter().any(|n| n.role == A11yRole::List));
 }
