@@ -1656,7 +1656,14 @@ mask from translucency.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | POST-06 | todo |
+| P5 | M | POST-06 | blocked: decision (vendor SDK licences, a person) |
+
+**Ruling (delegated, Decision Maker, 2026-12-19, `reviews/post20-29-ruling.md`).** Blocked until
+a person decides, per SDK, whether the engine may ship the plugin. Accepting a vendor licence is a
+legal agreement on the owner's behalf, so no agent and no delegated ruling can make this decision.
+Until then no agent downloads, links or wraps either SDK, or adds a `deny.toml` entry or notice
+for one. `deny.toml` does not cover a binary vendor runtime, so XeSS needs this decision even if
+parts of it are MIT.
 
 **Scope.** Split from POST-06. A person decides, per SDK, whether the engine may ship a plugin;
 no agent adds a vendor SDK (module spec "Human review required"; known trap "shipping vendor
@@ -2288,7 +2295,11 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | POST-28 | todo |
+| P5 | S | POST-28 | blocked: needs a person to run a study with protan, deutan and tritan participants |
+
+**Ruling (delegated, Decision Maker, 2026-12-19, `reviews/post20-29-ruling.md`).** Blocked until
+a person runs the study; an agent cannot. The stimuli and a blank record are POST-33, which does
+not unblock this WP.
 
 **Goal.** Filed by delegated review (Decision Maker, 2026-12-08, `reviews/done-sweep/post02-q7-post16-ruling.md` part 1, question 7e).
 Evidence that the correction helps, or does not, before any game calls it tested or its defaults or
@@ -2472,3 +2483,31 @@ validation layer reports an error during the run; the choice goes in the PR.
 **Spec.** [Post and upscaling](../../modules/rendering/post-upscaling.md), capture tools.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-14): `reviews/done-sweep/sweep7-ruling.md` row 5: MARK; built in #1076 (`b1f83e628`, the squash of PR head `47198d2ff`, whose tree `be01d689` equals the squash's), reviewed in `reviews/p4m-pr1076-review.md` (APPROVE; the protected-file sign-off for `euc_rhi`). Its gate, `ci-logs/p4m/post32/gate-47198d2f.log`, is a full `xtask ci` of that tree: plain `ci ok`, parallel on the 1.4.304 layer, 0 VUID and 0 SIGSEGV where main `d446d36a0`'s ci logged 04441 on `post.capture.Final`; `a_copy_only_texture_gets_no_view_and_still_copies` (it fails with a view for every texture) and `every_tool_example_runs_in_a_fresh_session` pass. Main then moved only by #1077 (docs). The review's follow-up is RHI-41 (todo): layer errors into the device's log, and `make_view` refusing a copy-only texture.
+
+### POST-33 Colour-vision study materials
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | POST-28 | todo |
+
+**Goal.** Filed by `reviews/post20-29-ruling.md`. A person can run POST-29 without an engineer:
+every stimulus exists, with a blank record.
+
+**Scope.** Generated sRGB PNGs (no game content) of clips 1, 2 and 5 and a HUD-like panel, with
+the filter off and each correction at 0.25, 0.5 and 1, made through `ColorFilter::apply` (POST-28
+holds the GPU to it) or the GPU path; same/different pairs; a trial order from a stated seed. A
+test checks determinism and that strength 0 is the identity. The implementer picks an `euc_post`
+example or colour-filter arguments and a clip scene for `post_capture`.
+
+**Packet.** A "Running POST-29" section: the materials, POST-29's conditions unchanged, and a
+blank table (participant code, never a name; type and how it was found; display; POST-29's
+measures).
+
+**Not in scope.** Recruitment, consent, data protection and classifying participants: the person
+running the study owns them. No agent drafts a verdict or fills in the table. This WP does not
+unblock POST-29.
+
+**Review.** The renderer owner (a delegated review may approve it, since it is tooling).
+
+**Spec.** [Post and upscaling](../../modules/rendering/post-upscaling.md) (accessibility);
+`docs/game-engine/modules/rendering/reviews/post-accessibility.md`.
