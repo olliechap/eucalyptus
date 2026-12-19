@@ -222,6 +222,32 @@
       "tolerance_pct": 5.0,
       "source_doc": "docs/game-engine/modules/core/ecs.md#performance-budgets",
       "updated_from": ""
+    },
+    {
+      "bench": "euc_ecs::bench_relation_link",
+      "metric": "Relate, retarget and unrelate, 100k sources over 1,000 targets, per op",
+      "unit": "s",
+      "dimension": "time",
+      "target": 1.5000000000000002e-7,
+      "hard_limit": 3.0000000000000004e-7,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/ecs.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_ecs::bench_relation_cascade_despawn",
+      "metric": "Despawn 1,000 targets with 100 `Cascade` sources each (101k entities)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.003,
+      "hard_limit": 0.006,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/ecs.md#performance-budgets",
+      "updated_from": ""
     }
   ]
 }

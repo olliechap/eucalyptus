@@ -19,8 +19,15 @@
 //! left as placements.
 //!
 //! A proxy keeps positions, normals and the first UV set, and one submesh per source material,
-//! in material id order. It has no tangents, second UVs, colours, skin or blend shapes, and no
-//! baked material atlas (v2).
+//! in material id order. It has no tangents, second UVs, colours, skin or blend shapes.
+//!
+//! With [`HlodSettings::atlas_px`] above 0 a proxy with a mesh is merged scene-aware instead
+//! (WPART-16): every material goes into one group before simplification, so edges between
+//! materials weld, and the proxy gets a baked material atlas ([`crate::hlod_atlas_id`], the
+//! `hlod_atlas` payload). Its one submesh's first UV set is the atlas's and it names no
+//! material. An object's triangles are baked from its cooked material ([`HlodMaterials`],
+//! checked against [`HlodSource::material_hashes`] as meshes are), a child proxy's from the
+//! child's atlas.
 //!
 //! Cook output is deterministic: sources are taken in guid order and children in cell order, so
 //! the same world gives the same bytes whatever order its objects arrive in.
@@ -35,10 +42,11 @@ use euc_asset_pipeline::{
 };
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_world::{
-    hlod_origin, CellId, GridDesc, HlodDesc, HlodImpostor, PayloadRecord, HLOD_DESC_KIND,
-    HLOD_MESH_KIND,
+    hlod_origin, is_hlod_atlas_px, CellId, GridDesc, HlodDesc, HlodImpostor, PayloadRecord,
+    HLOD_ATLAS_KIND, HLOD_DESC_KIND, HLOD_MESH_KIND,
 };
 
+use crate::hlod_atlas::{hlod_atlas_id, BakeSet, BakeTri, HlodMaterials};
 use crate::ManifestBuilder;
 
 /// One placed object the HLOD cook can stand in for: a static mesh with a transform.
@@ -59,6 +67,10 @@ pub struct HlodSource {
     /// The object's materials, by the material index of the mesh's submeshes. A submesh with no
     /// index, or one past the end, gets the default material ([`AssetId::NONE`]).
     pub materials: Vec<AssetId>,
+    /// The content hash of each of `materials`' cooked bytes
+    /// ([`crate::HlodMaterialBytes::content_hash`]), in the same order. Read only when atlases
+    /// are baked: the cook then refuses a material whose bytes do not match, as it does a mesh.
+    pub material_hashes: Vec<ContentHash>,
     /// The object's impostor asset, if geometry bakes one for it. From the impostor level up
     /// the object is drawn as this impostor and left out of the merged mesh.
     pub impostor: Option<AssetId>,
@@ -92,6 +104,9 @@ pub struct HlodSettings {
     /// The lowest cell level whose proxy draws objects that have an impostor as impostors
     /// (`world.hlod_impostor_level`). A level above the grid's top means never.
     pub impostor_level: u8,
+    /// The side of each proxy's baked material atlas, in texels (`world.hlod_atlas_px`): 0 for
+    /// none, else a power of two from 64 to 4096.
+    pub atlas_px: u16,
 }
 
 impl Default for HlodSettings {
@@ -101,6 +116,7 @@ impl Default for HlodSettings {
             max_error: 0.005,
             min_size_ratio: 1.0 / 128.0,
             impostor_level: 2,
+            atlas_px: 0,
         }
     }
 }
@@ -129,6 +145,13 @@ pub enum HlodError {
          (it was cooked again since the object's hash was taken)"
     )]
     StaleMesh { guid: u64, mesh: AssetId },
+    #[error(
+        "object {guid:016x}: material {material} is not the bytes the object names \
+         (it was cooked again since the object's hash was taken)"
+    )]
+    StaleMaterial { guid: u64, material: AssetId },
+    #[error("the atlas of cell {cell} could not be baked: {reason}")]
+    Atlas { cell: CellId, reason: String },
     #[error("the proxy of cell {cell} could not be built: {reason}")]
     Proxy { cell: CellId, reason: String },
     /// A proxy's cook step failed ([`crate::HlodCooker`]). The reason is the step's own error.
@@ -155,6 +178,12 @@ pub struct HlodProxyStats {
     pub triangles_out: u32,
     /// Objects the proxy draws as impostors.
     pub impostors: u32,
+    /// Charts in the proxy's atlas; 0 without one.
+    pub charts: u32,
+    /// Atlas texels inside a proxy triangle that found what they stand for, and those that
+    /// did not (they take their neighbours' values).
+    pub texels_baked: u32,
+    pub texels_unmatched: u32,
 }
 
 /// One cell's cooked HLOD proxy.
@@ -169,6 +198,10 @@ pub struct HlodProxy {
     pub mesh: Vec<u8>,
     /// The encoded [`HlodDesc`].
     pub desc_bytes: Vec<u8>,
+    /// `hlod/<cell>/atlas`, a sub-asset of the world.
+    pub atlas_id: AssetId,
+    /// The baked material atlas (`MHAT`); empty when the proxy has none.
+    pub atlas: Vec<u8>,
     pub desc: HlodDesc,
     pub stats: HlodProxyStats,
 }
@@ -185,14 +218,15 @@ impl HlodBuild {
         self.proxies.iter().find(|p| p.cell == cell)
     }
 
-    /// Lists every proxy in the world manifest: its mesh (if it has one) and its descriptor as
-    /// payloads of its cell, its materials and impostor assets as the cell's dependencies, and
-    /// its height range.
+    /// Lists every proxy in the world manifest: its mesh (if it has one), its descriptor and its
+    /// atlas (if it has one) as payloads of its cell, its materials and impostor assets as the
+    /// cell's dependencies, and its height range. An atlas proxy names no material.
     pub fn add_to_manifest(&self, manifest: &mut ManifestBuilder) {
         for proxy in &self.proxies {
             for (kind, asset, bytes) in [
                 (HLOD_MESH_KIND, proxy.mesh_id, &proxy.mesh),
                 (HLOD_DESC_KIND, proxy.desc_id, &proxy.desc_bytes),
+                (HLOD_ATLAS_KIND, proxy.atlas_id, &proxy.atlas),
             ] {
                 if bytes.is_empty() {
                     continue;
@@ -248,6 +282,7 @@ pub fn build_hlod(
     world: AssetId,
     sources: &[HlodSource],
     meshes: &dyn HlodMeshes,
+    materials: &dyn HlodMaterials,
     settings: &HlodSettings,
 ) -> Result<HlodBuild, HlodError> {
     let by_parent = check_inputs(grid, sources, settings)?;
@@ -257,7 +292,8 @@ pub fn build_hlod(
         settings.impostor_level,
         1,
         &|cell, input| {
-            build_proxy(grid, world, cell, input, meshes, settings).map(|proxy| (proxy, ()))
+            build_proxy(grid, world, cell, input, meshes, materials, settings)
+                .map(|proxy| (proxy, ()))
         },
     )?;
     Ok(HlodBuild {
@@ -439,6 +475,9 @@ fn check_settings(settings: &HlodSettings) -> Result<(), HlodError> {
     if settings.impostor_level == 0 {
         return bad("level 0 cells have no proxy: the impostor level is 1 or above");
     }
+    if settings.atlas_px != 0 && !is_hlod_atlas_px(settings.atlas_px) {
+        return bad("the atlas side is 0 (none) or a power of two from 64 to 4096");
+    }
     Ok(())
 }
 
@@ -536,17 +575,25 @@ fn submesh_ranges(mesh: &MeshIr) -> Vec<Submesh> {
     }
 }
 
+/// Where [`append`] also puts each triangle when an atlas is baked: the bake set and the
+/// sampler the triangle is drawn with.
+type BakeTo<'b> = Option<(&'b mut BakeSet, u32)>;
+
 /// Appends one submesh of `mesh` to `group`, each vertex it uses once, placed by `place`.
-/// `flip` reverses the winding (a mirrored object).
+/// `remap` (one slot per vertex of `mesh`, `u32::MAX` for none yet) is where each vertex went:
+/// shared across a mesh's submeshes, they share vertices. `flip` reverses the winding (a
+/// mirrored object). With `bake`, each placed triangle goes into the bake set too.
+#[allow(clippy::too_many_arguments)]
 fn append(
     group: &mut Group,
+    remap: &mut [u32],
     mesh: &MeshIr,
     normals: &[[f32; 3]],
     range: &Submesh,
     flip: bool,
     place: &dyn Fn([f32; 3], [f32; 3]) -> ([f32; 3], [f32; 3]),
+    mut bake: BakeTo<'_>,
 ) {
-    let mut remap = vec![u32::MAX; mesh.positions.len()];
     let start = range.first_index as usize;
     let indices = &mesh.indices[start..start + range.index_count as usize];
     for triangle in indices.as_chunks::<3>().0 {
@@ -567,6 +614,15 @@ fn append(
             }
             group.indices.push(remap[v]);
         }
+        if let Some((set, sampler)) = bake.as_mut() {
+            let at = |k: usize| group.indices[group.indices.len() - 3 + k] as usize;
+            set.tris.push(BakeTri {
+                p: [0, 1, 2].map(|k| group.positions[at(k)]),
+                n: [0, 1, 2].map(|k| group.normals[at(k)]),
+                uv: [0, 1, 2].map(|k| group.uv0[at(k)]),
+                sampler: *sampler,
+            });
+        }
     }
 }
 
@@ -585,9 +641,16 @@ pub(crate) fn build_proxy(
     cell: CellId,
     input: &ProxyInput<'_>,
     meshes: &dyn HlodMeshes,
+    materials: &dyn HlodMaterials,
     settings: &HlodSettings,
 ) -> Result<Option<HlodProxy>, HlodError> {
     let fail = |reason: String| HlodError::Proxy { cell, reason };
+    let atlas_fail = |reason: String| HlodError::Atlas { cell, reason };
+    // With an atlas every material merges into one group (keyed by the zero id), and every
+    // triangle goes into the bake set with its sampler.
+    let mut bake: Option<BakeSet> = (settings.atlas_px > 0).then(BakeSet::default);
+    // Each material's sampler and the hash of its bytes, once per proxy.
+    let mut samplers: BTreeMap<AssetId, (Option<ContentHash>, u32)> = BTreeMap::new();
     let origin = hlod_origin(cell, grid).0;
     let mut groups: BTreeMap<AssetId, Group> = BTreeMap::new();
     let mut stats = HlodProxyStats::default();
@@ -633,6 +696,36 @@ pub(crate) fn build_proxy(
         let mesh = decode_cooked_mesh(&child.mesh)
             .map_err(|e| fail(format!("the proxy of {} does not decode: {e}", child.cell)))?;
         let ranges = submesh_ranges(&mesh);
+        let shifted = |p: [f32; 3], n| ([p[0] + shift[0], p[1], p[2] + shift[2]], n);
+        if let Some(set) = bake.as_mut() {
+            // A child is baked from its own atlas, never from its materials.
+            if child.desc.atlas == AssetId::NONE
+                || mesh.normals.len() != mesh.positions.len()
+                || mesh.uv0.len() != mesh.positions.len()
+            {
+                return Err(atlas_fail(format!(
+                    "the proxy of {} has a mesh without an atlas",
+                    child.cell
+                )));
+            }
+            let sampler = set
+                .atlas_sampler(&child.atlas, child.desc.emissive_scale)
+                .map_err(|e| atlas_fail(format!("the atlas of {}: {e}", child.cell)))?;
+            let mut remap = vec![u32::MAX; mesh.positions.len()];
+            for range in &ranges {
+                append(
+                    groups.entry(AssetId::NONE).or_default(),
+                    &mut remap,
+                    &mesh,
+                    &mesh.normals,
+                    range,
+                    false,
+                    &shifted,
+                    Some((&mut *set, sampler)),
+                );
+            }
+            continue;
+        }
         if mesh.normals.len() != mesh.positions.len() || ranges.len() != child.desc.materials.len()
         {
             return Err(fail(format!(
@@ -643,11 +736,13 @@ pub(crate) fn build_proxy(
         for (range, material) in ranges.iter().zip(&child.desc.materials) {
             append(
                 groups.entry(*material).or_default(),
+                &mut vec![u32::MAX; mesh.positions.len()],
                 &mesh,
                 &mesh.normals,
                 range,
                 false,
-                &|p, n| ([p[0] + shift[0], p[1], p[2] + shift[2]], n),
+                &shifted,
+                None,
             );
         }
     }
@@ -730,19 +825,67 @@ pub(crate) fn build_proxy(
             continue;
         }
         let flip = scale.x * scale.y * scale.z < 0.0;
+        // With an atlas, one remap for the whole object, so its submeshes share vertices.
+        let mut shared = vec![u32::MAX; mesh.positions.len()];
         for range in submesh_ranges(mesh) {
-            let material = range
-                .material
-                .and_then(|index| source.materials.get(index as usize))
+            let slot = range.material.map(|index| index as usize);
+            let material = slot
+                .and_then(|index| source.materials.get(index))
                 .copied()
                 .unwrap_or(AssetId::NONE);
+            let Some(set) = bake.as_mut() else {
+                append(
+                    groups.entry(material).or_default(),
+                    &mut vec![u32::MAX; mesh.positions.len()],
+                    mesh,
+                    normals,
+                    &range,
+                    flip,
+                    &place,
+                    None,
+                );
+                continue;
+            };
+            let sampler = match samplers.get(&material) {
+                Some((_, sampler)) => *sampler,
+                None => {
+                    let made = if material == AssetId::NONE {
+                        (None, set.default_sampler())
+                    } else {
+                        let bytes = materials.cooked_material(material).map_err(|reason| {
+                            atlas_fail(format!("object {guid:016x}: material {material}: {reason}"))
+                        })?;
+                        // Checked before it is decoded: stale bytes are refused as stale.
+                        let hash = bytes.content_hash();
+                        let named = slot.and_then(|index| source.material_hashes.get(index));
+                        if named != Some(&hash) {
+                            return Err(HlodError::StaleMaterial { guid, material });
+                        }
+                        let sampler = set.material_sampler(&bytes).map_err(|reason| {
+                            atlas_fail(format!("object {guid:016x}: material {material}: {reason}"))
+                        })?;
+                        (Some(hash), sampler)
+                    };
+                    samplers.insert(material, made);
+                    made.1
+                }
+            };
+            if let Some(Some(hash)) = samplers.get(&material).map(|(hash, _)| *hash) {
+                // The slot's hash is the one the object names for this material.
+                let named = slot.and_then(|index| source.material_hashes.get(index));
+                if named != Some(&hash) {
+                    return Err(HlodError::StaleMaterial { guid, material });
+                }
+            }
             append(
-                groups.entry(material).or_default(),
+                groups.entry(AssetId::NONE).or_default(),
+                &mut shared,
                 mesh,
                 normals,
                 &range,
                 flip,
                 &place,
+                Some((&mut *set, sampler)),
             );
         }
         stats.direct_sources += 1;
@@ -769,7 +912,11 @@ pub(crate) fn build_proxy(
             .ok_or_else(|| fail("its content has more than 2^32 indices".into()))?;
         merged.positions.extend(&group.positions);
         merged.normals.extend(&group.normals);
-        merged.uv0.extend(&group.uv0);
+        if bake.is_none() {
+            // With an atlas the source UVs go: vertices that differ only by them weld, and
+            // the atlas gives the proxy UVs of its own.
+            merged.uv0.extend(&group.uv0);
+        }
         merged
             .indices
             .extend(group.indices.iter().map(|i| i + base));
@@ -791,6 +938,7 @@ pub(crate) fn build_proxy(
         .map(|(low, high)| (0..3).map(|a| high[a] - low[a]).fold(0.0f32, f32::max))
         .unwrap_or(0.0);
     let mut cut = None;
+    let mut atlas: Option<(Vec<u8>, f32)> = None;
     if !merged.indices.is_empty() {
         let (mut mesh, simplified) = simplify_mesh(
             &merged,
@@ -804,17 +952,31 @@ pub(crate) fn build_proxy(
         stats.triangles_in = simplified.triangles_in as u32;
         stats.triangles_out = simplified.triangles_out as u32;
         if !mesh.indices.is_empty() {
-            // The simplifier drops a submesh it leaves empty: keep the materials of those
-            // that stay.
-            let mut kept = Vec::with_capacity(mesh.submeshes.len());
-            for (slot, submesh) in mesh.submeshes.iter_mut().enumerate() {
-                kept.push(materials[submesh.material.unwrap_or(0) as usize]);
-                submesh.material = Some(slot as u32);
+            let error_m = simplified.error * extent;
+            if let Some(set) = &bake {
+                let baked = set
+                    .bake(&mesh, settings.atlas_px, error_m)
+                    .map_err(atlas_fail)?;
+                stats.charts = baked.charts;
+                stats.texels_baked = baked.texels_baked;
+                stats.texels_unmatched = baked.texels_unmatched;
+                atlas = Some((baked.bytes, baked.emissive_scale));
+                cut = Some((baked.mesh, Vec::new(), error_m));
+            } else {
+                // The simplifier drops a submesh it leaves empty: keep the materials of those
+                // that stay.
+                let mut kept = Vec::with_capacity(mesh.submeshes.len());
+                for (slot, submesh) in mesh.submeshes.iter_mut().enumerate() {
+                    kept.push(materials[submesh.material.unwrap_or(0) as usize]);
+                    submesh.material = Some(slot as u32);
+                }
+                cut = Some((mesh, kept, error_m));
             }
-            cut = Some((mesh, kept, simplified.error * extent));
         }
     }
     let (mesh_id, desc_id) = hlod_asset_ids(world, cell);
+    let atlas_id = hlod_atlas_id(world, cell);
+    let (atlas_bytes, emissive_scale) = atlas.unwrap_or_default();
     let source_count = u32::try_from(source_count).unwrap_or(u32::MAX);
     let (mesh, desc) = match (cut, impostor_bounds) {
         (None, None) => return Ok(None),
@@ -831,6 +993,9 @@ pub(crate) fn build_proxy(
                 bounds_max,
                 materials: Vec::new(),
                 impostors,
+                atlas: AssetId::NONE,
+                atlas_px: 0,
+                emissive_scale: 0.0,
             },
         ),
         (Some((mesh, materials, error_m)), around) => {
@@ -851,6 +1016,17 @@ pub(crate) fn build_proxy(
                 bounds_max,
                 materials,
                 impostors,
+                atlas: if atlas_bytes.is_empty() {
+                    AssetId::NONE
+                } else {
+                    atlas_id
+                },
+                atlas_px: if atlas_bytes.is_empty() {
+                    0
+                } else {
+                    settings.atlas_px
+                },
+                emissive_scale,
             };
             let mesh = encode_cooked_mesh(&mesh).map_err(|e| fail(e.to_string()))?;
             (mesh, desc)
@@ -863,6 +1039,12 @@ pub(crate) fn build_proxy(
         desc_id,
         mesh,
         desc_bytes,
+        atlas_id,
+        atlas: if desc.atlas == AssetId::NONE {
+            Vec::new()
+        } else {
+            atlas_bytes
+        },
         desc,
         stats,
     }))

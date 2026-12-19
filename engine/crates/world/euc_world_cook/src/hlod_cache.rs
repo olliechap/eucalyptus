@@ -8,7 +8,10 @@
 //!   impostor are placed or merged, and every object placed in the cell's children with its
 //!   transform, its materials, its impostor asset and the **content hash** of its cooked mesh. The mesh bytes are not an input: the step reads them through [`HlodMeshes`] and
 //!   refuses bytes that do not hash to what the recipe names, so the output is still a function
-//!   of the key, and a cache hit reads no mesh at all.
+//!   of the key, and a cache hit reads no mesh at all. With atlases on (WPART-16) the recipe
+//!   adds the atlas side, the texture cook's version and the **content hash** of each object's
+//!   cooked materials and their textures, read through [`HlodMaterials`] and checked the same
+//!   way; an edit to a texture rebuilds the chain above every object that uses it.
 //! - `child.<cell>`: each child's packed proxy, as the cache holds it. Below the impostor level
 //!   a cell with impostor objects under it has two steps, with the two values of the recipe's
 //!   flag: the proxy that is shown and the proxy its parent is built from.
@@ -23,6 +26,7 @@
 //! ([`Determinism::PerHost`]): one host never serves another's proxies from a shared cache.
 
 use euc_asset_db::{AssetId, ContentHash};
+use euc_asset_pipeline::TEXTURE_PROCESSOR_VERSION;
 use euc_ddc::{CookCtx, CookStep, Determinism, StepError, StepInputs, StepRunner};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_world::{CellId, GridDesc, HlodDesc};
@@ -31,11 +35,14 @@ use crate::hlod::{
     build_proxy, check_inputs, hlod_asset_ids, walk_levels, HlodBuild, HlodError, HlodMeshes,
     HlodProxy, HlodProxyStats, HlodSettings, HlodSource, ProxyInput,
 };
+use crate::hlod_atlas::HlodMaterials;
 
 /// The name of the proxy step in cache keys and cook reports.
 pub const HLOD_STEP_NAME: &str = "euc.world.hlod_proxy";
 /// The proxy step's version. Bump it on any change to a proxy's bytes for the same inputs.
-pub const HLOD_STEP_VERSION: u32 = 2;
+///
+/// 3: MHLD v3 descriptors, baked material atlases in the packed proxy (WPART-16).
+pub const HLOD_STEP_VERSION: u32 = 3;
 
 /// Cooks a world's HLOD proxies through the derived-data cache.
 #[derive(Clone, Copy)]
@@ -44,6 +51,9 @@ pub struct HlodCooker<'a> {
     /// The world's asset id; the proxies are its sub-assets.
     pub world: AssetId,
     pub meshes: &'a dyn HlodMeshes,
+    /// The cooked materials atlases are baked from; [`crate::NoHlodMaterials`] when
+    /// `settings.atlas_px` is 0.
+    pub materials: &'a dyn HlodMaterials,
     pub settings: HlodSettings,
     /// The cook's step runner (`Cooker::step_runner`): its cache, local and shared, its
     /// double-cook sample and its host tag.
@@ -264,6 +274,7 @@ impl HlodCooker<'_> {
         let by_parent = check_inputs(self.grid, sources, &self.settings)?;
         let step = ProxyStep {
             meshes: self.meshes,
+            materials: self.materials,
         };
         let level = self.settings.impostor_level;
         let done = walk_levels(
@@ -328,6 +339,7 @@ impl HlodCooker<'_> {
         let by_parent = check_inputs(self.grid, sources, &self.settings)?;
         let step = ProxyStep {
             meshes: self.meshes,
+            materials: self.materials,
         };
         let level = self.settings.impostor_level;
         let done = walk_levels(
@@ -392,10 +404,12 @@ fn step_inputs<'a>(recipe: &'a [u8], children: &'a [(String, Vec<u8>)]) -> StepI
     inputs
 }
 
-/// One proxy as a cook step. The meshes it reads through `meshes` are named by content hash in
-/// its recipe and checked against it, so the field is not an input the key misses.
+/// One proxy as a cook step. The meshes and materials it reads through `meshes` and
+/// `materials` are named by content hash in its recipe and checked against it, so the fields
+/// are not inputs the key misses.
 struct ProxyStep<'a> {
     meshes: &'a dyn HlodMeshes,
+    materials: &'a dyn HlodMaterials,
 }
 
 impl CookStep for ProxyStep<'_> {
@@ -437,6 +451,7 @@ impl CookStep for ProxyStep<'_> {
             recipe.cell,
             &input,
             self.meshes,
+            self.materials,
             &recipe.settings,
         )
         .map_err(|e| e.to_string())?;
@@ -446,16 +461,18 @@ impl CookStep for ProxyStep<'_> {
 
 // --- The packed proxy: what the cache holds for one cell ---
 
-const PACK_HEADER: usize = 28;
+const PACK_HEADER: usize = 44;
 
-/// A proxy as one run of bytes: its six counters, its descriptor's length, its descriptor and
-/// its mesh. A cell with no proxy packs to nothing.
+/// A proxy as one run of bytes: its nine counters, its descriptor's and its atlas's lengths, its
+/// descriptor, its atlas and its mesh. A cell with no proxy packs to nothing.
 fn pack(proxy: Option<&HlodProxy>) -> Vec<u8> {
     let Some(proxy) = proxy else {
         return Vec::new();
     };
     let stats = proxy.stats;
-    let mut out = Vec::with_capacity(PACK_HEADER + proxy.desc_bytes.len() + proxy.mesh.len());
+    let mut out = Vec::with_capacity(
+        PACK_HEADER + proxy.desc_bytes.len() + proxy.atlas.len() + proxy.mesh.len(),
+    );
     for value in [
         stats.direct_sources,
         stats.skipped_small,
@@ -463,11 +480,16 @@ fn pack(proxy: Option<&HlodProxy>) -> Vec<u8> {
         stats.triangles_in,
         stats.triangles_out,
         stats.impostors,
+        stats.charts,
+        stats.texels_baked,
+        stats.texels_unmatched,
         proxy.desc_bytes.len() as u32,
+        proxy.atlas.len() as u32,
     ] {
         out.extend(value.to_le_bytes());
     }
     out.extend(&proxy.desc_bytes);
+    out.extend(&proxy.atlas);
     out.extend(&proxy.mesh);
     out
 }
@@ -477,11 +499,12 @@ fn unpack(world: AssetId, cell: CellId, bytes: &[u8]) -> Result<Option<HlodProxy
         return Ok(None);
     }
     let mut cursor = Cursor { bytes, at: 0 };
-    let mut counters = [0u32; 7];
+    let mut counters = [0u32; 11];
     for counter in &mut counters {
         *counter = cursor.u32()?;
     }
-    let desc_bytes = cursor.take(counters[6] as usize)?.to_vec();
+    let desc_bytes = cursor.take(counters[9] as usize)?.to_vec();
+    let atlas = cursor.take(counters[10] as usize)?.to_vec();
     let mesh = bytes[cursor.at..].to_vec();
     let desc = HlodDesc::decode(&desc_bytes).map_err(|e| e.to_string())?;
     let (mesh_id, desc_id) = hlod_asset_ids(world, cell);
@@ -490,7 +513,13 @@ fn unpack(world: AssetId, cell: CellId, bytes: &[u8]) -> Result<Option<HlodProxy
     } else {
         mesh_id
     };
-    if desc.cell != cell || desc.mesh != own_mesh {
+    let atlas_id = crate::hlod_atlas_id(world, cell);
+    let own_atlas = if atlas.is_empty() {
+        AssetId::NONE
+    } else {
+        atlas_id
+    };
+    if desc.cell != cell || desc.mesh != own_mesh || desc.atlas != own_atlas {
         return Err("it is another cell's proxy".into());
     }
     Ok(Some(HlodProxy {
@@ -499,6 +528,8 @@ fn unpack(world: AssetId, cell: CellId, bytes: &[u8]) -> Result<Option<HlodProxy
         desc_id,
         mesh,
         desc_bytes,
+        atlas_id,
+        atlas,
         desc,
         stats: HlodProxyStats {
             direct_sources: counters[0],
@@ -507,6 +538,9 @@ fn unpack(world: AssetId, cell: CellId, bytes: &[u8]) -> Result<Option<HlodProxy
             triangles_in: counters[3],
             triangles_out: counters[4],
             impostors: counters[5],
+            charts: counters[6],
+            texels_baked: counters[7],
+            texels_unmatched: counters[8],
         },
     }))
 }
@@ -527,7 +561,8 @@ struct Recipe {
 /// order, so one set of inputs has one recipe.
 ///
 /// The impostor level is not in it, only whether this proxy places impostors: moving the level
-/// keeps every proxy it does not change.
+/// keeps every proxy it does not change. Material hashes are in it only with atlases on, so a
+/// material edit rebuilds no proxy that does not bake from it.
 fn encode_recipe(cooker: &HlodCooker<'_>, cell: CellId, input: &ProxyInput<'_>) -> Vec<u8> {
     let sources = &input.sources;
     let mut out = Vec::with_capacity(96 + sources.len() * 176);
@@ -541,6 +576,14 @@ fn encode_recipe(cooker: &HlodCooker<'_>, cell: CellId, input: &ProxyInput<'_>) 
     out.extend(cooker.settings.max_triangles.to_le_bytes());
     out.extend(cooker.settings.max_error.to_le_bytes());
     out.extend(cooker.settings.min_size_ratio.to_le_bytes());
+    out.extend(cooker.settings.atlas_px.to_le_bytes());
+    // The atlas's textures are the texture cook's bytes.
+    let texture_version = if cooker.settings.atlas_px > 0 {
+        TEXTURE_PROCESSOR_VERSION
+    } else {
+        0
+    };
+    out.extend(texture_version.to_le_bytes());
     out.push(u8::from(input.impostors));
     out.extend((sources.len() as u32).to_le_bytes());
     for source in sources {
@@ -562,6 +605,15 @@ fn encode_recipe(cooker: &HlodCooker<'_>, cell: CellId, input: &ProxyInput<'_>) 
         }
         // The zero id is no asset, so it can stand for none.
         out.extend(source.impostor.unwrap_or(AssetId::NONE).to_bytes());
+        let hashes: &[ContentHash] = if cooker.settings.atlas_px > 0 {
+            &source.material_hashes
+        } else {
+            &[]
+        };
+        out.extend((hashes.len() as u32).to_le_bytes());
+        for hash in hashes {
+            out.extend(hash.0);
+        }
     }
     out
 }
@@ -580,9 +632,12 @@ fn decode_recipe(bytes: &[u8]) -> Result<Recipe, String> {
         max_triangles: c.u32()?,
         max_error: c.f32()?,
         min_size_ratio: c.f32()?,
+        atlas_px: u16::from_le_bytes(c.array()?),
         // Not read by a single proxy's build: the flag below is.
         ..HlodSettings::default()
     };
+    // The texture cook's version: a key, not read.
+    c.u32()?;
     let impostors = c.take(1)?[0] != 0;
     let count = c.u32()?;
     let mut sources = Vec::new();
@@ -604,6 +659,9 @@ fn decode_recipe(bytes: &[u8]) -> Result<Recipe, String> {
             .map(|_| c.asset())
             .collect::<Result<Vec<_>, _>>()?;
         let impostor = Some(c.asset()?).filter(|asset| *asset != AssetId::NONE);
+        let material_hashes = (0..c.u32()?)
+            .map(|_| c.array().map(ContentHash))
+            .collect::<Result<Vec<_>, _>>()?;
         sources.push(HlodSource {
             guid,
             cell: source_cell,
@@ -613,6 +671,7 @@ fn decode_recipe(bytes: &[u8]) -> Result<Recipe, String> {
             rotation,
             scale,
             materials,
+            material_hashes,
             impostor,
         });
     }
@@ -696,6 +755,9 @@ mod tests {
             bounds_max: [1.0, 2.0, 1.0],
             materials: vec![AssetId::NONE],
             impostors: Vec::new(),
+            atlas: AssetId::NONE,
+            atlas_px: 0,
+            emissive_scale: 0.0,
         };
         HlodProxy {
             cell: cell(),
@@ -704,6 +766,8 @@ mod tests {
             // `unpack` does not read the mesh; the cache's hash vouches for it.
             mesh: b"MSH2 stand-in mesh bytes".to_vec(),
             desc_bytes: desc.encode().unwrap(),
+            atlas_id: crate::hlod_atlas_id(WORLD, cell()),
+            atlas: Vec::new(),
             desc,
             stats: HlodProxyStats {
                 direct_sources: 3,
@@ -712,6 +776,9 @@ mod tests {
                 triangles_in: 40,
                 triangles_out: 12,
                 impostors: 0,
+                charts: 0,
+                texels_baked: 0,
+                texels_unmatched: 0,
             },
         }
     }
@@ -722,6 +789,25 @@ mod tests {
         let packed = pack(Some(&proxy));
         assert_eq!(unpack(WORLD, cell(), &packed), Ok(Some(proxy)));
         assert_eq!(unpack(WORLD, cell(), &[]), Ok(None));
+    }
+
+    #[test]
+    fn a_packed_atlas_proxy_unpacks_to_itself_and_its_atlas_must_be_its_own() {
+        let mut proxy = proxy();
+        proxy.desc.materials.clear();
+        proxy.desc.atlas = crate::hlod_atlas_id(WORLD, cell());
+        proxy.desc.atlas_px = 64;
+        proxy.desc_bytes = proxy.desc.encode().unwrap();
+        proxy.atlas = b"MHAT stand-in".to_vec();
+        proxy.stats.charts = 9;
+        proxy.stats.texels_baked = 3000;
+        proxy.stats.texels_unmatched = 2;
+        let packed = pack(Some(&proxy));
+        assert_eq!(unpack(WORLD, cell(), &packed), Ok(Some(proxy.clone())));
+        // A descriptor that names an atlas with none packed beside it.
+        let mut bare = proxy.clone();
+        bare.atlas.clear();
+        assert!(unpack(WORLD, cell(), &pack(Some(&bare))).is_err());
     }
 
     #[test]
@@ -758,7 +844,7 @@ mod tests {
         // A descriptor length past the end, and the largest one.
         for len in [good.len() as u32, u32::MAX] {
             let mut bytes = good.clone();
-            bytes[24..28].copy_from_slice(&len.to_le_bytes());
+            bytes[36..40].copy_from_slice(&len.to_le_bytes());
             assert!(unpack(WORLD, cell(), &bytes).is_err(), "{len}");
         }
         // Another cell's proxy, or another world's, under this cell.

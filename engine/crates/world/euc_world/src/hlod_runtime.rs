@@ -29,7 +29,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::hlod::{HLOD_DESC_KIND, HLOD_MESH_KIND};
+use crate::hlod::{HlodAtlas, HLOD_ATLAS_KIND, HLOD_DESC_KIND, HLOD_MESH_KIND};
 use crate::{
     CellId, CellIo, CellRecord, CellState, CellStreamer, GridDesc, HlodDesc, IoPoll, IoTicket,
     PayloadRecord, PayloadRequest, PlannerSource, WorldManifest,
@@ -37,7 +37,7 @@ use crate::{
 
 /// True for the payload kinds that make up a proxy, which a cell's own load never reads.
 pub fn is_hlod_kind(kind: u64) -> bool {
-    kind == HLOD_MESH_KIND || kind == HLOD_DESC_KIND
+    kind == HLOD_MESH_KIND || kind == HLOD_DESC_KIND || kind == HLOD_ATLAS_KIND
 }
 
 /// True when `record` has content of its own: a payload that is not part of a proxy.
@@ -119,6 +119,8 @@ struct Proxy {
     desc: Option<HlodDesc>,
     /// The proxy mesh payload's bytes, when the proxy has a mesh.
     mesh: Option<Vec<u8>>,
+    /// The proxy's atlas payload (`MHAT`), when its descriptor names one (WPART-16).
+    atlas: Option<Vec<u8>>,
     /// The tick a failed read may be tried again; `u64::MAX` when the descriptor is bad.
     retry_at: u64,
     in_range: bool,
@@ -260,6 +262,13 @@ impl HlodRuntime {
     /// impostors alone.
     pub fn mesh_bytes(&self, cell: CellId) -> Option<&[u8]> {
         self.proxies.get(&cell)?.mesh.as_deref()
+    }
+
+    /// The bytes of `cell`'s baked material atlas (`MHAT`, [`crate::HlodAtlas`]), once
+    /// resident; `None` for a proxy without one. A proxy whose descriptor names an atlas is
+    /// resident only with an atlas that parses and agrees with it.
+    pub fn atlas_bytes(&self, cell: CellId) -> Option<&[u8]> {
+        self.proxies.get(&cell)?.atlas.as_deref()
     }
 
     /// Number of resident proxies.
@@ -571,23 +580,37 @@ impl HlodRuntime {
             if proxy.reads.iter().all(|r| r.bytes.is_some()) {
                 let mut desc = None;
                 let mut mesh = None;
+                let mut atlas = None;
                 for read in proxy.reads.drain(..) {
                     let bytes = read.bytes.unwrap_or_default();
-                    if read.record.kind == HLOD_DESC_KIND {
-                        desc = HlodDesc::decode(&bytes).ok().filter(|d| d.cell == cell);
-                    } else {
-                        mesh = Some(bytes);
+                    match read.record.kind {
+                        HLOD_DESC_KIND => {
+                            desc = HlodDesc::decode(&bytes).ok().filter(|d| d.cell == cell);
+                        }
+                        HLOD_ATLAS_KIND => atlas = Some((read.record.asset, bytes)),
+                        _ => mesh = Some(bytes),
                     }
                 }
-                match desc {
+                // A descriptor that names an atlas needs that atlas, whole and of its side;
+                // one that names none takes no atlas payload.
+                let atlas_ok = |desc: &HlodDesc| match &atlas {
+                    None => desc.atlas == euc_asset_db::AssetId::NONE,
+                    Some((asset, bytes)) => {
+                        *asset == desc.atlas
+                            && HlodAtlas::parse(bytes).is_ok_and(|a| a.px == desc.atlas_px)
+                    }
+                };
+                match desc.filter(atlas_ok) {
                     Some(desc) => {
                         proxy.desc = Some(desc);
                         proxy.mesh = mesh;
+                        proxy.atlas = atlas.map(|(_, bytes)| bytes);
                         self.counters.loaded += 1;
                     }
                     None => {
-                        // A descriptor that does not decode will not decode next time
-                        // either: the proxy counts as absent from now on.
+                        // A descriptor that does not decode, or an atlas that does not parse
+                        // or disagrees with it, will not do better next time: the proxy
+                        // counts as absent from now on.
                         self.counters.failures += 1;
                         proxy.retry_at = u64::MAX;
                     }

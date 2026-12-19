@@ -4,7 +4,8 @@
 //! A restore gives back the allocator (generations, alive bits and the free list in its
 //! order), every table archetype in its creation order with its rows in their order, every
 //! sparse set in its dense order, the built-in `EntityGuid`, `ChildOf` and `Children`
-//! columns, and the resources and events the set lists. So a world that rolled back and
+//! columns, the relation kinds (`Relation<R>` and `Related<R>`, ECS-13) and the resources and
+//! events the set lists. So a world that rolled back and
 //! re-simulated is the world that never mispredicted, iteration order included, and later
 //! spawns get the captured world's ids. Column rollback (ECS-10) is `rollback.rs`.
 
@@ -14,7 +15,7 @@ use std::sync::atomic::AtomicU32;
 use crate::storage::{Column, TypedCol};
 use crate::{
     ChildOf, Children, Component, ComponentId, EcsError, Entity, EntityGuid, Event, Location,
-    Resource, World, WorldId,
+    Related, Relation, RelationKind, Resource, World, WorldId,
 };
 
 type Buffer = Box<dyn Any + Send + Sync>;
@@ -255,6 +256,16 @@ impl WorldRollbackSetBuilder {
         self
     }
 
+    /// Adds relation kind `R` (ECS-13): both `Relation<R>` and its reverse index `Related<R>`,
+    /// as built-in types, so neither needs registering. A capture refuses a world whose live
+    /// entities hold a kind the set does not list. A restore copies both exactly and runs no
+    /// hook.
+    pub fn relation<R: RelationKind>(mut self) -> Self {
+        self.components.push(Ops::built_in::<Relation<R>>());
+        self.components.push(Ops::built_in::<Related<R>>());
+        self
+    }
+
     /// Adds resource `R`: a capture copies it, or notes it absent, and a restore puts it back or
     /// removes it. Resources the set does not list are left alone, so handles and the session's
     /// own state (inputs, the job pool) survive a rollback. `GuidMinter` is not `Clone` and
@@ -281,17 +292,19 @@ impl WorldRollbackSetBuilder {
             Ops::built_in::<Children>(),
         ];
         for ops in self.components {
-            if let Some(id_of) = ops.id_of
-                && !components.iter().any(|kept| kept.type_id == ops.type_id)
-            {
+            if components.iter().any(|kept| kept.type_id == ops.type_id) {
+                continue;
+            }
+            // Relation kinds are built in: a world knows them without registering them.
+            if let Some(id_of) = ops.id_of {
                 id_of(world).ok_or_else(|| {
                     EcsError::Snapshot(format!(
                         "world rollback set: `{}` is not registered in this world",
                         ops.type_name
                     ))
                 })?;
-                components.push(ops);
             }
+            components.push(ops);
         }
         components.sort_by_key(|ops| ops.type_id);
         let mut resources = self.resources;
@@ -479,11 +492,14 @@ impl World {
             ));
         }
         if let Some(ty) = set.unlisted(self) {
+            let relation = self.relation_type_name(ty);
             let name = self
                 .registry
                 .iter()
                 .find(|reg| reg.type_id == ty)
-                .map_or("an unregistered component type", |reg| reg.name);
+                .map(|reg| reg.name)
+                .or(relation.as_deref())
+                .unwrap_or("an unregistered component type");
             return Err(EcsError::Snapshot(format!(
                 "world rollback: live entities hold `{name}`, which the set does not list"
             )));

@@ -1,5 +1,5 @@
-//! The runtime registry (`.mreg`): the golden file, lookups and redirects, refusal of damaged
-//! files, and the resolve benchmark.
+//! The runtime registry (`.mreg`): the golden file, lookups and redirects, lookups against a
+//! linear scan of the file, refusal of damaged files, and the resolve benchmark.
 
 use std::path::PathBuf;
 
@@ -295,6 +295,116 @@ fn random_bytes_are_refused_without_panicking() {
             for entry in registry.entries() {
                 assert_eq!(registry.resolve(entry.id), Some(entry));
             }
+        }
+    }
+}
+
+/// A row as the file lists it: `(id, type index, flags, package hint)`.
+type FileRow = (AssetId, u32, u32, u32);
+
+/// A registry of `n` random ids over three packages and five types, and its rows as the file
+/// lists them.
+fn random_registry(n: usize, seed: u64) -> (Vec<u8>, Vec<FileRow>) {
+    let mut w = RegistryWriter::new();
+    for p in 0..3 {
+        w.package(PACKAGE + p).unwrap();
+    }
+    let mut rng = Bytes(seed);
+    let types = ["euc.a", "euc.b", "euc.c", "euc.d", "euc.e"];
+    let mut added = 0;
+    while added < n {
+        let id = AssetId((rng.next() as u128) << 64 | rng.next() as u128);
+        let flags = EntryFlags((rng.next() % 2) as u32);
+        let hint = (rng.next() % 3) as u32;
+        // Every type is used once there are five entries; below that, only the first few.
+        let type_name = types[added % types.len()];
+        if id != AssetId::NONE && w.add(id, type_name, flags, hint).is_ok() {
+            added += 1;
+        }
+    }
+    let bytes = w.finish().unwrap();
+    let rows = (0..n)
+        .map(|i| {
+            let at = 32 + 32 * i;
+            let word = |o: usize| u32::from_le_bytes(bytes[at + o..at + o + 4].try_into().unwrap());
+            (
+                AssetId(u128::from_le_bytes(bytes[at..at + 16].try_into().unwrap())),
+                word(16),
+                word(20),
+                word(24),
+            )
+        })
+        .collect();
+    (bytes, rows)
+}
+
+#[test]
+fn lookups_match_a_linear_scan() {
+    let check = |n: usize, seed: u64, misses: usize| {
+        let (bytes, rows) = random_registry(n, seed);
+        let registry = RuntimeRegistry::from_bytes(bytes).unwrap();
+        assert_eq!(registry.len(), n);
+        assert_eq!(registry.is_empty(), n == 0);
+        // `entries()` is in the file's order.
+        let entries: Vec<FileRow> = registry
+            .entries()
+            .map(|e| (e.id, e.type_index, e.flags.0, e.package_hint))
+            .collect();
+        assert_eq!(entries, rows, "n = {n}");
+        // Every id resolves to the row a linear scan of the file finds.
+        let scan = |id: AssetId| rows.iter().find(|row| row.0 == id).copied();
+        let probe = |id: AssetId| {
+            let found = registry
+                .resolve(id)
+                .map(|e| (e.id, e.type_index, e.flags.0, e.package_hint));
+            assert_eq!(found, scan(id), "n = {n}, {id}");
+        };
+        for (id, ..) in &rows {
+            probe(*id);
+            // Its neighbours, which are misses unless they are entries too.
+            probe(AssetId(id.0.wrapping_add(1)));
+            probe(AssetId(id.0.wrapping_sub(1)));
+        }
+        probe(AssetId(1));
+        probe(AssetId(u128::MAX));
+        let mut rng = Bytes(seed ^ 0xFFFF);
+        let sorted: Vec<AssetId> = rows.iter().map(|row| row.0).collect();
+        for _ in 0..misses {
+            let id = AssetId((rng.next() as u128) << 64 | rng.next() as u128);
+            if sorted.binary_search(&id).is_err() {
+                assert_eq!(registry.resolve(id), None, "n = {n}");
+            }
+        }
+    };
+    for n in 0..=70 {
+        check(n, 1 + n as u64, 200);
+    }
+    let (bytes, rows) = random_registry(100_000, 77);
+    let registry = RuntimeRegistry::from_bytes(bytes).unwrap();
+    assert!(registry
+        .entries()
+        .map(|e| (e.id, e.type_index, e.flags.0, e.package_hint))
+        .eq(rows.iter().copied()));
+    for (id, type_index, flags, hint) in &rows {
+        let entry = registry.resolve(*id).unwrap();
+        assert_eq!(
+            (
+                entry.id,
+                entry.type_index,
+                entry.flags.0,
+                entry.package_hint
+            ),
+            (*id, *type_index, *flags, *hint)
+        );
+    }
+    let sorted: Vec<AssetId> = rows.iter().map(|row| row.0).collect();
+    let mut rng = Bytes(0xADB07);
+    let mut misses = 0;
+    while misses < 10_000 {
+        let id = AssetId((rng.next() as u128) << 64 | rng.next() as u128);
+        if sorted.binary_search(&id).is_err() {
+            assert_eq!(registry.resolve(id), None);
+            misses += 1;
         }
     }
 }

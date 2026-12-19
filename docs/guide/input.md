@@ -24,6 +24,27 @@ Declare each action once (`InputAction::button`, `axis1d`, `axis2d`), bind contr
 
 Input's y axis points up. A top-down map's y usually points down: negate it, as the starter does.
 
+## Let players toggle or tap instead of holding
+
+Mark each button action a player may hold another way with `.holdable()`
+(`InputAction::button("aim").holdable()`): aim, sprint, crouch, "hold E to open". Leave it off
+where holding is the feel of the game (a jump whose height follows the hold, fire, a dodge).
+Nothing else changes in the game: it reads the same actions, and `Hold { secs }` triggers and
+`held_secs` charges work under an assist.
+
+| Need | Use |
+|---|---|
+| The player's default for every holdable action | The `input.access.hold_assist` row on the settings screen's Accessibility page: hold, press to toggle, or repeated presses; `input.access.repeat_press_secs` is how long a repeated-press hold lasts after each press |
+| A choice per action on a controls page | `client.input.runtime.map.set_hold_assist(PLAYER, action, Some(HoldAssist::Toggle))` (`None` goes back to the default); `hold_assist(PLAYER, action)` reads what is in force. The choices are saved in the player's binding profile |
+| Pausing drops a toggle | Nothing: opening a menu (`sample(true)`, or any context that consumes the action's controls) cancels a toggled action, and it stays off until the next press |
+| Drop toggles on death, a cutscene or focus loss | `client.input.runtime.map.release_assists(PLAYER)`, from the game's own code or its `focus` hook; the actions read `Canceled` at the next sample |
+| More time for taps, double taps and buffered presses | Nothing: `input.access.timing_leniency` (1 to 3) stretches `Tap`, `DoubleTap` and the input buffer's default window; a stretched tap never reaches a `Hold` on the same key |
+| Whether an action is being held for the player | `map.assisted(PLAYER, action)`; frames sent to a server carry `InputFrameFlags::ACCESSIBILITY_TOGGLE` |
+
+Slowing the game down is not an input setting: a single-player game that offers it changes its
+own simulation rate. Swapping sticks, one-handed layouts (INPUT-21) and a second controller for a
+helper (INPUT-22) are still to come.
+
 ## The mouse and clicks
 
 | Need | Use |

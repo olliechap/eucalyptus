@@ -15,5 +15,14 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
                 let _ = manifest.descendants(parent, cell.id.level());
             }
         }
+        for interior in manifest.interiors() {
+            let _ = manifest.interior_payloads(&interior).count();
+            let _ = manifest.interior_dependencies(&interior).count();
+            let _ = manifest.find_interior(interior.id);
+        }
+        for portal in manifest.portals() {
+            let _ = manifest.find_portal(portal.id);
+        }
+        let _ = euc_world::PortalGraph::from_manifest(&manifest).interior_count();
     }
 });

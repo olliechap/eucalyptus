@@ -33,10 +33,14 @@
   fallback; `HapticsPlayer::play_asset` and `HapticCaps` per pad (INPUT-07, done).
 - `gyro.rs`: `GyroLook` with stationary calibration, local, player and world space and flick
   stick, off by default, fed by platform's `RawInputKind::PadMotion` (INPUT-06, done).
+- `access.rs`: hold assists (toggle or repeated presses per holdable action, a latch between
+  consumption and triggers in `ActionMap::evaluate`'s passes) and timing leniency, with
+  `ACCESSIBILITY_TOGGLE` on assisted frames and the choices in `BindingProfile` version 2
+  (INPUT-11, review).
 - **Missing:** the `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, the overlay drawn over a viewport, a kernel phase that writes frames onto entities, look into view angles, aim assist, haptic assets through the asset
-  database, accessibility, late latch for gamepad look and gyro still in the ring, a pad motion backend, per-event
+  database, stick swap and one-handed layouts (INPUT-21), copilot (INPUT-22), late latch for gamepad look and gyro still in the ring, a pad motion backend, per-event
   latency stats.
-  Settings: 45 keys, 29 live.
+  Settings: 49 keys, 39 live.
 
 ## Work packages
 
@@ -331,11 +335,61 @@ change; the packet-log golden (header `0xb3e0e172d99dcedf`) and the demo pass un
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | INPUT-08 | todo |
+| P5 | M | INPUT-08 | review |
 
-**Scope.** Hold-to-toggle, repeated-press alternatives, one-handed presets, timing assists.
+**Scope.** Hold assists and timing leniency (`reviews/input11-ruling.md`). A holdable button action can be toggled or held by repeated presses, per action, with a player default. Tap, double-tap and buffer windows stretch by a leniency factor. Assisted frames carry `ACCESSIBILITY_TOGGLE`. One-handed layouts and stick swap are INPUT-21; copilot is INPUT-22.
 
-**Spec.** Task slicing step 12.
+**Spec.** Task slicing step 12; What to build item 15.
+
+**Ruling.** `reviews/input11-ruling.md` (Decision Maker, delegated, 2026-12-18): the split (point 1), per-action assists on holdable actions (2), evaluate in passes with the latch between consumption and triggers (3), toggle (4), repeated presses (5), the clearing rules (6), leniency with the tap cap and no `Hold` scaling (7), slow-down left to the game (8), recording and frames unchanged (9), the frame flag (10), nothing on servers and no anti-cheat change (11), the settings (12, 13), the binding profile (14).
+
+**Change.** `euc_input`: new `src/access.rs` (`HoldAssist`, the latch, `AccessTuning`, the key constants); `map.rs` (evaluate in passes, the API); `action.rs` (`holdable`); `trigger.rs` (`Trigger::lenient(l, hold_cap)`); `rebind.rs` (profile); `modifier.rs` (`InputTuning.access`); `assemble.rs` (flag); `frame.rs` (doc comment). `input.settings.ron`; the docs in the ruling's point 17.
+
+**API.**
+```rust
+pub enum HoldAssist { Off, Toggle, RepeatedPress }            // Default Off; serde snake_case
+impl InputAction { pub const fn holdable(self) -> Self; }     // field `pub holdable: bool`
+pub struct AccessTuning { pub hold_assist: HoldAssist, pub repeat_press_secs: f32, pub timing_leniency: f32 }
+impl ActionMap {
+    pub fn set_hold_assist(&mut self, player: PlayerSlot, action: ActionId, assist: Option<HoldAssist>) -> bool; // None: the player's default; false if unknown or not holdable
+    pub fn hold_assist(&self, player: PlayerSlot, action: ActionId) -> HoldAssist;  // in force
+    pub fn assisted(&self, player: PlayerSlot, action: ActionId) -> bool;           // value held by a latch now
+    pub fn release_assists(&mut self, player: PlayerSlot);                          // clears at the next sample
+}
+pub struct AccessibilityProfile { pub actions: Vec<ActionAssist> }
+pub struct ActionAssist { pub action: String, pub assist: HoldAssist }
+pub const HOLD_ASSIST_KEY: &str; pub const REPEAT_PRESS_SECS_KEY: &str; pub const TIMING_LENIENCY_KEY: &str;
+```
+
+**Tests.**
+- `access.rs` units: `toggle_latches_on_one_press_and_clears_on_the_next`, `repeated_presses_hold_until_the_window_after_the_last_release`, `the_repeated_press_release_is_stamped_at_release_plus_window`, `leniency_scales_tap_double_tap_and_buffer_windows`, `a_lenient_tap_never_reaches_a_hold_on_the_same_control`.
+- `tests/access.rs`: `assists_fire_at_the_same_real_time_at_any_rate` (toggle, repeated presses and `Hold { secs: 0.4 }` under repeated presses, sampled at 30, 60 and 128 Hz), `two_bindings_share_one_toggle`, `only_holdable_button_actions_take_an_assist`, `a_consuming_context_cancels_a_toggle`, `focus_loss_releases_do_not_clear_a_toggle`, `release_assists_clears_at_the_next_sample`, `a_charge_grows_under_a_toggle`, `assisted_frames_carry_the_accessibility_flag` (and unassisted frames do not; codec round trip), `raw_replay_with_assists_is_bit_identical` (digest equal every sample over two replays), `frame_recording_of_assisted_play_replays_exactly` (encode, decode, `diff` is none).
+- `rebind.rs`: `binding_profile_round_trips_hold_assists` (RON and JSON; a version 1 document reads; an unknown action is skipped).
+- `modifier.rs`: `access_rows_read_from_settings`.
+
+The existing mapper, replay and `schema_hash_is_pinned` tests pass unchanged.
+
+**Done when.**
+- `cargo test -p euc_input -p euc_gameplay -p euc_settings`
+- clippy, native and wasm32
+- `cargo run -p xtask -- check-settings` and `check-server`
+- `cargo run -p xtask -- ci`
+
+No new crate.
+
+**Review.**
+- With no assist in force, the states match today's bit for bit.
+- No assist adds an edge.
+- Nothing runs on a server.
+- The evaluate passes allocate no more per sample than today.
+
+**Built.** `access.rs` holds `HoldAssist` (`off`, `toggle`, `repeated_press` in RON and JSON), `AccessTuning` (`from_settings`; out-of-range values keep the defaults, and `leniency()` clamps to 1 to 3), `AccessibilityProfile`, `ActionAssist`, the three key constants, and the per-action `Latch`. `InputAction::holdable()` sets the new `holdable` field; only a holdable `Button` action takes an assist. `ActionMap::evaluate` runs in three passes over buffers kept in each player's runtime: pass 1 finds the live bindings and their readings with today's blocking and claim rules; pass 2 steps each assisted action's latch with the physical presses and releases of its live `Down` and `Hold` bindings, in timestamp order (every binding of the action shares the latch); pass 3 steps the triggers as before, with those bindings fed the latch's virtual edges. With no assist in force no latch exists and the states are as before; every existing test passes unchanged. A toggle flips on each press. A repeated-press hold lasts while a feeding binding is down and until the last release plus `input.access.repeat_press_secs`; its virtual release is stamped at that instant and delivered at the first sample at or after it. A latch clears, with a virtual release at the sample's time and the action `Canceled`, when the context that latched it no longer provides a live binding of the action, when the assist in force changes, or at the sample after `release_assists`; presses in a clearing sample do not latch it again. Leniency multiplies `Tap` and `DoubleTap` windows at step time (a lenient `Tap` stops 1 ms under the shortest `Hold` on a control it shares in its context, and never under the game's own window) and `consume_buffered`'s default window. `InputTuning.access` reads the rows. `InputFrameAssembler::observe` notes `ActionMap::assisted` for each net button, and `assemble` sets `ACCESSIBILITY_TOGGLE` on the next frame. `BindingProfile` gains `accessibility` (`#[serde(default)]`); `BINDING_PROFILE_VERSION` is 2; `profile()` writes the choices sorted by action name and `apply_profile` applies them, naming an unknown or non-holdable action among the skipped. Settings: `input.access.repeat_press_hold` is replaced by `input.access.hold_assist` (live), `input.access.repeat_press_secs` is new (live), and `input.access.timing_leniency` is live with the new help. No `.mrec` version, `INPUT_FRAME_VERSION` or schema hash moved; `euc_settings` needed no change.
+
+Deviations from the ruling: the `InputAction` literals in `euc_gameplay/tests/framework.rs` use `..InputAction::button(..)`, so they needed no `holdable: false`. Beyond the named tests, `tests/access.rs` adds `a_lenient_tap_stops_under_the_hold_on_its_key` and `leniency_stretches_the_default_buffer_window_only`, which run the cap and the buffer window through the map.
+
+**Still open.**
+- Person check: toggle and repeated presses on a pad and a keyboard (aim, sprint, a 1 s hold), and the defaults of the two new rows.
+- A digital control's reading keeps one press time a sample, so a press, release and press of the same key inside one sample reaches the latch as one press (as it reaches every trigger today).
 
 ### INPUT-12 Split-screen and audit at 150
 
@@ -623,6 +677,36 @@ is pressed and released at the lift's time (bind it `Trigger::Pressed`) and the 
 views now derive `Default` for `..Default::default()`.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-d-ruling.md` row 2: MARK WITH CARRY (VER-23: taps and a hidden button on a real phone); built in #1052 (`15e8fcc03`); no PR review on record: retro read in that ruling; its code-pin row signed off (qa-lead, delegated); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
+### INPUT-21 Control remaps: stick swap and one-handed layouts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | INPUT-11, INPUT-08 | todo |
+
+**Scope.** Filed by the INPUT-11 ruling (`reviews/input11-ruling.md`, point 18). `ControlRemap`, as data (RON) naming only controls, never actions: control pairs, plus an optional layer of pairs that applies while a shift control is held. A shift tapped alone (released within 0.25 s with nothing else pressed) passes through as its own press and release. It is applied when `PlayerControls` reads a binding's control, per player (`ActionMap::set_control_remap(player, Option<ControlRemap>)`).
+- *Built-in, generic engine data.* `ControlRemap::stick_swap()` swaps the sticks, their axes and L3/R3; each player's dead zone stays with the physical stick. `ControlRemap::one_handed(Hand::Left)` uses the left shoulder as the shift, and under it the left stick reads as the right, the d-pad as the face buttons, LT as RT, L3 as R3 and LB as RB. `Hand::Right` mirrors that.
+- *Glyphs.* `InputGlyphs` shows the physical control that reaches the bound one.
+- *Settings.* `input.access.stick_swap` becomes live. New `input.access.one_handed` (Choice off, left or right; live). The `one_handed` option leaves `input.bindings.preset`, because a preset names actions and only a game can ship one; a game's own one-handed binding presets are registered under its own names. Update the option test in `euc_settings/tests/settings.rs`.
+- *Recording.* Raw recordings and frames work as in the ruling's point 9.
+
+**Tests.** `stick_swap_moves_and_looks_with_the_other_stick`, `the_one_handed_layer_applies_only_while_shift_is_held`, `a_lone_shift_tap_is_its_own_press`, `glyphs_follow_the_remap`.
+
+**Spec.** What to build item 15; Task slicing step 12.
+
+### INPUT-22 Copilot: two devices, one player
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | INPUT-11 | todo |
+
+**Scope.** Filed by the INPUT-11 ruling (`reviews/input11-ruling.md`, point 19). `DeviceManager::set_copilot(player, Option<DeviceId>)` routes a second device's events to the player. A button is down while either device holds it; each stick or axis takes the larger magnitude, as claims across bindings already do. Haptics play on both pads. The last device kind follows the most recent input.
+- *Settings.* `input.access.copilot` becomes live. It must not clash with INPUT-12's split-screen join-on-press: a copilot device is never offered a new slot.
+- *Recording.* As in the ruling's point 9.
+
+**Tests.** `copilot_merges_buttons_and_the_larger_stick`, `a_copilot_device_does_not_join_as_a_player`, `haptics_reach_both_pads`.
+
+**Spec.** What to build item 15; Task slicing step 12.
 
 ## Module rules for implementers
 

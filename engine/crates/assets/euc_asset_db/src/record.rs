@@ -32,6 +32,9 @@ pub mod types {
     /// A baked voxel field (`.voxbaked`, `MVXB`), written by voxel's bake generator (VOX-06)
     /// and packed as it is (APIPE-49).
     pub const VOXEL_BAKED: &str = "euc.voxel.baked";
+    /// A chunked tilemap (`.tilechunks`, `MTCH`), written by the tilemap's chunked cook
+    /// (TILE-05) and packed as it is, so a game reads its chunks by byte range.
+    pub const TILE_CHUNKS: &str = "euc.tilemap.chunks";
 }
 
 /// Metadata keys the pipeline extracts and budget profiles name.

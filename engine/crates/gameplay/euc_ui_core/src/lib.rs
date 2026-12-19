@@ -5,11 +5,13 @@
 //! text and bitmap fonts with a glyph atlas (swash), signals that update only the widgets bound
 //! to them ([`ReactiveCx`]), string tables keyed by [`LocKey`], the [`Widget`] trait with the
 //! containers, and the [`DrawList`] a frame produces with its CPU reference rasteriser
-//! ([`Canvas`]). The standard widgets, the HUD, input and the GPU pass are in `euc_ui`, which
-//! re-exports all of this.
+//! ([`Canvas`]). The accessibility tree ([`UiTree::accessibility_tree`]), its incremental
+//! updates ([`A11yTracker`]) and audit ([`a11y_audit`]) are here too (UI-12). The standard
+//! widgets, the HUD, input and the GPU pass are in `euc_ui`, which re-exports all of this.
 
 #![forbid(unsafe_code)]
 
+pub mod a11y;
 mod anim;
 pub mod draw;
 pub mod field;
@@ -23,7 +25,11 @@ pub mod text;
 pub mod tree;
 pub mod widget;
 
+pub use a11y::{a11y_audit, A11yIssue, A11yIssueKind, A11yTracker};
 pub use draw::{turn, DrawCmd, DrawList, ImageId, ImageStore, Occluder, Placement, UiImage};
+pub use euc_platform::a11y::{
+    A11yAction, A11yActions, A11yLive, A11yNodeId, A11yRange, A11yRect, A11yRequest, A11yUpdate,
+};
 pub use euc_reflect::LocKey;
 pub use geom::{Color, Dir, Edges, Rect, Size};
 pub use hud_data::{
