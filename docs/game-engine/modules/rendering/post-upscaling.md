@@ -81,6 +81,8 @@
 
 **Done (bloom within half-float range, POST-31, done).** The bloom chain holds an eighth of the bloom (`BLOOM_CHAIN_SCALE`), its first level clamped to 8000, and a view builds at most 8 levels (`BLOOM_MAX_LEVELS`), so the additive up passes cannot pass 64 000 and no level holds a value past the largest finite half float on any device. The composite and the lens multiply back. A capture or readback of a `post.bloom.<i>` texture (an aux copy, a frame capture's resources) therefore holds an eighth of the bloom: multiply by 8 to read it in the scene's units. One look golden moved, `euc_client`'s `masked_card.png`: the old golden captured `post.bloom.0` saturated past 65504. Otherwise native goldens did not move.
 
+**Built (TAAU at 33% and the upscalers compared, POST-34, review).** Tests only, no shader, setting or default changed. On lavapipe against the 16x supersampled reference (mean FLIP; TAAU, FSR 1, bilinear): thin wires 0.0159 / 0.0178 / 0.0375 at 67%, 0.0246 / 0.0336 / 0.0552 at 50% and TAAU 0.0434 against bilinear 0.0876 at 33%; pan 0.0289 / 0.0298 / 0.0396, 0.0332 / 0.0404 / 0.0540, and 0.0422 against 0.0781 at 33%. Every moving-wire ghost share is under 1%; at 33% TAAU matches bilinear on the moving wire (0.0087 against 0.0085), the thin-feature limit, and FSR 1 at 50% is worse than bilinear there (0.0129 against 0.0084). FSR asked for 33% draws at its 50% floor. Tests: `taau_quality_at_33_percent`, `upscalers_compared_on_the_quality_scenes`; the bounds are these measurements plus about 30%, for a real GPU to confirm (VER-23).
+
 ## Purpose and scope
 
 `euc_post` turns the lit, jittered, internal-resolution HDR scene into the final display image:
