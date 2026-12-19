@@ -1,6 +1,6 @@
 ---
 name: make-a-game
-description: Use when building or changing a game on the Eucalyptus engine (a game repository that depends on euc_* crates), before writing any UI, input, camera, movement, places, shading, audio, web build or frame-check code, and when writing engine feedback.
+description: Use when building or changing a game on the Eucalyptus engine (a game repository that depends on euc_* crates), before writing any UI, input, camera, movement, places, streamed-map, shading, audio, web build or frame-check code, and when writing engine feedback.
 ---
 
 # Making a game on Eucalyptus
@@ -50,11 +50,23 @@ If the game has player-facing text, keep it in `strings/<locale>/` tables and ru
 `cargo run -p xtask -- loc-check --strings <game>/strings --rust <game>/src` among the game's
 checks (guide page `ui.md`, "Translate my game's text"); never write UI text as literals.
 
+For each UI screen, a test asserts `euc_ui::a11y_audit(&ui.accessibility_tree())` is empty, so
+icon-only buttons, meters and meaningful images carry a screen-reader name (guide page `ui.md`,
+"Make menus readable by screen readers").
+
 For the browser, use `xtask web` (guide page `web.md`): `--smoke`, or `--smoke --no-browser`
 where there is no Chromium. If the game keeps a page of its own, check it with `--page <file>`
 too, not with a script of your own.
 
-## 5. File engine feedback in rounds
+## 5. Hold the tick on a streamed map
+
+A game whose map streams (a `.tilechunks` map and `StreamedTileMap`, guide page `big-maps.md`)
+checks `ready(area)` before every fixed tick, for the area the tick's `StreamedRegions` can load
+(its load radius plus the tick's largest move, snapped out to whole regions), and passes that
+area to `update` as a view. While `ready` is false it holds the tick and does not run it. Load
+timing may change only what is drawn; never let the simulation read a chunk that is not in.
+
+## 6. File engine feedback in rounds
 
 When the person asks for engine feedback, or a round is due, write
 `engine-feedback-round<N>.md` in the format of the guide's `engine-feedback.md`: numbered items,

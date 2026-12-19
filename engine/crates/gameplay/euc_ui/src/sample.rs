@@ -97,11 +97,14 @@ pub fn sample_hud(font: Vec<u8>, width: u32, height: u32) -> Result<UiTree, UiEr
     ui.set_id(prompt, "prompt");
     let meter = ui.insert(screen, Meter::new(0.6, 0.25))?;
     ui.set_id(meter, "stamina");
+    // A meter and a compass draw no text: their screen-reader names (UI-12).
+    ui.set_a11y_label(meter, Some(raw("Stamina")));
     let compass = Compass::new(90.0)
         .with_mark(0.0, Some(raw("N")))
         .with_mark(30.0, None);
     let compass = ui.insert(screen, compass)?;
     ui.set_id(compass, "compass");
+    ui.set_a11y_label(compass, Some(raw("Compass")));
     let status = ui.insert(screen, Text::new(raw("Checkpoint reached")))?;
     ui.set_id(status, "status");
     Ok(ui)

@@ -240,7 +240,6 @@
             "script_unload",
         ],
         "gameplay/ui-runtime.md": [
-            "ui_a11y_audit",
             "ui_invoke",
             "ui_loc_audit",
             "ui_screenshot",

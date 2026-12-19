@@ -101,6 +101,11 @@ use euc_ui_core::{draw, geom, loc, raster, reactive, style, text, tree};
 #[cfg(feature = "tools")]
 pub use agent_surface::{UiSurface, UI_SCREENS};
 pub use euc_ui_core::UiError;
+// The accessibility tree, its updates, requests and audit (UI-12).
+pub use euc_ui_core::{
+    a11y_audit, A11yAction, A11yActions, A11yIssue, A11yIssueKind, A11yLive, A11yNodeId, A11yRange,
+    A11yRect, A11yRequest, A11yTracker, A11yUpdate,
+};
 
 pub use bridge::{
     menu_context, pointer_context, ui_actions, UiInputBridge, MENU_CONTEXT, MENU_PRIORITY,
@@ -154,9 +159,9 @@ pub use style::{
     TransitionProperty, DEFAULT_THEME,
 };
 pub use template::{
-    to_prop, BindKind, BindSource, BoundPath, ExtractStats, TemplateBinding, TemplateNode,
-    TemplateProps, TemplateValue, UiBindings, UiTemplate, WidgetFactory, MAX_TEMPLATE_DEPTH,
-    MAX_TEMPLATE_NODES, TEMPLATE_EXTENSION, TEMPLATE_VERSION,
+    to_prop, BindKind, BindSource, BoundPath, ExtractStats, TemplateA11y, TemplateBinding,
+    TemplateNode, TemplateProps, TemplateValue, UiBindings, UiTemplate, WidgetFactory,
+    MAX_TEMPLATE_DEPTH, MAX_TEMPLATE_NODES, TEMPLATE_EXTENSION, TEMPLATE_VERSION,
 };
 pub use text::{
     AtlasGlyph, AtlasPage, BitmapFontDesc, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine,
@@ -181,6 +186,8 @@ pub use widgets::{
 pub const SCALE_KEY: &str = "ui.scale";
 /// The layout debug view setting.
 pub const DEBUG_LAYOUT_KEY: &str = "ui.debug.layout";
+/// Screen-reader support (UI-12): read by the client when it opens its window.
+pub const SCREEN_READER_KEY: &str = "ui.screen_reader";
 /// The reduced-motion accessibility setting.
 pub const REDUCED_MOTION_KEY: &str = "ui.reduced_motion";
 /// The size at and above which text draws from distance-field glyphs (UI-10).

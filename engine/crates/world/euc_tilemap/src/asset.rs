@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::chunked::LayerRef;
 use crate::{
     is_false, is_origin, CellGrid, ObjectShape, PropertyValue, TileMap, TileSet, TilemapError,
     EMPTY_TILE,
@@ -16,7 +17,10 @@ use crate::{
 pub const MAP_ASSET_VERSION: u16 = 1;
 
 /// The most cells one layer of a cooked map may hold (16 M).
-const MAX_LAYER_CELLS: u64 = 1 << 24;
+pub(crate) const MAX_LAYER_CELLS: u64 = 1 << 24;
+/// The most cells the streamed layers of one chunked map may hold together (64 M), the import's
+/// limit for a whole map (TILE-05).
+pub(crate) const MAX_MAP_CELLS: u64 = 1 << 26;
 
 /// A grid of small values beside the tiles (LDtk's IntGrid): which cells are walls, water or
 /// spawn zones, in the game's numbering. [`to_cell_grid`](Self::to_cell_grid) makes the
@@ -64,7 +68,8 @@ impl ValueLayer {
         grid
     }
 
-    fn validate(&self) -> Result<(), TilemapError> {
+    /// Checks the layer; a `streamed` layer holds no values here, its cells being in chunks.
+    fn validate(&self, streamed: bool) -> Result<(), TilemapError> {
         let err = |m: String| {
             Err(TilemapError::Layer(format!(
                 "value layer {}: {m}",
@@ -75,7 +80,8 @@ impl ValueLayer {
         if cells > MAX_LAYER_CELLS {
             return err(format!("{cells} cells is more than {MAX_LAYER_CELLS}"));
         }
-        if self.values.len() as u64 != cells {
+        let held = if streamed { 0 } else { cells };
+        if self.values.len() as u64 != held {
             return err(format!("{cells} cells, {} values", self.values.len()));
         }
         if self.cell_width == 0 || self.cell_height == 0 {
@@ -125,6 +131,16 @@ impl TileMapAsset {
     /// size, every tile is in its set or empty, flips fill their layer, and objects are valid
     /// with unique ids.
     pub fn validate(&self) -> Result<(), TilemapError> {
+        self.validate_streamed(&|_| false)
+    }
+
+    /// [`validate`](Self::validate) for a chunked map's meta (TILE-05): a layer `streamed`
+    /// names holds no cells here, its width and height standing for the cells in its chunks,
+    /// whose tiles are checked against its set as each chunk is read.
+    pub(crate) fn validate_streamed(
+        &self,
+        streamed: &dyn Fn(LayerRef) -> bool,
+    ) -> Result<(), TilemapError> {
         if self.version > MAP_ASSET_VERSION {
             return Err(TilemapError::Map(format!(
                 "version {} is newer than this build reads ({MAP_ASSET_VERSION})",
@@ -137,14 +153,21 @@ impl TileMapAsset {
         for set in &self.tilesets {
             set.validate()?;
         }
-        for layer in &self.map.layers {
+        for (index, layer) in self.map.layers.iter().enumerate() {
             let err = |m: String| Err(TilemapError::Layer(format!("layer {}: {m}", layer.name)));
             let tiles = &layer.tiles;
             let cells = u64::from(tiles.width) * u64::from(tiles.height);
             if cells > MAX_LAYER_CELLS {
                 return err(format!("{cells} cells is more than {MAX_LAYER_CELLS}"));
             }
-            tiles.validate()?;
+            let is_streamed = u16::try_from(index).is_ok_and(|i| streamed(LayerRef::Tile(i)));
+            if is_streamed {
+                if !tiles.tiles.is_empty() || !tiles.flips.is_empty() {
+                    return err("a streamed layer holds its tiles in chunks, not here".into());
+                }
+            } else {
+                tiles.validate()?;
+            }
             let used = tiles.tiles.iter().filter(|&&t| t != EMPTY_TILE);
             let Some(set) = self.tilesets.get(usize::from(layer.tileset)) else {
                 if used.count() == 0 {
@@ -165,8 +188,8 @@ impl TileMapAsset {
                 ));
             }
         }
-        for value in &self.values {
-            value.validate()?;
+        for (index, value) in self.values.iter().enumerate() {
+            value.validate(u16::try_from(index).is_ok_and(|i| streamed(LayerRef::Value(i))))?;
         }
         self.map.validate()?;
         for object in self.map.objects.iter().flat_map(|l| &l.objects) {

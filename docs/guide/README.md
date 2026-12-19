@@ -19,10 +19,12 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Start a game, run it, test it | [Start a game](start.md) |
 | Draw menus, panels and text at screen resolution over a pixel canvas | [UI](ui.md) |
 | Translate the game's text: plurals, numbers, language switching, the missing-key check | [UI](ui.md#translate-my-games-text) |
+| Make menus readable by screen readers (labels, the audit) | [UI](ui.md#make-menus-readable-by-screen-readers) |
 | Read keys, pads, the mouse, clicks and touch | [Input](input.md) |
 | Walk a character, collide, walk to a clicked point | [Movement](movement.md) |
 | Follow the player with the camera, top-down or isometric | [Camera](camera.md) |
 | Have several places or rooms and move between them | [Places and rooms](places.md) |
+| Stream a 2D map larger than memory around the camera | [Stream a large 2D map](big-maps.md) |
 | Shade an isometric pixel scene: ramps, dither, shadows, light, sway | [Isometric style](iso-style.md) |
 | Play music and sound effects | [Audio](audio.md) |
 | Ask where the water is for boats and swimming, and how many waves to use | [Water and waves](water.md) |
