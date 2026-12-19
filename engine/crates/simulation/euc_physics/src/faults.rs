@@ -722,3 +722,18 @@ impl Drop for BandOffGuard {
         set_band_off(self.0);
     }
 }
+
+thread_local! {
+    static TREE_LEAVES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Counts `n` leaves built into a query tree on this thread (PHYS-06b's insert-cost test).
+pub(crate) fn count_tree_leaves(n: usize) {
+    TREE_LEAVES.with(|c| c.set(c.get() + n as u64));
+}
+
+/// Query-tree leaves this thread has built since it started: a test reads it before and after
+/// a static batch's insert to show the insert builds no per-part tree work.
+pub fn tree_leaves_built() -> u64 {
+    TREE_LEAVES.with(Cell::get)
+}

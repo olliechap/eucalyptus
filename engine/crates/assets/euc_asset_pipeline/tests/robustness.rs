@@ -604,7 +604,7 @@ fn long_lists_in_a_description_stay_within_the_allocation_bound() {
         (
             "many keys in one slice",
             r#""slices": [{"name":"anchor","keys":[...]}]"#,
-            "[[0,0,0,0]]",
+            "[0,[0,0,0,0]]",
             "more than 65536 keys in a slice",
         ),
     ];

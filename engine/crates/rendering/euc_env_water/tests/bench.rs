@@ -20,6 +20,11 @@ const SAMPLES: usize = 10_000;
 const BATCH: usize = 64;
 
 fn world() -> WaterWorld {
+    world_of(12)
+}
+
+/// The bench's world with `count` waves in its sea.
+fn world_of(count: u8) -> WaterWorld {
     let mut world = WaterWorld::new(60).unwrap();
     let sea = OceanSettings {
         waves: OceanWaves::Spectrum {
@@ -28,7 +33,7 @@ fn world() -> WaterWorld {
                 direction: Vec2::new(1.0, 0.3),
                 speed_mps: 15.0,
             },
-            count: 12,
+            count,
             spread: 0.5,
             choppiness: 0.7,
             amplitude_scale: 1.0,
@@ -154,4 +159,36 @@ fn bench_water_batch() {
         .map(|ms| ms * 1.0e3 / RUNS as f64)
         .collect();
     bench::record("euc_env_render::bench_water_batch", "µs", &per_batch_us);
+}
+
+/// ENV-30's wave-count guidance: the batch at 6, 12 and 24 waves, printed, not recorded (the
+/// budget row is the 12-wave batch above). The cost is about linear in the waves.
+#[test]
+#[ignore = "a benchmark: run it with --release -- --ignored"]
+fn bench_water_batch_by_waves() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    let hull = hull();
+    let mut out = vec![None; BATCH];
+    const RUNS: usize = 1_000;
+    for count in [6, 12, 24] {
+        let world = world_of(count);
+        assert_eq!(world.ocean().waves().unwrap().len(), usize::from(count));
+        let mut tick = 0;
+        let per_runs_ms = bench::measure("euc_env_water::batch_by_waves_x1000", || {
+            for _ in 0..RUNS {
+                tick += 1;
+                world.sample_batch(&hull, tick, &mut out);
+            }
+            out[0]
+        });
+        let mut per_batch_us: Vec<f64> = per_runs_ms
+            .iter()
+            .map(|ms| ms * 1.0e3 / RUNS as f64)
+            .collect();
+        per_batch_us.sort_by(f64::total_cmp);
+        println!(
+            "euc_env_water::bench_water_batch at {count} waves: median {:.2} µs",
+            per_batch_us[per_batch_us.len() / 2]
+        );
+    }
 }

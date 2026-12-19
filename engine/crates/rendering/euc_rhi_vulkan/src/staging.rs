@@ -80,6 +80,10 @@ pub(crate) enum Pending {
 }
 
 struct Inner {
+    /// Chunk ids the last retire destroyed, kept so retiring allocates nothing (REND-56).
+    retired: Vec<u32>,
+    /// The chunk ids a submit closes, then maps again, kept likewise (REND-56).
+    ids: Vec<u32>,
     core: StagingCore,
     chunks: Vec<Option<Arc<Chunk>>>,
     pending: Vec<Pending>,
@@ -140,6 +144,8 @@ impl StagingRing {
             direct_writes: AtomicU64::new(0),
             max_buffer,
             inner: Mutex::new(Inner {
+                retired: Vec::new(),
+                ids: Vec::new(),
                 core: StagingCore::new(cap_bytes).with_backing(StagingBacking::Mapped),
                 chunks: Vec::new(),
                 pending: Vec::new(),
@@ -457,11 +463,13 @@ impl StagingRing {
         if !inner.core.has_open() && inner.pending.is_empty() {
             return None;
         }
-        let ids = inner.core.begin_submit();
+        let mut ids = std::mem::take(&mut inner.ids);
+        inner.core.begin_submit(&mut ids);
         let chunks = ids
             .iter()
             .filter_map(|&id| inner.chunks[id as usize].clone())
             .collect();
+        inner.ids = ids;
         inner.pending_dsts.clear();
         Some(Closing {
             chunks,
@@ -475,9 +483,12 @@ impl StagingRing {
     /// the serial completes.
     pub(crate) fn after_submit(&self, serial: u64) {
         let mut inner = self.lock();
-        for id in inner.core.end_submit(serial) {
+        let mut ids = std::mem::take(&mut inner.ids);
+        inner.core.end_submit(serial, &mut ids);
+        for &id in &ids {
             inner.core.mapped(id, true);
         }
+        inner.ids = ids;
     }
 
     /// At the frame's end (inside the submit lock): pinned chunks take `submitted`, one idle
@@ -502,8 +513,10 @@ impl StagingRing {
     }
 
     fn retire_locked(shared: &Shared, inner: &mut Inner, completed: u64) {
-        let destroyed = inner.core.retire(completed);
+        let mut destroyed = std::mem::take(&mut inner.retired);
+        inner.core.retire(completed, &mut destroyed);
         Self::destroy_chunks(shared, inner, &destroyed);
+        inner.retired = destroyed;
     }
 
     fn destroy_chunks(shared: &Shared, inner: &mut Inner, ids: &[u32]) {

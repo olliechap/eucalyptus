@@ -479,7 +479,7 @@ impl CaptureUpdate {
                         size: Some(size),
                     };
                     ctx.encoder.begin_compute_pass(&ComputePassDesc {
-                        label: ctx.pass_name().to_string(),
+                        label: ctx.pass_name().into(),
                         timestamps: timer.pass("lighting.capture_face"),
                     });
                     ctx.encoder.set_pipeline(face_p.0);
@@ -500,7 +500,7 @@ impl CaptureUpdate {
                     };
                     // The staging cube's box pyramid.
                     ctx.encoder.begin_compute_pass(&ComputePassDesc {
-                        label: "lighting.capture_downsample".to_string(),
+                        label: "lighting.capture_downsample".into(),
                         timestamps: timer.pass("lighting.capture_downsample"),
                     });
                     ctx.encoder.set_pipeline(down_p.0);
@@ -541,7 +541,7 @@ impl CaptureUpdate {
                         (SlotWrite::Bc6h { .. }, None) => return,
                     };
                     ctx.encoder.begin_compute_pass(&ComputePassDesc {
-                        label: "lighting.capture_prefilter".to_string(),
+                        label: "lighting.capture_prefilter".into(),
                         timestamps: timer.pass("lighting.capture_prefilter"),
                     });
                     ctx.encoder.set_pipeline(pre_p.0);
@@ -723,7 +723,7 @@ impl CaptureUpdate {
                         size: Some(size),
                     };
                     ctx.encoder.begin_compute_pass(&ComputePassDesc {
-                        label: ctx.pass_name().to_string(),
+                        label: ctx.pass_name().into(),
                         timestamps: timer.pass("lighting.capture_relight"),
                     });
                     ctx.encoder.set_pipeline(relight.0);
@@ -808,7 +808,7 @@ fn record_encode(
     timer: &GpuTimer,
 ) {
     ctx.encoder.begin_compute_pass(&ComputePassDesc {
-        label: "lighting.capture_encode".to_string(),
+        label: "lighting.capture_encode".into(),
         timestamps: timer.pass("lighting.capture_encode"),
     });
     ctx.encoder.set_pipeline(enc_p.0);

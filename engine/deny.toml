@@ -77,6 +77,7 @@ deny = [
     { crate = "quinn-proto", wrappers = ["quinn"], reason = "TRAN-35; TRAN-05 adds euc_transport_quic" },
     { crate = "quinn-udp", wrappers = ["quinn"], reason = "TRAN-35" },
     { crate = "rustls-native-certs", wrappers = ["rustls-platform-verifier", "wtransport"], reason = "TRAN-35: the OS trust store only through euc_tls's verifier; wtransport's client path is unused" },
+    { crate = "arboard", wrappers = ["euc_platform"], reason = "PLAT-07: the desktop clipboard, only through euc_platform's window feature (reviews/plat07-ruling.md)" },
     { crate = "sdl3-sys", wrappers = ["euc_platform"], reason = "PLAT-10: desktop gamepads only, inside euc_platform (delegated review 2026-11-01)" },
     { crate = "sdl3-src", wrappers = ["sdl3-sys"], reason = "PLAT-10: SDL is built from source by sdl3-sys" },
 ]
@@ -107,6 +108,11 @@ deny = ["parallel", "simd8"]
 [[bans.features]]
 crate = "sdl3-sys"
 deny = ["use-pkg-config", "use-vcpkg", "sdl-video", "sdl-audio", "sdl-gpu", "sdl-render", "sdl-camera", "sdl-dialog", "sdl-tray"]
+
+# arboard (PLAT-07 ruling): the clipboard is text only, and Wayland goes through XWayland.
+[[bans.features]]
+crate = "arboard"
+deny = ["image-data", "wayland-data-control"]
 
 [sources]
 unknown-registry = "deny"

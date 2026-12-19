@@ -74,6 +74,17 @@ content hashing, compression and the size budget (`package.web_max_wasm_mb`), an
 names from the shipped wasm. `--serve` and `--smoke` then play the release folder. Upload the
 release folder as it is to any static host.
 
+## Content over HTTP: what comes in first
+
+A package cooked for `--target web-client` is read over HTTP in range chunks: the page fetches
+its tables, then a start set, then everything else as the game reads it. Name the start set in
+the game's `config/asset-pipeline.ron` with `cook.start_content` (comma-separated content paths,
+such as the first level or scene): the cook lays each path out first with everything it needs,
+and a game whose `ClientDesc::start_content` is empty fetches exactly that before it starts.
+Paths in `ClientDesc::start_content` win over the cooked set. With neither, the page fetches as
+much of the package as `io.web_chunk_budget_mb` holds. A start set larger than that budget stops
+the start, naming the setting; a path the cook does not have fails the cook.
+
 ## What the page does for you
 
 - No context menu, long-press menu, zoom, scroll or pull to refresh over the game.

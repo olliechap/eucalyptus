@@ -453,7 +453,19 @@ fn a_mass_enter_during_a_stall_stays_within_the_budget() {
         );
         bytes += s.last_send.bytes;
     }
-    assert_eq!(s.server.core.undelivered_spawns(conn), 200);
+    // A mass enter (REPL-31): what fit half the budget went as `Spawn`s on `events`, stuck
+    // behind the stall, and the rest was paced through the catch-up path.
+    let join = s.server.core.join_status(conn).unwrap();
+    let undelivered = s.server.core.undelivered_spawns(conn);
+    assert!(
+        undelivered > 0 && join.rounds == 1,
+        "{undelivered} {join:?}"
+    );
+    assert_eq!(
+        undelivered as u32 + join.entries + join.queued,
+        200,
+        "{join:?}"
+    );
     release(&mut s);
     for _ in 0..300 {
         s.step();
