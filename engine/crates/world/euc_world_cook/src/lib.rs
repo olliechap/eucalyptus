@@ -3,7 +3,8 @@
 //!
 //! Built so far: [`assign_objects`], which sorts placed objects into cells (WPART-01),
 //! [`ManifestBuilder`], which writes the world manifest (WPART-02), and [`build_hlod`], which
-//! builds the HLOD proxy of every cell that has content below it (WPART-08).
+//! builds the HLOD proxy of every cell that has content below it (WPART-08), with a
+//! baked material atlas when asked (WPART-16).
 //! [`EntityPayloadBuilder`] writes a cell's entity payload; [`LevelBuilder`] and
 //! [`InstanceListBuilder`] write cooked levels and the instances that place them, and
 //! [`check_instances`] checks what they expand to (WPART-11). [`build_static_meshes`] writes
@@ -19,6 +20,7 @@ mod agent_surface;
 mod cell_cook;
 mod entities;
 mod hlod;
+mod hlod_atlas;
 mod hlod_cache;
 mod instances;
 mod manifest;
@@ -38,6 +40,9 @@ pub use hlod::{
     build_hlod, hlod_asset_ids, HlodBuild, HlodError, HlodMeshes, HlodProxy, HlodProxyStats,
     HlodSettings, HlodSource,
 };
+pub use hlod_atlas::{
+    hlod_atlas_id, HlodMaterialBytes, HlodMaterials, NoHlodMaterials, HLOD_ATLAS_PADDING_PX,
+};
 pub use hlod_cache::{
     rebuild_reasons, HlodCook, HlodCookRecord, HlodCooker, HlodRebuild, HlodStepRecord,
     RebuildReason, HLOD_STEP_NAME, HLOD_STEP_VERSION,
@@ -46,7 +51,7 @@ pub use instances::{
     check_instances, InstanceCheck, InstanceDesc, InstanceError, InstanceListBuilder,
     InstanceOverride, LevelBuilder,
 };
-pub use manifest::{ManifestBuilder, ManifestError};
+pub use manifest::{InteriorDesc, ManifestBuilder, ManifestError, PortalDesc, PORTAL_SLACK_M};
 pub use statics::{
     build_static_meshes, static_meshes_asset_id, StaticMeshBuild, StaticMeshError,
     StaticMeshObject, StaticMeshPayload,

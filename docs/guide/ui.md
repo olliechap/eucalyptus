@@ -92,6 +92,32 @@ Points that are easy to miss:
 The crate docs (`euc_ui`'s `lib.rs`) list every widget; `euc_ui::sample_menu` and `sample_hud`
 are two small screens to read.
 
+## Make menus readable by screen readers
+
+On Windows (NVDA, Narrator) and macOS (VoiceOver) a screen reader reads and drives the UI that
+`Client::update_ui` is given: titles, buttons, toggles and their state, sliders and their value,
+and the focus as it moves. The reader's own commands (activate, focus, up and down on a slider)
+arrive as the same `UiCommand`s a key or click makes, so the game does nothing new for them. The
+player's `ui.screen_reader` setting (on by default, at the next start) turns it off. Linux and
+the browser are not built yet (UI-28, UI-29).
+
+What the game does:
+
+- **Name what has no text.** A button or toggle reads its label; an icon-only button, a meter or
+  an image that carries meaning has none, so give it one with a string-table key:
+  `ui.set_a11y_label(node, Some(TextSource::key("hud.health")))`. In a `.mui` template:
+  `(widget: "Button", id: Some("close"), a11y: Some((label: Some(Key("menu.close")))))`.
+- **Hide decoration.** An unnamed image or panel with nothing readable under it is left out on
+  its own. To leave out something that has text (a flourish, a background ticker), call
+  `ui.set_a11y_hidden(node, true)`, or `a11y: Some((hidden: true))` in a template.
+- **Check it in a test.** `euc_ui::a11y_audit(&ui.accessibility_tree())` lists every control or
+  meaningful image with no name, every focusable widget with no area, and every slider or meter
+  with no value; assert it is empty for each screen. The tree itself is plain data, so a test can
+  read it with no OS. An agent runs the same audit on the engine's sample screens with the
+  `ui_a11y_audit` tool.
+- **One tree.** The screen reader mirrors the one `UiTree` passed to `Client::update_ui`. A game
+  that draws a second screen-space tree of its own is not read.
+
 ## Not built yet
 
 - A paper theme: style sheets are the game's (a theme is a style sheet, not an engine change).

@@ -4,7 +4,15 @@
 //! (the header with [`FLAG_SIGNED`] set and its signature field zeroed, the tables, the path
 //! table and the padding), and the header's Merkle root over the blocks. The root covers the
 //! data and the hash covers the rest, so changing any byte of the file breaks either the
-//! signature or the root.
+//! signature or the root. The header is hashed as it was read: its reserved bytes past the last
+//! known field ([`crate::package::HEADER_FIELDS_END`] to [`crate::package::HEADER_SIZE`]), zero in every package
+//! this build writes, are kept and signed (IO-23), so a field a later build adds there is signed
+//! too. Every honest package hashes the same message as before IO-23.
+//!
+//! The reader takes that hash at open from the very bytes it parses (IO-25), so the check never
+//! reads the file a second time. Every signed package carries the block hash table: signing
+//! refuses one without it, and a verified mount then checks each block against its signed leaf
+//! as it reads it instead of hashing the whole package at mount.
 //!
 //! Keys belong to packaging (`euc_package`): it implements [`PackageSigner`] for its signing
 //! key, so secret key files are read in one place. This crate only verifies.
@@ -13,9 +21,7 @@ use std::fs::OpenOptions;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 
-use euc_asset_db::ContentHash;
-
-use crate::package::{PackageHeader, PackageReader, VerifyMode, FLAG_SIGNED, HEADER_SIZE};
+use crate::package::{PackageHeader, PackageReader, FLAG_BLOCK_LEAVES, FLAG_SIGNED};
 use crate::IoError;
 
 /// The domain tag at the start of every signed message.
@@ -49,24 +55,33 @@ impl VerifyingKey {
     }
 }
 
-/// The message a package's signature covers.
+/// The message a package's signature covers: the domain tag, the digest of the header and
+/// tables the reader took at open from the bytes it parsed (IO-25), and the Merkle root. Nothing
+/// is read from the package again here.
 fn message(reader: &PackageReader) -> Result<Vec<u8>, IoError> {
-    let mut header = reader.header().clone();
-    header.flags |= FLAG_SIGNED;
-    header.signature = Vec::new();
-    let mut prefix = header.to_bytes();
-    prefix.extend(reader.bytes_at(HEADER_SIZE, header.data_off - HEADER_SIZE)?);
+    let prefix = reader
+        .signed_prefix()
+        .ok_or_else(|| IoError::Package(format!("{}: the package is not signed", reader.name())))?;
     let mut out = SIGNATURE_DOMAIN.to_vec();
-    out.extend(ContentHash::of(&prefix).0);
-    out.extend(header.merkle_root);
+    out.extend(prefix);
+    out.extend(reader.header().merkle_root);
     Ok(out)
 }
 
 /// Signs the package at `path` in place: checks every block and the Merkle root first, then
 /// writes the signature and [`FLAG_SIGNED`] into its header. Signing again replaces the
-/// signature.
+/// signature. The header is written back as it was read, with only the flag and the signature
+/// changed, so reserved bytes and flags this build does not know are kept (IO-23).
 pub fn sign_package(path: &Path, key: &SigningKeyRef) -> Result<(), IoError> {
-    let reader = PackageReader::open(path, VerifyMode::Never)?;
+    let reader = PackageReader::open_to_sign(path)?;
+    // Every signed package carries its block hash table, so a verified mount checks each
+    // block as it reads it (IO-25).
+    if reader.header().flags & FLAG_BLOCK_LEAVES == 0 {
+        return Err(IoError::Package(format!(
+            "{}: the package has no block hash table, so it is not signed: re-cook it with block leaves",
+            path.display()
+        )));
+    }
     let check = reader.verify_all()?;
     if !check.ok() {
         return Err(IoError::Package(format!(

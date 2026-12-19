@@ -158,6 +158,20 @@
             scope: Game,
             phase: 5,
             spec: "Data formats and schemas",
+            live: true,
+        ),
+        (
+            key: "world.interior_activate_radius_m",
+            name: "Interior activate radius",
+            help: "Interiors become live when this close to a streaming source along the portals, or when every portal on the way is open within the stream radius.",
+            section: "Streaming",
+            kind: Int(min: 2, max: 100),
+            default: 15,
+            unit: "m",
+            scope: Game,
+            phase: 5,
+            spec: "Interiors and portals",
+            live: true,
         ),
         (
             key: "world.activate_slice_entities",
@@ -279,6 +293,19 @@
             spec: "HLOD",
         ),
         (
+            key: "world.hlod_atlas_px",
+            name: "HLOD atlas size",
+            help: "The side, in texels, of the material atlas the cook bakes for each HLOD proxy with a mesh: its albedo, normal, occlusion-roughness-metallic and emissive textures, so a far proxy keeps its materials' colours. 0 bakes none and keeps one submesh per material. Otherwise a power of two from 64 to 4096; 512 is about 1 MB a proxy. A change needs a re-cook.",
+            section: "HLOD and origin",
+            kind: Int(min: 0, max: 4096),
+            default: 0,
+            unit: "px",
+            scope: Game,
+            restart: true,
+            phase: 5,
+            spec: "HLOD",
+        ),
+        (
             key: "world.rebase_distance_m",
             name: "Origin rebase distance",
             help: "How far the primary source may move from the render origin before the origin moves to it. Clients only, servers do not rebase.",
@@ -350,6 +377,10 @@
         (
             then: NoMoreThan("world.load_radius_l2_m", "world.load_radius_l3_m"),
             why: "Each coarser level streams in from further away than the one below it.",
+        ),
+        (
+            then: NoMoreThan("world.interior_activate_radius_m", "world.interior_stream_radius_m"),
+            why: "An interior is staged before it is made live, so it loads from at least as far as it activates.",
         ),
     ],
 )

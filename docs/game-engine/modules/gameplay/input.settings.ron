@@ -531,15 +531,37 @@
             spec: "What to build",
         ),
         (
-            key: "input.access.repeat_press_hold",
-            name: "Repeated press as hold",
-            help: "Lets repeated presses stand in for holding a button.",
+            // INPUT-11 (reviews/input11-ruling.md): replaces `input.access.repeat_press_hold`.
+            // The default for every holdable action; a player's choice per action lives in
+            // their binding profile.
+            key: "input.access.hold_assist",
+            name: "Hold actions",
+            help: "How holdable actions are held: by holding, by pressing once to start and again to stop, or by pressing repeatedly.",
             section: "Accessibility",
-            kind: Toggle,
-            default: false,
+            kind: Choice([
+                (value: "off", name: "Hold"),
+                (value: "toggle", name: "Press to toggle"),
+                (value: "repeated_press", name: "Repeated presses"),
+            ]),
+            default: "off",
             scope: Game,
             player: Profile,
             phase: 5,
+            live: true,
+            spec: "What to build",
+        ),
+        (
+            key: "input.access.repeat_press_secs",
+            name: "Repeated press window",
+            help: "How long a hold lasts after each press when holds use repeated presses.",
+            section: "Accessibility",
+            kind: Float(min: 0.2, max: 2.0),
+            default: 0.5,
+            unit: "s",
+            scope: Game,
+            player: Profile,
+            phase: 5,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -547,13 +569,14 @@
             // range.
             key: "input.access.timing_leniency",
             name: "Timing leniency",
-            help: "Multiplies the time allowed for holds and button combos.",
+            help: "Multiplies the time allowed for taps, double taps and buffered presses.",
             section: "Accessibility",
             kind: Float(min: 1.0, max: 3.0),
             default: 1.0,
             scope: Game,
             player: Profile,
             phase: 5,
+            live: true,
             spec: "What to build",
         ),
         (

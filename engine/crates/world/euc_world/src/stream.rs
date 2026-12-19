@@ -25,10 +25,16 @@ use std::collections::BTreeMap;
 
 use euc_asset_db::AssetId;
 
-use crate::{CellId, CellState, DataLayerId, LayerState, PayloadRecord, WorldError, WorldManifest};
+use crate::{
+    CellId, CellState, DataLayerId, InteriorId, LayerState, PayloadRecord, WorldError,
+    WorldManifest,
+};
 
+mod interiors;
 mod layers;
 
+use interiors::InteriorSlot;
+pub use interiors::{InteriorChange, InteriorCounters};
 use layers::LayerSlot;
 pub use layers::{LayerChange, LayerCounters};
 
@@ -138,6 +144,31 @@ pub trait CellActivator {
         &mut self,
         _cell: CellId,
         _layer: DataLayerId,
+        _budget: &mut ActivationBudget,
+    ) -> StepProgress {
+        StepProgress::Done
+    }
+
+    /// Called every tick while `interior` is activating on `host`, which is active: make
+    /// these payloads live beside what the host has (WPART-15). The host's own content is not
+    /// touched. An error fails the interior, never the host: what was done is taken away with
+    /// [`Self::deactivate_interior`].
+    fn activate_interior(
+        &mut self,
+        _host: CellId,
+        _interior: InteriorId,
+        _payloads: &[LoadedPayload],
+        _budget: &mut ActivationBudget,
+    ) -> Result<StepProgress, WorldError> {
+        Ok(StepProgress::Done)
+    }
+
+    /// Called every tick while `interior` is deactivating on `host`, which stays active: take
+    /// away what the interior brought, whether or not its activation finished.
+    fn deactivate_interior(
+        &mut self,
+        _host: CellId,
+        _interior: InteriorId,
         _budget: &mut ActivationBudget,
     ) -> StepProgress {
         StepProgress::Done
@@ -273,6 +304,13 @@ pub struct CellStreamer<B = Vec<u8>> {
     /// Payload kinds (by [`crate::payload_kind_hash`]) never read with their cell: their
     /// reader requests them itself ([`Self::defer_kind`]).
     deferred: std::collections::BTreeSet<u64>,
+    /// Every interior that is wanted or not yet back to `Unloaded` (WPART-15).
+    interiors: BTreeMap<InteriorId, InteriorSlot>,
+    interior_changes: Vec<InteriorChange>,
+    interior_counters: InteriorCounters,
+    interior_order: Vec<(u64, InteriorId)>,
+    /// Scratch: hosts with an interior not at rest, at the start of the tick.
+    hosting: std::collections::BTreeSet<CellId>,
 }
 
 impl<B: AsRef<[u8]>> CellStreamer<B> {
@@ -289,6 +327,11 @@ impl<B: AsRef<[u8]>> CellStreamer<B> {
             counters: StreamCounters::default(),
             order: Vec::new(),
             deferred: std::collections::BTreeSet::new(),
+            interiors: BTreeMap::new(),
+            interior_changes: Vec::new(),
+            interior_counters: InteriorCounters::default(),
+            interior_order: Vec::new(),
+            hosting: std::collections::BTreeSet::new(),
         }
     }
 
@@ -395,7 +438,12 @@ impl<B: AsRef<[u8]>> CellStreamer<B> {
 
     /// Stored bytes of reads asked for and not yet back.
     pub fn in_flight_bytes(&self) -> u64 {
-        self.cells.values().map(Entry::in_flight_bytes).sum()
+        self.cells.values().map(Entry::in_flight_bytes).sum::<u64>()
+            + self
+                .interiors
+                .values()
+                .map(InteriorSlot::in_flight_bytes)
+                .sum::<u64>()
     }
 
     pub fn counters(&self) -> StreamCounters {
@@ -422,10 +470,22 @@ impl<B: AsRef<[u8]>> CellStreamer<B> {
                 .map(|(id, e)| (e.due_tick.unwrap_or(u64::MAX), *id)),
         );
         order.sort_unstable();
+        // WPART-15: a host takes its interiors down before it deactivates.
+        let mut hosting = std::mem::take(&mut self.hosting);
+        hosting.clear();
+        hosting.extend(
+            self.interiors
+                .values()
+                .filter(|slot| slot.state != CellState::Unloaded)
+                .map(|slot| slot.host),
+        );
+        self.hosting = hosting;
         for &(_, cell) in &order {
             self.step(cell, tick, io, activator, &mut budget);
         }
         self.order = order;
+        // Then the interiors, on the same budget.
+        self.update_interiors(tick, io, activator, &mut budget);
         // A cell back at rest that nobody wants is forgotten.
         self.cells
             .retain(|_, e| e.wanted || e.state != CellState::Unloaded);
@@ -603,7 +663,8 @@ impl<B: AsRef<[u8]>> CellStreamer<B> {
                 }
             }
             CellState::Active => {
-                if !entry.wanted && activator.may_deactivate(cell) {
+                if !entry.wanted && !self.hosting.contains(&cell) && activator.may_deactivate(cell)
+                {
                     // The whole cell goes: its layers go with it, and their reads are given up.
                     let cancelled = layers::cancel_layer_reads(entry, io);
                     self.layer_counters.cancelled += cancelled;

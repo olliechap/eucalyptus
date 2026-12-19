@@ -709,6 +709,8 @@ pub(crate) mod tests {
     /// A real `.mpak` holding one asset of `len` noise bytes, so packing can sign it.
     pub(crate) fn mpak(len: usize, seed: u64) -> Vec<u8> {
         let mut writer = euc_io::PackageWriter::new(seed.into(), 0);
+        // As a release cook writes it: signing needs the block hash table (IO-25).
+        writer.set_block_leaves(true);
         writer
             .add(euc_io::PackageAsset {
                 id: euc_asset_db::AssetId::from_path("fixture/noise.bin"),
