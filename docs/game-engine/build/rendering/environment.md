@@ -3310,7 +3310,7 @@ Built); the cascade's lookups must keep within ENV-20's numbers.
 |---|---|---|---|
 | P5 | M | WTHR-09, MAT-10 | todo |
 
-**Scope.** Surface shader functions with materials. Gate: the city rain golden. Publishes the top-down rain occlusion depth map VFX-23 reads, and `WetnessParams`' rain and snow rates; until then a game fills VFX-12's `WeatherDrive` itself.
+**Scope.** Surface shader functions with materials. Gate: the city rain golden. Publishes the top-down rain occlusion depth map VFX-23 reads, and `WetnessParams`' rain and snow rates; until then a game fills VFX-12's `WeatherDrive` itself. Inserts, centres and uploads `euc_weather`'s `WetnessClipmap` (WTHR-09), whose puddle byte already carries the `SHLT` capacity: the shaders must not multiply puddles by the shelter mask again (reviews/wthr09-ruling.md).
 
 **Spec.** Task slicing step 8.
 

@@ -22,6 +22,8 @@ euc_kernel = { workspace = true }
 # Data layer records load from RON (WPART-10).
 serde = { workspace = true }
 thiserror = { workspace = true }
+# `euc_io`'s deadline clock, so the IO bridge builds for wasm32 (WTHR-09 links it there).
+web-time = { workspace = true }
 
 [dev-dependencies]
 euc_verify_harness = { workspace = true }
