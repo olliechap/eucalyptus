@@ -86,6 +86,7 @@ fn public_entry<T: Component>() -> ComponentHooks {
         on_remove: None,
         reset: None,
         despawn: Some((std::any::type_name::<T>(), despawn_hooks::<T>)),
+        relation: None,
     }
 }
 

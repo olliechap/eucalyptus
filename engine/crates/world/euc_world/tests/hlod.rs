@@ -7,10 +7,10 @@ use euc_asset_db::AssetId;
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_world::{
     has_content, is_hlod_kind, payload_kind_hash, ActivationBudget, CellActivator, CellId, CellIo,
-    CellState, CellStreamer, GridDesc, HlodConfig, HlodDesc, HlodRuntime, IoEvent, LoadedPayload,
-    MotionModel, PayloadRecord, PlannerConfig, PlannerSource, ScriptedIo, SourcePriority,
-    StepProgress, StreamConfig, StreamingPlanner, WorldError, WorldManifest, HLOD_DESC_KIND,
-    HLOD_MESH_KIND,
+    CellState, CellStreamer, GridDesc, HlodAtlas, HlodConfig, HlodDesc, HlodRuntime, IoEvent,
+    LoadedPayload, MotionModel, PayloadRecord, PlannerConfig, PlannerSource, ScriptedIo,
+    SourcePriority, StepProgress, StreamConfig, StreamingPlanner, WorldError, WorldManifest,
+    HLOD_ATLAS_KIND, HLOD_DESC_KIND, HLOD_MESH_KIND,
 };
 use euc_world_cook::ManifestBuilder;
 
@@ -43,6 +43,9 @@ fn desc(cell: CellId) -> HlodDesc {
         bounds_max: [100.0, 30.0, 100.0],
         materials: vec![AssetId::NONE],
         impostors: Vec::new(),
+        atlas: AssetId::NONE,
+        atlas_px: 0,
+        emissive_scale: 0.0,
     }
 }
 
@@ -60,6 +63,38 @@ fn payload(kind: u64, asset: AssetId, bytes: u32) -> PayloadRecord {
 /// A city: content in every leaf cell of a square of `half_cells` either side of the origin,
 /// and a proxy on every cell of levels 1 to `top` over it.
 fn city(half_cells: u32, top: u8) -> (WorldManifest, ScriptedIo) {
+    city_with(half_cells, top, false)
+}
+
+fn atlas_asset(cell: CellId) -> AssetId {
+    AssetId((u128::from(cell.to_bits()) << 2) | 0x8000_0000_0000_0000_0000_0000_0000_0000)
+}
+
+/// A stand-in atlas container of side `px`: four tiny cooked-texture stand-ins.
+fn atlas_bytes(px: u16) -> Vec<u8> {
+    let blob = b"MTEX stand-in".to_vec();
+    HlodAtlas {
+        px,
+        albedo: &blob,
+        normal: &blob,
+        orm: &blob,
+        emissive: None,
+    }
+    .encode()
+}
+
+/// `desc(cell)` with a 64-texel atlas and no materials (WPART-16).
+fn atlas_desc(cell: CellId) -> HlodDesc {
+    HlodDesc {
+        materials: Vec::new(),
+        atlas: atlas_asset(cell),
+        atlas_px: 64,
+        ..desc(cell)
+    }
+}
+
+/// [`city`], and with `atlas` every proxy has an atlas payload too.
+fn city_with(half_cells: u32, top: u8, atlas: bool) -> (WorldManifest, ScriptedIo) {
     let grid = GridDesc::default();
     let mut builder = ManifestBuilder::new(grid);
     let mut io = ScriptedIo::new(9);
@@ -77,7 +112,16 @@ fn city(half_cells: u32, top: u8) -> (WorldManifest, ScriptedIo) {
         for y in mid - half..mid + half {
             for x in mid - half..mid + half {
                 let cell = CellId::new(level, x, y, 0).unwrap();
-                let bytes = desc(cell).encode().unwrap();
+                let desc = if atlas { atlas_desc(cell) } else { desc(cell) };
+                let bytes = desc.encode().unwrap();
+                if atlas {
+                    let atlas = atlas_bytes(64);
+                    builder.add_payload(
+                        cell,
+                        payload(HLOD_ATLAS_KIND, atlas_asset(cell), atlas.len() as u32),
+                    );
+                    io.insert(atlas_asset(cell), 0, atlas);
+                }
                 builder.add_payload(
                     cell,
                     payload(HLOD_DESC_KIND, desc_asset(cell), bytes.len() as u32),
@@ -148,7 +192,17 @@ struct Rig {
 
 impl Rig {
     fn new(half_cells: u32, top: u8, planner: PlannerConfig, hlod: HlodConfig) -> Self {
-        let (manifest, io) = city(half_cells, top);
+        Self::with(half_cells, top, false, planner, hlod)
+    }
+
+    fn with(
+        half_cells: u32,
+        top: u8,
+        atlas: bool,
+        planner: PlannerConfig,
+        hlod: HlodConfig,
+    ) -> Self {
+        let (manifest, io) = city_with(half_cells, top, atlas);
         let content = manifest
             .cells()
             .filter(|record| has_content(&manifest, record))
@@ -440,6 +494,92 @@ fn a_proxy_out_of_range_or_broken_holds_nothing() {
     let other = CellId::new(1, 1, 1, 0).unwrap();
     rig.io
         .insert(desc_asset(l1), 0, desc(other).encode().unwrap());
+    rig.run(&[player(128.0, 128.0)], 20);
+    assert!(!rig.hlod.is_resident(l1));
+}
+
+#[test]
+fn atlas_payloads_are_never_part_of_a_cells_own_load() {
+    assert!(is_hlod_kind(HLOD_ATLAS_KIND));
+    let (manifest, mut io) = city_with(8, 2, true);
+    let proxy_cell = CellId::new(1, 256, 256, 0).unwrap();
+    let record = manifest.find(proxy_cell).unwrap();
+    assert!(manifest
+        .payloads(&record)
+        .any(|p| p.kind == HLOD_ATLAS_KIND));
+    assert!(!has_content(&manifest, &record));
+    let mut streamer = CellStreamer::new(manifest, StreamConfig::default());
+    assert!(streamer.set_wanted(proxy_cell, true, None));
+    for tick in 1..=5 {
+        io.set_tick(tick);
+        streamer.update(tick, &mut io, &mut Gate { hold: &|_| false });
+    }
+    assert_eq!(streamer.state(proxy_cell), CellState::Active);
+    assert!(io.log().is_empty());
+}
+
+#[test]
+fn a_proxy_with_an_atlas_is_resident_only_once_its_atlas_is_in() {
+    let mut rig = Rig::with(8, 1, true, leaf_radius(100.0), hlod_config(600.0, -1.0));
+    let grid = *rig.streamer.manifest().grid();
+    let l1 = ancestor(CellId::from_world(pos(128.0, 128.0), 0, &grid), 1);
+    // The atlas's read never comes back: the descriptor and mesh are in, the proxy is not.
+    rig.io.set_stalled(atlas_asset(l1), true);
+    rig.run(&[player(128.0, 128.0)], 20);
+    assert_eq!(rig.io.requests_for(atlas_asset(l1)), 1);
+    assert!(!rig.hlod.is_resident(l1));
+    assert!(rig.hlod.atlas_bytes(l1).is_none());
+    rig.io.set_stalled(atlas_asset(l1), false);
+    rig.run(&[player(128.0, 128.0)], 5);
+    assert!(rig.hlod.is_resident(l1));
+    let atlas = HlodAtlas::parse(rig.hlod.atlas_bytes(l1).unwrap()).unwrap();
+    assert_eq!(atlas.px, 64);
+    assert_eq!(rig.hlod.desc(l1).unwrap().atlas, atlas_asset(l1));
+    assert_eq!(rig.hlod.counters().failures, 0);
+    // A proxy without an atlas reads none and has none.
+    let mut plain = Rig::new(8, 1, leaf_radius(100.0), hlod_config(600.0, -1.0));
+    plain.run(&[player(128.0, 128.0)], 20);
+    assert!(plain.hlod.is_resident(l1));
+    assert!(plain.hlod.atlas_bytes(l1).is_none());
+}
+
+#[test]
+fn a_proxy_whose_atlas_disagrees_with_its_descriptor_is_given_up() {
+    let grid = GridDesc::default();
+    let l1 = ancestor(CellId::from_world(pos(128.0, 128.0), 0, &grid), 1);
+    // Another side, bytes that do not parse, and a descriptor that names an atlas the
+    // manifest does not list beside it.
+    let cases: [&dyn Fn(&mut Rig); 3] = [
+        &|rig| {
+            rig.io.insert(atlas_asset(l1), 0, atlas_bytes(128));
+        },
+        &|rig| {
+            rig.io.insert(atlas_asset(l1), 0, vec![1u8, 2, 3]);
+        },
+        &|rig| {
+            let other = HlodDesc {
+                atlas: AssetId(0x5150),
+                ..atlas_desc(l1)
+            };
+            rig.io.insert(desc_asset(l1), 0, other.encode().unwrap());
+        },
+    ];
+    for (case, spoil) in cases.iter().enumerate() {
+        let mut rig = Rig::with(8, 1, true, leaf_radius(100.0), hlod_config(600.0, -1.0));
+        spoil(&mut rig);
+        rig.run(&[player(128.0, 128.0)], 20);
+        assert!(!rig.hlod.is_resident(l1), "case {case}");
+        assert_eq!(rig.hlod.counters().failures, 1, "case {case}");
+        // Given up like a bad descriptor: not asked for again, and it holds nothing.
+        rig.run(&[player(628.0, 128.0)], 10);
+        assert_eq!(rig.io.requests_for(desc_asset(l1)), 1, "case {case}");
+        assert!(l1
+            .children()
+            .all(|c| rig.streamer.state(c) == CellState::Unloaded));
+    }
+    // An atlas payload beside a descriptor that names none is refused too.
+    let mut rig = Rig::with(8, 1, true, leaf_radius(100.0), hlod_config(600.0, -1.0));
+    rig.io.insert(desc_asset(l1), 0, desc(l1).encode().unwrap());
     rig.run(&[player(128.0, 128.0)], 20);
     assert!(!rig.hlod.is_resident(l1));
 }

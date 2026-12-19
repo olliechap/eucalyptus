@@ -26,6 +26,11 @@
 //! them while it is off. With `--out` it writes the payloads and the world manifest, which
 //! lists them beside the proxies.
 //!
+//! A material is a content path, or `path#material/Name` for a material inside a scene (an
+//! OBJ's or a glTF's). With [`HlodSettings::atlas_px`] above 0 the command bakes each proxy's
+//! material atlas (WPART-16) from the same cook's cooked materials and textures, and writes it
+//! beside the proxy's mesh and descriptor.
+//!
 //! Each cook keeps its steps in `.eucalyptus/hlod/<world>.rec` under the project, so the next
 //! one reports why each proxy it cooked again was cooked ([`rebuild_reasons`]).
 
@@ -39,8 +44,8 @@ use euc_world::{CellId, DataLayerId, DataLayerKind, GridDesc, ManifestLayer};
 use serde::Deserialize;
 
 use crate::{
-    build_static_meshes, rebuild_reasons, HlodCookRecord, HlodCooker, HlodRebuild, HlodSettings,
-    HlodSource, ManifestBuilder, StaticMeshObject,
+    build_static_meshes, rebuild_reasons, HlodCookRecord, HlodCooker, HlodMaterialBytes,
+    HlodRebuild, HlodSettings, HlodSource, ManifestBuilder, StaticMeshObject,
 };
 
 /// Where a world's last HLOD cook record is kept, under the project.
@@ -175,14 +180,15 @@ impl WorldHlodReport {
 }
 
 /// Cooks the HLOD and the static meshes of the world `world_file` describes for the project
-/// at `project`, whose content is at `content`. With `out`, writes each proxy's mesh and
-/// descriptor and each `static_meshes` payload there, named by asset id, and the world
-/// manifest as `<world>.manifest`.
+/// at `project`, whose content is at `content`, with `settings`. With `out`, writes each
+/// proxy's mesh, descriptor and atlas and each `static_meshes` payload there, named by asset
+/// id, and the world manifest as `<world>.manifest`.
 pub fn cook_world_hlod(
     project: &Path,
     content: &Path,
     world_file: &Path,
     out: Option<&Path>,
+    settings: &HlodSettings,
 ) -> Result<WorldHlodReport, String> {
     let text = std::fs::read_to_string(world_file)
         .map_err(|e| format!("{}: {e}", world_file.display()))?;
@@ -220,6 +226,15 @@ pub fn cook_world_hlod(
         })
         .collect();
     let mut meshes: BTreeMap<AssetId, Vec<u8>> = BTreeMap::new();
+    let mut materials: BTreeMap<AssetId, HlodMaterialBytes> = BTreeMap::new();
+    // Every cooked artifact by id, for the materials and the textures they name.
+    let artifacts: BTreeMap<AssetId, &euc_asset_pipeline::Artifact> = report
+        .sources
+        .iter()
+        .flat_map(|source| &source.artifacts)
+        .map(|artifact| (artifact.id, artifact))
+        .collect();
+    let atlas = settings.atlas_px > 0;
     let mut sources = Vec::with_capacity(file.objects.len());
     let mut statics = Vec::with_capacity(file.objects.len());
     for object in &file.objects {
@@ -268,6 +283,17 @@ pub fn cook_world_hlod(
         };
         meshes.insert(mesh.id, mesh.bytes.clone());
         let asset = |path: &str| {
+            if let Some((source, sub)) = path.split_once('#') {
+                // A material inside a scene: the cook's artifact at that sub path.
+                return report
+                    .sources
+                    .iter()
+                    .filter(|s| s.path == source)
+                    .flat_map(|s| &s.artifacts)
+                    .find(|a| a.sub_path.as_deref() == Some(sub))
+                    .map(|a| a.id)
+                    .ok_or_else(|| format!("object {guid}: no asset at {path}"));
+            }
             db.by_path(path)
                 .ok_or_else(|| format!("object {guid}: no asset at {path}"))
         };
@@ -277,6 +303,26 @@ pub fn cook_world_hlod(
         let (px, py, pz) = object.position;
         let (rx, ry, rz, rw) = object.rotation;
         let (sx, sy, sz) = object.scale;
+        let material_ids: Vec<AssetId> = object
+            .materials
+            .iter()
+            .map(|path| asset(path))
+            .collect::<Result<_, _>>()?;
+        let mut material_hashes = Vec::new();
+        if atlas {
+            for (id, path) in material_ids.iter().zip(&object.materials) {
+                let bytes = match materials.get(id) {
+                    Some(bytes) => bytes.clone(),
+                    None => {
+                        let bytes = cooked_material(&artifacts, *id)
+                            .map_err(|e| format!("object {guid}: material {path}: {e}"))?;
+                        materials.insert(*id, bytes.clone());
+                        bytes
+                    }
+                };
+                material_hashes.push(bytes.content_hash());
+            }
+        }
         let source = HlodSource {
             guid,
             cell,
@@ -290,11 +336,8 @@ pub fn cook_world_hlod(
                 w: rw,
             },
             scale: Vec3::new(sx, sy, sz),
-            materials: object
-                .materials
-                .iter()
-                .map(|path| asset(path))
-                .collect::<Result<_, _>>()?,
+            materials: material_ids,
+            material_hashes,
             impostor: object.impostor.as_deref().map(asset).transpose()?,
         };
         statics.push(StaticMeshObject {
@@ -319,7 +362,8 @@ pub fn cook_world_hlod(
         grid: &grid,
         world,
         meshes: &meshes,
-        settings: HlodSettings::default(),
+        materials: &materials,
+        settings: *settings,
         runner: &runner,
         workers: cooker.settings().workers(),
     }
@@ -374,6 +418,12 @@ pub fn cook_world_hlod(
                 &out.join(format!("{:032x}.hlod_desc", proxy.desc_id.0)),
                 &proxy.desc_bytes,
             )?;
+            if !proxy.atlas.is_empty() {
+                write(
+                    &out.join(format!("{:032x}.hlod_atlas", proxy.atlas_id.0)),
+                    &proxy.atlas,
+                )?;
+            }
         }
     }
     Ok(WorldHlodReport {
@@ -387,5 +437,45 @@ pub fn cook_world_hlod(
         static_payloads: statics.payloads.len(),
         static_meshes: statics.payloads.iter().map(|p| p.meshes).sum(),
         manifest,
+    })
+}
+
+/// A cooked material and the cooked textures it names, from the cook's artifacts.
+fn cooked_material(
+    artifacts: &BTreeMap<AssetId, &euc_asset_pipeline::Artifact>,
+    id: AssetId,
+) -> Result<HlodMaterialBytes, String> {
+    let artifact = artifacts
+        .get(&id)
+        .filter(|a| a.type_id == types::MATERIAL)
+        .ok_or("the cook made no such material")?;
+    // Every cooked texture's id, so the material's slots read whatever they name; then only
+    // the textures it names are kept, in the order it names them.
+    let all: Vec<AssetId> = artifacts
+        .values()
+        .filter(|a| a.type_id == types::TEXTURE)
+        .map(|a| a.id)
+        .collect();
+    let material =
+        euc_asset_pipeline::decode_material(&artifact.bytes, &all).map_err(|e| e.to_string())?;
+    let mut textures: Vec<(AssetId, Vec<u8>)> = Vec::new();
+    for slot in [
+        material.base_color_texture,
+        material.metallic_roughness_texture,
+        material.normal_texture,
+        material.occlusion_texture,
+        material.emissive_texture,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let texture = all[slot.texture as usize];
+        if !textures.iter().any(|(t, _)| *t == texture) {
+            textures.push((texture, artifacts[&texture].bytes.clone()));
+        }
+    }
+    Ok(HlodMaterialBytes {
+        material: artifact.bytes.clone(),
+        textures,
     })
 }

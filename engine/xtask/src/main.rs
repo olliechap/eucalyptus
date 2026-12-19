@@ -28,6 +28,7 @@ mod no_default;
 mod plan;
 mod proto;
 mod provenance;
+mod release;
 mod reserve_guard;
 mod scratch_guard;
 mod server;
@@ -85,6 +86,7 @@ fn main() {
         Some("package") => package(args.collect()),
         Some("proto") => proto(args.collect()),
         Some("provenance") => verify_provenance(args.collect()),
+        Some("release-matrix") => release_matrix(args.collect()),
         Some("repro") => verify(&["repro"], args.collect()),
         Some("budgets-sync") => verify(&["budgets-sync"], args.collect()),
         Some("instr") => verify(&["instr"], args.collect()),
@@ -99,7 +101,7 @@ fn main() {
         Some("web-soak-child") => web_soak_child_cmd(args.collect()),
         Some("web-budget") => web_budget_cmd(args.collect()),
         _ => {
-            eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
+            eprintln!("Usage: cargo run -p xtask -- build (--profile <name> | --row <name>) [-p <crate>]... [--dry-run] [--time]");
             eprintln!("       {}", cache::USAGE);
             eprintln!("       cargo run -p xtask -- check-deps");
             eprintln!("       cargo run -p xtask -- debug-test");
@@ -149,6 +151,7 @@ fn main() {
             eprintln!("       cargo run -p xtask -- proto [--check]");
             eprintln!("       cargo run -p xtask -- provenance verify <range>");
             eprintln!("       cargo run -p xtask -- package --game <crate> --out <dir> --key <file> [options]");
+            eprintln!("       {}", release::USAGE);
             eprintln!("       cargo run -p xtask -- repro <finding id>");
             eprintln!("       cargo run -p xtask -- budgets-sync [--check | --write]");
             eprintln!(
@@ -169,11 +172,20 @@ fn main() {
     }
 }
 
-/// Builds one profile from `ci/profiles.ron` after its shipping checks (BUILD-07).
+/// Builds one profile from `ci/profiles.ron`, or one row of `ci/release-matrix.ron`, after its
+/// shipping checks (BUILD-07, BUILD-13).
 fn build(args: Vec<String>) {
     let result =
         build::BuildArgs::parse(args).and_then(|args| build::build(&workspace_root(), &args));
     if let Err(err) = result {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
+}
+
+/// Prints the release matrix after its checks (BUILD-13).
+fn release_matrix(args: Vec<String>) {
+    if let Err(err) = release::run(&workspace_root(), args) {
         eprintln!("{err}");
         std::process::exit(1);
     }

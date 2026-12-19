@@ -266,7 +266,7 @@ impl InputFrameFlags {
     pub const RECORDED: u8 = 1;
     /// Produced by a bot.
     pub const BOT: u8 = 2;
-    /// An accessibility toggle turned a hold into a press.
+    /// A hold assist (toggle or repeated presses) held a net button during this frame.
     pub const ACCESSIBILITY_TOGGLE: u8 = 4;
     /// Made up by the server for a tick whose input never arrived.
     pub const SYNTHESIZED: u8 = 8;

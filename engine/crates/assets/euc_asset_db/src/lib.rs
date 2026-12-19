@@ -37,7 +37,7 @@ pub use db::{
     relative, AssetDb, AssetRecordChanged, CommitInfo, DbSettings, DeletePolicy, DuplicateGroup,
     HashStats, NewAsset, SubAssetIdPolicy, ValidationIssue, WriteTxn,
 };
-pub use graph::{CycleError, DependencyGraph, EdgeKind, EdgeMask};
+pub use graph::{CycleError, CycleUpkeep, DependencyGraph, EdgeKind, EdgeMask, FULL_PASS_MIN};
 pub use id::{AssetId, ContentHash, ContentHasher, UserId};
 pub use meta::{
     content_write_target, meta_path_for, write_atomic, DeclaredRef, MetaFile, MAX_META_BYTES,

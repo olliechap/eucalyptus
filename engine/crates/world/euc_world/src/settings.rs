@@ -6,7 +6,10 @@
 use euc_memory::CellArenaConfig;
 use euc_reflect::settings::Resolved;
 
-use crate::{HlodConfig, OriginConfig, PartitionRole, PlannerConfig, StreamConfig, WorldError};
+use crate::{
+    HlodConfig, InteriorConfig, OriginConfig, PartitionRole, PlannerConfig, StreamConfig,
+    WorldError,
+};
 
 /// Load radius of each of the first four levels, in metres.
 pub const LOAD_RADIUS_SETTINGS: [&str; 4] = [
@@ -21,6 +24,9 @@ pub const MAX_RESIDENT_CELLS_SETTING: &str = "world.max_resident_cells";
 pub const ACTIVATE_SLICE_SETTING: &str = "world.activate_slice_entities";
 pub const HLOD_HYSTERESIS_SETTING: &str = "world.hlod_hysteresis";
 pub const REBASE_DISTANCE_SETTING: &str = "world.rebase_distance_m";
+/// The interior radii (WPART-15).
+pub const INTERIOR_STREAM_RADIUS_SETTING: &str = "world.interior_stream_radius_m";
+pub const INTERIOR_ACTIVATE_RADIUS_SETTING: &str = "world.interior_activate_radius_m";
 /// Memory's keys for the cell arenas the partition keeps (WPART-22).
 pub use euc_memory::{
     CELL_ARENA_COMMIT_SETTING, CELL_ARENA_RESERVE_SETTING, WEB_CELL_ARENA_RESERVE_SETTING,
@@ -38,6 +44,8 @@ pub struct PartitionSettings {
     /// `mem.cell_arena_reserve_mb` and `mem.cell_arena_commit_kb` (WPART-22), capped in a browser
     /// build by `mem.web_cell_arena_reserve_mb` (WPART-34).
     pub cell_arenas: CellArenaConfig,
+    /// The interior stream and activate radii (WPART-15).
+    pub interiors: InteriorConfig,
 }
 
 impl PartitionSettings {
@@ -61,6 +69,7 @@ impl PartitionSettings {
                 ..OriginConfig::default()
             },
             cell_arenas: CellArenaConfig::default(),
+            interiors: InteriorConfig::default(),
         }
     }
 
@@ -125,6 +134,22 @@ impl PartitionSettings {
         if let Some(metres) = number(REBASE_DISTANCE_SETTING, 2.0, 1.0e9)? {
             settings.origin = OriginConfig::for_rebase_distance(metres, role);
             settings.origin.validate()?;
+        }
+        if let Some(metres) = number(INTERIOR_STREAM_RADIUS_SETTING, 5.0, 200.0)? {
+            settings.interiors.stream_radius_m = metres;
+        }
+        if let Some(metres) = number(INTERIOR_ACTIVATE_RADIUS_SETTING, 2.0, 100.0)? {
+            settings.interiors.activate_radius_m = metres;
+        }
+        // An interior is live within the activate radius, so it must be loaded there too.
+        if settings.interiors.activate_radius_m > settings.interiors.stream_radius_m {
+            return Err(WorldError::BadSetting {
+                key: INTERIOR_ACTIVATE_RADIUS_SETTING,
+                value: format!(
+                    "{} (above {INTERIOR_STREAM_RADIUS_SETTING}, {})",
+                    settings.interiors.activate_radius_m, settings.interiors.stream_radius_m
+                ),
+            });
         }
         Ok(settings)
     }

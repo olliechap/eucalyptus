@@ -12,7 +12,9 @@ use std::collections::{BTreeMap, VecDeque};
 
 use crate::action::{ActionId, ActionValue, ActionValueKind};
 use crate::error::InputError;
-use crate::frame::{ActionEdge, InputFrame, InputSchema, SubTick, MAX_EDGES_PER_FRAME};
+use crate::frame::{
+    ActionEdge, InputFrame, InputFrameFlags, InputSchema, SubTick, MAX_EDGES_PER_FRAME,
+};
 use crate::map::{ActionMap, PlayerSlot};
 
 /// The frame a player's entity carries for the current tick.
@@ -46,6 +48,8 @@ struct PlayerFrames {
     last_press: Vec<Option<u64>>,
     last_release: Vec<Option<u64>>,
     axes: Vec<f32>,
+    /// A hold assist held a net button at a sample since the last frame (INPUT-11).
+    assisted: bool,
 }
 
 /// Builds each player's [`InputFrame`] for every tick from an [`ActionMap`].
@@ -127,7 +131,8 @@ impl InputFrameAssembler {
 
     /// Reads `player`'s actions after a sample at `now_ns` and queues the press and release
     /// edges since the last one. An edge takes its control's timestamp; a change with none
-    /// (a context switch, a trigger) takes `now_ns`.
+    /// (a context switch, a trigger) takes `now_ns`. A net button a hold assist held
+    /// ([`ActionMap::assisted`]) marks the next frame `ACCESSIBILITY_TOGGLE`.
     pub fn observe(&mut self, map: &ActionMap, player: PlayerSlot, now_ns: u64) {
         let count = self.buttons.len();
         let frames = self.players.entry(player).or_insert_with(|| PlayerFrames {
@@ -139,6 +144,7 @@ impl InputFrameAssembler {
         let mut seen: Vec<(u64, u8, bool)> = Vec::new();
         let mut held = Vec::with_capacity(count);
         for (i, &id) in self.buttons.iter().enumerate() {
+            frames.assisted |= map.assisted(player, id);
             let state = map.state(player, id);
             held.push(matches!(state.value, ActionValue::Button(true)));
             if let Some(t) = state.pressed_ns
@@ -208,6 +214,9 @@ impl InputFrameAssembler {
         }
         frame.buttons = frames.sent;
         frame.axes.clone_from(&frames.axes);
+        if std::mem::take(&mut frames.assisted) {
+            frame.flags.0 |= InputFrameFlags::ACCESSIBILITY_TOGGLE;
+        }
         frame
     }
 }

@@ -668,13 +668,10 @@ impl ValidationRule for DevOnlyReferences {
     }
 }
 
-/// Members of every hard or build cycle.
+/// Members of every hard or build cycle, from the graph's cycle index (no pass over the
+/// graph).
 pub(crate) fn cycle_members(db: &AssetDb) -> BTreeSet<AssetId> {
-    db.graph()
-        .cycles(EdgeMask::COOK)
-        .into_iter()
-        .flatten()
-        .collect()
+    db.graph().cook_cycles().into_iter().flatten().collect()
 }
 
 /// Edge kinds as words, for messages.
