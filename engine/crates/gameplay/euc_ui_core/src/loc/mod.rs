@@ -1,7 +1,8 @@
 //! String tables and lookup for [`LocKey`]s. Every user-facing string comes from a table.
 //!
-//! Source tables are RON maps from a namespaced id to a MessageFormat 2 message
-//! ([`mf2`], the engine's subset): `{"menu.play": "Play", "hud.ammo": "{$ammo}/{$reserve}"}`.
+//! Source tables are RON maps from a namespaced id to a MessageFormat 2 message (the engine's
+//! subset, parsed by the private `mf2` module):
+//! `{"menu.play": "Play", "hud.ammo": "{$ammo}/{$reserve}"}`.
 //! A value is either the message or an entry with notes for translators:
 //! `(text: "…", comment: "…", max_chars: Some(24), context: "…")`. A game keeps one folder per
 //! locale, `strings/<locale>/<feature>.ron`, named by its BCP-47 tag.
