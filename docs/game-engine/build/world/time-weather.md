@@ -35,9 +35,12 @@
 - Shelter mask and wetness clipmap (WTHR-09, review): four exposure classes per region sliced
   at `env.wetness_hz`, `sample_sheltered` over a `ShelterMap` the `"shelter"` cell payload
   fills (`SHLT` v1), and `WetnessClipmap`, a client render cache of three 256² levels.
-- **Missing:** seasons and the data-layer signals (WTHR-15), layered shelter (WTHR-16), the
-  `SHLT` cook (TERR-39), replication (WTHR-06). Settings: 15 keys, 9 live (there are no wind
-  settings).
+- Seasons and data-layer signals (WTHR-15, review): `SeasonState` from
+  `SeasonCalendar::state_at`, blended over `blend_days`, drives the grid's temperature; the
+  hour, season id and `env.night` flag go into the world's `LayerContext` through the
+  `LayerSignals` latch, and `WorldPartitionPlugin` evaluates the layers against it.
+- **Missing:** layered shelter (WTHR-16), the `SHLT` cook (TERR-39), replication (WTHR-06).
+  Settings: 15 keys, 11 live (there are no wind settings).
 
 P4's WPs are expanded one at a time as they are built; the rest are outlines.
 
@@ -1373,7 +1376,7 @@ stable to within 1 % across two runs.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WTHR-08, WPART-10 | doing |
+| P5 | M | WTHR-08, WPART-10 | review |
 
 **Ruling.** Filed by `reviews/wthr09-ruling.md` (Decision Maker, 2026-12-18), which split it
 from the old WTHR-09. Its sections 3, 4 and 5 are the design and its "must not" list binds it.
@@ -1451,6 +1454,49 @@ weather, or touch flags outside `env.`; add settings keys or budget rows.
 
 **Spec.** [time-weather.md](../../modules/world/time-weather.md) (Clock, "Season calendar",
 data layers); task slicing step 9.
+
+**Built.** `euc_weather`: `SeasonCalendar::blend_days` (serde default 14, refused past the
+shortest season; `SeasonCalendar::new` takes 14 or the shortest season, whichever is less) and
+`state_at`, a pure function of the clock; `SeasonState` is a resource `tick_weather` and
+`install_weather` keep beside `CelestialState`. `ClimateProfile::seasonal_temperature_c` lerps
+the two offsets and returns `base_temperature_c` to the bit at blend 0; `WeatherGrid::dress`
+uses it, while `start` and `decide` still read the stepped season. New `layers.rs`:
+`NIGHT_FLAG`, `LAYER_DEADBAND_S`, `NightHours` (resource; `from_settings`, `is_night`),
+`LayerSignals` (resource; `new` gives the pure value the first tick takes, `update` is the
+latch), and `tick_weather` writing the world's `LayerContext` (hour, season id, `env.night`
+only; inserted if absent; the flag set is touched only on a change, so a steady tick does not
+allocate). `install_weather` inserts `NightHours::default()`, and `WeatherPlugin::from_settings`
+reads both hours (a value that is not a number in `0..=24` is `BadSetting`).
+`env.night_on_hour` and `env.night_off_hour` are live (11 of 15). `euc_world`: `impl Resource
+for LayerContext`, and `WorldPartitionPlugin`'s callback calls `evaluate_layers` with the
+world's context in place before `update`, doing nothing without one. Tests: the four in
+`tests/seasons.rs`, the seven in `tests/layers.rs` including the gate (a game year at scale
+1440 and 60 Hz, 1,314,000 ticks, about 3 s in a debug build: the night layer switches twice on
+every one of the 365 days at the first tick at or after 06:32 and 19:02, the season id four
+times on the start days at the first tick at or after 00:02, winter on day 355 and off on day
+80, winter nights exactly the nights of winter, and a server queues a message for each
+change), and `the_plugin_evaluates_layers_from_the_worlds_context` in `euc_world`. Every
+existing `euc_weather` and `euc_world` test passes unchanged. Readings and deviations:
+- Night and the latch compare in seconds of the day (`on_hour × 3600`), not in `f32` hours, so
+  an edge lands on its game second and "the first tick at or after 19:02" is exact; `is_night`
+  takes an hour as the API says and uses the same rule.
+- RON writes `[bool; 4]` as a tuple: the authored winter condition is `Seasons(in_season:
+  (false, false, false, true))`, not the brackets in the design above. The spec's "Season
+  calendar" bullet uses the RON form.
+- A grid that has not had its first `update` keeps spring at blend 0 as before, so its
+  pre-update values keep their bits.
+- Extra public names: `NIGHT_ON_HOUR_SETTING` and `NIGHT_OFF_HOUR_SETTING`, as the other
+  settings keys are exported, and `LayerSignals::new`.
+
+Checks run in the container: `cargo test -p euc_weather` (with and without `tools`) and
+`cargo test -p euc_world`, clippy `--all-targets --all-features -D warnings` on both,
+`cargo fmt --all --check`, and `xtask check-plan`, `check-settings`, `check-server`,
+`check-deps`. The full `xtask ci` is the merge's to run.
+
+Still open:
+- Outside scope, noted: world partition's spec table of dependents (the time-weather row) and
+  time-weather's "Interfaces" row and items 12 and 13 still say weather requests layer switches
+  through `set_layer_state`; the ruling replaced that with conditions.
 
 ### WTHR-16 Shelter from data layers
 

@@ -19,7 +19,7 @@ use euc_math::{HashRng, StreamId, WorldPos};
 use serde::{Deserialize, Serialize};
 
 use crate::climate::{pick, ClimateProfile};
-use crate::clock::{Season, SeasonCalendar, WorldClock};
+use crate::clock::{Season, SeasonCalendar, SeasonState, WorldClock};
 use crate::front::{
     FrontId, OverrideId, WeatherFront, WeatherOverride, FRONT_RADIUS_MAX_M, FRONT_RADIUS_MIN_M,
     MAX_FRONTS,
@@ -262,7 +262,7 @@ pub struct WeatherGrid {
     schedule: BinaryHeap<Reverse<(u64, u32)>>,
     /// The game time of the newest update, and what the climate gives at it.
     now_s: f64,
-    season: Season,
+    season: SeasonState,
     hour: f32,
     calendar: SeasonCalendar,
     started: bool,
@@ -309,7 +309,13 @@ impl WeatherGrid {
             regions: vec![region; desc.region_count() as usize],
             schedule: BinaryHeap::new(),
             now_s: 0.0,
-            season: Season::Spring,
+            // Before the first update, as before WTHR-15: spring, unblended.
+            season: SeasonState {
+                season: Season::Spring,
+                next: Season::Summer,
+                progress: 0.0,
+                blend: 0.0,
+            },
             hour: 0.0,
             calendar: SeasonCalendar::default(),
             started: false,
@@ -425,7 +431,7 @@ impl WeatherGrid {
         }
         self.now_s = t;
         let at = WorldClock::new(t, 1.0);
-        self.season = at.season(&self.calendar);
+        self.season = self.calendar.state_at(&at);
         self.hour = at.hour();
     }
 
@@ -504,10 +510,11 @@ impl WeatherGrid {
         Some((region.to.kind, region.next_decision_s))
     }
 
-    /// Adds the climate's temperature and humidity for the time of the newest update.
+    /// Adds the climate's temperature and humidity for the time of the newest update. The
+    /// temperature's season offset blends into the next season's ([`SeasonState::blend`]).
     fn dress(&self, look: &Look) -> WeatherState {
-        let open =
-            self.climate.base_temperature_c(self.season, self.hour) + look.temperature_offset_c;
+        let open = self.climate.seasonal_temperature_c(&self.season, self.hour)
+            + look.temperature_offset_c;
         let temperature = open + (open.min(0.0) - open) * look.snow;
         let humidity = self.climate.humidity.sample(self.hour) + look.humidity_offset;
         WeatherState {
