@@ -2,7 +2,9 @@
 //! sun, moon and stars ([`celestial`], [`CelestialState`]), the
 //! kernel plugin that moves the clock on the fixed tick ([`WeatherPlugin`]), and the
 //! [`WindField`], surface wetness ([`SurfaceWetness`]) with its shelter mask ([`ShelterMap`])
-//! and the client's [`WetnessClipmap`].
+//! and the client's [`WetnessClipmap`]. Seasons blend into each other ([`SeasonState`]), and the
+//! weather tells world partition's data layers the hour, the season and whether it is night
+//! through the world's `LayerContext` ([`LayerSignals`], [`NIGHT_FLAG`]).
 //!
 //! The wind is a pure function of world position, height above the ground, game time and a
 //! [`WindProfile`]. It has a prevailing direction and speed, a height profile that picks up with
@@ -25,6 +27,7 @@ mod clipmap;
 mod clock;
 mod front;
 mod grid;
+mod layers;
 mod plugin;
 mod script_api;
 mod shelter;
@@ -43,8 +46,8 @@ pub use climate::{
 };
 pub use clipmap::{ClipLevel, WetnessClipmap, CLIPMAP_LEVELS, CLIPMAP_SIDE, CLIPMAP_TEXEL_M};
 pub use clock::{
-    Season, SeasonCalendar, WorldClock, DAYS_PER_YEAR, DEFAULT_TIME_SCALE, MAX_TIME_SCALE,
-    SECONDS_PER_DAY, SECONDS_PER_YEAR, TIME_SCALE_SETTING,
+    Season, SeasonCalendar, SeasonState, WorldClock, DAYS_PER_YEAR, DEFAULT_TIME_SCALE,
+    MAX_TIME_SCALE, SECONDS_PER_DAY, SECONDS_PER_YEAR, TIME_SCALE_SETTING,
 };
 pub use front::{
     FrontId, FrontKind, OverrideId, WeatherFront, WeatherOverride, FRONT_FADE_S,
@@ -55,6 +58,10 @@ pub use grid::{
     WeatherGrid, WeatherGridDesc, CATCH_UP_LIMIT_S, CELL_SETTING, DEFAULT_CELL_M,
     DEFAULT_TRANSITION_MAX_S, DEFAULT_TRANSITION_MIN_S, MAX_REGIONS, REWIND_TOLERANCE_S,
     TRANSITION_MAX_SETTING, TRANSITION_MIN_SETTING,
+};
+pub use layers::{
+    LayerSignals, NightHours, LAYER_DEADBAND_S, NIGHT_FLAG, NIGHT_OFF_HOUR_SETTING,
+    NIGHT_ON_HOUR_SETTING,
 };
 pub use plugin::{
     install_weather, tick_weather, WeatherPlugin, WEATHER_PLUGIN, WEATHER_TICK_ORDER,

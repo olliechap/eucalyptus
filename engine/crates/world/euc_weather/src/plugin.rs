@@ -1,4 +1,5 @@
-//! The kernel plugin: the world clock moves once a fixed tick (WTHR-01).
+//! The kernel plugin: the world clock moves once a fixed tick (WTHR-01), and the sky, the
+//! season (WTHR-15), the data layers' signals (WTHR-15) and the weather follow it.
 
 use std::sync::{Arc, Mutex};
 
@@ -7,8 +8,9 @@ use euc_kernel::{App, EnginePlugin, FramePhase};
 
 use crate::celestial::{celestial, CelestialSettings, CelestialState};
 use crate::clipmap::{WetnessClipmap, CLIPMAP_LEVELS, CLIPMAP_SIDE};
-use crate::clock::{time_scale_setting, SeasonCalendar, WorldClock};
+use crate::clock::{time_scale_setting, SeasonCalendar, SeasonState, WorldClock};
 use crate::grid::WeatherGrid;
+use crate::layers::{write_layer_context, NightHours};
 use crate::shelter::ShelterMap;
 use crate::wetness::{SurfaceWetness, WetnessDrivers, WetnessSettings};
 use crate::EnvError;
@@ -25,6 +27,10 @@ pub const WEATHER_TICK_ORDER: i32 = -50;
 /// One fixed tick of time and weather on `world`: the clock moves by `nominal_tick_dt` seconds
 /// of tick time (`1 / tick_rate`) and the sky follows it. This is what the plugin calls; a world stepped without a
 /// kernel app (a headless ECS run, a test) calls it once a tick before its schedule.
+///
+/// It also keeps the [`SeasonState`] resource at the clock's time and writes the world's
+/// [`euc_world::LayerContext`] (inserted if absent): the hour, the latched season id and the
+/// [`crate::NIGHT_FLAG`] flag, for world partition's layer conditions (WTHR-15).
 pub fn tick_weather(world: &mut World, nominal_tick_dt: f64) {
     let Some(clock) = world.resource_mut::<WorldClock>() else {
         return;
@@ -32,7 +38,22 @@ pub fn tick_weather(world: &mut World, nominal_tick_dt: f64) {
     clock.advance(nominal_tick_dt);
     let clock = *clock;
     refresh_sky(world, &clock);
+    refresh_season(world, &clock);
+    write_layer_context(world, &clock);
     update_grid(world, &clock, nominal_tick_dt);
+}
+
+/// Sets [`SeasonState`] to `clock`'s place in the world's calendar.
+fn refresh_season(world: &mut World, clock: &WorldClock) {
+    let calendar = world
+        .resource::<SeasonCalendar>()
+        .copied()
+        .unwrap_or_default();
+    let state = calendar.state_at(clock);
+    match world.resource_mut::<SeasonState>() {
+        Some(season) => *season = state,
+        None => world.insert_resource(state),
+    }
 }
 
 /// Moves the [`WeatherGrid`], where the world has one, to `clock`'s time. `tick_dt` is the
@@ -126,8 +147,12 @@ pub fn install_weather(world: &mut World, clock: WorldClock) {
     if world.resource::<WetnessSettings>().is_none() {
         world.insert_resource(WetnessSettings::default());
     }
+    if world.resource::<NightHours>().is_none() {
+        world.insert_resource(NightHours::default());
+    }
     if let Some(clock) = world.resource::<WorldClock>().copied() {
         refresh_sky(world, &clock);
+        refresh_season(world, &clock);
         update_grid(world, &clock, 0.0);
     }
     world.register_reflect_resource::<WorldClock>();
@@ -141,6 +166,7 @@ pub struct WeatherPlugin {
     world: Arc<Mutex<World>>,
     clock: WorldClock,
     wetness: WetnessSettings,
+    night: NightHours,
 }
 
 impl WeatherPlugin {
@@ -151,12 +177,15 @@ impl WeatherPlugin {
             world,
             clock: WorldClock::default(),
             wetness: WetnessSettings::default(),
+            night: NightHours::default(),
         }
     }
 
     /// The plugin for a game's resolved settings: the clock it inserts runs at the game's
     /// `env.time_scale`, and the [`WetnessSettings`] it inserts are the game's
-    /// `env.wetness_hz` and `env.server_precise_wetness`. Settings already in the world win.
+    /// `env.wetness_hz` and `env.server_precise_wetness`, and the [`NightHours`] it inserts
+    /// are the game's `env.night_on_hour` and `env.night_off_hour`. Settings already in the
+    /// world win.
     pub fn from_settings(
         world: Arc<Mutex<World>>,
         values: &euc_reflect::settings::Resolved,
@@ -166,6 +195,7 @@ impl WeatherPlugin {
             plugin.clock.time_scale = scale;
         }
         plugin.wetness = WetnessSettings::from_settings(values)?;
+        plugin.night = NightHours::from_settings(values)?;
         Ok(plugin)
     }
 
@@ -185,6 +215,9 @@ impl EnginePlugin for WeatherPlugin {
         if let Ok(mut world) = self.world.lock() {
             if world.resource::<WetnessSettings>().is_none() {
                 world.insert_resource(self.wetness);
+            }
+            if world.resource::<NightHours>().is_none() {
+                world.insert_resource(self.night);
             }
             install_weather(&mut world, self.clock);
         }
