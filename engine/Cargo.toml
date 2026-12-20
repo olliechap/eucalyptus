@@ -326,7 +326,10 @@ zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 # The WebTransport gateway's open-file soft limit (TRAN-43; reviews/tran43-design-ruling.md,
 # call 1): safe getrlimit and setrlimit on unix, so the gateway keeps unsafe_code forbidden.
 rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
-tracy-client = { version = "0.19", default-features = false, features = ["enable", "ondemand", "only-localhost"] }
+# Features only through euc_diagnostics' `tracy` feature, off by default: on Linux Tracy's
+# client makes `dlclose` a no-op in any process that links it
+# (reviews/wthr09-dlclose-ruling-2026-12-19.md).
+tracy-client = { version = "0.19", default-features = false }
 ed25519-dalek = "3"
 sha2 = "0.11"
 # Transport's packet and connect-token AEAD (RustCrypto, Apache-2.0 OR MIT).

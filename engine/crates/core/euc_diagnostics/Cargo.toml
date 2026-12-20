@@ -18,6 +18,12 @@ tools = ["dep:euc_agent_surface", "euc_memory/leak-sampling"]
 # ELF section reader and DWARF line programs through gimli. Ingest and the packer's tools only;
 # no shipping build turns it on (`xtask check-server`'s LEAN rows).
 debuginfo = ["dep:gimli"]
+# Tracy's C++ client, for profiling builds (`--features euc_diagnostics/tracy`); no engine
+# crate turns it on. On Linux it makes `dlclose` a no-op process-wide, so a host built with it
+# never unmaps a plugin. `manual-lifetime` starts the profiler and its helper thread on the
+# first `TracyProfiler::new`, never at load. Native only. Without it every Tracy call does
+# nothing (reviews/wthr09-dlclose-ruling-2026-12-19.md).
+tracy = ["tracy-client/enable", "tracy-client/ondemand", "tracy-client/only-localhost", "tracy-client/manual-lifetime"]
 
 [dependencies]
 # `Instant` and `SystemTime` that work in a browser too (wasm32); std's own on native.
@@ -41,13 +47,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-
-# Tracy is a C++ client; a browser build (wasm32) links tracy-client without `enable`, whose calls
-# do nothing.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Tracy's calls do nothing without the `tracy` feature; a browser build (wasm32) never turns it on.
 tracy-client = { workspace = true }
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-tracy-client = { version = "0.19", default-features = false }
 
 [dev-dependencies]
 # The metric benches record their samples for the perf gate (DIAG-09).
@@ -68,3 +69,7 @@ disallowed_types = "deny"
 [[test]]
 name = "debuginfo"
 required-features = ["debuginfo"]
+
+[[test]]
+name = "tracy"
+required-features = ["tracy"]

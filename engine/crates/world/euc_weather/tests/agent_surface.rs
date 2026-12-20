@@ -607,3 +607,60 @@ fn reads_need_world_read_writes_world_write_and_fast_forward_session_manage() {
     assert!(seconds(&host, "s1") >= 100.0);
     assert_eq!(ENV_INVARIANTS.len(), 7);
 }
+
+/// WTHR-09: where the session's world has a shelter map, the sample is the sheltered one;
+/// `coarse` still reads the per-region values.
+#[test]
+fn wetness_sample_reads_the_shelter_when_there_is_one() {
+    use euc_weather::{ShelterMap, ShelterMask};
+    use euc_world::{CellId, GridDesc};
+    let host = Host::with(&["s1"]);
+    let mut reg = registry(&host, Grants::all());
+    call(&mut reg, "env_setup", json!({ "session": "s1" })).unwrap();
+    call(
+        &mut reg,
+        "env_override_push",
+        json!({ "session": "s1", "state": { "kind": "Rain", "precip_mm_per_h": 8.0 } }),
+    )
+    .unwrap();
+    call(
+        &mut reg,
+        "env_time_set",
+        json!({ "session": "s1", "time_scale": 60 }),
+    )
+    .unwrap();
+    let sample = |reg: &mut Registry, pos: [f64; 3], coarse: bool| {
+        call(
+            reg,
+            "env_wetness_sample",
+            json!({ "session": "s1", "pos": pos, "coarse": coarse }),
+        )
+        .unwrap()
+    };
+    // No map: the sheltered read is the coarse one.
+    host.on("s1", |s| s.step_ticks(1_800)); // half a game hour
+    assert_eq!(
+        sample(&mut reg, [10.0, 0.0, 10.0], false),
+        sample(&mut reg, [10.0, 0.0, 10.0], true)
+    );
+    // A roof over the leaf cell at the origin; the ground under it stays dry from now on.
+    host.on("s1", |s| {
+        let mut map = ShelterMap::new(GridDesc::default());
+        let mut roof = ShelterMask::open(CellId::new(0, 512, 512, 0).unwrap(), 1.0, 128);
+        roof.exposure.fill(0);
+        map.insert(roof).unwrap();
+        s.world.insert_resource(map);
+    });
+    host.on("s1", |s| s.step_ticks(60));
+    let under = sample(&mut reg, [10.0, 0.0, 10.0], false);
+    let coarse = sample(&mut reg, [10.0, 0.0, 10.0], true);
+    let open = sample(&mut reg, [-10.0, 0.0, 10.0], false);
+    assert_eq!(under["exposure"], 0.0);
+    assert!(
+        under["wetness"].as_f64().unwrap() < coarse["wetness"].as_f64().unwrap(),
+        "{under} {coarse}"
+    );
+    assert!(coarse["wetness"].as_f64().unwrap() > 0.5, "{coarse}");
+    assert_eq!(coarse["exposure"], 1.0);
+    assert_eq!(open, sample(&mut reg, [-10.0, 0.0, 10.0], true));
+}
