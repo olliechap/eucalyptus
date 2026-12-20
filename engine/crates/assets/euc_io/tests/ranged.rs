@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use ed25519_dalek::Signer;
 use euc_asset_db::AssetId;
-use euc_io::package::{PackageHeader, FLAG_BLOCK_LEAVES, HEADER_SIZE, MIN_RANGE_CHUNK};
+use euc_io::package::{
+    PackageDigest, PackageHeader, FLAG_BLOCK_LEAVES, HEADER_SIZE, MIN_RANGE_CHUNK,
+};
 use euc_io::ranged::{RangeFetcher, RangedBytes, RangedLimits};
 use euc_io::{
     sign_package, Io, IoConfig, IoError, IoPriority, IoRequest, LoadingScope, PackageAsset,
@@ -987,5 +989,215 @@ fn a_bad_start_set_trailer_is_refused() {
     empty.extend_from_slice(&0u32.to_le_bytes());
     for bad in [&good[..good.len() - 1], &extra[..], &empty[..]] {
         assert!(DependencyIndex::decode(bad).is_err(), "{} bytes", bad.len());
+    }
+}
+
+/// One release of the test package (IO-24): `build` its build id, `salt` its contents, with the
+/// block hash table. `raw` stores every block raw, so two releases of different contents are
+/// laid out alike and their lengths match.
+fn release(build: u128, salt: u8, raw: bool) -> Vec<u8> {
+    let mut writer = PackageWriter::new(build, 0);
+    writer.set_zstd_level(if raw { 0 } else { 3 }).unwrap();
+    writer.set_range_chunk(MIN_RANGE_CHUNK).unwrap();
+    writer.set_block_leaves(true);
+    for (id, path, len) in [
+        (MULTI, "multi.bin", 300_000),
+        (SMALL, "small.bin", 500),
+        (FAR, "far.bin", 150_000),
+    ] {
+        writer
+            .add(PackageAsset {
+                id,
+                type_name: "euc.data".into(),
+                path: Some(path.into()),
+                locality: 0,
+                levels: vec![content(len, id.0 as u8 ^ salt)],
+            })
+            .unwrap();
+    }
+    writer.finish().unwrap()
+}
+
+fn digest(file: &[u8]) -> PackageDigest {
+    euc_io::PackageReader::from_bytes("d", file.to_vec(), euc_io::VerifyMode::Never)
+        .unwrap()
+        .digest()
+        .unwrap()
+}
+
+/// `file`'s tables over HTTP, pinned to `pin`, with a fetcher that counts what it is asked.
+fn pinned(file: &[u8], pin: PackageDigest) -> (Arc<RangedBytes>, Arc<Later>) {
+    let later = Arc::new(Later::default());
+    let header = header_of(file);
+    let tables: Arc<[u8]> = file[..header.table_len() as usize].into();
+    let bytes = RangedBytes::new(
+        "content.0123456789abcdef.mpak",
+        file.len() as u64,
+        tables,
+        Box::new(Arc::clone(&later)),
+    )
+    .unwrap()
+    .with_pin(pin);
+    assert_eq!(bytes.pin(), Some(pin));
+    (Arc::new(bytes), later)
+}
+
+/// The error is [`IoError::WrongPackage`] naming `pin`, `found` and `build`.
+fn assert_wrong(err: &IoError, pin: PackageDigest, found: PackageDigest, build: u128) {
+    match err {
+        IoError::WrongPackage {
+            expected,
+            found: got,
+            build_id,
+            ..
+        } => {
+            assert_eq!(*expected, pin.to_hex());
+            assert_eq!(*got, found.to_hex());
+            assert_eq!(*build_id, build);
+            let text = err.to_string();
+            assert!(
+                text.contains(&pin.to_hex())
+                    && text.contains(&found.to_hex())
+                    && text.contains(&format!("{build:032x}"))
+                    && text.contains("is not the package this build expects"),
+                "{text}"
+            );
+        }
+        other => panic!("not WrongPackage: {other}"),
+    }
+}
+
+/// IO-24 rollback: v1 and v2, both validly signed with the same key and both with leaves; the
+/// page pins v2. Served v1, every route refuses it with `WrongPackage` naming both digests and
+/// v1's build: over HTTP with nothing fetched past the tables, from memory, and through the
+/// verified mount with the right key (a valid signature is not enough when pinned). Without a
+/// pin, v1 mounts: the threat the pin closes.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_pinned_page_refuses_an_older_signed_release_on_every_route() {
+    let key = test_key();
+    let trusted = VerifyingKey::from_bytes(key.public_key()).unwrap();
+    let v1 = signed(&release(1, 0, false), &key);
+    let v2 = signed(&release(2, 0x40, false), &key);
+    let (d1, d2) = (digest(&v1), digest(&v2));
+    assert_ne!(d1, d2);
+
+    // Over HTTP: the reader, the unverified mount and the verified mount.
+    let (bytes, later) = pinned(&v1, d2);
+    let err = euc_io::PackageReader::from_ranged(Arc::clone(&bytes)).unwrap_err();
+    assert_wrong(&err, d2, d1, 1);
+    let err = Vfs::new()
+        .mount_package_ranged(Arc::clone(&bytes))
+        .unwrap_err();
+    assert_wrong(&err, d2, d1, 1);
+    let err = Vfs::new()
+        .mount_package_ranged_verified(Arc::clone(&bytes), &trusted)
+        .unwrap_err();
+    assert_wrong(&err, d2, d1, 1);
+    assert!(later.take().is_empty(), "nothing fetched past the tables");
+    assert_eq!(bytes.stats().fetches, 0);
+
+    // From memory.
+    let whole = euc_io::PackageReader::from_shared(
+        "content.mpak",
+        v1.clone().into(),
+        euc_io::VerifyMode::Never,
+    )
+    .unwrap();
+    assert_wrong(&whole.check_pin(&d2).unwrap_err(), d2, d1, 1);
+
+    // Without a pin, the older release mounts verified: the signature alone allows it.
+    let (bytes, _) = ranged(&v1);
+    Vfs::new()
+        .mount_package_ranged_verified(bytes, &trusted)
+        .unwrap();
+
+    // The pinned release mounts, verified or not, and reads.
+    let (bytes, later) = pinned(&v2, d2);
+    let vfs = Arc::new(Vfs::new());
+    vfs.mount_package_ranged_verified(Arc::clone(&bytes), &trusted)
+        .unwrap();
+    assert!(later.take().is_empty(), "nothing fetched to mount");
+    let io = inline_io(vfs);
+    read_through(&io, &bytes, &later, &v2, SMALL);
+    let scope = LoadingScope::begin("test");
+    let read = io.request(IoRequest::asset(SMALL, 0, IoPriority::Visible));
+    assert_eq!(
+        read.wait(&scope).unwrap(),
+        content(500, SMALL.0 as u8 ^ 0x40)
+    );
+}
+
+/// IO-24: a package without leaves cannot be pinned, so a pinned open over HTTP refuses it
+/// before anything is fetched.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_package_without_leaves_cannot_be_pinned_over_http() {
+    let plain = package();
+    let (bytes, later) = pinned(&plain, digest(&release(2, 0, false)));
+    let err = euc_io::PackageReader::from_ranged(bytes)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("has no block hash table, so it cannot be pinned: re-cook it"),
+        "{err}"
+    );
+    assert!(later.take().is_empty());
+}
+
+/// IO-24 mixed build: one package's tables (v2, pinned) with some chunks served from another
+/// build (v1) of the same layout and length, as a CDN mid-deploy could. Every read touching a
+/// v1 chunk fails `Corrupt` at every read, before it decodes, and its chunk is fetched again;
+/// reads of v2's chunks succeed.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn chunks_from_another_build_fail_at_every_read() {
+    let v1 = release(1, 0, true);
+    let v2 = release(2, 0x40, true);
+    assert_eq!(v1.len(), v2.len(), "laid out alike");
+    let v2_header = header_of(&v2);
+    assert_eq!(header_of(&v1).data_off, v2_header.data_off);
+    let reader =
+        euc_io::PackageReader::from_bytes("v2", v2.clone(), euc_io::VerifyMode::Never).unwrap();
+    let far = reader.level_span(FAR, 0).unwrap();
+    let far_block = reader
+        .blocks()
+        .iter()
+        .position(|block| block.offset == far.start)
+        .unwrap() as u32;
+    // The CDN serves v1's bytes for FAR's chunks and v2's for the rest.
+    let mixed: Vec<u8> = (0..v2.len())
+        .map(|at| {
+            if far.contains(&(at as u64)) {
+                v1[at]
+            } else {
+                v2[at]
+            }
+        })
+        .collect();
+    assert_ne!(
+        mixed[far.start as usize..far.end as usize],
+        v2[far.start as usize..far.end as usize]
+    );
+
+    let (bytes, later) = pinned(&v2, digest(&v2));
+    let vfs = Arc::new(Vfs::new());
+    vfs.mount_package_ranged(Arc::clone(&bytes)).unwrap();
+    let io = inline_io(vfs);
+    let scope = LoadingScope::begin("test");
+    for _ in 0..3 {
+        let read = io.request(IoRequest::asset(FAR, 0, IoPriority::Visible));
+        assert_ne!(deliver(&bytes, &later, &mixed), 0, "fetched (again)");
+        io.pump();
+        let err = read.wait(&scope).unwrap_err();
+        assert!(
+            matches!(err, IoError::Corrupt { block, .. } if block == far_block),
+            "{err}"
+        );
+    }
+    for (id, len) in [(MULTI, 300_000), (SMALL, 500)] {
+        read_through(&io, &bytes, &later, &mixed, id);
+        let read = io.request(IoRequest::asset(id, 0, IoPriority::Visible));
+        assert_eq!(read.wait(&scope).unwrap(), content(len, id.0 as u8 ^ 0x40));
     }
 }

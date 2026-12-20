@@ -1325,6 +1325,39 @@ hard-link mode test; `cargo test -p euc_package`; `cargo run -p xtask -- ci`.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 16: MARK WITH CARRY (VER-23); built in #1078 (`29934cdd2`). Retro read. `a_swap_whose_first_rename_failed_is_not_finished` and `a_resumed_apply_leaves_a_linked_files_mode` pass. The case the WP was filed for, a first rename refused on Windows because a file is held open, is carried to VER-23: the test stops the rename by a test hook, and the mode test is unix-only. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
 
+### PKG-33 The patcher refuses a build older than the install
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | PKG-06, PKG-14 | todo |
+
+**Goal.** Filed by the IO-24 ruling (`reviews/io24-ruling.md` §4, §6). A native install's real
+rollback hole: `Patcher::apply` (`apply.rs`) accepts any validly signed manifest, so an older
+signed release can be applied over a newer install. The signed manifest carries a release
+sequence number, and `Patcher::apply` refuses a manifest whose sequence is not above the
+installed one, unless a signed rollback marker allows it.
+
+**Tests.** An older, validly signed manifest is refused before anything is written; a signed
+rollback marker lets it through.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (patching).
+
+### PKG-34 The release page pins its module and wasm
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | PKG-24, IO-24 | todo |
+
+**Goal.** Filed by the IO-24 ruling (`reviews/io24-ruling.md` §6). `pack_web` writes Subresource
+Integrity (`integrity="sha384-..."`) on the hashed module script, and the page hands `init` a
+`Request` for the wasm with its `integrity`. This matters once the module and wasm are served
+from an origin other than the page's.
+
+**Tests.** The page check sees the attributes, and a changed wasm fails to start in the smoke.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (web
+release).
+
 ## Module rules for implementers
 
 1. Signing keys and store credentials are never read from, or written to, the repository.

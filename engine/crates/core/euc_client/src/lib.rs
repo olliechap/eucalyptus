@@ -114,8 +114,9 @@ pub use client::{
     SettingsStep, MAX_FRAME_S, OFFSCREEN_VIEW, WINDOW_VIEW,
 };
 pub use content::{
-    content_source, content_source_from, packaged_content, parse_content_variants,
-    pick_content_variant, ContentVariant, KNOWN_CONTENT_FEATURES,
+    content_pin, content_source, content_source_from, packaged_content, parse_content_digests,
+    parse_content_variants, pick_content_variant, pinned_memory, ContentVariant,
+    CONTENT_DIGESTS_META, KNOWN_CONTENT_FEATURES,
 };
 pub use euc_asset_pipeline::{Content, ContentSource};
 #[cfg(feature = "world")]
