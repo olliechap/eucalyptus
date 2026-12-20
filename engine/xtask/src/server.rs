@@ -49,7 +49,15 @@ pub const WEB_TARGET: &str = "wasm32-unknown-unknown";
 /// browser build carries no TLS stack, certificate verifier or root store of its own (BUILD-31).
 /// `deny.toml`'s `webpki-root-certs` exception rests on this. `ring` is not here: the
 /// transport's packet AEAD reaches it through `euc_tls`'s `aead` on wasm32 too (TRAN-34).
-pub const NO_WEB_TLS: &[&str] = &["rustls", "rustls-platform-verifier", "webpki-root-certs"];
+/// `ml-kem` is here because it lives only inside `euc_tls`'s TLS key exchange (TRAN-48;
+/// reviews/tran48-ruling.md): a browser build that links it has pulled in TLS, and the browser's
+/// own TLS gets post-quantum protection from the gateway's hybrid instead.
+pub const NO_WEB_TLS: &[&str] = &[
+    "rustls",
+    "rustls-platform-verifier",
+    "webpki-root-certs",
+    "ml-kem",
+];
 
 /// Browser builds: a workspace crate built for [`WEB_TARGET`] with no default features and the
 /// listed ones, which must link no TLS ([`NO_WEB_TLS`]) and no async runtime

@@ -396,9 +396,16 @@ opusic-sys = { version = "=0.7.5", features = ["no-simd", "no-runtime-feature-de
 # the exact versions, and security patches come in with `cargo update -p`.
 # The transport's packet AEAD (TRAN-11; reviews/tran11-expansion-review.md), only through euc_tls.
 ring = { version = "0.17.14", default-features = false }
-# 0.23.48 deprecated ring's provider (no post-quantum key exchange); euc_tls allows that one call
-# until post-quantum key exchange is scheduled (TRAN-40).
+# 0.23.48 deprecated ring's provider (no post-quantum key exchange); euc_tls allows that one call,
+# adds X25519MLKEM768 on top of it (TRAN-48) and drops the allowance with rustls 0.24's
+# `rustls-ring` (TRAN-49).
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+# ML-KEM-768 (Apache-2.0 OR MIT; TRAN-48, reviews/tran48-ruling.md): only inside euc_tls's hybrid
+# X25519MLKEM768 key exchange, never on its own (deny.toml enforces it). `zeroize` and `hazmat`
+# only; randomness comes from ring. Never independently audited, so any change to the locked
+# `ml-kem`, `module-lattice` or `keccak` version is a crypto change for a person's review, like a
+# rustls bump.
+ml-kem = { version = "0.3.8", default-features = false, features = ["zeroize", "hazmat"] }
 rustls-platform-verifier = "0.7.1"
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }
 # Async TLS for the online services (ONLN-18; reviews/onln18-plan-review.md, licence and qa-lead

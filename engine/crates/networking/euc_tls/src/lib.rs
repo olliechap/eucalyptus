@@ -20,6 +20,11 @@
 //!   a rustls config, so these hand one out through a hidden accessor: only the WebTransport
 //!   gateway and `euc_transport_quic` (TRAN-05) may call it. It links no tokio.
 //!
+//! Every TLS config offers the hybrid post-quantum key exchange X25519MLKEM768 (RFC 10024) first,
+//! as a client and as a server, built on ring's provider with its ML-KEM-768 half from RustCrypto
+//! `ml-kem` (TRAN-48; reviews/tran48-ruling.md). It is TLS 1.3 only; X25519, P-384 and P-256 stay
+//! offered after it. The `aead` feature links no `ml-kem`.
+//!
 //! Every call of the blocking types blocks. Use it only on an IO thread or a background job (telemetry's upload job),
 //! never on the main thread or the sim tick, and set timeouts on the `TcpStream` first. TLS 1.3
 //! and 1.2 are offered (1.3 only under `quic`). No rustls type appears in this crate's API, apart
@@ -38,6 +43,8 @@ compile_error!("euc_tls needs the `client`, `server` or `aead` feature");
 mod aead;
 #[cfg(feature = "tokio")]
 mod async_tls;
+#[cfg(any(feature = "client", feature = "server"))]
+mod kx;
 #[cfg(feature = "quic")]
 mod quic;
 #[cfg(any(feature = "client", feature = "server"))]

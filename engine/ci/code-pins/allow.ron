@@ -637,6 +637,8 @@
         (file: "crates/networking/euc_replication/src/wire.rs", item: "fn message", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/networking/euc_replication/src/wire.rs", item: "fn read_snapshot", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/networking/euc_replication/src/wire.rs", item: "fn rpc", class: "call-only", reason: "called during the call; nothing kept"),
+        (file: "crates/networking/euc_tls/src/kx.rs", item: "Active.classical", class: "host-only", reason: "euc_tls's own ring X25519 key exchange, started inside euc_tls (TRAN-48); nothing from a plugin reaches it"),
+        (file: "crates/networking/euc_tls/src/kx.rs", item: "static X25519MLKEM768", class: "static-descriptor", reason: "points at euc_tls's own static key exchange group (TRAN-48); its holder, the rustls provider, is built only inside euc_tls"),
         (file: "crates/networking/euc_transport/src/config.rs", item: "TransportConfig::from_settings", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/networking/euc_transport/src/connection.rs", item: "Connection::send_with", class: "pending: SCRIPT-32b", reason: "may keep the closure it is given; to confirm or pin"),
         (file: "crates/networking/euc_transport/src/endpoint.rs", item: "Endpoint.io", class: "host-only", reason: "the host's socket"),
