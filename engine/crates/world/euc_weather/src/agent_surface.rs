@@ -19,9 +19,9 @@ use serde_json::{json, Value};
 
 use crate::{
     install_weather, tick_weather, CelestialSettings, CelestialState, ClimateProfile, FrontKind,
-    OverrideId, RegionId, SeasonCalendar, SurfaceSample, SurfaceWetness, WeatherFront, WeatherGrid,
-    WeatherGridDesc, WeatherKind, WeatherOverride, WeatherState, WindField, WorldClock,
-    DEFAULT_CELL_M, MAX_REGIONS, MAX_TIME_SCALE, RANK_CINEMATIC, RANK_SIM,
+    OverrideId, RegionId, SeasonCalendar, ShelterMap, SurfaceSample, SurfaceWetness, WeatherFront,
+    WeatherGrid, WeatherGridDesc, WeatherKind, WeatherOverride, WeatherState, WindField,
+    WorldClock, DEFAULT_CELL_M, MAX_REGIONS, MAX_TIME_SCALE, RANK_CINEMATIC, RANK_SIM,
 };
 
 /// The invariants of this namespace (module spec, "Invariants to put in every prompt").
@@ -567,6 +567,8 @@ impl EnvSurface {
                     .ok_or_else(|| not_set_up(&id))?;
                 let sample = if args.bool("coarse").unwrap_or(false) {
                     wetness.sample_coarse(pos)
+                } else if let Some(shelter) = world.resource::<ShelterMap>() {
+                    wetness.sample_sheltered(pos, shelter)
                 } else {
                     wetness.sample(pos)
                 };
@@ -776,7 +778,7 @@ impl AgentSurface for EnvSurface {
             ToolDesc::new(
                 "env_wetness_sample",
                 "Sample the ground's wetness",
-                "Returns how wet, puddled, snowy and muddy the ground is at a position, and its exposure to the sky, from the per-region values blended between region centres.",
+                "Returns how wet, puddled, snowy and muddy the ground is at a position, and its exposure to the sky. Where the world has a shelter mask over the position, the value is for that spot's exposure and puddle capacity; elsewhere it is the per-region values blended between region centres.",
                 Permission::WorldRead,
             )
             .example("The ground at the origin", json!({ "session": "s1", "pos": [0, 0, 0] }))
@@ -785,7 +787,7 @@ impl AgentSurface for EnvSurface {
                 "properties": {
                     "session": session_arg(),
                     "pos": pos(),
-                    "coarse": { "type": "boolean", "description": "Read the per-region values only. They are all there is until the wetness clipmap is built." }
+                    "coarse": { "type": "boolean", "description": "Read the per-region values blended between region centres, open sky, without the shelter mask: what server gameplay reads. Default false." }
                 },
                 "required": ["session", "pos"],
                 "additionalProperties": false

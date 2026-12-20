@@ -36,6 +36,9 @@
         // File and line in symbolicated crashes compile only with diagnostics' and telemetry's
         // debuginfo features, which no workspace crate turns on (TELE-20).
         (name: "clippy telemetry debuginfo", step: Cargo(["clippy", "-p", "euc_diagnostics", "-p", "euc_telemetry", "--features", "euc_telemetry/debuginfo", "--all-targets", "--", "-D", "warnings"])),
+        // Tracy's C++ client compiles only with diagnostics' `tracy` feature, which no workspace crate
+        // turns on (reviews/wthr09-dlclose-ruling-2026-12-19.md).
+        (name: "clippy diagnostics tracy", step: Cargo(["clippy", "-p", "euc_diagnostics", "--features", "tracy", "--all-targets", "--", "-D", "warnings"])),
         // UI materials compile only with euc_ui's materials feature, which no workspace crate
         // turns on: a 2D client links no material system (MAT-18, KERN-16).
         (name: "clippy ui materials", step: Cargo(["clippy", "-p", "euc_ui", "--features", "materials", "--all-targets", "--", "-D", "warnings"])),
@@ -93,6 +96,8 @@
         (name: "test telemetry net", step: Cargo(["test", "-p", "euc_telemetry", "--features", "net", "--tests"])),
         // The same, tested: fixtures compiled at test time read back their file and line (TELE-20).
         (name: "test telemetry debuginfo", step: Cargo(["test", "-p", "euc_diagnostics", "-p", "euc_telemetry", "--features", "euc_telemetry/debuginfo", "--test", "debuginfo"])),
+        // The same, tested: the profiler's tests with Tracy's client linked, and the client starting on the first profiler.
+        (name: "test diagnostics tracy", step: Cargo(["test", "-p", "euc_diagnostics", "--features", "tracy", "--lib", "--test", "tracy"])),
         // The same, tested: material quads drawn by their materials on an adapter (MAT-18).
         (name: "test ui materials", step: Cargo(["test", "-p", "euc_ui", "--features", "materials", "--test", "materials"])),
         // The same, tested: the built-in font's bytes and advances, and the sample game's panel
