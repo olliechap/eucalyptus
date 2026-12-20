@@ -63,6 +63,8 @@
         ),
         (
             key: "env.night_on_hour",
+            // Read by NightHours::from_settings; the env.night flag follows two game minutes
+            // after the hour (WTHR-15).
             name: "Night layer on",
             help: "Game hour at which the night data layer (street lights, shop shutters) switches on.",
             section: "Clock and sky",
@@ -71,10 +73,13 @@
             unit: "h",
             scope: Game,
             phase: 5,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
             key: "env.night_off_hour",
+            // Read by NightHours::from_settings; the env.night flag follows two game minutes
+            // after the hour (WTHR-15).
             name: "Night layer off",
             help: "Game hour at which the night data layer switches off. 6.5 is 06:30.",
             section: "Clock and sky",
@@ -83,6 +88,7 @@
             unit: "h",
             scope: Game,
             phase: 5,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

@@ -3,7 +3,7 @@
 use euc_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 
-use crate::clock::Season;
+use crate::clock::{Season, SeasonState};
 use crate::state::{finite_or, WeatherKind};
 use crate::EnvError;
 
@@ -232,6 +232,20 @@ impl ClimateProfile {
     /// Air temperature at `hour` in `season`, before the weather's own offset.
     pub fn base_temperature_c(&self, season: Season, hour: f32) -> f32 {
         self.temperature_c.sample(hour) + self.season_temperature_offset_c[season.index()]
+    }
+
+    /// Air temperature at `hour` in the season `s` is in, before the weather's own offset,
+    /// with the season's offset lerped toward the next season's by `s.blend` (WTHR-15), so it
+    /// has no jump at a season's start. At blend 0 it is [`Self::base_temperature_c`] to the
+    /// bit.
+    pub fn seasonal_temperature_c(&self, s: &SeasonState, hour: f32) -> f32 {
+        let blend = finite_or(s.blend, 0.0).clamp(0.0, 1.0);
+        if blend == 0.0 {
+            return self.base_temperature_c(s.season, hour);
+        }
+        let from = self.season_temperature_offset_c[s.season.index()];
+        let to = self.season_temperature_offset_c[s.next.index()];
+        self.temperature_c.sample(hour) + (from + (to - from) * blend)
     }
 
     /// The chance of each kind following `from` in `season` at `hour`: the table's weights

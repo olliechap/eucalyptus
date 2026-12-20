@@ -1966,3 +1966,84 @@ fn the_partition_switches_layers_by_condition_around_a_source() {
         LayerState::Active
     );
 }
+
+// ---------- The kernel plugin (WTHR-15) ----------
+
+#[test]
+fn the_plugin_evaluates_layers_from_the_worlds_context() {
+    use euc_kernel::{App, AppDesc, AppMode};
+    use euc_world::{CellIo, WorldPartitionPlugin};
+
+    let (manifest, io) = world_of(&[]);
+    let mut partition = WorldPartition::new(
+        manifest,
+        PartitionRole::Server,
+        PlannerConfig::default(),
+        StreamConfig::default(),
+    );
+    partition
+        .set_layer_table(table(PartitionRole::Server))
+        .unwrap();
+    let partition = Arc::new(Mutex::new(partition));
+    let world = Arc::new(Mutex::new(new_world()));
+    let io: Arc<Mutex<dyn CellIo + Send>> = Arc::new(Mutex::new(io));
+    let mut app = App::new(AppDesc {
+        mode: AppMode::Test,
+        workers: Some(1),
+        tick_rate: 60,
+        ..AppDesc::default()
+    })
+    .unwrap();
+    app.add_plugin(&WorldPartitionPlugin::new(
+        Arc::clone(&world),
+        Arc::clone(&partition),
+        io,
+    ))
+    .unwrap();
+    let states = |partition: &Arc<Mutex<WorldPartition>>| {
+        let partition = partition.lock().unwrap();
+        [NIGHT, MISSION].map(|layer| partition.layer_state(layer))
+    };
+
+    // No context in the world: the conditions are not evaluated and nothing changes.
+    app.step_ticks(3);
+    assert_eq!(states(&partition), [LayerState::Inactive; 2]);
+    let revision = partition.lock().unwrap().layers().revision();
+
+    // A context at 22:00 with a mission flag: both layers come on in the next tick.
+    world
+        .lock()
+        .unwrap()
+        .insert_resource(context(22.0, 0, &["heist"]));
+    app.step_ticks(1);
+    assert_eq!(states(&partition), [LayerState::Active; 2]);
+    assert!(partition.lock().unwrap().layers().revision() > revision);
+    // The partition's streamer has the new states from the same tick's update.
+    assert_eq!(
+        partition.lock().unwrap().streamer().layer_state(NIGHT),
+        LayerState::Active
+    );
+
+    // The context changes in place: the layers follow on the next tick.
+    world
+        .lock()
+        .unwrap()
+        .resource_mut::<LayerContext>()
+        .unwrap()
+        .hour = 12.0;
+    app.step_ticks(1);
+    assert_eq!(
+        states(&partition),
+        [LayerState::Inactive, LayerState::Active]
+    );
+
+    // The context is taken away: the layers stay as they were left.
+    world.lock().unwrap().remove_resource::<LayerContext>();
+    let revision = partition.lock().unwrap().layers().revision();
+    app.step_ticks(3);
+    assert_eq!(
+        states(&partition),
+        [LayerState::Inactive, LayerState::Active]
+    );
+    assert_eq!(partition.lock().unwrap().layers().revision(), revision);
+}
