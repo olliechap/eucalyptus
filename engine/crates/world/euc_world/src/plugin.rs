@@ -6,7 +6,7 @@ use euc_diagnostics::Metrics;
 use euc_ecs::World;
 use euc_kernel::{App, EnginePlugin, FramePhase};
 
-use crate::{CellIo, StreamingStats, WorldPartition};
+use crate::{CellIo, LayerContext, StreamingStats, WorldPartition};
 
 /// The plugin's name in the app.
 pub const WORLD_PARTITION_PLUGIN: &str = "world.partition";
@@ -18,7 +18,10 @@ pub const WORLD_STREAM_CALLBACK: &str = "world.stream";
 pub const WORLD_STREAM_ORDER: i32 = -40;
 
 /// Runs a [`WorldPartition`] over a world each tick: the origin, the plan, the proxies, the
-/// cells, and the stats, in that order ([`WorldPartition::update`]).
+/// cells, and the stats, in that order ([`WorldPartition::update`]). Before the update, where
+/// the world has a [`crate::LayerContext`] resource (time and weather writes one), the data
+/// layers' conditions are evaluated against it ([`WorldPartition::evaluate_layers`]); without
+/// one they are left as they are.
 ///
 /// The callback locks the partition, then the IO, then the world, and holds all three for
 /// the update: streaming is the one point in the tick that changes the world's cells. Anything
@@ -78,6 +81,10 @@ impl<B: AsRef<[u8]> + Send + Sync + 'static> EnginePlugin for WorldPartitionPlug
                 let Ok(mut world) = world.lock() else {
                     return;
                 };
+                // WTHR-15: the layers follow the world's context, read in place.
+                if let Some(context) = world.resource::<LayerContext>() {
+                    partition.evaluate_layers(ctx.tick.0, context);
+                }
                 partition.update(ctx.tick.0, &mut world, &mut *io);
                 if let Some(metrics) = &metrics {
                     let stats = partition.stats();

@@ -131,6 +131,10 @@ impl LayerCondition {
 
 /// What conditions are evaluated against. The caller fills it each tick from whatever owns
 /// the clock and the game's state.
+///
+/// It is also a world resource (WTHR-15): time and weather writes the hour, the season and its
+/// `env.` flags into the world's context each tick, gameplay may add flags of its own, and
+/// [`crate::WorldPartitionPlugin`] evaluates the layers against it before streaming.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayerContext {
     /// Hour of the world's day, `[0, 24)`; other values wrap, a non-finite one reads as 0.
@@ -140,6 +144,8 @@ pub struct LayerContext {
     /// Mission and world-state flags that are set.
     pub flags: BTreeSet<String>,
 }
+
+impl euc_ecs::Resource for LayerContext {}
 
 /// One data layer of a world.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
