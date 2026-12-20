@@ -3170,7 +3170,7 @@ error, or the upstream issue and a person's recorded decision.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | review |
+| P4m | S | — | done |
 
 **Goal.** Ordered by the PR 1084 review (`reviews/p4-pr1084-review.md`, which calls it RHI-42; on
 `main` RHI-42 is the translucency depth hazard, so this upgrade takes the next number): `euc_rhi`
@@ -3196,3 +3196,5 @@ one allocation to submit.
 included.
 
 **Done when.** `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 9: built in #1096. wgpu 31.0.1; the base ci covers the gate on llvmpipe, the CTS and the web storage targets. Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.

@@ -1,0 +1,33 @@
+## REND-56 extra evidence at 40dede62e79a00bc59fe73202b136be26ee3e596 Sat Dec 19 12:17:13 UTC 2026
+$ cargo test --release -p euc_renderer --test bench_frame_steady_state
+    Finished `release` profile [optimized] target(s) in 29.25s
+     Running tests/bench_frame_steady_state.rs (/home/claude/tgt-p/release/deps/bench_frame_steady_state-308396029281b4e1)
+GPU tests run on adapter "llvmpipe (LLVM 20.1.2, 256 bits)" (Cpu, Vulkan, driver "llvmpipe Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)")
+bench_frame_steady_state: 100 frames after 20, passes ["view0/renderer.gbuffer", "view0/renderer.lighting", "view0/renderer.translucency", "view0/renderer.tonemap"]
+  allocations a frame, by zone (record is inside execute), fewest..most:
+    euc.render.prepare     7..7
+    euc.render.build       6..6
+    euc.render.compile     5..5
+    euc.render.execute     95..95
+    euc.render.record      29..29
+    euc.render.submit      45..55
+    whole frame            158..168
+  CPU time of Renderer::render, median 603.655µs (fastest 484.314µs)
+  kept bind groups: 5 live, 5 created, 18955 hits, 0 transient
+  graph cache: 119 hits, 1 misses
+EXIT 0
+$ cargo test --release -p euc_terrain_render --test bench_frame_features
+    Finished `release` profile [optimized] target(s) in 4.79s
+     Running tests/bench_frame_features.rs (/home/claude/tgt-p/release/deps/bench_frame_features-9300055f60a5cc4c)
+GPU tests run on adapter "llvmpipe (LLVM 20.1.2, 256 bits)" (Cpu, Vulkan, driver "llvmpipe Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)")
+bench_frame_features: 60 frames after 40, 36 passes
+  allocations a frame, by zone (record is inside execute), fewest..most:
+    euc.render.prepare     21..21
+    euc.render.build       272..272
+    euc.render.compile     67..67
+    euc.render.execute     1113..1113
+    euc.render.record      604..604
+    euc.render.submit      47..118
+    whole frame            1527..1598
+  kept bind groups: 98 live, 100 created, 13583 hits, 0 transient
+EXIT 0

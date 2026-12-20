@@ -1306,7 +1306,7 @@ review.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | ACHT-04 | review |
+| P4 | XS | ACHT-04 | done |
 
 **Goal.** Opened by NETC-43's Scope ("If honest clients still hit it after this, anti-cheat's
 review opens on it"; `reviews/done-sweep/batch46-ruling-b.md`, NETC-43 addendum). After NETC-43,
@@ -1356,6 +1356,8 @@ that holds its sends and releases them together through the same door, which is 
 there to shut; the honest cost seen was 13 repeated inputs in a hitching run and none since. If
 the cap shows again, the follow-up is a measurement, not a change: list flood-capped ticks in
 `io_events` with `after_poll_us` so the hitch link is read directly.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 11: built in #1094. Ruling recorded by this marking: `MAX_MESSAGES_PER_TICK` stays at 4 a tick, counted as now; no engine change. Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.
 
 ### ACHT-20 Projectiles launch from a validated origin
 
@@ -1471,6 +1473,27 @@ euc_gameplay_weapons -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
 **Review.** Security (anti-cheat, server hit validation).
 
 **Spec.** [anti-cheat.md](../../modules/networking/anti-cheat.md).
+
+### ACHT-24 A finding on forged tap counts, and the tap soak row
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NETC-33 | todo |
+
+**Scope.** Filed by the delegated review that marked NETC-33 (`reviews/done-sweep/sweep9-ruling.md`
+row 3). The server clamps a frame's recovered taps to ⌈run/2⌉ of the ticks it synthesised and
+counts the excess in `InputBufferStats::tap_overflow`, but raises no finding: a client that sends
+counts no honest client can (more taps than the run's ticks allow, again and again) is not
+reported. Add an anti-cheat finding on `tap_overflow` with a threshold no honest client reaches
+under the bot soak's loss profiles, and a soak row: the `good_wifi` and bursty-loss bot soaks
+with a tap-heavy input pattern report zero lost taps and zero findings.
+
+**Done when.** A forged-counts test raises the finding and an honest bursty 1% loss run of 40,000
+ticks raises none; the soak row is logged; `cargo run -p xtask -- ci` passes.
+
+**Spec.** [anti-cheat.md](../../modules/networking/anti-cheat.md);
+[prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md)
+(tap counts).
 ## Module rules for implementers
 
 1. The server validates; the client is never trusted.
