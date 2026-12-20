@@ -153,7 +153,8 @@
         (
             key: "env.wetness_hz",
             name: "Wetness update rate",
-            help: "How often the wetness clipmap around the camera updates. Coarse region wetness always runs at the region rate.",
+            // Read by WetnessSettings::from_settings (WTHR-09).
+            help: "How often each region's sheltered wetness and every texel of the wetness clipmap around the camera refresh. Coarse region wetness always integrates once a game second.",
             section: "Surfaces",
             kind: Int(min: 1, max: 10),
             default: 2,
@@ -161,18 +162,21 @@
             scope: Game,
             cost: [Cpu],
             phase: 5,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
             key: "env.server_precise_wetness",
             name: "Precise wetness on servers",
-            help: "Keeps the wetness clipmap on servers for modes that need exact puddles. Off, servers keep only per-region values.",
+            // Read by WetnessSettings::from_settings; ShelterKind's server_relevant (WTHR-09).
+            help: "Loads shelter masks on servers for modes that need exact puddles under roofs. Off, servers keep only per-region values. Servers never keep the clipmap.",
             section: "Surfaces",
             kind: Toggle,
             default: false,
             scope: Game,
             cost: [Cpu],
             phase: 5,
+            live: true,
             spec: "Surface wetness, puddles and snow",
         ),
         (

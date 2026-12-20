@@ -102,7 +102,10 @@ fn tid() -> u32 {
 /// span and a begin and end event, worker parks become `euc.kernel.parked` spans, and each frame
 /// mark is a Tracy frame and an instant event. [`TracyProfiler::record_gpu_spans`] adds GPU
 /// passes as Tracy GPU zones and `trace.json` spans on a GPU thread. Tracy types stay inside
-/// this crate.
+/// this crate. Tracy itself is on only with this crate's `tracy` feature. With it, Tracy's
+/// client and its helper thread start here, on the first `new`, and on Linux the process's
+/// `dlclose` does nothing. Without it every Tracy call is a no-op, and the events and
+/// `trace.json` are the same.
 pub struct TracyProfiler {
     client: tracy_client::Client,
     start: Instant,
