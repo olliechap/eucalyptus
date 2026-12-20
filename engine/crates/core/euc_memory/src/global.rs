@@ -31,8 +31,15 @@ use mimalloc::MiMalloc;
 
 use crate::{leak, MemTag};
 
-/// Allocations of this many bytes or more carry their tag in a header.
+/// Allocations of this many bytes or more carry their tag in a header. Built with
+/// `--cfg euc_exact_tags` it is 0, so every block does: MEM-23 measures small-block tags
+/// against that build.
+#[cfg(not(euc_exact_tags))]
 pub const LARGE_ALLOCATION: usize = 64 * 1024;
+/// Allocations of this many bytes or more carry their tag in a header: with
+/// `--cfg euc_exact_tags`, every one (MEM-23).
+#[cfg(euc_exact_tags)]
+pub const LARGE_ALLOCATION: usize = 0;
 
 /// Bytes of header in front of a large allocation: the tag and the requested size.
 const HEADER: usize = 16;

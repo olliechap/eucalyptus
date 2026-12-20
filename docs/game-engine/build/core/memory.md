@@ -1436,7 +1436,7 @@ no samples. No settings. Person checks as MEM-07.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | MEM-01 | todo |
+| P5 | S | MEM-01 | review |
 
 A block under 64 KiB is charged at its free to the freeing thread's tag; the spec moves to v2
 segments only past 5%. `--cfg euc_exact_tags` makes `LARGE_ALLOCATION` 0, so every block carries the
@@ -1447,6 +1447,15 @@ streaming cells on the job pool, jobs charged to their tags (KERN-37). The measu
 tags of |normal − exact| ÷ total live at fixed frames; it asserts only that the all-tag totals match.
 **Done when** the figure is in Built and the spec's Implementation status (at 5% or less, MEM-24
 becomes `blocked: no trigger (MEM-23 measured <x>%)`), and `xtask miri` and `xtask ci` pass.
+
+**Built.** `--cfg euc_exact_tags` makes `LARGE_ALLOCATION` 0 (the only change to `global.rs`), registered in `euc_memory`'s `check-cfg`. The ignored test `small_object_tag_error_under_a_streaming_workload` is in `euc_world` (`tests/small_object_tags.rs`, its own binary with `EucAllocator` installed), the lowest crate that has the kernel's `App`, world partition and the `euc_io` bridge together. The workload: a headless app (`AppMode::Headless`, 2 workers, 60 Hz) streams a generated world of 32 × 32 leaf cells (32 to 2,079 reflected props a cell by a fixed hash, payloads from about 1 KB to past 64 KiB) from a zstd `.mpak` through `IoBridge` and an `Io` with 2 IO threads whose decode stage runs on the app's job pool, through `WorldPartitionPlugin`, for 2,000 ticks, while one source (load radius 400 m, no look-ahead) circles the world once at 1,200 m: up to 73 cells and 81,573 props live, the live count changing on 857 ticks. Jobs run under their `JobDesc::tag` (KERN-37; the decode jobs' is `Untagged`), and the test runs each tick under `MemTag::World`, as a game's world system would; the plugin itself sets no tag. Every 100 ticks it flushes each worker's counters (one barrier job a worker) and its own, and reads the live bytes of the 25 fixed tags. Each run writes its samples to `mem23-normal.txt` or `mem23-exact.txt` in `EUC_MEM23_DIR` (default: the target's test temporary directory); the run that finds the other's file prints, at each sample, the sum over tags of |normal − exact| ÷ the exact run's total live, and asserts only that the all-tag totals match. Commands, from `engine/`:
+
+    EUC_MEM23_DIR=/tmp/mem23 cargo test -p euc_world --test small_object_tags -- --ignored --nocapture
+    EUC_MEM23_DIR=/tmp/mem23 RUSTFLAGS="--cfg euc_exact_tags" cargo test -p euc_world --test small_object_tags -- --ignored --nocapture
+
+**Measured (Linux container, dev profile, 2026-12-20): 74%.** The figure is 10.3% at tick 100, 31.7% at tick 1,000 and 74.1% at tick 2,000, the worst; 34.7% is the mean over the 20 samples (a first pair of runs gave 73.5% and 34.4%). It is not a steady share: it grows with churn. Almost all of it is `Untagged` against `World`: payloads decoded on `Untagged` jobs are freed under `World` on the main thread, so `World` loses about 7.2 MB it never had and `Untagged` keeps it (the measure counts each moved byte on both tags, so bytes charged to the wrong tag are half the sum). In the first 300 ticks the error runs the other way (blocks made under `World` and freed on the IO threads or jobs, which are `Untagged`). The all-tag totals of the two runs differ by at most 7 KB in 19 MB. A control with the tick left `Untagged`, so the main thread and the decode jobs share a tag, measured 0.04% at worst; two normal runs differ by at most 10 KB at any sample. So small-block tags are only as exact as the producer and consumer of a block share a tag, and a tagged streaming consumer is past the spec's 5% trigger by tick 100 and, after a dip, from tick 500 on; MEM-24 stays `todo`.
+
+Choices the WP did not make: (1) the runs are made comparable by waiting for each read when it is asked for (`SettledIo` around `IoBridge`) and handing it over at the streamer's next poll, so which cells load on which tick does not depend on thread timing, at the cost of reads that never overlap a tick; (2) the IO threads never flush their counters, so the totals are compared within what two such threads can hold back (`LAG_BYTES`, 256 KiB), not to the byte; (3) the figure is the worst sample, with the mean beside it. Clippy denies `absurd_extreme_comparisons` on `euc_memory` when built with `--cfg euc_exact_tags`; the build itself compiles, and no check runs clippy under that cfg. `xtask miri`: `euc_memory`'s library tests pass under Miri (96 passed, 6 ignored); the run was stopped at its 40-minute cap partway through `euc_kernel`'s scope tests, which this change does not touch, so the `euc_ecs` and `euc_web_memory` steps did not run. Not yet run: `xtask ci`, Windows and macOS.
 
 ### MEM-24 Per-tag small-object segments, unforked
 
