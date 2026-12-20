@@ -1436,7 +1436,7 @@ no samples. No settings. Person checks as MEM-07.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | MEM-01 | todo |
+| P5 | S | MEM-01 | review |
 
 A block under 64 KiB is charged at its free to the freeing thread's tag; the spec moves to v2
 segments only past 5%. `--cfg euc_exact_tags` makes `LARGE_ALLOCATION` 0, so every block carries the
@@ -1447,6 +1447,22 @@ streaming cells on the job pool, jobs charged to their tags (KERN-37). The measu
 tags of |normal − exact| ÷ total live at fixed frames; it asserts only that the all-tag totals match.
 **Done when** the figure is in Built and the spec's Implementation status (at 5% or less, MEM-24
 becomes `blocked: no trigger (MEM-23 measured <x>%)`), and `xtask miri` and `xtask ci` pass.
+
+**Ruling.** `reviews/mem23-ruling.md` (Decision Maker, 2026-12-20): accepted for `review` with the edits it lists, made here; MEM-24 stays `todo` with an acceptance measure, and IO-38 (io-streaming) is filed beside it.
+
+**Built.** `--cfg euc_exact_tags` makes `LARGE_ALLOCATION` 1, the smallest size a `GlobalAlloc` call can ask for, so every block carries the header (the only change to `global.rs`), registered in `euc_memory`'s `check-cfg`. The ignored test `small_object_tag_error_under_a_streaming_workload` is in `euc_world` (`tests/small_object_tags.rs`, its own binary with `EucAllocator` installed), the lowest crate that has the kernel's `App`, world partition and the `euc_io` bridge together. The workload: a headless app (`AppMode::Headless`, 2 workers, 60 Hz) streams a generated world of 32 × 32 leaf cells (32 to 2,079 reflected props a cell by a fixed hash, payloads from about 1 KB to past 64 KiB) from a zstd `.mpak` through `IoBridge` and an `Io` with 2 IO threads whose decode stage runs on the app's job pool, through `WorldPartitionPlugin`, for 2,000 ticks, while one source (load radius 400 m, no look-ahead) circles the world once at 1,200 m: up to 73 cells and 81,573 props live, the live count changing on 857 ticks. Jobs run under their `JobDesc::tag` (KERN-37; the decode jobs' is `Untagged`), and the test runs each tick under the tag `EUC_MEM23_TICK_TAG` names (a fixed tag's name, through `MemTag::by_name`; default `World`), as world partition's spec charges its work to `World`. No engine code sets a tag on the tick yet, and IO's decode jobs are `Untagged` until IO-38, so today both sides of this handoff share `Untagged`, which the control measures. Every 100 ticks it flushes each worker's counters (one barrier job a worker) and its own, and reads the live bytes of the 25 fixed tags. Each run writes its samples to `mem23-normal-<Tag>.txt` or `mem23-exact-<Tag>.txt` (`<Tag>` the tick's tag, which the figure line names too, so a control never pairs with a `World` run) in `EUC_MEM23_DIR` (default: the target's test temporary directory); the run that finds the other's file prints, at each sample, the sum over tags of |normal − exact| ÷ the exact run's total live, and asserts only that the all-tag totals match. Commands, from `engine/`:
+
+    EUC_MEM23_DIR=/tmp/mem23 cargo test -p euc_world --test small_object_tags -- --ignored --nocapture
+    EUC_MEM23_DIR=/tmp/mem23 RUSTFLAGS="--cfg euc_exact_tags" cargo test -p euc_world --test small_object_tags -- --ignored --nocapture
+
+and the control, the same pair with the tick `Untagged`:
+
+    EUC_MEM23_TICK_TAG=Untagged EUC_MEM23_DIR=/tmp/mem23 cargo test -p euc_world --test small_object_tags -- --ignored --nocapture
+    EUC_MEM23_TICK_TAG=Untagged EUC_MEM23_DIR=/tmp/mem23 RUSTFLAGS="--cfg euc_exact_tags" cargo test -p euc_world --test small_object_tags -- --ignored --nocapture
+
+**Measured (Linux container, dev profile, 2026-12-20, after the ruling's switch of 1): 74% after 2,000 ticks, 37% of live bytes on the wrong tag.** The figure is 10.4% at tick 100, 31.4% at tick 1,000 and 73.6% at tick 2,000 (33 s at 60 Hz), the worst sample and still rising; half of it, 36.8%, is the share of live bytes reported under the wrong tag (the measure counts each such byte on both tags). The mean of this growing series over its 20 samples is 34.4%, one data point that depends on run length. Two earlier pairs with the switch at 0 gave 74.1% and 73.5% at worst (34.7% and 34.4% mean), so the switch of 1 changed nothing beyond the run-to-run spread. It is not a steady share: it grows with churn, since each cross-tag free adds to it and nothing pays it back. Almost all of it is `Untagged` against `World`: payloads decoded on `Untagged` jobs are freed under `World` on the main thread, so `World` loses about 7.1 MB it never had and `Untagged` keeps it. In the first 300 ticks the error runs the other way (blocks made under `World` and freed on the IO threads or jobs, which are `Untagged`). The all-tag totals of the two runs differ by at most 7 KB in 19 MB. The control (`EUC_MEM23_TICK_TAG=Untagged`), where the main thread and the decode jobs share a tag, measured 0.03% at worst (0.04% in the earlier control); two normal runs differ by at most 10 KB at any sample. So small-block tags are only as exact as the producer and consumer of a block share a tag, and a tagged streaming consumer is past the spec's 5% trigger at tick 100 (10.4%) and stays past it from tick 500 on; MEM-24 stays `todo`.
+
+Choices the WP did not make: (1) the runs are made comparable by waiting for each read when it is asked for (`SettledIo` around `IoBridge`) and handing it over at the streamer's next poll, so which cells load on which tick does not depend on thread timing, at the cost of reads that never overlap a tick; (2) the IO threads never flush their counters, so the totals are compared within what two such threads can hold back (`LAG_BYTES`, 256 KiB), not to the byte; (3) the figure is the worst sample on the WP's measure, with half of it (bytes on the wrong tag) beside it, as the MEM-23 ruling, point 4, says; (4) the tick runs under `World` by default, the tag world partition's spec charges, with `EUC_MEM23_TICK_TAG` to run it under another fixed tag (the control runs it `Untagged`), as the MEM-23 ruling, point 1, says. Clippy under the exact cfg passes: `RUSTFLAGS="--cfg euc_exact_tags" cargo clippy -p euc_memory --all-targets -- -D warnings` and the same for `-p euc_world --test small_object_tags` (2026-12-20); no ci step runs it, since the cfg is for a manual measurement. `xtask miri`: `euc_memory`'s library tests pass under Miri (96 passed, 6 ignored); the run was stopped at its 40-minute cap partway through `euc_kernel`'s scope tests, which this change does not touch, so the `euc_ecs` and `euc_web_memory` steps did not run; the merge runs `xtask ci`, Miri included, to completion. Not yet run: `xtask ci`, Windows and macOS.
 
 ### MEM-24 Per-tag small-object segments, unforked
 
@@ -1463,7 +1479,9 @@ full exclusive arena never falls back to the OS; abandoned segments stay in thei
 heap never recurses into `EucAllocator`; the global total counts each byte once. If any fails, stop.
 Then `free_charges_allocating_tag_across_threads` for small blocks, the property model, and
 `bench_global_small`, `bench_tag_overhead`, `bench_global_mt`. Person checks: protected-area
-sign-off; Windows and macOS runs.
+sign-off; Windows and macOS runs. **Measure.** MEM-23's `small_object_tag_error_under_a_streaming_workload`,
+this backend against `--cfg euc_exact_tags`, is at most 1% at every sample on MEM-23's measure; the
+figure goes in Built.
 
 ### MEM-25 Per-tag segments in a mimalloc fork
 

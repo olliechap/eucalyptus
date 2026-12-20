@@ -1987,6 +1987,24 @@ protected path and needs its sign-off.
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md);
 [materials-shaders.md](../../modules/rendering/materials-shaders.md); IO-27.
 
+### IO-38 IO threads and decode jobs charge `MemTag::Streaming`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | KERN-37 | todo |
+
+**Goal.** Filed by the MEM-23 ruling. Streamed payload bytes are charged to `MemTag::Streaming`
+("in flight, and resident under the IO residency budget"), not `Untagged`: `DECODE_REQUEST_JOB`
+(`sched.rs`) and `DECODE_JOB` (`package.rs`) take `MemTag::Streaming`, and each IO thread runs its
+body under `euc_memory::with_tag(MemTag::Streaming, ..)` and calls `flush_thread_counters` before it
+exits, as the kernel's workers do. The stale "euc_memory has no IO tag yet" comments go.
+`COMPRESS_JOB` is unchanged (the PR notes where it runs). No new tag; no change to `euc_memory`.
+**Tests.** A test binary in `euc_io` with `EucAllocator` installed: reading a zstd package whose level
+is past 64 KiB, decoded on a one-worker pool (flushed by a job on that worker) and on the IO threads
+alone, raises `tag_stats(MemTag::Streaming).allocations`, and while the decoded level is held its
+bytes are live under `Streaming` (large blocks carry their tag), not `Untagged`.
+**Spec.** io-streaming.md (Implementation status); memory.md is unchanged.
+
 ## Module rules for implementers
 
 1. Hostile package headers error before anything is allocated.
