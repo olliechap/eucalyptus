@@ -5147,7 +5147,7 @@ N `render_*` tool calls leave the device's labelled bytes where the first call l
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-53 | review |
+| P4 | L | REND-53 | done |
 
 **Goal.** Filed by the REND-53 done ruling (`reviews/done-sweep/sweep-all-d-ruling.md` row 14),
 so the module spec's gate (Known traps: "zero heap allocations in `bench_frame_steady_state`")
@@ -5181,7 +5181,7 @@ measured figures, debug and release.
 REND-53's Built paragraph and Still open.
 
 **Ruling.** The architect approved the `euc_rhi` part as option A with one change (`Cow<'a, str>`
-labels with a lifetime on the pass descriptions, not `Cow<'static, str>`), and seven conditions:
+labels with a lifetime on the pass descriptions, not `Cow<'static, str>`), and nine conditions (the PR 1084 review adds the release runs and the rhi.md sketch and grep):
 every label reaches `wgpu`, breadcrumbs, crash reports and validation messages unchanged, with a
 CTS test; no per-frame `to_string` or `format!` label left; the PR lists the public API changes;
 the Vulkan backend gets the same retire fix or a WP; new allocation tests for labels and
@@ -5253,8 +5253,9 @@ bench's build and compile); feature executors building `BindGroupDesc`s each fra
 features bench, in `BindGroupDesc::sequential`'s label and entries) and uniform bytes in new
 lists (lighting's `f32_bytes`, VFX's `bytes_of`, about 120); lighting's and post's GPU timers'
 labels (25). `wgpu`'s own share (recording, `finish`, submit) needs `wgpu` changes or the native
-backends. The release figures were not re-measured here; the limits are the debug build's, the
-larger.
+backends.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 10: built in #1084. `reviews/p4-pr1084-review.md` answered; ruling: the features bench's prepare 21 and build 272 accepted; "seven conditions" reads "nine (the PR 1084 review adds the release runs and the rhi.md sketch and grep)"; the stale "release not re-measured" line removed; the `--release` benches pass at `40dede62e` (`ci-logs/dm/sweep9-rend56-40dede62.log`). The rest is REND-57. Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.
 
 ### REND-57 Feature passes kept across frames
 
