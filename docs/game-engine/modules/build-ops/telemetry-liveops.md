@@ -384,7 +384,7 @@ The server tick ceilings (P6: ≤ 12 ms at 150 players and 60 Hz; ≤ 6 ms at 12
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `rustls` with `ring`, `rustls-platform-verifier`, `rcgen` (MIT OR Apache-2.0; ring Apache-2.0 AND ISC) through `euc_tls` | 0.23, 0.7, 0.14 | 0 | HTTPS upload (TELE-03) | None for batch upload | Keep; the provider is one line in `euc_tls` if post-quantum or FIPS is ever needed |
+| `rustls` with `ring`, `rustls-platform-verifier`, `rcgen` (MIT OR Apache-2.0; ring Apache-2.0 AND ISC) through `euc_tls` | 0.23, 0.7, 0.14 | 0 | HTTPS upload (TELE-03) | None for batch upload | Keep; post-quantum key exchange (X25519MLKEM768) is offered since TRAN-48; the provider is one line in `euc_tls` if FIPS is ever needed |
 | `tracing-opentelemetry` export (MIT / Apache-2.0) | latest stable; verify at implementation time | 1 | Optional trace export from diagnostics into the same ingest | Volume at 150-participant scale if unsampled | Sample. Default path is our event batches, not full traces |
 | ClickHouse or DuckDB (Apache-2.0 / MIT) | current stable | 0 | Column store for events and heatmap buckets | Ops burden | Use one. Do not build a database. ClickHouse if we already run it; DuckDB is enough for P3 |
 | Grafana (AGPL-3.0) | current | 0, flag the licence | Dashboards | AGPL: do not link it into the game; run it as a separate service | Allowed as an external tool. Do not vendor the code into a game crate |

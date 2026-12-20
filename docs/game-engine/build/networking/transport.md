@@ -2655,7 +2655,7 @@ still wiping the buffer it parsed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | TRAN-40 | todo |
+| P5 | M | TRAN-40 | review |
 
 **Goal.** Filed by TRAN-40's ruling (Decision Maker, 2026-12-17). `euc_tls` offers hybrid
 X25519MLKEM768 first, keeping ring's provider: a `SupportedKxGroup` of ring's X25519 and a
@@ -2663,11 +2663,38 @@ RustCrypto `ml-kem` (MIT OR Apache-2.0) placed first in the provider's `kx_group
 and wasm32. **Needs a crate ruling** for `ml-kem` before any code. Taken sooner if rustls 0.24
 drops ring.
 
+**Ruling (2026-12-20, `reviews/tran48-ruling.md`).** Decision Maker, on Ollie's delegation: not
+blocked. Add RustCrypto `ml-kem` 0.3.8 (features `zeroize` and `hazmat` only, wrapped to `euc_tls`)
+and build X25519MLKEM768 (RFC 10024) in a private `kx.rs` on top of ring's provider, first in
+every config's groups, TLS 1.3 only. On wasm32 a browser build links no TLS and no `ml-kem`; a
+browser's own TLS is offered the hybrid by the gateway's `QuicServerTls`. The rustls 0.24 move is
+TRAN-49.
+
 **Done when.** The crate ruling is recorded; a handshake against a peer offering only
-X25519MLKEM768 and one offering only X25519 both pass; wasm32 builds; `cargo run -p xtask -- ci`
-passes with cargo-deny.
+X25519MLKEM768 and one offering only X25519 both pass; browser builds link neither TLS nor
+`ml-kem` (`xtask check-server`), `euc_tls --no-default-features --features aead` checks for
+`wasm32-unknown-unknown` with no `ml-kem` in its tree, and the gateway offers the hybrid to
+browsers; `cargo run -p xtask -- ci` passes with cargo-deny.
 
 **Spec.** [transport.md](../../modules/networking/transport.md) (`euc_tls`); TELE-03, TRAN-40.
+
+**Built.** As ruled. `engine/Cargo.toml` adds `ml-kem = { version = "0.3.8", default-features = false, features = ["zeroize", "hazmat"] }`; `Cargo.lock` adds `ml-kem` 0.3.8, `kem` 0.3.0, `module-lattice` 0.2.7, `keccak` 0.2.4, `sha3` 0.12.0, `shake` 0.1.0 and `sponge-cursor` 0.1.0, and bumps `cpufeatures` 0.3.1 to 0.3.2, and nothing else moves (`crypto-common` gains its optional `rand_core` edge). `deny.toml` wraps `ml-kem` to `euc_tls` and allows exactly its `zeroize` and `hazmat` features; `prefer-post-quantum` and the aws-lc-rs bans stay. `euc_tls/src/kx.rs` (private) is the group: the client's share is the ML-KEM-768 encapsulation key then X25519 (1,216 bytes), the server's the ciphertext then X25519 (1,120), the secret ML-KEM's 32 bytes then X25519's; the classical half is rustls's ring X25519 group, also exposed through `hybrid_component`; the server runs FIPS 203's encapsulation key check and `encapsulate_deterministic` on 32 bytes from ring's `SystemRandom`; every length is checked before any split; the seed, `m` and the ML-KEM key are wiped. `provider()` sets `kx_groups` to X25519MLKEM768, X25519, P-384, P-256, with the one `#[allow(deprecated)]` kept until TRAN-49. `ml-kem` is in `xtask check-server`'s `NO_WEB_TLS`. `ci/code-pins/allow.ron` gains two rows for `kx.rs` (the group's static and the client's X25519 half), which its check requires. One reading: the ruling gives `client` and `server` `dep:ml-kem` (and `client` `dep:zeroize`) but not `dep:ring`, yet rules ring's `SystemRandom` for the randomness, which `euc_tls` can name only as a direct dependency; both features therefore also take `dep:ring`, which rustls's `ring` feature already links, so the tree and `Cargo.lock` do not change for it, and `aead` still links no `ml-kem`. Tests: in `kx.rs` the group's name (0x11EC) and TLS 1.3 only, the layout taken apart by hand (the client's decapsulation key opens the ciphertext to `secret[..32]`, X25519 gives `secret[32..]`), the X25519 half alone, every listed wrong length on both paths, an encapsulation key failing the modulus check (all `0xff`, and one coefficient of 3,329), a small-order X25519 half on both paths, and a seeded sweep of 10,000 shares through each path (wrong lengths refused, none panics); in `kx_acvp.rs` NIST ACVP-Server's ML-KEM-768 keyGen tcId 26 and encapDecap tcId 26 (commit `65370b8`, the commit `ml-kem` 0.3.8's own tests name), decapsulating the vector's ciphertext again, and implicit rejection (a flipped byte gives another key and no error); in `stream.rs`, in memory, both sides ours (hybrid, no retry), a hybrid-only peer both ways, an X25519-only peer both ways with no retry, P-256-only and P-384-only servers after one HelloRetryRequest, a client listing the hybrid but sending only an X25519 share retried onto the hybrid by our server, TLS 1.2-only peers both ways on a classical group, a real `ServerConnection` refusing a ClientHello whose hybrid share is one byte short, and `QuicServerTls` and `QuicClientTls` against hybrid-only peers over rustls's QUIC connections. The `#[ignore]`d `interop_cloudflare_negotiates_the_hybrid` was not run: the build container reaches the network only through a TLS-terminating proxy, so it could not reach Cloudflare's own TLS; it is still to run once. Release timings on a 4-vCPU Xeon @ 2.30 GHz (information, no budget row): client `start` 32 µs, server `start_and_complete` 63 µs, client `complete` 46 µs, ring's X25519 `start` alone 19 µs. `xtask ci` was not run whole, per the project's CI policy; the targeted steps were run. **Crypto and handshake changes need a person's review (module rule 3): that review is still required before `done`, and nothing here counts as it.** The reviewer reads all of `kx.rs`, the `provider()` change, and `ml-kem` 0.3.8's `unsafe` blocks (`src/algebra/montgomery.rs`, `montgomery/avx2.rs`, `montgomery/neon.rs`).
+
+### TRAN-49 rustls 0.24 and `rustls-ring`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | TRAN-48 | blocked: rustls 0.24.0 not released stable |
+
+**Scope.** Outline. Filed by TRAN-48's ruling (`reviews/tran48-ruling.md`, point 6). It starts when
+rustls 0.24.0 is released stable. Move `euc_tls` to rustls 0.24 with the `rustls-ring` provider
+crate, dropping `provider()`'s `#[allow(deprecated)]`; port `kx.rs` to 0.24's key exchange traits,
+with the classical half from `rustls-ring`'s X25519; extend `deny.toml`'s wrappers to
+`rustls-ring`.
+
+**Review.** Crypto and handshake changes get a person's review (module rule 3).
+
+**Spec.** [transport.md](../../modules/networking/transport.md) (`euc_tls`); TRAN-40, TRAN-48.
 
 ## Module rules for implementers
 
