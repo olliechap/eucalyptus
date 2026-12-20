@@ -3955,7 +3955,7 @@ reviewer's ruling.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NETC-25 | review |
+| P4 | S | NETC-25 | done |
 
 **Goal.** Decide with data. A tap held for one tick on a Single-fire weapon is lost when its
 frame runs synthesised: the next real frame no longer holds the button. The standard hardening
@@ -4018,6 +4018,8 @@ the presses go through the normal fire-rate, claim and favour-cap path as `recov
   `tap_counts_survive_the_wire_and_wrap`; `forged_tap_counts_are_held_to_the_run`. The ignored
   measurement now prints both: with counts, 0 taps lost in all eight runs of the table above.
 - Not done: a soak row, and an anti-cheat finding on `tap_overflow`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 3: built in #1101. The ruled wrapping counter; `tap_counts_recover_taps_lost_to_bursty_loss` and `forged_tap_counts_are_held_to_the_run` pass; no wire bump accepted (the schema hash refuses ends that disagree). The finding on `tap_overflow` and the soak row are ACHT-24. Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.
 
 ### NETC-34 Verdict-only late claims
 
@@ -4615,7 +4617,7 @@ it and the next misprediction still counted, and `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | review |
+| P4 | M | — | done |
 
 **Goal.** A client's prediction stops treating another player's newest received pose as where
 that player is now. Each client predicts its own pawn against the other pawns' kinematic
@@ -4709,3 +4711,5 @@ and the statics-only form exist only under `test-net`, which no session host may
 **Ruling (Ollie, 2026-12-16; recorded in reviews/netc42-bars-ruling-2026-12-18.md).** Ship (a) as built, with the stop at the client's own characters, on the figures above. The class-largest and halving bars are not met and move to NETC-58, with the real-socket soak.
 
 **For a person.** A prediction change: networking code gets a person's review. The Decision Maker approved the code pins' pending_max raise (195 to 197) in the same ruling. Corrections of 0.25 m or more outside the class rise on seed 1 (1,012 to 2,466); NETC-58 looks into this first.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 2: built in #1098. Ships (a) on Ollie's ruling of 2026-12-16; parity 0.5 mm; movement findings unchanged at 0. The two missed bars and the real-socket soak are NETC-58. Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.

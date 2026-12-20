@@ -2435,7 +2435,7 @@ person's review (module rule 4).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Goal.** Filed by the TRAN-35 crate ruling (`reviews/tran35-crate-ruling.md`, question 4). A WP
 that **needs a person's decision**: it changes nothing until a person rules. rustls 0.23.48
@@ -2465,6 +2465,8 @@ back rustls' security fixes) and no other provider (aws-lc-rs is banned; ring al
 and the packet AEAD). The deprecation is about post-quantum key exchange, which bounds TLS
 (telemetry, online services), not game traffic. Only rustls moves in `Cargo.lock`. Post-quantum
 key exchange is filed as TRAN-48.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 4: built in #1100. The delegated ruling of 2026-12-17 recorded: stay on ring, rustls 0.23.49. The base ci's cargo-deny step ran. Post-quantum key exchange is TRAN-48. Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.
 
 ### TRAN-41 The dedicated server reads `net.trusted_gateways`
 
