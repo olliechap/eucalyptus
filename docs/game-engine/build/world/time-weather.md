@@ -1373,7 +1373,7 @@ stable to within 1 % across two runs.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WTHR-08, WPART-10 | todo |
+| P5 | M | WTHR-08, WPART-10 | doing |
 
 **Ruling.** Filed by `reviews/wthr09-ruling.md` (Decision Maker, 2026-12-18), which split it
 from the old WTHR-09. Its sections 3, 4 and 5 are the design and its "must not" list binds it.
