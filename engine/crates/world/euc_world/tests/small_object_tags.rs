@@ -1,7 +1,7 @@
 //! MEM-23: how far `EucAllocator`'s small-block tags drift from the truth under a streaming
 //! workload. A block under `LARGE_ALLOCATION` has no header, so its free charges the freeing
-//! thread's tag; built with `--cfg euc_exact_tags`, `LARGE_ALLOCATION` is 0 and every block
-//! carries its tag. The same workload runs in two processes, one of each build; each writes the
+//! thread's tag; built with `--cfg euc_exact_tags`, `LARGE_ALLOCATION` is 1, the smallest size a
+//! `GlobalAlloc` call can ask for, and every block carries its tag. The same workload runs in two processes, one of each build; each writes the
 //! live bytes of every fixed tag at fixed frames, and the run that finds the other's file prints
 //! the figure: the sum over tags of |normal − exact| ÷ the total live, at each fixed frame.
 //!
@@ -9,7 +9,10 @@
 //! (32 × 32 leaf cells of reflected props, no game content) from a zstd package through
 //! `euc_io`, whose decode stage runs on the app's job pool, for 2,000 ticks, while one
 //! streaming source circles the world. Jobs run under their `JobDesc::tag` (KERN-37); the tick
-//! runs under `MemTag::World`, as a game's world system would.
+//! runs under the tag named by `EUC_MEM23_TICK_TAG` (a fixed tag's name; default `World`, as
+//! world partition's spec charges its work). No engine code sets a tag on the tick yet, and IO's
+//! decode jobs are `Untagged` until IO-38, so `EUC_MEM23_TICK_TAG=Untagged` is the control: both
+//! sides of the handoff share one tag.
 //!
 //! The two runs are made comparable at tick boundaries: every read is waited for when it is
 //! asked for, and handed to the streamer at its next poll, so which cells load and activate on
@@ -24,8 +27,16 @@
 //! RUSTFLAGS="--cfg euc_exact_tags" cargo test -p euc_world --test small_object_tags -- --ignored --nocapture
 //! ```
 //!
-//! The runs write `mem23-normal.txt` and `mem23-exact.txt` to `EUC_MEM23_DIR`, or to the
-//! target's test temporary directory; the second run prints the figure.
+//! and the control, the same pair with the tick `Untagged`:
+//!
+//! ```text
+//! EUC_MEM23_TICK_TAG=Untagged cargo test -p euc_world --test small_object_tags -- --ignored --nocapture
+//! EUC_MEM23_TICK_TAG=Untagged RUSTFLAGS="--cfg euc_exact_tags" cargo test -p euc_world --test small_object_tags -- --ignored --nocapture
+//! ```
+//!
+//! The runs write `mem23-normal-<Tag>.txt` and `mem23-exact-<Tag>.txt` (`<Tag>` the tick's tag)
+//! to `EUC_MEM23_DIR`, or to the target's test temporary directory; the second run of a pair
+//! prints the figure.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -242,6 +253,14 @@ fn source_at(tick: u32) -> WorldPos {
     ))
 }
 
+/// The tag the tick runs under: `EUC_MEM23_TICK_TAG`, a fixed tag's name, or `World`.
+fn tick_tag() -> (String, MemTag) {
+    let name = std::env::var("EUC_MEM23_TICK_TAG").unwrap_or_else(|_| "World".to_owned());
+    let tag = MemTag::by_name(&name)
+        .unwrap_or_else(|| panic!("EUC_MEM23_TICK_TAG: {name:?} is not a tag's name"));
+    (name, tag)
+}
+
 fn samples_dir() -> std::path::PathBuf {
     std::env::var_os("EUC_MEM23_DIR")
         .map(Into::into)
@@ -262,7 +281,8 @@ fn read_samples(text: &str) -> Vec<(u32, Vec<i64>)> {
 #[test]
 #[ignore = "MEM-23's measurement: run once normal and once with --cfg euc_exact_tags"]
 fn small_object_tag_error_under_a_streaming_workload() {
-    let exact = LARGE_ALLOCATION == 0;
+    let exact = LARGE_ALLOCATION == 1;
+    let (tick_name, tick_tag) = tick_tag();
     let (manifest, package) = generated_world();
     let vfs = Arc::new(Vfs::new());
     let reader = PackageReader::from_bytes("mem23.mpak", package, VerifyMode::Always).unwrap();
@@ -323,7 +343,7 @@ fn small_object_tag_error_under_a_streaming_workload() {
     let (mut most_active, mut most_resident, mut changes) = (0, 0, 0u32);
     let mut last_live = 0;
     for tick in 1..=TICKS {
-        with_tag(MemTag::World, || {
+        with_tag(tick_tag, || {
             world
                 .lock()
                 .unwrap()
@@ -354,7 +374,7 @@ fn small_object_tag_error_under_a_streaming_workload() {
     }
     let stats = partition.lock().unwrap().stats();
     println!(
-        "mem23 {}: {TICKS} ticks, {most_resident} cells resident at most, {most_active} live props at most, \
+        "mem23 {} (tick under {tick_name}): {TICKS} ticks, {most_resident} cells resident at most, {most_active} live props at most, \
          {} now, the live count changed on {changes} ticks",
         if exact { "exact" } else { "normal" },
         stats.live_entities,
@@ -363,14 +383,18 @@ fn small_object_tag_error_under_a_streaming_workload() {
 
     let dir = samples_dir();
     std::fs::create_dir_all(&dir).unwrap();
+    let (normal_file, exact_file) = (
+        format!("mem23-normal-{tick_name}.txt"),
+        format!("mem23-exact-{tick_name}.txt"),
+    );
     let (mine, other) = if exact {
-        ("mem23-exact.txt", "mem23-normal.txt")
+        (exact_file, normal_file)
     } else {
-        ("mem23-normal.txt", "mem23-exact.txt")
+        (normal_file, exact_file)
     };
-    std::fs::write(dir.join(mine), &lines).unwrap();
-    println!("mem23: wrote {}", dir.join(mine).display());
-    let Ok(other) = std::fs::read_to_string(dir.join(other)) else {
+    std::fs::write(dir.join(&mine), &lines).unwrap();
+    println!("mem23: wrote {}", dir.join(&mine).display());
+    let Ok(other) = std::fs::read_to_string(dir.join(&other)) else {
         println!("mem23: run the other build too for the figure");
         return;
     };
@@ -408,8 +432,10 @@ fn small_object_tag_error_under_a_streaming_workload() {
         );
     }
     println!(
-        "mem23 figure: sum over tags of |normal - exact| / total live: {:.2}% at worst, {:.2}% mean, over {} samples",
+        "mem23 figure (tick under {tick_name}): sum over tags of |normal - exact| / total live: \
+         {:.2}% at worst ({:.2}% of live bytes on the wrong tag), {:.2}% mean (of a growing series), over {} samples",
         worst * 100.0,
+        worst * 50.0,
         sum * 100.0 / normal.len() as f64,
         normal.len()
     );
