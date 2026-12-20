@@ -607,7 +607,11 @@ impl Io {
                     .spawn(move || {
                         // PLAT-20: an overflow on this thread is reported too.
                         let _ = euc_platform::guard_current_thread();
-                        io_thread(&shared)
+                        // Streamed payload bytes are `Streaming`'s, in flight and resident
+                        // (IO-38): what this thread allocates is charged there, and its counters
+                        // reach the totals before it exits, as the kernel's workers' do.
+                        euc_memory::with_tag(euc_memory::MemTag::Streaming, || io_thread(&shared));
+                        euc_memory::flush_thread_counters();
                     })
                     .expect("spawn an IO thread")
             })
@@ -1037,8 +1041,8 @@ fn serve(shared: &Arc<Shared>, admitted: Admitted) {
 const DECODE_REQUEST_JOB: JobDesc = JobDesc {
     name: "euc.io.decode",
     priority: TaskPriority::Background,
-    // euc_memory has no IO tag yet.
-    tag: euc_memory::MemTag::Untagged,
+    // The decoded bytes are streamed payload: `Streaming`'s, wherever they are freed (IO-38).
+    tag: euc_memory::MemTag::Streaming,
 };
 
 /// The module spec's Threading mapping: `Critical` and `Visible` decode at `High`, `Near`,

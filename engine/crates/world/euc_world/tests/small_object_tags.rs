@@ -10,15 +10,15 @@
 //! `euc_io`, whose decode stage runs on the app's job pool, for 2,000 ticks, while one
 //! streaming source circles the world. Jobs run under their `JobDesc::tag` (KERN-37); the tick
 //! runs under the tag named by `EUC_MEM23_TICK_TAG` (a fixed tag's name; default `World`, as
-//! world partition's spec charges its work). No engine code sets a tag on the tick yet, and IO's
-//! decode jobs are `Untagged` until IO-38, so `EUC_MEM23_TICK_TAG=Untagged` is the control: both
-//! sides of the handoff share one tag.
+//! world partition's spec charges its work). No engine code sets a tag on the tick yet. IO's
+//! decode jobs and IO threads charge `Streaming` (IO-38), so `EUC_MEM23_TICK_TAG=Streaming` is the
+//! control: both sides of the handoff share one tag.
 //!
 //! The two runs are made comparable at tick boundaries: every read is waited for when it is
 //! asked for, and handed to the streamer at its next poll, so which cells load and activate on
 //! which tick does not depend on thread timing; before each sample, every worker flushes its
-//! counters. The IO threads never flush theirs, so the all-tag totals are compared within what
-//! those threads can hold back (see `LAG_BYTES`).
+//! counters. The IO threads flush theirs only when they exit, after the last sample, so the
+//! all-tag totals are compared within what those threads can hold back (see `LAG_BYTES`).
 //!
 //! Its own binary: the allocator is the process's. Run it both ways from `engine/`:
 //!
@@ -27,11 +27,11 @@
 //! RUSTFLAGS="--cfg euc_exact_tags" cargo test -p euc_world --test small_object_tags -- --ignored --nocapture
 //! ```
 //!
-//! and the control, the same pair with the tick `Untagged`:
+//! and the control, the same pair with the tick `Streaming`:
 //!
 //! ```text
-//! EUC_MEM23_TICK_TAG=Untagged cargo test -p euc_world --test small_object_tags -- --ignored --nocapture
-//! EUC_MEM23_TICK_TAG=Untagged RUSTFLAGS="--cfg euc_exact_tags" cargo test -p euc_world --test small_object_tags -- --ignored --nocapture
+//! EUC_MEM23_TICK_TAG=Streaming cargo test -p euc_world --test small_object_tags -- --ignored --nocapture
+//! EUC_MEM23_TICK_TAG=Streaming RUSTFLAGS="--cfg euc_exact_tags" cargo test -p euc_world --test small_object_tags -- --ignored --nocapture
 //! ```
 //!
 //! The runs write `mem23-normal-<Tag>.txt` and `mem23-exact-<Tag>.txt` (`<Tag>` the tick's tag)
@@ -76,7 +76,7 @@ const WORKERS: usize = 2;
 const IO_THREADS: usize = 2;
 /// What one thread that never flushes can hold back from the totals: under 64 KiB of moved
 /// bytes per tag before it flushes, plus the one operation that crosses it, which is under
-/// 64 KiB too (a larger block flushes at once). IO threads count only `Untagged`.
+/// 64 KiB too (a larger block flushes at once). IO threads count only `Streaming` (IO-38).
 const LAG_BYTES: i64 = IO_THREADS as i64 * 2 * 64 * 1024;
 
 /// The fixed tags, by name: no test here registers a dynamic one.

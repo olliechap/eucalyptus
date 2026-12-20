@@ -844,14 +844,16 @@ fn compress_blocks(
 const COMPRESS_JOB: JobDesc = JobDesc {
     name: "euc.io.compress_blocks",
     priority: TaskPriority::Normal,
-    // euc_memory has no IO tag yet.
+    // Packing runs when a package is written (cooking and tools), not while streaming, so it
+    // is not charged to `Streaming` (IO-38).
     tag: euc_memory::MemTag::Untagged,
 };
 
 const DECODE_JOB: JobDesc = JobDesc {
     name: "euc.io.decode_blocks",
     priority: TaskPriority::High,
-    tag: euc_memory::MemTag::Untagged,
+    // Decoding a level is streaming work (IO-38).
+    tag: euc_memory::MemTag::Streaming,
 };
 
 fn blocks_for(len: u64) -> u64 {
