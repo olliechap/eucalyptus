@@ -91,6 +91,24 @@ fn page_content_variants() -> Vec<crate::content::ContentVariant> {
         .unwrap_or_default()
 }
 
+/// The page's package pins (`<meta name="euc-content-digests">`, IO-24), which every web release
+/// writes: `None` without the meta, an error when it is malformed.
+fn page_content_digests(
+) -> Result<Option<std::collections::BTreeMap<String, euc_io::package::PackageDigest>>, String> {
+    let text = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| {
+            d.query_selector(&format!(
+                "meta[name=\"{}\"]",
+                crate::content::CONTENT_DIGESTS_META
+            ))
+            .ok()?
+        })
+        .map(|meta| meta.get_attribute("content").unwrap_or_default());
+    text.map(|text| crate::content::parse_content_digests(&text))
+        .transpose()
+}
+
 /// The WebGPU features the adapter `navigator.gpu` gives has, among those the page checks
 /// (`crate::content::KNOWN_CONTENT_FEATURES`); none without WebGPU (WebGL2 has no compressed
 /// formats the cook writes).
@@ -360,6 +378,14 @@ pub(crate) fn set_status(text: &str) {
 /// content the game starts at once. A content folder cannot be read in a browser, so it is an
 /// error, as is a package the page cannot fetch; an error after the fetch began goes to the
 /// console and the loading line ([`fail`]), and one before is returned.
+///
+/// A page that pins its packages (`euc-content-digests`, IO-24) has the chosen package checked
+/// against its pin on every route before any block is read: the ranged reader checks it from
+/// the tables before any chunk past them is fetched, and a package fetched whole is checked
+/// before it is mounted. A package that is not the pinned one, a pinned package without leaves,
+/// a malformed meta, or a meta that does not pin the chosen URL stops loading: nothing falls
+/// back to another URL, variant or route, or to an unpinned mount. Without the meta the package
+/// loads unpinned, with one console warning.
 pub(crate) fn with_content<S>(mut desc: ClientDesc, start: S) -> Result<(), String>
 where
     S: FnOnce(ClientDesc) -> Result<(), String> + 'static,
@@ -376,11 +402,37 @@ where
     };
     wasm_bindgen_futures::spawn_local(async move {
         let url = chosen_package(url).await;
+        let pin = match page_content_digests()
+            .and_then(|digests| crate::content::content_pin(digests.as_ref(), &url))
+        {
+            Ok(pin) => pin,
+            Err(e) => {
+                fail(&e);
+                return;
+            }
+        };
+        if pin.is_none() {
+            warn(&format!(
+                "euc: content not pinned: the page names no {} (a release from euc-package pins it)",
+                crate::content::CONTENT_DIGESTS_META
+            ));
+        }
         let limits =
             euc_io::IoSettings::from_values(desc.settings.game_values.values()).ranged_limits();
-        let source = match ranged_package(&url, &desc.start_content, limits).await {
+        // A pinned failure on any route ends here: no other route, URL or variant is tried.
+        let source = match ranged_package(&url, &desc.start_content, limits, pin).await {
             Ok(Some(bytes)) => Ok(ContentSource::Ranged(bytes)),
-            Ok(None) => fetch_package(&url).await.map(ContentSource::Memory),
+            Ok(None) => fetch_package(&url).await.and_then(|bytes| {
+                let build = bytes
+                    .get(..euc_io::package::HEADER_SIZE as usize)
+                    .and_then(|header| euc_io::package::PackageHeader::read(header).ok())
+                    .map(|header| header.build_id);
+                let source = crate::content::pinned_memory(&url, bytes, pin)?;
+                if let (Some(pin), Some(build)) = (pin, build) {
+                    info(&crate::content::pinned_line(&pin, build));
+                }
+                Ok(source)
+            }),
             Err(e) => Err(e),
         };
         let started = source.and_then(|source| {
@@ -395,10 +447,12 @@ where
 }
 
 /// The bytes `range` of the package at `url` and the file's length from `Content-Range`:
-/// `Ok(None)` for a server without range requests, which answers with the whole file.
+/// `Ok(None)` for a server without range requests, which answers with the whole file. Once a
+/// length is known (`expected_len`), an answer that gives another fails the fetch (IO-24).
 async fn fetch_range(
     url: &str,
     range: std::ops::Range<u64>,
+    expected_len: Option<u64>,
 ) -> Result<Option<(Vec<u8>, Option<u64>)>, String> {
     let failed = |what: &str, e: JsValue| {
         let why = e
@@ -437,21 +491,15 @@ async fn fetch_range(
         ));
     }
     // "bytes 0-4095/1048576": the range must be the one asked for, so a proxy that answers
-    // another is caught here, not by a block's hash.
+    // another is caught here, not by a block's hash; and the length the one the tables' answer
+    // gave, or the server is serving another build under this URL (IO-24).
     let content_range = response
         .headers()
         .get("content-range")
         .ok()
         .flatten()
         .unwrap_or_default();
-    let (answered, len) = crate::content::parse_content_range(&content_range).ok_or_else(|| {
-        format!("the content package {url} bytes {range:?}: the server answered with Content-Range {content_range:?}")
-    })?;
-    if answered != range {
-        return Err(format!(
-            "the content package {url}: bytes {range:?} were asked for and {answered:?} came back"
-        ));
-    }
+    let len = crate::content::check_range_answer(url, &range, &content_range, expected_len)?;
     let buffer = JsFuture::from(
         response
             .array_buffer()
@@ -473,15 +521,18 @@ async fn fetch_range(
 /// event loop, and delivers them to the package's [`RangedBytes`] (IO-17).
 struct WebFetcher {
     url: String,
+    /// The file's length the tables' answer gave: every chunk's answer must give it too.
+    len: u64,
     bytes: Arc<std::sync::OnceLock<std::sync::Weak<RangedBytes>>>,
 }
 
 impl RangeFetcher for WebFetcher {
     fn fetch(&self, range: std::ops::Range<u64>) {
         let url = self.url.clone();
+        let len = self.len;
         let bytes = Arc::clone(&self.bytes);
         wasm_bindgen_futures::spawn_local(async move {
-            let result = match fetch_range(&url, range.clone()).await {
+            let result = match fetch_range(&url, range.clone(), Some(len)).await {
                 Ok(Some((bytes, _))) => Ok(bytes),
                 Ok(None) => Err("the server stopped answering range requests".to_string()),
                 Err(e) => Err(e),
@@ -495,15 +546,18 @@ impl RangeFetcher for WebFetcher {
 
 /// The package at `url` read over HTTP once `start` and what it needs are in, with its progress
 /// on the loading line (IO-17); `Ok(None)` for a package without range chunks or a server
-/// without range requests, which is fetched whole.
+/// without range requests, which is fetched whole. With `pin`, the bytes are pinned (IO-24):
+/// the package is checked from its tables when `Content` opens it, before its start set or
+/// any other chunk is fetched, and an error, never `Ok(None)`, when it is not the pinned one.
 async fn ranged_package(
     url: &str,
     start: &[String],
     limits: euc_io::ranged::RangedLimits,
+    pin: Option<euc_io::package::PackageDigest>,
 ) -> Result<Option<Arc<RangedBytes>>, String> {
     use euc_io::package::{PackageHeader, HEADER_SIZE};
     set_status("Loading content...");
-    let Some((first, len)) = fetch_range(url, 0..HEADER_SIZE).await? else {
+    let Some((first, len)) = fetch_range(url, 0..HEADER_SIZE, None).await? else {
         return Ok(None);
     };
     let Some(len) = len else {
@@ -520,26 +574,34 @@ async fn ranged_package(
             header.table_len()
         ));
     }
-    let Some((tables, _)) = fetch_range(url, 0..header.table_len()).await? else {
+    let Some((tables, _)) = fetch_range(url, 0..header.table_len(), Some(len)).await? else {
         return Ok(None);
     };
     let slot = Arc::new(std::sync::OnceLock::new());
-    let bytes = Arc::new(
-        RangedBytes::new(
-            url,
+    let mut ranged = RangedBytes::new(
+        url,
+        len,
+        tables.into(),
+        Box::new(WebFetcher {
+            url: url.to_string(),
             len,
-            tables.into(),
-            Box::new(WebFetcher {
-                url: url.to_string(),
-                bytes: Arc::clone(&slot),
-            }),
-        )
-        .map_err(|e| format!("{url}: {e}"))?
-        .with_limits(limits),
-    );
+            bytes: Arc::clone(&slot),
+        }),
+    )
+    .map_err(|e| format!("{url}: {e}"))?
+    .with_limits(limits);
+    if let Some(pin) = pin {
+        ranged = ranged.with_pin(pin);
+    }
+    let bytes = Arc::new(ranged);
     let _ = slot.set(Arc::downgrade(&bytes));
+    // Opening the content opens `PackageReader::from_ranged`, which checks the pin from the
+    // tables held: nothing past them has been fetched yet.
     let content = euc_asset_pipeline::Content::open(ContentSource::Ranged(Arc::clone(&bytes)))
         .map_err(|e| format!("{url}: {e}"))?;
+    if let Some(pin) = pin {
+        info(&crate::content::pinned_line(&pin, bytes.header().build_id));
+    }
     loop {
         let progress = content
             .fetch_start(start)

@@ -818,6 +818,8 @@ pub struct SiteCheck {
     pub glue: GlueCheck,
     pub page_imports: usize,
     pub snippets: usize,
+    /// What does not fail the check: a page that names packages and pins none (IO-24).
+    pub warnings: Vec<String>,
 }
 
 impl SiteCheck {
@@ -884,7 +886,7 @@ fn local_file(base: &Path, spec: &str, root: &Path) -> Result<PathBuf, String> {
 /// Checks the web build in `dir` without a browser: the page's module script imports a module
 /// in the folder that exports what the page imports, that module's own imports (wasm-bindgen's
 /// snippets) are in the folder, and its wasm (the `.wasm` the module names) matches it by
-/// [`check_glue`].
+/// [`check_glue`]. The page's package pins are checked as [`check_page`] checks them (IO-24).
 pub fn check_site(dir: &Path) -> Result<SiteCheck, String> {
     let read =
         |path: &Path| fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()));
@@ -950,6 +952,8 @@ pub fn check_site(dir: &Path) -> Result<SiteCheck, String> {
     };
     let wasm_path = local_file(&base, &wasm_name, dir)?;
     let wasm = fs::read(&wasm_path).map_err(|err| format!("{}: {err}", wasm_path.display()))?;
+    let (tags, _) = page_parts(&page);
+    let warnings = check_content_pins("index.html", &tags, dir, &mut problems);
     match check_glue(&wasm, &js) {
         Ok(glue) if problems.is_empty() => Ok(SiteCheck {
             module: name,
@@ -957,6 +961,7 @@ pub fn check_site(dir: &Path) -> Result<SiteCheck, String> {
             glue,
             page_imports,
             snippets,
+            warnings,
         }),
         Ok(_) => Err(problems.join("\n")),
         Err(err) => {
@@ -1384,6 +1389,8 @@ pub struct PageCheck {
     pub module_names: usize,
     /// Names the scripts read off the wasm's exports (what init returns).
     pub export_names: usize,
+    /// What does not fail the check: a page that names packages and pins none (IO-24).
+    pub warnings: Vec<String>,
 }
 
 impl PageCheck {
@@ -1410,6 +1417,110 @@ impl PageCheck {
     }
 }
 
+/// The `<meta name>` under which a page pins its packages (IO-24).
+const CONTENT_DIGESTS_META: &str = crate::web::CONTENT_DIGESTS_META;
+
+/// Checks a page's package pins (IO-24), each package URL resolved from `root`: when the page
+/// carries an `euc-content-digests` meta, it must read (each entry a URL and 64 lowercase hex
+/// digits, no URL given two digests), pin every package the page names (`euc-content` and each
+/// `euc-content-variants` entry), and each digest must be that of the file in the folder; every
+/// miss goes to `problems`. A page that names packages without the meta passes with the warning
+/// returned: pinning a hand-written page is the game's choice.
+fn check_content_pins(
+    page_name: &str,
+    tags: &[Tag],
+    root: &Path,
+    problems: &mut Vec<String>,
+) -> Vec<String> {
+    let mut named: Vec<String> = Vec::new();
+    let mut meta = None;
+    for tag in tags.iter().filter(|tag| tag.name == "meta") {
+        let content = tag.attr("content").unwrap_or_default();
+        let urls: Vec<&str> = match tag.attr("name") {
+            Some("euc-content") => content.split_whitespace().take(1).collect(),
+            Some("euc-content-variants") => content
+                .split(';')
+                .filter_map(|entry| entry.split_whitespace().next())
+                .collect(),
+            Some(name) if name == CONTENT_DIGESTS_META => {
+                meta = Some(content.to_string());
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+        for url in urls {
+            if !named.iter().any(|n| n == url) {
+                named.push(url.to_string());
+            }
+        }
+    }
+    let Some(meta) = meta else {
+        if named.is_empty() {
+            return Vec::new();
+        }
+        return vec![format!(
+            "{page_name} names its content packages ({}) but pins none: without a \
+             {CONTENT_DIGESTS_META} meta the client loads them unpinned (copy the meta `xtask web` \
+             writes; docs/guide/web.md)",
+            named.join(", ")
+        )];
+    };
+    let mut pins: BTreeMap<String, euc_io::package::PackageDigest> = BTreeMap::new();
+    for entry in meta.split(';') {
+        let words: Vec<&str> = entry.split_whitespace().collect();
+        match words[..] {
+            [] => {}
+            [url, hex] => match euc_io::package::PackageDigest::from_hex(hex) {
+                Ok(digest) => {
+                    if let Some(before) = pins.insert(url.to_string(), digest)
+                        && before != digest
+                    {
+                        problems.push(format!(
+                            "{page_name}'s {CONTENT_DIGESTS_META} meta pins {url} twice, to {before} and to {digest}"
+                        ));
+                    }
+                }
+                Err(_) => problems.push(format!(
+                    "{page_name}'s {CONTENT_DIGESTS_META} meta gives {url} the digest {hex:?}, not 64 lowercase hex digits"
+                )),
+            },
+            _ => problems.push(format!(
+                "{page_name}'s {CONTENT_DIGESTS_META} meta has the entry {:?}, not a package URL and its digest",
+                entry.trim()
+            )),
+        }
+    }
+    for url in &named {
+        let Some(pin) = pins.get(url) else {
+            problems.push(format!(
+                "{page_name}'s {CONTENT_DIGESTS_META} meta does not pin {url}, which the page names"
+            ));
+            continue;
+        };
+        let Some(path) = local_ref(url).and_then(|rel| local_file(root, &rel, root).ok()) else {
+            continue;
+        };
+        if !path.is_file() {
+            // The missing file is a miss of its own.
+            continue;
+        }
+        match euc_io::PackageReader::open(&path, euc_io::VerifyMode::Never)
+            .and_then(|reader| Ok((reader.digest()?, reader.header().build_id)))
+        {
+            Ok((found, _)) if found == *pin => {}
+            Ok((found, build)) => problems.push(format!(
+                "{page_name} pins {url} to {pin}, but {} has digest {found} (build {build:032x})",
+                path.display()
+            )),
+            Err(err) => problems.push(format!(
+                "{page_name} pins {url}, but {} cannot be pinned: {err}",
+                path.display()
+            )),
+        }
+    }
+    Vec::new()
+}
+
 /// Checks a game's own page (`--page`, VER-57) without a browser, every path read from the
 /// page's folder as the site's root (a leading `/` included):
 ///
@@ -1423,7 +1534,10 @@ impl PageCheck {
 ///   snippet imports are there, and its wasm (the `.wasm` the page hands init, or the module's
 ///   default) matches it by [`check_glue`];
 /// - every name a script reads off what init returns (`const w = await init(); w.name`) is one
-///   that wasm exports.
+///   that wasm exports;
+/// - when the page pins its packages (`euc-content-digests`, IO-24), every package it names is
+///   pinned and each pin is the digest of the file in the folder; a page that names packages
+///   without pinning them gets a warning ([`PageCheck::warnings`]), not a miss.
 ///
 /// Every miss is listed.
 pub fn check_page(page_path: &Path) -> Result<PageCheck, String> {
@@ -1503,6 +1617,7 @@ pub fn check_page(page_path: &Path) -> Result<PageCheck, String> {
             }
         }
     }
+    let warnings = check_content_pins(&page_name, &tags, &root, &mut problems);
     // Every module script, with the folder its own relative imports resolve from.
     let mut sources = Vec::new();
     for script in scripts.iter().filter(|s| s.module) {
@@ -1668,6 +1783,7 @@ pub fn check_page(page_path: &Path) -> Result<PageCheck, String> {
             files: files.len(),
             module_names,
             export_names,
+            warnings,
         }),
         _ => Err(problems.join("\n")),
     }
@@ -2003,6 +2119,64 @@ const icon = new URL('icon.png', import.meta.url);
         }
         fs::write(dir.join("pkg/content.mpak"), b"mpak").unwrap();
         dir
+    }
+
+    /// IO-24: a game's page that pins its package passes when the pin is the file's digest, and
+    /// is a miss when it is not, when a named package is left out, or when the meta is
+    /// malformed; a page that names packages without the meta gets a warning, not a miss.
+    #[test]
+    fn a_game_pages_package_pins_are_checked() {
+        let package = crate::web::fixture_package().unwrap();
+        let digest =
+            euc_io::PackageReader::from_bytes("p", package.clone(), euc_io::VerifyMode::Never)
+                .unwrap()
+                .digest()
+                .unwrap();
+        let url = "pkg/content.mpak?v=1";
+        let with_meta = |content: &str| {
+            GAME_PAGE.replace(
+                "<!-- <script",
+                &format!("<meta name=\"euc-content-digests\" content=\"{content}\">\n<!-- <script"),
+            )
+        };
+        let pinned_page = |content: &str| {
+            let dir = game_page("page-pins", &with_meta(content), &[]);
+            fs::write(dir.join("pkg/content.mpak"), &package).unwrap();
+            dir
+        };
+        let dir = pinned_page(&format!("{url} {digest}"));
+        let check = check_page(&dir.join("index.html")).unwrap();
+        assert!(check.warnings.is_empty(), "{:?}", check.warnings);
+
+        let mut other = digest;
+        other.0[0] ^= 1;
+        let dir = pinned_page(&format!("{url} {other}"));
+        let err = check_page(&dir.join("index.html")).unwrap_err();
+        assert!(
+            err.contains(&format!("pins {url} to {other}, but"))
+                && err.contains(&format!("has digest {digest}")),
+            "{err}"
+        );
+        let dir = pinned_page(&format!("other.mpak {digest}"));
+        let err = check_page(&dir.join("index.html")).unwrap_err();
+        assert!(err.contains(&format!("does not pin {url}")), "{err}");
+        let dir = pinned_page(&format!("{url} {}", digest.to_hex().to_uppercase()));
+        let err = check_page(&dir.join("index.html")).unwrap_err();
+        assert!(err.contains("not 64 lowercase hex digits"), "{err}");
+        let dir = pinned_page(&format!("{url} {digest}; {url} {other}"));
+        let err = check_page(&dir.join("index.html")).unwrap_err();
+        assert!(err.contains("pins pkg/content.mpak?v=1 twice"), "{err}");
+
+        // Without the meta: a warning line, and the page passes.
+        let dir = game_page("page-unpinned", GAME_PAGE, &[]);
+        let check = check_page(&dir.join("index.html")).unwrap();
+        assert_eq!(check.warnings.len(), 1);
+        assert!(
+            check.warnings[0].contains("pins none") && check.warnings[0].contains(url),
+            "{:?}",
+            check.warnings
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

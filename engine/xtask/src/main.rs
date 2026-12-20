@@ -1943,6 +1943,9 @@ fn web(args: Vec<String>) {
         match web_static::check_page(page) {
             Ok(check) => {
                 println!("{}", check.line(page));
+                for warning in &check.warnings {
+                    println!("  warning: {warning}");
+                }
                 let built_module = fs_canon(&built.dir.join("game.js"));
                 if fs_canon(&check.module) != built_module {
                     println!(
@@ -1963,7 +1966,12 @@ fn web(args: Vec<String>) {
     }
     if args.smoke.is_some() && args.no_browser {
         match web_static::check_site(&site) {
-            Ok(check) => println!("{}", check.line()),
+            Ok(check) => {
+                println!("{}", check.line());
+                for warning in &check.warnings {
+                    println!("  warning: {warning}");
+                }
+            }
             Err(err) => {
                 eprintln!(
                     "web smoke (no browser): {} does not hold together:\n{err}",

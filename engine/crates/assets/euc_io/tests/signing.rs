@@ -455,3 +455,34 @@ fn a_package_without_leaves_is_not_signed_or_mounted_verified() {
     assert!(err.contains("re-cook"), "{err}");
     assert!(vfs.mounts().is_empty());
 }
+
+/// IO-24: signing changes only the signature and the signed flag, which the digest leaves out,
+/// so the cook's output and the signed release pin alike, read from a file or from memory. Signed
+/// again with another key, the digest is still the same.
+#[test]
+fn the_digest_is_the_same_before_and_after_signing() {
+    let scratch = Scratch::new("digest");
+    let path = package_at(&scratch, "chunked.mpak", true, true);
+    let open = |path: &std::path::Path| {
+        euc_io::PackageReader::open(path, euc_io::VerifyMode::Never).unwrap()
+    };
+    let cooked = open(&path).digest().unwrap();
+    let cooked_bytes = std::fs::read(&path).unwrap();
+    sign_package(&path, &TestKey::new(5)).unwrap();
+    let signed = open(&path);
+    assert_ne!(signed.header().flags & euc_io::package::FLAG_SIGNED, 0);
+    assert_eq!(signed.digest().unwrap(), cooked);
+    let in_memory = euc_io::PackageReader::from_bytes(
+        "signed.mpak",
+        std::fs::read(&path).unwrap(),
+        euc_io::VerifyMode::Never,
+    )
+    .unwrap();
+    assert_eq!(in_memory.digest().unwrap(), cooked);
+    assert_ne!(std::fs::read(&path).unwrap(), cooked_bytes);
+    sign_package(&path, &TestKey::new(6)).unwrap();
+    assert_eq!(open(&path).digest().unwrap(), cooked);
+    // Another package's digest differs.
+    let other = package_at(&scratch, "plain.mpak", false, true);
+    assert_ne!(open(&other).digest().unwrap(), cooked);
+}

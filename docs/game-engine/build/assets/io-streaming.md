@@ -1539,7 +1539,7 @@ verifies, and that the old message fails at least one test; the docs below.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | IO-22 | todo |
+| P5 | M | IO-22, IO-23, IO-25 | review |
 
 **Scope.** Filed by the IO-22 ruling (C13 ii). A signature proves who made a package, not that it
 is the one this client expects: an older, validly signed package can be served in its place
@@ -1547,7 +1547,83 @@ is the one this client expects: an older, validly signed package can be served i
 `build_id` or Merkle root baked into its wasm, and a web release serves content at versioned URLs.
 The milestone is provisional (the plan needs one): a person sets it.
 
-**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), threat model.
+**Ruling (Decision Maker for Ollie, 2026-12-19, `reviews/io24-ruling.md`).** P5 and M confirmed;
+depends on IO-22, IO-23 and IO-25, and is not marked `done` before they are. No separate security
+plan: the ruling and an adversarial review of the PR, which lists every route from the page to a
+mounted package (ranged; whole fetch after a 200; whole fetch of a package without range chunks;
+each content variant) and confirms each checks the pin before any block is read or any chunk
+past the tables is fetched. The pin is the package digest, `blake3(field("euc.mpak digest v1")
+|| signed prefix || merkle root)`, not `build_id` (anyone can write one) and not the bare root
+(it leaves out the tables). It lives in the release page, not the wasm (amending the scope: same
+trust, no rebuild of the wasm for a content-only release, variants pinned without plumbing), in
+`<meta name="euc-content-digests">`. A mismatch stops loading in any build, with no fallback of
+any kind; a page without the meta loads unpinned with one warning, and no switch turns pinning
+off. PKG-24's content-hashed names are the versioned URLs (no `content/<build_id>/` folders);
+`_headers` is unchanged; `If-Range` is rejected. Every later 206 must keep the total length.
+Native installs are not pinned here (the patcher's rollback hole is PKG-33). No settings.
+Follow-ups filed: IO-37, PKG-33, PKG-34.
+
+**Built.**
+- `euc_io`: `PackageDigest` (`to_hex`, `from_hex` refusing any other length, uppercase or other
+  characters, `Display`); `PackageReader::digest` (from the signed prefix taken at open, now for
+  every package with leaves; a package without leaves is refused, "re-cook it") and `check_pin`;
+  `IoError::WrongPackage { package, expected, found, build_id }`; `RangedBytes::with_pin` and
+  `pin`, checked by `PackageReader::from_ranged` after the leaves and before it returns, from the
+  tables held.
+- `euc_client` (`content.rs`, re-exported at the crate root): `CONTENT_DIGESTS_META`,
+  `parse_content_digests`, `content_pin`, `pinned_memory`, and the crate's `check_range_answer`.
+  `web::with_content` takes the pin for the URL `chosen_package` picked and hands it to
+  `RangedBytes::with_pin` on the ranged route and to `pinned_memory` on both whole-fetch routes;
+  a pinned failure, a malformed meta or a meta without the URL ends loading through `fail`, with
+  no other route, URL or variant tried; success logs `euc: content pinned <16 hex> (build ...)`,
+  and a page without the meta logs one warning. `fetch_range` and `WebFetcher` check every 206
+  after the first keeps the length the tables' answer gave.
+- `euc_package` (`web.rs`): `CONTENT_DIGESTS_META`; `pack_web` opens each package it ships,
+  refuses one that does not open, has no leaves ("re-cook it for web-client") or fails
+  `verify_all`, before anything is written; writes the digests meta (one entry a URL, replacing
+  any the site's page had) and records each package's path, digest and build id in
+  `WebRelease::packages`, which `report()` prints.
+- `xtask`: `xtask web` pins the dev page's `content.mpak` and `content-etc2.mpak` when they have
+  leaves, else prints why it does not; the 2D fixture's packages carry leaves. The browser smoke
+  checks the page logs its pin, pins the ranged package it serves, and stops with the
+  `WrongPackage` text on a wrong pin, fetched whole and over HTTP. `check_page` (and the
+  no-browser site check) checks a page's pins when it has the meta: every named package pinned,
+  each pin the file's digest; a page naming packages without the meta gets a warning line.
+- Tests: `euc_io` `a_package_digest_is_64_lowercase_hex_digits`,
+  `every_header_and_table_byte_changes_the_digest`, `a_package_without_leaves_cannot_be_pinned`,
+  `the_pin_check_names_both_digests_and_the_build` (`package.rs`);
+  `the_digest_is_the_same_before_and_after_signing` (`tests/signing.rs`);
+  `a_pinned_page_refuses_an_older_signed_release_on_every_route` (HTTP with zero fetches, memory,
+  the verified mount with the right key; unpinned, the older release mounts),
+  `a_package_without_leaves_cannot_be_pinned_over_http`,
+  `chunks_from_another_build_fail_at_every_read` (`tests/ranged.rs`). `euc_client`
+  `the_pages_digests_read_and_a_malformed_meta_is_refused`,
+  `a_page_that_pins_must_pin_the_package_it_loads`,
+  `a_whole_package_mounts_only_when_it_is_the_pinned_one`,
+  `a_range_answer_must_keep_the_length_and_the_range`. `euc_package`
+  `the_page_pins_each_package_it_ships` (one package; BC plus ETC2; the cook's package and the
+  shipped file give the page's digest; the report), and
+  `a_package_the_release_cannot_pin_is_refused_before_anything_is_written`; the existing
+  `a_web_release_is_the_same_bytes_twice` passes. `xtask`
+  `a_game_pages_package_pins_are_checked`, `the_dev_page_pins_its_packages_when_they_have_leaves`,
+  `a_wrong_pin_must_stop_the_page_and_say_so`.
+- Mutants, each run and failing a test: the pin check dropped from `from_ranged` (the rollback
+  test and the no-leaves test over HTTP); the header left out of the hash (the sweep); the
+  tables, or the tables, leaves and paths, left out (the sweep); `digest` accepting a package
+  without leaves (a package signed before IO-22, whose signed prefix is taken, in
+  `a_package_without_leaves_cannot_be_pinned`). `content_pin` giving `None` with the meta
+  present fails `a_page_that_pins_must_pin_the_package_it_loads` by construction.
+- Smoke: `xtask web --smoke` (Chromium 1243, SwiftShader) passed: the dev page pinned and
+  played on WebGPU and WebGL2, the ranged package pinned three ways, and a wrong pin stopped
+  the page with the `WrongPackage` text fetched whole and over HTTP; the screenshot matched
+  the golden. `xtask web --smoke --package`: the release page pinned and played on WebGPU, and
+  its digest is the dev page's; the run then stops at `check_precompressed` ("content.<hash>.mpak
+  has a precompressed file beside it but came over the wire as 4096 of 4096 bytes": the
+  client's first `Range` request for the header), which fails the same way on main at
+  `ff383f20d`, so the release's GL run and negative cases did not run there. `--smoke
+  --no-browser`, dev and `--package`, passed with the pins checked.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), threat model and Data formats.
 
 ### IO-25 Block leaves in every signed cook, lazy verified file mounts
 
@@ -1630,6 +1706,21 @@ mount checks each block it decodes against its signed leaf, on bytes copied out 
 writer can still change, as the portable path does.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Data formats.
+
+### IO-37 `Content` mounts with a trusted key on every route
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | IO-22, IO-25, IO-24 | todo |
+
+**Scope.** Filed by the IO-24 ruling. The module spec's "Still to do" item: a game ships a public
+key, and `Content` mounts its package verified on every route (a ranged fetch, the whole fetch
+after a 200, the whole fetch of a package without range chunks), with the page's pin checked as
+well; a refusal is a load error, never an unverified mount. It also answers IO-22 ruling C6: can
+an unverified mount at a higher priority (a mod or an overlay) shadow a verified package? This is
+what makes web-play.md's "the package's signature check runs either way" true.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), threat model.
 
 ### IO-19 The io_uring ring keeps count of what a partial submit left
 
