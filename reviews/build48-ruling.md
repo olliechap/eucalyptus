@@ -35,7 +35,7 @@ Delegated ruling for the owner, to be checked in as `reviews/build48-ruling.md`.
 
 **Yes, in part.**
 
-- **What changed.** On 18 December there was only the general instruction. Now the owner has been told that this policy was his to set, and has agreed to send it here. That covers the choices the spec leaves open.
+- **What changed.** On 18 December there was only the general instruction. Now the owner has been told that this policy was theirs to set, and has agreed to send it here. That covers the choices the spec leaves open.
 - **What it does not cover.** BUILD-D6, Dependency policy item 14 and invariant 6 already say that a new crate needs a person's audit. BUILD-D6 lists "Agent-recorded audits" as rejected. The message the owner approved did not say that a ruling might drop that, so that agreement is not consent to drop it.
 - **What no delegation can cover.** An audit states that someone read the code. Nobody can delegate that having happened.
 
