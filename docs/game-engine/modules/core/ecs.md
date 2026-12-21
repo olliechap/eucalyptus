@@ -202,7 +202,7 @@ changed instances to the GPU scene), and editor live views.
 **Removal records (ECS-19).** A removal leaves no row to stamp, so a reader that knows components
 only by `ComponentId` reads removals from a log instead. Tracking is opt-in per component
 (`World::track_removals`, at bind time), and the log is one bounded ring per world, shared by every
-tracked component (`ecs.removal_log_capacity` records of 24 bytes, through
+tracked component (`ecs.removal_log_capacity` records of 18 bytes, through
 `WorldDesc::removal_log_capacity`). A record is written after the component's remove hook and
 before its storage is dropped, by `remove` (only when the entity held it) and by `despawn`, which
 records every tracked component the entity holds in ascending `ComponentId`, before the entity is

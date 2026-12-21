@@ -3035,7 +3035,7 @@ a game uses one kind per role, or an intermediate entity.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-30 | todo |
+| P4 | M | ECS-30 | doing |
 
 **Scope.** Filed by the delegated review that marked ECS-30 (`reviews/done-sweep/sweep9-ruling.md`
 row 6). After ECS-30, `bench_despawn_batch` is 10.3 ms and `bench_despawn_tracked` 13.6 ms against
