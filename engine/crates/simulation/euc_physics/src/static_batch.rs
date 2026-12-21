@@ -107,7 +107,9 @@ impl PreparedStaticBatch {
     /// [`Self::prepare`] for worlds without a grid whose origin
     /// ([`crate::PhysicsWorldDesc::origin`]) is `world_origin`: the batch goes into them as it
     /// is. A world without a grid at another origin takes it too, but its insert moves every
-    /// part first (PHYS-51). The handles do not depend on `world_origin`.
+    /// part first (PHYS-51), and the moved batch then answers with coarser rounding, so a grazing
+    /// ray can differ: peers that must agree prepare for the same origin. The handles do not
+    /// depend on `world_origin`.
     pub fn prepare_at(
         data: &StaticBatchData,
         world_origin: WorldPos,
