@@ -3011,7 +3011,7 @@ PHYS-48.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-06b | todo |
+| P4 | S | PHYS-06b | doing |
 
 **Scope.** Filed by the delegated review that marked PHYS-06b (`reviews/done-sweep/sweep9-ruling.md`
 row 7). Inserting a static batch into a world without a grid whose origin is not `(0, 0, 0)` moves
