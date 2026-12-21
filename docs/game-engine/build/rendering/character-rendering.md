@@ -1445,7 +1445,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-16 | todo |
+| P5 | M | CHAR-16, MAT-08 | todo |
 
 **Scope (as outlined).** Filed by the CHAR-16 done ruling (`reviews/done-sweep/batch27-ruling-A.md` P11). CHAR-16 holds a character's
 normal map on the character (`set_normal_map`), since `euc_char_render` has no edge to
