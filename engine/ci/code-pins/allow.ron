@@ -468,6 +468,7 @@
         (file: "crates/gameplay/euc_narrative/src/net.rs", item: "JournalFollow::new", class: "pending: SCRIPT-32b", reason: "a journal follow made from a closure; whether its holder is the world's is to confirm"),
         (file: "crates/gameplay/euc_narrative/src/net.rs", item: "fn add_journal_follow", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/gameplay/euc_narrative/src/save.rs", item: "JournalSaves::new", class: "pending: SCRIPT-32b", reason: "a save participant made from a closure; whether its holder is the world's is to confirm"),
+        (file: "crates/gameplay/euc_narrative/src/scene/system.rs", item: "SequenceSettings::from_values", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/gameplay/euc_narrative/src/stream.rs", item: "CinematicStreaming::from_values", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/gameplay/euc_script/src/api.rs", item: "ApiItem::from_reflected", class: "pending: SCRIPT-32b", reason: "reflected functions and compiled graphs the script host keeps"),
         (file: "crates/gameplay/euc_script/src/api.rs", item: "Binding::Function.0", class: "pending: SCRIPT-32b", reason: "reflected functions, bindings and compiled graphs the script host keeps"),
