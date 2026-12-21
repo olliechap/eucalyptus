@@ -14,6 +14,10 @@ pub fn alloc(_tag: MemTag, _size: usize, _align: usize, _zeroed: bool) -> *mut u
     std::ptr::null_mut()
 }
 
+pub fn count() -> usize {
+    0
+}
+
 /// # Safety
 ///
 /// Never called: no block is in a span.

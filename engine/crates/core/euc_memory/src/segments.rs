@@ -10,6 +10,9 @@
 //!   [`MAX_SPANS`] tags in use, or another thread is making it now), when the span is full, and
 //!   for an alignment past 64 KiB. The allocator then makes the block with a header, as it does
 //!   a large one, so its tag stays exact.
+//! - A full span is closed: asking mimalloc again walks every page the thread holds there first,
+//!   which can take 100 µs. Its tag's small blocks carry headers until one allocation in
+//!   [`RETRY`] opens it again. Frees into a closed span work as always.
 //! - Making a span calls only mimalloc's C code, which never calls Rust's global allocator.
 
 use std::ptr::null_mut;
@@ -25,9 +28,13 @@ pub const BUILT: bool = true;
 const TAGS: usize = 256;
 /// Address space per tag. Past it a tag's small blocks carry headers: slower, still exact.
 /// mimalloc's own bookkeeping grows with it, and is paid once per tag in use.
-const SPAN: usize = 1 << 30;
+const SPAN: usize = if cfg!(test) { 64 << 20 } else { 1 << 30 };
 /// What the first span is aligned to: a huge page of any size mimalloc uses.
 const ALIGN: usize = 32 << 20;
+/// The largest alignment mimalloc serves from an arena.
+const MAX_ALIGN: usize = 64 << 10;
+/// A closed span is tried again once in this many of its tag's allocations.
+const RETRY: u32 = 4096;
 /// The alignment every mimalloc block has, whatever its size.
 const WORD: usize = 8;
 /// Tags that may have a span. mimalloc holds 160 arenas in all, and its default heap, which
@@ -42,9 +49,13 @@ const UNSET: usize = 0;
 const BUSY: usize = 1;
 const NONE: usize = 2;
 
-/// Each tag's heap: null before its first use, [`no_heap`] while it is being made or when it
-/// cannot be. A heap is never deleted.
+/// What each tag allocates from: null before its first use, [`no_heap`] while its heap is being
+/// made, when it cannot be, and while its span is closed.
 static HEAPS: [AtomicPtr<mi::mi_heap_t>; TAGS] = [const { AtomicPtr::new(null_mut()) }; TAGS];
+/// Each tag's heap once made, open or closed. A heap is never deleted.
+static MADE: [AtomicPtr<mi::mi_heap_t>; TAGS] = [const { AtomicPtr::new(null_mut()) }; TAGS];
+/// Allocations each tag has asked of its closed span.
+static CLOSED: [AtomicU32; TAGS] = [const { AtomicU32::new(0) }; TAGS];
 static SPANS: AtomicU32 = AtomicU32::new(0);
 
 /// Marks a tag with no heap to use: never read through.
@@ -71,16 +82,49 @@ fn heap(tag: MemTag) -> Option<*mut mi::mi_heap_t> {
     if heap.is_null() {
         return make(tag);
     }
-    (heap != no_heap()).then_some(heap)
+    if heap == no_heap() {
+        return reopen(tag);
+    }
+    Some(heap)
+}
+
+/// `tag`'s heap when its span is closed and it is time to try it again, which opens it.
+#[cold]
+fn reopen(tag: MemTag) -> Option<*mut mi::mi_heap_t> {
+    let t = usize::from(tag.0);
+    let heap = MADE[t].load(Ordering::Acquire);
+    if heap.is_null() || CLOSED[t].fetch_add(1, Ordering::Relaxed) % RETRY != RETRY - 1 {
+        return None;
+    }
+    HEAPS[t].store(heap, Ordering::Release);
+    Some(heap)
+}
+
+/// Closes `tag`'s span after its heap refused a block.
+#[cold]
+fn close(tag: MemTag) {
+    HEAPS[usize::from(tag.0)].store(no_heap(), Ordering::Release);
+}
+
+/// How many tags have a span.
+pub fn count() -> usize {
+    MADE.iter()
+        .filter(|heap| !heap.load(Ordering::Relaxed).is_null())
+        .count()
 }
 
 /// A block of `size` bytes in `tag`'s span, zeroed when asked, or null: the caller then makes it
 /// another way.
 #[inline]
 pub fn alloc(tag: MemTag, size: usize, align: usize, zeroed: bool) -> *mut u8 {
+    if align > MAX_ALIGN {
+        return null_mut();
+    }
     let Some(heap) = heap(tag) else {
         return null_mut();
     };
+    #[cfg(test)]
+    tests::ASKED[usize::from(tag.0)].fetch_add(1, Ordering::Relaxed);
     // SAFETY: `heap` is a live heap (none is ever deleted) that any thread may allocate from,
     // and `align` is a `Layout`'s, a power of two.
     let block = unsafe {
@@ -91,6 +135,9 @@ pub fn alloc(tag: MemTag, size: usize, align: usize, zeroed: bool) -> *mut u8 {
             (false, true) => mi::mi_heap_zalloc_aligned(heap, size, align),
         }
     };
+    if block.is_null() {
+        close(tag);
+    }
     block.cast()
 }
 
@@ -116,8 +163,15 @@ pub unsafe fn realloc(tag: MemTag, ptr: *mut u8, size: usize, align: usize) -> *
     let Some(heap) = heap(tag) else {
         return null_mut();
     };
-    // SAFETY: `heap` as in `alloc`; the block is the caller's, live.
-    unsafe { mi::mi_heap_realloc_aligned(heap, ptr.cast(), size, align).cast() }
+    #[cfg(test)]
+    tests::ASKED[usize::from(tag.0)].fetch_add(1, Ordering::Relaxed);
+    // SAFETY: `heap` as in `alloc`; the block is the caller's, live. Its alignment is at most
+    // `MAX_ALIGN`, or `alloc` would not have made it.
+    let moved = unsafe { mi::mi_heap_realloc_aligned(heap, ptr.cast(), size, align) };
+    if moved.is_null() {
+        close(tag);
+    }
+    moved.cast()
 }
 
 /// Makes `tag`'s span and heap, or gives `None` while another thread is making them or when they
@@ -155,6 +209,7 @@ fn make(tag: MemTag) -> Option<*mut mi::mi_heap_t> {
     if heap.is_null() {
         return None;
     }
+    MADE[usize::from(tag.0)].store(heap, Ordering::Release);
     slot.store(heap, Ordering::Release);
     Some(heap)
 }
@@ -170,30 +225,33 @@ fn reserve() -> Option<usize> {
     base
 }
 
-/// Whether `tag`'s span and heap are made.
 #[cfg(test)]
-pub fn has_span(tag: MemTag) -> bool {
-    let heap = HEAPS[usize::from(tag.0)].load(Ordering::Acquire);
-    !heap.is_null() && heap != no_heap()
-}
-
-#[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    /// A tag whose span this test alone uses, made here. Another test may be reserving the space
-    /// or taking a slot at this moment, so the first try can lose.
-    fn spanned(tag: MemTag) -> MemTag {
-        while !has_span(tag) {
+    /// How often each tag's heap was asked for a block.
+    pub static ASKED: [AtomicU32; TAGS] = [const { AtomicU32::new(0) }; TAGS];
+
+    /// `tag`, its span made here if no one has. Another test may be reserving the space at this
+    /// moment, so the first try can lose.
+    pub fn spanned(tag: MemTag) -> MemTag {
+        for _ in 0..5_000 {
             let ptr = alloc(tag, 16, 8, false);
             if !ptr.is_null() {
                 // SAFETY: made just now, freed once.
                 unsafe { free(ptr) };
+                return tag;
             }
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        tag
+        panic!("no span for a tag: this host refused {TAGS} spans of address space");
     }
+
+    pub fn asked(tag: MemTag) -> u32 {
+        ASKED[usize::from(tag.0)].load(Ordering::Relaxed)
+    }
+
+    pub const RETRIED_AFTER: u32 = RETRY;
 
     /// MEM-24's first gate, on an arena of the smallest size: an exclusive arena that is full
     /// refuses every size and alignment rather than taking memory from the OS, and works again
