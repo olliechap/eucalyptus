@@ -880,6 +880,29 @@ mod tests {
         );
     }
 
+    /// MEM-24: an alignment mimalloc serves from no arena takes a header at once, and leaves the
+    /// tag's span open.
+    #[cfg(not(any(
+        miri,
+        target_arch = "wasm32",
+        euc_web_memory,
+        euc_exact_tags,
+        not(target_pointer_width = "64")
+    )))]
+    #[test]
+    fn a_large_alignment_takes_a_header_and_leaves_the_span_open() {
+        let tag = crate::segments::tests::spanned(MemTag(235));
+        for (align, inside) in [(128 * 1024, None), (8, Some(tag))] {
+            let layout = Layout::from_size_align(64, align).unwrap();
+            // SAFETY: the layout has a non-zero size, and the block is freed once.
+            unsafe {
+                let ptr = with_tag(tag, || ALLOCATOR.alloc(layout));
+                assert_eq!(segments::tag_of(ptr), inside, "alignment {align}");
+                ALLOCATOR.dealloc(ptr, layout);
+            }
+        }
+    }
+
     /// MEM-24: a zeroed block is zero when its memory held another block before.
     #[test]
     fn a_zeroed_block_is_zero_where_another_block_was() {

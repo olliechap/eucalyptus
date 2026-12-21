@@ -247,10 +247,12 @@ pub mod tests {
         panic!("no span for a tag: this host refused {TAGS} spans of address space");
     }
 
+    #[cfg(not(euc_exact_tags))]
     pub fn asked(tag: MemTag) -> u32 {
         ASKED[usize::from(tag.0)].load(Ordering::Relaxed)
     }
 
+    #[cfg(not(euc_exact_tags))]
     pub const RETRIED_AFTER: u32 = RETRY;
 
     /// MEM-24's first gate, on an arena of the smallest size: an exclusive arena that is full
