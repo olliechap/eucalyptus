@@ -92,6 +92,96 @@ Points that are easy to miss:
 The crate docs (`euc_ui`'s `lib.rs`) list every widget; `euc_ui::sample_menu` and `sample_hud`
 are two small screens to read.
 
+## Translate my game's text
+
+Player-facing text comes from string tables by id (`TextSource::key("shop.title")`, or
+`TextSource::Loc(LocKey::from_id("shop.price"), args)`), never from literals, so a player can
+switch language without a restart.
+
+**Folders.** Keep one folder per language, named by its BCP-47 tag, in the game's repository:
+`strings/en/shop.ron`, `strings/fr/shop.ron`, `strings/pt-BR/shop.ron`. Each file is a RON map
+of id to message, or to an entry with notes for translators:
+
+```ron
+{
+    "shop.title": (text: "Shop", comment: "The shop screen's heading.", max_chars: Some(20)),
+    "shop.price": "{$coins :integer} coins",
+}
+```
+
+Load each locale's files with `StringTable::from_ron(locale, &text)` (it fails on a message that
+is not valid, naming the id) and add them with `ui.strings_mut().add(table)`. The first table
+added is the source and the fallback. `ui.strings_mut().set_locale("fr-CA")` switches at run
+time; a locale with no table of its own reads its parent's (`fr-CA` reads `fr`, `pt-BR` reads
+`pt`), and tags are normalised (`pt_br` is `pt-BR`). `ui.locale` (the player's setting) does the
+same through `UiSettings::apply`. A key a locale lacks is drawn from the source table and
+reported by `ui.strings().take_missing()`; a key no table has draws as `⟦id⟧`.
+
+**Messages are MessageFormat 2** (the engine's subset). Arguments are `{$name}`; `{name}` without
+`$` is an error, not text. Write `\{`, `\}`, `\|` and `\\` for those characters.
+
+- Plurals: `.input {$count :integer} .match $count 0 {{No items}} one {{{$count} item}} * {{{$count} items}}`.
+  Each language uses its own categories (`one`, `few`, `many`, …; Russian needs `one`, `few`
+  and `many`, Arabic six); an exact number (`0`) wins over a category, and `*` is required.
+  `select=ordinal` gives 1st, 2nd, 3rd.
+- Numbers: `{$km :number maximumFractionDigits=1}` and `{$n :integer}` use the locale's digits
+  and separators (`1,234.5` in English, `1.234,5` in German); `useGrouping=never` drops the
+  separators. A placeholder with no function (`{$n}`) prints the value as it is.
+- Gender, or any other choice: pass it as an argument and select on it,
+  `.input {$g :string} .match $g female {{…}} male {{…}} * {{…}}`.
+
+**Pseudo-locale.** Set `ui.pseudo_loc` to `expanded` (or call
+`ui.strings_mut().set_pseudo(PseudoLoc::Expanded)`) to see every message accented and 40%
+longer, with argument values left as they are, and find text that overflows its box.
+
+**Check the tables in the game's build.** From an engine checkout at the game's pin:
+
+```bash
+cargo run -p xtask -- loc-check --strings <game>/strings --rust <game>/src
+```
+
+It reports, per locale, missing ids (from the source table and from the ids the code passes to
+`LocKey::from_id` and `TextSource::key`), messages that do not parse, variables a translation
+uses that the source does not, and bad folder names as errors (exit 1), and stale ids, plural
+categories left to `*` and text over `max_chars` as warnings. `euc_ui::lint_tables` is the same
+check as a function.
+
+**Fonts.** The engine's font (Ubuntu Light) covers Latin, Greek and Cyrillic: six of the ten
+languages the engine tests (en, fr, de, es, pt-BR and ru). Japanese, Korean, Chinese and
+Arabic need a font the game ships: Noto (OFL-1.1) is the recommendation. Noto CJK is roughly 5 to
+10 MB per weight per region and about 19 MB as the pan-CJK collection, so ship it only in a game
+that has those languages, from the game's own `content/`, and add it with
+`ui.text_system().add_font`. Arabic joins and runs right to left only once UI-32 lands (below).
+
+## Make menus readable by screen readers
+
+On Windows (NVDA, Narrator) and macOS (VoiceOver) a screen reader reads and drives the UI that
+`Client::update_ui` is given: titles, buttons, toggles and their state, sliders and their value,
+and the focus as it moves. The reader's own commands (activate, focus, up and down on a slider)
+arrive as the same `UiCommand`s a key or click makes, so the game does nothing new for them. The
+player's `ui.screen_reader` setting (on by default, at the next start) turns it off. Linux and
+the browser are not built yet (UI-28, UI-29).
+
+What the game does:
+
+- **Name what has no text.** A button or toggle reads its label; an icon-only button, a meter or
+  an image that carries meaning has none, so give it one with a string-table key:
+  `ui.set_a11y_label(node, Some(TextSource::key("hud.health")))`. In a `.mui` template:
+  `(widget: "Button", id: Some("close"), a11y: Some((label: Some(Key("menu.close")))))`.
+- **Hide decoration.** An unnamed image or panel with nothing readable under it is left out on
+  its own. To leave out something that has text (a flourish, a background ticker), call
+  `ui.set_a11y_hidden(node, true)`, or `a11y: Some((hidden: true))` in a template.
+- **Check it in a test.** `euc_ui::a11y_audit(&ui.accessibility_tree())` lists every control or
+  meaningful image with no name, every focusable widget with no area, and every slider or meter
+  with no value; assert it is empty for each screen. The tree itself is plain data, so a test can
+  read it with no OS. An agent runs the same audit on the engine's sample screens with the
+  `ui_a11y_audit` tool.
+- **One tree.** The screen reader mirrors the one `UiTree` passed to `Client::update_ui`. A game
+  that draws a second screen-space tree of its own is not read.
+
 ## Not built yet
 
 - A paper theme: style sheets are the game's (a theme is a style sheet, not an engine change).
+- Right-to-left text and layout, script-aware line breaking and per-locale font chains (UI-32,
+  UI-33); the operating system's language when `ui.locale` is empty (UI-36); dates, times and
+  money in messages (UI-37); cooked tables and XLIFF or PO for translators (UI-34).

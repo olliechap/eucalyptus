@@ -1295,14 +1295,71 @@ package in range chunks over HTTP with and without start content.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | IO-17 | todo |
+| P5 | M | IO-17 | review |
 
 **Goal.** Filed by the IO-17 design ruling. Today a game names its start content by path
 (`ClientDesc::start_content`). The cook already records a locality per asset; derive the start
 set from it (the first level's cells, say), so a game need not list paths, and write that set
 into the dependency index. Keep the rule that a named asset comes with its closure.
 
+**Goal (expanded at build time against the code).** The premise above did not hold:
+`PackageAsset::locality` exists and orders a package's data, but every writer passed 0, and no
+cook path puts world-partition cells into the content package (`euc_world_cook`'s output never
+reaches `write_release`; the asset pipeline is layer 1 and the world crates layer 3). Ruling
+(Decision Maker for Ollie, 2026-12-18, `reviews/io20-start-set-ruling.md`): set locality from
+cook-named start roots now, and file locality from cells as IO-34.
+- `cook.start_content` (asset pipeline setting, text, comma-separated content paths, default empty,
+  live), read into `PipelineSettings::start_content`, sorted without repeats.
+- Only targets with range chunks (`web-client`, `web-client-etc2`) apply it. Locality 0 for the
+  dependency index and every artifact of every source in the roots' hard closure
+  (`EdgeMask::HARD`); 1 for the rest, so the start set is one run at the start of the data. A root
+  the cook does not have fails the cook, naming it.
+- `DependencyIndex::start`: the start set's ids, sorted, in a trailer after the paths (`u32`
+  count, 16 bytes an id), written only when not empty. Decode takes no trailer or exactly one,
+  never an empty one, and nothing after it.
+- Build id: unchanged without start roots; with them, a `start` field and the sorted roots.
+- `Content::fetch_start`: named start content wins; else the index's start set (fetched as named
+  content is, refused past `io.web_chunk_budget_mb`); else the whole package cut to the budget.
+  The index comes in first either way.
+
+**Tests.**
+- `euc_io` `tests/ranged.rs`: `a_dependency_index_without_a_start_set_keeps_its_bytes`,
+  `a_dependency_index_with_a_start_set_round_trips`, `a_bad_start_set_trailer_is_refused`.
+- `euc_asset_pipeline` `cook_tests.rs`:
+  `a_web_client_start_set_is_its_paths_with_everything_they_need` extended: the cooked start set
+  equals the scene's closure and lies before every other asset; a second cook is byte-identical;
+  an empty start fetches the cooked set and leaves `far.png` out; named content wins; a cooked set
+  over the budget fails naming `io.web_chunk_budget_mb` and `cook.start_content`; the pc-client
+  package is byte-identical with and without the setting; a missing root fails naming it.
+  `start_content_reads_from_its_setting`.
+- `xtask web --smoke`: the fixture's package over HTTP with named start content, with the cook's
+  start set (`?start-content=none`, cells only, not the filler), and with neither (the whole
+  package).
+
+**Done when.** `cargo test -p euc_io -p euc_asset_pipeline`; `cargo run -p xtask -- web --smoke`;
+`cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Built.** As above. Deviations: a start path on a target without range chunks is ignored
+silently, without the cook-report line the ruling asked for, since `CookReport` has no field for
+notes and adding one is outside this WP; the setting's help says it applies to web cooks. The
+whole-package path now waits one frame for the index, so a package whose index names a start set
+is never fetched whole by mistake.
+
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-17.
+
+### IO-34 Locality from world-partition cells
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | IO-20 | todo |
+
+**Scope.** Filed by the IO-20 ruling (`reviews/io20-start-set-ruling.md`). Set each asset's
+locality from the world-partition cell that first hard-references it, as the module spec's
+package layout says, once the world cook writes cells into the content package. The asset
+pipeline stays free of world crates: a higher-layer caller passes the locality in (a
+`BTreeMap<AssetId, u64>`, say). The start set then can be a level's first cells.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Package layout.
 
 ### IO-21 Evict fetched range chunks under a budget
 
@@ -1435,7 +1492,7 @@ either way" is claimed as met.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | IO-03 | todo |
+| P5 | S | IO-03 | review |
 
 **Scope.** Filed by the IO-22 ruling (`reviews/io22-plan-ruling.md` C13 i). The signed message
 hashes the header as `to_bytes` re-serialises it, so header bytes past the last field this build
@@ -1447,11 +1504,42 @@ plan needs one): a person sets it.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Data formats.
 
+**Ruling (Decision Maker for Ollie, 2026-12-18).** Option A: hash the header bytes the reader
+parsed, with `FLAG_SIGNED` set and the signature zeroed, and have `sign_package` keep every other
+header byte. No separate security plan: the change keeps the message identical for honest
+packages, changes no format and only narrows what verifies, so the ruling plus an adversarial
+review of the PR is enough. Option B (refuse non-zero reserved bytes) is not added: it would
+make every older build refuse a package with a future informational header field. P5 confirmed as
+the milestone. Conditions: hash exactly the bytes parse read, never a re-read of the file; a
+named constant for the end of the known fields; tests that a changed byte at 198 and 4095
+refuses (in memory, on disk, over HTTP), that signatures recorded before the change still
+verify, that signing keeps a reserved byte and unknown informational flags and signing twice
+verifies, and that the old message fails at least one test; the docs below.
+
+**Built.**
+- `package::HEADER_FIELDS_END` (198). `PackageHeader::reserved` keeps bytes 198..4096 as parsed;
+  `to_bytes` writes them back, so a header round-trips byte for byte. Writers leave it empty
+  (zero).
+- `signing::message` is unchanged in shape: it re-serialises the parsed header, which now carries
+  its reserved bytes, so the hash covers all 4096 header bytes. No reader reads the header from the
+  file again to sign or verify. `sign_package` writes the parsed header back with only the flag
+  and signature changed.
+- Tests: `the_header_round_trips_its_reserved_bytes` (`package.rs`);
+  `a_reserved_header_byte_is_covered_by_the_signature`,
+  `packages_signed_before_io23_keep_their_signatures` (signatures of a plain, a range-chunked and
+  a block-leaves package recorded on main before the change),
+  `signing_keeps_reserved_bytes_and_unknown_flags` (`tests/signing.rs`);
+  `a_changed_reserved_header_byte_refuses_the_verified_mount_over_http` (`tests/ranged.rs`).
+  With the old `PackageHeader` (no reserved bytes) two of them fail and the golden one passes.
+- Not covered: a v1 golden (the writer writes only v2); v1 headers share the same layout, so the
+  same identity holds. The tables at `4096..data_off` of a file mount are read once at open and
+  once again when the signature is checked; that gap predates IO-23 and is noted for IO-25.
+
 ### IO-24 Pin the expected build and serve content at versioned URLs
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | IO-22 | todo |
+| P5 | M | IO-22, IO-23, IO-25 | review |
 
 **Scope.** Filed by the IO-22 ruling (C13 ii). A signature proves who made a package, not that it
 is the one this client expects: an older, validly signed package can be served in its place
@@ -1459,22 +1547,180 @@ is the one this client expects: an older, validly signed package can be served i
 `build_id` or Merkle root baked into its wasm, and a web release serves content at versioned URLs.
 The milestone is provisional (the plan needs one): a person sets it.
 
-**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), threat model.
+**Ruling (Decision Maker for Ollie, 2026-12-19, `reviews/io24-ruling.md`).** P5 and M confirmed;
+depends on IO-22, IO-23 and IO-25, and is not marked `done` before they are. No separate security
+plan: the ruling and an adversarial review of the PR, which lists every route from the page to a
+mounted package (ranged; whole fetch after a 200; whole fetch of a package without range chunks;
+each content variant) and confirms each checks the pin before any block is read or any chunk
+past the tables is fetched. The pin is the package digest, `blake3(field("euc.mpak digest v1")
+|| signed prefix || merkle root)`, not `build_id` (anyone can write one) and not the bare root
+(it leaves out the tables). It lives in the release page, not the wasm (amending the scope: same
+trust, no rebuild of the wasm for a content-only release, variants pinned without plumbing), in
+`<meta name="euc-content-digests">`. A mismatch stops loading in any build, with no fallback of
+any kind; a page without the meta loads unpinned with one warning, and no switch turns pinning
+off. PKG-24's content-hashed names are the versioned URLs (no `content/<build_id>/` folders);
+`_headers` is unchanged; `If-Range` is rejected. Every later 206 must keep the total length.
+Native installs are not pinned here (the patcher's rollback hole is PKG-33). No settings.
+Follow-ups filed: IO-37, PKG-33, PKG-34.
+
+**Built.**
+- `euc_io`: `PackageDigest` (`to_hex`, `from_hex` refusing any other length, uppercase or other
+  characters, `Display`); `PackageReader::digest` (from the signed prefix taken at open, now for
+  every package with leaves; a package without leaves is refused, "re-cook it") and `check_pin`;
+  `IoError::WrongPackage { package, expected, found, build_id }`; `RangedBytes::with_pin` and
+  `pin`, checked by `PackageReader::from_ranged` after the leaves and before it returns, from the
+  tables held.
+- `euc_client` (`content.rs`, re-exported at the crate root): `CONTENT_DIGESTS_META`,
+  `parse_content_digests`, `content_pin`, `pinned_memory`, and the crate's `check_range_answer`.
+  `web::with_content` takes the pin for the URL `chosen_package` picked and hands it to
+  `RangedBytes::with_pin` on the ranged route and to `pinned_memory` on both whole-fetch routes;
+  a pinned failure, a malformed meta or a meta without the URL ends loading through `fail`, with
+  no other route, URL or variant tried; success logs `euc: content pinned <16 hex> (build ...)`,
+  and a page without the meta logs one warning. `fetch_range` and `WebFetcher` check every 206
+  after the first keeps the length the tables' answer gave.
+- `euc_package` (`web.rs`): `CONTENT_DIGESTS_META`; `pack_web` opens each package it ships,
+  refuses one that does not open, has no leaves ("re-cook it for web-client") or fails
+  `verify_all`, before anything is written; writes the digests meta (one entry a URL, replacing
+  any the site's page had) and records each package's path, digest and build id in
+  `WebRelease::packages`, which `report()` prints.
+- `xtask`: `xtask web` pins the dev page's `content.mpak` and `content-etc2.mpak` when they have
+  leaves, else prints why it does not; the 2D fixture's packages carry leaves. The browser smoke
+  checks the page logs its pin, pins the ranged package it serves, and stops with the
+  `WrongPackage` text on a wrong pin, fetched whole and over HTTP. `check_page` (and the
+  no-browser site check) checks a page's pins when it has the meta: every named package pinned,
+  each pin the file's digest; a page naming packages without the meta gets a warning line.
+- Tests: `euc_io` `a_package_digest_is_64_lowercase_hex_digits`,
+  `every_header_and_table_byte_changes_the_digest`, `a_package_without_leaves_cannot_be_pinned`,
+  `the_pin_check_names_both_digests_and_the_build` (`package.rs`);
+  `the_digest_is_the_same_before_and_after_signing` (`tests/signing.rs`);
+  `a_pinned_page_refuses_an_older_signed_release_on_every_route` (HTTP with zero fetches, memory,
+  the verified mount with the right key; unpinned, the older release mounts),
+  `a_package_without_leaves_cannot_be_pinned_over_http`,
+  `chunks_from_another_build_fail_at_every_read` (`tests/ranged.rs`). `euc_client`
+  `the_pages_digests_read_and_a_malformed_meta_is_refused`,
+  `a_page_that_pins_must_pin_the_package_it_loads`,
+  `a_whole_package_mounts_only_when_it_is_the_pinned_one`,
+  `a_range_answer_must_keep_the_length_and_the_range`. `euc_package`
+  `the_page_pins_each_package_it_ships` (one package; BC plus ETC2; the cook's package and the
+  shipped file give the page's digest; the report), and
+  `a_package_the_release_cannot_pin_is_refused_before_anything_is_written`; the existing
+  `a_web_release_is_the_same_bytes_twice` passes. `xtask`
+  `a_game_pages_package_pins_are_checked`, `the_dev_page_pins_its_packages_when_they_have_leaves`,
+  `a_wrong_pin_must_stop_the_page_and_say_so`.
+- Mutants, each run and failing a test: the pin check dropped from `from_ranged` (the rollback
+  test and the no-leaves test over HTTP); the header left out of the hash (the sweep); the
+  tables, or the tables, leaves and paths, left out (the sweep); `digest` accepting a package
+  without leaves (a package signed before IO-22, whose signed prefix is taken, in
+  `a_package_without_leaves_cannot_be_pinned`). `content_pin` giving `None` with the meta
+  present fails `a_page_that_pins_must_pin_the_package_it_loads` by construction.
+- Smoke: `xtask web --smoke` (Chromium 1243, SwiftShader) passed: the dev page pinned and
+  played on WebGPU and WebGL2, the ranged package pinned three ways, and a wrong pin stopped
+  the page with the `WrongPackage` text fetched whole and over HTTP; the screenshot matched
+  the golden. `xtask web --smoke --package`: the release page pinned and played on WebGPU, and
+  its digest is the dev page's; the run then stops at `check_precompressed` ("content.<hash>.mpak
+  has a precompressed file beside it but came over the wire as 4096 of 4096 bytes": the
+  client's first `Range` request for the header), which fails the same way on main at
+  `ff383f20d`, so the release's GL run and negative cases did not run there. `--smoke
+  --no-browser`, dev and `--package`, passed with the pins checked.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), threat model and Data formats.
 
 ### IO-25 Block leaves in every signed cook, lazy verified file mounts
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | IO-22 | todo |
+| P5 | M | IO-22, IO-23 | review |
 
-**Scope.** Filed by the IO-22 ruling (C13 iii). Every signed package carries the block hash
-table, not only `web-client` cooks, so a desktop or console verified mount checks blocks as it
+**Scope.** Filed by the IO-22 ruling (C13 iii). Every signed package carries the block hash table, not only `web-client` cooks, so a desktop or console verified mount checks blocks as it
 reads them instead of hashing the whole file at mount (`verify_all`); patch deltas and a
 DirectStorage path can use the leaves too. Decide the time-of-check to time-of-use gap of a local
 file read under `FirstRead`, which a local writer could swap after the first read. The milestone is provisional (the
 plan needs one): a person sets it.
 
+**Ruling (Decision Maker for Ollie, 2026-12-18, `reviews/io25-ruling.md`).** Every release cook
+writes leaves; `sign_package` refuses a package without them; verified file and memory mounts
+refuse one without them ("re-cook it"), check the signature and skip `verify_all`, relying on the
+per-read leaf check. The reader keeps the digest of the header and tables it parsed, and the
+signature check uses it, never a re-read (the gap was real: forged tables parsed, genuine ones put
+back before the check, passed). No separate security plan: the ruling and an adversarial review
+of the PR, which lists every path from a mounted package to decoded bytes. P5 confirmed; IO-23
+lands first. Patch deltas and DirectStorage use of the leaves are filed as IO-35 and IO-36.
+
+**Built.**
+- Cook: `release_layout` sets `block_leaves: true` on every target. `PackageWriter`'s default is
+  unchanged (`a_package_without_leaves_keeps_its_bytes` keeps its hash).
+- `sign_package` opens the package with `PackageReader::open_to_sign` and refuses one without
+  leaves. `Vfs::mount_reader_verified` refuses unsigned, then no leaves, then checks the
+  signature; it no longer calls `verify_all`.
+- `PackageReader::signed_prefix`: the blake3 of the header (signed flag set, signature zeroed)
+  and `HEADER_SIZE..data_off`, built at open from the table bytes the reader parsed and the
+  padding between them (read in 1 MiB pieces), for every signed package and for the signer;
+  `signing::message` uses it. The four constructors (file, memory, tables, ranged) take it.
+- Every path from a mounted package to decoded bytes goes through `stored_blocks` or
+  `stored_block` and so `check_block`, which checks the leaf on every read for a package with
+  leaves: `read_level`, `read_range`, `read_range_stored` (the decode stage's stored reads, which
+  `PackageMount` serves) and the ranged reads. A memory source's blocks are borrowed from an
+  immutable buffer; a file's and a ranged source's are copied before the check. Dictionaries are
+  read at open and covered by the signed digest. `verify_all` compares each block with its leaf
+  too.
+- Tests: `a_file_swapped_after_open_is_refused` (fails with the old re-read in `message`),
+  `a_block_changed_after_mount_is_refused_at_every_read`,
+  `a_package_without_leaves_is_not_signed_or_mounted_verified` (file, memory, sign),
+  `tampered_block_refuses_mount` and `a_package_in_memory_mounts_only_when_its_signature_checks`
+  (a changed block now mounts and fails its read, at every read: the mount reads no block),
+  `tampered_compressed_block_refuses_mount` (likewise; a rewritten xxh3 is in the signed block
+  table and fails the signature), `packages_signed_before_io23_keep_their_signatures` (the
+  recorded signatures still verify; signing a package without leaves is refused),
+  `the_web_client_cooks_bc_and_opus_in_range_chunks` (pc-client and pc-server packages carry
+  leaves). Packaging's fixtures write leaves as a release cook does.
+- Measured: a 64 MiB zstd-3 level read again from memory under `FirstRead`, one thread, on a
+  4-core container with a build running: about 640 MB/s with leaves, 975 MB/s without. No
+  budget covers it; the module's sustained need is 50 to 90 MB/s a source.
+- Not done: no console target exists in the cook's presets, so the second target checked is
+  `pc-server`. Mutants of the per-read leaf check and the no-leaves refusals are caught by the
+  IO-22 tests and the new refusal test; the post-sign `verify_all` is in `sign_package`
+  (unchanged) and `verify_install`, and is covered by `a_corrupt_package_is_not_signed`.
+
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Data formats.
+
+### IO-35 Patch deltas use the block leaves
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | IO-25, IO-09 | todo |
+
+**Scope.** Filed by the IO-25 ruling. A patch compares an installed package's blocks with a new
+one's by their leaves, so unchanged blocks are kept without reading or hashing them again, and a
+patched package is checked block by block against its signed leaves.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Data formats.
+
+### IO-36 DirectStorage reads check the block leaves
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | IO-25, IO-08 | todo |
+
+**Scope.** Filed by the IO-25 ruling. When the DirectStorage backend lands (IO-08), a verified
+mount checks each block it decodes against its signed leaf, on bytes copied out of any buffer a
+writer can still change, as the portable path does.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Data formats.
+
+### IO-37 `Content` mounts with a trusted key on every route
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | IO-22, IO-25, IO-24 | todo |
+
+**Scope.** Filed by the IO-24 ruling. The module spec's "Still to do" item: a game ships a public
+key, and `Content` mounts its package verified on every route (a ranged fetch, the whole fetch
+after a 200, the whole fetch of a package without range chunks), with the page's pin checked as
+well; a refusal is a load error, never an unverified mount. It also answers IO-22 ruling C6: can
+an unverified mount at a higher priority (a mod or an overlay) shadow a verified package? This is
+what makes web-play.md's "the package's signature check runs either way" true.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), threat model.
 
 ### IO-19 The io_uring ring keeps count of what a partial submit left
 
@@ -1740,6 +1986,34 @@ protected path and needs its sign-off.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md);
 [materials-shaders.md](../../modules/rendering/materials-shaders.md); IO-27.
+
+### IO-38 IO threads and decode jobs charge `MemTag::Streaming`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | KERN-37 | review |
+
+**Goal.** Filed by the MEM-23 ruling. Streamed payload bytes are charged to `MemTag::Streaming`
+("in flight, and resident under the IO residency budget"), not `Untagged`: `DECODE_REQUEST_JOB`
+(`sched.rs`) and `DECODE_JOB` (`package.rs`) take `MemTag::Streaming`, and each IO thread runs its
+body under `euc_memory::with_tag(MemTag::Streaming, ..)` and calls `flush_thread_counters` before it
+exits, as the kernel's workers do. The stale "euc_memory has no IO tag yet" comments go.
+`COMPRESS_JOB` is unchanged (the PR notes where it runs). No new tag; no change to `euc_memory`.
+**Tests.** A test binary in `euc_io` with `EucAllocator` installed: reading a zstd package whose level
+is past 64 KiB, decoded on a one-worker pool (flushed by a job on that worker) and on the IO threads
+alone, raises `tag_stats(MemTag::Streaming).allocations`, and while the decoded level is held its
+bytes are live under `Streaming` (large blocks carry their tag), not `Untagged`.
+**Spec.** io-streaming.md (Implementation status); memory.md is unchanged.
+
+**Ruling.** `reviews/mem23-ruling.md`, point 8 (Decision Maker, 2026-12-20): filed this WP, with the text above, which binds.
+
+**Built.** `DECODE_REQUEST_JOB` (`euc.io.decode`, `sched.rs`) and `DECODE_JOB` (`euc.io.decode_blocks`, `package.rs`) take `MemTag::Streaming`. `DECODE_JOB` is also what `PackageReader::read_level_on` spawns for a caller that decodes a level on a pool itself, so those per-block jobs charge `Streaming` too. Each IO thread, after its PLAT-20 stack guard (whose allocations stay the thread's default `Untagged`), runs `io_thread` under `euc_memory::with_tag(MemTag::Streaming, ..)` and then calls `euc_memory::flush_thread_counters`. The two "euc_memory has no IO tag yet" comments are gone. `COMPRESS_JOB` keeps `Untagged`: it runs only in `PackageWriter::finish_on` (and the package-file writer that calls it), when a package is written by a cook or a tool, not while streaming; its comment now says so. Not changed: an inline service (`Io::inline`, IO-16, the browser build) has no IO threads and serves and decodes a read on the thread that waits for it, under that thread's tag. No change to `euc_memory`, no new tag, no setting.
+
+Test: `euc_io/tests/streaming_tag.rs`, its own binary with `EucAllocator` installed and one test, `streamed_levels_are_charged_to_streaming`, so nothing else in the process charges `Streaming`. A zstd package holds one 1 MiB level (16 blocks). Read through an `Io` with one IO thread, first decoded on a one-worker pool (`decodes` 1, `io_thread_decodes` 0; the worker flushed by a job on it), then on the IO thread alone (`io_thread_decodes` 1), each read raises `tag_stats(MemTag::Streaming).allocations`; while the level is held, `Streaming`'s live bytes are up by at least ¾ MiB and `Untagged`'s by less than ¼ MiB; freeing it on the untagged test thread gives `Streaming` back at least ¾ MiB (a large block charges its own tag). Last, dropping the `Io` joins its IO thread and `Streaming`'s allocations rise: after its last flush the thread made a small allocation (the read's result list) that only its exit flush counts. Ignored under Miri (libzstd). Checked against the old code: with the decode jobs `Untagged`, or the IO thread untagged, the test fails at the first allocation check; without the exit flush it fails at the last check (3 runs out of 3). 100 runs in a row, and 30 pinned to one CPU, all passed.
+
+MEM-23 re-measured (Linux container, dev profile, 2026-12-20; MEM-23's commands, the exact run in its own target directory): **96.7% after 2,000 ticks, 48.4% of live bytes on the wrong tag** (73.6% and 36.8% before IO-38). It is 23.6% at tick 100, 54.9% at 1,000 and 96.7% at 2,000, still rising (mean of the growing series 57.0%); the all-tag totals of the two runs differ by at most 7 KB in 19 MB. At tick 2,000 the normal build has `World` −7.1 MB, `Streaming` +9.4 MB and `Untagged` −2.2 MB. The `World` part is the drift MEM-23 measured, the same 7.1 MB, now against `Streaming` instead of `Untagged`, as the ruling expected (named, not reduced). The other 2.2 MB is a second handoff that was hidden while both its sides were `Untagged`: blocks made under `Streaming` and freed or resized under `Untagged`. It builds up in the first ~100 ticks in doubling steps (about 35, 35, 70, 139 and 278 KB at ticks 4, 5, 6, 8 and 12, measured with a sample every tick), then stays nearly flat (−2.22 MB at tick 100, −2.25 MB at 2,000). It comes from the decode jobs' tag, not the IO threads': with only the IO threads left untagged it is still −2.2 MB (94.7% at worst). Which untagged code frees or grows those blocks is not identified; the doubling looks like a growing buffer. So the figure rises rather than staying the same, and since it is the same mechanism (producer and consumer tags that differ) it changes nothing for MEM-24. In the test's module docs, "decode jobs are `Untagged` until IO-38" and the control (`EUC_MEM23_TICK_TAG=Untagged`) now say that the decode jobs and IO threads charge `Streaming` and that the control is `EUC_MEM23_TICK_TAG=Streaming`; the IO threads flush only when they exit, after the last sample, so `LAG_BYTES` stands (they now count only `Streaming`). That control is no longer near 0: 23.7% at worst, flat from tick 100 (23.2% at 2,000), all of it the 2.2 MB between `Untagged` and `Streaming`, so it still shows that the `World` drift is zero when the tick and the decode share a tag, but not that the whole error is. The memory spec's MEM-23 paragraph said today's engine "decodes under `Untagged`"; that one sentence now says it decodes under `Streaming` since IO-38 and points here (the WP says memory.md is unchanged; this is a status sentence, not a design change), and MEM-23's Built gets one sentence that points here.
+
+Checks (from `engine/`): `cargo test -p euc_io`, `-p euc_memory` and `-p euc_world`; `cargo clippy -p euc_io -p euc_world --all-targets -- -D warnings`; `cargo fmt --all --check`; `xtask check-plan`, `check-settings`, `check-deps`, `check-server`, `check-code-pins`. Not run: the full `xtask ci`, Miri, Windows and macOS.
 
 ## Module rules for implementers
 

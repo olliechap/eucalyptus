@@ -8,6 +8,8 @@
     prefixes: ["ui."],
     settings: [
         (
+            // The operating system's language is not read yet: empty selects the fallback
+            // (source) table until UI-36 adds `euc_platform::preferred_locales()`.
             key: "ui.locale",
             name: "Language",
             help: "Language for all text. Empty follows the operating system's language. Switching takes effect without a restart.",
@@ -87,6 +89,22 @@
             phase: 5,
             live: true,
             spec: "What to build",
+        ),
+        (
+            // Read by `euc_client`'s `Client::open_window` (UI-12): the screen-reader bridge is made
+            // before the window first shows, so a change waits for the next start.
+            key: "ui.screen_reader",
+            name: "Screen reader support",
+            help: "Lets screen readers such as NVDA and VoiceOver read and use menus. Takes effect at the next start.",
+            section: "Accessibility",
+            kind: Toggle,
+            default: true,
+            scope: Game,
+            player: Machine,
+            restart: true,
+            phase: 5,
+            live: true,
+            spec: "Accessibility",
         ),
         (
             key: "ui.narration",
@@ -275,6 +293,8 @@
             spec: "Data formats and schemas",
         ),
         (
+            // Read by `UiSettings` since UI-11. `rtl` reads as `off` until UI-32 adds
+            // `PseudoLoc::Rtl`.
             key: "ui.pseudo_loc",
             name: "Pseudo-localisation",
             help: "Replaces text with a test locale to catch layout and missing-string problems. Expanded makes text 40% longer with accents.",
@@ -287,6 +307,7 @@
             default: "off",
             scope: Session,
             phase: 2,
+            live: true,
             spec: "Localisation pipeline",
         ),
         (

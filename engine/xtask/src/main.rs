@@ -20,6 +20,7 @@ mod gpu;
 mod graphs;
 mod hot;
 mod layers;
+mod loc_check;
 mod lockfile;
 mod manifest;
 mod mutants;
@@ -27,6 +28,7 @@ mod no_default;
 mod plan;
 mod proto;
 mod provenance;
+mod release;
 mod reserve_guard;
 mod scratch_guard;
 mod server;
@@ -75,6 +77,7 @@ fn main() {
         Some("rustdoc") => rustdoc_cmd(args.collect()),
         Some("fuzz-clippy") => fuzz_clippy_cmd(args.collect()),
         Some("loc-keys") => loc_keys(args.collect()),
+        Some("loc-check") => loc_check(args.collect()),
         Some("check-hot-reload") => check_hot_reload(args.collect()),
         Some("codegen") => codegen(false),
         Some("hot-build") => hot_build(args.collect()),
@@ -83,6 +86,7 @@ fn main() {
         Some("package") => package(args.collect()),
         Some("proto") => proto(args.collect()),
         Some("provenance") => verify_provenance(args.collect()),
+        Some("release-matrix") => release_matrix(args.collect()),
         Some("repro") => verify(&["repro"], args.collect()),
         Some("budgets-sync") => verify(&["budgets-sync"], args.collect()),
         Some("instr") => verify(&["instr"], args.collect()),
@@ -97,7 +101,7 @@ fn main() {
         Some("web-soak-child") => web_soak_child_cmd(args.collect()),
         Some("web-budget") => web_budget_cmd(args.collect()),
         _ => {
-            eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
+            eprintln!("Usage: cargo run -p xtask -- build (--profile <name> | --row <name>) [-p <crate>]... [--dry-run] [--time]");
             eprintln!("       {}", cache::USAGE);
             eprintln!("       cargo run -p xtask -- check-deps");
             eprintln!("       cargo run -p xtask -- debug-test");
@@ -134,6 +138,7 @@ fn main() {
             eprintln!(
                 "       cargo run -p xtask -- loc-keys [--list] [--rust <dir>]... [--strings <dir>]..."
             );
+            eprintln!("       {}", loc_check::USAGE);
             eprintln!("       cargo run -p xtask -- check-hot-reload [-p <crate>]...");
             eprintln!("       cargo run -p xtask -- codegen");
             eprintln!(
@@ -146,6 +151,7 @@ fn main() {
             eprintln!("       cargo run -p xtask -- proto [--check]");
             eprintln!("       cargo run -p xtask -- provenance verify <range>");
             eprintln!("       cargo run -p xtask -- package --game <crate> --out <dir> --key <file> [options]");
+            eprintln!("       {}", release::USAGE);
             eprintln!("       cargo run -p xtask -- repro <finding id>");
             eprintln!("       cargo run -p xtask -- budgets-sync [--check | --write]");
             eprintln!(
@@ -166,11 +172,20 @@ fn main() {
     }
 }
 
-/// Builds one profile from `ci/profiles.ron` after its shipping checks (BUILD-07).
+/// Builds one profile from `ci/profiles.ron`, or one row of `ci/release-matrix.ron`, after its
+/// shipping checks (BUILD-07, BUILD-13).
 fn build(args: Vec<String>) {
     let result =
         build::BuildArgs::parse(args).and_then(|args| build::build(&workspace_root(), &args));
     if let Err(err) = result {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
+}
+
+/// Prints the release matrix after its checks (BUILD-13).
+fn release_matrix(args: Vec<String>) {
+    if let Err(err) = release::run(&workspace_root(), args) {
         eprintln!("{err}");
         std::process::exit(1);
     }
@@ -275,6 +290,8 @@ fn check_deps() {
         ),
         // Two localisation ids with one key, or a bad id, fails the build (REFL-06).
         ("loc key check", loc_key_scan(&root, &[], &[]).map(|_| ())),
+        // The string tables' lint over the engine's fixture tables (UI-11).
+        ("loc check", loc_check::check_fixtures(&root)),
     ];
     let mut failed = false;
     for (name, result) in checks {
@@ -355,6 +372,27 @@ fn loc_keys(args: Vec<String>) {
         Err(err) => {
             eprintln!("{err}");
             std::process::exit(1);
+        }
+    }
+}
+
+/// `xtask loc-check` (UI-11): lints a game's string tables and exits 1 on any error.
+fn loc_check(args: Vec<String>) {
+    let result = loc_check::Args::parse(args).and_then(|args| loc_check::run(&args));
+    match result {
+        Ok(report) => {
+            for issue in &report.issues {
+                println!("{issue}");
+            }
+            if report.errors() > 0 {
+                eprintln!("loc check failed: {}", loc_check::summary(&report));
+                std::process::exit(1);
+            }
+            println!("loc check ok: {}", loc_check::summary(&report));
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(2);
         }
     }
 }
@@ -1905,6 +1943,9 @@ fn web(args: Vec<String>) {
         match web_static::check_page(page) {
             Ok(check) => {
                 println!("{}", check.line(page));
+                for warning in &check.warnings {
+                    println!("  warning: {warning}");
+                }
                 let built_module = fs_canon(&built.dir.join("game.js"));
                 if fs_canon(&check.module) != built_module {
                     println!(
@@ -1925,7 +1966,12 @@ fn web(args: Vec<String>) {
     }
     if args.smoke.is_some() && args.no_browser {
         match web_static::check_site(&site) {
-            Ok(check) => println!("{}", check.line()),
+            Ok(check) => {
+                println!("{}", check.line());
+                for warning in &check.warnings {
+                    println!("  warning: {warning}");
+                }
+            }
             Err(err) => {
                 eprintln!(
                     "web smoke (no browser): {} does not hold together:\n{err}",

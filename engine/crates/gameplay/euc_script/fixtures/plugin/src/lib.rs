@@ -12,8 +12,8 @@
 //! `register`, and keeps it for as long as the plugin lives. `pin` also holds a value of its own
 //! type as an engine trait object, pinned through the trait's provided method, and one pinned
 //! by its type (SCRIPT-32), so the host can check that both pins lie inside this library's
-//! image. It links no replication: that would link Tracy's C++ runtime, whose static TLS keeps
-//! a library mapped after `dlclose`.
+//! image. It links `euc_diagnostics`, as a game does, with Tracy's C++ client off: a host built
+//! with diagnostics' `tracy` feature makes `dlclose` a no-op on Linux and unmaps no library.
 //!
 //! Every build also keeps a reflected `Lap` (SCRIPT-16), whose layout changes in `2`: `count` is
 //! renamed `laps`, `best` is added with a default and `label` is removed on purpose, so a swap
@@ -21,6 +21,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use euc_diagnostics as _;
 use euc_ecs::{Component, World};
 use euc_kernel::code_pin::CodePin;
 use euc_script::{export_plugin, GamePlugin};

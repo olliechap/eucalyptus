@@ -68,6 +68,7 @@ deny = [
     { crate = "rustls-platform-verifier", wrappers = ["euc_tls"], reason = "TELE-03: certificate checks only in euc_tls" },
     { crate = "rcgen", wrappers = ["euc_tls"], reason = "TELE-03: self-signed certificates only in euc_tls" },
     { crate = "tokio-rustls", wrappers = ["euc_tls"], reason = "ONLN-18: async TLS only through euc_tls's tokio feature" },
+    { crate = "ml-kem", wrappers = ["euc_tls"], reason = "TRAN-48: ML-KEM only inside euc_tls's X25519MLKEM768 (reviews/tran48-ruling.md)" },
     { crate = "aws-lc-rs", reason = "TELE-03: the ring provider is chosen; switching is a reviewed change" },
     { crate = "aws-lc-sys", reason = "TELE-03: the ring provider is chosen; switching is a reviewed change" },
     { crate = "prost", wrappers = ["euc_online", "euc_online_svc", "tonic-prost", "prost-build", "prost-reflect", "prost-types", "protox"], reason = "ONLN-01: protobuf wire types live in euc_online; the generators are xtask-only" },
@@ -77,8 +78,19 @@ deny = [
     { crate = "quinn-proto", wrappers = ["quinn"], reason = "TRAN-35; TRAN-05 adds euc_transport_quic" },
     { crate = "quinn-udp", wrappers = ["quinn"], reason = "TRAN-35" },
     { crate = "rustls-native-certs", wrappers = ["rustls-platform-verifier", "wtransport"], reason = "TRAN-35: the OS trust store only through euc_tls's verifier; wtransport's client path is unused" },
+    { crate = "arboard", wrappers = ["euc_platform"], reason = "PLAT-07: the desktop clipboard, only through euc_platform's window feature (reviews/plat07-ruling.md)" },
+    { crate = "icu_plurals", wrappers = ["euc_ui_core"], reason = "UI-11: CLDR data only through euc_ui_core (reviews/ui11-ruling.md)" },
+    { crate = "icu_decimal", wrappers = ["euc_ui_core"], reason = "UI-11: CLDR data only through euc_ui_core (reviews/ui11-ruling.md)" },
+    { crate = "icu_locale", wrappers = ["euc_ui_core"], reason = "UI-11: CLDR data only through euc_ui_core (reviews/ui11-ruling.md)" },
     { crate = "sdl3-sys", wrappers = ["euc_platform"], reason = "PLAT-10: desktop gamepads only, inside euc_platform (delegated review 2026-11-01)" },
     { crate = "sdl3-src", wrappers = ["sdl3-sys"], reason = "PLAT-10: SDL is built from source by sdl3-sys" },
+    { crate = "accesskit", wrappers = ["euc_platform", "accesskit_winit", "accesskit_consumer", "accesskit_windows", "accesskit_macos", "accesskit_ios"], reason = "UI-12: the screen-reader tree only through euc_platform's accessibility feature (reviews/ui12-ruling.md)" },
+    { crate = "accesskit_winit", wrappers = ["euc_platform"], reason = "UI-12: screen readers only through euc_platform's accessibility feature" },
+    { crate = "accesskit_consumer", wrappers = ["euc_platform", "accesskit_windows", "accesskit_macos", "accesskit_ios"], reason = "UI-12: AccessKit's tree checker, under its adapters and euc_platform's tests" },
+    { crate = "accesskit_windows", wrappers = ["accesskit_winit"], reason = "UI-12" },
+    { crate = "accesskit_macos", wrappers = ["accesskit_winit"], reason = "UI-12" },
+    { crate = "accesskit_ios", wrappers = ["accesskit_winit"], reason = "UI-12: in the lock for iOS only; the engine does not ship iOS" },
+    { crate = "accesskit_unix", reason = "UI-12: needs an async runtime; Linux waits on UI-28" },
 ]
 
 # zstd (IO-05 decision): libzstd is built from zstd-sys's vendored sources with prebuilt bindings,
@@ -108,6 +120,11 @@ deny = ["parallel", "simd8"]
 crate = "sdl3-sys"
 deny = ["use-pkg-config", "use-vcpkg", "sdl-video", "sdl-audio", "sdl-gpu", "sdl-render", "sdl-camera", "sdl-dialog", "sdl-tray"]
 
+# arboard (PLAT-07 ruling): the clipboard is text only, and Wayland goes through XWayland.
+[[bans.features]]
+crate = "arboard"
+deny = ["image-data", "wayland-data-control"]
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
@@ -117,6 +134,14 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 [[bans.features]]
 crate = "rustls"
 deny = ["aws_lc_rs", "aws-lc-rs", "fips", "prefer-post-quantum"]
+
+# Post-quantum key exchange (TRAN-48; reviews/tran48-ruling.md): ml-kem with `zeroize` and `hazmat`
+# only: no `alloc` cache, no `getrandom` (randomness comes from ring), no `pkcs8` or `pem`.
+# `prefer-post-quantum` stays denied above: it is obsolete and pulls aws-lc-rs.
+[[bans.features]]
+crate = "ml-kem"
+allow = ["zeroize", "hazmat"]
+exact = true
 
 # WebTransport (TRAN-35; reviews/tran35-crate-ruling.md, C5): wtransport with ring and its quinn
 # front end only, never its self-signed identity or aws-lc-rs; quinn and quinn-proto with no

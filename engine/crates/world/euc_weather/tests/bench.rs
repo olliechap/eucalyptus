@@ -13,10 +13,12 @@ use std::time::Instant;
 use euc_math::{DVec3, Rng, StreamId, Vec3, WorldPos};
 use euc_verify_harness::bench;
 use euc_weather::{
-    celestial, CelestialSettings, ClimateProfile, FrontKind, SeasonCalendar, SurfaceWetness,
-    WeatherFront, WeatherGrid, WeatherGridDesc, WetnessDrivers, WetnessModel, WindField, WindQuery,
-    WindSample, DEFAULT_CELL_M, MAX_FRONTS,
+    celestial, CelestialSettings, ClimateProfile, FrontKind, RegionId, SeasonCalendar, ShelterMap,
+    ShelterMask, SurfaceWetness, WeatherFront, WeatherGrid, WeatherGridDesc, WetnessClipmap,
+    WetnessDrivers, WetnessModel, WindField, WindQuery, WindSample, CLIPMAP_LEVELS, CLIPMAP_SIDE,
+    DEFAULT_CELL_M, MAX_FRONTS,
 };
+use euc_world::{CellId, GridDesc};
 
 /// The fixed tick the benches step at, in seconds.
 const TICK_S: f64 = 1.0 / 60.0;
@@ -115,6 +117,64 @@ fn wetness() -> (SurfaceWetness, WeatherGrid) {
     (surface, grid)
 }
 
+/// Regions whose exposure classes one tick steps at `env.wetness_hz`'s default (2 Hz) and
+/// 60 ticks a second: 256 × 2 / 60, rounded up.
+const CLASS_SLICE: u32 = 9;
+/// Clipmap rows one tick refreshes at 2 Hz and 60 ticks a second: 768 × 2 / 60, rounded up.
+const CLIPMAP_ROWS: u32 = 26;
+
+/// The P5 wetness tick's state: [`wetness`] with every region's exposure classes integrated
+/// to the surface's time, shelter masks resident over the clipmap's finest level and more
+/// (6 × 6 leaf cells of 128 m with roofs, half shelter and open ground), and a clipmap
+/// centred on the origin and filled.
+fn sheltered_wetness() -> (SurfaceWetness, WeatherGrid, ShelterMap, WetnessClipmap) {
+    let (mut grid, mut clock, calendar) = grid_with_fronts();
+    let mut surface = SurfaceWetness::new(WetnessModel::default());
+    surface.update(&grid, WetnessDrivers::default());
+    // A minute of weather, then every region's classes brought to it.
+    clock.set_seconds(clock.seconds() + 60.0);
+    grid.update(&clock, &calendar);
+    surface.update(&grid, WetnessDrivers::default());
+    surface.update_classes(&grid, WetnessDrivers::default(), grid.region_count());
+    clock.set_seconds(clock.seconds() + 1.0);
+    grid.update(&clock, &calendar);
+    let world = GridDesc::default();
+    let mut shelter = ShelterMap::new(world);
+    for dz in 0..6 {
+        for dx in 0..6 {
+            let cell = CellId::new(0, 509 + dx, 509 + dz, 0).unwrap();
+            let mut mask = ShelterMask::open(cell, 1.0, 128);
+            for (i, (e, c)) in mask
+                .exposure
+                .iter_mut()
+                .zip(mask.puddle_capacity.iter_mut())
+                .enumerate()
+            {
+                let (x, z) = (i % 128, i / 128);
+                *e = [0, 128, 255][(x / 16 + z / 16 + (dx + dz) as usize) % 3];
+                *c = if (x / 8) % 2 == 0 { 255 } else { 96 };
+            }
+            shelter.insert(mask).unwrap();
+        }
+    }
+    let mut clipmap = WetnessClipmap::new();
+    clipmap.refresh(&surface, Some(&shelter), 0);
+    (surface, grid, shelter, clipmap)
+}
+
+/// One P5 wetness tick: the coarse step, one slice of exposure classes and a budget of
+/// clipmap rows, as the plugin runs them.
+fn wetness_tick(
+    surface: &mut SurfaceWetness,
+    grid: &WeatherGrid,
+    shelter: &ShelterMap,
+    clipmap: &mut WetnessClipmap,
+) -> u32 {
+    surface.update(grid, WetnessDrivers::default());
+    surface.update_classes(grid, WetnessDrivers::default(), CLASS_SLICE);
+    clipmap.refresh(surface, Some(shelter), CLIPMAP_ROWS)
+}
+
 #[test]
 fn the_bench_fixtures_do_their_work() {
     // Regions: every one decides by `every_region_due`.
@@ -145,6 +205,37 @@ fn the_bench_fixtures_do_their_work() {
     let from = surface.at_s();
     surface.update(&grid, WetnessDrivers::default());
     assert_eq!(surface.at_s(), from + 1.0);
+    // The P5 tick: the coarse step, a slice of classes that integrates, the row budget, with
+    // the masks under the clipmap's finest level.
+    let (mut surface, grid, shelter, mut clipmap) = sheltered_wetness();
+    assert_eq!(grid.region_count(), 256);
+    assert_eq!(
+        CLASS_SLICE,
+        (256.0f64 * 2.0 / 60.0).ceil() as u32,
+        "the slice at 2 Hz"
+    );
+    assert_eq!(
+        CLIPMAP_ROWS,
+        (f64::from(CLIPMAP_SIDE * CLIPMAP_LEVELS as u32) * 2.0 / 60.0).ceil() as u32
+    );
+    assert_eq!(shelter.len(), 36);
+    let classes = |s: &SurfaceWetness| {
+        (0..CLASS_SLICE)
+            .map(|i| s.region_classes(RegionId(i)).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = classes(&surface);
+    let from = surface.at_s();
+    assert_eq!(
+        wetness_tick(&mut surface, &grid, &shelter, &mut clipmap),
+        CLIPMAP_ROWS
+    );
+    assert_eq!(surface.at_s(), from + 1.0);
+    assert_ne!(classes(&surface), before);
+    let (x, z) = (0.5, 0.5);
+    assert!(shelter
+        .exposure_at(WorldPos(DVec3::new(x, 0.0, z)))
+        .is_some());
 }
 
 #[test]
@@ -296,14 +387,17 @@ fn bench_wind_batch() {
 fn bench_wetness() {
     // Alone in this process for the whole bench (VER-26).
     let _alone = euc_verify_harness::bench::exclusive();
-    // The tick in which the coarse surface integrates (once a game second): every region one
-    // step. The budget names the P5 clipmap, which is not built; this times today's work.
-    let (surface, grid) = wetness();
+    // The P5 tick the budget row names (WTHR-09): the coarse surface integrating (once a
+    // game second, every one of the 256 regions one step), one slice of exposure classes
+    // (9 regions, four classes each) and 26 clipmap rows, with shelter masks resident. Each
+    // sample is one such tick on fresh copies.
+    println!("bench_wetness: {}", bench::host_header());
+    let (surface, grid, shelter, clipmap) = sheltered_wetness();
     let sample = || {
-        let mut copy = surface.clone();
+        let (mut surface, mut clipmap) = (surface.clone(), clipmap.clone());
         let started = Instant::now();
-        copy.update(&grid, WetnessDrivers::default());
-        std::hint::black_box(copy.at_s());
+        let rows = wetness_tick(&mut surface, &grid, &shelter, &mut clipmap);
+        std::hint::black_box((rows, surface.at_s()));
         started.elapsed().as_secs_f64()
     };
     std::hint::black_box(sample());
@@ -311,4 +405,19 @@ fn bench_wetness() {
         .map(|_| sample() * 1.0e3)
         .collect();
     bench::record("euc_weather::bench_wetness", "ms", &samples);
+    // Printed, not recorded: a recentre of every level by more than 1/8 of it, and a
+    // teleport that refills all three levels.
+    let timed = |centre: WorldPos| {
+        let mut copy = clipmap.clone();
+        copy.set_centre(centre);
+        let started = Instant::now();
+        let rows = copy.refresh(&surface, Some(&shelter), 0);
+        (started.elapsed().as_secs_f64() * 1.0e3, rows)
+    };
+    let (recentre_ms, recentre_rows) = timed(at(600.0, 600.0));
+    let (teleport_ms, teleport_rows) = timed(at(20_000.0, -9_000.0));
+    println!(
+        "bench_wetness: recentre {recentre_ms:.3} ms ({recentre_rows} rows and columns), \
+         teleport {teleport_ms:.3} ms ({teleport_rows} rows)"
+    );
 }

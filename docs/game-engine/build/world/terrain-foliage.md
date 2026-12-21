@@ -3097,16 +3097,48 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch43-ruling-a.md` A2, #668 (`cfe4817b`) retro read on main; the tool's JSON input checked (security, delegated); its description and schema decided; record `reviews/done-sweep/TERR-27.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
-### TERR-13 v2: mesh shaders, virtual foliage, deformation
+### TERR-13 v2: mesh-shader terrain path
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | XL | TERR-12 | todo |
+| P5 | L | TERR-04, RHI-16 | todo |
 
-**Scope.** Mesh-shader terrain path, GPU-ranked VT requests, cluster-based foliage, snow and mud
-deformation with persistent tyre tracks.
+**Scope.** Split from the v2 outline (`reviews/p5-xl-rendering-ruling.md`). CDLOD leaves drawn
+by a task and mesh shader pair where `DeviceCaps` reports mesh shaders. The indirect draw stays
+as the fallback and on WebGPU. Output matches the indirect path within the crack-free goldens
+(TERR-15). Expand only when `terrain.draw` misses its row on reference hardware or GEOM-11 has
+made the mesh-shader path a shared one. A test runs on lavapipe only if wgpu's mesh shaders run
+correctly there. GPU-ranked VT requests are the renderer's, not this WP's.
 
-**Spec.** Evolution path v2.
+**Spec.** Evolution path v2; Heightfield and LOD.
+
+### TERR-40 v2: persistent foliage as geometry clusters
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | TERR-18, GEOM-09 | todo |
+
+**Scope.** Split from TERR-13. Trees and bushes drawn through geometry's cluster DAG,
+traversal and masked clusters (alpha-free cluster geometry where the type has it), in place of
+instanced meshes and impostors. Gate: `forest_dense` within its row, and the same instances drawn.
+Expand when GEOM-09 is done.
+
+**Spec.** Evolution path v2; Foliage and scatter.
+
+### TERR-41 v2: snow and mud deformation
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | TERR-38, TERR-10, WTHR-07 | todo |
+
+**Scope.** Split from TERR-13. Wheels and feet press tracks into snow and mud, as deep as
+`SurfaceWetness` allows. The tracks fill back in over time, and persist through TERR-38's cell
+marks. The expansion must first bring two things for a ruling:
+- how deformation squares with invariant 1 (the CPU `sample`, the collider and LOD 0 agree
+  within 1 cm) and with tyres and footsteps;
+- whether persistence changes a payload format (Human review required).
+
+**Spec.** Evolution path v2; Terrain virtual texture (persistent marks).
 
 ### TERR-14 v3: voxel patches and micro-displacement
 
@@ -4512,6 +4544,21 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-e-ruling.md` row 5: MARK WITH CARRY (VER-20: the stroke and paint benches on reference hardware); built in #994 (`a9407c3c9`); retro read in the ruling; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
+
+### TERR-39 Cook the shelter mask
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | WTHR-09 | todo |
+
+**Scope.** Filed by `reviews/wthr09-ruling.md`. Cook `SHLT` per leaf cell in `euc_terrain_cook`
+from terrain, canopy and static meshes, with puddle capacity from curvature and camber. The
+blob layout is time and weather's (`euc_weather::ShelterMask`, `SHLT` v1; the time-weather
+spec's "Data formats and schemas" bullet), streamed as the `"shelter"` cell payload. Until then
+P5 roofs stay wet.
+
+**Spec.** [time-weather.md](../../modules/world/time-weather.md) (Interface requests, to
+terrain-foliage: cook `ShelterMask`); this module's cook.
 
 ## Module rules for implementers
 

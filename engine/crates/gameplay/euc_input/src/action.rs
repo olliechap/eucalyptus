@@ -43,6 +43,10 @@ pub struct InputAction {
     pub required: bool,
     /// How long a press stays in the input buffer. 0 uses `input.buffer_secs_default`.
     pub buffer_secs: f32,
+    /// The player may hold this button action another way: toggle it or press it repeatedly
+    /// (INPUT-11, [`crate::HoldAssist`]). False by default; only a `Button` action takes an
+    /// assist.
+    pub holdable: bool,
 }
 
 impl InputAction {
@@ -54,6 +58,7 @@ impl InputAction {
             net: true,
             required: false,
             buffer_secs: 0.0,
+            holdable: false,
         }
     }
 
@@ -81,6 +86,13 @@ impl InputAction {
     /// Marks the action as UI-only: it never goes into a network frame.
     pub const fn local(mut self) -> Self {
         self.net = false;
+        self
+    }
+
+    /// Lets the player toggle this button action or hold it with repeated presses (INPUT-11).
+    /// Leave it off where holding is the game's feel (a variable-height jump, fire, a dodge).
+    pub const fn holdable(mut self) -> Self {
+        self.holdable = true;
         self
     }
 

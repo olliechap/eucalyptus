@@ -20,9 +20,28 @@ pub enum TlsError {
     Io(#[from] std::io::Error),
 }
 
-/// The provider every config uses: ring, never aws-lc-rs.
+/// The provider every config uses: ring, never aws-lc-rs, with the hybrid post-quantum
+/// X25519MLKEM768 first (TRAN-48; reviews/tran48-ruling.md).
+///
+/// rustls 0.23.48 deprecates ring's provider because ring has no post-quantum key exchange; that
+/// now comes from `kx.rs`, on top of ring's X25519. This is the only place the provider is built,
+/// so the allowance is held to this call, and it ends with rustls 0.24's `rustls-ring` (TRAN-49).
+///
+/// The groups are X25519MLKEM768, X25519, P-384, P-256. The hybrid goes first so rustls's
+/// default key-share selector sends the hybrid share and an X25519 share taken from it (one
+/// X25519 key, no extra round trip to an X25519-only server); X25519 moves ahead of P-384 for
+/// that. A server picks by its own rank, which puts the hybrid first. Every config, client and
+/// server, TLS over TCP, tokio and QUIC, is built from this, so none can opt out.
 pub(crate) fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    #[allow(deprecated)]
+    let mut ring = rustls::crypto::ring::default_provider();
+    ring.kx_groups = vec![
+        crate::kx::X25519MLKEM768,
+        rustls::crypto::ring::kx_group::X25519,
+        rustls::crypto::ring::kx_group::SECP384R1,
+        rustls::crypto::ring::kx_group::SECP256R1,
+    ];
+    Arc::new(ring)
 }
 
 pub(crate) fn config_error(err: impl std::fmt::Display) -> TlsError {
@@ -577,5 +596,503 @@ mod tests {
         );
         let (_, wiped) = key_wipe_hook::take();
         assert!(!wiped.is_empty() && wiped.iter().all(|(_, _, zero)| *zero));
+    }
+}
+
+/// TRAN-48: handshakes with the hybrid X25519MLKEM768 against peers offering other groups and
+/// versions, in memory (no sockets), as `quic.rs`'s tests drive rustls.
+#[cfg(all(test, feature = "client", feature = "server"))]
+mod kx_handshakes {
+    use super::*;
+    use rustls::crypto::SupportedKxGroup;
+    use rustls::pki_types::pem::PemObject;
+    use rustls::{HandshakeKind, NamedGroup, SupportedProtocolVersion};
+
+    use crate::kx::X25519MLKEM768;
+    use rustls::crypto::ring::kx_group::{SECP256R1, SECP384R1, X25519};
+
+    const TLS13: &[&SupportedProtocolVersion] = &[&rustls::version::TLS13];
+    const TLS12: &[&SupportedProtocolVersion] = &[&rustls::version::TLS12];
+    const BOTH: &[&SupportedProtocolVersion] = &[&rustls::version::TLS13, &rustls::version::TLS12];
+
+    /// Our provider with other groups: the peer a test needs.
+    fn with_groups(groups: &[&'static dyn SupportedKxGroup]) -> Arc<CryptoProvider> {
+        let mut peer = (*provider()).clone();
+        peer.kx_groups = groups.to_vec();
+        Arc::new(peer)
+    }
+
+    struct Pki {
+        cert: SelfSigned,
+    }
+
+    impl Pki {
+        fn new() -> Self {
+            Self {
+                cert: self_signed(&["localhost"]).unwrap(),
+            }
+        }
+
+        fn our_client(&self) -> Arc<rustls::ClientConfig> {
+            TlsClient::new(&TlsRoots::Pem(self.cert.cert_pem.clone().into_bytes()))
+                .unwrap()
+                .config
+        }
+
+        fn our_server(&self) -> Arc<rustls::ServerConfig> {
+            TlsServer::from_pem(self.cert.cert_pem.as_bytes(), self.cert.key_pem.as_bytes())
+                .unwrap()
+                .config
+        }
+
+        fn chain(&self) -> Vec<rustls::pki_types::CertificateDer<'static>> {
+            rustls::pki_types::CertificateDer::pem_slice_iter(self.cert.cert_pem.as_bytes())
+                .collect::<Result<_, _>>()
+                .unwrap()
+        }
+
+        fn peer_client_config(
+            &self,
+            groups: &[&'static dyn SupportedKxGroup],
+            versions: &[&'static SupportedProtocolVersion],
+        ) -> rustls::ClientConfig {
+            let mut roots = rustls::RootCertStore::empty();
+            for cert in self.chain() {
+                roots.add(cert).unwrap();
+            }
+            rustls::ClientConfig::builder_with_provider(with_groups(groups))
+                .with_protocol_versions(versions)
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth()
+        }
+
+        fn peer_client(
+            &self,
+            groups: &[&'static dyn SupportedKxGroup],
+            versions: &[&'static SupportedProtocolVersion],
+        ) -> Arc<rustls::ClientConfig> {
+            Arc::new(self.peer_client_config(groups, versions))
+        }
+
+        fn peer_server_config(
+            &self,
+            groups: &[&'static dyn SupportedKxGroup],
+            versions: &[&'static SupportedProtocolVersion],
+        ) -> rustls::ServerConfig {
+            let key =
+                rustls::pki_types::PrivateKeyDer::from_pem_slice(self.cert.key_pem.as_bytes())
+                    .unwrap();
+            rustls::ServerConfig::builder_with_provider(with_groups(groups))
+                .with_protocol_versions(versions)
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(self.chain(), key)
+                .unwrap()
+        }
+
+        fn peer_server(
+            &self,
+            groups: &[&'static dyn SupportedKxGroup],
+            versions: &[&'static SupportedProtocolVersion],
+        ) -> Arc<rustls::ServerConfig> {
+            Arc::new(self.peer_server_config(groups, versions))
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Outcome {
+        group: NamedGroup,
+        server_group: NamedGroup,
+        kind: HandshakeKind,
+        version: rustls::ProtocolVersion,
+    }
+
+    /// Runs a TLS handshake between two configs in memory.
+    fn handshake(
+        client: Arc<rustls::ClientConfig>,
+        server: Arc<rustls::ServerConfig>,
+    ) -> Result<Outcome, rustls::Error> {
+        let mut c = rustls::ClientConnection::new(
+            client,
+            rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+        )?;
+        let mut s = rustls::ServerConnection::new(server)?;
+        for _ in 0..16 {
+            let mut buf = Vec::new();
+            c.write_tls(&mut buf).unwrap();
+            if !buf.is_empty() {
+                s.read_tls(&mut &buf[..]).unwrap();
+                s.process_new_packets()?;
+            }
+            let mut buf = Vec::new();
+            s.write_tls(&mut buf).unwrap();
+            if !buf.is_empty() {
+                c.read_tls(&mut &buf[..]).unwrap();
+                c.process_new_packets()?;
+            }
+            if !c.is_handshaking() && !s.is_handshaking() {
+                return Ok(Outcome {
+                    group: c.negotiated_key_exchange_group().unwrap().name(),
+                    server_group: s.negotiated_key_exchange_group().unwrap().name(),
+                    kind: c.handshake_kind().unwrap(),
+                    version: c.protocol_version().unwrap(),
+                });
+            }
+        }
+        panic!("the handshake did not finish");
+    }
+
+    fn assert_outcome(outcome: Outcome, group: NamedGroup, kind: HandshakeKind) {
+        assert_eq!(outcome.group, group, "{outcome:?}");
+        assert_eq!(outcome.server_group, group, "{outcome:?}");
+        assert_eq!(outcome.kind, kind, "{outcome:?}");
+        assert_eq!(
+            outcome.version,
+            rustls::ProtocolVersion::TLSv1_3,
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn the_provider_offers_the_hybrid_first_then_x25519() {
+        let names: Vec<_> = provider().kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(
+            names,
+            [
+                NamedGroup::X25519MLKEM768,
+                NamedGroup::X25519,
+                NamedGroup::secp384r1,
+                NamedGroup::secp256r1
+            ]
+        );
+    }
+
+    #[test]
+    fn both_sides_ours_agree_on_the_hybrid_with_no_retry() {
+        let pki = Pki::new();
+        let outcome = handshake(pki.our_client(), pki.our_server()).unwrap();
+        assert_outcome(outcome, NamedGroup::X25519MLKEM768, HandshakeKind::Full);
+    }
+
+    #[test]
+    fn a_hybrid_only_peer_negotiates_the_hybrid_both_ways() {
+        let pki = Pki::new();
+        let outcome = handshake(pki.our_client(), pki.peer_server(&[X25519MLKEM768], BOTH));
+        assert_outcome(
+            outcome.unwrap(),
+            NamedGroup::X25519MLKEM768,
+            HandshakeKind::Full,
+        );
+        let outcome = handshake(pki.peer_client(&[X25519MLKEM768], BOTH), pki.our_server());
+        assert_outcome(
+            outcome.unwrap(),
+            NamedGroup::X25519MLKEM768,
+            HandshakeKind::Full,
+        );
+    }
+
+    /// No HelloRetryRequest against an X25519-only server: our client's X25519 share is the
+    /// one taken from the hybrid's.
+    #[test]
+    fn an_x25519_only_peer_negotiates_x25519_both_ways() {
+        let pki = Pki::new();
+        let outcome = handshake(pki.our_client(), pki.peer_server(&[X25519], BOTH));
+        assert_outcome(outcome.unwrap(), NamedGroup::X25519, HandshakeKind::Full);
+        let outcome = handshake(pki.peer_client(&[X25519], BOTH), pki.our_server());
+        assert_outcome(outcome.unwrap(), NamedGroup::X25519, HandshakeKind::Full);
+    }
+
+    #[test]
+    fn a_server_without_the_hybrid_or_x25519_takes_one_retry() {
+        let pki = Pki::new();
+        let outcome = handshake(pki.our_client(), pki.peer_server(&[SECP256R1], BOTH));
+        assert_outcome(
+            outcome.unwrap(),
+            NamedGroup::secp256r1,
+            HandshakeKind::FullWithHelloRetryRequest,
+        );
+        let outcome = handshake(pki.our_client(), pki.peer_server(&[SECP384R1], BOTH));
+        assert_outcome(
+            outcome.unwrap(),
+            NamedGroup::secp384r1,
+            HandshakeKind::FullWithHelloRetryRequest,
+        );
+    }
+
+    /// Sends only an X25519 share while still listing the hybrid as supported.
+    #[derive(Debug)]
+    struct OnlyX25519Share;
+
+    impl rustls::client::KeyShareSelector for OnlyX25519Share {
+        fn select_key_shares(
+            &self,
+            _hint: Option<usize>,
+            supported: &[&'static dyn SupportedKxGroup],
+        ) -> rustls::client::KeyShareSelection {
+            let mut selection = rustls::client::KeyShareSelection::new();
+            if let Some(i) = supported
+                .iter()
+                .position(|g| g.name() == NamedGroup::X25519)
+            {
+                selection.insert(i);
+            }
+            selection
+        }
+    }
+
+    /// Downgrade resistance, the reverse case: a client that supports the hybrid but sent only
+    /// an X25519 share is asked to retry with the hybrid.
+    #[test]
+    fn our_server_retries_a_client_that_sent_only_x25519_onto_the_hybrid() {
+        let pki = Pki::new();
+        let mut client = pki.peer_client_config(&[X25519MLKEM768, X25519], BOTH);
+        client.kx_selector = &OnlyX25519Share;
+        let outcome = handshake(Arc::new(client), pki.our_server()).unwrap();
+        assert_outcome(
+            outcome,
+            NamedGroup::X25519MLKEM768,
+            HandshakeKind::FullWithHelloRetryRequest,
+        );
+    }
+
+    /// TLS 1.2 has no hybrid: both ways, a classical ECDHE group, even though both sides list
+    /// the hybrid.
+    #[test]
+    fn a_tls12_only_peer_never_gets_the_hybrid() {
+        let pki = Pki::new();
+        let ours = provider().kx_groups.clone();
+        for outcome in [
+            handshake(pki.our_client(), pki.peer_server(&ours, TLS12)).unwrap(),
+            handshake(pki.peer_client(&ours, TLS12), pki.our_server()).unwrap(),
+        ] {
+            assert_eq!(
+                outcome.version,
+                rustls::ProtocolVersion::TLSv1_2,
+                "{outcome:?}"
+            );
+            assert_eq!(outcome.group, outcome.server_group, "{outcome:?}");
+            assert!(
+                [
+                    NamedGroup::X25519,
+                    NamedGroup::secp384r1,
+                    NamedGroup::secp256r1
+                ]
+                .contains(&outcome.group),
+                "{outcome:?}"
+            );
+        }
+    }
+
+    /// Finds the 0x11EC entry in a ClientHello record's key_share extension and drops its last
+    /// byte, fixing every enclosing length, so the record still parses.
+    fn truncate_hybrid_share(record: &[u8]) -> Vec<u8> {
+        fn be16(b: &[u8], at: usize) -> usize {
+            usize::from(u16::from_be_bytes([b[at], b[at + 1]]))
+        }
+        fn dec16(b: &mut [u8], at: usize) {
+            let v = u16::from_be_bytes([b[at], b[at + 1]]) - 1;
+            b[at..at + 2].copy_from_slice(&v.to_be_bytes());
+        }
+        let mut b = record.to_vec();
+        assert_eq!(b[0], 22, "a handshake record");
+        assert_eq!(b[5], 1, "a ClientHello");
+        // Record header (5), handshake header (4), version (2), random (32).
+        let mut at = 5 + 4 + 2 + 32;
+        at += 1 + usize::from(b[at]); // session id
+        at += 2 + be16(&b, at); // cipher suites
+        at += 1 + usize::from(b[at]); // compression methods
+        let extensions_len_at = at;
+        let end = at + 2 + be16(&b, at);
+        at += 2;
+        while at < end {
+            let (kind, len) = (be16(&b, at), be16(&b, at + 2));
+            if kind == 0x0033 {
+                let shares_len_at = at + 4;
+                let mut entry = at + 6;
+                while entry < at + 4 + len {
+                    let (group, share_len) = (be16(&b, entry), be16(&b, entry + 2));
+                    if group == 0x11EC {
+                        assert_eq!(share_len, crate::kx::CLIENT_SHARE_LEN);
+                        b.remove(entry + 4 + share_len - 1);
+                        dec16(&mut b, entry + 2);
+                        dec16(&mut b, shares_len_at);
+                        dec16(&mut b, at + 2);
+                        dec16(&mut b, extensions_len_at);
+                        // The 24-bit handshake length, then the record length.
+                        let hs = u32::from_be_bytes([0, b[6], b[7], b[8]]) - 1;
+                        b[6..9].copy_from_slice(&hs.to_be_bytes()[1..]);
+                        dec16(&mut b, 3);
+                        return b;
+                    }
+                    entry += 4 + share_len;
+                }
+            }
+            at += 4 + len;
+        }
+        panic!("no X25519MLKEM768 key share in the ClientHello");
+    }
+
+    /// Module rule 2 through a real `ServerConnection`: a ClientHello whose hybrid share is one
+    /// byte short ends in a handshake error, not a panic.
+    #[test]
+    fn a_client_hello_with_a_truncated_hybrid_share_is_refused() {
+        let pki = Pki::new();
+        let mut c = rustls::ClientConnection::new(
+            pki.our_client(),
+            rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+        )
+        .unwrap();
+        let mut hello = Vec::new();
+        c.write_tls(&mut hello).unwrap();
+        let truncated = truncate_hybrid_share(&hello);
+        assert_eq!(truncated.len(), hello.len() - 1);
+
+        // The untouched hello is accepted, so the refusal below is the truncation's.
+        let mut s = rustls::ServerConnection::new(pki.our_server()).unwrap();
+        s.read_tls(&mut &hello[..]).unwrap();
+        s.process_new_packets().unwrap();
+
+        let mut s = rustls::ServerConnection::new(pki.our_server()).unwrap();
+        s.read_tls(&mut &truncated[..]).unwrap();
+        let err = s.process_new_packets().unwrap_err();
+        assert!(
+            matches!(
+                err,
+                rustls::Error::PeerMisbehaved(rustls::PeerMisbehaved::InvalidKeyShare)
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// Steps a QUIC handshake: everything `send` has to write, each piece read by `recv` in the
+    /// packet space it was written in. `space` is `send`'s current write space.
+    #[cfg(feature = "quic")]
+    fn quic_step(
+        send: &mut rustls::quic::Connection,
+        space: &mut rustls::quic::Space,
+        recv: &mut rustls::quic::Connection,
+    ) -> Result<(), rustls::Error> {
+        use rustls::quic::{KeyChange, Space};
+        loop {
+            let mut buf = Vec::new();
+            let change = send.write_hs(&mut buf);
+            if !buf.is_empty() {
+                recv.read_hs_in_space(&buf, *space)?;
+            }
+            match change {
+                Some(KeyChange::Handshake { .. }) => *space = Space::Handshake,
+                Some(KeyChange::OneRtt { .. }) => *space = Space::ApplicationData,
+                None if buf.is_empty() => return Ok(()),
+                None => {}
+            }
+        }
+    }
+
+    #[cfg(feature = "quic")]
+    fn quic_handshake(
+        client: rustls::ClientConfig,
+        server: rustls::ServerConfig,
+    ) -> Result<(NamedGroup, NamedGroup, HandshakeKind), rustls::Error> {
+        use rustls::quic::{ClientConnection, Connection, ServerConnection, Space, Version};
+        let mut c = Connection::Client(ClientConnection::new(
+            Arc::new(client),
+            Version::V1,
+            rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+            b"client params".to_vec(),
+        )?);
+        let mut s = Connection::Server(ServerConnection::new(
+            Arc::new(server),
+            Version::V1,
+            b"server params".to_vec(),
+        )?);
+        let (mut c_space, mut s_space) = (Space::Initial, Space::Initial);
+        for _ in 0..16 {
+            quic_step(&mut c, &mut c_space, &mut s)?;
+            quic_step(&mut s, &mut s_space, &mut c)?;
+            if !c.is_handshaking() && !s.is_handshaking() {
+                let kind = match &c {
+                    Connection::Client(c) => c.handshake_kind().unwrap(),
+                    Connection::Server(_) => unreachable!(),
+                };
+                return Ok((
+                    c.negotiated_key_exchange_group().unwrap().name(),
+                    s.negotiated_key_exchange_group().unwrap().name(),
+                    kind,
+                ));
+            }
+        }
+        panic!("the QUIC handshake did not finish");
+    }
+
+    /// The gateway's `QuicServerTls` and the test `QuicClientTls` take the hybrid too.
+    #[cfg(feature = "quic")]
+    #[test]
+    fn the_quic_configs_negotiate_the_hybrid_with_a_hybrid_only_peer() {
+        use crate::quic::{QuicClientTls, QuicServerTls};
+        let pki = Pki::new();
+        let alpn: &[&[u8]] = &[b"h3"];
+        let quic_server = QuicServerTls::from_pem(
+            pki.cert.cert_pem.as_bytes(),
+            pki.cert.key_pem.as_bytes(),
+            alpn,
+        )
+        .unwrap()
+        .rustls_server_config();
+        let quic_client = QuicClientTls::from_pem_roots(pki.cert.cert_pem.as_bytes(), alpn)
+            .unwrap()
+            .rustls_client_config();
+
+        let mut peer_client = pki.peer_client_config(&[X25519MLKEM768], TLS13);
+        peer_client.alpn_protocols = vec![b"h3".to_vec()];
+        let mut peer_server = pki.peer_server_config(&[X25519MLKEM768], TLS13);
+        peer_server.alpn_protocols = vec![b"h3".to_vec()];
+        peer_server.max_early_data_size = 0;
+
+        let hybrid = (
+            NamedGroup::X25519MLKEM768,
+            NamedGroup::X25519MLKEM768,
+            HandshakeKind::Full,
+        );
+        assert_eq!(quic_handshake(peer_client, quic_server).unwrap(), hybrid);
+        assert_eq!(quic_handshake(quic_client, peer_server).unwrap(), hybrid);
+    }
+
+    /// Interop with an independent implementation (BoringSSL at Cloudflare): proves the share
+    /// and secret order. Needs the network, so it is not part of ci:
+    /// `cargo test -p euc_tls --lib -- --ignored --nocapture interop`.
+    #[test]
+    #[ignore = "needs the network"]
+    fn interop_cloudflare_negotiates_the_hybrid() {
+        use rustls_platform_verifier::BuilderVerifierExt;
+        let config = rustls::ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_platform_verifier()
+            .unwrap()
+            .with_no_client_auth();
+        let host = "cloudflare.com";
+        let tcp = TcpStream::connect((host, 443)).unwrap();
+        tcp.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let conn = rustls::ClientConnection::new(
+            Arc::new(config),
+            rustls::pki_types::ServerName::try_from(host).unwrap(),
+        )
+        .unwrap();
+        let mut stream = rustls::StreamOwned::new(conn, tcp);
+        stream
+            .write_all(b"HEAD / HTTP/1.1\r\nHost: cloudflare.com\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut head = [0u8; 64];
+        let n = stream.read(&mut head).unwrap();
+        let group = stream.conn.negotiated_key_exchange_group().unwrap().name();
+        println!(
+            "{host}: {:?}, {group:?}, {:?}, first line {:?}",
+            stream.conn.protocol_version(),
+            stream.conn.handshake_kind(),
+            String::from_utf8_lossy(&head[..n]).lines().next()
+        );
+        assert_eq!(group, NamedGroup::X25519MLKEM768);
     }
 }

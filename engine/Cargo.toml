@@ -286,11 +286,23 @@ windows-sys = "0.61"
 # are not linked. A game or the studio that wants titled decorations turns `wayland-csd-adwaita`
 # on itself and carries the advisory in its own deny.toml.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
-wgpu = "30"
+wgpu = "31"
+# The desktop clipboard (PLAT-07, reviews/plat07-ruling.md), text only: no image support and no
+# wayland-data-control (Wayland goes through XWayland's bridge). MIT OR Apache-2.0. Only through
+# euc_platform's `window` feature.
+arboard = { version = "3.7", default-features = false }
 # The native Vulkan backend's bindings (RHI-10a), loading the Vulkan library at run time; the same
-# minor line wgpu 30 builds on, so the lock gains no crate.
+# minor line wgpu 31 builds on, so the lock gains no crate.
 ash = "0.38"
 raw-window-handle = "0.6"
+# Screen readers (UI-12, reviews/ui12-ruling.md): AccessKit's tree types (MIT OR Apache-2.0) and its
+# winit adapter (Apache-2.0), used only through euc_platform's `accessibility` feature. The adapter
+# goes without its defaults, so AccessKit's Unix backend (`accesskit_unix`, which needs an async
+# runtime) is never linked; only the Windows and macOS adapters are (deny.toml bans it until UI-28).
+accesskit = "0.25"
+accesskit_winit = { version = "0.34", default-features = false, features = ["rwh_06"] }
+# The tests read AccessKit updates back into a checked tree (UI-12), a dev-dependency only.
+accesskit_consumer = "0.39"
 pollster = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # KTX2 containers: BCn and uncompressed levels (Apache-2.0).
@@ -316,7 +328,10 @@ zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 # The WebTransport gateway's open-file soft limit (TRAN-43; reviews/tran43-design-ruling.md,
 # call 1): safe getrlimit and setrlimit on unix, so the gateway keeps unsafe_code forbidden.
 rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
-tracy-client = { version = "0.19", default-features = false, features = ["enable", "ondemand", "only-localhost"] }
+# Features only through euc_diagnostics' `tracy` feature, off by default: on Linux Tracy's
+# client makes `dlclose` a no-op in any process that links it
+# (reviews/wthr09-dlclose-ruling-2026-12-19.md).
+tracy-client = { version = "0.19", default-features = false }
 ed25519-dalek = "3"
 sha2 = "0.11"
 # Transport's packet and connect-token AEAD (RustCrypto, Apache-2.0 OR MIT).
@@ -348,6 +363,12 @@ wasm-bindgen-futures = "0.4"
 wasm-bindgen-test = "0.3.80"
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
 swash = "0.2"
+# Localisation (UI-11, reviews/ui11-ruling.md): ICU4X (Unicode-3.0) with compiled CLDR data, for
+# plural categories, locale digits and grouping, and CLDR parent fallback. Only euc_ui_core depends
+# on them (deny.toml enforces it), and no `icu_*` type appears in its public API.
+icu_plurals = { version = "2.4", default-features = false, features = ["compiled_data"] }
+icu_decimal = { version = "2.4", default-features = false, features = ["compiled_data"] }
+icu_locale = { version = "2.4", default-features = false, features = ["compiled_data"] }
 # The pixel canvas's built-in debug font (MIT; glyph data public domain; REND-22). Only euc_renderer
 # depends on it (deny.toml enforces it).
 font8x8 = { version = "=0.3.1", default-features = false }
@@ -377,7 +398,16 @@ opusic-sys = { version = "=0.7.5", features = ["no-simd", "no-runtime-feature-de
 # the exact versions, and security patches come in with `cargo update -p`.
 # The transport's packet AEAD (TRAN-11; reviews/tran11-expansion-review.md), only through euc_tls.
 ring = { version = "0.17.14", default-features = false }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# 0.23.48 deprecated ring's provider (no post-quantum key exchange); euc_tls allows that one call,
+# adds X25519MLKEM768 on top of it (TRAN-48) and drops the allowance with rustls 0.24's
+# `rustls-ring` (TRAN-49).
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+# ML-KEM-768 (Apache-2.0 OR MIT; TRAN-48, reviews/tran48-ruling.md): only inside euc_tls's hybrid
+# X25519MLKEM768 key exchange, never on its own (deny.toml enforces it). `zeroize` and `hazmat`
+# only; randomness comes from ring. Never independently audited, so any change to the locked
+# `ml-kem`, `module-lattice` or `keccak` version is a crypto change for a person's review, like a
+# rustls bump.
+ml-kem = { version = "0.3.8", default-features = false, features = ["zeroize", "hazmat"] }
 rustls-platform-verifier = "0.7.1"
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }
 # Async TLS for the online services (ONLN-18; reviews/onln18-plan-review.md, licence and qa-lead

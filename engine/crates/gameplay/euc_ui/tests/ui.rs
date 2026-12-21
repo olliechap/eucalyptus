@@ -35,7 +35,7 @@ fn strings() -> StringTable {
             "menu.title": "Paused",
             "menu.resume": "Resume",
             "menu.quit": "Quit",
-            "hud.height": "Height {m} m",
+            "hud.height": "Height {$m} m",
         }"#,
     )
     .unwrap()
@@ -470,8 +470,11 @@ fn small_menu_draws_to_pixels() {
     assert!(ink > 40, "title ink {ink}");
     let ink = canvas.count_not(q.inset(4.0), Color::rgba8(64, 64, 64, 255), 40);
     assert!(ink > 30, "label ink {ink}");
-    let a11y = ui.accessibility();
-    assert!(a11y.iter().any(|n| n.label == "Resume" && n.focused));
+    let a11y = ui.accessibility_tree();
+    assert!(a11y
+        .nodes
+        .iter()
+        .any(|n| n.label == "Resume" && n.id == a11y.focus));
 }
 
 #[test]

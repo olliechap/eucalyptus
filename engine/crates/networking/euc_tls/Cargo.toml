@@ -17,13 +17,14 @@ ships = true
 [features]
 default = ["client"]
 # `TlsClient`: a blocking client stream over a `TcpStream`, checked by the OS trust store or by
-# PEM roots.
-client = ["dep:rustls", "dep:rustls-platform-verifier"]
+# PEM roots. Offers X25519MLKEM768 first (TRAN-48), so it takes ml-kem, ring's SystemRandom for
+# its seeds and zeroize for wiping them.
+client = ["dep:rustls", "dep:rustls-platform-verifier", "dep:ml-kem", "dep:ring", "dep:zeroize"]
 # `TlsServer` from a PEM certificate and key, and `self_signed` certificates through rcgen. The
-# parsed key's DER is wiped once ring holds it (ONLN-27).
-server = ["dep:rustls", "dep:rcgen", "dep:zeroize"]
+# parsed key's DER is wiped once ring holds it (ONLN-27). Accepts X25519MLKEM768 (TRAN-48).
+server = ["dep:rustls", "dep:rcgen", "dep:zeroize", "dep:ml-kem", "dep:ring"]
 # `PacketAead`: ChaCha20-Poly1305 over ring for the transport's packets (TRAN-11), with no
-# rustls and no verifier.
+# rustls and no verifier, and no ml-kem: the only part of this crate a browser build links.
 aead = ["dep:ring"]
 # `AsyncTlsServer` and `AsyncTlsClient`: TLS over tokio streams for the online services only
 # (ONLN-18; reviews/onln18-plan-review.md). Links tokio, so no game client or server may turn it
@@ -42,8 +43,12 @@ rcgen = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 thiserror = { workspace = true }
-# The parsed key's DER wiped once ring holds the key (ONLN-20, ONLN-27).
+# The parsed key's DER wiped once ring holds the key (ONLN-20, ONLN-27), and the hybrid key
+# exchange's seeds and ML-KEM secrets (TRAN-48).
 zeroize = { workspace = true, optional = true }
+# ML-KEM-768, the post-quantum half of X25519MLKEM768 (TRAN-48; reviews/tran48-ruling.md): only
+# inside `kx.rs`'s hybrid group, never on its own.
+ml-kem = { workspace = true, optional = true }
 
 # ring on wasm32-unknown-unknown (TRAN-34): its getrandom 0.2 takes randomness from the page's
 # crypto.getRandomValues. Building ring's C for wasm32 needs clang with the wasm32 target

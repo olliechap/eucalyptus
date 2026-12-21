@@ -41,6 +41,11 @@ pub const MAGIC: [u8; 4] = *b"MPAK";
 pub const VERSION: u16 = 2;
 pub const OLDEST_VERSION: u16 = 1;
 pub const HEADER_SIZE: u64 = 4096;
+/// Where the header's known fields end. Bytes from here to [`HEADER_SIZE`] are reserved: written
+/// as zero, kept as read ([`PackageHeader::reserved`]) and covered by the signature (IO-23). A new
+/// informational field may go there without a version bump; a field a reader must understand
+/// also sets a [`REQUIRED_FLAGS`] bit.
+pub const HEADER_FIELDS_END: u64 = 198;
 pub const BLOCK_ALIGN: u64 = 4096;
 pub const MAX_BLOCK: u32 = 64 * 1024;
 const TOC_ENTRY: u64 = 32;
@@ -74,9 +79,72 @@ pub const LEAF_ENTRY: u64 = 32;
 /// The Merkle root's domain tag: the root is `blake3(field(MERKLE_TAG) || leaf 0 || ... ||
 /// leaf n-1)`, each leaf the blake3 of a block's stored bytes.
 const MERKLE_TAG: &[u8] = b"euc.mpak merkle v1";
+/// The package digest's domain tag (IO-24): the digest is `blake3(field(DIGEST_TAG) ||
+/// signed prefix || merkle root)`.
+const DIGEST_TAG: &[u8] = b"euc.mpak digest v1";
 /// Header flag bits 8 to 15 name features a reader must understand to mount the package; bits
 /// 0 to 7 are informational and ignored when unknown. No required feature is defined yet.
 pub const REQUIRED_FLAGS: u16 = 0xff00;
+
+/// What pins one package (IO-24): `blake3(field("euc.mpak digest v1") || signed prefix || merkle
+/// root)`, where the signed prefix is the hash a signature covers besides the root (the header
+/// with [`FLAG_SIGNED`] set and the signature zeroed, then every byte from the header's end to
+/// the data). It covers every header byte, every table, the block hash table, the path table,
+/// the dictionaries and the root, so with the per-read leaf check it pins every byte decoded;
+/// it leaves out only the signature and the signed flag, so a package has the same digest
+/// before and after [`crate::sign_package`]. It is integrity, not authenticity: it needs no key.
+/// [`PackageReader::digest`] computes it, and only for a package with a block hash table.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PackageDigest(pub [u8; 32]);
+
+impl PackageDigest {
+    /// 64 lowercase hex digits.
+    pub fn to_hex(&self) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(64);
+        for byte in self.0 {
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0xf)]));
+        }
+        out
+    }
+
+    /// Reads exactly 64 lowercase hex digits; any other length, an uppercase digit or any other
+    /// character is refused.
+    pub fn from_hex(text: &str) -> Result<Self, IoError> {
+        let bad = || {
+            IoError::Package(format!(
+                "{text:?} is not a package digest: it takes 64 lowercase hex digits"
+            ))
+        };
+        let digit = |c: u8| match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            _ => None,
+        };
+        let bytes = text.as_bytes();
+        if bytes.len() != 64 {
+            return Err(bad());
+        }
+        let mut out = [0u8; 32];
+        for (i, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
+            out[i] = (digit(pair[0]).ok_or_else(bad)? << 4) | digit(pair[1]).ok_or_else(bad)?;
+        }
+        Ok(Self(out))
+    }
+}
+
+impl std::fmt::Display for PackageDigest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.to_hex())
+    }
+}
+
+impl std::fmt::Debug for PackageDigest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PackageDigest({})", self.to_hex())
+    }
+}
 
 /// Block codecs, by the id stored in each block. Ids 5 to 127 are kept for engine codecs and
 /// 128 to 255 for platform and vendor codecs. This build decodes `Raw` and `Zstd`; a package
@@ -147,6 +215,10 @@ pub struct PackageHeader {
     pub names_len: u64,
     /// The range chunk size when [`FLAG_RANGE_CHUNKS`] is set, else 0. Older writers leave it 0.
     pub range_chunk: u32,
+    /// The reserved bytes [`HEADER_FIELDS_END`]..[`HEADER_SIZE`] as read: zero from every writer
+    /// this build knows, kept so that re-serialising the header gives back the bytes it was
+    /// parsed from and the signature covers them (IO-23). Empty means all zero.
+    pub reserved: Vec<u8>,
 }
 
 impl PackageHeader {
@@ -209,6 +281,9 @@ impl PackageHeader {
         out.extend(self.names_off.to_le_bytes());
         out.extend(self.names_len.to_le_bytes());
         out.extend(self.range_chunk.to_le_bytes());
+        debug_assert_eq!(out.len() as u64, HEADER_FIELDS_END);
+        let reserved = (HEADER_SIZE - HEADER_FIELDS_END) as usize;
+        out.extend(&self.reserved[..self.reserved.len().min(reserved)]);
         out.resize(HEADER_SIZE as usize, 0);
         out
     }
@@ -246,6 +321,7 @@ impl PackageHeader {
         let names_off = r.u64()?;
         let names_len = r.u64()?;
         let range_chunk = r.u32()?;
+        let reserved = r.take((HEADER_SIZE - HEADER_FIELDS_END) as usize)?.to_vec();
         if flags & FLAG_RANGE_CHUNKS != 0
             && (!(MIN_RANGE_CHUNK..=MAX_RANGE_CHUNK).contains(&range_chunk)
                 || !u64::from(range_chunk).is_multiple_of(BLOCK_ALIGN))
@@ -273,6 +349,7 @@ impl PackageHeader {
             names_off,
             names_len,
             range_chunk,
+            reserved,
         })
     }
 }
@@ -678,6 +755,7 @@ impl PackageWriter {
             names_off,
             names_len: names.len() as u64,
             range_chunk: self.range_chunk,
+            reserved: Vec::new(),
         };
         let mut out = header.to_bytes();
         out.extend(toc);
@@ -766,14 +844,16 @@ fn compress_blocks(
 const COMPRESS_JOB: JobDesc = JobDesc {
     name: "euc.io.compress_blocks",
     priority: TaskPriority::Normal,
-    // euc_memory has no IO tag yet.
+    // Packing runs when a package is written (cooking and tools), not while streaming, so it
+    // is not charged to `Streaming` (IO-38).
     tag: euc_memory::MemTag::Untagged,
 };
 
 const DECODE_JOB: JobDesc = JobDesc {
     name: "euc.io.decode_blocks",
     priority: TaskPriority::High,
-    tag: euc_memory::MemTag::Untagged,
+    // Decoding a level is streaming work (IO-38).
+    tag: euc_memory::MemTag::Streaming,
 };
 
 fn blocks_for(len: u64) -> u64 {
@@ -844,6 +924,13 @@ pub struct PackageReader {
     /// Every read checks its blocks' blake3 against their leaves, whatever `io.verify_blocks`
     /// and the first-read bit say: a package with leaves (IO-22).
     leaf_reads: bool,
+    /// The blake3 of the header (with [`FLAG_SIGNED`] set and the signature zeroed) and of the
+    /// bytes `HEADER_SIZE..data_off` exactly as this reader parsed them, taken at open for a
+    /// signed package (IO-25) and for any package with a block hash table, whose digest it
+    /// makes (IO-24). The signature check hashes this, never a second read of the
+    /// file, so a file changed after open cannot pass one set of tables to the parser and
+    /// another to the check.
+    signed_prefix: Option<[u8; 32]>,
 }
 
 impl std::fmt::Debug for PackageReader {
@@ -869,6 +956,21 @@ impl PackageReader {
         verify: VerifyMode,
         reads: Arc<FileReads>,
     ) -> Result<Self, IoError> {
+        Self::open_inner(path, verify, reads, false)
+    }
+
+    /// Opens a package file to sign it: the digest the signature covers is taken from what
+    /// open reads even though the package is not signed yet.
+    pub(crate) fn open_to_sign(path: &Path) -> Result<Self, IoError> {
+        Self::open_inner(path, VerifyMode::Never, FileReads::portable(), true)
+    }
+
+    fn open_inner(
+        path: &Path,
+        verify: VerifyMode,
+        reads: Arc<FileReads>,
+        to_sign: bool,
+    ) -> Result<Self, IoError> {
         let name = path.display().to_string();
         let io = |err: std::io::Error| IoError::Read {
             path: name.clone(),
@@ -892,7 +994,20 @@ impl PackageReader {
             0 => Vec::new(),
             n => read_at(header.dict_off, n)?,
         };
-        Self::build(
+        let digest = if to_sign || header.flags & (FLAG_SIGNED | FLAG_BLOCK_LEAVES) != 0 {
+            let parts = TableParts {
+                tables: &tables,
+                leaves: &leaves,
+                names: &names,
+                dicts: &dicts,
+            };
+            Some(signed_prefix(&header, &extents, parts, &mut |off, n| {
+                read_at(off, n)
+            })?)
+        } else {
+            None
+        };
+        let mut reader = Self::build(
             name,
             Source::File { file, reads },
             len,
@@ -902,7 +1017,9 @@ impl PackageReader {
             &names,
             &dicts,
             verify,
-        )
+        )?;
+        reader.signed_prefix = digest;
+        Ok(reader)
     }
 
     /// Reads a package held in memory.
@@ -931,7 +1048,20 @@ impl PackageReader {
             0 => Vec::new(),
             n => bytes[header.dict_off as usize..(header.dict_off + n) as usize].to_vec(),
         };
-        Self::build(
+        let digest = if header.flags & (FLAG_SIGNED | FLAG_BLOCK_LEAVES) != 0 {
+            let parts = TableParts {
+                tables: &tables,
+                leaves: &leaves,
+                names: &names,
+                dicts: &dicts,
+            };
+            Some(signed_prefix(&header, &extents, parts, &mut |off, n| {
+                Ok(bytes[off as usize..(off + n) as usize].to_vec())
+            })?)
+        } else {
+            None
+        };
+        let mut reader = Self::build(
             name.to_string(),
             Source::Memory(bytes),
             len,
@@ -941,7 +1071,9 @@ impl PackageReader {
             &names,
             &dicts,
             verify,
-        )
+        )?;
+        reader.signed_prefix = digest;
+        Ok(reader)
     }
 
     /// Reads only the tables of a package `len` bytes long: `tables` is its first bytes, at
@@ -978,7 +1110,20 @@ impl PackageReader {
             0 => Vec::new(),
             n => tables[header.dict_off as usize..(header.dict_off + n) as usize].to_vec(),
         };
-        Self::build(
+        let digest = if header.flags & (FLAG_SIGNED | FLAG_BLOCK_LEAVES) != 0 {
+            let parts = TableParts {
+                tables: &table_bytes,
+                leaves: &leaves,
+                names: &names,
+                dicts: &dicts,
+            };
+            Some(signed_prefix(&header, &extents, parts, &mut |off, n| {
+                Ok(tables[off as usize..(off + n) as usize].to_vec())
+            })?)
+        } else {
+            None
+        };
+        let mut reader = Self::build(
             name.to_string(),
             Source::Memory(tables.into()),
             len,
@@ -988,7 +1133,9 @@ impl PackageReader {
             &names,
             &dicts,
             VerifyMode::Never,
-        )
+        )?;
+        reader.signed_prefix = digest;
+        Ok(reader)
     }
 
     /// Reads a package over HTTP range requests (IO-17): `bytes` holds its tables, and its
@@ -996,7 +1143,13 @@ impl PackageReader {
     /// refetched chunk is checked again whatever `io.verify_blocks` says. The hash is a 32-bit
     /// non-cryptographic one: it catches a broken fetch, not a forged block, so this reader is
     /// unverified (signed per-block hashes are IO-22).
+    ///
+    /// When `bytes` carries a pin ([`crate::ranged::RangedBytes::with_pin`], IO-24), the reader
+    /// checks it once the leaves have been checked against the root and before it returns, from
+    /// the tables already held: no chunk past them is fetched first, and a reader of another
+    /// package is never returned.
     pub fn from_ranged(bytes: Arc<crate::ranged::RangedBytes>) -> Result<Self, IoError> {
+        let pin = bytes.pin();
         let name = bytes.name().to_string();
         let len = bytes.len();
         let header = bytes.header().clone();
@@ -1008,7 +1161,20 @@ impl PackageReader {
             0 => Vec::new(),
             n => bytes.bytes_at(header.dict_off, n)?,
         };
-        Self::build(
+        let digest = if header.flags & (FLAG_SIGNED | FLAG_BLOCK_LEAVES) != 0 {
+            let parts = TableParts {
+                tables: &tables,
+                leaves: &leaves,
+                names: &names,
+                dicts: &dicts,
+            };
+            Some(signed_prefix(&header, &extents, parts, &mut |off, n| {
+                bytes.bytes_at(off, n)
+            })?)
+        } else {
+            None
+        };
+        let mut reader = Self::build(
             name,
             Source::Ranged(bytes),
             len,
@@ -1018,7 +1184,12 @@ impl PackageReader {
             &names,
             &dicts,
             VerifyMode::Always,
-        )
+        )?;
+        reader.signed_prefix = digest;
+        if let Some(pin) = pin {
+            reader.check_pin(&pin)?;
+        }
+        Ok(reader)
     }
 
     /// The ranged source a package reads over HTTP, if it does.
@@ -1198,6 +1369,7 @@ impl PackageReader {
         // alone: over HTTP that is what makes a signed package's blocks authentic.
         let leaf_reads = leaves.is_some();
         Ok(Self {
+            signed_prefix: None,
             leaves,
             leaf_reads,
             name,
@@ -1218,6 +1390,48 @@ impl PackageReader {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The digest a signature covers besides the Merkle root, taken at open from the bytes
+    /// this reader parsed (IO-25); `None` for a package opened unsigned.
+    pub(crate) fn signed_prefix(&self) -> Option<[u8; 32]> {
+        self.signed_prefix
+    }
+
+    /// The package's digest (IO-24, [`PackageDigest`]), built from the bytes this reader parsed
+    /// at open, never a second read. A package without a block hash table is refused: its root
+    /// is not checked block by block on every read, so a pin would not pin its blocks.
+    pub fn digest(&self) -> Result<PackageDigest, IoError> {
+        let unpinnable = || {
+            IoError::Package(format!(
+                "{} has no block hash table, so it cannot be pinned: re-cook it",
+                self.name
+            ))
+        };
+        if self.leaves.is_none() || self.header.flags & FLAG_BLOCK_LEAVES == 0 {
+            return Err(unpinnable());
+        }
+        let prefix = self.signed_prefix.ok_or_else(unpinnable)?;
+        let mut hasher = ContentHash::hasher();
+        hasher.field(DIGEST_TAG);
+        hasher.update(&prefix);
+        hasher.update(&self.header.merkle_root);
+        Ok(PackageDigest(hasher.finish().0))
+    }
+
+    /// Checks that this is the package `expected` pins (IO-24): [`IoError::WrongPackage`],
+    /// naming both digests and this package's build id, when it is another.
+    pub fn check_pin(&self, expected: &PackageDigest) -> Result<(), IoError> {
+        let found = self.digest()?;
+        if found != *expected {
+            return Err(IoError::WrongPackage {
+                package: self.name.clone(),
+                expected: expected.to_hex(),
+                found: found.to_hex(),
+                build_id: self.header.build_id,
+            });
+        }
+        Ok(())
     }
 
     pub fn header(&self) -> &PackageHeader {
@@ -1586,6 +1800,57 @@ impl PackageReader {
 }
 
 /// Table extents checked against the file length.
+/// The table regions a reader parsed, in file order.
+struct TableParts<'a> {
+    tables: &'a [u8],
+    leaves: &'a [u8],
+    names: &'a [u8],
+    dicts: &'a [u8],
+}
+
+/// The bytes of padding between table regions hashed at a time.
+const GAP_PIECE: u64 = 1 << 20;
+
+/// The blake3 a package's signature covers besides its root (IO-25): the header with
+/// [`FLAG_SIGNED`] set and the signature zeroed, then `HEADER_SIZE..data_off`, built from the
+/// table regions the reader parsed and the padding between them, which `gap` reads (nothing
+/// parses padding, so where it comes from does not matter). The same bytes, in the same order,
+/// as hashing `HEADER_SIZE..data_off` whole.
+fn signed_prefix(
+    header: &PackageHeader,
+    extents: &Extents,
+    parts: TableParts<'_>,
+    gap: &mut dyn FnMut(u64, u64) -> Result<Vec<u8>, IoError>,
+) -> Result<[u8; 32], IoError> {
+    let mut signed = header.clone();
+    signed.flags |= FLAG_SIGNED;
+    signed.signature = Vec::new();
+    let mut hasher = ContentHash::hasher();
+    hasher.update(&signed.to_bytes());
+    let mut padding = |hasher: &mut euc_asset_db::ContentHasher, from: u64, to: u64| {
+        let mut at = from;
+        while at < to {
+            let n = (to - at).min(GAP_PIECE);
+            hasher.update(&gap(at, n)?);
+            at += n;
+        }
+        Ok::<(), IoError>(())
+    };
+    hasher.update(parts.tables);
+    hasher.update(parts.leaves);
+    let leaves_end = extents.leaves_off + extents.leaves_len;
+    padding(&mut hasher, leaves_end, header.names_off)?;
+    hasher.update(parts.names);
+    let names_end = header.names_off + header.names_len;
+    if extents.dicts_len > 0 {
+        padding(&mut hasher, names_end, header.dict_off)?;
+        hasher.update(parts.dicts);
+    } else {
+        padding(&mut hasher, names_end, header.data_off)?;
+    }
+    Ok(hasher.finish().0)
+}
+
 struct Extents {
     tables_len: u64,
     /// The block hash table ([`FLAG_BLOCK_LEAVES`]): right after the block table, 32 bytes a
@@ -2042,6 +2307,42 @@ impl<'a> Cursor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// IO-23: nothing a writer knows goes past [`HEADER_FIELDS_END`], and a header re-serialises
+    /// to the bytes it was parsed from, reserved bytes included.
+    #[test]
+    fn the_header_round_trips_its_reserved_bytes() {
+        let header = PackageHeader {
+            version: VERSION,
+            flags: !REQUIRED_FLAGS,
+            asset_count: u32::MAX,
+            sub_count: u32::MAX,
+            block_count: u32::MAX,
+            dict_count: u16::MAX,
+            toc_off: u64::MAX,
+            sub_off: u64::MAX,
+            block_off: u64::MAX,
+            dict_off: u64::MAX,
+            data_off: u64::MAX,
+            merkle_root: [0xff; 32],
+            signature: vec![0xff; 64],
+            build_id: u128::MAX,
+            platform: u32::MAX,
+            names_off: u64::MAX,
+            names_len: u64::MAX,
+            range_chunk: MIN_RANGE_CHUNK,
+            reserved: Vec::new(),
+        };
+        let bytes = header.to_bytes();
+        assert_eq!(bytes.len() as u64, HEADER_SIZE);
+        assert!(bytes[..HEADER_FIELDS_END as usize].ends_with(&MIN_RANGE_CHUNK.to_le_bytes()));
+        assert!(bytes[HEADER_FIELDS_END as usize..].iter().all(|b| *b == 0));
+        let mut raw = bytes.clone();
+        raw[HEADER_FIELDS_END as usize] = 7;
+        raw[HEADER_SIZE as usize - 1] = 9;
+        let parsed = PackageHeader::parse(&raw).unwrap();
+        assert_eq!(parsed.to_bytes(), raw);
+    }
 
     fn asset(n: u128, path: &str, levels: Vec<Vec<u8>>) -> PackageAsset {
         PackageAsset {
@@ -2633,6 +2934,13 @@ mod tests {
             VerifyMode::Always,
         )
         .unwrap();
+        // As a build before IO-25 hashed it: the header, then `HEADER_SIZE..data_off` whole.
+        let mut signed = header.clone();
+        signed.flags |= FLAG_SIGNED;
+        signed.signature = Vec::new();
+        let mut prefix = signed.to_bytes();
+        prefix.extend_from_slice(&bytes[HEADER_SIZE as usize..header.data_off as usize]);
+        reader.signed_prefix = Some(ContentHash::of(&prefix).0);
         reader.header = header;
         reader
     }
@@ -2673,5 +2981,188 @@ mod tests {
             summary.merkle_root
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A package with leaves, paths and a dictionary, for the digest sweep (IO-24).
+    fn pack_pinned() -> Vec<u8> {
+        let mut writer = PackageWriter::new(0x24, 1);
+        writer.set_zstd_level(3).unwrap();
+        writer.set_block_leaves(true);
+        let dict: Vec<u8> = (0..2048u32).map(|n| (n * 7 % 61) as u8).collect();
+        writer.set_dictionary("euc.data", dict).unwrap();
+        for asset in sample() {
+            writer.add(asset).unwrap();
+        }
+        writer.finish().unwrap()
+    }
+
+    fn digest_of(bytes: &[u8]) -> Result<PackageDigest, IoError> {
+        PackageReader::from_bytes("t", bytes.to_vec(), VerifyMode::Never)?.digest()
+    }
+
+    /// IO-24: a digest is 64 lowercase hex digits, and nothing else reads as one.
+    #[test]
+    fn a_package_digest_is_64_lowercase_hex_digits() {
+        let digest = PackageDigest(std::array::from_fn(|i| (i * 37) as u8));
+        let hex = digest.to_hex();
+        assert_eq!(hex.len(), 64);
+        assert_eq!(hex, digest.to_string());
+        assert!(hex.starts_with("00254a6f"), "{hex}");
+        assert_eq!(PackageDigest::from_hex(&hex).unwrap(), digest);
+        for bad in [
+            String::new(),
+            hex[..63].to_string(),
+            hex[..32].to_string(),
+            format!("{hex}0"),
+            hex.to_uppercase(),
+            format!("{}g", &hex[..63]),
+            format!(" {}", &hex[..63]),
+        ] {
+            assert!(PackageDigest::from_hex(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// IO-24: every header byte (`build_id` and the reserved bytes 198 and 4095 among them), the
+    /// TOC, the level and block tables, a leaf, the path table and a dictionary byte change the
+    /// digest, or the package no longer opens. The signature and the signed flag do not.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn every_header_and_table_byte_changes_the_digest() {
+        let bytes = pack_pinned();
+        let header = PackageHeader::read(&bytes[..HEADER_SIZE as usize]).unwrap();
+        assert_ne!(header.dict_count, 0);
+        let base = digest_of(&bytes).unwrap();
+        let leaves_off = header.block_off + u64::from(header.block_count) * BLOCK_ENTRY;
+        let dict_bytes = header.dict_off + u64::from(header.dict_count) * DICT_ENTRY + 10;
+        let mut opened_and_changed = 0;
+        let mut positions: Vec<(&str, u64)> = vec![
+            ("the version", 4),
+            ("the asset count", 8),
+            ("the toc offset", 20),
+            ("the merkle root", 62),
+            ("build_id", 158),
+            ("build_id's last byte", 173),
+            ("the platform", 174),
+            ("the range chunk", 194),
+            ("reserved byte 198", HEADER_FIELDS_END),
+            ("reserved byte 4095", HEADER_SIZE - 1),
+            ("the toc", HEADER_SIZE),
+            ("a toc entry's type", HEADER_SIZE + 16),
+            ("the level table", header.sub_off + 8),
+            ("the block table", header.block_off + 20),
+            ("a leaf", leaves_off + 33),
+            ("the path table", header.names_off + 2),
+            ("the dictionary table", header.dict_off + 20),
+            ("a dictionary byte", dict_bytes),
+        ];
+        // Every padding byte before the data counts too.
+        positions.push(("the padding before the data", header.data_off - 1));
+        for (what, at) in positions {
+            let mut changed = bytes.clone();
+            changed[at as usize] ^= 1;
+            // Else it no longer opens (or no longer has leaves).
+            if let Ok(digest) = digest_of(&changed) {
+                assert_ne!(digest, base, "{what} (byte {at}) did not change the digest");
+                opened_and_changed += 1;
+            }
+        }
+        // The header, a table and the paths change it while the package still opens: a digest
+        // without one of them would pass here.
+        assert!(opened_and_changed >= 8, "{opened_and_changed}");
+        for (what, at) in [
+            ("build_id", 158usize),
+            ("the path table", header.names_off as usize + 2),
+        ] {
+            let mut changed = bytes.clone();
+            changed[at] ^= 1;
+            assert!(digest_of(&changed).is_ok(), "{what} still opens");
+        }
+        // The signature and the signed flag are left out.
+        let mut signed = bytes.clone();
+        signed[94..158].fill(0x5a);
+        assert_eq!(digest_of(&signed).unwrap(), base);
+        signed[6] |= FLAG_SIGNED as u8;
+        assert_eq!(digest_of(&signed).unwrap(), base);
+    }
+
+    /// IO-24: a package without leaves has no digest, and no pin check passes it.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_package_without_leaves_cannot_be_pinned() {
+        let plain =
+            PackageReader::from_bytes("plain.mpak", pack(sample()), VerifyMode::Never).unwrap();
+        let err = plain.digest().unwrap_err().to_string();
+        assert!(
+            err.contains("plain.mpak has no block hash table, so it cannot be pinned: re-cook it"),
+            "{err}"
+        );
+        let err = plain
+            .check_pin(&PackageDigest([0; 32]))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("cannot be pinned"), "{err}");
+        // Signed before IO-22, without leaves: its signed prefix is taken, but it still has no
+        // digest.
+        let mut old = pack(sample());
+        old[6] |= FLAG_SIGNED as u8;
+        old[94..158].fill(0x5a);
+        let old = PackageReader::from_bytes("old.mpak", old, VerifyMode::Never).unwrap();
+        assert!(old.signed_prefix().is_some());
+        let err = old.digest().unwrap_err().to_string();
+        assert!(err.contains("old.mpak has no block hash table"), "{err}");
+        // Its leaves flag cleared, a package with leaves is refused the same way.
+        let mut cleared = pack_pinned();
+        cleared[6] &= !(FLAG_BLOCK_LEAVES as u8);
+        let err = digest_of(&cleared).map(|_| ()).unwrap_err().to_string();
+        assert!(err.contains("cannot be pinned"), "{err}");
+    }
+
+    /// IO-24: the pin check passes the pinned package and names both digests and the build
+    /// of any other.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn the_pin_check_names_both_digests_and_the_build() {
+        let bytes = pack_pinned();
+        let reader = PackageReader::from_bytes("c.mpak", bytes.clone(), VerifyMode::Never).unwrap();
+        let digest = reader.digest().unwrap();
+        reader.check_pin(&digest).unwrap();
+        // From a file, the same digest.
+        let dir = std::env::temp_dir().join(format!("euc_io_digest_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("c.mpak");
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            PackageReader::open(&path, VerifyMode::Never)
+                .unwrap()
+                .digest()
+                .unwrap(),
+            digest
+        );
+        let tables = bytes[..reader.header().table_len() as usize].to_vec();
+        let only = PackageReader::from_tables("c.mpak", bytes.len() as u64, tables).unwrap();
+        assert_eq!(only.digest().unwrap(), digest);
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut other = digest;
+        other.0[0] ^= 1;
+        let err = reader.check_pin(&other).unwrap_err();
+        match &err {
+            IoError::WrongPackage {
+                package,
+                expected,
+                found,
+                build_id,
+            } => {
+                assert_eq!(package, "c.mpak");
+                assert_eq!(*expected, other.to_hex());
+                assert_eq!(*found, digest.to_hex());
+                assert_eq!(*build_id, 0x24);
+            }
+            err => panic!("{err}"),
+        }
+        let text = err.to_string();
+        assert!(
+            text.contains(&format!("build `{:032x}`", 0x24)) && text.contains("the page pins"),
+            "{text}"
+        );
     }
 }

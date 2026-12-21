@@ -816,6 +816,13 @@ thread in the plugin's code.
    statics the host never reads, but no thread it started may run after the unmap: the unload
    joins it or refuses.
 
+**Note (Decision Maker, 2026-12-19, reviews/wthr09-dlclose-ruling-2026-12-19.md).** The measured
+causes differ from the ones above. Without `manual-lifetime`, a plugin's own Tracy copy
+registered thread-local destructors at load. And a host that links Tracy's client has
+`dlclose` as a no-op on Linux. WTHR-09 put Tracy behind diagnostics' `tracy` feature, off by
+default, with `manual-lifetime`, so a fixture that links `euc_diagnostics` unloads. Items 2 to
+4 still stand for a build with `tracy` on.
+
 **Test.** A fixture that links `euc_diagnostics` unloads and is no longer mapped (Linux). 50
 reloads succeed. After a swap, the new build's code runs. `plugin_reload` keeps passing.
 

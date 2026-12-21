@@ -34,10 +34,15 @@
 //! - [`TouchLayout`] puts floating sticks and buttons on a touch screen as bound controls,
 //!   several fingers at once ([`ActionMap::set_touch_layout`], INPUT-19).
 //!
+//! - Hold assists ([`HoldAssist`]: toggle or repeated presses, per holdable action) and timing
+//!   leniency run in the mapper before [`InputFrame`] (INPUT-11); assisted frames carry
+//!   [`InputFrameFlags::ACCESSIBILITY_TOGGLE`].
+//!
 //! Not built yet: chords and combos, smoothing, and late latch for gyro still in the ring.
 
 #![forbid(unsafe_code)]
 
+mod access;
 mod action;
 #[cfg(feature = "tools")]
 mod agent_surface;
@@ -64,6 +69,10 @@ mod runtime;
 mod touch;
 mod trigger;
 
+pub use access::{
+    AccessTuning, AccessibilityProfile, ActionAssist, HoldAssist, HOLD_ASSIST_KEY,
+    REPEAT_PRESS_SECS_DEFAULT, REPEAT_PRESS_SECS_KEY, TIMING_LENIENCY_KEY, TIMING_LENIENCY_MAX,
+};
 pub use action::{ActionId, ActionPhase, ActionState, ActionValue, ActionValueKind, InputAction};
 #[cfg(feature = "tools")]
 pub use agent_surface::{InputSurface, SessionInput, SANDBOX_ACTIONS};
@@ -85,6 +94,7 @@ pub use frame::{
     ActionEdge, AimAssistDelta, AxisDesc, InputBitReader, InputBitWriter, InputFrame,
     InputFrameFlags, InputSchema, SubTick, ViewAngles, AIM_ASSIST_MAX_RAD, INPUT_FRAME_VERSION,
     INPUT_SCHEMA_NAME, MAX_EDGES_PER_FRAME, MAX_NET_AXES, MAX_NET_BUTTONS, MAX_REDUNDANT_FRAMES,
+    MAX_TAP_BUTTONS,
 };
 pub use frame_record::{
     InputFrameRecorder, InputFrameRecording, InputSource, RecordingDiff, RecordingSource,

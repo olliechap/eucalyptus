@@ -21,11 +21,16 @@ use crate::style::{
     StyleTarget, Track, DEFAULT_THEME,
 };
 use crate::text::TextSystem;
+use crate::widget::TextSource;
 use crate::widget::{
-    A11yRole, AccessibilityNode, EditKey, EventResult, MeasureCx, PaintCx, PropValue, Screen,
-    TextEdit, UiEvent, Widget,
+    A11yRole, EditKey, EventResult, MeasureCx, PaintCx, PropValue, Screen, TextEdit, UiEvent,
+    Widget,
 };
 use crate::UiError;
+use euc_platform::a11y::A11yRequest;
+
+// The accessibility tree of a `UiTree` and the requests that come back from it (UI-12).
+mod a11y;
 
 /// A node in a [`UiTree`]. Stale ids (of removed nodes) are ignored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -105,6 +110,9 @@ pub struct UiFrameInput {
     /// has focus, a frame with text edits ignores left, right and accept: they came from the
     /// same keys. Up and down, and every direction on a controller, still leave the field.
     pub text: Vec<TextEdit>,
+    /// Requests from a screen reader (UI-12), applied first, in arrival order. Each makes the
+    /// command the same key or click would.
+    pub a11y: Vec<A11yRequest>,
 }
 
 /// What the UI asks of the game this frame.
@@ -187,6 +195,10 @@ struct Node {
     /// Its last paint drew text from bitmaps while fields it needs were made on jobs; it
     /// paints again when fields land (UI-18).
     awaits_fields: bool,
+    /// The screen-reader name, over the widget's label (UI-12).
+    a11y_label: Option<TextSource>,
+    /// Left out of the accessibility tree, with everything under it (UI-12).
+    a11y_hidden: bool,
 }
 
 struct ScreenEntry {
@@ -232,6 +244,10 @@ pub struct UiTree {
     debug_layout: bool,
     /// What copy and cut put here and paste reads. The app can sync it with the OS.
     clipboard: String,
+    /// Rises whenever the accessibility tree may have changed (UI-12).
+    a11y_revision: u64,
+    /// The focus when the last update ended, to see focus moves between updates.
+    a11y_focus_seen: Option<u32>,
 }
 
 /// Outline colour of the layout debug view.
@@ -279,6 +295,8 @@ impl UiTree {
             debug_layout: false,
             stats: UiStats::default(),
             clipboard: String::new(),
+            a11y_revision: 0,
+            a11y_focus_seen: None,
         };
         let root = tree.alloc(None, Box::new(crate::widget::Panel));
         tree.nodes[root as usize].inline = vec![
@@ -587,6 +605,7 @@ impl UiTree {
     pub fn set_disabled(&mut self, node: UiNodeId, disabled: bool) {
         if let Some(i) = self.index(node) {
             self.nodes[i as usize].disabled = disabled;
+            self.a11y_revision += 1;
             self.selector_changed(i);
         }
     }
@@ -1105,12 +1124,14 @@ impl UiTree {
     /// Runs one UI frame: bindings, input, style, layout and paint.
     pub fn update(&mut self, cx: &mut ReactiveCx, input: &UiFrameInput) -> UiFrameOutput {
         let mut out = UiFrameOutput::default();
+        let layouts = self.stats.layouts;
         self.text.begin_frame();
         let landed = self.text.collect_fields();
         self.fields_landed(landed);
         self.run_bindings(cx);
         if self.strings.revision() != self.strings_revision {
             self.strings_revision = self.strings.revision();
+            self.a11y_revision += 1;
             self.restyle_all();
         }
         // Layout first so input sees this frame's rects.
@@ -1120,6 +1141,10 @@ impl UiTree {
         self.restyle();
         self.relayout();
         out.repainted = self.repaint();
+        if out.repainted || self.stats.layouts != layouts || self.focus != self.a11y_focus_seen {
+            self.a11y_focus_seen = self.focus;
+            self.a11y_revision += 1;
+        }
         out
     }
 
@@ -1194,6 +1219,11 @@ impl UiTree {
     }
 
     fn handle_input(&mut self, input: &UiFrameInput, commands: &mut Vec<UiCommand>) {
+        for request in &input.a11y {
+            if let Some(cmd) = self.apply_a11y(*request) {
+                commands.push(cmd);
+            }
+        }
         let text_focus = self
             .focus
             .filter(|f| self.nodes[*f as usize].widget.accepts_text());
@@ -1679,33 +1709,6 @@ impl UiTree {
         }
     }
 
-    /// The accessibility tree of the visible screens, in paint order.
-    pub fn accessibility(&self) -> Vec<AccessibilityNode> {
-        let mut out = Vec::new();
-        for s in self.visible_screens() {
-            let mut stack = vec![s];
-            while let Some(i) = stack.pop() {
-                let n = &self.nodes[i as usize];
-                if n.style.display == Display::None {
-                    continue;
-                }
-                let label = n.widget.label();
-                out.push(AccessibilityNode {
-                    role: n.widget.role(),
-                    name: label.and_then(|l| l.loc_key()),
-                    label: label.map(|l| l.resolve(&self.strings)).unwrap_or_default(),
-                    value: n.widget.value(),
-                    focused: self.focus == Some(i),
-                    disabled: n.disabled,
-                    checked: n.widget.checked(),
-                    bounds: n.rect,
-                });
-                stack.extend(n.children.iter().rev().copied());
-            }
-        }
-        out
-    }
-
     // ----- arena -----
 
     fn alloc(&mut self, parent: Option<u32>, widget: Box<dyn Widget>) -> u32 {
@@ -1741,6 +1744,8 @@ impl UiTree {
             paint_dirty: true,
             paint: Vec::new(),
             awaits_fields: false,
+            a11y_label: None,
+            a11y_hidden: false,
         };
         if (index as usize) < self.nodes.len() {
             let generation = self.nodes[index as usize].generation;

@@ -233,14 +233,50 @@ impl Season {
 /// to the day before the next season's start, wrapping over the new year.
 ///
 /// The default is the northern hemisphere's astronomical seasons. Part of the world's settings
-/// (module spec, "Season calendar"); the data-layer ids the spec lists beside it arrive with
-/// WTHR-09.
+/// (module spec, "Season calendar"). Data-layer ids are not here: a world's layer table names
+/// the seasons a layer is on in, and the weather tells it the season (WTHR-15).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 pub struct SeasonCalendar {
     pub spring_start_day: u16,
     pub summer_start_day: u16,
     pub autumn_start_day: u16,
     pub winter_start_day: u16,
+    /// How many days at the end of each season blend into the next (WTHR-15): over them
+    /// [`SeasonState::blend`] ramps from 0 to 1. 0 steps at the season's start. Never longer
+    /// than the shortest season.
+    #[serde(default = "default_blend_days")]
+    pub blend_days: u16,
+}
+
+/// [`SeasonCalendar::blend_days`]'s default: two weeks.
+const DEFAULT_BLEND_DAYS: u16 = 14;
+
+fn default_blend_days() -> u16 {
+    DEFAULT_BLEND_DAYS
+}
+
+/// Where the clock is in the season calendar (WTHR-15): a pure function of the clock and the
+/// calendar, [`SeasonCalendar::state_at`]. A resource the plugin keeps in step with the clock,
+/// beside [`crate::CelestialState`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeasonState {
+    /// The season the day falls in.
+    pub season: Season,
+    /// The season after it.
+    pub next: Season,
+    /// How far through `season` the clock is, on the fractional day, in `[0, 1)`.
+    pub progress: f32,
+    /// 0 until the season's last [`SeasonCalendar::blend_days`], then rising to 1 at the next
+    /// season's start, on the fractional day. What blends `season`'s values toward `next`'s.
+    pub blend: f32,
+}
+
+impl Resource for SeasonState {}
+
+impl Default for SeasonState {
+    fn default() -> Self {
+        SeasonCalendar::default().state_at(&WorldClock::default())
+    }
 }
 
 impl Resource for SeasonCalendar {}
@@ -259,6 +295,7 @@ impl SeasonCalendar {
             summer_start_day: 172,
             autumn_start_day: 266,
             winter_start_day: 355,
+            blend_days: DEFAULT_BLEND_DAYS,
         }
     }
 
@@ -269,19 +306,24 @@ impl SeasonCalendar {
             summer_start_day: 355,
             autumn_start_day: 80,
             winter_start_day: 172,
+            blend_days: DEFAULT_BLEND_DAYS,
         }
     }
 
     /// A checked calendar: every start day is in `1..=365`, no two are the same, and the
     /// seasons come in order around the year (spring, summer, autumn, winter, from whichever
-    /// starts first).
+    /// starts first). It blends over the default 14 days, or steps where the shortest season
+    /// is shorter.
     pub fn new(spring: u16, summer: u16, autumn: u16, winter: u16) -> Result<Self, EnvError> {
-        let calendar = Self {
+        let mut calendar = Self {
             spring_start_day: spring,
             summer_start_day: summer,
             autumn_start_day: autumn,
             winter_start_day: winter,
+            blend_days: 0,
         };
+        calendar.validate()?;
+        calendar.blend_days = DEFAULT_BLEND_DAYS.min(calendar.shortest_season_days());
         calendar.validate()?;
         Ok(calendar)
     }
@@ -307,7 +349,67 @@ impl SeasonCalendar {
                 "season start days must be distinct and in season order around the year".into(),
             ));
         }
+        if self.blend_days > self.shortest_season_days() {
+            return Err(EnvError::BadCalendar(format!(
+                "blend_days {} is longer than the shortest season, {} days",
+                self.blend_days,
+                self.shortest_season_days()
+            )));
+        }
         Ok(())
+    }
+
+    /// The days of `season`, from its start to the next season's start.
+    fn season_days(&self, season: Season) -> u16 {
+        let year = DAYS_PER_YEAR;
+        let start = self.start_day(season).clamp(1, year);
+        let next = self
+            .start_day(Season::ALL[(season.index() + 1) % 4])
+            .clamp(1, year);
+        (next + year - start) % year
+    }
+
+    fn shortest_season_days(&self) -> u16 {
+        Season::ALL
+            .into_iter()
+            .map(|season| self.season_days(season))
+            .min()
+            .unwrap_or(0)
+    }
+
+    /// Where `clock` is in the calendar: its season and the next, how far through the season
+    /// it is and how far the season has blended into the next, both on the fractional day. A
+    /// pure function of `game_seconds`, so a snapshot's clock rebuilds it.
+    ///
+    /// `blend` is 0 until the season's last [`Self::blend_days`] and rises linearly to 1 at
+    /// the next season's start, where the next season's state starts at 0: a value lerped by
+    /// it has no jump at a season's start. With `blend_days` 0 it is always 0.
+    pub fn state_at(&self, clock: &WorldClock) -> SeasonState {
+        let day_of_year = clock.day_of_year();
+        let season = self.season_of(day_of_year);
+        let next = Season::ALL[(season.index() + 1) % 4];
+        let year = DAYS_PER_YEAR;
+        let length = f64::from(self.season_days(season));
+        let whole_days = (day_of_year + year - self.start_day(season).clamp(1, year)) % year;
+        let into = f64::from(whole_days) + clock.seconds_of_day() / SECONDS_PER_DAY;
+        let (progress, blend) = if length > 0.0 {
+            let progress = ((into / length) as f32).min(1.0 - f32::EPSILON);
+            let blend_days = f64::from(self.blend_days).min(length);
+            let blend = if blend_days > 0.0 {
+                ((into - (length - blend_days)) / blend_days).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            (progress.max(0.0), blend)
+        } else {
+            (0.0, 0.0)
+        };
+        SeasonState {
+            season,
+            next,
+            progress,
+            blend,
+        }
     }
 
     fn starts(&self) -> [(u16, Season); 4] {

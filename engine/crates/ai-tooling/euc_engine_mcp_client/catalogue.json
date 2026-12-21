@@ -3743,7 +3743,7 @@
             "additionalProperties": false,
             "properties": {
               "coarse": {
-                "description": "Read the per-region values only. They are all there is until the wetness clipmap is built.",
+                "description": "Read the per-region values blended between region centres, open sky, without the shelter mask: what server gameplay reads. Default false.",
                 "type": "boolean"
               },
               "pos": {
@@ -3768,7 +3768,7 @@
           },
           "name": "env_wetness_sample",
           "permission": "world.read",
-          "summary": "Returns how wet, puddled, snowy and muddy the ground is at a position, and its exposure to the sky, from the per-region values blended between region centres.",
+          "summary": "Returns how wet, puddled, snowy and muddy the ground is at a position, and its exposure to the sky. Where the world has a shelter mask over the position, the value is for that spot's exposure and puddle capacity; elsewhere it is the per-region values blended between region centres.",
           "title": "Sample the ground's wetness",
           "version": 1
         },
@@ -15776,8 +15776,89 @@
     },
     {
       "name": "ui",
-      "summary": "The engine's sample menu and HUD: dump the widget tree, focus a node, press menu keys through the player's input path, read text.",
+      "summary": "The engine's sample menu and HUD: dump the widget tree, focus a node, press menu keys through the player's input path, read text, audit what a screen reader reads.",
       "tools": [
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "ui_a11y_audit",
+          "output": {
+            "properties": {
+              "focusable": {
+                "type": "integer"
+              },
+              "issues": {
+                "items": {
+                  "properties": {
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "kind": {
+                      "enum": [
+                        "missing_name",
+                        "empty_bounds",
+                        "missing_value"
+                      ],
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "node": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ]
+                    },
+                    "role": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "nodes": {
+                "type": "integer"
+              },
+              "screen": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "focusable",
+              "issues",
+              "nodes",
+              "screen"
+            ],
+            "type": "object"
+          },
+          "permission": "world.read",
+          "summary": "Builds the open screen's accessibility tree, as a screen reader reads it, and lists what it would miss: a control or meaningful image with no name (missing_name), a focusable control with no area (empty_bounds), a slider, choice or progress bar without a value (missing_value). Label a node with UiTree::set_a11y_label or a template's a11y field.",
+          "title": "Audit the accessibility tree",
+          "version": 1
+        },
         {
           "examples": [
             {

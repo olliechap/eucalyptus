@@ -101,6 +101,11 @@ use euc_ui_core::{draw, geom, loc, raster, reactive, style, text, tree};
 #[cfg(feature = "tools")]
 pub use agent_surface::{UiSurface, UI_SCREENS};
 pub use euc_ui_core::UiError;
+// The accessibility tree, its updates, requests and audit (UI-12).
+pub use euc_ui_core::{
+    a11y_audit, A11yAction, A11yActions, A11yIssue, A11yIssueKind, A11yLive, A11yNodeId, A11yRange,
+    A11yRect, A11yRequest, A11yTracker, A11yUpdate,
+};
 
 pub use bridge::{
     menu_context, pointer_context, ui_actions, UiInputBridge, MENU_CONTEXT, MENU_PRIORITY,
@@ -123,7 +128,10 @@ pub use hud::{
     control_label, Compass, CompassMark, Fade, Meter, Prompt, RingMeter, Subtitle,
     SubtitleSettings, Toast, ToastFeed,
 };
-pub use loc::{LocArg, PseudoLoc, StringTable, Strings, LOCALE_KEY};
+pub use loc::{
+    lint_tables, normalise_locale, LocArg, LocError, LocIssue, LocIssueKind, LocSeverity, Message,
+    PluralCategory, PseudoLoc, StringEntry, StringTable, Strings, LOCALE_KEY,
+};
 pub use menu::MenuCursor;
 pub use mission::{
     nameplate_size, project_markers, project_markers_measured, Crosshair, CrosshairStyle,
@@ -137,7 +145,7 @@ pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
 pub use sample::{
     sample_bitmap_font, sample_glyph_ink, sample_hud, sample_menu, SAMPLE_GLYPH, SAMPLE_HEIGHT,
-    SAMPLE_MENU_BUTTONS, SAMPLE_WIDTH,
+    SAMPLE_MENU_BUTTONS, SAMPLE_MENU_STRINGS, SAMPLE_WIDTH,
 };
 pub use session_browser::{
     add_browser_strings, sample_session_browser, BrowserCommand, BrowserStatus, BrowserStyle,
@@ -151,9 +159,9 @@ pub use style::{
     TransitionProperty, DEFAULT_THEME,
 };
 pub use template::{
-    to_prop, BindKind, BindSource, BoundPath, ExtractStats, TemplateBinding, TemplateNode,
-    TemplateProps, TemplateValue, UiBindings, UiTemplate, WidgetFactory, MAX_TEMPLATE_DEPTH,
-    MAX_TEMPLATE_NODES, TEMPLATE_EXTENSION, TEMPLATE_VERSION,
+    to_prop, BindKind, BindSource, BoundPath, ExtractStats, TemplateA11y, TemplateBinding,
+    TemplateNode, TemplateProps, TemplateValue, UiBindings, UiTemplate, WidgetFactory,
+    MAX_TEMPLATE_DEPTH, MAX_TEMPLATE_NODES, TEMPLATE_EXTENSION, TEMPLATE_VERSION,
 };
 pub use text::{
     AtlasGlyph, AtlasPage, BitmapFontDesc, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine,
@@ -178,12 +186,17 @@ pub use widgets::{
 pub const SCALE_KEY: &str = "ui.scale";
 /// The layout debug view setting.
 pub const DEBUG_LAYOUT_KEY: &str = "ui.debug.layout";
+/// Screen-reader support (UI-12): read by the client when it opens its window.
+pub const SCREEN_READER_KEY: &str = "ui.screen_reader";
 /// The reduced-motion accessibility setting.
 pub const REDUCED_MOTION_KEY: &str = "ui.reduced_motion";
 /// The size at and above which text draws from distance-field glyphs (UI-10).
 pub const FIELD_MIN_PX_KEY: &str = "ui.msdf.min_px";
 /// Whether a font's printable ASCII fields are made on jobs as it loads (UI-18).
 pub const FIELD_PREWARM_KEY: &str = "ui.msdf.prewarm";
+/// The pseudo-locale for layout testing (UI-11): `off`, `expanded`; `rtl` reads as `off` until
+/// UI-32.
+pub const PSEUDO_LOC_KEY: &str = "ui.pseudo_loc";
 
 /// The live `ui.*` settings the runtime reads.
 #[derive(Clone, Debug, PartialEq)]
@@ -202,6 +215,8 @@ pub struct UiSettings {
     /// `ui.msdf.prewarm`: with a job pool, each font's printable ASCII fields are made on jobs
     /// as it loads.
     pub field_prewarm: bool,
+    /// `ui.pseudo_loc`: `expanded` accents and lengthens every message's text.
+    pub pseudo_loc: PseudoLoc,
 }
 
 impl Default for UiSettings {
@@ -213,6 +228,7 @@ impl Default for UiSettings {
             reduced_motion: false,
             field_min_px: FIELD_MIN_PX,
             field_prewarm: true,
+            pseudo_loc: PseudoLoc::Off,
         }
     }
 }
@@ -241,13 +257,19 @@ impl UiSettings {
         if let Some(v) = get(FIELD_PREWARM_KEY).and_then(|v| v.as_bool()) {
             s.field_prewarm = v;
         }
+        if let Some(v) = get(PSEUDO_LOC_KEY).and_then(|v| v.as_str().map(str::to_string)) {
+            s.pseudo_loc = match v.as_str() {
+                "expanded" => PseudoLoc::Expanded,
+                _ => PseudoLoc::Off,
+            };
+        }
         s
     }
 
     /// Applies the settings to a tree: the scale (times the display's own `display_scale`),
     /// the layout debug view, reduced motion, the distance-field threshold and prewarm (for
-    /// fonts loaded from now on) and the locale. An unknown locale is an error and leaves the
-    /// locale unchanged.
+    /// fonts loaded from now on), the pseudo-locale and the locale. A locale with no table in
+    /// its CLDR chain is an error and leaves the locale unchanged.
     pub fn apply(&self, ui: &mut UiTree, display_scale: f32) -> Result<(), UiError> {
         let d = ui.desc();
         ui.set_viewport(d.width, d.height, self.scale * display_scale.max(0.1));
@@ -255,6 +277,7 @@ impl UiSettings {
         ui.set_reduced_motion(self.reduced_motion);
         ui.set_field_min_px(self.field_min_px);
         ui.set_field_prewarm(self.field_prewarm);
+        ui.strings_mut().set_pseudo(self.pseudo_loc);
         ui.strings_mut().set_locale(&self.locale)
     }
 }

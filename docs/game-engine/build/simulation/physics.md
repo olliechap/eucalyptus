@@ -792,7 +792,7 @@ its margin stays and is counted (PHYS-06e); `debug_draw` draws nothing on a grid
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-06a, PHYS-16 | todo |
+| P4 | L | PHYS-06a, PHYS-16 | done |
 
 **Goal.** A cell's static colliders arrive as one `StaticColliderBatch` and go into the world in
 one call whose tick-thread cost does not grow with the statics already loaded or with the batch's
@@ -900,6 +900,47 @@ public API. The tick thread does no work proportional to the batch's part count 
 path). `budgets-sync` committed with the row; `verify/baselines` is a protected path a person
 approves.
 
+**Built.** `euc_physics_format/src/static_batch.rs` (new): `MPSB` version 1 as step 1, with
+`canonical_static_batch` beside the encoder and decoder. `euc_physics/src/static_batch.rs`
+(new): `PreparedStaticBatch` with `prepare`, `bounds`, `memory_bytes`, `parts`, `body` and
+`part_collider`; batches group primitive and convex parts into one backend compound per layer
+and material (not per layer only: a backend collider has one material, and friction and
+restitution come from it), and a cooked convex decomposition's hulls join that compound. Query
+entries get handles from the batch's content hash (top bit of the index set), so the prebuilt
+tree needs no rewrite on insert and hits are the same on every machine. `src/query.rs`: a
+layered static tree (`QueryTree::layered`) of the loose statics' tree and a `BatchLayer` (one
+leaf per batch, changed in place by insert and remove); `part` on `RayHit`, `SweepHit`,
+`OverlapHit`; `NO_PART`. `src/world/batches.rs` (new): `insert_static_batch`,
+`remove_static_batch`, `static_batches`, the layer kept by batch epoch across queries and
+rebuilt after a restore. `src/world/grid.rs`: home region plus ghosts in the neighbours the
+batch's bounds reach; `src/region.rs`: batch handles pass through `HandleMaps`. `src/debug.rs`:
+`DebugCounts::batches`, one box per batch.
+
+**Measured against the test list.** `tests/static_batch.rs`: 2,000 seeded rays against 400 mixed
+parts (cuboids, capsules, balls, cylinders, hulls) as a batch and attached one by one hit the
+same part within 1e-5 m with the same material, tag and feature, and a layer filter agrees;
+overlaps and `collider_info` name the parts; 200 character moves end within 1e-4 m and sphere
+sweeps hit the same part. The leaves built by an insert and the next query are 1 with 1 batch
+loaded and with 500, and a remove builds none (`faults::tree_leaves_built`). Insert then remove
+gives back the state hash, the same 500 ray answers and one `GeometryChanged` each; the same
+batch twice is refused; a full snapshot and restore bring batches back and take them away. A
+64 × 64 height field batch answers 1,000 rays as the attached height field does and a ball rests
+on it. A wall batch across a region seam stops rays and bodies from both sides; a batch outside
+its region's margin, and a batch prepared without the grid, are refused. Prepare gives the same
+handles, bounds, memory and ray answers on 4 threads; truncated bytes, a wrong hash, a bad shape
+index, a zero rotation, bad shape bytes and a non-finite origin are errors.
+`tests/region_alloc.rs` now has a batch in each of its two regions and still allocates nothing.
+`bench_cell_insert` (`tests/bench_cell_insert.rs`, release, a cloud container): median 0.036 ms
+over 15 samples against the 0.2 ms row; before batch colliders had no density it was 1 ms,
+spent summing the compound's mass properties.
+
+**Still open.** Shapes are shared by content within a batch, not across batches or with a
+world's cooked-shape cache (prepare has no world). A world without a grid whose origin is not
+`(0, 0, 0)` moves the batch's tree on insert, a cost in its parts; grid worlds and worlds at the
+default origin never do. The full gate has not run on this branch yet.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 7: built in #1086. `bench_cell_insert` 0.036 ms (row 0.5 ms); `insert_cost_does_not_grow_with_loaded_batches` passes; `verify/baselines` unchanged. Insert into a non-grid world off the default origin is PHYS-51. Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.
+
 ### PHYS-06c Static colliders stream with their cells
 
 | Milestone | Size | Depends on | Status |
@@ -960,7 +1001,7 @@ dependency on physics. No staging work on the tick thread.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-06a | todo |
+| P4 | L | PHYS-06a | review |
 
 **Goal.** Every scene query (ray, batch ray, sweep, projectile sweep, overlap, closest point,
 the character mover's queries) and every rewound view answers across regions as it does in one:
@@ -1014,6 +1055,40 @@ more than 5%); `cargo run -p xtask -- ci`.
 
 **Review.** Merge order never depends on job timing. No query path converts a world position
 to `f32` outside a region frame. Rewind never mutates live state.
+
+**Built.** `src/query_regions.rs` (new): a grid world's `SceneQuery` holds `RegionParts`, one
+`RegionPart` per region (the region's own query, shared, with the world box around its
+colliders); rays and sweeps clipped in `f64` per part and run in its frame, first hit wins, ties
+to the lower `RegionId`; overlap, triangles and closest point merged; filters and results
+translated through `HandleMaps` (`region.rs`), which keeps removed handles for the rewind window;
+the mover on the one part its reach touches or on a merged view at a seam. `src/world/grid.rs`:
+the grid query (rebuilt only when a region's query or the maps changed), region worlds with their
+own rewind buffers, lent to them by `PhysicsWorld::lent` for each operation that may record,
+idle regions recording their slot, and a dropped region's buffer kept for its window.
+`src/rewind.rs`: a grid world's buffer holds the regions' buffers and answers `view_at`, `pose_at`,
+`stats` and `misses_dropped_static` for all of them. `src/query.rs`: the dispatch at the top of
+each public query, `QueryTree::bounds`, `SceneQuery::empty`. A world without a grid takes none of
+these paths. Tests: `tests/region_queries.rs` (six tests, below) and `tests/region_alloc.rs`
+(harness off: warm rays, sweeps, closest points, projectile batches, the mover and a rewound
+view on two regions allocate nothing).
+
+**Measured against the test list.** The one-region world is built at an origin on the corner, so
+its local coordinates stay small, while a region frame rounds a pose to about 6e-5 m per axis 1 km
+from its centre: rays are compared across the surface they hit, within 2e-4 m, not as distances
+within 1e-4 m (a grazing ray turns that rounding into a longer distance). Sweeps hit the same
+colliders, but a parry shape cast moves by millimetres with where on its path it starts, in one
+world (a ball cast 21 m onto a box: 3 mm), so the test holds the grid's worst difference to twice
+the one-region world's own spread for the same casts started halfway (measured: 2.0 cm against
+1.5 cm on casts of tens of metres). The mover's walk over both seams stays within 5 mm of the
+one-region world's over 60 moves, with the same ground and hits each move. Bucketing batch rays by
+start region (step 3) was not needed: each ray is cast whole and written to its own slot, so the
+batch keeps input order on any worker count without it.
+
+**Still open.** The release `bench_*` rows against a one-region run are not logged yet. The
+mover's merged view at a seam is built for each move there (it allocates); a cache of it per tick
+would make moves at a seam allocation-free too.
+
+**Held by delegated review** (Decision Maker, 2026-12-19), `reviews/done-sweep/sweep9-ruling.md` row 8: the release query and rewind `bench_*` rows against a one-region run are not logged. Stays `review`.
 
 ### PHYS-06e Bodies across region edges, seams and the seam gate
 
@@ -2931,6 +3006,25 @@ deterministic; PHYS-31's and PHYS-48's rows and pins unchanged.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (the core contact query); PHYS-31,
 PHYS-48.
+
+### PHYS-51 Insert a batch off the default origin without moving its tree
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-06b | todo |
+
+**Scope.** Filed by the delegated review that marked PHYS-06b (`reviews/done-sweep/sweep9-ruling.md`
+row 7). Inserting a static batch into a world without a grid whose origin is not `(0, 0, 0)` moves
+the batch's tree on insert, a cost in its parts; grid worlds and worlds at the default origin never
+do. Make that insert cost what a default-origin insert costs (prepare against the world's origin,
+or keep the batch's offset beside its tree), with `bench_cell_insert` run for a world off the
+origin.
+
+**Done when.** `insert_cost_does_not_grow_with_loaded_batches` has a case for a world without a
+grid off the default origin and passes; `bench_cell_insert` off the origin is within the
+0.5 ms row; `verify/baselines` unchanged; `cargo run -p xtask -- ci` passes.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (regions; Performance budgets).
 
 ## Module rules for implementers
 

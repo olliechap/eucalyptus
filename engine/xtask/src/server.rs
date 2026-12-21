@@ -19,8 +19,18 @@ use std::path::Path;
 use serde_json::Value;
 
 /// Packages a dedicated server must never link (README §7.1 rule 5: servers carry no window,
-/// GPU, audio device, gamepad or editor UI code).
-pub const FORBIDDEN: &[&str] = &["winit", "wgpu", "cpal", "gilrs", "egui", "sdl3-sys"];
+/// GPU, audio device, gamepad, screen reader or editor UI code). `accesskit` is the screen-reader
+/// tree, behind euc_platform's client-only `accessibility` feature (UI-12).
+pub const FORBIDDEN: &[&str] = &[
+    "winit",
+    "wgpu",
+    "cpal",
+    "gilrs",
+    "egui",
+    "sdl3-sys",
+    "arboard",
+    "accesskit",
+];
 
 /// Async runtimes. A game client or dedicated server runs its work on the kernel's job system,
 /// so no `shared`, `server` or `client` crate may link one: a second thread pool would compete
@@ -39,7 +49,15 @@ pub const WEB_TARGET: &str = "wasm32-unknown-unknown";
 /// browser build carries no TLS stack, certificate verifier or root store of its own (BUILD-31).
 /// `deny.toml`'s `webpki-root-certs` exception rests on this. `ring` is not here: the
 /// transport's packet AEAD reaches it through `euc_tls`'s `aead` on wasm32 too (TRAN-34).
-pub const NO_WEB_TLS: &[&str] = &["rustls", "rustls-platform-verifier", "webpki-root-certs"];
+/// `ml-kem` is here because it lives only inside `euc_tls`'s TLS key exchange (TRAN-48;
+/// reviews/tran48-ruling.md): a browser build that links it has pulled in TLS, and the browser's
+/// own TLS gets post-quantum protection from the gateway's hybrid instead.
+pub const NO_WEB_TLS: &[&str] = &[
+    "rustls",
+    "rustls-platform-verifier",
+    "webpki-root-certs",
+    "ml-kem",
+];
 
 /// Browser builds: a workspace crate built for [`WEB_TARGET`] with no default features and the
 /// listed ones, which must link no TLS ([`NO_WEB_TLS`]) and no async runtime
@@ -1519,6 +1537,53 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_crate_with_screen_readers_is_refused() {
+        // AccessKit is the screen-reader bridge (UI-12): a client feature of platform's. A shared
+        // crate that asks for it would put it into a server.
+        let platform = json!({"accessibility": ["window", "dep:accesskit"], "window": []});
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_sim",
+                Some("shared"),
+                json!({}),
+                &[("euc_platform", false, false, &["accessibility"])],
+                &[],
+            )
+            .add(
+                "euc_platform",
+                Some("shared"),
+                platform.clone(),
+                &[("accesskit", true, true, &[])],
+                &[],
+            )
+            .add("accesskit", None, json!({}), &[], &[]);
+        assert_eq!(
+            check_metadata(&fixture.json()).unwrap_err(),
+            "euc_sim (shared) links accesskit, a forbidden package: euc_sim -> euc_platform -> accesskit"
+        );
+        // Without the feature, platform links no AccessKit.
+        let mut clean = Fixture::new();
+        clean
+            .add(
+                "euc_sim",
+                Some("shared"),
+                json!({}),
+                &[("euc_platform", false, false, &[])],
+                &[],
+            )
+            .add(
+                "euc_platform",
+                Some("shared"),
+                platform,
+                &[("accesskit", true, true, &[])],
+                &[],
+            )
+            .add("accesskit", None, json!({}), &[], &[]);
+        assert!(check_metadata(&clean.json()).is_ok());
+    }
+
+    #[test]
     fn a_shared_crate_with_sdl3_is_refused() {
         // SDL3 is the desktop gamepad backend (PLAT-10): a client feature of platform's. A shared
         // crate that asks for it would put SDL into a server.
@@ -1562,6 +1627,33 @@ mod tests {
             )
             .add("sdl3-sys", None, json!({"default": []}), &[], &[]);
         assert!(check_metadata(&clean.json()).is_ok());
+    }
+
+    #[test]
+    fn a_shared_crate_with_the_clipboard_is_refused() {
+        // arboard is the desktop clipboard (PLAT-07), under platform's `window` feature: a
+        // shared crate that asks for it would put a display connection into a server.
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_sim",
+                Some("shared"),
+                json!({}),
+                &[("euc_platform", false, false, &["window"])],
+                &[],
+            )
+            .add(
+                "euc_platform",
+                Some("shared"),
+                json!({"default": ["window"], "window": ["dep:arboard"]}),
+                &[("arboard", true, true, &[])],
+                &[],
+            )
+            .add("arboard", None, json!({"default": []}), &[], &[]);
+        assert_eq!(
+            check_metadata(&fixture.json()).unwrap_err(),
+            "euc_sim (shared) links arboard, a forbidden package: euc_sim -> euc_platform -> arboard"
+        );
     }
 
     #[test]

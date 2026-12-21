@@ -16,9 +16,16 @@ euc_input = { workspace = true }
 euc_kernel = { workspace = true }
 euc_memory = { workspace = true }
 euc_math = { workspace = true }
+# The accessibility tree's plain data (`euc_platform::a11y`, UI-12), without the window or any
+# feature: already reached through euc_input.
+euc_platform = { workspace = true }
 euc_reflect = { workspace = true }
 serde = { workspace = true }
 swash = { workspace = true }
+# Plural categories, locale numbers and CLDR parents (UI-11); this crate is their only wrapper.
+icu_decimal = { workspace = true }
+icu_locale = { workspace = true }
+icu_plurals = { workspace = true }
 taffy = { workspace = true }
 thiserror = { workspace = true }
 

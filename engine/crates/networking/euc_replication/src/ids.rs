@@ -183,6 +183,18 @@ impl Component for Authority {
     const MUTABLE: bool = false;
 }
 
+/// Added to an entity on the server so that it enters every client's view with a `Spawn` on
+/// `events` in the send it becomes relevant, never paced through the catch-up path by a mass
+/// enter (REPL-31). Netcode adds it with a predicted spawn's `SpawnKey`, whose client is waiting
+/// to match it; a game adds it to anything a client must see the moment it is relevant. Read
+/// when the entity gets its NetEntity. Server-side only; not replicated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+pub struct EnterPromptly;
+
+impl Component for EnterPromptly {
+    const MUTABLE: bool = false;
+}
+
 /// The connection that controls an entity (its input source, and who gets owner-only data).
 /// Immutable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]

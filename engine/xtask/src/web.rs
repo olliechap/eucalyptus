@@ -17,7 +17,7 @@ pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.
 pub const DEFAULT_PORT: u16 = 8000;
 
 /// The browser target every web build uses.
-const TARGET: &str = "wasm32-unknown-unknown";
+pub(crate) const TARGET: &str = "wasm32-unknown-unknown";
 
 /// What `xtask web` was asked.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -255,7 +255,7 @@ const FIXTURE_CELL: u32 = 16;
 /// blocks compressed, so the browser smoke passes only when the client fetched the package,
 /// mounted it from memory and decoded it. Generated here, so no content is checked in.
 pub fn fixture_package() -> Result<Vec<u8>, String> {
-    fixture_package_with(false)
+    fixture_package_with(false, false)
 }
 
 /// Incompressible bytes in the fixture's package in range chunks, in chunks of their own, which
@@ -264,12 +264,14 @@ const FIXTURE_FILLER: &str = "fixture/filler.bin";
 const FIXTURE_FILLER_LEN: usize = 256 * 1024;
 
 /// The fixture's package as the `web-client` cook writes one (IO-17): in 64 KiB range chunks,
-/// with filler the game never reads and the dependency index its start set comes from.
-pub fn fixture_ranged_package() -> Result<Vec<u8>, String> {
-    fixture_package_with(true)
+/// with filler the game never reads and the dependency index its start set comes from. With
+/// `start`, as a cook with `cook.start_content` naming the cells writes it (IO-20): the cells
+/// first and the index naming them as its start set.
+pub fn fixture_ranged_package(start: bool) -> Result<Vec<u8>, String> {
+    fixture_package_with(true, start)
 }
 
-fn fixture_package_with(ranged: bool) -> Result<Vec<u8>, String> {
+fn fixture_package_with(ranged: bool, start: bool) -> Result<Vec<u8>, String> {
     let width = FIXTURE_CELL * FIXTURE_COLOURS.len() as u32;
     let rgba: Vec<u8> = (0..FIXTURE_CELL)
         .flat_map(|_| (0..width).flat_map(|x| FIXTURE_COLOURS[(x / FIXTURE_CELL) as usize]))
@@ -285,6 +287,8 @@ fn fixture_package_with(ranged: bool) -> Result<Vec<u8>, String> {
     let mut writer = euc_io::PackageWriter::new(if ranged { 0x1017 } else { 0x1016 }, 0);
     let error = |err: euc_io::IoError| format!("the fixture's package: {err}");
     writer.set_zstd_level(9).map_err(error)?;
+    // With leaves, as every release cook writes it, so the page pins it (IO-24).
+    writer.set_block_leaves(true);
     let cells = euc_asset_db::AssetId::from_path(FIXTURE_CELLS);
     writer
         .add(euc_io::PackageAsset {
@@ -315,13 +319,16 @@ fn fixture_package_with(ranged: bool) -> Result<Vec<u8>, String> {
                 id: filler,
                 type_name: euc_asset_db::types::FILE.into(),
                 path: Some(FIXTURE_FILLER.into()),
-                locality: 0,
+                locality: u64::from(start),
                 levels: vec![bytes],
             })
             .map_err(error)?;
         let mut index = DependencyIndex::default();
         index.assets.insert(FIXTURE_CELLS.into(), vec![cells]);
         index.assets.insert(FIXTURE_FILLER.into(), vec![filler]);
+        if start {
+            index.start = vec![cells];
+        }
         writer
             .add(euc_io::PackageAsset {
                 id: euc_asset_db::AssetId::from_path(DEPENDENCY_INDEX),
@@ -333,6 +340,74 @@ fn fixture_package_with(ranged: bool) -> Result<Vec<u8>, String> {
             .map_err(error)?;
     }
     writer.finish().map_err(error)
+}
+
+/// The `<meta name>` under which a page pins each package it names (IO-24):
+/// `euc_package::web::CONTENT_DIGESTS_META` and `euc_client::CONTENT_DIGESTS_META`, the same
+/// literal.
+pub const CONTENT_DIGESTS_META: &str = "euc-content-digests";
+
+/// The page's `euc-content-digests` meta for `pins` (URL, digest), on a line of its own.
+pub fn digests_meta(pins: &[(String, euc_io::package::PackageDigest)]) -> String {
+    let entries: Vec<String> = pins
+        .iter()
+        .map(|(url, digest)| format!("{url} {digest}"))
+        .collect();
+    format!(
+        "<meta name=\"{CONTENT_DIGESTS_META}\" content=\"{}\">\n",
+        entries.join("; ")
+    )
+}
+
+/// `page` with its `euc-content-digests` meta lines replaced by one for `pins`, put before
+/// `</head>`; with no pins, the meta is only removed.
+pub fn with_digests_meta(page: &str, pins: &[(String, euc_io::package::PackageDigest)]) -> String {
+    let tag = format!("<meta name=\"{CONTENT_DIGESTS_META}\"");
+    let mut out: String = page
+        .split_inclusive('\n')
+        .filter(|line| !line.trim_start().starts_with(&tag))
+        .collect();
+    if !pins.is_empty() {
+        out = out.replacen("</head>", &format!("{}</head>", digests_meta(pins)), 1);
+    }
+    out
+}
+
+/// Pins the dev page's packages (IO-24): when every package copied beside the page (`names`)
+/// has a block hash table, as every `web-client` cook writes, the page at `index` names each
+/// one's digest under its name beside the page, so the dev smoke plays the pinned path. Else
+/// the page pins nothing, and one line says why.
+fn pin_dev_page(index: &Path, dir: &Path, names: &[&str]) -> Result<(), String> {
+    let mut pins = Vec::new();
+    let mut unpinned = Vec::new();
+    for name in [PACKAGE, PACKAGE_ETC2] {
+        if !names.contains(&name) {
+            continue;
+        }
+        match euc_io::PackageReader::open(&dir.join(name), euc_io::VerifyMode::Never)
+            .and_then(|reader| reader.digest())
+        {
+            Ok(digest) => pins.push((name.to_string(), digest)),
+            Err(err) => unpinned.push(format!("{name}: {err}")),
+        }
+    }
+    if pins.is_empty() && unpinned.is_empty() {
+        return Ok(());
+    }
+    if !unpinned.is_empty() {
+        println!(
+            "web: the content is not pinned (the page names no {CONTENT_DIGESTS_META}): {}",
+            unpinned.join("; ")
+        );
+        return Ok(());
+    }
+    let page = fs::read_to_string(index).map_err(|err| format!("{}: {err}", index.display()))?;
+    fs::write(index, with_digests_meta(&page, &pins))
+        .map_err(|err| format!("{}: {err}", index.display()))?;
+    for (name, digest) in &pins {
+        println!("web: the page pins {name} to {digest}");
+    }
+    Ok(())
 }
 
 /// What a build wrote, with each file's size in bytes.
@@ -455,6 +530,7 @@ pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
         fs::copy(content, &to).map_err(|err| format!("{}: {err}", content.display()))?;
         names.push(PACKAGE_ETC2);
     }
+    pin_dev_page(&index, &args.out, &names)?;
     let files = names
         .into_iter()
         .map(|name| {
@@ -1648,6 +1724,10 @@ fn smoke_on(
         println!("web smoke ({}): {line}", gpu.backend());
     }
     if fixture {
+        // The fixture's page pins its package, fetched whole (IO-24).
+        check_pinned(&start_lines)?;
+    }
+    if fixture {
         // The fixture loses its device a few frames in; wait for the page to recover and the
         // fixture to count its errors again.
         let mut tries = 0;
@@ -1790,6 +1870,7 @@ fn smoke_on(
     if fixture && gpu == PageGpu::Gl {
         missing_package(&mut page, dir, port)?;
         ranged_package(&mut page, dir, port)?;
+        wrong_pin(&mut page, dir, port)?;
     }
     Ok(Run {
         shot: shot.to_path_buf(),
@@ -2281,7 +2362,8 @@ fn missing_package(page: &mut crate::cdp::Page, dir: &Path, port: u16) -> Result
 
 /// The fixture plays its package in range chunks over HTTP (IO-17): with its start content, the
 /// page fetches the cells and what they need, not the filler, before the game starts; without
-/// (`?start-content=none`), the whole package.
+/// (`?start-content=none`), the cook's start set when the package names one (IO-20), else the
+/// whole package.
 fn ranged_package(page: &mut crate::cdp::Page, dir: &Path, port: u16) -> Result<(), String> {
     let ranged = dir.join("ranged");
     fs::create_dir_all(&ranged).map_err(|err| format!("{}: {err}", ranged.display()))?;
@@ -2301,20 +2383,30 @@ fn ranged_package(page: &mut crate::cdp::Page, dir: &Path, port: u16) -> Result<
         fs::copy(entry.path(), ranged.join(&name))
             .map_err(|err| format!("{}: {err}", entry.path().display()))?;
     }
-    let bytes = fixture_ranged_package()?;
-    let header =
-        euc_io::package::PackageHeader::read(&bytes[..euc_io::package::HEADER_SIZE as usize])
+    let result = (|| -> Result<(), String> {
+        // Named start content wins over the cook's start set; without either the whole
+        // package comes in (IO-20).
+        for (query, start, whole, what) in [
+            ("", true, false, "with start content"),
+            (
+                "?start-content=none",
+                true,
+                false,
+                "with the cook's start set",
+            ),
+            ("?start-content=none", false, true, "without start content"),
+        ] {
+            let bytes = fixture_ranged_package(start)?;
+            let header = euc_io::package::PackageHeader::read(
+                &bytes[..euc_io::package::HEADER_SIZE as usize],
+            )
             .map_err(|err| err.to_string())?;
-    let data = bytes.len() as u64 - header.data_off;
-    let result = fs::write(ranged.join(&package), &bytes)
-        .map_err(|err| format!("{}: {err}", ranged.display()))
-        .and_then(|()| {
-            for (query, whole) in [("", false), ("?start-content=none", true)] {
-                let what = if whole {
-                    "without start content"
-                } else {
-                    "with start content"
-                };
+            let data = bytes.len() as u64 - header.data_off;
+            fs::write(ranged.join(&package), &bytes)
+                .map_err(|err| format!("{}: {err}", ranged.display()))?;
+            // The page pins the package it is served (IO-24).
+            repin_page(&ranged, &package, &bytes, false)?;
+            {
                 println!("== web smoke: a package over HTTP {what}");
                 let seen = page.events.len();
                 page.call(
@@ -2328,6 +2420,7 @@ fn ranged_package(page: &mut crate::cdp::Page, dir: &Path, port: u16) -> Result<
                     )
                 })?;
                 let lines = console_lines(&page.events[seen..]);
+                check_pinned(&lines).map_err(|err| format!("{what}: {err}"))?;
                 let fetched = start_set_bytes(&lines)?;
                 check_start_set(fetched, data, whole).map_err(|err| {
                     failure(
@@ -2337,10 +2430,145 @@ fn ranged_package(page: &mut crate::cdp::Page, dir: &Path, port: u16) -> Result<
                 })?;
                 println!("web smoke: {what}, {fetched} of {data} bytes in before the start");
             }
-            Ok(())
-        });
+        }
+        Ok(())
+    })();
     let _ = fs::remove_dir_all(&ranged);
     result
+}
+
+/// Writes the page in `folder` pinning `package` to the digest of `bytes` (IO-24), or, with
+/// `wrong`, to another digest; the page's precompressed copies are removed, so the server sends
+/// the page written.
+fn repin_page(folder: &Path, package: &str, bytes: &[u8], wrong: bool) -> Result<String, String> {
+    let mut digest =
+        euc_io::PackageReader::from_bytes(package, bytes.to_vec(), euc_io::VerifyMode::Never)
+            .and_then(|reader| reader.digest())
+            .map_err(|err| format!("web smoke: {err}"))?;
+    if wrong {
+        digest.0[0] ^= 0xff;
+    }
+    let index = folder.join("index.html");
+    let page = fs::read_to_string(&index).map_err(|err| format!("{}: {err}", index.display()))?;
+    fs::write(
+        &index,
+        with_digests_meta(&page, &[(package.to_string(), digest)]),
+    )
+    .map_err(|err| format!("{}: {err}", index.display()))?;
+    for suffix in [".br", ".gz"] {
+        let _ = fs::remove_file(folder.join(format!("index.html{suffix}")));
+    }
+    Ok(digest.to_hex())
+}
+
+/// The page logged that its package is the pinned one (IO-24).
+fn check_pinned(lines: &[String]) -> Result<(), String> {
+    if lines
+        .iter()
+        .any(|line| line.starts_with("euc: content pinned "))
+    {
+        Ok(())
+    } else {
+        Err("web smoke failed: the page did not say its package is the pinned one (`euc: content pinned`)".into())
+    }
+}
+
+/// IO-24: a page that pins another digest than its package's must stop loading with the
+/// `WrongPackage` text on its loading line and in the console, on the whole-fetch route (the
+/// fixture's own package) and the ranged one (the package in range chunks), with nothing else
+/// loaded and nothing panicking.
+fn wrong_pin(page: &mut crate::cdp::Page, dir: &Path, port: u16) -> Result<(), String> {
+    let wrong = dir.join("wrong-pin");
+    fs::create_dir_all(&wrong).map_err(|err| format!("{}: {err}", wrong.display()))?;
+    let mut package = PACKAGE.to_string();
+    let entries = fs::read_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        if name.contains(".mpak") {
+            if name.ends_with(".mpak") {
+                package = name;
+            }
+            continue;
+        }
+        fs::copy(entry.path(), wrong.join(&name))
+            .map_err(|err| format!("{}: {err}", entry.path().display()))?;
+    }
+    let result = (|| -> Result<(), String> {
+        let whole = fs::read(dir.join(&package)).map_err(|err| format!("{package}: {err}"))?;
+        for (bytes, what) in [
+            (whole, "fetched whole"),
+            (fixture_ranged_package(true)?, "over HTTP"),
+        ] {
+            fs::write(wrong.join(&package), &bytes)
+                .map_err(|err| format!("{}: {err}", wrong.display()))?;
+            let pinned = repin_page(&wrong, &package, &bytes, true)?;
+            println!("== web smoke: a page that pins another package, {what}");
+            let seen = page.events.len();
+            let line = page
+                .call(
+                    "Page.navigate",
+                    serde_json::json!({ "url": format!("http://127.0.0.1:{port}/wrong-pin/") }),
+                )
+                .and_then(|_| evaluate(page, &failure_script()))
+                .map_err(|err| format!("web smoke failed: a wrong pin {what}: {err}"))?;
+            check_wrong_pin(
+                line.as_str().unwrap_or_default(),
+                &page_errors(&page.events[seen..]),
+                &console_lines(&page.events[seen..]),
+                &pinned,
+            )
+            .map_err(|err| format!("{err} ({what})"))?;
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&wrong);
+    result
+}
+
+/// A wrong pin's loading line and console errors both carry the `WrongPackage` text and the
+/// digest the page pinned; nothing past the tables loaded and nothing panicked.
+fn check_wrong_pin(
+    line: &str,
+    errors: &[String],
+    lines: &[String],
+    pinned: &str,
+) -> Result<(), String> {
+    let says = |text: &str| {
+        text.contains("is not the package this build expects") && text.contains(pinned)
+    };
+    if !says(line) {
+        return Err(format!(
+            "web smoke failed: with a wrong pin the page says {line:?}, not that the package is not the one it pins"
+        ));
+    }
+    if !errors
+        .iter()
+        .any(|error| error.starts_with("console:") && says(error))
+    {
+        return Err(failure(
+            "with a wrong pin the console did not say so",
+            errors,
+        ));
+    }
+    if let Some(loaded) = lines.iter().find(|line| {
+        line.starts_with("euc: content start set in") || line.starts_with("euc: content pinned")
+    }) {
+        return Err(format!(
+            "web smoke failed: with a wrong pin the page still loaded: {loaded}"
+        ));
+    }
+    let panics: Vec<String> = errors
+        .iter()
+        .filter(|error| error.contains("panicked") || error.contains("RuntimeError"))
+        .cloned()
+        .collect();
+    if !panics.is_empty() {
+        return Err(failure("a wrong pin panicked", &panics));
+    }
+    Ok(())
 }
 
 /// The bytes the page's start set held, from its `euc: content start set in, X of N bytes`.
@@ -2951,6 +3179,97 @@ mod tests {
 
     /// IO-16: the fixture's package holds its colour cells as a cooked texture in compressed
     /// blocks, at the path the fixture reads, and is the same bytes every time.
+    /// IO-24: the dev page pins each package beside it that has leaves, under its name beside
+    /// the page; a package without leaves leaves the page unpinned. The fixture's packages carry
+    /// leaves, so the smoke plays the pinned path.
+    #[test]
+    fn the_dev_page_pins_its_packages_when_they_have_leaves() {
+        let dir = std::env::temp_dir().join(format!("euc-xtask-pin-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let index = dir.join("index.html");
+        let digest_of = |bytes: &[u8]| {
+            euc_io::PackageReader::from_bytes("p", bytes.to_vec(), euc_io::VerifyMode::Never)
+                .unwrap()
+                .digest()
+                .unwrap()
+        };
+        let whole = fixture_package().unwrap();
+        let ranged = fixture_ranged_package(true).unwrap();
+        fs::write(&index, page("T")).unwrap();
+        fs::write(dir.join(PACKAGE), &whole).unwrap();
+        fs::write(dir.join(PACKAGE_ETC2), &ranged).unwrap();
+        pin_dev_page(&index, &dir, &["index.html", PACKAGE, PACKAGE_ETC2]).unwrap();
+        let html = fs::read_to_string(&index).unwrap();
+        let line = format!(
+            "<meta name=\"{CONTENT_DIGESTS_META}\" content=\"{PACKAGE} {}; {PACKAGE_ETC2} {}\">\n</head>",
+            digest_of(&whole),
+            digest_of(&ranged)
+        );
+        assert!(html.contains(&line), "{html}");
+        // Pinned again, one meta, with the new digest.
+        pin_dev_page(&index, &dir, &["index.html", PACKAGE]).unwrap();
+        let html = fs::read_to_string(&index).unwrap();
+        assert_eq!(html.matches(CONTENT_DIGESTS_META).count(), 1, "{html}");
+        assert!(
+            html.contains(&format!("{PACKAGE} {}\">", digest_of(&whole))),
+            "{html}"
+        );
+        // A package without leaves: the page pins nothing.
+        let mut writer = euc_io::PackageWriter::new(1, 0);
+        writer
+            .add(euc_io::PackageAsset {
+                id: euc_asset_db::AssetId::from_path("a"),
+                type_name: "euc.data".into(),
+                path: Some("a".into()),
+                locality: 0,
+                levels: vec![vec![1; 10]],
+            })
+            .unwrap();
+        fs::write(&index, page("T")).unwrap();
+        fs::write(dir.join(PACKAGE), writer.finish().unwrap()).unwrap();
+        pin_dev_page(&index, &dir, &["index.html", PACKAGE]).unwrap();
+        assert!(!fs::read_to_string(&index)
+            .unwrap()
+            .contains(CONTENT_DIGESTS_META));
+        // The smoke's page rewrite pins, or pins wrongly, and drops stale precompressed pages.
+        fs::write(dir.join("index.html.br"), b"stale").unwrap();
+        let pinned = repin_page(&dir, PACKAGE, &whole, false).unwrap();
+        assert_eq!(pinned, digest_of(&whole).to_hex());
+        assert!(!dir.join("index.html.br").exists());
+        let wrong = repin_page(&dir, PACKAGE, &whole, true).unwrap();
+        assert_ne!(wrong, pinned);
+        assert!(fs::read_to_string(&index).unwrap().contains(&wrong));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// IO-24: a wrong pin must stop the page with the `WrongPackage` text, in the console too,
+    /// with nothing loaded and nothing panicking.
+    #[test]
+    fn a_wrong_pin_must_stop_the_page_and_say_so() {
+        let pinned = "ab".repeat(32);
+        let line = format!(
+            "The game could not start: wrong-pin/content.mpak: `content.mpak` is not the package this build expects: it has digest `{}` (build `...`), the page pins `{pinned}`; ...",
+            "cd".repeat(32)
+        );
+        let console = format!("console: {line}");
+        assert!(check_wrong_pin(&line, std::slice::from_ref(&console), &[], &pinned).is_ok());
+        assert!(check_wrong_pin(
+            "The game could not start: 404",
+            std::slice::from_ref(&console),
+            &[],
+            &pinned
+        )
+        .is_err());
+        assert!(check_wrong_pin(&line, &[], &[], &pinned).is_err());
+        let loaded = ["euc: content start set in, 10 of 20 bytes over HTTP".to_string()];
+        assert!(check_wrong_pin(&line, std::slice::from_ref(&console), &loaded, &pinned).is_err());
+        let panic = "page: panicked at x".to_string();
+        assert!(check_wrong_pin(&line, &[console, panic], &[], &pinned).is_err());
+        assert!(check_pinned(&["euc: content pinned 0123456789abcdef (build 0)".into()]).is_ok());
+        assert!(check_pinned(&[]).is_err());
+    }
+
     #[test]
     fn the_fixture_package_holds_its_cells() {
         use euc_io::{PackageReader, VerifyMode};

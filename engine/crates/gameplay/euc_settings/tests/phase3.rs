@@ -124,7 +124,8 @@ fn locked_rows_are_greyed_narrowed_or_filtered_with_the_reason() {
     let node = screen.row_node(i).unwrap();
     let label = ui.label(node).unwrap();
     assert!(ui
-        .accessibility()
+        .accessibility_tree()
+        .nodes
         .iter()
         .any(|n| n.label == label && n.disabled));
 }

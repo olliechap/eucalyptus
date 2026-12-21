@@ -926,6 +926,17 @@ pub(crate) trait Sampler: Send + Sync {
     /// Sets the type's options (NETC-46).
     fn set_options(&mut self, options: InterpOptions);
 
+    /// Each remote entity of this type with a pose and a collider, at server tick `tick`: its
+    /// buffer sampled there (between states in a re-simulated tick, run on past the newest by
+    /// at most `cap_s`), appended to `out` (NETC-42's led proxies).
+    fn leads_at(
+        &mut self,
+        world: &World,
+        tick: u64,
+        cap_s: f32,
+        out: &mut Vec<(Entity, (WorldPos, Quat))>,
+    );
+
     fn options(&self) -> InterpOptions;
 }
 
@@ -942,6 +953,16 @@ type PressQuery<T> = QueryState<
         Without<Unspawned>,
         Without<crate::Lingering>,
         With<VisualOffset>,
+    ),
+>;
+
+type LeadQuery<T> = QueryState<
+    (Entity, &'static InterpolationBuffer<T>),
+    (
+        Without<Predicted>,
+        Without<Unspawned>,
+        Without<crate::Lingering>,
+        With<Collider>,
     ),
 >;
 
@@ -971,7 +992,7 @@ impl Component for HandBack {}
 type Taken<T> = QueryState<Entity, (With<InterpolationBuffer<T>>, With<Predicted>)>;
 
 /// `a − b`.
-fn delta(a: WorldPos, b: WorldPos) -> Vec3 {
+pub(crate) fn delta(a: WorldPos, b: WorldPos) -> Vec3 {
     let (a, b): (DVec3, DVec3) = (a.0, b.0);
     Vec3::new((a.x - b.x) as f32, (a.y - b.y) as f32, (a.z - b.z) as f32)
 }
@@ -988,6 +1009,7 @@ fn hold(drawn: WorldTransform, to: (WorldPos, Quat)) -> NetVisualOffset {
 pub(crate) struct TypedSampler<T: Component> {
     remote: Option<Remote<T>>,
     press: Option<PressQuery<T>>,
+    lead: Option<LeadQuery<T>>,
     taken: Option<Taken<T>>,
     /// Entities to give a `VisualOffset`, reused.
     insert: Vec<(Entity, VisualOffset)>,
@@ -1013,6 +1035,7 @@ impl<T: Component> TypedSampler<T> {
         Self {
             remote: None,
             press: None,
+            lead: None,
             taken: None,
             insert: Vec::new(),
             left: Vec::new(),
@@ -1238,6 +1261,24 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
         self.options = options;
     }
 
+    fn leads_at(
+        &mut self,
+        world: &World,
+        tick: u64,
+        cap_s: f32,
+        out: &mut Vec<(Entity, (WorldPos, Quat))>,
+    ) {
+        let lead = self.lead.get_or_insert_with(|| QueryState::new(world));
+        for (e, buffer) in lead.iter(world) {
+            if let Some(pose) = buffer
+                .sample(tick as f64, cap_s)
+                .and_then(|s| s.value().pose())
+            {
+                out.push((e, pose));
+            }
+        }
+    }
+
     fn options(&self) -> InterpOptions {
         self.options
     }
@@ -1268,10 +1309,32 @@ fn sweep_run_on<T: Interpolated>(
         buffer.sweep = Some((collider.shape.clone(), built));
     }
     let (_, shape) = buffer.sweep.as_ref()?;
+    let dist = delta(to.0, from.0).length();
+    if !dist.is_finite() || dist <= f32::EPSILON {
+        return Some(to);
+    }
+    frame.sweeps += 1;
+    let (pose, blocked) = sweep_pose(scene, shape, collider, from, to);
+    if blocked {
+        frame.blocked += 1;
+    }
+    Some(pose)
+}
+
+/// Sweeps a body with `collider` (its `shape` built once) from `from` to `to` against static
+/// geometry and returns where it stops, 2 cm short of a hit, or `to`, and whether it was
+/// blocked. The rotation is `to`'s either way (NETC-46, NETC-42).
+pub(crate) fn sweep_pose(
+    scene: &euc_physics::SceneQuery,
+    shape: &euc_physics::SweepShape,
+    collider: &Collider,
+    from: (WorldPos, Quat),
+    to: (WorldPos, Quat),
+) -> ((WorldPos, Quat), bool) {
     let step = delta(to.0, from.0);
     let dist = step.length();
     if !dist.is_finite() || dist <= f32::EPSILON {
-        return Some(to);
+        return (to, false);
     }
     let dir = step / dist;
     let local = from.1.rotate(collider.local.translation);
@@ -1281,27 +1344,28 @@ fn sweep_run_on<T: Interpolated>(
         from.0 .0.z + f64::from(local.z),
     ));
     let rot = compose(from.1, collider.local.rotation);
-    frame.sweeps += 1;
     let Some(hit) = scene.sweep_statics(shape, origin, rot, dir, dist, &Default::default()) else {
-        return Some(to);
+        return (to, false);
     };
-    frame.blocked += 1;
     let go = (hit.distance - SWEEP_STOP_M).max(0.0);
     let moved = dir * go;
-    Some((
-        WorldPos(DVec3::new(
-            from.0 .0.x + f64::from(moved.x),
-            from.0 .0.y + f64::from(moved.y),
-            from.0 .0.z + f64::from(moved.z),
-        )),
-        to.1,
-    ))
+    (
+        (
+            WorldPos(DVec3::new(
+                from.0 .0.x + f64::from(moved.x),
+                from.0 .0.y + f64::from(moved.y),
+                from.0 .0.z + f64::from(moved.z),
+            )),
+            to.1,
+        ),
+        true,
+    )
 }
 
 /// The shape an extrapolation sweep casts for `shape` (NETC-46): a sphere, capsule or box as it
 /// is, and a box bounding a cylinder or convex hull. A mesh, height field or cooked shape is not
 /// swept: it is static geometry in practice, which never extrapolates.
-fn sweep_bound(shape: &euc_physics::ShapeRef) -> Option<euc_physics::ShapeRef> {
+pub(crate) fn sweep_bound(shape: &euc_physics::ShapeRef) -> Option<euc_physics::ShapeRef> {
     use euc_physics::ShapeRef;
     match shape {
         ShapeRef::Sphere { .. } | ShapeRef::Capsule { .. } | ShapeRef::Box { .. } => {

@@ -12,8 +12,8 @@ use std::sync::mpsc;
 use std::thread;
 
 use crate::{
-    sample_hud, sample_menu, ReactiveCx, UiAction, UiCommand, UiDriver, UiKey, UiNodeInfo, UiTree,
-    SAMPLE_HEIGHT, SAMPLE_WIDTH,
+    a11y_audit, sample_hud, sample_menu, A11yRole, ReactiveCx, UiAction, UiCommand, UiDriver,
+    UiKey, UiNodeInfo, UiTree, SAMPLE_HEIGHT, SAMPLE_WIDTH,
 };
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
@@ -153,6 +153,33 @@ impl UiState {
         }))
     }
 
+    /// The open screen's accessibility tree, checked by `a11y_audit` (UI-12).
+    fn a11y_audit(&mut self) -> Result<Value, ToolError> {
+        self.driver()?;
+        let (screen, driver) = self.open.as_ref().expect("opened above");
+        let tree = driver.tree.accessibility_tree();
+        let issues: Vec<Value> = a11y_audit(&tree)
+            .into_iter()
+            .map(|issue| {
+                let node = tree.node(issue.node);
+                let ui = driver.tree.a11y_node(issue.node);
+                json!({
+                    "node": ui.map(|n| n.index),
+                    "id": ui.and_then(|n| driver.tree.node_id(n)),
+                    "role": node.map(|n| role_name(n.role)),
+                    "label": node.map(|n| n.label.clone()),
+                    "kind": issue.kind.name(),
+                })
+            })
+            .collect();
+        Ok(json!({
+            "screen": screen,
+            "nodes": tree.nodes.len(),
+            "focusable": tree.nodes.iter().filter(|n| n.actions.contains(crate::A11yActions::FOCUS)).count(),
+            "issues": issues,
+        }))
+    }
+
     fn text(&mut self, selector: &str) -> Result<Value, ToolError> {
         let driver = self.driver()?;
         let texts: Vec<Value> = driver
@@ -170,6 +197,23 @@ fn focused(driver: &UiDriver) -> Value {
     match driver.dump().into_iter().find(|n| n.focused) {
         Some(n) => json!({ "node": n.node.index, "id": n.id, "label": n.label }),
         None => Value::Null,
+    }
+}
+
+fn role_name(role: A11yRole) -> &'static str {
+    match role {
+        A11yRole::Window => "window",
+        A11yRole::Screen => "screen",
+        A11yRole::Group => "group",
+        A11yRole::Text => "text",
+        A11yRole::Button => "button",
+        A11yRole::CheckBox => "check_box",
+        A11yRole::Slider => "slider",
+        A11yRole::ComboBox => "combo_box",
+        A11yRole::List => "list",
+        A11yRole::ProgressBar => "progress_bar",
+        A11yRole::Image => "image",
+        A11yRole::TextField => "text_field",
     }
 }
 
@@ -204,7 +248,7 @@ impl AgentSurface for UiSurface {
     }
 
     fn summary(&self) -> &'static str {
-        "The engine's sample menu and HUD: dump the widget tree, focus a node, press menu keys through the player's input path, read text."
+        "The engine's sample menu and HUD: dump the widget tree, focus a node, press menu keys through the player's input path, read text, audit what a screen reader reads."
     }
 
     fn tools(&self) -> Vec<ToolDesc> {
@@ -273,6 +317,14 @@ impl AgentSurface for UiSurface {
             .output(serde_json::json!({"type": "object", "properties": {"selector": {"type": "string"}, "texts": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "node": {"type": "integer"}, "text": {"type": "string"}}}}}, "required": ["selector", "texts"]}))
             .example("Every button's label", serde_json::json!({"selector": "Button"}))
             .input(selector),
+            ToolDesc::new(
+                "ui_a11y_audit",
+                "Audit the accessibility tree",
+                "Builds the open screen's accessibility tree, as a screen reader reads it, and lists what it would miss: a control or meaningful image with no name (missing_name), a focusable control with no area (empty_bounds), a slider, choice or progress bar without a value (missing_value). Label a node with UiTree::set_a11y_label or a template's a11y field.",
+                Permission::WorldRead,
+            )
+            .output(serde_json::json!({"type": "object", "properties": {"focusable": {"type": "integer"}, "issues": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": ["null", "string"]}, "kind": {"type": "string", "enum": ["missing_name", "empty_bounds", "missing_value"]}, "label": {"type": ["null", "string"]}, "node": {"type": ["null", "integer"]}, "role": {"type": ["null", "string"]}}, "required": ["kind"]}}, "nodes": {"type": "integer"}, "screen": {"type": "string"}}, "required": ["focusable", "issues", "nodes", "screen"]}))
+            .input(json!({ "type": "object", "properties": {}, "additionalProperties": false })),
         ]
     }
 
@@ -290,6 +342,7 @@ impl AgentSurface for UiSurface {
                 self.run(move |ui| ui.open(screen, width, height))
             }
             "ui_dump" => self.run(UiState::dump),
+            "ui_a11y_audit" => self.run(UiState::a11y_audit),
             "ui_focus" => {
                 let selector = args.required_str("selector")?.to_string();
                 self.run(move |ui| ui.focus(&selector))
@@ -376,6 +429,19 @@ mod tests {
         assert!(call(&mut reg, "ui_press", json!({ "key": "up", "times": 0 })).is_err());
         assert!(call(&mut reg, "ui_focus", json!({ "selector": "#nope" })).is_err());
         assert!(call(&mut reg, "ui_open", json!({ "screen": "inventory" })).is_err());
+    }
+
+    #[test]
+    fn ui_a11y_audit_reads_the_sample_screens_clean() {
+        let mut reg = Registry::new(Grants::only([Permission::WorldRead]));
+        reg.register(UiSurface::new()).unwrap();
+        let menu = call(&mut reg, "ui_a11y_audit", json!({})).unwrap();
+        assert_eq!(menu["screen"], "menu");
+        assert_eq!(menu["issues"], json!([]), "{menu}");
+        // The window, the screen, the panel, the title, three buttons and the toggle.
+        assert_eq!(menu["nodes"], 8, "{menu}");
+        assert_eq!(menu["focusable"], 4, "{menu}");
+        assert!(call(&mut reg, "ui_a11y_audit", json!({ "extra": 1 })).is_err());
     }
 
     #[test]

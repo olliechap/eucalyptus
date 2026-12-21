@@ -265,6 +265,52 @@ scene as a PNG.
 - Should out-of-range values be compressed rather than clamped?
 - Should people with each kind of colour vision test the corrections before they are offered?
 
+## Running POST-29
+
+POST-29 (in the [post build spec](../../../build/rendering/post-upscaling.md)) is a test of the
+colour-vision correction with people who have each kind of colour vision. A person runs it; an
+agent cannot, and no agent records a verdict or fills in the table below. Recruitment, consent,
+data protection and classifying participants are the job of the person running the study.
+
+**The materials (POST-33).** From `engine/`:
+
+```text
+cargo run --release -p euc_post --example colour_vision_study [-- --out DIR] [--seed N]
+```
+
+This writes sRGB PNGs to `engine/target/colour-vision-study` (or `DIR`), made on the CPU through
+`ColorFilter::apply`, with no GPU and no game content. The trial-order seed defaults to 33; write
+down the seed used. The folder's `README.txt` gives the layout:
+
+- `stimuli/<scene>/<condition>.png`: clip 1 (`clip1-palette`), clip 2 (`clip2-tritan`) and a
+  HUD-like panel (`hud-panel`), with the filter `off` and at each correction's 0.25, 0.5 and 1
+  (`protan-0.25` to `tritan-1.00`).
+- `clip5/<type>.png`: clip 5, clips 1 and 2 under off, 0.25, 0.5 and 1 from top to bottom.
+- `pairs/<pair>/<condition>.png`: the same/different pairs, two patches on a mid grey.
+- `trials-<type>.csv`: the order of a participant's same/different trials (each pair under off
+  and that type's correction at 0.25, 0.5 and 1, once each), with the answer key. Do not show it
+  to the participant.
+- `reference/...-seen-<type>.png`: for the person running the study, not a stimulus: each
+  condition through that type's simulation at full severity.
+
+Show the images at 100%, unscaled. The images show what the filter does to display colours; a
+game's own colours, lighting and grade are not in them.
+
+**POST-29's conditions, as the WP gives them.**
+
+- People with protan, deutan and tritan vision, both dichromats and anomalous trichromats where
+  they can be found, use the packet's clips 1, 2 and 5 and a game-like HUD scene.
+- They do it with the filter off and at strengths 0.25, 0.5 and 1, on a display named in the
+  record.
+- The record holds discrimination (same or different, and naming), comfort and naturalness, and
+  the strength each person prefers.
+
+**Results.** One row per participant and condition. A participant is a code, never a name.
+
+| Participant code | Type, and how it was found | Display | Condition | Same/different (correct of trials) | Naming | Comfort | Naturalness | Preferred strength | Date |
+|---|---|---|---|---|---|---|---|---|---|
+| | | | | | | | | | |
+
 ## The reviewer's record
 
 The reviewer writes the outcome here, with the date, what was tested and on what display, and any

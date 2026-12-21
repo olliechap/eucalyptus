@@ -2320,20 +2320,30 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-02 | todo |
+| P5 | M | CHAR-02, MAT-09 | todo |
 
-**Scope.** `gbuffer.extended` holds a model's `extra_gbuffer_bytes` (0..=8; `Rg32Uint` or
-`Rgba8Uint`, the WP decides). It is created only when a registered model needs it and one of its
-materials is resident, never cleared; pipelines without extra bytes write it with mask 0, and
-lighting reads it only for ids that declare extra bytes. Model id 15 means "the real id is here".
-The WP solves the 32 B/sample colour attachment floor one of three ways: require adapters that
-report more bytes per sample, with each model's thin encoding as its fallback; write the target
-from a compute visibility-buffer resolve as a storage texture, outside the attachment limit; or
-repack the thin G-buffer toward the spec's denser layout. MAT-11 and CHAR-10 depend on it; CHAR-03
-only if eyes need a separate iris normal, CHAR-11 only if cloth is anisotropic.
+**Scope.** Extra per-pixel bytes for shading models that the thin G-buffer cannot hold. Expand
+this WP together with MAT-11, against the bytes MAT-11's first model (or CHAR-10's hair)
+declares. Deferred on 2026-12-18 because no registered model needs extra bytes yet and both firm
+consumers wait on MAT-09. Decided (reviews/rend15-extended-gbuffer-ruling.md):
+- `gbuffer.extended` is `Rg32Uint`: a model's `extra_gbuffer_bytes` (1..=8), little-endian from
+  `x` bit 0. It is a sixth colour target, attached only where the device reports
+  `max_color_attachment_bytes_per_sample` of at least 40 (`DeviceCaps` gains the field, in both
+  backends). Elsewhere (the web profile, Apple2 and 3) no pass attaches it, and each model shades
+  from its thin encoding. A compute resolve and a repack are rejected.
+- Only a pass that draws pixels of a model with extra bytes attaches it. Every pipeline in such a
+  pass declares it, with write mask 0 if it writes none. Other passes and `GBUFFER_COLORS` keep
+  five targets.
+- The graph creates it in a frame only when such a pass declares a write. It is never cleared,
+  and aliasing is allowed. Lighting reads a texel only where the pixel's model word names a
+  registered model with extra bytes. With no target, lighting binds a fallback and tells the
+  model its bytes are absent.
+- Standard frames, and frames of models without extra bytes, stay bit-identical, and no material
+  module's hash changes.
+- The id-15 escape is REND-58, not this WP.
 
-**Spec.** Renderer spec, Data formats (thin G-buffer); `reviews/char02-skin-gbuffer-decision.md`,
-Follow-up WP.
+**Spec.** Renderer spec, Data formats (thin G-buffer); materials spec, shading-model ids and the
+2026-10-26 resolution under "4-bit shading models"; reviews/rend15-extended-gbuffer-ruling.md.
 
 ### REND-16 Two-sided default materials
 
@@ -5137,7 +5147,7 @@ N `render_*` tool calls leave the device's labelled bytes where the first call l
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-53 | todo |
+| P4 | L | REND-53 | done |
 
 **Goal.** Filed by the REND-53 done ruling (`reviews/done-sweep/sweep-all-d-ruling.md` row 14),
 so the module spec's gate (Known traps: "zero heap allocations in `bench_frame_steady_state`")
@@ -5169,6 +5179,124 @@ measured figures, debug and release.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (Invariants item 8, Known traps);
 REND-53's Built paragraph and Still open.
+
+**Ruling.** The architect approved the `euc_rhi` part as option A with one change (`Cow<'a, str>`
+labels with a lifetime on the pass descriptions, not `Cow<'static, str>`), and nine conditions (the PR 1084 review adds the release runs and the rhi.md sketch and grep):
+every label reaches `wgpu`, breadcrumbs, crash reports and validation messages unchanged, with a
+CTS test; no per-frame `to_string` or `format!` label left; the PR lists the public API changes;
+the Vulkan backend gets the same retire fix or a WP; new allocation tests for labels and
+retiring; both benches' limits lowered, none raised; the spec, `progress.md` and this text
+updated and the full CI run.
+
+**Built.** In `euc_rhi`: `RenderPassDesc<'a>` and `ComputePassDesc<'a>` take `Cow<'a, str>`
+labels, so the renderer's pass descriptions borrow the graph's pass name
+(`PassContext::pass_name` now returns `&'a str`) and lighting's nine per-frame
+`ctx.pass_name().to_string()` labels, its other per-frame `to_string` labels and the visibility
+buffer's `format!` classify labels are gone; `tests/cts/labels.rs` checks that a borrowed label
+names the pass's breadcrumb, the crash report and its validation error. The device's
+`collect_garbage` fills a list it keeps (in place of a partition each frame); the staging and
+readback rings' `retire`, and the staging core's `begin_submit` and `end_submit`, fill lists their
+callers keep; `euc_rhi_vulkan`'s resources and staging do the same (condition 4).
+`tests/label_retire_alloc.rs`: recording 16 compute passes costs the same with borrowed run-time
+labels as with literals, and a warm `collect_garbage` that frees a sampler allocates 0 times
+(freeing a buffer adds `wgpu`'s own destroy, 3 allocations, printed). In `euc_renderer`:
+`Renderer::render` returns `&FrameReport`, the report filled in place over the one before last
+(`last_report` is the same report); `CompiledGraph::execute` keeps its resolved handle maps,
+each pass's barrier list and the final barriers with the pool, and an `ExecutedGraph` given back
+through `ResourcePool::recycle` is filled in place (recorded names, and the exported map, whose
+keys are kept); the compiled graph's per-pass lists (origins, executors, attachments) come back
+through `GraphCache::recycle`; colour targets move into a pass's context held inline, so the pass
+info keeps its list; history lookups reuse one key string; the view uniforms are written into a
+kept list (`ViewUniforms::write_bytes`), the deferred light and tonemap blocks are arrays, and
+the forward light is set in place (`DirectionalLight::set_forward_light`,
+`GpuScene::forward_light_mut`). `bench_frame_steady_state` (debug, lavapipe) went from 224..234
+allocations a frame to 175..185, its limits lowered from 85, 14, 22, 138, 33, 95 to 7, 6, 5, 111,
+33, 56: prepare's 7 are `wgpu`'s staging writes, build's 6 and compile's 5 the graph's boxed
+setups and executors, record's 33 and execute's other 78 `wgpu`'s recording and
+`CommandEncoder::finish` (traced), and submit's `wgpu`'s submit and retiring plus the RHI's
+breadcrumb ring until it has seen 64 submits. `bench_frame_features` had no limits; it now has
+them at its measured figures (debug: prepare 20, build 268, compile 67, execute 1,222, record
+636, submit 121), 1,634..1,705 a frame.
+
+**Review (PR 1084, `reviews/p4-pr1084-review.md`).** Answered on this branch, on wgpu 31
+(RHI-43, merged in first):
+- `PassRecord` no longer holds the executor: the caller takes it from the compiled graph and
+  passes it to `record_pass`. `GraphLists.executors`, the list kept with the graph cache, has the
+  one new `pending: SCRIPT-32b` row in `ci/code-pins/allow.ron`, with `pending_max` 195 for that
+  row only.
+- `RenderPassDesc::into_owned` and `ComputePassDesc::into_owned` give a `'static` description.
+  `tests/cts/labels.rs` runs each label check with the label borrowed and owned.
+- The readback ring keeps its lists: the chunks `sync_maps` and a released read unmap, the chunks
+  `take_chunks` destroys (retired or trimmed), the chunks a submit or frame end maps, and the
+  core's `end_submit` and frame-end lists. Each is taken out while its work runs outside the
+  ring's lock and put back empty.
+- `tests/label_retire_alloc.rs` adds a frame with one read: taking it allocates its bytes alone
+  (1, was 2), and the `collect_garbage` after it allocates 0. Freeing a buffer is 2 of `wgpu`'s
+  own on wgpu 31.
+- `euc_renderer/tests/pass_labels.rs` reads every crate's sources and fails on a render or
+  compute pass label made with `format!`, `to_string` or `to_owned`. None is left; the
+  `format!` and `to_string` labels that remain are pipeline and bind group labels made at
+  creation.
+- Both benches were re-measured on wgpu 31, in debug and `--release`. The two builds count the
+  same figures, so one set of limits holds both. `bench_frame_steady_state` is 158..168 a frame,
+  with limits lowered from 7, 6, 5, 111, 33, 56 to 7, 6, 5, 95, 29, 55; wgpu 31's submit
+  allocation is inside them. `bench_frame_features` is 1,527..1,598 a frame, with limits 21,
+  272, 67, 1,113, 604, 118. Execute, record and submit are lowered (1,222, 636, 121 before).
+  Prepare and build rise by 1 and 4: main's TERR-06 added the virtual texture composer's passes
+  to that bench's scene after this WP's first measure. A person rules on those two.
+- The RHI spec has the pass descriptions and `into_owned` in its API sketch.
+
+**Still open (REND-57).** The literal zero is out of reach in this WP for reasons that are not all
+`wgpu`'s, so a person rules. Left, and filed as REND-57: the graph's closure shape (a boxed setup
+and executor per pass per frame: 11 of the base frame's allocations, most of the features
+bench's build and compile); feature executors building `BindGroupDesc`s each frame (102 in the
+features bench, in `BindGroupDesc::sequential`'s label and entries) and uniform bytes in new
+lists (lighting's `f32_bytes`, VFX's `bytes_of`, about 120); lighting's and post's GPU timers'
+labels (25). `wgpu`'s own share (recording, `finish`, submit) needs `wgpu` changes or the native
+backends.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 10: built in #1084. `reviews/p4-pr1084-review.md` answered; ruling: the features bench's prepare 21 and build 272 accepted; "seven conditions" reads "nine (the PR 1084 review adds the release runs and the rhi.md sketch and grep)"; the stale "release not re-measured" line removed; the `--release` benches pass at `40dede62e` (`ci-logs/dm/sweep9-rend56-40dede62.log`). The rest is REND-57. Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.
+
+### REND-57 Feature passes kept across frames
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | REND-56 | todo |
+
+**Goal.** Filed by REND-56 (its Still open), so invariant 8 keeps an owner. After REND-56 what a
+steady frame allocates outside `wgpu` is the feature side: every pass's boxed setup and executor
+each frame (the graph's closure shape), executors that build `BindGroupDesc`s and uniform bytes
+each frame, and the features' GPU timers. Afterwards none of these allocates once frames repeat,
+and both benches' limits are lowered to what is reached.
+
+**Scope.** A way to declare a pass whose setup and executor are kept across frames that hit
+REND-11's cache (for example a pass object registered once, or executors held by the feature and
+borrowed by the graph), moved to by every feature crate; executors' bind group descriptions made
+at setup and kept, or bound through a call that takes a borrowed label and entries; uniform bytes
+written into fixed-size arrays or kept lists; timer labels borrowed. Public API changes are listed
+in the PR. No limit is loosened.
+
+**Tests.** `bench_frame_steady_state` and `bench_frame_features` with their limits lowered to the
+measured figures, debug and release.
+
+**Done when.** Both benches (debug and `--release`); `cargo run -p xtask -- ci`.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (Invariants item 8, Known traps);
+REND-56's Built and Still open.
+
+### REND-58 The model id 15 escape
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | S | REND-15 | todo |
+
+**Scope.** Once ids 1..=14 are all assigned, model word id 15 means the real id is in
+`gbuffer.extended`: bits 24..32 of `y` hold it (16..=255), the word keeps its 7 parameter bits,
+and an escaped model has at most 7 extra bytes. The registry accepts ids 16..=255 only with the
+target, and lighting dispatches on the real id. The WP decides what an escaped model draws on a
+device without the target. Filed by the REND-15 ruling (reviews/rend15-extended-gbuffer-ruling.md).
+
+**Spec.** Materials spec, "4-bit shading models" (a v3 change owned by the renderer).
 
 ## Module rules for implementers
 

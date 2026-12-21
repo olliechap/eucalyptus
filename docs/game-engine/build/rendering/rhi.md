@@ -3165,3 +3165,36 @@ error, or the upstream issue and a person's recorded decision.
    (`pso_disk::driver_cache`, RHI-05), each block with a `SAFETY` comment and a person's review.
    FFI calls are reviewed and tested on the software driver, not Miri-checked.
 4. The `wgpu` backend stays as the portable fallback.
+
+### RHI-43 wgpu 31
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | — | done |
+
+**Goal.** Ordered by the PR 1084 review (`reviews/p4-pr1084-review.md`, which calls it RHI-42; on
+`main` RHI-42 is the translucency depth hazard, so this upgrade takes the next number): `euc_rhi`
+moves from wgpu 30 to wgpu 31 before REND-56, which rebases onto it and re-measures, since 31 adds
+one allocation to submit.
+
+**Change.** `wgpu = "31"` in `engine/Cargo.toml`; the lock moves `wgpu`, `wgpu-core`, `wgpu-hal`,
+`wgpu-types`, `naga` and their per-platform deps crates to 31.0.1 and adds `wgpu-sync`. In
+`euc_rhi`, the breaking changes of 31:
+- `DeviceDescriptor::default_queue` labels the default queue with the device's label.
+- `TextureDescriptor::texture_binding_view_dimension`: a cube texture names its binding view
+  (`Cube`, or `CubeArray` past 6 layers) so GLES and WebGL bind it as a cube, which wgpu 30
+  guessed from the layer count; other textures pass `None`, whose inference matches
+  `default_view_dimension`.
+- `TextureViewDescriptor::swizzle`: identity everywhere (no `TEXTURE_COMPONENT_SWIZZLE`).
+- `Queue::submit` returns `Option<SubmissionIndex>`: `None` (the submission never reached the
+  driver) keeps no index, and a wait on that serial polls the device as a whole.
+- `TextureFormat::is_srgb` is now `has_srgb_suffix`.
+- Read maps already read with `get_mapped_range` and write maps with `get_mapped_range_mut`,
+  and no `BufferView` outlives a submit, poll or configure, so 31's stricter rules need no change.
+
+**Tests.** The whole gate on llvmpipe, the RHI conformance suite and the web storage targets
+included.
+
+**Done when.** `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 9: built in #1096. wgpu 31.0.1; the base ci covers the gate on llvmpipe, the CTS and the web storage targets. Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.

@@ -2251,6 +2251,7 @@ Still open:
 - Person check: POST-31: on GPU hardware that stores an overflowing half float as +Inf (not lavapipe, which stores 65504), from `engine/`, run `EUC_REQUIRE_GPU=1 cargo test -p euc_post --test gpu`, which holds `a_bright_field_leaves_every_bloom_level_within_half_range` and `bright_and_non_finite_hdr_keeps_its_hue_through_post`; the "GPU tests run on adapter" line must name the hardware GPU, and every `post.bloom.<i>` level must read back finite and below 65504. This is the Done-when's first branch, which lavapipe could not run (the WP's test checks the strict bound there). A failure goes to a POST WP. (`reviews/done-sweep/sweep4-ruling.md` row 3)
 - Person check: TRAN-43: on the dedicated-server reference VM, under a container runtime that leaves containers at systemd's soft open-file limit of 1,024 (containerd 2, or Docker 25 or later, with no `LimitNOFILE` override), run the gateway image `up.sh` packs (`euc_online_svc/cluster/.out/images/webtransport-gw-server-linux-x86_64.oci`) with the arguments `fleet.yaml.in` gives it, a leaf from `euc-local-certs webtransport`, the default `net.gateway.max_ports` (1,024) and no `--ulimit`: its start line reads `open files: soft 1024 before, 1088 after, hard <hard>, need 1088, raised`. Then with `--ulimit nofile=1024:1024`: it refuses to start, naming the soft limit, the hard limit (1024) and the need (1088). Record the runtime and its version. `tests/open_files.rs` proves both in process; kind's runtime gave a soft limit of 20,000, so the cluster run never raised it. (`reviews/p4w-pr1065-review.md`, "Person or hardware checks"; `reviews/done-sweep/sweep6-ruling.md` row 1)
 - Person check: TERR-18, GEOM-30: on reference hardware, from `engine/`, run `cargo test --release -p euc_terrain_render --test foliage -- --ignored --exact bench_forest_dense --nocapture` and record `euc_terrain::bench_forest_dense` (the GPU time of `geometry.cull`, `geometry.cull_late`, `renderer.gbuffer`, `renderer.gbuffer_late` and `geometry.impostors` at 2560 × 1440 from the middle of `forest_dense` along its diagonal) against the "Persistent foliage culling + draw, dense forest" row (≤ 1.5 ms, hard limit 2.5 ms) and set its baseline in `verify/baselines/reference/euc_terrain.json`; the bench prints "not measured" on a software rasteriser or without timestamps. Then run `forest_dense_whole_world` the same way and record its `drawn:` line and the adapter. The time includes GEOM-30's one visible-list append and its second atomic per kept instance. A miss files a TERR or GEOM WP. (`reviews/done-sweep/batch41-ruling-a.md` Q3b; `reviews/terr34-scope-ruling.md` C11; `reviews/p4w-pr1067-review.md`, "Person and hardware checks"; `reviews/done-sweep/sweep7-ruling.md` rows 3 and 4)
+- Person check: ECS-30: on the reference machine, run `cargo test --release -p euc_ecs --test bench -- --ignored --nocapture` and record `bench_iter_simple` (hard limit 0.6 ms; 9.0 ms on a 4-core container, where a plain slice loop doing the same work takes 1.39 ms) and `bench_par_iter_simple` (0.12 ms; 2.8 ms there) against the ECS spec's iteration rows, with a plain slice loop's time on the same machine beside each. Carried by `reviews/done-sweep/sweep9-ruling.md` row 6.
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -2398,7 +2399,7 @@ Still open:
 - Person check: GEOM-22: look at a real tree's and a real building's impostor shadow on the ground in a viewport against its mesh's.
 - Person check: GEOM-22, GEOM-23, GEOM-24, GEOM-27: run `euc_geometry` `tests/impostor.rs` and `euc_terrain_render` `far_trees_cast_their_impostors_shadow` on real GPU hardware; GEOM-23's byte-for-byte GPU and CPU comparisons must hold.
 - Person check: LGT-08, LGT-29, LGT-30, LGT-49: run `euc_lighting_bake` `the_field_bytes_are_pinned` and `the_card_bytes_are_pinned` on an ARM machine and on Windows; the pinned bytes must hold there (since LGT-49, `MSDF` version 2's zstd frames; batch55-ruling) (if the field's differ, see reviews/done-sweep/retro-b30-prs.md LGT-08 N1).
-- Person check: DIAG-05: connect the Tracy 0.11 GUI to a client that installs `TracyProfiler` and `Device::use_profiler_clock`, and confirm the GPU zones sit on the CPU timeline under their frames.
+- Person check: DIAG-05: connect the Tracy 0.11 GUI to a client that installs `TracyProfiler` (built with `--features euc_diagnostics/tracy`) and `Device::use_profiler_clock`, and confirm the GPU zones sit on the CPU timeline under their frames.
 - Person check: GEOM-25: on real GPU hardware with TAA on, watch the impostor cross-fade for screen-door shimmer under TAA jitter, check whether the 8 m fade suits real content, and run `euc_geometry` `tests/impostor.rs` there.
 - Person check: ENV-16: on a real scene and GPU with `r.env.cloud_temporal` on, the spec's Temporal row: no visible ghost trails under a 300 km/h camera and a 500 km/h flight, and at most 2% of cloud pixels re-marched by rejection (the tests hold this on lavapipe at 16 × 16).
 - Person check: GEOM-26: on real GPU hardware with TAA and shadow filtering on, watch a caster inside the impostor band: its screen-door shadow should blur to a partial shadow with no crawling; and run `euc_geometry` `tests/impostor.rs` and `tests/visbuffer.rs` there.
@@ -4957,3 +4958,25 @@ test but not which of them faulted when several run at once, and only on Unix.
 macOS and Windows; the install test passes; `cargo run -p xtask -- ci`.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (test harness).
+
+### VER-69 The parallel-world checker test may see every system on the caller's thread
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | VER-30 | todo |
+
+**Scope.** Filed by the delegated review that ran main `40dede62e`'s full ci for Done sweep 9
+(`reviews/done-sweep/sweep9-ruling.md`; `ci-logs/dm/main-40dede62-full-ci.log`, failure 1).
+`euc_verify`'s `the_checker_runs_a_parallel_world_on_threads` failed once in the full test step
+("the 4-worker run ran every system on the checker's thread") and passed 150 of 150 isolated
+reruns (100 idle, 50 with four busy loops) and the step's rerun. The pool's caller helps run a
+wave's jobs, so on a loaded 4-core runner it can take all 400 before a worker wakes; the test
+asserts a scheduling outcome, not a guarantee. Make the assertion hold by construction (for
+example, a job that waits until a second thread has taken one, with a timeout that fails the
+test), or assert what VER-30 promises instead (the pool is handed to the world and waves run as
+jobs), without weakening the determinism check.
+
+**Done when.** The test cannot pass or fail on thread timing; 1,000 reruns under load pass;
+`cargo run -p xtask -- ci` passes.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the determinism checker).

@@ -51,8 +51,9 @@ If the game keeps a page of its own instead of the one xtask writes, add `--page
 the `euc-content` meta, `fetch("…")`, `new URL("…", import.meta.url)`, the `.wasm` it hands
 init) is there, read from the page's folder; that every name it imports from a module or reads
 off a namespace is exported; that the wasm-bindgen module it imports matches the wasm it loads;
-and that every name it reads off what `init` returns (`const w = await init(); w.name`) is a wasm
-export. It runs with `--smoke --no-browser` and before the browser smoke, which still plays
+that every name it reads off what `init` returns (`const w = await init(); w.name`) is a wasm
+export; and, when the page has an `euc-content-digests` meta, that it pins every package the page
+names to that file's digest. It runs with `--smoke --no-browser` and before the browser smoke, which still plays
 xtask's own page:
 
 ```bash
@@ -72,7 +73,44 @@ cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <game>/web --p
 installed (otherwise it ships the unoptimised wasm with a warning),
 content hashing, compression and the size budget (`package.web_max_wasm_mb`), and strips debug
 names from the shipped wasm. `--serve` and `--smoke` then play the release folder. Upload the
-release folder as it is to any static host.
+release folder to any static host as the deploy steps below say.
+
+The release pins its packages. The page names each package's digest in
+`<meta name="euc-content-digests">`, and the client refuses any other package on every route,
+with no fallback. The release refuses a package without a block hash table: cook it for
+`web-client`, which writes the table. It also refuses a package with a corrupt block. The
+release log prints each package's digest and build id.
+
+If the page says a package "is not the package this build expects", the server sent other bytes
+under the package's URL than the page pins. The cause is a rollback, a deploy in progress, or a
+file uploaded again under its hashed name. Purge the page from the CDN. Never upload different
+bytes under a hashed name.
+
+To deploy:
+
+1. Upload every file but `index.html`.
+2. Upload `index.html` and `_headers` last.
+3. Keep the previous release's hashed files until the new release has been live longer than a
+   play session: a day at minimum, a week is safer.
+4. Never put different bytes under a hashed name. A hashed name means one file for ever.
+5. The host must answer `Range` requests on the package's own bytes, with the full length in
+   `Content-Range`. A length that changes between answers stops loading.
+
+`xtask web` pins its dev page too, when the package has the block hash table. If the game keeps
+its own page (`--page`), copy the `euc-content-digests` meta that xtask writes into its
+`index.html`. The page check then checks each pin against its file. A page that names packages
+without the meta loads them unpinned, and the check prints a warning.
+
+## Content over HTTP: what comes in first
+
+A package cooked for `--target web-client` is read over HTTP in range chunks: the page fetches
+its tables, then a start set, then everything else as the game reads it. Name the start set in
+the game's `config/asset-pipeline.ron` with `cook.start_content` (comma-separated content paths,
+such as the first level or scene): the cook lays each path out first with everything it needs,
+and a game whose `ClientDesc::start_content` is empty fetches exactly that before it starts.
+Paths in `ClientDesc::start_content` win over the cooked set. With neither, the page fetches as
+much of the package as `io.web_chunk_budget_mb` holds. A start set larger than that budget stops
+the start, naming the setting; a path the cook does not have fails the cook.
 
 ## What the page does for you
 

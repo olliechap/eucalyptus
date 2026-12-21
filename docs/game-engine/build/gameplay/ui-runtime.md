@@ -38,11 +38,16 @@
   picked by `font-family: monospace` (UI-22, done).
 - Drawn touch controls (`TouchOverlay`, `TouchUi` with a "turn your phone" prompt,
   `thumb_layout`) over INPUT-19's touch view (UI-23, done).
+- The accessibility tree, incremental updates, screen-reader requests as frame input, the audit
+  and `ui_a11y_audit`, and AccessKit's bridge on Windows and macOS (UI-12, review).
+- Messages and locales (UI-11, review): MessageFormat 2 messages with CLDR plurals and numbers
+  (ICU4X, only in `euc_ui_core`), locale fallback through CLDR parents, a live pseudo-locale,
+  `lint_tables` and `xtask loc-check`, and `bench_locale_switch`.
 - **Missing:** style inheritance, box shadows, `em`
   units, field generation within its budget, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
   beyond the sample menu and HUD, most of the agent surface (`ui_dump`, `ui_focus`, `ui_press`,
-  `ui_text` and `ui_open` are built over the sample screens and `UiDriver`). Settings: 26 keys, 16 live.
+  `ui_text` and `ui_open` are built over the sample screens and `UiDriver`). Settings: 27 keys, 18 live.
 
 ## Work packages
 
@@ -406,32 +411,150 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, with #662 retro-reviewed (`reviews/done-sweep/retro-UI-10.md`, no B; S1 filed as UI-18); the golden approved (P14) and its provisional choices accepted (P17); carries: UI-18, a real GPU run to VER-20 (P15), the look to VER-23 (P16); record `reviews/done-sweep/UI-10.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
-### UI-11 Localisation for 10 languages
+### UI-11 Messages and locales (MessageFormat 2, plurals, numbers, missing-key lint)
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | XL | UI-10 | todo |
+| P5 | L | UI-10 | review |
 
-**Scope.** ICU message formatting, BiDi, complex-script shaping and line breaking, pseudo-locale.
-Gate: locale-switch budget; missing-key lint.
+**Goal.** Messages in ten languages with correct plurals, numbers and selects, locale fallback
+through CLDR parents, a live pseudo-locale, a missing-key lint a game's build can run, and the
+locale-switch budget measured. Ruling: reviews/ui11-ruling.md (points 2 to 11 are the API, data
+and tests).
 
-**Spec.** Task slicing step 8; Evolution path v2.
+**Read first.** That ruling; spec Localisation pipeline, Data formats, Performance budgets, UI-D6
+and UI-D7; `euc_ui_core/src/loc.rs`; REFL-06.
+
+**Done when.** Ruling point 15.
+
+**Review.** Ruling point 15, plus: when UI-12 has merged, accessibility names re-resolve on a
+locale switch, and `A11yUpdate::language` is the normalised tag.
+
+**Ruling.** reviews/ui11-ruling.md (Decision Maker, delegated, 2026-12-19): the outline's XL UI-11
+is split into seven packages. This first slice is messages and locales; BiDi, shaping and line
+breaking are UI-32, and the rest are UI-33 to UI-38 below. Messages are MessageFormat 2 with an
+in-house parser, not Fluent. ICU4X (`icu_plurals`, `icu_decimal`, `icu_locale`, 2.4 line,
+Unicode-3.0, already on `deny.toml`'s allow list) is approved with compiled data, only through
+`euc_ui_core`. The locale-switch budget row is "Locale switch at runtime (500-widget menu, table
+parse included)", 100 ms target and 300 ms hard limit, measured by `bench_locale_switch`. No font
+is added. UI-13 now depends on UI-11 and UI-32.
+
+**Built.**
+- `euc_ui_core::loc` is a folder (`mod.rs`, `mf2.rs`, `lint.rs`), re-exported by `euc_ui`.
+- `mf2.rs`: the MessageFormat 2 subset, parsed when a string is added to a table, so formatting
+  never parses. Simple messages with `{$var}`, `{$var :number}`, `{$var :integer}`,
+  `{$var :string}`, `{|literal|}`, number literals and the escapes `\{ \} \| \\`; complex
+  messages with `.input` declarations and a quoted pattern or `.match` over one or more
+  selectors (exact number keys win over plural categories; exactly one all-`*` variant).
+  `:number` and `:integer` take `select` (`plural`, `ordinal`, `exact`),
+  `minimumFractionDigits`, `maximumFractionDigits` and `useGrouping` (`auto`, `never`).
+  `.local`, markup, attributes and other functions are errors (`LocError::Unsupported`,
+  `UnknownFunction`, `BadOption`), as is `{name}` without `$` (`LocError::LegacyPlaceholder`).
+  `Message::parse`, `Message::variables`, `LocError` (`thiserror`), and `UiError::Loc { id,
+  error }` from `StringTable::insert` and `from_ron`.
+- Plural categories, locale digits, separators and grouping come from ICU4X's compiled CLDR data
+  (`icu_plurals`, `icu_decimal`, `icu_locale` 2.4, `default-features = false`,
+  `compiled_data`), built once when a locale is chosen. No ICU type is in a public signature:
+  the engine's `PluralCategory { Zero, One, Two, Few, Many, Other }` is.
+  `Strings::plural_category(n, ordinal)` and `plural_categories(ordinal)`. `deny.toml` bans the
+  three crates outside `euc_ui_core`, and AGENTS.md "Licences" records the decision.
+- A placeholder with no function formats as before (`LocArg`'s `Display`, no grouping). A missing
+  argument draws `{$name}` and is reported through `take_missing`; nothing panics.
+- Tables: a value is a message or `(text: "…", comment: "…", max_chars: Some(24), context: "…")`
+  (`StringEntry`; `StringTable::entry`, `message`, `ids`, `insert_entry`). A game keeps
+  `strings/<locale>/<feature>.ron`. Tags are normalised (`normalise_locale`: `pt_br` is
+  `pt-BR`); `set_locale("fr-CA")` with only `fr` loaded reads `fr` through CLDR parents
+  (`LocaleFallbacker`), and fails only when nothing in the chain is loaded. `Strings::locale()`
+  is the normalised tag asked for. A key served from the fallback (source) table while another
+  locale is current is drawn and reported by `take_missing` (UI-D7).
+- `BROWSER_STRINGS` and the Settings screen's `SCREEN_STRINGS` read `{$name}`; their doc
+  comments say so. The sample menu's text comes from `SAMPLE_MENU_STRINGS`, which
+  `sample_menu` adds as its `en` table (the goldens are unchanged).
+- `PseudoLoc::Expanded` accents a message's literal text only, never argument values, then pads
+  by 40%. `ui.pseudo_loc` is live: `UiSettings::pseudo_loc` reads `off` and `expanded` (`rtl`
+  reads as `off` until UI-32), and `apply` calls `set_pseudo`.
+- The lint: `lint_tables(source, others, code_ids) -> Vec<LocIssue>` with `LocIssueKind`
+  (errors `MissingKey`, `Syntax`, `UnknownVariable`, `BadLocale`; warnings `StaleKey`,
+  `PluralCategoryNotCovered`, `TooLong`) and `LocSeverity`; `StringTable::read_ron_lenient`
+  keeps entries that do not parse so the lint reports every one. `cargo run -p xtask --
+  loc-check --strings <dir> [--rust <dir>]… [--source en]` reads every locale folder, takes code
+  ids from REFL-06's scan of the `--rust` folders, prints every issue and exits 1 on an error.
+  `xtask check-deps` (so `ci`) runs a "loc check" step beside "loc key check" over
+  `euc_ui_core/tests/fixtures/strings/` (en, fr, ru, ar, ja; `fixture.*` ids, used by no game).
+- `bench_locale_switch` (`euc_ui_core/tests/bench_locale_switch.rs`, ignored, on
+  `euc_verify_harness::bench`): 50 panels of ten 16 px labels over generated 500-id `en` and
+  `fr` tables (French text 1.4 times longer, 50 plural matches, 50 `:number`); a sample parses
+  the `fr` RON, adds it, switches and updates to the first painted frame. In a release build in
+  this container: cold switch median 1.84 ms over 15 samples, warm switch (both tables loaded)
+  0.68 ms. `verify/baselines/reference/euc_ui_core.json` has the row with no samples.
+- Size: `xtask web`'s 2D fixture's `game_bg.wasm` went from 10,016,625 to 10,017,140 bytes
+  (+515 B; the fixture formats no message, so the CLDR data is not linked in), well under the
+  1 MB that would move per-locale data into UI-34.
+
+**Tests.** `euc_ui_core` (`tests/loc.rs`): `mf2_simple_messages_and_escapes`,
+`mf2_rejects_bad_syntax_without_panic` (with a `ui_message` target and MF2 seeds in
+`fuzz_decoders`), `mf2_legacy_placeholder_is_an_error`, `plural_categories_for_the_ten_locales`,
+`plural_select_uses_visible_fraction_digits`, `ordinal_select_in_english`,
+`exact_number_keys_beat_categories`, `string_select_for_gender`,
+`number_formatting_follows_the_locale`, `unannotated_placeholders_format_as_before`,
+`missing_argument_draws_fallback_and_is_reported`,
+`locale_tags_normalise_and_fall_back_through_cldr_parents`,
+`keys_served_from_the_fallback_table_are_reported_missing`,
+`pseudo_expanded_leaves_arguments_alone`, `rich_entries_read_with_comment_and_max_chars`,
+`lint_finds_each_issue_kind`; `lookup_formats_switches_and_reports_missing` now expects
+`menu.quit`, served from the fallback, to be reported; `the_generated_tables_switch_cleanly`
+beside the bench. `euc_ui` (`tests/loc.rs`): `engine_strings_are_valid_messages`,
+`locale_switch_relabels_the_sample_menu_and_browser`, `pseudo_loc_setting_is_read_and_applied`.
+`euc_settings`: `catalogue_strings_are_valid_messages`. `xtask`:
+`loc_check_passes_on_the_fixtures`, `loc_check_fails_on_a_missing_key`.
+
+**Still open.**
+- Plain `ar` formats with Latin digits: CLDR 46 made them Arabic's default, so the test checks
+  Arabic-Indic digits under `ar-EG` and `ar-u-nu-arab`, and Latin under `ar` and
+  `ar-u-nu-latn` (the ruling expected `ar` to give Arabic-Indic digits).
+- Accessibility names re-resolving on a locale switch is checked once UI-12 (#1110) merges.
+- The operating system's language (UI-36): `ui.locale` empty still selects the fallback table.
 
 ### UI-12 Accessibility tree
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | UI-07 | todo |
+| P5 | L | UI-07 | review |
 
 **Scope.** An accessibility tree and the platform bridge. Gate: sample-menu audit.
 
-**Spec.** Task slicing step 9.
+**Ruling.** reviews/ui12-ruling.md (Decision Maker, 2026-12-18): the model in `euc_platform::a11y`, AccessKit through `euc_platform`'s `accessibility` feature with the Windows and macOS adapters only, requests as UI frame input, `ui.screen_reader`, the audit and its tool, and the follow-ups UI-28 to UI-31.
+
+**Spec.** Task slicing step 9; [ui-runtime.md](../../modules/gameplay/ui-runtime.md) "Accessibility"; [platform.md](../../modules/core/platform.md) Implementation status.
+
+**Done when** (from the ruling). `cargo test -p euc_ui_core -p euc_ui -p euc_platform --features euc_platform/accessibility`, `cargo run -p xtask -- check-server`, `check-settings`, `cargo check -p euc_platform --no-default-features --features window,accessibility --target x86_64-pc-windows-msvc` and `--target aarch64-apple-darwin`, then `cargo run -p xtask -- ci` with cargo-deny run.
+
+**Review.** The role mapping table (the spec's "Human review required"); requests produce the same commands as keys and clicks; no `cfg` in callers; no allocation with no screen reader; `accesskit_unix` absent from `Cargo.lock`'s resolve for every workspace build.
+
+**Built (review).**
+- `euc_platform::a11y` (always built): `A11yNodeId`, `A11yRole` (moved from `euc_ui_core`, with `Window`), `AccessibilityNode` (id, role, name, label, value, range, checked, disabled, modal, live, bounds, actions, children; `focused` moved to `A11yUpdate::focus`), `A11yRect`, `A11yRange`, `A11yLive`, `A11yActions`, `A11yAction`, `A11yRequest`, `A11yUpdate`. With `accessibility` (`window`, `accesskit` 0.25, `accesskit_winit` 0.34 without defaults on Windows and macOS only): `to_accesskit`, `request_from_accesskit`, `TOOLKIT_NAME`. `ScreenReaderBridge` (with `window`): `new`, `inactive`, `SUPPORTED`, `window_event`, `is_active`, `take_full_request`, `update`, `take_requests`; it does nothing off Windows and macOS or without the feature.
+- `euc_ui_core`: depends on `euc_platform` (no features) and re-exports `A11yRole` and `AccessibilityNode` at their old paths. `UiTree::accessibility_tree` replaces `accessibility()`; `a11y_id`, `a11y_node`, `a11y_revision`, `set_a11y_label`, `set_a11y_hidden`, `is_a11y_hidden`; `UiFrameInput::a11y` applied first in `handle_input`; `UiEvent::SetValue(f32)`; `Widget::range` and `Widget::live`; `A11yTracker` and `a11y_audit` with `A11yIssue` and `A11yIssueKind` (`src/a11y.rs`, `src/tree/a11y.rs`).
+- `euc_ui`: `Slider` takes `SetValue` and gives a range, `ProgressBar`, `Meter` and `RingMeter` give a 0..1 range, `Toast` and `Subtitle` are polite live regions; `TemplateNode::a11y` (`TemplateA11y { label, hidden }`); `UiDriver::a11y`; `SCREEN_READER_KEY`; the sample HUD names its meter and compass; the `ui_a11y_audit` tool beside `ui_dump` (catalogue regenerated).
+- `euc_client`: `euc_platform` with `accessibility` on native targets only; `open_window` opens hidden, makes the bridge and shows the window when `ui.screen_reader` is on and `ScreenReaderBridge::SUPPORTED`; `run.rs` passes every window event to the bridge first; `update_ui` takes requests into the frame's input, resets the tracker on a full-tree request and sends updates only while the bridge is active. `examples/a11y_menu.rs` opens the sample menu (with a slider) in a window for the person checks.
+- `ui.screen_reader` (Toggle, default true, Machine, restart, live) in `ui-runtime.settings.ron`.
+- `engine/Cargo.toml` and the lock: `accesskit` 0.25.2, `accesskit_winit` 0.34.3, `accesskit_consumer` 0.39.3 (dev), with `accesskit_windows`, `accesskit_macos` and `accesskit_ios` under the adapter; no other new crate. `deny.toml`: wrappers for `accesskit`, `accesskit_winit`, `accesskit_consumer` and the three adapters; `accesskit_unix` denied. `xtask/src/server.rs`: `accesskit` in `FORBIDDEN`. AGENTS.md "Licences" paragraph.
+- Choices where the ruling left room or the code disagreed: the bridge type exists with `window` (not only `accessibility`), so the browser client, which builds without `accessibility`, carries no `cfg`; `ScreenReaderBridge::inactive()` and `SUPPORTED` were added for headless clients and the hidden-window decision; a node with a value or range is not decoration (so `Compass` and `Minimap` are read, and the audit names them when unlabelled); `Toast`, the widget `ToastFeed` drives, is the polite one; the audit counts a node as a control by its role as well as its actions, so a disabled unnamed button is still found; `accesskit_ios` is in the lock for iOS targets (the adapter's dependency) and gets a wrapper entry.
+
+**Tests.** `euc_ui_core/tests/a11y.rs`: `a11y_ids_hold_across_frames_and_change_on_reuse`, `a11y_tree_has_one_root_and_matching_children`, `a11y_update_is_none_when_nothing_changed`, `a11y_update_sends_only_changed_nodes`, `a11y_label_override_and_hidden_subtree`, `a11y_requests_match_keys_and_clicks`, `a11y_set_value_clamps_and_snaps`, `a11y_requests_outside_scope_are_ignored`, `a11y_locale_switch_renames_nodes`. `euc_ui/tests/a11y.rs`: `sample_menu_passes_the_a11y_audit`, `sample_hud_tree_reads_without_an_os`, `audit_finds_an_unnamed_button`, `template_a11y_label_and_hidden`, `the_driver_replays_screen_reader_requests`; `agent_surface::tests::ui_a11y_audit_reads_the_sample_screens_clean`. `euc_platform/tests/a11y.rs` (feature `accessibility`, runs on Linux): `updates_build_a_valid_accesskit_tree`, `partial_updates_apply`, `requests_convert_from_accesskit`. `xtask`: `a_shared_crate_with_screen_readers_is_refused`. The HUD allocation test passes unchanged.
+
+**Still open:**
+- Person check: NVDA on Windows 10 or 11 (`cargo run -p euc_client --example a11y_menu --no-default-features`) reads the window's and menu's titles, each button, the toggle's state and the slider's value; Tab and arrow focus is announced; NVDA's activate and the slider's up and down work; the focus rectangle sits on the widget at 100% and 200% display scale.
+- Person check: VoiceOver on macOS does the same with VO-Space and VO-arrows.
+- Person check: the screen-reader role mapping (the table in the ui-runtime spec's "Accessibility", its "Human review required").
+- `cargo check -p euc_client` for `x86_64-pc-windows-msvc` and `aarch64-apple-darwin` could not run in the Linux container: `libmimalloc-sys`'s build script needs an MSVC toolchain (`lib.exe`) and an Apple clang (`-arch`), which the container does not have. `euc_platform`'s adapter code checks on both targets; the client's use of it is `cfg`-free and builds on Linux.
+- `cargo run -p xtask -- ci` was not run in full (hours); the targeted checks under Done when were.
+- Orca on Linux is carried by UI-28, not a condition of this WP.
 
 ### UI-13 v3: GPU atlas fill and dense world UI
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P7 | L | UI-11 | todo |
+| P7 | L | UI-11, UI-32 | todo |
 
 **Scope.** GPU atlas fill, a vector path if the budget needs it, world-space UI at city density.
 
@@ -744,7 +867,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | UI-18 | todo |
+| P4 | M | UI-18 | done |
 
 **Goal.** Every glyph of the engine font's printable ASCII set has a distance field, and
 `bench_msdf` comes in under the module's 150 µs hard limit a glyph, on the way to its 60 µs
@@ -808,7 +931,8 @@ worst 0.65 of swash's unhinted coverage. UI-10's field tests unchanged and passi
 **Done when.** `cargo test -p euc_ui_core -p euc_ui -p euc_client`, `cargo test --release -p
 euc_ui_core --test bench_msdf -- --include-ignored`, `cargo run -p xtask -- instr --bench
 euc_ui_core:bench_msdf:bench_msdf`, `check-plan`, `check-settings`, `check-deps`, `check-server`
-and `cargo run -p xtask -- ci` pass, and `bench_msdf` is under 150 µs a glyph here.
+and `cargo run -p xtask -- ci` pass. (Until 2026-12-17 also: `bench_msdf` under 150 µs a glyph
+here; moved to UI-27 by the ruling below.)
 
 **Review.** No new crate, no layer edge, no setting. The 92 old fields keep their bytes (the
 hash); `K`'s and `N`'s bytes are new and listed for approval. No golden moves (no golden draws
@@ -898,9 +1022,28 @@ Still open:
 - Person check (delegated, Decision Maker, 2026-11-29): the field bytes of `K` and `N` (`K_N_FIELDS`): approved for UI-19's marking, reviews/done-sweep/batch33-ruling.md P11. Approve the new field bytes of `K` and `N` (`K_N_FIELDS` in
   `tests/bench_msdf.rs`): they now draw from fields at `ui.msdf.min_px` and up, as every other
   glyph does.
+- **Ruling (delegated, Decision Maker, 2026-12-17).** The byte-exact CPU route is exhausted
+  (SIMD and every exact cut come to about 170 µs; AVX needs `unsafe` and still leaves about
+  160 µs), and UI-13's GPU fill is P7. The 150 µs clause leaves UI-19's Done when; UI-19's own
+  goals (a field for every glyph, `K` and `N`, the byte-exact cuts) are met, so it goes to
+  `review` for a person's mark, recorded at about 220 µs and 1.98 M instructions a glyph here.
+  The limit moves to UI-27, where field bytes may move; the budget row is not restated.
+- **SIMD route measured (2026-12-16), not built.** A person allowed baseline SIMD with the same
+  bytes (SSE2, NEON; 2026-12-13). Profiled first at main (`49a8789a4`), callgrind over the
+  whole bench: 2.08 M instructions a glyph; `QuadTerms::signed_distance` is 20% of them, the
+  distance pass's culls and channel bookkeeping in `generate_with` about half, `to_rgba8` and its
+  conversions about 7%, `sides_along` 5%, the candidate sort and copy 2.5%. Only the exact
+  distances (quadratics and lines, about a quarter) take two `f64` lanes, so even twice as fast
+  there saves about 12%, and with every other byte-exact cut listed above about 25%: about
+  170 µs against 150 µs (225 µs a glyph measured here, under load). Four lanes (AVX) need
+  runtime detection, which calls a `#[target_feature]` function and so needs `unsafe`, which the
+  crate forbids. So SIMD alone does not meet the limit; the routes left are the GPU fill (UI-13)
+  or field bytes that may move.
 - Not accepted (delegated, Decision Maker, 2026-11-29), reviews/done-sweep/batch33-ruling.md Q1: the Done when stands; UI-19 is reopened until `bench_msdf` is under 150 µs a glyph here (2,064,727 instructions a glyph at f176a02d, `extra-b33.log` L1032; about 1.2 M needed). Person check: accept `bench_msdf` over its 150 µs hard limit for now (about 220 µs a glyph
   here, 1.98 M instructions), with the work on jobs since UI-18, or hold UI-19 open until it
   meets the limit.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 5: built in #1099. UI-18 is `done`; the 150 µs clause is UI-27's (delegated ruling, 2026-12-17); `K` and `N` bytes approved (batch33 P11); the release `bench_msdf` and `xtask instr` pass at `40dede62e` (`ci-logs/dm/sweep9-ui19-40dede62.log`). Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.
 
 ### UI-20 Distance fields have no holes where contours meet
 
@@ -1334,6 +1477,178 @@ border width would also inset its layout box, and `stroke-width` is the property
 already read.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-d-ruling.md` row 5: MARK; built in #1052 (`15e8fcc03`); no PR review on record: retro read in that ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
+### UI-27 The distance-field generator within its hard limit, bytes free to move
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | UI-19, UI-20 | todo |
+
+**Goal.** Filed by UI-19's ruling (Decision Maker, 2026-12-17). `bench_msdf` under the module's
+150 µs hard limit a glyph. Field bytes may change, but the generator stays deterministic: scalar
+`+ - * /` and `sqrt` (`f32` allowed), the same bytes on every machine, thread and worker count,
+and no `unsafe`. Candidates: msdfgen's newer error correction in place of the legacy clash pass,
+a coarse-to-fine far field, `f32` lanes.
+
+**Done when.** Every printable ASCII glyph within UI-10's bounds (mean 0.06, worst 0.65 against
+swash's unhinted coverage at 24, 48, 96 and 200 px) and a far-field bound (at most 0.25 texel
+within the range, so outlines and glows hold); goldens re-blessed with before and after images
+listed for approval; about 1.2 M instructions a glyph under `xtask instr` here, with the 150 µs
+wall-time row run by VER-20; `cargo run -p xtask -- ci`. If UI-27 cannot meet the limit, it
+passes to UI-13.
+
+**Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) ("Text"; the `bench_msdf` budget
+row); UI-10, UI-19.
+
+### UI-28 Linux screen readers (AT-SPI)
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-12 | todo |
+
+**Scope.** Orca reads and drives the UI on Linux through AT-SPI, by `accesskit_unix` behind `ScreenReaderBridge`. AccessKit's Unix adapter runs D-Bus on `async-io` (`async-executor`) or `tokio`, which `NO_ASYNC_RUNTIME` refuses for client crates and `deny.toml` bans (UI-12): it first needs a ruling on an exception for AccessKit's own D-Bus thread, or an upstream blocking backend. Carries the person check: Orca reads and drives the sample menu (`examples/a11y_menu.rs`).
+
+**Spec.** reviews/ui12-ruling.md point 15; [ui-runtime.md](../../modules/gameplay/ui-runtime.md) "Accessibility".
+
+### UI-29 Screen readers in the browser
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-12 | todo |
+
+**Scope.** A hidden ARIA DOM mirror of `A11yUpdate` from `euc_client/src/web.rs` through `web-sys` (AccessKit has no web backend), with requests from DOM focus and click entering `UiFrameInput::a11y`; `ScreenReaderBridge` stays a no-op type on wasm32.
+
+**Spec.** reviews/ui12-ruling.md points 8 and 15.
+
+### UI-30 Text editing by assistive technology
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-12 | todo |
+
+**Scope.** Caret and selection on `TextField`'s node, AccessKit's `SetTextSelection` and `ReplaceSelectedText` as requests, character bounds for the field, and list items with their position in the set.
+
+**Spec.** reviews/ui12-ruling.md point 15.
+
+### UI-31 Menu narration
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-12 | todo |
+
+**Scope.** `ui.narration` made live: a text-to-speech hook fed by focus and live-region changes from `A11yTracker`, for players without a screen reader.
+
+**Spec.** reviews/ui12-ruling.md point 15; the `ui.narration` setting.
+
+### UI-32 BiDi, scripts and line breaking
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | UI-11 | todo |
+
+**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md, points 9 and 12):
+- the crates in point 12: `unicode-bidi` 0.3, `default-features = false`, fed by
+  `icu_properties`' `unicode_bidi` feature (its `BidiDataSource` impl), so there is one Unicode
+  version; `icu_segmenter` 2.4 `LineSegmenter` for non-complex scripts, with CSS strictness for
+  Japanese and keep-all for Korean; `icu_locale`'s `LocaleDirectionality`; swash kept as the
+  shaper (`harfrust` is the named fallback only if swash fails the Arabic fixtures or
+  `bench_shape`; `unicode-linebreak` is not used);
+- runs by bidi level, script and font, with script, direction and language passed to swash, and
+  bracket mirroring in RTL runs;
+- line reordering, and `start`/`end` alignment by base direction;
+- `TextSystem::set_locale_fonts(locale, &[FontId])` chains;
+- the layout cache keyed by language and direction;
+- `PseudoLoc::Rtl` (ar-XB style);
+- `bench_shape` (its Latin and Arabic rows);
+- the test fonts in point 9 (Noto Sans Arabic Regular, and a subset of Noto Sans JP and SC holding
+  only the fixture characters, OFL-1.1 with `OFL.txt` and their copyright lines, under
+  `euc_ui_core/tests/fonts/`, dev-only);
+- the reading direction on `AccessibilityNode` if UI-12 has merged.
+
+Gate: the Arabic, Japanese and Korean fixtures draw with no missing glyphs, plus new goldens; the
+bench reruns with ar and ja.
+
+Still open:
+- Person check: the goldens, and an Arabic reader on the fixtures.
+
+**Spec.** Text; Open-source starting points; Evolution path v2.
+
+### UI-33 Right-to-left layout
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-32 | todo |
+
+**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md).
+- The root's direction mirrors flex rows, start and end edges, insets, spatial navigation's left
+  and right, and HUD anchors.
+- `direction: ltr` opts a subtree out (maps, media icons).
+- Pseudo-RTL passes layout on the sample menu, HUD and session browser (the Definition of done
+  line).
+
+**Spec.** Layout; Definition of done.
+
+### UI-34 Cooked tables and translators
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-11 | todo |
+
+**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md).
+- `.mloc` as the spec gives it, with zstd through `euc_compress`.
+- An asset-pipeline processor that runs `LocKeySet` and `lint_tables` at cook time.
+- XLIFF 2.0 and PO import and export (crate or in-house, decided then).
+- Per-locale streaming.
+- Per-locale CLDR blob data if UI-11's size note asks for it.
+
+**Spec.** Localisation pipeline; Data formats and schemas.
+
+### UI-35 Localisation agent tools
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-11 | todo |
+
+**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md). `ui_loc_audit {locale}` (missing
+keys, text overflowing its box, missing glyphs) and `ui_set_locale {locale}` returning ms, in
+`euc_ui`'s `tools` feature.
+
+**Spec.** Agent surface.
+
+### UI-36 The operating system's language
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | UI-11 | todo |
+
+**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md). `euc_platform::preferred_locales()`
+(desktop through `sys-locale` or the OS calls, decided then; the browser's `navigator.languages`),
+matched against the loaded tables when `ui.locale` is empty.
+
+**Spec.** Data formats and schemas (`ui.locale`); [platform](../../modules/core/platform.md).
+
+### UI-37 Dates, times and money
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | UI-11 | todo |
+
+**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md). `:datetime`, `:date` and `:time`
+through `icu_datetime`, and `:currency` (crate decided then).
+
+**Spec.** What to build 17.
+
+### UI-38 Scripts beyond the ten
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | M | UI-32 | todo |
+
+**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md). Thai, Lao, Khmer and Myanmar line
+breaking (ICU4X's LSTM or dictionary data, with its size decided then), Indic checks, colour
+emoji, hyphenation.
+
+**Spec.** Text; Evolution path.
 
 ## Module rules for implementers
 

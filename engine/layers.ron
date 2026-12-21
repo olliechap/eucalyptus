@@ -492,6 +492,11 @@
         // data streams as their payloads (population spec, Depends on; world partition spec,
         // Used by and Integration points; POP-01). euc_world never depends on population.
         ("euc_population", "euc_world"),
+        // The shelter mask is a world-partition cell payload: `ShelterKind` registers with
+        // `Activation` and keys masks by leaf `CellId` (time-weather spec, Integration points and
+        // ENV-D8; world partition spec, Integration points; WTHR-09, reviews/wthr09-ruling.md).
+        // euc_world never depends on weather.
+        ("euc_weather", "euc_world"),
         // The density field reads the world clock and weather kind, and profiles use its
         // Curve24h (population spec, Depends on; time-weather spec, Used by; POP-01).
         // euc_weather never depends on population.
