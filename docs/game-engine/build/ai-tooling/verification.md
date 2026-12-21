@@ -4980,3 +4980,22 @@ jobs), without weakening the determinism check.
 `cargo run -p xtask -- ci` passes.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the determinism checker).
+
+### VER-70 The gate plays the packaged web release
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | XS | VER-31, PKG-24 | review |
+
+**Goal.** `xtask web --smoke --package` failed on main (reproduced at `976cf7b`, recorded at
+`ff383f20d` in IO-24) because no pipeline step ran it. The fault was in the smoke's own check, not
+in the release, and PR #1130 fixed it. The gate now plays the release.
+
+**Scope.** A pre-merge step, `browser smoke package`, after `browser smoke`, which stays: games are
+developed on the dev folder. The nightly pipeline does not change, and binaryen is not required.
+
+**Done when.** The step passes in `xtask ci`; with #1130's fix reverted it fails while
+`browser smoke` passes; `cargo test -p euc_build -p xtask` passes.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the browser smoke);
+[packaging-deployment.md](../../modules/build-ops/packaging-deployment.md), PKG-24.
