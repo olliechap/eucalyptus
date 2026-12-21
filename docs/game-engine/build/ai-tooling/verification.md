@@ -4963,7 +4963,7 @@ macOS and Windows; the install test passes; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | VER-30 | todo |
+| P4 | XS | VER-30 | doing |
 
 **Scope.** Filed by the delegated review that ran main `40dede62e`'s full ci for Done sweep 9
 (`reviews/done-sweep/sweep9-ruling.md`; `ci-logs/dm/main-40dede62-full-ci.log`, failure 1).
