@@ -395,24 +395,29 @@ impl Archetype {
         (swapped, new_row)
     }
 
-    /// Moves `row` to the end of `to`, whose signature is this one's less `removed`, dropping
-    /// that value in its column (ECS-45). Returns the entity moved into `row` and the new row.
-    pub(crate) fn move_row_removing(
+    /// Moves `row` to the end of `to`, whose signature is this one's less `T` (ECS-45). Returns
+    /// the entity moved into `row`, the new row and the removed value: the caller drops it once
+    /// the entities' locations are right, because its `Drop` may panic.
+    pub(crate) fn move_row_removing<T: 'static>(
         &mut self,
         row: usize,
         to: &mut Archetype,
-        removed: TypeId,
-    ) -> (Option<Entity>, u32) {
+    ) -> (Option<Entity>, u32, T) {
+        let removed = TypeId::of::<T>();
+        let mut value = None;
         let (swapped, new_row) = self.move_entity(row, to);
         let mut into = to.slots.iter_mut();
         for slot in &mut self.slots {
             if slot.ty == removed {
-                slot.drop_row(row);
+                let column = slot.column.as_any_mut().downcast_mut::<TypedCol<T>>();
+                value = Some(column.expect("ecs column type mismatch").swap_remove(row));
+                slot.changed.swap_remove(row);
+                slot.added.swap_remove(row);
             } else {
                 slot.move_row(row, into.next().expect("column"));
             }
         }
-        (swapped, new_row)
+        (swapped, new_row, value.expect("column"))
     }
 
     fn move_entity(&mut self, row: usize, to: &mut Archetype) -> (Option<Entity>, u32) {

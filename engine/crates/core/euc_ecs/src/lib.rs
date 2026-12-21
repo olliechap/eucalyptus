@@ -1415,8 +1415,10 @@ impl World {
             None => self.first_move_without(old, ty),
         };
         let (from, to) = self.two_tables(old, new_id);
-        let (swapped, row) = from.move_row_removing(loc.row as usize, to, ty);
+        let (swapped, row, value) = from.move_row_removing::<T>(loc.row as usize, to);
         self.moved_row(entity, loc, swapped, new_id, row);
+        // Last: a panic in its `Drop` then leaves every table and location whole.
+        drop(value);
         Ok(())
     }
 

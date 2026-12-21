@@ -1917,6 +1917,49 @@ fn an_archetype_move_keeps_values_and_ticks_and_drops_only_what_is_removed() {
     assert_eq!(all, [0, 1, 2, 3, 4], "each value once");
 }
 
+/// ECS-45: a removed value whose `Drop` panics is dropped after its row has moved, so every
+/// entity's values stay readable (the world runs on after a caught panic, ECS-26).
+#[test]
+fn a_panic_dropping_a_removed_value_leaves_every_row_whole() {
+    struct Fuse(bool);
+    impl Drop for Fuse {
+        fn drop(&mut self) {
+            assert!(!self.0, "fuse");
+        }
+    }
+    impl Component for Fuse {}
+
+    let mut world = World::new(WorldDesc::default());
+    // Two tables of six: one row in each blows.
+    let entities: Vec<Entity> = (0..12i32)
+        .map(|n| {
+            let entity = world.spawn();
+            world.insert(entity, Hit(n)).unwrap();
+            if n >= 6 {
+                world.insert(entity, Mark(n)).unwrap();
+                world.insert(entity, Tag(n as u8)).unwrap();
+            }
+            world.insert(entity, Fuse(n % 6 == 1)).unwrap();
+            entity
+        })
+        .collect();
+    for at in [1, 7] {
+        let removed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            world.remove::<Fuse>(entities[at])
+        }));
+        assert!(removed.is_err());
+        assert!(world.get::<Fuse>(entities[at]).is_none());
+    }
+    for (n, &entity) in (0i32..).zip(&entities) {
+        assert_eq!(world.get::<Hit>(entity), Some(&Hit(n)));
+        assert_eq!(world.get::<Fuse>(entity).is_some(), n % 6 != 1);
+        if n >= 6 {
+            assert_eq!(world.get::<Mark>(entity), Some(&Mark(n)));
+            assert_eq!(world.get::<Tag>(entity), Some(&Tag(n as u8)));
+        }
+    }
+}
+
 /// ECS-45: a restore that drops tables drops the moves remembered into them, so a later table
 /// at the same index with other columns is not taken for the old one.
 #[test]
