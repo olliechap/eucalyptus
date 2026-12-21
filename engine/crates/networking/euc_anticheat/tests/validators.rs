@@ -550,8 +550,7 @@ fn input_counters_report_floods_drops_and_forged_flags() {
 }
 
 /// ACHT-24: tap counts past what a run could hold. One is `Info` however many presses it
-/// claims; `anticheat.tap_strikes` of them in the strike window go to `Review`, and the window
-/// starts over after it.
+/// claims; `anticheat.tap_strikes` of them in the strike window go to `Review`.
 #[test]
 fn repeated_tap_overflow_goes_to_review() {
     let mut rig = Rig::new();

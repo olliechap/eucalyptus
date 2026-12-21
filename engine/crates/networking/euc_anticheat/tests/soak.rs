@@ -123,6 +123,7 @@ impl Link {
     }
 
     /// The `good_wifi` profile: 10 ms each way, 2 ms jitter, 0.5% independent loss.
+    /// The profile's 0.1% duplication is left out: the input buffer ignores a repeated frame.
     fn good_wifi(seed: u64) -> Self {
         Self {
             rng: Rng::stream(seed, StreamId(24)),
@@ -421,15 +422,18 @@ fn taps_reported(events: &[ViolationEvent]) -> (usize, usize) {
     (of(Severity::Info), of(Severity::Review))
 }
 
+/// A link's name, how to make it from a seed, and how many seeds to run.
+type LinkRow = (&'static str, fn(u64) -> Link, u64);
+
 /// ACHT-24's soak row: an honest player who taps 5 or 10 times a second for 40,000 ticks loses no
 /// tap and raises nothing at all, on `good_wifi` and at 1% loss in bursts.
 ///
 /// At 15 taps a second a link that goes quiet for a third of a second leaves five presses to
 /// recover, and netcode drops those still waiting after 16 ticks as stale (NETC-33): that row
-/// may lose such a press, and still raises nothing.
+/// may lose one press in a soak with a run that long, and still raises nothing.
 #[test]
 fn a_tap_heavy_player_loses_no_tap_and_raises_nothing() {
-    let links: [(&str, fn(u64) -> Link, u64); 2] = [
+    let links: [LinkRow; 2] = [
         ("good_wifi", Link::good_wifi, 1),
         ("bursty 1%", Link::bursty, 4),
     ];
@@ -455,9 +459,11 @@ fn a_tap_heavy_player_loses_no_tap_and_raises_nothing() {
                 events.len(),
             );
             assert!(sim.made > 3_000);
-            if every > 4 || stats.longest_synthesized_streak <= 16 {
-                assert_eq!(lost, 0, "{name} {every} seed {seed}");
-            }
+            let allowed = i64::from(every == 4 && stats.longest_synthesized_streak > 16);
+            assert!(
+                (0..=allowed).contains(&lost),
+                "{name} {every} seed {seed}: {lost} lost, {allowed} allowed"
+            );
             assert_eq!(stats.tap_overflow, 0);
             assert!(events.is_empty(), "{name} {every} seed {seed}: {events:?}");
             recovered += stats.recovered_taps;
