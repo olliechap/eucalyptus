@@ -80,7 +80,7 @@
 
 **Built (release matrix, BUILD-13, review).** `engine/ci/release-matrix.ron` (protected under `engine/ci`; its six rows approved by `reviews/build13-ruling.md`, qa-lead delegated) lists every build the engine ships: `windows-x86_64`, `linux-x86_64` and `macos-aarch64` (Client, `client-ship`), `server-linux-x86_64` and `server-linux-aarch64` (Server, `server-ship`), each named by its `PlatformTarget::tag()`, and `web-wasm32` (Web, no profile, built by `xtask web`). `euc_build::ReleaseMatrix` reads it and `check` refuses, one problem per line, an empty matrix, a duplicate name, a triple rustc does not know, a Client or Server row whose profile is missing, does not ship, is on another side or pins another target, and a Web row with a profile, a non-wasm32 target or a twin; `triples(&[Client, Server])` is the list BUILD-18's per-triple server check will read. There is no console kind (BUILD-50). `cargo run -p xtask -- release-matrix [--json]` prints the checked matrix, and `cargo run -p xtask -- build --row <name>` builds a native row's profile for the row's triple, so the closure, feature-tree and graph checks run for that triple; it refuses a Web row and a `--profile` naming another profile. No pre-merge step, `deny.toml` change or setting was added.
 
-**Still to do.** The RON layer map checked against `cargo metadata`, the editor, console and cook-worker profiles, a remote sccache and snapshots shared across machines (BUILD-35), the codegen tools the driver execs, the hot-build benchmark, cook and verify steps, `cargo-vet` (BUILD-48, blocked on the vet policy; signature checks on its imports are BUILD-49), the forge hook and the agent surface. Remote execution is v2.
+**Still to do.** The RON layer map checked against `cargo metadata`, the editor, console and cook-worker profiles, a remote sccache and snapshots shared across machines (BUILD-35), the codegen tools the driver execs, the hot-build benchmark, cook and verify steps, `cargo-vet` (BUILD-48, policy in `reviews/build48-ruling.md`; signature checks on its imports are BUILD-49), the forge hook and the agent surface. Remote execution is v2.
 
 ## Purpose and scope
 
@@ -555,6 +555,7 @@ Versions follow the roadmap table: v1 at P1, v2 at P4, v3 at P7.
 - **False affected sets.** Path filters that miss a build script or a feature flag under-test. Mitigation: when unsure, select `PackageSet::All` for nightly; pre-merge may use affected only if `cargo metadata` resolved.
 - **Licence exceptions accumulate.** Mitigation: exceptions carry an expiry date; CI fails after expiry.
 - **Proposed: no new module.** A dedicated remote-execution cluster is infrastructure, not a crate. If cook distribution outgrows `xtask cook`, it stays inside the asset pipeline's cook farm.
+- **Open question**: may a new third-party crate be accepted without a person's audit? Until a person answers, BUILD-D6 stands (`reviews/build48-ruling.md`).
 - **Open question**: should `xtask` live in `crates/build-ops/euc_build` with a cargo alias, or at the workspace root as README §6 draws it? Decision BUILD-D4 keeps the README path (`xtask/` at the root) and puts the library in `crates/build-ops/euc_build`.
 
 ## Design decisions
