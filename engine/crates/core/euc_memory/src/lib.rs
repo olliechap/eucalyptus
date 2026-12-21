@@ -21,6 +21,17 @@ mod global;
 mod leak;
 mod pool;
 mod profile;
+// Tagged spans for small blocks (MEM-24), or a stub that has none.
+#[cfg_attr(
+    any(
+        miri,
+        target_arch = "wasm32",
+        euc_web_memory,
+        not(target_pointer_width = "64")
+    ),
+    path = "segments_stub.rs"
+)]
+mod segments;
 mod tags;
 mod r#virtual;
 
