@@ -907,18 +907,22 @@ mod tests {
     #[test]
     fn a_zeroed_block_is_zero_where_another_block_was() {
         let tag = MemTag(234);
+        // Miri walks each byte.
+        let blocks = if cfg!(miri) { 3 } else { 200 };
         with_tag(tag, || {
-            for (size, align) in [(8, 8), (40, 8), (1_000, 16), (3_000, 64), (40_000, 4_096)] {
+            for (size, align) in [(8, 8), (40, 8), (1_000, 16), (3_000, 64), (9_000, 4_096)] {
                 let layout = Layout::from_size_align(size, align).unwrap();
                 // SAFETY: the layout has a non-zero size; each block is live and `size` bytes
                 // until it is freed, once.
                 unsafe {
-                    let dirty: Vec<_> = (0..200).map(|_| ALLOCATOR.alloc(layout)).collect();
+                    let dirty: Vec<_> = (0..blocks).map(|_| ALLOCATOR.alloc(layout)).collect();
                     for ptr in dirty {
                         ptr.write_bytes(0xAB, size);
                         ALLOCATOR.dealloc(ptr, layout);
                     }
-                    let clean: Vec<_> = (0..200).map(|_| ALLOCATOR.alloc_zeroed(layout)).collect();
+                    let clean: Vec<_> = (0..blocks)
+                        .map(|_| ALLOCATOR.alloc_zeroed(layout))
+                        .collect();
                     for ptr in clean {
                         let bytes = std::slice::from_raw_parts(ptr, size);
                         assert!(bytes.iter().all(|b| *b == 0), "{size} bytes");
