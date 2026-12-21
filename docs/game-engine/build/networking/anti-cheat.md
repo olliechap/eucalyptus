@@ -1478,7 +1478,7 @@ euc_gameplay_weapons -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NETC-33 | todo |
+| P4 | S | NETC-33 | doing |
 
 **Scope.** Filed by the delegated review that marked NETC-33 (`reviews/done-sweep/sweep9-ruling.md`
 row 3). The server clamps a frame's recovered taps to ⌈run/2⌉ of the ticks it synthesised and

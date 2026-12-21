@@ -79,7 +79,7 @@ pub const ANTICHEAT_PLUGIN: &str = "euc.anticheat";
 /// limit, the case policy, the engine validators' thresholds and the integrity policy. All are
 /// read once, by [`AntiCheatServerConfig::from_values`]. The visibility keys are not here: the
 /// game installs the visibility policy itself (`install_visibility`).
-pub const LIVE_SETTING_KEYS: [&str; 20] = [
+pub const LIVE_SETTING_KEYS: [&str; 21] = [
     "anticheat.movement_slack",
     "anticheat.los_sample_n",
     "anticheat.los_max_per_tick",
@@ -93,6 +93,7 @@ pub const LIVE_SETTING_KEYS: [&str; 20] = [
     "anticheat.stick_slack",
     "anticheat.stick_count",
     "anticheat.ahead_count",
+    "anticheat.tap_strikes",
     "anticheat.flood_allowance",
     "anticheat.max_synth_ratio",
     "anticheat.synth_window_s",
@@ -105,7 +106,7 @@ pub const LIVE_SETTING_KEYS: [&str; 20] = [
 /// so a change applies at the next server start; there is no reload path. For the integrity
 /// keys that is also required: the client is sent the interval at connect and the monitor's
 /// window must match it.
-pub const RESTART_SETTING_KEYS: [&str; 20] = LIVE_SETTING_KEYS;
+pub const RESTART_SETTING_KEYS: [&str; 21] = LIVE_SETTING_KEYS;
 
 /// After netcode's receive (20), which is after replication's (10).
 const RECEIVE_ORDER: i32 = 30;

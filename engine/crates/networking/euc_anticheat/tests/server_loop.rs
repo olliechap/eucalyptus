@@ -605,7 +605,7 @@ fn every_live_key_reaches_what_reads_it() {
     let int = SettingValue::Int;
     // Each key changed alone, and the one place the change must show.
     type Check = fn(&Reached) -> bool;
-    let cases: [(&str, SettingValue, Check); 20] = [
+    let cases: [(&str, SettingValue, Check); 21] = [
         ("anticheat.movement_slack", float(1.2), |r| {
             (r.movement_slack - 1.2).abs() < 1e-6
         }),
@@ -642,6 +642,9 @@ fn every_live_key_reaches_what_reads_it() {
         }),
         ("anticheat.ahead_count", int(78), |r| {
             r.input.ahead_count == 78
+        }),
+        ("anticheat.tap_strikes", int(7), |r| {
+            r.input.tap_strikes == 7
         }),
         ("anticheat.flood_allowance", int(79), |r| {
             r.input.flood_allowance == 79
