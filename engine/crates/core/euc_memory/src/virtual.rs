@@ -504,6 +504,18 @@ mod sys {
     }
 }
 
+/// Reserves `bytes` of address space for the allocator's tagged spans, which mimalloc commits
+/// and no one releases (MEM-24). It makes one OS call and no allocation.
+#[cfg(not(any(
+    miri,
+    target_arch = "wasm32",
+    euc_web_memory,
+    not(target_pointer_width = "64")
+)))]
+pub(crate) fn reserve_address_space(bytes: usize) -> Option<std::ptr::NonNull<u8>> {
+    sys::reserve(bytes)
+}
+
 #[cfg(all(unix, not(miri), not(euc_web_memory)))]
 mod sys {
     use std::ptr::NonNull;

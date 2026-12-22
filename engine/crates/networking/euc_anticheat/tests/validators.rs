@@ -549,6 +549,44 @@ fn input_counters_report_floods_drops_and_forged_flags() {
     assert_eq!(codes(&idle(&mut rig, 1)), [(BOT_FLAG, Severity::Info)]);
 }
 
+/// ACHT-24: tap counts past what a run could hold. One is `Info` however many presses it
+/// claims; `anticheat.tap_strikes` of them in the strike window go to `Review`.
+#[test]
+fn repeated_tap_overflow_goes_to_review() {
+    let mut rig = Rig::new();
+    stats(&mut rig, |_| {});
+    idle(&mut rig, 1);
+    // Fifteen presses in one frame: one strike.
+    stats(&mut rig, |s| s.tap_overflow += 15);
+    let events = idle(&mut rig, 1);
+    assert_eq!(codes(&events), [(TAP_OVERFLOW, Severity::Info)]);
+    assert_eq!(
+        (events[0].detail.observed, events[0].detail.limit),
+        (1.0, 3.0)
+    );
+    // One every 61 ticks never adds up.
+    for _ in 0..10 {
+        idle(&mut rig, 60);
+        stats(&mut rig, |s| s.tap_overflow += 15);
+        assert_eq!(codes(&idle(&mut rig, 1)), [(TAP_OVERFLOW, Severity::Info)]);
+    }
+    idle(&mut rig, 120);
+    // Three in a second: the third goes to review. The second is held by the rate limit.
+    let mut events = Vec::new();
+    for _ in 0..3 {
+        stats(&mut rig, |s| s.tap_overflow += 1);
+        events.extend(idle(&mut rig, 5));
+    }
+    assert_eq!(
+        codes(&events),
+        [
+            (TAP_OVERFLOW, Severity::Info),
+            (TAP_OVERFLOW, Severity::Review)
+        ]
+    );
+    assert_eq!(events[1].detail.observed, 3.0);
+}
+
 // ---------- RPCs ----------
 
 fn reject(rig: &mut Rig, n: usize, reason: RpcRejectReason, disconnected: bool) {
@@ -693,6 +731,7 @@ fn the_thresholds_are_the_settings_rows() {
         "anticheat.stick_slack",
         "anticheat.stick_count",
         "anticheat.ahead_count",
+        "anticheat.tap_strikes",
         "anticheat.flood_allowance",
         "anticheat.max_synth_ratio",
         "anticheat.synth_window_s",

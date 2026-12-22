@@ -77,7 +77,8 @@ use crate::input::Window;
 use crate::validate::{InspectCtx, ServerValidator};
 use crate::{Severity, SubjectId, ViolationDetail, ViolationEvent, ViolationKind};
 
-/// Reason codes of the audit's `Input` events, after [`crate::input_codes`]' own.
+/// Reason codes of the audit's `Input` events, between [`crate::input_codes`]' 1 to 9 and its
+/// `TAP_OVERFLOW` (15).
 pub mod assist_codes {
     /// Aim assist on a mouse frame. Observed: the delta's larger axis, radians; limit: 0.
     pub const MOUSE_ASSIST: u16 = 10;

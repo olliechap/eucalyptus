@@ -39,6 +39,14 @@
 //!   check because it carries `BOT`: a server seat is exempt from nothing either, and only its
 //!   events' destination differs (`AntiCheatServer`'s seat tally).
 //!
+//! - **Tap counts** (`TAP_OVERFLOW`, ACHT-24). Growth of netcode's `tap_overflow`: presses a
+//!   client's tap counts claimed for a synthesised run beyond what the run could hold (one press
+//!   every two ticks). Netcode has already refused them, so a forged count gains nothing past
+//!   the clamp; this reports the client that keeps sending them. A strike is a tick with growth,
+//!   whatever its size: an honest client's hitch can put two presses in one frame, and when that
+//!   frame's own tick was the one lost they arrive as one overflow. `Info` per strike, `Review` at
+//!   `anticheat.tap_strikes` strikes in the strike window, which takes that many separate runs.
+//!
 //! - **Transport's counters** (ACHT-10). Growth of the connection's
 //!   `TransportStats::rate_limited_drops` (`TRANSPORT_FLOOD`) and `malformed_packets`
 //!   (`MALFORMED_PACKETS`), read from [`ConnectionTransportStats`]: the growth since the code's
@@ -90,6 +98,9 @@ pub mod input_codes {
     /// `Info` only. Unauthenticated: an on-path spoofer can raise it
     /// (`reviews/tran17-pr384-review.md`, N1).
     pub const MALFORMED_PACKETS: u16 = 9;
+    /// Tap counts that claim more presses than their synthesised run could hold
+    /// (`InputBufferStats::tap_overflow`, ACHT-24). Codes 10 to 14 are [`crate::assist_codes`]'.
+    pub const TAP_OVERFLOW: u16 = 15;
 }
 
 /// Transport's per-connection counts the input validator reads as evidence (ACHT-10):
@@ -159,6 +170,8 @@ pub struct InputThresholds {
     pub stick_count: u32,
     /// `anticheat.ahead_count`.
     pub ahead_count: u32,
+    /// `anticheat.tap_strikes`.
+    pub tap_strikes: u32,
     /// `anticheat.flood_allowance`.
     pub flood_allowance: u32,
     /// `anticheat.max_synth_ratio`.
@@ -238,6 +251,7 @@ struct Conn {
     view_strikes: Window,
     stick: Window,
     ahead: Window,
+    taps: Window,
     flood: Window,
     transport_flood: Pending,
     malformed: Pending,
@@ -263,6 +277,7 @@ impl Conn {
             view_strikes: Window::default(),
             stick: Window::default(),
             ahead: Window::default(),
+            taps: Window::default(),
             flood: Window::default(),
             transport_flood: Pending::default(),
             malformed: Pending::default(),
@@ -550,6 +565,7 @@ impl InputValidator {
         let ahead = grew(now.dropped_out_of_window, before.dropped_out_of_window);
         let forged = grew(now.forged_flags, before.forged_flags);
         let bot = grew(now.bot_flags, before.bot_flags);
+        let taps = grew(now.tap_overflow, before.tap_overflow);
         if flood > 0 {
             let n = c.flood.add(tick, spans.strike, flood);
             if n > u64::from(t.flood_allowance) {
@@ -591,6 +607,23 @@ impl InputValidator {
         }
         if bot > 0 {
             out.push(event(conn, tick, BOT_FLAG, Severity::Info, bot as f32, 0.0));
+        }
+        if taps > 0 {
+            // One strike however many presses: see the module docs.
+            let n = c.taps.add(tick, spans.strike, 1);
+            let severity = if n >= u64::from(t.tap_strikes.max(1)) {
+                Severity::Review
+            } else {
+                Severity::Info
+            };
+            out.push(event(
+                conn,
+                tick,
+                TAP_OVERFLOW,
+                severity,
+                n as f32,
+                t.tap_strikes as f32,
+            ));
         }
     }
 }

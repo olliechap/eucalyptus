@@ -2,8 +2,10 @@
 //! whose many-worker run drifts at tick 37 in one entity's `Heat`; and worlds whose systems
 //! share a wave, run on the job system the checker gives them (VER-30).
 
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::ThreadId;
+use std::time::Duration;
 
 use euc_ecs::{Component, ExecutorMode, Resource, SystemDesc, World, WorldDesc};
 use euc_verify::determinism::{check_determinism, DeterminismCheck, EcsJobs, EcsSource, SimRun};
@@ -185,22 +187,67 @@ impl Component for Paint {}
 /// Which painter started when, and on which thread, in one run. Both painters only read it, so
 /// it does not split their wave.
 #[derive(Clone, Default)]
-struct Starts(Arc<Mutex<Vec<(&'static str, ThreadId)>>>);
+struct Starts {
+    log: Arc<Mutex<Vec<(&'static str, ThreadId)>>>,
+    /// When set, each system that logs a start waits for a second one (VER-69).
+    pairs: Option<Arc<Pairs>>,
+}
 impl Resource for Starts {}
+
+/// Holds each arrival until its pair is complete: the first and second, the third and fourth,
+/// and so on. Two systems of one wave that meet here are both running at once, so they are on
+/// two threads whatever the scheduler does.
+#[derive(Default)]
+struct Pairs {
+    arrived: Mutex<u64>,
+    complete: Condvar,
+    /// A wait gave up: the wave's systems never ran at the same time.
+    alone: AtomicBool,
+}
+
+impl Pairs {
+    /// Far past any scheduling delay. It only bounds a run whose systems cannot overlap, which
+    /// then fails.
+    const GIVE_UP: Duration = Duration::from_secs(60);
+
+    fn meet(&self) {
+        let mut arrived = self.arrived.lock().unwrap();
+        *arrived += 1;
+        let pair = arrived.next_multiple_of(2);
+        if *arrived == pair {
+            self.complete.notify_all();
+            return;
+        }
+        // Once one pair has failed the test has too: do not wait again for each later one.
+        if self.alone.load(Ordering::Relaxed) {
+            return;
+        }
+        let (_arrived, wait) = self
+            .complete
+            .wait_timeout_while(arrived, Self::GIVE_UP, |arrived| *arrived < pair)
+            .unwrap();
+        if wait.timed_out() {
+            self.alone.store(true, Ordering::Relaxed);
+        }
+    }
+}
 
 /// Each run's [`Starts`], as `(workers, starts)`, in the order the runs began.
 type Runs = Mutex<Vec<(usize, Starts)>>;
 
 impl Starts {
     fn log(&self, name: &'static str) {
-        self.0
+        self.log
             .lock()
             .unwrap()
             .push((name, std::thread::current().id()));
+        if let Some(pairs) = &self.pairs {
+            pairs.meet();
+        }
     }
 
     fn names(&self) -> Vec<&'static str> {
-        self.0
+        self.log
             .lock()
             .unwrap()
             .iter()
@@ -209,7 +256,7 @@ impl Starts {
     }
 
     fn threads(&self) -> Vec<ThreadId> {
-        self.0.lock().unwrap().iter().map(|(_, id)| *id).collect()
+        self.log.lock().unwrap().iter().map(|(_, id)| *id).collect()
     }
 }
 
@@ -470,11 +517,20 @@ fn a_start_order_dependence_fails_only_on_the_checkers_jobs() {
 
 /// VER-30: by default the checker gives a Parallel world a pool of the run's worker count, so
 /// its waves run as jobs on real threads, and a wave whose commands the sort orders holds
-/// whatever order they finish in.
+/// whatever order they finish in. The thread that steps the world helps run its jobs, so on a
+/// busy machine it could take every one (VER-69): here each tick's two painters wait for each
+/// other, so both run at once, on two threads.
 #[euc_test(tags = ["determinism"])]
 fn the_checker_runs_a_parallel_world_on_threads() {
     let runs = Mutex::new(Vec::new());
-    let source = EcsSource::new("fixtures.painters", |workers| painters(workers, &runs));
+    let pairs = Arc::new(Pairs::default());
+    let source = EcsSource::new("fixtures.painters", |workers| {
+        let mut world = painters(workers, &runs);
+        if workers > 1 {
+            world.resource_mut::<Starts>().unwrap().pairs = Some(Arc::clone(&pairs));
+        }
+        world
+    });
     assert_eq!(source.jobs, EcsJobs::Threads);
     let check = DeterminismCheck {
         ticks: 200,
@@ -493,10 +549,13 @@ fn the_checker_runs_a_parallel_world_on_threads() {
     let threads = runs_now[1].1.threads();
     assert_eq!(threads.len(), 400);
     assert!(
-        threads.iter().any(|id| *id != caller),
-        "the {}-worker run ran every system on the checker's thread",
+        !pairs.alone.load(Ordering::Relaxed),
+        "the {}-worker run never ran a wave's two systems at once",
         check.workers[1]
     );
+    for (tick, pair) in threads.as_chunks::<2>().0.iter().enumerate() {
+        assert_ne!(pair[0], pair[1], "tick {tick}: both painters on one thread");
+    }
     drop(runs_now);
 
     let serial = source.start_ecs(1);
@@ -508,8 +567,10 @@ fn the_checker_runs_a_parallel_world_on_threads() {
     for _ in 0..3 {
         parallel.step().unwrap();
     }
+    // Counted when queued: a scoped job is counted as completed only after its scope may have
+    // returned, so that count can still be one behind here (VER-69).
     assert_eq!(
-        jobs.stats().completed,
+        jobs.stats().submitted,
         6,
         "each painter ran as a job each tick"
     );

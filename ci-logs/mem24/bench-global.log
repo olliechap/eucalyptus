@@ -1,0 +1,8 @@
+# cargo test -p euc_memory --release --test bench_global -- --ignored --nocapture --test-threads 1
+# 4-core Linux container; "before" is the same bench on e3aeabc05
+before bench_global_small 8.61 8.64 8.66 ns
+before bench_tag_overhead 101.8 94.3 95.8 %
+before bench_global_mt 28.40 28.41 30.30 ns
+after bench_global_small 12.78 12.80 ns
+after bench_tag_overhead 182.4 188.3 %
+after bench_global_mt 34.91 34.98 ns
