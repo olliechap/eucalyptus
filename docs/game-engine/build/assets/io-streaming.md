@@ -1622,6 +1622,11 @@ Follow-ups filed: IO-37, PKG-33, PKG-34.
   client's first `Range` request for the header), which fails the same way on main at
   `ff383f20d`, so the release's GL run and negative cases did not run there. `--smoke
   --no-browser`, dev and `--package`, passed with the pins checked.
+- Fixed after IO-24 (2026-12-21): `check_precompressed` held the client's range request for the
+  package's header to the precompressed copy, but a range is of the file itself (IO-17). It now
+  skips answers with status 206 and still requires every whole file to arrive compressed.
+  `xtask web --smoke --package` passes on WebGPU and WebGL2, with the release's missing-package,
+  ranged and wrong-pin cases.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), threat model and Data formats.
 
