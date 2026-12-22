@@ -1854,3 +1854,171 @@ fn only_hooked_types_join_the_hook_table() {
     world.insert(e, Hooked).unwrap();
     assert_eq!(world.hook_entries(), engine + 1, "once per hooked type");
 }
+
+/// ECS-45: counts its drops, by value.
+struct Dropped(u32, std::sync::Arc<std::sync::Mutex<Vec<u32>>>);
+impl Component for Dropped {}
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.1.lock().unwrap().push(self.0);
+    }
+}
+
+/// ECS-45: a move between tables carries each value and its ticks, puts the last row in the
+/// place it left, and drops only the removed value, once.
+#[test]
+fn an_archetype_move_keeps_values_and_ticks_and_drops_only_what_is_removed() {
+    let drops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut world = World::new(WorldDesc::default());
+    let entities: Vec<Entity> = (0..5u32)
+        .map(|index| {
+            let entity = world.spawn();
+            world.insert(entity, Position(index as f32)).unwrap();
+            world
+                .insert(entity, Dropped(index, std::sync::Arc::clone(&drops)))
+                .unwrap();
+            world.insert(entity, Mark(-(index as i32))).unwrap();
+            entity
+        })
+        .collect();
+    let stamps: Vec<_> = entities
+        .iter()
+        .map(|e| world.component_stamp::<Position>(*e))
+        .collect();
+    world.advance_change_tick();
+    // The same two edges for every entity, from the first row and from the middle.
+    for index in [0usize, 2, 4, 1, 3] {
+        let edges = world.archetype_edge_count();
+        world.insert(entities[index], Velocity(9.0)).unwrap();
+        world.remove::<Mark>(entities[index]).unwrap();
+        if index != 0 {
+            assert_eq!(world.archetype_edge_count(), edges, "no edge twice");
+        }
+    }
+    assert!(drops.lock().unwrap().is_empty(), "a move drops no value");
+    for (index, entity) in entities.iter().enumerate() {
+        assert_eq!(
+            world.get::<Position>(*entity),
+            Some(&Position(index as f32))
+        );
+        assert_eq!(world.get::<Dropped>(*entity).unwrap().0, index as u32);
+        assert_eq!(world.get::<Velocity>(*entity), Some(&Velocity(9.0)));
+        assert_eq!(world.get::<Mark>(*entity), None);
+        assert_eq!(world.component_stamp::<Position>(*entity), stamps[index]);
+        assert_ne!(world.component_stamp::<Velocity>(*entity), stamps[index]);
+    }
+    world.remove::<Dropped>(entities[3]).unwrap();
+    assert_eq!(*drops.lock().unwrap(), [3]);
+    world.despawn(entities[0]).unwrap();
+    assert_eq!(*drops.lock().unwrap(), [3, 0]);
+    drop(world);
+    let mut all = drops.lock().unwrap().clone();
+    all.sort_unstable();
+    assert_eq!(all, [0, 1, 2, 3, 4], "each value once");
+}
+
+/// ECS-45: a removed value whose `Drop` panics is dropped after its row has moved, so every
+/// entity's values stay readable (the world runs on after a caught panic, ECS-26).
+#[test]
+fn a_panic_dropping_a_removed_value_leaves_every_row_whole() {
+    struct Fuse(bool);
+    impl Drop for Fuse {
+        fn drop(&mut self) {
+            assert!(!self.0, "fuse");
+        }
+    }
+    impl Component for Fuse {}
+
+    let mut world = World::new(WorldDesc::default());
+    // Two tables of six: one row in each blows.
+    let entities: Vec<Entity> = (0..12i32)
+        .map(|n| {
+            let entity = world.spawn();
+            world.insert(entity, Hit(n)).unwrap();
+            if n >= 6 {
+                world.insert(entity, Mark(n)).unwrap();
+                world.insert(entity, Tag(n as u8)).unwrap();
+            }
+            world.insert(entity, Fuse(n % 6 == 1)).unwrap();
+            entity
+        })
+        .collect();
+    for at in [1, 7] {
+        let removed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            world.remove::<Fuse>(entities[at])
+        }));
+        assert!(removed.is_err());
+        assert!(world.get::<Fuse>(entities[at]).is_none());
+    }
+    for (n, &entity) in (0i32..).zip(&entities) {
+        assert_eq!(world.get::<Hit>(entity), Some(&Hit(n)));
+        assert_eq!(world.get::<Fuse>(entity).is_some(), n % 6 != 1);
+        if n >= 6 {
+            assert_eq!(world.get::<Mark>(entity), Some(&Mark(n)));
+            assert_eq!(world.get::<Tag>(entity), Some(&Tag(n as u8)));
+        }
+    }
+}
+
+/// ECS-45: a restore that drops tables drops the moves remembered into them, so a later table
+/// at the same index with other columns is not taken for the old one.
+#[test]
+fn a_restore_forgets_moves_into_the_tables_it_drops() {
+    let mut world = World::new(WorldDesc::default());
+    world.register_component::<Hit>("Hit", false);
+    world.register_component::<Mark>("Mark", false);
+    world.register_component::<Tag>("Tag", false);
+    let set = WorldRollbackSet::builder()
+        .with::<Hit>()
+        .with::<Mark>()
+        .with::<Tag>()
+        .bind(&world)
+        .unwrap();
+    let entity = world.spawn();
+    world.insert(entity, Hit(1)).unwrap();
+    let snap = world.capture_world(&set).unwrap();
+    let edges = world.archetype_edge_count();
+
+    // Hit → Hit + Mark, remembered in Hit's table; the restore drops that table.
+    world.insert(entity, Mark(2)).unwrap();
+    let dropped_at = world.archetype_count() - 1;
+    world.restore_world(&snap).unwrap();
+    assert_eq!(world.archetype_count(), dropped_at);
+    assert_eq!(world.archetype_edge_count(), edges);
+
+    // The next table takes its index.
+    world.insert(entity, Tag(3)).unwrap();
+    assert_eq!(world.archetype_count() - 1, dropped_at);
+    world.remove::<Tag>(entity).unwrap();
+    world.insert(entity, Mark(4)).unwrap();
+    assert_eq!(world.get::<Mark>(entity), Some(&Mark(4)));
+    assert_eq!(world.get::<Hit>(entity), Some(&Hit(1)));
+    assert_eq!(world.get::<Tag>(entity), None);
+}
+
+/// ECS-45: a table's answer about hooked types is worked out again once another type is hooked,
+/// and a table first seen without one still runs its hooks after.
+#[test]
+fn a_type_hooked_later_still_runs_its_hooks_on_despawn() {
+    struct Owns;
+    impl RelationKind for Owns {
+        const NAME: &'static str = "test::Owns";
+        const ON_DESPAWN: DespawnPolicy = DespawnPolicy::Cascade;
+    }
+    let mut world = World::new(WorldDesc::default());
+    let plain: Vec<Entity> = (0..3).map(|_| world.spawn()).collect();
+    for entity in &plain {
+        world.insert(*entity, Hit(0)).unwrap();
+    }
+    world.despawn(plain[0]).unwrap();
+    world
+        .insert(plain[1], Relation::<Owns>::new(plain[2]))
+        .unwrap();
+    world.despawn(plain[2]).unwrap();
+    assert!(!world.is_alive(plain[1]), "the cascade ran");
+    let parent = world.spawn();
+    let child = world.spawn();
+    world.insert(child, ChildOf(parent)).unwrap();
+    world.despawn(parent).unwrap();
+    assert!(!world.is_alive(child));
+}

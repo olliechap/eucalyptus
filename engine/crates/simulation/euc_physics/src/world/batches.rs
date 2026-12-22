@@ -21,8 +21,10 @@ pub(crate) struct BatchRecord {
 impl PhysicsWorld {
     /// Puts a prepared static batch into the world: one fixed backend body with the batch's
     /// colliders and one leaf in the static query layer. The tick-thread cost does not grow
-    /// with the batch's parts or with the statics already loaded (on a world without a grid
-    /// whose origin is not `(0, 0, 0)` the batch's query tree is moved first, in its parts).
+    /// with the batch's parts or with the statics already loaded, except on a world without a
+    /// grid whose origin is not the one the batch was prepared for
+    /// ([`PreparedStaticBatch::prepare_at`]): there the batch's query tree is moved first, in
+    /// its parts.
     ///
     /// Refused when the batch was prepared for another region grid (or for one when the world
     /// has none, or none when it has one), when the world already holds a batch whose handles

@@ -1861,7 +1861,7 @@ fn smoke_on(
     check_first_frame_mark(&marks).map_err(|err| format!("web smoke failed: {err}"))?;
     let loaded = evaluate(
         &mut page,
-        r#"performance.getEntriesByType("resource").map((e) => [e.name, e.encodedBodySize, e.decodedBodySize])"#,
+        r#"performance.getEntriesByType("resource").map((e) => [e.name, e.encodedBodySize, e.decodedBodySize, e.responseStatus])"#,
     )?;
     check_precompressed(dir, &loaded).map_err(|err| format!("web smoke failed: {err}"))?;
     let warnings = page_warnings(&page.events);
@@ -2274,7 +2274,9 @@ pub fn check_shot_against(png: &[u8], check: &FrameCheck, place: ShotPlace) -> R
 
 /// PKG-24: every file the page loaded that has a precompressed `.gz` beside it in `dir` must have
 /// come over the wire compressed (`loaded` is the page's resource entries as `[url, encoded
-/// size, decoded size]`), so the smoke plays the `.gz` files a web release holds.
+/// size, decoded size, status]`), so the smoke plays the `.gz` files a web release holds. A range
+/// (status 206) is of the file itself, never of a precompressed copy (IO-17): the client reads a
+/// package's header that way before it fetches the package whole.
 pub fn check_precompressed(dir: &Path, loaded: &serde_json::Value) -> Result<(), String> {
     let mut compressed_wasm = false;
     for entry in loaded.as_array().into_iter().flatten() {
@@ -2282,6 +2284,9 @@ pub fn check_precompressed(dir: &Path, loaded: &serde_json::Value) -> Result<(),
         let name = url.split(['?', '#']).next().unwrap_or_default();
         let name = name.rsplit('/').next().unwrap_or_default();
         if name.is_empty() || !dir.join(format!("{name}.gz")).is_file() {
+            continue;
+        }
+        if entry[3].as_u64() == Some(206) {
             continue;
         }
         let (encoded, decoded) = (entry[1].as_u64(), entry[2].as_u64());
@@ -4066,7 +4071,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("game.1.wasm.gz"), b"x").unwrap();
         let entry = |name: &str, encoded: u64, decoded: u64| {
-            serde_json::json!([format!("http://127.0.0.1:1/{name}"), encoded, decoded])
+            serde_json::json!([format!("http://127.0.0.1:1/{name}"), encoded, decoded, 200])
         };
         let ok = serde_json::json!([entry("game.1.wasm", 10, 40), entry("game.js", 40, 40)]);
         assert!(check_precompressed(&dir, &ok).is_ok());
@@ -4076,6 +4081,20 @@ mod tests {
             err.contains("game.1.wasm") && err.contains("40 of 40"),
             "{err}"
         );
+        // A range of a package is of the file itself (IO-17); the whole package is still held to
+        // its precompressed copy, and a range of the wasm is not the wasm loaded.
+        fs::write(dir.join("content.1.mpak.gz"), b"x").unwrap();
+        let part =
+            |name: &str| serde_json::json!([format!("http://127.0.0.1:1/{name}"), 4096, 4096, 206]);
+        let (wasm, header) = (entry("game.1.wasm", 10, 40), part("content.1.mpak"));
+        let package = |encoded| entry("content.1.mpak", encoded, 9000);
+        let ranged = serde_json::json!([wasm, header, package(5000)]);
+        assert_eq!(check_precompressed(&dir, &ranged), Ok(()));
+        let whole = serde_json::json!([wasm, header, package(9000)]);
+        let err = check_precompressed(&dir, &whole).unwrap_err();
+        assert!(err.contains("9000 of 9000"), "{err}");
+        let err = check_precompressed(&dir, &serde_json::json!([part("game.1.wasm")])).unwrap_err();
+        assert!(err.contains("no wasm"), "{err}");
         // Nothing loaded proves nothing.
         let err = check_precompressed(&dir, &serde_json::json!([])).unwrap_err();
         assert!(err.contains("no wasm"), "{err}");
