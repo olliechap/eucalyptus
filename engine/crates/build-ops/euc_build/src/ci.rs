@@ -273,20 +273,27 @@ impl CiReport {
 /// The cargo-deny version `CONTRIBUTING.md` installs and `.github/workflows/engine.yml` pins.
 pub const RECOMMENDED_DENY: &str = "0.20.2";
 
+/// The cargo-vet version `CONTRIBUTING.md` installs and `.github/workflows/engine.yml` pins
+/// (BUILD-48). Pinned, not only a floor: a cargo-vet with a newer store version refuses the store.
+pub const RECOMMENDED_VET: &str = "0.10.5";
+
 /// The command that installs a step's `requires` tool: cargo-deny at `RECOMMENDED_DENY`,
-/// any other tool at its latest.
+/// cargo-vet at `RECOMMENDED_VET`, any other tool at its latest.
 pub fn install_hint(tool: &str) -> String {
     match tool {
         "deny" => format!("cargo install cargo-deny --locked --version {RECOMMENDED_DENY}"),
+        "vet" => format!("cargo install cargo-vet --locked --version {RECOMMENDED_VET}"),
         _ => format!("cargo install cargo-{tool} --locked"),
     }
 }
 
 /// The oldest version of a step's `requires` tool that counts as installed: cargo-deny 0.20, the
-/// schema `deny.toml` is written against (BUILD-19). Other tools have no floor.
+/// schema `deny.toml` is written against (BUILD-19), and cargo-vet 0.10.5 (BUILD-48). Other tools
+/// have no floor.
 pub fn tool_floor(tool: &str) -> Option<(u32, u32, u32)> {
     match tool {
         "deny" => Some((0, 20, 0)),
+        "vet" => Some((0, 10, 5)),
         _ => None,
     }
 }
@@ -641,7 +648,8 @@ mod tests {
         assert_eq!(tool_missing("deny", None).as_deref(), Some("not installed"));
         assert!(tool_missing("deny", Some("cargo-deny")).is_some());
         // A tool with no floor only has to run.
-        assert_eq!(tool_missing("vet", Some("cargo-vet 0.1.0")), None);
+        assert_eq!(tool_missing("fuzz", Some("cargo-fuzz 0.1.0")), None);
+        assert_eq!(install_hint("fuzz"), "cargo install cargo-fuzz --locked");
         // The recommended version clears the floor, and the hint installs it.
         assert_eq!(
             tool_missing("deny", Some(&format!("cargo-deny {RECOMMENDED_DENY}"))),
@@ -651,7 +659,19 @@ mod tests {
             install_hint("deny"),
             "cargo install cargo-deny --locked --version 0.20.2"
         );
-        assert_eq!(install_hint("vet"), "cargo install cargo-vet --locked");
+        // cargo-vet has a floor too (BUILD-48).
+        assert_eq!(
+            tool_missing("vet", Some(&format!("cargo-vet {RECOMMENDED_VET}"))),
+            None
+        );
+        assert_eq!(
+            tool_missing("vet", Some("cargo-vet 0.10.4")).as_deref(),
+            Some("0.10.4, older than 0.10.5")
+        );
+        assert_eq!(
+            install_hint("vet"),
+            "cargo install cargo-vet --locked --version 0.10.5"
+        );
     }
 
     #[test]
@@ -1069,7 +1089,9 @@ mod tests {
                 "browser net smoke",
                 "clippy browser crates wasm32",
                 "wasm tests",
-                "cargo deny"
+                "cargo deny",
+                "supply chain check",
+                "cargo vet"
             ]
         );
         assert!(pipeline.steps.iter().any(|s| s.affected));
