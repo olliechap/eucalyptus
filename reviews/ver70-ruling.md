@@ -3,8 +3,8 @@
 **Who ruled:** a Decision Maker subagent, 2026-12-21, high effort, on Opus 5.6
 (`claude-opus-5-6`). The project asks for Opus 5.5, which the session could not select.
 **Not a sign-off:** `engine/ci` is protected (owner qa-lead), and the ruling reserves the
-`pre-merge.ron` change for a person. **Person's sign-off:** Ollie
-(owner) approved adding it to the gate on a decision card, 2026-12-22.
+`pre-merge.ron` change for a person. **Person's sign-off:** the owner
+approved adding it to the gate on a decision card, 2026-12-22.
 
 **Ruling.** Add `xtask web --smoke --package` to the pre-merge pipeline as its own step, straight
 after `browser smoke`, in a separate PR after #1130. Keep the dev-folder smoke.
@@ -22,3 +22,4 @@ steps not skipped, and one cold run finishes well inside the limit.
 
 **Measured (4 cores, no binaryen).** Warm: `browser smoke` 19 s (one run); packaged 38, 37 and 39 s,
 and 72 s in a run just after a rebuild. At `976cf7b`, without the fix, the packaged run fails.
+Cold: 476 s from an empty target folder, building xtask too, against the 15-minute limit.
