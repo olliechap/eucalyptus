@@ -242,7 +242,8 @@ flowchart LR
 | Public API changes of any crate | Propose and implement | Required (architect role) |
 | `unsafe` code, allocators, RHI backends | Propose and implement | Required, plus Miri/loom proof |
 | Networking protocol, anti-cheat, security | Propose and implement | Required |
-| Dependency additions and licences | Propose | Required |
+| Dependency additions | Propose | Not required: a delegated ruling approves each new crate (`reviews/build48-ruling.md`, Addendum) |
+| Licences outside `deny.toml` | Propose | Required |
 | Budget changes (relaxing a gate) | Propose | Required |
 | Shipping builds and live config | Prepare | Required |
 

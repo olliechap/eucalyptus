@@ -204,3 +204,23 @@ If the owner picks B or C, no further ruling is needed. Add a fourth form, `new:
 - An exemption gives no assurance about the code. On day one the whole tree is unaudited. The gain is that every later change of version is recorded and visible.
 - A crate that leaves the tree and returns at a version still recorded passes without a new decision.
 - `engine/fuzz` is a separate workspace with no committed lock, and games have their own locks. This check covers neither.
+
+## Addendum, 2026-12-22: the owner's answer on new crates
+
+This is a record of the answer, not part of the ruling above. The owner chose option C: from now on
+a new third-party crate needs the Decision Maker's approval, without an audit. Where the text above
+says a new crate needs a person's audit, this replaces it. As (d) says, no further ruling is needed:
+
+- **The `new:` form.** `check-supply-chain` accepts a fourth exemption form,
+  `notes = "new: reviews/<file>.md"`. The file is the Decision Maker's ruling; it exists and
+  contains `<name> <version>`. It covers each new crate, transitive ones included.
+- **Later bumps.** A `new:` exemption counts as a recorded line for `patch:` and `line:`, and stays
+  while a later exemption relies on it.
+- **The message** for a crate with no record becomes "new crate: needs a delegated ruling or a
+  person's audit (BUILD-D6)".
+- **Tests.** `a_new_crate_is_refused_without_a_ruling_or_an_audit` replaces
+  `a_new_crate_is_refused_without_an_audit`, and `a_new_crate_needs_a_review_naming_it` is added.
+
+What the answer does not change: an exemption still records that nobody audited the crate, only a
+person who did an audit records one, a licence outside `deny.toml` still needs a person, and so does
+any version change to `ml-kem`, `module-lattice` or `keccak`.

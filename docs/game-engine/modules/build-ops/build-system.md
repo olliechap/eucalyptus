@@ -127,7 +127,7 @@ use the same commands; a laptop and a CI runner differ only by profile and cache
 11. **Hot-build driver**: `xtask hot-build` incremental dylib build for gameplay crates (shared target dir, sccache), emitting the build fingerprint scripting defines. `xtask check-hot-reload` lints gameplay dylibs for `static`s, thread-locals and `'static` borrows.
 12. **CI graph**: pipelines as data (`CiPipeline`): trigger, profile, ordered steps (check-deps, fmt, clippy, deny, affected build, `verify run`, cook smoke). A pipeline step that names a gate ID does not link `euc_verify`; it execs the `euc_verify` binary (planned; not built yet).
 13. **Lint and `unsafe` audit**: workspace Clippy with `pedantic` exceptions listed, `rustfmt --check`, and a scan that `#![forbid(unsafe_code)]` holds outside the README §7.3 allow-list. Each allow-listed crate must have a Miri or loom job in CI.
-14. **Dependency policy**: `deny.toml` (licences MIT / Apache-2.0 / BSD / zlib / ISC / BSL-1.0 / MPL-2.0 file-level, plus exceptions a human approved; GPL and AGPL denied), advisory DB, `cargo-vet` audits. New third-party crates fail CI until a human records an audit.
+14. **Dependency policy**: `deny.toml` (licences MIT / Apache-2.0 / BSD / zlib / ISC / BSL-1.0 / MPL-2.0 file-level, plus exceptions a human approved; GPL and AGPL denied), advisory DB, `cargo-vet` audits. New third-party crates fail CI until a delegated ruling or a human accepts them, recorded as an unaudited exemption, or a human records an audit (`reviews/build48-ruling.md`, Addendum).
 15. **Setup and snapshots**: `xtask setup` installs the pinned toolchain, sccache, protobuf/shader compilers and platform SDKs declared by the profile. `xtask snapshot-workspace` writes a content-addressed tarball of `target/` warm state for orchestration.
 16. **Forge hook**: on pull-request open, start the pre-merge pipeline; on merge to `main`, start `xtask index`. Trailers required by orchestration are checked, not invented here.
 17. **Agent surface**: query profiles, run an allow-listed xtask, fetch the layer map and the last CI report.
@@ -502,7 +502,7 @@ to "clean up".
 3. No normal Cargo dependency from a lower layer to a higher layer. The only tolerated upward edge is a dev-dependency on `euc_verify_harness`.
 4. `euc_build` does not depend on `euc_verify`, `euc_knowledge` or `euc_agents`. It execs their binaries.
 5. `#![forbid(unsafe_code)]` in this crate and in `xtask`.
-6. New third-party dependencies are proposals until a human records a `cargo-vet` audit and a licence check.
+6. New third-party dependencies are proposals until a delegated ruling or a human approves them (`reviews/build48-ruling.md`, Addendum). An exemption is never called an audit. A licence outside `deny.toml` still needs a human.
 7. Cache keys that match must produce bit-identical outputs.
 
 ### Known traps for agents
@@ -555,7 +555,6 @@ Versions follow the roadmap table: v1 at P1, v2 at P4, v3 at P7.
 - **False affected sets.** Path filters that miss a build script or a feature flag under-test. Mitigation: when unsure, select `PackageSet::All` for nightly; pre-merge may use affected only if `cargo metadata` resolved.
 - **Licence exceptions accumulate.** Mitigation: exceptions carry an expiry date; CI fails after expiry.
 - **Proposed: no new module.** A dedicated remote-execution cluster is infrastructure, not a crate. If cook distribution outgrows `xtask cook`, it stays inside the asset pipeline's cook farm.
-- **Open question**: may a new third-party crate be accepted without a person's audit? Until a person answers, BUILD-D6 stands (`reviews/build48-ruling.md`).
 - **Open question**: should `xtask` live in `crates/build-ops/euc_build` with a cargo alias, or at the workspace root as README §6 draws it? Decision BUILD-D4 keeps the README path (`xtask/` at the root) and puts the library in `crates/build-ops/euc_build`.
 
 ## Design decisions
@@ -567,6 +566,6 @@ Versions follow the roadmap table: v1 at P1, v2 at P4, v3 at P7.
 | BUILD-D3 | Shipping profiles are data and are tested for feature flags | Agents routinely "turn tools on to debug a ship build" | Remembering to pass `--no-default-features` by hand |
 | BUILD-D4 | `xtask/` binary at the workspace root, library in `euc_build` | Matches README §6 and `cargo xtask` convention | A `euc_build_cli` crate only |
 | BUILD-D5 | Cache identity is content-hashed and mismatches are findings | Silent recompute hides corruption | Recompute on any mismatch |
-| BUILD-D6 | New third-party crates need a human vet audit | README principle 10: licence decisions stay human | Agent-recorded audits |
+| BUILD-D6 | New third-party crates need a delegated ruling or a human's approval, recorded as unaudited (the owner, 2026-12-22; `reviews/build48-ruling.md`, Addendum). Until then the rule was a human vet audit | A crate does not wait for a full audit. Licence decisions stay human (README principle 10) | Agent-recorded audits |
 | BUILD-D7 | `#![forbid(unsafe_code)]` | Not on the README §7.3 allow-list | Hand-rolled cache code with `unsafe` |
 

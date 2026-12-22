@@ -2354,7 +2354,7 @@ determinism double run passing across a v1 and a v3 build, and `cargo run -p xta
 **Goal.** Filed by `reviews/build13-ruling.md` §2, split from BUILD-13. cargo-vet was never set
 up: there is no `supply-chain/`, no vet step, and only `euc_build`'s `tool_missing` and
 `install_hint` tests know the name. The policy is set by `reviews/build48-ruling.md` (Decision
-Maker, delegated, 2026-12-21), except for new crates, where BUILD-D6 stands.
+Maker, delegated, 2026-12-21) and its Addendum, the owner's answer on new crates.
 
 **Read first.** `reviews/build48-ruling.md`, all of it: it has the exact ron entries, the check's
 rules, the sign-offs and what the implementer must not do. It amends `reviews/build13-ruling.md` §2.
@@ -2365,7 +2365,7 @@ rules, the sign-offs and what the implementer must not do. It amends `reviews/bu
 |---|---|---|
 | Patch bump within a recorded line, same criteria | An agent, in the PR that makes the bump; the version is at least 7 days old unless it fixes a published advisory | Exemption, `notes = "patch: <reason>"` |
 | New major or minor line of a recorded crate, or stronger criteria | A person, or a delegated ruling | Exemption, `notes = "line: reviews/<file>.md"` |
-| New crate, direct or transitive | A person only (BUILD-D6) | That person's audit in `audits.toml` |
+| New crate, direct or transitive | A delegated ruling, or a person (BUILD-D6) | Exemption, `notes = "new: reviews/<file>.md"`, or that person's audit in `audits.toml` |
 
 An exemption records that nobody audited the version. Only the person who did an audit records it,
 under their own name; an agent or a delegated ruling never does. Any version change to `ml-kem`,
@@ -2391,7 +2391,7 @@ dev-dependencies.
 
 **Tests.** `the_engine_store_passes_its_check`, `the_baseline_is_pinned`,
 `a_patch_bump_needs_a_recorded_line`, `a_new_line_needs_a_review_naming_it`,
-`a_new_crate_is_refused_without_an_audit`, `a_crypto_crate_is_never_a_patch_bump`,
+`a_new_crate_is_refused_without_a_ruling_or_an_audit`, `a_new_crate_needs_a_review_naming_it`, `a_crypto_crate_is_never_a_patch_bump`,
 `stronger_criteria_need_a_review`, `imports_trust_and_policy_are_refused`,
 `an_audit_needs_who_and_notes`, `a_locked_package_with_no_record_is_refused`.
 
@@ -2399,11 +2399,8 @@ dev-dependencies.
 network; `check-supply-chain` and `check-plan` pass; `cargo run -p xtask -- ci` ends `ci ok`, with
 any `--allow-missing` named in the PR.
 
-**Left to a person** (this WP does not wait for it). What should a third-party crate that is new to
-the engine need? A: a person's audit, the rule today (BUILD-D6). B: a person's approval without an
-audit, recorded as accepted and unaudited (the ruling recommends this). C: the Decision Maker's
-approval without an audit. Until a person answers, A applies. B or C adds a fourth form,
-`new: reviews/<file>.md`, as the ruling describes.
+**Answered by a person** (2026-12-22). A crate new to the engine needs the Decision Maker's approval,
+without an audit. The ruling's Addendum gives the `new:` form that `check-supply-chain` accepts.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (Data formats, `vet` audits;
 BUILD-D6); `reviews/build48-ruling.md`; `reviews/build13-ruling.md` §2.
@@ -2445,5 +2442,5 @@ if its licence requires it.
    dev-dependency on `euc_verify_harness`.
 3. `euc_build` does not depend on `euc_verify`, `euc_knowledge` or `euc_agents`; it execs them.
 4. `#![forbid(unsafe_code)]` in `euc_build` and `xtask`.
-5. A new third-party dependency is a proposal until a person records the licence check (and a
-   `cargo vet` audit once vet is set up).
+5. A new third-party dependency is a proposal until a delegated ruling or a person approves it
+   (`reviews/build48-ruling.md`, Addendum). A licence outside `deny.toml` still needs a person.
