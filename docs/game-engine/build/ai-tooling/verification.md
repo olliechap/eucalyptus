@@ -2252,6 +2252,7 @@ Still open:
 - Person check: TRAN-43: on the dedicated-server reference VM, under a container runtime that leaves containers at systemd's soft open-file limit of 1,024 (containerd 2, or Docker 25 or later, with no `LimitNOFILE` override), run the gateway image `up.sh` packs (`euc_online_svc/cluster/.out/images/webtransport-gw-server-linux-x86_64.oci`) with the arguments `fleet.yaml.in` gives it, a leaf from `euc-local-certs webtransport`, the default `net.gateway.max_ports` (1,024) and no `--ulimit`: its start line reads `open files: soft 1024 before, 1088 after, hard <hard>, need 1088, raised`. Then with `--ulimit nofile=1024:1024`: it refuses to start, naming the soft limit, the hard limit (1024) and the need (1088). Record the runtime and its version. `tests/open_files.rs` proves both in process; kind's runtime gave a soft limit of 20,000, so the cluster run never raised it. (`reviews/p4w-pr1065-review.md`, "Person or hardware checks"; `reviews/done-sweep/sweep6-ruling.md` row 1)
 - Person check: TERR-18, GEOM-30: on reference hardware, from `engine/`, run `cargo test --release -p euc_terrain_render --test foliage -- --ignored --exact bench_forest_dense --nocapture` and record `euc_terrain::bench_forest_dense` (the GPU time of `geometry.cull`, `geometry.cull_late`, `renderer.gbuffer`, `renderer.gbuffer_late` and `geometry.impostors` at 2560 × 1440 from the middle of `forest_dense` along its diagonal) against the "Persistent foliage culling + draw, dense forest" row (≤ 1.5 ms, hard limit 2.5 ms) and set its baseline in `verify/baselines/reference/euc_terrain.json`; the bench prints "not measured" on a software rasteriser or without timestamps. Then run `forest_dense_whole_world` the same way and record its `drawn:` line and the adapter. The time includes GEOM-30's one visible-list append and its second atomic per kept instance. A miss files a TERR or GEOM WP. (`reviews/done-sweep/batch41-ruling-a.md` Q3b; `reviews/terr34-scope-ruling.md` C11; `reviews/p4w-pr1067-review.md`, "Person and hardware checks"; `reviews/done-sweep/sweep7-ruling.md` rows 3 and 4)
 - Person check: ECS-30: on the reference machine, run `cargo test --release -p euc_ecs --test bench -- --ignored --nocapture` and record `bench_iter_simple` (hard limit 0.6 ms; 9.0 ms on a 4-core container, where a plain slice loop doing the same work takes 1.39 ms) and `bench_par_iter_simple` (0.12 ms; 2.8 ms there) against the ECS spec's iteration rows, with a plain slice loop's time on the same machine beside each. Carried by `reviews/done-sweep/sweep9-ruling.md` row 6.
+- Person check: ECS-45: in the same run, record `bench_despawn_batch` (hard limit 4 ms; 3.7 to 4.0 ms on a 4-core container) and `bench_despawn_tracked` (4 ms; 5.0 to 5.4 ms there). If the tracked row misses 4 ms, file a batched-despawn WP. Carried by `reviews/p4-followups-ruling.md` point 1.
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -4963,7 +4964,7 @@ macOS and Windows; the install test passes; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | VER-30 | todo |
+| P4 | XS | VER-30 | review |
 
 **Scope.** Filed by the delegated review that ran main `40dede62e`'s full ci for Done sweep 9
 (`reviews/done-sweep/sweep9-ruling.md`; `ci-logs/dm/main-40dede62-full-ci.log`, failure 1).
@@ -4980,6 +4981,15 @@ jobs), without weakening the determinism check.
 `cargo run -p xtask -- ci` passes.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the determinism checker).
+
+**Built (review).** The test's two painters meet each tick: each waits until the other has started,
+so they are inside their bodies at once and must be on two threads, whichever threads those are. A
+painter left alone for 60 s fails the test. It checks every tick's pair, where it asked for one
+system of 400 off the caller's thread. The job count reads `submitted`, since a scoped job is
+counted `completed` after its scope may have returned. The determinism comparison is unchanged.
+Test only; the checker did not change. 1,000 of 1,000 runs passed with eight busy loops on 4 cores.
+
+**Ruling.** `reviews/p4-followups-ruling.md`, point 5 (Decision Maker, 2026-12-21): accepted.
 
 ### VER-70 The gate plays the packaged web release
 

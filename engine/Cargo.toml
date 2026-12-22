@@ -277,6 +277,11 @@ loom = "0.7"
 socket2 = { version = "0.6", features = ["all"] }
 # The global allocator's backend (MIT).
 mimalloc = { version = "0.1", default-features = false }
+# mimalloc's arena and heap calls, for euc_memory's tags on small blocks (MIT; `extended` adds
+# `cty`, MIT OR Apache-2.0) (MEM-24). euc_memory relies on v3's exclusive arenas and stays under
+# its limit of 160 arenas, so a new version is an allocator change for a person's review, with
+# euc_memory's `segments` tests as its gate.
+libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["arena", "extended"] }
 # Virtual memory on Windows for euc_memory (MIT OR Apache-2.0).
 windows-sys = "0.61"
 # Every winit default but one: `wayland-csd-adwaita-notitle` draws Wayland decorations without a

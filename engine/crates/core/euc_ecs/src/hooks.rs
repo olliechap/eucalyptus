@@ -172,10 +172,15 @@ impl World {
     /// Applies the commands hooks queued, and those their own hooks queue, until none are
     /// left. Called after every public operation that can run a hook; inside the flush the
     /// nested operations leave the queue to it, so the commands apply in queue order.
+    #[inline]
     pub(crate) fn flush_hook_commands(&mut self) {
-        if self.flushing_hooks || self.hook_commands.is_empty() {
-            return;
+        if !self.flushing_hooks && !self.hook_commands.is_empty() {
+            self.apply_hook_commands();
         }
+    }
+
+    #[inline(never)]
+    fn apply_hook_commands(&mut self) {
         self.flushing_hooks = true;
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             while !self.hook_commands.is_empty() {

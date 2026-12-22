@@ -390,7 +390,7 @@ The server tick ceilings (P6: ≤ 12 ms at 150 players and 60 Hz; ≤ 6 ms at 12
 | Grafana (AGPL-3.0) | current | 0, flag the licence | Dashboards | AGPL: do not link it into the game; run it as a separate service | Allowed as an external tool. Do not vendor the code into a game crate |
 | `reqwest` or `hyper` (MIT / Apache-2.0) | latest stable | 0 | HTTPS upload | None | Keep |
 | `zstd` (BSD-3) | latest stable | 0 | Batch compression | BSD-3; flag in `cargo-deny` | Keep |
-| `minidump` / `symbolic` (MIT; checked on crates.io 2026-10-16, minidump 0.27, symbolic 14.x) | latest stable | 1 | Symbolication in the ingest service | Large dependency trees | Use as a sidecar in the ingest service, not linked into the `euc_telemetry` client. A human vet audit is still needed when they are added |
+| `minidump` / `symbolic` (MIT; checked on crates.io 2026-10-16, minidump 0.27, symbolic 14.x) | latest stable | 1 | Symbolication in the ingest service | Large dependency trees | Use as a sidecar in the ingest service, not linked into the `euc_telemetry` client. A delegated ruling is still needed when they are added (BUILD-D6) |
 | Remote-config SaaS | — | Rejected for v1 | — | Data residency and lock-in | In-house signed documents over our ingest |
 
 > **Resolution (delegated review, 2026-11-01).** TLS is `rustls` 0.23 with the `ring` provider,

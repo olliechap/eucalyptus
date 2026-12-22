@@ -250,19 +250,22 @@ fn batch_ray_hits_match_loose_colliders() {
 
 #[test]
 fn insert_cost_does_not_grow_with_loaded_batches() {
-    let leaves_for = |loaded: usize| {
-        let mut w = world(WorldPos::ORIGIN);
+    // The world's origin, and the one the batches are prepared for.
+    let leaves_for = |loaded: usize, origin: WorldPos, prepared_at: WorldPos| {
+        let mut w = world(origin);
+        let near = |x: f64, z: f64| [origin.0.x + x, origin.0.y, origin.0.z + z];
         for i in 0..loaded {
-            let b = PreparedStaticBatch::prepare(
-                &mixed([i as f64 * 3.0, 0.0, 0.0], 8, 1.0, i as u64),
-                None,
+            let b = PreparedStaticBatch::prepare_at(
+                &mixed(near(i as f64 * 3.0, 0.0), 8, 1.0, i as u64),
+                prepared_at,
             )
             .unwrap();
             w.insert_static_batch(&b).unwrap();
         }
         let q = w.query();
         let next =
-            PreparedStaticBatch::prepare(&mixed([0.0, 0.0, 50.0], 5_000, 60.0, 99), None).unwrap();
+            PreparedStaticBatch::prepare_at(&mixed(near(0.0, 50.0), 5_000, 60.0, 99), prepared_at)
+                .unwrap();
         let before = euc_physics::faults::tree_leaves_built();
         let id = w.insert_static_batch(&next).unwrap();
         let after_query = w.query();
@@ -273,11 +276,74 @@ fn insert_cost_does_not_grow_with_loaded_batches() {
         w.query();
         (built, euc_physics::faults::tree_leaves_built() - before)
     };
-    let one = leaves_for(1);
-    let many = leaves_for(500);
-    assert_eq!(one, many);
-    // One leaf for the batch; the remove builds none.
-    assert_eq!(one, (1, 0));
+    // A world without a grid at the default origin, and one off it (PHYS-51).
+    for origin in [WorldPos::ORIGIN, wp(4_000.5, -20.25, 9_000.125)] {
+        let one = leaves_for(1, origin, origin);
+        let many = leaves_for(500, origin, origin);
+        assert_eq!(one, many, "{origin:?}");
+        // One leaf for the batch; the remove builds none.
+        assert_eq!(one, (1, 0), "{origin:?}");
+    }
+    // Prepared for another origin, the batch's 5,000 parts are moved on insert.
+    let moved = leaves_for(1, wp(4_000.5, -20.25, 9_000.125), WorldPos::ORIGIN);
+    assert_eq!(moved, (5_001, 0));
+}
+
+/// PHYS-51: a batch prepared for a world's origin answers as its parts attached one by one do,
+/// names them by the same handles as a batch prepared for the default origin, and goes into a
+/// world at any origin.
+#[test]
+fn a_batch_prepared_for_a_far_origin_matches_loose_colliders() {
+    let origin = wp(1_500.5, -20.25, 3_000.125);
+    let at = wp(1_510.0, -20.0, 2_995.0);
+    let data = mixed([at.0.x, at.0.y, at.0.z], 400, 40.0, 1);
+    let batch = PreparedStaticBatch::prepare_at(&data, origin).unwrap();
+    let default = PreparedStaticBatch::prepare(&data, None).unwrap();
+    assert_eq!(batch.body(), default.body());
+    assert_eq!(batch.part_collider(7), default.part_collider(7));
+    let ((lo, hi), (dlo, dhi)) = (batch.bounds(), default.bounds());
+    // The default origin is 3.4 km away, where an `f32` step is about 0.25 mm.
+    assert!(lo.relative_to(dlo).length() < 1e-3 && hi.relative_to(dhi).length() < 1e-3);
+
+    let mut a = world(origin);
+    a.insert_static_batch(&batch).unwrap();
+    assert!(
+        a.insert_static_batch(&default).is_err(),
+        "the same parts twice"
+    );
+    let mut b = world(origin);
+    let loose = attach_loose(&mut b, &data);
+    // Prepared for the default origin: moved, so it answers to within the coarser steps.
+    let mut c = world(origin);
+    c.insert_static_batch(&default).unwrap();
+    // And the other way about: prepared for the far origin, in a world at the default one.
+    let mut d = world(WorldPos::ORIGIN);
+    d.insert_static_batch(&batch).unwrap();
+    let (qa, qb, qc, qd) = (a.query(), b.query(), c.query(), d.query());
+    let filter = QueryFilter::default();
+    let (mut hits, mut moved_apart) = (0, 0);
+    for ray in rays(2, 2_000, at, 40.0) {
+        let (ha, hb) = (qa.raycast(&ray, &filter), qb.raycast(&ray, &filter));
+        match (&ha, &hb) {
+            (None, None) => {}
+            (Some(ha), Some(hb)) => {
+                hits += 1;
+                assert_eq!(loose[ha.part as usize], hb.collider, "{ray:?}");
+                assert!((ha.distance - hb.distance).abs() < 1e-5, "{ha:?} {hb:?}");
+            }
+            other => panic!("{ray:?}: {other:?}"),
+        }
+        // The coarser steps turn a few grazing rays; the rest hit the same part.
+        for other in [qc.raycast(&ray, &filter), qd.raycast(&ray, &filter)] {
+            if other.map(|h| h.part) != ha.map(|h| h.part) {
+                moved_apart += 1;
+            }
+        }
+    }
+    assert!(hits > 300, "{hits} hits");
+    assert!(moved_apart < 20, "{moved_apart} of 4,000 rays");
+    let nowhere = WorldPos(DVec3::new(f64::NAN, 0.0, 0.0));
+    assert!(PreparedStaticBatch::prepare_at(&data, nowhere).is_err());
 }
 
 #[test]

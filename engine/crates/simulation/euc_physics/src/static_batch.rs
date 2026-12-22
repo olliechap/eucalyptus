@@ -48,8 +48,8 @@ pub(crate) struct BatchCollider {
 
 pub(crate) struct Prepared {
     pub origin: WorldPos,
-    /// The point the query entries are posed from: the home region's origin on a grid, the
-    /// world origin `(0, 0, 0)` without one.
+    /// The point the query entries are posed from: the home region's origin on a grid; without
+    /// one, the origin of the worlds it was prepared for.
     pub frame: WorldPos,
     pub grid: Option<RegionGrid>,
     pub home: RegionId,
@@ -95,9 +95,36 @@ impl PreparedStaticBatch {
     /// `None` for worlds without one. On a grid the batch must lie within its home region's
     /// core plus [`SEAM_MARGIN_M`] on x and z (the home region is the one whose core holds the
     /// batch origin). Deterministic: the same data gives the same batch on any thread.
+    ///
+    /// Without a grid this is [`Self::prepare_at`] the default origin, `(0, 0, 0)`.
     pub fn prepare(
         data: &StaticBatchData,
         grid: Option<&RegionGrid>,
+    ) -> Result<PreparedStaticBatch, PhysicsError> {
+        Self::build(data, grid, WorldPos::ORIGIN)
+    }
+
+    /// [`Self::prepare`] for worlds without a grid whose origin
+    /// ([`crate::PhysicsWorldDesc::origin`]) is `world_origin`: the batch goes into them as it
+    /// is. A world without a grid at another origin takes it too, but its insert moves every
+    /// part first (PHYS-51), and the moved batch then answers with coarser rounding, so a grazing
+    /// ray can differ: peers that must agree prepare for the same origin. The handles do not
+    /// depend on `world_origin`.
+    pub fn prepare_at(
+        data: &StaticBatchData,
+        world_origin: WorldPos,
+    ) -> Result<PreparedStaticBatch, PhysicsError> {
+        let o = world_origin.0;
+        if !(o.x.is_finite() && o.y.is_finite() && o.z.is_finite()) {
+            return Err(bad("the world origin is not finite"));
+        }
+        Self::build(data, None, world_origin)
+    }
+
+    fn build(
+        data: &StaticBatchData,
+        grid: Option<&RegionGrid>,
+        world_origin: WorldPos,
     ) -> Result<PreparedStaticBatch, PhysicsError> {
         let canon = canonical_static_batch(data).map_err(|e| bad(e.to_string()))?;
         if !canon.origin.iter().all(|v| v.is_finite()) {
@@ -124,7 +151,7 @@ impl PreparedStaticBatch {
                 let home = g.region_of(origin);
                 (g.origin(home), home)
             }
-            None => (WorldPos::ORIGIN, RegionId::ZERO),
+            None => (world_origin, RegionId::ZERO),
         };
 
         let mut cooked = Vec::with_capacity(canon.shapes.len());
@@ -318,7 +345,7 @@ impl PreparedStaticBatch {
 
     /// The batch's query tree posed for a world whose origin is `origin`: shared when that is
     /// the frame it was prepared in, otherwise moved (a cost in its parts, only for a world
-    /// without a grid whose origin is not `(0, 0, 0)`).
+    /// without a grid at another origin than the one it was prepared for).
     pub(crate) fn tree_for(&self, origin: WorldPos) -> Arc<QueryTree> {
         if origin == self.0.frame {
             return Arc::clone(&self.0.tree);

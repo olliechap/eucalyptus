@@ -3011,7 +3011,7 @@ PHYS-48.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-06b | todo |
+| P4 | S | PHYS-06b | review |
 
 **Scope.** Filed by the delegated review that marked PHYS-06b (`reviews/done-sweep/sweep9-ruling.md`
 row 7). Inserting a static batch into a world without a grid whose origin is not `(0, 0, 0)` moves
@@ -3025,6 +3025,22 @@ grid off the default origin and passes; `bench_cell_insert` off the origin is wi
 0.5 ms row; `verify/baselines` unchanged; `cargo run -p xtask -- ci` passes.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (regions; Performance budgets).
+
+**Built (review).** `PreparedStaticBatch::prepare_at(data, world_origin)` prepares a batch for
+worlds without a grid at that origin, so its insert moves nothing; `prepare(data, None)` is the same
+at `(0, 0, 0)`. A batch prepared for another origin still goes in by moving its tree, as before, and
+then answers with coarser rounding, so peers that must agree prepare for the same origin. Handles do
+not depend on the origin.
+
+`bench_cell_insert` in release on a 4-core container: 0.0164 ms at the default origin, 0.0164 ms off
+it when prepared for it, and 1.34 ms off it when prepared for `(0, 0, 0)` (row: 0.5 ms). The two
+off-origin figures come from the ignored `cell_insert_off_the_default_origin`, which only prints;
+`verify/baselines` is unchanged.
+
+**Ruling.** `reviews/p4-followups-ruling.md`, point 4 (Decision Maker, 2026-12-21): the API and the moving fallback accepted.
+
+**Tests.** `tests/static_batch.rs`: `insert_cost_does_not_grow_with_loaded_batches` has the
+off-origin case, and `a_batch_prepared_for_a_far_origin_matches_loose_colliders`.
 
 ## Module rules for implementers
 
