@@ -4,7 +4,7 @@
 //! succeeds or retries to a checkpoint.
 //!
 //! A set is a [`SceneOverrideDef`] in a [`SceneOverrideLibrary`] (loaded from a versioned
-//! `.mscene` RON). [`QuestEffect::PushOverride`](crate::quest::QuestEffect::PushOverride) and a
+//! `.mscene` RON). [`QuestEffect::PushOverride`] and a
 //! sequence's `overrides` name sets by key. [`SceneOverrides`] resolves the claims in owner
 //! order (game, then mission, then sequence; later wins), reports the difference as
 //! [`SceneChange`] events, and [`SceneOverrides::apply_layers`] makes a world partition's
