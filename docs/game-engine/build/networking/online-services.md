@@ -1512,7 +1512,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ONLN-30 | review |
+| P4m | S | ONLN-30 | done |
 
 **Goal.** Filed by `reviews/done-sweep/sweep5-ruling.md` row 7 (ONLN-30's networking review).
 ONLN-30 wipes the client's copies of the account token: the stored token, the Login request and
@@ -1562,3 +1562,5 @@ out of `Wiped` as it lands (`ci-logs/p4m/onln32/mutation-c4.txt`; reviewed in
 `reviews/p4m-pr1092-review.md`).
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md).
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1092. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
