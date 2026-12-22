@@ -2349,36 +2349,61 @@ determinism double run passing across a v1 and a v3 build, and `cargo run -p xta
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | — | blocked: decision (vet policy, BUILD-D6: version bumps and who records audits) |
+| P5 | M | — | todo |
 
 **Goal.** Filed by `reviews/build13-ruling.md` §2, split from BUILD-13. cargo-vet was never set
 up: there is no `supply-chain/`, no vet step, and only `euc_build`'s `tool_missing` and
-`install_hint` tests know the name. BUILD-D6 and the module spec ("an empty cargo-vet store with
-the first-party policy recorded by a human") reserve the vet policy to a person.
+`install_hint` tests know the name. The policy is set by `reviews/build48-ruling.md` (Decision
+Maker, delegated, 2026-12-21) and its Addendum, the owner's answer on new crates.
 
-**Scope** (decided by the ruling, so the WP is ready when a person answers). The store is
-`engine/supply-chain/`, started by `cargo vet init`, which makes each registry crate in the lock
-an exemption (a record that nothing was audited, not an audit); no imports and no `[[trusted]]`
-entries. A step `(name: "cargo vet", step: Cargo(["vet", "--locked", "--frozen"]), requires:
-Some("vet"))` after cargo deny, with a qa-lead sign-off on `pre-merge.ron`, which must run
-offline (check the flags against the installed cargo-vet; stop and ask if it cannot). A missing
-tool fails as cargo-deny does (BUILD-19) unless `--allow-missing vet`, and `tool_floor("vet")`
-becomes the version installed then, with its existing test changed to match.
-`engine/supply-chain` is added to `agents/protected-areas.ron` (owners `security`, `architect`;
-that file needs the architect). `xtask check-supply-chain` refuses any import or trusted entry,
-and any audit or post-baseline exemption whose `notes` do not name an existing `reviews/` file.
-CONTRIBUTING.md and AGENTS.md say agents never run `cargo vet certify`, `trust`, `import` or
-`regenerate`.
+**Read first.** `reviews/build48-ruling.md`, all of it: it has the exact ron entries, the check's
+rules, the sign-offs and what the implementer must not do. It amends `reviews/build13-ruling.md` §2.
 
-**For a person to decide** (the ruling's recommendation in brackets): (a) does a new version of a
-crate already in the tree need a person? [Yes for a new major or minor line; for a patch bump,
-the person decides whether an agent may add an exemption citing the PR.] (b) Who records audits
-while `agents/people.ron` holds no roles? [Any named person, under their own name in `who`; never
-an agent or a delegated ruling (BUILD-D6).] (c) Which criteria? [cargo-vet's default,
-safe-to-deploy, for everything at first.]
+**Policy.** A line is a crate's major and minor version; for `0.0.z` every version is its own line.
+
+| Change | Who may admit it | Record |
+|---|---|---|
+| Patch bump within a recorded line, same criteria | An agent, in the PR that makes the bump; the version is at least 7 days old unless it fixes a published advisory | Exemption, `notes = "patch: <reason>"` |
+| New major or minor line of a recorded crate, or stronger criteria | A person, or a delegated ruling | Exemption, `notes = "line: reviews/<file>.md"` |
+| New crate, direct or transitive | A delegated ruling, or a person (BUILD-D6) | Exemption, `notes = "new: reviews/<file>.md"`, or that person's audit in `audits.toml` |
+
+An exemption records that nobody audited the version. Only the person who did an audit records it,
+under their own name; an agent or a delegated ruling never does. Any version change to `ml-kem`,
+`module-lattice` or `keccak` still needs a person's review (`reviews/tran48-ruling.md`). Criteria are
+cargo-vet's own defaults: `safe-to-deploy`, and `safe-to-run` for crates reached only through
+dev-dependencies.
+
+**Scope.**
+
+- `engine/supply-chain/`, written by `cargo vet init` (0.10.5): every registry crate in the lock is
+  an exemption, with no imports, trusted entries, custom criteria or `[policy]` tables. Beside it,
+  `baseline.txt` lists those exemptions; it never changes after the merge, and xtask pins its hash.
+- `xtask check-supply-chain`, which needs no cargo-vet and refuses any record outside the policy
+  (the ruling's (d) lists the rules).
+- Two steps after cargo deny in `engine/ci/pre-merge.ron`: "supply chain check", and "cargo vet"
+  (`vet --locked --frozen`, offline). A missing or older cargo-vet fails unless
+  `--allow-missing vet`; the floor and the install hint are 0.10.5.
+- cargo-vet 0.10.5 in `.claude/hooks/session-start.sh` and `.github/workflows/engine.yml`.
+- `engine/supply-chain` in `agents/protected-areas.ron` (owners `security`, `architect`).
+- AGENTS.md and CONTRIBUTING.md: the policy table, and that agents never run `cargo vet certify`,
+  `trust`, `import`, `regenerate`, `renew` or `record-violation`. The module spec and `progress.md`
+  lines the ruling's (e) names.
+
+**Tests.** `the_engine_store_passes_its_check`, `the_baseline_is_pinned`,
+`a_patch_bump_needs_a_recorded_line`, `a_new_line_needs_a_review_naming_it`,
+`a_new_crate_is_refused_without_a_ruling_or_an_audit`, `a_new_crate_needs_a_review_naming_it`, `a_crypto_crate_is_never_a_patch_bump`,
+`stronger_criteria_need_a_review`, `imports_trust_and_policy_are_refused`,
+`an_audit_needs_who_and_notes`, `a_locked_package_with_no_record_is_refused`.
+
+**Done when.** `cargo test -p euc_build -p xtask`; `cargo vet --locked --frozen` passes with no
+network; `check-supply-chain` and `check-plan` pass; `cargo run -p xtask -- ci` ends `ci ok`, with
+any `--allow-missing` named in the PR.
+
+**Answered by a person** (2026-12-22). A crate new to the engine needs the Decision Maker's approval,
+without an audit. The ruling's Addendum gives the `new:` form that `check-supply-chain` accepts.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (Data formats, `vet` audits;
-BUILD-D6); `reviews/build13-ruling.md` §2.
+BUILD-D6); `reviews/build48-ruling.md`; `reviews/build13-ruling.md` §2.
 
 ### BUILD-49 Signature checks on vet imports
 
@@ -2417,5 +2442,5 @@ if its licence requires it.
    dev-dependency on `euc_verify_harness`.
 3. `euc_build` does not depend on `euc_verify`, `euc_knowledge` or `euc_agents`; it execs them.
 4. `#![forbid(unsafe_code)]` in `euc_build` and `xtask`.
-5. A new third-party dependency is a proposal until a person records the licence check (and a
-   `cargo vet` audit once vet is set up).
+5. A new third-party dependency is a proposal until a delegated ruling or a person approves it
+   (`reviews/build48-ruling.md`, Addendum). A licence outside `deny.toml` still needs a person.
