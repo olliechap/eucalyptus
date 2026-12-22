@@ -3,7 +3,8 @@
 **Who ruled:** a Decision Maker subagent, 2026-12-21, high effort, on Opus 5.6
 (`claude-opus-5-6`). The project asks for Opus 5.5, which the session could not select.
 **Not a sign-off:** `engine/ci` is protected (owner qa-lead), and the ruling reserves the
-`pre-merge.ron` change for a person. **Person's sign-off:** pending.
+`pre-merge.ron` change for a person. **Person's sign-off:** Ollie
+(owner) approved adding it to the gate on a decision card, 2026-12-22.
 
 **Ruling.** Add `xtask web --smoke --package` to the pre-merge pipeline as its own step, straight
 after `browser smoke`, in a separate PR after #1130. Keep the dev-folder smoke.
