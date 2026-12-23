@@ -6,8 +6,9 @@ use euc_physics::{
     Collider, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, QueryFilter, ShapeRef, WorldTransform,
 };
 use euc_vehicles::{
-    examples, step_wheels, ChassisKinematics, Fidelity, SurfaceGripTable, TyreContext, TyreForces,
-    TyreModelKind, TyreParams, VehicleInput, VehicleModel, WheelState, WheelStepContext, Wheels,
+    examples, step_wheels, AssistMask, ChassisKinematics, Fidelity, SurfaceGripTable, TyreContext,
+    TyreForces, TyreModelKind, TyreParams, VehicleInput, VehicleModel, WheelState,
+    WheelStepContext, Wheels,
 };
 
 const DT: f32 = 1.0 / 60.0;
@@ -58,6 +59,7 @@ fn carried(
         tyres,
         wetness: 0.0,
         substeps: 4,
+        assists: AssistMask::NONE,
         dt: DT,
     };
     let axle = &model.desc().axles[0];

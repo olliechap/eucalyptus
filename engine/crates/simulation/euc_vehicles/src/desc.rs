@@ -664,12 +664,21 @@ pub struct AssistDesc {
     pub abs: bool,
     pub tcs: bool,
     pub esc: bool,
-    /// Limits steering lock with speed.
+    /// Keeps the steered wheels within the angle at which their tyres hold the most, so full lock
+    /// is there for parking and less the faster the vehicle goes.
     pub steering: bool,
-    /// Steers into a slide.
+    /// Turns the steered wheels the way the vehicle goes as its rear slides.
     pub countersteer: bool,
-    /// ABS and TCS hold the slip ratio near this.
+    /// ABS and TCS hold the slip ratio near this; under it on a surface of less grip, or as the
+    /// tyre also corners.
     pub target_slip_ratio: f32,
+    /// How far the rear axle may slide sideways before ESC and the counter-steer helper act.
+    #[reflect(hint(unit = "rad"))]
+    pub stability_slip_rad: f32,
+    /// How hard ESC then acts: the share of the outer front brake, and of the throttle taken
+    /// away, for each radian past it.
+    #[reflect(hint(unit = "1/rad"))]
+    pub stability_gain: f32,
     /// Two-wheelers: how hard the rider-balance controller holds the lean, 0 for none.
     #[reflect(hint(range(min = 0, max = 1)))]
     pub balance: f32,
@@ -684,6 +693,8 @@ impl Default for AssistDesc {
             steering: true,
             countersteer: true,
             target_slip_ratio: 0.12,
+            stability_slip_rad: 0.07,
+            stability_gain: 8.0,
             balance: 1.0,
         }
     }
@@ -1258,6 +1269,11 @@ impl VehicleDesc {
             curve(&format!("{at}.drag_curve"), &wing.drag_curve)?;
         }
         not_negative("assists.target_slip_ratio", self.assists.target_slip_ratio)?;
+        not_negative(
+            "assists.stability_slip_rad",
+            self.assists.stability_slip_rad,
+        )?;
+        not_negative("assists.stability_gain", self.assists.stability_gain)?;
         unit("assists.balance", self.assists.balance)
     }
 

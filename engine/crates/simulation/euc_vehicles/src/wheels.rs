@@ -26,12 +26,13 @@ use euc_physics::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::assists::{self, Stability};
 use crate::desc::{AxleDesc, SuspensionDesc, TyreParams};
 use crate::drivetrain::{at_rest, Axis, DriveStep, Drivetrain};
-use crate::model::VehicleModel;
+use crate::model::{vec3, VehicleModel};
 use crate::tyre::{TyreContext, TyreModel};
 use crate::tyre_models::{friction_limit, normalised_slip, FULL_SLIDE};
-use crate::{Fidelity, SurfaceGripTable, TyreModelKind, VehicleInput, MAX_WHEELS};
+use crate::{AssistMask, Fidelity, SurfaceGripTable, TyreModelKind, VehicleInput, MAX_WHEELS};
 
 /// A hit whose surface is steeper than this against the suspension (its cosine) is a wall the
 /// wheel's side brushes, not ground under it.
@@ -61,6 +62,8 @@ pub struct WheelState {
     pub deflection_m: [f32; 2],
     /// How fast the wheel turns, positive when it rolls forward.
     pub spin_rad_s: f32,
+    /// How far it is steered, to the right: the driver's angle with the assists' part in it.
+    pub steer_rad: f32,
     /// How far the suspension is compressed from its rest length.
     pub compression_m: f32,
     /// What presses the wheel on the ground, along the ground's normal.
@@ -138,18 +141,21 @@ pub struct WheelStepContext<'a> {
     /// `vehicles.substeps`: how many the wheels' spin and the drivetrain are solved in at Full
     /// fidelity. A Reduced vehicle takes one.
     pub substeps: u32,
+    /// `vehicles.assists_default.*`: what a vehicle may use where its input does not say.
+    pub assists: AssistMask,
     pub dt: f32,
 }
 
-/// One impulse per wheel on the ground.
+/// One impulse per wheel on the ground, and the air's.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ChassisForces {
     count: u8,
-    impulses: [(Vec3, WorldPos); MAX_WHEELS],
+    impulses: [(Vec3, WorldPos); MAX_WHEELS + 1],
 }
 
 impl ChassisForces {
-    /// Each impulse in newton seconds and where on the chassis it acts, in wheel order.
+    /// Each impulse in newton seconds and where on the chassis it acts: the wheels' in their
+    /// order, then the air's.
     pub fn impulses(&self) -> &[(Vec3, WorldPos)] {
         &self.impulses[..usize::from(self.count)]
     }
@@ -494,6 +500,8 @@ struct Corner<'a> {
     /// Moment of inertia, and the most its brake and rolling resistance hold it with.
     inertia: f32,
     hold_nm: f32,
+    /// The brake is on, and ABS may let it go.
+    abs: bool,
 }
 
 /// Steps every wheel of one vehicle and what drives them: contacts, suspension, anti-roll bars,
@@ -544,14 +552,11 @@ pub fn step_wheels(
     {
         return out;
     }
-    let input = input.sanitised();
+    let mut input = input.sanitised();
+    let on = assists::switched_on(&desc.assists, ctx.assists, &input);
     let turn = chassis.rotation;
     let up = turn.rotate(Vec3::Y);
-    let com = turn.rotate(Vec3::new(
-        desc.chassis.com_offset[0],
-        desc.chassis.com_offset[1],
-        desc.chassis.com_offset[2],
-    ));
+    let com = turn.rotate(vec3(desc.chassis.com_offset));
     let wheel_count = count.max(1) as f32;
     let share_kg = desc.chassis.mass_kg / wheel_count;
     // The mass a push along `along` at `point` alone has to move: the chassis also turns.
@@ -565,13 +570,26 @@ pub fn step_wheels(
         1.0 / per_kg
     };
 
+    let still = turn.inverse();
+    let stability = Stability::new(
+        desc,
+        on,
+        still.rotate(chassis.linear),
+        still.rotate(chassis.angular),
+    );
+    input.throttle *= 1.0 - stability.brake;
+
     let mut corners: [Corner<'_>; MAX_WHEELS] = Default::default();
     let mut spin = [0.0f32; MAX_WHEELS];
     let mut first = 0;
     for (axle_index, axle) in desc.axles.iter().enumerate() {
         let count = axle.wheel_count();
         // To the right is a turn against +Y.
-        let steer = Quat::from_axis_angle(Vec3::Y, -input.steer * axle.max_steer_rad);
+        let steer_rad = stability.steer(desc, axle, on, input.steer);
+        for state in &mut wheels.states[first..first + count] {
+            state.steer_rad = steer_rad;
+        }
+        let steer = Quat::from_axis_angle(Vec3::Y, -steer_rad);
         let across = turn.rotate(steer.rotate(Vec3::X));
         let mut contacts: [Option<(Contact, Vec3, f32)>; 2] = [None, None];
         for (side, slot) in contacts.iter_mut().enumerate().take(count) {
@@ -618,16 +636,21 @@ pub fn step_wheels(
         } else {
             0.0
         };
-        let brake = if axle.handbrake && input.handbrake {
-            1.0
-        } else {
-            input.brake
-        };
+        let locked = axle.handbrake && input.handbrake;
         for (side, slot) in contacts.into_iter().enumerate().take(count) {
             let index = first + side;
             let corner = &mut corners[index];
             corner.inertia = axle.wheel.inertia;
+            let sideways = side as f32 - 0.5;
+            let brake = match locked {
+                true => 1.0,
+                false if count == 2 && stability.brakes(desc, axle, sideways) => {
+                    input.brake.max(stability.brake)
+                }
+                false => input.brake,
+            };
             corner.hold_nm = brake * axle.brake_torque_nm;
+            corner.abs = on.abs && brake > 0.0 && !locked;
             spin[index] = if new {
                 -chassis.linear.dot(turn.rotate(Vec3::Z)) / axle.wheel.radius_m
             } else {
@@ -684,7 +707,16 @@ pub fn step_wheels(
 
     let mut drivetrain = before.drivetrain;
     let (corners, spin) = (&mut corners[..count], &mut spin[..count]);
-    turn_wheels(ctx, model, fidelity, &input, corners, spin, &mut drivetrain);
+    turn_wheels(
+        ctx,
+        model,
+        fidelity,
+        &input,
+        on.tcs,
+        corners,
+        spin,
+        &mut drivetrain,
+    );
     // Everything here is finite for a description that validates; an extreme one may still
     // overflow, and then nothing turns and the wheel does nothing (module invariant 6).
     if drivetrain.engine_rad_s.is_finite() && drivetrain.clutch_nm.is_finite() {
@@ -713,6 +745,7 @@ pub fn step_wheels(
         *state = WheelState {
             deflection_m: corner.bend,
             spin_rad_s: *spin,
+            steer_rad: state.steer_rad,
             compression_m: contact.compression_m,
             load_n: load,
             force_n: force,
@@ -728,16 +761,31 @@ pub fn step_wheels(
             out.push(impulse, chassis.position.offset(contact.point));
         }
     }
+    let pressure = turn.rotate(vec3(desc.aero.centre_of_pressure));
+    let through = chassis.linear + chassis.angular.cross(pressure - com);
+    let air = assists::air(
+        desc,
+        through,
+        turn.rotate(-Vec3::Z),
+        up,
+        moved_kg(pressure, through.normalize_or_zero()),
+        ctx.dt,
+    );
+    if finite(air) && air != Vec3::ZERO {
+        out.push(air, chassis.position.offset(pressure));
+    }
     out
 }
 
 /// Runs a step's substeps: the wheels' spin, the drivetrain and the tyres' bend, with the contacts
 /// and the chassis' motion held.
+#[allow(clippy::too_many_arguments)]
 fn turn_wheels(
     ctx: &WheelStepContext<'_>,
     model: &VehicleModel,
     fidelity: Fidelity,
     input: &VehicleInput,
+    tcs: bool,
     corners: &mut [Corner<'_>],
     spin: &mut [f32],
     drivetrain: &mut Drivetrain,
@@ -750,6 +798,25 @@ fn turn_wheels(
     let (share, h) = (1.0 / substeps as f32, ctx.dt / substeps as f32);
     let count = corners.len();
     let mut drive = DriveStep::new(model.driveline(), model.desc(), input, drivetrain, spin);
+    let target = model.desc().assists.target_slip_ratio;
+    let slip =
+        |patch: &Patch<'_>| assists::slip_speed(target, patch.params, patch.grip, patch.went_mps);
+    // How slow ABS lets each braked wheel turn.
+    let mut least = [0.0f32; MAX_WHEELS];
+    for (least, corner) in least.iter_mut().zip(corners.iter()) {
+        if let (true, Some((patch, ..))) = (corner.abs, &corner.ground) {
+            let along = patch.went_mps[0];
+            let floor = (along.abs() - slip(patch)).max(0.0) / patch.radius_m;
+            *least = floor.copysign(along);
+        }
+    }
+    let way = drive.direction();
+    if tcs && input.throttle > 0.0 && way != 0.0 {
+        drive.limit_slip(count, |wheel| {
+            let (patch, ..) = corners[wheel].ground.as_ref()?;
+            Some((patch.went_mps[0] + way * slip(patch)) / patch.radius_m)
+        });
+    }
     for _ in 0..substeps {
         let mut lines = [TyreLine::default(); MAX_WHEELS];
         let mut ends = [0.0f32; MAX_WHEELS];
@@ -762,6 +829,7 @@ fn turn_wheels(
                     drag: inertia,
                     push: inertia * spin[index],
                     hold: corner.hold_nm,
+                    least: least[index],
                 };
                 if let Some((patch, ..)) = &corner.ground {
                     let line = patch.line(corner.bend, ends[index], h);

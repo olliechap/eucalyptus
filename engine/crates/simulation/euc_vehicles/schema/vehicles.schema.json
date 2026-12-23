@@ -42,19 +42,31 @@
           "type": "bool"
         },
         {
-          "doc": "Limits steering lock with speed.",
+          "doc": "Keeps the steered wheels within the angle at which their tyres hold the most, so full lock is there for parking and less the faster the vehicle goes.",
           "name": "steering",
           "type": "bool"
         },
         {
-          "doc": "Steers into a slide.",
+          "doc": "Turns the steered wheels the way the vehicle goes as its rear slides.",
           "name": "countersteer",
           "type": "bool"
         },
         {
-          "doc": "ABS and TCS hold the slip ratio near this.",
+          "doc": "ABS and TCS hold the slip ratio near this; under it on a surface of less grip, or as the tyre also corners.",
           "name": "target_slip_ratio",
           "type": "f32"
+        },
+        {
+          "doc": "How far the rear axle may slide sideways before ESC and the counter-steer helper act.",
+          "name": "stability_slip_rad",
+          "type": "f32",
+          "unit": "rad"
+        },
+        {
+          "doc": "How hard ESC then acts: the share of the outer front brake, and of the throttle taken away, for each radian past it.",
+          "name": "stability_gain",
+          "type": "f32",
+          "unit": "1/rad"
         },
         {
           "doc": "Two-wheelers: how hard the rider-balance controller holds the lean, 0 for none.",

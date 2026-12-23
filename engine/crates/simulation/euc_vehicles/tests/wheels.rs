@@ -10,10 +10,10 @@ use euc_physics::{
 };
 use euc_reflect::settings::{Catalogue, ModuleSettings, SettingValue, Values};
 use euc_vehicles::{
-    chassis_body, examples, spawn_vehicle, step_wheels, ChassisKinematics, Fidelity, SurfaceGrip,
-    SurfaceGripTable, TyreModelKind, Vehicle, VehicleDesc, VehicleError, VehicleInput,
-    VehicleModel, VehicleModels, VehicleSettings, VehicleSpawn, VehiclesPlugin, WheelState,
-    WheelStepContext, Wheels, SETTING_KEYS,
+    chassis_body, examples, spawn_vehicle, step_wheels, AeroDesc, AssistDesc, AssistMask,
+    ChassisKinematics, Fidelity, SurfaceGrip, SurfaceGripTable, TyreModelKind, Vehicle,
+    VehicleDesc, VehicleError, VehicleInput, VehicleModel, VehicleModels, VehicleSettings,
+    VehicleSpawn, VehiclesPlugin, WheelState, WheelStepContext, Wheels, SETTING_KEYS,
 };
 
 const CAR: AssetId = AssetId(1);
@@ -22,11 +22,31 @@ const TEST: AssetId = AssetId(3);
 const DT: f32 = 1.0 / 60.0;
 const G: f32 = 9.81;
 
+/// The example car without assists or air, so that what is measured is its wheels' work alone.
+/// `tests/assists.rs` and `tests/handling.rs` have the whole of it.
+fn bare_car() -> VehicleDesc {
+    let mut desc = examples::car().unwrap();
+    desc.assists = AssistDesc {
+        abs: false,
+        tcs: false,
+        esc: false,
+        steering: false,
+        countersteer: false,
+        ..desc.assists
+    };
+    desc.aero = AeroDesc {
+        drag_coefficient: 0.0,
+        lift_by_speed: Vec::new(),
+        ..desc.aero
+    };
+    desc
+}
+
 fn world_with(desc: PhysicsWorldDesc) -> World {
     let mut world = World::new(WorldDesc::default());
     PhysicsPlugin::new(desc).install(&mut world).unwrap();
     VehiclesPlugin.install(&mut world).unwrap();
-    add_model(&mut world, CAR, examples::car().unwrap());
+    add_model(&mut world, CAR, bare_car());
     add_model(&mut world, CART, examples::gravity_cart().unwrap());
     world
 }
@@ -97,7 +117,7 @@ fn spawn(world: &mut World, model: AssetId, position: WorldPos, rotation: Quat, 
 
 /// The example car on the floor, at `speed` along −Z.
 fn car_at(world: &mut World, speed: f32) -> Entity {
-    let y = ride_height(&examples::car().unwrap()) - 0.08;
+    let y = ride_height(&bare_car()) - 0.08;
     let ahead = Vec3::new(0.0, 0.0, -speed);
     spawn(world, CAR, at(0.0, y, 0.0), Quat::IDENTITY, ahead)
 }
@@ -144,7 +164,7 @@ fn a_parked_car_stands_on_its_springs() {
     floor(&mut world);
     let car = car_at(&mut world, 0.0);
     run(&mut world, 300);
-    let desc = examples::car().unwrap();
+    let desc = bare_car();
     let states = wheels(&world, car);
     assert_eq!(states.len(), 4);
     let load: f32 = states.iter().map(|w| w.load_n).sum();
@@ -208,7 +228,7 @@ fn park_on_slope(
         Vec3::new(half, 1.0, half),
     );
     let desc = if model == CAR {
-        examples::car().unwrap()
+        bare_car()
     } else {
         examples::gravity_cart().unwrap()
     };
@@ -264,7 +284,7 @@ fn a_released_car_rolls_down_a_slope() {
         tilt,
         Vec3::new(50.0, 1.0, 200.0),
     );
-    let height = ride_height(&examples::car().unwrap()) as f32 - 0.08;
+    let height = ride_height(&bare_car()) as f32 - 0.08;
     let start = WorldPos::ORIGIN.offset(normal * height);
     let car = spawn(&mut world, CAR, start, tilt, Vec3::ZERO);
     run(&mut world, 60);
@@ -272,7 +292,7 @@ fn a_released_car_rolls_down_a_slope() {
     run(&mut world, 300);
     let gained = (speed(&world, car).length() - from) / 5.0;
     // By hand: gravity along the slope less rolling resistance, which also turns the wheels.
-    let expected = G * (angle.sin() - 0.012 * angle.cos()) / with_wheels(&examples::car().unwrap());
+    let expected = G * (angle.sin() - 0.012 * angle.cos()) / with_wheels(&bare_car());
     println!("{gained} m/s2, by hand {expected}");
     assert!((gained / expected - 1.0).abs() < 0.01);
     assert!(speed(&world, car).z < 0.0, "nose first, downhill");
@@ -337,7 +357,7 @@ fn light_braking_is_the_brakes_torque() {
     let from = speed(&world, car).length();
     run(&mut world, 60);
     let slowed = from - speed(&world, car).length();
-    let desc = examples::car().unwrap();
+    let desc = bare_car();
     let torque: f32 = desc
         .axles
         .iter()
@@ -420,7 +440,7 @@ fn a_kerb_does_not_trip_a_wheel() {
 #[test]
 fn a_car_at_80_mps_does_not_pass_through_a_pole() {
     const RADIUS: f32 = 0.05;
-    let [half_x, _, half_z] = examples::car().unwrap().chassis.half_extents_m;
+    let [half_x, _, half_z] = bare_car().chassis.half_extents_m;
     let mut deepest = 0.0f32;
     for offset in [0.0, 0.3, 0.85] {
         for gap in [0.0, 0.31, 0.62, 0.93, 1.24] {
@@ -481,7 +501,7 @@ fn steering_right_turns_right() {
     run(&mut world, 30);
     input(&mut world, car, |input| input.steer = 0.2);
     run(&mut world, 60);
-    let desc = examples::car().unwrap();
+    let desc = bare_car();
     let v = speed(&world, car);
     let turning = world.get::<Velocity>(car).unwrap().angular.y;
     // Right of −Z is +X, and a right turn is against +Y.
@@ -498,7 +518,7 @@ fn an_anti_roll_bar_reduces_lean() {
     let lean = |bar: f32| {
         let mut world = world();
         floor(&mut world);
-        let mut desc = examples::car().unwrap();
+        let mut desc = bare_car();
         for axle in &mut desc.axles {
             axle.anti_roll_n_per_m = bar;
         }
@@ -596,7 +616,7 @@ fn scraping_a_wall_does_not_lift_the_car() {
     // Wheels that stand proud of the chassis, drifting into a wall beside them.
     let mut world = world();
     floor(&mut world);
-    let mut desc = examples::car().unwrap();
+    let mut desc = bare_car();
     desc.chassis.half_extents_m[0] = 0.8;
     let y = ride_height(&desc) - 0.08;
     add_model(&mut world, TEST, desc);
@@ -711,7 +731,7 @@ fn crowd(workers: usize, ticks: usize) -> u64 {
         .install(&mut world)
         .unwrap();
     VehiclesPlugin.install(&mut world).unwrap();
-    add_model(&mut world, CAR, examples::car().unwrap());
+    add_model(&mut world, CAR, bare_car());
     floor(&mut world);
     let mut rng = Rng::stream(0x7665_6833, StreamId(2));
     let mut cars = Vec::new();
@@ -767,6 +787,7 @@ fn step_once(
         tyres: TyreModelKind::Brush,
         wetness: 0.0,
         substeps: 4,
+        assists: AssistMask::NONE,
         dt: DT,
     };
     step_wheels(&ctx, model, fidelity, input, chassis, wheels)
@@ -784,10 +805,10 @@ fn a_step_gives_numbers_and_takes_energy() {
     run(&mut world, 1);
     let mut rng = Rng::stream(0x7665_6833, StreamId(1));
     // An open differential: a locking one carries power from one wheel to the other.
-    let mut desc = examples::car().unwrap();
+    let mut desc = bare_car();
     desc.differentials.clear();
     let model = VehicleModel::new(desc).unwrap();
-    let wheel = &examples::car().unwrap().axles[0].wheel;
+    let wheel = &bare_car().axles[0].wheel;
     let limit = |load: f32| wheel.tyre.peak_mu * 1.2 * load;
     // How many wheels were seen rolling freely, sliding on all of their patch, and dragged past
     // that, after their first tick.
@@ -946,7 +967,7 @@ fn tangential_power(
 #[test]
 fn no_vehicle_gains_energy_on_level_ground() {
     let mut rng = Rng::stream(0x7665_6833, StreamId(3));
-    let desc = examples::car().unwrap();
+    let desc = bare_car();
     let wheel = &desc.axles[0].wheel;
     let k = wheel.suspension.spring_n_per_m;
     for round in 0..24 {
@@ -1023,7 +1044,7 @@ fn a_step_refuses_motion_that_is_not_a_number() {
     let mut world = world();
     floor(&mut world);
     run(&mut world, 1);
-    let model = VehicleModel::new(examples::car().unwrap()).unwrap();
+    let model = VehicleModel::new(bare_car()).unwrap();
     let good = ChassisKinematics {
         position: at(0.0, 0.8, 0.0),
         rotation: Quat::IDENTITY,
@@ -1178,11 +1199,11 @@ fn cost_on(ground: &str) {
         }
     }
     run(&mut world, 1);
-    let model = VehicleModel::new(examples::car().unwrap()).unwrap();
+    let model = VehicleModel::new(bare_car()).unwrap();
     let physics = world.resource::<PhysicsWorld>().unwrap();
     let query = physics.query();
     let chassis = ChassisKinematics {
-        position: at(0.0, ride_height(&examples::car().unwrap()) - 0.08, 0.0),
+        position: at(0.0, ride_height(&bare_car()) - 0.08, 0.0),
         rotation: Quat::IDENTITY,
         linear: Vec3::new(0.5, 0.0, -20.0),
         angular: Vec3::ZERO,
@@ -1198,6 +1219,7 @@ fn cost_on(ground: &str) {
                 tyres,
                 wetness: 0.0,
                 substeps: 4,
+                assists: AssistMask::NONE,
                 dt: DT,
             };
             let mut wheels = Wheels::default();

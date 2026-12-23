@@ -9,10 +9,10 @@ use euc_physics::{
     WorldTransform,
 };
 use euc_vehicles::{
-    examples, sample_curve, spawn_vehicle, step_wheels, ChassisKinematics, DiffDesc, DiffKind,
-    DiffLocation, Drivetrain, Fidelity, GearRequest, SurfaceGripTable, TyreModelKind, Vehicle,
-    VehicleDesc, VehicleInput, VehicleModel, VehicleModels, VehicleSettings, VehicleSpawn,
-    VehiclesPlugin, WheelStepContext, Wheels,
+    examples, sample_curve, spawn_vehicle, step_wheels, AeroDesc, AssistDesc, AssistMask,
+    ChassisKinematics, DiffDesc, DiffKind, DiffLocation, Drivetrain, Fidelity, GearRequest,
+    SurfaceGripTable, TyreModelKind, Vehicle, VehicleDesc, VehicleInput, VehicleModel,
+    VehicleModels, VehicleSettings, VehicleSpawn, VehiclesPlugin, WheelStepContext, Wheels,
 };
 
 const CAR: AssetId = AssetId(1);
@@ -20,8 +20,23 @@ const DT: f32 = 1.0 / 60.0;
 const G: f32 = 9.81;
 const RAD_S_PER_RPM: f32 = std::f32::consts::PI / 30.0;
 
+/// The example car without assists or air, so that what is measured is its drivetrain's work alone.
 fn car() -> VehicleDesc {
-    examples::car().unwrap()
+    let mut desc = examples::car().unwrap();
+    desc.assists = AssistDesc {
+        abs: false,
+        tcs: false,
+        esc: false,
+        steering: false,
+        countersteer: false,
+        ..desc.assists
+    };
+    desc.aero = AeroDesc {
+        drag_coefficient: 0.0,
+        lift_by_speed: Vec::new(),
+        ..desc.aero
+    };
+    desc
 }
 
 /// The example car with a gearbox the driver shifts.
@@ -276,6 +291,7 @@ impl Rig {
             tyres: self.tyres,
             wetness: 0.0,
             substeps: self.substeps,
+            assists: AssistMask::NONE,
             dt: DT,
         };
         let forces = step_wheels(

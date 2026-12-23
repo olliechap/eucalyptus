@@ -13,7 +13,7 @@ use crate::desc::ChassisDesc;
 use crate::drivetrain::Driveline;
 use crate::{LookupTyre, MagicFormulaTyre, VehicleDesc, VehicleError};
 
-fn vec3(v: [f32; 3]) -> Vec3 {
+pub(crate) fn vec3(v: [f32; 3]) -> Vec3 {
     Vec3::new(v[0], v[1], v[2])
 }
 
