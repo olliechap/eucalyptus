@@ -92,6 +92,7 @@ mod roaming;
 mod run;
 #[cfg(feature = "world")]
 mod scene_spawn;
+mod slow_motion;
 #[cfg(feature = "gameplay-vfx")]
 mod smoke;
 mod starter;
@@ -139,6 +140,7 @@ pub use region::region_choice;
 #[cfg(feature = "online")]
 pub use roaming::{ProfileRoaming, RoamingError, RoamingSync, ROAMING_TRIES};
 pub use run::{frame, run, start_game, Game};
+pub use slow_motion::SlowsWithGame;
 
 /// Writes one line for whoever runs the game to read: the browser's console on a page, stdout
 /// natively. The browser smoke reads some of a fixture's lines (RHI-34).

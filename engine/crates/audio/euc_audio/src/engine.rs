@@ -25,7 +25,9 @@ use crate::spatial::{
     apparent_spread_deg, doppler_pitch, pan, EmitterPose, ListenerPose, OutputProfile, MAX_CHANNELS,
 };
 use crate::stream::StreamFeed;
-use crate::{db_to_gain, AudioConfig, AudioError, Bus, BusId, Echo, EventInstance};
+use crate::{
+    db_to_gain, AudioConfig, AudioError, Bus, BusId, Echo, EventInstance, BUS_SPEED_RANGE,
+};
 
 /// Fade used when a voice is stolen or promoted.
 pub const STEAL_FADE_MS: u32 = 10;
@@ -682,6 +684,7 @@ impl AudioEngine {
             parent,
             volume_db,
             echo: None,
+            speed: 1.0,
         });
         self.bus_state.push(BusState {
             name: name.to_string(),
@@ -720,6 +723,31 @@ impl AudioEngine {
     pub fn set_bus_volume_db(&mut self, bus: BusId, volume_db: f32) -> Result<(), AudioError> {
         self.bus_mut(bus)?.volume_db = volume_db;
         Ok(())
+    }
+
+    /// Plays everything on `bus`, and on the buses under it, at `speed` times its rate from the
+    /// next update: slower is lower, as a tape slows, for sounds that slow down with the game
+    /// (KERN-52). Speeds multiply down the bus tree, and the result is held to
+    /// [`BUS_SPEED_RANGE`]; a speed that is not a number is 1. The bus's
+    /// echo and volume are left alone.
+    pub fn set_bus_speed(&mut self, bus: BusId, speed: f32) -> Result<(), AudioError> {
+        self.bus_mut(bus)?.speed = if speed.is_finite() {
+            speed.clamp(*BUS_SPEED_RANGE.start(), *BUS_SPEED_RANGE.end())
+        } else {
+            1.0
+        };
+        Ok(())
+    }
+
+    /// The speed voices on `bus` play at: its own times those of the buses over it.
+    fn speed_on(&self, bus: BusId) -> f32 {
+        let mut speed = 1.0;
+        let mut at = Some(bus);
+        while let Some(bus) = at.and_then(|b| self.buses.get(b.0 as usize)) {
+            speed *= bus.speed;
+            at = bus.parent;
+        }
+        speed.clamp(*BUS_SPEED_RANGE.start(), *BUS_SPEED_RANGE.end())
     }
 
     /// Puts an echo on a bus, changes it, or takes it off with `None` (AUD-24). Everything that
@@ -2373,7 +2401,7 @@ impl AudioEngine {
         } else {
             v.doppler + (doppler_target - v.doppler) * smooth
         };
-        let pitch = v.pitch * semitones(pitch_st) * doppler;
+        let pitch = v.pitch * semitones(pitch_st) * doppler * self.speed_on(v.bus);
         let step = f64::from(pitch) * f64::from(media.sample_rate()) / f64::from(rate);
         let lowpass = cutoff.map_or(1.0, |hz| one_pole(hz, rate));
         let bus_gain = chain.get(v.bus.0 as usize).copied().unwrap_or(1.0);

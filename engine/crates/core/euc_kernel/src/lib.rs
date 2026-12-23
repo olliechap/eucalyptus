@@ -50,6 +50,7 @@ mod server;
 mod settings;
 mod states;
 mod sync;
+mod time_flow;
 mod worker;
 
 /// The v2 pool's lock-free parts (KERN-11a): a fixed-capacity Chase-Lev deque of job tokens
@@ -73,6 +74,7 @@ pub use server::{
 };
 pub use settings::{kernel_catalogue, kernel_settings, KERNEL_CONFIG_FILE, KERNEL_SETTINGS};
 pub use states::{AppStateKind, AppStates};
+pub use time_flow::{SlowMotion, TimeFlow, TimeRequest, MAX_FREEZE_S, MAX_GAME_SPEED};
 
 use std::any::Any;
 use std::cell::Cell;
@@ -1248,6 +1250,7 @@ pub struct PhaseContext<'a> {
     pub clock: &'a TickClock,
     pub ticks_this_frame: u32,
     requests: &'a mut ClockRequests,
+    time_requests: &'a mut Vec<TimeRequest>,
 }
 
 impl PhaseContext<'_> {
@@ -1257,6 +1260,13 @@ impl PhaseContext<'_> {
     /// wins.
     pub fn request_time_scale_nudge(&mut self, scale: f64) {
         self.requests.nudge = Some(scale);
+    }
+
+    /// Asks for a change to how fast the game runs: slow motion, a hit stop, a speed (KERN-52).
+    /// [`App`] applies it to its [`TimeFlow`] after the phase, in the order asked, and the next
+    /// frame's ticks run by it.
+    pub fn request_time(&mut self, request: TimeRequest) {
+        self.time_requests.push(request);
     }
 }
 
@@ -1289,6 +1299,8 @@ struct PhaseCallback {
 pub struct FrameLoop {
     callbacks: Vec<PhaseCallback>,
     requests: ClockRequests,
+    /// Asked of the app's [`TimeFlow`] and not yet applied; its room is kept.
+    time_requests: Vec<TimeRequest>,
     frame: u64,
     ran: Vec<&'static str>,
     latency: LatencyLog,
@@ -1364,6 +1376,7 @@ impl FrameLoop {
                 clock,
                 ticks_this_frame: ticks,
                 requests: &mut self.requests,
+                time_requests: &mut self.time_requests,
             };
             (callback.run)(&mut ctx);
             self.ran.push(callback.name);
@@ -1631,6 +1644,8 @@ pub struct App {
     /// ([`App::with_jobs`], KERN-15).
     jobs: Arc<JobSystem>,
     clock: TickClock,
+    /// How fast the game runs in [`App::step_frames`] (KERN-52).
+    time_flow: TimeFlow,
     frames: FrameLoop,
     plugins: Vec<&'static str>,
     latency_clock: Option<LatencyClock>,
@@ -1695,6 +1710,7 @@ impl App {
             mode: desc.mode,
             jobs,
             clock,
+            time_flow: TimeFlow::new(),
             frames: FrameLoop::new(),
             plugins: Vec::new(),
             latency_clock: None,
@@ -1814,9 +1830,25 @@ impl App {
         if let Some(scale) = self.frames.requests.nudge.take() {
             self.clock.nudge_time_scale(scale);
         }
+        for request in self.frames.time_requests.drain(..) {
+            self.time_flow.apply(request);
+        }
     }
 
-    /// Run `n` frames of `frame_dt` seconds each through every phase.
+    /// How fast the game runs (KERN-52).
+    pub fn time_flow(&self) -> &TimeFlow {
+        &self.time_flow
+    }
+
+    /// Slows, freezes or speeds up the game ([`TimeFlow`]), from outside its phases; a phase
+    /// callback asks with [`PhaseContext::request_time`].
+    pub fn time_flow_mut(&mut self) -> &mut TimeFlow {
+        &mut self.time_flow
+    }
+
+    /// Run `n` frames of `frame_dt` real seconds each through every phase. The app's
+    /// [`TimeFlow`] says how much game time a frame gives the tick clock; [`FrameTime::dt`]
+    /// stays the real time, which cameras and the interface move by.
     pub fn step_frames(&mut self, n: u32, frame_dt: f64) {
         self.frames.ran.clear();
         for _ in 0..n {
@@ -1824,7 +1856,7 @@ impl App {
             self.frames.latency.pace();
             self.check_in();
             let first = self.clock.tick().0;
-            let ticks = self.clock.advance(frame_dt);
+            let ticks = self.clock.advance(self.time_flow.advance(frame_dt));
             self.frames.frame += 1;
             self.jobs.frame_mark(self.frames.frame);
             let frame = FrameTime {
@@ -2101,6 +2133,36 @@ mod tests {
         })
         .wait();
         assert_eq!(ran.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn an_apps_time_flow_sets_how_many_ticks_a_frame_runs() {
+        let ticks = |ask: Option<TimeRequest>, frames: u32| {
+            let mut app = App::new(AppDesc {
+                tick_rate: 60,
+                ..AppDesc::default()
+            })
+            .unwrap();
+            let mut ask = ask;
+            app.frame_loop_mut()
+                .add_phase_callback(FramePhase::Tick, 0, "game.ask", move |ctx| {
+                    if let Some(request) = ask.take() {
+                        ctx.request_time(request);
+                    }
+                });
+            app.step_frames(frames, 1.0 / 60.0 + 1e-6);
+            (app.clock().tick().0, app.clock().dropped_ticks())
+        };
+        assert_eq!(ticks(None, 61), (61, 0));
+        let half = TimeRequest::Speed {
+            speed: 0.5,
+            ease_s: 0.0,
+        };
+        // Asked for in the first frame's tick, it holds from the second frame.
+        assert_eq!(ticks(Some(half), 61), (31, 0));
+        // Twelve frames of freeze: twelve ticks fewer, and none counted as dropped.
+        let freeze = TimeRequest::Freeze { secs: 0.2 };
+        assert_eq!(ticks(Some(freeze), 61), (49, 0));
     }
 
     #[test]

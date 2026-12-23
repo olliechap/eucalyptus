@@ -15,6 +15,7 @@ use euc_io::IoSettings;
 use euc_kernel::pie::PieLink;
 use euc_kernel::{
     AppDesc, FramePacer, JobMode, JobSystem, LatencyLog, LatencyMarkers, LatencyPoint, Pacing,
+    TimeFlow,
 };
 use euc_math::{Quat, WorldPos};
 use euc_memory::{FrameOwner, MemorySystem};
@@ -52,6 +53,7 @@ use crate::input::FIXED_STEP_NS;
 use crate::input::{Input, InputDesc, PLAYER};
 use crate::overlay::Overlay;
 use crate::play::WindowPlay;
+use crate::slow_motion::{SlowedBuses, SlowsWithGame};
 use crate::telemetry::{forward_settings, open_telemetry, telemetry_settings};
 
 /// The view a window frame draws.
@@ -449,8 +451,20 @@ pub struct Client {
     /// Telemetry with the engine's events and the content's `telemetry/events.ron`, on the
     /// player's `telemetry.*` settings. Each settings commit is forwarded as `settings.applied`.
     pub telemetry: TelemetryClient,
-    /// Seconds of game time the next frame draws at; [`Client::begin_frame`] moves it on.
+    /// Seconds of game time the next frame draws at; [`Client::begin_frame`] moves it on, at
+    /// the speed [`Client::time_flow`] runs the game.
     pub time: f32,
+    /// How fast the game runs: slow motion, hit stop, a pause that eases back in (KERN-52). At
+    /// normal speed until a game sets it. A networked game leaves it alone: its world keeps the
+    /// server's time.
+    pub time_flow: TimeFlow,
+    /// Whether the interface and which sounds slow down with [`Client::time_flow`].
+    pub slows_with_game: SlowsWithGame,
+    slowed_buses: SlowedBuses,
+    /// Seconds since the client opened, whatever the game's speed: telemetry's and the texture
+    /// streamer's time.
+    real_time: f32,
+    game_dt: f32,
     monitors: Vec<MonitorInfo>,
     quality: Option<Tier>,
     /// A page's GPU ranking on its way (SET-14): the canned pass without waiting, started on the
@@ -913,6 +927,11 @@ impl Client {
             content,
             telemetry,
             time: 0.0,
+            time_flow: TimeFlow::new(),
+            slows_with_game: SlowsWithGame::default(),
+            slowed_buses: SlowedBuses::default(),
+            real_time: 0.0,
+            game_dt: 0.0,
             monitors: Vec::new(),
             quality: None,
             gpu_facts: None,
@@ -1049,9 +1068,12 @@ impl Client {
         }
     }
 
-    /// Starts a frame of play: the seconds since the last one (at most [`MAX_FRAME_S`]), added
-    /// to [`Client::time`]. A display mode the player did not keep goes back when its countdown
-    /// runs out. Screenshot runs, which step on the game's own clock, leave it out.
+    /// Starts a frame of play and returns the real seconds since the last one (at most
+    /// [`MAX_FRAME_S`]): what cameras and input move by. The game's own seconds, which its tick
+    /// clock and effects take, are [`Client::game_dt`], and are added to [`Client::time`]; they
+    /// are the same until the game slows itself with [`Client::time_flow`]. A display mode the
+    /// player did not keep goes back when its countdown runs out. Screenshot runs, which step on
+    /// the game's own clock, leave it out.
     pub fn begin_frame(&mut self) -> f32 {
         // The game steps its world on this thread; a debug build checks nothing (a driver or a
         // plugin) changed its floating-point environment since the last frame.
@@ -1094,7 +1116,16 @@ impl Client {
             self.page.observe_fullscreen(now);
             self.orientation.observe(now);
         }
-        self.time += dt;
+        self.game_dt = self.time_flow.advance(f64::from(dt)) as f32;
+        self.time += self.game_dt;
+        self.real_time += dt;
+        if let Some(audio) = &mut self.audio {
+            self.slowed_buses.follow(
+                &mut audio.engine,
+                &self.slows_with_game.sound_buses,
+                self.time_flow.speed(),
+            );
+        }
         self.frame_dt = Some(dt);
         let gpu_ms = self
             .renderer
@@ -1127,9 +1158,26 @@ impl Client {
             &self.monitors,
             family,
             &self.telemetry,
-            f64::from(self.time),
+            f64::from(self.real_time),
         );
         dt
+    }
+
+    /// The game seconds in this frame, for the world's tick clock (`TickClock::advance`) and
+    /// anything else that slows with it: [`Client::begin_frame`]'s real seconds through
+    /// [`Client::time_flow`] (KERN-52). 0 while a hit stop or a pause holds the game.
+    pub fn game_dt(&self) -> f32 {
+        self.game_dt
+    }
+
+    /// The seconds the interface moves by this frame ([`Client::update_ui`]): real ones, or the
+    /// game's when [`SlowsWithGame::ui`] is on.
+    pub fn ui_dt(&self) -> f32 {
+        if self.slows_with_game.ui {
+            self.game_dt
+        } else {
+            self.frame_dt.unwrap_or(0.0)
+        }
     }
 
     /// Hands a window's input event to the game's actions, unless it is the overlay key. A
@@ -1845,7 +1893,7 @@ impl Client {
             &mut runtime,
             camera.position,
             view,
-            f64::from(self.time),
+            f64::from(self.real_time),
         );
     }
 
@@ -2266,6 +2314,7 @@ impl Client {
         }
         for _ in 0..warm {
             self.time += dt;
+            self.real_time += dt;
             draw(self, None)?;
         }
         draw(self, Some(path))?;
