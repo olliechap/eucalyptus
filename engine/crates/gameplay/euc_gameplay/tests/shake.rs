@@ -1,7 +1,9 @@
 //! GAME-30: camera shake is a cosmetic layer, a function of presentation time.
 
 use euc_ecs::Event;
-use euc_gameplay::camera::{CameraRig, CameraView, Shake, ShakeSettings};
+use euc_gameplay::camera::{
+    CameraFeel, CameraRig, CameraView, Kick, Shake, ShakeSettings, TallScreen,
+};
 use euc_gameplay::harness::{TraversalHarness, FACE_PLUS_X};
 use euc_gameplay::*;
 
@@ -193,4 +195,94 @@ fn a_rig_whose_target_is_gone_keeps_its_shakes() {
         let after = h.world.get::<CameraRig>(controller).unwrap();
         assert_eq!(*after, before, "frames: {frame}");
     }
+}
+
+/// GAME-70: a rig with feel on, whose game kicks the view at each `Boom`.
+fn feeling(feel: CameraFeel) -> TraversalHarness {
+    let mut h = harness(true);
+    let mut kicks = ShakeTriggers::default();
+    kicks.kick_on::<Boom>(|b| {
+        Some(KickAt {
+            target: b.on,
+            kick: Kick {
+                pitch_deg: 3.0,
+                ..Kick::default()
+            },
+        })
+    });
+    h.world.insert_resource(kicks);
+    let rig = h.world.get_mut::<CameraRig>(h.controller).unwrap();
+    rig.params.feel = feel;
+    h
+}
+
+/// The most the view differs from a rig with no feel over half a second after a `Boom`.
+fn most_kicked(on_pawn: bool, feel: CameraFeel, settings: ShakeSettings) -> f32 {
+    let (mut a, mut b) = (feeling(feel), feeling(CameraFeel::default()));
+    for h in [&mut a, &mut b] {
+        h.world.insert_resource(settings);
+        let on = if on_pawn { h.pawn } else { h.world.spawn() };
+        present_cameras(&mut h.world, TICK, None);
+        boom(h, Some(on));
+    }
+    (0..30).fold(0.0, |most: f32, _| {
+        present_cameras(&mut a.world, TICK, None);
+        present_cameras(&mut b.world, TICK, None);
+        most.max(close(view(&a), view(&b)))
+    })
+}
+
+#[test]
+fn an_event_kicks_the_view_of_the_pawn_it_names() {
+    let normal = ShakeSettings::default();
+    let on = CameraFeel::shooter();
+    assert!(most_kicked(true, on, normal) > 0.01);
+    assert_eq!(most_kicked(false, on, normal), 0.0, "someone else's shot");
+    assert_eq!(most_kicked(true, CameraFeel::default(), normal), 0.0);
+    let reduced = ShakeSettings {
+        reduced_motion: true,
+        ..normal
+    };
+    assert_eq!(most_kicked(true, on, reduced), 0.0);
+}
+
+#[test]
+fn feel_reads_the_pawns_motion_and_never_reaches_it() {
+    let mut plain = feeling(CameraFeel::default());
+    let mut feel = feeling(CameraFeel::shooter());
+    let mut dipped = 0.0f32;
+    let mut widest = 0.0f32;
+    for i in 0..240 {
+        let intent = match i {
+            60 => MoveIntent::forward_at(FACE_PLUS_X).with_jump(),
+            _ if i < 60 => MoveIntent::forward_at(FACE_PLUS_X).with_sprint(),
+            _ => MoveIntent::idle_at(FACE_PLUS_X),
+        };
+        if i % 20 == 0 {
+            feel.world.send_event(Boom { on: None });
+        }
+        assert_eq!(plain.step(intent), feel.step(intent), "tick {i}");
+        present_cameras(&mut plain.world, TICK, None);
+        present_cameras(&mut feel.world, TICK, None);
+        let (a, b) = (view(&plain), view(&feel));
+        if i > 60 {
+            dipped = dipped.max(a.position.relative_to(b.position).y);
+        }
+        widest = widest.max(b.fov_deg - a.fov_deg);
+    }
+    assert!(dipped > 0.005, "the landing shows: {dipped}");
+    assert!(widest > 0.5, "running shows: {widest}");
+}
+
+#[test]
+fn the_games_screen_shape_reaches_the_rig() {
+    let mut h = feeling(CameraFeel {
+        tall_screen: Some(TallScreen::default()),
+        ..CameraFeel::default()
+    });
+    present_cameras(&mut h.world, TICK, None);
+    let wide = view(&h).fov_deg;
+    h.world.insert_resource(ViewAspect(9.0 / 19.5));
+    present_cameras(&mut h.world, TICK, None);
+    assert!(view(&h).fov_deg > wide);
 }

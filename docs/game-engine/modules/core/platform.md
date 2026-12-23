@@ -97,6 +97,10 @@
 
 **Done (landscape held in fullscreen, PLAT-39, done).** `ClientDesc::lock_landscape`: on wasm32 the page's `screen.orientation.lock("landscape")` as it enters fullscreen and `unlock()` as it leaves (`page::LandscapeLock`, `page::PageOrientation`); a refusal, a throw or a browser without the API (Safari on iPhone) is caught and logged once, and the game's turn-the-phone prompt stays the fallback. Native builds are unchanged.
 
+**Built (mouse look when the mouse cannot be captured, PLAT-43, review).** `page::PageRequests::mouse_look` tells a game how the mouse turns its view: `MouseLook::Off`, `Captured`, `NeedsClick` or `Free`. A pointer lock refused outside a gesture says nothing; one refused during a gesture means `Free`, unless the page held the lock in the last 2 s (browsers refuse one for a little over a second after Esc). Each gesture still asks, and a grant gives `Captured` again. Refusals are heard from the request's promise, from the document's `pointerlockerror`, from a throw and from a browser without the call (Safari on iPhone), once each (`page::take_lock_refused`). Natively a window system that neither locks nor confines the cursor is `Free` too, asked again at each click and for the first frames the window has focus. `Client::mouse_look()` is what a game reads; the cursor stays visible unless it is really captured, and a free one turns the view near the screen's edges (`euc_input::EdgeLook`) while the window has focus, the cursor is over it and the player's last device is not a pad.
+
+**Built (a phone's vibration, INPUT-23, review).** `RawInput::vibrate(pattern_ms)` calls the page's `navigator.vibrate` where there is one and keeps the last 64 patterns in `sent_vibrations`; natively it only keeps them.
+
 ## Purpose and scope
 
 `euc_platform` is the only place in Eucalyptus that talks to the operating system (graphics APIs

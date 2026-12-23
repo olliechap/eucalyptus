@@ -233,7 +233,9 @@ pub struct ActionEdge {
     pub sub_tick: SubTick,
 }
 
-/// Absolute view angles in radians. Yaw wraps; pitch is clamped to +-pi/2.
+/// Absolute view angles in radians, as gameplay reads them: yaw 0 looks along -Z and grows to
+/// the left (a turn about +Y, so +X is at -pi/2), and positive pitch looks up. Yaw wraps; pitch
+/// is clamped to +-pi/2.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ViewAngles {
     pub yaw: f32,

@@ -92,6 +92,160 @@ Points that are easy to miss:
 The crate docs (`euc_ui`'s `lib.rs`) list every widget; `euc_ui::sample_menu` and `sample_hud`
 are two small screens to read.
 
+## Animate a banner, a counter or a prize strip
+
+A style sheet times the steps; the game only says when they start.
+
+```css
+@keyframes banner {
+    from { opacity: 0; transform: translate(-80, 0); }
+    20%, 80% { opacity: 1; transform: none; }
+    to { opacity: 0; }
+}
+.banner { opacity: 0; animation: banner 2s ease-out both; }
+```
+
+- **Start it** by adding the class, showing the element or calling `UiTree::replay(node)`. **The next
+  step** starts from the end: `update_ui` returns a command with
+  `UiAction::AnimationEnded("banner".into())`. Keyframes ease `opacity`, `transform`, `color`,
+  `background`, `border-color` and `accent-color`. For a change between two styles, a
+  `transition` is enough.
+- **An element's own style is its resting place**, since that is what shows before, after and
+  whenever an animation does not play. With `ui.reduced_motion` on, `transform` is left out, colours
+  and opacity keep their time so the sequence still ends, and an `infinite` animation does not play.
+- **`opacity` fades everything under the element.** Children that overlap show through each other
+  as they fade.
+- **`Client::update_ui` moves animations and transitions** by the `dt` you pass, so pass real time,
+  not a slowed or paused game's. To drive them yourself call `ui.advance(dt)` first (`0.0` holds them). A
+  tree you update with `UiTree::update` needs that call every frame.
+
+`Counter` counts to its new value; `Reel` spins and stops on the item you chose:
+
+```rust
+let coins_label = ui.insert(panel, Counter::new(0.0).with_message(LocKey::from_id("hud.coins")))?;
+ui.bind(&cx, coins_label, "value", move |cx| PropValue::Int(i64::from(coins.get(cx))))?;
+
+let items = names.iter().map(|n| ReelItem::new(TextSource::key(n))).collect();
+let reel = ui.insert(menu, Reel::new(items))?;
+// Pick the winner with the game's own random stream, then:
+ui.set_prop(reel, "stop", PropValue::Int(winner));
+ui.set_prop(reel, "spin", PropValue::Int(spin_number)); // a new number each time: the same item can win twice
+```
+
+Both send `UiAction::Finished` when they get there; give out the prize when you pick it, not then.
+`Counter::new(0.0)` counts up from 0 when it is first bound, and `Counter::default()` shows its first
+value at once. `jump` sets a counter without counting, and `show` places a reel without a spin. A bound `stop` can
+start at -1. Play a tick sound when `Reel::position().round()` changes.
+Keep reel labels short: one wider than its tile is cut at both ends.
+
+## Show damage numbers
+
+`NumberPops` pops numbers out of the world. Quick hits on one target add up into one number.
+
+```rust
+// Once. Look 0 is a normal hit and look 1 a critical; add your own (healing, a pickup).
+let numbers = ui.insert(world_screen, FloatingNumbers::default())?; // ScreenLayer::World or Hud
+let mut pops = NumberPops::new(&mut cx, PopDesc::default());
+pops.bind(&mut ui, &cx, numbers)?;
+
+// On a hit: any id for the target, a steady point on it (above its head), the amount, the look.
+pops.add(target_id, head, 34.0, if critical { 1 } else { 0 });
+
+// Each frame, before update_ui.
+pops.follow(target_id, head); // for a target that moves
+pops.tick(dt);
+pops.show(&mut cx, &view, reduced_motion, |p| project(p)); // as for project_markers
+```
+
+- Pass a steady point, not where the shot landed, or a number that adds up jumps about.
+- A `PopLook` has a colour, a size, a `group` (only looks of one group add up, so healing never joins
+  damage) and a message: `+{$n :integer}`, or one without `n`, such as "Blocked". Put the most
+  important look last: when two add up, the later one's look stays.
+- Numbers past `ProjectionDesc::fade_end_m` (50 m unless you set it) are not drawn.
+- `PopDesc::occluded` hides numbers behind the scene, only on `ScreenLayer::World` and not on WebGL2.
+- In your own style for them, keep the `text-shadow` blur to a tenth of the `font-size`; a wider one is
+  cut off square.
+- `ui.numbers.max` caps how many show: `PopDesc::with_settings`, and `NumberPops::set_max` when it
+  changes.
+
+## Build a list, a card or an inventory
+
+Write the screen as a `.mui` template. The game keeps its data in components or resources that
+derive `Reflect` (registered with `World::register_reflect` or `register_reflect_resource`), and the
+template follows it. A game with no ECS builds rows in code (below).
+
+```ron
+UiTemplate(
+    parts: {
+        "Slot": (
+            props: {"item": None, "tint": Some(Color("#ffffff"))},   // None: a use must give it
+            root: (widget: "Panel", classes: ["slot"], children: [
+                (widget: "Button", bind: [(prop: "label", source: Prop(name: "item", path: "name"))]),
+                (widget: "Text", props: {"color": Prop("tint")},
+                 bind: [(prop: "text", source: Prop(name: "item", path: "count"), kind: Some(Text))],
+                 when: Some((source: Prop(name: "item", path: "count"), test: Above(1.0)))),
+                (slot: Some("children")),
+            ]),
+        ),
+    },
+    root: (widget: "List", children: [
+        (part: Some("Slot"),
+         each: Some((source: Component(entity: "pawn", path: "Bag.items"), item: "it", key: Some("id"))),
+         bind: [(prop: "item", source: Item(name: "it"))]),
+        (widget: "Text", props: {"text": Key("bag.empty")},
+         when: Some((source: Component(entity: "pawn", path: "Bag.items"), test: No))),
+    ]),
+)
+```
+
+```rust
+let template = UiTemplate::from_ron(&text)?;
+template.check(&world)?;        // in development builds and tests: names and types
+let props = TemplateProps::default().entity("pawn", pawn);
+let (root, mut bindings) = template.instantiate(&mut ui, screen, &WidgetFactory::standard(), &props)?;
+
+// Each frame, before update_ui.
+bindings.extract(&world, &mut ui, &mut cx);
+
+// A command from a row says which item it was.
+if let Some(row) = bindings.row(&ui, command.node) {
+    buy(row.key);               // RowKey::Int(id)
+}
+```
+
+- **Parts.** A use gives props with `props` (constants) or `bind` (live values). Its children go in the
+  part's `children` slot, or in another with `fill: Some("name")`. What is written inside a slot shows
+  when nothing fills it.
+- **Lists.** `each` repeats its node for each element. Give a `key` that is each element's own (an id):
+  a row then keeps its widgets, focus and animations when the list is sorted or filtered. Without one,
+  rows go by position. `Item(name: "it", path: "name")` reads the element and `Index(name: "it")` its
+  place from 0. Lists nest.
+- **Conditions.** `when` builds the node while its test holds: `Yes` (the default), `No`, `Is(…)`,
+  `Not(…)`, `Above(…)`, `Below(…)`. Missing, `false`, 0, an empty text, an empty list and `None` are
+  `No`. On a node with `each` it filters the rows.
+- `each` and `when` cannot sit on the root of a template or a part; put a `Panel` around them.
+- A whole number shown as text needs `kind: Some(Text)`.
+- Put a long list on a component, not a resource: a component is read only when it was written, a
+  resource on every `extract`.
+- Every row has the same `id`, so find a row with `bindings.row`, not by `#id`.
+- `ExtractStats::cut` above 0 means rows were left out: over the list's `max`, or over 16,384 widgets
+  in one template.
+
+**In code.** `KeyedRows` does the same for rows you build yourself:
+
+```rust
+let mut rows = KeyedRows::new(list);   // .after(heading) to start below another child
+
+// When the players change.
+rows.sync(&mut ui, players.iter().map(|p| p.id), |ui, id| {
+    ui.insert(list, Button::new(TextSource::Raw(name_of(*id))))
+})?;
+let clicked = rows.key(&ui, command.node);
+```
+
+`sync` builds a row only for a new key; update what is in a row that stays with `set_prop` or a
+signal.
+
 ## Translate my game's text
 
 Player-facing text comes from string tables by id (`TextSource::key("shop.title")`, or
@@ -283,6 +437,8 @@ What to tell players:
 
 ## Not built yet
 
+- Lists that build only the rows on screen (UI-45): every row up to `max` (1,024 unless you set it)
+  is built, so page or filter a longer list.
 - A paper theme: style sheets are the game's (a theme is a style sheet, not an engine change).
 - Right-to-left text and layout, script-aware line breaking and per-locale font chains (UI-32,
   UI-33); dates, times and

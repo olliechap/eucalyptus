@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::rig::{
-    at, hit, lit_test_quads, neighbourhood_edge, ray, settings, test_quads, test_quads_callable,
-    view, Scene, SIZE, WAIT,
+    at, hit, lit_test_quads, neighbourhood_edge, pixel_test_quads, ray, settings, test_quads,
+    test_quads_callable, view, Scene, SIZE, WAIT,
 };
 use euc_materials::particle::twin;
 use euc_materials::{
@@ -23,9 +23,10 @@ use euc_materials::{
 use euc_math::{Vec3, WorldPos};
 use euc_renderer::forward_light::twin::fog_apply;
 use euc_renderer::{
-    BuildContext, ForwardFog, ForwardFogReads, ForwardLightReads, InsertionPoint, MaterialId,
-    PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead,
-    UseKind, View, ViewKind, FORWARD_FOG, FORWARD_FOG_VOLUME, GBUFFER_DEPTH, SCENE_HDR,
+    BuildContext, ForwardDirectional, ForwardFog, ForwardFogReads, ForwardLight, ForwardLightReads,
+    InsertionPoint, MaterialId, PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph,
+    ResourceUse, TextureRead, UseKind, View, ViewKind, FORWARD_FOG, FORWARD_FOG_VOLUME,
+    GBUFFER_DEPTH, SCENE_HDR,
 };
 use euc_rhi::{
     AccessScope, BindGroup, BindGroupDesc, BindGroupLayout, BindingResource, Buffer, BufferDesc,
@@ -82,6 +83,8 @@ struct Shared {
     /// A fog of this constant in-scatter (rgb) and transmittance (a) in front of everything
     /// beyond a centimetre, published as the environment would (ENV-19).
     fog: Option<[f32; 4]>,
+    /// The way to a white directional light of 1, the only light there is, when set.
+    to_light: Option<Vec3>,
 }
 
 /// The test fog's volume: 4³ texels, all one value.
@@ -181,6 +184,15 @@ impl RenderFeature for TestParticles {
             return Ok(());
         };
         let shared = self.shared.lock().unwrap();
+        if let Some(to_light) = shared.to_light {
+            ctx.scene.set_forward_light(ForwardLight {
+                directional: vec![ForwardDirectional {
+                    direction: to_light * -1.0,
+                    color: [1.0; 3],
+                }],
+                ..ForwardLight::default()
+            });
+        }
         if let Some(value) = shared.fog {
             // Every depth past the far distance: the whole of the constant, no fade.
             let grid = ForwardFog {
@@ -220,7 +232,7 @@ impl RenderFeature for TestParticles {
             shared
                 .particles
                 .iter()
-                .map(|p| rt.particle_draw(p.material, stage))
+                .map(|p| rt.particle_draw(p.material, stage, true))
                 .collect()
         };
         shared.draws = draws.clone();
@@ -632,7 +644,7 @@ fn particle_fallback_draws_while_compiling() {
         .runtime
         .lock()
         .unwrap()
-        .particle_draw(id, stage)
+        .particle_draw(id, stage, true)
         .expect("a draw");
     assert!(draw.fallback, "the fallback while compiling");
     rig.shared.lock().unwrap().particles = vec![one_particle(id)];
@@ -651,7 +663,7 @@ fn particle_fallback_draws_while_compiling() {
         .runtime
         .lock()
         .unwrap()
-        .particle_draw(id, stage)
+        .particle_draw(id, stage, true)
         .unwrap();
     assert!(!draw.fallback);
 
@@ -667,7 +679,7 @@ fn particle_fallback_draws_while_compiling() {
         .runtime
         .lock()
         .unwrap()
-        .particle_draw(id, stage)
+        .particle_draw(id, stage, true)
         .unwrap();
     assert!(!draw.fallback);
 }
@@ -691,7 +703,7 @@ fn lit_fallback_draws_while_compiling() {
             .runtime
             .lock()
             .unwrap()
-            .particle_draw(id, stage)
+            .particle_draw(id, stage, true)
             .expect("a draw")
     };
     let draw = draw_of(&rig, lit_id);
@@ -735,7 +747,7 @@ fn lit_fallback_draws_while_compiling() {
             .runtime
             .lock()
             .unwrap()
-            .particle_draw(id, stage)
+            .particle_draw(id, stage, true)
             .unwrap();
         assert_eq!(draw.inputs, ParticleInputs::Depth, "{name}");
     }
@@ -1006,8 +1018,8 @@ fn particle_stages_are_checked() {
     assert_eq!(rt.counters().particle_stages, 1);
     // Not a particle instance, or not a stage.
     let wall = rt.material_id("wall").unwrap();
-    assert_eq!(rt.particle_draw(wall, stage), None);
-    assert_eq!(rt.particle_draw(id, ParticleStageId(99)), None);
+    assert_eq!(rt.particle_draw(wall, stage, true), None);
+    assert_eq!(rt.particle_draw(id, ParticleStageId(99), true), None);
     rt.wait_idle(WAIT);
     drop(rt);
     rig.render();
@@ -1206,7 +1218,7 @@ fn a_failed_stage_gives_back_its_pipelines_natively_and_on_a_page() {
         "the refused stage keeps nothing"
     );
     assert_eq!(
-        rt.particle_draw(id, stage),
+        rt.particle_draw(id, stage, true),
         None,
         "nothing draws with a refused stage"
     );
@@ -1215,4 +1227,172 @@ fn a_failed_stage_gives_back_its_pipelines_natively_and_on_a_page() {
         0,
         "a refused stage is not checked again"
     );
+}
+
+/// `base = VertexColor.rgb` and the `tilt` parameter as the normal, lit at each pixel (VFX-17).
+fn tilted_material(name: &str) -> Material {
+    let mut g = MaterialGraph::new(MaterialDomain::Particle);
+    g.parameters = vec![ParameterDecl::vec3("tilt", [0.0, 0.0, 1.0])];
+    let colour = g.add(NodeOp::VertexColor);
+    g.connect_output(colour, "rgb", "base_color");
+    let tilt = g.add(NodeOp::Parameter {
+        name: "tilt".into(),
+    });
+    g.connect_output(tilt, "out", "normal");
+    let mut material = Material::new(name, g);
+    material.particle.lighting = ParticleLighting::LitPerPixel;
+    material
+}
+
+/// VFX-17: per pixel takes the material, the stage and the caller, and changing the caller's
+/// mind compiles nothing.
+#[test]
+fn a_draw_is_per_pixel_when_the_material_the_stage_and_the_caller_say_so() {
+    let Some(mut rig) = rig(settings()) else {
+        return;
+    };
+    let plain = rig.add_stage_of(lit_test_quads());
+    let pixel = rig.add_stage_of(pixel_test_quads());
+    {
+        let mut rt = rig.s.runtime.lock().unwrap();
+        rt.add_material(tilted_material("p.px")).unwrap();
+    }
+    rig.material(
+        "p.lit",
+        options(ParticleLighting::Lit, ParticleBlend::Alpha),
+    );
+    let px = rig.instance(MaterialInstance::new("px", "p.px"));
+    let lit = rig.instance(MaterialInstance::new("lit", "p.lit"));
+    // The fallback is lit per vertex.
+    let draw = |rig: &Rig, id, stage, allow| {
+        let mut rt = rig.s.runtime.lock().unwrap();
+        rt.particle_draw(id, stage, allow).expect("a draw")
+    };
+    let early = draw(&rig, px, pixel, true);
+    assert!(early.fallback && !early.per_pixel, "{early:?}");
+    rig.settle();
+    let counters = |rig: &Rig| {
+        let c = rig.s.runtime.lock().unwrap().counters();
+        (c.pso_compiles, c.pso_misses, c.pso_live)
+    };
+    let before = counters(&rig);
+    for (id, stage, allow, want) in [
+        (px, pixel, true, true),
+        (px, pixel, false, false),
+        (px, plain, true, false),
+        (lit, pixel, true, false),
+    ] {
+        let d = draw(&rig, id, stage, allow);
+        assert!(!d.fallback, "{d:?}");
+        assert_eq!(d.per_pixel, want, "{d:?}");
+        assert_eq!(d.inputs, ParticleInputs::ForwardLit, "{d:?}");
+    }
+    let (on, off) = (draw(&rig, px, pixel, true), draw(&rig, px, pixel, false));
+    assert_ne!(on.pipeline, off.pipeline);
+    assert_eq!(on.bind_group, off.bind_group);
+    assert_eq!(counters(&rig), before, "it compiled a pipeline");
+}
+
+/// VFX-17: an error in a stage's pixel part names the part and its line.
+#[test]
+fn an_error_in_a_pixel_part_names_it() {
+    let Some(mut rig) = rig(settings()) else {
+        return;
+    };
+    let mut stage = pixel_test_quads();
+    let part = stage.pixel.as_mut().unwrap();
+    part.wgsl = format!("\nfn oops() -> f32 {{ return nothing; }}\n{}", part.wgsl);
+    // Only a per-pixel material's module has the part, so the stage itself is good.
+    rig.add_stage_of(stage);
+    rig.material(
+        "p.lit",
+        options(ParticleLighting::Lit, ParticleBlend::Alpha),
+    );
+    rig.instance(MaterialInstance::new("lit", "p.lit"));
+    {
+        let mut rt = rig.s.runtime.lock().unwrap();
+        rt.add_material(tilted_material("p.px")).unwrap();
+    }
+    rig.instance(MaterialInstance::new("px", "p.px"));
+    rig.settle();
+    let rt = rig.s.runtime.lock().unwrap();
+    assert_eq!(rt.status("lit"), Some(InstanceStatus::Ready));
+    let Some(InstanceStatus::Failed(diagnostics)) = rt.status("px") else {
+        panic!("{:?}", rt.status("px"));
+    };
+    let d = &diagnostics[0];
+    assert_eq!(
+        d.include.as_deref(),
+        Some("particle_stage.test_quads_turned_pixel"),
+        "{d:?}"
+    );
+    assert_eq!(d.line, Some(2), "{d:?}");
+}
+
+/// VFX-17's handedness: +X leans to increasing `u` and +Y to decreasing `v`, whichever way the
+/// quad is turned and with `u` flipped.
+#[test]
+fn a_tilted_normal_follows_the_quads_u_and_v() {
+    let Some(mut rig) = rig(settings()) else {
+        return;
+    };
+    rig.add_stage_of(pixel_test_quads());
+    {
+        let mut rt = rig.s.runtime.lock().unwrap();
+        rt.add_material(tilted_material("p.px")).unwrap();
+    }
+    let id = rig.instance(MaterialInstance::new("px", "p.px"));
+    // On a pixel's centre ray, so the pixel sees the quad's middle.
+    let (x, y) = (SIZE / 2, SIZE / 2);
+    let (eye, ray_dir) = ray(&rig.view, WorldPos::ORIGIN, x, y);
+    let color = [0.9, 0.5, 0.2, 1.0];
+    let axis = |v: Vec3| rig.view.rotation.rotate(v);
+    let (right, up, back) = (
+        axis(Vec3::new(1.0, 0.0, 0.0)),
+        axis(Vec3::new(0.0, 1.0, 0.0)),
+        axis(Vec3::new(0.0, 0.0, 1.0)),
+    );
+    for roll in [0.0f32, 1.0] {
+        for flip in [0.0f32, 1.0] {
+            rig.shared.lock().unwrap().particles = vec![Particle {
+                centre: eye + ray_dir * 1.5,
+                color,
+                lighting: [roll, flip, 0.0],
+                ..one_particle(id)
+            }];
+            // Where the quad's u increases and its v decreases.
+            let quarter = roll == 1.0;
+            let u = if quarter { up } else { right } * (1.0 - 2.0 * flip);
+            let v = if quarter { right * -1.0 } else { up };
+            for (tilt, toward) in [([0.6, 0.0, 0.8], u), ([0.0, 0.6, 0.8], v)] {
+                rig.s
+                    .runtime
+                    .lock()
+                    .unwrap()
+                    .set_parameter("px", "tilt", ParameterValue::Vec3(tilt))
+                    .unwrap();
+                let n = toward * 0.6 + back * 0.8;
+                let mut seen = Vec::new();
+                for side in [1.0, -1.0] {
+                    let l = toward * (0.6 * side) + back * 0.8;
+                    rig.shared.lock().unwrap().to_light = Some(l);
+                    let got = rig.settle().hdr[(y * SIZE + x) as usize];
+                    let draw = rig.shared.lock().unwrap().draws[0].unwrap();
+                    assert!(draw.per_pixel, "{draw:?}");
+                    for c in 0..3 {
+                        let want = color[c] * n.dot(l).max(0.0) / std::f32::consts::PI;
+                        assert!(
+                            (got[c] - want).abs() <= 2e-3 + 1e-2 * want,
+                            "roll {roll} flip {flip} tilt {tilt:?} side {side}: {got:?}, \
+                             channel {c} want {want}"
+                        );
+                    }
+                    seen.push(got[0]);
+                }
+                println!("roll {roll} flip {flip} tilt {tilt:?}: {seen:?}");
+                assert!(seen[0] > 3.0 * seen[1], "{seen:?}");
+            }
+        }
+    }
+    assert_eq!(rig.s.r.device().take_validation_errors(), Vec::new());
 }

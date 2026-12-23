@@ -218,6 +218,9 @@ pub struct Setup {
     /// With `anim`: prediction systems a test adds on each side just before networked
     /// animation's, after every other system of the list it joins (ANIM-23's probes).
     pub before_anim_predict: Option<fn(&mut Prediction, NetSide)>,
+    /// Prediction systems a test adds on each side before gameplay's own, as a game's flow
+    /// does (GAME-68).
+    pub before_predict: Option<fn(&mut Prediction, NetSide)>,
 }
 
 /// Adds plugins to an app that already has transport, replication and netcode.
@@ -247,12 +250,20 @@ impl Setup {
             anim_server_only: false,
             anim_predict: None,
             before_anim_predict: None,
+            before_predict: None,
         }
     }
 }
 
-pub fn prediction(side: NetSide, records: &Records) -> Prediction {
+pub fn prediction(
+    side: NetSide,
+    records: &Records,
+    before: Option<fn(&mut Prediction, NetSide)>,
+) -> Prediction {
     let mut p = Prediction::new();
+    if let Some(before) = before {
+        before(&mut p, side);
+    }
     plugin(side).register(&mut p);
     p.interpolate_only::<TestNpc>();
     let weapon_record = Arc::clone(&records.weapons);
@@ -908,7 +919,7 @@ impl ServerPart {
         let netcode = NetcodeServerPlugin::new(
             &replication,
             anim_prediction(
-                prediction(NetSide::Server, &server_records),
+                prediction(NetSide::Server, &server_records, setup.before_predict),
                 setup.anim,
                 NetSide::Server,
                 &setup,
@@ -1141,7 +1152,7 @@ impl ClientPart {
         let netcode = NetcodeClientPlugin::new(
             &replication,
             anim_prediction(
-                prediction(NetSide::Client, &records),
+                prediction(NetSide::Client, &records, setup.before_predict),
                 setup.anim && !setup.anim_server_only,
                 NetSide::Client,
                 &setup,

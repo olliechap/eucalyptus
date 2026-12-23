@@ -285,6 +285,20 @@
             spec: "World-space UI",
         ),
         (
+            // UI-41's ruling: the same default as nameplates; 0 turns the numbers off.
+            key: "ui.numbers.max",
+            name: "Floating numbers",
+            help: "Most numbers popping out of the world at once, such as damage. 0 shows none.",
+            section: "World-space UI",
+            kind: Int(min: 0, max: 256),
+            default: 64,
+            scope: Game,
+            cost: [Cpu, Gpu],
+            phase: 5,
+            live: true,
+            spec: "World-space UI",
+        ),
+        (
             // The spec gives 24 px and no range; 8 to 64 px is the chosen range.
             key: "ui.msdf.min_px",
             name: "Sharp text threshold",

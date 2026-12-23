@@ -41,8 +41,8 @@ Nothing else changes in the game: it reads the same actions, and `Hold { secs }`
 | More time for taps, double taps and buffered presses | Nothing: `input.access.timing_leniency` (1 to 3) stretches `Tap`, `DoubleTap` and the input buffer's default window; a stretched tap never reaches a `Hold` on the same key |
 | Whether an action is being held for the player | `map.assisted(PLAYER, action)`; frames sent to a server carry `InputFrameFlags::ACCESSIBILITY_TOGGLE` |
 
-Slowing the game down is not an input setting: a single-player game that offers it changes its
-own simulation rate.
+Slowing the game down is not an input setting: a single-player game that offers it sets its own
+speed ([Slow motion and hit stop](time.md)).
 
 ## Stick swap and one-handed play
 
@@ -84,10 +84,39 @@ nothing.
 | The pointer in window pixels | `client.input.map().cursor(PLAYER)` |
 | A canvas pixel as a world point | Add the camera's `origin_px` and divide by pixels per metre (top-down); `IsoProjection::screen_to_plane` (isometric) |
 | Relative mouse look | `Client::capture_cursor(true)`, `Control::MouseDelta` |
+| Showing "click to play" in a browser | `Client::mouse_look()`, below |
+
+### Mouse look in a browser
+
+A browser captures the mouse only as the player clicks or presses a key, lets it go on Esc, and may
+refuse it altogether when the game sits inside another site's page. `Client::mouse_look()` says where
+that stands, each frame:
+
+| It says | Do |
+|---|---|
+| `MouseLook::Off` | Nothing: the game has not asked, such as in a menu |
+| `MouseLook::Captured` | Nothing |
+| `MouseLook::NeedsClick` | Show "click to play", and pause if the game is a solo one. The click itself captures the mouse |
+| `MouseLook::Free` | Hide "click to play" and play on: the mouse stays visible and turns the view near the screen's edges. A small "the mouse can't be captured here" hint helps |
+
+A free mouse turns the view through the same `Control::MouseDelta` and late latch, so the game's look
+code, recordings and replays do not change. The player sets its speed with
+`input.mouse.edge_look_speed` (0 turns it off). Every click still asks for the capture again. A page
+that embeds the game lets it have the mouse with `allow="pointer-lock"` on its iframe, or
+`sandbox="allow-pointer-lock"` where the frame is sandboxed.
 
 Click-to-walk is `cursor_canvas` on a `Pressed` mouse action, then a path plan
 ([Movement](movement.md)). A click that lands on a menu belongs to the menu: while a menu screen
 is open, sample with `menu_open = true` and the game's actions stay quiet ([UI](ui.md)).
+
+## Rumble
+
+A game keeps a `HapticCue` for each thing that rumbles and plays it with
+`client.input.runtime.haptics.play_cue(PLAYER, cue, now_ns())`; `LowWarning` cues one as a value runs
+low. The player's pads get it. A player on a phone's touch screen feels the same cue through the
+phone's vibration, with nothing more to do (INPUT-23): the browsers on Android built on Chromium
+have it, Safari and Firefox do not. A phone's motor is only on or off, so a weaker rumble is on for
+less of the time; judge short, strong cues on a real phone. `input.haptics.vibration` scales both.
 
 ## Touch
 

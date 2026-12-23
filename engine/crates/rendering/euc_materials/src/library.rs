@@ -362,6 +362,7 @@ impl MaterialLibrary {
                     includes: self.includes.clone(),
                     limits: Some(self.settings.cost_limits()),
                     shading_models: self.shading_models.clone(),
+                    particle_lighting: material.particle.lighting,
                     ..CompileOptions::default()
                 };
                 match graph.compile(&options) {
@@ -503,7 +504,7 @@ pub(crate) fn permutation_count(graph: &MaterialGraph) -> u32 {
 
 /// Whether a manifest label (`materials.<material>[.two_sided].<pass>.<path>[.mirrored]`,
 /// `materials.<material>.decal`, `materials.<material>.post`, `materials.<material>.ui.<format>`,
-/// `materials.<material>.particle.<stage>`, `materials.<material>.terrain.<stage>` or
+/// `materials.<material>.particle.<stage>[_pixel]`, `materials.<material>.terrain.<stage>` or
 /// `materials.<material>.foliage[_shadow].<stage>`) names one of
 /// `material`'s pipelines.
 fn is_pipeline_of(label: &str, material: &str) -> bool {
@@ -577,6 +578,13 @@ mod tests {
             ),
             Err(MaterialError::ParameterType { .. })
         ));
+    }
+
+    #[test]
+    fn a_per_pixel_label_is_its_materials() {
+        let label = "materials.test.fire.particle.vfx_sprite_pixel";
+        assert!(is_pipeline_of(label, "test.fire"));
+        assert!(!is_pipeline_of(label, "test"));
     }
 
     #[test]

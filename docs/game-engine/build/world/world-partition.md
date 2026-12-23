@@ -29,12 +29,12 @@ manifest. `HlodCooker` (WPART-19, done) cooks the same proxies through the deriv
 cache, one step per proxy, so an edit rebuilds only the proxies above it. From level 2 up an object
 with an impostor asset is placed in the descriptor, not merged (WPART-20, done); geometry's
 baker (GEOM-05, done) makes that asset, and nothing in this cook calls it yet. With
-`world.hlod_atlas_px` above 0 (it ships 0) the cook merges a proxy's materials before
-simplifying and bakes it a CPU material atlas (albedo, normal, orm, emissive; `MHLD` v3, the
-`hlod_atlas` payload in `MHAT`), which the runtime reads with the proxy (WPART-16, review);
-nothing draws it yet (WPART-42). The HLOD runtime (WPART-09, done) keeps the proxies near the
-sources resident, shows one for each region whose content is not live, and holds a released cell
-until its proxy is on screen; a render feature to draw them is not built. `WorldPartition` reads
+`HlodSettings::atlas_px` above 0 (`world.hlod_atlas_px` ships 0, and no cook reads it until
+WPART-45) the cook merges a proxy's materials before simplifying and bakes it a CPU material
+atlas (albedo, normal, orm, emissive; `MHLD` v3, the `hlod_atlas` payload in `MHAT`), which the
+runtime reads with the proxy (WPART-16, review) and `euc_world_render` draws it with (WPART-42,
+review). The HLOD runtime (WPART-09, done) keeps the proxies near the sources resident, shows one
+for each region whose content is not live, and holds a released cell until its proxy is on screen; `euc_world_render` draws them (WPART-27, done). `WorldPartition` reads
 its settings, moves the origin, counts cells, pop-ins, holes and deadlines, keeps a timeline, and
 runs from the kernel's tick through `WorldPartitionPlugin` (WPART-14, done). A region can
 be pinned, and the `world_*` agent surface in `euc_world_cook` gives a headless session a
@@ -45,7 +45,8 @@ which wants a profile before the P4 world. Memory's cell arenas (MEM-06, review)
 cell's data in one is WPART-22. Nav tiles stream as the `nav` payload kind from `euc_nav_world`
 (NAV-07, done). Interiors and portals (WPART-15, review) are in the manifest (version 2), searched per source
 through a `PortalGraph` with door state, and streamed and activated as a diff on their active
-host; their gate, `interior_hop` (WPART-39, review), walks 88 doors of a generated street. The
+host; their gate, `interior_hop` (WPART-39, review), walks 88 doors of a generated street. A world file can list
+interiors and portals, and `WorldStatics` draws the meshes inside (WPART-41, review). The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.
@@ -3251,12 +3252,14 @@ bytes.
 
 Still open:
 - Its gate, `interior_hop` over a generated city with 88 doors, is WPART-39 (review).
-- Person check: the MWMF v2 interior and portal tables (module "Human review required";
-  delegated to review by the ruling).
+- Person check: (Delegated, Decision Maker, 2026-12-23: met,
+  reviews/p5/rendering-batch-signoffs.md 4.) The MWMF v2 interior and portal tables
+  (module "Human review required").
 - Carried to VER-20: the `euc.world.activate` span through the full `interior_hop` on the
   reference machine (WPART-39).
 - Not built here, filed: portal frusta and HLOD inside (WPART-40); interiors from the world file,
-  drawn by `WorldStatics`, and the `world_portals` and `world_set_portal` tools (WPART-41).
+  drawn by `WorldStatics`, and the `world_portals` and `world_set_portal` tools (WPART-41,
+  review).
   `SpatialQuery` does not carry `interior_at`, `portals` or `portal_openness` until the partition
   implements it (D7); audio's AUD-07 reads `PortalGraph`.
 
@@ -3429,8 +3432,9 @@ leaves to keep a debug run short.
 
 Still open:
 - Person check (delegated to review): MHLD v3 and MHAT v1.
-- Nothing draws an atlas yet (WPART-42), so `world.hlod_atlas_px` ships 0; the night mask is
-  WPART-43.
+- Nothing drew an atlas at this WP, so `world.hlod_atlas_px` shipped 0. Atlases are drawn (WPART-42,
+  review); the setting stays 0 until WPART-45. The night mask is WPART-43.
+- Charts under a texel bake nothing and no error says so (WPART-45).
 - Cook time on the reference machine and resident bytes on real content: VER-20 and VER-23
   (D7).
 
@@ -3782,7 +3786,7 @@ both draw; at opacity 0.5 a proxy and its impostors cover 324 of 655 pixels.
 
 Still open:
 - Shadows from proxy meshes. A proxy's impostors cast shadows through geometry since GEOM-22. (WPART-31, review: both cast in lighting's maps.)
-- Textured proxies: the cook's baked material atlas (v2), and the night emissive mask.
+- Textured proxies: the cook's baked material atlas (v2), and the night emissive mask. (WPART-42, review: atlases are drawn; the mask is WPART-43.)
 - Proxies as GPU scene instances, culled on the GPU, once the scene has a per-instance dither fade.
 - The 20-camera goldens on the P4 game's own dense city, which belong to the game.
 - Person check (delegated, Decision Maker, 2026-11-29): carried to VER-23, reviews/done-sweep/batch31-ruling.md P1. WPART-09 (carried): look at proxies fading in a viewport now that this feature draws them.
@@ -4526,28 +4530,160 @@ what it sees, and exterior cells beyond the portal frustum drop to HLOD while a 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WPART-15, WPART-35 | todo |
+| P5 | M | WPART-15, WPART-35 | review |
 
-**Scope.** Filed by `reviews/wpart15-ruling.md`. `interiors` and `portals` in `eucalyptus-cook
-world`'s file, per-interior `static_meshes`, `WorldStatics` supporting interiors, and
-`world_portals`/`world_set_portal` tools.
+**Goal.** A world file can describe rooms and the doors into them; the cook writes them; a client
+streams and draws their meshes; an agent can list and move the doors.
 
-**Spec.** "Interiors and portals"; `reviews/wpart15-ruling.md`.
+**Read first.** Module spec: "Interiors and portals", Agent surface, Human review required.
+`reviews/wpart15-ruling.md` D1 to D6. `reviews/p5/wpart41-ruling.md`.
+`euc_world_cook/src/{world_command,statics,manifest,agent_surface}.rs`,
+`euc_world/src/activate/interiors.rs`, `euc_world_render/src/statics.rs`.
+
+**Change.** Cook: `world_command.rs`, `statics.rs`. Draw: `euc_world_render/src/statics.rs`. Tools:
+`agent_surface.rs`, the regenerated `euc_engine_mcp_client/catalogue.json`, `verify/surface_contract.ron`.
+Docs: module spec (Implementation status, Agent surface), `docs/agents.md`'s tool table, `progress.md`,
+and wherever the world file format is described.
+
+**API.**
+
+```rust
+// euc_world_cook
+pub struct InteriorStaticMesh { pub interior: InteriorId, pub mesh: StaticMeshObject }
+/// Host cells come from `GridDesc::assign`. `StaticMeshObject::cell` must be that host.
+pub fn build_interior_static_meshes(
+    grid: &GridDesc, world: AssetId, interiors: &[InteriorDesc], objects: &[InteriorStaticMesh],
+) -> Result<InteriorStaticBuild, StaticMeshError>;
+impl InteriorStaticBuild { pub fn add_to_manifest(&self, builder: &mut ManifestBuilder); }
+pub fn interior_static_meshes_asset_id(world: AssetId, interior: InteriorId) -> AssetId;
+
+// euc_world_render
+impl WorldStatics {
+    pub fn interior_static_cell(&self, interior: InteriorId) -> Option<StaticCellId>;
+    pub fn interior_instances(&self, interior: InteriorId) -> Vec<InstanceId>;
+}
+```
+
+Match the signatures beside them where these differ in detail (argument types, error variants).
+
+Tools: `world_portals { interior?, limit? }` returns, for each portal in id order, `id`, `from`, `to`,
+`kind`, `door`, `centre`, `openness`, `sealed`, `host` and `interior_state`, with the total when cut.
+`world_set_portal { portal, openness?, sealed? }` needs one of the two, refuses an openness outside
+0 to 1 and an openness for an `Opening`, answers `not_found` for an unknown portal, and returns the
+portal's row.
+
+**Steps.**
+1. Parse and refuse (D1 to D3), with tests on small files.
+2. Build the payloads and add interiors and portals to the manifest (D4, D5, D9).
+3. Interior sets in `WorldStatics` (D6).
+4. The end-to-end test: cook, stream, draw.
+5. Tools and `rooms` (D10); regenerate the catalogue; review the surface contract's diff by hand.
+6. Docs, then the gate.
+
+**Tests.** Bounds come from the format, not from a run.
+- Cook: two cooks of one file are byte-identical; reordering `interiors`, `portals` and `objects`
+  changes no byte; a file with no interiors gives the manifest it gave before (compare with one built
+  through `ManifestBuilder` directly); one case for each refusal in D3, and one `finish` refusal passed on.
+- HLOD: the same exterior with and without rooms has equal proxies, keys and record.
+- Placement: each streamed instance is within `CellFrame::max_error_m` of its bit depth, plus 1e-9 m,
+  of the file's `f64` position. The test asks the frame for the bound and types no number.
+- Life: no interior instance exists before the interior is `Active`; closing the door and leaving takes
+  exactly the interior's instances; the host's `InstanceId`s are the same before and after; a host that
+  leaves takes both; a layer switched on the host does not touch the interior's set.
+- Drawing (lavapipe): a room's meshes as an interior, and the same meshes as base content of the same
+  host, give bit-identical HDR frames. Control: with the interior not active the frame differs.
+- A payload with another cell's header fails the interior and leaves its host `Active`.
+- End to end: a cooked file with two rooms and an interior-to-interior portal streams from disk bytes;
+  opening the door makes the far room `Active`; `interior_pop_ins_now` ends at 0.
+- Tools: list, filter and limit; set and read back; each refusal; `rooms: 0` leaves `world_setup`'s
+  reply unchanged; `rooms: 4` then `world_run_until` settles.
+
+**Settings.** None. The radii are WPART-15's `world.interior_*`.
+
+**Goldens.** None added or re-blessed. If an existing golden moves, this WP has a bug.
+
+**Done when.** `cargo test -p euc_world_cook -p euc_world_render -p euc_world`, the `euc_engine_mcp`
+and surface contract tests, and `xtask ci` pass; status `review`.
+
+**Review.**
+- Provisional on: WPART-15 (`review`). Its open Person check on the version 2 manifest's interior and
+  portal tables applies here too, and this WP is not `done` before it.
+- Person check: the world source file's new `interiors`, `portals` and `interior` fields, and `cell`
+  becoming optional (module spec, "Human review required": source file format changes).
+- Real-GPU run: carried to VER-23.
+
+**Built.** The ruling is `reviews/p5/wpart41-ruling.md`.
+- *World file* (`world_command.rs`). `interiors`, `portals` and each object's `interior`, as D1 gives
+  them; `cell` is optional and still written without `Some`. What the file alone shows is refused
+  before anything is cooked: a guid listed twice, `cell` and `interior` both or neither, an
+  `impostor` inside, an unknown interior. A pivot outside its interior and a `layer` inside are
+  refused by `build_interior_static_meshes`, by the object's guid. `ManifestBuilder::finish`'s
+  refusals are passed on, without `--out` too when the world has interiors or portals, and now
+  before the cook record or any file is written.
+- *Payloads* (`statics.rs`). `InteriorStaticMesh`, `build_interior_static_meshes`,
+  `InteriorStaticBuild`, `InteriorStaticPayload` and `interior_static_meshes_asset_id`.
+  `StaticMeshError` gains `UnknownInterior`, `PivotOutsideInterior`, `NotTheHost` and
+  `LayerInInterior`. An interior's objects skip the HLOD sources and their materials. With
+  interiors the report has the line D9 gives. `euc_world_cook` now depends on `euc_ecs` without the
+  `tools` feature, for a portal's `EntityGuid`; it already did through `euc_world`.
+- *Drawing* (`euc_world_render/src/statics.rs`). Cells' and interiors' sets are two maps of one
+  type, so staging, spawning and removal are one code; `StaticMeshesKind` implements the four
+  interior hooks, and `interior_static_cell` and `interior_instances` read an interior's set.
+- *Tools*. `world_portals` and `world_set_portal`; `world_setup`'s `rooms`, one in the middle of each of
+  the cells nearest the origin, at most one a cell; `world_run_until` waits for
+  `interior_pop_ins_now` to be 0. That counts interiors a source sees through open portals or
+  stands in, so a run does not wait for a room behind a closed door. `door` is the guid as text,
+  since a JSON number cannot hold 64 bits.
+- Provisional on: WPART-15 (`review`: the version 2 manifest's interior and portal tables,
+  `PortalGraph` and the interior hooks, which this writes and implements).
+
+Tests: `euc_world_cook` `statics` unit test
+`an_interiors_meshes_are_one_payload_in_its_hosts_frame`; `tests/world_command.rs`
+`a_world_files_interiors_and_portals_are_cooked`,
+`a_world_with_rooms_cooks_to_the_same_bytes_in_any_order`, `a_world_without_rooms_keeps_its_manifest`
+(against a `ManifestBuilder` handed the proxies and static meshes directly),
+`rooms_leave_the_hlod_as_it_is` and `a_bad_room_fails_the_command_with_its_name` (each D3 refusal and
+`finish`'s "has no portal"); `tests/agent_surface.rs` `portals_are_listed_opened_and_sealed`,
+`an_opening_takes_no_openness` and `a_generated_worlds_rooms_stream_and_settle`.
+`euc_world_render` `tests/interiors.rs` (lavapipe):
+`a_rooms_meshes_come_and_go_with_it_and_leave_its_host_alone` (life and placement, 100 km from the
+world origin), `a_room_draws_what_the_same_meshes_outside_draw` (HDR frames bit for bit, sunlit; the
+control differs), `a_room_with_another_cells_payload_fails_and_its_host_does_not` and
+`a_world_files_rooms_stream_from_disk_and_the_inner_door_shows_the_far_one` (the command's files,
+read back from disk).
+
+Ran for this WP (debug, lavapipe): the tests of `euc_world_cook` (with `tools` too), `euc_world_render`
+and `euc_world`; `euc_engine_mcp`'s `world`, `io` and `contract` tests, `euc_engine_mcp_client`'s, and
+`euc_verify`'s `surface_contract` and `doc_freshness`; clippy on the changed crates; and the plan,
+settings, dependency, code pin, budget and server checks. No golden moved. The full `xtask ci` has not
+run on it.
+
+Still open:
+- Person check: (Delegated, Decision Maker, 2026-12-23: met,
+  reviews/p5/rendering-batch-signoffs.md 4.) The MWMF v2 interior and portal tables,
+  WPART-15's, which apply here too.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met,
+  reviews/p5/rendering-batch-signoffs.md 4.) The world source file's `interiors`, `portals` and `interior`, and `cell` becoming
+  optional (module spec, "Human review required").
+- Carried to VER-23: the real-GPU run.
+- WPART-46: baked lighting inside interiors. Its payload kind still refuses interiors.
+
 ### WPART-42 Textured HLOD proxies
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WPART-16, WPART-31 | todo |
+| P5 | M | WPART-16, WPART-31 | review |
 
 **Goal.** Filed by `reviews/wpart16-ruling.md` D1. `euc_world_render` draws atlas proxies
-textured; atlases become the default.
+textured; WPART-45 makes atlases the default.
 
 **Change.** `proxies.rs`: `ProxyMesh` gains `uv0`; `sync` reads `atlas_bytes`,
 `HlodAtlas::parse`, `CookedTexture::decode`, checks side and formats; one that fails is counted
 and drawn untextured. `feature.rs`: `upload_cooked_texture`, a bind group a proxy, trilinear
 clamp; WGSL multiplies the record's constants by the samples, normal from the atlas; a proxy
 without one binds 1×1 white; shadows unchanged. `HlodDrawCounters::{atlases, atlas_failures}`,
-`HlodFeatureCounters::atlas_bytes`; `world.hlod_atlas_px` default 512.
+`HlodFeatureCounters::atlas_bytes`; `world.hlod_atlas_px` stays 0
+(`reviews/p5/wpart42-ruling.md` D1).
 
 **Tests.** CPU decode and counters; lavapipe `a_textured_proxy_writes_its_atlas_into_the_gbuffer`
 (FLIP mean ≤ 0.01 against the atlas sampled on the CPU), WPART-27's IoU test with atlases (1.000,
@@ -4555,8 +4691,74 @@ mean ≤ 2/255), the eight goldens re-blessed.
 
 **Done when.** `cargo test -p euc_world_render`; `xtask ci`.
 
-**Still open:** Person check: the goldens (qa-lead, delegable); carried to VER-23: the real-GPU
-run and resident bytes on real content.
+**Built.** `proxies.rs`: `ProxyMesh::uv0` (empty when the cooked mesh has no UV for every
+vertex). `sync` decodes a new proxy's atlas beside its mesh: `atlas_bytes`, `HlodAtlas::parse`,
+then each texture with `CookedTexture::decode`, which must be the descriptor's side, square, with
+every mip, and BC7 sRGB (albedo, emissive) or BC7 linear (normal, orm). `HlodDrawCounters::atlases`
+counts the good ones; one that fails is counted in `atlas_failures` and its proxy keeps its mesh,
+drawn with the default material (an atlas descriptor names none). `feature.rs`: the vertex gains
+the UV (32 bytes); the textures go up through `upload_cooked_texture`, with one bind group a proxy
+in group 3 and one trilinear, clamped sampler; a 1×1 white texture stands for the emissive an atlas
+lacks and, in one shared group, for every texture of a proxy without an atlas. The WGSL multiplies
+the record's constants by the samples: for an atlas proxy they are ones and the emissive scale, and
+a flag in the record takes the normal from the atlas. An atlas that fails to upload is counted in
+`upload_failures` and drawn untextured. The shadow pipelines keep their three groups and depths.
+`HlodFeatureCounters::atlas_bytes` (`hlod.atlas_bytes`) is what the atlases on the GPU take now;
+`destroy` frees them.
+- Provisional on: WPART-16 (review: `MHLD` v3, `MHAT` v1 and `HlodRuntime::atlas_bytes`, which this
+  reads).
+- **Only the first three levels are drawn** (`HLOD_ATLAS_LEVELS`, 512 to 128 texels), D3 of
+  the ruling. The cook pads charts by 4 texels, so from the fourth level neighbouring charts
+  filter into one another, normals included. The WP's bound of 2/255 against the scene instances
+  shows it: 1.02, 1.01 and 1.02 with one, two and three levels, 2.75 with four, 4.11 with five and
+  5.49 with every level. The cost is a proxy minified past its third level, which can alias; the
+  goldens are 128 × 96 and show no trouble, a moving camera has not been looked at.
+- Decoded textures stay in the proxy table with the mesh while the proxy is in it, so a feature
+  made again can upload them: about 1 MB a drawn proxy at 512 on the CPU, beside the runtime's
+  bytes and the GPU's.
+
+Tests (`tests/hlod.rs`, lavapipe): `a_textured_proxy_writes_its_atlas_into_the_gbuffer` rasterises
+the proxy on the CPU and samples its 512 atlas (checkered walls, glowing part-metal roofs, and a
+normal texture of tilted tiles put in for the baked one, since a flat face's is the mesh's own): FLIP
+mean 0.0016 over the albedo with 1,820 pixels covered, normals 0.10° off, roughness, metallic and
+emission within 0.0002 on average; it also checks `atlas_bytes` and that it returns to 0. It fails with the
+albedo, the normal or the metallic left out of the WGSL.
+`an_atlas_proxy_is_lit_like_the_meshes_it_stands_for` is WPART-27's test with a 512 atlas: IoU 1.000
+over 597 pixels, mean 1.02/255 (WPART-27's own, unchanged, 0.23). `an_atlas_is_decoded_once_with_its_proxys_mesh`,
+`an_atlas_that_cannot_be_used_is_counted_and_its_proxy_keeps_its_mesh` (undecodable, wrong side,
+wrong format, missing mips) and `a_proxy_whose_atlas_cannot_be_used_is_drawn_untextured`.
+
+The eight goldens are re-blessed with every proxy drawn from its atlas. They are baked at 256, not
+512, to keep a debug run near two minutes (it was seconds; at 512 it took over seven). The
+outlines, sun side and colours are the same in all eight by eye; what changed is scattered pixels on
+houses, mostly by a few codes: at most 10 pixels an image move by more than 16/255 (47 the most), and
+the largest patch is 32 pixels (`hlod_edge_outward`). FLIP against the old image, and the
+pixels that moved by more than 2/255 of 12,288; the last column is the committed 256 image against
+one drawn at 512:
+
+| Golden | Mean | p99 | Max | Pixels | 256 against 512, mean |
+|---|---|---|---|---|---|
+| `hlod_edge_outward` | 0.0065 | 0.0723 | 0.1082 | 140 | 0.0020 |
+| `hlod_far_overview` | 0.0046 | 0.0281 | 0.0860 | 63 | 0.0022 |
+| `hlod_high_over` | 0.0066 | 0.0407 | 0.1814 | 129 | 0.0033 |
+| `hlod_outside_south` | 0.0045 | 0.0622 | 0.1006 | 116 | 0.0018 |
+| `hlod_roof_diagonal` | 0.0028 | 0.0400 | 0.0862 | 46 | 0.0011 |
+| `hlod_street_east` | 0.0010 | 0.0178 | 0.1932 | 5 | 0.0004 |
+| `hlod_street_north` | 0.0013 | 0.0386 | 0.0719 | 5 | 0.0004 |
+| `hlod_street_south_west` | 0.0024 | 0.0523 | 0.2020 | 84 | 0.0013 |
+
+Every mean is inside the goldens' own 0.01 bound, so the old images passed too: the city's materials
+are constant, and it is the G-buffer test that shows an atlas is drawn, not the goldens.
+
+The tests of `euc_world_render` and `euc_world_cook`, clippy on both and the plan, settings,
+dependency, code pin and budget checks ran for this WP. The full `xtask ci` has not run on it.
+
+Still open:
+- Goldens looked at, delegated: `reviews/p5/wpart42-ruling.md` D4. Approved by Ollie, 2026-12-23.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23.) A moving camera over
+  distant atlas proxies, for shimmer.
+- Carried to VER-23: the real-GPU run and resident bytes on real content.
+- WPART-45: the fallback for charts that do not fit, the atlases that bake empty, and the default.
 
 ### WPART-43 HLOD night emissive masks
 
@@ -4574,7 +4776,7 @@ reach the skyline unloaded.
 **Change.** `HlodSource::night: bool` (never merged; lights the mask); world file
 `hlod_night_layer: Option<u32>` (a `TimeOfDay` layer; its objects become night sources);
 `orm.a` the mask; `HlodDesc` v4 `night_radiance: [f32; 3]` (Σ emission / Σ mask; zero without
-night sources); parents carry children's masks; step version 4. `HlodProxies::set_night(on:
+night sources); parents carry children's masks; the next step version. `HlodProxies::set_night(on:
 bool)` once a tick, ramped over `HlodConfig::fade_ticks`, interpolated in `set_alpha`; WGSL adds
 `orm.a × night_radiance × level`.
 
@@ -4615,6 +4817,64 @@ pop-in. IO due ticks and the order of work do not change. Tests: `interior_hop` 
 99.5%, and a slow disk misses.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) ("Interiors and portals"); WPART-39.
+
+### WPART-45 HLOD atlases on by default
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | WPART-42 | todo |
+
+**Goal.** Filed by `reviews/p5/wpart42-ruling.md`. `eucalyptus-cook world hlod` bakes a 512 atlas for
+every proxy with a mesh, and no world the settings allow fails or bakes an empty atlas for its charts.
+
+**Change.** `euc_world_cook`:
+- `hlod_atlas.rs`, `bake`: for each side from `px`, doubling to 4,096, and each padding of 4, 2, 1, call
+  `layout_charts`; take the first that fits. Only `ChartError::DoNotFit` goes on; past the last it is
+  `HlodError::Atlas`, naming the cell and `world.hlod_max_triangles`. Dilate by the padding taken.
+- `bake`: a triangle with area that claimed no texel bakes the texel its UV centroid is in, at its
+  centroid, unless one is claimed there.
+- `bake`: cook full mips, then keep the first `1 + log2(padding)`. `MHAT` v1 and `MHLD` v3 are unchanged.
+- `Sampler::Atlas` keeps its child's level count, and `shade` samples no coarser level than the last.
+- `BakedAtlas` returns `px` and `padding`; `desc.atlas_px` is that side. `HlodProxyStats` gains
+  `atlas_padding: u32` (0 without one), packed (`PACK_HEADER` 48). `HLOD_STEP_VERSION` goes up by one.
+- `hlod.rs`: `pub const HLOD_ATLAS_PX_DEFAULT: u16 = 512`; `HlodSettings::from_values(&Values)` and
+  `load(project)` (`CONFIG_PATH` `config/world-partition.ron`), as `ImpostorCookSettings` has them. They
+  read all five cook keys; a value outside its range keeps the default; an unset atlas key is 512; a side
+  that is no power of two is passed on, so the cook refuses it. `Default` keeps `atlas_px` 0, for callers
+  with no materials, and its doc says so. The binary calls `load(&project)`.
+- `WorldHlodReport::lines` adds one line when any atlas has padding under 4 or a side above the asked one.
+
+`euc_world_render/src/proxies.rs`: a texture may have 1 to all of its levels; the first
+`HLOD_ATLAS_LEVELS` at most are drawn. In `unusable_atlases` "a texture with one level" becomes one with
+a level more than its side has.
+
+**Settings and docs.** The five cook keys gain `live: true`; `world.hlod_atlas_px` defaults to 512 and its
+help adds that a crowded proxy gets thinner padding, then a larger side. Specs, `progress.md` row 11.
+
+**Tests.** `euc_world_cook/tests/hlod_atlas.rs`, n × n boxes of five sizes and four colours in one level 1
+cell: `crowded_charts_take_thinner_padding_then_a_larger_side` (side 256: n 11 gives padding 4, n 12
+gives 2, n 22 gives 1; n 36 gives side 512, padding 2; levels 3, 2, 1, 2) and `every_chart_is_baked`
+(the same four: mean albedo error ≤ 2/255 over the triangles by area, ≤ 1% of area off by more than 20/255,
+normals ≤ 2° on average; n 11 fails before the change). `a_parent_samples_no_level_its_child_does_not_have`.
+`tests/world_command.rs`: `the_command_bakes_atlases_at_the_projects_setting` (no file: 512; 64 in the
+file: 64; 0: none; 300: refused) and `the_cook_defaults_are_the_settings_files` (`from_values` of nothing
+against the settings file, read with `ModuleSettings::from_ron(include_str!(..))`).
+`euc_world_render`: the IoU test again at padding 1 (IoU ≥ 0.9995, mean ≤ 2/255). WPART-16's
+`atlas_px_zero_builds_todays_proxies` and every golden unchanged.
+
+**Done when.** `cargo test -p euc_world_cook -p euc_world_render`; `xtask check-settings`; `xtask ci`.
+**Still open:** cook time on the reference machine: VER-20 (0.7 to 1.2 s a 512 atlas in release here).
+
+### WPART-46 Baked lighting inside interiors
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | WPART-41, LGT-37 | todo |
+
+**Scope.** Outline, filed by `reviews/p5/wpart41-ruling.md`; expand before starting. The baked-lighting
+payload kind supports interiors, and its receivers are found by interior as well as by cell and layer.
+
+**Spec.** "Interiors and portals"; `reviews/p5/wpart41-ruling.md`.
 
 ## Module rules for implementers
 
