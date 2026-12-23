@@ -5315,7 +5315,8 @@ hides something the camera follows.
 default G-buffer and translucent stages, both id rasters, `euc_materials`' raster stages and
 `euc_char_render`'s character stages. The test is per pixel, so a wall opens only where it is in the way
 and nothing is sorted, ray cast or drawn twice. Shadow views fade nothing. Switches:
-`Characters::set_fade_flags`, `SkinnedCharacter::fade_flags`, `FoliageTypeDraw::fade_flags`,
+`Characters::set_fade_flags`, `SkinnedCharacter::fade_flags`, `Crowds::set_fade_flags`,
+`CrowdCharacter::fade_flags`, `FoliageTypeDraw::fade_flags`,
 `euc_client`'s `SceneOptions::fade_flags` and `Camera::with_fade`. Not in scope: impostors and HLOD
 proxies (never close), ground cover, voxel chunks, terrain, and features' own particles.
 
@@ -5324,7 +5325,9 @@ proxies (never close), ground cover, voxel chunks, terrain, and features' own pa
 `the_dots_hold_still_without_jitter_and_move_with_it`, `a_translucent_pane_fades_too`; the unit tests of
 `view_fade`; `a_view_fade_takes_the_same_pixels_from_culled_records_and_the_raster` (`euc_geometry`);
 `graph_drawn_surfaces_fade_in_every_domain` (`euc_materials`);
-`a_character_fades_by_the_view_only_with_its_flags` (`euc_char_render`).
+`a_character_fades_by_the_view_only_with_its_flags`,
+`a_crowd_member_fades_by_the_view_only_with_its_flags` and
+`an_ecs_crowd_members_fade_flags_follow_its_component` (`euc_char_render`).
 
 **Settings.** None: the distances are the game's, a view at a time.
 
@@ -5339,11 +5342,6 @@ shader hash that moved has its reason beside it.
 frame for temporal anti-aliasing to blend: a game without it, as on a phone, gets steady dots and no
 shimmer. The hole keeps its size on screen wherever the wall stands, since the distance from a target is
 measured where the pixel's ray passes it.
-
-**Still open:**
-
-- Crowd bodies (CHAR-07) are scene instances drawn with `fs_character`, so the flags already act on
-  them; `Crowds` gets its own switch when that work is on main.
 
 ### REND-60 Shapes from code, joined
 

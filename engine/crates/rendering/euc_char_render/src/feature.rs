@@ -103,8 +103,8 @@ const TRANSLUCENT_SOURCE: &str = "char.translucent";
 
 /// Words per draw in the visible list.
 const DRAW_WORDS: usize = 9;
-/// The instance flags [`Characters::set_fade_flags`] sets.
-const FADES: u32 = FLAG_NEAR_FADE | FLAG_SIGHT_FADE;
+/// The instance flags [`Characters::set_fade_flags`] and [`Crowds::set_fade_flags`] set.
+pub(crate) const FADES: u32 = FLAG_NEAR_FADE | FLAG_SIGHT_FADE;
 /// Bit of a draw's model word that turns on the profile debug view's colours.
 const PROFILE_DEBUG_BIT: u32 = 1 << 16;
 
@@ -1717,6 +1717,9 @@ impl CharacterFeature {
                     if was.crowd.material != c.material {
                         let _ = scene.set_material(instance, c.material);
                     }
+                    if was.crowd.fade_flags != c.fade_flags {
+                        let _ = crowds.set_fade_flags(scene, id, c.fade_flags);
+                    }
                     let _ = crowds.set_frame(id, clip, x.frame.phase);
                     // A snap (a teleport, a respawn) is no motion on the frame that draws it.
                     if was.snaps != x.snaps {
@@ -1742,6 +1745,7 @@ impl CharacterFeature {
             let Ok(id) = crowds.spawn(scene, desc) else {
                 continue;
             };
+            let _ = crowds.set_fade_flags(scene, id, c.fade_flags);
             let _ = crowds.set_frame(id, clip, x.frame.phase);
             self.ecs_crowds.insert(x.entity, EcsCrowd { id, last: *x });
         }

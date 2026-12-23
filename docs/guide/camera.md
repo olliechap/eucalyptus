@@ -74,6 +74,7 @@ Nothing fades until it opts in, with `FLAG_NEAR_FADE`, `FLAG_SIGHT_FADE` or both
 | What | How |
 |---|---|
 | A character | `SkinnedCharacter::fade_flags`, or `Characters::set_fade_flags` |
+| A crowd body | `CrowdCharacter::fade_flags`, or `Crowds::set_fade_flags` |
 | A scene file's props | `SceneOptions::fade_flags` |
 | Trees and bushes | `FoliageTypeDraw::fade_flags` |
 | Anything else in the GPU scene | the flags in `InstanceDesc::flags`, or `GpuScene::set_flags` |

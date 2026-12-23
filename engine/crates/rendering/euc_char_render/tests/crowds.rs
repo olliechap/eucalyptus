@@ -974,3 +974,51 @@ fn debug_views_tint_crowd_members() {
     assert_eq!(tint(&rig, rig.crowds.instance(right).unwrap()), own);
     assert_eq!(tint(&rig, rig.characters.instance(character).unwrap()), own);
 }
+
+#[test]
+fn a_crowd_member_fades_by_the_view_only_with_its_flags() {
+    use euc_renderer::{ViewFade, FLAG_HIDDEN, FLAG_NEAR_FADE, FLAG_SIGHT_FADE};
+    let Some(mut rig) = rig() else {
+        return;
+    };
+    let bar = add_bar(&mut rig);
+    let desc = CrowdDesc::new(bar.crowd, rig.material, at(0.0, 0.0, 0.0));
+    let id = rig.crowds.spawn(rig.r.scene_mut(), desc).unwrap();
+    let instance = rig.crowds.instance(id).unwrap();
+    rig.r.set_debug_view(DebugView::Albedo);
+    let drawn = |rig: &mut Rig, fade: ViewFade| {
+        let image = rig
+            .r
+            .render_and_capture(&[camera().with_fade(fade)], ViewId(0))
+            .unwrap()
+            .to_rgba8()
+            .unwrap();
+        image.chunks(4).filter(|p| p[0] > 0).count()
+    };
+    let gone = ViewFade::near(8.0, 9.0);
+    let solid = drawn(&mut rig, ViewFade::default());
+    assert!(solid > 100, "{solid} pixels");
+    assert_eq!(drawn(&mut rig, gone), solid, "no flag, no fade");
+    // Only the fades are set: the member stays hidden from the scene's own passes.
+    rig.crowds
+        .set_fade_flags(rig.r.scene_mut(), id, FLAG_NEAR_FADE | 1 << 20)
+        .unwrap();
+    let flags = |rig: &Rig| rig.r.scene().flags(instance).unwrap();
+    assert_eq!(flags(&rig), FLAG_HIDDEN | FLAG_NEAR_FADE);
+    // Its front face is 3.8 m away: half way through this ramp, then past its end.
+    let half = drawn(&mut rig, ViewFade::near(2.8, 4.8));
+    let share = half as f32 / solid as f32;
+    assert!((0.35..0.65).contains(&share), "{half} of {solid} pixels");
+    assert_eq!(drawn(&mut rig, gone), 0);
+    rig.crowds
+        .set_fade_flags(rig.r.scene_mut(), id, FLAG_SIGHT_FADE)
+        .unwrap();
+    assert_eq!(flags(&rig), FLAG_HIDDEN | FLAG_SIGHT_FADE);
+    assert_eq!(drawn(&mut rig, gone), solid);
+    rig.crowds.despawn(rig.r.scene_mut(), id);
+    assert!(matches!(
+        rig.crowds.set_fade_flags(rig.r.scene_mut(), id, 0),
+        Err(CharacterError::UnknownCrowd(_))
+    ));
+    assert_eq!(rig.device.take_validation_errors(), Vec::new());
+}
