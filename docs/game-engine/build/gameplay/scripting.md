@@ -2966,7 +2966,8 @@ workspace lock. Gate: that guest runs in the host, in debug and release.
 **Scope.** Filed by SCRIPT-07's ruling. An `on-event` export, event emission, a `log` function with a
 rate limit, a host-seeded random stream per module, text and list parameters with size caps, and
 `deterministic: false` modules under `script.wasm.epoch_ms`, by running fuel in slices and checking an
-injected clock between them. Gate: the security suite extended to each.
+injected clock between them. A fuel cost per bound function, before any mod from a stranger runs.
+Gate: the security suite extended to each.
 
 **Spec.** Ruling `reviews/script07-ruling.md`, "Follow-ups" and point 9.
 
@@ -2992,7 +2993,7 @@ budgets.
 
 **Scope.** Filed by SCRIPT-07's ruling. `euc_script` does not compile for wasm32 today, because
 `plugin.rs` needs `DynLib`: gate the plugin loader out there. Then run the determinism golden in
-`xtask wasm-test` and on ARM64; add `bench_host_call`, `bench_instantiate` and `bench_wasm_vs_native`;
+`xtask wasm-test` and on ARM64; add `bench_host_call` (timing each bound function), `bench_instantiate` and `bench_wasm_vs_native`;
 run the 50-module soak; run the security suite in release in the gate, then decide `auto-dispatch`.
 Person check: an ARM64 run, if no ARM64 runner exists.
 
@@ -3018,3 +3019,5 @@ gives the same hash.
 4. RustSec does not carry `wasmi`'s fixes, so cargo-deny will not warn. Read its changelog at each
    release. A release that fixes memory safety, validation or translation gets its own bump PR, with
    the security and determinism suites rerun. A changed golden is a reviewed change.
+5. A function bound for guests does small, bounded work, never work that grows with the world or with
+   an argument: every host call costs the same fuel, so a costly one would escape the limit.

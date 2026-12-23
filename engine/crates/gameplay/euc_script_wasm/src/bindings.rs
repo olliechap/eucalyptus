@@ -319,6 +319,9 @@ impl<C: Any> WasmBindings<C> {
     /// One a guest cannot call is left out and listed in [`WasmBindings::refused`]. A function
     /// already added, from this registry or another, is an error and adds nothing, since a
     /// second lender for it would be ambiguous.
+    ///
+    /// A function bound for guests does small, bounded work, never work that grows with the world or
+    /// with an argument: every call costs the same fuel, so a costly one would escape the limit.
     pub fn add_registry(
         &mut self,
         registry: &TypeRegistry,

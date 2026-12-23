@@ -41,7 +41,11 @@ const FEATURES: WasmFeatures = WasmFeatures::WASM1
 
 /// The interpreter as every module runs on it. Each choice is fixed, because changing one
 /// changes fuel totals and trap points.
-pub(crate) fn engine() -> Engine {
+///
+/// Each loaded version gets an engine of its own: `wasmi` keeps every module it compiled until the
+/// engine drops, so one engine for the host would keep each refused, replaced and unloaded module.
+/// The version's module, linker and stores hold it.
+fn engine() -> Engine {
     let mut config = Config::default();
     config
         .consume_fuel(true)
@@ -76,7 +80,6 @@ pub(crate) struct Guest<C> {
 
 /// Checks `bytes`, links them, and makes the first instance. Runs no guest code.
 pub(crate) fn load<C: Any>(
-    engine: &Engine,
     settings: &WasmSettings,
     bytes: &[u8],
     manifest: &ModManifest,
@@ -106,13 +109,14 @@ pub(crate) fn load<C: Any>(
     let memory_cap = u64::from(memory_mb) << 20;
     catch_unwind(AssertUnwindSafe(|| {
         check_bytes(bytes)?;
-        let module = Module::new(engine, bytes).map_err(invalid)?;
+        let engine = engine();
+        let module = Module::new(&engine, bytes).map_err(invalid)?;
         let groups = manifest
             .capabilities
             .intersection(&grant.0)
             .copied()
             .collect();
-        let (linker, gives_text) = link(engine, &module, manifest, api, &groups, bindings)?;
+        let (linker, gives_text) = link(&engine, &module, manifest, api, &groups, bindings)?;
         check_exports(&module, gives_text, memory_cap)?;
         let program = Program {
             name: manifest.name.clone(),

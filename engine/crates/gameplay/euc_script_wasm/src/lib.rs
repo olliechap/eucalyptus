@@ -54,6 +54,8 @@ pub const MAX_RECURSION: usize = 1_000;
 /// The most bytes a guest's calls may keep on the value stack.
 pub const MAX_VALUE_STACK_BYTES: usize = 1 << 20;
 /// Fuel a host call costs, taken before the function runs.
+/// A function bound for guests does small, bounded work, never work that grows with the world or
+/// with an argument: every call costs the same fuel, so a costly one would escape the limit.
 pub const HOST_CALL_FUEL: u64 = 500;
 /// The longest error text a guest is given, in bytes.
 pub const MAX_ERROR_TEXT_BYTES: usize = 1024;

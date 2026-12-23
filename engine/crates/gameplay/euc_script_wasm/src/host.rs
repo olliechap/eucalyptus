@@ -7,7 +7,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use euc_kernel::Stopwatch;
 use euc_script::wit::CapabilityGroup;
 use euc_script::{ApiVersion, FaultPolicy, ModuleStatus, ScriptModuleId, TickEnv};
-use wasmi::{Engine, Store};
+use wasmi::Store;
 
 use crate::abi::canonical_f64;
 use crate::bindings::GuestState;
@@ -84,7 +84,6 @@ struct WasmModule<C> {
 /// Runs WASM modules on the fixed tick, in load order, on the calling thread. `C` is the
 /// caller's context, which the bindings' lenders take the functions' arguments from.
 pub struct WasmHost<C> {
-    engine: Engine,
     settings: WasmSettings,
     /// Always present between calls; see [`enter`].
     spare: Option<C>,
@@ -97,7 +96,6 @@ impl<C: Any> WasmHost<C> {
     /// store and `spare` stands in its place, so any `C` will do: no function ever sees it.
     pub fn new(settings: WasmSettings, spare: C) -> Self {
         Self {
-            engine: load::engine(),
             settings,
             spare: Some(spare),
             modules: Vec::new(),
@@ -256,14 +254,7 @@ impl<C: Any> WasmHost<C> {
         grant: &CapabilityGrant,
         bindings: &WasmBindings<C>,
     ) -> Result<Version<C>, WasmError> {
-        let (program, guest) = load::load(
-            &self.engine,
-            &self.settings,
-            bytes,
-            manifest,
-            grant,
-            bindings,
-        )?;
+        let (program, guest) = load::load(&self.settings, bytes, manifest, grant, bindings)?;
         Ok(Version {
             program,
             guest: Some(guest),
