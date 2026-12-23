@@ -5,13 +5,13 @@
 use std::collections::BTreeMap;
 
 use euc_math::Vec2;
-use euc_platform::{KeyCode, PadAxis, PadButton, RawInputEvent, RawInputKind, Side};
+use euc_platform::{KeyCode, PadButton, RawInputEvent, RawInputKind};
 use serde::{Deserialize, Serialize};
 
 use crate::access::{AccessibilityProfile, ActionAssist};
 use crate::action::{ActionId, ActionValueKind};
 use crate::context::{Binding, InputContext};
-use crate::control::{Control, ControlKey, DeviceFamily, CAPTURE_AXIS};
+use crate::control::{axis_side, Control, ControlKey, DeviceFamily, CAPTURE_AXIS};
 use crate::map::{ActionMap, PlayerSlot};
 use crate::InputError;
 
@@ -161,13 +161,6 @@ impl BindingProfile {
     /// True with no binding changes and no hold assists.
     pub fn is_empty(&self) -> bool {
         self.keyboard.is_empty() && self.gamepad.is_empty() && self.accessibility.is_empty()
-    }
-}
-
-fn axis_side(axis: PadAxis) -> Side {
-    match axis {
-        PadAxis::LeftX | PadAxis::LeftY | PadAxis::LeftTrigger => Side::Left,
-        _ => Side::Right,
     }
 }
 
@@ -361,7 +354,7 @@ impl ActionMap {
     }
 
     /// The controls bound to an action for a player, in the highest context that binds it.
-    /// UI glyphs read this.
+    /// UI glyphs read this, then [`ActionMap::reached_by`] for the control to show.
     pub fn bindings_for(&self, player: PlayerSlot, action: ActionId) -> Vec<Control> {
         self.resolved_contexts(player)
             .into_iter()
@@ -703,8 +696,14 @@ impl ActionMap {
             }
             _ => None,
         };
-        let Some(control) = candidate else {
+        let Some(physical) = candidate else {
             return false;
+        };
+        // The binding takes the control the player's remap reads this one as, so the control
+        // just used is the one that drives the action (INPUT-21).
+        let control = match self.players.get(&player).and_then(|p| p.controls.remap()) {
+            Some(remap) => remap.unshifted(&physical),
+            None => physical.clone(),
         };
         // A digital control cannot drive a 2D action on its own.
         if kind == ActionValueKind::Axis2D && control.is_digital() {
@@ -714,7 +713,7 @@ impl ActionMap {
         if pending.family.is_some_and(|f| f != control.family()) && !is_cancel {
             return false;
         }
-        self.suppress(player, &control);
+        self.suppress(player, &physical);
         if is_cancel {
             let second = pending
                 .cancel

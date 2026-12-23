@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use euc_kernel::{App, EnginePlugin, FramePhase};
-use euc_platform::{now_ns, DeviceEvent, RawInput, RawInputEvent};
+use euc_math::Vec2;
+use euc_platform::{now_ns, DeviceEvent, DeviceId, PadAxis, RawInput, RawInputEvent, RawInputKind};
 use euc_reflect::settings::SettingValue;
 use euc_reflect::CVarRegistry;
 
@@ -165,12 +166,20 @@ impl InputRuntime {
             }
         }
         for (player, events) in by_player {
+            self.map.process(player, &events, now_ns);
             if let Some(look) = self.look.as_mut().filter(|look| look.player == player) {
                 look.observe(&events, now_ns);
-                let (yaw, pitch) = self.gyro.observe(&events, now_ns, self.aim.is_some());
+                let aiming = self.aim.is_some();
+                let (yaw, pitch) = match self.map.look_stick(player) {
+                    // The flick stick follows the right stick as bindings read it (INPUT-21).
+                    Some(stick) if self.gyro.settings.flick_stick => {
+                        self.gyro
+                            .observe(&with_look_stick(&events, stick), now_ns, aiming)
+                    }
+                    _ => self.gyro.observe(&events, now_ns, aiming),
+                };
                 look.add_turn(yaw, pitch);
             }
-            self.map.process(player, &events, now_ns);
             if let Some(frames) = self.frames.as_mut() {
                 frames.observe(&self.map, player, now_ns);
             }
@@ -248,6 +257,25 @@ impl InputRuntime {
     pub fn now_ns(&self) -> u64 {
         self.now_ns
     }
+}
+
+/// `events` with `stick`, the right stick as bindings read it, in place of the pads' own axes.
+fn with_look_stick(events: &[RawInputEvent], stick: &[(u64, Vec2)]) -> Vec<RawInputEvent> {
+    let mut out: Vec<RawInputEvent> = events
+        .iter()
+        .filter(|e| !matches!(e.kind, RawInputKind::PadAxis { .. }))
+        .copied()
+        .collect();
+    for &(t_ns, value) in stick {
+        for (axis, value) in [(PadAxis::RightX, value.x), (PadAxis::RightY, value.y)] {
+            out.push(RawInputEvent {
+                device: DeviceId::FIRST_PAD,
+                t_ns,
+                kind: RawInputKind::PadAxis { axis, value },
+            });
+        }
+    }
+    out
 }
 
 /// Which clock the plugin samples at.

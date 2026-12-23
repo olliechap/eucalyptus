@@ -15,6 +15,7 @@
 use euc_reflect::settings::SettingValue;
 use serde::{Deserialize, Serialize};
 
+use crate::remap::{Hand, ONE_HANDED_KEY, STICK_SWAP_KEY};
 use crate::trigger::Edges;
 
 /// `input.access.hold_assist` (live): how holdable actions are held by default: `off`,
@@ -82,6 +83,10 @@ pub struct AccessTuning {
     pub repeat_press_secs: f32,
     /// The multiplier on tap, double-tap and buffer windows, 1 to 3.
     pub timing_leniency: f32,
+    /// Whether the sticks trade places (INPUT-21).
+    pub stick_swap: bool,
+    /// The hand that plays alone, for a one-handed layout (INPUT-21).
+    pub one_handed: Option<Hand>,
 }
 
 impl Default for AccessTuning {
@@ -91,12 +96,14 @@ impl Default for AccessTuning {
             hold_assist: HoldAssist::Off,
             repeat_press_secs: REPEAT_PRESS_SECS_DEFAULT,
             timing_leniency: 1.0,
+            stick_swap: false,
+            one_handed: None,
         }
     }
 }
 
 impl AccessTuning {
-    /// Reads the three rows by key. Missing or out-of-range values keep the default.
+    /// Reads the rows by key. Missing or out-of-range values keep the default.
     pub fn from_settings(get: impl Fn(&str) -> Option<SettingValue>) -> Self {
         let mut t = Self::default();
         let num = |key: &str, min: f64, max: f64| {
@@ -118,6 +125,14 @@ impl AccessTuning {
         if let Some(v) = num(TIMING_LENIENCY_KEY, 1.0, f64::from(TIMING_LENIENCY_MAX)) {
             t.timing_leniency = v;
         }
+        if let Some(v) = get(STICK_SWAP_KEY).and_then(|v| v.as_bool()) {
+            t.stick_swap = v;
+        }
+        t.one_handed = match get(ONE_HANDED_KEY).as_ref().and_then(|v| v.as_str()) {
+            Some("left") => Some(Hand::Left),
+            Some("right") => Some(Hand::Right),
+            _ => None,
+        };
         t
     }
 

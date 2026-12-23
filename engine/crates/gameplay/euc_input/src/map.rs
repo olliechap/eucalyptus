@@ -10,11 +10,13 @@ use crate::action::{
     ActionId, ActionPhase, ActionState, ActionValue, ActionValueKind, InputAction,
 };
 use crate::context::{Binding, ConsumePolicy, ContextStack, InputContext};
-use crate::control::{stick_axes, ControlKey, PlayerControls};
+use crate::control::{stick_axes, Control, ControlKey, PlayerControls};
 use crate::modifier::InputTuning;
 use crate::rebind::{Overrides, PendingRebind, RebindOptions, RebindStatus, RebindTicket};
+use crate::remap::{ControlRemap, Hand, ReachedBy, Routes};
 use crate::touch::{TouchButtonId, TouchControls, TouchLayout, TouchSetup, TouchView};
 use crate::trigger::{Edges, Trigger, TriggerState};
+use crate::InputError;
 
 /// A local player index. Network identity belongs to gameplay and netcode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -55,6 +57,25 @@ struct LiveBinding {
     fresh: bool,
 }
 
+/// Where a player's remap comes from (INPUT-21), compared each sample to see it change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RemapSource {
+    #[default]
+    None,
+    /// The `input.access.stick_swap` and `input.access.one_handed` rows.
+    Rows(bool, Option<Hand>),
+    /// [`ActionMap::set_control_remap`], by the number of the call.
+    Game(u64),
+}
+
+/// A remap a game or player set, checked.
+#[derive(Clone, Debug)]
+struct PlayerRemap {
+    call: u64,
+    remap: ControlRemap,
+    routes: Routes,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct PlayerRuntime {
     pub controls: PlayerControls,
@@ -71,6 +92,8 @@ pub(crate) struct PlayerRuntime {
     release_assists: bool,
     /// Samples evaluated.
     sample: u64,
+    /// Which remap `controls` has (INPUT-21).
+    remap: RemapSource,
     // Buffers reused by every sample, so the passes allocate nothing once warm.
     live: Vec<LiveBinding>,
     latch_events: Vec<LatchEvent>,
@@ -106,6 +129,10 @@ pub struct ActionMap {
     touch: TouchSetup,
     /// Each player's own hold assist per action, over their tuning's default (INPUT-11).
     pub(crate) hold_assists: BTreeMap<PlayerSlot, BTreeMap<ActionId, HoldAssist>>,
+    /// Each player's own control remap, over the `input.access.*` rows (INPUT-21).
+    remaps: BTreeMap<PlayerSlot, PlayerRemap>,
+    /// Calls of [`ActionMap::set_control_remap`].
+    remap_calls: u64,
 }
 
 impl ActionMap {
@@ -126,6 +153,8 @@ impl ActionMap {
             rebind_options: RebindOptions::default(),
             touch: TouchSetup::default(),
             hold_assists: BTreeMap::new(),
+            remaps: BTreeMap::new(),
+            remap_calls: 0,
         }
     }
 
@@ -228,7 +257,7 @@ impl ActionMap {
         self.state(player, action).value.as_vec2()
     }
 
-    /// The raw position of a stick, before any dead zone. The dead-zone visualizer reads it.
+    /// The raw position of a physical stick, before any remap or dead zone. The dead-zone visualizer reads it.
     pub fn raw_stick(&self, player: PlayerSlot, side: Side) -> Vec2 {
         let (x, y) = stick_axes(side);
         self.players
@@ -237,7 +266,7 @@ impl ActionMap {
             .unwrap_or(Vec2::ZERO)
     }
 
-    /// The raw value of one pad axis.
+    /// The raw value of one physical pad axis, before any remap.
     pub fn raw_axis(&self, player: PlayerSlot, axis: PadAxis) -> f32 {
         self.players
             .get(&player)
@@ -400,6 +429,97 @@ impl ActionMap {
         self.players.entry(player).or_default().release_assists = true;
     }
 
+    /// Sets a player's control remap (INPUT-21) from the next sample on, over the one their
+    /// `input.access.stick_swap` and `input.access.one_handed` rows ask for; `None` goes back
+    /// to the rows, and an empty remap leaves every control alone whatever they say. A button
+    /// already down keeps what it reads as until it is let go. Fails, and changes nothing, for
+    /// a remap [`ControlRemap::validate`] refuses.
+    pub fn set_control_remap(
+        &mut self,
+        player: PlayerSlot,
+        remap: Option<ControlRemap>,
+    ) -> Result<(), InputError> {
+        match remap {
+            Some(remap) => {
+                let routes = Routes::new(&remap)?;
+                self.remap_calls += 1;
+                self.remaps.insert(
+                    player,
+                    PlayerRemap {
+                        call: self.remap_calls,
+                        remap,
+                        routes,
+                    },
+                );
+            }
+            None => {
+                self.remaps.remove(&player);
+            }
+        }
+        Ok(())
+    }
+
+    /// The remap in force for a player: their own, else the one their settings ask for.
+    pub fn control_remap(&self, player: PlayerSlot) -> Option<ControlRemap> {
+        match self.remaps.get(&player) {
+            Some(own) => Some(own.remap.clone()),
+            None => {
+                let access = &self.tuning(player).access;
+                ControlRemap::from_rows(access.stick_swap, access.one_handed)
+            }
+        }
+    }
+
+    /// The physical control a player uses to reach a bound one under their remap, which is
+    /// what a prompt shows ([`crate::InputGlyphs`] does): the bound control itself without a
+    /// remap.
+    pub fn reached_by(&self, player: PlayerSlot, bound: &Control) -> ReachedBy {
+        match self.remaps.get(&player) {
+            Some(own) => own.routes.reached_by(bound),
+            None => {
+                let routes = self
+                    .control_remap(player)
+                    .and_then(|remap| Routes::new(&remap).ok());
+                match routes {
+                    Some(routes) => routes.reached_by(bound),
+                    None => ReachedBy::itself(bound.clone()),
+                }
+            }
+        }
+    }
+
+    /// Hands the player's controls their remap when it changed since the last sample.
+    fn apply_remap(&mut self, player: PlayerSlot, t_ns: u64) {
+        let access = &self.tuning(player).access;
+        let source = match self.remaps.get(&player) {
+            Some(own) => RemapSource::Game(own.call),
+            None if access.stick_swap || access.one_handed.is_some() => {
+                RemapSource::Rows(access.stick_swap, access.one_handed)
+            }
+            None => RemapSource::None,
+        };
+        if self.players.get(&player).map(|p| p.remap) == Some(source) {
+            return;
+        }
+        let routes = match self.remaps.get(&player) {
+            Some(own) => Some(own.routes.clone()),
+            None => self
+                .control_remap(player)
+                .and_then(|remap| Routes::new(&remap).ok()),
+        };
+        let runtime = self.players.entry(player).or_default();
+        runtime.remap = source;
+        runtime.controls.set_remap(routes, t_ns);
+    }
+
+    /// Where bindings read a player's right stick after each event of the latest sample, when
+    /// a remap makes that differ from the device's own events: what the flick stick turns by.
+    pub(crate) fn look_stick(&self, player: PlayerSlot) -> Option<&[(u64, Vec2)]> {
+        self.players
+            .get(&player)
+            .and_then(|p| p.controls.look_stick())
+    }
+
     /// Applies one slice of timestamped events for a player and evaluates every action at
     /// `now_ns`. Events should be in timestamp order, as [`euc_platform::RawInput`] drains
     /// them.
@@ -411,6 +531,7 @@ impl ActionMap {
             .begin_sample();
         // A button the game hid since the last sample lets its finger go.
         let first_ns = events.first().map_or(now_ns, |e| e.t_ns);
+        self.apply_remap(player, first_ns);
         if let Some(runtime) = self.players.get_mut(&player) {
             runtime.controls.fit_touch(&self.touch, first_ns);
         }
@@ -422,7 +543,11 @@ impl ActionMap {
                 runtime
                     .controls
                     .apply_with_touch(&event.kind, event.t_ns, &self.touch);
+                runtime.controls.log_look_stick(event.t_ns);
             }
+        }
+        if let Some(runtime) = self.players.get_mut(&player) {
+            runtime.controls.end_sample(now_ns);
         }
         self.expire_rebind(now_ns);
         self.evaluate(player, now_ns);
@@ -563,8 +688,11 @@ impl ActionMap {
                 let reading = runtime.controls.read(&binding.control);
                 let two_d = kind == ActionValueKind::Axis2D;
                 let mut value = reading.value;
+                // A remapped stick keeps its own dead zone (INPUT-21).
+                let tuned = reading.tuned_as(&binding.control);
+                let control = tuned.as_ref().unwrap_or(&binding.control);
                 for modifier in &binding.modifiers {
-                    value = modifier.apply(value, &binding.control, &tuning, two_d);
+                    value = modifier.apply(value, control, &tuning, two_d);
                 }
                 if !two_d {
                     value.y = 0.0;

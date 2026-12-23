@@ -8,6 +8,7 @@ use euc_math::Vec2;
 use euc_platform::{DeviceKind, KeyCode, MouseButton, PadAxis, PadButton, RawInputKind, Side};
 use serde::{Deserialize, Serialize};
 
+use crate::remap::{Routes, SHIFT_TAP_SECS};
 use crate::touch::{TouchButtonId, TouchSetup, TouchState, TouchStickId};
 use crate::InputError;
 
@@ -179,6 +180,21 @@ pub fn trigger_axis(side: Side) -> PadAxis {
     }
 }
 
+/// The side an axis is on.
+pub(crate) fn axis_side(axis: PadAxis) -> Side {
+    match axis {
+        PadAxis::LeftX | PadAxis::LeftY | PadAxis::LeftTrigger => Side::Left,
+        PadAxis::RightX | PadAxis::RightY | PadAxis::RightTrigger => Side::Right,
+    }
+}
+
+fn other_side(side: Side) -> Side {
+    match side {
+        Side::Left => Side::Right,
+        Side::Right => Side::Left,
+    }
+}
+
 fn side_name(side: Side) -> &'static str {
     match side {
         Side::Left => "Left",
@@ -326,9 +342,37 @@ pub(crate) struct Reading {
     pub digital: bool,
     /// For digital controls: down at the end of the sample.
     pub down: bool,
+    /// The physical stick an analog stick reading came from, whose dead zone applies.
+    pub stick: Option<Side>,
+}
+
+impl Reading {
+    /// The control whose player dead zone applies when a remap reads `bound` from the other
+    /// stick (INPUT-21).
+    pub fn tuned_as(&self, bound: &Control) -> Option<Control> {
+        match (self.stick, bound.pad_side()) {
+            (Some(stick), Some((side, false))) if stick != side => Some(Control::PadStick(stick)),
+            _ => None,
+        }
+    }
+}
+
+/// The remap layer's shift while it is held (INPUT-21).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HeldShift {
+    key: ControlKey,
+    since_ns: u64,
+    /// Something else was pressed or pushed since it went down, so it is no tap.
+    used: bool,
+    /// Its tap time ran out, and whether it reads as its own pair is settled.
+    settled: bool,
 }
 
 /// One player's control state, merged across the devices assigned to the player.
+///
+/// Buttons are tracked by the control they read as: an event finds that control through the
+/// player's remap when it goes down, and keeps it until it is let go. Axes are kept as the
+/// device sends them and go through the remap when they are read.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PlayerControls {
     pub keys: BTreeMap<KeyCode, ButtonTrack>,
@@ -348,11 +392,23 @@ pub(crate) struct PlayerControls {
     pub touch_taps: BTreeMap<u8, ButtonTrack>,
     /// Fingers on the touch layout's controls.
     pub touch: TouchState,
+    /// The player's remap (INPUT-21).
+    remap: Option<Routes>,
+    shift: Option<HeldShift>,
+    /// Every physical button that is down, with the control it reads as.
+    held: BTreeMap<ControlKey, ControlKey>,
+    /// Every physical trigger off its rest, with the axis it reads as.
+    pulled: BTreeMap<PadAxis, PadAxis>,
+    /// Where bindings read the right stick after each event of the sample, for the flick
+    /// stick. `None` when the device's own right-stick events say the same.
+    look_stick: Option<Vec<(u64, Vec2)>>,
 }
 
 /// An axis this far from rest counts as moved, for capture and for un-suppressing.
 pub(crate) const CAPTURE_AXIS: f32 = 0.5;
 const REST_AXIS: f32 = 0.25;
+/// A trigger past this is off its rest and keeps the axis it reads as.
+const TRIGGER_REST: f32 = 0.05;
 
 impl PlayerControls {
     pub fn begin_sample(&mut self) {
@@ -371,6 +427,97 @@ impl PlayerControls {
         self.mouse_delta = Vec2::ZERO;
         self.wheel = 0.0;
         self.touched.clear();
+        match (&self.remap, &mut self.look_stick) {
+            (Some(_), Some(log)) => log.clear(),
+            (_, log) => *log = None,
+        }
+    }
+
+    /// Changes the player's remap from `t_ns` on. A button or trigger already down keeps the
+    /// control it reads as until it is let go; sticks change at once. A shift must be pressed
+    /// again to count.
+    pub fn set_remap(&mut self, remap: Option<Routes>, t_ns: u64) {
+        self.remap = remap;
+        self.shift = None;
+        self.look_stick = Some(vec![(t_ns, self.stick(Side::Right).0)]);
+    }
+
+    pub fn remap(&self) -> Option<&Routes> {
+        self.remap.as_ref()
+    }
+
+    /// See [`Self::look_stick`].
+    pub fn look_stick(&self) -> Option<&[(u64, Vec2)]> {
+        self.look_stick.as_deref()
+    }
+
+    /// Settles what fell due by the end of the sample.
+    pub fn end_sample(&mut self, now_ns: u64) {
+        self.settle_shift(now_ns);
+        self.log_look_stick(now_ns);
+    }
+
+    /// Notes the right stick as bindings read it, when a remap moved it.
+    pub fn log_look_stick(&mut self, t_ns: u64) {
+        if self.remap.is_none() {
+            return;
+        }
+        let value = self.stick(Side::Right).0;
+        let log = self.look_stick.get_or_insert_default();
+        if log.last().is_none_or(|(_, last)| *last != value) {
+            log.push((t_ns, value));
+        }
+    }
+
+    /// What a physical control reads as now.
+    fn route(&self, key: ControlKey) -> ControlKey {
+        match &self.remap {
+            Some(remap) => remap.read_as(key, self.shift.is_some()),
+            None => key,
+        }
+    }
+
+    /// The control a physical button or key reads as: while it is down, the one it went down as.
+    fn button_route(&self, key: ControlKey) -> ControlKey {
+        self.held
+            .get(&key)
+            .copied()
+            .unwrap_or_else(|| self.route(key))
+    }
+
+    /// The axis a physical axis reads as. A trigger keeps the one it was pulled as.
+    fn axis_route(&self, axis: PadAxis) -> PadAxis {
+        if let Some(to) = self.pulled.get(&axis) {
+            return *to;
+        }
+        match self.route(ControlKey::PadAxis(axis)) {
+            ControlKey::PadAxis(to) => to,
+            _ => axis,
+        }
+    }
+
+    /// Once the shift has been down longer than a tap by `t_ns` with nothing else in use, it
+    /// reads as its own pair in the layer, from the instant the tap time ran out.
+    fn settle_shift(&mut self, t_ns: u64) {
+        let Some(shift) = self.shift else { return };
+        let due_ns = shift
+            .since_ns
+            .saturating_add(crate::trigger::secs_to_ns(SHIFT_TAP_SECS));
+        if shift.settled || t_ns <= due_ns {
+            return;
+        }
+        self.shift = Some(HeldShift {
+            settled: true,
+            ..shift
+        });
+        let alone =
+            !shift.used && self.held.is_empty() && self.axes.values().all(|v| v.abs() < REST_AXIS);
+        if let Some(to) = self.remap.as_ref().and_then(Routes::held_shift)
+            && alone
+        {
+            self.held.insert(shift.key, to);
+            self.track_button(to, true, due_ns);
+        }
     }
 
     /// True if any of `keys` had an event in the current sample.
@@ -446,7 +593,10 @@ impl PlayerControls {
             | RawInputKind::ImeCommit { .. }
             | RawInputKind::Touch { .. } => None,
         };
-        self.touched.extend(key);
+        self.touched.extend(key.map(|key| match key {
+            ControlKey::PadAxis(axis) => ControlKey::PadAxis(self.axis_route(axis)),
+            key => self.button_route(key),
+        }));
         match *kind {
             RawInputKind::Key {
                 key,
@@ -474,7 +624,22 @@ impl PlayerControls {
                         return;
                     }
                 }
-                self.axes.insert(axis, value);
+                self.settle_shift(t_ns);
+                let was = self.axes.insert(axis, value).unwrap_or(0.0);
+                if let Some(shift) = &mut self.shift
+                    && was.abs() < REST_AXIS
+                    && value.abs() >= REST_AXIS
+                {
+                    shift.used = true;
+                }
+                if axis.is_trigger() {
+                    if value.abs() > TRIGGER_REST {
+                        let to = self.axis_route(axis);
+                        self.pulled.insert(axis, to);
+                    } else {
+                        self.pulled.remove(&axis);
+                    }
+                }
             }
             RawInputKind::MouseMove { dx, dy } => {
                 if dx.is_finite() && dy.is_finite() {
@@ -508,6 +673,7 @@ impl PlayerControls {
         }
     }
 
+    /// A physical button or key went down or was let go.
     fn button(&mut self, key: ControlKey, pressed: bool, t_ns: u64) {
         if self.suppressed.contains(&key) {
             if !pressed {
@@ -515,6 +681,50 @@ impl PlayerControls {
             }
             return;
         }
+        self.settle_shift(t_ns);
+        if pressed {
+            if self.held.contains_key(&key) || self.shift.is_some_and(|s| s.key == key) {
+                return;
+            }
+            if self.remap.as_ref().and_then(Routes::shift) == Some(key) {
+                self.shift = Some(HeldShift {
+                    key,
+                    since_ns: t_ns,
+                    used: false,
+                    settled: false,
+                });
+                return;
+            }
+            if let Some(shift) = &mut self.shift {
+                shift.used = true;
+            }
+            let to = self.route(key);
+            self.held.insert(key, to);
+            self.track_button(to, true, t_ns);
+            return;
+        }
+        let shift = self.shift.take_if(|s| s.key == key);
+        if let Some(to) = self.held.remove(&key) {
+            // Another button that reads as the same control may still hold it.
+            if !self.held.values().any(|held| *held == to) {
+                self.track_button(to, false, t_ns);
+            }
+        } else if let Some(shift) = shift
+            && !shift.used
+            && !shift.settled
+        {
+            // Tapped alone: its own press and release, at the times they were made.
+            let to = self.route(key);
+            self.touched.insert(to);
+            self.track_button(to, true, shift.since_ns);
+            if !self.held.values().any(|held| *held == to) {
+                self.track_button(to, false, t_ns);
+            }
+        }
+    }
+
+    /// A control as bindings read it went down or was let go.
+    fn track_button(&mut self, key: ControlKey, pressed: bool, t_ns: u64) {
         let Some(track) = self.track_mut(key) else {
             return;
         };
@@ -533,19 +743,72 @@ impl PlayerControls {
         }
     }
 
-    /// Forgets a control taken by a rebind capture until it returns to rest.
+    /// Forgets a physical control taken by a rebind capture until it returns to rest.
     pub fn suppress(&mut self, key: ControlKey) {
-        if let Some(track) = self.track_mut(key) {
+        let to = self.button_route(key);
+        self.held.remove(&key);
+        self.shift.take_if(|s| s.key == key);
+        if !self.held.values().any(|held| *held == to)
+            && let Some(track) = self.track_mut(to)
+        {
             *track = ButtonTrack::default();
         }
         if let ControlKey::PadAxis(axis) = key {
             self.axes.insert(axis, 0.0);
+            self.pulled.remove(&axis);
         }
         self.suppressed.insert(key);
     }
 
+    /// A physical axis, before any remap.
     pub fn axis(&self, axis: PadAxis) -> f32 {
         self.axes.get(&axis).copied().unwrap_or(0.0)
+    }
+
+    /// One axis as bindings read it: of the physical axes that read as it, the one pushed
+    /// furthest.
+    fn read_axis(&self, axis: PadAxis) -> (f32, PadAxis) {
+        if self.remap.is_none() && self.pulled.iter().all(|(from, to)| from == to) {
+            return (self.axis(axis), axis);
+        }
+        let mut best = (0.0f32, axis);
+        for (&from, &value) in &self.axes {
+            if self.axis_route(from) == axis && value.abs() > best.0.abs() {
+                best = (value, from);
+            }
+        }
+        best
+    }
+
+    /// A stick as bindings read it, and the physical stick it came from: of the physical
+    /// sticks that read as it, the one pushed furthest.
+    fn stick(&self, side: Side) -> (Vec2, Side) {
+        let (x, y) = stick_axes(side);
+        let physical = |s: Side| {
+            let (x, y) = stick_axes(s);
+            Vec2::new(self.axis(x), self.axis(y))
+        };
+        if self.remap.is_none() {
+            return (physical(side), side);
+        }
+        let mut best = (Vec2::ZERO, side);
+        let mut whole = false;
+        for from in [side, other_side(side)] {
+            let (fx, fy) = stick_axes(from);
+            if (self.axis_route(fx), self.axis_route(fy)) == (x, y) {
+                whole = true;
+                let value = physical(from);
+                if value.length() > best.0.length() {
+                    best = (value, from);
+                }
+            }
+        }
+        if !whole {
+            // Axes remapped one by one.
+            let ((vx, from), (vy, _)) = (self.read_axis(x), self.read_axis(y));
+            best = (Vec2::new(vx, vy), axis_side(from));
+        }
+        best
     }
 
     fn track(&self, key: ControlKey) -> ButtonTrack {
@@ -568,6 +831,7 @@ impl PlayerControls {
             released_ns: track.released.then_some(track.released_ns),
             digital: true,
             down: track.down,
+            stick: None,
         }
     }
 
@@ -578,6 +842,7 @@ impl PlayerControls {
             released_ns: None,
             digital: false,
             down: false,
+            stick: None,
         }
     }
 
@@ -590,12 +855,22 @@ impl PlayerControls {
             Control::MouseDelta => Self::analog(self.mouse_delta),
             Control::MouseWheel => Self::analog(Vec2::new(self.wheel, 0.0)),
             Control::PadStick(side) => {
-                let (x, y) = stick_axes(*side);
-                Self::analog(Vec2::new(self.axis(x), self.axis(y)))
+                let (value, from) = self.stick(*side);
+                Reading {
+                    stick: Some(from),
+                    ..Self::analog(value)
+                }
             }
-            Control::PadAxis(axis) => Self::analog(Vec2::new(self.axis(*axis), 0.0)),
+            Control::PadAxis(axis) => {
+                let (value, from) = self.read_axis(*axis);
+                Reading {
+                    stick: (!from.is_trigger()).then(|| axis_side(from)),
+                    ..Self::analog(Vec2::new(value, 0.0))
+                }
+            }
             Control::PadTrigger(side) => {
-                Self::analog(Vec2::new(self.axis(trigger_axis(*side)).max(0.0), 0.0))
+                let (value, _) = self.read_axis(trigger_axis(*side));
+                Self::analog(Vec2::new(value.max(0.0), 0.0))
             }
             Control::TouchStick(id) => Self::analog(self.touch.stick(id.0)),
             Control::TouchButton(id) => self.digital(ControlKey::TouchButton(id.0)),

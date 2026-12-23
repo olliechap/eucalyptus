@@ -42,8 +42,25 @@ Nothing else changes in the game: it reads the same actions, and `Hold { secs }`
 | Whether an action is being held for the player | `map.assisted(PLAYER, action)`; frames sent to a server carry `InputFrameFlags::ACCESSIBILITY_TOGGLE` |
 
 Slowing the game down is not an input setting: a single-player game that offers it changes its
-own simulation rate. Swapping sticks, one-handed layouts (INPUT-21) and a second controller for a
-helper (INPUT-22) are still to come.
+own simulation rate. A second controller for a helper (INPUT-22) is still to come.
+
+## Stick swap and one-handed play
+
+Nothing to do for the controls: `input.access.stick_swap` and `input.access.one_handed` are rows on
+the settings screen's Accessibility page, and they move the pad's controls under your bindings. The
+game reads the same actions. Prompts are the game's to get right:
+
+| Need | Use |
+|---|---|
+| The label of an action's control, as the player reaches it | `client.input.label(ACTION)`: `Right Stick` with the sticks swapped, `LeftShoulder + DPadDown` for a left hand |
+| Drawn glyphs | `InputGlyphs::glyphs`: draw `image` when there is one; when `chord` is not empty, draw its glyphs with a plus between them; otherwise show `label` |
+| The physical control behind any bound one | `ActionMap::reached_by(PLAYER, &control)` |
+| A layout of your own | A `ControlRemap` (RON: pairs of controls, and a layer under a shift control) given to `client.input.runtime.map.set_control_remap(PLAYER, Some(remap))`; it takes the place of the player's two rows, so offer it as a choice |
+| A one-handed set of bindings for your actions | Your own preset with `ActionMap::add_preset`, under your own name |
+
+Do not write "hold LB" or "right stick" in text: ask for the label. An action bound to a shoulder
+button arrives when the button is let go under a one-handed layout, since a tap is what tells it
+from the shift.
 
 ## The mouse and clicks
 
