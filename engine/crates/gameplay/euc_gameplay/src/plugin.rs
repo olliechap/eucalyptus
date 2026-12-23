@@ -24,7 +24,7 @@ use euc_physics::{
 };
 
 use crate::anim;
-use crate::camera::{CameraPose, CameraRig, CameraView};
+use crate::camera::{CameraFrame, CameraMotion, CameraPose, CameraRig, CameraView};
 use crate::present::CameraPresentation;
 use crate::{
     eye_of, pawn_capsule, shoulder_pose, step_movement, ActiveGameMode, AimRig, AimStance,
@@ -42,7 +42,8 @@ pub const CAMERA: &str = "gameplay.camera";
 /// Footsteps and landings as `GameplayLoudness`, after `gameplay.respawn` and before
 /// `gameplay.camera` (GAME-42).
 pub const LOUDNESS: &str = "gameplay.loudness";
-/// Starts the shakes the game's [`ShakeTriggers`](crate::ShakeTriggers) map last tick's events to.
+/// Starts the shakes and gives the kicks the game's [`ShakeTriggers`](crate::ShakeTriggers) map last
+/// tick's events to.
 pub const CAMERA_SHAKE: &str = "gameplay.camera_shake";
 /// The active view's choice among `ViewCandidate`s, after `gameplay.camera` (GAME-23). It does
 /// nothing without a `ViewArbiter` resource.
@@ -589,8 +590,15 @@ pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, 
     if rig.cuts != cuts {
         rig.started = false;
     }
-    let shake = rig.shake_at(crate::shake::clock(world), crate::shake::scale(world));
-    let view = rig.update_shaken(&query, &follow.filter, &follow.pose, dt, &shake);
+    let scale = crate::shake::scale(world);
+    let frame = CameraFrame {
+        dt,
+        shake: rig.shake_at(crate::shake::clock(world), scale),
+        motion: Some(follow.motion),
+        aspect: world.resource::<crate::ViewAspect>().map(|a| a.0),
+        motion_scale: scale,
+    };
+    let view = rig.update_frame(&query, &follow.filter, &follow.pose, &frame);
     if let Some(slot) = world.get_mut::<CameraRig>(e) {
         *slot = rig;
     }
@@ -604,6 +612,8 @@ pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, 
 pub(crate) struct FollowPose {
     pub target: Entity,
     pub pose: CameraPose,
+    /// How the target moves, its feet where it is drawn (GAME-70).
+    pub motion: CameraMotion,
     pub filter: QueryFilter,
     /// The target teleported this tick or is not the one the rig framed last: the rig cuts.
     pub cut: bool,
@@ -711,8 +721,22 @@ pub(crate) fn follow_pose(
     // still leave from the simulated eye (`eye_of`).
     let drawn = euc_physics::drawn_transform(world, target)
         .map_or(Vec3::ZERO, |drawn| drawn.position.relative_to(t.position));
+    // A pawn's own motion; anything else followed (a vehicle) has its body's speed and no feet.
+    let (velocity, grounded) = match world.get::<CharacterMovement>(target) {
+        Some(movement) => (movement.velocity, movement.grounded),
+        None => {
+            let physics = world.resource::<PhysicsWorld>();
+            let velocity = physics.and_then(|p| p.body_velocity(p.body_of(target)?));
+            (velocity.map_or(Vec3::ZERO, |(linear, _)| linear), false)
+        }
+    };
     Some(FollowPose {
         target,
+        motion: CameraMotion {
+            feet_y: t.position.0.y + f64::from(drawn.y),
+            velocity,
+            grounded,
+        },
         pose: CameraPose {
             shoulder: pose.shoulder.offset(drawn),
             eye: eye.offset(drawn),

@@ -7,6 +7,9 @@
 //! [`present_cameras`](crate::present_cameras) with per-frame presentation, as a function of the
 //! clock alone, so 60 Hz and 240 Hz presents show the same shake at the same moment.
 //!
+//! [`ShakeTriggers::kick_on`] does the same for the view's kick as a gun fires (GAME-70): a game maps its shot
+//! event, such as `WeaponFired`, to a [`KickAt`], and a rig whose `CameraFeel::kick` is on kicks.
+//!
 //! Shake is cosmetic: it writes only [`CameraRig`] and, through it, `CameraView`. The player's
 //! scale and reduced motion come from [`ShakeSettings`]; without it shakes are drawn at scale 1.
 //! Under [`FramePresentationPlugin`](crate::FramePresentationPlugin) the plugin's
@@ -21,7 +24,7 @@ use std::sync::Arc;
 use euc_ecs::{Entity, Event, Resource, World};
 use euc_reflect::settings::{Resolved, SettingValue};
 
-use crate::camera::{CameraRig, Shake, ShakeSettings};
+use crate::camera::{CameraRig, Kick, Shake, ShakeSettings};
 use crate::PlayerController;
 
 /// The presentation clock shakes run on, seconds. `gameplay.camera` advances it by the tick, or
@@ -41,9 +44,15 @@ pub struct ShakeAt {
     pub shake: Shake,
 }
 
-type Trigger = Box<dyn Fn(&World) -> Vec<ShakeAt> + Send + Sync>;
+/// What one event starts on the rigs it names.
+enum Start {
+    Shake(ShakeAt),
+    Kick(KickAt),
+}
 
-/// The game's mapping from its events to shakes.
+type Trigger = Box<dyn Fn(&World) -> Vec<Start> + Send + Sync>;
+
+/// The game's mapping from its events to shakes, and to kicks of the view.
 #[derive(Default)]
 pub struct ShakeTriggers {
     triggers: Vec<Trigger>,
@@ -58,7 +67,22 @@ impl ShakeTriggers {
         map: impl Fn(&E) -> Option<ShakeAt> + Send + Sync + 'static,
     ) -> &mut Self {
         self.triggers.push(Box::new(move |world| {
-            world.read_events::<E>().iter().filter_map(&map).collect()
+            let events = world.read_events::<E>();
+            events.iter().filter_map(&map).map(Start::Shake).collect()
+        }));
+        self
+    }
+
+    /// Each event of type `E`, usually a shot, gives the kick `map` returns for it, if any
+    /// (GAME-70). A rig takes it when its
+    /// [`CameraFeel::kick`](crate::camera::CameraFeel::kick) is on.
+    pub fn kick_on<E: Event + Clone>(
+        &mut self,
+        map: impl Fn(&E) -> Option<KickAt> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.triggers.push(Box::new(move |world| {
+            let events = world.read_events::<E>();
+            events.iter().filter_map(&map).map(Start::Kick).collect()
         }));
         self
     }
@@ -67,6 +91,21 @@ impl ShakeTriggers {
         self.triggers.is_empty()
     }
 }
+
+/// A kick to give, and to whom.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KickAt {
+    /// The rig's entity, or an entity rigs frame (the pawn that fired); `None` kicks every rig.
+    pub target: Option<Entity>,
+    pub kick: Kick,
+}
+
+/// The screen's width over its height, which `CameraFeel::tall_screen` frames for (GAME-70). The
+/// game writes it when its window is resized; without it no rig reframes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewAspect(pub f32);
+
+impl Resource for ViewAspect {}
 
 /// The time shakes are drawn at.
 pub(crate) fn clock(world: &World) -> f64 {
@@ -170,7 +209,7 @@ pub(crate) fn scale(world: &World) -> f32 {
         .effective()
 }
 
-/// `gameplay.camera_shake`: starts the shakes last tick's events map to.
+/// `gameplay.camera_shake`: starts the shakes and gives the kicks last tick's events map to.
 // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
 #[allow(deprecated)]
 pub(crate) fn start_shakes(world: &mut World) {
@@ -193,20 +232,26 @@ pub(crate) fn start_shakes(world: &mut World) {
                 .get::<PlayerController>(rig_entity)
                 .and_then(|c| c.pawn)
         });
-        let hits: Vec<Shake> = starts
+        let hit = |target: Option<Entity>| match target {
+            None => true,
+            Some(t) => t == rig_entity || Some(t) == framed,
+        };
+        let hits: Vec<&Start> = starts
             .iter()
-            .filter(|s| match s.target {
-                None => true,
-                Some(t) => t == rig_entity || Some(t) == framed,
+            .filter(|start| match start {
+                Start::Shake(s) => hit(s.target),
+                Start::Kick(k) => hit(k.target),
             })
-            .map(|s| s.shake)
             .collect();
         if hits.is_empty() {
             continue;
         }
         let mut rig = rig.clone();
-        for shake in hits {
-            rig.start_shake(shake, now);
+        for start in hits {
+            match start {
+                Start::Shake(s) => rig.start_shake(s.shake, now),
+                Start::Kick(k) => rig.kick(k.kick),
+            }
         }
         let _ = world.insert(rig_entity, rig);
     }

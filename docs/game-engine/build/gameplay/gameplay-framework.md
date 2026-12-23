@@ -3236,7 +3236,7 @@ off until a game turns it on.
 (`frame_rig`, `follow_pose`); `euc_gameplay/src/shake.rs`.
 
 **Change.** `euc_gameplay_camera` (`src/feel.rs`, `CameraRig`), `euc_gameplay` (the followed pawn's
-motion, `KickTriggers`, `ViewAspect`), `docs/guide/camera.md`.
+motion, `ShakeTriggers::kick_on`, `ViewAspect`), `docs/guide/camera.md`.
 
 **API.**
 
