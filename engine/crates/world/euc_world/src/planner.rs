@@ -29,8 +29,8 @@ use euc_memory::PressureLevel;
 
 use crate::portal::{Reach, SearchScratch};
 use crate::{
-    CellId, CellStreamer, DataLayerId, GridDesc, InteriorConfig, InteriorId, InteriorWant,
-    PortalGraph, SourcePriority,
+    CellId, CellState, CellStreamer, DataLayerId, GridDesc, InteriorConfig, InteriorId,
+    InteriorWant, PortalGraph, SourcePriority,
 };
 
 /// How a source moves, which decides how the planner looks ahead of it.
@@ -344,8 +344,10 @@ struct InteriorSeen {
     keep_active: bool,
     /// Within the stream radius.
     load: bool,
-    /// The soonest tick a source reaches the activate radius.
+    /// The soonest tick a source reaches the activate radius, while within the stream radius.
     due: Option<u64>,
+    /// The same whatever the distance; none for an interior only a pin reaches.
+    reached: Option<u64>,
     pinned: bool,
 }
 
@@ -359,6 +361,14 @@ struct Score {
     priority: u8,
     /// Distance from the nearest source, in millimetres.
     distance_mm: u64,
+}
+
+/// The earlier of two ticks, either of which may be missing.
+fn soonest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 fn priority_rank(priority: SourcePriority) -> u8 {
@@ -409,6 +419,9 @@ pub struct StreamingPlanner {
     held: BTreeSet<CellId>,
     /// The interiors this planner wants, with the due tick it gave (WPART-15).
     interior_wanted: BTreeMap<InteriorId, (InteriorWant, Option<u64>)>,
+    /// The wants not judged yet, each with the earliest tick a source was predicted to reach
+    /// the activate radius (WPART-47).
+    interior_needed: BTreeMap<InteriorId, u64>,
     /// The hosts of those interiors: wanted past every budget, as the cell under a source is.
     forced_hosts: BTreeSet<CellId>,
     /// Interiors a source sees (an open path within the activate radius) or stands in, and
@@ -436,6 +449,7 @@ impl StreamingPlanner {
             pressure: PressureLevel::Ok,
             held: BTreeSet::new(),
             interior_wanted: BTreeMap::new(),
+            interior_needed: BTreeMap::new(),
             forced_hosts: BTreeSet::new(),
             interiors_seen: BTreeSet::new(),
             interiors_occupied: BTreeSet::new(),
@@ -455,11 +469,22 @@ impl StreamingPlanner {
             .map(|(id, (want, _))| (*id, *want))
     }
 
-    /// The tick the planner said `interior` is needed by, if it gave one.
+    /// The tick `interior`'s reads are due by, if the planner gave one: what orders the reads
+    /// and the activation. Its deadline is judged by [`Self::judge_interior`] instead.
     pub fn interior_due_tick(&self, interior: InteriorId) -> Option<u64> {
         self.interior_wanted
             .get(&interior)
             .and_then(|(_, due)| *due)
+    }
+
+    /// Judges the want of `interior`, staged (`Loaded`) at `tick`: whether that was no later
+    /// than the earliest tick a source was predicted to reach the activate radius since the
+    /// want was made. Each want is judged once: `None` for one judged already, for one only a
+    /// pinned region made, and for an interior not wanted (WPART-47).
+    pub(crate) fn judge_interior(&mut self, interior: InteriorId, tick: u64) -> Option<bool> {
+        self.interior_needed
+            .remove(&interior)
+            .map(|needed| tick <= needed)
     }
 
     /// Interiors that, as of the last interior plan, a source sees through open portals within
@@ -523,15 +548,15 @@ impl StreamingPlanner {
             for reach in &reaches {
                 let d = reach.distance;
                 let load = d <= st;
+                let ticks = ((d - act).max(0.0) / speed * tick_hz).floor();
+                let reached = tick.saturating_add(ticks as u64);
                 let seen = InteriorSeen {
                     distance: d,
                     active: reach.inside || d <= act || (reach.open && d <= st),
                     keep_active: d <= act * margin || (reach.open && d <= limit),
                     load,
-                    due: load.then(|| {
-                        let ticks = ((d - act).max(0.0) / speed * tick_hz).floor();
-                        tick.saturating_add(ticks as u64)
-                    }),
+                    due: load.then_some(reached),
+                    reached: Some(reached),
                     pinned: false,
                 };
                 if reach.inside || (reach.open && d <= act) {
@@ -547,10 +572,8 @@ impl StreamingPlanner {
                         old.active |= seen.active;
                         old.keep_active |= seen.keep_active;
                         old.load |= seen.load;
-                        old.due = match (old.due, seen.due) {
-                            (Some(a), Some(b)) => Some(a.min(b)),
-                            (a, b) => a.or(b),
-                        };
+                        old.due = soonest(old.due, seen.due);
+                        old.reached = soonest(old.reached, seen.reached);
                     })
                     .or_insert(seen);
             }
@@ -567,6 +590,7 @@ impl StreamingPlanner {
                     keep_active: true,
                     load: true,
                     due: None,
+                    reached: None,
                     pinned: true,
                 });
                 entry.pinned = true;
@@ -608,6 +632,26 @@ impl StreamingPlanner {
                 }
                 in_flight = in_flight.saturating_add(graph.bytes(id));
             }
+            // What its deadline is judged against (WPART-47). A live interior that is only
+            // wanted staged again is read again, so that is a want of its own.
+            let made = match before {
+                None => !seen.pinned,
+                Some((was, _)) => {
+                    was == InteriorWant::Active
+                        && want == InteriorWant::Loaded
+                        && matches!(
+                            streamer.interior_state(id),
+                            CellState::Activating | CellState::Active
+                        )
+                }
+            };
+            if let Some(reached) = seen.reached {
+                if made {
+                    self.interior_needed.insert(id, reached);
+                } else if let Some(needed) = self.interior_needed.get_mut(&id) {
+                    *needed = reached.min(*needed);
+                }
+            }
             if before != Some((want, due)) {
                 streamer.set_interior_wanted(id, Some(want), due);
                 stats.requested += 1;
@@ -617,6 +661,7 @@ impl StreamingPlanner {
         for id in old.keys() {
             if !self.interior_wanted.contains_key(id) {
                 streamer.set_interior_wanted(*id, None, None);
+                self.interior_needed.remove(id);
                 stats.released += 1;
             }
         }

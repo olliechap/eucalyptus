@@ -782,6 +782,124 @@ fn pop_ins_and_holes_are_counted() {
     );
 }
 
+/// A source on the shop's line, `x` along it, moving in at `speed` m/s.
+fn moving(x: f64, speed: f32) -> PlannerSource {
+    PlannerSource {
+        velocity_m_s: Vec3::new(speed, 0.0, 0.0),
+        ..player(x, 30.0)
+    }
+}
+
+/// The interior deadlines met and missed so far. They count in the totals beside the one cell of
+/// these worlds, the host, which is wanted for its interiors alone, so due at once and late.
+fn interior_deadlines(rig: &Rig) -> (u64, u64) {
+    let stats = rig.partition.stats();
+    let host = u64::from(rig.partition.cell_state(host()) == CellState::Active);
+    let interiors = (
+        stats.interior_deadlines_met,
+        stats.interior_deadlines_missed,
+    );
+    assert_eq!(
+        (stats.deadlines_met, stats.deadlines_missed),
+        (interiors.0, interiors.1 + host)
+    );
+    interiors
+}
+
+#[test]
+fn an_interior_deadline_is_when_the_source_reaches_the_activate_radius() {
+    let walk = |latency: u32| {
+        let mut rig = Rig::with(&mut shop(), latency, 2_000, StreamConfig::default());
+        // From 60 m out to the street door at 5 m/s. The shop is wanted 40 m away and needed
+        // 25 m on, 300 ticks later; the back room, 20 m further in, just the same.
+        for i in 0..720 {
+            rig.step(&[moving(-40.0 + f64::from(i) * 5.0 / 60.0, 5.0)]);
+        }
+        rig.at(20.0, 2 * latency);
+        assert_eq!(rig.state(SHOP), CellState::Active);
+        assert_eq!(rig.state(BACK), CellState::Loaded);
+        interior_deadlines(&rig)
+    };
+    assert_eq!(walk(6), (2, 0));
+    // The host is read first, so the shop has the time of two reads to spare, the back room of
+    // one: 200 ticks a read makes only the shop late.
+    assert_eq!(walk(200), (1, 1));
+    assert_eq!(walk(310), (0, 2));
+}
+
+#[test]
+fn an_interior_wanted_from_inside_the_activate_radius_is_due_at_once() {
+    let mut rig = Rig::new(&mut shop());
+    rig.at(10.0, 30);
+    // The shop, 10 m away, could not be there; the back room, 30 m away, is needed in 15 s.
+    assert_eq!(interior_deadlines(&rig), (1, 1));
+}
+
+#[test]
+fn an_interior_seen_from_afar_is_still_due_at_the_activate_radius() {
+    let mut rig = Rig::new(&mut shop());
+    assert!(rig.partition.set_portal_openness(STREET_DOOR, 1.0));
+    // Wanted live at once, through the open door, but 15 s from needed.
+    rig.at(-10.0, 30);
+    assert_eq!(rig.state(SHOP), CellState::Active);
+    assert_eq!(interior_deadlines(&rig), (1, 0));
+}
+
+#[test]
+fn each_interior_want_is_judged_once() {
+    let mut rig = Rig::new(&mut shop());
+    rig.at(-10.0, 30);
+    assert_eq!(interior_deadlines(&rig), (1, 0));
+    // Staged already, so going live and staying so says nothing more of the shop; the back
+    // room is wanted now.
+    rig.at(10.0, 60);
+    assert_eq!(rig.state(SHOP), CellState::Active);
+    assert_eq!(interior_deadlines(&rig), (2, 0));
+    // Back out past the margin: the shop is read again to be staged, which is a want of its own.
+    rig.at(-10.0, 60);
+    assert_eq!(rig.state(SHOP), CellState::Loaded);
+    assert_eq!(interior_deadlines(&rig), (3, 0));
+    // Let go before it is staged, a want is not judged.
+    rig.at(-60.0, 10);
+    rig.at(-10.0, 1);
+    rig.at(-60.0, 60);
+    assert_eq!(rig.state(SHOP), CellState::Unloaded);
+    assert_eq!(rig.partition.stats().deadlines_met, 3);
+}
+
+#[test]
+fn a_source_that_speeds_up_brings_the_interior_deadline_forward() {
+    let run = |speed: f32| {
+        let mut rig = Rig::with(&mut shop(), 60, 2_000, StreamConfig::default());
+        // 30 m away and still: needed in 15 s. Then, for a moment, on its way at `speed`.
+        rig.at(-10.0, 10);
+        rig.run(&[moving(-10.0, speed)], 5);
+        rig.at(-10.0, 200);
+        assert_eq!(rig.state(SHOP), CellState::Loaded);
+        interior_deadlines(&rig)
+    };
+    assert_eq!(run(0.0), (1, 0));
+    // At 15 m/s it is a second away, and two reads take longer.
+    assert_eq!(run(15.0), (0, 1));
+}
+
+#[test]
+fn a_pinned_interior_has_no_deadline() {
+    let mut rig = Rig::new(&mut shop());
+    rig.partition
+        .pin_region(bounds([25.0, 0.0, 25.0], [30.0, 5.0, 30.0]));
+    rig.run(&[], 30);
+    assert_eq!(rig.state(SHOP), CellState::Active);
+    let stats = rig.partition.stats();
+    assert_eq!(
+        (
+            stats.interior_deadlines_met,
+            stats.interior_deadlines_missed
+        ),
+        (0, 0)
+    );
+}
+
 #[test]
 fn planning_cost_follows_nearby_portals() {
     let examined = |far: u32| {

@@ -423,15 +423,18 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
             }
             self.timeline.push_back(transition);
         }
-        // Interiors' deadlines, the same way (WPART-15).
+        // Interiors' deadlines (WPART-47): each want once, when the interior is staged, against
+        // when a source was predicted to need it live. Lateness after that is a pop-in.
         for change in self.streamer.drain_interior_changes() {
-            if change.state == CellState::Active
-                && let Some(due) = self.planner.interior_due_tick(change.interior)
+            if change.state == CellState::Loaded
+                && let Some(met) = self.planner.judge_interior(change.interior, change.tick)
             {
-                if change.tick <= due {
+                if met {
                     self.stats.deadlines_met += 1;
+                    self.stats.interior_deadlines_met += 1;
                 } else {
                     self.stats.deadlines_missed += 1;
+                    self.stats.interior_deadlines_missed += 1;
                 }
             }
         }

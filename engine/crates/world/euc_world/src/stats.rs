@@ -4,7 +4,8 @@
 //! in each state, how many bytes are in flight, and the counts the phase gates are written
 //! against: **pop-ins** (content cells in range of a source and not active), **holes** (pop-ins
 //! with no proxy on screen either) and **deadlines** (cells that became active by the tick
-//! the planner said they were needed). [`StreamingStats::publish`] writes them to the engine's
+//! the planner said they were needed, and interiors staged by the tick a source was predicted
+//! to reach their activate radius). [`StreamingStats::publish`] writes them to the engine's
 //! metrics under `world.*`.
 
 use euc_diagnostics::{BudgetMonitor, MetricDesc, Metrics};
@@ -49,9 +50,10 @@ pub struct StreamingStats {
     pub pop_in_events: u64,
     /// Cell-ticks of holes: `holes_now` summed over every tick.
     pub hole_cell_ticks: u64,
-    /// Cells that became active by their due tick.
+    /// Cells that became active by their due tick, and interior wants staged by the tick a
+    /// source was predicted to reach the activate radius (WPART-47).
     pub deadlines_met: u64,
-    /// Cells that became active after their due tick.
+    /// Cells that became active, and interior wants staged, after that tick.
     pub deadlines_missed: u64,
     pub requests: u64,
     pub read_failures: u64,
@@ -83,6 +85,9 @@ pub struct StreamingStats {
     pub interior_pop_in_events: u64,
     /// Interior-ticks a source stood in an interior that was not active.
     pub interior_hole_ticks: u64,
+    /// The interiors' share of `deadlines_met` and `deadlines_missed` (WPART-47).
+    pub interior_deadlines_met: u64,
+    pub interior_deadlines_missed: u64,
 }
 
 /// Where `state` is in [`StreamingStats::cells`].
@@ -136,7 +141,7 @@ pub const WORLD_METRICS: [MetricDesc; 14] = [
     MetricDesc::gauge(
         "euc.world.deadline_hit_ratio",
         "permille",
-        "Share of cells that became active by the tick they were needed.",
+        "Share of cells active, and interiors staged, by the tick they were needed.",
     ),
     MetricDesc::counter(
         "euc.world.pop_in",
@@ -186,7 +191,7 @@ impl StreamingStats {
         self.cells[state_index(state)]
     }
 
-    /// The share of cells with a due tick that became active by it; 1 when none has yet.
+    /// The share of deadlines met, of cells and of interiors; 1 when none has been judged yet.
     pub fn deadline_hit_ratio(&self) -> f64 {
         let total = self.deadlines_met + self.deadlines_missed;
         if total == 0 {

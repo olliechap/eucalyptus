@@ -4605,14 +4605,78 @@ never networked (WORLD-D8). Trigger: the P5 game's numbers show occluded cells c
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | WPART-39 | todo |
+| P5 | S | WPART-39 | review |
 
-**Scope.** Filed by `reviews/p5/batch2-ruling.md` (point 4). An active want is due on the tick it is made, but
-staging takes longer, so every interior counts as missed, which lowers `deadline_hit_ratio` (hard
-limit 98%). Judge each want once, when the interior reaches `Loaded`, against the tick its source was
-predicted to reach the activate radius (at once if it is already inside). Lateness after that is a
-pop-in. IO due ticks and the order of work do not change. Tests: `interior_hop` meets the spec's
-99.5%, and a slow disk misses.
+**Goal.** Filed by `reviews/p5/batch2-ruling.md` (point 4). An active want is due on the tick it is
+made, but staging takes longer, so every interior counted as missed, which lowers
+`deadline_hit_ratio` (hard limit 98%). An interior deadline is one that a disk in time meets and a
+slow one misses.
+
+**Read first.** `reviews/p5/batch2-ruling.md` (point 4); `reviews/wpart15-ruling.md` (D5);
+WPART-39's `Built`; `euc_world`'s `planner.rs` (`plan_interiors`), `partition.rs` (`observe`) and
+`stream/interiors.rs`.
+
+**Change.** `euc_world`: `src/planner.rs`, `src/partition.rs`, `src/stats.rs`,
+`tests/interiors.rs`. `euc_verify_bots`: `src/streaming.rs`, `tests/streaming.rs`. Docs:
+Implementation status here and in verification's spec, `progress.md`.
+
+**API.** `StreamingStats` and `StreamReport` gain `interior_deadlines_met` and
+`interior_deadlines_missed`, the interiors' share of `deadlines_met` and `deadlines_missed`;
+`StreamReport::interior_deadline_hit_ratio() -> f64`.
+
+**Steps.**
+1. The planner keeps, for each want not judged yet, the earliest tick a source was predicted to
+   reach the activate radius: when the want is made, and sooner if a later plan says so, as a
+   cell's due tick does. At once for a source already inside.
+2. When the interior reaches `Loaded`, the want is judged against that tick, once. Lateness after
+   that is a pop-in. A want let go first is not judged; one that only a pinned region made has no
+   deadline.
+3. IO due ticks and the order of work do not change: `interior_due_tick` is what it was.
+
+**Tests.** `euc_world/tests/interiors.rs`:
+`an_interior_deadline_is_when_the_source_reaches_the_activate_radius` (6, 200 and 310 ticks a
+read), `an_interior_wanted_from_inside_the_activate_radius_is_due_at_once`,
+`an_interior_seen_from_afar_is_still_due_at_the_activate_radius`,
+`each_interior_want_is_judged_once`,
+`a_source_that_speeds_up_brings_the_interior_deadline_forward`,
+`a_pinned_interior_has_no_deadline`. `euc_verify_bots/tests/streaming.rs`:
+`interior_hop_meets_the_target` and the ignored full-length test assert 99.5% of the interiors'
+deadlines; `the_gates_fail_when_streaming_is_made_worse` asserts that its slow disk is under 98%.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_world -p euc_verify_bots`; `cargo run -p xtask -- ci`.
+
+**Review.** No due tick given to the streamer or the IO changes.
+
+**Built (review).** As the text. Provisional on: WPART-39 (review). Choices made here:
+
+- *What a want is.* A live interior that goes back to staged is read again, so that is a want of
+  its own with a new deadline. A staged one that goes live is the same want.
+- *Seen through an open door.* Such an interior is wanted live from the stream radius, but its
+  deadline is still when the source reaches the activate radius: that is where a pop-in starts.
+- *Failures.* An interior that never stages is not judged; it is in `InteriorCounters::failed`,
+  as a failed cell is in `cells_failed`.
+- *Separate counts.* The interiors' share has its own two counters, because the cells of a walk
+  miss for a reason of their own (Still open).
+
+**Measured.** `interior_hop` with 16 buildings: 65 interior deadlines, all met (before: none), no
+pop-in. The slow disk (3 m and 2 m radii, 40 ticks a read): 8 missed, none met.
+
+The full-length test, in release on a 4-core cloud container (Xeon @ 2.10 GHz), meets the target
+in every case. `interior_hop`: 38,977 ticks and 88 doors as before, 272 interior deadlines, all met
+(before: 248 missed, none met), no interior pop-in.
+
+Still open:
+- Noticed, outside this WP: in `interior_hop` every one of the 30 cells that load on the walk misses its
+  deadline (96 at full length), so the case's whole `deadline_hit_ratio` is 65 of 95 (272 of 368). The walker is a `Static` source,
+  so a cell is due on the tick it is wanted; as a `Ground` source at 5 m/s it would look 20 m
+  ahead, one sample, and a cell first in reach there is also due at once. None is late to be seen.
+  It is the same fault for cells, and mending it moves IO due ticks, which this WP may not. An
+  interior's host, wanted for the interior alone, is due at once too.
+- `StreamLimits` has no deadline ratio, for cells or interiors, so only the tests above judge it. At
+  full length `drive_300`'s cells meet 95.7% of theirs (5,207 of 5,441), under the row's hard 98%.
+- `xtask ci` was not run for this WP.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) ("Interiors and portals"); WPART-39.
 

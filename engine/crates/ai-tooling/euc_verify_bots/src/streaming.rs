@@ -187,6 +187,7 @@ pub struct StreamReport {
     pub pop_in_cell_ticks: u64,
     /// Cell-ticks with neither content nor a proxy on screen.
     pub hole_cell_ticks: u64,
+    /// Cells active, and interiors staged, by the tick they were needed (WPART-47).
     pub deadlines_met: u64,
     pub deadlines_missed: u64,
     pub cells_activated: u64,
@@ -221,6 +222,11 @@ pub struct StreamReport {
     /// Interior-ticks a source stood in an interior that was not active.
     #[serde(default)]
     pub interior_hole_ticks: u64,
+    /// The interiors' share of `deadlines_met` and `deadlines_missed`.
+    #[serde(default)]
+    pub interior_deadlines_met: u64,
+    #[serde(default)]
+    pub interior_deadlines_missed: u64,
     /// Interiors not back to unloaded after the source is removed and the world drains.
     #[serde(default)]
     pub interiors_leaked: u32,
@@ -240,6 +246,16 @@ impl StreamReport {
     /// Interior pop-in events scaled to ten minutes of the run.
     pub fn interior_pop_ins_per_10_min(&self) -> f64 {
         self.per_10_min(self.interior_pop_in_events)
+    }
+
+    /// The share of the interiors' deadlines met; 1 when there were none (WPART-47).
+    pub fn interior_deadline_hit_ratio(&self) -> f64 {
+        let (met, missed) = (self.interior_deadlines_met, self.interior_deadlines_missed);
+        if met + missed == 0 {
+            1.0
+        } else {
+            met as f64 / (met + missed) as f64
+        }
     }
 
     fn per_10_min(&self, events: u64) -> f64 {
@@ -1061,6 +1077,8 @@ fn run_case_inner(
             interior_pop_in_events: 0,
             interior_pop_in_ticks: 0,
             interior_hole_ticks: 0,
+            interior_deadlines_met: 0,
+            interior_deadlines_missed: 0,
             interiors_leaked: 0,
             timeline_hash: 0,
             proxies_hash: 0xCBF2_9CE4_8422_2325,
@@ -1121,6 +1139,9 @@ fn run_case_inner(
     report.interior_pop_in_events = after.interior_pop_in_events - before.interior_pop_in_events;
     report.interior_pop_in_ticks = after.interior_pop_in_ticks - before.interior_pop_in_ticks;
     report.interior_hole_ticks = after.interior_hole_ticks - before.interior_hole_ticks;
+    report.interior_deadlines_met = after.interior_deadlines_met - before.interior_deadlines_met;
+    report.interior_deadlines_missed =
+        after.interior_deadlines_missed - before.interior_deadlines_missed;
     // Drain: with the source gone, everything must go.
     run.world
         .despawn(run.source)
