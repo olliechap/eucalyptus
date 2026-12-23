@@ -540,8 +540,8 @@ fn check_server() {
         (Ok((checked, lean, runtime)), Ok(web), Ok(triples)) => println!(
             "server check ok: {checked} shared and server crates link no presentation code, \
              {lean} lean builds link nothing they must not, {runtime} shared, server and \
-             client crates link no async runtime but a client's AccessKit, {web} browser builds link no TLS and no \
-             async runtime on wasm32, {triples} shipping triples pass the server and \
+             client crates link no async runtime but a client's AccessKit, {web} browser \
+             builds link no TLS and no async runtime on wasm32, {triples} shipping triples pass the server and \
              async-runtime checks on their own resolve, and {} unfinished features are held off by default",
             server::UNFINISHED.len()
         ),
