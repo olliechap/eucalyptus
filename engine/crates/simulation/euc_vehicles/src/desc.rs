@@ -184,8 +184,41 @@ impl Default for SuspensionDesc {
     }
 }
 
-/// What the tyre models read (vehicles spec, Tyre model). The brush model uses the
-/// stiffnesses, the peak, the load sensitivity and the relaxation length.
+/// The shape of the Magic Formula's curves ([`crate::MagicFormulaTyre`]). The stiffnesses and the
+/// peak are [`TyreParams`]', so a tyre fitted to measured data and a tyre tuned by hand share
+/// them; the brush model reads none of these.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[reflect(path = "euc_vehicles::MagicFormulaParams")]
+#[serde(default)]
+pub struct MagicFormulaParams {
+    /// Longitudinal shape factor (Pacejka's C): 1 never falls after the peak, 2 falls to nothing.
+    #[reflect(hint(range(min = 1, max = 2)))]
+    pub longitudinal_shape: f32,
+    /// Lateral shape factor.
+    #[reflect(hint(range(min = 1, max = 2)))]
+    pub lateral_shape: f32,
+    /// Longitudinal curvature factor (Pacejka's E), at most 1: lower gives a sharper peak.
+    #[reflect(hint(range(min = -10, max = 1)))]
+    pub longitudinal_curvature: f32,
+    /// Lateral curvature factor.
+    #[reflect(hint(range(min = -10, max = 1)))]
+    pub lateral_curvature: f32,
+}
+
+impl Default for MagicFormulaParams {
+    fn default() -> Self {
+        Self {
+            longitudinal_shape: 1.65,
+            lateral_shape: 1.3,
+            longitudinal_curvature: 0.3,
+            lateral_curvature: -0.5,
+        }
+    }
+}
+
+/// What the tyre models read (vehicles spec, Tyre model). The stiffnesses, the peak, the load
+/// sensitivity and the trail mean the same to every model; the relaxation length and the rolling
+/// resistance are the wheel step's.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[reflect(path = "euc_vehicles::TyreParams")]
 #[serde(default)]
@@ -198,7 +231,8 @@ pub struct TyreParams {
     pub cornering_stiffness: f32,
     /// Peak friction coefficient at the nominal load on a surface of grip 1.
     pub peak_mu: f32,
-    /// How much of the peak is lost per doubling of load: 0 keeps the peak at every load.
+    /// How much of `peak_mu` is lost per doubling of load above the nominal, and gained per
+    /// halving below it: 0 keeps the peak at every load.
     #[reflect(hint(range(min = 0, max = 1)))]
     pub load_sensitivity: f32,
     /// The load the stiffnesses and the peak are given at.
@@ -209,6 +243,11 @@ pub struct TyreParams {
     pub relaxation_length_m: f32,
     /// Rolling resistance as a fraction of the load.
     pub rolling_resistance: f32,
+    /// How far behind the middle of the contact patch the lateral force acts at small slip. It
+    /// makes the self-aligning torque, which fades as the patch slides.
+    #[reflect(hint(unit = "m"))]
+    pub pneumatic_trail_m: f32,
+    pub magic_formula: MagicFormulaParams,
 }
 
 impl Default for TyreParams {
@@ -221,6 +260,8 @@ impl Default for TyreParams {
             nominal_load_n: 3_500.0,
             relaxation_length_m: 0.3,
             rolling_resistance: 0.012,
+            pneumatic_trail_m: 0.03,
+            magic_formula: MagicFormulaParams::default(),
         }
     }
 }
@@ -1016,6 +1057,26 @@ impl VehicleDesc {
                 tyre.relaxation_length_m,
             )?;
             not_negative(&format!("{t}.rolling_resistance"), tyre.rolling_resistance)?;
+            not_negative(&format!("{t}.pneumatic_trail_m"), tyre.pneumatic_trail_m)?;
+            let magic = &tyre.magic_formula;
+            let m = format!("{t}.magic_formula");
+            for (name, value, min, max) in [
+                ("longitudinal_shape", magic.longitudinal_shape, 1.0, 2.0),
+                ("lateral_shape", magic.lateral_shape, 1.0, 2.0),
+                (
+                    "longitudinal_curvature",
+                    magic.longitudinal_curvature,
+                    -10.0,
+                    1.0,
+                ),
+                ("lateral_curvature", magic.lateral_curvature, -10.0, 1.0),
+            ] {
+                if !(min..=max).contains(&value) {
+                    return invalid(format!(
+                        "{m}.{name} is {value}; it must be from {min} to {max}"
+                    ));
+                }
+            }
         }
         // The shares are authored decimals: a third each over three axles does not add up to 1
         // exactly.

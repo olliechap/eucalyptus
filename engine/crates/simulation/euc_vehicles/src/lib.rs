@@ -6,8 +6,11 @@
 //! chassis body (module decision VEH-D1), and [`spawn_vehicle`] makes one. Gameplay writes
 //! [`VehicleInput`].
 //!
-//! What moves a vehicle arrives module by module: wheel contacts and suspension (VEH-03), tyre
-//! models behind the [`TyreModel`] seam (VEH-04), the drivetrain (VEH-05), telemetry and events
+//! Tyres are pure functions behind the [`TyreModel`] seam: [`BrushTyre`], [`MagicFormulaTyre`] and
+//! [`LookupTyre`], a table baked from either.
+//!
+//! What moves a vehicle arrives module by module: wheel contacts and suspension (VEH-03), the
+//! drivetrain (VEH-05), telemetry and events
 //! (VEH-07) and the net state (VEH-08) each add their types with the code that fills them.
 //!
 //! This is a shared crate: a dedicated server links it. It names no rendering, windowing or
@@ -21,14 +24,15 @@ mod plugin;
 mod schema;
 mod spawn;
 mod tyre;
+mod tyre_models;
 
 pub mod examples;
 
 pub use desc::{
     sample_curve, AeroDesc, AssistDesc, AxleDesc, BuoyancyPoint, ChassisDesc, ControlAxis,
     CurvePoint, DamageComponentDesc, DamageDesc, DamagePart, DiffDesc, DiffKind, DiffLocation,
-    EngineDesc, GearboxDesc, HullDesc, LodDesc, RotorDesc, SeatDesc, SeatRole, SuspensionDesc,
-    TyreParams, VehicleClass, VehicleDesc, WheelDesc, WingSurfaceDesc, MAX_AXLES,
+    EngineDesc, GearboxDesc, HullDesc, LodDesc, MagicFormulaParams, RotorDesc, SeatDesc, SeatRole,
+    SuspensionDesc, TyreParams, VehicleClass, VehicleDesc, WheelDesc, WingSurfaceDesc, MAX_AXLES,
     MAX_BUOYANCY_POINTS, MAX_CURVE_POINTS, MAX_DAMAGE_COMPONENTS, MAX_SEATS, MAX_WHEELS,
     MAX_WING_SURFACES,
 };
@@ -38,7 +42,8 @@ pub use model::{VehicleModel, VehicleModels};
 pub use plugin::{VehicleSet, VehiclesPlugin, CHASSIS, SIMULATE};
 pub use schema::{register_types, schema_json, SCHEMA_FORMAT, SCHEMA_TYPES};
 pub use spawn::{chassis_body, spawn_vehicle, spawn_vehicle_with, Vehicle, VehicleSpawn};
-pub use tyre::{TyreContext, TyreForces, TyreModel};
+pub use tyre::{TyreContext, TyreForces, TyreModel, TyreModelKind};
+pub use tyre_models::{BrushTyre, LookupTyre, MagicFormulaTyre};
 
 use euc_reflect::Reflect;
 use serde::{Deserialize, Serialize};

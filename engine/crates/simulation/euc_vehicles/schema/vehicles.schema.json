@@ -590,6 +590,40 @@
       "kind": "struct",
       "name": "LodDesc"
     },
+    "euc_vehicles::MagicFormulaParams": {
+      "fields": [
+        {
+          "doc": "Longitudinal shape factor (Pacejka's C): 1 never falls after the peak, 2 falls to nothing.",
+          "max": 2.0,
+          "min": 1.0,
+          "name": "longitudinal_shape",
+          "type": "f32"
+        },
+        {
+          "doc": "Lateral shape factor.",
+          "max": 2.0,
+          "min": 1.0,
+          "name": "lateral_shape",
+          "type": "f32"
+        },
+        {
+          "doc": "Longitudinal curvature factor (Pacejka's E), at most 1: lower gives a sharper peak.",
+          "max": 1.0,
+          "min": -10.0,
+          "name": "longitudinal_curvature",
+          "type": "f32"
+        },
+        {
+          "doc": "Lateral curvature factor.",
+          "max": 1.0,
+          "min": -10.0,
+          "name": "lateral_curvature",
+          "type": "f32"
+        }
+      ],
+      "kind": "struct",
+      "name": "MagicFormulaParams"
+    },
     "euc_vehicles::RotorDesc": {
       "fields": [
         {
@@ -725,6 +759,20 @@
       "kind": "struct",
       "name": "SuspensionDesc"
     },
+    "euc_vehicles::TyreModelKind": {
+      "kind": "enum",
+      "name": "TyreModelKind",
+      "variants": [
+        {
+          "fields": [],
+          "name": "Brush"
+        },
+        {
+          "fields": [],
+          "name": "MagicFormula"
+        }
+      ]
+    },
     "euc_vehicles::TyreParams": {
       "fields": [
         {
@@ -745,7 +793,7 @@
           "type": "f32"
         },
         {
-          "doc": "How much of the peak is lost per doubling of load: 0 keeps the peak at every load.",
+          "doc": "How much of `peak_mu` is lost per doubling of load above the nominal, and gained per halving below it: 0 keeps the peak at every load.",
           "max": 1.0,
           "min": 0.0,
           "name": "load_sensitivity",
@@ -767,6 +815,16 @@
           "doc": "Rolling resistance as a fraction of the load.",
           "name": "rolling_resistance",
           "type": "f32"
+        },
+        {
+          "doc": "How far behind the middle of the contact patch the lateral force acts at small slip. It makes the self-aligning torque, which fades as the patch slides.",
+          "name": "pneumatic_trail_m",
+          "type": "f32",
+          "unit": "m"
+        },
+        {
+          "name": "magic_formula",
+          "type": "MagicFormulaParams"
         }
       ],
       "kind": "struct",

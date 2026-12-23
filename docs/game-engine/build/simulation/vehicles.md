@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, review); no wheel forces |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, review); tyre models (VEH-04, review); no wheel forces |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -13,8 +13,9 @@
 `euc_vehicles` holds the `VehicleDesc` schema (RON and cooked forms, validation, the checked-in
 schema export and four neutral example descriptions), `VehicleInput`, `Fidelity`, the `TyreModel`
 trait and `VehicleError` (VEH-01, done), and the `Vehicle` component, the model registry, the
-spawner and `VehiclesPlugin`, which gives each vehicle its chassis body (VEH-02, review). The rest
-are outlines, to be expanded as they start. Since 2026-12-23
+spawner and `VehiclesPlugin`, which gives each vehicle its chassis body (VEH-02, review), and the
+three tyre models, which nothing calls yet (VEH-04, review). The rest are outlines, to be expanded
+as they start. Since 2026-12-23
 (`reviews/physics-vehicles-recut-ruling.md`, 2) they run on the physics backend there is and no
 longer wait for the in-house solver. That ruling's conditions hold for every package below: nothing
 here mentions the backend or works around it, gates before PHYS-11 are analytic or plausibility
@@ -328,12 +329,86 @@ and an 80 m/s chassis against a 10 cm pole (if it tunnels, file it against physi
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-01 | todo |
+| P4 | M | VEH-01 | review |
 
-**Scope.** `TyreModel` with `BrushTyre`, then `MagicFormulaTyre` and baked `LookupTyre`. Gate: curve
-unit and property tests.
+**Goal.** What a tyre does with slip: the brush model a game gets by default, the Magic Formula for
+teams that tune against measured curves, and a table baked from either for traffic. All pure
+functions of the parameters and one contact patch.
 
-**Spec.** Task slicing step 4.
+**Read first.** Module spec: Tyre model, Testing (Unit and Property), VEH-D2, invariants 1, 6 and 7,
+Task slicing step 4. `euc_math::det` (the trigonometry simulation may use). Pacejka, Tyre and Vehicle
+Dynamics, the brush model and the similarity method (reference only).
+
+**Change.** `euc_vehicles`: `src/tyre.rs` (sign conventions, `TyreModelKind`), new
+`src/tyre_models.rs` and `tests/tyre.rs`; `src/desc.rs` gains `TyreParams::pneumatic_trail_m` and
+`TyreParams::magic_formula` with their validation; the checked-in schema.
+
+**API.**
+
+```rust
+pub struct BrushTyre;  pub struct MagicFormulaTyre;                      // TyreModel
+pub struct LookupTyre { /* 65 x 17 nodes */ }                            // TyreModel
+impl LookupTyre { pub fn bake(model: &dyn TyreModel, params: &TyreParams) -> Self;
+    pub fn size_bytes(&self) -> usize; }
+pub enum TyreModelKind { Brush, MagicFormula }                           // vehicles.tyre_model
+impl TyreModelKind { pub const ALL; pub fn key(self) -> &'static str;
+    pub fn from_key(key: &str) -> Option<Self>; pub fn model(self) -> &'static dyn TyreModel; }
+pub struct MagicFormulaParams { longitudinal_shape, lateral_shape,       // 1 to 2
+    longitudinal_curvature, lateral_curvature: f32 }                     // at most 1
+```
+
+**Steps.**
+1. Signs: `slip_ratio` positive under drive; `slip_angle` positive when the wheel travels to the
+   right of where it points; `fx` forward, `fy` to the right (so against the slip angle), `mz` about
+   up, turning the wheel towards where it travels.
+2. One dimensionless form for all three: slip measured by the force it would make without sliding,
+   as a share of `μ N` with `μ = peak_mu · grip · load factor`. Stiffness is proportional to load;
+   the load factor loses `load_sensitivity` of the peak per doubling. The force is `μ N f(ρ)` against
+   the slip, so braking and cornering share one friction circle.
+3. `BrushTyre`: `f = ρ - ρ²/3 + ρ³/27` up to 3, then 1; the trail fades by the same pressure.
+4. `MagicFormulaTyre`: `sin(C atan(Bρ - E(Bρ - atan Bρ)))`, `B = 1/C` so that the slope is the
+   stiffness, with C and E for each axis blended by the slip's direction.
+5. `LookupTyre::bake`: 64 sizes by 16 directions of the normalised slip, one quadrant, bilinear.
+6. No load, no grip or a number that is not finite gives no force.
+
+**Tests.** `tests/tyre.rs`: `small_slip_follows_the_stiffnesses`, `no_load_or_no_grip_is_no_force`,
+`the_brush_peaks_where_the_patch_slides_and_holds` (against the closed form),
+`the_magic_formula_peaks_and_falls`, `forces_mirror_with_the_slip`, `braking_takes_from_cornering`,
+`a_heavier_load_grips_more_but_less_per_newton`, `the_aligning_torque_fades_as_the_patch_slides`,
+`no_context_gives_energy_or_a_nan` (property: 10,000 seeded tyres and patches, extremes included;
+every answer finite, inside the friction limit, never along the slip),
+`the_table_stands_in_for_the_model_it_was_baked_from` (within 0.5 % of the friction limit at three
+loads, out to a locked wheel), `a_custom_model_bakes_too`, `the_setting_names_the_models`,
+`a_shape_out_of_range_is_refused`. `cost_of_each_model` is ignored and only prints.
+
+**Settings.** None becomes live: `TyreModelKind` names the values of `vehicles.tyre_model`, and the
+first code to read it is the wheel step (VEH-03).
+
+**Done when.** `cargo test -p euc_vehicles`, `xtask check-plan` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No coefficient in code that a designer would tune. Every trigonometric call is
+`euc_math::det`'s. The table is dimensionless, so one bake serves every load and surface.
+
+**Built (review).** As above. Measured: the table is off by at most 0.39 % of the friction limit over
+four tyres, both models and three loads. It takes 13 kB per tyre. One call in a
+release build on the shared 4-core cloud machine: brush 20 ns, table 42 ns, Magic Formula 95 ns.
+Choices and differences from the module spec:
+- **Two fields joined `TyreParams`**, both with defaults, so descriptions written before still load:
+  the trail that `mz` needs, and the Magic Formula's shape, which invariant 7 keeps out of code.
+- **The spec's "2D tables" are over the slip's size and direction**, not over slip ratio and slip
+  angle: a grid over the two slips was off by 12 % of the friction limit near a locked wheel, where
+  the force's direction turns inside one cell.
+- **The table is not a tenth of the brush's cost**, as the spec expected: it costs twice the brush,
+  which is itself a few multiplications, and less than half the Magic Formula, whose trigonometry
+  it saves. So Reduced vehicles should ask the brush itself when the game uses the brush, and the
+  table when it uses the Magic Formula (VEH-03).
+- **Camber is not read.** Camber thrust is the two-wheelers' (VEH-10), with the parameter it needs.
+- **Low-speed standstill friction** (spec, Tyre model step 2) needs state, so it is the wheel step's
+  (VEH-03), not a model's.
+
+Still open:
+- Person check: tyre model changes need a person's read (module spec, Human review required); how the
+  tyres feel is judged once a vehicle drives (VEH-06).
 
 ### VEH-05 Drivetrain and gearbox
 

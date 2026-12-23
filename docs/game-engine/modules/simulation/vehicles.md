@@ -26,7 +26,9 @@
 
 **Done (spawner and chassis bodies, VEH-02, review).** `Vehicle` names a model and a fidelity; `VehicleModels` holds each loaded `VehicleModel` (a validated description with its collider). `VehiclesPlugin` gives every vehicle its one chassis body with the description's mass, centre of mass and inertia and `Ccd::Swept`, follows a reloaded model and a fidelity change (Kinematic has no body) while keeping the vehicle's speed, and orders `vehicles.chassis` before `physics.pose_colliders` and `vehicles.simulate` between `physics.sync_in` and `physics.step`. `spawn_vehicle` and `spawn_vehicle_with` make one; `chassis_body` finds its body. The chassis frame is the engine's: +X right, +Y up, −Z forward.
 
-**Still to do.** Everything that moves a vehicle by itself: wheel contacts and suspension (VEH-03), tyre models (VEH-04), drivetrain (VEH-05), assists and aero (VEH-06), telemetry and events (VEH-07), the pure step and net state (VEH-08), fidelity LOD (VEH-09) and the rest of the build spec. No `vehicles.*` setting is read yet.
+**Done (tyre models, VEH-04, review).** `BrushTyre` (the default), `MagicFormulaTyre` and `LookupTyre`, a 13 kB table baked from any model and within 0.4 % of it. All three share one normalised slip, so load, surface grip and combined slip follow one friction circle. `TyreParams` gained the pneumatic trail and the Magic Formula's shape. Nothing calls them yet.
+
+**Still to do.** Everything that moves a vehicle by itself: wheel contacts and suspension (VEH-03), drivetrain (VEH-05), assists and aero (VEH-06), telemetry and events (VEH-07), the pure step and net state (VEH-08), fidelity LOD (VEH-09) and the rest of the build spec. No `vehicles.*` setting is read yet.
 
 ## Purpose and scope
 
@@ -161,7 +163,8 @@ Default `BrushTyre` (Pacejka "Tyre and Vehicle Dynamics" brush model, combined s
 
 The `TyreModel` trait allows a `MagicFormulaTyre` (Pacejka 2002-lite coefficients) for teams that
 want to tune against real data, and a `LookupTyre` (2D tables baked from either model) for
-Reduced fidelity, which costs ~10% of the brush model.
+Reduced fidelity. Measured (VEH-04): the table costs half the Magic Formula and twice the brush, so
+it stands in for the Magic Formula and a brush game's Reduced vehicles ask the brush.
 
 ### Drivetrain
 
