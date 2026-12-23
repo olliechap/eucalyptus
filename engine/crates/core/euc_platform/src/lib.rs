@@ -42,6 +42,8 @@ mod net;
 mod pad_map;
 pub mod page;
 mod power;
+#[cfg(target_arch = "wasm32")]
+mod vibrate;
 // SDL3 on the pad thread (PLAT-10): Linux and Windows. Without the `gamepads` feature, and on
 // macOS (PLAT-13), it never starts, so servers link no SDL.
 #[cfg(all(feature = "gamepads", any(target_os = "linux", windows)))]
