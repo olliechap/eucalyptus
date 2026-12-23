@@ -38,7 +38,7 @@ pub use cache::{
 pub use credits::{credits, credits_markdown, Credit, CREDITS_FILE};
 pub use db::{
     relative, AssetDb, AssetRecordChanged, CommitInfo, DbSettings, DeletePolicy, DuplicateGroup,
-    HashStats, NewAsset, SubAssetIdPolicy, ValidationIssue, WriteTxn,
+    HashStats, NewAsset, RefreshStats, SubAssetIdPolicy, ValidationIssue, WriteTxn,
 };
 pub use graph::{CycleError, CycleUpkeep, DependencyGraph, EdgeKind, EdgeMask, FULL_PASS_MIN};
 pub use id::{AssetId, ContentHash, ContentHasher, UserId};

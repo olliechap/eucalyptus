@@ -5,7 +5,7 @@
 | Module spec | [assets/asset-database.md](../../modules/assets/asset-database.md) |
 | Crates | `euc_asset_db` (L1); `euc_asset_db_index` is specified, not built |
 | Level now | v1 |
-| Next level | v2 at scale (P5): cycle upkeep and 5M graph and registry budgets (ADB-07, review); tokenizer and fuzzy search (ADB-11, review); branch switch, whole-database budgets and registry lookup at 5M (ADB-12 to ADB-14) |
+| Next level | v2 at scale (P5): cycle upkeep and 5M graph and registry budgets (ADB-07, review); tokenizer and fuzzy search (ADB-11, review); branch switch (ADB-12, review); whole-database budgets and registry lookup at 5M (ADB-13, ADB-14) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -35,9 +35,12 @@
   `postings.rs` is the slot-ordered inverted index under `TextIndex` and the trigram name index
   (`fuzzy.rs`, `AssetDb::search_fuzzy`); extracted metadata is searchable; `tests/search.rs` holds
   1,000 labelled queries and `bench_search_text`.
+- ADB-12 (review): `db/refresh.rs` updates an open database from a list of changed paths
+  (`refresh_paths`); both caches are at format 2; `ContentWatch::poll_db` hands a storm to one
+  refresh.
 - **Missing:** placeholders by asset id, semantic search, the rest of the agent surface (moves, merges, redirects, closure, licence report, schema). `credits.rs` and
   `eucalyptus-cook provenance credits` write `CREDITS.md` from the database (ADB-04, done).
-  Settings: 5 keys, 3 live.
+  Settings: 6 keys, 4 live.
 
 ## Work packages
 
@@ -623,25 +626,115 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | ADB-07 | todo |
+| P5 | M | ADB-07 | review |
 
-**Goal.** Filed by the ADB-07 ruling (`reviews/adb07-ruling.md`). A branch switch or a storm of
-file changes updates the database from the list of changed paths, without walking the folders.
+**Ruling.** Filed by the ADB-07 ruling (`reviews/adb07-ruling.md`).
+`reviews/p5/batch2-ruling.md` point 8 approves one new row in `verify/baselines`, on the exact diff.
 
-**Scope.**
-- `AssetDb::refresh_paths(&mut self, changed: &[String]) -> RefreshStats`: re-reads only the
-  listed sidecars and sources (added, changed or removed), applies records, paths, text, the hash
-  index and the edges in one graph batch (ADB-07), and writes both caches once.
-- The caller supplies the list: the studio's VCS feed, a `git diff --name-only`, or the watcher.
-  The engine never runs git.
-- Skipped: the folder walk and its stats, unchanged sidecars, a full cycle pass, and rehashing
-  unchanged sources.
-- `ContentWatch` hands a poll of more than `assetdb.watch_storm_paths` changes (a new setting,
-  default 5,000, live in this WP) to one refresh.
-- ADB-07's corpus is written out as `.meta` files; `bench_incremental_1k` on 100,000 sidecars.
-- A test that a 1,000-path switch in a 100,000-asset folder equals a fresh open (records, edges,
-  cycles, caches).
-- A branch-switch row with the spec's 10 s as its hard limit.
+**Goal.** A branch switch or a storm of file changes updates the database from the list of changed
+paths, without walking the folders, and gives what a fresh open gives.
+
+**Read first.** Module spec: Sources of truth, Identity rules, Performance budgets, Testing (branch
+switch), Open-source starting points (`notify`). `db.rs` (`open_with`, `refresh_source_hashes`,
+`commit`), `cache.rs` (the stamp rules), `graph.rs` (batches), `euc_asset_pipeline`'s
+`hot_reload.rs`, `tests/support/corpus.rs`.
+
+**Change.**
+- `db/refresh.rs` (new): `refresh_paths`. The caller makes the list (the studio's version-control
+  feed, a `git diff --name-only`, the watcher); the engine never runs git.
+  1. Keep the paths a scan would reach, as source paths. A path outside the folder, under a
+     skipped or linked folder, is left out.
+  2. Read their sidecars. One that claims an id a record at another path has brings that path in
+     too, so a rename works when only one side is listed.
+  3. Settle an id two sidecars claim as an open does: the first path in name order keeps it.
+  4. In one graph batch: take out what is gone, with its sub-assets; free every touched path; put
+     each sidecar in. What the pipeline extracted stays with its id.
+  5. Hash the listed sources. A source that is not listed keeps the cached hash its stamp matches.
+  6. Write both caches once.
+- `cache.rs`: both caches hold a list of entries with lengths in front, the sidecar still as RON
+  text inside its entry, so a refresh carries the unchanged ones over without parsing them. Both
+  versions go to 2; an older cache is rebuilt. An entry that was racy when its cache was written is
+  dropped before the cache is written again.
+- `db.rs`: `DbSettings::watch_storm_paths`; each problem remembers its path.
+- `euc_asset_pipeline`: `ContentWatch` watches sidecars too and gets `poll_db`; `HotReload` uses it.
+- No new crate, dependency or layer edge. The `.meta` and `.mreg` formats do not change.
+
+**API.**
+
+```rust
+impl AssetDb {
+    pub fn refresh_paths(&mut self, changed: &[String]) -> RefreshStats;
+}
+pub struct RefreshStats {
+    pub added: usize, pub changed: usize, pub removed: usize, pub unchanged: usize,
+    pub sidecars_read: usize, pub sources_hashed: usize, pub upkeep: CycleUpkeep,
+}
+pub struct DbSettings { /* … */ pub watch_storm_paths: usize }
+// euc_asset_pipeline
+impl ContentWatch { pub fn poll_db(&mut self, db: &mut AssetDb, now: Instant) -> WatchPoll; }
+pub struct WatchPoll {
+    pub changes: Vec<(String, ChangeKind)>, pub refresh: Option<RefreshStats>,
+    pub removed: BTreeMap<String, AssetId>,
+}
+```
+
+**Tests.** In `tests/branch_switch.rs`:
+- `a_switch_equals_a_fresh_open`: 1,000 changed paths (tags, references that close and open cook
+  cycles, source bytes, removals, additions, renames) give the records, edges, cycles, duplicates,
+  problems, search results and cache bytes of an open with no cache. 20,000 assets here; both
+  benches make the same check at 100,000.
+- `random_switches_equal_a_fresh_open`: 150 small switches with copied ids, sidecars that do not
+  parse, sidecars and sources without each other, and files that swap names.
+- `extracted_data_follows_the_asset`, `a_refresh_reaches_only_what_an_open_reaches` (skipped and
+  linked folders, a read-only database), `a_refresh_does_not_settle_a_racy_entry`.
+- `euc_asset_pipeline`: `a_storm_goes_to_one_refresh` (the watcher, then `HotReload`).
+- Benches (`#[ignore]`d, run by `gate.perf`): `bench_incremental_1k` (1,000 paths) and
+  `bench_branch_switch` (10,000 paths), each in a folder of 100,000 assets.
+
+**Settings.** `assetdb.watch_storm_paths` (Int 1 to 1,000,000, default 5,000, files, Project, phase
+5, live).
+
+**Done when.**
+- `cargo test -p euc_asset_db -p euc_asset_pipeline`.
+- `cargo test --release -p euc_asset_db --test branch_switch -- --ignored --nocapture
+  --test-threads=1`.
+- `cargo run -p xtask -- budgets-sync --check`, `check-plan` and `check-settings`.
+
+**Review.** A refresh never gives what an open would not; no path in the list reaches outside the
+content folder; `verify/baselines` gains one row and nothing else.
+
+**Built (review).** As above.
+
+Provisional on: ADB-07 (`review`).
+
+Choices made here, and why:
+- **The caches' format changed.** With one RON text for the whole cache, a refresh parsed and wrote
+  all 100,000 entries for 1,000 changes, and took 1.8 s against a 1 s target.
+- **Extracted data stays when the bytes change**, as it does for a hot reload: the next cook
+  replaces it. ADB-15 then drops metadata whose source hash differs.
+- **A rename leaves no path redirect**, since a fresh open has none.
+- **The watcher's threshold counts sidecars and files still settling**, so a switch seen over
+  several polls is one storm. The rest of a storm is refreshed as it settles.
+
+**Measured.** The shared 4-core, 15 GB build container, release, medians of 15 samples, other builds
+running, 100,000 assets (200,000 files), two runs of the built one:
+
+| Bench | One RON text | Built | Target / hard limit |
+|---|---|---|---|
+| `bench_incremental_1k` | 1,787 ms | 301 ms, then 282 ms | 1 s / 3 s |
+| `bench_branch_switch` (10,000 paths) | 2,227 ms | 825 ms, then 1,043 ms | 3 s / 10 s |
+
+Still open:
+- A poll at or below the threshold is handled one change at a time, as before, and does not read
+  sidecars. A small `git pull` that adds a source with its own `.meta` then gets a fresh id written
+  over that `.meta` by `ensure_source`. That predates this WP.
+- A storm still re-cooks its sources one change at a time in `HotReload`.
+- A database opened read-only that gave a copied id a fresh one in memory keeps it when the first
+  holder goes; a new open gives the id back.
+- Nothing in this repository gives the database a version-control list yet; the studio's feed is
+  the caller.
+- Person check: samples for the two rows on the reference runner (VER-20).
+- Person check: the new row's 3 s target is a first guess; its 10 s hard limit is the spec's.
 
 **Spec.** [Sources of truth](../../modules/assets/asset-database.md#sources-of-truth); Testing
 (branch switch); Open-source starting points (`notify`);

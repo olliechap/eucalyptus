@@ -1,13 +1,15 @@
 //! Hot reload: a polling watcher over the content folder, debounced by
 //! `cook.hot_reload_debounce_ms`. A changed source is registered again and re-cooked, with
 //! every source that depends on it (a glTF whose `.bin` changed, say). Each change is
-//! reported with the assets it touched, and the VFS forgets their resolved mounts.
+//! reported with the assets it touched, and the VFS forgets their resolved mounts. A storm of
+//! changes, such as a branch switch, first brings the database up to date in one refresh
+//! (ADB-12).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use euc_asset_db::{AssetDb, AssetId, ContentHash, EdgeMask, META_EXTENSION};
+use euc_asset_db::{AssetDb, AssetId, ContentHash, EdgeMask, RefreshStats, META_EXTENSION};
 use euc_io::Vfs;
 
 use crate::cook::{importer_for, CookTarget, Cooker};
@@ -53,6 +55,17 @@ struct FileState {
     settled: bool,
 }
 
+/// What [`ContentWatch::poll_db`] found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WatchPoll {
+    /// As [`ContentWatch::poll`] gives them.
+    pub changes: Vec<(String, ChangeKind)>,
+    /// What the database refresh did, when the poll was a storm.
+    pub refresh: Option<RefreshStats>,
+    /// The assets of the removed files, by path, from before a refresh took them out.
+    pub removed: BTreeMap<String, AssetId>,
+}
+
 /// Polls a folder for changed files. A change is reported once the file has stayed the same
 /// for the debounce time.
 pub struct ContentWatch {
@@ -60,6 +73,10 @@ pub struct ContentWatch {
     debounce: Duration,
     files: BTreeMap<String, FileState>,
     pending: BTreeMap<String, (Option<FileState>, Instant)>,
+    /// Settled sidecar changes no refresh has read yet.
+    sidecars: BTreeSet<String>,
+    /// A storm has started and some of its files may still be settling.
+    storm: bool,
 }
 
 impl ContentWatch {
@@ -70,6 +87,8 @@ impl ContentWatch {
             debounce,
             files: BTreeMap::new(),
             pending: BTreeMap::new(),
+            sidecars: BTreeSet::new(),
+            storm: false,
         };
         watch.files = watch.scan(&BTreeMap::new());
         watch
@@ -97,9 +116,6 @@ impl ContentWatch {
                     stack.push(path);
                     continue;
                 }
-                if path.extension().and_then(|e| e.to_str()) == Some(META_EXTENSION) {
-                    continue;
-                }
                 let Some(rel) = euc_asset_db::relative(&self.root, &path) else {
                     continue;
                 };
@@ -123,8 +139,50 @@ impl ContentWatch {
         out
     }
 
-    /// Changes that have been still for the debounce time, sorted by path.
+    /// Changes to files other than `.meta` sidecars that have been still for the debounce time,
+    /// sorted by path.
     pub fn poll(&mut self, now: Instant) -> Vec<(String, ChangeKind)> {
+        let (sidecars, sources): (Vec<_>, Vec<_>) = self
+            .settled(now)
+            .into_iter()
+            .partition(|(path, _)| is_sidecar(path));
+        self.sidecars
+            .extend(sidecars.into_iter().map(|(path, _)| path));
+        sources
+    }
+
+    /// [`Self::poll`], and when it finds more changes than `db`'s
+    /// `assetdb.watch_storm_paths`, sidecars and files still settling included, `db` is brought
+    /// up to date with those that settled in one [`AssetDb::refresh_paths`]. The rest of the
+    /// storm goes the same way, until a poll finds nothing still settling. In a smaller poll the caller handles each change,
+    /// and sidecar changes wait for the next storm.
+    pub fn poll_db(&mut self, db: &mut AssetDb, now: Instant) -> WatchPoll {
+        let waiting = self.sidecars.len();
+        let changes = self.poll(now);
+        let found = changes.len() + self.sidecars.len() - waiting;
+        self.storm |= found + self.pending.len() > db.settings().watch_storm_paths;
+        let mut out = WatchPoll {
+            changes,
+            ..WatchPoll::default()
+        };
+        if self.storm && found > 0 {
+            for (path, kind) in &out.changes {
+                if *kind == ChangeKind::Removed
+                    && let Some(id) = db.by_path(path)
+                {
+                    out.removed.insert(path.clone(), id);
+                }
+            }
+            let mut paths: Vec<String> = std::mem::take(&mut self.sidecars).into_iter().collect();
+            paths.extend(out.changes.iter().map(|(path, _)| path.clone()));
+            out.refresh = Some(db.refresh_paths(&paths));
+        }
+        self.storm &= !self.pending.is_empty();
+        out
+    }
+
+    /// Every change that has been still for the debounce time, sorted by path.
+    fn settled(&mut self, now: Instant) -> Vec<(String, ChangeKind)> {
         let current = self.scan(&self.files);
         let paths: BTreeSet<String> = current.keys().chain(self.files.keys()).cloned().collect();
         let mut seen = Vec::new();
@@ -178,6 +236,10 @@ impl ContentWatch {
     }
 }
 
+fn is_sidecar(path: &str) -> bool {
+    Path::new(path).extension().and_then(|e| e.to_str()) == Some(META_EXTENSION)
+}
+
 /// Re-imports and re-cooks changed content for one target.
 pub struct HotReload {
     watch: ContentWatch,
@@ -209,7 +271,8 @@ impl HotReload {
         now: Instant,
     ) -> Result<Vec<AssetChanged>, AssetError> {
         let mut out = Vec::new();
-        for (path, kind) in self.watch.poll(now) {
+        let polled = self.watch.poll_db(db, now);
+        for (path, kind) in polled.changes {
             let mut change = AssetChanged {
                 path: path.clone(),
                 kind,
@@ -220,7 +283,11 @@ impl HotReload {
                 errors: Vec::new(),
             };
             change.asset = match kind {
-                ChangeKind::Removed => db.by_path(&path),
+                ChangeKind::Removed => polled
+                    .removed
+                    .get(&path)
+                    .copied()
+                    .or_else(|| db.by_path(&path)),
                 _ if importer_for(&path).is_some() => cooker.register_source(db, &path)?,
                 _ => db.by_path(&path),
             };

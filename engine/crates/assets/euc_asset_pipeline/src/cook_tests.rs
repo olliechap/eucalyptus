@@ -326,6 +326,98 @@ fn the_watcher_waits_for_the_debounce() {
     );
 }
 
+/// ADB-12: a poll of more changes than `assetdb.watch_storm_paths` goes to the database as one
+/// refresh, sidecars included, so ids a switched branch brings are the ones it has.
+#[cfg(mesh)]
+#[test]
+fn a_storm_goes_to_one_refresh() {
+    let project = Project::new("storm");
+    fill(&project);
+    for i in 0..4 {
+        project.write(&format!("data/s{i}.ron"), format!("(n: {i})").as_bytes());
+    }
+    let cooker = project.cooker();
+    let settings = DbSettings {
+        watch_storm_paths: 5,
+        ..DbSettings::default()
+    };
+    let mut db = AssetDb::open(&project.content(), settings).unwrap();
+    let target = CookTarget::editor();
+    cooker
+        .cook(&mut db, &target, CookMode::Development, None)
+        .unwrap();
+    let t0 = Instant::now();
+    let debounce = Duration::from_millis(100);
+    let mut watch = crate::hot_reload::ContentWatch::new(&project.content(), debounce);
+    let mut hot = HotReload::new(&cooker, target);
+    let meta = |rel: &str| project.content().join(format!("{rel}.meta"));
+
+    // Five changes are not a storm: each is the caller's, and a sidecar nobody read waits.
+    let mut retagged = euc_asset_db::MetaFile::read(&meta("data/s0.ron")).unwrap();
+    retagged.tags = vec!["branch".into()];
+    retagged.write(&meta("data/s0.ron")).unwrap();
+    for i in 0..4 {
+        project.write(&format!("data/s{i}.ron"), format!("(n: 1{i})").as_bytes());
+    }
+    assert!(watch.poll_db(&mut db, t0).changes.is_empty());
+    let few = watch.poll_db(&mut db, t0 + debounce);
+    assert_eq!(few.changes.len(), 4, "{few:?}");
+    assert_eq!(few.refresh, None);
+    let s0 = db.by_path("data/s0.ron").unwrap();
+    assert!(db.get(s0).unwrap().tags.is_empty());
+
+    // A switch: a rename with its sidecar, a new file with the id its branch gave it, a
+    // glTF's buffer gone, and an edit.
+    let s1 = db.by_path("data/s1.ron").unwrap();
+    let tri = db.by_path("props/tri.gltf").unwrap();
+    let bin = db.by_path("props/tri.bin").unwrap();
+    let content = project.content();
+    std::fs::rename(content.join("data/s1.ron"), content.join("data/t1.ron")).unwrap();
+    std::fs::rename(meta("data/s1.ron"), meta("data/t1.ron")).unwrap();
+    let new_id = AssetId::new_v7();
+    let mut theirs = euc_asset_db::MetaFile::read(&meta("data/s2.ron")).unwrap();
+    theirs.id = new_id;
+    project.write("data/new.ron", b"(n: 9)");
+    theirs.write(&meta("data/new.ron")).unwrap();
+    std::fs::remove_file(project.content().join("props/tri.bin")).unwrap();
+    std::fs::remove_file(meta("props/tri.bin")).unwrap();
+    project.write("data/s3.ron", b"(n: 33)");
+    let t1 = t0 + Duration::from_secs(1);
+    let first = watch.poll_db(&mut db, t1);
+    assert!(first.changes.is_empty() && first.refresh.is_none());
+    let storm = watch.poll_db(&mut db, t1 + debounce);
+    let stats = storm.refresh.expect("a storm");
+    assert_eq!((stats.added, stats.removed), (1, 1), "{stats:?}");
+    assert_eq!(storm.changes.len(), 5, "{storm:?}");
+    assert_eq!(storm.removed.get("props/tri.bin"), Some(&bin));
+    assert_eq!(db.by_path("data/t1.ron"), Some(s1), "a rename keeps its id");
+    assert_eq!(db.by_path("data/new.ron"), Some(new_id));
+    assert!(db.get(bin).is_none());
+    assert_eq!(db.get(s0).unwrap().tags, ["branch"], "the waiting sidecar");
+    let later = watch.poll_db(&mut db, t1 + debounce * 2);
+    assert_eq!(later, Default::default(), "the storm is over");
+
+    // Hot reload over the same switch, from a database that has not seen it: the glTF that
+    // read the removed buffer is found, and no sidecar is written over.
+    let settings = DbSettings {
+        watch_storm_paths: 0,
+        ..DbSettings::default()
+    };
+    drop(db);
+    let mut db = AssetDb::open(&project.content(), settings).unwrap();
+    db.set_edges(tri, &[(bin, euc_asset_db::EdgeKind::Build)]);
+    let changes = hot.poll(&cooker, &mut db, None, Instant::now()).unwrap();
+    assert!(!changes.is_empty());
+    assert_eq!(
+        euc_asset_db::MetaFile::read(&meta("data/new.ron"))
+            .unwrap()
+            .id,
+        new_id
+    );
+    let new = changes.iter().find(|c| c.path == "data/new.ron").unwrap();
+    assert_eq!(new.recooked, [new_id], "{new:?}");
+}
+
 /// A file system stamps writes with a coarse time, so a rewrite of the same size soon after a
 /// scan can keep the modified time the scan saw. The watcher still sees the new bytes.
 #[cfg(mesh)]

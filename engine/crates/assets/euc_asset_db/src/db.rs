@@ -22,6 +22,10 @@ use crate::validate::{
 };
 use crate::AssetDbError;
 
+mod refresh;
+
+pub use refresh::RefreshStats;
+
 /// How sub-asset ids are derived. `assetdb.sub_asset_id_policy`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SubAssetIdPolicy {
@@ -52,6 +56,9 @@ pub struct DbSettings {
     pub validate_on_save: bool,
     /// What `content.duplicate` reports a duplicate source as (ADB-06).
     pub duplicate_severity: Severity,
+    /// A content watcher's poll of more changes than this goes to one
+    /// [`AssetDb::refresh_paths`] (ADB-12).
+    pub watch_storm_paths: usize,
 }
 
 impl Default for DbSettings {
@@ -60,6 +67,7 @@ impl Default for DbSettings {
             sub_asset_id_policy: SubAssetIdPolicy::NodeName,
             validate_on_save: true,
             duplicate_severity: Severity::Warning,
+            watch_storm_paths: 5_000,
         }
     }
 }
@@ -68,6 +76,7 @@ impl DbSettings {
     pub const SUB_ASSET_ID_POLICY: &'static str = "assetdb.sub_asset_id_policy";
     pub const VALIDATE_ON_SAVE: &'static str = "assetdb.validate_on_save";
     pub const DUPLICATE_SEVERITY: &'static str = "assetdb.duplicate_severity";
+    pub const WATCH_STORM_PATHS: &'static str = "assetdb.watch_storm_paths";
     /// The project's saved values for this module, relative to the project root.
     pub const CONFIG_PATH: &'static str = "config/asset-database.ron";
 
@@ -98,6 +107,12 @@ impl DbSettings {
                 "error" => Severity::Error,
                 _ => Severity::Warning,
             };
+        }
+        if let Some(paths) = values
+            .get(Self::WATCH_STORM_PATHS)
+            .and_then(SettingValue::as_f64)
+        {
+            out.watch_storm_paths = paths.max(1.0) as usize;
         }
         out
     }
@@ -187,6 +202,8 @@ pub struct AssetDb {
     rules: Vec<Box<dyn ValidationRule>>,
     changes: Vec<AssetRecordChanged>,
     problems: Vec<String>,
+    /// The source path each of `problems` is about, in the same order.
+    problem_paths: Vec<String>,
     open_stats: OpenStats,
 }
 
@@ -199,6 +216,8 @@ impl std::fmt::Debug for AssetDb {
     }
 }
 
+/// What an open reports a sidecar that claimed another asset's id as.
+const DUPLICATE_ID_RULE: &str = "ids.duplicate";
 /// Folders a `.meta` scan never enters.
 const SKIPPED_DIRS: [&str; 2] = ["target", "node_modules"];
 /// A `.meta` scan stops after this many folder entries.
@@ -242,7 +261,7 @@ impl AssetDb {
         let mut metas = Vec::new();
         collect_metas(content_root, &mut metas, &mut 0);
         metas.sort();
-        let (cache, cache_valid) = IndexCache::load(content_root);
+        let (mut cache, cache_valid) = IndexCache::load(content_root);
         let mut fresh = BTreeMap::new();
         let mut stats = OpenStats {
             cache_valid,
@@ -258,24 +277,25 @@ impl AssetDb {
                 continue;
             };
             if !source.is_file() {
-                db.problems
-                    .push(format!("{rel}.{META_EXTENSION} has no source file"));
+                db.problem(&rel, format!("{rel}.{META_EXTENSION} has no source file"));
                 continue;
             }
             let meta_rel = format!("{rel}.{META_EXTENSION}");
             let mut stamp = Stamp::of(&meta_path);
-            let cached = stamp.and_then(|s| cache.get(&meta_rel, s)).cloned();
-            let mut meta = match cached {
-                Some(meta) => {
+            let cached = stamp
+                .and_then(|stamp| cache.take(&meta_rel, stamp))
+                .and_then(|entry| Some((entry.meta()?, entry)));
+            let (mut meta, mut entry) = match cached {
+                Some((meta, entry)) => {
                     stats.cached += 1;
-                    meta
+                    (meta, Some(entry))
                 }
                 None => {
                     stats.read += 1;
                     match MetaFile::read(&meta_path) {
-                        Ok(meta) => meta,
+                        Ok(meta) => (meta, None),
                         Err(err) => {
-                            db.problems.push(err.to_string());
+                            db.problem(&rel, err.to_string());
                             continue;
                         }
                     }
@@ -285,19 +305,15 @@ impl AssetDb {
                 let first = existing.source_path.clone().unwrap_or_default();
                 duplicates.push((meta.id, first, rel.clone()));
                 meta.id = AssetId::new_v7();
+                entry = None;
                 if write {
                     write_meta_under(&meta, content_root, &meta_path)?;
                     stamp = Stamp::of(&meta_path);
                 }
             }
-            if let Some(stamp) = stamp {
-                fresh.insert(
-                    meta_rel,
-                    Entry {
-                        stamp,
-                        meta: meta.clone(),
-                    },
-                );
+            let entry = entry.or_else(|| Entry::new(stamp?, &meta));
+            if let Some(entry) = entry.filter(|_| write) {
+                fresh.insert(meta_rel, entry);
             }
             db.insert_from_meta(&rel, meta);
         }
@@ -307,28 +323,15 @@ impl AssetDb {
         }
         db.open_stats = stats;
         for (old, first, second) in duplicates {
-            if let Some(id) = db.by_path.get(&second).copied() {
-                db.problems.push(format!(
-                    "{second} claimed id {old} that {first} already has; it now has {id}"
-                ));
-                if let Some(record) = db.records.get_mut(&id) {
-                    record.validation.push(ValidationResult::new(
-                        id,
-                        "ids.duplicate",
-                        Severity::Warning,
-                        format!(
-                            "this file claimed {old}, which {first} has; it was given a new id"
-                        ),
-                    ));
-                }
-            }
+            db.report_duplicate(old, &first, &second);
         }
         db.changes.clear();
         Ok(db)
     }
 
-    fn insert_from_meta(&mut self, rel: &str, meta: MetaFile) {
-        let record = AssetRecord {
+    /// The record a sidecar at `rel` makes; its declared references go in `declared`.
+    fn record_from_meta(rel: &str, meta: MetaFile) -> AssetRecord {
+        AssetRecord {
             id: meta.id,
             type_id: meta.type_id,
             name: file_name(rel),
@@ -341,9 +344,14 @@ impl AssetDb {
                 entries: meta.provenance,
             },
             ..AssetRecord::default()
-        };
-        if !meta.references.is_empty() {
-            self.declared.insert(record.id, meta.references);
+        }
+    }
+
+    fn insert_from_meta(&mut self, rel: &str, mut meta: MetaFile) {
+        let references = std::mem::take(&mut meta.references);
+        let record = Self::record_from_meta(rel, meta);
+        if !references.is_empty() {
+            self.declared.insert(record.id, references);
         }
         let id = record.id;
         self.by_path.insert(rel.to_string(), id);
@@ -351,6 +359,38 @@ impl AssetDb {
         self.rebuild_edges(id);
         self.refresh(id);
         self.changes.push(AssetRecordChanged::Created(id));
+    }
+
+    fn problem(&mut self, rel: &str, problem: String) {
+        self.problems.push(problem);
+        self.problem_paths.push(rel.to_string());
+    }
+
+    /// Drops the problems about the source paths `about` picks.
+    fn forget_problems(&mut self, about: impl Fn(&str) -> bool) {
+        let mut paths = self.problem_paths.iter();
+        self.problems
+            .retain(|_| !paths.next().is_some_and(|rel| about(rel)));
+        self.problem_paths.retain(|rel| !about(rel));
+    }
+
+    /// Lists that `second` claimed the id `old`, which `first` keeps, and got a fresh one.
+    fn report_duplicate(&mut self, old: AssetId, first: &str, second: &str) {
+        let Some(id) = self.by_path.get(second).copied() else {
+            return;
+        };
+        self.problem(
+            second,
+            format!("{second} claimed id {old} that {first} already has; it now has {id}"),
+        );
+        if let Some(record) = self.records.get_mut(&id) {
+            record.validation.push(ValidationResult::new(
+                id,
+                DUPLICATE_ID_RULE,
+                Severity::Warning,
+                format!("this file claimed {old}, which {first} has; it was given a new id"),
+            ));
+        }
     }
 
     /// How the last [`AssetDb::open`] used the index cache.
@@ -547,6 +587,16 @@ impl AssetDb {
         }
     }
 
+    fn clear_source_hash(&mut self, id: AssetId) {
+        if let Some(old) = self
+            .records
+            .get_mut(&id)
+            .and_then(|record| record.source_hash.take())
+        {
+            self.unindex_hash(old, id);
+        }
+    }
+
     fn unindex_hash(&mut self, hash: ContentHash, id: AssetId) {
         if let Some(ids) = self.by_hash.get_mut(&hash) {
             ids.remove(&id);
@@ -600,10 +650,7 @@ impl AssetDb {
                 }
                 None => {
                     stats.missing += 1;
-                    if let Some(old) = self.records.get_mut(&id).and_then(|r| r.source_hash.take())
-                    {
-                        self.unindex_hash(old, id);
-                    }
+                    self.clear_source_hash(id);
                 }
             }
         }
