@@ -274,6 +274,8 @@ Module rule 3 (and the module spec's "Human review required": crypto, handshake 
 
 **QEMU runs** (`qemu-aarch64` 8.2.2, Rust 1.99, `cargo test --locked -p euc_tls --all-features --target aarch64-unknown-linux-gnu`, commit `a37a2e542`): all pass, with the network test ignored, on `-cpu max` (SHA-3 detected), on `-cpu cortex-a72` (SHA-3 not detected), and on `-cpu max` built with `-C target-feature=+sha3`.
 
+**Merge.** PR 1136 merged on 2026-12-23 as `8043a14ca`, in a batch gated together at `73a1cd775`, whose tree is main's after the batch. Every step passed, cargo-deny included, and none was skipped (the gate record is on the PR). `kx.rs` is byte-identical to the reviewed commit and the versions in b.1 are unchanged.
+
 ## 6. Follow-ups
 
 - **File TRAN-49: "rustls 0.24 and `rustls-ring`".** P5, S, depends on TRAN-48, outline. It starts when rustls 0.24.0 is released stable.
