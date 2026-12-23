@@ -1720,12 +1720,111 @@ snapped by about 0.6 rad at full strength can swing up to 0.2 rad past before it
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | PHYS-06e | todo |
+| P5 | L | PHYS-06e | review |
 
-**Scope.** `replace_static_with_compound`, `detach_children`, pooled bulk creation and removal,
-and freeze and unfreeze by count. It works when the static is one part of a cell's batch.
+**Goal.** What DEST-04 asks of physics: a static turns into chunks, chunks come off as bodies, and many
+bodies are made, removed, frozen and let go in one call. The static may be one part of a cell's batch. In
+a grid world too, with pieces made on either side of a region edge.
 
-**Spec.** Evolution path v2.
+**Read first.** [physics.md](../../modules/simulation/physics.md): "API sketch" and "Evolution path".
+`reviews/physics-vehicles-recut-ruling.md`, 3. PHYS-06b, PHYS-06e, PHYS-08 and PHYS-20 here. "Runtime
+activation", "Debris lifecycle" and "Performance budgets" in
+[destruction.md](../../modules/simulation/destruction.md), the caller.
+
+**Change.** New `src/world/bulk.rs` (one region) and `src/world/bulk_grid.rs` (routing). Parts taken out
+of a batch in `src/world/batches.rs` and `src/static_batch.rs`; query trees that lose entries in
+`src/query.rs`; cover by the list in `src/rewind.rs`. Small hooks in `src/world.rs`.
+
+**API.** On `PhysicsWorld`, each returning a `Result`:
+- `replace_static_with_compound(collider, children)`, `replace_statics_with_compounds(swaps)`: the
+  children's handles, in order.
+- `detach_children(children, body)`, `detach_groups(groups)`, `create_bodies(list)`: a
+  `BodyParts { body, colliders }` each.
+- `remove_children(children)`, `destroy_bodies(bodies)`.
+- `freeze_to_count(bodies, keep)`, `unfreeze_bodies(bodies, most)`: which bodies turned; `is_frozen(body)`.
+- `PreparedStaticBatch::prepare_part_removal()`, on any thread.
+
+**Steps.**
+1. Cut a batch's backend compound into pieces of at most 64 children the first time a part is taken, or
+   ahead of time. A later part rebuilds one piece.
+2. Take entries out of a query tree without building it again. Give a compound a tree of its own, so
+   the loose statics' tree stands.
+3. Swap, detach, create and remove, each checked whole before anything changes.
+4. Freeze by count, sleeping bodies first, in the caller's order of importance. No clock decides.
+5. Put what is taken into the rewind window's cover, and raise `GeometryChanged`.
+6. Route by region: a piece starts in the region its position is in, whatever region its wall was in, and
+   ghosts and seam copies follow.
+
+**Tests.** In `tests/destruction_bulk.rs`, each on a world without a grid and on one whose edge runs
+through the scene, except where a name says otherwise.
+- Swaps: `a_part_of_a_batch_becomes_a_compound`, `the_backend_loses_exactly_the_parts_taken`,
+  `cooked_parts_can_be_taken`, `a_loose_static_keeps_its_body_and_entity`,
+  `a_later_break_wakes_only_what_is_near`, `contact_events_follow_the_chunks`.
+- Chunks: `chunks_let_go_keep_their_place_and_weight`, `pieces_fly_over_a_region_edge`,
+  `a_piece_of_one_region_rests_on_a_compound_of_the_other` (grid only).
+- Bodies: `many_at_once_is_the_same_as_one_by_one`, `slots_come_back_to_the_pool`,
+  `destroying_joined_bodies_takes_their_joints`, `freezing_goes_by_count_and_holds_weight`.
+- Rewind: `a_rewound_view_sees_the_wall_that_stood`, `a_rewound_view_sees_a_crate_through_its_freeze`.
+- Refusals: `a_refused_call_changes_nothing`.
+- Cost by count: `a_break_builds_no_tree_over_the_other_statics`.
+- Determinism: `any_order_of_calls_replays_and_leaves_queries_right` (six seeds, 0, 1 and 3 workers, a
+  restore half way), `a_restore_brings_a_broken_batch_back`.
+- `bench_destruction_bulk`, printed and not logged for the perf gate: it has no row.
+
+**Settings.** None. Counts are the caller's (`destruction.max_active_debris`).
+
+**Done when.** The tests pass, and the bench is recorded here beside DEST's rows.
+
+**Review.** A refusal changes nothing; no collider is in two query trees; a snapshot holds a broken batch
+whole; nothing depends on the time a step took.
+
+**Spec.** Evolution path v2; [destruction.md](../../modules/simulation/destruction.md).
+
+**Built (review).** Provisional on: PHYS-06e (review), for everything on a grid world.
+- **Batches break part by part.** Queries lose the part at once. The backend's one compound for a layer
+  and material stays until a part of it is first taken, so cells that nothing breaks are as PHYS-06b left
+  them, bit for bit. The first cut wakes what touches the batch; a later one wakes only what touches its
+  piece. Each piece has a fixed backend body of its own, because the backend takes every collider of a
+  body that gains one for changed, and woke what touched any of them.
+- **New handles.** A detached chunk gets a new collider handle, returned in order, so an old handle never
+  names something that moves. A compound made for a batch part has a body of its own, which goes with its
+  last chunk. A loose static's children go on its body, which stays.
+- **Frozen is static**, not kinematic as destruction.md had it: a frozen body holds weight, rests in the
+  static query tree and costs a step nothing once it has slept. Frozen while awake it stays on the
+  backend's active list until it is let go or removed: about 0.26 us a step each, against 1.6 us awake.
+  It cannot be teleported. Joined, held, kinematic and static bodies are refused.
+- **The pool is the backend's slots.** Bodies removed give their slots to the next ones made; no dormant
+  bodies are kept.
+- **A static compound has no mass** (`mass` reads 0); its chunks weigh what their materials say once let go.
+- A body-state snapshot from before a freeze does not bring that body back; a full snapshot does.
+
+Medians of 15 on a shared 4-core cloud container, one job worker, to the end of the next `query()`; the
+edge column has the region edge through the middle. `cargo test --release -p euc_physics --test
+bench_destruction_bulk -- --ignored --nocapture`.
+
+| What | One region | On a region edge | DEST's row |
+|---|---|---|---|
+| 40-chunk activation in a 5,000-part cell | 0.061 ms | 0.111 ms | 0.04 ms, hard 0.1 ms |
+| The cell's first, with `prepare_part_removal` | 0.134 ms | 0.327 ms | the same |
+| The cell's first, without | 1.58 ms | 1.76 ms | the same |
+| 200 chunks let go as 200 bodies | 0.52 ms | 0.89 ms | 0.5 ms, hard 1.0 ms |
+| 500 parts swapped for 8 chunks each | 6.5 ms | 11.0 ms | 0.3 ms, hard 1 ms |
+| 1,000 bodies made together (one by one) | 0.87 ms (3.3 ms) | 1.75 ms (9.6 ms) | |
+| 1,000 bodies removed together (one by one) | 0.47 ms (2.3 ms) | 1.22 ms (24 ms) | |
+| 1,000 bodies frozen | 0.97 ms | 1.23 ms | |
+| A step with 1,000 awake, asleep, frozen | 1.56, 0.010, 0.008 ms | 2.72, 0.180, 0.008 ms | |
+
+- **Short of DEST's rows.** They are the whole module's, on the console baseline, and this is physics
+  alone on that container, so they decide nothing yet. A 40-chunk activation misses the 0.04 ms target in
+  one region and the 0.1 ms hard limit on a region edge; a cell's first misses the hard limit in both,
+  even prepared. 200 chunks are at the target in one region and near the hard limit on an edge (worst
+  1.04 ms). 500 damaged props swapped as a cell streams in miss the hard limit 6 to 11 times over: about
+  1.6 us a chunk, much of it the backend's own insert. DEST-04 should instead put the chunks of props
+  already damaged into the cell's batch as parts while it is staged off the thread, which costs one
+  insert and no swap (0.04 ms for 5,000 parts, PHYS-06b).
+- `bench_cell_insert` still reads 0.024 ms against its 0.2 ms row.
+
+Not here: debris LOD and `bench_debris_20k` (PHYS-13b). Nothing calls this yet (DEST-04).
 
 ### PHYS-13b Debris at scale
 

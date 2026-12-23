@@ -77,7 +77,7 @@ Design pressures:
 5. **Damage intake**: consumes `DamageEvent`s (from gameplay weapons, explosions, physics `Impact` events above material thresholds, vehicles), applies falloff and type multipliers, accumulates per chunk.
 6. **Fracture execution**: when thresholds are exceeded, breaks bonds, spawns chunk bodies from a pool (or swaps a static compound for a reduced compound), hands render swap to the `FractureRenderSink` trait, emits events.
 7. **Structural solver**: on bond changes, runs connectivity (union-find) to find islands no longer connected to an anchor, then a stress pass (simplified load path: per-island mass over remaining bond capacity) to decide progressive collapse over several ticks.
-8. **Debris manager**: pools of chunk bodies by size class; lifecycle (active → sleep → frozen kinematic → static merge or fade/despawn); per-region budgets and priority (gameplay-relevant pieces never despawn while relevant).
+8. **Debris manager**: pools of chunk bodies by size class; lifecycle (active → sleep → frozen static → static merge or fade/despawn); per-region budgets and priority (gameplay-relevant pieces never despawn while relevant).
 9. **Gameplay relevance classification**: each chunk is `Relevant` (affects cover/line of sight/navigation; replicated, deterministic) or `Cosmetic` (small debris; client-local, may differ).
 10. **`DestructionLog`**: append-only, server-authoritative per-cell log of fracture events (`tick`, instance, broken bonds, removed relevant chunks, seed); compacted into a per-cell state bitset after N ticks.
 11. **Client replay**: applies log entries at their ticks, regenerating identical relevant results from (asset, seed, event) and simulating cosmetic debris locally.
@@ -190,7 +190,7 @@ is tiny (tens of entries). This crate keeps no rewind state of its own.
 ### Debris lifecycle
 
 ```text
-spawned (dynamic, pooled body) -> sleeping (physics sleep) -> frozen (kinematic, no solver cost)
+spawned (dynamic, pooled body) -> sleeping (physics sleep) -> frozen (static, no solver cost)
    -> Relevant: settled pose logged, stays as static collider until cell unload
    -> Cosmetic: fade after lifetime (default 20 s, tier-dependent) -> body returned to pool
 budget breach: oldest cosmetic first, then far cosmetic, never relevant pieces in a live match
@@ -403,7 +403,9 @@ pub enum DestructionError {
   replication), so `DestructionLogEntry` and `CellDestructionState` can ride on it without
   destruction depending on replication.
 - **Physics compound edit**: resolved. Physics has `replace_static_with_compound` and
-  `detach_children`.
+  `detach_children`, built with their many-at-once forms and freezing by count in PHYS-13a (review).
+  A frozen body is static there, not kinematic: a kinematic one would keep its region stepping and be
+  copied over region edges.
 
 ## Performance budgets
 

@@ -524,7 +524,9 @@ impl PhysicsWorld {
         out
     }
 
-    /// Checked colliders onto one body, with its mass found once.
+    /// Checked colliders onto one body, with its mass found once. A static body's get no
+    /// density: it needs no mass, and the backend would sum every one's inertia, here and again
+    /// in the next step. A chunk let go gets its material's ([`PhysicsWorld::set_down`]).
     fn insert_all(
         &mut self,
         body: BodyHandle,
@@ -534,12 +536,19 @@ impl PhysicsWorld {
         let Some(meta) = self.state.body_meta.get(&body).copied() else {
             return Vec::new();
         };
+        let still = meta.kind == BodyKind::Static;
+        let weightless = BodyMeta {
+            explicit_mass: meta.explicit_mass || still,
+            ..meta
+        };
         let made = descs
             .iter()
             .zip(ready)
-            .map(|(d, r)| collider_handle(self.insert_ready(body, &meta, d, r)))
+            .map(|(d, r)| collider_handle(self.insert_ready(body, &weightless, d, r)))
             .collect();
-        self.find_mass(body);
+        if !still {
+            self.find_mass(body);
+        }
         made
     }
 
@@ -959,9 +968,19 @@ impl PhysicsWorld {
             let entries = self.entries_of(*b);
             self.static_geometry(entries.iter().map(|e| (e.aabb, e.layer)), true);
             leaving.push((*b, entries.iter().map(|e| e.collider).collect()));
+            let explicit = (self.state.body_meta.get(b)).is_some_and(|m| m.explicit_mass);
             let st = &mut self.state;
             for e in entries.iter().filter(|e| e.hit_relevant) {
                 st.hit_index.insert(e.collider, (*b, BodyKind::Dynamic));
+            }
+            // A collider swapped for others while the body was frozen left it no weight.
+            for e in entries.iter().filter(|_| !explicit) {
+                let density = self.desc.materials.get(e.material).density_kg_m3;
+                if let Some(c) = st.colliders.get_mut(raw_collider(e.collider))
+                    && c.density() != density
+                {
+                    c.set_density(density);
+                }
             }
             covers.extend(entries);
             if let Some(rb) = st.bodies.get_mut(raw_body(*b)) {
@@ -971,6 +990,7 @@ impl PhysicsWorld {
             if let Some(m) = st.body_meta.get_mut(b) {
                 m.kind = BodyKind::Dynamic;
             }
+            self.find_mass(*b);
         }
         self.keep_covers(covers);
         self.leave_trees(&leaving, true);

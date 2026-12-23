@@ -750,6 +750,15 @@ fn freezing_goes_by_count_and_holds_weight() {
         }
         assert_eq!(w.stats().dynamic, 3);
         assert_eq!(seen(&w), loose(&w));
+        // Broken in two while frozen, a crate weighs what it did once it is let go.
+        let weight = w.mass(crates[3]).unwrap();
+        let halves = [-0.125, 0.125].map(|x| ColliderDesc {
+            local: moved(x, 0.0, 0.0),
+            ..ColliderDesc::new(block(0.125, 0.25, 0.25))
+        });
+        let whole = w.colliders_of(crates[3])[0];
+        w.replace_static_with_compound(whole, &halves).unwrap();
+        assert!(w.is_frozen(crates[3]));
         // Let go by count, in order; the one in the air falls, at rest from where it was.
         let freed = w
             .unfreeze_bodies(&[crates[5], crates[4], crates[3]], 1)
@@ -760,6 +769,7 @@ fn freezing_goes_by_count_and_holds_weight() {
         assert!((y(&w, crates[4]) - 0.25).abs() < 0.01);
         assert!(w.is_frozen(crates[3]) && !w.is_frozen(crates[4]));
         assert_eq!(w.unfreeze_bodies(&crates, 9).unwrap(), crates[..4]);
+        assert!((w.mass(crates[3]).unwrap() / weight - 1.0).abs() < 1e-4);
         run(&mut w, &jobs, 60);
         assert_eq!(w.stats().dynamic, 8);
         assert!((y(&w, riders[0]) - 0.7).abs() < 0.02);

@@ -196,7 +196,9 @@ impl PreparedStaticBatch {
         let mut groups: BTreeMap<(u8, u16), Vec<(Pose, SharedShape)>> = BTreeMap::new();
         let mut colliders: Vec<BatchCollider> = Vec::new();
         // Each part's place: its compound's key or its own collider's number, and its children.
-        let mut places: Vec<(Option<(u8, u16)>, u32, u32)> = Vec::with_capacity(canon.parts.len());
+        type LayerMaterial = (u8, u16);
+        let mut places: Vec<(Option<LayerMaterial>, u32, u32)> =
+            Vec::with_capacity(canon.parts.len());
         let mut layers = LayerMask::NONE;
         for (i, p) in canon.parts.iter().enumerate() {
             let what = |w: &str| format!("part {i}: {w}");
