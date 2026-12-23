@@ -16,9 +16,13 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ash::vk;
-use euc_rhi::{AliasEvent, Barrier, EncoderStats, Placed, QueueKind, RawHandle, ValidationKind};
+use euc_rhi::{
+    AliasEvent, Barrier, Buffer, EncoderStats, Placed, QueueKind, RawHandle, Texture,
+    ValidationKind,
+};
 
 use crate::device::{Device, Shared};
+use crate::resources::Pin;
 
 /// Free pools the recycler keeps; more are destroyed as they come back.
 const MAX_FREE_POOLS: usize = 64;
@@ -173,8 +177,12 @@ pub struct CommandEncoder {
     aliases: Vec<AliasEvent>,
     alias_tracking: bool,
     pub(crate) last: Last,
-    /// Buffers this list's commands touch, for their last-use serial (RHI-10c).
+    /// Live buffers and textures this list's commands touch: its submit refuses it if one has
+    /// been destroyed since, and sets the buffers' last-use serial (RHI-10c).
     pub(crate) buffer_uses: Vec<RawHandle>,
+    pub(crate) texture_uses: Vec<RawHandle>,
+    /// Keeps them from being freed while this records them, or its list waits for its submit.
+    pins: Vec<Pin>,
     /// The staging ring frame of the in-stream slices the list copies.
     pub(crate) staging_frame: Option<u64>,
 }
@@ -196,6 +204,8 @@ impl CommandEncoder {
             alias_tracking,
             last: Last::Nothing,
             buffer_uses: Vec::new(),
+            texture_uses: Vec::new(),
+            pins: Vec::new(),
             staging_frame: None,
         }
     }
@@ -220,9 +230,7 @@ impl CommandEncoder {
             match *barrier {
                 Barrier::Global { .. } => {}
                 Barrier::Buffer { buffer, .. } => {
-                    self.note(AliasEvent::Use(buffer.into()));
-                    self.buffer_uses.push(buffer.raw());
-                    if validate && self.device.buffer_desc(buffer).is_none() {
+                    if !self.use_buffer(buffer) && validate {
                         self.report(
                             ValidationKind::InvalidHandle,
                             format!("barrier on destroyed buffer {buffer:?}"),
@@ -230,8 +238,7 @@ impl CommandEncoder {
                     }
                 }
                 Barrier::Texture { texture, .. } => {
-                    self.note(AliasEvent::Use(texture.into()));
-                    if validate && self.device.texture_desc(texture).is_none() {
+                    if !self.use_texture(texture) && validate {
                         self.report(
                             ValidationKind::InvalidHandle,
                             format!("barrier on destroyed texture {texture:?}"),
@@ -240,9 +247,7 @@ impl CommandEncoder {
                 }
                 Barrier::Aliasing { before, after } => {
                     self.note(AliasEvent::Activate(after));
-                    if let Placed::Buffer(buffer) = after {
-                        self.buffer_uses.push(buffer.raw());
-                    }
+                    self.keep(after);
                     if validate {
                         for resource in before.into_iter().chain([after]) {
                             let live = match resource {
@@ -317,6 +322,32 @@ impl CommandEncoder {
         self.last = Last::Barrier;
     }
 
+    /// Records that the list uses `resource`, if its handle still resolves; whether it does.
+    fn keep(&mut self, resource: Placed) -> bool {
+        let Some(pin) = self.device.shared.resources.pin(resource) else {
+            return false;
+        };
+        self.pins.push(pin);
+        match resource {
+            Placed::Buffer(buffer) => self.buffer_uses.push(buffer.raw()),
+            Placed::Texture(texture) => self.texture_uses.push(texture.raw()),
+        }
+        true
+    }
+
+    /// Notes a command's use of `buffer`, for the aliasing check and the submit's own; whether
+    /// its handle still resolves.
+    pub(crate) fn use_buffer(&mut self, buffer: Buffer) -> bool {
+        self.note(AliasEvent::Use(buffer.into()));
+        self.keep(buffer.into())
+    }
+
+    /// As [`Self::use_buffer`], for a texture.
+    pub(crate) fn use_texture(&mut self, texture: Texture) -> bool {
+        self.note(AliasEvent::Use(texture.into()));
+        self.keep(texture.into())
+    }
+
     pub(crate) fn note(&mut self, event: AliasEvent) {
         if self.alias_tracking {
             self.aliases.push(event);
@@ -363,6 +394,8 @@ impl CommandEncoder {
             stats: self.stats,
             aliases: std::mem::take(&mut self.aliases),
             buffer_uses: std::mem::take(&mut self.buffer_uses),
+            texture_uses: std::mem::take(&mut self.texture_uses),
+            _pins: std::mem::take(&mut self.pins),
             staging_frame: self.staging_frame,
         }
     }
@@ -419,8 +452,11 @@ pub struct CommandList {
     stats: EncoderStats,
     /// What the aliasing check reads at submit (RHI-10b).
     pub(crate) aliases: Vec<AliasEvent>,
-    /// Buffers its commands touch, and the staging frame of the slices it copies (RHI-10c).
+    /// Buffers and textures its commands touch, and the staging frame of the slices it copies
+    /// (RHI-10c).
     pub(crate) buffer_uses: Vec<RawHandle>,
+    pub(crate) texture_uses: Vec<RawHandle>,
+    _pins: Vec<Pin>,
     pub(crate) staging_frame: Option<u64>,
 }
 

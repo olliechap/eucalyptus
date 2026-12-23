@@ -191,7 +191,7 @@ impl Device {
                 label: desc.label.clone(),
                 raw,
                 physical: adapter.raw,
-                memory: Allocator::new(&memory_props),
+                memory: Allocator::new(&memory_props, adapter.max_allocations),
                 resources: Resources::default(),
                 staging: StagingRing::new(weak.clone(), cap_bytes, max_buffer),
                 uploads_at: Mutex::new(None),

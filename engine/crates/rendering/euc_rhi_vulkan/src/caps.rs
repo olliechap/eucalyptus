@@ -170,6 +170,8 @@ pub(crate) struct Adapter {
     /// `maxTimelineSemaphoreValueDifference`: how far apart a timeline semaphore's current value
     /// and its outstanding waits and signals may be (RHI-37).
     pub max_timeline_difference: u64,
+    /// `maxMemoryAllocationCount`: how many `vkAllocateMemory` allocations may be alive.
+    pub max_allocations: u32,
 }
 
 impl Adapter {
@@ -400,6 +402,7 @@ pub(crate) fn query(
         supported,
         heaps,
         max_timeline_difference: p12.max_timeline_semaphore_value_difference,
+        max_allocations: limits.max_memory_allocation_count,
     })
 }
 

@@ -2073,9 +2073,11 @@ impl Device {
             (entry.raw.clone(), entry.desc.clone())
         };
         let (bw, bh, block) = desc.format.block_size();
-        let row = bytes_per_row.unwrap_or(region.extent[0].div_ceil(bw) * block);
+        let row = bytes_per_row.unwrap_or(region.extent[0].div_ceil(bw).saturating_mul(block));
         let rows = region.extent[1].div_ceil(bh);
-        let needed = u64::from(row) * u64::from(rows) * u64::from(region.extent[2].max(1));
+        // Saturating: a size past `u64` is more than any `data` holds.
+        let needed =
+            (u64::from(row) * u64::from(rows)).saturating_mul(u64::from(region.extent[2].max(1)));
         if (data.len() as u64) < needed {
             return Err(validation(format!(
                 "write_texture into {} needs {needed} bytes, got {}",

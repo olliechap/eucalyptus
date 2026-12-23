@@ -12,8 +12,8 @@
 use ash::vk;
 use euc_rhi::staging_core::{check_texture_upload, round_up};
 use euc_rhi::{
-    AliasEvent, Buffer, BufferTextureLayout, BufferUsage, QueueKind, StagingSlice,
-    StagingTextureSlice, Texture, TextureDesc, TextureDimension, TextureRegion, ValidationKind,
+    Buffer, BufferTextureLayout, BufferUsage, QueueKind, StagingSlice, StagingTextureSlice,
+    Texture, TextureDesc, TextureDimension, TextureRegion, ValidationKind,
 };
 
 use crate::command::{CommandEncoder, CommandList, Last};
@@ -155,6 +155,22 @@ pub(crate) fn record_pending(device: &Device, kind: QueueKind, pending: &[Pendin
 }
 
 impl CommandEncoder {
+    /// Whether this list may copy to or from a texture (logged when not). A new image's move to
+    /// `GENERAL` rides the graphics family's submits, and RHI-11 is what orders another family
+    /// after it and hands images over, so until then only the graphics family copies textures.
+    fn may_copy_textures(&mut self, what: &str) -> bool {
+        let shared = &self.device.shared;
+        if shared.on_graphics_family(shared.plan.for_kind(self.queue())) {
+            return true;
+        }
+        let message = format!(
+            "{what} on {:?}, whose queue family cannot use textures yet; copy on the graphics queue",
+            self.queue()
+        );
+        self.report(ValidationKind::Unsupported, message);
+        false
+    }
+
     /// The command buffer for a copy, after the barrier that orders it against what came
     /// before; `None` on a lost device.
     fn begin_copy(&mut self) -> Option<vk::CommandBuffer> {
@@ -165,11 +181,6 @@ impl CommandEncoder {
         self.last = Last::Copy;
         self.stats.copies += 1;
         Some(cmd)
-    }
-
-    fn use_buffer(&mut self, buffer: Buffer) {
-        self.note(AliasEvent::Use(buffer.into()));
-        self.buffer_uses.push(buffer.raw());
     }
 
     /// What is wrong with a buffer range, as `euc_rhi` checks it.
@@ -276,8 +287,11 @@ impl CommandEncoder {
         dst: Texture,
         region: &TextureRegion,
     ) {
+        if !self.may_copy_textures("copy_buffer_to_texture") {
+            return;
+        }
         self.use_buffer(src);
-        self.note(AliasEvent::Use(dst.into()));
+        self.use_texture(dst);
         let (Some(from), Some((image, desc))) =
             (self.device.buffer_info(src), self.device.texture_info(dst))
         else {
@@ -288,7 +302,7 @@ impl CommandEncoder {
             return;
         };
         let (bw, bh, block) = desc.format.block_size();
-        let row = region.extent[0].div_ceil(bw) * block;
+        let row = region.extent[0].div_ceil(bw).saturating_mul(block);
         let rows = region.extent[1].div_ceil(bh);
         let depth = u64::from(region.extent[2].max(1));
         let pitch = u64::from(layout.bytes_per_row);
@@ -337,8 +351,8 @@ impl CommandEncoder {
         let Some(cmd) = self.begin_copy() else { return };
         // SAFETY: the buffer is recording; the source is live with `TRANSFER_SRC` and holds
         // every row read (checked above); the image is live, has `TRANSFER_DST` (`COPY_DST`
-        // checked), is single-sampled and in `GENERAL` (moved there before any submit could use
-        // it), and the region lies in its mip in whole blocks (`check_texture_upload`), with a
+        // checked), is single-sampled and in `GENERAL` (moved there by a submit
+        // on the graphics family, the only one this list can run on, no later than its own), and the region lies in its mip in whole blocks (`check_texture_upload`), with a
         // row length of whole blocks and an offset aligned to the block size
         // (VUID-vkCmdCopyBufferToImage-bufferOffset-01558, -pRegions-06218 and -06219).
         unsafe {
@@ -499,7 +513,10 @@ impl CommandEncoder {
         dst: Texture,
         region: &TextureRegion,
     ) {
-        self.note(AliasEvent::Use(dst.into()));
+        if !self.may_copy_textures("copy_staging_to_texture") {
+            return;
+        }
+        self.use_texture(dst);
         let Some(chunk) = self.staging_source(&src.slice()) else {
             return;
         };

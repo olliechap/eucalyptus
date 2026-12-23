@@ -44,6 +44,9 @@ pub(crate) struct PhysQueue {
     pub family: u32,
     semaphore: vk::Semaphore,
     state: Mutex<QueueState>,
+    /// Treated as a queue of a family other than graphics, which no driver here has.
+    #[cfg(test)]
+    pub(crate) foreign: AtomicBool,
 }
 
 /// What a queue's timeline semaphore has been asked for. Changed under the submit lock, except
@@ -116,6 +119,8 @@ impl PhysQueue {
             family,
             semaphore: timeline_semaphore(raw, 0)?,
             state: Mutex::new(QueueState::default()),
+            #[cfg(test)]
+            foreign: AtomicBool::new(false),
         })
     }
 
@@ -255,6 +260,17 @@ impl Timeline {
 }
 
 impl Shared {
+    /// Whether the queue at `index` is of the graphics family, which carries the staging ring's
+    /// pending uploads and layout moves.
+    pub(crate) fn on_graphics_family(&self, index: usize) -> bool {
+        let queue = &self.timeline.queues[index];
+        #[cfg(test)]
+        if queue.foreign.load(Ordering::Relaxed) {
+            return false;
+        }
+        queue.family == self.timeline.queues[self.plan.graphics].family
+    }
+
     fn lose(&self, what: &str) -> RhiError {
         let reason = format!("{what}: VK_ERROR_DEVICE_LOST");
         if self
@@ -418,6 +434,10 @@ impl Shared {
             }
         }
         let mut state = queue.state();
+        debug_assert!(
+            state.pending.is_empty() && state.waits.0.is_empty(),
+            "raised a semaphore something still waits on or signals"
+        );
         for value in signal_steps(state.reached, submitted, limit) {
             let info = vk::SemaphoreSignalInfo::default()
                 .semaphore(queue.semaphore)
@@ -492,6 +512,8 @@ struct FenceState {
     signalled: u64,
     /// Promised `(value, serial)` pairs whose submit had not finished when last looked at.
     pending: VecDeque<(u64, u64)>,
+    /// The queue (an index into the timeline's) that signals the newest promised value.
+    signalled_by: usize,
     /// The highest value known reached, from the semaphore or because its submit finished.
     reached: u64,
     /// The highest value the semaphore itself was read at or waited for: never above its current
@@ -534,6 +556,7 @@ impl Fence {
                 initial,
                 state: Mutex::new(FenceState {
                     signalled: initial,
+                    signalled_by: 0,
                     pending: VecDeque::new(),
                     reached: initial,
                     seen: initial,
@@ -671,6 +694,25 @@ impl Fence {
         self.wait(needed, Duration::MAX).is_err()
     }
 
+    /// Whether the newest promised value may still be on its way from a queue other than `queue`.
+    /// Two queues run in no set order, so `queue` could then raise the semaphore first and the
+    /// older signal would lower it. Called under the submit lock.
+    fn signal_outstanding_elsewhere(&self, queue: usize) -> bool {
+        let landed = {
+            let state = self.state();
+            if state.signalled_by == queue || state.seen >= state.signalled {
+                return false;
+            }
+            state.signalled
+        };
+        self.read_reached();
+        // A finished submit does not prove its fence signal landed (`seen`), but it proves the
+        // wait for it ends at once.
+        let finished = self.fold_finished(self.inner.device.shared.timeline.completed_cached());
+        self.state().seen < landed
+            && (finished < landed || self.wait(landed, Duration::MAX).is_err())
+    }
+
     fn same_device(&self, shared: &Arc<Shared>) -> bool {
         Arc::ptr_eq(&self.inner.device.shared, shared)
     }
@@ -696,8 +738,11 @@ impl Queue {
         self.kind
     }
 
-    /// Submits command lists in order. Each wait must be on a value an earlier submit signals;
-    /// each signal must raise its fence. A value may be at most the driver's
+    /// Submits command lists in order. Each wait must be on a value an earlier submit signals.
+    /// Each signal must raise its fence, a fence may be signalled once in a submit, and a fence
+    /// another queue is still to signal needs a wait on that value in this submit, so the
+    /// signals land in value order. A list that uses a buffer or texture destroyed since it was
+    /// recorded refuses the whole submit (`InvalidHandle`). A value may be at most the driver's
     /// `maxTimelineSemaphoreValueDifference` (at least 2^31 - 1) from its fence's current value
     /// and from the waits and signals still outstanding on it. Returns the timeline serial of
     /// this submit. A refused submit changes no fence and takes no serial.
@@ -794,6 +839,24 @@ impl Queue {
             .submitted
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // Another thread's submit may have lost the device while this one waited for the lock; its
+        // serial must not be taken twice.
+        if let Some(lost) = shared.timeline.lost_error() {
+            return Err(lost);
+        }
+        // Under the submit lock: a destroy tags its resource with a serial read through this lock,
+        // so one that comes after this check waits for this submit.
+        if let Some(gone) = lists
+            .iter()
+            .find_map(|list| self.device.destroyed_use(list))
+        {
+            return refuse(
+                ValidationKind::InvalidHandle,
+                format!(
+                    "submit of a command list that uses {gone}, destroyed since it was recorded"
+                ),
+            );
+        }
         let limit = shared.timeline.max_difference;
         for (fence, value) in waits {
             let signalled = fence.signalled_value();
@@ -820,17 +883,32 @@ impl Queue {
         // Waits retired by a completed submit no longer bound a signal; reading what completed
         // costs a driver call per busy queue, so only when a signal looks too far.
         let mut refreshed = false;
-        let mut raised: Vec<(*const FenceInner, u64)> = Vec::with_capacity(signals.len());
-        for (fence, value) in signals {
-            let last = raised
-                .iter()
-                .rev()
-                .find(|(key, _)| *key == fence.key())
-                .map_or_else(|| fence.signalled_value(), |(_, v)| *v);
+        for (at, (fence, value)) in signals.iter().enumerate() {
+            // Vulkan signals a batch's semaphores in no set order, so the lower value could land
+            // last (VUID-VkSubmitInfo2-semaphore-03882).
+            if signals[..at].iter().any(|(f, _)| f.key() == fence.key()) {
+                return refuse(
+                    ValidationKind::FenceOrder,
+                    "submit signals one fence twice".into(),
+                );
+            }
+            let last = fence.signalled_value();
             if *value <= last {
                 return refuse(
                     ValidationKind::FenceOrder,
                     format!("fence signalled with {value}, not above {last}"),
+                );
+            }
+            let ordered = waits
+                .iter()
+                .any(|(f, v)| f.key() == fence.key() && *v == last);
+            if !ordered && fence.signal_outstanding_elsewhere(index) {
+                return refuse(
+                    ValidationKind::FenceOrder,
+                    format!(
+                        "fence signalled with {value} while another queue is still to signal \
+                         {last}; wait for {last} in the same submit"
+                    ),
                 );
             }
             // A wait in this same submit is outstanding on the fence too.
@@ -854,15 +932,12 @@ impl Queue {
                     ),
                 );
             }
-            raised.push((fence.key(), *value));
         }
         shared.make_room(queue, *submitted)?;
         let serial = *submitted + 1;
         // The staging ring's pending uploads ride the first submit on a queue of the graphics
         // family, recorded first in its batch (RHI-10c); its open chunks close with it.
-        let graphics_family =
-            shared.timeline.queues[shared.plan.for_kind(QueueKind::Graphics)].family;
-        let closing = if queue.family == graphics_family {
+        let closing = if shared.on_graphics_family(index) {
             shared.staging.before_submit()
         } else {
             None
@@ -884,19 +959,22 @@ impl Queue {
             .uploads_at
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // Waits on other queues' semaphores, noted on them once the submit is made.
+        let mut queue_waits: Vec<(usize, u64)> = Vec::new();
         if let Some((at, upload_serial)) = uploads_at
             && at != index
             && upload_serial > shared.timeline.completed_cached()
         {
             // A later value of that queue covers the uploads too, and stays within the value
             // difference of the newest one signalled on it.
-            let mut state = shared.timeline.queues[at].state();
-            let value = upload_serial.max(state.signalled.saturating_sub(limit));
-            state
-                .waits
-                .push(value, serial, shared.timeline.completed_cached());
-            wait_pairs.push((shared.timeline.queues[at].semaphore, value));
+            let signalled = shared.timeline.queues[at].state().signalled;
+            queue_waits.push((at, upload_serial.max(signalled.saturating_sub(limit))));
         }
+        wait_pairs.extend(
+            queue_waits
+                .iter()
+                .map(|&(at, value)| (shared.timeline.queues[at].semaphore, value)),
+        );
         let wait_infos: Vec<vk::SemaphoreSubmitInfo> = wait_pairs
             .iter()
             .map(|&(semaphore, value)| {
@@ -936,9 +1014,13 @@ impl Queue {
             // (VUID-vkQueueSubmit2-queue-parameter's host sync rule); every command buffer is
             // in the executable state (ended by `finish`), was allocated from a pool of this
             // queue's family (checked above) and is submitted once (the list gives it up
-            // below); each signalled value is above the semaphore's current and pending values
-            // (serials rise under the submit lock; fence signals were checked to raise their
-            // fence, VUID-VkSubmitInfo2-semaphore-03882); each wait is on a value a submit
+            // below) and uses no buffer or texture destroyed before this submit (checked above;
+            // one destroyed later waits for its serial); each signalled value is above the
+            // semaphore's current value and lands after every value pending on it
+            // (VUID-VkSubmitInfo2-semaphore-03882): a queue's serials rise under the submit
+            // lock, and a fence is signalled once here, above every promised value, with the
+            // newest of them known landed, or signalled earlier on this same queue (whose signals
+            // land in submission order), or waited for by this batch; each wait is on a value a submit
             // already made signals (a fence's promised value, or the serial of the submit that
             // carried the newest uploads), so no wait precedes its signal. The staging ring's
             // pending list, first in the batch, was just recorded from a pool of this queue's
@@ -981,6 +1063,7 @@ impl Queue {
             // pending uploads are dropped (and said so).
             if closing.is_some() {
                 shared.staging.after_submit(*submitted);
+                shared.resources.pending_carried(*submitted);
             }
             if uploads.is_some() {
                 shared.errors.report(
@@ -993,6 +1076,7 @@ impl Queue {
         *submitted = serial;
         if let Some(closing) = &closing {
             shared.staging.after_submit(serial);
+            shared.resources.pending_carried(serial);
             self.device.note_buffer_uses(&closing.buffers, serial);
         }
         if let Some(list) = &mut uploads {
@@ -1011,6 +1095,10 @@ impl Queue {
             state.signalled = serial;
         }
         let done = shared.timeline.completed.load(Ordering::Acquire);
+        for (at, value) in queue_waits {
+            let mut state = shared.timeline.queues[at].state();
+            state.waits.push(value, serial, done);
+        }
         for (fence, value) in signals {
             let mut state = fence.state();
             // Signals whose submit is known finished are folded into `reached`, so the list
@@ -1023,6 +1111,7 @@ impl Queue {
                 state.pending.pop_front();
             }
             state.signalled = *value;
+            state.signalled_by = index;
             state.pending.push_back((*value, serial));
             state.last_use = serial;
         }
@@ -1224,6 +1313,146 @@ mod tests {
         assert!(queue.state().pending.is_empty());
         assert_eq!(counter(&device, 1), 50);
         no_errors(&device);
+    }
+
+    #[test]
+    fn a_submit_that_waited_while_the_device_was_lost_takes_no_serial() {
+        let Some(device) = device(1 << 31) else {
+            return;
+        };
+        submit(&device, QueueKind::Graphics, &[], &[]).unwrap();
+        let held = device.shared.timeline.lock_submitted();
+        let late = {
+            let device = device.clone();
+            std::thread::spawn(move || submit(&device, QueueKind::Graphics, &[], &[]))
+        };
+        // Time for the other thread to pass its first check and wait for the lock.
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(device.shared.timeline.mark_lost("test", 0));
+        assert_eq!(*held, 1);
+        drop(held);
+        assert!(matches!(late.join().unwrap(), Err(RhiError::DeviceLost(_))));
+        assert_eq!(device.submitted_serial(), 1);
+    }
+
+    #[test]
+    fn one_submit_cannot_signal_a_fence_twice() {
+        let Some(device) = device(1 << 31) else {
+            return;
+        };
+        let fence = device.create_fence(0).unwrap();
+        let twice = [(fence.clone(), 1), (fence.clone(), 2)];
+        refused_for_order(submit(&device, QueueKind::Graphics, &[], &twice));
+        assert_eq!((fence.signalled_value(), device.submitted_serial()), (0, 0));
+        submit(&device, QueueKind::Graphics, &[], &twice[1..]).unwrap();
+        fence.wait(2, WAIT).unwrap();
+        assert_eq!(device.take_validation_errors().len(), 1);
+    }
+
+    #[test]
+    fn a_fence_another_queue_still_signals_needs_a_wait() {
+        let Some(device) = device(1 << 31) else {
+            return;
+        };
+        let (gate, fence) = (
+            device.create_fence(0).unwrap(),
+            device.create_fence(0).unwrap(),
+        );
+        // Holds the copy queue's submit until the test lets it go: a wait on a value no submit
+        // promised is refused, so the gate's promise is made by hand and kept from the host.
+        gate.state().signalled = 1;
+        let hold = [(gate.clone(), 1)];
+        submit(&device, QueueKind::Copy, &hold, &[(fence.clone(), 1)]).unwrap();
+        let next = [(fence.clone(), 2)];
+        refused_for_order(submit(&device, QueueKind::Graphics, &[], &next));
+        assert_eq!(device.submitted_serial(), 1);
+        // The same queue lands its signals in order, so it needs no wait.
+        submit(&device, QueueKind::Copy, &[], &next).unwrap();
+        // Another queue does, and with one it is accepted.
+        refused_for_order(submit(
+            &device,
+            QueueKind::Graphics,
+            &[],
+            &[(fence.clone(), 3)],
+        ));
+        // The one Vulkan queue under these timelines runs batches in order, so let it go first.
+        let info = vk::SemaphoreSignalInfo::default()
+            .semaphore(gate.inner.semaphore)
+            .value(1);
+        // SAFETY: a live timeline semaphore at 0 that no submit signals.
+        unsafe { device.shared.raw.signal_semaphore(&info) }.unwrap();
+        submit(
+            &device,
+            QueueKind::Graphics,
+            &[(fence.clone(), 2)],
+            &[(fence.clone(), 3)],
+        )
+        .unwrap();
+        fence.wait(3, WAIT).unwrap();
+        // Landed, so any queue may go on without a wait.
+        submit(&device, QueueKind::AsyncCompute, &[], &[(fence.clone(), 4)]).unwrap();
+        fence.wait(4, WAIT).unwrap();
+        assert_eq!(device.take_validation_errors().len(), 2, "the two refusals");
+    }
+
+    #[test]
+    fn a_list_whose_resource_was_destroyed_is_refused() {
+        let Some(device) = device(1 << 31) else {
+            return;
+        };
+        let usage = BufferUsage::COPY_SRC | BufferUsage::COPY_DST;
+        let make = || {
+            device
+                .create_buffer(&BufferDesc::new("gone", 256, usage))
+                .unwrap()
+        };
+        let texture = device
+            .create_texture(&euc_rhi::TextureDesc::d2(
+                "gone",
+                4,
+                4,
+                euc_rhi::Format::Rgba8Unorm,
+                euc_rhi::TextureUsage::COPY_DST,
+            ))
+            .unwrap();
+        let (kept, gone) = (make(), make());
+        let mut into_buffer = device.encoder(QueueKind::Graphics);
+        into_buffer.copy_buffer(kept, 0, gone, 0, 256);
+        let mut into_texture = device.encoder(QueueKind::Graphics);
+        let layout = euc_rhi::BufferTextureLayout {
+            offset: 0,
+            bytes_per_row: 256,
+            rows_per_image: 1,
+        };
+        into_texture.copy_buffer_to_texture(
+            kept,
+            &layout,
+            texture,
+            &euc_rhi::TextureRegion::full(4, 1),
+        );
+        device.destroy_buffer(gone);
+        device.destroy_texture(texture);
+        device.wait_idle().unwrap();
+        assert_eq!(
+            device.memory_report().pending_destroy,
+            2,
+            "what a list records is not freed under it"
+        );
+        let before = device.submitted_serial();
+        for list in [into_buffer.finish(), into_texture.finish()] {
+            let refused = device
+                .queue(QueueKind::Graphics)
+                .submit(vec![list], &[], &[]);
+            assert!(
+                matches!(&refused, Err(RhiError::Validation(e)) if e.kind == ValidationKind::InvalidHandle),
+                "{refused:?}"
+            );
+        }
+        assert_eq!(device.submitted_serial(), before);
+        device.poll();
+        assert_eq!(device.memory_report().pending_destroy, 0);
+        // Only the two refusals: the layer saw nothing.
+        assert_eq!(device.take_validation_errors().len(), 2);
     }
 
     #[test]

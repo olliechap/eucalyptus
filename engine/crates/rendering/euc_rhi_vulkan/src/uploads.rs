@@ -170,7 +170,7 @@ impl Device {
         // flush (host writes before `vkQueueSubmit2` are visible to it).
         let dst =
             unsafe { std::slice::from_raw_parts_mut(base.as_ptr().add(offset as usize), padded) };
-        dst[..data.len()].copy_from_slice(data);
+        crate::staging::copy_in(dst, data);
         dst[data.len()..].fill(0);
         shared.staging.count_direct_write();
         true
@@ -262,9 +262,11 @@ impl Device {
             .texture_info(texture)
             .ok_or(RhiError::InvalidHandle(texture.raw()))?;
         let (bw, bh, block) = desc.format.block_size();
-        let row = bytes_per_row.unwrap_or(region.extent[0].div_ceil(bw) * block);
+        let row = bytes_per_row.unwrap_or(region.extent[0].div_ceil(bw).saturating_mul(block));
         let rows = region.extent[1].div_ceil(bh);
-        let needed = u64::from(row) * u64::from(rows) * u64::from(region.extent[2].max(1));
+        // Saturating: a size past `u64` is more than any `data` holds.
+        let needed =
+            (u64::from(row) * u64::from(rows)).saturating_mul(u64::from(region.extent[2].max(1)));
         if (data.len() as u64) < needed {
             return Err(validation(format!(
                 "write_texture into {} needs {needed} bytes, got {}",

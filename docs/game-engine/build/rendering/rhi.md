@@ -920,11 +920,22 @@ Still open:
 - Debug names on Vulkan buffers, images and memory (RHI-10a's open item).
 - Defragmentation: blocks are not compacted; a long session's worst case is bounded by TLSF's
   classes and the one-empty-block rule, not by moving resources.
-- Person check: the TLSF allocator (module spec, "Human review required"): `src/tlsf.rs` and its
-  property and churn tests (10,000 allocations at about 70% full: the fragmentation metric peaks
+- Person check, met (architect, delegated: Decision Maker, Opus 5.5;
+  `reviews/rhi37-rhi10b-rhi10c-safety-ruling.md`): the TLSF allocator (module spec, "Human review
+  required"): `src/tlsf.rs` and its property and churn tests (10,000 allocations at about 70% full: the fragmentation metric peaks
   near 0.70 and a 16 MiB range is always free).
 - Person check: every new `unsafe` block in `euc_rhi_vulkan` (`memory.rs`, `resources.rs`,
   `command.rs`, `caps.rs`), each with its `SAFETY` comment; the crate's allowance is unchanged.
+  The same read did not sign off `memory.rs` and `resources.rs`; its findings are fixed (next
+  item) and the re-read is outstanding. It did not cover `command.rs` and `caps.rs`.
+- Fixed after that read, each with a test that fails without the fix: a list naming a buffer or
+  texture destroyed since it was recorded is refused at submit (`InvalidHandle`, nothing
+  submitted), and a list keeps the memory of what it names until it is dropped (H1); a heap, and
+  anything a pending upload still writes, is freed only after the submit that carries the upload
+  (H2); placing in a heap and destroying it exclude each other (M1); an allocation larger than its
+  heap or past `maxMemoryAllocationCount` is refused before the driver sees it (M2); multisampled
+  `STORAGE` textures are refused (L1); `MappedPtr::add` is `unsafe` (L2); `Tlsf::free` checks a
+  stale allocation in release builds too (L3).
 - Person check: that freed memory is never reused before its serial completes
   (`destroyed_memory_is_reused_only_after_its_serial_completes`, `a_collect_frees_only_serials_that_completed`).
 - Person check, met (architect, delegated, sweep-all-e-ruling.md): `Barrier::Aliasing` takes `Placed`, and `ValidationKind::Aliasing` is stable code 10; the `euc_rhi` side of #900 is signed off there. The `euc_rhi_vulkan` code waits on its own retro review.
@@ -1069,7 +1080,15 @@ Still open:
 - Person check, met (architect, delegated, sweep-all-e-ruling.md): the public `euc_rhi::staging_core` module (moved unchanged in logic) and `StagingStats::direct_writes`.
 - Person check: every new `unsafe` block in `euc_rhi_vulkan` (`memory.rs` mapping and
   `MappedPtr`'s `Send`/`Sync`, `staging.rs`, `uploads.rs`, `copy.rs`, `command.rs`), each with
-  its `SAFETY` comment; the crate's allowance is unchanged.
+  its `SAFETY` comment; the crate's allowance is unchanged. Read (architect, delegated: Decision
+  Maker, Opus 5.5; `reviews/rhi37-rhi10b-rhi10c-safety-ruling.md`) and not signed off; its findings
+  are fixed (next item) and the re-read is outstanding. It did not cover `command.rs`.
+- Fixed after that read: RHI-10b's H1; texture regions whose origin plus size overflows are
+  refused in `euc_rhi::staging_core`, for both backends (M3); a list for a queue of another
+  family than graphics logs `Unsupported` and skips texture copies until RHI-11 (M4). Threaded
+  tests cover fills against a submit and in-place writes against a submit (L4:
+  `uploads_from_many_threads_land_whole_while_another_submits`,
+  `in_place_writes_never_tear_under_a_submit_that_reads_them`).
 - Person check: that no chunk is reused before its serial completes (the shared `StagingCore`
   and its property test `staging_alloc_and_retire_hold_their_invariants`; on Vulkan
   `chunks_stay_mapped_for_their_life`), and that an in-place write never races a submit
@@ -1149,8 +1168,9 @@ last-use serial (`note_buffer_uses`); a read of a buffer should note it too.
 | P4 | XL | RHI-10d | todo |
 
 **Scope.** Issued split barriers from the render graph's lists, separate compute and copy queues with
-timeline semaphores. Fence signals reach Vulkan in value order whichever queues make them, and
-once per fence in a submit (found in RHI-37).
+timeline semaphores. RHI-37 refuses a fence signal while another queue's signal of it is pending
+and the submit does not wait on that value, and RHI-10c skips texture copies in lists for a queue
+of another family than graphics: precise barriers and ownership moves lift the second.
 
 **Spec.** Task slicing step 8.
 
@@ -2299,7 +2319,7 @@ tests pass with the Khronos layer installed and clean.
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (Synchronisation), RHI-10a.
 
 **Built (review).** As above, in `queue.rs`, with the limit read into the adapter
-(`caps.rs`). On lavapipe with the Khronos layer (1.3.275) on and clean: 39 unit tests, 91 CTS
+(`caps.rs`). On lavapipe with the Khronos layer (1.3.275) on and clean: 51 unit tests, 91 CTS
 tests and 21 in `vulkan.rs`.
 Provisional on: RHI-10a (review).
 Choices:
@@ -2325,15 +2345,21 @@ Choices:
 - **A finished serial does not prove a fence value.** A batch signals its queue's semaphore and
   its fences in no set order, so a fence can be a moment behind the serial. The difference is
   measured from what the fence itself was read at or waited for.
+- **A fence is signalled in value order** (the safety read, C2): a submit that names one fence twice
+  in its signals is refused, and so is a signal on a fence whose newest signal another queue made
+  and has not finished, unless the same submit waits on that value (both `FenceOrder`). Submits
+  on different queues finish in no set order, and VUID-VkSubmitInfo2-semaphore-03882 forbids the
+  lower signal coming second.
+- **A loss is checked again under the submit lock** (C1), so a submit that waited while another
+  lost the device takes no serial.
 - **The tests lower the limit and check it themselves.** A test build checks every batch's
   values against the semaphores before submitting, because the layer sees only
   lavapipe's own limit; the loss is injected, because no driver here loses a device.
 Still open:
-- Person check: an architect read of the checks and `SAFETY` text (`euc_rhi*` is protected).
-- Found, not changed: two submits on different queues that signal one fence with rising values
-  and no wait between them can finish out of order, so the lower signal comes second, which
-  VUID-VkSubmitInfo2-semaphore-03882 forbids. A submit that signals one fence twice has the same
-  fault. Both predate this package (RHI-10a) and go to RHI-11, the first with real async queues.
+- Person check: an architect read of the checks and `SAFETY` text (`euc_rhi*` is protected). Read
+  (architect, delegated: Decision Maker, Opus 5.5; `reviews/rhi37-rhi10b-rhi10c-safety-ruling.md`): accepted
+  for `review` once C1 and C2 were met. They are, with C3 and C4; the re-read of those changes is
+  outstanding.
 
 ### RHI-38 A staged write and an in-place read of one buffer exclude each other
 

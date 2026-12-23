@@ -8,8 +8,8 @@
 //! current at the destroy has completed, so memory is never handed to another resource while a
 //! submit may still use it.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::atomic::{fence, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use ash::vk;
 use euc_rhi::{
@@ -39,6 +39,24 @@ struct BufferEntry {
     /// The newest submit known to use the buffer (its copies and barriers, and the pending
     /// uploads into it): an in-place write waits for none (RHI-10c).
     last_use: AtomicU64,
+    pin: Pin,
+}
+
+/// Shared by a resource's table entry and whatever may still name its Vulkan object without a
+/// submit: an encoder or a list not yet submitted. A destroyed resource is freed only once its
+/// entry holds the last one, since freeing it would invalidate a command buffer that records it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Pin(Arc<()>);
+
+impl Pin {
+    /// Whether nothing else holds it. For a destroyed resource only: no new holder can come, as
+    /// its handle no longer resolves.
+    fn last(&self) -> bool {
+        let last = Arc::strong_count(&self.0) == 1;
+        // Pairs with the release in the other holders' drops.
+        fence(Ordering::Acquire);
+        last
+    }
 }
 
 /// What the copy and upload paths need of a live buffer.
@@ -57,6 +75,7 @@ struct TextureEntry {
     raw: vk::Image,
     desc: TextureDesc,
     memory: Binding,
+    pin: Pin,
 }
 
 struct HeapEntry {
@@ -73,6 +92,10 @@ struct Tables {
     buffers_created: u64,
     textures_created: u64,
 }
+
+/// The serial of a retired entry that waits for the staging ring's pending list, until the submit
+/// that carries the list gives it its own ([`Resources::pending_carried`]).
+const WITH_PENDING: u64 = u64::MAX;
 
 #[derive(Clone, Copy, Debug)]
 enum Retired {
@@ -112,6 +135,37 @@ impl Resources {
     pub(crate) fn clear_last_use_for_test(&self, buffer: Buffer) {
         if let Some(entry) = self.read().buffers.get(buffer.raw()) {
             entry.last_use.store(0, Ordering::Release);
+        }
+    }
+
+    /// Whether the buffer's handle still resolves. A caller that queues work on it checks under
+    /// the lock of the list it queues to, which the destroy takes after the handle stops
+    /// resolving, so one of the two sees the other.
+    pub(crate) fn buffer_live(&self, handle: RawHandle) -> bool {
+        self.read().buffers.get(handle).is_some()
+    }
+
+    /// As [`Self::buffer_live`], for a texture.
+    pub(crate) fn texture_live(&self, handle: RawHandle) -> bool {
+        self.read().textures.get(handle).is_some()
+    }
+
+    /// The pin of a live buffer or texture.
+    pub(crate) fn pin(&self, resource: Placed) -> Option<Pin> {
+        let tables = self.read();
+        match resource {
+            Placed::Buffer(b) => tables.buffers.get(b.raw()).map(|e| e.pin.clone()),
+            Placed::Texture(t) => tables.textures.get(t.raw()).map(|e| e.pin.clone()),
+        }
+    }
+
+    /// The submit at `serial` carried the staging ring's pending list (or it was dropped, and
+    /// `serial` is the newest submit's): what was destroyed while the list still wrote it waits
+    /// for that serial. Under the submit lock.
+    pub(crate) fn pending_carried(&self, serial: u64) {
+        let mut retired = self.retired.lock().unwrap_or_else(PoisonError::into_inner);
+        for (at, _) in retired.iter_mut().filter(|(at, _)| *at == WITH_PENDING) {
+            *at = serial;
         }
     }
 
@@ -422,6 +476,11 @@ impl Device {
         };
         let limits = supported.map_err(|_| unsupported())?;
         let multisampled = samples != vk::SampleCountFlags::TYPE_1;
+        // A multisampled storage image needs `shaderStorageImageMultisample`, which the device
+        // does not turn on (VUID-VkImageCreateInfo-usage-00968).
+        if multisampled && desc.usage.contains(TextureUsage::STORAGE) {
+            return Err(unsupported());
+        }
         if samples.is_empty()
             || !limits.sample_counts.contains(samples)
             || layers > limits.max_array_layers
@@ -614,6 +673,7 @@ impl Device {
             desc: plan.desc,
             memory: Binding::Owned(alloc),
             last_use: AtomicU64::new(0),
+            pin: Pin::default(),
         });
         Ok(Buffer::from_raw(handle))
     }
@@ -682,6 +742,7 @@ impl Device {
             raw,
             desc: desc.clone(),
             memory: Binding::Owned(alloc),
+            pin: Pin::default(),
         });
         drop(tables);
         self.shared
@@ -747,7 +808,12 @@ impl Device {
     /// Destroys a heap once the GPU has finished the work submitted so far. Every resource
     /// placed in it must be destroyed first: otherwise this logs `Aliasing` and keeps it.
     pub fn destroy_transient_heap(&self, heap: TransientHeap) {
-        let placed = self.shared.resources.placed().placed_in(heap);
+        // Held across the check and the retire, as `place_buffer` and `place_texture` hold it from
+        // finding the heap to recording the placement, so neither slips between the other's steps.
+        let tracker = self.shared.resources.placed();
+        let placed = tracker.placed_in(heap);
+        let retired = placed == 0 && self.shared.resources.write().heaps.retire(heap.raw());
+        drop(tracker);
         if placed > 0 {
             self.shared.errors.report(
                 ValidationKind::Aliasing,
@@ -758,7 +824,7 @@ impl Device {
             );
             return;
         }
-        if self.shared.resources.write().heaps.retire(heap.raw()) {
+        if retired {
             self.retire(Retired::Heap(heap.raw()));
         } else {
             self.shared.errors.report(
@@ -873,10 +939,13 @@ impl Device {
         }
         let raw = self.make_buffer(&plan)?;
         let (req, _) = self.buffer_requirements(raw);
+        // Held until the placement is recorded: the heap cannot be destroyed in between.
+        let mut placed = self.shared.resources.placed();
         let bound = self
             .placement_target(heap, offset, &req, &desc.label)
             .and_then(|memory| self.bind_buffer(raw, memory, offset));
         if let Err(err) = bound {
+            drop(placed);
             self.destroy_raw_buffer(raw);
             return Err(err);
         }
@@ -888,10 +957,11 @@ impl Device {
                 desc: plan.desc,
                 memory: Binding::Placed,
                 last_use: AtomicU64::new(0),
+                pin: Pin::default(),
             })
         };
         let buffer = Buffer::from_raw(handle);
-        self.record_placement(buffer.into(), heap, offset, req.size);
+        self.record_placement(&mut placed, buffer.into(), heap, offset, req.size);
         Ok(buffer)
     }
 
@@ -908,10 +978,13 @@ impl Device {
         let plan = self.plan_image(desc)?;
         let raw = self.make_image(&plan, desc.sharing)?;
         let (req, _) = self.image_requirements(raw);
+        // Held until the placement is recorded: the heap cannot be destroyed in between.
+        let mut placed = self.shared.resources.placed();
         let bound = self
             .placement_target(heap, offset, &req, &desc.label)
             .and_then(|memory| self.bind_image(raw, memory, offset));
         if let Err(err) = bound {
+            drop(placed);
             self.destroy_raw_image(raw);
             return Err(err);
         }
@@ -922,13 +995,14 @@ impl Device {
                 raw,
                 desc: desc.clone(),
                 memory: Binding::Placed,
+                pin: Pin::default(),
             })
         };
         self.shared
             .staging
             .init_image(handle, raw, full_range(desc, plan.layers, plan.mips));
         let texture = Texture::from_raw(handle);
-        self.record_placement(texture.into(), heap, offset, req.size);
+        self.record_placement(&mut placed, texture.into(), heap, offset, req.size);
         Ok(texture)
     }
 
@@ -937,11 +1011,17 @@ impl Device {
         self.shared.resources.placed().is_placed(resource)
     }
 
-    fn record_placement(&self, resource: Placed, heap: TransientHeap, offset: u64, size: u64) {
-        let resources = &self.shared.resources;
-        let mut placed = resources.placed();
+    fn record_placement(
+        &self,
+        placed: &mut AliasTracker,
+        resource: Placed,
+        heap: TransientHeap,
+        offset: u64,
+        size: u64,
+    ) {
         placed.place(resource, heap, offset, size);
-        resources
+        self.shared
+            .resources
             .placed_count
             .store(placed.len(), Ordering::Relaxed);
     }
@@ -1048,17 +1128,41 @@ impl Device {
     // ---------- Deferred destruction ----------
 
     fn retire(&self, item: Retired) {
-        // A copy in the staging ring's pending list still writes it: wait for that submit too.
-        // Read before the serial, so a submit in between can only make the wait one longer.
-        let pending = matches!(item, Retired::Buffer(h) | Retired::Texture(h)
-            if self.shared.staging.is_pending_dst(h));
-        let serial = self.shared.timeline.submitted() + u64::from(pending);
-        self.shared
+        // Under the submit lock, so no submit takes the pending list, or checks its lists' uses,
+        // between these steps.
+        let submitted = self.shared.timeline.lock_submitted();
+        let mut retired = self
+            .shared
             .resources
             .retired
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((serial, item));
+            .unwrap_or_else(PoisonError::into_inner);
+        let pending = match item {
+            // A copy or layout move in the staging ring's pending list still writes it: it waits
+            // for the submit that carries the list, which is the next one on the graphics family.
+            Retired::Buffer(h) | Retired::Texture(h) => self.shared.staging.is_pending_dst(h),
+            // Its memory outlives whatever was placed in it, so it waits as long as any resource
+            // destroyed before it.
+            Retired::Heap(_) => retired.iter().any(|(at, _)| *at == WITH_PENDING),
+        };
+        let serial = if pending { WITH_PENDING } else { *submitted };
+        retired.push((serial, item));
+    }
+
+    /// The first resource `list` uses whose handle no longer resolves. Under the submit lock.
+    pub(crate) fn destroyed_use(&self, list: &crate::CommandList) -> Option<String> {
+        let tables = self.tables();
+        let buffer = list
+            .buffer_uses
+            .iter()
+            .find(|&&h| tables.buffers.get(h).is_none())
+            .map(|&h| format!("{:?}", Buffer::from_raw(h)));
+        buffer.or_else(|| {
+            list.texture_uses
+                .iter()
+                .find(|&&h| tables.textures.get(h).is_none())
+                .map(|&h| format!("{:?}", Texture::from_raw(h)))
+        })
     }
 
     /// Frees what was destroyed before `completed` finished. Returns how many.
@@ -1078,8 +1182,19 @@ impl Device {
                 .retired
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
+            let tables = self.shared.resources.read();
+            // Set once a pinned resource is passed over: a heap destroyed after it may hold it.
+            let mut pinned = false;
             retired.retain(|(serial, item)| {
-                if *serial <= completed {
+                let held = match *item {
+                    Retired::Buffer(h) => tables.buffers.retired(h).is_some_and(|e| !e.pin.last()),
+                    Retired::Texture(h) => {
+                        tables.textures.retired(h).is_some_and(|e| !e.pin.last())
+                    }
+                    Retired::Heap(_) => pinned,
+                };
+                pinned |= held;
+                if *serial <= completed && !held {
                     ready.push(*item);
                     false
                 } else {

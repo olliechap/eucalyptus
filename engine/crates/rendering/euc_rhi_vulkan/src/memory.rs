@@ -30,7 +30,7 @@
 //! only once its serial has completed (invariant 2).
 
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use ash::vk;
@@ -85,9 +85,11 @@ unsafe impl Sync for MappedPtr {}
 
 impl MappedPtr {
     /// The address `offset` bytes in.
-    fn add(self, offset: u64) -> MappedPtr {
-        // SAFETY: callers pass the offset of a range inside the mapped allocation, so the result
-        // stays inside it (and is not null).
+    ///
+    /// # Safety
+    /// `offset` is inside the mapping `self` points into.
+    unsafe fn add(self, offset: u64) -> MappedPtr {
+        // SAFETY: the caller's contract, so the result stays inside the mapping (and is not null).
         MappedPtr(unsafe { self.0.add(offset as usize) })
     }
 
@@ -172,6 +174,9 @@ pub(crate) struct Allocator {
     dedicated: AtomicU64,
     dedicated_bytes: AtomicU64,
     next_block: AtomicU64,
+    /// `vkAllocateMemory` allocations alive, and how many may be.
+    allocations: AtomicU32,
+    max_allocations: u32,
     /// `vkMapMemory` calls made: one per host-visible block or dedicated allocation, never one
     /// per use (RHI-10c).
     maps: AtomicU64,
@@ -197,7 +202,9 @@ fn out_of_memory(location: MemoryLocation, bytes: u64) -> RhiError {
 }
 
 impl Allocator {
-    pub(crate) fn new(props: &vk::PhysicalDeviceMemoryProperties) -> Self {
+    /// The allocator over an adapter's memory, which allows `max_allocations`
+    /// (`maxMemoryAllocationCount`) allocations at once.
+    pub(crate) fn new(props: &vk::PhysicalDeviceMemoryProperties, max_allocations: u32) -> Self {
         let types = props.memory_types_as_slice().to_vec();
         let heaps = props.memory_heaps_as_slice().to_vec();
         Self {
@@ -208,6 +215,8 @@ impl Allocator {
             dedicated: AtomicU64::new(0),
             dedicated_bytes: AtomicU64::new(0),
             next_block: AtomicU64::new(1),
+            allocations: AtomicU32::new(0),
+            max_allocations,
             maps: AtomicU64::new(0),
         }
     }
@@ -390,12 +399,33 @@ impl Allocator {
         if owner.is_some() {
             info = info.push_next(&mut dedicated);
         }
+        // Refused as the driver's own out-of-memory is: more than the heap holds
+        // (VUID-vkAllocateMemory-pAllocateInfo-01713), or one allocation too many
+        // (VUID-vkAllocateMemory-maxMemoryAllocationCount-04101). The place is taken before the
+        // call, so threads allocating at once cannot pass the count together.
+        let fits = size <= self.heaps[self.heap_of(type_index)].size;
+        let counted = fits
+            && self
+                .allocations
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |alive| {
+                    (alive < self.max_allocations).then_some(alive + 1)
+                })
+                .is_ok();
+        if !counted {
+            return Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+        }
         // SAFETY: `type_index` is one of this physical device's memory types (`candidates`
         // only yields indices below its type count, VUID-vkAllocateMemory-pAllocateInfo-01714);
         // `size` is above 0; a dedicated owner is a live buffer or image of this device with no
         // memory bound yet, whose requirements asked for `size` from a type in its bits
         // (VUID-VkMemoryDedicatedAllocateInfo-image-02964, -buffer-02965).
-        let memory = unsafe { raw.allocate_memory(&info, None) }?;
+        let memory = match unsafe { raw.allocate_memory(&info, None) } {
+            Ok(memory) => memory,
+            Err(err) => {
+                self.allocations.fetch_sub(1, Ordering::Relaxed);
+                return Err(err);
+            }
+        };
         let mapped = if map
             && self
                 .flags(type_index)
@@ -413,6 +443,7 @@ impl Allocator {
                 Err(err) => {
                     // SAFETY: nothing is bound to the memory yet.
                     unsafe { raw.free_memory(memory, None) };
+                    self.allocations.fetch_sub(1, Ordering::Relaxed);
                     return Err(err);
                 }
             }
@@ -451,7 +482,9 @@ impl Allocator {
             offset: range.offset,
             size: req.size,
             type_index,
-            mapped: block.mapped.map(|base| base.add(range.offset)),
+            // SAFETY: the block's TLSF handed the range out, so it lies inside the block, all of
+            // which is mapped.
+            mapped: block.mapped.map(|base| unsafe { base.add(range.offset) }),
             source: Source::Block {
                 block: block.id,
                 tiling,
@@ -493,6 +526,7 @@ impl Allocator {
             // Cannot happen: the block holds the request with its worst padding. Give it back.
             // SAFETY: the memory was just allocated and nothing is bound to it.
             unsafe { raw.free_memory(memory, None) };
+            self.allocations.fetch_sub(1, Ordering::Relaxed);
             self.heap_bytes[self.heap_of(type_index)].fetch_sub(size, Ordering::Relaxed);
             return Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
         };
@@ -524,13 +558,15 @@ impl Allocator {
                 let Some(at) = list.blocks.iter().position(|b| b.id == block) else {
                     return;
                 };
-                list.blocks[at].tlsf.free(range);
+                let held = list.blocks[at].tlsf.free(range);
+                debug_assert!(held, "freed a range its block does not hold");
                 let empties = list.blocks.iter().filter(|b| b.tlsf.is_empty()).count();
                 if list.blocks[at].tlsf.is_empty() && empties > 1 {
                     let gone = list.blocks.swap_remove(at);
                     // SAFETY: the block holds no allocation, so nothing is bound to its memory
                     // that is still used (the caller's contract for the last one freed).
                     unsafe { raw.free_memory(gone.memory, None) };
+                    self.allocations.fetch_sub(1, Ordering::Relaxed);
                     self.heap_bytes[self.heap_of(alloc.type_index)]
                         .fetch_sub(gone.tlsf.capacity(), Ordering::Relaxed);
                 }
@@ -552,6 +588,7 @@ impl Allocator {
         // SAFETY: the caller's contract (VUID-vkFreeMemory-memory-00677: no submitted command
         // still refers to it).
         unsafe { raw.free_memory(memory, None) };
+        self.allocations.fetch_sub(1, Ordering::Relaxed);
         self.heap_bytes[self.heap_of(type_index)].fetch_sub(size, Ordering::Relaxed);
         self.dedicated.fetch_sub(1, Ordering::Relaxed);
         self.dedicated_bytes.fetch_sub(size, Ordering::Relaxed);
@@ -680,7 +717,7 @@ mod tests {
                 },
             };
         }
-        Allocator::new(&props)
+        Allocator::new(&props, 4096)
     }
 
     use vk::MemoryPropertyFlags as F;
