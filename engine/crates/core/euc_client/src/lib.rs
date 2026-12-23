@@ -111,7 +111,7 @@ pub use character_poses::{
 };
 pub use client::{
     running_release, Camera, Client, ClientDesc, DeviceLost, FrameShot, SettingsListener,
-    SettingsStep, MAX_FRAME_S, OFFSCREEN_VIEW, WINDOW_VIEW,
+    SettingsStep, FILM_WARM, MAX_FRAME_S, OFFSCREEN_VIEW, WINDOW_VIEW,
 };
 pub use content::{
     content_pin, content_source, content_source_from, packaged_content, parse_content_digests,
@@ -150,8 +150,8 @@ pub fn console_line(line: &str) {
 }
 #[cfg(feature = "world")]
 pub use scene_spawn::{
-    mesh_data_from_ir, pbr_from_ir, SceneInstance, SceneNode, SceneOptions, GI_CARDS_KIND,
-    GI_SDF_KIND,
+    mesh_data_from_ir, morph_targets_from_ir, pbr_from_ir, SceneInstance, SceneNode, SceneOptions,
+    GI_CARDS_KIND, GI_SDF_KIND,
 };
 #[cfg(feature = "gameplay-vfx")]
 pub use smoke::{draw_smoke, install_smoke_occluders, SMOKE_OCCLUDERS};

@@ -33,6 +33,18 @@ pub fn sh_basis(d: Vec3) -> [f32; SH_COEFFS] {
 /// coefficients times these are irradiance coefficients.
 pub const COSINE_BANDS: [f32; 3] = [PI, 2.0 * PI / 3.0, PI / 4.0];
 
+/// What a GGX lobe of `roughness` leaves of each SH band of the radiance it sees, about the
+/// reflected direction (LGT-56): 1 for a mirror, the cosine lobe's 2/3 and 1/4 at roughness 1.
+/// The resolve's `sh_specular` in Rust.
+pub fn specular_bands(roughness: f32) -> [f32; 3] {
+    let r = roughness.clamp(0.0, 1.0);
+    [
+        1.0,
+        1.0 - r * r * (0.452 + r * (0.363_333_33 - 0.482 * r)),
+        1.0 - r * r * (1.472 + r * (0.028 - 0.75 * r)),
+    ]
+}
+
 fn band(i: usize) -> usize {
     match i {
         0 => 0,
@@ -77,6 +89,20 @@ impl ShL2 {
             }
         }
         out
+    }
+
+    /// Radiance a GGX lobe of `roughness` sees about the reflected direction `d`
+    /// ([`specular_bands`]).
+    pub fn specular(&self, d: Vec3, roughness: f32) -> [f32; 3] {
+        let bands = specular_bands(roughness);
+        let basis = sh_basis(d);
+        let mut out = [0.0; 3];
+        for (i, (c, b)) in self.coeffs.iter().zip(basis).enumerate() {
+            for ch in 0..3 {
+                out[ch] += c[ch] * b * bands[band(i)];
+            }
+        }
+        out.map(|v| v.max(0.0))
     }
 
     /// Irradiance on a surface with normal `n`.
@@ -573,6 +599,43 @@ mod tests {
 
     fn close(a: [f32; 3], b: [f32; 3], tol: f32) -> bool {
         (0..3).all(|i| (a[i] - b[i]).abs() <= tol * b[i].abs().max(1.0))
+    }
+
+    /// The fit against the lobe itself, as the prefiltered cubemaps take it (the viewer along
+    /// the reflected direction, weighted by the cosine).
+    #[test]
+    fn specular_bands_follow_the_lobe() {
+        for roughness in [0.05f32, 0.2, 0.35, 0.5, 0.65, 0.8, 1.0] {
+            let a2 = roughness.powi(4);
+            let mut sums = [0.0f64; 3];
+            for i in 0..2000 {
+                let u = (i as f32 + 0.5) / 2000.0;
+                let t = u * u * std::f32::consts::FRAC_PI_2;
+                let c = (0.5 * t).cos();
+                let w = a2 / (c * c * (a2 - 1.0) + 1.0).powi(2) * t.cos() * t.sin() * u;
+                let x = t.cos();
+                for (s, p) in sums.iter_mut().zip([1.0, x, 1.5 * x * x - 0.5]) {
+                    *s += f64::from(w * p);
+                }
+            }
+            for (l, got) in specular_bands(roughness).into_iter().enumerate() {
+                let want = (sums[l] / sums[0]) as f32;
+                assert!(
+                    (got - want).abs() < 0.03,
+                    "{roughness} band {l}: {got} {want}"
+                );
+            }
+        }
+        assert_eq!(specular_bands(0.0), [1.0; 3]);
+        // At roughness 1 the lobe is the cosine's: matte specular is irradiance over pi.
+        let mut sh = ShL2::default();
+        for (i, c) in sh.coeffs.iter_mut().enumerate() {
+            *c = [3.0 / (i as f32 + 1.0), 0.2, 1.0];
+        }
+        let d = Vec3::new(0.3, 0.8, -0.2).normalize_or_zero();
+        let flat = sh.irradiance(d).map(|v| v / PI);
+        assert!(close(sh.specular(d, 1.0), flat, 1e-3));
+        assert!(close(sh.specular(d, 0.0), sh.radiance(d), 1e-5));
     }
 
     /// Radiance that is exactly L2: projecting it from a rendered cube and evaluating gives it

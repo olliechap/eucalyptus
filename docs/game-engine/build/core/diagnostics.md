@@ -833,7 +833,7 @@ reloads succeed. After a swap, the new build's code runs. `plugin_reload` keeps 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | DIAG-16 | review |
+| P4m | XS | DIAG-16 | done |
 
 **Goal.** Filed by the #1033 review's N3 (`reviews/p4m-pr1033-review.md`). DIAG-16's rule 3
 redacts an `x:y@` token up to its last `@`, which hides text crash reports need:
@@ -890,6 +890,8 @@ digest near-misses that still go), `every_diag16_shape_is_still_redacted` (each 
 showing `pw`), the C2 test's `DSN=` row now keeping its key, and three more linear-pass shapes.
 `euc_diagnostics`' `a_crash_message_writes_no_dsn_credentials` gains `app:pw3@db?next=https://h`,
 written `<redacted>@db?next=https://h`.
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1090, with its review's ruling applied. The shapes still kept are DIAG-19. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
 ### DIAG-19 Userinfo shapes the redaction still keeps: an empty port, an early `@`, an empty password
 

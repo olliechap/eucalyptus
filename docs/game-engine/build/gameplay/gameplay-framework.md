@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [gameplay/gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) |
-| Crates | `euc_gameplay` (L4), `euc_gameplay_grid` (L4), `euc_gameplay_weapons` (L4, GAME-07), `euc_gameplay_camera` (L4, GAME-12); `euc_gameplay_abilities` and `euc_gameplay_save` are specified, not built |
+| Crates | `euc_gameplay` (L4), `euc_gameplay_grid` (L4), `euc_gameplay_weapons` (L4, GAME-07), `euc_gameplay_camera` (L4, GAME-12); `euc_gameplay_abilities` and `euc_gameplay_save` are specified, not built (abilities and saves are modules of `euc_gameplay` until a split: GAME-18, GAME-16 rulings) |
 | Level now | v1 (P2): controllers, pawns, feel-spec movement, cameras, checkpoints, saves, grid movement |
 | Next level | grid split, tags and attributes (M1), weapons, damage and missions for the 3D slice (P3a), prediction keys (P3b), vehicles and races (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -26,7 +26,7 @@
   aim read.
 - GAME-11 (done): missions in the game live in `euc_narrative::mission` (narrative depends on
   gameplay): `MissionMode`, fail rules on `Killed`, and retry from the checkpoint save.
-- **Missing:** effects and abilities, attribute replication, damage and hit zones, weapons, interaction
+- **Missing:** predicted abilities (GAME-65), attribute replication, damage and hit zones, weapons, interaction
   and inventory, prediction keys, anti-cheat data,
   vehicle seats, the session-world agent commands. Settings: 7 keys, 2 live (the others are for
   systems not built yet, or session scope).
@@ -631,7 +631,7 @@ effects to the server's confirmation or rejection, and a rejected shot rolls bac
     `NetWeaponSeed` (OwnerOnly), `NetWeapon` (OwnerOnly, predicted: reloading and ticks left, ammo,
     shot_seq, burst_left, the last actions, spray_index and `fired` exact; cooldown as its bits;
     recoil pitch and yaw at 14 bits, bloom 0..15° at 12 bits, tolerance 0.01°). Stored on the
-    codec grid like the pawn's (interim until REPL-25; REPL-25, review, removed it). Recoil uses `-64..=64 - 2^-7` rather than the
+    codec grid like the pawn's (interim until REPL-25; REPL-25, done, removed it). Recoil uses `-64..=64 - 2^-7` rather than the
     ruling's ±45°, so zero is on the grid: `RecoilState::recover` resets the spray only at exactly
     zero, and ±45 would never reach it. A recoil or bloom outside its range keeps its exact value.
     `Weapon.owner` is derived from the binding on a client and from `NetWeaponOf` on the server.
@@ -1111,10 +1111,90 @@ xtask -- ci` (corrected by the plan ruling).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WPART-13 | todo |
+| P5 | M | WPART-13 | review |
 
-**Scope.** World-state saves with world partition's cell deltas. Gate: round trip, migration corpus,
-stress.
+**Goal.** World-state saves in a streamed world are complete and gated: the file is compressed,
+every schema and container format a build reads is pinned by a checked-in corpus, every saved
+part round-trips, and saves taken while cells stream load back as they were. Expanded from the
+outline (Scope: "World-state saves with world partition's cell deltas. Gate: round trip,
+migration corpus, stress") on 2026-12-18 against `main` at `49a8789`. The cell deltas themselves
+were built by GAME-45 (done); scope and format ruled by the Decision Maker
+(`reviews/p5/game16-ruling.md`).
+
+**Read first.** Module spec: "Save/load in a streamed world", Data formats (`.msav`), Testing
+(Save/load, Save stress), Human review required. GAME-31, GAME-43 and GAME-45 above.
+`euc_gameplay/src/save.rs`, `tests/save_cells.rs`, `tests/fuzz.rs`; `euc_compress`
+(`compress_zstd`, `zstd_frame_content_size`, `BlockDecoder`, the 128 KiB window limit).
+
+**Change.** `euc_gameplay`: `src/save.rs` (format 2), `src/lib.rs` (exports), `Cargo.toml`
+(`euc_compress`); tests `tests/save_format.rs` (new), `tests/save_roundtrip.rs` (new),
+`tests/save_cells.rs` (the stress test), `tests/fuzz.rs`; the corpus `tests/save_corpus/`. The
+module spec, `progress.md`, the ruling.
+
+**API.**
+
+```rust
+pub const SAVE_FORMAT: u16 = 2;                       // was 1
+pub const SAVE_CHUNK: usize = 64 * 1024;              // payload bytes per frame
+pub const MAX_SAVE_PAYLOAD: u64 = 256 * 1024 * 1024;  // decoded-size cap
+impl SaveCodec { pub fn encode_payload(&self, schema: u32, payload: &[u8]) -> Result<Vec<u8>, SaveError>; } // now writes format 2
+```
+
+**Format 2.** The header as before (magic, format, schema, stored length), then the decoded
+length (`u64`), a table of each frame's stored length (`u32`), the frames (the JSON payload cut
+into 64 KiB chunks, each one zstd frame at level 3 through `euc_compress`), then blake3 over every
+byte before it. The hash is checked first; the decoded length is capped at 256 MiB; every frame
+must state its chunk's size (64 KiB, the last the rest) and the table must add up to the frames
+before anything is allocated. Anything else is `SaveError::Corrupt`. Format 1 (the JSON stored as
+it is) still loads; nothing writes it. `SAVE_SCHEMA` stays 4.
+
+**Tests.** `tests/save_format.rs`: `format_2_writes_one_frame_per_chunk_and_reads_back`,
+`format_1_still_loads`, `the_hash_is_checked_before_anything_is_decompressed`,
+`a_damaged_frame_table_or_frame_is_refused_as_corrupt` (over the cap, a table cut short, a
+shorter decoded length, a sum that does not add up, swapped lengths, a frame cut short, a short
+chunk in front of another), `the_corpus_holds_a_file_for_every_schema_and_format` (the guard: a
+rise in `SAVE_SCHEMA` or `SAVE_FORMAT` without a corpus file fails; `EUC_BLESS=1` writes a missing
+one) and `every_corpus_file_loads_to_what_it_should` (each file against its `.expected.json`,
+and saved and loaded again unchanged). `tests/save_roundtrip.rs`:
+`every_saved_part_round_trips_through_a_file_and_a_fresh_world` (300 seeded worlds of authored
+and minted persistent entities with transforms, movement and respawn points, tombstones and a
+participant's blob; captured, written, read, restored into a fresh world and captured again:
+equal saves and equal bytes). `tests/save_cells.rs` (feature `world`, run by the existing
+pre-merge step): `saves_taken_while_cells_stream_load_back_as_they_were` (120 seeded steps of a
+player wandering between two cells, with edits and destroys on live cells and a save every third
+step, some with a cell part-way through streaming; each save loads into a fresh world and
+partition and, once both cells have streamed back, holds each prop as it was). `tests/fuzz.rs`:
+format-1 seeds (so mutations reach the JSON and the migrations) and a three-frame format-2 seed;
+the target's allocation bound is 8,192 per input byte (a valid file decodes to under 5,100 times
+its length).
+
+**Settings.** None change.
+
+**Done when.** `cargo test -p euc_gameplay`, `cargo test -p euc_gameplay --features world --test
+save_cells` and `cargo run -p xtask -- ci` pass.
+
+**Review.** Nothing allocates the stated decoded size before every frame has stated its chunk's
+size. No corpus file is rewritten by `EUC_BLESS`. zstd is reached only through `euc_compress`.
+
+**Built (review).** As above. Choices made here and by the ruling:
+- **Chunked frames, not one frame.** `euc_compress` refuses frames whose window is over 128 KiB,
+  so one level-3 frame of a payload of a few MB would not decode; 64 KiB chunks, as `.mpak` uses,
+  keep the window small and let the background-saves WP compress chunks on jobs.
+- **One compressed payload, not the spec's zstd sections.** Per-section compression comes with
+  the reflect-binary payload (GAME-61).
+- **The corpus starts hand-written.** There are no releases, so schemas 1 to 4 in format 1 are
+  built by hand from what each earlier build wrote, and schema 4 in format 2 by this build. Each
+  future rise in `SAVE_SCHEMA` or `SAVE_FORMAT` adds a file written by the build that made it.
+- **Stress is correctness only.** The spec's "no hitch > 2 ms" half needs the save off the main
+  thread (GAME-60). Every load is into a fresh world and partition (GAME-45).
+- **The round trip covers what a pawn save holds.** A rider's seat (`RideSave`) needs mounts and
+  is covered by ANIM-25's tests; cell content round-trips in `tests/save_cells.rs`.
+
+Still open:
+- Person check (delegated, Decision Maker, 2026-12-18): met, `reviews/p5/game16-ruling.md` 2.
+  The save format change ("Save format and migration changes", Human review required): format 2,
+  level 3, 64 KiB chunks, the 256 MiB cap.
+- The eucalyptus MCP server did not connect, so the board was not updated.
 
 **Spec.** Task slicing step 8.
 
@@ -1122,9 +1202,99 @@ stress.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | GAME-10 | todo |
+| P5 | L | GAME-10 | review |
 
-**Scope.** Items, inventory, loot tables. Gate: conservation property test.
+**Goal.** Items as data, slot inventories changed only by atomic transactions, and seeded loot
+tables, so a game can pick up, carry, equip, drop and use items and roll loot that replays the
+same, with items never duplicated or lost. Expanded from the outline (Scope: "Items, inventory,
+loot tables. Gate: conservation property test") on 2026-12-18 against `main` at `49a8789`; shape
+ruled by the Decision Maker (`reviews/p5/game17-ruling.md`).
+
+**Read first.** Module spec: What to build 13 and 14, Inventory transactions, Public API sketch
+(Inventory and items), Data formats, Testing (inventory conservation, loot χ²), invariants 2 and
+5, Agent surface, GAMEPLAY-D7. GAME-10 (`Carried`, `InteractAction::Pickup`, `in_reach`,
+`has_required`); weapons' ammo from `Carried`.
+
+**Change.** `euc_gameplay`: `src/inventory.rs` and `src/loot.rs` (new), `src/interaction.rs`
+(pickups into an `Inventory`, the shared `usable` check, the transaction queue after use
+requests), `src/scenario.rs` (`validate_gameplay_assets` for the three kinds),
+`src/agent_surface.rs` (`gameplay_simulate_loot`), `src/lib.rs`; `tests/inventory.rs` (new);
+`euc_engine_mcp_client/catalogue.json` regenerated. Docs: the module spec, `progress.md`,
+`docs/guide/items.md` (new) and the guide index, `docs/what-to-use.md`, `docs/agents.md`, the
+make-a-game skill's description, the ruling.
+
+**API.**
+
+```rust
+pub const ITEM_EXTENSION: &str = ".item.ron";  pub const INVENTORY_LAYOUT_EXTENSION: &str = ".inventory.ron";
+pub const LOOT_EXTENSION: &str = ".loot.ron";  pub const MAX_LOOT_DEPTH: usize = 8;  pub const MAX_LOOT_ROLLS: u32 = 64;
+pub const DROP_RANGE_M: f32 = 2.5;             pub const DROP_PROMPT: LocKey;
+pub struct ItemDef { pub id: String, pub name: LocKey, pub category: Option<String>, pub max_stack: u32,
+    pub weight_kg: f32, pub equip: Option<String> }            // from_ron, validate
+pub struct ItemId(pub u32);                                    // runtime only
+pub struct ItemCatalog;  // Resource: new(Vec<ItemDef>), id(&str), def, weight_g, defs, len, content_hash
+pub enum SlotKind { General, Equipment(String) }
+pub struct InventoryLayout { pub name: String, pub slots: Vec<SlotKind>, pub max_weight_kg: Option<f32> }
+pub struct Stack { pub item: ItemId, pub count: u32 }
+pub struct Inventory;    // Component: new(Arc<InventoryLayout>), layout, slots, slot, count, weight_g
+pub enum InventoryOp { Move { from, to, count }, Split { from, to, count }, Equip { from, to },
+    Drop { slot, count }, Consume { slot, count }, Pickup { source: Entity } }
+pub struct InventoryTxn { pub txn_id: u32, pub ops: Vec<InventoryOp> }   // MAX_OPS = 16
+pub enum InventoryError { NoInventory, NoCatalog, TooManyOps, BadSlot, EmptySlot, BadCount, NoRoom,
+    WrongSlot, OutOfReach, NothingTaken, UnknownItem, NoPlace }
+pub struct TxnApplied { pub dropped: Vec<Entity>, pub picked_up: Vec<(ItemId, u32)>, pub consumed: Vec<(ItemId, u32)> }
+pub struct InventoryTxnResult { owner, txn_id, result }   // events
+pub struct ItemEquipped { owner, slot, item }  pub struct ItemConsumed { owner, item, count }
+pub fn apply_txn(&mut World, Entity, &InventoryTxn) -> Result<TxnApplied, InventoryError>;
+pub fn submit_txn(&mut World, Entity, InventoryTxn);  pub fn apply_queued_txns(&mut World);
+pub fn give(&mut World, Entity, &str, u32) -> Result<u32, InventoryError>;   // and take
+pub enum LootKind { Item { id, min, max }, Table(String), Nothing }
+pub struct LootEntryDef { pub weight: u32, pub kind: LootKind, pub rarity: u8, pub required_tags: Vec<String> }
+pub struct LootTableDef { pub id: String, pub rolls: (u32, u32), pub entries: Vec<LootEntryDef> }
+pub struct LootTables;   // Resource: new(Vec<LootTableDef>, &ItemCatalog), table(&str), roll(..)
+pub struct LootCtx<'a> { pub tags: Option<&'a TagSet>, pub registry: Option<&'a TagRegistry> }
+pub struct LootDrop { pub item: ItemId, pub count: u32, pub rarity: u8 }
+pub fn loot_rng(world_seed: u64, container: EntityGuid, roll_index: u64) -> Rng;
+pub fn simulate_loot(&LootTables, &ItemCatalog, table: usize, rolls: u32, seed: u64) -> BTreeMap<String, u64>;
+```
+
+**Tests.** `tests/inventory.rs`: `give_stacks_then_fills_general_slots_within_weight`,
+`weight_capacity_is_exact_in_grams`, `a_transaction_is_all_or_nothing`,
+`equip_needs_a_matching_slot_and_sends_an_event`, `consume_removes_and_tells_the_game`,
+`pickups_need_reach_and_leave_what_does_not_fit`,
+`using_a_pickup_fills_the_inventory_and_queued_txns_run_in_owner_order`, the gate
+`random_transactions_conserve_items_and_respect_limits` (500 seeded worlds × 100 transactions of
+one to four random ops, with gives and takes between: the owner's inventory plus every pickup
+holds exactly what was there plus gives less takes and consumes; no stack past `max_stack`, no
+wrong item in an equipment slot, no weight past capacity; a refused transaction changes neither
+the inventory nor any pickup; over 10,000 applied and 10,000 refused),
+`loot_tables_are_checked_against_items_and_each_other`, `loot_rolls_follow_the_declared_weights`
+(1M rolls, χ² < 11.345 for 3 degrees of freedom, through a nested table),
+`loot_is_the_same_for_the_same_container_and_roll` (and required tags, rarity),
+`gameplay_assets_include_items_layouts_and_loot`. Unit: the catalog's sorting, ids and hash;
+items and layouts from RON; `simulate_loot_rolls_the_projects_table_the_same_way_twice` (tool).
+
+**Settings.** None change.
+
+**Done when.** `cargo test -p euc_gameplay` (with `--features tools` for the surface),
+`cargo test -p euc_engine_mcp_client` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No float in a capacity check or a loot pick. Nothing outside a committed transaction
+changes an inventory but `give`, `take` and a pickup's use. `ItemId` is in no save or wire type.
+
+**Built (review).** As above, per the ruling. Choices made here:
+- **A module, not a crate**, so no `layers.ron` change; `Carried` stays for games without slots.
+- **Authority-side only.** The commit path has no client notion, like damage. Prediction by
+  `txn_id`, replication, decode fuzzing of `InventoryTxn` and the anti-dupe server path are GAME-62.
+- **A swap is a `Move` of a whole stack onto another item**, checked both ways for equipment slots;
+  a `Move` into an equipment slot is checked as an `Equip` is but sends no event.
+- **A `Pickup` op takes what fits and fails only when nothing fits**, as using a pickup does.
+- **`bench_inventory_txn`** (5 µs target) is not built: gameplay has no `euc_verify` bench rows
+  yet, so it is listed below rather than registered.
+
+Still open:
+- `bench_inventory_txn` as an ignored release bench with its baseline.
+- The eucalyptus MCP server did not connect, so the board was not updated.
 
 **Spec.** Task slicing step 6.
 
@@ -1132,9 +1302,118 @@ stress.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | GAME-05 | todo |
+| P5 | L | GAME-05 | review |
 
-**Scope.** `euc_gameplay_abilities` with data tasks, costs, cooldowns.
+**Goal.** Abilities as data: tag conditions, a cost, a cooldown and a linear list of resumable
+tasks, with optional Rust logic, so a game can cast, dash and drink potions without writing a
+state machine, and an item's `use_ability` that activates one. Expanded from the outline (Scope:
+"`euc_gameplay_abilities` with data tasks, costs, cooldowns", plus an item's `use_ability` from
+the GAME-17 ruling) on 2026-12-18 against `main` at `49a8789`; shape ruled by the Decision Maker
+(`reviews/p5/game18-ruling.md`).
+
+**Read first.** Module spec: Abilities, effects and attributes; Public API sketch (Abilities);
+Data formats (`.ability`); invariants 1, 2 and 6; GAMEPLAY-D2, D3, D8; the open question on
+`GraphProgram` (stays Open). GAME-05 (`apply_effect`, `remove_effect`, `EffectLibrary`,
+`GameplayClock`), GAME-17 (`InventoryTxn`), `euc_gameplay_net`'s `PredictionKey`.
+
+**Change.** `euc_gameplay`: `src/abilities.rs` (new), `src/combat.rs` (`gameplay.abilities`
+between `gameplay.effects` and `gameplay.damage`), `src/inventory.rs` (`ItemDef.use_ability`,
+`InventoryOp::Use`, `ItemUsed`), `src/scenario.rs` (`.effect.ron`, `.ability.ron` and `tags.ron`
+in `validate_gameplay_assets`, with cross-checks), `src/agent_surface.rs` (the new kinds),
+`src/lib.rs`, `Cargo.toml` (`abilities_alloc`); `tests/abilities.rs` and
+`tests/abilities_alloc.rs` (new), `tests/inventory.rs` (`Use` in the conservation gate);
+`euc_engine_mcp_client/catalogue.json` regenerated. Docs: the module spec, `progress.md`,
+`docs/guide/abilities.md` (new), `docs/guide/items.md` and the guide index, `docs/what-to-use.md`,
+the make-a-game skill's description, this build spec (GAME-64 amended, GAME-65 and GAME-66
+filed), the ruling.
+
+**API.**
+
+```rust
+pub const ABILITY_EXTENSION: &str = ".ability.ron";   pub const MAX_GRANTED_ABILITIES: usize = 32;
+pub const MAX_ACTIVE_ABILITIES: usize = 8;            pub const MAX_ABILITY_EFFECTS: usize = 8;
+pub const MAX_ABILITY_TASKS: usize = 64;
+pub enum AbilityNetPolicy { LocalPredicted, ServerInitiated, ServerOnly, LocalOnly }  // stored only
+pub enum EffectTarget { Owner, Target }
+pub enum AbilityTask { WaitSecs { secs }, WaitSignal { tag, timeout_secs }, ApplyEffect { effect, to, until_end },
+    RemoveEffect { effect }, End }
+pub struct AbilityDef { pub id, pub ability_tags, pub required_tags, pub blocked_by_tags, pub cost: Option<String>,
+    pub cooldown: Option<String>, pub granted_tags_while_active, pub cancel_abilities_with_tags,
+    pub net_policy, pub tasks }                                   // from_ron, validate
+pub struct AbilityId(pub u16);                                    // runtime only
+pub struct ActivationKey { pub tick: u64, pub slot: u8 }
+pub struct AbilityLibrary;  // Resource: build(defs, &TagRegistry, &mut EffectLibrary), check, id, get, len
+pub struct AbilitySystem;   // Component: granted, active, is_granted, is_active, instance
+pub struct ActiveAbility { ability, key, target, task, wait: AbilityWait, while_active, applied: [Option<AppliedEffect>; 8] }
+pub enum ActivationFailure { NotGranted, AlreadyActive, TooManyActive, MissingTags, BlockedByTags, OnCooldown, CannotAfford }
+pub enum AbilityEndReason { Completed, Cancelled, Interrupted }
+pub struct AbilityActivated { owner, ability, key }  pub struct AbilityEnded { owner, ability, key, reason }
+pub struct AbilitySignal { owner, tag: TagId }       // events
+pub enum AbilityTaskEvent { Waited, Signalled(TagId), TimedOut(TagId), EffectApplied { .. }, EffectRefused { .. } }
+pub trait AbilityLogic { fn on_activate(&self, &mut AbilityCtx); fn on_task_event(..); fn on_end(..) }
+pub struct AbilityLogicRegistry;  // Resource: register(&AbilityLibrary, id, logic)
+pub struct AbilityCtx<'w> { pub world, pub owner, pub ability, pub target, pub key }  // end, cancel, activate, cancel_ability
+pub struct AbilityRunner;         // the gameplay.abilities system
+pub fn install_abilities(&mut World, Vec<AbilityDef>) -> Result<(), GameplayError>;
+pub fn grant_ability(&mut World, Entity, AbilityId) -> Result<u8, GameplayError>;   // and revoke_ability
+pub fn try_activate(&mut World, Entity, AbilityId, Option<Entity>) -> Result<ActivationKey, ActivationFailure>;
+pub fn can_activate(&World, Entity, AbilityId) -> Result<(), ActivationFailure>;
+pub fn cancel_ability(&mut World, Entity, AbilityId) -> bool;
+// inventory
+pub struct ItemDef { .., pub use_ability: Option<String> }
+pub enum InventoryOp { .., Use { slot: u16 } }
+pub enum InventoryError { .., NotUsable { op }, OneUsePerTxn { op }, UnknownAbility(String), Activation { op, failure } }
+pub struct TxnApplied { .., pub used: Option<(ItemId, ActivationKey)> }
+pub struct ItemUsed { owner, item, key }   // event
+```
+
+**Tests.** `tests/abilities.rs`: `every_activation_failure_in_its_order`,
+`too_many_active_is_refused_at_eight`,
+`the_cost_is_a_base_change_even_on_health_with_a_damage_taker`,
+`while_active_tags_cooldown_and_wait_secs_run_on_the_tick`,
+`a_signal_resumes_a_wait_and_until_end_effects_go_at_the_end`,
+`a_timeout_moves_on_and_remove_effect_takes_what_the_ability_applied`, `every_way_to_cancel`,
+`a_missing_target_or_a_lost_system_interrupts`,
+`logic_sees_activation_task_events_and_its_end_requests_run_after`, `load_errors`,
+`using_an_item_activates_its_ability_or_refuses_the_whole_transaction`, the determinism gate
+`seeded_runs_are_the_same_twice` (500 seeds of three pawns with four abilities each, random
+activations, cancels and signals over 60 ticks: the same event log and the same `AbilitySystem`,
+`AttributeSet` and `TagSet` twice; `EUC_GAME18_RUNS` changes the count), the snapshot gate
+`restoring_the_components_mid_ability_replays_the_same` (restores `AbilitySystem`,
+`ActiveEffects`, `AttributeSet`, `TagSet` and `GameplayClock` only), and
+`the_validator_cross_checks_abilities_effects_tags_and_items`. `tests/abilities_alloc.rs`: 120
+runs of `gameplay.abilities` over 64 owners with three waiting abilities each allocate nothing.
+`tests/inventory.rs`: the conservation gate draws `Use` too (a note's `read` ability costs one
+focus, so uses are both applied and refused; a refused one loses nothing; over 150 applied).
+
+**Settings.** None change: the caps are format constants (ruling 5), and
+`gameplay.abilities.max_pending_predictions` stays without `live: true` until GAME-65.
+
+**Done when.** `cargo test -p euc_gameplay` (with `--features tools` for the surface),
+`cargo test -p euc_engine_mcp_client` and `cargo run -p xtask -- ci` pass.
+
+**Review.** Nothing in `gameplay.abilities` iterates a hash map; libraries are sorted by id.
+`AbilityId` is in no save or wire type. A cost never goes through the damage pipeline.
+
+**Built (review).** As above, per the ruling (`reviews/p5/game18-ruling.md`). Choices made here:
+- **A module, not the spec's `euc_gameplay_abilities` crate** (ruling 1), so no `layers.ron`
+  change; the split is deferred and stays mechanical: the module uses only the public API of
+  effects, tags and attributes, and inventory reaches it through `can_activate` and
+  `try_activate`.
+- **A signal reaches the abilities on the run after it is sent**, because events flip at the end
+  of a run; a signal matches a wait on its tag or any tag above it.
+- **An `ActiveAbility` is `Copy`, not serde:** `Entity` has no serde form, and active abilities
+  in saves need string ids anyway. Saving them is listed below.
+- **An owner that loses its `AbilitySystem`** has its abilities ended as `Interrupted` on the next
+  run, which remembers what was active; one activated and lost within the same run is not seen.
+- **A cooldown its own tags refuse is skipped**; the ability still runs.
+- **`bench_ability_activate`** (2 µs target, 5 µs limit) is not built: gameplay has no
+  `euc_verify` bench rows yet (as for GAME-17), so it is listed below.
+
+Still open:
+- `bench_ability_activate` as an ignored release bench with its baseline.
+- Active abilities in saves (with GAME-63's schema).
+- The eucalyptus MCP server did not connect, so the board was not updated.
 
 **Spec.** Task slicing step 5.
 
@@ -2848,3 +3127,97 @@ nothing. A cancelled move, a fade-in and a move past its midpoint all return fal
 1. Players, bots and NPCs share one path for movement, weapons and damage.
 2. Every gameplay random draw is seeded; client and server agree.
 3. Game rules and content are data in the game; the engine ships neutral examples.
+
+### GAME-60 Background saves
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-16 | todo |
+
+**Scope.** Filed by the GAME-16 ruling (`reviews/p5/game16-ruling.md` 1). A save takes its snapshot
+in one sync point of at most 2 ms and encodes, compresses (GAME-16's 64 KiB chunks, one per job)
+and writes on kernel jobs; deltas of cells not loaded since the last save stay compressed in
+memory. Gate: `bench_save_snapshot` (2 ms target, 4 ms hard limit) and the timing half of the
+spec's Save stress row (no main-thread hitch over 2 ms while saving during heavy streaming).
+
+**Spec.** Gameplay-framework "Save/load in a streamed world", Performance budgets.
+
+### GAME-61 Reflect-binary save payload
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-16 | todo |
+
+**Scope.** Filed by the GAME-16 ruling (`reviews/p5/game16-ruling.md` 1). The `.msav` payload as the
+spec's Data formats line describes it: zstd-compressed sections (global as reflect binary,
+subsystem blobs, cell deltas) in place of one JSON payload, with a migration and a corpus file.
+A schema change: person check (Human review required, save format and migration changes).
+
+**Spec.** Gameplay-framework Data formats and schemas (`.msav`).
+
+### GAME-62 Networked inventory
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | L | GAME-17, GAME-13 | todo |
+
+**Scope.** Filed by the GAME-17 ruling (`reviews/p5/game17-ruling.md` 1), in `euc_gameplay_net`
+following GAME-13's pattern. `Inventory` replicated, transactions predicted on the client by
+`txn_id` and replaced by the server's result, the server gate that keeps `apply_txn` off clients
+of a dedicated server (invariant 2), the anti-dupe path, fuzzing of `InventoryTxn` and
+`InventoryTxnResult` decode, and a check of the catalog's content hash between client and server.
+
+**Spec.** Gameplay-framework Inventory transactions, GAMEPLAY-D7.
+
+### GAME-63 Inventories in saves
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-17, GAME-16 | todo |
+
+**Scope.** Filed by the GAME-17 ruling (`reviews/p5/game17-ruling.md` 2). A pawn's `Inventory`
+and `Carried` in saves, by string item id and slot index, never `ItemId`; the next `SAVE_SCHEMA`
+with `skip_serializing_if` so older shapes load, an identity migration and a corpus file
+(GAME-16's guard). Coordinate the schema number with GAME-60 and GAME-61.
+
+**Spec.** Gameplay-framework Save/load in a streamed world.
+
+### GAME-64 Session-world agent commands
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-17 | todo |
+
+**Scope.** Filed by the GAME-17 ruling (`reviews/p5/game17-ruling.md` 3). The agent surface's
+session-world commands the spec lists and Implementation status marks not built:
+`gameplay.spawn_pawn`, `possess`, `give_item`, `movement_trace`, `save` and the rest, on an open
+session with `world.write` where they mutate. Also `gameplay.activate_ability` (added by the
+GAME-18 ruling, `reviews/p5/game18-ruling.md` 7).
+
+**Spec.** Gameplay-framework Agent surface.
+
+### GAME-65 Predicted abilities
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | L | GAME-18, GAME-13 | todo |
+
+**Scope.** Filed by the GAME-18 ruling (`reviews/p5/game18-ruling.md` 5). In `euc_gameplay_net`:
+`AbilityActivate {ability, key}`, `AbilityConfirm` and `AbilityReject`, with `ActivationKey`
+mapped to `PredictionKey` by slot byte `224 + slot`; rollback of predicted effects by key;
+`gameplay.abilities.max_pending_predictions` made live; `AbilityActivate` decode fuzzing; the
+ability `net_policy` read; predicted item use, coordinated with GAME-62.
+
+**Spec.** Gameplay-framework Abilities, effects and attributes (the prediction sequence).
+
+### GAME-66 Ability target trace
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-18 | todo |
+
+**Scope.** Filed by the GAME-18 ruling (`reviews/p5/game18-ruling.md` 3). A target-trace
+ability task (a `SceneQuery` ray or sweep from the owner's eye) that sets or replaces the
+activation's target, with the reach, filter and miss behaviour as data.
+
+**Spec.** Gameplay-framework Abilities, effects and attributes (ability tasks).

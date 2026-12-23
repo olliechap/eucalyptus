@@ -147,6 +147,10 @@ pub(crate) struct Search {
     cand: Vec<u16>,
     /// The goal list's buffer while the goals are not a list, kept for the next search.
     spare_goals: Vec<(PolyRef, Vec3)>,
+    /// Tile slots the search may enter, sorted; empty for the whole mesh (NAV-08).
+    region: Vec<u32>,
+    /// Settles every reachable polygon with no heuristic and no goal (NAV-08).
+    pub(crate) dijkstra: bool,
 }
 
 impl Search {
@@ -183,6 +187,8 @@ impl Search {
             expanded: 0,
             cand: Vec::new(),
             spare_goals: Vec::new(),
+            region: Vec::new(),
+            dijkstra: false,
         }
     }
 
@@ -205,6 +211,8 @@ impl Search {
         self.end = Some(End::Failed(PathFailure::NoStartPoly));
         self.expanded = 0;
         self.f_limit = None;
+        self.region.clear();
+        self.dijkstra = false;
         let cand = &mut self.cand;
         let (sp, spos) = mesh
             .nearest_poly_with(layer, start, extents, filter, cand)
@@ -288,7 +296,102 @@ impl Search {
         Ok(())
     }
 
+    /// Starts a search from a known polygon and point (no snapping), towards `goals` (each a
+    /// polygon and a point in it), inside the tile slots of `region` (sorted; empty for the
+    /// whole mesh). With no goals it is a Dijkstra search that settles everything it can reach
+    /// in the region: [`Search::settled`] reads it. The hierarchy's searches (NAV-08).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reset_at(
+        &mut self,
+        layer: NavLayer,
+        start: PolyRef,
+        start_pos: WorldPos,
+        goals: &[(PolyRef, WorldPos)],
+        filter: &QueryFilter,
+        region: &[u32],
+    ) {
+        self.nodes.clear();
+        self.index.clear();
+        self.open.clear();
+        self.expanded = 0;
+        self.f_limit = None;
+        self.max_cost = None;
+        self.region.clear();
+        self.region.extend_from_slice(region);
+        let frame = start_pos;
+        let mut list = match std::mem::replace(&mut self.goals, Goals::Polys(Vec::new())) {
+            Goals::Polys(list) => list,
+            Goals::Radius { .. } => std::mem::take(&mut self.spare_goals),
+        };
+        list.clear();
+        list.extend(goals.iter().map(|(r, p)| (*r, p.relative_to(frame))));
+        self.dijkstra = list.is_empty();
+        self.heuristic_goal = list.first().map_or(Vec3::ZERO, |g| g.1);
+        self.goals = Goals::Polys(list);
+        self.frame = frame;
+        self.layer = layer;
+        self.filter = *filter;
+        self.h_scale = filter.heuristic_scale();
+        self.end = None;
+        let h = self.heuristic(Vec3::ZERO);
+        self.best = (0, h);
+        self.nodes.push(Node {
+            poly: start,
+            parent: u32::MAX,
+            via: None,
+            pos: Vec3::ZERO,
+            g: 0.0,
+            closed: false,
+        });
+        self.index.insert(start, 0);
+        self.open.push(Open { f: h, node: 0 });
+    }
+
+    /// Every polygon the search reached, with its cost and entry point, in the order reached.
+    pub(crate) fn settled(&self) -> impl Iterator<Item = (PolyRef, f32, WorldPos)> + '_ {
+        self.nodes
+            .iter()
+            .map(|n| (n.poly, n.g, self.frame.offset(n.pos)))
+    }
+
+    /// The search's own cost to the goal it reached (no straight-line shortcut), the polygons
+    /// and steps of its corridor, and the goal point; `None` unless it reached a goal.
+    pub(crate) fn goal_route(
+        &self,
+        mesh: &NavMesh,
+    ) -> Option<(f32, Vec<PolyRef>, Vec<CorridorStep>, WorldPos)> {
+        let Some(End::Goal(node, end_pos)) = self.end else {
+            return None;
+        };
+        let mut polys = Vec::new();
+        let mut steps = Vec::new();
+        let mut at = node;
+        while at != u32::MAX {
+            let n = &self.nodes[at as usize];
+            polys.push(n.poly);
+            if n.parent != u32::MAX {
+                steps.push(match n.via {
+                    Some((link, reverse)) => CorridorStep::Link { link, reverse },
+                    None => CorridorStep::Portal,
+                });
+            }
+            at = n.parent;
+        }
+        polys.reverse();
+        steps.reverse();
+        let mut cost = self.nodes[node as usize].g;
+        if node == 0
+            && let Some((_, tile, pi)) = mesh.resolve_slot(polys[0])
+        {
+            cost += end_pos.length() * self.filter.cost(tile.polys[pi].area);
+        }
+        Some((cost, polys, steps, self.frame.offset(end_pos)))
+    }
+
     fn heuristic(&self, p: Vec3) -> f32 {
+        if self.dijkstra {
+            return 0.0;
+        }
         let d = match &self.goals {
             Goals::Polys(list) => list
                 .iter()
@@ -387,6 +490,9 @@ impl Search {
         let off = tile.origin().relative_to(self.frame);
         let cost_here = self.filter.cost(tile.polys[pi].area);
         for c in &slot.conns[pi] {
+            if !self.region.is_empty() && self.region.binary_search(&c.to.tile_slot()).is_err() {
+                continue;
+            }
             let Some((_, to_tile, to_pi)) = mesh.resolve_slot(c.to) else {
                 continue;
             };
@@ -693,7 +799,7 @@ fn portal(mesh: &NavMesh, frame: WorldPos, a: PolyRef, b: PolyRef) -> Option<(Ve
 
 /// String-pulled waypoints along a corridor, in order, starting with `start`. Stops after
 /// `max` points.
-fn straight_path(
+pub(crate) fn straight_path(
     mesh: &NavMesh,
     frame: WorldPos,
     polys: &[PolyRef],
@@ -835,6 +941,46 @@ fn funnel(start: Vec3, portals: &[(Vec3, Vec3)]) -> Vec<Vec3> {
 }
 
 impl PathCorridor {
+    /// A corridor along a known route from `pos` on its first polygon to `target` on its last.
+    pub(crate) fn from_route(
+        mesh: &NavMesh,
+        layer: NavLayer,
+        polys: Vec<PolyRef>,
+        steps: Vec<CorridorStep>,
+        pos: WorldPos,
+        target: WorldPos,
+    ) -> Self {
+        let end = target.relative_to(pos);
+        let mut waypoints = straight_path(mesh, pos, &polys, &steps, Vec3::ZERO, end, usize::MAX);
+        if let Some(first) = waypoints.first_mut() {
+            first.kind = WaypointKind::Start;
+        }
+        Self {
+            layer,
+            polys,
+            steps,
+            pos,
+            target,
+            waypoints,
+        }
+    }
+
+    /// Moves the end to `goal` when that is over the corridor's last polygon, within `up_m` of
+    /// its surface, so a goal that moves a little needs no new search. The planned waypoints
+    /// keep the old end.
+    pub(crate) fn move_end(&mut self, mesh: &NavMesh, goal: WorldPos, up_m: f64) -> bool {
+        let Some(last) = self.polys.last() else {
+            return false;
+        };
+        match mesh.poly_height(*last, goal) {
+            Some(y) if (y - goal.0.y).abs() <= up_m => {
+                self.target = WorldPos(euc_math::DVec3::new(goal.0.x, y, goal.0.z));
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The layer the corridor is on.
     pub fn layer(&self) -> NavLayer {
         self.layer
@@ -1067,6 +1213,40 @@ impl PathCorridor {
         self.steps.remove(0);
         self.pos = if reverse { s } else { e };
         Some(self.pos)
+    }
+}
+
+impl PathCorridor {
+    /// A corridor from known parts: the polygons from the start's to the goal's, the steps
+    /// between them, the start and the goal (NAV-08's refined windows).
+    pub(crate) fn from_parts(
+        mesh: &NavMesh,
+        layer: NavLayer,
+        polys: Vec<PolyRef>,
+        steps: Vec<CorridorStep>,
+        start: WorldPos,
+        target: WorldPos,
+    ) -> Self {
+        let mut waypoints = straight_path(
+            mesh,
+            start,
+            &polys,
+            &steps,
+            Vec3::ZERO,
+            target.relative_to(start),
+            usize::MAX,
+        );
+        if let Some(first) = waypoints.first_mut() {
+            first.kind = WaypointKind::Start;
+        }
+        Self {
+            layer,
+            polys,
+            steps,
+            pos: start,
+            target,
+            waypoints,
+        }
     }
 }
 

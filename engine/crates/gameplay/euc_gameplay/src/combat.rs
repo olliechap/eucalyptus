@@ -1,4 +1,4 @@
-//! The combat systems: effects, damage and interaction, in that order each tick, after whatever
+//! The combat systems: effects, abilities, damage and interaction, in that order each tick, after whatever
 //! the game runs before them (weapons install themselves before [`EFFECTS`]).
 //!
 //! They need no physics, so a headless rules test can install [`CombatPlugin`] alone.
@@ -12,6 +12,7 @@ use crate::interaction::run_interaction;
 use crate::{DamageLog, DamageQueue, EffectLibrary, GameplayClock, TagRegistry, GAMEPLAY_ACCESS};
 
 pub const EFFECTS: &str = "gameplay.effects";
+pub const ABILITIES: &str = "gameplay.abilities";
 pub const DAMAGE: &str = "gameplay.damage";
 pub const INTERACTION: &str = "gameplay.interaction";
 pub const HIT_ZONES: &str = "gameplay.hit_zones";
@@ -49,7 +50,11 @@ impl CombatPlugin {
             world.insert_resource(DamageLog::default());
         }
         world.add_system_with(desc(EFFECTS), effects);
-        world.add_system_after(EFFECTS, desc(DAMAGE), apply_damage);
+        let mut abilities = crate::AbilityRunner::new();
+        world.add_system_after(EFFECTS, desc(ABILITIES), move |w: &mut World| {
+            abilities.run(w)
+        });
+        world.add_system_after(ABILITIES, desc(DAMAGE), apply_damage);
         world.add_system_after(DAMAGE, desc(INTERACTION), run_interaction);
         if world.resource::<PhysicsWorld>().is_some() {
             world.add_system_between(
