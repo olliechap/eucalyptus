@@ -1333,7 +1333,7 @@ GEOM-30 twin), with an empty validation log. `cargo test -p euc_geometry` passes
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GEOM-03, GEOM-23, ENV-07 | todo |
+| P5 | M | GEOM-03, GEOM-23, ENV-07, ENV-38 | todo |
 
 **Scope.** Filed by `reviews/p5/rendering-batch-signoffs.md` 6; expand before starting. The pyramid kept for
 the next frame is built from the opaque scene's depth, without the sea. Expansion picks the route: the sea
@@ -1342,7 +1342,8 @@ environment, so a name the sea creates is not there to look up; and a build at `
 still follow the late draws. Gates, over 8 frames with a box, an impostor group of 256, an instance past its
 impostor distance and a `visbuffer` meshlet mesh, all 6 m under a calm sea: each draws in every frame, with
 `geo.two_pass_occlusion` on and off; a still scene's `CullStats::late` returns to 0; with no sea every
-existing golden and cull count is unchanged. Removes the limit from the spec and `docs/guide/water.md`.
+existing golden and cull count is unchanged. Every gate runs over a lake as well
+(`reviews/p5/env08-ruling.md`). Removes the limit from the spec and `docs/guide/water.md`.
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (Culling).
 
 ## Module rules for implementers
