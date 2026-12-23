@@ -3,13 +3,15 @@
 //! taken twice from one snapshot, with the contacts that the motion does not reach and without.
 
 use euc_kernel::JobSystem;
-use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_math::{DVec3, Quat, Transform, Vec3, WorldPos};
 use euc_physics::*;
 
 const DT: f64 = 1.0 / 60.0;
 /// Half of a car's box.
 const CAR: Vec3 = Vec3::new(0.9, 0.35, 2.2);
 const LANES: u32 = 60;
+/// How often each body is thrown at each ground at each speed.
+const THROWS: u32 = 6;
 
 fn world(gravity: Vec3) -> PhysicsWorld {
     PhysicsWorld::new(PhysicsWorldDesc {
@@ -295,8 +297,45 @@ struct Paired {
     moved: u32,
     /// Deeper than 2 cm after a tick that began less deep: before, and now.
     sunk: [u32; 2],
+    /// Ticks of a thing that sink it over 1 cm further than they did.
+    over: u32,
     /// The most that one tick sinks a thing further than it did.
     deeper: f32,
+}
+
+/// Takes one tick from the same state with the change and then without, which is how it goes on.
+/// `look` at the start, after the tick with the change and after the one without, and whether the
+/// two differ at all.
+fn twice<T>(
+    w: &mut PhysicsWorld,
+    step: &dyn Fn(&mut PhysicsWorld),
+    look: impl Fn(&PhysicsWorld) -> T,
+) -> ([T; 3], bool) {
+    let (from, start) = (w.snapshot(), look(w));
+    let kept = faults::set_unreached_kept(false);
+    step(w);
+    let (now, hash) = (look(w), w.state_hash());
+    w.restore(&from).unwrap();
+    faults::set_unreached_kept(true);
+    step(w);
+    faults::set_unreached_kept(kept);
+    ([start, now, look(w)], hash != w.state_hash())
+}
+
+impl Paired {
+    fn add(&mut self, [start, now, before]: [Vec<f32>; 3], moved: bool) {
+        self.moved += u32::from(moved);
+        for ((start, now), before) in start.into_iter().zip(now).zip(before) {
+            self.seen += 1;
+            if start < 0.02 {
+                self.sunk[0] += u32::from(before > 0.02);
+                self.sunk[1] += u32::from(now > 0.02);
+                let deeper = now.max(0.0) - before.max(0.0);
+                self.over += u32::from(deeper > 0.01);
+                self.deeper = self.deeper.max(deeper);
+            }
+        }
+    }
 }
 
 /// Runs the scene as it was before PHYS-57, and takes every tick from the same state with the
@@ -304,23 +343,8 @@ struct Paired {
 fn pair(w: &mut PhysicsWorld, ticks: u32, depths: Depths, out: &mut Paired) {
     let jobs = JobSystem::new(0);
     for _ in 0..ticks {
-        let (from, start) = (w.snapshot(), depths(w));
-        let kept = faults::set_unreached_kept(false);
-        w.step(&jobs, DT);
-        let (now, hash) = (depths(w), w.state_hash());
-        w.restore(&from).unwrap();
-        faults::set_unreached_kept(true);
-        w.step(&jobs, DT);
-        faults::set_unreached_kept(kept);
-        out.moved += u32::from(hash != w.state_hash());
-        for ((start, now), before) in start.into_iter().zip(now).zip(depths(w)) {
-            out.seen += 1;
-            if start < 0.02 {
-                out.sunk[0] += u32::from(before > 0.02);
-                out.sunk[1] += u32::from(now > 0.02);
-                out.deeper = out.deeper.max(now.max(0.0) - before.max(0.0));
-            }
-        }
+        let (seen, moved) = twice(w, &|w| w.step(&jobs, DT), depths);
+        out.add(seen, moved);
     }
 }
 
@@ -433,6 +457,19 @@ fn room(
     (w, bodies)
 }
 
+/// How far the body is through the nearest wall's face.
+fn in_wall(w: &PhysicsWorld, (body, points, radius): &(BodyHandle, Vec<Vec3>, f32)) -> f32 {
+    let (p, q) = w.body_pose(*body).unwrap();
+    let p = p.relative_to(WorldPos::ORIGIN);
+    let past = |c: &Vec3| past_walls(p + q.rotate(*c));
+    points.iter().map(past).fold(f32::MIN, f32::max) + radius
+}
+
+fn past_walls(c: Vec3) -> f32 {
+    let out = (c.x.abs() - ROOM.x).max(c.y.abs() - ROOM.y);
+    out.max(c.z.abs() - ROOM.z)
+}
+
 #[test]
 fn nothing_goes_deeper_into_a_wall_than_it_did() {
     for (speed, spin) in [
@@ -446,22 +483,189 @@ fn nothing_goes_deeper_into_a_wall_than_it_did() {
         for seed in 0..16 {
             let ccd = [Ccd::Speculative, Ccd::Swept][seed as usize / 2 % 2];
             let (mut w, bodies) = room(seed % 2 == 1, ccd, speed, spin, seed);
-            let depths = |w: &PhysicsWorld| {
-                let deep = |(body, points, radius): &(BodyHandle, Vec<Vec3>, f32)| {
-                    let (p, q) = w.body_pose(*body).unwrap();
-                    let p = p.relative_to(WorldPos::ORIGIN);
-                    let out = |c: &Vec3| {
-                        let c = p + q.rotate(*c);
-                        let out = (c.x.abs() - ROOM.x).max(c.y.abs() - ROOM.y);
-                        out.max(c.z.abs() - ROOM.z)
-                    };
-                    points.iter().map(out).fold(f32::MIN, f32::max) + radius
-                };
-                bodies.iter().map(deep).collect()
-            };
+            let depths = |w: &PhysicsWorld| bodies.iter().map(|b| in_wall(w, b)).collect();
             pair(&mut w, 60, &depths, &mut paired);
         }
         println!("{speed} m/s, {spin} rad/s: {paired:?}");
+        assert!(paired.sunk[1] <= paired.sunk[0], "{paired:?}");
+        assert!(paired.deeper < 0.01, "{paired:?}");
+        assert!(paired.moved > 0, "{paired:?}");
+    }
+}
+
+/// The harness of the review (`reviews/seams-handling-ruling.md`, A1): the room again, with
+/// velocities set at random every 6 ticks, so bodies are often struck and turned aside in the tick
+/// whose contacts were weighed on the way they had. `joined` puts them in pairs on a ball joint,
+/// which turns them aside too. How many bodies' middles went through a wall's face that would not
+/// have, and the rest.
+fn thrown_about(slowest: f32, fastest: f32, joined: bool, seeds: u64) -> (usize, Paired) {
+    let (mut paired, mut through) = (Paired::default(), 0);
+    let jobs = JobSystem::new(0);
+    for seed in 0..seeds {
+        let ccd = [Ccd::Speculative, Ccd::Swept][seed as usize / 2 % 2];
+        let (mut w, bodies) = room(seed % 2 == 1, ccd, 1.0, 1.0, seed);
+        if joined {
+            join(&mut w, &bodies);
+        }
+        let mut rng = Rng(1_000 + seed);
+        for tick in 0..60 {
+            if tick % 6 == 0 {
+                for (body, ..) in &bodies {
+                    let speed = slowest + (fastest - slowest) * 0.5 * (rng.unit() + 1.0);
+                    let way = rng.vec().normalize_or_zero() * speed;
+                    w.set_velocity(*body, way, rng.vec() * 5.0).unwrap();
+                }
+            }
+            let look = |w: &PhysicsWorld| -> (Vec<f32>, Vec<bool>) {
+                let past = |(body, ..): &(BodyHandle, Vec<Vec3>, f32)| {
+                    let (p, _) = w.body_pose(*body).unwrap();
+                    past_walls(p.relative_to(WorldPos::ORIGIN)) > 0.0
+                };
+                let depths = bodies.iter().map(|b| in_wall(w, b)).collect();
+                (depths, bodies.iter().map(past).collect())
+            };
+            let (seen, moved) = twice(&mut w, &|w| w.step(&jobs, DT), look);
+            let [(start, was), (now, is), (before, would)] = seen;
+            paired.add([start, now, before], moved);
+            let went = was.iter().zip(&is).zip(&would);
+            through += went
+                .filter(|((was, is), would)| **is && !**was && !**would)
+                .count();
+        }
+    }
+    println!("{slowest} to {fastest} m/s, joined {joined}: {through} through, {paired:?}");
+    (through, paired)
+}
+
+#[test]
+fn a_body_turned_aside_within_a_tick_is_hardly_ever_deeper() {
+    let (through, paired) = thrown_about(3.0, 29.0, false, 70);
+    assert!(through == 0 && paired.over == 0 && paired.moved > 0);
+    let (through, paired) = thrown_about(60.0, 90.0, true, 70);
+    assert!(through == 0 && paired.moved > 0);
+    assert!(paired.over * 100_000 <= 5 * paired.seen);
+}
+
+/// The review's bounds, which are not met: 9 of 100,800 body-ticks are deeper by over 1 cm where 5
+/// in 100,000 are allowed, and 3 go through. Each starts within 5 mm of a wall made of separate
+/// boxes, thrown at it.
+#[test]
+#[ignore = "fails: PHYS-57's open question, for a ruling"]
+fn a_body_turned_aside_at_60_to_90_mps_meets_the_reviews_bounds() {
+    let (through, paired) = thrown_about(60.0, 90.0, false, 70);
+    assert_eq!(through, 0);
+    assert!(paired.over * 100_000 <= 5 * paired.seen);
+}
+
+/// Puts every second body of a room beside the one before it, joined by a ball joint between them.
+fn join(w: &mut PhysicsWorld, bodies: &[(BodyHandle, Vec<Vec3>, f32)]) {
+    for two in bodies.as_chunks::<2>().0 {
+        let (a, b) = (two[0].0, two[1].0);
+        let ((p, qa), (_, qb)) = (w.body_pose(a).unwrap(), w.body_pose(b).unwrap());
+        let half = Vec3::X * 0.6;
+        w.teleport_body(b, p.offset(half * 2.0), qb).unwrap();
+        let frame = |translation: Vec3| Transform {
+            translation,
+            ..Transform::IDENTITY
+        };
+        w.create_joint(&JointDesc {
+            frame_a: frame(qa.inverse().rotate(half)),
+            frame_b: frame(qb.inverse().rotate(half * -1.0)),
+            ..JointDesc::new(a, Some(b), JointKind::Spherical)
+        })
+        .unwrap();
+    }
+}
+
+/// Balls thrown at boxes of 1 m by 0.4 m by 1.6 m, each pair by itself; every box is one of `kind`.
+fn thrown_at_boxes(
+    kind: BodyKind,
+    speed: f32,
+    rng: &mut Rng,
+) -> (PhysicsWorld, Vec<(BodyHandle, BodyHandle, Vec3)>) {
+    let mut w = world(Vec3::ZERO);
+    let pairs = (0..100)
+        .map(|i| {
+            let middle = Vec3::new(20.0 * (i % 10) as f32, 20.0 * (i / 10) as f32, 0.0);
+            let toward = rng.vec().normalize_or_zero();
+            let ball = BodyDesc {
+                linear_velocity: toward * speed,
+                ..BodyDesc::dynamic(
+                    WorldPos::ORIGIN.offset(middle - toward * 3.0 + rng.vec() * 0.8),
+                )
+            };
+            let ball = add(&mut w, &ball, ShapeRef::sphere(0.2));
+            // Any way, but as fast.
+            let velocity = rng.vec().normalize_or_zero() * speed;
+            let plank = BodyDesc {
+                kind,
+                rotation: Quat::from_axis_angle(rng.vec().normalize_or_zero(), 3.0 * rng.unit()),
+                linear_velocity: velocity,
+                ..BodyDesc::dynamic(WorldPos::ORIGIN.offset(middle))
+            };
+            (ball, add(&mut w, &plank, ShapeRef::cuboid(PLANK)), velocity)
+        })
+        .collect();
+    (w, pairs)
+}
+
+const PLANK: Vec3 = Vec3::new(0.5, 0.2, 0.8);
+
+fn in_planks(w: &PhysicsWorld, pairs: &[(BodyHandle, BodyHandle, Vec3)]) -> Vec<f32> {
+    let deep = |(ball, plank, _): &(BodyHandle, BodyHandle, Vec3)| {
+        let ((p, _), (o, q)) = (w.body_pose(*ball).unwrap(), w.body_pose(*plank).unwrap());
+        in_box(q.inverse().rotate(p.relative_to(o)), PLANK, 0.2)
+    };
+    pairs.iter().map(deep).collect()
+}
+
+/// A kinematic body goes to its target whatever it did the tick before: boxes that start, stop,
+/// turn back and turn at random while balls fly at them.
+#[test]
+fn a_ball_goes_no_deeper_into_a_kinematic_box_that_starts_or_stops() {
+    let jobs = JobSystem::new(0);
+    for speed in [5.0f32, 15.0, 30.0, 45.0] {
+        let mut paired = Paired::default();
+        for seed in 0..4 {
+            let mut rng = Rng(seed);
+            let (mut w, pairs) = thrown_at_boxes(BodyKind::Kinematic, speed, &mut rng);
+            for _ in 0..(300.0 / speed) as u32 + 2 {
+                for (_, plank, velocity) in &pairs {
+                    let (p, q) = w.body_pose(*plank).unwrap();
+                    let pace = [0.0, 0.0, 1.0, -1.0][(rng.next() % 4) as usize];
+                    let turn = rng.vec().normalize_or_zero();
+                    let turn = Quat::from_axis_angle(turn, 0.1 * pace * rng.unit());
+                    let to = p.offset(*velocity * (pace * DT as f32));
+                    w.set_kinematic_target(*plank, to, turn * q).unwrap();
+                }
+                let (seen, moved) = twice(&mut w, &|w| w.step(&jobs, DT), |w| in_planks(w, &pairs));
+                paired.add(seen, moved);
+            }
+        }
+        println!("{speed} m/s: {paired:?}");
+        assert!(paired.sunk[1] <= paired.sunk[0], "{paired:?}");
+        assert!(paired.deeper < 0.01, "{paired:?}");
+        assert!(paired.moved > 0, "{paired:?}");
+    }
+}
+
+/// `step_subset` holds a body it does not step where it is, whatever its velocity says.
+#[test]
+fn a_ball_goes_no_deeper_into_a_box_that_a_subset_step_holds() {
+    let jobs = JobSystem::new(0);
+    for speed in [5.0f32, 15.0, 30.0, 45.0] {
+        let mut paired = Paired::default();
+        for seed in 0..4 {
+            let mut rng = Rng(seed);
+            let (mut w, pairs) = thrown_at_boxes(BodyKind::Dynamic, speed, &mut rng);
+            let balls: Vec<_> = pairs.iter().map(|(ball, ..)| *ball).collect();
+            for _ in 0..(300.0 / speed) as u32 + 2 {
+                let step = |w: &mut PhysicsWorld| w.step_subset(&jobs, DT, &balls).unwrap();
+                let (seen, moved) = twice(&mut w, &step, |w| in_planks(w, &pairs));
+                paired.add(seen, moved);
+            }
+        }
+        println!("{speed} m/s: {paired:?}");
         assert!(paired.sunk[1] <= paired.sunk[0], "{paired:?}");
         assert!(paired.deeper < 0.01, "{paired:?}");
         assert!(paired.moved > 0, "{paired:?}");
@@ -473,6 +677,154 @@ fn in_box(p: Vec3, half: Vec3, radius: f32) -> f32 {
     let out = Vec3::new(p.x.abs() - half.x, p.y.abs() - half.y, p.z.abs() - half.z);
     let outside = Vec3::new(out.x.max(0.0), out.y.max(0.0), out.z.max(0.0)).length();
     radius - outside - out.x.max(out.y).max(out.z).min(0.0)
+}
+
+/// Ground in small cells, whose triangles the backend's clusters merge before the hook sees them.
+struct Cells {
+    cell: f32,
+    rows: u32,
+    cols: u32,
+    heights: Vec<f32>,
+}
+
+impl Cells {
+    /// 64 m by 16 m, each corner up to `rough` up or down.
+    fn new(cell: f32, rough: f32, rng: &mut Rng) -> Self {
+        let (rows, cols) = ((64.0 / cell) as u32 + 1, (16.0 / cell) as u32 + 1);
+        let heights = (0..rows * cols).map(|_| rough * rng.unit()).collect();
+        Self {
+            cell,
+            rows,
+            cols,
+            heights,
+        }
+    }
+
+    fn corner(&self, row: u32, col: u32) -> Vec3 {
+        let line = |k: u32, n: u32| (k as f32 - (n - 1) as f32 / 2.0) * self.cell;
+        let height = self.heights[(row * self.cols + col) as usize];
+        Vec3::new(line(col, self.cols), height, line(row, self.rows))
+    }
+
+    fn shape(&self, mesh: bool) -> ShapeRef {
+        if !mesh {
+            return ShapeRef::HeightField {
+                rows: self.rows,
+                cols: self.cols,
+                heights: self.heights.clone(),
+                scale: Vec3::new(16.0, 1.0, 64.0),
+            };
+        }
+        let cells = (0..self.rows - 1).flat_map(|i| (0..self.cols - 1).map(move |j| (i, j)));
+        ShapeRef::TriMesh {
+            vertices: (0..self.rows * self.cols)
+                .map(|k| self.corner(k / self.cols, k % self.cols))
+                .collect(),
+            // The diagonal joins (i + 1, j) and (i, j + 1), as a height field's does.
+            indices: cells
+                .flat_map(|(i, j)| {
+                    let a = i * self.cols + j;
+                    let (b, c, d) = (a + self.cols, a + 1, a + self.cols + 1);
+                    [[a, b, c], [b, d, c]]
+                })
+                .collect(),
+        }
+    }
+
+    /// How deep a ball is below the triangle over or under its middle; none beside the ground.
+    fn below(&self, p: Vec3, radius: f32) -> f32 {
+        let (x, z) = ((p.x + 8.0) / self.cell, (p.z + 32.0) / self.cell);
+        if x < 0.0 || z < 0.0 || x >= (self.cols - 1) as f32 || z >= (self.rows - 1) as f32 {
+            return f32::MIN;
+        }
+        let (i, j) = (z as u32, x as u32);
+        let (b, c) = (self.corner(i + 1, j), self.corner(i, j + 1));
+        let near = x.fract() + z.fract() < 1.0;
+        let a = if near {
+            self.corner(i, j)
+        } else {
+            self.corner(i + 1, j + 1)
+        };
+        let up = (b - a).cross(c - a).normalize_or_zero();
+        let up = if up.y < 0.0 { up * -1.0 } else { up };
+        radius - (p - a).dot(up)
+    }
+
+    /// The corners within `reach` of `p` along the ground.
+    fn corners_near(&self, p: Vec3, reach: f32) -> impl Iterator<Item = Vec3> + '_ {
+        let span = |at: f32, half: f32, n: u32| {
+            let line = |v: f32| ((v + half) / self.cell).clamp(0.0, (n - 1) as f32) as u32;
+            line(at - reach)..=line(at + reach)
+        };
+        let cols = span(p.x, 8.0, self.cols);
+        span(p.z, 32.0, self.rows).flat_map(move |i| cols.clone().map(move |j| self.corner(i, j)))
+    }
+}
+
+/// The backend merges the contacts of triangles that face within 5 degrees of each other and
+/// keeps the deepest alone of those over 2 cm off, so the one asked about stands for others. One
+/// body to a world: the backend solves a world's contacts in an order that all of them settle, and
+/// with a hundred to a body another body's dropped contact moves it by centimetres.
+#[test]
+fn nothing_goes_deeper_into_ground_in_small_cells_than_it_did() {
+    let small = Vec3::new(0.5, 0.2, 0.7);
+    let points = corners(small);
+    // Half of the box of the body's points, and the radius about them.
+    let thrown = [
+        (ShapeRef::cuboid(CAR), CAR, 0.0),
+        (ShapeRef::ConvexHull { points }, small, 0.0),
+        (ShapeRef::cuboid(small), small, 0.0),
+        (ShapeRef::capsule(0.3, 0.15), Vec3::Y * 0.3, 0.15),
+    ];
+    let speeds = [5.0f32, 15.0, 29.0, 60.0, 90.0];
+    for (rough, mesh) in [0.0f32, 0.01, 0.04]
+        .map(|r| [(r, false), (r, true)])
+        .concat()
+    {
+        let mut rows = speeds.map(|_| Paired::default());
+        for cell in [0.25, 0.5] {
+            let mut rng = Rng(7);
+            let cells = Cells::new(cell, rough, &mut rng);
+            for (shape, half, radius) in &thrown {
+                let mut w = world(Vec3::Y * -9.81);
+                let ground = BodyDesc::fixed(WorldPos::ORIGIN);
+                add(&mut w, &ground, cells.shape(mesh));
+                let first = BodyDesc::dynamic(WorldPos::ORIGIN.offset(Vec3::Y * 3.0));
+                let body = add(&mut w, &first, shape.clone());
+                let depths = |w: &PhysicsWorld| {
+                    let (p, q) = w.body_pose(body).unwrap();
+                    let p = p.relative_to(WorldPos::ORIGIN);
+                    let own = corners(*half);
+                    let own = own.iter().map(|c| cells.below(p + q.rotate(*c), *radius));
+                    let ground = cells.corners_near(p, half.length() + radius);
+                    let theirs = ground.map(|c| in_box(q.inverse().rotate(c - p), *half, *radius));
+                    vec![own.chain(theirs).fold(f32::MIN, f32::max)]
+                };
+                for (speed, row) in speeds.iter().zip(&mut rows) {
+                    for _ in 0..THROWS {
+                        // From just over the ground: along it, down at it, and turning.
+                        let steep = [0.02f32, 0.1, 0.3, 1.0][(rng.next() % 4) as usize];
+                        let way = Vec3::new(0.2 * rng.unit(), -steep, -1.0).normalize_or_zero();
+                        let tilt = rng.vec().normalize_or_zero();
+                        let up = half.y + radius + 0.35 + 0.3 * rng.unit();
+                        let at = Vec3::new(4.0 * rng.unit(), up, 24.0 + 4.0 * rng.unit());
+                        let tilt = Quat::from_axis_angle(tilt, 0.2 * rng.unit());
+                        w.teleport_body(body, WorldPos::ORIGIN.offset(at), tilt)
+                            .unwrap();
+                        w.set_velocity(body, way * *speed, rng.vec() * 4.0).unwrap();
+                        pair(&mut w, 16, &depths, row);
+                    }
+                }
+            }
+        }
+        for (speed, paired) in speeds.iter().zip(rows) {
+            let row = format!("{speed} m/s, rough by {rough} m, mesh {mesh}: {paired:?}");
+            println!("{row}");
+            assert!(paired.sunk[1] <= paired.sunk[0], "{row}");
+            assert!(paired.deeper < 0.01, "{row}");
+            assert!(paired.moved > 0, "{row}");
+        }
+    }
 }
 
 /// 60 cars, each yawed and turning, at a 10 cm pole of its own that it hits or just misses.
@@ -643,6 +995,39 @@ fn bench_unreached_contacts() {
         }
         w
     };
+    // The same cars over ground of 0.25 m cells.
+    let over_cells = |mesh: bool| {
+        let layer = CollisionLayer::new(1).unwrap();
+        let mut desc = PhysicsWorldDesc {
+            gravity: Vec3::ZERO,
+            deterministic: true,
+            ..PhysicsWorldDesc::default()
+        };
+        desc.matrix.set(layer, layer, false);
+        let mut w = PhysicsWorld::new(desc).unwrap();
+        let mut cells = Cells::new(0.25, 0.04, &mut Rng(1));
+        // The cars are in the ground's box, or the backend would look at none of it.
+        cells.heights[0] = 2.0;
+        add(
+            &mut w,
+            &BodyDesc::fixed(WorldPos::ORIGIN),
+            cells.shape(mesh),
+        );
+        for i in 0..40 {
+            let at = Vec3::new(4.0 * (i % 4) as f32 - 6.0, 0.7, 28.0 - 0.1 * i as f32);
+            let body = BodyDesc {
+                linear_velocity: Vec3::Z * -40.0,
+                ..BodyDesc::dynamic(WorldPos::ORIGIN.offset(at))
+            };
+            let car = w.create_body(&body).unwrap();
+            let collider = ColliderDesc {
+                layer,
+                ..ColliderDesc::new(ShapeRef::cuboid(CAR))
+            };
+            w.attach_collider(car, &collider).unwrap();
+        }
+        w
+    };
     // 1,000 boxes that fall into a pile and against each other.
     let pile = || {
         let mut w = world(Vec3::new(0.0, -9.81, 0.0));
@@ -658,10 +1043,20 @@ fn bench_unreached_contacts() {
         w
     };
     type Scene<'a> = (&'a str, Box<dyn Fn() -> PhysicsWorld + 'a>, usize);
-    let scenes: [Scene; 4] = [
+    let scenes: [Scene; 6] = [
         ("40 cars on boxes", Box::new(|| cars(Road::Boxes)), 80),
         ("40 cars on meshes", Box::new(|| cars(Road::Meshes)), 80),
         ("40 cars on fields", Box::new(|| cars(Road::Fields)), 80),
+        (
+            "40 cars on a mesh of 0.25 m cells",
+            Box::new(|| over_cells(true)),
+            60,
+        ),
+        (
+            "40 cars on a field of 0.25 m cells",
+            Box::new(|| over_cells(false)),
+            60,
+        ),
         ("pile of 1,000", Box::new(pile), 120),
     ];
     for (name, scene, ticks) in &scenes {

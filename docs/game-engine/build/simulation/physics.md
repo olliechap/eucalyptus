@@ -1737,6 +1737,9 @@ batch, in two, and on either side of a region's edge. Real steps, walls and lips
 **Gate.** `a_floor_in_pieces_is_as_smooth_as_a_slab` with the pieces as separate colliders, across batches
 and across region edges, and two terrain tiles that meet at a ridge. `a_step_is_felt_by_its_riser` and
 `a_wall_and_a_lip_of_a_compound_are_felt` with separate colliders. Before PHYS-11's vehicle suite.
+And, from PHYS-57 (`reviews/seams-handling-ruling.md`, A2), what a fast box closer than 2 cm still catches on:
+`a_fast_box_passes_over_every_seam` (`tests/unreached.rs`) at 0, 0.5, 1 and 1.9 cm above the road and
+sliding on its belly, on all five kinds of road, tilted 0 to 20 degrees, at 20 to 80 m/s: 0 of 60 starts caught.
 
 **Spec.** Task slicing step 11.
 
@@ -1761,7 +1764,7 @@ stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deter
 | P4 | L | PHYS-09d, PHYS-10 | todo |
 
 **Scope.** Speculative and swept CCD in the in-house solver; D6 joints for ragdolls, props and off-road
-vehicles. Name what builds hulls from bare points once the backend goes (PHYS-09c). PHYS-57's gate (`tests/unreached.rs`, and `a_fast_chassis_passes_over_every_seam` of `euc_vehicles`) runs on it too. Run the whole vehicle suite on both backends and record its feel goldens again; the default
+vehicles. Name what builds hulls from bare points once the backend goes (PHYS-09c). PHYS-57's gate (`tests/unreached.rs`, and `a_fast_chassis_passes_over_every_seam` of `euc_vehicles`) runs on it too, and so does its harness of bodies turned aside within a tick (`tests/unreached.rs`, `thrown_about`), with none deeper by over 1 cm allowed at any speed (`reviews/seams-handling-ruling.md`, A1). Run the whole vehicle suite on both backends and record its feel goldens again; the default
 backend changes only when a person approves the feel (`reviews/physics-vehicles-recut-ruling.md`, 2).
 
 **Spec.** Task slicing step 13.
@@ -4164,13 +4167,23 @@ the paired rows.
    faces nearest to it. The proof is the engine's own arithmetic, so a poor direction can only keep a contact.
 4. A contact whose own normal is that direction is a true plane between the two and stays. Resting, stacks
    and flat floors so keep the contacts they had.
-5. Of a mesh, a compound or a height field, every part whose box holds the contact's point has to be proven.
+5. Of a mesh, a compound or a height field, every part whose box holds the contact's point has to be proven,
+   and then every part that the box swept by the other shape over the tick meets. The backend merges the contacts
+   of triangles that face within 5 degrees of each other and keeps only the deepest of those over 2 cm off, so
+   that one stands for others (finding 1 of `reviews/seams-handling-ruling.md`).
+6. A kinematic body moves from its pose to its next one. Its velocity is the last tick's when the hook runs
+   (finding 2), so one that starts, stops, or is held by `step_subset` would be proven with the wrong motion.
 
 **Tests.** `tests/unreached.rs`: `a_fast_box_passes_over_every_seam` (the gate, 6,000 passes on each of five
 kinds of road), `a_slab_may_be_kilometres_long`, `a_seam_on_a_region_edge_is_passed_too`,
 `nothing_goes_deeper_into_a_wall_than_it_did`, `a_fast_box_goes_no_deeper_into_a_pole_than_it_did`,
 `two_fast_bodies_go_no_deeper_into_each_other_than_they_did` (each tick taken twice from one snapshot, with
 the change and without), `stacks_are_bit_for_bit_what_they_were`, and the ignored `bench_unreached_contacts`.
+From the ruling, paired the same way: `nothing_goes_deeper_into_ground_in_small_cells_than_it_did` (flat and rough
+meshes and fields in cells of 0.25 and 0.5 m, 5 to 90 m/s), `a_ball_goes_no_deeper_into_a_kinematic_box_that_starts_or_stops`,
+`a_ball_goes_no_deeper_into_a_box_that_a_subset_step_holds`, `a_body_turned_aside_within_a_tick_is_hardly_ever_deeper`
+(A1's harness up to 29 m/s, and jointed pairs at 60 to 90), and the ignored
+`a_body_turned_aside_at_60_to_90_mps_meets_the_reviews_bounds`, which fails.
 `euc_vehicles`' `tests/drivetrain.rs`: `a_fast_chassis_passes_over_every_seam` in place of
 `canary_a_fast_chassis_catches_on_a_tilted_seam`, and `a_climb_does_not_make_an_automatic_hunt` on slabs
 100 m long.
@@ -4183,7 +4196,8 @@ pole passes. `cargo test -p euc_physics -p euc_vehicles`, `xtask check-plan`, `c
 and `cargo run -p xtask -- ci` pass. PHYS-11 runs the same tests on the in-house backend.
 
 **Review.** That the proof holds for the whole tick; the 1 cm bound of the paired tests and the thrown
-bodies below; the changed golden.
+bodies below; the changed golden. Reviewed once (`reviews/seams-handling-ruling.md`); steps 5 and 6 changed the proof after it and need
+a fresh review.
 
 **Built (review).** As above. Provisional on: PHYS-55 (review), VEH-05 (review).
 
@@ -4204,27 +4218,48 @@ and 45 cm up; 60 starts):
   than 2 cm deep never rises (29, 58, 73, 123 as before, and 176 now 175). No body-tick is deeper up to
   29 m/s; at 60 and 90 m/s the worst is deeper by 5.0 and 5.6 mm. None is deeper into a pole at 20 to
   80 m/s, nor into another fast body.
-- **Thrown bodies are not quite covered.** The proof takes the motion the body has when the tick starts. One
-  that strikes something and is turned aside in that tick can meet a surface whose contact was dropped.
-  With velocities set at random every 6 ticks, which is no kept test, none of 113,000 body-ticks up to 29 m/s
-  was deeper, and 2 of 102,000 at 60 to 90 m/s were, by 2.2 and 2.5 cm. A run of the harness on a slightly
-  earlier version had one go from 0.25 to 0.70 m deep. A joint that turns a body aside is the same case
-  and was not measured.
+- **Small cells (finding 1).** The first proof failed its paired test: on height fields, flat ones too, a body
+  went up to 8.1 cm deeper in a tick at 29 to 90 m/s, and never over 5 mm on meshes. With every part in the swept box
+  proven, none of 46,080 body-ticks is deeper at all. The test has one body to a world. With 24 in one,
+  another body's dropped contact changes the order in which the backend solves, and moved a body that had lost none
+  by 9 cm.
+- **Kinematic bodies (finding 2).** On the first proof, already at 5 m/s, balls went up to 6.5 cm deeper into boxes that start, stop and
+  turn back, and 5.5 cm into boxes a subset step holds; now none of 41,600 body-ticks each is deeper.
+- **Bodies turned aside within the tick (finding 3, A1): the bound at 60 to 90 m/s is not met.** The proof takes the
+  motion the body has when the tick starts. One that strikes something and is turned aside in that tick can
+  meet a surface whose contact was dropped. With velocities set at random every 6 ticks:
+
+  | Speed, m/s | Body-ticks | Over 1 cm deeper | Worst | Middle through a wall | Ruled |
+  |---|---|---|---|---|---|
+  | 3 to 29 | 100,800 | 0 | 1.2 mm | 0 | none |
+  | 60 to 90 | 100,800 | 9 | 41 cm | 3 | 5 in 100,000, none through |
+  | 60 to 90, jointed pairs | 100,800 | 2 | 3.1 cm | 0 | the same |
+  | 3 to 29 | 1,008,000 | 2 | 17 cm | 1 | |
+  | 60 to 90 | 1,008,000 | 56 | 58 cm | 18 | |
+  | 60 to 90, jointed pairs | 1,008,000 | 11 | 28 cm | 0 | |
+
+  The first proof gives the same 9 and 3. All 9 are in the rooms whose walls are separate boxes, and start
+  within 5 mm of a wall they are thrown at; 8 of the 9 were over 4 cm deep, the wall's thickness, without the change
+  too. The kept test holds the rows that meet the bound; the other is ignored, with the ruled bound, for a ruling.
 - **One golden changed:** `regions.rs::no_grid_world_is_unchanged`. Its pile has boxes, balls and capsules
   that fall past each other's edges faster than 1.2 m/s. The first contact dropped is in tick 15, between bodies 11
   and 12: 2.06 cm apart across a level normal, while one falls straight down at 2.45 m/s past the other. The
   test now runs twice: with the change off it still gives the old values, so nothing else moved.
 
 Cost: in release the step's time is within noise of what it was (40 cars at 40 m/s: 0.093 to 0.091 ms on boxes,
-0.141 to 0.142 on meshes, 0.148 to 0.146 on fields; a pile of 1,000: 1.47 to 1.48 ms). By instructions counted
+0.141 to 0.142 on meshes, 0.148 to 0.146 on fields; a pile of 1,000: 1.47 to 1.48 ms). With every part in the
+swept box asked, 40 cars over cells of 0.25 m take 20.8 to 21.0 ms on a mesh and 20.7 to 20.6 on a field, nearly all
+of it the backend's own contacts. By instructions counted
 over a whole run, `bench_seam_field_4k` is up 0.6 % and `bench_seam_line_2k` 0.7 %. No allocation.
 
 Limits:
-- A box less than 2 cm above the road has ordinary contacts, which stay. At 1 cm up to 7 of 60 starts are still
+- A box less than 2 cm above the road has ordinary contacts, which stay (A2: it may wait for PHYS-09d, which has the gate). At 1 cm up to 7 of 60 starts are still
   caught on boxes (20 to 50 before) and about 15 on fields; one that slides on its belly is as it was. Seams
   between separate colliders are PHYS-09d's.
 - A world with regions reads the fault switch on the threads that step them, so there only the environment
   variable compares before and after.
+- A kinematic body that starts to move at speed has no contact beyond 2 cm in its first tick, unless the other body is
+  fast: the backend looks ahead by the last tick's velocity. That is as it was before.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (Narrowphase, speculative contacts); VEH-03.
 

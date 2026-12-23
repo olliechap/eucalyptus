@@ -9,6 +9,10 @@
 //! the start, at the end and so in between, by more than the distance at which any contact is made.
 //! What cannot be proven is kept as it was.
 //!
+//! The backend merges the contacts of a mesh's or a height field's triangles that face nearly one
+//! way and hands on only the deepest of those over 2 cm off, so one contact stands for many. It is
+//! dropped only when every part that the other shape's way meets stays apart too.
+//!
 //! parry's GJK between one shape swept along the motion and the other proposes the direction, and so
 //! do the faces nearest to it, since the least error in it is centimetres at the far end of a long
 //! slab. The proof is this file's own arithmetic on the shapes' support points, so a poor direction
@@ -46,9 +50,21 @@ pub(crate) struct Moving<'a> {
     pub point: Vector,
 }
 
-/// Whether the shapes stay more than `margin` apart for the whole tick, wherever the contact may
-/// come from: every part of either shape that its point lies on. Not if `normal`, the contact's
-/// from the first to the second, is itself what keeps them apart.
+/// The turn from one pose to another: its axis times the angle, short of it by less than one part
+/// in 3,000 up to [`MAX_TURN`], and over `MAX_TURN` for any turn well past it. No angle function:
+/// `x + x³/6` for the arc sine of half of it.
+pub(crate) fn turn_between(from: &Pose, to: &Pose) -> Vector {
+    if from.rotation == to.rotation {
+        return Vector::ZERO;
+    }
+    let q = to.rotation * from.rotation.inverse();
+    let half = Vector::new(q.x, q.y, q.z) * if q.w < 0.0 { -2.0 } else { 2.0 };
+    half * (1.0 + half.length_squared() / 24.0)
+}
+
+/// Whether the shapes stay more than `margin` apart for the whole tick, and with them every part
+/// that the contact may stand for. Not if `normal`, the contact's from the first to the second, is
+/// itself what keeps apart the parts that its points lie on.
 pub(crate) fn stays_apart(a: &Moving, b: &Moving, normal: Vector, margin: f32) -> bool {
     let turns = a.turn.length_squared().max(b.turn.length_squared());
     let sized = (a.path - b.path).length_squared() + turns;
@@ -56,52 +72,114 @@ pub(crate) fn stays_apart(a: &Moving, b: &Moving, normal: Vector, margin: f32) -
     if !sized.is_finite() || turns > MAX_TURN * MAX_TURN {
         return false;
     }
-    every_part(a, &mut |part_a, pose_a| {
-        every_part(
-            b,
-            &mut |part_b, pose_b| match (part_a.as_support_map(), part_b.as_support_map()) {
-                (Some(sa), Some(sb)) => {
-                    let (a, b) = (
-                        Part::new(a, part_a, sa, pose_a),
-                        Part::new(b, part_b, sb, pose_b),
-                    );
-                    a.stays_apart(&b, normal, margin)
-                }
-                _ => false,
-            },
-        )
-    })
-}
-
-/// Whether `f` holds for every part of the shape whose box has the contact's point, and there is
-/// one. A contact of a mesh names one triangle only until the backend merges it with its
-/// neighbours' (`contact_clustering`), so the parts are found by the point.
-fn every_part(m: &Moving, f: &mut dyn FnMut(&dyn Shape, &Pose) -> bool) -> bool {
-    let (mut found, mut all) = (false, true);
-    let around = || {
+    let at = |m: &Moving| {
         let at = m.pose.inverse_transform_point(m.point);
         Aabb::new(at, at).loosened(ON_PART)
     };
+    if every_pair(a, b, [&at(a), &at(b)], margin, Some(normal)) != Some(true) {
+        return false;
+    }
+    if !in_parts(a.shape) && !in_parts(b.shape) {
+        return true;
+    }
+    // No part in the way of the other is as good as every part apart.
+    let near = [&a.way_of(b, margin), &b.way_of(a, margin)];
+    every_pair(a, b, near, margin, None) != Some(false)
+}
+
+fn in_parts(shape: &dyn Shape) -> bool {
+    shape.as_composite_shape().is_some() || shape.as_heightfield().is_some()
+}
+
+/// Whether every part of `a` whose box meets `near_a` stays apart from every one of `b` whose box
+/// meets `near_b`, each box in its shape's frame. `None` when there is no such pair.
+fn every_pair(
+    a: &Moving,
+    b: &Moving,
+    [near_a, near_b]: [&Aabb; 2],
+    margin: f32,
+    not: Option<Vector>,
+) -> Option<bool> {
+    // What kept the last pair apart most often does the next, and saves its GJK.
+    let mut last = None;
+    every_part(a, near_a, &mut |part_a, pose_a| {
+        every_part(b, near_b, &mut |part_b, pose_b| {
+            let (Some(sa), Some(sb)) = (part_a.as_support_map(), part_b.as_support_map()) else {
+                return Some(false);
+            };
+            let part_a = Part::new(a, part_a, sa, pose_a);
+            let part_b = Part::new(b, part_b, sb, pose_b);
+            let between = last.filter(|u| part_a.apart_along(&part_b, *u, margin, not));
+            last = between.or_else(|| part_a.apart(&part_b, margin, not));
+            Some(last.is_some())
+        })
+    })
+}
+
+/// Whether `f` holds for every part of the shape whose box meets `near`; `None` when it says
+/// nothing of any. A contact of a mesh names one triangle only until the backend merges it with
+/// its neighbours' (`contact_clustering`), so the parts are found by where they are.
+fn every_part(
+    m: &Moving,
+    near: &Aabb,
+    f: &mut dyn FnMut(&dyn Shape, &Pose) -> Option<bool>,
+) -> Option<bool> {
+    let mut all = None;
+    let mut ask = |shape: &dyn Shape, pose: &Pose| {
+        if all != Some(false) {
+            all = f(shape, pose).or(all);
+        }
+        all != Some(false)
+    };
     if let Some(composite) = m.shape.as_composite_shape() {
-        for part in composite.bvh().intersect_aabb(&around()) {
+        for part in composite.bvh().intersect_aabb(near) {
+            let mut on = true;
             composite.map_part_at(part, &mut |local, shape, _| {
-                let pose = local.map_or(m.pose, |local| m.pose * *local);
-                found = true;
-                all = all && f(shape, &pose);
+                on = ask(shape, &local.map_or(m.pose, |local| m.pose * *local));
             });
-            if !all {
-                return false;
+            if !on {
+                break;
             }
         }
     } else if let Some(field) = m.shape.as_heightfield() {
-        field.map_elements_in_local_aabb(&around(), &mut |_, triangle| {
-            found = true;
-            all = all && f(triangle, &m.pose);
+        field.map_elements_in_local_aabb(near, &mut |_, triangle| {
+            ask(triangle, &m.pose);
         });
     } else {
-        return f(m.shape, &m.pose);
+        ask(m.shape, &m.pose);
     }
-    found && all
+    all
+}
+
+impl Moving<'_> {
+    /// How far a point within `reach` of what the body turns about can be, for the turn, from
+    /// where the path alone would bring it.
+    fn swing(&self, reach: f32) -> f32 {
+        let turn = self.turn.length();
+        (turn + 0.5 * turn * turn) * reach
+    }
+
+    /// A box, in this shape's frame, that holds all of `other` over the tick, as it moves against
+    /// this one, and `margin` about it.
+    fn way_of(&self, other: &Moving, margin: f32) -> Aabb {
+        let start = other.shape.compute_aabb(&self.pose.inv_mul(&other.pose));
+        let path = self.pose.rotation.inverse() * (other.path - self.path);
+        let along = start.merged(&start.translated(path));
+        // The furthest that a point of `along` is from what a body turns about.
+        let reach = |of: &Moving| {
+            let center = self.pose.inverse_transform_point(of.center);
+            (along.center() - center).length() + along.half_extents().length()
+        };
+        let swing = |of: &Moving| match of.turn == Vector::ZERO {
+            true => 0.0,
+            false => of.swing(reach(of)),
+        };
+        let size = self.pose.translation.length()
+            + other.pose.translation.length()
+            + along.center().length()
+            + along.half_extents().length();
+        along.loosened(margin + swing(self) + swing(other) + 8.0 * f32::EPSILON * size)
+    }
 }
 
 /// One convex shape and its motion.
@@ -158,7 +236,13 @@ impl<'a> Part<'a> {
         (start, end, size)
     }
 
-    fn stays_apart(&self, other: &Part, normal: Vector, margin: f32) -> bool {
+    /// Whether the unit `u` keeps the two over `margin` apart, and is not `not`.
+    fn apart_along(&self, other: &Part, u: Vector, margin: f32, not: Option<Vector>) -> bool {
+        not.is_none_or(|n| u.dot(n) < SAME) && self.gap(other, u) > margin
+    }
+
+    /// A direction that keeps the two over `margin` apart for the whole tick, if one is found.
+    fn apart(&self, other: &Part, margin: f32, not: Option<Vector>) -> Option<Vector> {
         let path = self.path - other.path;
         let to = self.pose.inv_mul(other.pose);
         let swept = Swept {
@@ -171,27 +255,25 @@ impl<'a> Part<'a> {
         let GJKResult::ClosestPoints(_, _, dir) =
             closest_points(&to, &swept, other.support, f32::MAX, true, &mut simplex)
         else {
-            return false;
+            return None;
         };
-        let Some(u) = (self.pose.rotation * dir).try_normalize() else {
-            return false;
-        };
+        let u = (self.pose.rotation * dir).try_normalize()?;
         let own = face(self.shape, dir).map(|n| self.pose.rotation * n);
         let theirs = face(other.shape, other.pose.rotation.inverse() * -u);
         let theirs = theirs.map(|n| -(other.pose.rotation * n));
         [Some(u), theirs, own]
             .into_iter()
             .flatten()
-            .any(|u| u.dot(normal) < SAME && self.gap(other, u, path) > margin)
+            .find(|u| self.apart_along(other, *u, margin, not))
     }
 
     /// The least distance along the unit `u` between the two over the tick, or less.
-    fn gap(&self, other: &Part, u: Vector, path: Vector) -> f32 {
+    fn gap(&self, other: &Part, u: Vector) -> f32 {
         let between = other.pose.translation - self.pose.translation;
         let (start_a, end_a, size_a) = self.reach(u);
         let (start_b, end_b, size_b) = other.reach(-u);
         let start = u.dot(between) - start_a - start_b;
-        let end = u.dot(between) - end_a - end_b - u.dot(path);
+        let end = u.dot(between) - end_a - end_b - u.dot(self.path - other.path);
         let rounding = 8.0 * f32::EPSILON * (between.length() + size_a + size_b);
         // Every point moves in a straight line but for `bend`, so the least of the two ends holds
         // for all of the tick.

@@ -43,7 +43,7 @@ use crate::types::{
 };
 use rapier3d::parry::shape::SharedShape;
 
-use crate::unreached::{stays_apart, Moving};
+use crate::unreached::{stays_apart, turn_between, Moving};
 
 /// The most ticks of rewind history (`physics.rewind_ticks`' range).
 pub const MAX_REWIND_TICKS: u16 = 64;
@@ -797,12 +797,19 @@ impl Hooks<'_> {
     ) -> Moving<'c> {
         let still = (Vector::ZERO, Vector::ZERO, Vector::ZERO);
         let (center, path, turn) = body.map_or(still, |rb| {
+            let center = rb.center_of_mass();
+            if rb.body_type() == rp::RigidBodyType::KinematicPositionBased {
+                // Its velocity is still the last tick's: the backend works it out after this.
+                let (from, to) = (rb.position(), rb.next_position());
+                let path = *to * from.inverse_transform_point(center) - center;
+                return (center, path, turn_between(from, to));
+            }
             let mut v = rb.linvel();
             if rb.is_dynamic() {
                 v += self.gravity * (rb.gravity_scale() * self.dt);
                 v += rb.user_force() * (rb.mass_properties().local_mprops.inv_mass * self.dt);
             }
-            (rb.center_of_mass(), v * self.dt, rb.angvel() * self.dt)
+            (center, v * self.dt, rb.angvel() * self.dt)
         });
         Moving {
             shape: collider.shape(),
