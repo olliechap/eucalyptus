@@ -251,7 +251,7 @@ impl AnimClip {
     }
 
     /// The clip called `name` of any scene, for `skeleton`, whichever file that came from: its
-    /// tracks are matched to the joints by name ([`Skeleton::matched_to`], ANIM-27). This is
+    /// tracks are matched to the joints by name ([`Skeleton::matched_to`], ANIM-34). This is
     /// how a file of only animations plays on a character from another file. Tracks of nodes
     /// the skeleton has no joint for are counted in [`AnimClip::skipped_tracks`]. Refuses a
     /// clip none of whose tracks finds a joint. The rigs should share their rest pose: this

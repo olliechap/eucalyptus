@@ -111,7 +111,7 @@ impl Skeleton {
     /// above its root joint (relative to the mesh node the skin is bound to, when there is one).
     ///
     /// A scene with no skins at all (a file that holds only joints and clips) gives skin 0 from
-    /// the nodes its clips move ([`Skeleton::from_nodes`], ANIM-27).
+    /// the nodes its clips move ([`Skeleton::from_nodes`], ANIM-34).
     pub fn from_scene(scene: &SceneIr, skin: usize) -> Result<Self, AnimError> {
         if scene.skins.is_empty() && skin == 0 {
             return Self::from_nodes(scene);
@@ -231,7 +231,7 @@ impl Skeleton {
     }
 
     /// This skeleton with [`Skeleton::nodes`] pointing at another scene's nodes, matched by
-    /// joint name (ANIM-27), so that scene's clips map onto it with
+    /// joint name (ANIM-34), so that scene's clips map onto it with
     /// [`AnimClip::from_ir`](crate::AnimClip::from_ir),
     /// [`AnimClip::from_compressed`](crate::AnimClip::from_compressed) or
     /// [`cook_clip`](crate::cook_clip). The hash is unchanged, so those clips play on this

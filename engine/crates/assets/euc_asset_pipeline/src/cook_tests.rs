@@ -750,7 +750,7 @@ fn content_package_reads_decode_on_jobs() {
 }
 
 /// A glTF that holds only joints and clips, with no mesh and no skin, cooks and loads from the
-/// package with its nodes and clips (ANIM-27).
+/// package with its nodes and clips (ANIM-34).
 #[cfg(mesh)]
 #[test]
 fn a_file_of_only_animation_cooks_and_loads() {

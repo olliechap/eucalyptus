@@ -952,7 +952,7 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A2, #925 (`acf1285b`): merged tree = the approved head ab7c234f; the wire read at merge (`p4m-pr925-review.md` §2 to §5); Still open accepted as recorded; record `reviews/done-sweep/ANIM-26.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
-### ANIM-27 Files that hold only animation
+### ANIM-34 Files that hold only animation
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|

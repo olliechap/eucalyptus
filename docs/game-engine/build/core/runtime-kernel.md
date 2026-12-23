@@ -2917,7 +2917,7 @@ without `--no-default-features`; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | KERN-30, ANIM-27 | review |
+| P4 | S | KERN-30, ANIM-34 | review |
 
 **Goal.** Filed from engine feedback by a game built on the engine. A scene spawned by `Client::spawn_scene` could
 not play the animations made on its own nodes, and a node's place in it was private.
@@ -2931,7 +2931,7 @@ over the file's hierarchy kept in `scene_rig.rs`.
 
 **Review.** A scene nothing poses is placed bit for bit as before.
 
-**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md); KERN-30, ANIM-27.
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md); KERN-30, ANIM-34.
 
 **Built (review).** As scoped. The game keeps the clip's time; blending and events stay with
 `AnimGraph`.

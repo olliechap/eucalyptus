@@ -114,7 +114,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Fewer colours with a dither over the 3D picture, not the UI | `r.post.color_levels` (32 is 15-bit colour) and `r.post.color_dither` (POST-35) |
 | A placed model's own moving parts: a door, a lever, a drawer, a machine | `SceneInstance::pose(scene, "open", seconds)` for a clip in the file, `set_node` for one part from code (KERN-52) |
 | Where a model's empty node is, to hold a tool or start an effect | `SceneInstance::node_place("grip")` (KERN-52) |
-| Clips kept in files of their own, with no mesh or skin | `AnimClip::from_scene(&file, "walk", &skeleton)`, matched by joint name (ANIM-27) |
+| Clips kept in files of their own, with no mesh or skin | `AnimClip::from_scene(&file, "walk", &skeleton)`, matched by joint name (ANIM-34) |
 | Surfaces lit by a painted sky's own colours, warm toward a sunset | Nothing: `AnalyticSky::directional_ambient` is on by default (ENV-31) |
 
 ## Sound

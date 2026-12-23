@@ -1,4 +1,4 @@
-//! Files that hold only joints and clips (ANIM-27): a skeleton built from the nodes, and clips
+//! Files that hold only joints and clips (ANIM-34): a skeleton built from the nodes, and clips
 //! matched by joint name to a skeleton from another file.
 
 use euc_animation::fixture::{biped, biped_cycle};
