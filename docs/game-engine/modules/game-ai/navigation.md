@@ -56,6 +56,8 @@
 
 **Built, in review (flow fields and the crowd on jobs, NAV-24).** Agents sharing a goal share a route map: `flow.rs` has `FlowField` (built, or carried on by `reach` and `step`; `cost_from`, `corridor_from`), and `Crowd` groups its `MoveTarget::Point` agents by goal polygon, layer and filter, builds and refreshes a field for each group of `nav.flowfield_min_agents` or more, and steers them by it (`CrowdAgent::follows_flow_field`, `Crowd::flow_field`, `Crowd::flow_stats`). `PathReady` is sent when an agent joins a field, not at each refresh, and `corridor()` is `None` while it follows one. `Arrived` is sent again for a moved point only once that is beyond the arrive radius. Smaller groups keep their paths through small goal moves and never lose their place in the queue. `Crowd::update_with` steps steering, avoidance and movement on a `JobSystem`. The three `nav.flowfield_*` keys are live through `CrowdConfig::from_settings`. Tests (`euc_nav_build/tests/flow.rs`): routes from a field cost no more than a search from each start on four maps (1,024 routes, with area costs, a one-way drop, a ladder and a shut gate); 256 agents chase a moving goal for 600 ticks with no path request and 5,177 search steps, against 70,207 expansions when each plans; a goal in another polygon every tick with tiles swapping never leaves a follower without a way; the crowd is bit-identical on no jobs, 1, 2 and 5 workers and a shuffled pool. `euc_nav/tests/flow_alloc.rs`: a warmed refresh allocates nothing. `bench_crowd_1000` (release, 4-core build container, 1,000 agents, one moving goal): 1.6 ms a step with 3 workers, 2.6 ms on one thread, 3.3 ms when each plans its own path; a whole field over 501 polygons takes 0.08 ms. Not built: agents whose goals are on different polygons (a ring round the player) do not share a field; any mesh change refreshes every field; the crowd step still allocates; the P5 crowd limits (0.6 ms, 1.0 ms on 14 workers) are not met or measured on the reference machine (NAV-09). Ruling: `reviews/p5/nav24-ruling.md`.
 
+**Built, in review (climbs and knock-offs, NAV-25).** `NavLinkKind::Climb` goes up a wall, over its top and, past a parapet or a fence (`NavLink::lip_m`), down the far side; `NavLink::climb` makes one whose cost counts the metres climbed. `AutoLinkConfig::climbs` (off by default, `max_climb_m` 6 m) finds them one way: onto ledges and roofs, over parapets, and over fences from both sides, where a mantle will not do. It needs room for the body on the way up (eaves refuse), over and down, and a wall with no opening taller than the agent; with it on a tile sees about 2 m further past its edges (`NavBuildConfig::border_m`), so walls on tile lines count. The crowd takes climbs and ladders as legs, up, over and down (`travel.rs`), and every other kind as the timed straight slide it was. `CrowdAgent::link_motion` gives the leg, the way to face and what is left. `CrowdAgentParams::climb_speed_mps` and `Crowd::set_climb_speed` set one agent's speed at any time, 0 to hold it, so a game can follow its animation; it is not part of the filter, so agents of different speeds still share a flow field. `Crowd::knock_off_link` drops an agent from any link: `KnockedOff`, `AgentState::Falling` under `CrowdConfig::gravity_mps2`, `Landed { fell_m, speed_mps }`, and it plans again. A climber falls on its side of the wall, and off the top the way it is pushed. A path or target that comes in on a link no longer takes the agent off it. `.mnav` is version 3 and reads version 2; custom link kinds go up to 22. Tests: `euc_nav_build/tests/climb.rs` and `climb_links_round_trip_and_old_files_still_read`. Not built: agents on one link do not queue or avoid each other; a wall destroyed under a climber does not drop it by itself; climbing down is a drop or an authored two-way climb; searches count metres and not climbing time, so an agent may climb where walking round is quicker (raise the kind's `extra_m`). Ruling: `reviews/p5/nav25-ruling.md`.
+
 **Still to do.** The `euc_nav_build` crate split, watershed regions and contours (polygons are merged rectangles now), the detail mesh, the BV-tree (queries scan polygons), stitching tiles together, raycasts, sliced and hierarchical queries through `PathRequests`, crowds and avoidance, and flight. The debug draw settings are not read yet.
 
 ## Purpose and scope
@@ -73,7 +75,7 @@ stalling the tick.
 - Tiled navmesh generation (voxelise, region, contour, polygon mesh, detail mesh) per world-partition cell, at cook time and at runtime.
 - Multiple agent profiles (human, large creature, small vehicle footprint) each with its own navmesh layer.
 - Runtime tile rebuild for destruction, doors and dynamic obstacles; obstacle carving without full rebuild.
-- Off-mesh links: jumps, drops, vaults, ladders, doors, elevators, vehicle entry points.
+- Off-mesh links: jumps, drops, vaults, climbs, ladders, doors, elevators, vehicle entry points.
 - Area types and per-query cost tables (road, sidewalk, grass, water, danger zones).
 - Pathfinding: hierarchical A* over a cluster graph, tile-level A*, path corridors with string pulling (funnel algorithm), partial and best-effort paths; grid A* over a cost callback, for 2D games.
 - Async batched path queries on kernel jobs with priorities and time-slicing.
@@ -103,7 +105,7 @@ stalling the tick.
 4. **`NavMesh` runtime container**: tile grid keyed by `(CellId, tile x, tile y, layer)`, polygon references (`PolyRef` = tile index + generation + poly index), tile add/remove at runtime, portal stitching between tiles and across cells.
 5. **Agent profiles**: data asset describing radius, height, max step, max slope and allowed area mask; default set `Human`, `HumanLarge`, `Creature`, `CompactVehicle`; each profile owns a navmesh layer.
 6. **Area and cost system**: up to 64 area types per project (road, sidewalk, crosswalk, grass, interior, water-shallow, hazard), per-query `QueryFilter` with include/exclude masks and cost multipliers.
-7. **Off-mesh links (`NavLink`)**: authored or auto-generated (drop/jump detection pass) links with type, cost, direction, required animation tag and optional gate entity (door, elevator) whose state toggles the link.
+7. **Off-mesh links (`NavLink`)**: authored or auto-generated (drop, jump, mantle and climb detection pass) links with type, cost, direction, required animation tag and optional gate entity (door, elevator) whose state toggles the link.
 8. **Dynamic obstacles**: cylinder/box obstacles that carve tiles via a fast re-triangulation of affected tiles from a cached compressed heightfield (tile cache), without re-voxelising.
 9. **Runtime rebuild service**: listens to physics `GeometryChanged` events (DEST-D7) and obstacle changes; re-voxelises affected tiles on low-priority kernel jobs with a deadline; swaps tiles atomically between ticks.
 10. **Hierarchical graph (HPA*)**: clusters of polygons per tile and per cell, abstract graph of portal nodes, precomputed intra-cluster costs; rebuilt incrementally when a tile changes.
@@ -179,6 +181,7 @@ The build follows the established Recast pipeline, implemented in Rust in `euc_n
 8. **BV-tree** over polys (quantised AABBs, 16-bit) for nearest-poly queries.
 9. **Link generation pass**: edge scan detects drops (≤ 4 m), jumps (gap ≤ 2 m), vault-able
    obstacles (height 0.5–1.2 m) and emits auto `NavLink`s tagged with animation requirements.
+   A second pass, off by default, finds climbs over walls (≤ 6 m).
 
 The build is **deterministic**: inputs are sorted by stable collider ID, no hash-map iteration, no
 floating-point reductions across threads. The same cell always cooks to the same `ContentHash`,
@@ -268,6 +271,18 @@ count (grouping, field searches and path bookkeeping stay on the caller's thread
 4. **Constrain to mesh**: move-along-surface so the result never leaves the navmesh.
 5. Write `desired_velocity` for [gameplay-framework](../gameplay/gameplay-framework.md)'s
    `CharacterMovement`, whose movement model feeds animation's motion matching.
+
+#### Links and falls
+
+Climbs and ladders are walked as separate legs (to the foot, straight up, level over the top,
+straight down), each at its own speed, with time left over in a tick carried into the next leg.
+Every other kind is a timed straight slide. An agent on a link takes no part in avoidance.
+
+An agent knocked off a link falls `v·dt + ½g·dt²` a tick over a ground point that its push moves
+along the mesh, so it never passes a wall and falls the same at any tick rate. A climber falls to an
+end of its link, never to whatever mesh is under the wall's top, which may be the room behind it:
+the foot on the way up, the far side on the way down, and off the top the side it is pushed to,
+coming clear of the wall before it drops. A jumper falls to the floor below it, or to an end.
 
 #### Flow fields
 
@@ -434,10 +449,11 @@ pub struct NavLink {
     pub cost: f32,
     pub anim_tag: Option<Name>,            // animation the mover must play to traverse
     pub gate: Option<Entity>,              // door/elevator entity whose state enables the link
+    pub lip_m: f32,                        // a climb's parapet or fence, above its higher end
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
-pub enum NavLinkKind { Jump, Drop, Vault, Ladder, Door, Elevator, VehicleEntry, Teleport, Custom(u8) }
+pub enum NavLinkKind { Jump, Drop, Vault, Ladder, Door, Elevator, VehicleEntry, Teleport, Climb, Custom(u8) }
 
 // ---------- Path queries ----------
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Reflect)]
@@ -521,6 +537,11 @@ impl Crowd {
         jobs: Option<&JobSystem>);
     pub fn flow_field(&self, agent: CrowdAgentId) -> Option<&FlowField>;
     pub fn flow_stats(&self) -> CrowdFlowStats;
+    /// Speed on climbs and ladders; 0 holds, `None` is the kind's pace.
+    pub fn set_climb_speed(&mut self, agent: CrowdAgentId, mps: Option<f32>) -> Result<(), NavError>;
+    /// Drops an agent off the link it is on. False when it is on none.
+    pub fn knock_off_link(&mut self, mesh: &NavMesh, agent: CrowdAgentId, push: Vec3)
+        -> Result<bool, NavError>;
 }
 
 /// Every way to one goal, from one search. The crowd makes its own; a game may build one to ask
@@ -597,7 +618,7 @@ pub enum NavError {
 
 - **Cooked `NavTile` (`.mnav`)**: header `{magic "MNAV", version u16, key NavTileKey, origin WorldPos (3×f64), build_params_hash u64, content_hash [u8;32]}`,
   then sections: vertices (quantised u16 per axis relative to tile AABB, 1.5 cm step), polys
-  (vertex indices, neighbour refs, area, flags), detail mesh, BV-tree, link table, cluster table.
+  (vertex indices, neighbour refs, area, flags), detail mesh, BV-tree, link table (a climb's lip since version 3), cluster table.
   Little-endian, 16-byte aligned, zstd per tile, loaded zero-copy into `NavTile` after decompression.
   Packaged inside the cell's `.mpak` region so it streams with the cell ([io-streaming](../assets/io-streaming.md)).
 - **Tile cache (`.mnavc`)**: compressed layered heightfield per tile (for obstacle carving), cooked

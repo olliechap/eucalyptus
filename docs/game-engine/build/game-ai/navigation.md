@@ -54,6 +54,8 @@
 - Hierarchical paths (NAV-08, review): `hierarchy.rs` in `euc_nav` (`NavHierarchy` with level-1
   and level-2 cluster graphs over the loaded tiles, `sync` after mesh changes,
   `HierarchicalQuery` with windowed refinement). Tests in `euc_nav_build/tests/hierarchy.rs`.
+- Climbs (NAV-25, review): the auto link pass's climbs (`links.rs`), `travel.rs` in `euc_nav` (legs
+  and falls), `Crowd::set_climb_speed` and `knock_off_link`. Tests in `euc_nav_build/tests/climb.rs`.
 - **Missing:** level-2 summaries of unloaded cells (NAV-21), hierarchical paths in
   `PathRequests` (NAV-22), an incremental mesh refresh (NAV-23), sidewalk graphs,
   flight and water, a renderer path for the debug draws. Settings: 32 keys, 24
@@ -1492,6 +1494,52 @@ Still open:
   budget (NAV-23 makes the mesh's own refresh incremental, not the fields').
 - The crowd step allocates (neighbour grid, corners, wall lists): NAV-09.
 - `bench_crowd_1000` has no baseline row and no samples from the reference runner.
+
+### NAV-25 Climb links, and agents knocked off links
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | NAV-04, NAV-24 | review |
+
+**Goal.** Enemies climb tall walls, up and then over, each at its own speed, and one that is shot
+falls from where it is. Asked for by a game (its engine feedback, entry 11).
+
+**Read first.** Module spec: Links and falls. `euc_nav_build/src/links.rs`, `ladders.rs`;
+`euc_nav/src/crowd.rs`, `tile.rs`, `format.rs`.
+
+**Change.** `euc_nav`: `travel.rs` (new), `crowd.rs`, `tile.rs`, `format.rs` (version 3), `lib.rs`,
+`profile.rs`, `query.rs` (`floor_below`). `euc_nav_build`: `links.rs`, `lib.rs`, `cache.rs`.
+
+**API.** `NavLinkKind::Climb`, `NavLink::climb`, `lip_m`; `AutoLinkConfig::climbs`, `max_climb_m`;
+`NavBuildConfig::border_m`; `CrowdAgentParams::climb_speed_mps`, `Crowd::set_climb_speed`,
+`knock_off_link`; `CrowdAgent::link_motion`, `LinkMotion`, `LinkPhase`; `AgentState::Falling`,
+`CrowdEvent::KnockedOff`, `Landed`; `CrowdConfig::gravity_mps2`.
+
+**Tests.** `euc_nav_build/tests/climb.rs`: up then over and never inside the wall; parapets, fences
+and a fence on a slope; eaves, height and open fronts refused; other links kept, a wall on a tile
+line and its rebuild; speeds, holding and resuming; falls from each leg, with a push at the wall,
+then climbing again; the same fall at 30 and 60 Hz; a target and a path that come in on the way up;
+jumps over floor and over a pit; ladders both ways; a horde the same at any worker count. `euc_nav`:
+`climb_links_round_trip_and_old_files_still_read`.
+
+**Settings.** None; the auto link pass has none.
+
+**Done when.** `cargo test -p euc_nav -p euc_nav_build`; `cargo run -p xtask -- ci`.
+
+**Review.** Slides move as they did. A bake without climbs is unchanged. The climber's speed stays
+out of the filter.
+
+**Provisional choices.** Depends on NAV-24, which is in review.
+
+**Built (review).** As above, ruled in `reviews/p5/nav25-ruling.md` (Decision Maker, delegated,
+2026-12-23). A wider tile border with climbs on can cut the floor into other polygons, so other
+links may move along their edge by up to their spacing; none is lost in the gate.
+
+Still open:
+- Agents on one link do not queue or avoid each other.
+- A wall destroyed under a climber does not drop it; the game calls `knock_off_link`.
+- Climbing down is a drop or an authored two-way climb.
+- Searches count metres, not climbing time.
 
 ## Module rules for implementers
 

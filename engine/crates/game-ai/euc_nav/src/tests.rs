@@ -1259,3 +1259,71 @@ fn a_queued_request_can_be_given_a_new_goal() {
     assert!(done.corridor.unwrap().target().distance(goal) < 0.01);
     assert!(!requests.retarget(first, goal, PathGoal::Point(goal)));
 }
+
+#[test]
+fn climb_links_round_trip_and_old_files_still_read() {
+    let mut parts = TileParts {
+        key: Some(NavTileKey {
+            x: 0,
+            z: 0,
+            layer: NavLayer(0),
+        }),
+        agent: AgentProfile::default(),
+        size_m: 8.0,
+        verts: vec![[0.0; 3], [0.0, 0.0, 8.0], [8.0, 0.0, 8.0], [8.0, 0.0, 0.0]],
+        polys: vec![NavPoly {
+            verts: [0, 1, 2, 3, 0, 0],
+            neis: [0; 6],
+            vert_count: 4,
+            area: AreaId::WALKABLE,
+        }],
+        ..TileParts::default()
+    };
+    let end = |x: f64, y: f64| wp(x, y, 1.0);
+    let climb = NavLink::climb(end(1.0, 0.0), end(2.0, 3.0), 0.5, true);
+    // 3 m up, half a metre over the lip and back, 1 m across.
+    assert!((climb.cost - (5.0 - 10f32.sqrt())).abs() < 1e-4);
+    let jump = NavLink::new(NavLinkKind::Custom(22), end(1.0, 0.0), end(2.0, 0.0), true);
+    parts.links = vec![jump.clone(), climb.clone()];
+    let bytes = encode_tiles(&[&NavTile::from_parts(parts.clone()).unwrap()]);
+    let back = decode_tiles(&bytes).unwrap();
+    assert_eq!(back[0].links(), [jump.clone(), climb]);
+
+    // A version 2 file is the same without the lips.
+    parts.links = vec![jump.clone()];
+    let new = encode_tiles(&[&NavTile::from_parts(parts.clone()).unwrap()]);
+    let mut old = new[..new.len() - 4].to_vec();
+    old[4..6].copy_from_slice(&2u16.to_le_bytes());
+    assert_eq!(decode_tiles(&old).unwrap()[0].links(), [jump]);
+    // Its custom kind 23 has the climb link's code now.
+    let kind = old.len() - (1 + 48 + 8 + 1 + 1 + 1 + 1);
+    assert_eq!(old[kind], 30);
+    old[kind] = 31;
+    assert!(matches!(decode_tiles(&old), Err(NavError::Corrupt(_))));
+
+    let refused = |l: NavLink| {
+        let mut parts = parts.clone();
+        parts.links = vec![l];
+        NavTile::from_parts(parts).is_err()
+    };
+    let link = |kind| NavLink::new(kind, end(1.0, 0.0), end(2.0, 0.0), true);
+    assert!(refused(link(NavLinkKind::Custom(23))));
+    let lipped = |kind, lip_m| NavLink {
+        lip_m,
+        ..link(kind)
+    };
+    assert!(refused(lipped(NavLinkKind::Climb, -1.0)));
+    assert!(refused(lipped(NavLinkKind::Climb, f32::NAN)));
+    assert!(refused(lipped(NavLinkKind::Vault, 1.0)));
+
+    let mut costs = LinkCosts::default();
+    let dear = LinkCost {
+        extra_m: 9.0,
+        pace: 0.1,
+        settle_s: 0.0,
+    };
+    let custom = costs.get(NavLinkKind::Custom(3));
+    costs.set(NavLinkKind::Climb, dear);
+    assert_eq!(costs.get(NavLinkKind::Climb), dear);
+    assert_eq!(costs.get(NavLinkKind::Custom(3)), custom);
+}

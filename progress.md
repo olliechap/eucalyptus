@@ -1101,6 +1101,7 @@ Roadmap: P1 — · P2 S · P3 **v1** bots · P4 ↑ lane graph · P5 v2 crowds, 
 - Lane graphs (in review): `LaneGraph` from per-cell `.mlane` chunks joined by lane key across cell edges and through junctions, A* routes on time with lane changes, signal slots and congestion, and a pure-pursuit follower with advised speeds; `cook_lane_chunks` cooks plain lane runs and junctions in terrain's road-data shape, with no terrain edge; lane golden and a scripted follower with zero lane departures (NAV-06, done).
 
 - Flow fields and the crowd on jobs (review): agents heading for one place share a `FlowField`, one lazy search refreshed as the goal moves, and follow it with no path of their own; smaller groups keep their paths through small goal moves; `Crowd::update_with` steps on the job system with the same result at any worker count; three `nav.flowfield_*` keys live (NAV-24).
+- Climbs and knock-offs (review): the bake finds walls, parapets and fences that can be climbed; crowd agents go up, over and down, each at its own speed, and one knocked off a link falls and plans again (NAV-25).
 
 **To do**
 - **P3 (v1):** `euc_nav_build` split; watershed regions and contours; detail mesh; BV-tree; tile stitching; raycasts; sliced and hierarchical queries through `PathRequests`; crowds and avoidance; agent surface; `nav.*` settings (none read yet).

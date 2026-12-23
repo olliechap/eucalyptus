@@ -30,6 +30,7 @@ mod query;
 mod requests;
 mod settings;
 mod tile;
+mod travel;
 
 use euc_math::Vec3;
 use thiserror::Error;
@@ -73,6 +74,7 @@ pub use tile::{
     BvNode, DetailMesh, EdgeNeighbour, NavLink, NavLinkKind, NavPoly, NavTile, TileParts,
     MAX_VERTS_PER_POLY,
 };
+pub use travel::{LinkMotion, LinkPhase};
 
 /// A polygon handle: 24-bit tile slot, 16-bit tile generation, 16-bit polygon index and
 /// 8-bit layer. A handle into a removed or replaced tile stops resolving.
@@ -260,7 +262,7 @@ pub struct LinkCost {
 /// An agent profile sets them, so a heavy agent can find ladders dear and a nimble one cheap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LinkCosts {
-    pub kinds: [LinkCost; 9],
+    pub kinds: [LinkCost; 10],
 }
 
 impl Default for LinkCosts {
@@ -282,6 +284,7 @@ impl Default for LinkCosts {
                 c(2.0, 0.8, 0.2), // vehicle entry
                 c(0.0, 1e6, 0.0), // teleport
                 c(1.0, 0.8, 0.2), // custom
+                c(2.0, 0.3, 0.5), // climb
             ],
         }
     }
@@ -289,7 +292,10 @@ impl Default for LinkCosts {
 
 impl LinkCosts {
     fn index(kind: NavLinkKind) -> usize {
-        (kind.code() as usize).min(8)
+        match kind {
+            NavLinkKind::Climb => 9,
+            _ => (kind.code() as usize).min(8),
+        }
     }
 
     /// The entry for `kind`, with bad values replaced by safe ones.
