@@ -560,6 +560,36 @@ fn a_shift_cuts_the_drive_for_its_time() {
     assert!(train(&world, car).clutch_nm > 150.0, "it pulls again");
 }
 
+/// The clutch opens over the first quarter of a shift. Opened at once, it lets the bend of the
+/// driven tyres spring back, which pulled the car up at 1.7 m/s² for a tick.
+#[test]
+fn a_shift_does_not_jerk_the_car_back() {
+    let (mut world, car) = drive(car(), 0.0);
+    input(&mut world, car, |input| input.throttle = 1.0);
+    let forward = |world: &World| -world.get::<Velocity>(car).unwrap().linear.z;
+    let (mut before, mut worst, mut shifts, mut ticks) = (0.0, 0.0f32, 0, 0);
+    for _ in 0..700 {
+        run(&mut world, 1);
+        let now = forward(&world);
+        let (gained, state) = ((now - before) / DT, train(&world, car));
+        before = now;
+        if state.shift_left_s <= 0.0 {
+            ticks = 0;
+            continue;
+        }
+        shifts += usize::from(ticks == 0);
+        ticks += 1;
+        worst = worst.min(gained);
+        // With the clutch open it rolls: 0.114 m/s² of rolling resistance.
+        if ticks > 6 {
+            assert!((gained + 0.115).abs() < 0.03, "{ticks} into it: {gained}");
+        }
+    }
+    println!("{shifts} shifts, at worst {worst} m/s2");
+    assert_eq!(shifts, 3);
+    assert!(worst > -0.5, "{worst}");
+}
+
 #[test]
 fn an_automatic_shifts_by_speed_and_throttle_without_hunting() {
     // Gently, it shifts early; with the throttle down, late.

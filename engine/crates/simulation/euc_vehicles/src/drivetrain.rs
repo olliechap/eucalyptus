@@ -23,6 +23,9 @@ const DEFAULT_CLUTCH: f32 = 1.5;
 /// Between an automatic's gentlest shift up and its shift down lies at least this ratio of
 /// engine speed, so that it does not hunt.
 const SHIFT_GAP: f32 = 1.15;
+/// The share of a shift its clutch takes to open. Opened at once, the bend of the driven tyres
+/// springs back and pulls the vehicle up.
+const LET_GO: f32 = 0.25;
 /// Rounds over the couplings in a substep, at most, and steps to find one of them.
 const ROUNDS: usize = 8;
 const STEPS: usize = 4;
@@ -35,8 +38,11 @@ pub struct Drivetrain {
     /// -1 reverse, 0 neutral, 1 and up forward. During a shift, the gear shifted to. A vehicle
     /// starts in neutral; without a gearbox it is always 0.
     pub gear: i8,
-    /// How much of a shift is left. Until it is over the clutch is open.
+    /// How much of a shift is left. Until it is over the clutch is open, or opening.
     pub shift_left_s: f32,
+    /// What went through the gearbox's output as the shift began. The opening clutch lets go of it
+    /// over the shift's first quarter; shifting up, the engine's lost speed pays for it.
+    pub letting_go_nm: f32,
     /// What the engine gives, as a share of its full torque at this speed: a result, for
     /// telemetry.
     pub load: f32,
@@ -358,6 +364,8 @@ pub(crate) struct DriveStep<'a> {
     /// The couplings' torques in the last substep, to start the next from.
     locks: [f32; MAX_WHEELS],
     clutch: f32,
+    /// What still reaches the gearbox's output through a clutch that opens for a shift.
+    let_go: f32,
     /// The clutch's torque over time, for its mean.
     carried: f32,
     time: f32,
@@ -382,6 +390,7 @@ impl<'a> DriveStep<'a> {
             // Out of neutral nothing has to be let go first: the clutch takes up.
             if next != gear && next != 0 && gear != 0 {
                 state.shift_left_s = gearbox.shift_time_s;
+                state.letting_go_nm = state.clutch_nm * ratio(Some(gearbox), gear);
             }
             state.gear = next;
         }
@@ -392,14 +401,20 @@ impl<'a> DriveStep<'a> {
             ratio: ratio(gearbox, state.gear),
             locks: [0.0; MAX_WHEELS],
             clutch: 0.0,
+            let_go: 0.0,
             carried: 0.0,
             time: 0.0,
         }
     }
 
+    /// The torque at the gearbox's output.
+    fn driving(&self) -> f32 {
+        self.clutch * self.ratio + self.let_go
+    }
+
     /// The torque that reaches a wheel.
     fn torque(&self, wheel: usize) -> f32 {
-        let mut torque = self.line.shares[wheel] * self.ratio * self.clutch;
+        let mut torque = self.line.shares[wheel] * self.driving();
         for (lock, held) in self.line.locks.iter().zip(&self.locks) {
             for (index, part) in &lock.wheels[..usize::from(lock.count)] {
                 if usize::from(*index) == wheel {
@@ -418,7 +433,7 @@ impl<'a> DriveStep<'a> {
             let mut settled = true;
             for (index, lock) in self.line.locks.iter().enumerate() {
                 let ends = &lock.wheels[..usize::from(lock.count)];
-                let input = (self.clutch * self.ratio * lock.share).abs();
+                let input = (self.driving() * lock.share).abs();
                 let most = lock.slips.map_or(f32::INFINITY, |(preload, part)| {
                     0.5 * (preload + part * input)
                 });
@@ -502,9 +517,16 @@ impl<'a> DriveStep<'a> {
             return;
         };
         if state.shift_left_s > 0.0 {
+            // The mean over this substep of what falls evenly to nothing.
+            let whole = self.desc.gearbox.as_ref().map_or(0.0, |g| g.shift_time_s);
+            // A model reloaded in mid-shift may shift faster.
+            let whole = whole.max(state.shift_left_s);
+            let gone = (whole - state.shift_left_s + 0.5 * h) / (LET_GO * whole);
+            self.let_go = state.letting_go_nm * (1.0 - gone).clamp(0.0, 1.0);
             self.solve(axes, None, 0.0, out);
             return;
         }
+        self.let_go = 0.0;
         let engine = self.engine(motor, state, h);
         let grip = self.grip(motor, state, spin);
         self.solve(axes, Some(&engine), grip, out);
@@ -565,6 +587,9 @@ impl<'a> DriveStep<'a> {
             let new = (self.line.output(spin) * self.ratio).clamp(low, motor.redline);
             state.engine_rad_s += (new - state.engine_rad_s) * (h / state.shift_left_s).min(1.0);
             state.shift_left_s = (state.shift_left_s - h).max(0.0);
+            if state.shift_left_s <= 0.0 {
+                state.letting_go_nm = 0.0;
+            }
             state.load = 0.0;
             return;
         }
