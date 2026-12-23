@@ -1050,13 +1050,27 @@ the container's disk the same commit took 0.6 to 24 s with and without the chang
 comparison is lost in the noise there.
 
 Still open:
-- A commit compares its files once, at its start. An edit made while it is writing is written over.
+- A commit compares its files once, at its start. An edit made while it is writing is written over:
+  ADB-18.
 - A source renamed or removed outside with its `.meta` keeps its record until a refresh; a change to
   it before then writes a `.meta` at the old path, as it did before.
 - A cook leaves the reimports it covered for the next hot reload poll, which cooks them again from
   the derived-data cache.
 
 **Spec.** [Sources of truth](../../modules/assets/asset-database.md#sources-of-truth); ADB-16.
+
+### ADB-18 Sidecar commits closed to late and unknown edits
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ADB-17 | todo |
+
+**Scope.** Filed by `reviews/p5/batch5-ruling.md`. A `.meta` with a field the database does not know
+is refused by the field's name, not read and lost at the next write. A commit writes its temporary
+files first, compares every `.meta` again, then renames. `HotReload::poll` keeps the reimports it did
+not finish when one fails. The spec says that comments in a `.meta` are not kept.
+
+**Spec.** [Sources of truth](../../modules/assets/asset-database.md#sources-of-truth); ADB-17.
 
 ## Module rules for implementers
 

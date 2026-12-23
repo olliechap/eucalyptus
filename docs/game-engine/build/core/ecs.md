@@ -3065,8 +3065,20 @@ a bundle must match them too.
 
 Still open:
 
-- Person check: ECS-41: run `bench_spawn_batch` on the reference machine, and decide whether to file a
-  batched spawn (one command for many entities), which is what 6 ms would need on a container.
+- Person check: ECS-41: run `bench_spawn_batch` on the reference machine, against
+  the 6 ms hard limit. The batched spawn is filed as ECS-46.
+
+### ECS-46 Batched spawn
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ECS-41 | todo |
+
+**Scope.** Filed by `reviews/p5/batch5-ruling.md`. `spawn_batch` takes many bundles of one type in one
+command, plans once and reserves its columns once. The world it leaves is what `spawn_bundle` for
+each would leave. No new `unsafe` without a ruling. Report `bench_spawn_batch` both ways.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (Commands; Performance budgets); ECS-41.
 
 ### ECS-42 Chunk-wise query iteration
 
