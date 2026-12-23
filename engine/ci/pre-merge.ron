@@ -189,5 +189,11 @@
         // `--allow-missing wasm-test`, and the last line then names the skip (BUILD-33).
         (name: "wasm tests", step: Xtask(["wasm-test"])),
         (name: "cargo deny", step: Cargo(["deny", "check", "advisories", "licenses", "sources", "bans"]), requires: Some("deny")),
+        // Every third-party crate version is in the vet store in a form the policy allows
+        // (BUILD-48). It needs no cargo-vet, so --allow-missing vet does not skip it.
+        // Approved: reviews/build48-ruling.md, qa-lead (delegated, 2026-12-21)
+        (name: "supply chain check", step: Xtask(["check-supply-chain"])),
+        // Approved: reviews/build48-ruling.md, qa-lead (delegated, 2026-12-21)
+        (name: "cargo vet", step: Cargo(["vet", "--locked", "--frozen"]), requires: Some("vet")),
     ],
 )
