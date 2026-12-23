@@ -195,6 +195,18 @@ nothing skipped is exactly `ci ok`. On a validation layer older than 1.4.304 the
 at a time and the line says why, as in `ci ok (tests serial: validation layer 1.3.275 <
 1.4.304)`: nothing is skipped, so the run counts as a pass, but say it in the pull request.
 
+Before a merge, run `cargo run -p xtask -- ci --affected --test-jobs 4` after `git fetch origin main`.
+It runs every step, but the main test step only for the crates the change can reach (BUILD-51), and
+its last line says so, as in `ci ok (tested 18 of 121 crates since origin/main)`.
+`cargo run -p xtask -- affected` lists them. A change reaches the crate it is in, everything built
+on it, the crates whose tests use one of those, and the crates whose sources name the changed file
+or a folder it is in. The full `xtask ci` runs once a day on `main`; what it finds broken is fixed or
+reverted within the day.
+
+`--test-jobs <N>` runs N of the main test step's programs at a time instead of one (BUILD-51): the
+same programs and tests, and the line says `test programs at once: N`. Use the number of cores, at
+most 4 on 16 GB of memory.
+
 In a cloud container or on a small disk: export `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 CARGO_PROFILE_TEST_DEBUG=0` and delete `engine/target` before a full run, or the disk fills
 part way; run `git fetch origin main` first, because the Miri step compares against

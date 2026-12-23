@@ -186,6 +186,14 @@ pub struct CiReport {
     /// `validation layer 1.3.275 < 1.4.304` (RHI-40). The last line names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests_serial: Option<String>,
+    /// What an `--affected` run tested, as in `18 of 121 crates since origin/main` (BUILD-51). The
+    /// last line names it, so such a run is not taken for a full one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub affected: Option<String>,
+    /// How many of the main test step's programs ran at once, when the run was asked for more
+    /// than cargo's one (`--test-jobs`, BUILD-51). The last line names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_jobs: Option<usize>,
     /// For a resumed run, where it resumed and the logs of the steps it did not run again
     /// ([`crate::resume::resumed_note`], VER-47).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -256,8 +264,14 @@ impl CiReport {
         if let Some(resumed) = &self.resumed {
             notes.push(resumed.clone());
         }
+        if let Some(tested) = &self.affected {
+            notes.push(format!("tested {tested}"));
+        }
         if let Some(why) = &self.tests_serial {
             notes.push(format!("tests serial: {why}"));
+        }
+        if let Some(jobs) = self.test_jobs {
+            notes.push(format!("test programs at once: {jobs}"));
         }
         if !skipped.is_empty() {
             notes.push(format!("skipped: {}", skipped.join("; ")));
@@ -358,6 +372,8 @@ pub fn run_pipeline(
         skipped_checks: Vec::new(),
         ok,
         tests_serial: None,
+        affected: None,
+        test_jobs: None,
         resumed: None,
     }
 }
@@ -416,8 +432,10 @@ pub struct Member {
     pub name: String,
     /// Its folder relative to the repository root: `engine/crates/core/euc_math`.
     pub dir: String,
-    /// Other members it depends on, dev- and build-dependencies included.
+    /// Other members its normal and build dependencies name.
     pub deps: Vec<String>,
+    /// Other members only its tests, examples and benches depend on.
+    pub dev_deps: Vec<String>,
 }
 
 /// Minutes a verify step gets on top of its gates' `timeout_s`: the build before the first gate
@@ -558,45 +576,41 @@ pub fn step_limit_problems(
     problems
 }
 
-/// The crates `changed` reaches: those whose folder holds a changed path, and every member that
-/// depends on one of them, directly or not. `None` means test everything: a changed path is in
-/// no crate's folder (workspace manifests, toolchain, lint config, docs the tests read).
-/// Paths are relative to the repository root.
-pub fn affected_crates(members: &[Member], changed: &[String]) -> Option<BTreeSet<String>> {
-    let mut hit = BTreeSet::new();
-    for path in changed {
-        let path = path.trim_start_matches("./");
-        let owner = members
-            .iter()
-            .filter(|m| path.starts_with(&format!("{}/", m.dir.trim_end_matches('/'))))
-            .max_by_key(|m| m.dir.len())?;
-        hit.insert(owner.name.clone());
-    }
-    // A changed manifest reaches xtask, whose test checks every manifest reads as Cargo reads
-    // it: the reader never errors, so that test is the only catch for a shape it misreads
-    // (BUILD-23).
-    if changed
+/// The members whose folders hold `path`, which is relative to the repository root. A member may
+/// lie inside another, as a fixture crate does, and the outer one's tests use it.
+pub fn owners_of<'a>(members: &'a [Member], path: &str) -> impl Iterator<Item = &'a Member> {
+    members
         .iter()
-        .any(|path| path == "Cargo.toml" || path.ends_with("/Cargo.toml"))
-        && members.iter().any(|m| m.name == "xtask")
-    {
-        hit.insert("xtask".to_string());
-    }
-    let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        .filter(move |m| path.starts_with(&format!("{}/", m.dir.trim_end_matches('/'))))
+}
+
+/// The members whose tests a change to the members `changed` reaches: those, every member built
+/// on one of them (a normal or build dependency, directly or not), and every member whose tests
+/// use one of those (a dev-dependency). A dev-dependency goes no further: what is built on a
+/// crate does not see what that crate's tests use (BUILD-51).
+pub fn affected_crates(members: &[Member], changed: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut built_on: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for member in members {
         for dep in &member.deps {
-            dependents.entry(dep).or_default().push(&member.name);
+            built_on.entry(dep).or_default().push(&member.name);
         }
     }
+    let mut hit = changed.clone();
     let mut stack: Vec<String> = hit.iter().cloned().collect();
     while let Some(name) = stack.pop() {
-        for user in dependents.get(name.as_str()).into_iter().flatten() {
+        for user in built_on.get(name.as_str()).into_iter().flatten() {
             if hit.insert(user.to_string()) {
                 stack.push(user.to_string());
             }
         }
     }
-    Some(hit)
+    let testers: Vec<String> = members
+        .iter()
+        .filter(|m| m.dev_deps.iter().any(|dep| hit.contains(dep)))
+        .map(|m| m.name.clone())
+        .collect();
+    hit.extend(testers);
+    hit
 }
 
 #[cfg(test)]
@@ -704,6 +718,19 @@ mod tests {
         assert!(json.contains("\"tests_serial\""), "{json}");
         let back: CiReport = serde_json::from_str(&json).unwrap();
         assert_eq!(back.tests_serial, report.tests_serial);
+        // BUILD-51: so does a run that was asked to run several test programs at once.
+        report.test_jobs = Some(4);
+        assert_eq!(
+            report.ok_line(),
+            "ci ok (tests serial: validation layer 1.3.275 < 1.4.304; test programs at once: 4)"
+        );
+        // An affected run is never plain `ci ok`.
+        (report.tests_serial, report.test_jobs) = (None, None);
+        report.affected = Some("18 of 121 crates since origin/main".into());
+        assert_eq!(
+            report.ok_line(),
+            "ci ok (tested 18 of 121 crates since origin/main)"
+        );
     }
 
     #[test]
@@ -1111,69 +1138,58 @@ mod tests {
         assert_eq!(old.debug, "");
     }
 
-    fn member(name: &str, deps: &[&str]) -> Member {
+    fn member(name: &str, deps: &[&str], dev_deps: &[&str]) -> Member {
+        let strings = |names: &[&str]| names.iter().map(|d| d.to_string()).collect();
         Member {
             name: name.into(),
             dir: format!("engine/crates/{name}"),
-            deps: deps.iter().map(|d| d.to_string()).collect(),
+            deps: strings(deps),
+            dev_deps: strings(dev_deps),
         }
     }
 
-    /// BUILD-23: a changed member manifest under `--affected` selects xtask.
     #[test]
-    fn a_changed_manifest_selects_xtask() {
+    fn a_path_belongs_to_every_member_whose_folder_holds_it() {
         let members = [
-            member("euc_math", &[]),
-            member("xtask", &[]),
-            member("euc_ui", &[]),
+            member("euc_math", &[], &[]),
+            member("euc_math_extra", &[], &[]),
+            member("euc_math/fixtures/plugin", &[], &[]),
         ];
-        let hit =
-            affected_crates(&members, &["engine/crates/euc_math/Cargo.toml".to_string()]).unwrap();
-        assert!(hit.contains("euc_math") && hit.contains("xtask"), "{hit:?}");
-        assert!(!hit.contains("euc_ui"));
-        let source =
-            affected_crates(&members, &["engine/crates/euc_math/src/lib.rs".to_string()]).unwrap();
-        assert!(!source.contains("xtask"), "{source:?}");
+        let owners =
+            |path| -> Vec<&str> { owners_of(&members, path).map(|m| m.name.as_str()).collect() };
+        assert_eq!(owners("engine/crates/euc_math/src/lib.rs"), ["euc_math"]);
+        assert_eq!(
+            owners("engine/crates/euc_math_extra/src/lib.rs"),
+            ["euc_math_extra"]
+        );
+        assert_eq!(
+            owners("engine/crates/euc_math/fixtures/plugin/src/lib.rs"),
+            ["euc_math", "euc_math/fixtures/plugin"]
+        );
+        assert!(owners("engine/Cargo.toml").is_empty());
     }
 
     #[test]
-    fn affected_follows_reverse_dependencies() {
+    fn affected_follows_what_is_built_on_a_crate_then_the_tests_that_use_it() {
+        // The harness tests with the UI, as euc_verify_harness does with much of the engine.
         let members = [
-            member("euc_math", &[]),
-            member("euc_ecs", &["euc_math"]),
-            member("euc_ui", &["euc_ecs"]),
-            member("euc_audio", &[]),
-            member("euc_math_extra", &[]),
+            member("math", &[], &["harness"]),
+            member("ecs", &["math"], &["harness"]),
+            member("ui", &["ecs"], &[]),
+            member("audio", &[], &["harness"]),
+            member("harness", &[], &["ui"]),
         ];
-        let changed = |paths: &[&str]| {
-            affected_crates(
-                &members,
-                &paths.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
-            )
-        };
-        let set = |names: &[&str]| Some(names.iter().map(|n| n.to_string()).collect());
+        let set =
+            |names: &[&str]| -> BTreeSet<String> { names.iter().map(|n| n.to_string()).collect() };
+        let affected = |names: &[&str]| affected_crates(&members, &set(names));
+        assert_eq!(affected(&["math"]), set(&["math", "ecs", "ui", "harness"]));
+        // The harness's own tests use the UI, but the harness others link does not change.
+        assert_eq!(affected(&["ui"]), set(&["ui", "harness"]));
         assert_eq!(
-            changed(&["engine/crates/euc_math/src/lib.rs"]),
-            set(&["euc_ecs", "euc_math", "euc_ui"])
+            affected(&["harness"]),
+            set(&["harness", "math", "ecs", "audio"])
         );
-        assert_eq!(
-            changed(&["engine/crates/euc_math_extra/src/lib.rs"]),
-            set(&["euc_math_extra"]),
-            "a folder name that starts the same is another crate"
-        );
-        assert_eq!(
-            changed(&["engine/crates/euc_audio/tests/a.rs"]),
-            set(&["euc_audio"])
-        );
-        assert_eq!(changed(&[]), set(&[]));
-        assert_eq!(changed(&["engine/Cargo.toml"]), None, "everything");
-        assert_eq!(
-            changed(&[
-                "docs/game-engine/settings.md",
-                "engine/crates/euc_ui/src/a.rs"
-            ]),
-            None
-        );
+        assert_eq!(affected(&[]), set(&[]));
     }
 
     #[test]
