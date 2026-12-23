@@ -49,7 +49,7 @@ A missing or mismatched source (`None`, or a wrong count) falls back to skinning
 never draws stale or partial vertices.
 
 D6. **Sheen is separate.** Deformed normals work with any material. A cloth shading model is its own WP,
-CHAR-40, below. CHAR-11's title and gate stay about normals.
+CHAR-44, below. CHAR-11's title and gate stay about normals.
 
 ## Replacement text for CHAR-11
 
@@ -97,7 +97,7 @@ gives one.
 3. Someone re-reads this ruling against the code of that day and expands the text above to a full
    package. The API sketch in `geometry.md` predates the compute skinning pass; check it first.
 
-## New outline: CHAR-40 Cloth sheen shading model
+## New outline: CHAR-44 Cloth sheen shading model
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
@@ -109,7 +109,7 @@ sheen amount goes in the metallic slot and its roughness in the 7-bit parameter,
 contract, with the next free model id. The sheen is **isotropic**: the G-buffer holds no tangent.
 
 MAT-11's scope also names a cloth model, though registration itself came with CHAR-02. Whoever expands
-CHAR-40 or MAT-11 first strikes cloth from the other, so it is built once.
+CHAR-44 or MAT-11 first strikes cloth from the other, so it is built once.
 
 **Open for a person.** The character spec's item 12 says "anisotropic sheen". Isotropic is less than
 that. A person accepts the change of wording, or this waits for a tangent in the extended G-buffer.
@@ -121,7 +121,7 @@ the lighting resolve it registers into is being changed by PR 1138.
 ## Edits this ruling asks for now
 
 In one docs change, by whoever carries the rulings: CHAR-11's section replaced by the text above; the
-CHAR-40 outline added, `blocked: decision`; CHAR-11's mention in `progress.md` says what it waits for. No Rust file changes.
+CHAR-44 outline added, `blocked: decision`; CHAR-11's mention in `progress.md` says what it waits for. No Rust file changes.
 The crowd branch edits the same build file, so expect a small conflict there and keep both sides.
 
 ## Must not
@@ -129,3 +129,5 @@ The crowd branch edits the same build file, so expect a small conflict there and
 Add `ClothDeformSource` with no caller; stand in a fake `ClothSim`; edit `skinning.rs` before the crowd
 branch lands; write anisotropy into the G-buffer; rule on PHYS-12's design from here; mark an Open
 section Decided.
+
+Note (2026-12-23): the sheen outline was filed as CHAR-40 and is CHAR-44 now, because CHAR-40 went to crowd textures on `main`.
