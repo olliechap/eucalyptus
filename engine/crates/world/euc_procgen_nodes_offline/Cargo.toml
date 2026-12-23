@@ -17,6 +17,7 @@ euc_procgen = { workspace = true }
 
 [dev-dependencies]
 euc_kernel = { workspace = true }
+euc_verify_harness = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

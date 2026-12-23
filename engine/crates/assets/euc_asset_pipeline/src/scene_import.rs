@@ -2,8 +2,9 @@
 //! importers' versions, which are part of each source's cache key, and the error a build without
 //! the importers gives (KERN-18).
 
-/// The glTF importer's version. Bump it on any change to its output.
-pub const GLTF_IMPORTER_VERSION: u32 = 3;
+/// The glTF importer's version. Bump it on any change to its output. 4: morph targets
+/// (APIPE-56).
+pub const GLTF_IMPORTER_VERSION: u32 = 4;
 /// The FBX importer's version. Bump it on any change to its output.
 pub const FBX_IMPORTER_VERSION: u32 = 3;
 /// The OBJ importer's version, part of every cooked OBJ's cache key. 2: an `mtllib` file named
