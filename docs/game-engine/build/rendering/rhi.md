@@ -756,7 +756,7 @@ Still open:
   (architect, delegated, 2026-12-08, `reviews/p4-pr895-retro-review.md`); the lavapipe tests
   under the Khronos layer stand in for §7.3's Miri test, and BUILD-40 makes the gate run the
   layer.
-- Held for RHI-37: timeline wait and signal values are not kept within
+- Held for RHI-37 (built, review), which keeps timeline wait and signal values within
   `maxTimelineSemaphoreValueDifference` (`reviews/done-sweep/batch38-ruling-a.md`).
 - Carried to VER-23: the queue plan and the timeline on a discrete GPU with dedicated compute and
   transfer families.
@@ -1149,7 +1149,8 @@ last-use serial (`note_buffer_uses`); a read of a buffer should note it too.
 | P4 | XL | RHI-10d | todo |
 
 **Scope.** Issued split barriers from the render graph's lists, separate compute and copy queues with
-timeline semaphores.
+timeline semaphores. Fence signals reach Vulkan in value order whichever queues make them, and
+once per fence in a submit (found in RHI-37).
 
 **Spec.** Task slicing step 8.
 
@@ -2257,7 +2258,7 @@ exactly one read starts, the other gets `RhiError::Validation`, and the one land
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | RHI-10a | todo |
+| P4 | S | RHI-10a | review |
 
 **Order.** RHI-37 starts with RHI-10a at `review` (`cargo run -p xtask -- plan --ready --allow-review`): RHI-10a is held until RHI-37 is done, and RHI-37's code fixes what RHI-10a merged, so neither waits on the other (`reviews/done-sweep/batch48-ruling-a.md`, "RHI-10a and the chain").
 
@@ -2296,6 +2297,43 @@ tests pass with the Khronos layer installed and clean.
 **Review.** `euc_rhi*` is protected: an architect read of the new checks and SAFETY text.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (Synchronisation), RHI-10a.
+
+**Built (review).** As above, in `queue.rs`, with the limit read into the adapter
+(`caps.rs`). On lavapipe with the Khronos layer (1.3.275) on and clean: 39 unit tests, 91 CTS
+tests and 21 in `vulkan.rs`.
+Provisional on: RHI-10a (review).
+Choices:
+- **Outstanding waits count too.** Vulkan measures a value against every outstanding wait and
+  signal, not only the current value, so a fence and a queue semaphore each remember the waits of
+  submits not known complete. A signal is measured from the lowest of those and the current
+  value. A wait is measured from the newest signalled value, which is always current or
+  outstanding. The driver is asked for a counter only when the cached one is too old to tell.
+- **An idle queue is raised to the newest submitted serial**, not the newest completed one: with
+  nothing outstanding on its semaphore nobody can wait for a value in between, and `completed`
+  reads only queues with pending serials. A raise longer than the limit goes in steps, since a
+  host signal has the same rule (VUID-VkSemaphoreSignalInfo-value-03260).
+- **A queue held back by the whole difference waits** for what holds it, inside the submit lock:
+  its own work, or every queue's when a submit elsewhere waits on it. It takes 2^31 submits
+  during one batch.
+- **The wait a submit makes for another queue's uploads** moves up to a later value of that queue
+  when the uploads' serial is out of range; the later value covers them.
+- **A lost submit** also closes its staging chunks at the serial it would have taken, and marks
+  the loss before letting go of the submit lock, so no other submit takes that serial.
+- **A wait that returns counts as proof.** On lavapipe a counter read can lag behind a
+  `vkWaitSemaphores` that has already returned (found by repeating the tests), so what was
+  waited for is recorded as finished, on the queues and on fences, whatever the counter says.
+- **A finished serial does not prove a fence value.** A batch signals its queue's semaphore and
+  its fences in no set order, so a fence can be a moment behind the serial. The difference is
+  measured from what the fence itself was read at or waited for.
+- **The tests lower the limit and check it themselves.** A test build checks every batch's
+  values against the semaphores before submitting, because the layer sees only
+  lavapipe's own limit; the loss is injected, because no driver here loses a device.
+Still open:
+- Person check: an architect read of the checks and `SAFETY` text (`euc_rhi*` is protected).
+- Found, not changed: two submits on different queues that signal one fence with rising values
+  and no wait between them can finish out of order, so the lower signal comes second, which
+  VUID-VkSubmitInfo2-semaphore-03882 forbids. A submit that signals one fence twice has the same
+  fault. Both predate this package (RHI-10a) and go to RHI-11, the first with real async queues.
 
 ### RHI-38 A staged write and an in-place read of one buffer exclude each other
 

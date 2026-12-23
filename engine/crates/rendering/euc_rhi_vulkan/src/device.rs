@@ -97,9 +97,10 @@ impl Device {
         // One create info per family, with a priority per queue taken from it.
         let mut families: Vec<(u32, Vec<f32>)> = Vec::new();
         for slot in &plan.queues {
+            let count = slot.index as usize + 1;
             match families.iter_mut().find(|(f, _)| *f == slot.family) {
-                Some((_, priorities)) => priorities.push(1.0),
-                None => families.push((slot.family, vec![1.0])),
+                Some((_, priorities)) => priorities.resize(priorities.len().max(count), 1.0),
+                None => families.push((slot.family, vec![1.0; count])),
             }
         }
         let queue_infos: Vec<vk::DeviceQueueCreateInfo> = families
@@ -200,7 +201,7 @@ impl Device {
                 caps,
                 heaps: adapter.heaps.clone(),
                 plan,
-                timeline: Timeline::new(queues),
+                timeline: Timeline::new(queues, adapter.max_timeline_difference),
                 pools: PoolRecycler::default(),
                 errors,
                 frame_serials: Mutex::new(VecDeque::new()),

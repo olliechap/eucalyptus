@@ -167,6 +167,9 @@ pub(crate) struct Adapter {
     pub plan: QueuePlan,
     pub supported: Supported,
     pub heaps: Vec<MemoryHeap>,
+    /// `maxTimelineSemaphoreValueDifference`: how far apart a timeline semaphore's current value
+    /// and its outstanding waits and signals may be (RHI-37).
+    pub max_timeline_difference: u64,
 }
 
 impl Adapter {
@@ -396,6 +399,7 @@ pub(crate) fn query(
         plan,
         supported,
         heaps,
+        max_timeline_difference: p12.max_timeline_semaphore_value_difference,
     })
 }
 
