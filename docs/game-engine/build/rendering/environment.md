@@ -34,7 +34,8 @@
 - Water surface queries (ENV-02): `euc_env_water`, a shared crate a server links, with lakes,
   pools, rivers (also from terrain's river splines) and a Gerstner ocean drawn from a wind-sea
   spectrum under the weather's wind, `WaterWorld` answering `WaterQuery`, the bed from terrain
-  through `WaterOverBed`, and `Underwater`; the ocean is summed in `f32` lanes after an `f64`
+  through `WaterOverBed`, and `Underwater`; a lake, pool or river moves up and down from the tick
+  alone (`set_rise`, `set_level`, ENV-37); the ocean is summed in `f32` lanes after an `f64`
   phase anchor, a block of 16 points at a time in a batch (ENV-20), about 3.5 times ENV-02's
   speed, still over the hard limits on the 2.1 GHz container.
 - Fog on translucent surfaces and particles (ENV-19): the integrated volume is published as the
@@ -4026,7 +4027,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | ENV-02 | todo |
+| P5 | S | ENV-02 | review |
 
 **Goal.** A game raises or lowers a lake, pool or river while playing, and every
 machine agrees at each tick.
@@ -4037,7 +4038,8 @@ machine agrees at each tick.
 
 **API.**
 ```rust
-pub struct RiseKey { pub tick: u64, pub rise_m: f64 }
+// One move: straight from `from_m` at `from_tick` to `to_m` at `to_tick`, held until the next key begins.
+pub struct RiseKey { pub from_tick: u64, pub from_m: f64, pub to_tick: u64, pub to_m: f64 }
 impl WaterBody { pub fn lake(outline: Vec<[f64; 2]>, level_m: f64, depth_m: f32) -> Self; pub fn pool(..same..) -> Self; }
 impl WaterWorld {
     // From the rise at `at_tick`, straight to `rise_m` over `over_ticks` (0: at once). Later keys go.
@@ -4065,6 +4067,45 @@ impl WaterWorld {
 
 **Settings.** None. **Done when.** `cargo test -p euc_env_water`, `xtask ci`; status `review`. **Review.** Person check: the semantics,
 met in advance by D4 if its terms hold. The sign-off confirms them.
+**Built (review).** As above, with `MAX_RISE_KEYS` (128) and `MAX_RISE_M` (1,000 km, so that no sum
+overflows; past it is `BadRise`). `kernel.rs`, `waves.rs`, the ocean's path and both `hit` functions are
+unchanged: the rise is applied to the hit, and only for a body that has keys. Choices the text leaves
+open:
+- **A key carries its own line, not the ruling's (tick, rise) pair.** Review found the pair wrong. Cutting a
+  line short and rounding it again changes ticks already read, so the first build wrote those ticks out as
+  keys, up to 128 of them, and the limit of 128 then dropped the start of the line. A lake rising 10 m over
+  3,600 ticks jumped from 0.556 to 2.706 m at tick 200 when a call was made for tick 1,100. Now a call drops
+  the keys from `at_tick` on and adds one. The key before it is untouched, so every earlier tick keeps its
+  bits, and 128 keys are 128 calls.
+- Each key begins at a later tick than the one before. A move at once at tick T is a key from T to T whose
+  `from_m` is the rise at T - 1, and `alpha` is always the mix of two ticks. One case takes two keys: a body
+  with no older key moves at once and, at the same tick, moves on over some ticks. The first of the two
+  holds the rise from before.
+- `flow_mps.y` gains `(rise(tick) - rise(tick - 1)) * tick_hz`. Looking back, a call at T cannot change what
+  T - 1 answered. The first tick of a move has no speed yet and its last tick has; a move at once has its
+  whole speed for one tick (1 m at 60 Hz is 60 m/s).
+- Past 128 keys the oldest goes, and the ticks before the oldest one kept hold the rise it starts from.
+- An end past the last `u64` tick is `BadRise`. `remove` drops the rise, as it returns only the body.
+- A moved body's bounds go from its authored bed to 1 mm over the highest rise its keys give at any tick.
+
+Measured: a line's ticks are the formula's bits, its last tick is within 1e-12 m of the target and `alpha`
+within 1e-12 m of the mix; 1,000 ticks of calls on a lake, river and pool read back over the last 100 and
+replay over the last 64 with no bit changed; 1,800 moves cut short at random, also past tick 2^53, change no
+bit of the 125 ticks before them. A call 60 to 900 ticks ahead of a line that runs, and cuts of the later
+legs of three planned ones, change no bit of any earlier tick (`a_call_far_ahead_keeps_the_line_that_runs`
+and `cutting_a_planned_leg_keeps_the_ones_before_it`, which fail on the (tick, rise) keys). With a call
+every tick the last 126 ticks read back to the bit. The benches read bodies that never moved, and for those
+nothing changes: with the (tick, rise) keys and with these, a 64-point batch took 10.93 and 10.96 us and one
+sample 256 and 256 ns, medians of three alternating runs on the shared container, whose single runs were 200
+to 283 ns a sample either way. What a moved body's keys add to a query is not measured.
+
+Ran: every test of `euc_env_water`, the existing ones unedited but for the test file's import list; clippy
+with `-D warnings` on it; `cargo check --all-targets` of `euc_env_render`, its only direct user;
+`cargo fmt --all`; `check-plan`, `check-settings`, `check-deps` and `check-code-pins`. The full `xtask ci`
+has not run.
+
+Still open:
+- Person check: the changed `WaterQuery` semantics, awaiting sign-off against the terms of D4.
 
 ### ENV-38 Lakes and pools, drawn
 

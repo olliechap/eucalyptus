@@ -856,7 +856,8 @@ including `run_manoeuvre`; the panel itself is a world-editor WP.
 | P5 | L | VEH-09, ENV-02 | todo |
 
 **Scope.** Boats on `WaterQuery` (floats at the waterline ±2 cm), the launch vehicle list, pursuit inputs,
-400 active vehicles.
+400 active vehicles. Clamp the water's speed relative to the hull before it pushes the hull, since a water
+level moved in 0 ticks (ENV-37) reads as its whole speed for one tick.
 
 **Spec.** Task slicing step 10; Evolution path v1 (P5).
 

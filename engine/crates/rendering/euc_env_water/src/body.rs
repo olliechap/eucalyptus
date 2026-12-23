@@ -198,9 +198,176 @@ impl WaterBody {
         WaterBody { shape, priority }
     }
 
+    /// A lake: flat water at `level_m` inside `outline` (`[x, z]` corners in world metres,
+    /// either winding), `depth_m` deep where no bed is known.
+    pub fn lake(outline: Vec<[f64; 2]>, level_m: f64, depth_m: f32) -> WaterBody {
+        WaterBody::new(WaterShape::Lake(StillWater {
+            outline,
+            level_m,
+            depth_m,
+        }))
+    }
+
+    /// A pool: as [`WaterBody::lake`], with a pool's priority.
+    pub fn pool(outline: Vec<[f64; 2]>, level_m: f64, depth_m: f32) -> WaterBody {
+        WaterBody::new(WaterShape::Pool(StillWater {
+            outline,
+            level_m,
+            depth_m,
+        }))
+    }
+
     pub fn kind(&self) -> WaterBodyKind {
         self.shape.kind()
     }
+}
+
+/// One move of a body: a straight line from `from_m` at `from_tick` to `to_m` at `to_tick`, in
+/// metres above its authored surface. The body then stays there until the next key begins, and
+/// a next key that begins before `to_tick` cuts the line short.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct RiseKey {
+    pub from_tick: u64,
+    /// The rise the move starts from. For a move at once, where `to_tick` is `from_tick`, it is
+    /// the rise at the tick before. Before a body's first key it has this rise.
+    pub from_m: f64,
+    pub to_tick: u64,
+    pub to_m: f64,
+}
+
+impl RiseKey {
+    /// The rise on this key's line at a tick from `from_tick` on, never outside its two ends.
+    fn at(&self, tick: u64) -> f64 {
+        if tick >= self.to_tick {
+            return self.to_m;
+        }
+        let share = (tick - self.from_tick) as f64 / (self.to_tick - self.from_tick) as f64;
+        mix(self.from_m, self.to_m, share)
+    }
+}
+
+/// Most [`RiseKey`]s a body keeps. When a move would pass it the oldest go.
+pub const MAX_RISE_KEYS: usize = 128;
+/// Farthest a body may be moved from its authored surface, up or down, in metres.
+pub const MAX_RISE_M: f64 = 1.0e6;
+
+/// A body's moves: at most [`MAX_RISE_KEYS`] keys, each beginning at a later tick than the one
+/// before. Empty for a body that never moved.
+///
+/// The rise at a tick is a pure function of one key, in IEEE basic operations. So whoever holds
+/// the same keys reads the same bits, and a new key changes no tick before it begins.
+#[derive(Clone, Default, Debug)]
+pub(crate) struct Rise {
+    keys: Vec<RiseKey>,
+}
+
+impl Rise {
+    /// `None` when the keys are too many or out of order, when one ends before it begins, or
+    /// when one holds a rise that cannot be used.
+    pub fn from_keys(keys: &[RiseKey]) -> Option<Rise> {
+        let ordered = keys.windows(2).all(|k| k[0].from_tick < k[1].from_tick);
+        let usable = keys
+            .iter()
+            .all(|k| k.from_tick <= k.to_tick && Rise::usable(k.from_m) && Rise::usable(k.to_m));
+        (keys.len() <= MAX_RISE_KEYS && ordered && usable).then(|| Rise {
+            keys: keys.to_vec(),
+        })
+    }
+
+    /// Whether a rise is a number within [`MAX_RISE_M`].
+    pub fn usable(rise_m: f64) -> bool {
+        rise_m.abs() <= MAX_RISE_M
+    }
+
+    pub fn keys(&self) -> &[RiseKey] {
+        &self.keys
+    }
+
+    /// The rise at a tick. Before the first key it is what that key starts from.
+    pub fn at(&self, tick: u64) -> f64 {
+        let begun = self.keys.partition_point(|k| k.from_tick <= tick);
+        match begun.checked_sub(1) {
+            Some(i) => self.keys[i].at(tick),
+            None => self.keys.first().map_or(0.0, |k| k.from_m),
+        }
+    }
+
+    /// `alpha` of the way from the rise at `tick` to the rise at the next one.
+    pub fn between(&self, tick: u64, alpha: f64) -> f64 {
+        let now = self.at(tick);
+        if alpha > 0.0 {
+            mix(now, self.at(tick.saturating_add(1)), alpha.min(1.0))
+        } else {
+            now
+        }
+    }
+
+    /// Metres the rise changed in the tick that ended at `tick`. It looks back, never ahead, so
+    /// a move made at a later tick does not change it.
+    pub fn step(&self, tick: u64) -> f64 {
+        match tick.checked_sub(1) {
+            Some(before) => self.at(tick) - self.at(before),
+            None => 0.0,
+        }
+    }
+
+    /// The greatest rise at any tick; `None` for a body that never moved. A line is highest at
+    /// one of its ends, and one that is cut short ends at the last tick before the next key.
+    pub fn highest(&self) -> Option<f64> {
+        let first = self.keys.first()?.from_m;
+        let ends = self.keys.iter().enumerate().map(|(i, key)| {
+            let next = self.keys.get(i + 1);
+            let last = next.map_or(u64::MAX, |next| next.from_tick - 1);
+            key.at(key.from_tick).max(key.at(last))
+        });
+        Some(ends.fold(first, f64::max))
+    }
+
+    /// From the rise at `at_tick`, straight to `rise_m` over `over_ticks`; 0 is there at
+    /// `at_tick`. Every tick before `at_tick` keeps its bits, but for those before the oldest
+    /// key kept. False, and nothing changes, when the end is past the last tick there is.
+    pub fn set(&mut self, rise_m: f64, at_tick: u64, over_ticks: u32) -> bool {
+        let Some(to_tick) = at_tick.checked_add(u64::from(over_ticks)) else {
+            return false;
+        };
+        let start = self.at(at_tick);
+        // At tick 0 there is no tick before.
+        let before = at_tick.checked_sub(1).map(|tick| (tick, self.at(tick)));
+        let keep = self.keys.partition_point(|k| k.from_tick < at_tick);
+        self.keys.truncate(keep);
+        let from_m = if over_ticks > 0 {
+            start
+        } else {
+            before.map_or(rise_m, |(_, before_m)| before_m)
+        };
+        // With no key before it the new one also answers for every tick before it. Where the
+        // body got to its start at once, at this very tick, those had another rise.
+        if let Some((tick, before_m)) = before
+            && self.keys.is_empty()
+            && before_m.to_bits() != from_m.to_bits()
+        {
+            self.keys.push(RiseKey {
+                from_tick: tick,
+                from_m: before_m,
+                to_tick: tick,
+                to_m: before_m,
+            });
+        }
+        self.keys.push(RiseKey {
+            from_tick: at_tick,
+            from_m,
+            to_tick,
+            to_m: rise_m,
+        });
+        let extra = self.keys.len().saturating_sub(MAX_RISE_KEYS);
+        self.keys.drain(..extra);
+        true
+    }
+}
+
+/// `share` of the way from `a` to `b`, never outside them.
+fn mix(a: f64, b: f64, share: f64) -> f64 {
+    (a + (b - a) * share).clamp(a.min(b), a.max(b))
 }
 
 /// What a body says about a point inside it.
@@ -210,6 +377,29 @@ pub(crate) struct BodyHit {
     pub normal: Vec3,
     pub flow: Vec3,
     pub depth_m: f32,
+}
+
+impl BodyHit {
+    /// The hit on a body that has been moved: the surface and the depth gain the rise, the flow
+    /// its speed. `None` where the water has fallen to the authored bed. A rise of 0 changes no
+    /// bit.
+    pub fn raised(mut self, rise: &Rise, tick: u64, tick_hz: u32) -> Option<BodyHit> {
+        let rise_m = rise.at(tick);
+        if rise_m != 0.0 {
+            let depth = f64::from(self.depth_m) + rise_m;
+            if rise_m < 0.0 && depth <= 0.0 {
+                return None;
+            }
+            self.surface_m += rise_m;
+            self.depth_m = depth as f32;
+        }
+        let step_m = rise.step(tick);
+        if step_m != 0.0 {
+            let speed = step_m * f64::from(tick_hz);
+            self.flow.y = (f64::from(self.flow.y) + speed) as f32;
+        }
+        Some(self)
+    }
 }
 
 /// A lake or pool ready to test points against.
