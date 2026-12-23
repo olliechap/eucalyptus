@@ -1310,7 +1310,10 @@ mod tests {
                 .value(self.serial);
             // SAFETY: a live timeline semaphore below `serial`, which only `new` promised; every
             // signal pending on it is higher.
-            unsafe { shared.raw.signal_semaphore(&info) }.unwrap();
+            let signalled = unsafe { shared.raw.signal_semaphore(&info) };
+            if !std::thread::panicking() {
+                signalled.unwrap();
+            }
         }
     }
 

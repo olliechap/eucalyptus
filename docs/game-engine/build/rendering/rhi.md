@@ -934,7 +934,9 @@ Still open:
   item). The re-read of `0984c6a`
   signed them off, `command.rs` and `caps.rs` included (architect, delegated: Decision Maker, Opus 5.5;
   `reviews/rhi37-rhi10b-rhi10c-reread.md`), on condition that the full `xtask ci` passes at the
-  merged head with the Khronos layer clean.
+  merged head with the Khronos layer clean. A
+  later read (`reviews/rhi10d-reread-2.md`, G1) found a hole in H2's fix, a heap freed while a
+  resource placed in it was halfway destroyed; fixed with RHI-10d.
 - Fixed after that read, each with a test that fails without the fix: a list naming a buffer or
   texture destroyed since it was recorded is refused at submit (`InvalidHandle`, nothing
   submitted), and a list keeps the memory of what it names until it is dropped (H1); a heap, and
@@ -1180,7 +1182,7 @@ last-use serial (`note_buffer_uses`); a read of a buffer should note it too.
 calls), `src/mapped.rs` (a buffer mapped for its life, now a staging chunk's too),
 `CommandEncoder::{read_buffer, copy_texture, copy_texture_to_buffer}` and the submit's reads in
 `queue.rs`. On lavapipe with the Khronos layer (1.3.275) on and clean: the Vulkan CTS target runs
-182 tests (91 before), the unit tests 72, `tests/vulkan.rs` 21; `euc_rhi`'s CTS 473 and its unit
+182 tests (91 before), the unit tests 73, `tests/vulkan.rs` 21; `euc_rhi`'s CTS 473 and its unit
 tests 98. Forty-one deliberate breakages of the new code each fail a test.
 Provisional on: RHI-10c, RHI-10b, RHI-10a (all review).
 Choices:
@@ -1212,8 +1214,8 @@ Choices:
   lost device fails every read with `DeviceLost` and wakes its waker. An in-place read whose flush
   of a waiting upload is refused gives that error, not the buffer's old bytes (M3).
 - **New images' first layout moves survive a refused submit** (L1, from RHI-10c): they go back in
-  the pending list unless the image was destroyed since and no copy still names it (F4). A batch whose pending list could get no
-  command buffer is refused whole.
+  the pending list unless the image was destroyed since and no copy still names it (F4). A batch
+  whose pending list could get no command buffer is refused whole.
 - **1D textures have one row, and copy only to and from 1D textures** (M2), and a copy whose rows to
   an image do not fit Vulkan's 32-bit texel count, or whose row is over 2^31 - 1 bytes (F2), is
   refused: each reached the driver before.
@@ -1239,7 +1241,12 @@ Still open:
   changes signed off; `copy.rs`, `queue.rs` and `uploads.rs` held for H1 and M1 to M3, which are
   fixed as above, each with a test that fails without the fix. The re-read at `26db4ed`
   (`reviews/rhi10d-reread.md`) signed off M1, M3 and the wakers, accepted L1, and held the rest for
-  F1 to F3; those and F4 to F6 are fixed, and the read of these last changes is outstanding.
+  F1 to F3; those and F4 to F6 are fixed and signed off at `35be623`
+  (`reviews/rhi10d-reread-2.md`). That read found one more fault, from RHI-10b: a heap destroyed
+  while another thread was halfway through destroying a resource placed in it could be freed under
+  a copy still pending (G1). It is fixed as the read asked, with its test, which signs off RHI-10d
+  with no further read, on condition that the full `xtask ci` passes at the merged head with the
+  Khronos layer clean.
 - For RHI-11, from that re-read: a placed texture's first layout move runs at the front of the next
   graphics submit, before the caller's aliasing barrier, so on real hardware it may destroy bytes
   that submit still uses in the same memory. It must move to the aliasing barrier.
@@ -1259,7 +1266,9 @@ Still open:
 **Scope.** Issued split barriers from the render graph's lists, separate compute and copy queues with
 timeline semaphores. RHI-37 refuses a fence signal while another queue's signal of it is pending
 and the submit does not wait on that value, and RHI-10c skips texture copies in lists for a queue
-of another family than graphics: precise barriers and ownership moves lift the second.
+of another family than graphics: precise barriers and ownership moves lift the second. A
+placed texture's first layout move goes with the caller's aliasing barrier, not at the front of the
+next submit (`reviews/rhi10d-reread.md`, N2).
 
 **Spec.** Task slicing step 8.
 

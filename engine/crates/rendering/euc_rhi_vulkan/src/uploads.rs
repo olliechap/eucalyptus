@@ -175,6 +175,8 @@ impl Device {
         let last_use = self.buffer_info(buffer).map_or(u64::MAX, |b| b.last_use);
         if last_use > completed.max(shared.timeline.completed_cached())
             || shared.staging.is_pending_dst(buffer.into())
+            // The submit that lost the device may have started, and noted no uses.
+            || shared.timeline.lost_error().is_some()
         {
             return false;
         }

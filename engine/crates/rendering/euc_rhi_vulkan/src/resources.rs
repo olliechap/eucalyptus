@@ -700,8 +700,10 @@ impl Device {
     /// already destroyed handle logs one `InvalidHandle`.
     pub fn destroy_buffer(&self, buffer: Buffer) {
         if self.shared.resources.write().buffers.retire(buffer.raw()) {
-            self.unplace(buffer.into());
+            // On the retired list before its heap forgets it, so a heap destroyed meanwhile finds
+            // one or the other and never goes first.
             self.retire(Retired::Buffer(buffer.raw()));
+            self.unplace(buffer.into());
         } else {
             self.shared.errors.report(
                 ValidationKind::InvalidHandle,
@@ -773,8 +775,9 @@ impl Device {
     /// already destroyed handle logs one `InvalidHandle`.
     pub fn destroy_texture(&self, texture: Texture) {
         if self.shared.resources.write().textures.retire(texture.raw()) {
-            self.unplace(texture.into());
+            // As in `destroy_buffer`: retired before its heap forgets it.
             self.retire(Retired::Texture(texture.raw()));
+            self.unplace(texture.into());
         } else {
             self.shared.errors.report(
                 ValidationKind::InvalidHandle,
@@ -1360,6 +1363,66 @@ mod tests {
         device
             .create_buffer(&BufferDesc::new("unit", size, BufferUsage::STORAGE))
             .unwrap()
+    }
+
+    /// A copy into a placed resource still waits when it is destroyed, so its heap must not be
+    /// freed first by a destroy of the heap that runs between the two steps of the resource's.
+    #[test]
+    fn a_heap_outlives_a_placed_resource_that_is_halfway_destroyed() {
+        for texture in [false, true] {
+            let Some(device) = device() else { return };
+            let heap = device.create_transient_heap(1 << 20).unwrap();
+            let resource: Placed = if texture {
+                let desc = TextureDesc::d2(
+                    "unit",
+                    4,
+                    4,
+                    Format::Rgba8Unorm,
+                    TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+                );
+                device.place_texture(heap, 0, &desc).unwrap().into()
+            } else {
+                let desc = BufferDesc::new("unit", 256, BufferUsage::STORAGE);
+                let buffer = device.place_buffer(heap, 0, &desc).unwrap();
+                device.write_buffer(buffer, 0, &[1; 256]).unwrap();
+                buffer.into()
+            };
+            let live = || match resource {
+                Placed::Buffer(b) => device.buffer_desc(b).is_some(),
+                Placed::Texture(t) => device.texture_desc(t).is_some(),
+            };
+            std::thread::scope(|scope| {
+                // The resource's destroy stops at the submit lock.
+                let submits = device.shared.timeline.lock_submitted();
+                scope.spawn(|| match resource {
+                    Placed::Buffer(b) => device.destroy_buffer(b),
+                    Placed::Texture(t) => device.destroy_texture(t),
+                });
+                while live() {
+                    std::thread::yield_now();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                let heaps = scope.spawn(|| device.destroy_transient_heap(heap));
+                // Refused, it returns without the lock; let through, it waits for the lock.
+                for _ in 0..200 {
+                    if heaps.is_finished() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                drop(submits);
+            });
+            let errors = device.take_validation_errors();
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_eq!(errors[0].kind, ValidationKind::Aliasing);
+            assert!(device.transient_heap_size(heap).is_some(), "kept");
+            device.destroy_transient_heap(heap);
+            device.poll();
+            device.submit_with("unit", |_| {});
+            device.wait_idle().unwrap();
+            assert_eq!(device.memory_report().pending_destroy, 0);
+            assert!(device.take_validation_errors().is_empty());
+        }
     }
 
     #[test]
