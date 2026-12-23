@@ -1309,15 +1309,130 @@ reserved. The mover and scene queries do not switch over in any of the three.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | — | todo |
+| P4 | L | — | review |
 
-**Scope.** Contacts between every pair of convex shapes, cylinders and hulls included, as pure
-functions wired to nothing: GJK, EPA, SAT, analytic sphere and capsule pairs, clipping, and manifold
-reduction with feature ids, within a given prediction distance. Crate-private, `euc_math::det` only, no
-allocation, no parry type in its interface; it reuses the capsule and precise-contact code where that
-fits. Gate: the shape matrix against closed forms where they exist and an `f64` reference elsewhere,
-and against `parry3d` within a stated tolerance with each disagreement listed and judged; at 1 km local
-offsets, and in degenerate and parallel cases.
+**Goal.** One pure function that says where two convex shapes touch, right in the cases parry gets
+wrong, as exact a kilometre from the region's origin as at it, and with contact points whose ids last
+from tick to tick, so PHYS-09b and PHYS-09c have something to build on.
+
+**Read first.** [physics.md](../../modules/simulation/physics.md): "Collision detection", "Determinism",
+and PHYS-22, 24, 26, 30, 31 and 32 under Implementation status, which say where parry's answers are
+wrong. `reviews/physics-vehicles-recut-ruling.md`, 4. PHYS-09b and PHYS-09c, the callers.
+
+**Change.** New files only: `src/narrow.rs`, `src/narrow/` and `tests/narrow_alloc.rs`. `lib.rs` names
+the module and `Cargo.toml` the test. Nothing in the step, the queries or the mover calls it.
+
+**API.** All crate-private: `contact(&Convex, &Placement, &Convex, &Placement, prediction, &mut Scratch)
+-> Option<Contact>`; `Convex::{Sphere, Capsule, Box, Cylinder, Triangle, Hull}`; `Hull::new(vertices,
+triangles)`; `Contact { normal, points() }`; `ContactPoint { on_a, on_b, gap, feature }`; `FeatureId`.
+No parry or rapier type in it.
+
+**Steps.**
+1. Shapes as a sharp core and a radius. A ball is a point and a capsule a segment, so a rounded shape
+   needs no overlap search until its core is reached.
+2. Closed forms: a ball against anything but a hull, and two capsules.
+3. GJK between cores that are apart, with a proof of its error each step.
+4. Overlapping cores: separating axes for segments, triangles and boxes, EPA for cylinders and hulls.
+5. Contact points: clip the two parts that face each other along the normal, name each point by the
+   feature of each shape, and keep four.
+6. A hull's triangles merged into flat faces when it is made.
+
+**Tests.** In `src/narrow/tests/` unless named:
+- `matrix.rs`, against an `f64` reference that shares none of the kernel's searches, seven kinds of shape
+  both ways round: `every_pair_matches_the_reference`,
+  `every_pair_with_a_flat_or_cooked_shape_matches_the_reference`,
+  `every_pair_a_kilometre_out_matches_the_reference`,
+  `every_flat_or_cooked_pair_a_kilometre_out_matches_the_reference`. `EUC_NARROW_CASES` sets the cases a
+  pair (100 by default).
+- `parry.rs`: `where_parry_disagrees_the_reference_sides_with_the_kernel`.
+- `closed_forms.rs`: `level_capsules_part_sideways` (PHYS-22),
+  `a_capsules_skin_over_an_edge_or_corner_is_pushed_straight_off_it` (PHYS-24, 30, 31),
+  `a_capsule_in_an_upright_pillar_takes_the_shortest_way_out` (PHYS-26),
+  `balls_touch_along_the_line_between_them`, `crossed_capsules_part_square_to_both`,
+  `upright_cylinders_part_by_their_sides_ends_or_rims`, `a_cylinder_on_its_side_and_a_ball_on_its_rim`,
+  `a_leaning_cylinders_rim_against_the_ground`, `boxes_part_by_face_edge_and_corner`,
+  `a_small_box_on_five_kilometres_of_ground`,
+  `triangles_side_by_side_crossing_and_flat_on_each_other`.
+- `points.rs`: `a_face_on_a_face_is_held_at_the_corners_of_what_they_share`,
+  `a_cylinders_end_is_held_by_four_points_of_its_rim`,
+  `only_points_within_the_prediction_are_kept_and_the_nearest_always_is`,
+  `ids_last_while_the_same_parts_touch`, `the_answer_does_not_depend_on_where_the_pair_is`,
+  `either_order_finds_the_same_gap_and_the_opposite_normal`, `a_used_scratch_changes_nothing`,
+  `the_bits_are_the_golden_ones`, `degenerate_shapes_and_places_answer_or_refuse`.
+- `hulls.rs`: `a_boxs_triangles_merge_into_six_faces`, `turned_and_rounded_corners_still_merge`,
+  `bad_hulls_are_refused`, `a_box_and_its_hull_have_the_same_contacts`.
+- `tests/narrow_alloc.rs`: every pair allocates nothing once the scratch is made; with
+  `EUC_NARROW_BENCH=1` it times them.
+
+**Settings.** None. The prediction distance is the caller's.
+
+**Done when.** The tests pass. The gap is held to 1e-6 m and the points to 1e-5 m, the queries' own bar.
+
+**Review.** A solver-side algorithm, so a person's review (the spec's "Human review required"). That no
+bar hides a wrong normal; that the reference is independent; that ids do not flicker at rest.
+
+**Built (review).** `src/narrow.rs` is the entry, and under `src/narrow/`: `analytic.rs` closed forms,
+`gjk.rs`, `sat.rs`, `epa.rs`, `manifold.rs` the contact points, `hull.rs`, `shape.rs` and `vec.rs`;
+`probe.rs` runs it for the allocation test and is built only with `test-faults`.
+- **Numbers.** `f32` in and out, `f64` inside, in shape A's own axes about its origin. A pair moved
+  1.5 km by a whole number of steps gives the same bits. Points come back in each shape's own frame, so
+  they lose nothing far out. Only `+ - * /`, comparisons and `sqrt`; debug and release give one golden.
+- **Accuracy.** Release, 5,000 random contacts of each of the 49 ordered pairs at the region's origin
+  and again 1.4 km out, 490,000 in all, resting, turned, a hair off parallel, up to 0.4 m deep: the gap
+  is within 1e-6 m of the truth, and within 2e-7 m on all but the two box pairs, where a face is
+  preferred to an edge direction by 5e-7 m. A point is within 6.5e-6 m of its shapes for cylinders and
+  2e-7 m for the rest. An overlap's push is the least there is to the same bar.
+- **parry.** 67,488 contacts within 0.1 m, called a disagreement past 1e-4 m of gap or 1e-2 of normal.
+  parry differs in 2,163, and the reference sides with the kernel in every one. In the table, "none" is
+  no contact found, "wrong" is off the truth by more than 1e-4 m in its gap or in what its normal
+  parts, and "tie" is another way out as short. Pairs not listed agree everywhere.
+
+  | Pair | Contacts | None | Wrong | Tie | parry's worst error (m) |
+  |---|---|---|---|---|---|
+  | capsule, capsule | 2,284 | 2 | 400 | 38 | 0.98 |
+  | capsule, box | 2,173 | 1 | 98 | 42 | 1.20 |
+  | box, box | 2,034 | 0 | 29 | 0 | 0.03 |
+  | capsule, cylinder | 2,573 | 0 | 250 | 28 | 1.50 |
+  | box, cylinder | 2,218 | 1 | 47 | 17 | 1.60 |
+  | cylinder, cylinder | 2,620 | 2 | 141 | 35 | 1.80 |
+  | capsule, triangle | 1,643 | 0 | 182 | 75 | 0.0097 |
+  | cylinder, triangle | 2,149 | 0 | 102 | 47 | 0.0075 |
+  | ball, hull | 3,643 | 0 | 2 | 0 | 0.0006 |
+  | capsule, hull | 2,389 | 0 | 120 | 87 | 0.0087 |
+  | box, hull | 2,292 | 0 | 1 | 0 | 0.0042 |
+  | cylinder, hull | 2,808 | 1 | 69 | 34 | 0.0057 |
+  | ball, box hull | 2,839 | 0 | 0 | 1 | — |
+  | capsule, box hull | 2,213 | 0 | 92 | 35 | 3.40 |
+  | box, box hull | 1,973 | 0 | 32 | 0 | 3.10 |
+  | cylinder, box hull | 2,318 | 1 | 42 | 24 | 2.00 |
+  | box hull, box hull | 2,017 | 0 | 85 | 0 | 1.80 |
+- **Cost.** The same VM (family 6 model 207 stepping 2, 2.1 GHz, shared, load 3), one thread, median of
+  21 rounds, resting flat and lying any way round: box on box 0.71 and 0.78 µs; capsule on box 0.31 and
+  0.61; ball on box 0.21 and 0.19; box on triangle 0.51 and 0.77; box on an 8-corner hull 2.8 and 4.7;
+  two 40-corner hulls 9.1 and 12; cylinder on box 3.3 and 13; two cylinders 4.2 and 28. No row asks for
+  these; PHYS-09c's step does.
+- **What had to be fixed on the way.** Large runs found GJK stalling on a cylinder's rim, one contact in
+  12,000 up to 7.5 cm off, because its corners there are nearly one point: it now carries on from the
+  point it has. EPA's surface stopped being closed on slivers and grew without end: a step now removes
+  one connected patch, and ends the search if the surface is not closed.
+
+**Where it differs from the scope.**
+- It reuses none of the capsule or precise-contact code: both speak parry's types, and the mover's proofs
+  need what the kernel does not give.
+- `euc_math::det` is not called, since nothing here needs a transcendental.
+- `Triangle` is two-sided. Which side of a mesh is solid, and internal edges, are PHYS-09b's.
+- A shape with no size (a flat box, a triangle with no area) is no contact.
+
+Limits: a cylinder's end is clipped as a 16-sided outline, so its points span up to 2% of the radius
+less than the real one, though each is on it, and which four are kept may change as it rocks. Two
+cylinders one inside the other stop at 128 steps of the search, with a push that parts them and may not
+be the least. EPA starts afresh every call; keeping last tick's normal is PHYS-09c's to add.
+
+Still open:
+- Person check: solver and narrow-phase algorithms need a person's review (the spec's "Human review
+  required").
+- `Hull::new` takes a hull's triangles, which cooked hulls have. A `ShapeRef::ConvexHull` of bare points
+  gets its hull from parry today; PHYS-09c has to choose who builds it.
 
 **Spec.** Task slicing step 11.
 

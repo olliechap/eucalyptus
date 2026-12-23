@@ -33,6 +33,15 @@ mod ecs;
 #[doc(hidden)]
 pub mod faults;
 mod local_frame;
+#[cfg_attr(
+    not(any(test, feature = "test-faults")),
+    expect(
+        dead_code,
+        unused_imports,
+        reason = "PHYS-09b and PHYS-09c are the callers"
+    )
+)]
+mod narrow;
 pub mod planar;
 mod query;
 mod query_regions;
@@ -70,6 +79,9 @@ pub use ecs::{
     SYNC_OUT, TRANSFORM_ACCESS,
 };
 pub use euc_physics_format::{PartShape, StaticBatchData, StaticBatchPart};
+#[cfg(feature = "test-faults")]
+#[doc(hidden)]
+pub use narrow::probe as narrow_probe;
 pub use query::query_errors;
 pub use query::{
     BodyMove, ColliderInfo, ColliderTriangle, OverlapHit, PointHit, Projectile, QueryFilter, Ray,
