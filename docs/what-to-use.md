@@ -158,6 +158,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Loading it, starting fresh if it is missing or broken, keeping the broken file | `euc_platform::load_or_quarantine` (a file that does not parse becomes `<name>.bad`) |
 | A small profile in RON | `serde` and `ron` in the game, through the two calls above; put a version field in the struct |
 | Whole-world saves of entities | `euc_gameplay`'s save system (3D stack) |
+| "This belongs to that" links between entities (an item and its holder, a rider and a mount) that a world snapshot, a restore and a plugin swap keep | `euc_ecs`'s `Relation<R>` over your own `RelationKind`, with `World::register_relation::<R>()` in setup beside the components: a restore refuses a kind the world has not registered |
 
 ## Threads and time
 
