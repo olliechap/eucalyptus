@@ -18,6 +18,9 @@ world.sample_batch(&hull_points, tick, &mut out); // many points at once, the sa
 Ask for a hull's points with `sample_batch`: it does them 16 at a time and costs less a point
 than calling `sample` in a loop (about 120 ns against 200 ns here).
 
+To let a river carry a walking 3D player, copy the sample's `flow_mps` into the pawn's
+`MovementPush` ([Surfaces and pushes](surfaces.md#a-river-from-the-water-itself)).
+
 ## Drawing the sea
 
 Each frame, hand the environment the sea of your `WaterWorld` at the tick being shown and how far

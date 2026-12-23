@@ -603,7 +603,7 @@ overflow; `bench_hero_hair`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-05, PHYS-12 | todo |
+| P5 | M | CHAR-05, PHYS-12a | todo |
 
 **Scope.** Not ready: waits for PHYS-12 (`ClothSim` does not exist) and for CHAR-25, which rewrites the
 files this changes (add it to Depends on once it is on `main`). See `reviews/p5/char11-ruling.md`.
@@ -1485,7 +1485,14 @@ is invisible in the image. The part coverage CHAR-20 holds on the character
 (`set_part_coverage`: the alpha-cut texture and cutoff) is read from the material too, so
 `set_part_coverage` becomes a shim (added by the CHAR-20 done ruling, `reviews/done-sweep/batch31-ruling.md` F2).
 
-**Tests.** `character_normal_mapped.png` holds with the map read from the material, and `character_parts.png` holds with the coverage read from the material.
+The material's base colour, metallic-roughness and emissive textures are read the same way (added by
+KERN-53). Today `fs_character` takes only the scene entry's factors, so a model painted by a texture
+draws in its plain base colour, usually white; found by drawing an imported, textured glTF character
+while writing [the 3D characters guide](../../../guide/characters-3d.md), which says so until characters read them.
+CHAR-39 (maps held by each character part) and CHAR-40 (the same for crowds) build these textures
+first, without waiting for MAT-08; both become shims here once materials hold their textures under MAT-08.
+
+**Tests.** `character_normal_mapped.png` holds with the map read from the material, and `character_parts.png` holds with the coverage read from the material. A skinned glTF mesh with a base colour texture draws the texture's colours.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), CHAR-16.
 
@@ -1512,7 +1519,7 @@ VER-42's allow-list.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md).
 
-### CHAR-40 Cloth sheen shading model
+### CHAR-44 Cloth sheen shading model
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
@@ -1524,7 +1531,7 @@ sheen amount goes in the metallic slot and its roughness in the 7-bit parameter,
 contract, with the next free model id. The sheen is **isotropic**: the G-buffer holds no tangent.
 
 MAT-11's scope also names a cloth model, though registration itself came with CHAR-02. Whoever expands
-CHAR-40 or MAT-11 first strikes cloth from the other, so it is built once.
+CHAR-44 or MAT-11 first strikes cloth from the other, so it is built once.
 
 **Open for a person.** The character spec's item 12 says "anisotropic sheen". Isotropic is less than
 that. A person accepts the change of wording, or this waits for a tangent in the extended G-buffer.
