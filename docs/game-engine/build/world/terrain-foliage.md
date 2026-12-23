@@ -4589,7 +4589,7 @@ TerrainCookError::Shelter(String)
    floors do not. Two triangles that share an edge decide it with the same sum, so no rain comes
    through a seam. Each crown over a texel lets through what its cover does not stop.
 2. Capacity: 1, less the steepest fall to a neighbour over 10% (2% on a road), plus how far the
-   ground is below the middle of what is 2 m either side over 5 cm. The ground on a road is its
+   ground is below the middle of what is 2 m either side over 5 cm, one at most. The ground on a road is its
    profile on its banked surface, so a crown sheds and a gutter pools.
 3. The step reads its inputs and nothing else: the cooked tiles within 2 m, the paved splines, the
    triangles and the crowns over the cell, sorted. Crowns come from the cooked foliage lists of
@@ -4637,11 +4637,23 @@ cook, a cell alone); `the_mask_bytes_are_pinned`; `a_destroyed_roof_is_a_whole_m
   a picture; ENV-09 is the first to draw them.
 - A kerb counts as the side of a hollow from 2 m away, so the second metre from it still holds a
   puddle of about half depth.
-- No bench or budget row covers this step.
+- No bench or budget row covers this step (TERR-42, with the point above).
 - `xtask ci` was not run for this WP.
 
 **Spec.** [time-weather.md](../../modules/world/time-weather.md) (Interface requests, to
 terrain-foliage: cook `ShelterMask`); this module's cook.
+
+### TERR-42 Shelter in the cook commands
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | TERR-39, WPART-35 | todo |
+
+**Scope.** Filed by `reviews/p5/batch3-ruling.md` (point 4). `TerrainDocument` holds crown sizes and
+layer states. A `eucalyptus-cook terrain` command takes the world's static meshes and writes and
+lists the `"shelter"` payloads. Add a bench. No new crate edge without a ruling.
+
+**Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md); TERR-39.
 
 ## Module rules for implementers
 

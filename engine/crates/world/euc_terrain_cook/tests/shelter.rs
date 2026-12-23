@@ -387,6 +387,11 @@ fn slopes_and_humps_shed_and_hollows_pool() {
     let (hollow, even, hump) = (at(mask, 60, 40).1, at(mask, 60, 60).1, at(mask, 60, 80).1);
     assert!(hollow > even + 30, "{hollow} {even}");
     assert!(hump + 30 < even, "{hump} {even}");
+    // A hollow is worth one puddle: a hillside of 25% that curves both ways sheds all the same.
+    let steep = capacity("steep", &|x, z| {
+        x * 0.25 + ((x - 60.5).powi(2) + (z - 40.5).powi(2)) / 20.0
+    });
+    assert_eq!(at(&steep[&cell(0, 0)], 60, 40).1, 0);
 }
 
 #[test]
@@ -513,7 +518,7 @@ fn the_mask_bytes_are_pinned() {
     }
     assert_eq!(
         hasher.finalize().to_hex().as_str(),
-        "158dcde07cfd0e4c41e070879e4df670d25edc3d7d0e86d7a376547b5466a47f"
+        "0ebe2529e3c23aadb9f11430889d9eafb98d3a913e3132e8747fb33dd4152555"
     );
 }
 

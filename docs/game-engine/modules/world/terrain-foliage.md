@@ -229,9 +229,9 @@ The shelter mask cook (TERR-39, review): `TerrainCooker::with_shelter` also cook
 `"shelter"` payload (`euc.terrain.shelter`), a `euc_weather::ShelterMask` in time and weather's `SHLT`
 layout. Exposure is taken straight down at 16 points a metre: 0 under a mesh more than 2 m above
 the ground, and thinned by each tree crown over it (`ShelterCanopy`, a type's crown size and
-cover). Puddle capacity falls with the ground's steepest slope, to nothing at 10% or at 2% on a
-road, where the ground is the road's own profile so its camber sheds and its gutters pool; hollows
-hold more and humps less. A `ShelterLayer` (a destruction state) gives a whole mask of its own for
+cover). Puddle capacity falls with the ground's steepest slope: even ground holds none from 10%, or
+from 2% on a road, where the ground is the road's own profile so its camber sheds and its gutters
+pool. A hollow gives back up to one puddle, so nothing pools from 20% (4% on a road); humps hold less. A `ShelterLayer` (a destruction state) gives a whole mask of its own for
 the cells it changes. The bytes depend on neither the order of the inputs nor the thread count.
 The caller gives the meshes and lists the payloads: `eucalyptus-cook world`, `TerrainDocument` and
 the agent tools do not use it yet.

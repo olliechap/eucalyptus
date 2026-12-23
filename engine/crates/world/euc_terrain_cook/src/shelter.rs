@@ -9,8 +9,8 @@
 //!
 //! **Puddle capacity** is how level the ground is, one texel out: its steepest fall to a
 //! neighbour takes capacity away, all of it at [`SHED_SLOPE`], and at [`ROAD_SHED_SLOPE`] on a
-//! road, whose camber is there to drain it. A hollow gives capacity back and a hump takes more
-//! ([`HOLLOW_M`]). On a road the ground is its profile on its banked surface, so a crown sheds
+//! road, whose camber is there to drain it. A hollow gives capacity back, one puddle's worth at
+//! most ([`HOLLOW_M`]), and a hump takes more, so nothing pools at twice those slopes. On a road the ground is its profile on its banked surface, so a crown sheds
 //! and a gutter pools. 255 is the wetness model's own capacity, 0 sheds all water.
 //!
 //! Only `f64` add, multiply, divide, round and square root are used, and the step sorts its
@@ -34,7 +34,8 @@ pub const TERRAIN_SHELTER_STEP: &str = "euc.terrain.shelter";
 /// A mesh or a crown shelters the ground only from further above it than this: lower things
 /// are stood on or beside, not under.
 pub const SHELTER_CLEARANCE_M: f64 = 2.0;
-/// The fall, in metres a metre, at which open ground keeps no puddle.
+/// The fall, in metres a metre, at which open ground with no hollow in it keeps no puddle. In a
+/// hollow it is up to twice this.
 pub const SHED_SLOPE: f64 = 0.10;
 /// The same on a road: the usual camber of a paved road.
 pub const ROAD_SHED_SLOPE: f64 = 0.02;
@@ -459,7 +460,8 @@ impl Ground {
         } else {
             SHED_SLOPE
         };
-        to_byte(1.0 - fall / shed + hollow / HOLLOW_M)
+        // A hollow is worth one puddle at most, so ground steeper than twice `shed` holds none.
+        to_byte(1.0 - fall / shed + (hollow / HOLLOW_M).min(1.0))
     }
 }
 
