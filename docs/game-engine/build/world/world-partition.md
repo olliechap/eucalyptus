@@ -4504,7 +4504,7 @@ Still open:
 - Noticed, outside this WP (WPART-15's planner): every interior counts as a missed deadline (0
   met, 248 missed in the full run). An active want is due on the tick it is first wanted, and a
   staged interior takes a tick to start activating, so it cannot be met. No limit reads interior
-  deadlines, and no interior was late to be seen.
+  deadlines, and no interior was late to be seen. Filed as WPART-47.
 - `xtask ci` was not run for this WP.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) ("Interiors and portals",
@@ -4600,6 +4600,21 @@ size-over-distance test stays the rule for what is shown. Servers run no HLOD; s
 never networked (WORLD-D8). Trigger: the P5 game's numbers show occluded cells costing budget.
 
 **Spec.** Evolution path v2 (GPU-assisted desirability).
+
+### WPART-47 Interior deadlines that can be met
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | WPART-39 | todo |
+
+**Scope.** Filed by `reviews/p5/batch2-ruling.md` (point 4). An active want is due on the tick it is made, but
+staging takes longer, so every interior counts as missed, which lowers `deadline_hit_ratio` (hard
+limit 98%). Judge each want once, when the interior reaches `Loaded`, against the tick its source was
+predicted to reach the activate radius (at once if it is already inside). Lateness after that is a
+pop-in. IO due ticks and the order of work do not change. Tests: `interior_hop` meets the spec's
+99.5%, and a slow disk misses.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) ("Interiors and portals"); WPART-39.
 
 ## Module rules for implementers
 

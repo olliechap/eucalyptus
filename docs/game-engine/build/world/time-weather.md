@@ -1557,7 +1557,7 @@ other tests are unchanged.
 - **Whole masks.** A layer's mask replaces the cell's, both planes, not texel by texel: `SHLT` has
   no "no change" value, and the ruling says it replaces the base. Two layers that each break
   one building of a cell therefore do not combine; the higher one wins the whole cell, and its
-  cook must hold the whole cell's mask as it is in that state (TERR-39).
+  cook must hold the whole cell's mask as it is in that state (TERR-39). Combining them is WTHR-17.
 - **Priorities.** The caller gives the kind the manifest's priorities before registering it, as it
   does for `NavTileKind` and the population kinds; a layer never set has priority 0.
 - **Memory.** A covered mask stays decoded while its cell is active (32 KB a 128 m leaf at 1 m), so
@@ -1570,6 +1570,19 @@ other tests are unchanged.
 
 **Spec.** [time-weather.md](../../modules/world/time-weather.md) ("Surface wetness, puddles and
 snow"); world partition's data layers.
+
+### WTHR-17 Shelter layers that combine
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | WTHR-16, TERR-39 | todo |
+
+**Scope.** Filed by `reviews/p5/batch2-ruling.md` (point 2). Two layers that each break one building of a cell
+should both show. Per texel, the highest active layer that differs from the base wins, else the base.
+No format change. Test two broken roofs in one cell.
+
+**Spec.** [time-weather.md](../../modules/world/time-weather.md) ("Surface wetness, puddles and snow");
+WTHR-16.
 
 ## Module rules for implementers
 
