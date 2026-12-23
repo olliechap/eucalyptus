@@ -40,15 +40,16 @@
 //! The feature's declared uses put its draws after the deferred feature's G-buffer clear in
 //! any add order.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_ecs::{Entity, QueryState, World};
-use euc_geometry::{MapCasters, MorphTargets, SkinSource, Skinning, SkinningMethod};
+use euc_geometry::{world_sphere, MapCasters, MorphTargets, SkinSource, Skinning, SkinningMethod};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{drawn_snaps, drawn_transform, WorldTransform};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{create_pipeline, gbuffer_uses, model_word, GBUFFER_MODEL_WGSL};
+use euc_renderer::mesh::{SKINNED_STRIDE, SKINNED_TANGENT_OFFSET};
 use euc_renderer::shaders::{
     FORWARD_FOG_WGSL, FORWARD_LIGHT_WGSL, GBUFFER_WGSL, SCENE_WGSL, TRANSLUCENT_WGSL, VIEW_WGSL,
 };
@@ -71,8 +72,15 @@ use euc_rhi::{
     VertexFormat, VertexStepMode,
 };
 
-use crate::casters::{self, CharacterCasters, MapDraw, MapFrame, MapPipelines, MapShared, Planes};
+use crate::casters::{
+    self, CharacterCasters, CrowdCaster, CrowdMapBatch, CrowdMapFrame, CrowdMapPipelines, MapDraw,
+    MapFrame, MapPipelines, MapShared, Planes,
+};
 use crate::components::{CharacterMorphWeights, CharacterPose, CharacterSkin, SkinnedCharacter};
+use crate::crowd::{
+    around, mat4_from_rows, CrowdAnimationId, CrowdClips, CrowdPlayback, CROWD_DRAW_WGSL,
+    CROWD_SKIN_WGSL, CROWD_TEXTURE_WIDTH, CROWD_TRANSLUCENT_WGSL, CROWD_WORDS,
+};
 use crate::eye::{EyeProfile, EYE_MODEL_ID, EYE_SURFACE_WGSL, IRIS_DEPTH_MAX_MM};
 use crate::lod::{screen_distance, CharacterLod, CharacterLodChain, CharacterTier};
 use crate::lut::{valid_path, LutJobs, DEFAULT_SLOT};
@@ -96,7 +104,7 @@ const GBUFFER_PASS: &str = "char.gbuffer";
 const TRANSLUCENT_SOURCE: &str = "char.translucent";
 
 /// Words per draw in the visible list.
-const DRAW_WORDS: usize = 9;
+const DRAW_WORDS: usize = 10;
 /// Bit of a draw's model word that turns on the profile debug view's colours.
 const PROFILE_DEBUG_BIT: u32 = 1 << 16;
 
@@ -107,7 +115,8 @@ const PROFILE_DEBUG_BIT: u32 = 1 << 16;
 /// `char_curvature`, as `i32` bits (skin); an eye's two words
 /// ([`EyeProfile::draw_words`]), 0 otherwise; and its normal map's two words
 /// ([`CharacterNormalMap::draw_words`]), 0 without one; and an alpha-cut part's cutoff as `f32`
-/// bits ([`crate::parts`]), 0 for every other draw.
+/// bits ([`crate::parts`]), 0 for every other draw; and where a crowd body's playback record
+/// starts, in words ([`crate::crowd`]), 0 for a skinned character.
 const DRAW_WGSL: &str = r#"
 @group(2) @binding(1) var<storage, read> char_curvature: array<f32>;
 
@@ -143,7 +152,12 @@ fn vs_deformed(
     @location(3) previous: vec3<f32>,
     @location(4) tangent: vec4<f32>,
 ) -> CharOut {
-    let base = {DRAW_WORDS}u * instance;
+    return char_out(instance, vertex, position, normal, uv, previous, tangent);
+}
+
+// Draw `draw`'s vertex `vertex`, skinned in model space, where it is now and was last frame.
+fn char_out(draw: u32, vertex: u32, position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, previous: vec3<f32>, tangent: vec4<f32>) -> CharOut {
+    let base = {DRAW_WORDS}u * draw;
     let entry = visible[base];
     let slot = entry & SLOT_MASK;
     let word = visible[base + 2u];
@@ -242,15 +256,21 @@ fn fs_character(in: CharOut, @builtin(front_facing) front: bool) -> GBufferOut {
 }
 "#;
 
-/// [`DRAW_WGSL`] with its constants filled in.
-fn draw_wgsl() -> String {
-    DRAW_WGSL
+/// [`DRAW_WGSL`] with its constants filled in, and the crowd's vertex stages after it.
+fn draw_wgsl(crowd: bool) -> String {
+    let source = if crowd {
+        format!("{DRAW_WGSL}{CROWD_SKIN_WGSL}{CROWD_DRAW_WGSL}")
+    } else {
+        DRAW_WGSL.to_string()
+    };
+    source
         .replace(
             "{SKIN_CURVATURE_MAX_INV_M}",
             &format!("{SKIN_CURVATURE_MAX_INV_M:?}"),
         )
         .replace("{PROFILE_DEBUG_BIT}", &PROFILE_DEBUG_BIT.to_string())
         .replace("{DRAW_WORDS}", &DRAW_WORDS.to_string())
+        .replace("{CROWD_TEXTURE_WIDTH}", &CROWD_TEXTURE_WIDTH.to_string())
         .replace("{SKIN_MODEL_ID}", &SKIN_MODEL_ID.to_string())
         .replace("{EYE_MODEL_ID}", &EYE_MODEL_ID.to_string())
         .replace("{EYE_IOR}", &format!("{:?}", crate::eye::CORNEA_IOR))
@@ -331,9 +351,14 @@ pub use euc_geometry::SkinnedVertex;
 /// Counters of the last prepared frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CharacterStats {
-    /// Characters skinned and drawn.
+    /// Characters drawn, crowd bodies included.
     pub characters: u32,
+    /// Vertices the skinning pass skinned for them; crowd bodies add none.
     pub skinned_vertices: u32,
+    /// Of the drawn characters, those skinned from baked clips ([`crate::CrowdClips`]).
+    pub crowd: u32,
+    /// Instanced batches the crowd's parts fell into; each is at most one draw a view.
+    pub crowd_batches: u32,
     /// Characters no view saw, so not skinned.
     pub unseen: u32,
     /// Seen characters at each LOD, by [`CharacterLod::index`].
@@ -353,6 +378,67 @@ struct MeshEntry {
     method: Option<SkinningMethod>,
     /// Each vertex's bind-pose curvature in 1/m, for skin ([`vertex_curvature`]).
     curvature: Arc<Vec<f32>>,
+    /// The mesh's first vertex in the pool's skinned vertices, which crowd bodies draw.
+    base_vertex: i32,
+    /// What its characters draw at the coarser LODs ([`Characters::set_mesh_lods`]).
+    lods: Option<Arc<MeshLods>>,
+}
+
+/// A lighter mesh for a character's coarser LODs. It is skinned by the same skeleton: its joint
+/// numbers mean the same joints as the character's own mesh's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CharacterLodMesh {
+    pub mesh: CharacterMeshId,
+    /// For each of its submeshes, the part of the character's own mesh whose material, coverage
+    /// and profiles it draws with. Empty when they are in the same order, which a mesh with
+    /// fewer submeshes (its last parts dropped) may be.
+    pub parts: Vec<u32>,
+}
+
+impl From<CharacterMeshId> for CharacterLodMesh {
+    fn from(mesh: CharacterMeshId) -> Self {
+        Self {
+            mesh,
+            parts: Vec::new(),
+        }
+    }
+}
+
+/// What a mesh's characters draw at the LODs below hero ([`Characters::set_mesh_lods`]). A
+/// missing mesh is the next finer one, so any of them may be left out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CharacterLods {
+    /// At [`CharacterLod::Near`], in the character's own pose.
+    pub near: Option<CharacterLodMesh>,
+    /// At [`CharacterLod::Crowd`], and at [`CharacterLod::Impostor`] until impostors exist.
+    pub crowd: Option<CharacterLodMesh>,
+    /// The baked clips crowd bodies play. Without them, or for a character without a
+    /// [`CrowdPlayback`], the crowd LOD is the crowd mesh in the character's own pose.
+    pub animation: Option<CrowdAnimationId>,
+}
+
+/// [`CharacterLods`], checked, with what drawing them needs.
+#[derive(Clone, Debug)]
+struct MeshLods {
+    lods: CharacterLods,
+    /// Each baked clip's sphere for the crowd mesh.
+    spheres: Vec<(Vec3, f32)>,
+}
+
+/// What a character is drawn from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Drawn {
+    /// Index into the meshes.
+    mesh: usize,
+    /// Skinned in the vertex shader from baked clips, not by the skinning pass.
+    baked: bool,
+}
+
+/// A clip set on the GPU.
+#[derive(Clone, Debug)]
+struct CrowdSet {
+    clips: Arc<CrowdClips>,
+    texture: Texture,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -375,6 +461,20 @@ struct CharacterEntry {
     teeth: Option<TeethProfile>,
     /// Its normal map (CHAR-16).
     normal_map: Option<CharacterNormalMap>,
+    /// What the last frame picked at [`Self::lod`]; `None` before its first.
+    last_lod: Option<CharacterLod>,
+    /// What it is drawn from; `None` until a frame picks a LOD, when its mesh has more than one
+    /// to pick from.
+    drawn: Option<Drawn>,
+    playback: Option<CrowdPlayback>,
+    /// Last frame's, for motion vectors; `None` for no motion.
+    last_playback: Option<CrowdPlayback>,
+    /// Something poses it ([`Characters::set_pose`]); else it is posed from its playback.
+    own_pose: bool,
+    /// Posed since the last prepared frame.
+    fresh: bool,
+    /// A baked body whose finer LOD waits for a pose ([`Characters::needs_pose`]).
+    wants_pose: bool,
 }
 
 /// A skin family whose live characters disagree on the mean free path
@@ -415,6 +515,177 @@ struct State {
     parts: BTreeMap<u32, Vec<InstanceId>>,
     /// Each part's coverage ([`Characters::set_part_coverage`]), by character and part index.
     coverage: BTreeMap<(u32, u32), PartCoverage>,
+    /// Morph weights as set, one a target of the character's own mesh, by character.
+    morph_weights: BTreeMap<u32, Vec<f32>>,
+    /// Clip sets, by [`CrowdAnimationId`].
+    crowds: Vec<CrowdSet>,
+    /// `r.char.animtex` off: crowd bodies are skinned in their own pose.
+    crowds_off: bool,
+    /// ECS entities drawn from baked clips that need no pose ([`Characters::entity_needs_pose`]).
+    unposed: BTreeSet<u64>,
+}
+
+impl State {
+    fn mesh_at(&self, id: CharacterMeshId) -> Result<&MeshEntry, CharacterError> {
+        self.meshes
+            .get(id.0 as usize)
+            .ok_or(CharacterError::UnknownMesh(id))
+    }
+
+    /// The mesh a character of mesh `own` draws at `lod`: its LOD's, else the next finer one.
+    fn lod_mesh(&self, own: usize, lod: CharacterLod) -> usize {
+        let Some(l) = &self.meshes[own].lods else {
+            return own;
+        };
+        let near = l.lods.near.as_ref();
+        let mesh = match lod {
+            CharacterLod::Hero => None,
+            CharacterLod::Near => near,
+            CharacterLod::Crowd | CharacterLod::Impostor => l.lods.crowd.as_ref().or(near),
+        };
+        mesh.map_or(own, |m| m.mesh.0 as usize)
+    }
+
+    /// The part of mesh `own` that submesh `part` of `drawn`, one of its LODs, stands for.
+    fn own_part(&self, own: usize, drawn: usize, part: usize) -> u32 {
+        if own == drawn {
+            return part as u32;
+        }
+        self.meshes[own]
+            .lods
+            .iter()
+            .flat_map(|l| [&l.lods.near, &l.lods.crowd])
+            .flatten()
+            .find(|m| m.mesh.0 as usize == drawn)
+            .and_then(|m| m.parts.get(part).copied())
+            .unwrap_or(part as u32)
+    }
+
+    /// The clip set of `entry`'s mesh, when its playback names clips the set has.
+    fn playable(&self, entry: &CharacterEntry) -> Option<(&CrowdSet, usize)> {
+        let lods = self.meshes[entry.mesh.0 as usize].lods.as_ref()?;
+        let at = lods.lods.animation?.0 as usize;
+        let set = self.crowds.get(at)?;
+        let playback = entry.playback?;
+        let clips = set.clips.clips().len();
+        playback
+            .clips()
+            .all(|c| usize::from(c) < clips)
+            .then_some((set, at))
+    }
+
+    /// Whether `id` can be drawn as a baked body: it plays clips its mesh's set has, and has
+    /// no body shape the crowd mesh could show (the vertex shader applies no morph targets, so
+    /// such a character stays in the skinning pass).
+    fn bakeable(&self, id: u32, entry: &CharacterEntry) -> bool {
+        self.playable(entry).is_some() && {
+            let own = entry.mesh.0 as usize;
+            let mesh = self.lod_mesh(own, CharacterLod::Crowd);
+            self.mapped_weights(id, own, mesh).iter().all(|w| *w == 0.0)
+        }
+    }
+
+    /// Character `id`'s weights for the targets of `mesh`, one of the LODs of its mesh `own`,
+    /// matched by name. Empty for a mesh without targets.
+    fn mapped_weights(&self, id: u32, own: usize, mesh: usize) -> Vec<f32> {
+        let (Some(weights), Some(to)) = (
+            self.morph_weights.get(&id),
+            self.meshes[mesh].morphs.as_ref(),
+        ) else {
+            return Vec::new();
+        };
+        if own == mesh {
+            return weights.clone();
+        }
+        let Some(from) = &self.meshes[own].morphs else {
+            return Vec::new();
+        };
+        to.targets
+            .iter()
+            .map(|t| {
+                let k = from.targets.iter().position(|f| f.name == t.name);
+                k.and_then(|k| weights.get(k)).copied().unwrap_or(0.0)
+            })
+            .collect()
+    }
+
+    /// Points the skinning pass at what `entry` is drawn from.
+    fn place(&self, id: u32, entry: &CharacterEntry, drawn: Drawn) -> Result<(), RenderError> {
+        if drawn.baked {
+            self.skinning.release(entry.instance);
+            return Ok(());
+        }
+        let mesh = &self.meshes[drawn.mesh];
+        self.skinning.set_source(entry.instance, mesh.source);
+        if let Some(morphs) = &mesh.morphs {
+            self.skinning.set_shared_morphs(entry.instance, morphs)?;
+            let weights = self.mapped_weights(id, entry.mesh.0 as usize, drawn.mesh);
+            self.skinning.set_morph_weights(entry.instance, &weights)?;
+            self.skinning.still_morphs(entry.instance);
+        }
+        Ok(())
+    }
+
+    /// Gives `entry` its joint matrices. A baked body's palette was not kept up, so its last
+    /// one is no motion.
+    fn pose(
+        &self,
+        scene: &mut GpuScene,
+        entry: &CharacterEntry,
+        joints: &[Mat4],
+    ) -> Result<(), CharacterError> {
+        self.skinning.set_pose(scene, entry.instance, joints)?;
+        if entry.drawn.is_none_or(|d| d.baked) {
+            scene.still_skin(entry.instance)?;
+        }
+        Ok(())
+    }
+
+    /// Poses the characters that have a playback and no pose of their own from their baked
+    /// clips, when they are skinned or about to be.
+    fn pose_from_playback(&mut self, scene: &mut GpuScene) {
+        let mut posed = Vec::new();
+        for (id, entry) in &self.characters {
+            let baked = entry.drawn.is_some_and(|d| d.baked) && !entry.wants_pose;
+            if entry.own_pose || baked {
+                continue;
+            }
+            let rows = match (self.playable(entry), entry.playback) {
+                (Some((set, _)), Some(playback)) => set.clips.palette(&playback),
+                _ => None,
+            };
+            let Some(rows) = rows else { continue };
+            let joints: Vec<Mat4> = rows.iter().map(mat4_from_rows).collect();
+            if self.pose(scene, entry, &joints).is_ok() {
+                posed.push(*id);
+            }
+        }
+        for id in posed {
+            if let Some(entry) = self.characters.get_mut(&id) {
+                entry.fresh = true;
+            }
+        }
+    }
+
+    /// World bounding sphere of what `entry` is drawn as, relative to the scene origin.
+    fn bounds(&self, scene: &GpuScene, entry: &CharacterEntry) -> Option<(Vec3, f32)> {
+        let baked = entry.drawn.is_some_and(|d| d.baked);
+        if let (true, Some(playback), Some(lods)) = (
+            baked,
+            entry.playback,
+            &self.meshes[entry.mesh.0 as usize].lods,
+        ) {
+            // A blend of two poses lies inside a sphere around both.
+            let sphere = playback
+                .clips()
+                .filter_map(|c| lods.spheres.get(usize::from(c)).copied())
+                .reduce(around);
+            if let Some(sphere) = sphere {
+                return world_sphere(scene, entry.instance, sphere);
+            }
+        }
+        self.skinning.bounds(scene, entry.instance)
+    }
 }
 
 /// The handle game code uses to make and pose characters. Changes go straight into the GPU
@@ -478,6 +749,8 @@ impl Characters {
                 &mesh.normals,
                 &mesh.indices,
             )),
+            base_vertex: range.base_vertex,
+            lods: None,
         });
         state.curvature_dirty = true;
         Ok(CharacterMeshId(state.meshes.len() as u32 - 1))
@@ -498,10 +771,26 @@ impl Characters {
             .ok_or(CharacterError::UnknownMesh(mesh))?;
         targets.check(entry.source.vertex_count)?;
         entry.morphs = (!targets.targets.is_empty()).then(|| Arc::new(targets));
-        let morphs = entry.morphs.clone().unwrap_or_default();
-        let state = &*state;
-        for c in state.characters.values().filter(|c| c.mesh == mesh) {
-            state.skinning.set_morphs(c.instance, &morphs)?;
+        let morphs = entry.morphs.clone();
+        let state = &mut *state;
+        for (id, _) in state.characters.iter().filter(|(_, c)| c.mesh == mesh) {
+            match &morphs {
+                Some(m) => state.morph_weights.insert(*id, vec![0.0; m.targets.len()]),
+                None => state.morph_weights.remove(id),
+            };
+        }
+        let at = mesh.0 as usize;
+        let shared = morphs.unwrap_or_default();
+        let drawing = |c: &CharacterEntry| match c.drawn {
+            Some(d) => d.mesh == at && !d.baked,
+            None => c.mesh == mesh,
+        };
+        for (id, c) in state.characters.iter().filter(|(_, c)| drawing(c)) {
+            state.skinning.set_shared_morphs(c.instance, &shared)?;
+            if c.mesh != mesh && !shared.targets.is_empty() {
+                let weights = state.mapped_weights(*id, c.mesh.0 as usize, at);
+                state.skinning.set_morph_weights(c.instance, &weights)?;
+            }
         }
         Ok(())
     }
@@ -514,20 +803,229 @@ impl Characters {
         id: CharacterId,
         weights: &[f32],
     ) -> Result<(), CharacterError> {
-        let state = self.lock();
-        let entry = state
+        let mut state = self.lock();
+        let entry = *state
             .characters
             .get(&id.0)
             .ok_or(CharacterError::UnknownCharacter(id))?;
-        state.skinning.set_morph_weights(entry.instance, weights)?;
+        let Some(own) = state.morph_weights.get_mut(&id.0) else {
+            return Err(
+                RenderError::BadMesh("the character's mesh has no morph targets".into()).into(),
+            );
+        };
+        if weights.len() > own.len() || weights.iter().any(|w| !w.is_finite()) {
+            return Err(RenderError::BadMesh(format!(
+                "{} morph weights for {} targets, or one not finite",
+                weights.len(),
+                own.len()
+            ))
+            .into());
+        }
+        own.fill(0.0);
+        own[..weights.len()].copy_from_slice(weights);
+        // The mesh it is drawn from has targets of its own, by the same names. One not placed
+        // yet, or baked, takes them when a frame places it.
+        if let Some(drawn) = entry.drawn.filter(|d| !d.baked)
+            && state.meshes[drawn.mesh].morphs.is_some()
+        {
+            let mapped = state.mapped_weights(id.0, entry.mesh.0 as usize, drawn.mesh);
+            state.skinning.set_morph_weights(entry.instance, &mapped)?;
+        }
         Ok(())
     }
 
     /// A character's morph weights; `None` when its mesh has no morph targets.
     pub fn morph_weights(&self, id: CharacterId) -> Option<Vec<f32>> {
+        self.lock().morph_weights.get(&id.0).cloned()
+    }
+
+    /// Gives `mesh`'s characters, now and later, what they draw at the LODs below hero
+    /// ([`CharacterLodChain`] picks the LOD): a near and a crowd mesh on the same skeleton, and
+    /// the baked clips crowd bodies play. The character keeps its instance, materials, tint,
+    /// fade, pose and profiles through every LOD, and the change is no motion. Morph weights
+    /// reach the targets of a LOD's mesh that have the same names. `CharacterLods::default()`
+    /// goes back to one mesh.
+    ///
+    /// Call it before the horde spawns: a character of a mesh with LODs takes room in the
+    /// skinned vertex buffer only for the mesh it is drawn from.
+    ///
+    /// Refuses an unknown mesh or clip set, `mesh` as its own LOD, a parts list that does not
+    /// fit the LOD's submeshes or names a part `mesh` lacks, and clips of fewer joints than one
+    /// of the meshes names.
+    pub fn set_mesh_lods(
+        &self,
+        mesh: CharacterMeshId,
+        lods: CharacterLods,
+    ) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        let own_parts = state.mesh_at(mesh)?.parts.len();
+        let bad = |why: String| Err(CharacterError::InvalidLods(why));
+        for lod in [&lods.near, &lods.crowd].into_iter().flatten() {
+            let parts = state.mesh_at(lod.mesh)?.parts.len();
+            if lod.mesh == mesh {
+                return bad("a mesh is not its own LOD; leave it out".into());
+            }
+            let fits = if lod.parts.is_empty() {
+                parts <= own_parts
+            } else {
+                lod.parts.len() == parts && lod.parts.iter().all(|p| (*p as usize) < own_parts)
+            };
+            if !fits {
+                return bad(format!(
+                    "mesh {} has {parts} submeshes and a list of {} parts for a character of \
+                     {own_parts}",
+                    lod.mesh.0,
+                    lod.parts.len()
+                ));
+            }
+        }
+        // One mesh drawn at two LODs has one parts list.
+        if let (Some(near), Some(crowd)) = (&lods.near, &lods.crowd)
+            && near.mesh == crowd.mesh
+            && near.parts != crowd.parts
+        {
+            return bad("one mesh is given two parts lists".into());
+        }
+        let mut spheres = Vec::new();
+        if let Some(id) = lods.animation {
+            let set = state
+                .crowds
+                .get(id.0 as usize)
+                .ok_or(CharacterError::UnknownCrowdAnimation(id))?;
+            let meshes = [&lods.near, &lods.crowd].into_iter().flatten();
+            for m in meshes.map(|m| m.mesh).chain([mesh]) {
+                let joints = state.mesh_at(m)?.source.joints;
+                if joints > set.clips.joints() {
+                    return bad(format!(
+                        "mesh {} names {joints} joints and the clips have {}",
+                        m.0,
+                        set.clips.joints()
+                    ));
+                }
+            }
+            let crowd = lods.crowd.as_ref().or(lods.near.as_ref());
+            let source = state.mesh_at(crowd.map_or(mesh, |m| m.mesh))?.source;
+            spheres = set
+                .clips
+                .spheres(source.sphere, source.joints, source.unweighted);
+        }
+        let any = lods != CharacterLods::default();
+        let state = &mut *state;
+        state.meshes[mesh.0 as usize].lods = any.then(|| Arc::new(MeshLods { lods, spheres }));
+        // The next frame places them again.
+        for c in state.characters.values_mut().filter(|c| c.mesh == mesh) {
+            c.drawn = None;
+            state.skinning.release(c.instance);
+        }
+        Ok(())
+    }
+
+    /// What `mesh`'s characters draw at the coarser LODs, from [`Self::set_mesh_lods`].
+    pub fn mesh_lods(&self, mesh: CharacterMeshId) -> Option<CharacterLods> {
         let state = self.lock();
-        let entry = state.characters.get(&id.0)?;
-        state.skinning.morph_weights(entry.instance)
+        let lods = state.meshes.get(mesh.0 as usize)?.lods.as_ref()?;
+        Some(lods.lods.clone())
+    }
+
+    /// The clip set of `mesh`'s crowd bodies ([`CharacterLods::animation`]).
+    pub fn mesh_crowd_animation(&self, mesh: CharacterMeshId) -> Option<CrowdAnimationId> {
+        let state = self.lock();
+        state
+            .meshes
+            .get(mesh.0 as usize)?
+            .lods
+            .as_ref()?
+            .lods
+            .animation
+    }
+
+    /// Uploads baked clips for [`CharacterLods::animation`]. Every mesh of the skeleton can
+    /// share one set. It stays until the feature is destroyed.
+    pub fn add_crowd_animation(
+        &self,
+        device: &Device,
+        clips: CrowdClips,
+    ) -> Result<CrowdAnimationId, CharacterError> {
+        if clips.clips().is_empty() {
+            return Err(CharacterError::InvalidCrowd("no clips".into()));
+        }
+        let rows = clips.bytes().div_ceil(u64::from(CROWD_TEXTURE_WIDTH) * 16);
+        let most = device.caps().max_texture_dimension_2d;
+        if rows > u64::from(most) {
+            return Err(CharacterError::InvalidCrowd(format!(
+                "{} frames of {} joints take {rows} texture rows, more than the device's {most}",
+                clips.frames(),
+                clips.joints()
+            )));
+        }
+        let (texels, height) = clips.texels();
+        let texture = device.create_texture_with_levels(
+            &TextureDesc::d2(
+                "char.crowd_clips",
+                CROWD_TEXTURE_WIDTH,
+                height,
+                Format::Rgba32Float,
+                TextureUsage::SAMPLED,
+            ),
+            &[&texels],
+        )?;
+        let mut state = self.lock();
+        state.crowds.push(CrowdSet {
+            clips: Arc::new(clips),
+            texture,
+        });
+        Ok(CrowdAnimationId(state.crowds.len() as u32 - 1))
+    }
+
+    /// The clips of a set, for their names and indices.
+    pub fn crowd_animation(&self, id: CrowdAnimationId) -> Option<Arc<CrowdClips>> {
+        let state = self.lock();
+        state.crowds.get(id.0 as usize).map(|s| s.clips.clone())
+    }
+
+    /// Sets what a character plays from its mesh's baked clips when it is a crowd body. Set it
+    /// every frame, as a pose is. Give a character that nothing else poses only this, and it is
+    /// posed from the baked clips at its finer LODs too. `None`, or a clip the set lacks, keeps
+    /// it out of the baked crowd.
+    pub fn set_crowd_playback(
+        &self,
+        id: CharacterId,
+        playback: Option<CrowdPlayback>,
+    ) -> Result<(), CharacterError> {
+        self.lock()
+            .characters
+            .get_mut(&id.0)
+            .ok_or(CharacterError::UnknownCharacter(id))?
+            .playback = playback;
+        Ok(())
+    }
+
+    pub fn crowd_playback(&self, id: CharacterId) -> Option<CrowdPlayback> {
+        self.lock().characters.get(&id.0).and_then(|e| e.playback)
+    }
+
+    /// The mesh the last prepared frame drew the character from, and whether as a crowd body
+    /// skinned from baked clips. `None` before its first frame when its mesh has LODs.
+    pub fn drawn_from(&self, id: CharacterId) -> Option<(CharacterMeshId, bool)> {
+        let drawn = self.lock().characters.get(&id.0)?.drawn?;
+        Some((CharacterMeshId(drawn.mesh as u32), drawn.baked))
+    }
+
+    /// Whether [`Self::set_pose`] does anything for the character's next frame: false for a
+    /// crowd body skinned from baked clips, whose pose a game can leave out to save making and
+    /// uploading it. It turns true the frame before the body becomes a skinned character again,
+    /// which waits for that pose.
+    pub fn needs_pose(&self, id: CharacterId) -> bool {
+        self.lock()
+            .characters
+            .get(&id.0)
+            .is_some_and(|e| !e.drawn.is_some_and(|d| d.baked) || e.wants_pose)
+    }
+
+    /// [`Self::needs_pose`] for an entity with a [`SkinnedCharacter`]: false when it is drawn as
+    /// a crowd body, so its [`CharacterPose`] is not read this frame. True for any other entity.
+    pub fn entity_needs_pose(&self, entity: Entity) -> bool {
+        !self.lock().unposed.contains(&entity.to_bits())
     }
 
     /// Skins every character of `mesh`, now and later, with `method`: dual quaternions for a
@@ -589,14 +1087,37 @@ impl Characters {
             material: desc.material,
             flags,
         })?;
-        scene.set_skin(instance, &vec![Mat4::IDENTITY; mesh.source.joints as usize])?;
-        state.skinning.add(instance, mesh.source);
+        // Joints for whichever of its LODs names the most.
+        let joints = mesh
+            .lods
+            .iter()
+            .flat_map(|l| [&l.lods.near, &l.lods.crowd])
+            .flatten()
+            .map(|m| state.meshes[m.mesh.0 as usize].source.joints)
+            .fold(mesh.source.joints, u32::max);
+        scene.set_skin(instance, &vec![Mat4::IDENTITY; joints as usize])?;
+        // One with LODs takes its room when the next frame has picked one, so a horde that
+        // spawns far away never holds room for its hero mesh.
+        let drawn = if mesh.lods.is_some() {
+            state.skinning.add_released(instance, mesh.source);
+            None
+        } else {
+            state.skinning.add(instance, mesh.source);
+            Some(Drawn {
+                mesh: desc.mesh.0 as usize,
+                baked: false,
+            })
+        };
         state.skinning.set_instance_method(instance, mesh.method);
-        if let Some(morphs) = &mesh.morphs {
-            state.skinning.set_morphs(instance, morphs)?;
+        if let (Some(morphs), Some(_)) = (&mesh.morphs, drawn) {
+            state.skinning.set_shared_morphs(instance, morphs)?;
         }
         let id = state.next_id;
         state.next_id += 1;
+        if let Some(morphs) = &mesh.morphs {
+            let zeros = vec![0.0; morphs.targets.len()];
+            state.morph_weights.insert(id, zeros);
+        }
         state.characters.insert(
             id,
             CharacterEntry {
@@ -611,6 +1132,13 @@ impl Characters {
                 eye: None,
                 teeth: None,
                 normal_map: None,
+                last_lod: None,
+                drawn,
+                playback: None,
+                last_playback: None,
+                own_pose: false,
+                fresh: false,
+                wants_pose: false,
             },
         );
         Ok(CharacterId(id))
@@ -626,6 +1154,7 @@ impl Characters {
         for part in state.parts.remove(&id.0).unwrap_or_default() {
             scene.despawn(part);
         }
+        state.morph_weights.remove(&id.0);
         drop_coverage(&mut state, id.0);
     }
 
@@ -765,13 +1294,29 @@ impl Characters {
         id: CharacterId,
         joints: &[Mat4],
     ) -> Result<(), CharacterError> {
-        let state = self.lock();
+        let mut state = self.lock();
         let entry = state
             .characters
-            .get(&id.0)
+            .get_mut(&id.0)
             .ok_or(CharacterError::UnknownCharacter(id))?;
-        state.skinning.set_pose(scene, entry.instance, joints)?;
-        Ok(())
+        entry.own_pose = true;
+        entry.fresh = true;
+        let entry = *entry;
+        state.pose(scene, &entry, joints)
+    }
+
+    /// The character's pose as last set is this frame's too.
+    fn keep_pose(&self, id: CharacterId) {
+        if let Some(entry) = self.lock().characters.get_mut(&id.0) {
+            entry.fresh = true;
+        }
+    }
+
+    /// Nothing poses the character any more, so a playback may.
+    fn drop_own_pose(&self, id: CharacterId) {
+        if let Some(entry) = self.lock().characters.get_mut(&id.0) {
+            entry.own_pose = false;
+        }
     }
 
     /// [`Self::set_pose`] from affine rows: three rows of four per joint, row-major, as a
@@ -814,11 +1359,15 @@ impl Characters {
         rotation: Quat,
         scale: Vec3,
     ) -> Result<(), CharacterError> {
-        let instance = self
-            .instance(id)
+        let mut state = self.lock();
+        let entry = state
+            .characters
+            .get_mut(&id.0)
             .ok_or(CharacterError::UnknownCharacter(id))?;
+        // A baked body's joints have no motion either.
+        entry.last_playback = None;
         // Every part shares the instance's transforms and palette (CHAR-22).
-        scene.teleport(instance, position, rotation, scale)?;
+        scene.teleport(entry.instance, position, rotation, scale)?;
         Ok(())
     }
 
@@ -1017,7 +1566,8 @@ impl Characters {
         self.lock().characters.get(&id.0).map(|e| e.lod)
     }
 
-    /// The LOD distances and hero cap, from `r.char.lod_distances_m` and `r.char.hero_cap`.
+    /// The LOD distances and caps, from `r.char.lod_distances_m`, `r.char.hero_cap` and
+    /// `r.char.near_cap`.
     pub fn lod_chain(&self) -> CharacterLodChain {
         self.lock().chain
     }
@@ -1055,11 +1605,11 @@ impl Characters {
     pub fn bounds(&self, scene: &GpuScene, id: CharacterId) -> Option<(Vec3, f32)> {
         let state = self.lock();
         let entry = state.characters.get(&id.0)?;
-        state.skinning.bounds(scene, entry.instance)
+        state.bounds(scene, entry)
     }
 
     /// Reads a character's skinned vertices back from the last frame. Blocks until the GPU is
-    /// done, so it is for tests and tools.
+    /// done, so it is for tests and tools. A crowd body skinned from baked clips has none.
     pub fn read_skinned(
         &self,
         device: &Device,
@@ -1095,13 +1645,7 @@ fn drop_coverage(state: &mut State, id: u32) {
 
 /// Marks which characters some view sees and picks every character's LOD. `maps` are lighting's
 /// shadow maps of the last frame (CHAR-21): a casting character in one is seen too.
-fn classify(
-    state: &mut State,
-    skinning: &Skinning,
-    scene: &GpuScene,
-    views: &[View],
-    maps: &[Planes],
-) -> u32 {
+fn classify(state: &mut State, scene: &GpuScene, views: &[View], maps: &[Planes]) -> u32 {
     let origin = scene.origin();
     let frustums: Vec<(bool, [[f32; 4]; 6])> = views
         .iter()
@@ -1118,8 +1662,12 @@ fn classify(
         .or_else(|| views.iter().find(|v| v.kind != ViewKind::Shadow));
     let mut unseen = 0;
     let mut seen = Vec::new();
-    for entry in state.characters.values_mut() {
-        let bounds = skinning.bounds(scene, entry.instance);
+    let bounds: Vec<Option<(Vec3, f32)>> = state
+        .characters
+        .values()
+        .map(|e| state.bounds(scene, e))
+        .collect();
+    for (entry, bounds) in state.characters.values_mut().zip(bounds) {
         entry.seen = views.is_empty()
             || bounds.is_none_or(|sphere| {
                 frustums.iter().any(|(shadow, planes)| {
@@ -1127,7 +1675,6 @@ fn classify(
                 }) || (entry.cast_shadow
                     && maps.iter().any(|planes| sphere_in_frustum(planes, sphere)))
             });
-        skinning.set_skipped(entry.instance, !entry.seen);
         let distance = match (main, bounds) {
             (Some(view), Some((center, _))) => {
                 screen_distance(view, (center - view.position.relative_to(origin)).length())
@@ -1135,17 +1682,120 @@ fn classify(
             _ => 0.0,
         };
         if entry.seen {
-            seen.push((entry.tier, distance));
+            seen.push((entry.tier, distance, entry.last_lod));
         } else {
             unseen += 1;
-            entry.lod = state.chain.classify(entry.tier, distance);
+            entry.lod = state
+                .chain
+                .classify_from(entry.tier, distance, entry.last_lod);
         }
     }
-    let lods = state.chain.assign(&seen);
+    let lods = state.chain.assign_from(&seen);
     for (entry, lod) in state.characters.values_mut().filter(|e| e.seen).zip(lods) {
         entry.lod = lod;
     }
+    for entry in state.characters.values_mut() {
+        entry.last_lod = Some(entry.lod);
+    }
     unseen
+}
+
+/// Points every character at what its LOD draws ([`Characters::set_mesh_lods`]).
+///
+/// - A baked body coming to a finer LOD has no current pose, since it was not asked for one, so
+///   it stays a baked body for the frame that asks ([`Characters::needs_pose`]). It does not
+///   wait past that frame, or at all when it was posed anyway.
+/// - One no view sees only ever moves to the baked crowd, which gives up its room; the rest
+///   waits until it is seen.
+fn place_all(state: &mut State) -> Result<(), RenderError> {
+    let mut changes = Vec::new();
+    for (id, entry) in &state.characters {
+        let own = entry.mesh.0 as usize;
+        if state.meshes[own].lods.is_none() && entry.drawn.is_some() {
+            continue;
+        }
+        let far = entry.lod >= CharacterLod::Crowd;
+        let bakeable = (far || entry.drawn.is_some_and(|d| d.baked)) && state.bakeable(*id, entry);
+        let want = Drawn {
+            mesh: state.lod_mesh(own, entry.lod),
+            baked: far && bakeable && !state.crowds_off,
+        };
+        let mut next = (entry.drawn, false);
+        if want.baked {
+            next.0 = Some(want);
+        } else if entry.seen {
+            let waits = entry.drawn.is_some_and(|d| d.baked)
+                && bakeable
+                && !entry.fresh
+                && !entry.wants_pose;
+            next = if waits {
+                (entry.drawn, true)
+            } else {
+                (Some(want), false)
+            };
+        }
+        changes.push((*id, next));
+    }
+    for (id, (drawn, wants_pose)) in changes {
+        let Some(entry) = state.characters.get_mut(&id) else {
+            continue;
+        };
+        let moved = entry.drawn != drawn;
+        entry.drawn = drawn;
+        entry.wants_pose = wants_pose;
+        let entry = *entry;
+        if let (true, Some(drawn)) = (moved, drawn) {
+            state.place(id, &entry, drawn)?;
+        }
+    }
+    for entry in state.characters.values_mut() {
+        entry.fresh = false;
+    }
+    Ok(())
+}
+
+/// Every view's crowd draws, back to back: for each batch with a body the view sees, the indices
+/// of its draws, and the span of the list they take in `runs`. Shadow views take what casts.
+/// Translucent parts draw one at a time from the translucency queue instead.
+fn crowd_lists(
+    draws: &[Draw],
+    batches: usize,
+    views: &[View],
+    origin: WorldPos,
+    runs: &mut BTreeMap<ViewId, Vec<CrowdRun>>,
+) -> Vec<u32> {
+    let mut members: Vec<Vec<u32>> = vec![Vec::new(); batches];
+    for (k, d) in draws.iter().enumerate() {
+        if let (Some((batch, _)), true) = (d.crowd, d.domain != PartDomain::Translucent) {
+            members[batch as usize].push(k as u32);
+        }
+    }
+    let mut list = Vec::new();
+    for view in views {
+        let shadow = view.kind == ViewKind::Shadow;
+        // A little outside the frustum too: the view's jitter is not set yet.
+        let planes = view.view_proj(origin).frustum_planes();
+        let mut of_view = Vec::new();
+        for batch in &members {
+            let first = list.len() as u32;
+            list.extend(batch.iter().copied().filter(|k| {
+                let d = &draws[*k as usize];
+                (!shadow || d.cast_shadow)
+                    && d.sphere
+                        .is_none_or(|(c, r)| sphere_in_frustum(&planes, (c, r * 1.05 + 0.05)))
+            }));
+            let count = list.len() as u32 - first;
+            if let (true, Some(k)) = (count > 0, batch.first()) {
+                of_view.push(CrowdRun {
+                    draw: draws[*k as usize],
+                    first,
+                    count,
+                });
+            }
+        }
+        runs.insert(view.id, of_view);
+    }
+    list
 }
 
 /// True unless the sphere is wholly outside one of the planes. A sphere that is not finite,
@@ -1159,16 +1809,6 @@ fn sphere_in_frustum(planes: &[[f32; 4]; 6], (center, radius): (Vec3, f32)) -> b
     planes
         .iter()
         .all(|p| p[0] * center.x + p[1] * center.y + p[2] * center.z + p[3] >= -radius)
-}
-
-fn mat4_from_rows(rows: &[f32; 12]) -> Mat4 {
-    let mut cols = Mat4::IDENTITY.to_cols_array();
-    for r in 0..3 {
-        for (c, col) in cols.iter_mut().enumerate() {
-            col[r] = rows[r * 4 + c];
-        }
-    }
-    Mat4::from_cols_array(cols)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1189,6 +1829,30 @@ struct Draw {
     two_sided: bool,
     /// The scene instance whose material it draws with: the queue's tie-break.
     instance: InstanceId,
+    /// Its character's sphere, as drawn; `None` when there is none, and then no view culls it.
+    sphere: Option<(Vec3, f32)>,
+    /// A crowd body's batch and its clips' texture; `None` for a skinned character.
+    crowd: Option<(u32, Texture)>,
+}
+
+/// What every member of a crowd batch shares, so one instanced draw covers them: the mesh, its
+/// part, how the part draws and what it binds.
+type BatchKey = (
+    usize,
+    usize,
+    PartDomain,
+    Option<Texture>,
+    Option<Texture>,
+    Texture,
+);
+
+/// The crowd bodies of a view that one draw covers: the batch's draw to take the ranges and maps
+/// from, and the span of the list its instances are.
+#[derive(Clone, Copy, Debug)]
+struct CrowdRun {
+    draw: Draw,
+    first: u32,
+    count: u32,
 }
 
 impl Draw {
@@ -1201,7 +1865,23 @@ impl Draw {
     }
 }
 
+/// What crowd bodies draw with ([`crate::crowd`]): the skinned characters' pipelines with
+/// vertex stages that skin from baked clips.
+struct CrowdGpu {
+    gbuffer: PipelineHandle,
+    depth: PipelineHandle,
+    depth_cut: PipelineHandle,
+    translucent: [PipelineHandle; 2],
+    /// Group 2: the visible list, the curvatures and the view's list of draws.
+    visible_layout: BindGroupLayout,
+    /// Group 3: [`Gpu::normal_layout`]'s three, and the clips' texture for the vertices.
+    maps_layout: BindGroupLayout,
+    /// Every view's lists of draws, one after the other.
+    list: Option<(Buffer, u32)>,
+}
+
 struct Gpu {
+    crowd: CrowdGpu,
     gbuffer: PipelineHandle,
     depth: PipelineHandle,
     /// Alpha-cut parts' shadow depth (CHAR-20).
@@ -1235,6 +1915,8 @@ pub struct CharacterFeature {
     gpu: Option<Gpu>,
     timings: PassTimings,
     draws: Vec<Draw>,
+    /// Each view's crowd draws, translucent parts left out.
+    crowd_runs: BTreeMap<ViewId, Vec<CrowdRun>>,
     total_vertices: u32,
     timed_frame: Option<u64>,
     /// Characters spawned for ECS entities, by entity bits.
@@ -1251,8 +1933,7 @@ pub struct CharacterFeature {
 pub enum CharacterDebugView {
     #[default]
     Off,
-    /// By LOD: green hero, yellow near, orange crowd, red impostor. Every LOD draws the
-    /// character's own mesh for now.
+    /// By LOD: green hero, yellow near, orange crowd, red impostor (drawn as crowd for now).
     Lod,
     /// By skin profile: one colour per family, decoded from the model word the character
     /// wrote; grey for characters without skin.
@@ -1289,6 +1970,8 @@ const KEYS: &[&str] = &[
     "r.char.debug_view",
     "r.char.lod_distances_m",
     "r.char.hero_cap",
+    "r.char.near_cap",
+    "r.char.animtex",
     "geo.skinning_method",
 ];
 
@@ -1300,6 +1983,10 @@ struct ExtractedCharacter {
     position: WorldPos,
     rotation: Quat,
     rows: Option<Vec<[f32; 12]>>,
+    /// A baked crowd body: its pose was not read, and `rows` is not what it says.
+    unposed: bool,
+    playback: Option<CrowdPlayback>,
+    tier: CharacterTier,
     morph_weights: Option<Vec<f32>>,
     skin: Option<SkinProfile>,
     /// `euc_physics::drawn_snaps`: a change since the last extract draws the new pose with
@@ -1344,24 +2031,44 @@ impl CharacterFeature {
     /// its character's posed sphere.
     fn publish_map_frame(&self, ctx: &PrepareContext<'_>, visible: Buffer) {
         let skinning = self.shared.skinning();
-        let (Some(gpu), Some(vertices)) = (&self.gpu, skinning.buffer()) else {
+        let Some(gpu) = &self.gpu else {
             return;
         };
         let Some((curvature, _)) = gpu.curvature else {
             return;
         };
-        let draws: Vec<MapDraw> = self
-            .draws
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| d.cast_shadow && d.domain != PartDomain::Translucent)
-            .filter(|(_, d)| skinning.skinned(d.owner))
+        let casting = || {
+            let draws = self.draws.iter().enumerate();
+            draws.filter(|(_, d)| d.cast_shadow && d.domain != PartDomain::Translucent)
+        };
+        let mut crowd: BTreeMap<u32, CrowdMapBatch> = BTreeMap::new();
+        for (k, d) in casting() {
+            let Some((batch, clips)) = d.crowd else {
+                continue;
+            };
+            let batch = crowd.entry(batch).or_insert_with(|| CrowdMapBatch {
+                first_index: d.first_index,
+                index_count: d.index_count,
+                base_vertex: d.base_vertex,
+                clips,
+                cut: d.domain == PartDomain::AlphaCut,
+                coverage: d.coverage.unwrap_or(gpu.white),
+                casters: Vec::new(),
+            });
+            batch.casters.push(CrowdCaster {
+                index: k as u32,
+                sphere: d.sphere,
+                owner: d.owner.to_bits(),
+            });
+        }
+        let draws: Vec<MapDraw> = casting()
+            .filter(|(_, d)| d.crowd.is_none() && skinning.skinned(d.owner))
             .map(|(k, d)| MapDraw {
                 index: k as u32,
                 first_index: d.first_index,
                 index_count: d.index_count,
                 base_vertex: d.base_vertex,
-                sphere: skinning.bounds(ctx.scene, d.owner),
+                sphere: d.sphere,
                 cut: (d.domain == PartDomain::AlphaCut).then(|| d.coverage.unwrap_or(gpu.white)),
                 owner: d.owner.to_bits(),
             })
@@ -1371,8 +2078,12 @@ impl CharacterFeature {
             draws,
             visible,
             curvature,
-            vertices,
+            vertices: skinning.buffer(),
             indices: ctx.scene.meshes().indices(),
+            crowd: CrowdMapFrame {
+                batches: crowd.into_values().collect(),
+                vertices: ctx.scene.meshes().skinned_vertices(),
+            },
         });
     }
 
@@ -1410,15 +2121,24 @@ impl CharacterFeature {
                     if was.material != c.material {
                         let _ = scene.set_material(instance, c.material);
                     }
-                    if entry.last.rows != x.rows {
+                    let _ = characters.set_crowd_playback(id, x.playback);
+                    if entry.last.tier != x.tier {
+                        let _ = characters.set_tier(id, x.tier);
+                    }
+                    if !x.unposed && entry.last.rows != x.rows {
                         let _ = match &x.rows {
                             Some(rows) => characters.set_pose_rows(scene, id, rows),
                             // Back to the bind pose.
                             None => {
                                 let joints = entry.last.rows.as_ref().map_or(0, Vec::len);
-                                characters.set_pose(scene, id, &vec![Mat4::IDENTITY; joints])
+                                let bind = vec![Mat4::IDENTITY; joints];
+                                let posed = characters.set_pose(scene, id, &bind);
+                                characters.drop_own_pose(id);
+                                posed
                             }
                         };
+                    } else if !x.unposed && x.rows.is_some() {
+                        characters.keep_pose(id);
                     }
                     // After the pose: a snap (a teleport, a respawn) is no motion for the
                     // character or its joints on the frame that draws it (REND-28).
@@ -1440,7 +2160,12 @@ impl CharacterFeature {
                     if entry.last.skin != x.skin {
                         let _ = characters.set_skin(id, x.skin);
                     }
+                    // A pose that was not read leaves the last one that was.
+                    let rows = entry.last.rows.take();
                     entry.last = x.clone();
+                    if x.unposed {
+                        entry.last.rows = rows;
+                    }
                     continue;
                 }
                 characters.despawn(scene, entry.id);
@@ -1465,6 +2190,8 @@ impl CharacterFeature {
             }
             let _ = characters.set_fade(id, c.fade);
             let _ = characters.set_skin(id, x.skin);
+            let _ = characters.set_crowd_playback(id, x.playback);
+            let _ = characters.set_tier(id, x.tier);
             self.ecs.insert(
                 x.entity,
                 EcsCharacter {
@@ -1525,6 +2252,10 @@ struct TranslucentParts {
     /// `(index in the visible list, draw)`, by queue payload.
     draws: Vec<ListedDraw>,
     pipelines: [PipelineHandle; 2],
+    crowd_pipelines: [PipelineHandle; 2],
+    crowd_maps_layout: BindGroupLayout,
+    /// The mesh pool's vertices, which crowd bodies skin.
+    pool: Buffer,
     layout: BindGroupLayout,
     view_layout: BindGroupLayout,
     scene_group: euc_rhi::BindGroup,
@@ -1533,7 +2264,8 @@ struct TranslucentParts {
     flat_normal: Texture,
     white: Texture,
     visible: Buffer,
-    output: Buffer,
+    /// The skinned vertices, when the frame skinned any.
+    output: Option<Buffer>,
     indices: Buffer,
 }
 
@@ -1555,10 +2287,17 @@ impl TranslucentParts {
                 continue;
             };
             let (map, coverage) = draw.maps(self.flat_normal, self.white);
+            let Some(vertices) = draw.crowd.map_or(self.output, |_| Some(self.pool)) else {
+                continue;
+            };
+            let pipelines = match draw.crowd {
+                Some(_) => &self.crowd_pipelines,
+                None => &self.pipelines,
+            };
             let passes: &[PipelineHandle] = if draw.two_sided {
-                &self.pipelines
+                pipelines
             } else {
-                &self.pipelines[1..]
+                &pipelines[1..]
             };
             for &pipeline in passes {
                 ctx.encoder.set_pipeline(pipeline);
@@ -1580,17 +2319,21 @@ impl TranslucentParts {
                     .chain(light.iter().cloned())
                     .chain(fog.iter().cloned()),
                 );
-                ctx.bind_sequential(
-                    3,
-                    "char.normal_map",
-                    self.normal_layout,
-                    [
-                        BindingResource::Texture(map),
-                        BindingResource::Sampler(self.normal_sampler),
-                        BindingResource::Texture(coverage),
-                    ],
-                );
-                ctx.encoder.set_vertex_buffer(0, self.output, 0);
+                let maps = [
+                    BindingResource::Texture(map),
+                    BindingResource::Sampler(self.normal_sampler),
+                    BindingResource::Texture(coverage),
+                ];
+                match draw.crowd {
+                    Some((_, clips)) => ctx.bind_sequential(
+                        3,
+                        "char.crowd_maps",
+                        self.crowd_maps_layout,
+                        maps.into_iter().chain([BindingResource::Texture(clips)]),
+                    ),
+                    None => ctx.bind_sequential(3, "char.normal_map", self.normal_layout, maps),
+                }
+                ctx.encoder.set_vertex_buffer(0, vertices, 0);
                 ctx.encoder
                     .set_index_buffer(self.indices, 0, IndexFormat::U32);
                 ctx.encoder.draw_indexed(
@@ -1602,6 +2345,109 @@ impl TranslucentParts {
                 );
             }
         }
+    }
+}
+
+/// A view's crowd draws in its G-buffer or shadow pass.
+struct CrowdPass {
+    /// For opaque parts, then alpha-cut ones.
+    pipelines: [PipelineHandle; 2],
+    visible_layout: BindGroupLayout,
+    maps_layout: BindGroupLayout,
+    list: Option<Buffer>,
+    view_layout: BindGroupLayout,
+    scene_group: euc_rhi::BindGroup,
+    normal_sampler: Sampler,
+    flat_normal: Texture,
+    white: Texture,
+    visible: Buffer,
+    curvature: Buffer,
+    pool: Buffer,
+    indices: Buffer,
+    runs: Vec<CrowdRun>,
+}
+
+impl CrowdPass {
+    /// Records one instanced draw a run, inside the view's pass.
+    fn record(&self, ctx: &mut PassContext<'_>, view: Buffer) {
+        let Some(list) = self.list else { return };
+        let mut current: Option<PipelineHandle> = None;
+        let mut bound: Option<(Texture, Texture, Texture)> = None;
+        for run in &self.runs {
+            let Some((_, clips)) = run.draw.crowd else {
+                continue;
+            };
+            let wanted = self.pipelines[usize::from(run.draw.domain == PartDomain::AlphaCut)];
+            if current != Some(wanted) {
+                ctx.encoder.set_pipeline(wanted);
+                if current.is_none() {
+                    ctx.bind_sequential(
+                        0,
+                        "renderer.view",
+                        self.view_layout,
+                        [BindingResource::buffer(view)],
+                    );
+                    ctx.encoder.set_bind_group(1, self.scene_group);
+                    ctx.bind_sequential(
+                        2,
+                        "char.crowd_visible",
+                        self.visible_layout,
+                        [
+                            BindingResource::buffer(self.visible),
+                            BindingResource::buffer(self.curvature),
+                            BindingResource::buffer(list),
+                        ],
+                    );
+                    ctx.encoder.set_vertex_buffer(0, self.pool, 0);
+                    ctx.encoder
+                        .set_index_buffer(self.indices, 0, IndexFormat::U32);
+                }
+                current = Some(wanted);
+            }
+            let (map, coverage) = run.draw.maps(self.flat_normal, self.white);
+            if bound != Some((map, coverage, clips)) {
+                ctx.bind_sequential(
+                    3,
+                    "char.crowd_maps",
+                    self.maps_layout,
+                    [
+                        BindingResource::Texture(map),
+                        BindingResource::Sampler(self.normal_sampler),
+                        BindingResource::Texture(coverage),
+                        BindingResource::Texture(clips),
+                    ],
+                );
+                bound = Some((map, coverage, clips));
+            }
+            ctx.encoder.draw_indexed(
+                run.draw.index_count,
+                run.count,
+                run.draw.first_index,
+                run.draw.base_vertex,
+                run.first,
+            );
+        }
+    }
+}
+
+/// The mesh pool's skinned vertices, which crowd bodies draw as they are.
+fn pool_layout() -> VertexBufferLayout {
+    let attribute = |location, format, offset| VertexAttribute {
+        location,
+        format,
+        offset,
+    };
+    VertexBufferLayout {
+        stride: SKINNED_STRIDE,
+        step: VertexStepMode::Vertex,
+        attributes: vec![
+            attribute(0, VertexFormat::Float32x3, 0),
+            attribute(1, VertexFormat::Float32x3, 12),
+            attribute(2, VertexFormat::Float32x2, 24),
+            attribute(3, VertexFormat::Uint16x4, 32),
+            attribute(4, VertexFormat::Float32x4, 40),
+            attribute(5, VertexFormat::Float32x4, SKINNED_TANGENT_OFFSET),
+        ],
     }
 }
 
@@ -1699,8 +2545,8 @@ impl RenderFeature for CharacterFeature {
         Self::NAME
     }
 
-    /// Frees the feature's own stand-ins, sampler, skin look-up table and visible and
-    /// curvature lists (REND-55). Parts' maps are the game's, as uploaded.
+    /// Frees the feature's own stand-ins, sampler, skin look-up table, baked crowd clips and
+    /// visible, crowd and curvature lists (REND-55). Parts' maps are the game's, as uploaded.
     fn destroy(&mut self, device: &Device) {
         if let Some(gpu) = self.gpu.take() {
             device.destroy_sampler(gpu.normal_sampler);
@@ -1710,10 +2556,20 @@ impl RenderFeature for CharacterFeature {
             {
                 device.destroy_texture(texture);
             }
-            for (buffer, _) in [gpu.visible, gpu.curvature].into_iter().flatten() {
+            for (buffer, _) in [gpu.visible, gpu.curvature, gpu.crowd.list]
+                .into_iter()
+                .flatten()
+            {
                 device.destroy_buffer(buffer);
             }
         }
+        // The baked clips go too, and with them the meshes' use of them.
+        let mut state = self.shared.lock();
+        for set in std::mem::take(&mut state.crowds) {
+            device.destroy_texture(set.texture);
+        }
+        drop(state);
+        self.crowd_runs.clear();
         self.draws.clear();
     }
 
@@ -1767,6 +2623,33 @@ impl RenderFeature for CharacterFeature {
                 BindGroupLayoutEntry::new(2, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D),
             ],
         ))?;
+        // The same two groups for crowd bodies: with the view's list of draws, and with the
+        // baked clips their vertices are skinned from.
+        let crowd_visible_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "char.crowd_visible",
+            (0..3)
+                .map(|b| {
+                    BindGroupLayoutEntry::new(b, ShaderStages::VERTEX, BindingType::STORAGE_READ)
+                })
+                .collect(),
+        ))?;
+        let crowd_maps_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "char.crowd_maps",
+            vec![
+                BindGroupLayoutEntry::new(0, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D),
+                BindGroupLayoutEntry::new(
+                    1,
+                    ShaderStages::FRAGMENT,
+                    BindingType::Sampler(SamplerKind::Filtering),
+                ),
+                BindGroupLayoutEntry::new(2, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D),
+                BindGroupLayoutEntry::new(
+                    3,
+                    ShaderStages::VERTEX,
+                    BindingType::TEXTURE_2D_UNFILTERED,
+                ),
+            ],
+        ))?;
         let translucent_layout = device.create_bind_group_layout(&translucent_layout_desc())?;
         let normal_sampler = device.create_sampler(&SamplerDesc {
             address: AddressMode::Repeat,
@@ -1795,17 +2678,48 @@ impl RenderFeature for CharacterFeature {
             &[&[255, 255, 255, 255]],
         )?;
         let scene_layout = ctx.scene.layout();
-        let draw_source = format!(
-            "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{GBUFFER_MODEL_WGSL}{NORMAL_MAP_WGSL}{COVERAGE_WGSL}{}{EYE_SURFACE_WGSL}",
-            draw_wgsl()
-        );
+        let draw_source = |crowd: bool| {
+            format!(
+                "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{GBUFFER_MODEL_WGSL}{NORMAL_MAP_WGSL}{COVERAGE_WGSL}{}{EYE_SURFACE_WGSL}",
+                draw_wgsl(crowd)
+            )
+        };
+        let sources = [draw_source(false), draw_source(true)];
         let make = |label: &str, fragment: bool| {
-            let mut desc =
-                GraphicsPipelineDesc::new(label, ctx.shaders.stage(&draw_source, "vs_deformed"));
-            desc.vertex_buffers = vec![deformed_layout()];
-            desc.layouts = vec![ctx.view_layout, scene_layout, visible_layout];
+            // Crowd pipelines differ in where their vertices come from only.
+            let crowd = label.starts_with("char.crowd_");
+            let draw_source = &sources[usize::from(crowd)];
+            let cut = label.ends_with("depth_cut");
+            let vertex = match (crowd, fragment || cut) {
+                (false, _) => "vs_deformed",
+                (true, true) => "vs_crowd",
+                (true, false) => "vs_crowd_depth",
+            };
+            let mut desc = GraphicsPipelineDesc::new(label, ctx.shaders.stage(draw_source, vertex));
+            let normal_layout = if crowd {
+                crowd_maps_layout
+            } else {
+                normal_layout
+            };
+            desc.vertex_buffers = vec![if crowd {
+                pool_layout()
+            } else {
+                deformed_layout()
+            }];
+            desc.layouts = vec![
+                ctx.view_layout,
+                scene_layout,
+                if crowd {
+                    crowd_visible_layout
+                } else {
+                    visible_layout
+                },
+            ];
+            if crowd && !fragment && !cut {
+                desc.layouts.push(normal_layout);
+            }
             desc.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
-            if label.starts_with("char.map_") {
+            if label.contains("map_") {
                 // Lighting's maps (CHAR-21): the renderer's shadow raster bias, as lighting's
                 // own casters draw (reverse-Z: negative pushes the caster from the light).
                 desc.depth = Some(DepthState {
@@ -1814,17 +2728,17 @@ impl RenderFeature for CharacterFeature {
                     ..DepthState::reverse_z(Format::Depth32Float, true)
                 });
             }
-            if label.ends_with("depth_cut") {
+            if cut {
                 // Shadow depth with the cut: both faces, as `char.depth` draws them.
                 desc.layouts.push(normal_layout);
-                desc.fragment = Some(ctx.shaders.stage(&draw_source, "fs_char_cut_depth"));
+                desc.fragment = Some(ctx.shaders.stage(draw_source, "fs_char_cut_depth"));
                 desc.raster = RasterState {
                     cull: CullMode::None,
                     ..RasterState::default()
                 };
             } else if fragment {
                 desc.layouts.push(normal_layout);
-                desc.fragment = Some(ctx.shaders.stage(&draw_source, "fs_character"));
+                desc.fragment = Some(ctx.shaders.stage(draw_source, "fs_character"));
                 desc.color_targets = vec![
                     ColorTarget::new(Format::Rgba8UnormSrgb),
                     ColorTarget::new(Format::Rgba16Float),
@@ -1850,6 +2764,12 @@ impl RenderFeature for CharacterFeature {
         // The same two into lighting's own shadow maps (CHAR-21).
         let map_depth = make("char.map_depth", false)?;
         let map_depth_cut = make("char.map_depth_cut", false)?;
+        // Crowd bodies (CHAR-07).
+        let crowd_gbuffer = make("char.crowd_gbuffer", true)?;
+        let crowd_depth = make("char.crowd_depth", false)?;
+        let crowd_depth_cut = make("char.crowd_depth_cut", false)?;
+        let crowd_map_depth = make("char.crowd_map_depth", false)?;
+        let crowd_map_depth_cut = make("char.crowd_map_depth_cut", false)?;
         // Translucent parts (CHAR-20): the translucency pass's contract, as the renderer's own
         // translucent pipelines take it: one premultiplied `Rgba16Float` target, depth tested
         // without writes, group 2 the translucent layout.
@@ -1857,22 +2777,37 @@ impl RenderFeature for CharacterFeature {
             "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{FORWARD_LIGHT_WGSL}{FORWARD_FOG_WGSL}{TRANSLUCENT_WGSL}{NORMAL_MAP_WGSL}{COVERAGE_WGSL}{}",
             TRANSLUCENT_PART_WGSL.replace("{DRAW_WORDS}", &DRAW_WORDS.to_string())
         );
+        let translucent_sources = [
+            translucent_source.clone(),
+            format!("{translucent_source}{CROWD_SKIN_WGSL}{CROWD_TRANSLUCENT_WGSL}")
+                .replace("{DRAW_WORDS}", &DRAW_WORDS.to_string())
+                .replace("{CROWD_TEXTURE_WIDTH}", &CROWD_TEXTURE_WIDTH.to_string()),
+        ];
         let make_translucent = |label: &str, cull: CullMode| {
-            let mut desc = GraphicsPipelineDesc::new(
-                label,
-                ctx.shaders
-                    .stage(&translucent_source, "vs_char_translucent"),
-            );
-            desc.fragment = Some(
-                ctx.shaders
-                    .stage(&translucent_source, "fs_char_translucent"),
-            );
-            desc.vertex_buffers = vec![deformed_layout()];
+            let crowd = label.starts_with("char.crowd_");
+            let translucent_source = &translucent_sources[usize::from(crowd)];
+            let vertex = if crowd {
+                "vs_crowd_translucent"
+            } else {
+                "vs_char_translucent"
+            };
+            let mut desc =
+                GraphicsPipelineDesc::new(label, ctx.shaders.stage(translucent_source, vertex));
+            desc.fragment = Some(ctx.shaders.stage(translucent_source, "fs_char_translucent"));
+            desc.vertex_buffers = vec![if crowd {
+                pool_layout()
+            } else {
+                deformed_layout()
+            }];
             desc.layouts = vec![
                 ctx.view_layout,
                 scene_layout,
                 translucent_layout,
-                normal_layout,
+                if crowd {
+                    crowd_maps_layout
+                } else {
+                    normal_layout
+                },
             ];
             desc.raster = RasterState {
                 cull,
@@ -1889,6 +2824,10 @@ impl RenderFeature for CharacterFeature {
             make_translucent("char.translucent.back", CullMode::Front)?,
             make_translucent("char.translucent", CullMode::Back)?,
         ];
+        let crowd_translucent = [
+            make_translucent("char.crowd_translucent.back", CullMode::Front)?,
+            make_translucent("char.crowd_translucent", CullMode::Back)?,
+        ];
         self.timings.create(device, &[GBUFFER_PASS]);
         casters::lock(&self.map).pipelines = Some(MapPipelines {
             depth: map_depth,
@@ -1897,8 +2836,23 @@ impl RenderFeature for CharacterFeature {
             normal_layout,
             normal_sampler,
             flat_normal,
+            crowd: CrowdMapPipelines {
+                depth: crowd_map_depth,
+                depth_cut: crowd_map_depth_cut,
+                visible_layout: crowd_visible_layout,
+                maps_layout: crowd_maps_layout,
+            },
         });
         self.gpu = Some(Gpu {
+            crowd: CrowdGpu {
+                gbuffer: crowd_gbuffer,
+                depth: crowd_depth,
+                depth_cut: crowd_depth_cut,
+                translucent: crowd_translucent,
+                visible_layout: crowd_visible_layout,
+                maps_layout: crowd_maps_layout,
+                list: None,
+            },
             gbuffer,
             depth,
             depth_cut,
@@ -1925,26 +2879,38 @@ impl RenderFeature for CharacterFeature {
             Option<&CharacterPose>,
             Option<&CharacterMorphWeights>,
             Option<&CharacterSkin>,
+            Option<&CrowdPlayback>,
+            Option<&CharacterTier>,
         )>::new(world);
+        // Baked crowd bodies draw no pose of their own, so theirs is not copied.
+        let shared = self.shared.lock();
         let mut characters: Vec<ExtractedCharacter> = query
             .iter(world)
-            .map(|(entity, character, transform, pose, morphs, skin)| {
-                // The drawn pose, as every presentation reader takes it: between the
-                // tick's two poses at the frame's alpha (REND-17), plus the render-only
-                // offset of the nearest of the entity and its ancestors (NETC-13, NETC-15).
-                let drawn = drawn_transform(world, entity).unwrap_or(*transform);
-                ExtractedCharacter {
-                    entity: entity.to_bits(),
-                    character: *character,
-                    position: drawn.position,
-                    rotation: drawn.rotation,
-                    rows: pose.map(|p| p.rows.clone()),
-                    morph_weights: morphs.map(|m| m.0.clone()),
-                    skin: skin.map(|s| s.0),
-                    snaps: drawn_snaps(world, entity),
-                }
-            })
+            .map(
+                |(entity, character, transform, pose, morphs, skin, playback, tier)| {
+                    // One that lost its playback is skinned this frame, so its pose is read.
+                    let unposed = playback.is_some() && shared.unposed.contains(&entity.to_bits());
+                    // The drawn pose, as every presentation reader takes it: between the
+                    // tick's two poses at the frame's alpha (REND-17), plus the render-only
+                    // offset of the nearest of the entity and its ancestors (NETC-13, NETC-15).
+                    let drawn = drawn_transform(world, entity).unwrap_or(*transform);
+                    ExtractedCharacter {
+                        entity: entity.to_bits(),
+                        character: *character,
+                        position: drawn.position,
+                        rotation: drawn.rotation,
+                        rows: pose.filter(|_| !unposed).map(|p| p.rows.clone()),
+                        unposed,
+                        playback: playback.copied(),
+                        tier: tier.copied().unwrap_or_default(),
+                        morph_weights: morphs.map(|m| m.0.clone()),
+                        skin: skin.map(|s| s.0),
+                        snaps: drawn_snaps(world, entity),
+                    }
+                },
+            )
             .collect();
+        drop(shared);
         characters.sort_by_key(|c| c.entity);
         out.insert(CharacterExtract { characters });
     }
@@ -1977,6 +2943,7 @@ impl RenderFeature for CharacterFeature {
         // Parts share the character's overrides (a game's tint and emission, the debug view's
         // colours) through its model (CHAR-22), so nothing is copied to them.
         self.apply_debug_view(scene, &state);
+        state.pose_from_playback(scene);
     }
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
@@ -2007,12 +2974,32 @@ impl RenderFeature for CharacterFeature {
             }
             // `update_scene` despawned its part instances.
             state.parts.remove(&id);
+            state.morph_weights.remove(&id);
             drop_coverage(&mut state, id);
         }
         state.drawn.clear();
-        let unseen = classify(&mut state, &skinning, scene, ctx.views, &maps);
+        let unseen = classify(&mut state, scene, ctx.views, &maps);
+        place_all(&mut state)?;
+        let baked = |e: &CharacterEntry| e.drawn.is_some_and(|d| d.baked);
+        for entry in state.characters.values() {
+            skinning.set_skipped(entry.instance, !entry.seen || baked(entry));
+        }
+        let unposed: BTreeSet<u64> = self
+            .ecs
+            .iter()
+            .filter(|(_, e)| {
+                let entry = state.characters.get(&e.id.0);
+                entry.is_some_and(|e| baked(e) && !e.wants_pose)
+            })
+            .map(|(entity, _)| *entity)
+            .collect();
+        state.unposed = unposed;
         let mut lods = [0u32; 4];
-        let mut visible = Vec::new();
+        let mut visible: Vec<u32> = Vec::new();
+        // The crowd bodies' playback records, after the draws' in the same buffer.
+        let mut playbacks: Vec<u32> = Vec::new();
+        let mut batches: BTreeMap<BatchKey, u32> = BTreeMap::new();
+        let mut crowd = 0u32;
         self.draws.clear();
         let mut vertices = 0u32;
         // Where each mesh's curvature starts in the curvature buffer.
@@ -2030,13 +3017,35 @@ impl RenderFeature for CharacterFeature {
                 continue;
             }
             lods[entry.lod.index() as usize] += 1;
-            let (Some(slot), Some(mesh), Some(first)) = (
-                scene.slot(entry.instance),
-                state.meshes.get(entry.mesh.0 as usize),
-                skinning.first_vertex(entry.instance),
-            ) else {
+            let own = entry.mesh.0 as usize;
+            let (Some(slot), Some(drawn)) = (scene.slot(entry.instance), entry.drawn) else {
                 continue;
             };
+            let mesh = &state.meshes[drawn.mesh];
+            // A crowd body draws the mesh pool's vertices, a skinned one its own skinned copy.
+            let body = match (drawn.baked, state.playable(entry), entry.playback) {
+                (true, Some((set, _)), Some(playback)) => {
+                    let Some(now) = set.clips.words(&playback) else {
+                        continue;
+                    };
+                    let last = entry.last_playback.and_then(|p| set.clips.words(&p));
+                    let at = playbacks.len() as u32;
+                    playbacks.extend(now);
+                    playbacks.extend(last.unwrap_or(now));
+                    crowd += 1;
+                    Some((at, set.texture))
+                }
+                (true, ..) => continue,
+                (false, ..) => None,
+            };
+            let base_vertex = match body {
+                Some(_) => mesh.base_vertex,
+                None => match skinning.first_vertex(entry.instance) {
+                    Some(first) => first as i32,
+                    None => continue,
+                },
+            };
+            let sphere = state.bounds(scene, entry);
             let (word, eye) = match (entry.skin, entry.eye, entry.teeth) {
                 (Some(profile), _, _) => {
                     any_skin = true;
@@ -2050,13 +3059,15 @@ impl RenderFeature for CharacterFeature {
                 (None, None, None) => (0, [0; 2]),
             };
             let word = word | if profile_debug { PROFILE_DEBUG_BIT } else { 0 };
-            let delta = offsets[entry.mesh.0 as usize] as i32 - first as i32;
+            let delta = offsets[drawn.mesh] as i32 - base_vertex;
             let normal_map = entry.normal_map.filter(|m| m.strength > 0.0);
             let extra = state.parts.get(id).map_or(&[][..], Vec::as_slice);
             // One draw per part, all from the one skinned copy: the first part with the
             // character's instance and profiles, later ones with their part instance's
             // material and the standard model (a part without one, the first's material).
-            for (k, &(first_index, index_count)) in mesh.parts.iter().enumerate() {
+            for (at, &(first_index, index_count)) in mesh.parts.iter().enumerate() {
+                // The character's own part a LOD's submesh stands for.
+                let k = state.own_part(own, drawn.mesh, at) as usize;
                 let part = if k == 0 {
                     None
                 } else {
@@ -2080,39 +3091,66 @@ impl RenderFeature for CharacterFeature {
                     (PartDomain::AlphaCut, Some(c)) => c.cutoff,
                     _ => 0.0,
                 };
-                visible.extend(slot.to_le_bytes());
-                visible.extend(entry.fade.to_bits().to_le_bytes());
-                visible.extend(word.to_le_bytes());
-                visible.extend(delta.to_le_bytes());
-                visible.extend(eye[0].to_le_bytes());
-                visible.extend(eye[1].to_le_bytes());
-                visible.extend(words[0].to_le_bytes());
-                visible.extend(words[1].to_le_bytes());
-                visible.extend(cutoff.to_bits().to_le_bytes());
+                visible.extend([
+                    slot,
+                    entry.fade.to_bits(),
+                    word,
+                    delta as u32,
+                    eye[0],
+                    eye[1],
+                    words[0],
+                    words[1],
+                    cutoff.to_bits(),
+                    body.map_or(0, |(at, _)| at),
+                ]);
+                let normal_map = if first_part {
+                    normal_map.map(|m| m.texture)
+                } else {
+                    None
+                };
+                let coverage = coverage.and_then(|c| c.texture);
                 self.draws.push(Draw {
                     first_index,
                     index_count,
-                    base_vertex: first as i32,
+                    base_vertex,
                     cast_shadow: entry.cast_shadow,
                     owner: entry.instance,
-                    normal_map: if first_part {
-                        normal_map.map(|m| m.texture)
-                    } else {
-                        None
-                    },
+                    normal_map,
                     domain,
-                    coverage: coverage.and_then(|c| c.texture),
+                    coverage,
                     two_sided: flags & MATERIAL_FLAG_TWO_SIDED != 0,
                     instance,
+                    sphere,
+                    crowd: body.map(|(_, clips)| {
+                        let next = batches.len() as u32;
+                        let key = (drawn.mesh, at, domain, normal_map, coverage, clips);
+                        (*batches.entry(key).or_insert(next), clips)
+                    }),
                 });
             }
             drawn_characters += 1;
-            vertices += mesh.source.vertex_count;
+            if body.is_none() {
+                vertices += mesh.source.vertex_count;
+            }
+        }
+        // Where the playback records start, now that every draw is known.
+        let records = visible.len() as u32;
+        for (draw, words) in self.draws.iter().zip(visible.chunks_exact_mut(DRAW_WORDS)) {
+            if draw.crowd.is_some() {
+                words[DRAW_WORDS - 1] += records;
+            }
+        }
+        debug_assert!(playbacks.len().is_multiple_of(CROWD_WORDS));
+        visible.extend(playbacks);
+        for entry in state.characters.values_mut() {
+            entry.last_playback = entry.playback;
         }
         self.total_vertices = vertices;
         state.stats = CharacterStats {
             characters: drawn_characters,
             skinned_vertices: vertices,
+            crowd,
+            crowd_batches: batches.len() as u32,
             unseen,
             lods,
         };
@@ -2151,20 +3189,30 @@ impl RenderFeature for CharacterFeature {
         if let Some((wanted, jobs)) = lut {
             write_skin_lut(device, gpu, &wanted, &jobs)?;
         }
+        self.crowd_runs.clear();
         if self.draws.is_empty() {
             return Ok(());
         }
-        let count = self.draws.len() as u32;
-        let stride = (DRAW_WORDS * 4) as u64;
-        let visible_buffer = grow(
-            device,
-            &mut gpu.visible,
-            "char.visible",
-            count,
-            stride,
-            usage,
-        )?;
-        device.write_buffer(visible_buffer, 0, &visible)?;
+        let list = crowd_lists(
+            &self.draws,
+            batches.len(),
+            ctx.views,
+            ctx.scene.origin(),
+            &mut self.crowd_runs,
+        );
+        for (slot, label, words) in [
+            (&mut gpu.visible, "char.visible", &visible),
+            (&mut gpu.crowd.list, "char.crowd_list", &list),
+        ] {
+            if !words.is_empty() {
+                let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+                let buffer = grow(device, slot, label, words.len() as u32, 4, usage)?;
+                device.write_buffer(buffer, 0, &bytes)?;
+            }
+        }
+        let Some((visible_buffer, _)) = gpu.visible else {
+            return Ok(());
+        };
         self.publish_map_frame(ctx, visible_buffer);
         Ok(())
     }
@@ -2177,9 +3225,9 @@ impl RenderFeature for CharacterFeature {
         let (Some((visible, _)), Some((curvature, _))) = (gpu.visible, gpu.curvature) else {
             return;
         };
-        let Some(output) = self.shared.skinning().build(graph, ctx) else {
-            return;
-        };
+        // `None` when every character drawn is a crowd body.
+        let output = self.shared.skinning().build(graph, ctx);
+        let pool = ctx.scene.meshes().skinned_vertices();
         let scene_group = ctx.scene_group;
         let timings = self.timings.clone();
 
@@ -2201,18 +3249,20 @@ impl RenderFeature for CharacterFeature {
             .iter()
             .enumerate()
             .filter(|(_, d)| !shadow || (d.cast_shadow && d.domain != PartDomain::Translucent))
-            .filter(|(_, d)| skinning.skinned(d.owner))
-            .filter(|(_, d)| {
-                skinning
-                    .bounds(ctx.scene, d.owner)
-                    .is_none_or(|s| sphere_in_frustum(&planes, s))
+            .filter(|(_, d)| match d.crowd {
+                // The rest of the crowd is in the view's runs.
+                Some(_) => d.domain == PartDomain::Translucent,
+                None => skinning.skinned(d.owner),
             })
+            .filter(|(_, d)| d.sphere.is_none_or(|s| sphere_in_frustum(&planes, s)))
             .map(|(k, d)| (k as u32, *d))
             .partition(|(_, d)| d.domain == PartDomain::Translucent);
+        let runs = self.crowd_runs.get(&view.id).cloned().unwrap_or_default();
+        let bodies: u32 = runs.iter().map(|r| r.count).sum();
         self.shared
             .lock()
             .drawn
-            .insert(view.id, (draws.len() + translucent.len()) as u32);
+            .insert(view.id, (draws.len() + translucent.len()) as u32 + bodies);
         let indices = ctx.scene.meshes().indices();
         let view_layout = ctx.view_layout;
         let visible_layout = gpu.visible_layout;
@@ -2228,9 +3278,7 @@ impl RenderFeature for CharacterFeature {
                 .iter()
                 .enumerate()
                 .map(|(i, (_, d))| {
-                    let centre = skinning
-                        .bounds(ctx.scene, d.owner)
-                        .map_or(Vec3::ZERO, |(c, _)| c);
+                    let centre = d.sphere.map_or(Vec3::ZERO, |(c, _)| c);
                     TranslucentItem {
                         layer: TranslucentLayer::Sorted,
                         depth: sort.depth(centre),
@@ -2243,6 +3291,9 @@ impl RenderFeature for CharacterFeature {
             let parts = TranslucentParts {
                 draws: translucent,
                 pipelines: gpu.translucent,
+                crowd_pipelines: gpu.crowd.translucent,
+                crowd_maps_layout: gpu.crowd.maps_layout,
+                pool,
                 layout: gpu.translucent_layout,
                 view_layout,
                 scene_group,
@@ -2273,9 +3324,29 @@ impl RenderFeature for CharacterFeature {
             });
             ctx.translucent.submit(TRANSLUCENT_SOURCE, setup, items);
         }
-        if draws.is_empty() {
+        if draws.is_empty() && runs.is_empty() {
             return;
         }
+        let crowd = CrowdPass {
+            pipelines: if shadow {
+                [gpu.crowd.depth, gpu.crowd.depth_cut]
+            } else {
+                [gpu.crowd.gbuffer; 2]
+            },
+            visible_layout: gpu.crowd.visible_layout,
+            maps_layout: gpu.crowd.maps_layout,
+            list: gpu.crowd.list.map(|(buffer, _)| buffer),
+            view_layout,
+            scene_group,
+            normal_sampler,
+            flat_normal,
+            white,
+            visible,
+            curvature,
+            pool,
+            indices,
+            runs,
+        };
         let pipeline = if shadow { gpu.depth } else { gpu.gbuffer };
         let depth_cut = gpu.depth_cut;
         let timed = !shadow && self.timed_frame != Some(ctx.frame);
@@ -2353,7 +3424,9 @@ impl RenderFeature for CharacterFeature {
                                     BindingResource::buffer(curvature),
                                 ],
                             );
-                            ctx.encoder.set_vertex_buffer(0, output, 0);
+                            if let Some(output) = output {
+                                ctx.encoder.set_vertex_buffer(0, output, 0);
+                            }
                             ctx.encoder.set_index_buffer(indices, 0, IndexFormat::U32);
                         }
                         current = Some(wanted);
@@ -2381,6 +3454,7 @@ impl RenderFeature for CharacterFeature {
                         *k,
                     );
                 }
+                crowd.record(ctx, view);
                 ctx.end_render_pass();
                 if timed {
                     timings.end(ctx.encoder, GBUFFER_PASS);
@@ -2418,6 +3492,14 @@ impl RenderFeature for CharacterFeature {
                 self.shared.lock().chain.hero_cap = *cap as u32;
                 true
             }
+            ("r.char.near_cap", SettingValue::Int(cap)) if (0..=1000).contains(cap) => {
+                self.shared.lock().chain.near_cap = *cap as u32;
+                true
+            }
+            ("r.char.animtex", SettingValue::Bool(on)) => {
+                self.shared.lock().crowds_off = !on;
+                true
+            }
             (key, value) => self.shared.skinning().apply_setting(key, value),
         }
     }
@@ -2432,6 +3514,7 @@ impl RenderFeature for CharacterFeature {
             ("skinned_vertices", self.total_vertices as u64),
             ("drawn", drawn as u64),
             ("unseen", stats.unseen as u64),
+            ("crowd", stats.crowd as u64),
         ]
     }
 }
@@ -2536,10 +3619,12 @@ mod tests {
                 );
             }
         }
-        // Every entry is in the shader.
-        let wgsl = draw_wgsl();
-        assert!(!wgsl.contains("{PROFILE_PALETTE}"));
-        assert_eq!(wgsl.matches("vec3<f32>(0.7914").count(), 1);
+        // Every entry is in the shaders.
+        for crowd in [false, true] {
+            let wgsl = draw_wgsl(crowd);
+            assert!(!wgsl.contains("{PROFILE_PALETTE}"));
+            assert_eq!(wgsl.matches("vec3<f32>(0.7914").count(), 1);
+        }
     }
 
     #[test]

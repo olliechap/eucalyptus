@@ -100,7 +100,9 @@ pub use ik::{
     FootIk, FootIkReport, FootIkSettings, FootProbe, FootSupport, GroundHit, IkCtx, IkGoal,
     IkSolver, LegChain, SoleClamp, TwoBoneIk,
 };
-pub use instance::{AnimGraphInstance, HotReloadReport, MontageState, ParamBlock, ParamValue};
+pub use instance::{
+    AnimGraphInstance, HotReloadReport, MontageState, ParamBlock, ParamValue, PlayingClip,
+};
 pub use lod::{
     advance_phase_only, AnimLod, AnimLodClock, AnimLodDistances, AnimLodPin, AnimLodState,
     AnimLodViewer, PhaseOnly,

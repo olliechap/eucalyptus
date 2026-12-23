@@ -18,6 +18,7 @@
 mod agent_surface;
 mod casters;
 mod components;
+mod crowd;
 pub mod eye;
 mod feature;
 mod lod;
@@ -31,6 +32,7 @@ pub mod teeth;
 #[cfg(feature = "tools")]
 pub use agent_surface::{CharSurface, CHAR_VIEW_SIZE};
 pub use components::{CharacterMorphWeights, CharacterPose, CharacterSkin, SkinnedCharacter};
+pub use crowd::{CrowdAnimationId, CrowdClip, CrowdClips, CrowdPlayback, CROWD_TEXTURE_WIDTH};
 pub use euc_geometry::{
     morph_point, skin_normal, skin_normal_dq, skin_point, skin_point_dq, MorphTarget, MorphTargets,
     PassTimings, SkinWeights, Skinning, SkinningMethod,
@@ -40,12 +42,13 @@ pub use eye::{
     EYE_PARAM_BITS, EYE_WGSL, IRIS_DEPTH_MAX_MM,
 };
 pub use feature::{
-    CharacterDebugView, CharacterDesc, CharacterFeature, CharacterId, CharacterMeshId,
-    CharacterStats, Characters, SkinFamilyConflict, SkinnedVertex, DEFORMED, DEFORMED_STRIDE,
-    PROFILE_PALETTE,
+    CharacterDebugView, CharacterDesc, CharacterFeature, CharacterId, CharacterLodMesh,
+    CharacterLods, CharacterMeshId, CharacterStats, Characters, SkinFamilyConflict, SkinnedVertex,
+    DEFORMED, DEFORMED_STRIDE, PROFILE_PALETTE,
 };
 pub use lod::{
-    screen_distance, CharacterLod, CharacterLodChain, CharacterTier, REFERENCE_FOV_Y_DEG,
+    screen_distance, CharacterLod, CharacterLodChain, CharacterTier, LOD_HYSTERESIS,
+    REFERENCE_FOV_Y_DEG,
 };
 pub use normal_map::{perturb_normal, unpack_normal, CharacterNormalMap};
 pub use parts::{part_domain, part_opacity, PartCoverage, PartDomain};
@@ -84,6 +87,12 @@ pub enum CharacterError {
     InvalidSkin,
     #[error("a normal map's strength must be finite and not negative")]
     InvalidNormalMap,
+    #[error("a mesh's LODs: {0}")]
+    InvalidLods(String),
+    #[error("crowd clips: {0}")]
+    InvalidCrowd(String),
+    #[error("unknown crowd animation {0:?}")]
+    UnknownCrowdAnimation(CrowdAnimationId),
     #[error("a part coverage's cutoff must be finite and in 0..=1")]
     InvalidCoverage,
     #[error("part {part} of a mesh with {parts} parts")]

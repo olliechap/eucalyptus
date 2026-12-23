@@ -4,7 +4,8 @@
 //! present (lavapipe here), no goldens; each test returns early without an adapter.
 
 use euc_char_render::{
-    CharacterDesc, CharacterFeature, CharacterId, Characters, PartCoverage, PartDomain,
+    CharacterDesc, CharacterFeature, CharacterId, CharacterLodChain, CharacterLods, Characters,
+    CrowdClips, CrowdPlayback, PartCoverage, PartDomain,
 };
 use euc_lighting::{
     AoMethod, GiMethod, LightDesc, LightingFeature, LightingHandle, LightingSettings,
@@ -401,4 +402,70 @@ fn characters_that_cast_nothing_leave_the_maps_bit_identical() {
     }
     assert!(shots[0].0 == shots[1].0, "cascade differs with the hook");
     assert!(shots[0].1 == shots[1].1, "lit frame differs with the hook");
+}
+
+/// Baked crowd bodies (CHAR-07) cast in the cascade in their clip's pose as the same characters
+/// skinned by the skinning pass do, their cut parts with holes and their visors not at all.
+#[test]
+fn a_crowd_casts_in_the_cascade_as_skinned_characters_do() {
+    let mut cascades = Vec::new();
+    for baked in [true, false] {
+        let Some(mut rig) = Rig::new(Hook::Characters) else {
+            return;
+        };
+        let device = rig.r.device().clone();
+        rig.characters.set_lod_chain(CharacterLodChain {
+            distances_m: [0.0, 0.0, 1e6],
+            ..CharacterLodChain::default()
+        });
+        let grey = rig.material([0.5, 0.5, 0.5, 1.0], false);
+        let glass = rig.material([0.5, 0.5, 0.5, 0.5], true);
+        let scene = rig.r.scene_mut();
+        let mesh = rig
+            .characters
+            .add_mesh(&device, scene, &skinned(mesh(true)))
+            .unwrap();
+        let row = |x: f32| [1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let mut clips = CrowdClips::new(1);
+        clips.push("slide", &[row(-1.0), row(1.0)]).unwrap();
+        let clips = rig.characters.add_crowd_animation(&device, clips).unwrap();
+        if baked {
+            let lods = CharacterLods {
+                animation: Some(clips),
+                ..CharacterLods::default()
+            };
+            rig.characters.set_mesh_lods(mesh, lods).unwrap();
+        }
+        let checker = coverage_map(&device, |x, y| {
+            if (x / 8 + y / 8).is_multiple_of(2) {
+                255
+            } else {
+                0
+            }
+        });
+        for (k, z) in [-1.5, 0.0, 1.5].into_iter().enumerate() {
+            let phase = 0.4 + k as f32 * 0.1;
+            let scene = rig.r.scene_mut();
+            let desc = CharacterDesc::new(mesh, grey, at(0.0, 0.0, z));
+            let parts = [grey, grey, glass];
+            let id = rig.characters.spawn_parts(scene, desc, &parts).unwrap();
+            rig.characters
+                .set_part_coverage(id, 1, Some(PartCoverage::cut(checker, 0.5)))
+                .unwrap();
+            if baked {
+                let play = CrowdPlayback::new(0, phase);
+                rig.characters.set_crowd_playback(id, Some(play)).unwrap();
+            } else {
+                let rows = [row(phase * 2.0 - 1.0)];
+                rig.characters.set_pose_rows(scene, id, &rows).unwrap();
+            }
+        }
+        cascades.push(covered(&rig.cascade(&camera(), 3)));
+        assert_eq!(rig.lighting.stats().shadow_feature_casters, 3);
+        assert_eq!(rig.characters.stats().crowd, if baked { 3 } else { 0 });
+    }
+    let overlap = iou(&cascades[0], &cascades[1]);
+    println!("{} texels, IoU {overlap:.4}", count(&cascades[0]));
+    assert!(count(&cascades[0]) > 1000);
+    assert!(overlap > 0.99, "IoU {overlap}");
 }
