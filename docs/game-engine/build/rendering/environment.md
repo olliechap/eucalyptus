@@ -64,9 +64,12 @@
   the camera, `env.wetness` holds it on the GPU, and `env.surface_copy` and `env.surface_weather`
   rewrite the G-buffer at the end of `MaterialResolve`; no pass in a dry world. The functions
   and their twins are `euc_renderer::surface_weather`.
+- The ocean, drawn (ENV-07): `WaterWorld::ocean_surface` hands over the waves a query sums, and
+  `env.ocean_copy` and `env.ocean` draw them on a projected grid before the sky and the fog
+  (`ocean.rs`, `ocean_gpu.rs`); no pass without a sea.
 - **Missing:** fly-through (ENV-24),
   light pollution, the height fog and aerial perspective on
-  translucents, drawing water (ENV-07, ENV-08), the water query's hard limits on the
+  translucents, drawing rivers and lakes (ENV-08), the ocean's cascades (ENV-32, ENV-33), the water query's hard limits on the
   reference runner (ENV-20, a Person check), the water agent surface, the rain occlusion map (ENV-34), ripples, porosity and snow height (ENV-35), `env_wind()` in shaders, the rest of the `r.env.*` surface.
   Settings: 21 keys, 14 live.
 
@@ -3287,7 +3290,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | ENV-02 | todo |
+| P5 | L | ENV-02 | review |
 
 **Goal.** A client draws the sea its `WaterWorld` answers: the same height at the same tick, on a
 projected grid to the horizon, lit by the scene's lights and sky, with fog over it.
@@ -3373,10 +3376,45 @@ ENV-30's route that names "ENV-07's cascade" now names ENV-33.
 
 **Review.** `git diff` on `kernel.rs` and `sample*` is empty. The shader's sine is the kernel's
 polynomial. No storage buffer in the new stages. No golden changed but the three added.
+**Built (review).** As above, with the binding names. `euc_env_water::WaveSet::from_waves` builds a set
+from a list of waves, so the accessor's test evaluates what it returned. Choices the text leaves open:
+- The sea's own uniform is the `OceanView` block; the two passes add no storage buffer. `env.ocean` binds
+  the renderer's forward-lighting group, which `fwd_direct` needs and which holds four read-only ones.
+- Pipelines and the index buffer are made the first time a sea is set.
+- Rays off a rough sea ask the sky at the root mean square height the lost slopes give them. Without it
+  the far sea mirrored the ground half of the cubemap, a brown band under the horizon.
+- The refracted look is one read of the scene. Where to look comes from up to three tries at the bed's
+  plane in the depth copy: from the straight depth alone, a shelving bed showed a hard line where the
+  look was rejected.
+- `the_shader_sea_is_the_queried_sea` and `a_blending_sea_agrees_too` are unit tests in `ocean_gpu.rs`,
+  not `tests/ocean.rs`: the WGSL and its uniform are private. `the_bed_is_not_culled_by_the_sea_over_it`
+  is an extra test.
+- The analytic sky's WGSL is its own constant in `feature.rs`, so both passes include it; the source of
+  `env.sky_fog` is unchanged.
+
+Measured on lavapipe (bounds in brackets): the shader's height is within 1.5e-5 m of `WaterQuery`
+(3.4e-3 m), 90 km out too, and within 9.7e-6 m half way through a change; the drawn height is off by
+0.0014 m at p99 and 0.0036 m at most over three views (0.15, 0.25). At 90 km the image is the origin's at
+FLIP mean 8.1e-6 (0.01) and the heights within 7.6e-6 m (1e-3). Transmitted light is within 0.07% of
+Beer-Lambert at 1, 5 and 20 m (2%). Reflectance is 0.0252 at 0 degrees and 0.5610 at 85, on
+`fwd_env_brdf`'s twin (0.0252, 0.5612); the exact dielectric values are 0.0204 and 0.5687, so the fit is
+0.005 over and 0.008 under (0.02). Fog on a sea pixel at 1,993 m matches the CPU's amount within 0.5% (2%).
+Each golden's FLIP mean is 0 on a second run (0.01).
+
+Ran: every test of `euc_env_water`, `euc_env_render`, `euc_env_render_cook`, `euc_client` and
+`euc_terrain_render`, no existing golden moving; clippy with `-D warnings` on the two changed crates;
+`cargo fmt --all`; `check-plan`, `check-settings`, `check-deps`, `check-server`, `check-code-pins` and
+`budgets-sync --check`. The full `xtask ci` and `web-storage --update` have not run, nor has anything on
+a real GPU.
+
 Still open:
 - Person check: approve `ocean_noon.png`, `ocean_sunset.png` and `ocean_shore.png`.
-- Person check: the new edge in `engine/layers.ron` (and the web storage targets, if touched).
+- Person check: the new edge in `engine/layers.ron`, `("euc_env_render", "euc_env_water")`, and the web
+  storage targets once `web-storage --update` adds `env.ocean_copy` and `env.ocean`.
 - Person check: the sea on a real GPU (carried to VER-23). Water shading time is VER-20's.
+- With `geo.two_pass_occlusion` off, culling hides what lies under the sea for good: its occlusion
+  pyramid is built from the depth the sea is in. A 1.5 m box 6 m down drew no pixel in eight frames.
+  The setting is on by default; a fix is `euc_geometry`'s.
 
 ### ENV-08 Rivers and lakes
 

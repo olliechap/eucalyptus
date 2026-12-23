@@ -6,7 +6,7 @@ use euc_math::{DAabb, Vec3, WorldPos};
 
 use crate::body::{Compiled, WaterBody, WaterBodyId};
 use crate::kernel::BLOCK;
-use crate::waves::{OceanSettings, Phases, SurfacePoint, WaveSet};
+use crate::waves::{GerstnerWave, OceanSettings, Phases, SurfacePoint, WaveSet};
 use crate::{WaterError, WaterQuery, WaterSample};
 
 /// Metres per cell of the index from the ground plane to the bodies over it.
@@ -35,6 +35,25 @@ struct OceanAt<'a> {
     current: (&'a WaveSet, Phases),
     /// The set being turned from and its share, while a change blends in.
     previous: Option<(&'a WaveSet, Phases, f64)>,
+}
+
+/// The sea at one tick, for a renderer: what `sample` evaluates, before it is evaluated.
+/// [`WaterWorld::ocean_surface`] makes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OceanSurface {
+    pub now: OceanWaveState,
+    /// While a change of sea blends in: the sea being turned from and its share of the answer.
+    pub from: Option<(OceanWaveState, f64)>,
+}
+
+/// One set of waves at an instant. A wave of wavenumber `k = TAU / wavelength_m` has the phase
+/// `k * direction · (x, z) - sqrt(GRAVITY * k) * time_s + phase_rad`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OceanWaveState {
+    pub sea_level_m: f64,
+    /// The list the set was built from, directions made unit.
+    pub waves: Vec<GerstnerWave>,
+    pub time_s: f64,
 }
 
 /// The ocean's answer at a point: surface height, normal, flow and depth.
@@ -303,6 +322,46 @@ impl WaterWorld {
         }
     }
 
+    /// The sea at `tick` for a renderer, or `None` without a [`crate::WaterShape::Ocean`] body.
+    /// `alpha` is how far to go toward the next tick, clamped to 0 to 1: at 0 the surface is
+    /// what [`WaterQuery::sample`] answers at `tick`, to the bit.
+    pub fn ocean_surface(&self, tick: u64, alpha: f64) -> Option<OceanSurface> {
+        if self.oceans.is_empty() {
+            return None;
+        }
+        let alpha = if alpha.is_nan() {
+            0.0
+        } else {
+            alpha.clamp(0.0, 1.0)
+        };
+        let time_s = (tick as f64 + alpha) / f64::from(self.tick_hz);
+        let state = |set: &WaveSet| OceanWaveState {
+            sea_level_m: set.sea_level_m,
+            waves: set.waves.clone(),
+            time_s,
+        };
+        let ocean = &self.ocean;
+        let now = |set| OceanSurface {
+            now: state(set),
+            from: None,
+        };
+        let Some(previous) = &ocean.previous else {
+            return Some(now(&ocean.waves));
+        };
+        if tick < ocean.from_tick {
+            return Some(now(previous));
+        }
+        let into = (tick - ocean.from_tick) as f64 + alpha;
+        let blend = f64::from(ocean.blend_ticks);
+        if into >= blend {
+            return Some(now(&ocean.waves));
+        }
+        Some(OceanSurface {
+            now: state(&ocean.waves),
+            from: Some((state(previous), 1.0 - into / blend)),
+        })
+    }
+
     /// The bodies other than the ocean at `(x, z)`: the winner among them, and whether an
     /// ocean could still take the point.
     fn local(&self, x: f64, z: f64) -> (Best, bool) {
@@ -503,5 +562,111 @@ impl WaterQuery for WaterWorld {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{OceanWaves, OceanWind, WaterBody, WaterShape, WaveSpectrum};
+    use euc_math::{DVec3, Rng, StreamId, Vec2};
+
+    fn wind_sea(level: f64, seed: u64, speed_mps: f32) -> OceanSettings {
+        let wind = OceanWind {
+            direction: Vec2::new(0.6, -0.8),
+            speed_mps,
+        };
+        OceanSettings::wind_sea(level, seed, wind)
+    }
+
+    fn sea() -> WaterWorld {
+        let mut world = WaterWorld::new(60).unwrap();
+        let ocean = WaterBody::new(WaterShape::Ocean);
+        world.insert(WaterBodyId(1), ocean).unwrap();
+        world
+    }
+
+    /// Evaluates a returned wave state as a renderer would, through the kernel `sample` uses.
+    fn height(state: &OceanWaveState, x: f64, z: f64) -> f64 {
+        let set = WaveSet::from_waves(state.waves.clone(), state.sea_level_m, f32::INFINITY);
+        set.sea_level_m + set.eval(&set.phases(state.time_s), x, z).height_m
+    }
+
+    fn agrees(world: &WaterWorld, tick: u64, blending: bool) {
+        let surface = world.ocean_surface(tick, 0.0).unwrap();
+        assert_eq!(surface.from.is_some(), blending, "tick {tick}");
+        let mut rng = Rng::stream(7, StreamId::from_name("env07.accessor"));
+        for _ in 0..200 {
+            let (x, z) = ((rng.f64() - 0.5) * 9_000.0, (rng.f64() - 0.5) * 9_000.0);
+            let mut y = height(&surface.now, x, z);
+            if let Some((from, share)) = &surface.from {
+                let then = height(from, x, z);
+                y = then + (y - then) * (1.0 - share);
+            }
+            let sample = world.sample(WorldPos(DVec3::new(x, 0.0, z)), tick).unwrap();
+            assert_eq!(
+                y.to_bits(),
+                sample.surface_height_m.to_bits(),
+                "tick {tick} at ({x}, {z}): {y} against {}",
+                sample.surface_height_m
+            );
+        }
+    }
+
+    #[test]
+    fn the_ocean_surface_is_what_a_sample_reads() {
+        let mut world = sea();
+        agrees(&world, 0, false);
+        world.set_ocean(wind_sea(1.5, 3, 10.0), 0, 0).unwrap();
+        for tick in [0, 1, 777, 1_000_003] {
+            agrees(&world, tick, false);
+        }
+        // Turning to a rougher sea at another level, before, during and after the change.
+        let mut next = wind_sea(-0.75, 9, 14.0);
+        if let OceanWaves::Spectrum { spectrum, .. } = &mut next.waves {
+            *spectrum = WaveSpectrum::Jonswap {
+                fetch_km: 100.0,
+                peak_enhancement: 3.3,
+            };
+        }
+        world.set_ocean(next.clone(), 1_000, 120).unwrap();
+        agrees(&world, 999, false);
+        for tick in [1_000, 1_001, 1_037, 1_119] {
+            agrees(&world, tick, true);
+        }
+        agrees(&world, 1_120, false);
+
+        // The list is the one the set was built from.
+        let after = world.ocean_surface(2_000, 0.0).unwrap();
+        assert_eq!(after.now.waves, next.waves().unwrap());
+
+        // `alpha` runs to the next tick, clamped, in time and in the blend.
+        let mid = world.ocean_surface(1_036, 0.25).unwrap();
+        assert_eq!(mid.now.time_s, 1_036.25 / 60.0);
+        assert_eq!(mid.from.as_ref().unwrap().1, 1.0 - 36.25 / 120.0);
+        assert_eq!(mid.from.as_ref().unwrap().0.time_s, mid.now.time_s);
+        assert_eq!(
+            world.ocean_surface(1_036, 7.0),
+            world.ocean_surface(1_037, 0.0)
+        );
+        for low in [-3.0, f64::NAN] {
+            assert_eq!(
+                world.ocean_surface(1_036, low),
+                world.ocean_surface(1_036, 0.0)
+            );
+        }
+        assert!(world.ocean_surface(1_119, 1.0).unwrap().from.is_none());
+    }
+
+    #[test]
+    fn no_ocean_body_no_surface() {
+        let mut world = WaterWorld::new(60).unwrap();
+        world.set_ocean(wind_sea(0.0, 1, 10.0), 0, 0).unwrap();
+        assert_eq!(world.ocean_surface(5, 0.5), None);
+        let ocean = WaterBody::new(WaterShape::Ocean);
+        world.insert(WaterBodyId(4), ocean).unwrap();
+        assert!(world.ocean_surface(5, 0.5).is_some());
+        world.remove(WaterBodyId(4)).unwrap();
+        assert_eq!(world.ocean_surface(5, 0.5), None);
     }
 }

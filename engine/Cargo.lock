@@ -1540,6 +1540,7 @@ version = "0.1.0"
 dependencies = [
  "euc_char_render",
  "euc_ecs",
+ "euc_env_water",
  "euc_geometry",
  "euc_lighting",
  "euc_materials",

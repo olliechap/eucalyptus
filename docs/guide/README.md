@@ -29,7 +29,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Stream a 2D map larger than memory around the camera | [Stream a large 2D map](big-maps.md) |
 | Shade an isometric pixel scene: ramps, dither, shadows, light, sway | [Isometric style](iso-style.md) |
 | Play music and sound effects | [Audio](audio.md) |
-| Ask where the water is for boats and swimming, and how many waves to use | [Water and waves](water.md) |
+| Ask where the water is for boats and swimming, draw the sea, and how many waves to use | [Water and waves](water.md) |
 | Build for the browser and package a release | [Web build](web.md) |
 | Check frames without a person looking: screenshots, replays, CPU frames | [Checking frames](checking-frames.md) |
 | Tell the engine team what is missing | [Engine feedback](engine-feedback.md) |

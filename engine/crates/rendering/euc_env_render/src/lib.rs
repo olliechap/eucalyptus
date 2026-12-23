@@ -3,8 +3,8 @@
 //! functions in [`sky`] are its CPU references. With
 //! [`EnvironmentHandle::set_atmosphere`] it draws the physically based atmosphere instead: the
 //! Hillaire sky from LUTs, aerial perspective, the sun and moon discs and the stars, with
-//! [`atmosphere`] and [`stars`] as the CPU references. Clouds, water, and hero shots are not
-//! authored here.
+//! [`atmosphere`] and [`stars`] as the CPU references. With [`EnvironmentHandle::set_ocean`] it
+//! draws the sea `euc_env_water` answers for (ENV-07).
 
 #![forbid(unsafe_code)]
 
@@ -17,6 +17,8 @@ mod feature;
 pub mod fog;
 mod fog_gpu;
 pub mod noise_set;
+mod ocean;
+mod ocean_gpu;
 pub mod settings;
 pub mod sky;
 pub mod stars;
@@ -67,6 +69,8 @@ pub use noise_set::{
     CloudNoiseError, CloudNoiseSet, CloudNoiseVolume, CLOUD_NOISE_GENERATOR_VERSION,
     CLOUD_NOISE_MAGIC, CLOUD_NOISE_VERSION,
 };
+pub use ocean::OceanLook;
+pub use ocean_gpu::{OCEAN_COPY_PASS, OCEAN_PASS};
 pub use settings::{CloudMode, EnvDebugView, EnvSettings};
 pub use sky::{
     composite, fog_amount_ray, fog_inscatter, fog_optical_depth, sky_ambient, sky_radiance,

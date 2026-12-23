@@ -35,6 +35,9 @@
 //! While the world's wetness clipmap ([`crate::follow_wetness`]) holds water or snow,
 //! `env.surface_weather` puts it on the G-buffer at the end of `MaterialResolve`, before
 //! lighting (ENV-09; `wetness_gpu.rs`).
+//!
+//! With [`EnvironmentHandle::set_ocean`] the sea `euc_env_water` answers for is drawn, before
+//! the sky and the fog, so both see it as a surface (ENV-07; `ocean_gpu.rs`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -79,6 +82,8 @@ use crate::fog_gpu::{
     FOG_HISTORY_FLAG_OFFSET, FOG_UNIFORM_BYTES, INJECT_TARGET_STRIDE, MEDIA_ACC_BYTES,
 };
 use crate::noise_set::CloudNoiseSet;
+use crate::ocean::OceanLook;
+use crate::ocean_gpu::Ocean;
 use crate::settings::{self, CloudMode, EnvDebugView, EnvSettings};
 use crate::sky::{
     sky_ambient, sky_scale, AnalyticSky, DistanceFog, FogReference, FogSettings, SkyBrightness,
@@ -93,6 +98,7 @@ use crate::wetness_gpu::Wetness;
 use crate::wind::WindTexture;
 use crate::wind_gpu::WindGpu;
 use crate::{WindVolume, WorldWind};
+use euc_env_water::OceanSurface;
 use euc_materials::{SharedRuntime, VolumeDispatch, VolumeStageId};
 use euc_math::{Vec3, WorldPos};
 use euc_renderer::{ForwardLightReads, Projection, RenderWorld};
@@ -222,7 +228,7 @@ pub struct CloudOutputs {
     pub history: bool,
 }
 
-const ENV_WGSL: &str = r#"
+const ENV_HEAD_WGSL: &str = r#"
 struct SunUniform {
     // Direction to the sun, angular radius.
     dir: vec4<f32>,
@@ -239,7 +245,11 @@ struct EnvView {
 @group(1) @binding(2) var<uniform> sun: SunUniform;
 @group(1) @binding(3) var<uniform> env_view: EnvView;
 
-fn sky_rgb(e: f32) -> vec3<f32> {
+"#;
+
+/// The analytic sky, `sky_radiance`: it reads the `params` ([`ENV_PARAMS_WGSL`]) and `sun`
+/// uniforms its including shader binds.
+pub(crate) const ANALYTIC_SKY_WGSL: &str = r#"fn sky_rgb(e: f32) -> vec3<f32> {
     let t = clamp(e, -1.0, 1.0) * 0.5 + 0.5;
     return vec3<f32>(0.15 + 0.55 * t, 0.2 + 0.5 * t, 0.35 + 0.5 * t);
 }
@@ -304,7 +314,9 @@ fn sky_radiance(d: vec3<f32>, disc: bool) -> vec3<f32> {
     return out;
 }
 
-fn inscatter(d: vec3<f32>) -> vec3<f32> {
+"#;
+
+const ENV_WGSL: &str = r#"fn inscatter(d: vec3<f32>) -> vec3<f32> {
     var flat = vec3<f32>(d.x, 0.0, d.z);
     if (length(flat) < 1e-6) {
         flat = vec3<f32>(0.0, 0.0, -1.0);
@@ -438,6 +450,14 @@ struct Shared {
     cloud_noise_source: CloudNoiseSource,
     cloud_noise_textures: Option<[Texture; 3]>,
     wetness: WetnessShared,
+    ocean: OceanShared,
+}
+
+/// The handle's side of the sea (ENV-07).
+#[derive(Default)]
+struct OceanShared {
+    surface: Option<OceanSurface>,
+    look: OceanLook,
 }
 
 /// The handle's side of wetness, puddles and snow (ENV-09).
@@ -588,6 +608,20 @@ impl EnvironmentHandle {
         if !t.is_nan() {
             self.lock().wetness.params.puddle_threshold = t.clamp(0.0, 1.0);
         }
+    }
+
+    /// The sea to draw from the next frame on (ENV-07): give it
+    /// [`euc_env_water::WaterWorld::ocean_surface`] each frame, so the drawn waves are the ones
+    /// gameplay reads. `None` (the default) draws none and frees every view's part of it. One
+    /// with a number that is not finite is not drawn. Orthographic and shadow views show no sea.
+    pub fn set_ocean(&self, surface: Option<OceanSurface>) {
+        self.lock().ocean.surface = surface;
+    }
+
+    /// How the sea's water looks: clear sea water by default. Values that are not finite or
+    /// below 0 count as 0, and the roughness is held in 0.02 to 1.
+    pub fn set_ocean_look(&self, look: OceanLook) {
+        self.lock().ocean.look = look;
     }
 
     /// Whether the followed wind volume is evaluated on the GPU (the default, ENV-13) or
@@ -1084,6 +1118,8 @@ pub struct EnvironmentFeature {
     frame_fog_volumes: Vec<FogVolume>,
     /// Water and snow on surfaces (ENV-09).
     wetness: Wetness,
+    /// The sea (ENV-07).
+    ocean: Ocean,
 }
 
 impl Default for EnvironmentFeature {
@@ -1149,6 +1185,7 @@ impl EnvironmentFeature {
             fog_stage: None,
             frame_fog_volumes: Vec::new(),
             wetness: Wetness::default(),
+            ocean: Ocean::default(),
         }
     }
 
@@ -2608,6 +2645,30 @@ impl EnvironmentFeature {
 }
 
 impl EnvironmentFeature {
+    /// Takes the frame's sea (ENV-07).
+    fn prepare_ocean(&mut self, ctx: &PrepareContext<'_>) -> Result<(), RenderError> {
+        let (surface, look) = {
+            let ocean = &self.shared.lock().ocean;
+            (ocean.surface.clone(), ocean.look)
+        };
+        self.ocean.prepare(ctx, surface, look)
+    }
+
+    /// The sea's passes for one view: before the sky's and the fog's.
+    fn build_ocean(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let Some(uniforms) = self.gpu.as_ref().map(|g| (g.params, g.sun)) else {
+            return;
+        };
+        // The cube is the atmosphere's sky, and goes stale without it or with capture off.
+        let sky = self
+            .frame_atmosphere
+            .filter(|_| self.shared.sky_capture())
+            .and_then(|_| self.shared.sky_cubemap());
+        self.ocean.build(view, graph, ctx, sky, uniforms);
+    }
+}
+
+impl EnvironmentFeature {
     /// While clouds draw: the world's weather cover about the last main view, and the drift
     /// advanced by the wind at the lowest layer's middle over the clock's step.
     fn extract_clouds(&mut self, world: &euc_ecs::World) {
@@ -3285,6 +3346,7 @@ impl RenderFeature for EnvironmentFeature {
             old.destroy(device);
         }
         self.wetness.forget_view(device, view);
+        self.ocean.forget_view(device, view);
         let mut s = self.shared.lock();
         s.outputs.remove(&view);
         s.fog_outputs.remove(&view);
@@ -3300,6 +3362,7 @@ impl RenderFeature for EnvironmentFeature {
             .chain(self.view_luts.keys())
             .chain(self.cloud_views.keys())
             .chain(self.fog_views.keys())
+            .chain(self.ocean.views())
             .copied()
             .collect();
         for view in views {
@@ -3329,6 +3392,7 @@ impl RenderFeature for EnvironmentFeature {
             gpu.destroy(device);
         }
         self.wetness.free(device);
+        self.ocean.destroy(device);
     }
 
     /// Copies the world's wetness, its clouds' cover, and the world's wind and game time while the handle follows the world's wind.
@@ -3364,6 +3428,7 @@ impl RenderFeature for EnvironmentFeature {
             UseKind::Modify,
         )];
         uses.extend(Wetness::uses());
+        uses.extend(Ocean::uses());
         uses
     }
 
@@ -3382,8 +3447,10 @@ impl RenderFeature for EnvironmentFeature {
         let layout = ctx
             .device
             .create_bind_group_layout(&BindGroupLayoutDesc::new("env.sky_fog", entries))?;
-        let source =
-            format!("{VIEW_WGSL}{FULLSCREEN_WGSL}{ENV_PARAMS_WGSL}{ENV_WGSL}{ENV_FOG_WGSL}");
+        let source = format!(
+            "{VIEW_WGSL}{FULLSCREEN_WGSL}{ENV_PARAMS_WGSL}{ENV_HEAD_WGSL}{ANALYTIC_SKY_WGSL}\
+             {ENV_WGSL}{ENV_FOG_WGSL}"
+        );
         let mut desc =
             GraphicsPipelineDesc::new("env.sky_fog", ctx.shaders.stage(&source, "vs_fullscreen"));
         desc.fragment = Some(ctx.shaders.stage(&source, "fs_env"));
@@ -3417,6 +3484,7 @@ impl RenderFeature for EnvironmentFeature {
         self.cubed_this_frame = false;
         self.poll_capture(ctx.device);
         self.prepare_wetness(ctx)?;
+        self.prepare_ocean(ctx)?;
         let Some((params_buffer, sun_buffer)) = self.gpu.as_ref().map(|g| (g.params, g.sun)) else {
             return Ok(());
         };
@@ -3705,6 +3773,7 @@ impl RenderFeature for EnvironmentFeature {
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
         let wetness_view = self.shared.lock().settings.debug_view == EnvDebugView::Wetness;
         self.wetness.build(view, graph, ctx, wetness_view);
+        self.build_ocean(view, graph, ctx);
         if view.kind == ViewKind::Shadow
             || !self.active
             || graph.texture(SCENE_HDR).is_none()
