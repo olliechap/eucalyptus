@@ -16,6 +16,7 @@ use crate::instance::InstanceShared;
 use crate::log::ValidationLog;
 use crate::memory::Allocator;
 use crate::queue::{Fence, PhysQueue, Queue, Timeline};
+use crate::readback::ReadbackRing;
 use crate::resources::Resources;
 use crate::staging::StagingRing;
 
@@ -38,10 +39,12 @@ pub(crate) struct Shared {
     pub resources: Resources,
     /// The upload staging ring (RHI-10c).
     pub staging: StagingRing,
-    /// The queue and serial of the newest submit that carried the ring's pending uploads: a
-    /// submit on another queue waits for it until it completes. Read and written under the
+    /// The readback ring and the reads made in place (RHI-10d).
+    pub readback: ReadbackRing,
+    /// The queue and serial of the newest submit that carried the rings' pending uploads or reads:
+    /// a submit on another queue waits for it until it completes. Read and written under the
     /// submit lock.
-    pub uploads_at: Mutex<Option<(usize, u64)>>,
+    pub carried_at: Mutex<Option<(usize, u64)>>,
     /// The device was made with `VK_EXT_memory_budget`.
     pub memory_budget_ext: bool,
     pub depth24_stencil8: vk::Format,
@@ -71,6 +74,7 @@ impl Drop for Shared {
         unsafe {
             let _ = self.raw.device_wait_idle();
             self.staging.destroy_all(self);
+            self.readback.destroy_all(self);
             self.resources.destroy_all(self);
             self.memory.destroy_all(&self.raw);
             self.pools.destroy_all(&self.raw);
@@ -97,9 +101,10 @@ impl Device {
         // One create info per family, with a priority per queue taken from it.
         let mut families: Vec<(u32, Vec<f32>)> = Vec::new();
         for slot in &plan.queues {
+            let count = slot.index as usize + 1;
             match families.iter_mut().find(|(f, _)| *f == slot.family) {
-                Some((_, priorities)) => priorities.push(1.0),
-                None => families.push((slot.family, vec![1.0])),
+                Some((_, priorities)) => priorities.resize(priorities.len().max(count), 1.0),
+                None => families.push((slot.family, vec![1.0; count])),
             }
         }
         let queue_infos: Vec<vk::DeviceQueueCreateInfo> = families
@@ -190,17 +195,22 @@ impl Device {
                 label: desc.label.clone(),
                 raw,
                 physical: adapter.raw,
-                memory: Allocator::new(&memory_props),
+                memory: Allocator::new(
+                    &memory_props,
+                    adapter.max_allocations,
+                    adapter.non_coherent_atom,
+                ),
                 resources: Resources::default(),
                 staging: StagingRing::new(weak.clone(), cap_bytes, max_buffer),
-                uploads_at: Mutex::new(None),
+                readback: ReadbackRing::default(),
+                carried_at: Mutex::new(None),
                 memory_budget_ext: s.memory_budget,
                 depth24_stencil8: s.depth24_stencil8,
                 info,
                 caps,
                 heaps: adapter.heaps.clone(),
                 plan,
-                timeline: Timeline::new(queues),
+                timeline: Timeline::new(queues, adapter.max_timeline_difference),
                 pools: PoolRecycler::default(),
                 errors,
                 frame_serials: Mutex::new(VecDeque::new()),
@@ -283,8 +293,8 @@ impl Device {
         self.shared.completed()
     }
 
-    /// Reads what the GPU has finished and recycles the command pools it is done with. Never
-    /// waits.
+    /// Reads what the GPU has finished: lands the reads that are ready, waking their wakers, and
+    /// recycles the command pools it is done with. Never waits.
     pub fn poll(&self) {
         if self.is_lost() {
             return;
@@ -297,27 +307,29 @@ impl Device {
     pub fn wait_idle(&self) -> Result<(), RhiError> {
         self.alive()?;
         self.flush_uploads();
-        self.end_staging_frame();
+        self.end_ring_frames();
         self.shared.wait_serial(self.submitted_serial(), None)?;
         self.collect_garbage();
         Ok(())
     }
 
-    /// Ends the staging ring's frame at the newest serial, inside the submit lock, so no submit
-    /// can slip between the pinned chunks' tag and the frame's advance.
-    fn end_staging_frame(&self) {
+    /// Ends the staging and readback rings' frame at the newest serial, inside the submit lock, so
+    /// no submit can slip between the pinned chunks' tag and the frame's advance.
+    fn end_ring_frames(&self) {
         let submitted = self.shared.timeline.lock_submitted();
         self.shared.staging.end_frame(*submitted);
+        self.shared.readback.end_frame(&self.shared, *submitted);
     }
 
-    /// Ends a frame: ends the staging ring's frame, waits so no more than `max_frames_in_flight` frames are queued, then frees
-    /// what the GPU has finished with. A lost device does nothing here.
+    /// Ends a frame: ends the staging and readback rings' frame, waits so no more than
+    /// `max_frames_in_flight` frames are queued, then lands reads and frees what the GPU has
+    /// finished with. A lost device does nothing here.
     pub fn end_frame(&self, frame: u64) {
         self.shared.last_frame.fetch_max(frame, Ordering::AcqRel);
         if self.is_lost() {
             return;
         }
-        self.end_staging_frame();
+        self.end_ring_frames();
         let serial = self.submitted_serial();
         let limit = self.max_frames_in_flight() as usize;
         let mut wait_for = None;
@@ -395,6 +407,8 @@ impl Device {
                 ValidationKind::Backend,
                 format!("device lost: {reason} (simulated)"),
             );
+            // Reads awaited as futures now give `DeviceLost`.
+            self.shared.readback.wakers.wake_all();
         }
     }
 
@@ -402,11 +416,13 @@ impl Device {
         self.shared.timeline.lost_error().map_or(Ok(()), Err)
     }
 
-    /// Frees destroyed resources and recycles command pools the GPU has finished with.
+    /// Lands finished reads, frees destroyed resources and recycles command pools the GPU has
+    /// finished with.
     /// Returns how many resources were freed.
     pub fn collect_garbage(&self) -> usize {
         let completed = self.shared.completed();
         self.shared.staging.retire(&self.shared, completed);
+        self.shared.readback.collect(&self.shared, completed);
         self.shared.pools.collect(&self.shared.raw, completed);
         self.shared
             .timeline

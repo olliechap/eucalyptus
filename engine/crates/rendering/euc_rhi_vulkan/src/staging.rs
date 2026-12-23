@@ -33,12 +33,12 @@ use euc_rhi::staging_core::{
     TexelLayout, WriterGuard,
 };
 use euc_rhi::{
-    HeapClass, MemoryLocation, RawHandle, RhiError, RhiValidationError, StagingBacking,
-    StagingEvent, StagingSlice, StagingStats, StagingTextureSlice, ValidationKind,
+    Buffer, MemoryLocation, Placed, RawHandle, RhiError, RhiValidationError, StagingBacking,
+    StagingEvent, StagingSlice, StagingStats, StagingTextureSlice, Texture, ValidationKind,
 };
 
 use crate::device::Shared;
-use crate::memory::{Dedication, MappedPtr, MemAlloc, Owner, Tiling};
+use crate::mapped::MappedBuffer;
 
 fn validation(message: impl Into<String>) -> RhiError {
     RhiError::Validation(RhiValidationError::new(
@@ -49,10 +49,7 @@ fn validation(message: impl Into<String>) -> RhiError {
 
 /// One chunk: a `TRANSFER_SRC` buffer over upload memory, mapped for its whole life.
 pub(crate) struct Chunk {
-    pub buffer: vk::Buffer,
-    alloc: Mutex<Option<MemAlloc>>,
-    base: MappedPtr,
-    size: u64,
+    memory: MappedBuffer,
     /// Fills in progress; a submit waits for 0 before the GPU may read the chunk.
     writers: AtomicU32,
 }
@@ -66,6 +63,8 @@ pub(crate) enum Pending {
         dst: vk::Buffer,
         dst_offset: u64,
         size: u64,
+        /// `dst` is in readback memory, which the CPU reads in place.
+        host: bool,
     },
     Image {
         src: vk::Buffer,
@@ -74,6 +73,7 @@ pub(crate) enum Pending {
     },
     /// `UNDEFINED` to `GENERAL`, discarding nothing (the image is new).
     Init {
+        handle: RawHandle,
         image: vk::Image,
         range: vk::ImageSubresourceRange,
     },
@@ -87,8 +87,9 @@ struct Inner {
     core: StagingCore,
     chunks: Vec<Option<Arc<Chunk>>>,
     pending: Vec<Pending>,
-    /// Buffers and textures the pending list writes.
-    pending_dsts: HashSet<RawHandle>,
+    /// Buffers and textures the pending list writes. Typed, as a buffer and a texture may have the
+    /// same raw handle.
+    pending_dsts: HashSet<Placed>,
     /// The buffers among them, for their last-use serial.
     pending_buffers: Vec<RawHandle>,
 }
@@ -179,7 +180,7 @@ impl StagingRing {
             align,
             SliceKind::InStream,
             Upload::With(fill),
-            |_, _, _| {},
+            |_, _, _, _| {},
         )
     }
 
@@ -190,7 +191,7 @@ impl StagingRing {
             align,
             SliceKind::InStream,
             Upload::Bytes(data),
-            |_, _, _| {},
+            |_, _, _, _| {},
         )
     }
 
@@ -203,7 +204,7 @@ impl StagingRing {
         bytes_per_row: Option<u32>,
     ) -> Result<StagingTextureSlice, RhiError> {
         let layout = TexelLayout::new(format, extent, data, bytes_per_row)?;
-        let slice = self.stage_texture(&layout, data, |_, _, _| {})?;
+        let slice = self.stage_texture(&layout, data, |_, _, _, _| {})?;
         Ok(layout.slice(slice))
     }
 
@@ -244,11 +245,11 @@ impl StagingRing {
     // ----- device path -----
 
     /// Stages `data` (or `fill`'s `size` bytes) for `dst` at `dst_offset`, copied by the pending
-    /// list in the next graphics-family submit. The caller checked the destination.
+    /// list in the next graphics-family submit. The caller checked the destination; `host` says it
+    /// is in readback memory.
     pub(crate) fn upload_buffer<F: FnOnce(&mut [u8])>(
         &self,
-        dst: vk::Buffer,
-        handle: RawHandle,
+        (dst, handle, host): (vk::Buffer, RawHandle, bool),
         dst_offset: u64,
         size: u64,
         upload: Option<&[u8]>,
@@ -260,19 +261,36 @@ impl StagingRing {
             (None, None) => return Ok(()),
         };
         let copy = round_up(size, 4);
-        self.stage(size, 4, SliceKind::Device, upload, |inner, src, offset| {
-            inner.pending.push(Pending::Buffer {
-                src,
-                src_offset: offset,
-                dst,
-                dst_offset,
-                size: copy,
-            });
-            if inner.pending_dsts.insert(handle) {
-                inner.pending_buffers.push(handle);
-            }
-        })
-        .map(|_| ())
+        let mut live = true;
+        self.stage(
+            size,
+            4,
+            SliceKind::Device,
+            upload,
+            |shared, inner, src, offset| {
+                // Checked under the ring's lock, which a destroy takes to ask whether the list
+                // writes the buffer.
+                live = shared.resources.buffer_live(handle);
+                if !live {
+                    return;
+                }
+                inner.pending.push(Pending::Buffer {
+                    src,
+                    src_offset: offset,
+                    dst,
+                    dst_offset,
+                    size: copy,
+                    host,
+                });
+                if inner
+                    .pending_dsts
+                    .insert(Placed::Buffer(Buffer::from_raw(handle)))
+                {
+                    inner.pending_buffers.push(handle);
+                }
+            },
+        )?;
+        live.then_some(()).ok_or(RhiError::InvalidHandle(handle))
     }
 
     /// Stages texels for `copy` (its buffer offset filled in here) into `dst`, copied by the
@@ -285,15 +303,22 @@ impl StagingRing {
         data: &[u8],
         copy: vk::BufferImageCopy,
     ) -> Result<(), RhiError> {
-        self.stage_texture(layout, data, |inner, src, offset| {
+        let mut live = true;
+        self.stage_texture(layout, data, |shared, inner, src, offset| {
+            live = shared.resources.texture_live(handle);
+            if !live {
+                return;
+            }
             inner.pending.push(Pending::Image {
                 src,
                 copy: copy.buffer_offset(offset),
                 dst,
             });
-            inner.pending_dsts.insert(handle);
-        })
-        .map(|_| ())
+            inner
+                .pending_dsts
+                .insert(Placed::Texture(Texture::from_raw(handle)));
+        })?;
+        live.then_some(()).ok_or(RhiError::InvalidHandle(handle))
     }
 
     /// Queues a new image's move from `UNDEFINED` to `GENERAL` ahead of its first use.
@@ -303,16 +328,27 @@ impl StagingRing {
         image: vk::Image,
         range: vk::ImageSubresourceRange,
     ) {
+        let Ok(shared) = self.shared() else { return };
         let mut inner = self.lock();
-        inner.pending.push(Pending::Init { image, range });
-        inner.pending_dsts.insert(handle);
+        // Another thread can only guess the new handle, but a guess must not free the image here.
+        if !shared.resources.texture_live(handle) {
+            return;
+        }
+        inner.pending.push(Pending::Init {
+            handle,
+            image,
+            range,
+        });
+        inner
+            .pending_dsts
+            .insert(Placed::Texture(Texture::from_raw(handle)));
     }
 
     fn stage_texture(
         &self,
         layout: &TexelLayout,
         data: &[u8],
-        record: impl FnOnce(&mut Inner, vk::Buffer, u64),
+        record: impl FnOnce(&Shared, &mut Inner, vk::Buffer, u64),
     ) -> Result<StagingSlice, RhiError> {
         self.stage::<fn(&mut [u8])>(
             layout.size,
@@ -338,7 +374,7 @@ impl StagingRing {
         align: u64,
         kind: SliceKind,
         upload: Upload<'_, F>,
-        record: impl FnOnce(&mut Inner, vk::Buffer, u64),
+        record: impl FnOnce(&Shared, &mut Inner, vk::Buffer, u64),
     ) -> Result<StagingSlice, RhiError> {
         let max = self.max_buffer;
         let len = usize::try_from(bytes)
@@ -382,8 +418,18 @@ impl StagingRing {
                 .alloc(bytes, align, kind)
                 .map_err(AllocError::into_rhi)?;
             if let Some((_, size)) = placement.created {
-                match create_chunk(&shared, size) {
-                    Ok(chunk) => {
+                let made = MappedBuffer::create(
+                    &shared,
+                    size,
+                    vk::BufferUsageFlags::TRANSFER_SRC,
+                    MemoryLocation::Upload,
+                );
+                match made {
+                    Ok(memory) => {
+                        let chunk = Chunk {
+                            memory,
+                            writers: AtomicU32::new(0),
+                        };
                         let at = placement.chunk as usize;
                         if inner.chunks.len() <= at {
                             inner.chunks.resize(at + 1, None);
@@ -399,7 +445,7 @@ impl StagingRing {
             let Some(chunk) = inner.chunks[placement.chunk as usize].clone() else {
                 return Err(RhiError::Device("staging chunk missing".into()));
             };
-            record(&mut inner, chunk.buffer, placement.offset);
+            record(&shared, &mut inner, chunk.memory.buffer, placement.offset);
             chunk.writers.fetch_add(1, Ordering::AcqRel);
             let slice = staging_core::slice(
                 placement.chunk,
@@ -413,7 +459,7 @@ impl StagingRing {
         let _writer = WriterGuard(&chunk.writers);
         let offset = slice.offset();
         let padded = round_up(bytes, 4);
-        debug_assert!(offset + padded <= chunk.size);
+        debug_assert!(offset + padded <= chunk.memory.range.size);
         // SAFETY: the chunk's memory is mapped for the chunk's life (memory.rs maps host-visible
         // memory once, and `vkFreeMemory` runs only when the chunk is destroyed: at retire, once
         // its serial completed and with no writer, or at trim, when it is free). The range
@@ -423,7 +469,7 @@ impl StagingRing {
         // is host-coherent (memory.rs picks only coherent types for it), so no flush is needed.
         let dst = unsafe {
             std::slice::from_raw_parts_mut(
-                chunk.base.as_ptr().add(offset as usize),
+                chunk.memory.range.base.as_ptr().add(offset as usize),
                 padded as usize,
             )
         };
@@ -441,12 +487,16 @@ impl StagingRing {
         if !inner.core.valid(chunk, generation) {
             return None;
         }
-        inner.chunks.get(chunk as usize)?.as_ref().map(|c| c.buffer)
+        inner
+            .chunks
+            .get(chunk as usize)?
+            .as_ref()
+            .map(|c| c.memory.buffer)
     }
 
-    /// True when the pending list writes `handle`.
-    pub(crate) fn is_pending_dst(&self, handle: RawHandle) -> bool {
-        self.lock().pending_dsts.contains(&handle)
+    /// True when the pending list writes `resource`.
+    pub(crate) fn is_pending_dst(&self, resource: Placed) -> bool {
+        self.lock().pending_dsts.contains(&resource)
     }
 
     /// True when device-path uploads wait for a submit.
@@ -476,6 +526,35 @@ impl StagingRing {
             pending: std::mem::take(&mut inner.pending),
             buffers: std::mem::take(&mut inner.pending_buffers),
         })
+    }
+
+    /// After a refused submit: puts back the first layout moves it carried, which every later use
+    /// of those images relies on. The move of an image destroyed since is left out, unless a copy
+    /// queued since still names the image: its memory waits for the pending lists only then. Called
+    /// under the submit lock, which a destroy needs before it asks whether the lists name it.
+    pub(crate) fn put_back_inits(&self, shared: &Shared, taken: &[Pending]) {
+        for init in taken {
+            let Pending::Init { handle, .. } = *init else {
+                continue;
+            };
+            let texture = Placed::Texture(Texture::from_raw(handle));
+            let wanted = {
+                let mut inner = self.lock();
+                let wanted =
+                    shared.resources.texture_live(handle) || inner.pending_dsts.contains(&texture);
+                if wanted {
+                    inner.pending.push(*init);
+                    inner.pending_dsts.insert(texture);
+                }
+                wanted
+            };
+            // No read of a destroyed texture can be queued any more, so the answer stays.
+            if !wanted && shared.readback.is_pending_src(texture) {
+                let mut inner = self.lock();
+                inner.pending.push(*init);
+                inner.pending_dsts.insert(texture);
+            }
+        }
     }
 
     /// After the submit (or after a refused one, with the newest serial before it): tags the
@@ -525,7 +604,7 @@ impl StagingRing {
                 // SAFETY: the core destroys a chunk only once the serial of the last submit that
                 // read it has completed, or when no submit ever read it (free, or just made), so
                 // nothing pending uses the buffer or its memory.
-                unsafe { destroy_chunk(shared, &chunk) };
+                unsafe { chunk.memory.destroy(shared) };
             }
         }
     }
@@ -541,7 +620,7 @@ impl StagingRing {
         inner.pending_buffers.clear();
         for chunk in inner.chunks.drain(..).flatten() {
             // SAFETY: the caller's contract.
-            unsafe { destroy_chunk(shared, &chunk) };
+            unsafe { chunk.memory.destroy(shared) };
         }
     }
 
@@ -552,24 +631,34 @@ impl StagingRing {
             .chunks
             .iter()
             .flatten()
-            .map(|c| {
-                let mapped = c
-                    .alloc
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .as_ref()
-                    .and_then(|a| a.mapped)
-                    == Some(c.base);
-                (c.buffer, mapped)
-            })
+            .map(|c| (c.memory.buffer, c.memory.still_mapped()))
             .collect()
     }
+}
+
+/// While on, a write into mapped memory stops halfway for a moment, so a test that races it
+/// against a submit meets the half-written state often enough to fail when nothing excludes it.
+#[cfg(test)]
+pub(crate) static SLOW_WRITES: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Copies `data` to the front of `dst`, a mapped range.
+pub(crate) fn copy_in(dst: &mut [u8], data: &[u8]) {
+    #[cfg(test)]
+    if SLOW_WRITES.load(Ordering::Relaxed) {
+        let half = data.len() / 2;
+        dst[..half].copy_from_slice(&data[..half]);
+        std::thread::sleep(std::time::Duration::from_micros(300));
+        dst[half..data.len()].copy_from_slice(&data[half..]);
+        return;
+    }
+    dst[..data.len()].copy_from_slice(data);
 }
 
 /// Writes `upload` into `dst` (`bytes` long, then zeroes to `dst`'s padded end).
 fn write_upload<F: FnOnce(&mut [u8])>(dst: &mut [u8], upload: Upload<'_, F>, bytes: usize) {
     match upload {
-        Upload::Bytes(data) => dst[..data.len()].copy_from_slice(data),
+        Upload::Bytes(data) => copy_in(dst, data),
         Upload::With(_) => unreachable!("`stage` runs fills before it writes"),
         Upload::Rows {
             data,
@@ -591,86 +680,6 @@ fn write_upload<F: FnOnce(&mut [u8])>(dst: &mut [u8], upload: Upload<'_, F>, byt
         }
     }
     dst[bytes..].fill(0);
-}
-
-/// A chunk of `size` bytes: a transfer-source buffer in upload memory, mapped.
-fn create_chunk(shared: &Shared, size: u64) -> Result<Chunk, RhiError> {
-    let info = vk::BufferCreateInfo::default()
-        .size(size)
-        .usage(vk::BufferUsageFlags::TRANSFER_SRC)
-        .sharing_mode(vk::SharingMode::EXCLUSIVE);
-    // SAFETY: the size is above 0 (a chunk is at least 64 KiB) and the usage is not empty.
-    let buffer = unsafe { shared.raw.create_buffer(&info, None) }
-        .map_err(|err| RhiError::Device(format!("vkCreateBuffer: {err}")))?;
-    // SAFETY: `buffer` is a live buffer of this device.
-    let req = unsafe { shared.raw.get_buffer_memory_requirements(buffer) };
-    let alloc = shared
-        .memory
-        .allocate(
-            &shared.raw,
-            &req,
-            MemoryLocation::Upload,
-            Tiling::Linear,
-            Dedication::Shared,
-            Owner::Buffer(buffer),
-        )
-        .and_then(|alloc| match alloc.mapped {
-            Some(base) => Ok((alloc, base)),
-            None => {
-                // SAFETY: nothing was bound to the memory.
-                unsafe { shared.memory.free(&shared.raw, alloc) };
-                Err(RhiError::OutOfMemory {
-                    heap: HeapClass::Upload,
-                    bytes: size,
-                })
-            }
-        });
-    let (alloc, base) = match alloc {
-        Ok(made) => made,
-        Err(err) => {
-            // SAFETY: the buffer was never bound or used.
-            unsafe { shared.raw.destroy_buffer(buffer, None) };
-            return Err(err);
-        }
-    };
-    // SAFETY: the buffer has no memory yet; the allocator returned a range of a type its
-    // requirements allow, at its required alignment and inside the memory
-    // (VUID-vkBindBufferMemory-memoryOffset-01036, -size-01037, -memory-01035).
-    if let Err(err) = unsafe {
-        shared
-            .raw
-            .bind_buffer_memory(buffer, alloc.memory, alloc.offset)
-    } {
-        // SAFETY: the buffer was never used; nothing is bound to the memory.
-        unsafe {
-            shared.raw.destroy_buffer(buffer, None);
-            shared.memory.free(&shared.raw, alloc);
-        }
-        return Err(RhiError::Device(format!("vkBindBufferMemory: {err}")));
-    }
-    Ok(Chunk {
-        buffer,
-        alloc: Mutex::new(Some(alloc)),
-        base,
-        size,
-        writers: AtomicU32::new(0),
-    })
-}
-
-/// # Safety
-/// No submit that has not completed reads the chunk.
-unsafe fn destroy_chunk(shared: &Shared, chunk: &Chunk) {
-    // SAFETY: the caller's contract (VUID-vkDestroyBuffer-buffer-00922).
-    unsafe { shared.raw.destroy_buffer(chunk.buffer, None) };
-    if let Some(alloc) = chunk
-        .alloc
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-    {
-        // SAFETY: its only resource was just destroyed, after its last use completed.
-        unsafe { shared.memory.free(&shared.raw, alloc) };
-    }
 }
 
 #[cfg(test)]
@@ -1032,5 +1041,274 @@ mod tests {
                 .all(|e| e.kind == euc_rhi::ValidationKind::EncoderState),
             "only the engine's checks, none from the layer: {errors:?}"
         );
+    }
+
+    /// H2 of the 2026-12-23 read: a heap outlives an upload still pending into a resource placed
+    /// in it, though both were destroyed before any submit carried the upload.
+    #[test]
+    fn a_heap_waits_for_a_pending_upload_into_it() {
+        let Some(device) = device() else { return };
+        let heap = device.create_transient_heap(1 << 20).unwrap();
+        let placed = device
+            .place_buffer(heap, 0, &BufferDesc::new("placed", 4096, RW))
+            .unwrap();
+        device.write_buffer(placed, 0, &[5; 4096]).unwrap();
+        device.destroy_buffer(placed);
+        device.destroy_transient_heap(heap);
+        let dedicated = device.memory_stats().dedicated;
+        for _ in 0..3 {
+            device.poll();
+        }
+        assert_eq!(device.memory_report().pending_destroy, 2);
+        assert_eq!(device.memory_stats().dedicated, dedicated);
+        // A submit on another family completes without carrying the upload.
+        let compute = device.shared.plan.for_kind(QueueKind::AsyncCompute);
+        let foreign = &device.shared.timeline.queues[compute].foreign;
+        foreign.store(true, std::sync::atomic::Ordering::Relaxed);
+        let empty = device.encoder(QueueKind::AsyncCompute).finish();
+        device
+            .queue(QueueKind::AsyncCompute)
+            .submit(vec![empty], &[], &[])
+            .unwrap();
+        foreign.store(false, std::sync::atomic::Ordering::Relaxed);
+        device
+            .shared
+            .wait_serial(device.submitted_serial(), None)
+            .unwrap();
+        device.poll();
+        assert_eq!(device.memory_report().pending_destroy, 2);
+        device.wait_idle().unwrap();
+        assert_eq!(device.memory_report().pending_destroy, 0);
+        assert_eq!(device.memory_stats().dedicated, dedicated - 1);
+        no_errors(&device);
+    }
+
+    /// M1: a heap is never destroyed between a placement finding it and recording itself there.
+    #[test]
+    fn placing_and_destroying_a_heap_on_two_threads_exclude_each_other() {
+        let Some(device) = device() else { return };
+        for _ in 0..200 {
+            let heap = device.create_transient_heap(1 << 16).unwrap();
+            let placed = std::thread::scope(|scope| {
+                let placer = scope
+                    .spawn(|| device.place_buffer(heap, 0, &BufferDesc::new("placed", 256, RW)));
+                device.destroy_transient_heap(heap);
+                device.poll();
+                placer.join().unwrap()
+            });
+            let refused = device.take_validation_errors();
+            match placed {
+                // The heap stayed, and its destroy was refused.
+                Ok(buffer) => {
+                    assert_eq!(refused.len(), 1, "{refused:?}");
+                    assert_eq!(refused[0].kind, euc_rhi::ValidationKind::Aliasing);
+                    device.destroy_buffer(buffer);
+                    device.destroy_transient_heap(heap);
+                }
+                Err(euc_rhi::RhiError::InvalidHandle(_)) => {
+                    assert!(refused.is_empty(), "{refused:?}");
+                }
+                Err(err) => panic!("{err}"),
+            }
+            device.poll();
+        }
+        device.wait_idle().unwrap();
+        no_errors(&device);
+    }
+
+    /// M4: another family's list may run before the submit that moves a new image to `GENERAL`.
+    #[test]
+    fn another_familys_list_copies_no_textures() {
+        let Some(device) = device() else { return };
+        let compute = device.shared.plan.for_kind(QueueKind::AsyncCompute);
+        device.shared.timeline.queues[compute]
+            .foreign
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let desc = TextureDesc::d2("t", 4, 4, Format::Rgba8Unorm, TextureUsage::COPY_DST);
+        let texture = device.create_texture(&desc).unwrap();
+        let source = device
+            .create_buffer(&BufferDesc::new("unit", 1024, RW))
+            .unwrap();
+        let layout = BufferTextureLayout {
+            offset: 0,
+            bytes_per_row: 256,
+            rows_per_image: 4,
+        };
+        let mut encoder = device.encoder(QueueKind::AsyncCompute);
+        encoder.copy_buffer_to_texture(source, &layout, texture, &TextureRegion::full(4, 4));
+        let slice = device
+            .staging()
+            .write_texture(Format::Rgba8Unorm, [4, 4, 1], &[1; 64], None)
+            .unwrap();
+        encoder.copy_staging_to_texture(&slice, texture, &TextureRegion::full(4, 4));
+        assert_eq!(encoder.stats().copies, 0);
+        let errors = device.take_validation_errors();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+    }
+
+    /// M3: a region near `u32::MAX` is refused, never wrapped into the mip.
+    #[test]
+    fn regions_that_overflow_are_refused() {
+        let Some(device) = device() else { return };
+        let desc = TextureDesc::d2("t", 4, 4, Format::Rgba8Unorm, TextureUsage::COPY_DST);
+        let texture = device.create_texture(&desc).unwrap();
+        let source = device
+            .create_buffer(&BufferDesc::new("unit", 1024, RW))
+            .unwrap();
+        for (origin, extent) in [
+            ([u32::MAX, 0, 0], [1, 1, 1]),
+            ([0, u32::MAX, 0], [4, 1, 1]),
+            ([0, 0, u32::MAX], [4, 4, 1]),
+            ([1, 0, 0], [u32::MAX, 1, 1]),
+        ] {
+            let region = TextureRegion {
+                origin,
+                extent,
+                ..TextureRegion::full(4, 4)
+            };
+            assert!(
+                device
+                    .write_texture(texture, &region, &[1; 64], None)
+                    .is_err(),
+                "{region:?}"
+            );
+            let layout = BufferTextureLayout {
+                offset: 0,
+                bytes_per_row: 256,
+                rows_per_image: 1,
+            };
+            device.submit_with("unit", |encoder| {
+                encoder.copy_buffer_to_texture(source, &layout, texture, &region);
+            });
+            assert_eq!(device.take_validation_errors().len(), 1, "{region:?}");
+        }
+        device.wait_idle().unwrap();
+        no_errors(&device);
+    }
+
+    /// M2 and L1: what the driver must not be asked for is refused before the call.
+    #[test]
+    fn requests_past_the_adapters_rules_never_reach_the_driver() {
+        let instance = Instance::new(&InstanceDesc {
+            api_validation: true,
+            ..InstanceDesc::default()
+        })
+        .unwrap();
+        let Some(device) = instance.create_edited(|adapter| adapter.max_allocations = 3) else {
+            return;
+        };
+        let heap = device.memory_heaps().iter().map(|h| h.size).max().unwrap();
+        assert!(matches!(
+            device.create_transient_heap(heap + (1 << 20)),
+            Err(euc_rhi::RhiError::OutOfMemory { .. })
+        ));
+        let heaps: Vec<_> = (0..3)
+            .map(|_| device.create_transient_heap(1 << 16).unwrap())
+            .collect();
+        assert!(matches!(
+            device.create_transient_heap(1 << 16),
+            Err(euc_rhi::RhiError::OutOfMemory { .. })
+        ));
+        device.destroy_transient_heap(heaps[0]);
+        device.wait_idle().unwrap();
+        device.create_transient_heap(1 << 16).unwrap();
+        let mut desc = TextureDesc::d2("ms", 4, 4, Format::Rgba8Unorm, TextureUsage::STORAGE);
+        desc.samples = 4;
+        assert!(device.create_texture(&desc).is_err());
+        no_errors(&device);
+    }
+
+    /// L4: fills on several threads against submits on another. Each upload lands whole: the
+    /// submit that takes its copy waits for its writer.
+    #[test]
+    fn uploads_from_many_threads_land_whole_while_another_submits() {
+        let Some(device) = device() else { return };
+        const WRITERS: u64 = 3;
+        const LEN: u64 = 64 << 10;
+        let target = device
+            .create_buffer(&BufferDesc::new("unit", WRITERS * LEN, RW))
+            .unwrap();
+        let running = std::sync::atomic::AtomicU64::new(WRITERS);
+        super::SLOW_WRITES.store(true, std::sync::atomic::Ordering::Relaxed);
+        std::thread::scope(|scope| {
+            for writer in 0..WRITERS {
+                let (device, running) = (&device, &running);
+                scope.spawn(move || {
+                    for round in 0..120u64 {
+                        let value = (round % 250) as u8 + 1;
+                        device
+                            .write_buffer(target, writer * LEN, &[value; LEN as usize])
+                            .unwrap();
+                    }
+                    running.fetch_sub(1, std::sync::atomic::Ordering::Release);
+                });
+            }
+            let mut frame = 0;
+            while running.load(std::sync::atomic::Ordering::Acquire) > 0 {
+                device.submit_with("unit", |_| {});
+                device.wait_idle().unwrap();
+                let Some(bytes) = device.read_mapped(target, 0, (WRITERS * LEN) as usize) else {
+                    continue;
+                };
+                for part in bytes.as_chunks::<{ LEN as usize }>().0 {
+                    assert!(part.iter().all(|b| *b == part[0]), "a torn upload");
+                }
+                device.end_frame(frame);
+                frame += 1;
+            }
+        });
+        super::SLOW_WRITES.store(false, std::sync::atomic::Ordering::Relaxed);
+        device.wait_idle().unwrap();
+        if let Some(bytes) = device.read_mapped(target, 0, (WRITERS * LEN) as usize) {
+            assert!(bytes.iter().all(|b| *b == 120));
+        }
+        no_errors(&device);
+    }
+
+    /// L4: in-place writes against submits that copy the buffer. Each copy sees one write whole.
+    #[test]
+    fn in_place_writes_never_tear_under_a_submit_that_reads_them() {
+        let Some(device) = device() else { return };
+        const LEN: usize = 64 << 10;
+        let source = device
+            .create_buffer(
+                &BufferDesc::new("unit", LEN as u64, RW).with_memory(MemoryLocation::DeviceUpload),
+            )
+            .unwrap();
+        let copy = device
+            .create_buffer(&BufferDesc::new("unit", LEN as u64, RW))
+            .unwrap();
+        // Cleared ahead of each copy, so the copy starts well after its submit returns.
+        let busy = device
+            .create_buffer(&BufferDesc::new("unit", 16 << 20, RW))
+            .unwrap();
+        device.write_buffer(source, 0, &[1; LEN]).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        super::SLOW_WRITES.store(true, std::sync::atomic::Ordering::Relaxed);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for round in 0..200u32 {
+                    device
+                        .write_buffer(source, 0, &[(round % 250) as u8 + 1; LEN])
+                        .unwrap();
+                    std::thread::yield_now();
+                }
+                done.store(true, std::sync::atomic::Ordering::Release);
+            });
+            while !done.load(std::sync::atomic::Ordering::Acquire) {
+                let serial = device.submit_with("unit", |encoder| {
+                    encoder.clear_buffer(busy, 0, None);
+                    encoder.copy_buffer(source, 0, copy, 0, LEN as u64);
+                });
+                device.shared.wait_serial(serial, None).unwrap();
+                let Some(bytes) = device.read_mapped(copy, 0, LEN) else {
+                    continue;
+                };
+                assert!(bytes.iter().all(|b| *b == bytes[0]), "a torn write");
+            }
+        });
+        super::SLOW_WRITES.store(false, std::sync::atomic::Ordering::Relaxed);
+        device.wait_idle().unwrap();
+        no_errors(&device);
     }
 }

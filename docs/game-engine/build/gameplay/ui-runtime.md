@@ -40,7 +40,7 @@
   `thumb_layout`) over INPUT-19's touch view (UI-23, done).
 - The accessibility tree, incremental updates, screen-reader requests as frame input, the audit
   and `ui_a11y_audit`, and AccessKit's bridge on Windows and macOS (UI-12, review).
-- Messages and locales (UI-11, review): MessageFormat 2 messages with CLDR plurals and numbers
+- Messages and locales (UI-11, done): MessageFormat 2 messages with CLDR plurals and numbers
   (ICU4X, only in `euc_ui_core`), locale fallback through CLDR parents, a live pseudo-locale,
   `lint_tables` and `xtask loc-check`, and `bench_locale_switch`.
 - Floating numbers (`NumberPops`, `FloatingNumbers`; UI-41, review), `@keyframes` animations with
@@ -419,7 +419,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | UI-10 | review |
+| P5 | L | UI-10 | done |
 
 **Goal.** Messages in ten languages with correct plurals, numbers and selects, locale fallback
 through CLDR parents, a live pseudo-locale, a missing-key lint a game's build can run, and the
@@ -518,6 +518,8 @@ beside the bench. `euc_ui` (`tests/loc.rs`): `engine_strings_are_valid_messages`
   `ar-u-nu-latn` (the ruling expected `ar` to give Arabic-Indic digits).
 - Accessibility names re-resolving on a locale switch is checked once UI-12 (#1110) merges.
 - The operating system's language (UI-36): `ui.locale` empty still selects the fallback table.
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1120. Accessibility names re-resolve on a locale switch and the update carries the normalised tag (`a11y_locale_switch_renames_nodes`), which closes the Still open line on UI-12. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
 ### UI-12 Accessibility tree
 
@@ -1734,7 +1736,7 @@ Person check: `floating_numbers.png` (delegated, Decision Maker, 2026-12-23: app
 **Built.** As the API. Ruling: reviews/ui41-ruling.md. The pop scales the drawn glyphs, so it makes
 none at each size. Found on the way and fixed here: a language switch did not repaint text whose
 style and box were unchanged, so the tree now repaints every node when the strings change.
-Provisional on: UI-11 (review).
+Provisional on: none (UI-11 is `done`).
 
 ### UI-42 Keyframe animations
 
@@ -1871,7 +1873,7 @@ Person check: `counter.png` and `reel.png` (delegated, Decision Maker, 2026-12-2
 **Built.** As the API. Ruling: reviews/ui41-ruling.md. `UiTree::advance` looks at a
 flag on each node and steps only widgets that were inserted, changed or are moving. The middle of
 a reel is marked by a tick at each edge, so the item it stops on is not crossed out.
-Provisional on: UI-11 (review), UI-42 (review).
+Provisional on: UI-42 (review).
 
 ### UI-44 Template parts, repeated lists and conditions
 

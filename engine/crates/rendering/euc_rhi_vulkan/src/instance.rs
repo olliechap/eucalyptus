@@ -267,4 +267,14 @@ impl Instance {
         };
         Device::create(Arc::clone(shared), adapter, desc)
     }
+
+    /// A device on the best adapter as `edit` changes it, so tests can lower a limit or share a
+    /// queue between kinds; `None` without an adapter.
+    #[cfg(test)]
+    pub(crate) fn create_edited(&self, edit: impl FnOnce(&mut Adapter)) -> Option<Device> {
+        let mut adapter = self.adapters[self.best_adapter()?.0 as usize].clone();
+        edit(&mut adapter);
+        let shared = Arc::clone(self.shared.as_ref()?);
+        Some(Device::create(shared, &adapter, &DeviceDesc::for_test()).unwrap())
+    }
 }
