@@ -107,6 +107,18 @@ fn grounds() -> Grounds {
     }
 }
 
+impl Grounds {
+    fn named(&self) -> [(&'static str, Shape<'_>); 5] {
+        [
+            ("level mesh", Shape::Mesh(&self.meshes[0])),
+            ("rough mesh", Shape::Mesh(&self.meshes[1])),
+            ("level field", Shape::Field(&self.fields[0])),
+            ("rough field", Shape::Field(&self.fields[1])),
+            ("tiles", Shape::Compound(&self.tiles)),
+        ]
+    }
+}
+
 /// Places near each other: resting flat, resting turned, and any way round.
 fn places(count: usize) -> Vec<(Placement, Placement)> {
     let mut rng = Rng::stream(1, StreamId(0));
@@ -181,13 +193,7 @@ pub fn every_pair(count: usize, each: &mut dyn FnMut(&str, &str, [Run<'_>; 2])) 
 pub fn every_composite(count: usize, each: &mut dyn FnMut(&str, &str, [Run<'_>; 2])) {
     let (small, large) = (prism(4), prism(20));
     let grounds = grounds();
-    let below = [
-        ("level mesh", Shape::Mesh(&grounds.meshes[0])),
-        ("rough mesh", Shape::Mesh(&grounds.meshes[1])),
-        ("level field", Shape::Field(&grounds.fields[0])),
-        ("rough field", Shape::Field(&grounds.fields[1])),
-        ("tiles", Shape::Compound(&grounds.tiles)),
-    ];
+    let below = grounds.named();
     let ring: Vec<Vec3> = (0..8)
         .map(|i| {
             Vec3::new(
@@ -272,6 +278,31 @@ pub fn every_composite(count: usize, each: &mut dyn FnMut(&str, &str, [Run<'_>; 
                     run(b, a, &any, two)
                 }],
             );
+        }
+    }
+}
+
+/// The widths, in metres, of the bodies [`every_wide_body`] lays down.
+pub const WIDTHS: [u8; 4] = [2, 5, 10, 15];
+
+/// Calls `each` for a flat box of each of [`WIDTHS`] lying on each ground, with the ground's name, the
+/// width and a run of one contact. A box 15 metres wide is over some 1,900 triangles.
+pub fn every_wide_body(each: &mut dyn FnMut(&str, u8, Run<'_>)) {
+    let grounds = grounds();
+    let here = |position| Placement {
+        position,
+        rotation: Quat::IDENTITY,
+    };
+    let mut scratch = Scratch::new();
+    for (name, ground) in &grounds.named() {
+        for width in WIDTHS {
+            let half = f32::from(width) * 0.5;
+            let half_extents = Vec3::new(half, 0.5, half);
+            let slab = Shape::Convex(Convex::Box { half_extents });
+            let (below, above) = (here(Vec3::ZERO), here(Vec3::new(0.13, 0.49, -0.07)));
+            each(name, width, &mut || {
+                black_box(contacts(ground, &below, &slab, &above, 0.02, &mut scratch)).len()
+            });
         }
     }
 }

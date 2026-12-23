@@ -9,7 +9,7 @@
 use std::time::Instant;
 
 use euc_memory::CountingAllocator;
-use euc_physics::narrow_probe::{every_composite, every_pair, Run};
+use euc_physics::narrow_probe::{every_composite, every_pair, every_wide_body, Run};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
@@ -30,7 +30,7 @@ fn main() {
             let allocated = GLOBAL.report().allocations - before;
             assert_eq!(allocated, 0, "{a} against {b}");
             if bench {
-                *median = median_ns(run);
+                *median = median_ns(run) / COUNT as f64;
             }
         }
         pairs += 1;
@@ -41,18 +41,33 @@ fn main() {
     };
     let (unproven, apart) = every_pair(COUNT, &mut |a, b, runs| measure(a, b, runs, false));
     every_composite(COUNT, &mut |a, b, runs| measure(a, b, runs, true));
+    // As many contacts at once as a sort that allocates would need memory for.
+    every_wide_body(&mut |ground, width, run| {
+        // Two of its lists change places as it works, so each needs a turn at being the longer.
+        for _ in 0..4 {
+            assert!(run() > 0, "{width} m on {ground}");
+        }
+        let before = GLOBAL.report().allocations;
+        run();
+        let allocated = GLOBAL.report().allocations - before;
+        assert_eq!(allocated, 0, "{width} m on {ground}");
+        if bench {
+            let us = median_ns(run) / 1e3;
+            println!("bench_narrow_wide {width} m box on {ground}: {us:.0} us");
+        }
+    });
     assert!(pairs == 49 + 45 && touched > 10_000, "{pairs} {touched}");
     println!("narrow_alloc: {touched} contacts of {pairs} pairs of shapes allocated nothing");
     println!("narrow_alloc: {unproven} pushes not proven the least, the widest by {apart:.1e} m");
 }
 
-/// The median over 21 rounds of a contact's mean time.
+/// The median over 21 rounds of a run's time.
 fn median_ns(run: &mut dyn FnMut() -> usize) -> f64 {
     let mut rounds: Vec<f64> = (0..21)
         .map(|_| {
             let start = Instant::now();
             run();
-            start.elapsed().as_secs_f64() * 1e9 / COUNT as f64
+            start.elapsed().as_secs_f64() * 1e9
         })
         .collect();
     rounds.sort_by(f64::total_cmp);

@@ -108,8 +108,8 @@ pub(crate) struct Memory {
     near: [Vec<u32>; 3],
     found: Vec<Found>,
     order: Vec<u32>,
-    /// Ways out of a piece, with how far each has to push.
-    ways: Vec<(f64, V)>,
+    /// Ways out of a piece: how far each has to push, its place in the order they were tried, and it.
+    ways: Vec<(f64, u32, V)>,
     corners: Vec<V>,
     pool: Vec<Candidate>,
     spare: Vec<Candidate>,
@@ -120,7 +120,9 @@ pub(crate) struct Memory {
 /// they push each other, in the order of the parts that first touch. Two convex shapes give [`contact`]'s
 /// answer.
 ///
-/// When both are surfaces, A's triangles are the solid and B's are two-sided sheets.
+/// When both are surfaces, A's triangles are the solid and B's are two-sided sheets. B is then judged by
+/// the middle of its box, as nothing says where a sheet is, so a mesh that goes round something of A's, a
+/// ring on a post, has that middle inside A and loses its overlaps there.
 pub(crate) fn contacts<'m>(
     a: &Shape<'_>,
     at_a: &Placement,
@@ -322,7 +324,8 @@ impl Pass<'_, '_> {
             self.take(parts, a, b, found, false);
             return;
         }
-        // The middle of a sheet's own triangle says nothing about where the sheet is.
+        // The middle of a sheet's own triangle says nothing about where the sheet is. That of its box is
+        // inside the post when the sheet is a ring round one, and then no overlap of the two is found.
         let middle = match self.shapes[1 - s].surface() {
             Some(surface) => self.frames[1 - s].point(surface.bounds().centre()),
             None => [a, b][1 - s].centre(),
@@ -531,13 +534,14 @@ impl Pass<'_, '_> {
                 (f.turned, f.kept) = (true, false);
             }
         }
-        // Least push first, so what clears a contact has been weighed before it.
+        // Least push first, so what clears a contact has been weighed before it. No two compare equal,
+        // here and in the sorts below: a stable sort may allocate.
         let mut order = std::mem::take(&mut self.memory.order);
         order.clear();
         order.extend(0..self.memory.found.len() as u32);
         order.retain(|i| self.memory.found[*i as usize].turned);
         let found = &self.memory.found;
-        order.sort_by(|i, j| {
+        order.sort_unstable_by(|i, j| {
             let gap = |i: &u32| found[*i as usize].gap;
             gap(j).total_cmp(&gap(i)).then(i.cmp(j))
         });
@@ -584,9 +588,9 @@ impl Pass<'_, '_> {
         ways.clear();
         let mut way = |n: V| {
             let push = push_along(&a, &b, n) + radii;
-            let is_new = |(_, m): &(f64, V)| (n - *m).len() > SAME_WAY;
+            let is_new = |(_, _, m): &(f64, u32, V)| (n - *m).len() > SAME_WAY;
             if push <= limit && ways.iter().all(is_new) {
-                ways.push((push, n));
+                ways.push((push, ways.len() as u32, n));
             }
         };
         a.each_flat(&mut way);
@@ -606,8 +610,8 @@ impl Pass<'_, '_> {
         for c in self.memory.found.iter().filter(|c| c.kept) {
             way(c.normal);
         }
-        ways.sort_by(|p, q| p.0.total_cmp(&q.0));
-        let taken = ways.iter().any(|(push, n)| {
+        ways.sort_unstable_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+        let taken = ways.iter().any(|(push, _, n)| {
             let level = Closest {
                 normal: *n,
                 gap: radii - push,
@@ -701,7 +705,7 @@ impl Pass<'_, '_> {
             }
         }
         let found = &self.memory.found;
-        order.sort_by_key(|i| (found[*i as usize].leader, *i));
+        order.sort_unstable_by_key(|i| (found[*i as usize].leader, *i));
         for run in order.chunk_by(|i, j| {
             let leader = |i: &u32| self.memory.found[*i as usize].leader;
             leader(i) == leader(j)

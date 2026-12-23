@@ -1536,7 +1536,9 @@ features.
 - `composite_bits.rs`: `the_composite_bits_are_the_golden_ones` (also 1.5 km out, and with a used
   scratch), `two_convex_shapes_are_the_kernels`, `bad_surfaces_and_compounds_are_refused`,
   `degenerate_triangles_and_places_give_nothing`.
-- `tests/narrow_alloc.rs`: five grounds under nine shapes allocate nothing once warm.
+- `tests/narrow_alloc.rs`: five grounds under nine shapes allocate nothing once warm, and nor does a flat
+  box 2, 5, 10 or 15 m wide on each, which is over up to 1,900 triangles; with `EUC_NARROW_BENCH=1` it
+  times them.
 
 **Settings.** None. The prediction distance is the caller's.
 
@@ -1586,6 +1588,18 @@ runs the kernel on every pair.
   | flush boxes | 5.2, 12 | 41, 143 | 59, 211 | 94, 252 |
 
   No row asks for these; PHYS-09c's step does.
+- **Cost of a wide body.** The same VM and run, a flat box of each width resting level, in µs. The time
+  grows faster than the contacts, towards their square, since `gather_patches` and `is_cleared` hold each
+  against the rest: from 10 m to 15 m is 2.25 times the ground and up to 3.9 times the time. PHYS-09c
+  mends it.
+
+  | On half-metre cells | 2 m | 5 m | 10 m | 15 m |
+  |---|---|---|---|---|
+  | level height field | 47 | 259 | 1,396 | 4,722 |
+  | rough height field | 41 | 224 | 1,171 | 3,878 |
+  | level mesh | 50 | 260 | 1,387 | 4,663 |
+  | rough mesh | 43 | 216 | 1,059 | 4,137 |
+  | flush boxes | 113 | 601 | 2,367 | 5,574 |
 
 **Where it differs from the spec's text.**
 - The trees are binary, unquantised and built when a shape is made, not the cooked 4-wide, 16-byte ones,
@@ -1594,7 +1608,9 @@ runs the kernel on every pair.
 - parry's meshes are two-sided and these are not. A mesh wound inside out, or a wall of one sheet hit from
   behind, stops holding when PHYS-09c switches over. A sheet with both windings holds from both sides.
 - With a surface on a surface, A's is the solid and B's triangles are two-sided sheets. Two height fields
-  never touch.
+  never touch. B is judged by the middle of its box, as nothing says where a sheet is, so a mesh ring
+  round a mesh post loses its overlap: that middle is inside the post. PHYS-09c refuses a mesh on a
+  dynamic body, so no moving ring is one.
 
 Limits:
 - Only parts of one shape know each other. Flush pieces that are separate colliders, two meshes side by
@@ -1609,8 +1625,15 @@ Limits:
 - A corner shared by several triangles moves between them, and so changes its name, as a body slides from
   one to the next.
 
-For a ruling: whether a mesh needs a two-sided flag, and whether PHYS-09c or the static batch smooths
-seams between separate colliders.
+**The algorithm review** (`reviews/exact-sweeps-midphase-ruling.md`, B) is the one the module spec asks a
+person for, delegated. The design passes.
+- Finding 1 is measured above, and its fix is PHYS-09c's. Finding 2: the sorts are unstable with every tie
+  broken, so more than about 1,000 contacts allocate nothing; the 15 m box failed before. Finding 3 is
+  stated above. Finding 4 is PHYS-09a's test, which now reports wrong answers before early ends. The
+  golden bits are unchanged.
+- Both questions are ruled: two-sided meshes are PHYS-09c's first step, and seams between separate
+  colliders are PHYS-09d.
+- Accepted: 0.54 mm too far in 2 of 100,000, and 211 µs for a cylinder any way round on flush boxes.
 
 **Spec.** Task slicing step 11.
 
@@ -1634,10 +1657,46 @@ only live value until PHYS-10 and PHYS-11 land. Any dead-code allowance PHYS-09a
   nested round pairs. Points are matched by position when ids differ, and points already held are
   preferred.
 
-**Finding 5 of that review.** Equal boxes stacked corner on corner can swap point ids on 1e-8 m of
-jitter. Matching by position must carry their impulses through it; a test stacks them so.
+**Ruled** (`reviews/exact-sweeps-midphase-ruling.md`, B):
+1. **Two-sided meshes, the first step.** A closed mesh wound outwards is one-sided. Any other gets both
+   windings, so an open sheet or one wound inside out holds from both sides, as the backend's does. Content
+   may opt in to one-sided. Height fields stay solid below.
+2. **Seams between separate colliders** are PHYS-09d's, not this package's.
+3. **A mesh on a mesh** keeps A solid and B two-sided. A mesh on a dynamic body is refused, with an error
+   that points to compounds.
+4. **Limits.**
+   - A closed mesh always has a contact that pushes a body out while the body's middle is in front of it.
+     PHYS-09b may miss the triangle to leave by past about 8 cm; that must be fixed here.
+   - Names over a rim change as a body rocks, so impulses are carried by position; a test rocks bodies over
+     one at 1e-3 rad.
+   - `bench_city_step` is measured with in-house detection, the contacts of pairs that have not moved are
+     used again, and the numbers are reported before PHYS-10 starts.
+   - From finding 1, `gather_patches` and `is_cleared` stop growing with the square of the contacts. The
+     measure is PHYS-09b's table of wide bodies: a 10 m box on half-metre cells takes 1.1 to 2.4 ms.
+
+**Finding 5 of `reviews/destruction-kernel-ruling.md`, C.** Equal boxes stacked corner on corner can swap
+point ids on 1e-8 m of jitter. Matching by position must carry their impulses through it; a test stacks
+them so.
 
 **Also.** Count what `Scratch::unproven` counts in the step's diagnostics.
+
+**Spec.** Task slicing step 11.
+
+### PHYS-09d Seams between separate colliders
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-09c | todo |
+
+**Scope.** Filed by `reviews/exact-sweeps-midphase-ruling.md`, B, ruling 2. PHYS-09b smooths the inner edges
+of one shape, and knows nothing of the collider beside it: flush boxes, two meshes side by side and terrain
+tiles that meet at a ridge can still trip a body. The step's detection sees every collider a body is near, so
+it weighs their contacts together as PHYS-09b weighs one shape's parts. It covers static colliders in one
+batch, in two, and on either side of a region's edge. Real steps, walls and lips stay.
+
+**Gate.** `a_floor_in_pieces_is_as_smooth_as_a_slab` with the pieces as separate colliders, across batches
+and across region edges, and two terrain tiles that meet at a ridge. `a_step_is_felt_by_its_riser` and
+`a_wall_and_a_lip_of_a_compound_are_felt` with separate colliders. Before PHYS-11's vehicle suite.
 
 **Spec.** Task slicing step 11.
 
@@ -1659,7 +1718,7 @@ stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deter
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-10 | todo |
+| P4 | L | PHYS-09d, PHYS-10 | todo |
 
 **Scope.** Speculative and swept CCD in the in-house solver; D6 joints for ragdolls, props and off-road
 vehicles. Name what builds hulls from bare points once the backend goes (PHYS-09c). PHYS-57's gate runs on it too. Run the whole vehicle suite on both backends and record its feel goldens again; the default
