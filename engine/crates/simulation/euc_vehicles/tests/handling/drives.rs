@@ -48,6 +48,8 @@ pub struct Vehicle {
     bump_at: f32,
     bump_m: f32,
     drop_m: f32,
+    /// The design targets of its understeer gradient and its body roll, in degrees a g.
+    pub circle_targets: Option<(f32, f32)>,
 }
 
 pub fn car() -> Vehicle {
@@ -61,6 +63,7 @@ pub fn car() -> Vehicle {
         circle_m: 60.0,
         circle_to_g: 0.8,
         roll: (2.0, 6.0),
+        circle_targets: Some((2.0, 4.0)),
         step_at: 80.0,
         turn_g: 0.6,
         turn_brake: 0.4,
@@ -85,6 +88,7 @@ pub fn cart() -> Vehicle {
         circle_m: 10.0,
         circle_to_g: 0.7,
         roll: (0.0, 2.0),
+        circle_targets: None,
         step_at: 30.0,
         turn_g: 0.5,
         turn_brake: 0.5,
@@ -464,6 +468,10 @@ pub fn circle(vehicle: &Vehicle, setup: Setup) -> Trace {
         vehicle.roll.1,
     );
     trace.steady(roll);
+    if let Some((understeer, rolls)) = vehicle.circle_targets {
+        trace.target("understeer gradient on target", gradient, understeer);
+        trace.target("body roll on target", roll, rolls);
+    }
     trace
 }
 

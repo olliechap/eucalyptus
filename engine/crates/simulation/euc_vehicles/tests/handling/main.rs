@@ -101,9 +101,19 @@ fn small_changes(vehicle: &Vehicle, tyres: TyreModelKind) -> Vec<(String, Measur
 
 /// What the example vehicles miss, in the build spec's words: VEH-06, "Built". A drive that no
 /// longer misses is taken off here; one that starts to is a regression.
-const MISSED: &[(&str, &str)] = &[("lift_in_turn", "yaw rate 1.5 s later, % of before")];
+fn missed(vehicle: &Vehicle, tyres: TyreModelKind) -> &'static [(&'static str, &'static str)] {
+    const LIFT: (&str, &str) = ("lift_in_turn", "yaw rate 1.5 s later, % of before");
+    match (vehicle.name, tyres) {
+        ("car", TyreModelKind::Brush) => &[LIFT],
+        ("car", TyreModelKind::MagicFormula) => {
+            &[LIFT, ("circle", "understeer gradient on target")]
+        }
+        _ => &[],
+    }
+}
 
 fn handles(vehicle: &Vehicle, tyres: TyreModelKind) {
+    let known = missed(vehicle, tyres);
     let mut missed = Vec::new();
     for trace in drives::all(vehicle, Setup::new(tyres, Ground::Slabs)) {
         for m in trace.measures {
@@ -112,7 +122,6 @@ fn handles(vehicle: &Vehicle, tyres: TyreModelKind) {
             }
         }
     }
-    let known: &[_] = if vehicle.name == "car" { MISSED } else { &[] };
     let same = missed.len() == known.len()
         && missed
             .iter()
