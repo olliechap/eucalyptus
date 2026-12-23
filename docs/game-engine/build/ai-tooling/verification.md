@@ -5034,8 +5034,8 @@ person holding the phone.
 **Tests.** `web_phone`'s `tests/town.rs`; `xtask`'s `web_phone` tests; `xtask web-phone --smoke`.
 
 **Still open.**
-- Person check: open the page on a real Android phone in Chrome and record its results here.
-- Person check: open the page on a real iPhone in Safari (iOS 26 or newer) and record its results
-  here.
+- Person check: open the page on a real Android phone in Chrome and record its results here, with the
+  preset it chose by itself (`chosen`) and whether the shadows and the picture look right.
+- Person check: the same on a real iPhone in Safari (iOS 26 or newer).
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Web budgets).

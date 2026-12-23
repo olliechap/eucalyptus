@@ -7974,8 +7974,8 @@ shadows, contact shadows and the shading that reads the maps do not change.
   the setting off, so a busy scene does not pay for both.
 - `GpuScene` stamps the frame an instance last moved or bent (`slot_changed`). A caster is still
   after `r.shadow.keep_after_frames` (30). A map's key (`shadow_keep::map_key`) covers its view and
-  each still caster's slot, stamp and material revision, so a spawn, a despawn and a change of
-  material draw it again. Feature casters (characters, proxies, impostor groups) are always moving.
+  each still caster's instance, mesh, stamp and material revision, so a spawn, a despawn, a swapped
+  mesh and a change of material draw it again. Feature casters (characters, proxies, impostor groups) are always moving.
 - With kept maps the cascades are fitted round the camera with a margin (`r.shadow.keep_margin`,
   0.25), so turning never redraws them and walking seldom does; a sun that turns redraws them every
   `r.shadow.keep_sun_deg` (0.25).
@@ -7984,7 +7984,11 @@ shadows, contact shadows and the shading that reads the maps do not change.
 
 **Tests.** `tests/kept_shadows.rs`: every texel of all nine maps equals drawing everything, while
 things settle, stand, move, stop and go; an idle frame draws no caster; a camera that turns or steps
-keeps its maps; the setting off and on again. `shadow_keep`'s unit tests.
+keeps its maps; a mesh put in another's place in the pool; the setting off and on again.
+`shadow_keep`'s unit tests.
+
+**Decided (the Decision Maker, 2026-12-23, not Ollie).** The setting on at Phone only, and the
+margin, frame count and sun angle as built.
 
 **Still open.**
 - The kept arrays double the memory of the shadow maps while the setting is on.

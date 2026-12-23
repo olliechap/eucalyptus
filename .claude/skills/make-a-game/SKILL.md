@@ -58,6 +58,10 @@ For the browser, use `xtask web` (guide page `web.md`): `--smoke`, or `--smoke -
 where there is no Chromium. If the game keeps a page of its own, check it with `--page <file>`
 too, not with a script of your own.
 
+For 3D on phones, leave the Phone preset and automatic quality on, and give the engine the game's own
+steps (`Client::set_quality_ladder`) where it can draw less, such as a smaller crowd (guide page
+`web.md`, "3D on a phone").
+
 ## 5. Hold the tick on a streamed map
 
 A game whose map streams (a `.tilechunks` map and `StreamedTileMap`, guide page `big-maps.md`)
