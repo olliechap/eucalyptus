@@ -57,9 +57,11 @@ pub(crate) fn on_phone() -> bool {
     web_sys::window().is_some_and(|window| {
         let navigator = window.navigator();
         let touch = navigator.max_touch_points().max(0) as u32;
+        let coarse = window.match_media("(pointer: coarse)").ok().flatten();
+        let coarse = coarse.is_some_and(|query| query.matches());
         navigator
             .user_agent()
-            .is_ok_and(|agent| euc_settings::is_phone(&agent, touch))
+            .is_ok_and(|agent| euc_settings::is_phone(&agent, touch, coarse))
     })
 }
 

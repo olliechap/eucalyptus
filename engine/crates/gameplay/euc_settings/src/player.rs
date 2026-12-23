@@ -152,12 +152,30 @@ pub struct PlayerValues<'a> {
 impl PlayerValues<'_> {
     /// [`PlayerSettings::value`].
     pub fn get(&self, key: &str) -> Option<SettingValue> {
-        let fixed = self.setting(key).is_some_and(|s| {
-            s.player.is_none() || (s.phone.is_some() && self.resolved.tier == Some(Tier::Phone))
-        });
-        (fixed || self.settings.honours(key))
+        let setting = self.setting(key)?;
+        if setting.phone.is_some() && self.resolved.tier == Some(Tier::Phone) {
+            self.give(key);
+        }
+        (setting.player.is_none() || self.settings.honours(key) || self.settings.given(key))
             .then(|| self.in_force(key))
             .flatten()
+    }
+
+    /// Notes that the owner of `key`, a row the game may not show, was given a value: from now on
+    /// it always gets one ([`PlayerSettings::value`]).
+    pub(crate) fn give(&self, key: &str) {
+        if !self.settings.honours(key) && !self.settings.given(key) {
+            let mut given = self
+                .settings
+                .given
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            given.insert(key.into());
+        }
+    }
+
+    pub(crate) fn locks(&self) -> &crate::SessionLocks {
+        self.settings.store.locks()
     }
 
     /// The value of a row whether or not the game shows it: what its owner runs on.
@@ -395,6 +413,9 @@ pub struct PlayerSettings {
     cvars: CVarRegistry,
     pub(crate) rebinding: Option<crate::controls::Rebinding>,
     display_hdr: bool,
+    /// Rows the game does not show that their owners were given values for, by the Phone preset
+    /// or an automatic quality step. A lock because reading a value adds to it.
+    given: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl PlayerSettings {
@@ -417,6 +438,7 @@ impl PlayerSettings {
                 cvars: CVarRegistry::new(),
                 rebinding: None,
                 display_hdr: false,
+                given: Default::default(),
             },
             report,
         )
@@ -425,6 +447,12 @@ impl PlayerSettings {
     /// The rows the game honours; empty means every live player row.
     pub fn rows(&self) -> &[String] {
         &self.rows
+    }
+
+    /// Whether a row the game does not show has been given a value ([`PlayerValues::give`]).
+    fn given(&self, key: &str) -> bool {
+        let given = self.given.lock().unwrap_or_else(|e| e.into_inner());
+        given.contains(key)
     }
 
     fn honours(&self, key: &str) -> bool {
@@ -495,8 +523,9 @@ impl PlayerSettings {
     /// their owners keep their own defaults. A row with no player scope is not a row of the
     /// Settings screen: it reads as the game's saved value, else its default, whether or not
     /// the game lists it (SET-11). At the Phone preset a hidden row with a phone value reads as
-    /// that value, since no owner has defaults for a phone (SET-20). Pass `|k| settings.value(k)` to a module's `from_settings`
-    /// or `apply_settings`.
+    /// that value, since no owner has defaults for a phone (SET-20); it reads as the preset's
+    /// from then on, because an owner given no value keeps the one it has. Pass
+    /// `|k| settings.value(k)` to a module's `from_settings` or `apply_settings`.
     pub fn value(&self, key: &str) -> Option<SettingValue> {
         self.values().get(key)
     }

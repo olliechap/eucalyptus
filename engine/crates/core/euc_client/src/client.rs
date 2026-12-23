@@ -1561,7 +1561,9 @@ impl Client {
         let (Some(target_s), Some(last)) = (self.auto_target_s, last) else {
             return;
         };
-        if stepped || self.page_pause.hidden() {
+        // Nor does one still making its pipelines: loading is not slowness.
+        let loading = !self.renderer.last_report().pending_features.is_empty();
+        if stepped || loading || self.page_pause.hidden() {
             self.auto_quality.interrupted();
             return;
         }

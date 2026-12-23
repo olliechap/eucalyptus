@@ -50,7 +50,7 @@ use euc_rhi::{
 use crate::deferred::BinPipelines;
 use crate::forward_light::{ForwardBindings, ForwardLight};
 use crate::math::{Mat4, Mat4Ext};
-use crate::mesh::{GeometryId, MeshPool, RangeAllocator};
+use crate::mesh::{GeometryId, MeshHandle, MeshPool, RangeAllocator};
 use crate::shading_model::{ShadingModelDesc, ShadingModelTable};
 use crate::static_instance::{
     cell_entry, StaticInstance, MAX_STATIC_CELLS, NO_CELL, STATIC_CELL_STRIDE,
@@ -1498,6 +1498,16 @@ impl GpuScene {
         let index = self.slots.get(slot as usize)?.id;
         let (_, generation) = *self.ids.get(index as usize)?;
         Some(InstanceId { index, generation })
+    }
+
+    /// The mesh LOD 0 of what `slot` draws. A mesh uploaded in another's place in the pool has
+    /// a handle of its own.
+    pub fn slot_mesh(&self, slot: u32) -> Option<MeshHandle> {
+        let geometry = match self.slots.get(slot as usize)?.kind {
+            SlotKind::Compact(record) => record.geometry(),
+            SlotKind::Full(part) => part.geometry,
+        };
+        Some(self.meshes.geometry(geometry)?.lods.first()?.0)
     }
 
     /// Frames this scene has ended: the clock [`Self::slot_changed`] counts in.

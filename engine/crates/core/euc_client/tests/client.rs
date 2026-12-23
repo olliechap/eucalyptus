@@ -574,6 +574,56 @@ fn slow_frames_take_the_games_quality_steps() {
     );
 }
 
+/// SET-20, SET-21: what Phone or a step lowered in rows the game does not show comes back when
+/// they are left.
+#[test]
+fn hidden_rows_come_back_after_phone_and_after_a_step() {
+    use euc_settings::{FrameTime, QualityLadder, QualityStep, Tier};
+    let mut desc = desc();
+    desc.settings = PlayerSettingsDesc::rows(&["settings.quality_preset"]);
+    let mut client = Client::headless_for_test(desc).unwrap();
+    let values = |client: &Client| {
+        let world = client.features.world.as_ref().unwrap();
+        let light = world.lighting.settings();
+        (light.shadow_distance_m, light.keep_still)
+    };
+    let preset = |client: &mut Client, tier| {
+        client.settings.store.apply_preset(tier).unwrap();
+        client.apply_settings();
+    };
+    preset(&mut client, Tier::Phone);
+    assert_eq!(values(&client), (40.0, true));
+    preset(&mut client, Tier::High);
+    assert_eq!(values(&client), (150.0, false));
+
+    preset(&mut client, Tier::Phone);
+    let step = QualityStep::new("lamps").at_most("r.shadow.cascades", 1.0);
+    client
+        .set_quality_ladder(QualityLadder::new([step]))
+        .unwrap();
+    let cascades = |client: &Client| {
+        let world = client.features.world.as_ref().unwrap();
+        world.lighting.settings().cascades
+    };
+    let mut run = |client: &mut Client, fps: u32, seconds: u32| {
+        for _ in 0..seconds * fps {
+            client.record_frame_time(FrameTime {
+                interval_s: 1.0 / fps as f32,
+                target_s: 1.0 / 60.0,
+                resolution_at_floor: false,
+            });
+        }
+    };
+    let whole = client.settings.values().in_force("r.shadow.cascades");
+    run(&mut client, 30, 4);
+    assert_eq!((client.auto_quality().level(), cascades(&client)), (1, 1));
+    run(&mut client, 60, 15);
+    assert_eq!(client.auto_quality().level(), 0);
+    let whole = whole.and_then(|v| v.as_f64()).unwrap();
+    assert!(whole > 1.0);
+    assert_eq!(f64::from(cascades(&client)), whole);
+}
+
 /// A capture started on the client takes a row of its metrics each frame and writes its folder
 /// when stopped (DIAG-07).
 #[test]

@@ -1,6 +1,7 @@
 //! Automatic quality's steps on the engine's own settings (SET-21).
 
 use euc_reflect::settings::SettingValue;
+use euc_reflect::LocKey;
 use euc_settings::*;
 
 fn open(rows: &[&str], tier: Tier) -> PlayerSettings {
@@ -122,4 +123,36 @@ fn a_games_steps_are_checked() {
             "{part}: {problems:?}"
         );
     }
+}
+
+#[test]
+fn steps_take_a_locked_setting_no_lower_than_its_lock() {
+    const SCALE: &str = "r.post.scale";
+    let mut s = open(&[], Tier::High);
+    let mut locks = SessionLocks::new();
+    let reason = LocKey::from_id("settings.locked");
+    locks.add(
+        SCALE,
+        LockRule::Range {
+            min: 0.67,
+            max: 1.0,
+        },
+        reason,
+    );
+    s.store.set_locks(locks);
+    let values = s.values();
+    let ladder = [
+        QualityStep::new("resolution").times(SCALE, 0.5),
+        QualityStep::new("glow").off("r.post.bloom"),
+    ];
+    let mut q = AutoQuality::new(QualityLadder::new(ladder));
+    q.refresh(&values);
+    slow(&mut q, 4);
+    // Already at the lock's lowest, the first step changes nothing and is passed over.
+    assert_eq!(q.level(), 2);
+    assert_eq!(q.value(&values, SCALE), values.in_force(SCALE));
+    assert_eq!(
+        q.value(&values, "r.post.bloom"),
+        Some(SettingValue::Bool(false))
+    );
 }

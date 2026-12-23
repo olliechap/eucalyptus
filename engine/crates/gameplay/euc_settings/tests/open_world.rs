@@ -221,3 +221,33 @@ fn a_first_launch_on_a_phone_starts_on_phone() {
     assert_eq!(s.first_launch(Some(&facts)).unwrap(), Some(Tier::Phone));
     assert_eq!(s.quality(), Tier::Phone);
 }
+
+#[test]
+fn a_hidden_row_phone_gave_a_value_follows_the_next_preset() {
+    const DISTANCE: &str = "r.shadow.distance_m";
+    let hidden = PlayerSettingsDesc::rows(&[QUALITY_PRESET_KEY]);
+    let mut s = PlayerSettings::open(hidden, None).0;
+    s.store.apply_preset(Tier::Phone).unwrap();
+    assert_eq!(s.value(DISTANCE), Some(SettingValue::Int(40)));
+    s.store.apply_preset(Tier::High).unwrap();
+    assert_eq!(s.value(DISTANCE), Some(SettingValue::Int(150)));
+    // One Phone never gave a value stays its owner's.
+    assert_eq!(s.value("r.env.cloud_mode"), None);
+}
+
+#[test]
+fn choosing_phone_again_clears_edits_to_the_rows_it_gives_values() {
+    const SCALE: &str = "r.post.scale";
+    let mut s = open();
+    s.store.set(SCALE, SettingValue::Float(0.9)).unwrap();
+    let before = s.store.quality_edits();
+    s.store.apply_preset(Tier::Phone).unwrap();
+    assert_eq!(s.store.get(SCALE), Some(SettingValue::Float(0.5)));
+    // On Phone the row is part of the quality chosen.
+    s.store.set(SCALE, SettingValue::Float(0.8)).unwrap();
+    s.store.reset(SCALE).unwrap();
+    assert_eq!(s.store.quality_edits(), before + 3);
+    s.store.apply_preset(Tier::High).unwrap();
+    s.store.set(SCALE, SettingValue::Float(0.8)).unwrap();
+    assert_eq!(s.store.quality_edits(), before + 4);
+}

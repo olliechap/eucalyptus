@@ -1028,7 +1028,9 @@ impl Catalogue {
                     let without = setting.tiers.as_ref().map_or(&setting.default, |t| &t.low);
                     if let Err(err) = setting.kind.accept(phone) {
                         report(key, format!("phone: {err}"));
-                    } else if same(phone, without) {
+                    } else if setting.player.is_none() && same(phone, without) {
+                        // A player row's is worth giving: a game that hides the row leaves its
+                        // owner on a default of its own, which may differ.
                         report(
                             key,
                             "phone is the value it would have anyway, so it does nothing".into(),
@@ -1867,7 +1869,10 @@ mod tests {
         let saved = catalogue.resolve(&saved, Some(Tier::Phone));
         assert_eq!(saved.get(frames), Some(&SettingValue::Int(3)));
 
+        // A player row may give its default again; a row the player never sees has no need to.
         modules[0].settings[0].phone = Some(SettingValue::Bool(false));
+        assert_eq!(Catalogue::new(modules.clone()).problems(), Vec::new());
+        modules[0].settings[0].player = None;
         modules[0].settings[1].phone = Some(SettingValue::Int(9));
         let messages: Vec<String> = Catalogue::new(modules)
             .problems()

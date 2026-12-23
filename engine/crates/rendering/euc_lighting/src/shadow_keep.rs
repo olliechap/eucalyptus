@@ -35,6 +35,14 @@ fn mix(h: u64, v: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// The standard hash of `value`, which is the same in every run.
+fn hashed(value: &impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::hash::DefaultHasher::new();
+    value.hash(&mut h);
+    h.finish()
+}
+
 /// A still caster and the hash of everything that decides its shadow.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StillCaster {
@@ -65,12 +73,7 @@ pub fn split_still(
         let cut = match cuts.get(&c.material) {
             None => Some(0),
             Some((_, _, None)) => None,
-            Some((group, pipelines, Some(revision))) => {
-                use std::hash::{Hash, Hasher};
-                let mut h = std::hash::DefaultHasher::new();
-                (group, pipelines, revision).hash(&mut h);
-                Some(h.finish())
-            }
+            Some((group, pipelines, Some(revision))) => Some(hashed(&(group, pipelines, revision))),
         };
         match (settled, cut, scene.slot_instance(c.slot)) {
             (true, Some(cut), Some(id)) => {
@@ -81,6 +84,8 @@ pub fn split_still(
                     c.base_vertex as u32 as u64,
                     u64::from(c.material.0),
                     cut,
+                    // The range alone does not name the mesh: another can take its place.
+                    hashed(&scene.slot_mesh(c.slot)),
                 ];
                 let hash = words.into_iter().fold(0, mix);
                 still.push(StillCaster { caster: *c, hash });

@@ -298,7 +298,7 @@ impl SettingsSurface {
         let game = self.game(args)?;
         let preview = match args.str("preset") {
             Some(name) => Some(Tier::parse(name).ok_or_else(|| {
-                ToolError::invalid("/preset", "expected low, medium, high or ultra")
+                ToolError::invalid("/preset", "expected phone, low, medium, high or ultra")
             })?),
             None => None,
         };

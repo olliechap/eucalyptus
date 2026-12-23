@@ -40,7 +40,7 @@
             section: "Upscaling",
             kind: Float(min: 0.33, max: 1),
             default: 0.67,
-            // A phone's screen has two or three pixels per point, so half still has more than one.
+            // Half of a phone screen's two or three pixels per point is one or more.
             phone: 0.5,
             scope: Game,
             player: Machine,
@@ -97,6 +97,8 @@
             section: "Dynamic resolution",
             kind: Toggle,
             default: true,
+            // Post starts with it off, so a phone game that hides the row needs it said.
+            phone: true,
             scope: Game,
             player: Machine,
             cost: [Gpu],

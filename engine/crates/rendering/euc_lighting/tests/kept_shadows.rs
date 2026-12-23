@@ -252,3 +252,38 @@ fn turning_the_setting_off_and_on_starts_afresh() {
     set(&rig, true);
     assert_eq!(rig.render(&view).shadow_maps_redrawn, MAPS);
 }
+
+#[test]
+fn a_mesh_put_in_anothers_place_draws_its_own_shadow() {
+    let Some(mut rig) = Rig::new(true, SETTLE) else {
+        return;
+    };
+    let view = camera(at(0.0, 6.0, 6.0));
+    let device = rig.r.device().clone();
+    let put = |rig: &mut Rig, half: f32| {
+        let id = rig.boxes[2];
+        let meshes = rig.r.scene_mut().meshes_mut();
+        let mesh = meshes.upload(&device, &MeshData::cube(half)).expect("mesh");
+        let geometry = meshes.single(mesh).expect("geometry");
+        rig.r
+            .scene_mut()
+            .set_geometry(id, geometry)
+            .expect("swapped");
+        (mesh, geometry)
+    };
+    let (mesh, geometry) = put(&mut rig, 0.5);
+    for _ in 0..6 {
+        rig.render(&view);
+    }
+    assert_eq!(rig.render(&view).shadow_maps_idle, MAPS);
+    // The same vertex and index counts, so it takes the first one's place in the pool.
+    let was = rig.r.scene_mut().meshes().range(mesh);
+    let (id, cube) = (rig.boxes[2], rig.cube);
+    let scene = rig.r.scene_mut();
+    scene.set_geometry(id, cube).expect("swapped");
+    scene.meshes_mut().remove_geometry(geometry);
+    scene.meshes_mut().remove(mesh);
+    let (mesh, _) = put(&mut rig, 0.2);
+    assert_eq!(rig.r.scene_mut().meshes().range(mesh), was);
+    assert!(rig.render(&view).shadow_maps_redrawn > 0);
+}

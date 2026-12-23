@@ -10,12 +10,16 @@
 //! resolution answers within frames and the steps over seconds, so a step is taken only for what
 //! resolution could not fix. It reads no clock: the same intervals always give the same steps.
 //!
-//! - **Down:** two seconds in a row with a quarter of their frames late.
+//! - **Down:** two seconds in a row with a quarter of their frames late and too long on average
+//!   (a 90 Hz phone held to 60 shows long and short frames in turn, which is not slow).
 //! - **Up:** ten good seconds in a row, one step. A step up that has to be taken back doubles
 //!   that wait, to two minutes at most, so quality does not swing.
 //! - **Hitches** (one long frame, a hidden page) are not counted.
 //! - **When no step helps** (a browser held to 30 frames a second in a power-saving mode, or a
-//!   game bound by its CPU) the quality is given back, and it tries again minutes later.
+//!   game bound by its CPU) the quality is given back, and it tries again minutes later. Where
+//!   frames then get slower still, the steps did help and the scene had grown heavier, so they
+//!   are taken again at once.
+//! - **Session locks** hold: a step takes a locked setting no lower than its lock allows.
 
 use euc_reflect::settings::{Catalogue, Kind, Setting, SettingValue};
 
@@ -33,6 +37,8 @@ const WINDOW_FRAMES: u32 = 8;
 /// A frame is late past this many times its target: one missed refresh is twice, and a timer's
 /// jitter is a few percent.
 const LATE: f32 = 1.25;
+/// A slow window's mean is also past this many times its target.
+const SLOW_MEAN: f32 = 1.05;
 /// The share of late frames that makes a window slow, and the most a good one has.
 const SLOW_SHARE: f32 = 0.25;
 const GOOD_SHARE: f32 = 0.05;
@@ -48,6 +54,8 @@ const HITCH_S: f32 = 0.25;
 /// The bottom step must bring the interval under this share of what it was, or the steps did
 /// not help.
 const HELPED: f32 = 0.9;
+/// Windows judged after giving the quality back, to tell whether the steps had helped.
+const TRIAL_WINDOWS: u32 = 2;
 /// Windows before trying again after the steps did not help: at first, and at most.
 const REST_WINDOWS: u32 = 300;
 const MAX_REST_WINDOWS: u32 = 1200;
@@ -235,7 +243,23 @@ pub struct AutoQuality {
     /// Windows left before trying again, and the next rest's length.
     resting: u32,
     rest: u32,
+    /// The quality was just given back, to see whether the steps had helped.
+    trial: Option<Trial>,
+    /// Windows left in which the bottom step is kept, because giving the quality back made
+    /// frames slower.
+    keep: u32,
     last_was_long: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Trial {
+    /// The level given back, and the mean interval there.
+    level: usize,
+    mean: f32,
+    windows: u32,
+    /// Of the windows since.
+    frames: u32,
+    seconds: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -266,6 +290,8 @@ impl AutoQuality {
             before: None,
             resting: 0,
             rest: REST_WINDOWS,
+            trial: None,
+            keep: 0,
             last_was_long: false,
         }
     }
@@ -291,7 +317,7 @@ impl AutoQuality {
 
     /// Whether it has given up for now, because the steps did not make frames faster.
     pub fn resting(&self) -> bool {
-        self.resting > 0
+        self.resting > 0 || self.trial.is_some()
     }
 
     /// Gives every step back and starts again: the preset changed, or it was turned off.
@@ -330,8 +356,14 @@ impl AutoQuality {
     }
 
     /// The value of `key` under the steps taken: [`PlayerValues::get`] with the changes on top.
+    /// A row the game does not show that a step gave a value keeps one once the step is given
+    /// back: the preset's, so what the step lowered comes back.
     pub fn value(&self, values: &PlayerValues, key: &str) -> Option<SettingValue> {
-        self.value_at(values, key, self.level)
+        let value = self.value_at(values, key, self.level);
+        if value.is_some() {
+            values.give(key);
+        }
+        value
     }
 
     fn value_at(&self, values: &PlayerValues, key: &str, level: usize) -> Option<SettingValue> {
@@ -340,7 +372,10 @@ impl AutoQuality {
             for (_, change) in step.changes.iter().filter(|(k, _)| k == key) {
                 // A row the game does not show reads as unset; its value is the preset's.
                 let from = value.take().or_else(|| values.in_force(key));
-                value = from.map(|from| changed(values.setting(key), from, change));
+                value = from.map(|from| {
+                    let to = changed(values.setting(key), from.clone(), change);
+                    values.locks().enforce(key, &to, &from)
+                });
             }
         }
         value
@@ -392,7 +427,7 @@ impl AutoQuality {
             return None;
         }
         let was = self.level;
-        self.judge(window, frame.resolution_at_floor);
+        self.judge(window, target_s, frame.resolution_at_floor);
         if self.level == was {
             return None;
         }
@@ -400,7 +435,12 @@ impl AutoQuality {
         Some(self.level)
     }
 
-    fn judge(&mut self, window: Window, resolution_at_floor: bool) {
+    fn judge(&mut self, window: Window, target_s: f32, resolution_at_floor: bool) {
+        if self.trial.is_some() {
+            self.judge_trial(window);
+            return;
+        }
+        self.keep = self.keep.saturating_sub(1);
         if self.resting > 0 {
             self.resting -= 1;
             return;
@@ -413,7 +453,7 @@ impl AutoQuality {
         }
         let late = window.late as f32 / window.frames as f32;
         let mean = window.seconds / window.frames as f32;
-        if late >= SLOW_SHARE {
+        if late >= SLOW_SHARE && mean > target_s * SLOW_MEAN {
             self.good_run = 0;
             self.slow_run += 1;
             if self.slow_run >= SLOW_WINDOWS {
@@ -445,9 +485,38 @@ impl AutoQuality {
         let steps = self.ladder.steps.len();
         if let Some(next) = (self.level..steps).find(|i| self.counts[*i]) {
             self.level = next + 1;
-        } else if self.level > 0 && mean > before * HELPED {
+        } else if self.level > 0 && self.keep == 0 && mean > before * HELPED {
+            self.trial = Some(Trial {
+                level: self.level,
+                mean,
+                windows: 0,
+                frames: 0,
+                seconds: 0.0,
+            });
             self.level = 0;
             self.before = None;
+        }
+    }
+
+    /// Judges the quality given back: slower than the steps were, and they had helped after all
+    /// (the scene grew heavier since the first), so they are taken again; otherwise it rests.
+    fn judge_trial(&mut self, window: Window) {
+        let Some(mut trial) = self.trial.take() else {
+            return;
+        };
+        trial.windows += 1;
+        trial.frames += window.frames;
+        trial.seconds += window.seconds;
+        if trial.windows < TRIAL_WINDOWS {
+            self.trial = Some(trial);
+            return;
+        }
+        let mean = trial.seconds / trial.frames as f32;
+        if mean > trial.mean / HELPED {
+            self.level = trial.level;
+            self.before = Some(mean);
+            self.keep = REST_WINDOWS;
+        } else {
             self.resting = self.rest;
             self.rest = (self.rest * 2).min(MAX_REST_WINDOWS);
         }
@@ -553,6 +622,39 @@ mod tests {
         let mut q = governor(3);
         run(&mut q, 60.0, |level| 1.0 / (20.0 + 5.0 * level as f32));
         assert_eq!((q.level(), q.resting()), (3, false));
+    }
+
+    #[test]
+    fn steps_that_help_are_taken_again_when_the_scene_grew_heavier() {
+        // Each step takes a tenth off, while the scene itself doubles its cost.
+        let mut q = governor(3);
+        let (mut t, mut moves) = (0.0f32, Vec::new());
+        while t < 120.0 {
+            let scene = 0.022 * (1.0 + t / 30.0).min(2.0);
+            let interval_s = scene * 0.9f32.powi(q.level() as i32);
+            t += interval_s;
+            moves.extend(q.frame(FrameTime {
+                interval_s,
+                target_s: FAST,
+                resolution_at_floor: false,
+            }));
+        }
+        assert_eq!(moves, [1, 2, 3, 0, 3], "straight back, and kept");
+        assert!(!q.resting());
+    }
+
+    #[test]
+    fn a_90_hz_screen_held_to_60_is_not_slow() {
+        let mut q = governor(3);
+        for i in 0..2000 {
+            let refreshes = 1 + i % 2;
+            let frame = FrameTime {
+                interval_s: refreshes as f32 / 90.0,
+                target_s: FAST,
+                resolution_at_floor: false,
+            };
+            assert_eq!(q.frame(frame), None);
+        }
     }
 
     #[test]

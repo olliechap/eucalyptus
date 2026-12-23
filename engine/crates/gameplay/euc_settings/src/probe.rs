@@ -99,14 +99,17 @@ pub fn recommend(facts: &AdapterFacts) -> Tier {
     }
 }
 
-/// Whether a browser runs on a phone or tablet, from `navigator.userAgent` and
-/// `navigator.maxTouchPoints`. An iPad asks for desktop pages as a Mac does; no Mac has a touch
-/// screen. A Windows laptop with one is not a tablet here: its GPU is a PC's.
-pub fn is_phone(user_agent: &str, touch_points: u32) -> bool {
+/// Whether a browser runs on a phone or tablet, from `navigator.userAgent`,
+/// `navigator.maxTouchPoints` and whether its main pointer is a finger (`pointer: coarse`). An
+/// iPad asks for desktop pages as a Mac does, and no Mac has a touch screen; an Android tablet
+/// does as a Linux PC, which may have one but points with a mouse. A Windows laptop with one is
+/// not a tablet here: its GPU is a PC's.
+pub fn is_phone(user_agent: &str, touch_points: u32, coarse_pointer: bool) -> bool {
     ["Android", "iPhone", "iPad", "iPod", "Mobi"]
         .iter()
         .any(|name| user_agent.contains(name))
         || (user_agent.contains("Macintosh") && touch_points > 1)
+        || (user_agent.contains("X11; Linux") && touch_points > 1 && coarse_pointer)
 }
 
 /// The preset memory, kind and caps allow, or `None` for a hardware adapter whose memory is
@@ -165,9 +168,9 @@ mod tests {
 
     #[test]
     fn a_phone_gets_the_phone_preset_and_a_touch_laptop_does_not() {
-        let phone = |ua, touch| {
+        let phone = |ua, touch, coarse| {
             recommend(&AdapterFacts {
-                phone: is_phone(ua, touch),
+                phone: is_phone(ua, touch, coarse),
                 pass_us: Some(900),
                 ..facts(AdapterKind::Integrated, 8192, false)
             }) == Tier::Phone
@@ -176,9 +179,15 @@ mod tests {
         let iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1";
         let mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
         let windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
-        assert!(phone(android, 5) && phone(iphone, 5));
-        assert!(phone(mac, 5), "an iPad");
-        assert!(!phone(mac, 0) && !phone(windows, 10));
+        let linux = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+        assert!(phone(android, 5, true) && phone(iphone, 5, true));
+        assert!(phone(mac, 5, true), "an iPad");
+        assert!(!phone(mac, 0, false) && !phone(windows, 10, true));
+        assert!(phone(linux, 5, true), "an Android tablet");
+        assert!(
+            !phone(linux, 10, false),
+            "a Linux laptop with a touch screen"
+        );
     }
 
     #[test]
