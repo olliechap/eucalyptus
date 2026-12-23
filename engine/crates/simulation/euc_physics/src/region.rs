@@ -8,6 +8,7 @@
 //! the world keeps the regions.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use euc_math::{DVec3, WorldPos};
 
@@ -198,16 +199,72 @@ impl<T: Copy> Slots<T> {
     }
 }
 
+/// Values by handle, in a table indexed by the handle's index: a backend's arena and [`Slots`]
+/// both hand out small, dense indices, so a lookup is one read where a map's walks a tree.
+#[derive(Clone, Debug)]
+struct ByHandle<T>(Vec<(u32, Option<T>)>);
+
+impl<T> Default for ByHandle<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T: Copy> ByHandle<T> {
+    /// Stores `v`, over whatever an older generation left at the index.
+    fn insert(&mut self, index: u32, generation: u32, v: T) {
+        let i = index as usize;
+        if self.0.len() <= i {
+            self.0.resize_with(i + 1, || (0, None));
+        }
+        self.0[i] = (generation, Some(v));
+    }
+
+    #[inline]
+    fn get(&self, index: u32, generation: u32) -> Option<T> {
+        match self.0.get(index as usize) {
+            Some((g, v)) if *g == generation => *v,
+            _ => None,
+        }
+    }
+
+    fn remove(&mut self, index: u32, generation: u32) -> Option<T> {
+        match self.0.get_mut(index as usize) {
+            Some((g, v)) if *g == generation => v.take(),
+            _ => None,
+        }
+    }
+}
+
+/// One region's live handles, each to the engine's. A query's part holds its region's table, so
+/// translating a hit looks no region up.
+#[derive(Clone, Default, Debug)]
+pub(crate) struct RegionTable {
+    bodies: ByHandle<BodyHandle>,
+    colliders: ByHandle<ColliderHandle>,
+}
+
+impl RegionTable {
+    #[inline]
+    pub(crate) fn body(&self, inner: BodyHandle) -> Option<BodyHandle> {
+        self.bodies.get(inner.index(), inner.generation())
+    }
+
+    #[inline]
+    pub(crate) fn collider(&self, inner: ColliderHandle) -> Option<ColliderHandle> {
+        self.colliders.get(inner.index(), inner.generation())
+    }
+}
+
 /// Each region's own body and collider handles against the engine's, both ways (PHYS-06d): what
 /// a grid world's scene queries and rewound views translate filters and results with. Handles
 /// removed inside the rewind window stay as `retired`, with the tick they went at, so a rewound
 /// view can still name a collider that has since gone or moved to another region.
 #[derive(Clone, Default, Debug)]
 pub(crate) struct HandleMaps {
-    bodies: BTreeMap<(RegionId, BodyHandle), BodyHandle>,
-    colliders: BTreeMap<(RegionId, ColliderHandle), ColliderHandle>,
-    body_routes: BTreeMap<BodyHandle, (RegionId, BodyHandle)>,
-    collider_routes: BTreeMap<ColliderHandle, (RegionId, ColliderHandle)>,
+    tables: BTreeMap<RegionId, Arc<RegionTable>>,
+    body_routes: ByHandle<(RegionId, BodyHandle)>,
+    collider_routes: ByHandle<(RegionId, ColliderHandle)>,
     retired_bodies: BTreeMap<(RegionId, BodyHandle), (BodyHandle, u64)>,
     retired_colliders: BTreeMap<(RegionId, ColliderHandle), (ColliderHandle, u64)>,
     /// Static batches' home regions by their handles' index (PHYS-06b): each batch's body
@@ -217,6 +274,15 @@ pub(crate) struct HandleMaps {
 }
 
 impl HandleMaps {
+    /// Region `id`'s live handles, for a query's part.
+    pub(crate) fn table(&self, id: RegionId) -> Arc<RegionTable> {
+        self.tables.get(&id).cloned().unwrap_or_default()
+    }
+
+    fn table_mut(&mut self, id: RegionId) -> &mut RegionTable {
+        Arc::make_mut(self.tables.entry(id).or_default())
+    }
+
     /// A static batch's handles live in `region` (PHYS-06b).
     pub(crate) fn add_batch(&mut self, region: RegionId, body: BodyHandle, parts: u32) {
         self.batches
@@ -248,8 +314,11 @@ impl HandleMaps {
     }
 
     pub(crate) fn add_body(&mut self, region: RegionId, inner: BodyHandle, body: BodyHandle) {
-        self.bodies.insert((region, inner), body);
-        self.body_routes.insert(body, (region, inner));
+        self.table_mut(region)
+            .bodies
+            .insert(inner.index(), inner.generation(), body);
+        self.body_routes
+            .insert(body.index(), body.generation(), (region, inner));
     }
 
     pub(crate) fn add_collider(
@@ -258,33 +327,54 @@ impl HandleMaps {
         inner: ColliderHandle,
         collider: ColliderHandle,
     ) {
-        self.colliders.insert((region, inner), collider);
-        self.collider_routes.insert(collider, (region, inner));
+        self.table_mut(region)
+            .colliders
+            .insert(inner.index(), inner.generation(), collider);
+        self.collider_routes
+            .insert(collider.index(), collider.generation(), (region, inner));
     }
 
     /// Takes `body` out of the live maps; it stays retired from `tick`.
     pub(crate) fn retire_body(&mut self, body: BodyHandle, tick: u64) {
-        if let Some(key) = self.body_routes.remove(&body) {
-            self.bodies.remove(&key);
+        if let Some(key) = self.body_routes.remove(body.index(), body.generation()) {
+            let (region, inner) = key;
+            self.table_mut(region)
+                .bodies
+                .remove(inner.index(), inner.generation());
             self.retired_bodies.insert(key, (body, tick));
         }
     }
 
     pub(crate) fn retire_collider(&mut self, collider: ColliderHandle, tick: u64) {
-        if let Some(key) = self.collider_routes.remove(&collider) {
-            self.colliders.remove(&key);
+        let route = self
+            .collider_routes
+            .remove(collider.index(), collider.generation());
+        if let Some(key) = route {
+            let (region, inner) = key;
+            self.table_mut(region)
+                .colliders
+                .remove(inner.index(), inner.generation());
             self.retired_colliders.insert(key, (collider, tick));
         }
     }
 
-    /// Forgets retired handles that went before `oldest`, and every retired handle of a region
-    /// that is made again (its new world hands out the same handles from the start).
+    /// Whether [`Self::prune`] at `oldest` would forget anything. The maps are shared with the
+    /// published queries, so a step that has nothing to forget must not take a copy of them.
+    pub(crate) fn has_retired_before(&self, oldest: u64) -> bool {
+        self.retired_bodies.values().any(|(_, t)| *t < oldest)
+            || self.retired_colliders.values().any(|(_, t)| *t < oldest)
+    }
+
+    /// Forgets retired handles that went before `oldest`.
     pub(crate) fn prune(&mut self, oldest: u64) {
         self.retired_bodies.retain(|_, (_, t)| *t >= oldest);
         self.retired_colliders.retain(|_, (_, t)| *t >= oldest);
     }
 
+    /// Forgets every handle of a region that is made again: its new world hands out the same
+    /// handles from the start.
     pub(crate) fn forget_region(&mut self, region: RegionId) {
+        self.tables.remove(&region);
         self.retired_bodies.retain(|(r, _), _| *r != region);
         self.retired_colliders.retain(|(r, _), _| *r != region);
     }
@@ -295,9 +385,9 @@ impl HandleMaps {
             return Some(inner);
         }
         let key = (region, inner);
-        self.bodies
-            .get(&key)
-            .copied()
+        self.tables
+            .get(&region)
+            .and_then(|t| t.body(inner))
             .or_else(|| self.retired_bodies.get(&key).map(|(h, _)| *h))
     }
 
@@ -310,9 +400,9 @@ impl HandleMaps {
             return Some(inner);
         }
         let key = (region, inner);
-        self.colliders
-            .get(&key)
-            .copied()
+        self.tables
+            .get(&region)
+            .and_then(|t| t.collider(inner))
             .or_else(|| self.retired_colliders.get(&key).map(|(h, _)| *h))
     }
 
@@ -323,7 +413,7 @@ impl HandleMaps {
                 .batch_region(body.index(), body.generation(), false)
                 .map(|r| (r, body));
         }
-        self.body_routes.get(&body).copied()
+        self.body_routes.get(body.index(), body.generation())
     }
 
     /// Where an engine collider is: live first, then retired (a rewound view's collider).
@@ -336,11 +426,13 @@ impl HandleMaps {
                 .batch_region(collider.index(), collider.generation(), true)
                 .map(|r| (r, collider));
         }
-        self.collider_routes.get(&collider).copied().or_else(|| {
-            self.retired_colliders
-                .iter()
-                .find(|(_, (h, _))| *h == collider)
-                .map(|(k, _)| *k)
-        })
+        self.collider_routes
+            .get(collider.index(), collider.generation())
+            .or_else(|| {
+                self.retired_colliders
+                    .iter()
+                    .find(|(_, (h, _))| *h == collider)
+                    .map(|(k, _)| *k)
+            })
     }
 }

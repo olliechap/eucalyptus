@@ -30,7 +30,7 @@ use crate::query::{
     projectile_cell, BodyMove, ColliderInfo, ColliderTriangle, OverlapHit, PointHit, QueryEntry,
     QueryFilter, QueryTree, Ray, RayHit, SceneQuery, SweepHit, SweepOptions,
 };
-use crate::region::{HandleMaps, RegionGrid, RegionId};
+use crate::region::{HandleMaps, RegionGrid, RegionId, RegionTable};
 use crate::types::{BodyHandle, ColliderHandle};
 
 /// How far each part's box is grown, in metres, so the rounding of a box converted from its
@@ -44,10 +44,12 @@ pub(crate) struct RegionPart {
     /// The world box around everything in the part, grown by [`PAD`]; `None` when it holds
     /// nothing.
     bounds: Option<([f64; 3], [f64; 3])>,
+    /// The region's live handles in the maps the query was built with.
+    table: Arc<RegionTable>,
 }
 
 impl RegionPart {
-    pub(crate) fn new(id: RegionId, query: Arc<SceneQuery>) -> Self {
+    pub(crate) fn new(id: RegionId, query: Arc<SceneQuery>, maps: &HandleMaps) -> Self {
         let bounds = query.bounds().map(|b| {
             let lo = query.world(b.mins).0;
             let hi = query.world(b.maxs).0;
@@ -56,7 +58,12 @@ impl RegionPart {
                 [hi.x + PAD, hi.y + PAD, hi.z + PAD],
             )
         });
-        Self { id, query, bounds }
+        Self {
+            id,
+            query,
+            bounds,
+            table: maps.table(id),
+        }
     }
 
     /// Whether the part's box meets the world box `lo..hi`.
@@ -69,6 +76,14 @@ impl RegionPart {
     /// `grow`: the distances it enters and leaves at.
     fn clip(&self, o: [f64; 3], d: [f64; 3], len: f64, grow: f64) -> Option<(f64, f64)> {
         let (lo, hi) = self.bounds?;
+        // Most queries start and end inside the box: nothing to cut, and no division.
+        let inside = (0..3).all(|k| {
+            let (a, b) = (o[k], o[k] + d[k] * len);
+            a.min(b) >= lo[k] - grow && a.max(b) <= hi[k] + grow
+        });
+        if inside {
+            return Some((0.0, len));
+        }
         let (mut t0, mut t1) = (0.0f64, len);
         for k in 0..3 {
             let (lo, hi) = (lo[k] - grow, hi[k] + grow);
@@ -147,9 +162,23 @@ impl RegionParts {
             .map(|i| &self.parts[i])
     }
 
-    /// `filter` with its bodies as region `id`'s own; `None` when it can match nothing there
-    /// (its `only` body is elsewhere).
-    fn filter_for(&self, id: RegionId, filter: &QueryFilter) -> Option<QueryFilter> {
+    /// `filter` with its bodies as region `id`'s own, in `named` when it names any; `None` when
+    /// it can match nothing there (its `only` body is elsewhere).
+    #[inline]
+    fn filter_for<'a>(
+        &self,
+        id: RegionId,
+        filter: &'a QueryFilter,
+        named: &'a mut QueryFilter,
+    ) -> Option<&'a QueryFilter> {
+        if filter.only.is_none() && filter.exclude.iter().all(Option::is_none) {
+            return Some(filter);
+        }
+        *named = self.filter_named(id, filter)?;
+        Some(named)
+    }
+
+    fn filter_named(&self, id: RegionId, filter: &QueryFilter) -> Option<QueryFilter> {
         let mut f = *filter;
         if let Some(only) = filter.only {
             match self.maps.body_route(only) {
@@ -166,14 +195,24 @@ impl RegionParts {
         Some(f)
     }
 
-    fn body(&self, id: RegionId, inner: BodyHandle) -> BodyHandle {
-        let h = self.maps.body(id, inner);
+    /// The engine's handle of a part's body: from the part's own table, or the maps for a
+    /// static batch's body and one that has since gone.
+    #[inline]
+    fn body(&self, part: &RegionPart, inner: BodyHandle) -> BodyHandle {
+        let h = part
+            .table
+            .body(inner)
+            .or_else(|| self.maps.body(part.id, inner));
         debug_assert!(h.is_some(), "every region body has an engine handle");
         h.unwrap_or(inner)
     }
 
-    fn collider(&self, id: RegionId, inner: ColliderHandle) -> ColliderHandle {
-        let h = self.maps.collider(id, inner);
+    #[inline]
+    fn collider(&self, part: &RegionPart, inner: ColliderHandle) -> ColliderHandle {
+        let h = part
+            .table
+            .collider(inner)
+            .or_else(|| self.maps.collider(part.id, inner));
         debug_assert!(h.is_some(), "every region collider has an engine handle");
         h.unwrap_or(inner)
     }
@@ -189,15 +228,16 @@ impl RegionParts {
 
     pub(crate) fn collider_info(&self, collider: ColliderHandle) -> Option<ColliderInfo> {
         let (id, inner) = self.maps.collider_route(collider)?;
-        let mut info = self.part(id)?.query.collider_info(inner)?;
-        info.body = self.body(id, info.body);
+        let part = self.part(id)?;
+        let mut info = part.query.collider_info(inner)?;
+        info.body = self.body(part, info.body);
         Some(info)
     }
 
-    /// A projectile batch's order key: the start's cell in the frame of the region it is in.
+    /// A projectile batch's order key: the start's cell from the grid's anchor. Only the order
+    /// a batch runs in depends on it, never a result, so it needs no region's frame.
     pub(crate) fn projectile_key(&self, from: WorldPos) -> u64 {
-        let origin = self.grid.origin(self.grid.region_of(from));
-        projectile_cell(from.relative_to(origin))
+        projectile_cell(from.relative_to(self.grid.anchor))
     }
 
     pub(crate) fn raycast(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit> {
@@ -211,23 +251,26 @@ impl RegionParts {
             return None;
         }
         let d = darr(dir);
-        let mut best: Option<RayHit> = None;
+        // The best hit's distance beside it, so comparing copies no hit.
+        let (mut best, mut nearest): (Option<RayHit>, f32) = (None, f32::INFINITY);
         for part in &self.parts {
             let Some((t0, t1)) = part.clip(o, d, f64::from(ray.max_dist), 0.0) else {
                 continue;
             };
-            if best.is_some_and(|b| f64::from(b.distance) <= t0) {
+            if f64::from(nearest) <= t0 {
                 continue;
             }
-            let Some(f) = self.filter_for(part.id, filter) else {
+            let mut named = QueryFilter::default();
+            let Some(f) = self.filter_for(part.id, filter, &mut named) else {
                 continue;
             };
             let sub = Ray::new(at(ray.origin, d, t0), dir, (t1 - t0) as f32);
-            if let Some(mut hit) = part.query.raycast(&sub, &f) {
+            if let Some(mut hit) = part.query.raycast(&sub, f) {
                 hit.distance = (t0 + f64::from(hit.distance)) as f32;
-                if best.is_none_or(|b| hit.distance < b.distance) {
-                    hit.body = self.body(part.id, hit.body);
-                    hit.collider = self.collider(part.id, hit.collider);
+                if hit.distance < nearest {
+                    nearest = hit.distance;
+                    hit.body = self.body(part, hit.body);
+                    hit.collider = self.collider(part, hit.collider);
                     best = Some(hit);
                 }
             }
@@ -252,15 +295,16 @@ impl RegionParts {
                 let Some((t0, t1)) = part.clip(o, d, f64::from(ray.max_dist), 0.0) else {
                     continue;
                 };
-                let Some(f) = self.filter_for(part.id, filter) else {
+                let mut named = QueryFilter::default();
+                let Some(f) = self.filter_for(part.id, filter, &mut named) else {
                     continue;
                 };
                 let sub = Ray::new(at(ray.origin, d, t0), dir, (t1 - t0) as f32);
-                part.query.raycast_all(&sub, &f, hits);
+                part.query.raycast_all(&sub, f, hits);
                 out.extend(hits.iter().map(|h| RayHit {
                     distance: (t0 + f64::from(h.distance)) as f32,
-                    body: self.body(part.id, h.body),
-                    collider: self.collider(part.id, h.collider),
+                    body: self.body(part, h.body),
+                    collider: self.collider(part, h.collider),
                     ..*h
                 }));
             }
@@ -292,9 +336,11 @@ impl RegionParts {
             return None;
         }
         let d = darr(dir);
-        let sphere = shape.compute_bounding_sphere(&pose(Vec3::ZERO, rotation));
+        // Turning the shape about its origin keeps its reach from there.
+        let sphere = shape.compute_local_bounding_sphere();
         let grow = f64::from(sphere.center().length() + sphere.radius() + options.skin) + 1e-3;
-        let mut best: Option<SweepHit> = None;
+        // The best hit's distance beside it, so comparing copies no hit.
+        let (mut best, mut nearest): (Option<SweepHit>, f32) = (None, f32::INFINITY);
         for part in &self.parts {
             if options.statics_only && part.query.statics.bounds().is_none() {
                 continue;
@@ -302,30 +348,28 @@ impl RegionParts {
             let Some((t0, t1)) = part.clip(o, d, f64::from(dist), grow) else {
                 continue;
             };
-            if best.is_some_and(|b| f64::from(b.distance) <= t0) {
+            if f64::from(nearest) <= t0 {
                 continue;
             }
-            let Some(f) = self.filter_for(part.id, filter) else {
+            let mut named = QueryFilter::default();
+            let Some(f) = self.filter_for(part.id, filter, &mut named) else {
                 continue;
             };
-            let hit = part
-                .query
-                .sweep_shape(
-                    shape,
-                    at(from, d, t0),
-                    rotation,
-                    dir,
-                    (t1 - t0) as f32,
-                    &f,
-                    options,
-                )
-                .ok()
-                .flatten();
+            let start = at(from, d, t0).relative_to(part.query.origin());
+            let hit = part.query.sweep_local(
+                shape,
+                &pose(start, rotation),
+                v3(dir),
+                (t1 - t0) as f32,
+                f,
+                options,
+            );
             if let Some(mut hit) = hit {
                 hit.distance = (t0 + f64::from(hit.distance)) as f32;
-                if best.is_none_or(|b| hit.distance < b.distance) {
-                    hit.body = self.body(part.id, hit.body);
-                    hit.collider = self.collider(part.id, hit.collider);
+                if hit.distance < nearest {
+                    nearest = hit.distance;
+                    hit.body = self.body(part, hit.body);
+                    hit.collider = self.collider(part, hit.collider);
                     best = Some(hit);
                 }
             }
@@ -342,26 +386,35 @@ impl RegionParts {
         out: &mut Vec<OverlapHit>,
     ) {
         out.clear();
-        if !arr(at).iter().all(|c| c.is_finite()) {
+        let p = arr(at);
+        if !p.iter().all(|c| c.is_finite()) {
             return;
         }
-        let local = shape.compute_aabb(&pose(Vec3::ZERO, rotation));
-        let (lo, hi) = (arr(at.offset(m(local.mins))), arr(at.offset(m(local.maxs))));
+        // Turning the shape about its origin keeps its reach from there.
+        let sphere = shape.compute_local_bounding_sphere();
+        let reach = f64::from(sphere.center().length() + sphere.radius()) * (1.0 + 1e-6);
+        let (lo, hi) = (p.map(|c| c - reach), p.map(|c| c + reach));
         with_scratch(&OVERLAPS, |hits| {
             for part in &self.parts {
                 if !part.meets(lo, hi) {
                     continue;
                 }
-                let Some(f) = self.filter_for(part.id, filter) else {
+                let mut named = QueryFilter::default();
+                let Some(f) = self.filter_for(part.id, filter, &mut named) else {
                     continue;
                 };
                 let p = pose(at.relative_to(part.query.origin()), rotation);
-                part.query.overlap_local(shape, &p, &f, hits);
-                out.extend(hits.iter().map(|h| OverlapHit {
-                    body: self.body(part.id, h.body),
-                    collider: self.collider(part.id, h.collider),
-                    ..*h
-                }));
+                // Most overlaps meet one part, whose hits need no copy.
+                let first = out.is_empty();
+                let found = if first { &mut *out } else { &mut *hits };
+                part.query.overlap_local(shape, &p, f, found);
+                for h in found.iter_mut() {
+                    h.body = self.body(part, h.body);
+                    h.collider = self.collider(part, h.collider);
+                }
+                if !first {
+                    out.append(hits);
+                }
             }
         });
         out.sort_by_key(|h| h.collider);
@@ -381,12 +434,13 @@ impl RegionParts {
                 if !part.meets(arr(min), arr(max)) {
                     continue;
                 }
-                let Some(f) = self.filter_for(part.id, filter) else {
+                let mut named = QueryFilter::default();
+                let Some(f) = self.filter_for(part.id, filter, &mut named) else {
                     continue;
                 };
-                part.query.triangles(min, max, origin, &f, tris);
+                part.query.triangles(min, max, origin, f, tris);
                 out.extend(tris.iter().map(|t| ColliderTriangle {
-                    collider: self.collider(part.id, t.collider),
+                    collider: self.collider(part, t.collider),
                     ..*t
                 }));
             }
@@ -412,12 +466,13 @@ impl RegionParts {
             if !part.meets(lo, hi) {
                 continue;
             }
-            let Some(f) = self.filter_for(part.id, filter) else {
+            let mut named = QueryFilter::default();
+            let Some(f) = self.filter_for(part.id, filter, &mut named) else {
                 continue;
             };
-            if let Some(mut hit) = part.query.closest_point(at, max_dist, &f) {
-                hit.body = self.body(part.id, hit.body);
-                hit.collider = self.collider(part.id, hit.collider);
+            if let Some(mut hit) = part.query.closest_point(at, max_dist, f) {
+                hit.body = self.body(part, hit.body);
+                hit.collider = self.collider(part, hit.collider);
                 if best.is_none_or(|b| (hit.distance, hit.body) < (b.distance, b.body)) {
                     best = Some(hit);
                 }
@@ -458,7 +513,7 @@ impl RegionParts {
         let second = touching.next();
         match (first, second) {
             (Some(part), None) => {
-                let f = self.filter_for(part.id, filter).unwrap_or_else(|| {
+                let f = self.filter_named(part.id, filter).unwrap_or_else(|| {
                     // Its `only` body is elsewhere: nothing here can match.
                     let mut none = *filter;
                     none.layers = Default::default();
@@ -475,7 +530,7 @@ impl RegionParts {
                     settings,
                     &f,
                 );
-                out.map_handles(|b| self.body(part.id, b), |c| self.collider(part.id, c));
+                out.map_handles(|b| self.body(part, b), |c| self.collider(part, c));
                 out
             }
             (None, _) => {
@@ -513,8 +568,8 @@ impl RegionParts {
                     let inner = e.body;
                     e.pose.translation += shift;
                     e.aabb = Aabb::new(e.aabb.mins + shift, e.aabb.maxs + shift);
-                    e.body = self.body(part.id, inner);
-                    e.collider = self.collider(part.id, e.collider);
+                    e.body = self.body(part, inner);
+                    e.collider = self.collider(part, e.collider);
                     if let Some(mv) = q.body_move(inner) {
                         moves.insert(e.body, mv);
                     }
@@ -533,8 +588,4 @@ impl RegionParts {
         q.tick = self.parts.first().map_or(0, |p| p.query.tick());
         q
     }
-}
-
-fn m(v: rapier3d::math::Vector) -> Vec3 {
-    crate::convert::m3(v)
 }

@@ -527,7 +527,6 @@ impl RewindBuffer {
             .collect();
         ids.sort_unstable();
         ids.dedup();
-        let empty = Arc::new(QueryTree::new(Vec::new()));
         let mut parts = Vec::with_capacity(ids.len());
         for id in ids {
             // The region's live statics alone: a view holds no live dynamic collider.
@@ -536,7 +535,6 @@ impl RewindBuffer {
                 view_time.tick,
                 statics.batch_bucket,
             );
-            base.dynamics = Arc::clone(&empty);
             if let Some(p) = live.part(id) {
                 base.statics = Arc::clone(&p.query.statics);
             }
@@ -549,7 +547,7 @@ impl RewindBuffer {
                 Some(b) => b.view_at(&base, view_time)?.query,
                 None => base,
             };
-            parts.push(RegionPart::new(id, Arc::new(q)));
+            parts.push(RegionPart::new(id, Arc::new(q), &live.maps));
         }
         let mut query = SceneQuery::empty(statics.origin, view_time.tick, statics.batch_bucket);
         query.regions = Some(Arc::new(RegionParts {
@@ -1047,7 +1045,7 @@ impl RewindBuffer {
                 tick,
                 statics: live,
                 dynamics: Arc::new(QueryTree::rewound(entries)),
-                moves: Arc::new(BTreeMap::new()),
+                moves: crate::query::no_moves(),
                 batch_bucket: statics.batch_bucket,
                 regions: None,
             },
@@ -1276,7 +1274,7 @@ mod tests {
             tick: t.tick,
             statics: Arc::clone(&statics.statics),
             dynamics: Arc::new(QueryTree::new(entries)),
-            moves: Arc::new(BTreeMap::new()),
+            moves: crate::query::no_moves(),
             batch_bucket: statics.batch_bucket,
             regions: None,
         }

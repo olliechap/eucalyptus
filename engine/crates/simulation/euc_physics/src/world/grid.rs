@@ -66,6 +66,16 @@ pub(super) struct GridMaps {
     batch_slots: Slots<()>,
 }
 
+impl GridMaps {
+    /// Forgets the handles retired before `oldest`, copying the shared maps only when there are
+    /// some.
+    fn prune_handles(&mut self, oldest: u64) {
+        if self.handles.has_retired_before(oldest) {
+            Arc::make_mut(&mut self.handles).prune(oldest);
+        }
+    }
+}
+
 pub(super) struct Grid {
     grid: RegionGrid,
     maps: GridMaps,
@@ -132,8 +142,6 @@ fn route_of(maps: &GridMaps, body: BodyHandle) -> Result<BodyRoute, PhysicsError
         .ok_or(PhysicsError::StaleHandle(body.to_bits()))
 }
 
-/// A new region's world: the outer description with the region's origin, no grid and no rewind
-/// buffer, at the outer world's tick.
 /// A new region's world: the outer description with the region's origin, no grid and its own
 /// rewind buffer, at the outer world's tick. The region's retired handles from an earlier world
 /// in the same place are forgotten, since the new world hands out the same handles again.
@@ -374,11 +382,10 @@ impl PhysicsWorld {
             // Retired handles and the buffers of dropped regions last as long as the window.
             let oldest = buf.oldest_tick();
             buf.forget_regions_before(oldest, |id| g.regions.contains_key(&id));
-            let handles = Arc::make_mut(&mut g.maps.handles);
-            handles.prune(oldest);
+            g.maps.prune_handles(oldest);
             buf.set_region_handles(Arc::clone(&g.maps.handles));
         } else if let Some(g) = self.grid.as_deref_mut() {
-            Arc::make_mut(&mut g.maps.handles).prune(tick + 1);
+            g.maps.prune_handles(tick + 1);
         }
         out
     }
@@ -404,7 +411,7 @@ impl PhysicsWorld {
         let parts = g
             .regions
             .iter()
-            .map(|(id, w)| RegionPart::new(*id, w.query()))
+            .map(|(id, w)| RegionPart::new(*id, w.query(), &g.maps.handles))
             .collect();
         let mut q = SceneQuery::empty(
             self.desc.origin,

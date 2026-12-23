@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use euc_ecs::Entity;
 use euc_kernel::JobSystem;
@@ -1424,6 +1424,12 @@ impl BodyMove {
     }
 }
 
+/// The moves of a query with none, shared by every such query.
+pub(crate) fn no_moves() -> Arc<BTreeMap<BodyHandle, BodyMove>> {
+    static NONE: LazyLock<Arc<BTreeMap<BodyHandle, BodyMove>>> = LazyLock::new(Arc::default);
+    Arc::clone(&NONE)
+}
+
 /// A projectile's start as a Morton key of 1 m cells, for the batch order.
 pub(crate) fn projectile_cell(local: Vec3) -> u64 {
     let cell = |v: f32| {
@@ -1916,8 +1922,9 @@ impl SceneQuery {
         });
     }
 
-    /// The Morton key a projectile batch is ordered by: its start's cell in the frame of the
-    /// region it starts in, after that region's own key on a grid world.
+    /// The Morton key a projectile batch is ordered by: its start's cell from the world's origin,
+    /// or on a grid world from the grid's anchor. It sets the order a batch runs in and never a
+    /// result.
     fn projectile_key(&self, from: WorldPos) -> u64 {
         match &self.regions {
             Some(parts) => parts.projectile_key(from),
@@ -1925,15 +1932,18 @@ impl SceneQuery {
         }
     }
 
-    /// An empty query at `origin`: no colliders.
+    /// An empty query at `origin`: no colliders. The empty tree and moves are the process's own,
+    /// so it allocates nothing.
     pub(crate) fn empty(origin: WorldPos, tick: u64, batch_bucket: usize) -> Self {
-        let none = Arc::new(QueryTree::new(Vec::new()));
+        static NONE: LazyLock<Arc<QueryTree>> =
+            LazyLock::new(|| Arc::new(QueryTree::new(Vec::new())));
+        let none = Arc::clone(&NONE);
         SceneQuery {
             origin,
             tick,
             statics: Arc::clone(&none),
             dynamics: none,
-            moves: Arc::new(BTreeMap::new()),
+            moves: no_moves(),
             batch_bucket,
             regions: None,
         }
