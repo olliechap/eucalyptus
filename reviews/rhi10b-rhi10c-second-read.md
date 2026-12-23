@@ -1,4 +1,4 @@
-> Superseded by `reviews/rhi37-rhi10-done-ruling.md`: this read an older tree, and #1141 fixed most of
+> Superseded by `reviews/rhi-reconciled-ruling.md`: this read an older tree, and #1141 fixed most of
 > what it lists. Kept because that file cites its numbering.
 
 # RHI-10b and RHI-10c protected-area approvals: delegated review by the Decision Maker, 2026-12-23

@@ -760,12 +760,12 @@ Still open:
   (architect, delegated, 2026-12-08, `reviews/p4-pr895-retro-review.md`); the lavapipe tests
   under the Khronos layer stand in for §7.3's Miri test, and BUILD-40 makes the gate run the
   layer.
-- Hold lifted (`reviews/rhi37-rhi10-done-ruling.md`): RHI-37 is done with it, and keeps timeline wait and signal values within
+- Hold lifted (`reviews/rhi-reconciled-ruling.md`): RHI-37 is done with it, and keeps timeline wait and signal values within
   `maxTimelineSemaphoreValueDifference` (`reviews/done-sweep/batch38-ruling-a.md`).
 - Carried to VER-23: the queue plan and the timeline on a discrete GPU with dedicated compute and
   transfer families.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rhi37-rhi10-done-ruling.md`. The hold is lifted with RHI-37. The discrete-GPU run is on VER-23. Base: main `b7a0eda19`, gated as `73a1cd775` (same tree, `7a5468ad`). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rhi-reconciled-ruling.md`. The hold is lifted with RHI-37. The discrete-GPU run is on VER-23. Base: main `b7a0eda19`, gated as `73a1cd775` (same tree, `7a5468ad`). Every dependency is `done`.
 
 ### RHI-10b Vulkan memory: TLSF heaps, buffers, textures and aliasing
 
@@ -947,7 +947,7 @@ Still open:
   heap or past `maxMemoryAllocationCount` is refused before the driver sees it (M2); multisampled
   `STORAGE` textures are refused (L1); `MappedPtr::add` is `unsafe` (L2); `Tlsf::free` checks a
   stale allocation in release builds too (L3).
-- Held at the done sweep (delegated, `reviews/rhi37-rhi10-done-ruling.md`): R1, a buffer size near
+- Held at the done sweep (delegated, `reviews/rhi-reconciled-ruling.md`): R1, a buffer size near
   `u64::MAX` wraps to 0; R2, the type filter does not skip AMD's device-coherent memory. Fixed as
   that file says, no further read is needed.
 - Person check: that freed memory is never reused before its serial completes
@@ -1108,7 +1108,7 @@ Still open:
   tests cover fills against a submit and in-place writes against a submit (L4:
   `uploads_from_many_threads_land_whole_while_another_submits`,
   `in_place_writes_never_tear_under_a_submit_that_reads_them`).
-- Held at the done sweep (delegated, `reviews/rhi37-rhi10-done-ruling.md`): R3, a submit checks the
+- Held at the done sweep (delegated, `reviews/rhi-reconciled-ruling.md`): R3, a submit checks the
   staging frame before it takes the submit lock; R4, two staged writes to one destination have no
   barrier between them; R5, a chunk can be destroyed while a list that names it is recording. Only
   R5's fix needs a further read.
@@ -1259,7 +1259,7 @@ Still open:
 - For RHI-11, from that re-read: a placed texture's first layout move runs at the front of the next
   graphics submit, before the caller's aliasing barrier, so on real hardware it may destroy bytes
   that submit still uses in the same memory. It must move to the aliasing barrier.
-- Its own code is approved (delegated, `reviews/rhi37-rhi10-done-ruling.md`); it is marked with
+- Its own code is approved (delegated, `reviews/rhi-reconciled-ruling.md`); it is marked with
   RHI-10c.
 - Person check: a read never sees bytes from before its copy completed
   (`an_in_place_read_lands_only_after_the_work_before_it`,
@@ -2762,7 +2762,7 @@ Still open:
   `reviews/rhi37-rhi10b-rhi10c-reread.md`), on condition that the full `xtask ci` passes at the
   merged head with the Khronos layer clean.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rhi37-rhi10-done-ruling.md`. Approved; marked with RHI-10a, which was held for it. Base: main `b7a0eda19`, gated as `73a1cd775` (same tree, `7a5468ad`). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rhi-reconciled-ruling.md`. Approved; marked with RHI-10a, which was held for it. Base: main `b7a0eda19`, gated as `73a1cd775` (same tree, `7a5468ad`). Every dependency is `done`.
 
 ### RHI-38 A staged write and an in-place read of one buffer exclude each other
 
