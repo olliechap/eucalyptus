@@ -141,7 +141,7 @@ euc_transport = { workspace = true }
 # smoke.rs draws a networked smoke on a client of the gameplay-net scene (GAME-44).
 euc_gameplay_net = { workspace = true, features = ["tools"] }
 # examples/third_person.rs is a small 3D game: gameplay's pawns and camera, and an enemy that
-# paths over a navmesh baked from the level's colliders (KERN-52).
+# paths over a navmesh baked from the level's colliders (KERN-53).
 euc_gameplay = { workspace = true }
 euc_nav = { workspace = true }
 euc_nav_build = { workspace = true, features = ["physics"] }
