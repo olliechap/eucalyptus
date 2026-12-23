@@ -57,6 +57,7 @@
 mod agent_surface;
 mod anim_texture;
 mod appearance;
+mod blob;
 mod casters;
 mod components;
 mod crowd;
@@ -80,9 +81,13 @@ pub use appearance::{
     appearance_variant, CrowdVariant, CrowdVariantTable, APPEARANCE_SALT, MAX_VARIANTS,
     VARIANT_TABLE_VERSION,
 };
+pub use blob::{
+    blob_coverage, BlobId, BlobShadow, BlobShadowStats, BlobShadows, BLOB_APPLY_PASS, BLOB_MASK,
+    BLOB_MASK_PASS,
+};
 pub use components::{
-    CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter, CrowdClipFade, CrowdFrame,
-    SkinnedCharacter,
+    CharacterBlobShadow, CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter,
+    CrowdClipFade, CrowdFrame, SkinnedCharacter,
 };
 pub use crowd::{
     crowd_posed_mesh, crowd_skin_wgsl, CrowdAtlasId, CrowdBandStats, CrowdClipFadeStats, CrowdDesc,
@@ -146,6 +151,13 @@ pub enum CharacterError {
     InvalidNormalMap,
     #[error("a part coverage's cutoff must be finite and in 0..=1")]
     InvalidCoverage,
+    #[error(
+        "a blob shadow's radius must be finite and positive, its strength in 0..=1 and its \
+         heights finite and not negative"
+    )]
+    InvalidBlobShadow,
+    #[error("unknown blob shadow {0:?}")]
+    UnknownBlob(BlobId),
     #[error("part {part} of a mesh with {parts} parts")]
     UnknownPart { part: u32, parts: usize },
     #[error("unknown crowd mesh {0:?}")]

@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/character-rendering.md](../../modules/rendering/character-rendering.md) |
 | Crates | `euc_char_render` (L3) |
-| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26); crowd switch fade (CHAR-31); crowd parts (CHAR-32); alpha-cut crowd parts (CHAR-35); skin on crowd bodies (CHAR-33) |
+| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26); crowd switch fade (CHAR-31); crowd parts (CHAR-32); alpha-cut crowd parts (CHAR-35); skin on crowd bodies (CHAR-33); blob shadows (CHAR-37) |
 | Next level | v1 for the 3D slice's cast (P3a), skin, hair and crowds (P5), 150-participant LOD (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -58,11 +58,15 @@
 - Crowd clip crossfades (ANIM-27, review): a fading crowd body draws the mix of its two clips'
   palettes, blended once a frame into rows its atlas reserves and read as a one-frame clip; no
   shader change.
+- Blob shadows (CHAR-37, review): a soft round shadow under crowd members, characters and points a
+  game places (`char.blob_mask`, `char.blob_apply` at `MaterialResolve`), with no light or shadow
+  map.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
   skipping unseen skinning, `CharacterLodChain`, variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, cloth, the `r.char.*`
-  settings other than the debug view, the `char.*` surface. Settings: 12 keys, 6 live
+  settings other than the debug view, the `char.*` surface. Settings: 14 keys, 8 live
   (`r.char.lod_distances_m`, `r.char.hero_cap`, `r.char.lod2_cap`, `r.char.crowd_fade_pct`,
-  `r.char.lod2_cap_margin_pct`, `r.char.crowd_switch_frames`): `r.char.debug_view` is read, but it is a
+  `r.char.lod2_cap_margin_pct`, `r.char.crowd_switch_frames`, `r.char.blob_shadows`,
+  `r.char.blob_shadow_distance_m`): `r.char.debug_view` is read, but it is a
   `Session` setting, and those are not live until they arrive with Play.
 
 ## Work packages
@@ -4575,6 +4579,108 @@ Still open:
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds;
 Implementation status: part domains, CHAR-32).
+
+### CHAR-37 Blob shadows under characters and crowd members
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-07, CHAR-08, CHAR-25, REND-19, ANIM-27 | review |
+
+**Goal.** A crowd mesh, a character or a point a game names can carry a cheap soft round shadow:
+a disc darkening the ground under it. It needs no light and no shadow map, so it holds in shade,
+at night, past `r.shadow.distance_m` and under impostors. A pedestrian keeps its blob in every
+form: body, band, switch, impostor and promoted character. Overlapping blobs darken once. A frame
+with no blob draws exactly what it drew before. Filed for game feedback (a crowd with no
+shadows looks like it floats). Ruling: `reviews/p5/feedback17-ruling.md` (R1 to R9).
+
+**Design.**
+- Two passes at `InsertionPoint::MaterialResolve`, after the G-buffer is complete and before
+  lighting. `char.blob_mask` draws one instanced box per blob (inside faces, no depth test) into
+  a render-size `R8Unorm` transient, `char.blob_mask`, with `BlendMode::Max`. Each fragment
+  rebuilds the world point from `gbuffer.depth`, reads `gbuffer.normal` and writes the coverage;
+  the sky writes nothing. `char.blob_apply` is one full-screen triangle that multiplies
+  `gbuffer.albedo`'s colour by `1 − mask`; alpha, the material occlusion, is kept.
+- Coverage is `strength × disc × height × facing`: `disc = 1 − smoothstep(0, 1, d)` for `d` the
+  horizontal distance over the radius (REND-19's soft disc profile, computed); `height` falls
+  linearly to 0 at `below_m` under the centre and `above_m` over it; `facing =
+  smoothstep(0.2, 0.5, n·up)`, the decals' default angle fade. `blob_coverage` is the CPU twin.
+- The centre is the model transform's translation of the member or character: the feet.
+- Blobs are listed on the CPU each frame and culled per view that is not a shadow view, by the
+  blob's own box (not the body's) and by `r.char.blob_shadow_distance_m`, fading over its last
+  tenth. Records are 32 bytes, relative to the scene origin.
+
+**API.** `BlobShadow { radius_m, strength, below_m, above_m }` (`new`: 0.6, 0.5 m, 0.25 m;
+`validate`), `blob_coverage`, `BlobShadowStats { listed, drawn }`, `BlobShadows` (`add`,
+`set_position`, `set`, `remove`, generational `BlobId`), `Crowds::set_blob_shadow` and
+`blob_shadow` per crowd mesh, `Characters::set_blob_shadow` and `blob_shadow`, the
+`CharacterBlobShadow` component (an entity with a `CrowdCharacter` and none takes its crowd
+mesh's blob, so a promoted pedestrian keeps it), `CharacterFeature::blob_shadows` and
+`blob_stats`, `BLOB_MASK_PASS`, `BLOB_APPLY_PASS`, `BLOB_MASK`. A faded character's blob is drawn
+at its opacity.
+
+**Settings.** `r.char.blob_shadows` (on by default) and `r.char.blob_shadow_distance_m` (10 to
+500, default 100), both live, no tier values.
+
+**Tests.** Unit (`src/blob.rs`): `blob_coverage_matches_the_soft_disc`,
+`blob_coverage_fades_with_height_and_facing`, `blobs_are_culled_by_view_and_distance`,
+`blob_records_pack_relative_to_the_origin`, `blob_shadow_setters_refuse_bad_values`. GPU
+(`tests/blob_shadows.rs`): `a_blob_darkens_the_floor_under_a_member`,
+`overlapping_blobs_darken_once`, `walls_and_ground_out_of_reach_are_untouched`,
+`no_blob_adds_no_pass_and_changes_no_byte`, `every_crowd_form_has_its_blob`,
+`a_pedestrian_keeps_its_blob_through_promotion`, `characters_and_game_blobs_draw`,
+`the_distance_setting_fades_and_culls`, `blobs_change_no_form_on_a_p5_street`.
+
+**Done when.** `cargo test -p euc_char_render` with every existing test unchanged;
+`EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test blob_shadows --test crowds`;
+`--features tools`; `euc_client --test crowd_frames`; `check-settings`, `check-deps`,
+`check-server`, `check-plan`; the batch's `xtask ci`.
+
+**Built.** As designed. The feature declares no new resource uses, so the order of features is
+unchanged and the passes run after every G-buffer pass by insertion point; `BlobShadow` derives no
+`Reflect` or serde, as the crate's other value types; counters `blob_listed` and `blob_drawn`
+appear once a blob was listed. Measured on lavapipe: floor pixels match the twin within one sRGB
+step and untouched pixels are bit-identical; with no blob drawn, or the setting off, no pass is
+added and the frame is byte-identical; a 1,000-member street keeps every form and stat, drawing
+548 records (about 38 ms against 58 ms a frame at 640 × 360, printed, not asserted). New
+pipelines `char.blob_mask` and `char.blob_apply` and their two layouts; no existing pipeline
+changes.
+
+Recorded for a person, not decided (ruling R7): whether `r.char.crowd_cast_shadows` (CHAR-38)
+should be off and blobs on at the low tier or the web profile; whether the 0.6 strength and the
+100 m distance suit real content. Person checks (VER-23): a horde under overcast light reads as
+grounded; a blob under a body that also casts a sun shadow does not look doubled; the cost of 400
+blobs on the web profile against CHAR-25's map cost.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds: Blob
+shadows; Implementation status: blob shadows, CHAR-37).
+
+### CHAR-38 A setting for crowd map shadows
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | CHAR-25, CHAR-37 | todo |
+
+**Goal.** One switch drops crowd bodies and crowd impostors out of every shadow view and map, for
+low tiers, phones and the web, without game code. Paired with a blob (CHAR-37), the horde still
+reads as grounded. Ruling: `reviews/p5/feedback17-ruling.md` (R4).
+
+**Scope.** `r.char.crowd_cast_shadows`: Toggle, default true, section "Crowds", `cost: [Gpu]`,
+`player: Machine`, live, no tier values; its help says to give the crowd mesh a blob when it is
+off. A member casts when its own `cast_shadow` is set and the setting is on;
+`Crowds::cast_shadow(id)` still returns the member's own flag. Off: `shadow_stats().casting` is 0,
+`char.crowd_shadow` is not added, the map hook's crowd runs are empty, and every member's
+impostor group carries `CROWD_GROUP_NO_SHADOW`. Changing the setting re-keys the groups once, as
+`set_cast_shadow` does. Promoted pedestrians are characters and still cast (CHAR-21).
+
+**Tests.** `the_crowd_cast_setting_turns_crowd_shadows_off_and_back` in `tests/crowd_shadows.rs`
+(off: an empty shadow view, an empty cascade and no-shadow groups; on: CHAR-25's groups, keys and
+cascade coverage exactly; a member set false stays false; a blob still draws), and the
+web-profile run of the file.
+
+**Done when.** As CHAR-37, with `check-settings`. No existing expectation changes.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Settings;
+Implementation status).
 
 ## Module rules for implementers
 

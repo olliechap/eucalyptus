@@ -56,7 +56,7 @@ use euc_renderer::{
     translucent_layout_desc, BufferRead, BuildContext, ForwardFogReads, ForwardLightReads,
     GpuScene, InsertionPoint, InstanceDesc, InstanceId, InstanceOverrides, Mat4, Mat4Ext,
     MaterialId, MeshData, PassBuilder, PassContext, PassKind, PrepareContext, RenderError,
-    RenderFeature, RenderGraph, RenderWorld, ResourceUse, SortView, TranslucentItem,
+    RenderFeature, RenderGraph, RenderWorld, ResourceUse, SortView, TextureRead, TranslucentItem,
     TranslucentLayer, TranslucentRecorder, TranslucentSetup, UseKind, View, ViewId, ViewKind,
     FLAG_CAST_SHADOW, FLAG_HIDDEN, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS,
     GBUFFER_MOTION, GBUFFER_NORMAL, MATERIAL_FLAG_TWO_SIDED, SCENE_HDR, SHADOW_CONSTANT_BIAS,
@@ -71,12 +71,16 @@ use euc_rhi::{
     VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
+use crate::blob::{
+    self, BlobShadow, BlobShadowStats, BlobShadows, BlobSource, BLOB_APPLY_PASS, BLOB_APPLY_WGSL,
+    BLOB_MASK, BLOB_MASK_PASS, BLOB_RECORD_BYTES, BLOB_WGSL, DEFAULT_BLOB_DISTANCE_M,
+};
 use crate::casters::{
     self, CharacterCasters, CrowdMapFrame, MapDraw, MapFrame, MapPipelines, MapShared, Planes,
 };
 use crate::components::{
-    CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter, CrowdClipFade, CrowdFrame,
-    SkinnedCharacter,
+    CharacterBlobShadow, CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter,
+    CrowdClipFade, CrowdFrame, SkinnedCharacter,
 };
 use crate::crowd::{
     crowd_curvature_layout, crowd_cut_wgsl, crowd_skin_model_cut_wgsl, crowd_skin_model_wgsl,
@@ -390,6 +394,8 @@ struct CharacterEntry {
     teeth: Option<TeethProfile>,
     /// Its normal map (CHAR-16).
     normal_map: Option<CharacterNormalMap>,
+    /// Its soft round shadow (CHAR-37).
+    blob: Option<BlobShadow>,
 }
 
 /// A skin family whose live characters disagree on the mean free path
@@ -430,6 +436,13 @@ struct State {
     parts: BTreeMap<u32, Vec<InstanceId>>,
     /// Each part's coverage ([`Characters::set_part_coverage`]), by character and part index.
     coverage: BTreeMap<(u32, u32), PartCoverage>,
+}
+
+/// An ECS character's blob (CHAR-37): its `CharacterBlobShadow`, else its crowd mesh's, so a
+/// promoted pedestrian keeps the blob it had as a crowd member.
+fn ecs_blob(crowds: &Crowds, x: &ExtractedCharacter) -> Option<BlobShadow> {
+    x.blob
+        .or_else(|| x.crowd_mesh.and_then(|mesh| crowds.blob_shadow(mesh)))
 }
 
 /// A `CrowdClipFade`'s fade for a member of `mesh`, its key found as the frame's is (ANIM-27).
@@ -648,6 +661,7 @@ impl Characters {
                 eye: None,
                 teeth: None,
                 normal_map: None,
+                blob: None,
             },
         );
         Ok(CharacterId(id))
@@ -867,6 +881,44 @@ impl Characters {
         // Every part shares the instance's transforms and palette (CHAR-22).
         scene.teleport(instance, position, rotation, scale)?;
         Ok(())
+    }
+
+    /// Gives a character a soft round shadow under its feet (CHAR-37), or takes it away with
+    /// `None`. A faded character's blob is drawn at its opacity ([`Self::set_fade`]).
+    pub fn set_blob_shadow(
+        &self,
+        id: CharacterId,
+        blob: Option<BlobShadow>,
+    ) -> Result<(), CharacterError> {
+        if let Some(b) = &blob {
+            b.validate()?;
+        }
+        let mut state = self.lock();
+        let entry = state
+            .characters
+            .get_mut(&id.0)
+            .ok_or(CharacterError::UnknownCharacter(id))?;
+        entry.blob = blob;
+        Ok(())
+    }
+
+    /// The blob [`Self::set_blob_shadow`] gave a character.
+    pub fn blob_shadow(&self, id: CharacterId) -> Option<BlobShadow> {
+        self.lock().characters.get(&id.0).and_then(|e| e.blob)
+    }
+
+    /// Appends a blob for every character with one, at its instance's place.
+    fn gather_blobs(&self, scene: &GpuScene, out: &mut Vec<BlobSource>) {
+        let state = self.lock();
+        out.extend(state.characters.values().filter_map(|e| {
+            let blob = e.blob?;
+            let (position, _, _) = scene.pose(e.instance)?;
+            Some(BlobSource {
+                position,
+                blob,
+                scale: 1.0 - e.fade,
+            })
+        }));
     }
 
     /// Fades a character out: `fade` runs from 0, solid, to 1, gone, and is clamped to that.
@@ -1294,6 +1346,13 @@ struct Gpu {
     crowd_curvature: Option<(Buffer, u32)>,
     /// Every mesh's vertex curvature, in mesh order.
     curvature: Option<(Buffer, u32)>,
+    /// Blob shadows (CHAR-37): the mask pipeline and its group 1, the apply pipeline and its
+    /// group 0, and the records.
+    blob_mask: PipelineHandle,
+    blob_layout: BindGroupLayout,
+    blob_apply: PipelineHandle,
+    blob_apply_layout: BindGroupLayout,
+    blob_records: Option<(Buffer, u32)>,
     /// The skin table, made when the first skinned character is drawn.
     lut: Option<Texture>,
     /// The mean free path each layer was last written from.
@@ -1337,6 +1396,40 @@ pub struct CharacterFeature {
     ecs_crowds: BTreeMap<u64, EcsCrowd>,
     /// Each crowd member's own overrides while a debug view colours it.
     saved_crowd_overrides: BTreeMap<u32, (InstanceId, InstanceOverrides)>,
+    /// Blobs a game placed (CHAR-37).
+    blobs: BlobShadows,
+    /// This frame's blobs and the blob settings (CHAR-37).
+    blob: BlobFrame,
+}
+
+/// This frame's blob shadows (CHAR-37): every view's records, one after another, and where each
+/// view's are; and the two settings.
+struct BlobFrame {
+    /// `r.char.blob_shadows` off.
+    off: bool,
+    /// `r.char.blob_shadow_distance_m`.
+    distance_m: u32,
+    sources: Vec<BlobSource>,
+    records: Vec<u8>,
+    /// Set once a frame listed a blob: the blob counters then stay.
+    latch: bool,
+    /// `(view, first record, records)`.
+    views: Vec<(ViewId, u32, u32)>,
+    stats: BlobShadowStats,
+}
+
+impl Default for BlobFrame {
+    fn default() -> Self {
+        Self {
+            off: false,
+            distance_m: DEFAULT_BLOB_DISTANCE_M,
+            sources: Vec::new(),
+            records: Vec::new(),
+            latch: false,
+            views: Vec::new(),
+            stats: BlobShadowStats::default(),
+        }
+    }
 }
 
 /// `r.char.debug_view`: colours characters by one of their render properties.
@@ -1405,6 +1498,8 @@ const KEYS: &[&str] = &[
     "r.char.crowd_fade_pct",
     "r.char.lod2_cap_margin_pct",
     "r.char.crowd_switch_frames",
+    "r.char.blob_shadows",
+    "r.char.blob_shadow_distance_m",
     "geo.skinning_method",
 ];
 
@@ -1426,6 +1521,10 @@ struct ExtractedCharacter {
     /// The crowd mesh and seed of its `CrowdCharacter`, when it has one with a seed: its
     /// character form wears the same look (CHAR-26).
     appearance: Option<(CrowdMeshId, u64)>,
+    /// Its `CharacterBlobShadow` (CHAR-37).
+    blob: Option<BlobShadow>,
+    /// Its `CrowdCharacter`'s mesh, whose blob it takes without a `CharacterBlobShadow`.
+    crowd_mesh: Option<CrowdMeshId>,
 }
 
 /// One ECS crowd body as extract copied it.
@@ -1505,6 +1604,168 @@ impl CharacterFeature {
     /// GPU time of the first view's `char.crowd` pass (CHAR-07).
     pub fn crowd_timings(&self) -> PassTimings {
         self.crowd_timings.clone()
+    }
+
+    /// The handle to place blob shadows under anything with (CHAR-37): props, vehicles,
+    /// pickups. Crowd meshes and characters take theirs through [`Crowds::set_blob_shadow`]
+    /// and [`Characters::set_blob_shadow`].
+    pub fn blob_shadows(&self) -> BlobShadows {
+        self.blobs.clone()
+    }
+
+    /// What the last prepared frame's blobs were (CHAR-37).
+    pub fn blob_stats(&self) -> BlobShadowStats {
+        self.blob.stats
+    }
+
+    /// Gathers this frame's blobs (CHAR-37): crowd members whose mesh has one, characters with
+    /// one and the game's, culled and written per view that is not a shadow view. With none, or
+    /// `r.char.blob_shadows` off, no view has a record and no pass is added.
+    fn prepare_blobs(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let frame = &mut self.blob;
+        frame.sources.clear();
+        frame.records.clear();
+        frame.views.clear();
+        frame.stats = BlobShadowStats::default();
+        let Some(gpu) = &mut self.gpu else {
+            return Ok(());
+        };
+        if frame.off {
+            return Ok(());
+        }
+        self.crowds.gather_blobs(&mut frame.sources);
+        self.shared.gather_blobs(ctx.scene, &mut frame.sources);
+        self.blobs.gather(&mut frame.sources);
+        frame.stats.listed = blob::listed(&frame.sources);
+        if frame.stats.listed == 0 {
+            return Ok(());
+        }
+        frame.latch = true;
+        let origin = ctx.scene.origin();
+        let limit = frame.distance_m as f32;
+        for view in ctx.views.iter().filter(|v| v.kind != ViewKind::Shadow) {
+            let first = (frame.records.len() / BLOB_RECORD_BYTES) as u32;
+            let count = blob::view_records(&frame.sources, origin, view, limit, &mut frame.records);
+            if count > 0 {
+                frame.views.push((view.id, first, count));
+            }
+        }
+        let total = (frame.records.len() / BLOB_RECORD_BYTES) as u32;
+        frame.stats.drawn = total;
+        if total == 0 {
+            return Ok(());
+        }
+        let buffer = grow(
+            ctx.device,
+            &mut gpu.blob_records,
+            "char.blob_records",
+            total,
+            BLOB_RECORD_BYTES as u64,
+            BufferUsage::STORAGE | BufferUsage::COPY_DST,
+        )?;
+        ctx.device.write_buffer(buffer, 0, &frame.records)?;
+        Ok(())
+    }
+
+    /// `char.blob_mask` then `char.blob_apply` at `MaterialResolve`, for a view with blobs
+    /// (CHAR-37).
+    fn build_blobs(&self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let Some(gpu) = &self.gpu else { return };
+        let Some(&(_, first, count)) = self.blob.views.iter().find(|(id, _, _)| *id == view.id)
+        else {
+            return;
+        };
+        let Some((records, _)) = gpu.blob_records else {
+            return;
+        };
+        if graph.texture(GBUFFER_ALBEDO).is_none() || graph.texture(GBUFFER_DEPTH).is_none() {
+            return;
+        }
+        let (mask_pipeline, layout) = (gpu.blob_mask, gpu.blob_layout);
+        let (apply_pipeline, apply_layout) = (gpu.blob_apply, gpu.blob_apply_layout);
+        let view_layout = ctx.view_layout;
+        graph.create_texture(BLOB_MASK, view.render_desc(Format::R8Unorm));
+        let offset = u64::from(first) * BLOB_RECORD_BYTES as u64;
+        let size = u64::from(count) * BLOB_RECORD_BYTES as u64;
+        graph.add_pass(
+            BLOB_MASK_PASS,
+            InsertionPoint::MaterialResolve,
+            PassKind::Raster,
+            move |pass| {
+                if let Some(t) = pass.texture(BLOB_MASK) {
+                    pass.color_target(0, t, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                }
+                let reads = [GBUFFER_DEPTH, GBUFFER_NORMAL].map(|name| {
+                    pass.texture(name)
+                        .map(|t| pass.read_texture(t, TextureRead::Sampled))
+                });
+                Box::new(move |ctx| {
+                    let [Some(depth), Some(normal)] = reads.map(|t| t.and_then(|t| ctx.texture(t)))
+                    else {
+                        return;
+                    };
+                    let Some(view) = ctx.view_uniforms() else {
+                        return;
+                    };
+                    if !ctx.begin_render_pass() {
+                        return;
+                    }
+                    ctx.encoder.set_pipeline(mask_pipeline);
+                    ctx.bind_sequential(
+                        0,
+                        "renderer.view",
+                        view_layout,
+                        [BindingResource::buffer(view)],
+                    );
+                    ctx.bind_sequential(
+                        1,
+                        "char.blob_mask",
+                        layout,
+                        [
+                            BindingResource::Buffer {
+                                buffer: records,
+                                offset,
+                                size: Some(size),
+                            },
+                            BindingResource::Texture(depth),
+                            BindingResource::Texture(normal),
+                        ],
+                    );
+                    ctx.encoder.draw(36, count, 0, 0);
+                    ctx.end_render_pass();
+                })
+            },
+        );
+        graph.add_pass(
+            BLOB_APPLY_PASS,
+            InsertionPoint::MaterialResolve,
+            PassKind::Raster,
+            move |pass| {
+                if let Some(t) = pass.texture(GBUFFER_ALBEDO) {
+                    pass.color_target(0, t, LoadOp::Load, StoreOp::Store);
+                }
+                let mask = pass
+                    .texture(BLOB_MASK)
+                    .map(|t| pass.read_texture(t, TextureRead::Sampled));
+                Box::new(move |ctx| {
+                    let Some(mask) = mask.and_then(|t| ctx.texture(t)) else {
+                        return;
+                    };
+                    if !ctx.begin_render_pass() {
+                        return;
+                    }
+                    ctx.encoder.set_pipeline(apply_pipeline);
+                    ctx.bind_sequential(
+                        0,
+                        "char.blob_apply",
+                        apply_layout,
+                        [BindingResource::Texture(mask)],
+                    );
+                    ctx.encoder.draw(3, 1, 0, 0);
+                    ctx.end_render_pass();
+                })
+            },
+        );
     }
 
     /// Spawns, moves, sets the frames of and despawns the crowd members of ECS entities to match
@@ -1763,6 +2024,8 @@ impl CharacterFeature {
                     if entry.last.tier != x.tier {
                         let _ = characters.set_tier(id, x.tier);
                     }
+                    // Its own blob, or its crowd mesh's, which can change at any time (CHAR-37).
+                    let _ = characters.set_blob_shadow(id, ecs_blob(&self.crowds, x));
                     entry.last = x.clone();
                     continue;
                 }
@@ -1787,6 +2050,7 @@ impl CharacterFeature {
                 let _ = characters.set_morph_weights(id, weights);
             }
             let _ = characters.set_fade(id, c.fade);
+            let _ = characters.set_blob_shadow(id, ecs_blob(&self.crowds, x));
             let _ = characters.set_skin(id, x.skin);
             let _ = characters.set_tier(id, x.tier);
             let look = x
@@ -3019,6 +3283,66 @@ impl RenderFeature for CharacterFeature {
             "vs_crowd_skin_model_cut",
             crowd_cut_layout,
         )?;
+        // Blob shadows (CHAR-37): the mask's group 1 is the records, the depth and the normal;
+        // the apply's group 0 is the mask.
+        let blob_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "char.blob_mask",
+            vec![
+                BindGroupLayoutEntry::new(
+                    0,
+                    ShaderStages::VERTEX_FRAGMENT,
+                    BindingType::STORAGE_READ,
+                ),
+                BindGroupLayoutEntry::new(1, ShaderStages::FRAGMENT, BindingType::DEPTH_2D),
+                BindGroupLayoutEntry::new(
+                    2,
+                    ShaderStages::FRAGMENT,
+                    BindingType::TEXTURE_2D_UNFILTERED,
+                ),
+            ],
+        ))?;
+        let blob_apply_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "char.blob_apply",
+            vec![BindGroupLayoutEntry::new(
+                0,
+                ShaderStages::FRAGMENT,
+                BindingType::TEXTURE_2D_UNFILTERED,
+            )],
+        ))?;
+        let blob_source = format!("{VIEW_WGSL}{BLOB_WGSL}");
+        let blob_mask = {
+            let mut desc = GraphicsPipelineDesc::new(
+                BLOB_MASK_PASS,
+                ctx.shaders.stage(&blob_source, "vs_blob_mask"),
+            );
+            desc.fragment = Some(ctx.shaders.stage(&blob_source, "fs_blob_mask"));
+            desc.layouts = vec![ctx.view_layout, blob_layout];
+            desc.color_targets = vec![ColorTarget {
+                blend: Some(BlendMode::Max),
+                ..ColorTarget::new(Format::R8Unorm)
+            }];
+            // The inside faces, so a camera inside a blob's box still draws it.
+            desc.raster = RasterState {
+                cull: CullMode::Front,
+                ..RasterState::default()
+            };
+            create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?
+        };
+        let blob_apply = {
+            let mut desc = GraphicsPipelineDesc::new(
+                BLOB_APPLY_PASS,
+                ctx.shaders.stage(BLOB_APPLY_WGSL, "vs_blob_apply"),
+            );
+            desc.fragment = Some(ctx.shaders.stage(BLOB_APPLY_WGSL, "fs_blob_apply"));
+            desc.layouts = vec![blob_apply_layout];
+            // The base colour only: alpha, the material occlusion, is kept.
+            desc.color_targets = vec![ColorTarget {
+                blend: Some(BlendMode::Multiply),
+                write_mask: 0b0111,
+                ..ColorTarget::new(Format::Rgba8UnormSrgb)
+            }];
+            create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?
+        };
         self.crowd_timings.create(device, &[CROWD_PASS]);
         self.timings.create(device, &[GBUFFER_PASS]);
         casters::lock(&self.map).pipelines = Some(MapPipelines {
@@ -3059,6 +3383,11 @@ impl RenderFeature for CharacterFeature {
             crowd_skin_model_cut,
             crowd_curvature: None,
             curvature: None,
+            blob_mask,
+            blob_layout,
+            blob_apply,
+            blob_apply_layout,
+            blob_records: None,
             lut: None,
             lut_layers: [None; SKIN_LUT_FAMILIES as usize],
         });
@@ -3098,6 +3427,8 @@ impl RenderFeature for CharacterFeature {
                         snaps: drawn_snaps(world, entity),
                         tier: tier.copied().unwrap_or_default(),
                         appearance: crowd.and_then(|c| Some((c.mesh, c.seed?))),
+                        blob: world.get::<CharacterBlobShadow>(entity).map(|b| b.0),
+                        crowd_mesh: crowd.map(|c| c.mesh),
                     }
                 },
             )
@@ -3173,6 +3504,7 @@ impl RenderFeature for CharacterFeature {
     }
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        self.prepare_blobs(ctx)?;
         let Some(gpu) = &mut self.gpu else {
             return Ok(());
         };
@@ -3464,6 +3796,7 @@ impl RenderFeature for CharacterFeature {
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
         self.build_characters(view, graph, ctx);
         self.build_crowd(view, graph, ctx);
+        self.build_blobs(view, graph, ctx);
     }
 
     fn settings(&self) -> &'static [&'static str] {
@@ -3510,6 +3843,14 @@ impl RenderFeature for CharacterFeature {
                 self.crowds.lock().switch_frames = *n as u32;
                 true
             }
+            ("r.char.blob_shadows", SettingValue::Bool(on)) => {
+                self.blob.off = !*on;
+                true
+            }
+            ("r.char.blob_shadow_distance_m", SettingValue::Int(m)) if (10..=500).contains(m) => {
+                self.blob.distance_m = *m as u32;
+                true
+            }
             (key, value) => self.shared.skinning().apply_setting(key, value),
         }
     }
@@ -3521,6 +3862,11 @@ impl RenderFeature for CharacterFeature {
         };
         let crowd = self.crowds.stats();
         let crowds_in_use = self.crowds.has_atlas();
+        // Blob shadows' counters (CHAR-37), once a frame has listed a blob.
+        let blob_counters = self.blob.latch.then_some([
+            ("blob_listed", u64::from(self.blob.stats.listed)),
+            ("blob_drawn", u64::from(self.blob.stats.drawn)),
+        ]);
         let mut counters = vec![
             ("characters", stats.characters as u64),
             ("skinned_vertices", self.total_vertices as u64),
@@ -3589,6 +3935,7 @@ impl RenderFeature for CharacterFeature {
                 ("crowd_switch_cut", switches.cut as u64),
             ]);
         }
+        counters.extend(blob_counters.into_iter().flatten());
         counters
     }
 }

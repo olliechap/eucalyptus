@@ -51,6 +51,7 @@ use euc_rhi::{
 };
 
 use crate::anim_texture::{MAX_ANIMTEX_DIM, SNAP_ULPS};
+use crate::blob::{BlobShadow, BlobSource};
 use crate::casters::{CrowdMapCut, CrowdMapMember, CrowdMapMesh};
 use crate::lod::screen_distance;
 use crate::lut::valid_path;
@@ -674,6 +675,8 @@ struct MeshEntry {
     coverage: Vec<Option<PartCoverage>>,
     /// Its first vertex's bind-pose curvature in [`CrowdState::curvature`] (CHAR-33).
     first_curvature: u32,
+    /// The soft round shadow under every member (CHAR-37).
+    blob: Option<BlobShadow>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1059,10 +1062,53 @@ impl Crowds {
             parts,
             outfit_impostors: BTreeMap::new(),
             first_curvature,
+            blob: None,
         });
         state.curvature.extend_from_slice(&curvature);
         state.curvature_dirty = true;
         Ok(CrowdMeshId(state.meshes.len() as u32 - 1))
+    }
+
+    /// Gives every member of `mesh` a soft round shadow under its feet (CHAR-37), or takes it
+    /// away with `None`. The member keeps it in every form it draws in: body, cross-fade band,
+    /// switch, impostor, and as a promoted character through the ECS path. A blob is culled by
+    /// its own box, so a body out of view whose blob is in view still draws it.
+    pub fn set_blob_shadow(
+        &self,
+        mesh: CrowdMeshId,
+        blob: Option<BlobShadow>,
+    ) -> Result<(), CharacterError> {
+        if let Some(b) = &blob {
+            b.validate()?;
+        }
+        let mut state = self.lock();
+        let entry = state
+            .meshes
+            .get_mut(mesh.0 as usize)
+            .ok_or(CharacterError::UnknownCrowdMesh(mesh))?;
+        entry.blob = blob;
+        Ok(())
+    }
+
+    /// The blob [`Self::set_blob_shadow`] gave `mesh`.
+    pub fn blob_shadow(&self, mesh: CrowdMeshId) -> Option<BlobShadow> {
+        self.lock().meshes.get(mesh.0 as usize).and_then(|m| m.blob)
+    }
+
+    /// Appends a blob for every member whose mesh has one.
+    pub(crate) fn gather_blobs(&self, out: &mut Vec<BlobSource>) {
+        let state = self.lock();
+        if state.meshes.iter().all(|m| m.blob.is_none()) {
+            return;
+        }
+        out.extend(state.members.values().filter_map(|m| {
+            let blob = state.meshes.get(m.mesh.0 as usize)?.blob?;
+            Some(BlobSource {
+                position: m.position,
+                blob,
+                scale: 1.0,
+            })
+        }));
     }
 
     /// Spawns a member in its bind pose: a hidden scene instance of the mesh that casts no
@@ -1972,7 +2018,7 @@ fn bounding_sphere(points: &[Vec3]) -> (Vec3, f32) {
 
 /// True unless the sphere is wholly outside one of the planes; a sphere that is not finite is
 /// always drawn.
-fn sphere_in_frustum(planes: &[[f32; 4]; 6], (center, radius): (Vec3, f32)) -> bool {
+pub(crate) fn sphere_in_frustum(planes: &[[f32; 4]; 6], (center, radius): (Vec3, f32)) -> bool {
     if !(center.x.is_finite() && center.y.is_finite() && center.z.is_finite())
         || !radius.is_finite()
     {
