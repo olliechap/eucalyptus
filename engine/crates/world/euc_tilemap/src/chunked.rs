@@ -114,8 +114,9 @@ fn chunk_size_ok(cells: u32) -> bool {
     (16..=256).contains(&cells) && cells.is_power_of_two()
 }
 
-/// A layer of a chunked map, streamed or not: a tile layer by its index in [`TileMap::layers`](crate::TileMap::layers),
-/// or a value layer by its index in [`TileMapAsset::values`]. Tile layers sort first.
+/// A layer of a chunked map, streamed or not: a tile layer by its index in
+/// [`TileMap::layers`](crate::TileMap::layers), or a value layer by its index in
+/// [`TileMapAsset::values`]. Tile layers sort first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum LayerRef {
     Tile(u16),

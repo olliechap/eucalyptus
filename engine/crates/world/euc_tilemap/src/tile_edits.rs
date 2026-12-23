@@ -5,8 +5,9 @@
 //!
 //! An edit is kept beside the cooked chunks as a delta, never written into them, so a chunk may
 //! be dropped and read again under it. A layer held whole, because it is small or has parallax, is
-//! edited the same way, by the chunks its cells would be cut into. Whether an edit is taken, and what it costs, depend only
-//! on the map and the edits before it, never on which chunks are resident.
+//! edited the same way, by the chunks its cells would be cut into. Whether an edit is taken, and
+//! what it costs, depend only on the map and the edits before it, never on which chunks are
+//! resident.
 
 use std::collections::BTreeMap;
 
