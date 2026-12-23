@@ -435,7 +435,16 @@ impl<'a> Patch<'a> {
         if bent > FULL_SLIDE {
             held = slip.map(|s| s * (FULL_SLIDE / bent));
             let rolling = sliding.map(|v| v / speed.max(LEAST_ROLLING_MPS));
-            dragged = (size(rolling) / FULL_SLIDE).max(1.0);
+            let pulled = size(rolling);
+            dragged = (pulled / FULL_SLIDE).max(1.0);
+            // Under a wheel that stands still or spins it no longer knows how it was bent and
+            // pushes straight against its motion. The lengths along and across differ, and by them
+            // alone a locked wheel would push a little to one side for good.
+            let straight = (2.0 * rolling[0].abs() - 1.0).clamp(0.0, 1.0);
+            if straight > 0.0 {
+                held = [0, 1]
+                    .map(|k| held[k] + (rolling[k] * (FULL_SLIDE / pulled) - held[k]) * straight);
+            }
         }
         let skid = (bent / FULL_SLIDE).min(1.0);
         Bend {
