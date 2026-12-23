@@ -61,6 +61,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 
 | Need | Use |
 |---|---|
+| Fading what is close to a 3D camera, or between it and the player | `euc_renderer::ViewFade` on the `Camera` or `View`, with `FLAG_NEAR_FADE` and `FLAG_SIGHT_FADE` on what may fade (guide: [Camera](guide/camera.md#3d-fade-what-gets-in-the-way)) |
+| A 3D cylinder, cone, tube, ball or rounded box made in code, and many still ones drawn at once | `euc_renderer::MeshData::cylinder`, `cone`, `tube`, `rounded_box`; `MeshJoiner` (guide: [Shapes from code](guide/shapes.md)) |
 | A low-resolution pixel canvas scaled to the window | `euc_client::ClientDesc::two_d()` and the renderer's `Canvas2d` |
 | A texture rewritten every frame (a CPU-drawn picture) | the canvas's streaming textures (REND-27) |
 | The mouse in canvas pixels | `Client::cursor_canvas` |

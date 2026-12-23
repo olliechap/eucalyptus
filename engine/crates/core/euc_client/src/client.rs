@@ -29,7 +29,8 @@ use euc_platform::{
 };
 use euc_reflect::settings::{SettingValue, Tier};
 use euc_renderer::{
-    FrameInput, PipelineKind, Renderer, RendererDesc, RendererSettings, View, ViewId, ViewTarget,
+    FrameInput, PipelineKind, Renderer, RendererDesc, RendererSettings, View, ViewFade, ViewId,
+    ViewTarget,
 };
 use euc_rhi::{
     Device, DeviceDesc, DeviceLostInfo, FallbackLatency, Instance, InstanceDesc, LatencyProvider,
@@ -280,6 +281,9 @@ pub struct Camera {
     pub rotation: Quat,
     /// Vertical field of view in radians.
     pub fov_y: f32,
+    /// How things close to the camera, or between it and the player, fade (REND-59). The
+    /// default fades nothing.
+    pub fade: ViewFade,
 }
 
 impl Camera {
@@ -288,7 +292,14 @@ impl Camera {
             position,
             rotation,
             fov_y,
+            fade: ViewFade::default(),
         }
+    }
+
+    /// The same camera, fading what opted in as `fade` says.
+    pub fn with_fade(mut self, fade: ViewFade) -> Self {
+        self.fade = fade;
+        self
     }
 
     /// A camera at `eye` looking at `target`, with +Y up.
@@ -1923,6 +1934,7 @@ impl Client {
                 let mut warm =
                     View::perspective(OFFSCREEN_VIEW, camera.position, camera.fov_y, w, h);
                 warm.rotation = camera.rotation;
+                warm.fade = camera.fade;
                 let result = self.renderer.render(&FrameInput {
                     views: std::slice::from_ref(&warm),
                     time: self.time,
@@ -1938,6 +1950,7 @@ impl Client {
         let (w, h) = self.size();
         let mut view = View::perspective(WINDOW_VIEW, camera.position, camera.fov_y, w, h);
         view.rotation = camera.rotation;
+        view.fade = camera.fade;
         let time = self.time;
         let offscreen = self.offscreen;
         match self.window.as_mut().filter(|_| !offscreen) {

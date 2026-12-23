@@ -25,6 +25,8 @@ pub struct SkinnedCharacter {
     pub cast_shadow: bool,
     /// 0 solid to 1 gone, as [`crate::Characters::set_fade`].
     pub fade: f32,
+    /// How it fades near the camera or in its way, as [`crate::Characters::set_fade_flags`].
+    pub fade_flags: u32,
 }
 
 impl SkinnedCharacter {
@@ -36,6 +38,7 @@ impl SkinnedCharacter {
             scale: Vec3::ONE,
             cast_shadow: true,
             fade: 0.0,
+            fade_flags: 0,
         }
     }
 }
