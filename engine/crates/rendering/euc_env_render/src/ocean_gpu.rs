@@ -20,7 +20,8 @@ use crate::ocean::{
 };
 use crate::settings::WaterQuality;
 use crate::water_gpu::{
-    surface_wgsl, MirroredSky, SurfaceDraw, SurfaceMesh, WaterShared, WATER_SIN_COS_WGSL,
+    surface_wgsl, MirroredSky, SurfaceDraw, SurfaceMesh, SurfacePart, WaterShared,
+    WATER_SIN_COS_WGSL,
 };
 
 /// Draws the sea.
@@ -315,14 +316,16 @@ impl Ocean {
         let indices = shared.indices;
         let draw = SurfaceDraw {
             pass: OCEAN_PASS,
-            pipeline: shared.draw,
-            uniform: (uniform, bytes),
             sky,
             env,
-            meshes: vec![SurfaceMesh {
-                points: None,
-                indices,
-                count: INDEX_COUNT,
+            parts: vec![SurfacePart {
+                pipeline: shared.draw,
+                uniform: (uniform, bytes),
+                meshes: vec![SurfaceMesh {
+                    points: None,
+                    indices,
+                    count: INDEX_COUNT,
+                }],
             }],
         };
         water.add_draw(graph, ctx, draw);

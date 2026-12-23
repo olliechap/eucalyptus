@@ -68,9 +68,11 @@
 - The ocean, drawn (ENV-07): `WaterWorld::ocean_surface` hands over the waves a query sums, and
   `env.ocean_copy` and `env.ocean` draw them on a projected grid before the sky and the fog
   (`ocean.rs`, `ocean_gpu.rs`); no pass without a sea.
+- Rivers, drawn (ENV-08): `WaterWorld::river_surfaces` hands over the sections a query reads, and
+  `env.water` draws them with the lakes (`river.rs`, `river_gpu.rs`).
 - **Missing:** fly-through (ENV-24),
   light pollution, the height fog and aerial perspective on
-  translucents, drawing rivers (ENV-08), the ocean's cascades (ENV-32, ENV-33), the water query's hard limits on the
+  translucents, the ocean's cascades (ENV-32, ENV-33), the water query's hard limits on the
   reference runner (ENV-20, a Person check), the water agent surface, the rain occlusion map (ENV-34), ripples, porosity and snow height (ENV-35), `env_wind()` in shaders, the rest of the `r.env.*` surface.
   Settings: 22 keys, 15 live.
 
@@ -3421,7 +3423,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | ENV-37, ENV-38, ENV-39 | todo |
+| P5 | L | ENV-37, ENV-38, ENV-39 | review |
 
 **Goal.** Every river in the `WaterWorld` is drawn at its
 queried height, its ripples moving with the queried current, rising and falling as the game says, and joining the water it runs into.
@@ -3448,7 +3450,8 @@ of the body its end stands in, and its ripples slow to that body's. 6. Goldens, 
 - `the_drawn_river_is_the_queried_river`: height 0.15 m at p99 and 0.25 m at most (the spec's row), falling 1 in 10 through a bend twice
   as wide in radius as the river; also risen 1 m, at 90 km, and fallen (cut within a pixel).
 - `ripples_move_with_the_current`: between resets a pattern moves by `flow * dt` within 1e-3 m; the drawn current is the query's within
-  5% wherever it is over a tenth of the river's speed.
+  half the turn at the river's sharpest joint plus 1%, wherever it is over a tenth of the river's speed, in bends at least twice as wide in
+  radius as the river (reviews/p5/env08-signoffs.md 16; it was 5%, which no current without a seam can keep in a tight bend).
 - `the_flow_does_not_pulse`: mean square slope over a level river within 5% of nominal at 64 moments of four periods; stretch at most
   0.6 where `T` is over its floor; neither pattern jumps while its weight is over 0.01.
 - `a_river_meets_a_lake`: across the mouth, neighbouring pixel columns differ by at most twice what they do in the lake alone.
@@ -3456,6 +3459,80 @@ of the body its end stands in, and its ripples slow to that body's. 6. Goldens, 
 **Goldens.** Two new: `river_bend.png`, `river_mouth.png`. **Settings.** None.
 
 **Done when.** Both crates' tests, `xtask ci`; status `review`. **Review.** Person checks: the goldens; the accessor; VER-23, VER-20.
+
+**Built (review).** `euc_env_water` hands over its sections as they are (`river_surfaces`; the compiled river holds the same
+`RiverSection`s). In `euc_env_render`, `river.rs` has the strip, the ripples' timing, the mouth and the twin, and `river_gpu.rs` the
+shader and the meshes; they are new files because `water.rs` and `water_gpu.rs` were long already. A river draws in `env.water`
+beside the lakes, with `water_shade` and its tiers unchanged: `low`, `medium` and `high` all draw rivers, and `high` mirrors the scene in
+them. The 64 nearest bodies are counted over lakes and rivers together. A river is 928 bytes of the uniform and 64 are 59,408, under
+the 65,536 a browser promises. No binding, storage buffer or pass is new. The tests are in `tests/rivers.rs`.
+
+Where it goes past the text, or differs from it:
+- **The ripples of a river have no way of their own.** Half of them run the opposite way, chosen so that they balance (0.05 and
+  0.07 m/s left over), and in a river of 0.4 m/s or more all run at a twentieth of their pace. A lake's ripples, up to a metre long, run at over 1 m/s and hid the current: the pattern on a river
+  of 1.5 m/s was seen to move a third too fast even once they were balanced.
+- **They are spread as a lake's are not:** over three octaves and not five, more of them long, and to 90 degrees either side of the
+  wind. With a lake's, only about seven showed on a river 20 m off, and glitter there read as a woven grid. By a model, a view's pattern
+  looks like itself within 20 pixels by 0.66 on average and 0.88 at the 95th percentile with a lake's, 0.60 and 0.86 with four
+  octaves and nothing else, which still showed a grid from above and up the river, and 0.48 and 0.77 as built.
+- **The second copy has sixteen ripples of its own.** With two like copies, D13's sum of squared weights is 1, yet the
+  mean square slope over a level river went from 0.850 to 1.079 of nominal, outside the 5% allowed, as two like patterns add up and
+  cancel.
+- **The current turns evenly through a joint.** The query's current turns at once at a section, so a drawn one with no seam differs by up
+  to half the joint's turn. See the gate below.
+- **The mouth.** The current turns into the other water's too, not the ripples' speed alone. Inside the lake the look has turned at the
+  banks first, so the river's edges do not show as lines. Into the sea it has turned from where the highest crest reaches, at most
+  two widths above where the sea's level does; into a lake or a river it has turned from where that water, risen, comes over it. The turn fades out where the river ends 0.1 to 0.5 m over the water, so that a fall keeps its look.
+- **The 2 cm rule** takes rivers in: the two are compared at the corners of one inside the other and where their
+  sides cross, once for each pair near each other. A frame in which nothing moved looks at none.
+
+Measured on lavapipe:
+
+| Gate | Allowed | Measured |
+|---|---|---|
+| The float: off its line; as far as the summed speed; ashore; twice | 0.25 m; 0.1%; never; the same bits | 0.135 m; 200.525 m of 200.525; never; the same bits |
+| The strip's height against the query, 12 m river, 24 m bend, 1 in 10: p99, most | 0.15 m; 0.25 m | 0.022 m; 0.026 m |
+| The drawn depth, 8 m river, 16 m bend, 1 in 10: still, risen 1 m and 90 km out; fallen | 0.15 m; 0.25 m | 0.022, 0.024; 0.015, 0.015 |
+| A fallen river's edge | a pixel | a pixel |
+| The pattern moves by `flow * dt`, at 1.5 and 0.4 m/s | 1e-3 m | 1.0e-5 m; 0.9e-5 m |
+| The ripples seen, against a float, at 1.5, -1 and 0.4 m/s, mid river and half way out | 10% | at most 1%; 4%; 5% |
+| The drawn current against the query's, a 40 m bend; a 24 m bend | half a joint's turn and 1%: 4.36%; 5.64% | 3.47%; 5.62% |
+| Mean square slope, a brook and a slow river | 0.95 to 1.05 | 0.989 to 1.009; 0.992 to 1.009 |
+| Stretch, the same two | 0.6 | 0.60; 0.13 |
+| A pixel column to the next, in light: the lake alone, the mouth | twice the lake's | 7.6 nits; 13.6 nits |
+| **A line across the river**, half a metre against the mean of the two beside it, mid river and by the banks: the lake level with the river's end, a level river; one of 1 in 25 | 1.5% of the light | 0.80%, 0.84%; 1.14%, 1.17% |
+| The same where the lake has risen over the second river, by 10 cm; by 1 m | 1.5% | 0.57%, 0.55%; 0.50%, 0.80% |
+| 1,000 ponds and 100 rivers, pairs looked at and shapes compared: at rest; one moves; one changes | 0, 0; 70,400, 0; 2 compared | 0, 0; 5,500, 0; 2 compared |
+| Goldens, second run | FLIP 0.01 | 0 |
+
+The mouth's first gate is read as a difference in light;
+it measures how steeply the river's light turns into the lake's, which is twice as bright, and not a line. The second measures a line.
+With the turn done by the river's end alone, as it was first built, it reads 3.8% for a lake risen 10 cm and 49% for 1 m. The 1.1% is at
+the river's end, where the lake it wins over is drawn 2 cm lower.
+
+Also held: shader against twin within
+7e-6; a box on the far bank in the river at `high` within 0.1% of its light; at `low` the copy's part changes no river pixel; a river at
+a lake's or a river's height does not flicker; without a river the frame is the same bits; a removed river's buffers are freed, and a
+hidden or dry one keeps them; an id that was a lake and is a river stands as a new one does. The guide's example is the test's own text.
+
+Ran: every test of `euc_env_water` and `euc_env_render`, and `cargo check` of `euc_client`; the river tests again with `EUC_RHI_WEB_PROFILE=1`; clippy with `-D warnings` on
+both crates; `cargo check` of `euc_env_render` for wasm32; `cargo fmt --all --check`; `check-plan`, `check-settings`, `check-deps` and
+`check-code-pins`. The goldens are drawn at `high`, the default, as that is what a player sees; no other golden changed. The full
+`xtask ci` and `web-storage --update` have not run, nor has anything on a real GPU or a phone.
+
+Still open:
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 13.) Approve `river_bend.png`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 14: refused at first for a line the
+  test's ground drew, then redrawn on its terms, pixel for pixel the picture approved there.) Approve `river_mouth.png`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 15.) `WaterWorld::river_surfaces`, `RiverSurface` and
+  `RiverSection`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 16 to 18.) The current in the 24 m bend, whose gate's
+  wording changed, the mouth's two gates, and the ripples' directions and pace.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23 and VER-20.) Rivers on a real GPU, and their shading time, with two sets
+  of ripples a pixel and three in a mouth.
+- Where a river starts in a lake, nothing blends.
+- Looking down a river over the crest of its bank, at `medium` and `high`, lighter patches with upright edges can show in the water
+  over the crest. They come from what `water_through` takes the bed to be behind a thing in front, and lakes have them too.
 
 ### ENV-09 Wetness, puddles and snow
 
@@ -4366,10 +4443,10 @@ After the review's fixes, which touch the shader and `tests/water.rs` only, ever
 and `euc_client` did not.
 
 Still open:
-- Person check: approve `lake_far_shore.png` (awaiting sign-off).
-- Person check: the sides, the extra halvings, what counts as one thing, the hold on small bright things and the spread, which go past
-  the ruling's text (awaiting sign-off).
-- Person check: a phone at `low`, and a real GPU (carried to VER-23), and the tiers' shading time (carried to VER-20). What `high`
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 10.) Approve `lake_far_shore.png`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 11 and 12.) The sides, the extra halvings, what counts as
+  one thing, the hold on small bright things and the spread, which go past the ruling's text, and the jetty's underside.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23 and VER-20.) A phone at `low` and a real GPU, and the tiers' shading time. What `high`
   costs over `medium` is counted, not timed. The march read the depth 23.6 to 24.8 times a pixel on average and 74 times at most, in
   three scenes of 430,000 to 480,000 water pixels (a copy of it on the CPU). The search for a thing's top can run at every step, so the
   most its text allows is 192. The light then takes 4 or 8 depth and colour reads, one more

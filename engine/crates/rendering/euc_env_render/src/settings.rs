@@ -82,7 +82,7 @@ pub enum WaterQuality {
     Low,
     /// What lies beneath is sought where the bent look meets it.
     Medium,
-    /// As `Medium`, and lakes and pools mirror the scene that is in the picture.
+    /// As `Medium`, and lakes, pools and rivers mirror the scene that is in the picture.
     #[default]
     High,
 }

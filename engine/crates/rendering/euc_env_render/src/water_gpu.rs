@@ -1,4 +1,5 @@
-//! Water on the GPU (ENV-07, ENV-38): how any water is shaded, and the lakes and pools.
+//! Water on the GPU (ENV-07, ENV-38): how any water is shaded, and the lakes and pools. Rivers
+//! (`river_gpu.rs`, ENV-08) are drawn in the lakes' pass.
 //!
 //! After lighting's resolve and before the sky, the fog and the clouds, so all of them see water
 //! as a surface: `env.ocean_copy` keeps what lies under it (`scene.hdr` and the depth) once a
@@ -9,10 +10,10 @@
 //! renderer's forward lighting binds.
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use euc_env_water::{OceanSurface, StillSurface, WaterBodyId};
+use euc_env_water::{OceanSurface, RiverSurface, StillSurface, WaterBodyId, WaterBodyKind};
 use euc_lighting::{SkyCubemap, SUN};
 use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, FULLSCREEN_WGSL, VIEW_WGSL};
@@ -32,12 +33,14 @@ use euc_rhi::{
 
 use crate::atmosphere_gpu::{ENV_FOG_WGSL, ENV_PARAMS_WGSL};
 use crate::feature::ANALYTIC_SKY_WGSL;
-use crate::ocean::{anchor, OceanLook};
+use crate::ocean::{anchor, extent, OceanLook};
 use crate::ocean_gpu::Ocean;
+use crate::river::{join, Lakes, Sea};
+use crate::river_gpu::Rivers;
 use crate::settings::WaterQuality;
 use crate::water::{
-    body_uniform, by_precedence, drawn_levels, screen_part, seen_from, Overlaps, Shape, WaterLook,
-    MAX_BODIES, RIPPLES, STILL_UNIFORM_BYTES,
+    body_uniform, by_precedence, drawn_levels, screen_part, seen_from, stood, Overlaps, Shape,
+    Stood, WaterLook, MAX_BODIES, RIPPLES, STILL_UNIFORM_BYTES,
 };
 
 /// Copies the lit scene and its depth, once a view, for the water to refract.
@@ -103,6 +106,12 @@ struct SunUniform {
 @group(1) @binding(3) var scene_tex: texture_2d<f32>;
 @group(1) @binding(4) var scene_depth: texture_2d<f32>;
 @group(1) @binding(5) var sky_cube: texture_cube<f32>;
+
+// The scene behind the water at texel `px`. Some devices store a light too bright for a half as
+// infinity.
+fn water_scene(px: vec2<i32>) -> vec3<f32> {
+    return min(textureLoad(scene_tex, px, 0).rgb, vec3<f32>(65504.0));
+}
 "#;
 
 /// How any water is shaded, whatever its surface: the sky and the lights off it, and the
@@ -371,7 +380,7 @@ fn water_through(p: vec3<f32>, t: vec3<f32>, pos: vec4<f32>) -> WaterSeen {
     var out: WaterSeen;
     out.found = bed.w > 0.0;
     out.path = NO_BED_M;
-    out.color = textureLoad(scene_tex, px, 0).rgb;
+    out.color = water_scene(px);
     if (!out.found) {
         return out;
     }
@@ -481,7 +490,7 @@ fn water_through(p: vec3<f32>, t: vec3<f32>, pos: vec4<f32>) -> WaterSeen {
         let on = select(near.x, out.path, n == 0 && (found || near.x >= leaves));
         let shown = water_shown(pos.xy, water_place(track, on));
         if (water_under(track, shown)) {
-            out.color = textureLoad(scene_tex, render_texel(shown), 0).rgb;
+            out.color = water_scene(render_texel(shown));
             break;
         }
     }
@@ -504,7 +513,7 @@ fn water_through(p: vec3<f32>, t: vec3<f32>, pos: vec4<f32>) -> WaterSeen {
     var out: WaterSeen;
     out.found = bed.w > 0.0;
     out.path = NO_BED_M;
-    out.color = textureLoad(scene_tex, px, 0).rgb;
+    out.color = water_scene(px);
     if (out.found) {
         let straight = distance(bed.xyz, p);
         let drop = (bed.y - p.y) * sign(t.y);
@@ -757,7 +766,7 @@ fn mirror_luma(c: vec3<f32>) -> f32 {
 // brighter than `enough` is held to what it has about it. A window has itself there.
 fn mirror_light(px: vec2<f32>, enough: f32) -> vec3<f32> {
     let here = floor(px) + vec2<f32>(0.5);
-    let light = textureLoad(scene_tex, render_texel(here), 0).rgb;
+    let light = water_scene(render_texel(here));
     let bright = mirror_luma(light);
     if (bright <= enough) {
         return light;
@@ -766,7 +775,7 @@ fn mirror_light(px: vec2<f32>, enough: f32) -> vec3<f32> {
     var about = 0.0;
     for (var i = 0; i < 4; i = i + 1) {
         let way = vec2<f32>(f32(i & 1), f32(1 - (i & 1))) * select(off, -off, i > 1);
-        about = max(about, mirror_luma(textureLoad(scene_tex, render_texel(here + way), 0).rgb));
+        about = max(about, mirror_luma(water_scene(render_texel(here + way))));
     }
     return light * min(max(enough, MIRROR_LAMP_OVER * about) / bright, 1.0);
 }
@@ -1153,15 +1162,20 @@ pub(crate) struct SurfaceMesh {
     pub count: u32,
 }
 
-/// One surface's draw in one view.
+/// One pass's draw in one view.
 pub(crate) struct SurfaceDraw {
     pub pass: &'static str,
-    pub pipeline: PipelineHandle,
-    /// The surface's uniform and what to write to it.
-    pub uniform: (Buffer, Vec<u8>),
     pub sky: MirroredSky,
     /// The analytic sky's `params`, and its sun for when lighting has none.
     pub env: (Buffer, Buffer),
+    pub parts: Vec<SurfacePart>,
+}
+
+/// What a pass draws with one pipeline and one uniform.
+pub(crate) struct SurfacePart {
+    pub pipeline: PipelineHandle,
+    /// The surface's uniform and what to write to it.
+    pub uniform: (Buffer, Vec<u8>),
     /// What is drawn, each with its place in the list as its instance index.
     pub meshes: Vec<SurfaceMesh>,
 }
@@ -1370,12 +1384,17 @@ impl WaterShared {
                     ) else {
                         return;
                     };
-                    let (uniform, bytes) = &draw.uniform;
                     let (params, own_sun) = draw.env;
                     let sun = lit_sun.and_then(|b| ctx.buffer(b)).unwrap_or(own_sun);
-                    ctx.encoder.update_buffer(*uniform, 0, bytes);
-                    if ctx.begin_render_pass() {
-                        ctx.encoder.set_pipeline(draw.pipeline);
+                    for part in &draw.parts {
+                        let (uniform, bytes) = &part.uniform;
+                        ctx.encoder.update_buffer(*uniform, 0, bytes);
+                    }
+                    if !ctx.begin_render_pass() {
+                        return;
+                    }
+                    for part in &draw.parts {
+                        ctx.encoder.set_pipeline(part.pipeline);
                         ctx.bind_sequential(
                             0,
                             "env.view",
@@ -1387,7 +1406,7 @@ impl WaterShared {
                             draw.pass,
                             layout,
                             [
-                                BindingResource::buffer(*uniform),
+                                BindingResource::buffer(part.uniform.0),
                                 BindingResource::buffer(params),
                                 BindingResource::buffer(sun),
                                 BindingResource::Texture(scene),
@@ -1397,7 +1416,7 @@ impl WaterShared {
                         );
                         let entries = forward.bind_entries(ctx, &bindings);
                         ctx.bind(2, "env.water_forward", forward_layout, entries);
-                        for (instance, mesh) in draw.meshes.iter().enumerate() {
+                        for (instance, mesh) in part.meshes.iter().enumerate() {
                             if let Some(points) = mesh.points {
                                 ctx.encoder.set_vertex_buffer(0, points, 0);
                             }
@@ -1406,8 +1425,8 @@ impl WaterShared {
                             ctx.encoder
                                 .draw_indexed(mesh.count, 1, 0, 0, instance as u32);
                         }
-                        ctx.end_render_pass();
                     }
+                    ctx.end_render_pass();
                 })
             },
         );
@@ -1417,6 +1436,19 @@ impl WaterShared {
     pub fn destroy(self, device: &Device) {
         device.destroy_texture(self.no_cube);
     }
+}
+
+/// A buffer of a mesh.
+pub(crate) fn filled_buffer(
+    device: &Device,
+    label: &str,
+    bytes: Vec<u8>,
+    usage: BufferUsage,
+) -> Result<Buffer, RenderError> {
+    let desc = BufferDesc::new(label, bytes.len() as u64, usage | BufferUsage::COPY_DST);
+    let buffer = device.create_buffer(&desc)?;
+    device.write_buffer(buffer, 0, &bytes)?;
+    Ok(buffer)
 }
 
 /// A body's triangles, or why there are none.
@@ -1434,12 +1466,7 @@ struct MeshBuffers {
 
 impl Mesh {
     fn new(device: &Device, outline: Arc<[[f64; 2]]>) -> Result<Self, RenderError> {
-        let buffer = |label: &str, bytes: Vec<u8>, usage| {
-            let desc = BufferDesc::new(label, bytes.len() as u64, usage | BufferUsage::COPY_DST);
-            let buffer = device.create_buffer(&desc)?;
-            device.write_buffer(buffer, 0, &bytes)?;
-            Ok::<_, RenderError>(buffer)
-        };
+        let buffer = |label, bytes, usage| filled_buffer(device, label, bytes, usage);
         let made = match Shape::new(&outline) {
             Err(why) => Err(why),
             Ok(shape) => {
@@ -1479,11 +1506,13 @@ const CROWDED: &str = "more than 64 bodies are in view and nearer";
 struct Still {
     pipeline: Option<(WaterQuality, PipelineHandle)>,
     meshes: HashMap<WaterBodyId, Mesh>,
-    /// Whether two bodies overlap in plan, once asked. Emptied when a mesh changes.
+    /// Whether two bodies overlap in plan, once asked. A body's go with its mesh.
     overlaps: Overlaps,
     /// The bodies last set apart, by priority and level, and the heights they are drawn at.
     /// Emptied when a mesh changes.
-    settled: (Vec<(WaterBodyId, i16, f64)>, Vec<f64>),
+    settled: (Vec<Stood>, Vec<f64>),
+    /// The bodies whose mesh went since the rivers last looked.
+    changed: Vec<WaterBodyId>,
     views: HashMap<ViewId, Buffer>,
     frame: Vec<Drawn>,
     time_s: f64,
@@ -1492,12 +1521,13 @@ struct Still {
 impl Still {
     /// Takes the frame's bodies: makes the meshes of new outlines, frees those of bodies that
     /// are not in the world any more, and says which cannot be drawn. `in_world` has the ids of
-    /// all bodies that are, also of those that are hidden or drained: they may come back.
+    /// all bodies that are, also of those that are hidden or drained: they may come back. A river
+    /// in a lake's place is not that lake.
     fn set(
         &mut self,
         device: &Device,
         mut surfaces: Vec<(StillSurface, WaterLook)>,
-        in_world: &HashSet<WaterBodyId>,
+        in_world: &HashMap<WaterBodyId, WaterBodyKind>,
         time_s: f64,
     ) -> Result<Vec<(WaterBodyId, &'static str)>, RenderError> {
         surfaces.retain(|(_, look)| look.visible);
@@ -1506,11 +1536,13 @@ impl Still {
             let same = Arc::ptr_eq(&s.outline, &mesh.outline) || s.outline == mesh.outline;
             (!same).then_some(s.id)
         });
-        let left = self.meshes.keys().filter(|id| !in_world.contains(id));
+        let still = |id: &WaterBodyId| in_world.get(id).is_some_and(|k| *k != WaterBodyKind::River);
+        let left = self.meshes.keys().filter(|id| !still(id));
         let gone: Vec<WaterBodyId> = changed.chain(left.copied()).collect();
         for id in gone {
-            self.overlaps.clear();
+            self.overlaps.retain(|(a, b), _| *a != id && *b != id);
             self.settled.0.clear();
+            self.changed.push(id);
             if let Some(mesh) = self.meshes.remove(&id) {
                 mesh.destroy(device);
             }
@@ -1530,11 +1562,12 @@ impl Still {
         surfaces.sort_by(|a, b| by_precedence(&a.0, &b.0));
         let (surfaces, looks): (Vec<_>, Vec<_>) = surfaces.into_iter().unzip();
         // While no level moves there is nothing to do.
-        let asked = surfaces.iter().map(|s| (s.id, s.priority, s.level_m));
+        let asked = surfaces.iter().map(stood);
         if !asked.clone().eq(self.settled.0.iter().copied()) {
             let shapes: Vec<_> = surfaces.iter().filter_map(|s| shape(&s.id)).collect();
-            let levels = drawn_levels(&surfaces, &shapes, &mut self.overlaps);
-            self.settled = (asked.collect(), levels);
+            let asked: Vec<Stood> = asked.collect();
+            let levels = drawn_levels(&asked, &shapes, &mut self.overlaps);
+            self.settled = (asked, levels);
         }
         self.frame = (surfaces.iter().zip(looks).zip(&self.settled.1))
             .map(|((s, look), level_m)| Drawn {
@@ -1578,15 +1611,19 @@ impl Still {
         Ok(())
     }
 
-    /// `env.water` for a view that has bodies in it, the nearest first. Returns those left out.
+    /// `env.water` for a view that has bodies in it, the nearest first and the rivers after the
+    /// lakes. Returns those left out.
+    #[allow(clippy::too_many_arguments)]
     fn build(
         &mut self,
+        rivers: &mut Rivers,
         water: &WaterShared,
         view: &View,
         graph: &mut RenderGraph,
         ctx: &BuildContext<'_>,
         sky: MirroredSky,
         env: (Buffer, Buffer),
+        quality: WaterQuality,
     ) -> Vec<WaterBodyId> {
         let mut seen: Vec<(f64, &Drawn, &MeshBuffers)> = self
             .frame
@@ -1598,13 +1635,26 @@ impl Still {
             })
             .collect();
         seen.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
-        let left_out = seen.split_off(seen.len().min(MAX_BODIES));
-        let left_out = left_out.iter().map(|(_, drawn, _)| drawn.id).collect();
-        let Some((_, pipeline)) = self.pipeline.filter(|_| !seen.is_empty()) else {
-            return left_out;
-        };
+        // The nearest of the lakes and the rivers together.
+        let mut nearest = rivers.seen(view);
+        let mut flowing: Vec<WaterBodyId> = nearest.iter().map(|(_, id)| *id).collect();
+        nearest.extend(seen.iter().map(|(far, drawn, _)| (*far, drawn.id)));
+        nearest.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let left_out = nearest.split_off(nearest.len().min(MAX_BODIES));
+        let left_out: Vec<_> = left_out.into_iter().map(|(_, id)| id).collect();
+        seen.retain(|(_, drawn, _)| !left_out.contains(&drawn.id));
+        flowing.retain(|id| !left_out.contains(id));
+
         let (anchor, origin) = (anchor(view.position), ctx.scene.origin());
-        let mut lanes = vec![[f32::from_bits(sky.code()), origin.0.y as f32, 0.0, 0.0]];
+        let head = [f32::from_bits(sky.code()), origin.0.y as f32, 0.0, 0.0];
+        let river = rivers.part(ctx.device, view, &flowing, head, anchor, origin);
+        let (river, river_covers) = river.unzip();
+        let mut parts: Vec<SurfacePart> = river.into_iter().collect();
+        let pipeline = self.pipeline.filter(|_| !seen.is_empty());
+        if pipeline.is_none() && parts.is_empty() {
+            return left_out;
+        }
+        let mut lanes = vec![head];
         for (_, drawn, mesh) in &seen {
             let (level, look) = (drawn.level_m, &drawn.look);
             let body = body_uniform(&mesh.shape, level, look, self.time_s, anchor, origin);
@@ -1623,27 +1673,32 @@ impl Still {
                 count: m.shape.indices.len() as u32,
             })
             .collect();
-        let Some(uniform) = view_buffer(&mut self.views, ctx.device, view.id) else {
-            return left_out;
-        };
+        if let Some((_, pipeline)) = pipeline {
+            let label = "env.water_view";
+            let views = &mut self.views;
+            if let Some(uniform) =
+                view_buffer(views, ctx.device, view.id, label, STILL_UNIFORM_BYTES)
+            {
+                let still = SurfacePart {
+                    pipeline,
+                    uniform: (uniform, bytes),
+                    meshes,
+                };
+                parts.insert(0, still);
+            }
+        }
         let draw = SurfaceDraw {
             pass: WATER_PASS,
-            pipeline,
-            uniform: (uniform, bytes),
             sky,
             env,
-            meshes,
+            parts,
         };
-        if self.pipeline.is_some_and(|(q, _)| q == WaterQuality::Low) {
+        if quality == WaterQuality::Low {
             // At `low` a pixel of water reads the copy at its own place only. The sea's pass has
             // copied everything already when there is one.
             let seen = seen.iter();
             let parts = seen.filter_map(|(_, d, m)| screen_part(view, &m.shape, d.level_m));
-            let part = parts.reduce(|a, b| {
-                let low = [a[0].min(b[0]), a[1].min(b[1])];
-                let high = [0, 1].map(|i| (a[i] + a[i + 2]).max(b[i] + b[i + 2]));
-                [low[0], low[1], high[0] - low[0], high[1] - low[1]]
-            });
+            let part = parts.chain(river_covers.flatten()).reduce(join);
             water.add_copy(graph, ctx, part);
         }
         water.add_draw(graph, ctx, draw);
@@ -1657,19 +1712,21 @@ impl Still {
     }
 }
 
-/// The view's uniform for its lakes and pools.
-fn view_buffer(
+/// The view's uniform for its lakes and pools, or for its rivers.
+pub(crate) fn view_buffer(
     views: &mut HashMap<ViewId, Buffer>,
     device: &Device,
     view: ViewId,
+    label: &str,
+    bytes: u64,
 ) -> Option<Buffer> {
     if let Some(buffer) = views.get(&view) {
         return Some(*buffer);
     }
     let buffer = device
         .create_buffer(&BufferDesc::new(
-            format!("env.water_view{}", view.0),
-            STILL_UNIFORM_BYTES,
+            format!("{label}{}", view.0),
+            bytes,
             BufferUsage::UNIFORM | BufferUsage::COPY_DST,
         ))
         .ok()?;
@@ -1683,6 +1740,8 @@ pub(crate) struct Water {
     shared: Option<WaterShared>,
     ocean: Ocean,
     still: Still,
+    rivers: Rivers,
+    quality: WaterQuality,
 }
 
 /// The water to draw this frame.
@@ -1690,8 +1749,9 @@ pub(crate) struct WaterFrame {
     pub ocean: Option<OceanSurface>,
     pub ocean_look: OceanLook,
     pub still: Vec<(StillSurface, WaterLook)>,
-    /// Every body in the world, drawn or not.
-    pub in_world: HashSet<WaterBodyId>,
+    pub rivers: Vec<(RiverSurface, WaterLook)>,
+    /// Every body in the world, drawn or not, and its kind.
+    pub in_world: HashMap<WaterBodyId, WaterBodyKind>,
     pub time_s: f64,
     pub quality: WaterQuality,
 }
@@ -1711,12 +1771,30 @@ impl Water {
         ctx: &PrepareContext<'_>,
         frame: WaterFrame,
     ) -> Result<Vec<(WaterBodyId, &'static str)>, RenderError> {
+        let sea = frame.ocean.as_ref().map(|sea| {
+            let look = frame.ocean_look;
+            let look = WaterLook {
+                absorption_per_m: look.absorption_per_m,
+                scattering_per_m: look.scattering_per_m,
+                roughness: look.roughness,
+                ..WaterLook::river()
+            };
+            let [_, highest_m] = extent(sea);
+            Sea {
+                level_m: sea.now.sea_level_m,
+                highest_m,
+                look,
+            }
+        });
         self.ocean.set(ctx.device, frame.ocean, frame.ocean_look);
         let undrawn = self
             .still
             .set(ctx.device, frame.still, &frame.in_world, frame.time_s)?;
+        self.set_rivers(ctx.device, frame.rivers, &frame.in_world, sea, frame.time_s)?;
+        self.quality = frame.quality;
         let (sea, still) = (self.ocean.has_sea(), !self.still.frame.is_empty());
-        if sea || still {
+        let rivers = !self.rivers.is_empty();
+        if sea || still || rivers {
             let shared = match &mut self.shared {
                 Some(shared) => shared,
                 none => none.insert(WaterShared::new(ctx)?),
@@ -1727,8 +1805,46 @@ impl Water {
             if still {
                 self.still.make(ctx, shared, frame.quality)?;
             }
+            if rivers {
+                self.rivers.make(ctx, shared, frame.quality)?;
+            }
         }
         Ok(undrawn)
+    }
+
+    /// Takes the frame's rivers, once the lakes are set, and sets apart the lakes that come within
+    /// 2 cm of one.
+    fn set_rivers(
+        &mut self,
+        device: &Device,
+        flowing: Vec<(RiverSurface, WaterLook)>,
+        in_world: &HashMap<WaterBodyId, WaterBodyKind>,
+        sea: Option<Sea>,
+        time_s: f64,
+    ) -> Result<(), RenderError> {
+        let still = &mut self.still;
+        let rivers = &mut self.rivers;
+        rivers.forget_meetings(&std::mem::take(&mut still.changed));
+        // `settled` has the bodies of `frame`, in its order.
+        let (frame, meshes) = (&still.frame, &still.meshes);
+        let shape = |i: usize| -> &Shape {
+            let made = meshes.get(&frame[i].id).and_then(|m| m.made.as_ref().ok());
+            &made.expect("a body of the frame has a mesh").shape
+        };
+        let lakes = Lakes {
+            stood: &still.settled.0,
+            levels: &still.settled.1,
+            look: &|i| frame[i].look,
+            shape: &shape,
+        };
+        let known = &mut still.overlaps;
+        let levels = rivers.set(device, flowing, in_world, lakes, known, sea, time_s)?;
+        if let Some(levels) = levels {
+            for (drawn, level_m) in still.frame.iter_mut().zip(levels) {
+                drawn.level_m = *level_m;
+            }
+        }
+        Ok(())
     }
 
     /// The water's passes for one view. `env` is the analytic sky's uniforms. Returns the bodies
@@ -1748,16 +1864,21 @@ impl Water {
             return Vec::new();
         }
         self.ocean.build(shared, view, graph, ctx, sky, env);
-        let left_out = self.still.build(shared, view, graph, ctx, sky, env);
+        let rivers = &mut self.rivers;
+        let quality = self.quality;
+        let still = &mut self.still;
+        let left_out = still.build(rivers, shared, view, graph, ctx, sky, env, quality);
         left_out.into_iter().map(|id| (id, CROWDED)).collect()
     }
 
     pub fn views(&self) -> impl Iterator<Item = &ViewId> {
-        self.ocean.views().chain(self.still.views.keys())
+        let still = self.still.views.keys().chain(self.rivers.views());
+        self.ocean.views().chain(still)
     }
 
     pub fn forget_view(&mut self, device: &Device, view: ViewId) {
         self.ocean.forget_view(device, view);
+        self.rivers.forget_view(device, view);
         if let Some(buffer) = self.still.views.remove(&view) {
             device.destroy_buffer(buffer);
         }
@@ -1767,6 +1888,7 @@ impl Water {
     pub fn destroy(&mut self, device: &Device) {
         self.ocean.destroy(device);
         self.still.destroy(device);
+        self.rivers.destroy(device);
         if let Some(shared) = self.shared.take() {
             shared.destroy(device);
         }

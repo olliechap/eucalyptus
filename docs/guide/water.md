@@ -1,6 +1,6 @@
 # Water and waves
 
-A lake, a pool or a sea in a game is one body in a `WaterWorld`. The engine draws it, and answers where
+A lake, a pool, a river or a sea in a game is one body in a `WaterWorld`. The engine draws it, and answers where
 its surface is for boats, swimming and splashes. Both come from the same place, so a boat sits on the
 water the player sees.
 
@@ -37,9 +37,79 @@ the boats with. The surface is drawn exactly where a query says it is. `env.stop
 none. `env.undrawn_water()` lists the bodies that could not be drawn and why, so look there first when a
 lake is missing.
 
+## A river in ten lines
+
+A river is points down its middle, from its source to its mouth. Each has the height of the water, the
+width, the depth and the speed of the current in metres a second. The engine puts a smooth curve through
+them.
+
+```rust
+use euc_env_render::WaterLook;
+use euc_env_water::{RiverPoint, WaterBody, WaterBodyId, WaterShape};
+use euc_math::{DVec3, WorldPos};
+
+const RIVER: WaterBodyId = WaterBodyId(1); // a number no other body has
+
+// Once, when the place loads. `y` is the height of the water there.
+let point = |x: f64, y: f64, z: f64| RiverPoint {
+    pos: WorldPos(DVec3::new(x, y, z)),
+    width_m: 8.0,
+    depth_m: 1.2,
+    speed_mps: 1.5,
+};
+let points = vec![
+    point(0.0, 4.0, -60.0),
+    point(12.0, 2.5, -30.0),
+    point(0.0, 1.5, 4.0),
+];
+water.insert(RIVER, WaterBody::new(WaterShape::River { points }))?;
+// Optional.
+env.set_water_look(RIVER, Some(WaterLook::tinted([0.14, 0.17, 0.12], 2.0)));
+
+// Every frame: the same call as for a lake.
+env.draw_water(&water, tick, alpha);
+```
+
+The ripples move with the current a query gives (`flow_mps`), so a leaf or a boat you carry with it keeps
+pace with them. The current is strongest in the middle and nothing at the banks.
+
+- **Banks.** The surface is as wide as `width_m` says and level across. Cut its bed into the ground and let the
+  ground cover its edges, as with a lake's outline. `WaterShape::river_from_spline` makes a river from
+  the terrain's own river spline, whose bed is cut already.
+- **Bends.** Keep a bend's radius over the river's width. In one tighter than half the width the inner bank
+  stands still in a point.
+- **Speed.** 0.5 m/s is a lazy river, 1.5 a brisk one, 3 a rapid. A steeper stretch is drawn rougher by
+  itself; there is no foam yet (ENV-40).
+- **One river, one body.** Where two bodies are put end to end a thin gap can show between them.
+
+### The mouth
+
+End the river in the water it runs into: its last point a few metres past the lake's shore, at the lake's
+level. Over its last two widths it takes on the lake's colour, ripples and current, so no line shows. The same
+goes for a river that runs into another one. For the sea, put the last point a little under the lowest
+trough, and let the river fall to it over no more than about two widths. A river that ends over half a
+metre above the water is a fall, and keeps its own look to the edge.
+
+- **Shape the ground so too.** Let the river's bed run out into the lake's within a few metres of the shore. A
+  deep trench that goes on under the lake shows as a dark tongue in its shallows.
+- **A lake that rises** covers the end of a river that slopes, and the river turns into it where the two are
+  one height. Draw the lake's outline up the river's valley as far as the highest level reaches, or the
+  lake ends in a line across the river.
+
+Where a river leaves a lake nothing blends. Give the two the same look, or hide the place under a bridge or
+among rocks.
+
+### A waterfall
+
+Two rivers with an effect between them. End the upper one at the edge, start the lower one at the
+foot, and put a particle effect or a mesh with a moving material in the drop. Do not take one river
+over the edge: water is a height at each place on the ground, so a drop is a steep slope and never a
+curtain.
+
 ## Colour, clarity and ripples
 
-`WaterLook::lake()` and `WaterLook::pool()` are what lakes and pools look like until you give one a look.
+`WaterLook::lake()`, `WaterLook::pool()` and `WaterLook::river()` are what lakes, pools and rivers look
+like until you give one a look.
 
 - **Colour and clarity.** `WaterLook::tinted(color, clarity_m)` is water that has the colour `color` where
   it is deep, and lets a twentieth of the light through after `clarity_m` metres. A pond is about 2 m
@@ -127,7 +197,7 @@ A lamp 3 m up, seen from 1.7 m up across 60 m of water, needs 39 m.
 
 ## The shore in the water
 
-At the default quality, lakes and pools mirror the far bank, trees, boats and lit windows without any
+At the default quality, lakes, pools and rivers mirror the far bank, trees, boats and lit windows without any
 setup. Ripples break the image up, so use a slope of 0 to 0.02 for a clear one. The sea mirrors the sky and
 lamps only.
 
@@ -170,7 +240,7 @@ env.set_ocean(world.ocean_surface(tick, alpha)); // None draws no sea
 ```
 
 The sea is drawn over the opaque scene in every perspective view, and the fog and the sky treat it as a
-surface. An orthographic view shows lakes but no sea.
+surface. An orthographic view shows lakes and rivers but no sea.
 
 - **The sky it mirrors.** The same as a lake's, above. With the physical sky, call
   `env.set_sky_capture(true)`, or the sea reflects the plain analytic sky instead.
@@ -181,14 +251,14 @@ surface. An orthographic view shows lakes but no sea.
 
 ## Phones and browsers
 
-Lakes draw in the browser and on phones with the same call. `r.env.water_quality` sets how much they cost.
+Lakes and rivers draw in the browser and on phones with the same call. `r.env.water_quality` sets how much they cost.
 It follows the quality preset, and players can change it.
 
 | Value | Preset | What it draws |
 |---|---|---|
 | `low` | Low | Colour, clarity, ripples, the sky and lamps. The bed is seen straight through, not bent, and shadows do not darken the water itself |
 | `medium` | Medium | The bed is bent as real water bends it, and shadows fall into the water. The sea looks its best |
-| `high` | High and Ultra | Lakes and pools also mirror the shore |
+| `high` | High and Ultra | Lakes, pools and rivers also mirror the shore |
 
 What costs is the part of the screen that water covers. A view draws at most 64 bodies,
 the nearest first.
@@ -206,8 +276,7 @@ many boats on a server multiply the cost.
 
 ## Limits
 
-- **Rivers** are answered and can be moved, but not drawn (ENV-08).
-- **Only what is on the screen is mirrored** in lakes and pools, and nothing of the scene in the sea. Thick
+- **Only what is on the screen is mirrored** in lakes, pools and rivers, and nothing of the scene in the sea. Thick
   volumetric fog does not dim the image. There is no foam, underwater fog or caustics.
 - **Under the surface.** Glass and particles do not show through it. Meshes, impostors and meshlets do,
   and water never culls them. That also holds for murky water, so what lies deep under it still costs its
@@ -217,7 +286,7 @@ many boats on a server multiply the cost.
   edge what lies under the water is drawn stretched, up to about three times, so a rock or a shadow there
   looks bent, and it moves as the camera turns. A rock about to leave the picture can have a thin bright
   outline or faint short streaks. Beside a rock farther in, single pixels along its outline can be off.
-- **Lakes that overlap.** At different heights the higher one shows, although a query may name the lower
+- **Lakes and rivers that overlap.** At different heights the higher one shows, although a query may name the lower
   one by its priority (ENV-42). Within 2 cm, the one a query names shows. A lake at the height of a calm
   sea can flicker against it: keep them a few centimetres apart.
 - **The sea's waves.** An FFT cascade for the open sea (ENV-33) will carry the small wind waves, so fewer

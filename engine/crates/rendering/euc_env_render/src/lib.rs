@@ -4,7 +4,8 @@
 //! [`EnvironmentHandle::set_atmosphere`] it draws the physically based atmosphere instead: the
 //! Hillaire sky from LUTs, aerial perspective, the sun and moon discs and the stars, with
 //! [`atmosphere`] and [`stars`] as the CPU references. With [`EnvironmentHandle::draw_water`]
-//! it draws the sea, the lakes and the pools `euc_env_water` answers for (ENV-07, ENV-38).
+//! it draws the sea, the lakes, the pools and the rivers `euc_env_water` answers for (ENV-07,
+//! ENV-38, ENV-08).
 
 #![forbid(unsafe_code)]
 
@@ -19,6 +20,8 @@ mod fog_gpu;
 pub mod noise_set;
 mod ocean;
 mod ocean_gpu;
+mod river;
+mod river_gpu;
 pub mod settings;
 pub mod sky;
 pub mod stars;

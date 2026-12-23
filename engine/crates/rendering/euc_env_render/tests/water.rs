@@ -795,13 +795,7 @@ fn what_cannot_be_drawn_is_named() {
     assert!(frame.depth[centre(&view)] > 0.0, "the pool is drawn");
     let undrawn = rig.env.undrawn_water();
     println!("{undrawn:?}");
-    assert_eq!(
-        undrawn,
-        vec![
-            (LAKE, "its outline crosses itself"),
-            (WaterBodyId(3), "rivers are not drawn yet"),
-        ]
-    );
+    assert_eq!(undrawn, vec![(LAKE, "its outline crosses itself")]);
 }
 
 #[test]

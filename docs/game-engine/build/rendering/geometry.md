@@ -1423,9 +1423,9 @@ ids, depth and `scene.hdr` over 4 frames on the parent commit and on this one, u
 setting on and off (96 targets).
 
 Still open:
-- Person check: the insertion point. Met in advance by `reviews/p5/geom33-ruling.md`.
-- Person check: culling conservativeness, awaiting sign-off in `reviews/p5/env08-signoffs.md`.
-- Person check: a real GPU, carried to VER-23. The time of drawing a deep bed, carried to VER-20.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met in advance, reviews/p5/geom33-ruling.md.) The insertion point.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 9.) Culling conservativeness.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23 and VER-20.) A real GPU, and the time of drawing a deep bed.
 - The full `xtask ci` and `web-storage --update` have not run for this WP alone; they run once for the batch.
 
 ## Module rules for implementers
