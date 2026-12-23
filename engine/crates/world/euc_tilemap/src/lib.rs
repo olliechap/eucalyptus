@@ -66,13 +66,13 @@ mod tile_stream_tests;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::TilemapSurface;
-pub use asset::{TileMapAsset, ValueLayer, MAP_ASSET_VERSION};
+pub use asset::{TileMapAsset, ValueLayer, MAP_ASSET_VERSION, WORLD_MAPS_LAYER, WORLD_MAP_KIND};
 pub use chunk_io::{
     ChunkSource, ChunkedMapOpen, IoChunkReads, IoChunks, MemoryChunkSource, TILE_CHUNK_TAG,
 };
 pub use chunked::{
-    write_chunked, ChunkKey, ChunkOptions, ChunkedMap, LayerRef, StreamedLayer, MAX_META_BYTES,
-    TILE_CHUNKS_EXTENSION, TILE_CHUNKS_MAGIC, TILE_CHUNKS_VERSION,
+    write_chunked, write_chunked_from, ChunkFill, ChunkKey, ChunkOptions, ChunkedMap, LayerRef,
+    StreamedLayer, MAX_META_BYTES, TILE_CHUNKS_EXTENSION, TILE_CHUNKS_MAGIC, TILE_CHUNKS_VERSION,
 };
 pub use collision::{
     Blocker, BlockerId, BlockerScope, CellClass, CellClasses, CellGrid, CollisionWorld, Moved,

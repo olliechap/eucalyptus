@@ -7,8 +7,21 @@ collision regions from the same chunks. (Built in TILE-05.)
 
 ## Cook it in chunks
 
-Cook the map with `euc_tilemap_cook::MapCooker::cook_chunked` instead of `cook`, and write the
-bytes beside your other content as `<name>.tilechunks`. The cook packs the file as it is.
+Cook the map with `eucalyptus-cook tilemap chunks`. It writes `<name>.tilechunks` beside the map,
+and the release cook packs that file as it is. Run it from the engine folder, giving `--project`
+your game's folder. Build both programs first: `eucalyptus-cook` finds `eucalyptus-cook-tilemap`
+beside itself. (Built in TILE-18.)
+
+```bash
+cargo build -p euc_asset_pipeline -p euc_tilemap_cook --bins
+target/debug/eucalyptus-cook tilemap chunks --project <game> --map maps/world.tmx \
+    --options <game>/maps/import.ron
+```
+
+`--map` is a path under the project's `content` folder. `--options` is a RON file of the import's
+marks, such as `(tile_flags: {"wall": 1}, solid: ["rock"])`; a key it does not know is refused.
+`--level` picks an LDtk level, and `tilemap import` makes a `.tilemap.ron` map that does not
+stream. In your own tool, call `euc_tilemap_cook::MapCooker::cook_chunked` instead:
 
 ```rust
 let chunks = ChunkOptions { chunk_cells: 32, min_layer_cells: 65_536 }; // the defaults
@@ -26,6 +39,34 @@ std::fs::write(content_dir.join("maps/world.tilechunks"), &cooked.bytes)?;
 - `euc_tilemap::write_chunked` does the same from a `TileMapAsset` you built yourself, and
   `ChunkedMap::load_whole` reads a chunked file back whole (for tools and small maps).
 
+## Join many maps into one world
+
+Draw a large world as many maps, and cook them into one `.tilechunks` file: a Tiled `.world` file
+as `--map maps/overworld.world`, or an LDtk project with no `--level` (`--world` names one of
+several). `MapCooker::cook_world` does the same from code. The result opens and streams as any
+other chunked map. (Built in TILE-18.)
+
+- **Layers join by name.** Maps share a layer when its name, tile set, draw order, offset within a
+  tile, hidden flag and properties match, so keep those the same in every map. A layer that
+  differs becomes a layer of its own beside the first, which costs memory and drawing.
+- **All maps need the same tile size.** Place them on the tile grid: one that is off it gets its
+  own layers, and the cook warns.
+- **Two maps may not fill the same cell of the same layer.** The cook refuses it and names
+  the cell and the second map.
+- **The joined map starts at the world's top-left corner.** The object layer `world_maps`
+  (`WORLD_MAPS_LAYER`) lists each map as a rectangle with its name and properties. That layer's
+  own `x` and `y` properties are the world pixel of the joined map's corner; subtract them from a
+  world position to get a map position.
+- **Object ids are new,** unique across the world, and references between objects follow them.
+  Find objects by name or kind, not by the editor's id.
+- **Parallax layers stay each map's own** and always resident. LDtk levels at another world depth
+  keep their own layers, with a `world_depth` property.
+- **Limits:** a streamed layer holds up to 1 G cells (32,768 on each side) and a map's streamed
+  layers 4 G together. A map has at most 4 M chunks, empty ones included, so use 64-cell chunks for
+  the largest worlds. Each source map stays within the import's 16 M cells a layer, and the maps of
+  a world within 512 M cells together.
+- A `.world` file that finds its maps by file-name patterns is refused. List the maps in it.
+
 ## Open and stream it
 
 ```rust
@@ -42,7 +83,9 @@ let above = world_map.visible_sets(&sets, camera_rect, origin, tick, DrawPass::A
 `ChunkedMapOpen::start` and `poll` open a map without waiting, for a loading screen that keeps
 drawing. Resident chunks draw exactly as `TileMap::visible_sets` draws the whole map; a chunk not
 read yet draws nothing for that frame. Set the margins from your camera's speed: the load margin
-is how far ahead to read, the unload margin how far a chunk may stay. `tile.stream_budget_mb` and
+is how far ahead to read, the unload margin how far a chunk may stay. A 256 px load margin keeps
+up with a camera at 12 px a frame on a hard disk, and at 96 px on an SSD. For a faster camera on a
+hard disk, use a larger margin and 64-cell chunks. `tile.stream_budget_mb` and
 `tile.stream_max_requests` are the settings (`apply_setting`); `stats()` says what is resident,
 in flight, failed or missing from a view, and `over_budget` when the views alone need more than
 the budget. `update`'s changes list each failed read once; it is asked for again after it leaves
@@ -143,6 +186,5 @@ the file is cook output, so change the map's source and cook it again.
 ## Not built yet
 
 - Editing the layers that do not stream (small and parallax layers) through `StreamedTileMap`, and
-  setting one cell back to the cooked map's.
-- Tiled `.world` files, LDtk multi-level worlds and layers past the import's 16 M cells
-  (TILE-18).
+  setting one cell back to the cooked map's (TILE-20).
+- Tiled `.world` files that name their maps by pattern.

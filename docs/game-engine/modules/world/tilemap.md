@@ -15,7 +15,7 @@
 | Group | world |
 | Layer | L3 World and systems |
 | Crate(s) | `euc_tilemap`; `euc_tilemap_cook` (its cook side: Tiled and LDtk import) |
-| Depends on | `euc_math`, `euc_io` (chunked maps read by byte range, TILE-05), `euc_asset_db` (the `AssetId` a streamed map is charged under, TILE-19) |
+| Depends on | `euc_math`, `euc_io` (chunked maps read by byte range, TILE-05), `euc_asset_db` (the `AssetId` a streamed map is charged under, TILE-19); `euc_tilemap_cook` also on `euc_ddc`, `euc_compress` and, for its cook command only, `euc_asset_pipeline`, `euc_asset_db` and `euc_io` (TILE-18) |
 | Used by | 2D games, through the [renderer](../rendering/renderer.md)'s pixel canvas (data, not a crate edge); the [gameplay framework](../gameplay/gameplay-framework.md)'s `euc_gameplay_topdown` (a crate edge: its collision grid); the [iso](../rendering/iso.md) module's `euc_iso` (a crate edge, peer: it draws `ExploreMask`); the first was a 2D game in its own repository |
 | Phase first needed | P1 (v1: 2D games), v2 when a 2D game needs streamed maps |
 | Status | Design |
@@ -61,7 +61,9 @@ prop drawn past the edge gets no blocker) for each near one; `unload_all` drops 
 
 **Built (edits to streamed layers, TILE-17, review).** `StreamedTileMap::set_tile` and `set_value` edit a streamed layer's cells at run time. An edit is kept as a delta beside the chunks, by cell, and read over the cooked cell by the draw, `tile`, `value`, `value_cells` and `tile_cells` alike, so it survives its chunk being dropped and shows again when the chunk is read back. A chunk not resident takes edits too: they are kept, and the cell still draws nothing and reads `NotResident` until the chunk is in. Whether an edit is taken depends only on the map and the edits before it, never on load timing: it is refused, with nothing changed, off a streamed layer, for a tile past the layer's set or a flip above 7, and when a cell not edited before would take the edits past `tile.stream_edits_mb` (16 bytes a cell and 128 a chunk with one). Edits are never evicted, are outside `tile.stream_budget_mb`, and are added to what `charge_to` counts. `save_edits` gives them as `TileEdits` (serde, by layer cell, so another chunk size takes them) and `restore_edits` replaces the map's edits with a save's, all or nothing. A collision region laid out before an edit takes it through the new `CollisionWorld::set_cell`. A walk whose map changes as it goes gives the same `move_circle` results bit for bit at any load timing as over the edited whole map.
 
-**Still to do.** Autotiling rules (LDtk's computed auto-layer tiles import; its rules and Tiled's Wang sets do not), Tiled object templates and image-collection tile sets, collision shapes per tile beyond cell classes and blockers, maps beyond the import limits (TILE-18), object tools on the agent surface (the `tilemap_*` tools read object layers' names and counts but do not edit objects), and a tile painting tool in the world editor (the studio's).
+**Built (worlds of maps, TILE-18, review).** `euc_tilemap_cook::assemble_world` joins every map of a Tiled `.world` file, or every level of an LDtk world, into one `.tilechunks` file; `MapCooker::cook_world` runs it as the cook step `euc.tilemap.world`. Layers with the same name, tile set, order, offset within a cell, hidden flag and properties join, keeping each map's own layer order; equal tile sets merge; a parallax layer stays its map's own; LDtk levels at another `worldDepth` keep their own layers. Objects move to their map's place and are renumbered across the world, references included, and the object layer `world_maps` lists each map as a rectangle with its properties, its own `x` and `y` properties saying which world pixel the joined map's corner is. Two maps filling the same cell of the same layer is an error, as are maps of different grids and `.world` file-name patterns. A streamed layer may hold 1 G cells and a map's streamed layers 4 G (`MAX_STREAMED_LAYER_CELLS`, `MAX_STREAMED_MAP_CELLS`), while each source map, and anything held whole (`load_whole`), keeps the import's 16 M a layer; `write_chunked_from` writes a map from cells given a chunk at a time. `MTCH` stays version 1, so a build from before this refuses a larger file with an error. `eucalyptus-cook tilemap import` and `tilemap chunks` cook a map, a level or a world from the command line through the project's cook cache. Recounted at up to 32,768 cells across, no read arrives late at a 12 px a frame camera on a simulated hard disk, SSD or network, so chunks stay row by row (tables in the build spec).
+
+**Still to do.** Autotiling rules (LDtk's computed auto-layer tiles import; its rules and Tiled's Wang sets do not), Tiled object templates and image-collection tile sets, collision shapes per tile beyond cell classes and blockers, `.world` file-name patterns, object tools on the agent surface (the `tilemap_*` tools read object layers' names and counts but do not edit objects), and a tile painting tool in the world editor (the studio's).
 
 ## Purpose and scope
 
@@ -90,7 +92,7 @@ Tilemaps are the world format of 2D games: a grid of small images from one sheet
 2. `Metatiles` and `TileLayer::from_metatiles`. Built.
 3. `TileLayer` and `TilePattern` visibility queries. Built.
 4. Multi-layer maps with draw order and parallax; object layers, solid ones fed to the collision world as blockers. Built (TILE-01, done; TILE-02, done).
-5. Tiled and LDtk import into these types, as this module's cook step (`euc_tilemap_cook`). Built (TILE-03, done).
+5. Tiled and LDtk import into these types, as this module's cook step (`euc_tilemap_cook`). Built (TILE-03, done). Whole Tiled and LDtk worlds joined into one chunked map, and the `eucalyptus-cook tilemap` commands (TILE-18, review).
 6. A chunked layer for streamed maps (v2). Built (TILE-05, review): `.tilechunks` maps, `StreamedTileMap`, `MapCooker::cook_chunked`. Its cells are edited at run time and the edits saved (TILE-17, review).
 7. The agent surface and a world-editor paint tool. Agent surface built (TILE-04); the paint tool is the studio's.
 8. Collision grids and kinematic queries: `CellClasses`, `CellGrid`, `CollisionWorld` with chunks and blockers, `move_circle`, `raycast`, `line_of_sight`, `class_at` and `path_cost`. Built (TILE-06, done).
@@ -170,6 +172,9 @@ impl CollisionWorld { pub fn add_convex(&mut self, blocker: ConvexBlocker) -> Bl
 // Chunked streamed layers (TILE-05). `.tilechunks`, MTCH version 1.
 pub struct ChunkOptions { pub chunk_cells: u16, pub min_layer_cells: u32 }   // 32, 65_536
 pub fn write_chunked(asset: &TileMapAsset, options: &ChunkOptions) -> Result<Vec<u8>, TilemapError>;
+pub fn write_chunked_from(meta: &TileMapAsset, streamed: &[(LayerRef, bool)], chunk_cells: u16,
+                          fill: &mut dyn FnMut(ChunkFill<'_>) -> Result<(), TilemapError>)
+    -> Result<Vec<u8>, TilemapError>;                                          // TILE-18
 pub enum LayerRef { Tile(u16), Value(u16) }
 pub struct ChunkKey { pub layer: LayerRef, pub chunk: (u32, u32) }  // Ord: layer, row, column
 impl ChunkedMap {
@@ -226,6 +231,9 @@ impl MapCooker<'_> {
     pub fn cook_chunked(&self, path: &str, level: Option<&str>, options: &ImportOptions,
                         chunks: &ChunkOptions, read: &dyn Fn(&str) -> Result<Vec<u8>, String>)
         -> Result<CookedMap, ImportError>;   // step euc.tilemap.chunks
+    pub fn cook_world(&self, path: &str, world: Option<&str>, options: &ImportOptions,
+                      chunks: &ChunkOptions, read: &dyn Fn(&str) -> Result<Vec<u8>, String>)
+        -> Result<CookedMap, ImportError>;   // step euc.tilemap.world (TILE-18)
 }
 pub fn convex_pieces(points: &[Vec2]) -> Result<Vec<Vec<Vec2>>, TilemapError>;
 ```
