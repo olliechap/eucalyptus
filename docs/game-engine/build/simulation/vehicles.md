@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, review); tyre models (VEH-04, review); no wheel forces |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, review); tyre models (VEH-04, review); wheel contacts, suspension and tyre forces (VEH-03, review); nothing drives the wheels |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -14,12 +14,14 @@
 schema export and four neutral example descriptions), `VehicleInput`, `Fidelity`, the `TyreModel`
 trait and `VehicleError` (VEH-01, done), and the `Vehicle` component, the model registry, the
 spawner and `VehiclesPlugin`, which gives each vehicle its chassis body (VEH-02, review), and the
-three tyre models, which nothing calls yet (VEH-04, review). The rest are outlines, to be expanded
-as they start. Since 2026-12-23
+three tyre models (VEH-04, review), and the wheel step: contacts, suspension, anti-roll bars and tyre
+forces, with a standstill hold (VEH-03, review). A vehicle rolls, brakes, steers and parks; nothing
+drives it. The rest are outlines, to be expanded as they start. Since 2026-12-23
 (`reviews/physics-vehicles-recut-ruling.md`, 2) they run on the physics backend there is and no
 longer wait for the in-house solver. That ruling's conditions hold for every package below: nothing
 here mentions the backend or works around it, gates before PHYS-11 are analytic or plausibility
-ranges, and feel goldens recorded before PHYS-11 are marked provisional. Settings: 14 keys, none live.
+ranges, and feel goldens recorded before PHYS-11 are marked provisional. Settings: 14 keys,
+`vehicles.tyre_model` live.
 
 ## Work packages
 
@@ -318,12 +320,131 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-02 | todo |
+| P4 | M | VEH-02, VEH-04 | review |
 
-**Scope.** Wheel casts on query snapshots, suspension forces. Gate: parked-on-slope and bump tests,
-and an 80 m/s chassis against a 10 cm pole (if it tunnels, file it against physics).
+**Goal.** A vehicle stands on its wheels. Every tick each wheel finds the ground under it, its
+suspension carries the chassis, and its tyre holds it: it rolls downhill, brakes, steers, rides over
+bumps and kerbs, and parks on a slope without creeping.
 
-**Spec.** Task slicing step 3.
+**Read first.** Module spec: Tick pipeline, Tyre model (step 2, standstill), Data formats
+(`SurfaceGripTable`), invariants 1 to 7, VEH-D1, VEH-D6, Task slicing step 3. `euc_physics`
+(`SceneQuery::{sweep, raycast, body_move}`, `PhysicsWorld::{body_pose, body_velocity,
+apply_impulse}`, `SimJobs`, `MaterialTable`). VEH-04's tyre models.
+`reviews/physics-vehicles-recut-ruling.md`, 2.
+
+**Change.** `euc_vehicles`: new `src/wheels.rs`, `src/surface.rs`, `tests/wheels.rs` and
+`tests/wheels_alloc.rs`; `src/plugin.rs` (`vehicles.simulate`, `VehicleSettings`), `src/model.rs`
+(a Magic Formula table per axle), `src/tyre_models.rs` (its slip measure shared inside the crate),
+`src/error.rs`, `src/schema.rs` and the checked-in schema (`SurfaceGrip`). No new crate dependency
+and no physics API change.
+
+**API.**
+
+```rust
+pub struct WheelState { pub deflection_m: [f32; 2], pub compression_m: f32, pub load_n: f32,
+    pub force_n: [f32; 2], pub slip: [f32; 2], pub grounded: bool, pub surface: SurfaceType,
+    pub point: [f32; 3], pub normal: [f32; 3] }
+pub struct Wheels { /* up to 16 WheelState, the last pose */ }           // Component
+impl Wheels { pub fn states(&self) -> &[WheelState]; pub fn grounded(&self) -> usize; }
+pub struct ChassisKinematics { position, rotation, linear, angular, body: Option<BodyHandle> }
+pub struct WheelStepContext<'a> { query: &'a SceneQuery, filter: QueryFilter,
+    materials: &'a MaterialTable, surfaces: &'a SurfaceGripTable, tyres: TyreModelKind,
+    wetness: f32, dt: f32 }
+pub struct ChassisForces { .. }  impl ChassisForces { pub fn impulses(&self) -> &[(Vec3, WorldPos)]; }
+pub fn step_wheels(ctx: &WheelStepContext, model: &VehicleModel, fidelity: Fidelity,
+    input: &VehicleInput, chassis: &ChassisKinematics, wheels: &mut Wheels) -> ChassisForces;
+pub struct SurfaceGrip { surface: u32, grip, wet_grip_scale, rolling_resistance: f32 }  // Reflect
+pub struct SurfaceGripTable { .. }                                       // Resource; new, from_ron, get
+pub struct VehicleSettings { pub tyre_model: TyreModelKind, pub wetness: f32 }          // Resource
+impl VehicleSettings { pub fn apply_settings(&mut self, values: &Resolved); }
+pub const SETTING_KEYS: [&str; 1];       // VehicleError gains InvalidSurfaces(String)
+```
+
+**Steps.**
+1. Contact, on the last published snapshot: Full sweeps a ball of the wheel's radius down the
+   suspension and puts the hub where a disc would stand; a touch further to the side than the tyre is
+   wide, or on something too steep to stand on, is decided by a ray down the middle. Reduced casts
+   that ray alone.
+2. Suspension: spring with progression, bump stop, bump and rebound damping, anti-roll bar. A damper
+   can stop a wheel inside a tick but never throw it back, and no stiffness moves the chassis further
+   than the tick can follow.
+3. Tyre: the patch bends along and across before it slides (`deflection_m`), and the bend over the
+   relaxation length is the slip its model is asked about. Rolling, it settles to the slip; standing,
+   it is a spring with damping, which holds a parked vehicle. The bend follows how far the patch
+   really went since the last step, from the last pose. It never bends past where it slides, and a
+   wheel that just touched down starts unbent.
+4. Brakes, the handbrake and rolling resistance are the most a wheel can be held with. Wheels have no
+   spin of their own until VEH-05.
+5. `vehicles.simulate` copies each vehicle's inputs out, steps them on `SimJobs` in chunks of 16, and
+   applies one impulse per wheel in entity order.
+
+**Tests.** `tests/wheels.rs`, on a stepped world: `a_parked_car_stands_on_its_springs`,
+`a_parked_car_does_not_creep_on_a_slope` (the gate: under 1 cm in a minute on 20 degrees at four
+headings; the handbrake alone on 10; the cart on 15), `a_released_car_rolls_down_a_slope`,
+`brakes_stop_a_car_within_what_its_tyres_hold` (and it then stands still),
+`light_braking_is_the_brakes_torque`, `a_bump_is_ridden_over` (the gate: 10 cm at 5, 20 and 42 m/s),
+`a_kerb_does_not_trip_a_wheel`, `a_car_at_80_mps_does_not_pass_through_a_pole` (the ruling's gate:
+10 cm pole, three offsets by five distances), `steering_right_turns_right` (against the turn's
+geometry), `an_anti_roll_bar_reduces_lean`, `surfaces_change_the_grip`,
+`grip_tables_refuse_what_cannot_be_used`, `scraping_a_wall_does_not_lift_the_car`,
+`a_parked_car_rides_a_moving_platform`, `a_restored_vehicle_repeats_its_ticks`,
+`the_worker_count_does_not_change_the_ticks` (0, 1 and 4 workers, 60 cars),
+`a_step_gives_numbers_and_takes_energy` (property: 10,000 seeded motions),
+`no_vehicle_gains_energy_on_level_ground` (24 seeded throws),
+`a_step_refuses_motion_that_is_not_a_number`, `the_wheels_come_and_go_with_the_body`,
+`the_live_settings_are_the_ones_read`. `tests/wheels_alloc.rs`: 200 warm steps allocate nothing.
+`cost_of_a_step` is ignored and only prints.
+
+**Settings.** `vehicles.tyre_model` becomes live (`VehicleSettings::apply_settings`). Wetness is not
+a setting: gameplay writes it (VEH-D6).
+
+**Done when.** `cargo test -p euc_vehicles`, `xtask check-settings`, `check-deps`, `check-server`,
+`check-plan` and `cargo run -p xtask -- ci` pass.
+
+**Review.** `step_wheels` reads nothing but its arguments. Nothing names or works around the physics
+backend. No coefficient a designer would tune is in code: the constants in `wheels.rs` say where the
+step's own approximations hold.
+
+**Built (review).** As above. Provisional on: VEH-02 (review), VEH-04 (review). Measured, on the
+example car at 60 Hz:
+
+| What | Measured | Against |
+|---|---|---|
+| Load of a parked car | 13,243.47 N | 13,243.50 N of weight |
+| Creep in a minute, 20 degrees | at most 0.27 mm | 10 mm |
+| Rolling down 10 degrees | 1.5873 m/s² | 1.5876 by hand |
+| A quarter brake | 3.4740 m/s² | 3.4742 by hand |
+| Full brake from 100 km/h, brush | 40.0 m, 0.98 g | peak friction 1.0 |
+| The same, Magic Formula, wheels locked | 57.1 m, 0.69 g | past its peak |
+| 10 cm bump at 150 km/h | rises 0.41 m, 18 degrees off level, settles | stays upright |
+| 80 m/s into a 10 cm pole | the pole never got inside the chassis in 15 runs | no tunnelling, nothing to file |
+| One step, release, shared cloud machine | Full 7.1 µs, Reduced 2.2 µs | 15 µs for a whole vehicle |
+
+Choices and differences from the module spec:
+- **VEH-04 is a dependency too**: the wheel step asks its tyre models, and the ruling's row named
+  VEH-02 alone.
+- **A ball, not a cylinder**, for the sweep (the spec allows either). A cylinder's normal on flat
+  ground was off by up to 3 degrees, the ball's by about 0.1.
+- **The last pose is in `Wheels`.** A body's velocity at a tick's edge is not its mean over the tick:
+  at rest it still holds part of a tick's gravity. Read as slip, that walked a parked car 1.25 m a
+  minute along a 20 degree slope. VEH-08 carries the pose and the bends in its net state, or derives
+  them.
+- **A Reduced vehicle asks the Magic Formula's table when the game uses the Magic Formula, and the
+  brush itself otherwise** (VEH-04's finding).
+- **`SurfaceGrip` has no `roughness` and `deform`**: nothing reads them. They come with the code that
+  does (effects, deforming ground).
+- **A Reduced wheel can step over a short bump**: at 150 km/h it moves 0.7 m between rays.
+- **A wheel does not push sideways on a wall.** The chassis shape does that, so it should reach as far
+  out as the middles of the wheels.
+
+Still open:
+- For the Decision Maker: the added dependency on VEH-04, and VEH-02's frame change.
+- For physics: sweeps and rays against one very large box lose precision (about 5 mm on a tilted box
+  200 m across, enough to make the light cart hop; some sweeps against an 8 km box missed). The
+  slope tests use a 20 m box, the level ones 100 m slabs.
+- For VEH-09: a parked vehicle never sleeps, because its wheels push it every tick.
+- Person check: handling feel, once a vehicle drives (VEH-06). The numbers above are analytic or
+  plausibility gates; the suite is run again on both backends at PHYS-11.
 
 ### VEH-04 Tyre models
 

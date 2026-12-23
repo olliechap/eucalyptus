@@ -10,7 +10,7 @@ use euc_math::Vec3;
 use euc_physics::{Ccd, Collider, MassProps, RigidBody, ShapeRef};
 
 use crate::desc::ChassisDesc;
-use crate::{VehicleDesc, VehicleError};
+use crate::{LookupTyre, MagicFormulaTyre, VehicleDesc, VehicleError};
 
 fn vec3(v: [f32; 3]) -> Vec3 {
     Vec3::new(v[0], v[1], v[2])
@@ -38,6 +38,8 @@ pub struct VehicleModel {
     desc: Arc<VehicleDesc>,
     rigid: RigidBody,
     collider: Arc<Collider>,
+    /// Each axle's tyres as a table of the Magic Formula, for Reduced fidelity.
+    tables: Arc<[LookupTyre]>,
 }
 
 impl VehicleModel {
@@ -71,7 +73,13 @@ impl VehicleModel {
                 "chassis collider is a sensor; a chassis is solid".to_string(),
             ));
         }
+        let tables = desc
+            .axles
+            .iter()
+            .map(|axle| LookupTyre::bake(&MagicFormulaTyre, &axle.wheel.tyre))
+            .collect();
         Ok(Self {
+            tables,
             rigid: rigid_body(&desc.chassis),
             collider: Arc::new(collider),
             desc: Arc::new(desc),
@@ -85,6 +93,11 @@ impl VehicleModel {
     /// The body a vehicle of this model has at every fidelity but Kinematic.
     pub fn rigid_body(&self) -> &RigidBody {
         &self.rigid
+    }
+
+    /// The Magic Formula table of an axle's tyres.
+    pub(crate) fn tyre_table(&self, axle: usize) -> &LookupTyre {
+        &self.tables[axle]
     }
 
     /// The chassis collider a vehicle of this model is given.

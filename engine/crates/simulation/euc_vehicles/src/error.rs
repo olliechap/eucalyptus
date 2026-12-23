@@ -19,6 +19,9 @@ pub enum VehicleError {
     /// rotation.
     #[error("invalid vehicle spawn: {0}")]
     InvalidSpawn(String),
+    /// A surface grip table that cannot be used. The text says why.
+    #[error("invalid surface grip table: {0}")]
+    InvalidSurfaces(String),
     /// The entity is not a vehicle, its fidelity gives it no body, or no tick has made it one.
     #[error("vehicle {0:?} has no chassis body")]
     NoChassis(Entity),

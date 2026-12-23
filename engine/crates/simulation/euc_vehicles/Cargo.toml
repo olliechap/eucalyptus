@@ -26,6 +26,11 @@ thiserror = { workspace = true }
 euc_verify_harness = { workspace = true }
 euc_memory = { workspace = true }
 
+# Counts allocations on its own, without libtest's threads.
+[[test]]
+name = "wheels_alloc"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

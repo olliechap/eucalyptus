@@ -9,8 +9,10 @@
 //! Tyres are pure functions behind the [`TyreModel`] seam: [`BrushTyre`], [`MagicFormulaTyre`] and
 //! [`LookupTyre`], a table baked from either.
 //!
-//! What moves a vehicle arrives module by module: wheel contacts and suspension (VEH-03), the
-//! drivetrain (VEH-05), telemetry and events
+//! Each tick [`step_wheels`] finds what every wheel stands on and answers with the impulses of its
+//! suspension and tyre; the [`SurfaceGripTable`] says how each surface grips.
+//!
+//! What drives a vehicle arrives module by module: the drivetrain (VEH-05), telemetry and events
 //! (VEH-07) and the net state (VEH-08) each add their types with the code that fills them.
 //!
 //! This is a shared crate: a dedicated server links it. It names no rendering, windowing or
@@ -23,8 +25,10 @@ mod model;
 mod plugin;
 mod schema;
 mod spawn;
+mod surface;
 mod tyre;
 mod tyre_models;
+mod wheels;
 
 pub mod examples;
 
@@ -39,11 +43,15 @@ pub use desc::{
 pub use error::VehicleError;
 pub use input::{AssistMask, GearRequest, VehicleInput};
 pub use model::{VehicleModel, VehicleModels};
-pub use plugin::{VehicleSet, VehiclesPlugin, CHASSIS, SIMULATE};
+pub use plugin::{VehicleSet, VehicleSettings, VehiclesPlugin, CHASSIS, SETTING_KEYS, SIMULATE};
 pub use schema::{register_types, schema_json, SCHEMA_FORMAT, SCHEMA_TYPES};
 pub use spawn::{chassis_body, spawn_vehicle, spawn_vehicle_with, Vehicle, VehicleSpawn};
+pub use surface::{SurfaceGrip, SurfaceGripTable};
 pub use tyre::{TyreContext, TyreForces, TyreModel, TyreModelKind};
 pub use tyre_models::{BrushTyre, LookupTyre, MagicFormulaTyre};
+pub use wheels::{
+    step_wheels, ChassisForces, ChassisKinematics, WheelState, WheelStepContext, Wheels,
+};
 
 use euc_reflect::Reflect;
 use serde::{Deserialize, Serialize};

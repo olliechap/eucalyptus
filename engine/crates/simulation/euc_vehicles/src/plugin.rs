@@ -1,19 +1,25 @@
 //! The plugin: components, resources and the vehicles' place in the `Tick` schedule.
 
-use euc_ecs::{Entity, QueryState, ScheduleLabel, SystemDesc, SystemSet, World};
+use euc_ecs::{Entity, QueryState, Resource, ScheduleLabel, SystemDesc, SystemSet, World};
 use euc_physics::{
-    Collider, PhysicsWorld, RigidBody, Velocity, WorldTransform, PHYSICS_ACCESS, POSE_COLLIDERS,
-    STEP, SYNC_IN, TRANSFORM_ACCESS,
+    BodyHandle, Collider, CollisionLayer, PhysicsWorld, QueryFilter, RigidBody, SimJobs, Velocity,
+    WorldTransform, PHYSICS_ACCESS, POSE_COLLIDERS, STEP, SYNC_IN, TRANSFORM_ACCESS,
 };
+use euc_reflect::settings::{Resolved, SettingValue};
 
-use crate::{Fidelity, Vehicle, VehicleError, VehicleInput, VehicleModels};
+use crate::wheels::{step_wheels, ChassisForces, ChassisKinematics, WheelStepContext, Wheels};
+use crate::{
+    Fidelity, SurfaceGripTable, TyreModelKind, Vehicle, VehicleError, VehicleInput, VehicleModel,
+    VehicleModels,
+};
 
 /// Gives each vehicle the body its model and fidelity call for, before
 /// `physics.pose_colliders` and so before `physics.sync_in`. The
 /// `RigidBody` of a vehicle is this system's; of its `Collider` only the shape is, so a game may
 /// set the rest.
 pub const CHASSIS: &str = "vehicles.chassis";
-/// Applies the vehicles' forces to their bodies. Between `physics.sync_in` and `physics.step`.
+/// Steps every vehicle's wheels and applies their impulses to the chassis bodies, between
+/// `physics.sync_in` and `physics.step`.
 pub const SIMULATE: &str = "vehicles.simulate";
 
 /// The sets vehicles' systems are in, for ordering against all of them. Whatever writes a
@@ -27,13 +33,39 @@ impl VehicleSet {
     pub const SIMULATE: SystemSet = SystemSet::new("vehicles.simulation");
 }
 
+/// The settings this crate reads.
+pub const SETTING_KEYS: [&str; 1] = ["vehicles.tyre_model"];
+
+/// How a world's vehicles are simulated, beside what each model says.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VehicleSettings {
+    /// `vehicles.tyre_model` (live).
+    pub tyre_model: TyreModelKind,
+    /// How wet the ground is, 0 to 1. Not a setting: gameplay writes it from the weather
+    /// (module decision VEH-D6).
+    pub wetness: f32,
+}
+
+impl Resource for VehicleSettings {}
+
+impl VehicleSettings {
+    /// Applies the settings in [`SETTING_KEYS`] that `values` holds.
+    pub fn apply_settings(&mut self, values: &Resolved) {
+        if let Some(SettingValue::Text(key)) = values.get("vehicles.tyre_model")
+            && let Some(kind) = TyreModelKind::from_key(key)
+        {
+            self.tyre_model = kind;
+        }
+    }
+}
+
 /// Registers vehicles on a world that has physics.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VehiclesPlugin;
 
 impl VehiclesPlugin {
-    /// Inserts [`VehicleModels`] unless the world has one, registers the components, and adds
-    /// the systems. Install `PhysicsPlugin` first.
+    /// Inserts [`VehicleModels`], [`SurfaceGripTable`] and [`VehicleSettings`] unless the world
+    /// has them, registers the components, and adds the systems. Install `PhysicsPlugin` first.
     pub fn install(&self, world: &mut World) -> Result<(), VehicleError> {
         if world.resource::<PhysicsWorld>().is_none() {
             return Err(VehicleError::NoPhysics);
@@ -41,9 +73,16 @@ impl VehiclesPlugin {
         if world.resource::<VehicleModels>().is_none() {
             world.insert_resource(VehicleModels::default());
         }
+        if world.resource::<SurfaceGripTable>().is_none() {
+            world.insert_resource(SurfaceGripTable::default());
+        }
+        if world.resource::<VehicleSettings>().is_none() {
+            world.insert_resource(VehicleSettings::default());
+        }
         world.insert_resource(NewBodies::default());
         world.register_reflect::<Vehicle>();
         world.register_reflect::<VehicleInput>();
+        world.register_reflected::<Wheels>("euc_vehicles::Wheels");
 
         let access = &[PHYSICS_ACCESS, TRANSFORM_ACCESS];
         let mut chassis = ChassisSystem::default();
@@ -57,6 +96,7 @@ impl VehiclesPlugin {
             move |world| chassis.run(world),
         );
         world.add_to_set(ScheduleLabel::Tick, CHASSIS, VehicleSet::PREPARE);
+        let mut simulate = SimulateSystem::default();
         world.add_system_between(
             SYNC_IN,
             STEP,
@@ -65,7 +105,7 @@ impl VehiclesPlugin {
                 reads: &[],
                 writes: access,
             },
-            simulate,
+            move |world| simulate.run(world),
         );
         world.add_to_set(ScheduleLabel::Tick, SIMULATE, VehicleSet::SIMULATE);
         Ok(())
@@ -73,11 +113,11 @@ impl VehiclesPlugin {
 }
 
 /// Bodies made this tick and the speed each starts with: a new body starts at rest, so
-/// [`simulate`] gives the vehicle's own velocity to it once `physics.sync_in` has made it.
+/// [`start_new_bodies`] gives the vehicle's own velocity to it once `physics.sync_in` has made it.
 #[derive(Default)]
 struct NewBodies(Vec<(Entity, Velocity)>);
 
-impl euc_ecs::Resource for NewBodies {}
+impl Resource for NewBodies {}
 
 /// Takes the list out of its resource, storage and all, so filling it allocates only to grow.
 fn take_started(world: &mut World) -> Vec<(Entity, Velocity)> {
@@ -97,6 +137,7 @@ fn put_started(world: &mut World, started: Vec<(Entity, Velocity)>) {
 enum Change {
     Body,
     Shape,
+    Wheels,
     NoBody,
 }
 
@@ -135,6 +176,9 @@ impl ChassisSystem {
                 if new_rigid {
                     self.changes.push((entity, Change::Body));
                 }
+                if world.get::<Wheels>(entity).is_none() {
+                    self.changes.push((entity, Change::Wheels));
+                }
                 if collider.map(|c| &c.shape) != Some(&model.collider().shape) {
                     self.changes.push((entity, Change::Shape));
                 }
@@ -153,6 +197,7 @@ impl ChassisSystem {
             if matches!(change, Change::NoBody) {
                 let _ = world.remove::<RigidBody>(entity);
                 let _ = world.remove::<Collider>(entity);
+                let _ = world.remove::<Wheels>(entity);
                 continue;
             }
             let model = world
@@ -161,6 +206,7 @@ impl ChassisSystem {
             let Some(model) = model else { continue };
             let _ = match change {
                 Change::Body => world.insert(entity, *model.rigid_body()),
+                Change::Wheels => world.insert(entity, Wheels::default()),
                 _ => world.insert(entity, model.collider().clone()),
             };
         }
@@ -174,7 +220,143 @@ impl ChassisSystem {
     }
 }
 
-fn simulate(world: &mut World) {
+/// Vehicles one job steps.
+const VEHICLES_PER_JOB: usize = 16;
+
+/// One vehicle's step: what it reads, copied out of the world, and what it answers.
+struct Work {
+    entity: Entity,
+    body: BodyHandle,
+    model: VehicleModel,
+    fidelity: Fidelity,
+    layer: CollisionLayer,
+    input: VehicleInput,
+    chassis: ChassisKinematics,
+    wheels: Wheels,
+    forces: ChassisForces,
+}
+
+#[derive(Default)]
+struct SimulateSystem {
+    vehicles: Option<QueryState<(Entity, &'static Vehicle)>>,
+    work: Vec<Work>,
+}
+
+impl SimulateSystem {
+    fn run(&mut self, world: &mut World) {
+        start_new_bodies(world);
+        self.gather(world);
+        self.step(world);
+        if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
+            for work in &self.work {
+                for (impulse, at) in work.forces.impulses() {
+                    // The body was there when its pose was read, and the step answers only with
+                    // numbers.
+                    let _ = physics.apply_impulse(work.body, *impulse, *at);
+                }
+            }
+        }
+        for work in &self.work {
+            if let Some(wheels) = world.get_mut::<Wheels>(work.entity) {
+                *wheels = work.wheels;
+            }
+        }
+        self.work.clear();
+    }
+
+    fn gather(&mut self, world: &mut World) {
+        let vehicles = self
+            .vehicles
+            .get_or_insert_with(|| world.query::<(Entity, &'static Vehicle)>());
+        self.work.clear();
+        let (Some(models), Some(physics)) = (
+            world.resource::<VehicleModels>(),
+            world.resource::<PhysicsWorld>(),
+        ) else {
+            return;
+        };
+        for (entity, vehicle) in vehicles.iter(world) {
+            let step = || {
+                let model = models.get(vehicle.model)?;
+                let body = physics.body_of(entity)?;
+                if vehicle.fidelity == Fidelity::Kinematic || physics.is_held(body) {
+                    return None;
+                }
+                let (position, rotation) = physics.body_pose(body)?;
+                let (linear, angular) = physics.body_velocity(body)?;
+                Some(Work {
+                    entity,
+                    body,
+                    model: model.clone(),
+                    fidelity: vehicle.fidelity,
+                    layer: world.get::<Collider>(entity)?.layer,
+                    input: world
+                        .get::<VehicleInput>(entity)
+                        .copied()
+                        .unwrap_or_default(),
+                    chassis: ChassisKinematics {
+                        position,
+                        rotation,
+                        linear,
+                        angular,
+                        body: Some(body),
+                    },
+                    wheels: *world.get::<Wheels>(entity)?,
+                    forces: ChassisForces::default(),
+                })
+            };
+            self.work.extend(step());
+        }
+        // Impulses are applied in entity order whatever order the vehicles were stored in
+        // (module invariant 4).
+        self.work.sort_unstable_by_key(|work| work.entity.to_bits());
+    }
+
+    fn step(&mut self, world: &World) {
+        if self.work.is_empty() {
+            return;
+        }
+        let (Some(physics), Some(surfaces), Some(settings)) = (
+            world.resource::<PhysicsWorld>(),
+            world.resource::<SurfaceGripTable>(),
+            world.resource::<VehicleSettings>(),
+        ) else {
+            return;
+        };
+        let query = physics.query();
+        let desc = physics.desc();
+        let step = |_: usize, part: &mut [Work]| {
+            for work in part {
+                let ctx = WheelStepContext {
+                    query: &query,
+                    filter: QueryFilter::default().layers(desc.matrix.row(work.layer)),
+                    materials: &desc.materials,
+                    surfaces,
+                    tyres: settings.tyre_model,
+                    wetness: settings.wetness,
+                    dt: desc.tick_dt(),
+                };
+                work.forces = step_wheels(
+                    &ctx,
+                    &work.model,
+                    work.fidelity,
+                    &work.input,
+                    &work.chassis,
+                    &mut work.wheels,
+                );
+            }
+        };
+        match world.resource::<SimJobs>() {
+            Some(jobs) => jobs
+                .0
+                .parallel_chunks_mut(&mut self.work, VEHICLES_PER_JOB, step),
+            None => step(0, &mut self.work),
+        }
+    }
+}
+
+/// Gives each body made this tick its vehicle's speed.
+fn start_new_bodies(world: &mut World) {
     let started = take_started(world);
     if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
         for (entity, velocity) in &started {

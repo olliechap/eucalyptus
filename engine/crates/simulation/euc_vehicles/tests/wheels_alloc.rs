@@ -1,0 +1,77 @@
+//! Stepping wheels allocates nothing (VEH-03), at both fidelities and with either tyre model. Its
+//! own test binary without libtest's harness, so nothing else allocates while the counter runs.
+
+use euc_ecs::{World, WorldDesc};
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_memory::CountingAllocator;
+use euc_physics::{
+    Collider, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, QueryFilter, ShapeRef, WorldTransform,
+};
+use euc_vehicles::{
+    examples, step_wheels, ChassisKinematics, Fidelity, SurfaceGripTable, TyreModelKind,
+    VehicleInput, VehicleModel, WheelStepContext, Wheels,
+};
+
+#[global_allocator]
+static GLOBAL: CountingAllocator = CountingAllocator::new();
+
+fn main() {
+    let mut world = World::new(WorldDesc::default());
+    PhysicsPlugin::new(PhysicsWorldDesc::default())
+        .install(&mut world)
+        .unwrap();
+    let floor = world.spawn();
+    let at = WorldTransform::at(WorldPos(DVec3::new(0.0, -1.0, 0.0)));
+    world.insert(floor, at).unwrap();
+    let half_extents = Vec3::new(20.0, 1.0, 20.0);
+    world
+        .insert(floor, Collider::new(ShapeRef::Box { half_extents }))
+        .unwrap();
+    world.run_schedule();
+
+    let model = VehicleModel::new(examples::car().unwrap()).unwrap();
+    let surfaces = SurfaceGripTable::default();
+    let physics = world.resource::<PhysicsWorld>().unwrap();
+    let query = physics.query();
+    let input = VehicleInput {
+        brake: 0.5,
+        steer: 0.3,
+        ..VehicleInput::default()
+    };
+    let mut wheels = Wheels::default();
+    let mut run = |ticks: usize| {
+        let mut impulses = 0;
+        for tick in 0..ticks {
+            let chassis = ChassisKinematics {
+                position: WorldPos(DVec3::new(0.0, 0.8, 0.0)),
+                rotation: Quat::IDENTITY,
+                linear: Vec3::new(1.0, -0.1, -(tick as f32) * 0.1),
+                angular: Vec3::new(0.0, 0.2, 0.0),
+                body: None,
+            };
+            let ctx = WheelStepContext {
+                query: &query,
+                filter: QueryFilter::default(),
+                materials: &physics.desc().materials,
+                surfaces: &surfaces,
+                tyres: TyreModelKind::ALL[tick % 2],
+                wetness: 0.5,
+                dt: 1.0 / 60.0,
+            };
+            let fidelity = [Fidelity::Full, Fidelity::Reduced][tick / 2 % 2];
+            let forces = step_wheels(&ctx, &model, fidelity, &input, &chassis, &mut wheels);
+            impulses += forces.impulses().len();
+        }
+        impulses
+    };
+    run(8);
+    let before = GLOBAL.report().allocations;
+    let impulses = run(200);
+    let after = GLOBAL.report().allocations;
+    assert_eq!(impulses, 800, "every wheel stood on the ground");
+    println!(
+        "wheels_alloc: {} allocations in 200 warm steps",
+        after - before
+    );
+    assert_eq!(after - before, 0);
+}

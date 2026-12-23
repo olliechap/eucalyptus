@@ -18,7 +18,7 @@ use crate::desc::{MagicFormulaParams, TyreParams};
 use crate::tyre::{TyreContext, TyreForces, TyreModel};
 
 /// The brush model slides along the whole patch from this normalised slip on.
-const FULL_SLIDE: f32 = 3.0;
+pub(crate) const FULL_SLIDE: f32 = 3.0;
 
 /// Slip past this is sliding whatever the tyre; keeping it finite keeps a wheel spinning at a
 /// standstill, or one moving sideways, a number.
@@ -43,6 +43,30 @@ fn load_factor(params: &TyreParams, load_n: f32) -> f32 {
     let ratio = (load_n / params.nominal_load_n).clamp(0.25, 16.0);
     let doublings = det::ln(ratio) * std::f32::consts::LOG2_E;
     (1.0 - params.load_sensitivity * doublings).max(0.1)
+}
+
+/// The most force a patch can hold, `μ N`; 0 for one that can hold none.
+pub(crate) fn friction_limit(params: &TyreParams, load_n: f32, grip: f32) -> f32 {
+    if load_n > 0.0 && grip > 0.0 {
+        let limit = params.peak_mu * grip * load_factor(params, load_n) * load_n;
+        if limit.is_finite() {
+            return limit;
+        }
+    }
+    0.0
+}
+
+/// The size `ρ` of a slip `[slip ratio, tan of the slip angle]` against that limit.
+pub(crate) fn normalised_slip(
+    params: &TyreParams,
+    limit_n: f32,
+    load_n: f32,
+    slip: [f32; 2],
+) -> f32 {
+    let scale = load_n / (params.nominal_load_n * limit_n);
+    let ex = params.longitudinal_stiffness * slip[0] * scale;
+    let ey = params.cornering_stiffness * slip[1] * scale;
+    (ex * ex + ey * ey).sqrt()
 }
 
 /// `None` when the patch can hold no force: in the air, on a surface with no grip, or asked

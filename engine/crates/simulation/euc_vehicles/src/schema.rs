@@ -8,7 +8,7 @@ use crate::{
     AeroDesc, AssistDesc, AssistMask, AxleDesc, BuoyancyPoint, ChassisDesc, ControlAxis,
     CurvePoint, DamageComponentDesc, DamageDesc, DamagePart, DiffDesc, DiffKind, DiffLocation,
     EngineDesc, Fidelity, GearRequest, GearboxDesc, HullDesc, LodDesc, MagicFormulaParams,
-    RotorDesc, SeatDesc, SeatRole, SuspensionDesc, TyreModelKind, TyreParams, Vehicle,
+    RotorDesc, SeatDesc, SeatRole, SurfaceGrip, SuspensionDesc, TyreModelKind, TyreParams, Vehicle,
     VehicleClass, VehicleDesc, VehicleInput, WheelDesc, WingSurfaceDesc,
 };
 
@@ -17,7 +17,7 @@ use crate::{
 pub const SCHEMA_FORMAT: u32 = 1;
 
 /// How many reflected types this crate declares: what [`register_types`] adds.
-pub const SCHEMA_TYPES: usize = 33;
+pub const SCHEMA_TYPES: usize = 34;
 
 /// Registers every reflected type of this crate, so tools can find them by path.
 pub fn register_types(registry: &mut TypeRegistry) {
@@ -53,6 +53,7 @@ pub fn register_types(registry: &mut TypeRegistry) {
     registry.register::<GearRequest>();
     registry.register::<AssistMask>();
     registry.register::<Fidelity>();
+    registry.register::<SurfaceGrip>();
     registry.register::<TyreModelKind>();
 }
 

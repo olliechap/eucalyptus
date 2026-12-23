@@ -138,8 +138,8 @@ fn schema_has_no_dangling_types() {
     register_types(&mut registry);
     assert_eq!(registry.len(), SCHEMA_TYPES);
     let known = [
-        "f32", "bool", "u8", "i32", "String", "AssetId", "Vec", "Option", "[", "]", "<", ">", ";",
-        " ", "3",
+        "f32", "bool", "u8", "u32", "i32", "String", "AssetId", "Vec", "Option", "[", "]", "<",
+        ">", ";", " ", "3",
     ];
     for info in registry.iter() {
         assert!(

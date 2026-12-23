@@ -83,6 +83,7 @@
             ]),
             default: "brush",
             scope: Game,
+            live: true,
             phase: 4,
             spec: "Tyre model",
         ),

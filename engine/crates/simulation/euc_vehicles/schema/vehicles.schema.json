@@ -712,6 +712,34 @@
         }
       ]
     },
+    "euc_vehicles::SurfaceGrip": {
+      "fields": [
+        {
+          "doc": "The project's surface id, physics' [`SurfaceType`].",
+          "name": "surface",
+          "type": "u32"
+        },
+        {
+          "doc": "Multiplies a tyre's peak friction when the surface is dry.",
+          "name": "grip",
+          "type": "f32"
+        },
+        {
+          "doc": "Multiplies `grip` again when the surface is soaked; in between by how wet it is.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "wet_grip_scale",
+          "type": "f32"
+        },
+        {
+          "doc": "Multiplies a tyre's rolling resistance: loose ground holds a wheel back.",
+          "name": "rolling_resistance",
+          "type": "f32"
+        }
+      ],
+      "kind": "struct",
+      "name": "SurfaceGrip"
+    },
     "euc_vehicles::SuspensionDesc": {
       "fields": [
         {
