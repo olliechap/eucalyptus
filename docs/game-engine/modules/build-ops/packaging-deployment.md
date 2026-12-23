@@ -199,7 +199,8 @@ checklist row is `Pass`, `Fail`, `ManualPending`, `SignedOff` or `Waived`, and t
   carries over. A waiver needs its reason and a row that allows one. Once `agents/people.ron`
   gives a role to people, only they sign its rows. The engine repository holds no such file.
 - **Build key.** A PC package's or server image's `build_id`; for a web release, the first 32 hex
-  digits of `index.html`'s blake3, since the page names the module and the packages by hash.
+  digits of a blake3 over the path and blake3 of every file in it, in path order, so a changed
+  snippet or notice is another build. `.br` and `.gz` copies are held to their originals instead.
 - **Outside checklists.** `--checklist` adds rows and never replaces one. A report that used a
   file from outside the project is confidential and is written outside it.
 

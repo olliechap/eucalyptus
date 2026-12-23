@@ -424,8 +424,8 @@ impl SignOff {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CertBuild {
     pub platform: CertPlatform,
-    /// Names the build in sign-offs: the package's build id, or for a web release the first 32
-    /// hex digits of its page's blake3.
+    /// Names the build in sign-offs: the package's build id, or for a web release 32 hex
+    /// digits of a blake3 over every file it ships.
     pub key: String,
     /// The engine commit whose gates count, as the caller states it.
     pub engine_commit: String,
@@ -569,10 +569,10 @@ fn server_key(package: &Path) -> Result<String, PackageError> {
     Ok(image.build_id.to_hex())
 }
 
-/// Checks a release folder [`crate::web::pack_web`] wrote. The key is the page's hash, which
-/// names the module and the packages by hash, and the module names the wasm so; each is checked
-/// here, and so is that each `.br` and `.gz` copy, which a host serves in a file's place, holds
-/// that file. The notices and wasm-bindgen's snippets are not named by hash.
+/// Checks a release folder [`crate::web::pack_web`] wrote. The page names the module
+/// and the packages by hash, and the module names the wasm so; each is checked here, and so is that
+/// each `.br` and `.gz` copy, which a host serves in a file's place, holds that file. The key is a
+/// hash of every other file's path and content, the notices and wasm-bindgen's snippets included.
 fn web_key(package: &Path) -> Result<String, PackageError> {
     let path = package.join(PAGE_FILE);
     let page_bytes = std::fs::read(&path).map_err(|err| PackageError::io(&path, err))?;
@@ -661,7 +661,22 @@ fn web_key(package: &Path) -> Result<String, PackageError> {
     for copy in &files {
         check_copy(package, copy)?;
     }
-    Ok(blake3::hash(&page_bytes).to_hex()[..32].to_string())
+    let originals: BTreeSet<&String> = files.iter().filter(|f| !is_copy(f)).collect();
+    let mut key = blake3::Hasher::new();
+    for file in originals {
+        let path = package.join(file);
+        let bytes = std::fs::read(&path).map_err(|err| PackageError::io(&path, err))?;
+        // The length keeps a path and what follows it apart.
+        key.update(&(file.len() as u64).to_le_bytes());
+        key.update(file.as_bytes());
+        key.update(blake3::hash(&bytes).as_bytes());
+    }
+    Ok(key.finalize().to_hex()[..32].to_string())
+}
+
+/// True for the compressed copy of another file.
+fn is_copy(file: &str) -> bool {
+    matches!(file.rsplit_once('.'), Some((_, "br" | "gz")))
 }
 
 /// A `.br` or `.gz` file must unpack to the file it is named after; any other file passes.
@@ -1241,12 +1256,19 @@ fn sign_off_problems(
     // Names compare as the studio compares them: case does not matter.
     let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
     let is = |name: &String| same(name, by);
-    let holders = people.get(&item.owner).filter(|names| !names.is_empty());
-    let allowed = match holders {
-        Some(names) => names.iter().any(is),
+    // Roles compare the same way, and two spellings of one role share their people.
+    let holders: Vec<&String> = people
+        .iter()
+        .filter(|(role, _)| same(role, &item.owner))
+        .flat_map(|(_, names)| names)
+        .collect();
+    let allowed = if !holders.is_empty() {
+        holders.into_iter().any(is)
+    } else if people.values().flatten().any(|n| same(n, &item.owner)) {
         // An owner who is one of the people, not a role.
-        None if people.values().flatten().any(|n| same(n, &item.owner)) => is(&item.owner),
-        None => true,
+        is(&item.owner)
+    } else {
+        true
     };
     if !allowed {
         problems.push(format!(

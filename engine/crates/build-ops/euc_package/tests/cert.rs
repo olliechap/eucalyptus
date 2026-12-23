@@ -551,6 +551,11 @@ fn only_the_role_s_people_sign_once_it_has_any() {
     let held: &[(&str, &[&str])] = &[("qa-lead", &["Grace"]), ("security", &["Ada"])];
     refused(judge(held, "Ada"), &["T-03", "Ada", "qa-lead"]);
     judge(held, "grace").unwrap();
+    // The role in any case too, and two spellings of it share their people.
+    let spelled: &[(&str, &[&str])] = &[("QA-Lead", &["Grace"]), (" qa-lead ", &["Joan"])];
+    refused(judge(spelled, "Ada"), &["T-03", "Ada", "qa-lead"]);
+    judge(spelled, "Grace").unwrap();
+    judge(spelled, "Joan").unwrap();
     // An owner who is a person, not a role, in any case too.
     refused(judge(&[("lead", &["QA-Lead"])], "Ada"), &["T-03", "Ada"]);
 }
@@ -803,6 +808,10 @@ fn pack_release(dir: &Path) -> PathBuf {
         "export default function init(p = new URL('game_bg.wasm', import.meta.url)) {}\n",
     );
     write(&site.join("game_bg.wasm"), b"\0asm\x01\0\0\0");
+    write(
+        &site.join("snippets/game-0123/inline0.js"),
+        "export function now() { return 0; }\n",
+    );
     write(&site.join("content.mpak"), mpak(1));
     let out = dir.join("release");
     pack_web(
@@ -831,6 +840,56 @@ fn mpak(seed: u8) -> Vec<u8> {
         })
         .unwrap();
     writer.finish().unwrap()
+}
+
+/// The page names neither the snippets nor the notices by hash, so the key has to cover them.
+#[test]
+fn a_changed_snippet_or_notice_is_another_web_build() {
+    let temp = Temp::new("web-key");
+    let release = pack_release(&temp.join("web"));
+    let open = || CertBuild::open(CertPlatform::Web, &release, &[], COMMIT).unwrap();
+    let snippet = release.join("snippets/game-0123/inline0.js");
+    assert!(snippet.is_file());
+    let first = open();
+    assert_eq!(open().key, first.key);
+    for file in [snippet, release.join("NOTICES.txt")] {
+        let bytes = std::fs::read(&file).unwrap();
+        // The compressed copies follow, as a repack would write them.
+        let put = |bytes: &[u8]| {
+            write(&file, bytes);
+            for (ext, packed) in [
+                ("br", euc_package::web::brotli(bytes)),
+                ("gz", euc_package::web::gzip(bytes)),
+            ] {
+                let copy = PathBuf::from(format!("{}.{ext}", file.display()));
+                if copy.exists() {
+                    write(&copy, packed);
+                }
+            }
+        };
+        put(&[&bytes[..], b"\n// changed\n"].concat());
+        let changed = open();
+        assert_ne!(changed.key, first.key, "{}", file.display());
+        let mut entry = sign("T-03", Decision::Done, "");
+        entry.build = first.key.clone();
+        refused(
+            CertReport::evaluate(
+                changed,
+                &[Checklist {
+                    platform: CertPlatform::Web,
+                    ..list()
+                }],
+                false,
+                &gates(),
+                &[green()],
+                &[entry],
+                &BTreeMap::new(),
+            ),
+            &["T-03", "none carries over"],
+        );
+        put(&bytes);
+        assert_eq!(open().key, first.key);
+    }
 }
 
 #[test]
@@ -920,15 +979,12 @@ fn an_unverified_or_dev_package_gives_no_report() {
         write(&blob, bytes);
     }
 
-    // The web release: the key is the page's hash.
+    // The web release.
     let web = |package: &Path| open(CertPlatform::Web, package, &[]);
     let release = pack_release(&temp.join("web"));
     let page_file = release.join("index.html");
     let page = std::fs::read_to_string(&page_file).unwrap();
-    assert_eq!(
-        web(&release).unwrap().key,
-        &blake3::hash(page.as_bytes()).to_hex()[..32]
-    );
+    assert_eq!(web(&release).unwrap().key.len(), 32);
     // The folder `xtask web` writes is not a release.
     refused(web(&temp.join("web/site")), &["content-hashed game.js"]);
     let digests = page

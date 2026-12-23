@@ -345,8 +345,11 @@ is a protected area of the qa-lead (`agents/protected-areas.ron`).
 - `CertBuild::open` checks more than the ruling's table, so that a build key names what was
   checked. For a server image: every blob against its digest, `index.json`, and the unsigned
   descriptor against the image's labels. For a web release: the hashed module and wasm against
-  their names, and every `.mpak` in the folder pinned. The notices, wasm-bindgen's snippets and the
-  `.br` and `.gz` copies are not named by hash, so a web key does not cover them.
+  their names, and every `.mpak` in the folder pinned. The web key is the first
+  32 hex digits of a blake3 over every file's path and blake3, not the page's hash as the ruling
+  has it: the page does not name wasm-bindgen's snippets or the notices by hash
+  (`reviews/p5/held-batch-questions-ruling.md` point 5). `.br` and `.gz` copies are left out of it
+  and checked against the files they hold.
 - Beside the ruling's API: `people`, `ron_files`, `SignOff::load`, `CertStatus::is_open`,
   `CertReport::{require_ready, summary, write}`, `CertEvidence` and the report's file names, which
   the command uses. `write` refuses a confidential report a folder inside the project.
