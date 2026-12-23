@@ -1255,6 +1255,16 @@ impl Grid {
     /// its pose and velocity are written.
     fn sync_ghosts(&mut self, s: &mut SeamScratch, listed: Option<&[BodyHandle]>) {
         s.wanted.clear();
+        self.seams.ghosts = 0;
+        // A region alone has no copies but those of a region just dropped.
+        if self.regions.len() < 2
+            && self
+                .regions
+                .values()
+                .all(|w| w.state.seam.ghosts.is_empty())
+        {
+            return;
+        }
         self.find_overhang(s);
         let widest = s.overhang.values().copied().fold(SEAM_MARGIN_M, f64::max);
         self.wake_regions(s, widest);

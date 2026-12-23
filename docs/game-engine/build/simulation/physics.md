@@ -1175,15 +1175,22 @@ pub struct PhysicsStats { /* … */ pub transfers: u64, pub seam_groups: u32, pu
 
 **Tests** (`tests/seams.rs`, scenes at 150 km).
 - `seam_property_ballistic`: 10,000 seeded bodies in free flight (gravity, no contact) crossing
-  region edges and corners at up to 100 m/s keep their pose within 1e-5 m of an `f64` reference
-  integration of the same tick rule, over 600 ticks (the spec's Property row; zero violations).
+  region edges and corners at up to 100 m/s have exactly the pose of a reference with the same tick
+  rule that stores its position as `f32` in the frame of the region holding it, over 600 ticks (the
+  spec's Property row; zero violations), and stay within 2 cm on 256 m regions and 15 cm on 2,048 m
+  of a position kept in `f64` (`reviews/phys06e-ruling.md`, ruling 2).
 - `seam_crossing_at_200_kmh`: a box sliding on a batch floor across a seam at 55.6 m/s: no
   tunnelling, no impulse spike above the same run with no seam (rows of contact impulse per tick
-  within 1%), and the same trajectory within 1e-4 m as a one-region run at a local origin.
+  within 1%), and the same trajectory within 1e-4 m as a one-region run at a local origin on 256 m
+  regions; on 2,048 m within the same slide as far from its origin with no seam, and 4e-4 m (ruling 4).
 - `stack_straddling_a_seam_settles`: a 10-box stack centred on a seam drifts under 1 cm in 10 s
   and sleeps, as it does away from the seam.
 - `joint_across_a_seam_keeps_both_bodies_together`.
-- `group_too_large_for_a_margin_splits_and_is_counted`.
+- `group_too_large_for_a_margin_splits_and_is_counted`, and
+  `loads_across_a_cut_sink_and_recover_without_being_thrown` (ruling 3).
+- The tests of the ruling's point 5: a body on a static hook crossing both ways; a joint to a static
+  of the next region; filters in views from before a crossing; crates on a long kinematic platform
+  over a seam; a group that fits only another member's home; a restore under a sleeping pile.
 - `seam_worlds_are_deterministic`: 2,000 bodies over a 4 × 4 region block, 1,000 ticks,
   identical hashes on 0, 1, 2 and 4 workers; snapshot at tick 300, restore, re-simulate:
   bit-identical (the Rollback row).
@@ -1211,23 +1218,61 @@ and the determinism test with 200 bodies for 150 ticks (snapshot at 45); the lis
 ignored release tests `seam_property_ballistic_at_full_size` and
 `seam_worlds_are_deterministic_at_full_size`, which pass. `euc_verify_scenes` lists no physics
 scene, so no `region seam crossing` scene was added.
+
+**Built (the review's fixes, `reviews/phys06e-ruling.md`).** Findings 1 to 6, each with a test that
+fails on the code before it (run on that code; the third column is what it said):
+
+| Finding | Fix | Test, and how it failed |
+|---|---|---|
+| 1, 2 | A static never moves for a joint. The joint lives in the other body's region and holds on to the static's copy there; `put_joints` hangs it again when the copy is remade or the static teleports, and `destroy_body` of the static takes it along | `a_body_on_a_static_hook_crosses_both_ways` (panic, "joined bodies move together"); `a_joint_never_moves_a_static` (the static had changed region) |
+| 3 | `HandleMaps` keeps a region's former handles by engine body, and a past view's part picks the one that is in the view | `filters_name_a_crossed_body_in_a_rewound_view` (the excluded body was hit) |
+| 4 | Kinematic bodies link nothing by touch and their copies are solid, in every region whose bodies they can touch; one that moves wakes such a region; `step_subset` holds what the copy can reach | `crates_ride_a_long_platform_over_a_seam` (a crate sank into the platform). `a_pusher_wakes_a_sleeping_crate_of_the_next_region` guards the new rule: the old code passed it by linking |
+| 5 | Every member's home is tried, in handle order | `a_group_goes_to_whichever_members_region_fits` (split) |
+| 6 | A restore queues a static only when it moves it | `a_restore_leaves_a_pile_asleep_on_a_static_of_the_next_region` (the pile woke) |
+
+`hooks_and_platforms_are_deterministic` runs hooks and a sliding platform on 0 and 2 workers and
+through a full restore. Findings 7 to 9 and rulings 1 to 4 are in the module spec ("The group rule"
+and its limits, the Property row) and in the tests above.
+
+**The step bench** (`tests/bench_seam_step.rs`; `cargo test --release -p euc_physics --test
+bench_seam_step -- --ignored --nocapture`; medians a step of interleaved samples, no workers, on a
+shared 4-vCPU 2.1 GHz Xeon). Findings 10 to 12 showed and were fixed: links are looked for by cell on
+x and z and from awake bodies, a sleeping body no awake one can meet seeds no search, joints and
+touching pairs are found by body, and a contact known to be over the impact threshold is not looked
+up again.
+
+| Scene | No grid | Grid before | Grid now |
+|---|---|---|---|
+| `field_4k`: 4,000 awake bodies, few near the edge | 8.40 ms | 8.98 ms (+14%) | 8.87 ms (+9%) |
+| `crossings`: that, 1,000 joints, 64 balls flying to and fro over the edge (about 7 crossings a step) | 10.54 ms | 13.93 ms (+33%) | 13.64 ms (+26%) |
+| `sleeping_pile`: 2,000 bodies asleep in a wall on the edge, one awake | 0.027 ms | 8.04 ms | 0.19 ms |
+| `line_2k`: 2,000 awake bodies along an x edge | 6.75 ms | 16.29 ms (+145%) | 9.45 ms (+39%) |
+
+The percentages are medians of each round's ratio, "before" against that run's own no-grid times.
+What is left in `line_2k` and `crossings` is mostly the regions' own step with 2,000 and 1,517 copies
+in it. All transfers of a step in `crossings` take about 0.12 ms, the copy of the handle maps
+included (the one part of finding 12 that stays: PHYS-54). `bench_region_queries` is no slower,
+within its noise, against the code before: in 4 interleaved runs the city's queries and moves moved
+by -1.0% to +2.6%, where the no-grid rows, whose code did not change, moved by up to 2.0%; in 10
+interleaved runs recording moved by +1.8% inside a region and +2.3% on a corner, and views and
+rewound rays by -4.9% to +0.8%.
 Provisional on: PHYS-06d
 
 **Where it differs from the steps.**
 - Step 1: a pair across an edge joins a group when its swept boxes meet for the coming tick, not
   from the previous step's pairs, so no contact goes a tick unsolved. The group is simulated in the
-  region that holds all its centres when there is one, and the lowest handle's only otherwise; a
+  region that holds all its centres when there is one, and otherwise by the ruling's order; a
   wholly sleeping group is not moved.
 - Step 2: a split group's contacts across the cut stay unsolved for as long as it is split, not for
   one tick. Joined bodies are never cut apart, so a jointed cluster longer than the margin stays
   whole and counts in `beyond_margin`.
 - Step 3: the backend's warm-start impulses and its sleep timer are private to it and are not
   carried; a body may sleep up to `sleep_time_s` later after a crossing.
-- Step 4: loose static bodies are also copied, solid, into the neighbours they reach. Without that
-  a body in a group past the edge has no floor.
+- Step 4: a kinematic body's copies are solid (ruling 1b). Loose static bodies are also copied,
+  solid, into the neighbours they reach. Without that a body in a group past the edge has no floor.
 
 **Measured against the test list.**
-- `seam_property_ballistic`: 0.0 m against a reference with the same tick rule that stores its
+- `seam_property_ballistic`: exactly 0.0 m against a reference with the same tick rule that stores its
   position as the world does, `f32` in the frame of the region that holds it (10,000 bodies, 600
   ticks; 22,948 crossings on 256 m regions, 2,465 on 2,048 m). Against a position kept in `f64` the
   end differs by 1.3 cm and 10.3 cm. One tick alone differs by up to 2.2e-4 m with no crossing, and
@@ -1235,17 +1280,22 @@ Provisional on: PHYS-06d
 - `seam_crossing_at_200_kmh`: impulse per tick within 0.55% (bound 1%). The path is within 9.73e-5 m
   over the first 100 ticks on 256 m regions, 31 m past the seam, where the test holds the listed
   1e-4 m; over all 150 ticks it is 1.41e-4 m (held to 2e-4 m). On 2,048 m regions it is 2.67e-4 m,
-  and the test holds it to the same slide as far from the origin with no seam (3.89e-4 m).
+  and the test holds it to the same slide as far from the origin with no seam (3.89e-4 m) and to
+  4e-4 m.
+- `loads_across_a_cut_sink_and_recover_without_being_thrown`: a crate on a slab of its own region
+  sinks 1.7 mm. One on a slab the other region holds sinks 0.20 m in 12 ticks and is back on top, to
+  0.5 mm, once the row fits one region, never faster than 0.22 m/s. In 120 ticks it goes down the
+  slab's whole 1 m to the floor and does **not** come back up: the slab ends up resting on it, with
+  nothing faster than 1.25 m/s and everything at rest. PHYS-53 owns it.
 - `stack_straddling_a_seam_settles`: 5.5 mm sideways, 5.7 mm away from the seam. The stack also
   settles about 2.4 cm downwards in its first second, on and off the seam alike; the 1 cm bound is
   held on the sideways drift and on all movement after that second.
 
-**Still open:**
-- Person check: the group rule under "World, regions and coordinates" in the module spec, marked
-  proposed there.
-- Person check: the module spec's seam row says "within 1e-5 m of an `f64` reference integration";
-  what holds is the reading above.
-- Person check: whether contacts across the cut of a split group may stay unsolved while it is split.
+**Still open** (the group rule, the Property row and unsolved contacts across a cut are ruled:
+`reviews/phys06e-ruling.md`, 1 to 3):
+- `done` by delegated review waits for the rest of the ruling's point 5: PHYS-06d `done`, the full
+  `xtask ci` on the final commit, and a fresh reviewer on the fixes for findings 1 to 4.
+- Contacts across a cut, and joined clusters longer than the margin: PHYS-53.
 - A moving ghost can wake a sleeping body beside it when their layers do not collide.
 
 ### In-house narrowphase, split (was PHYS-09)
@@ -1468,7 +1518,7 @@ and freeze and unfreeze by count. It works when the static is one part of a cell
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-13a, PHYS-10 | todo |
+| P5 | M | PHYS-13a, PHYS-10, PHYS-53 | todo |
 
 **Scope.** `bench_debris_20k` and debris LOD on the in-house solver. A step-time trigger for the
 LOD is client-only and cosmetic; authoritative freezing uses counts.
@@ -3311,6 +3361,39 @@ kept buffers. `tests/region_alloc.rs` counts a mover on a seam at 0 allocations 
 `bench_region_moves` logs the new cost. Done before the P4 gate; nothing waits on it.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover; invariant 1); PHYS-06d.
+
+### PHYS-53 Contacts across a split group, and joined clusters longer than the margin
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | PHYS-10 | todo |
+
+**Scope.** Filed by `reviews/phys06e-ruling.md`, 3. A group of touching bodies that fits no region's
+core plus the 64 m margin is cut at the edge, and contacts between two dynamic bodies across the cut
+are detected but not solved: a crate on a slab the other region holds sinks 0.20 m in 12 ticks and
+through the slab in 120. A joined cluster longer than the margin is never cut, so its far bodies lose
+the ground, which is copied only as far as core plus margin. PHYS-10's split leaves room to solve one
+island across two regions; use it for both. Then `loads_across_a_cut_sink_and_recover_without_being_thrown`
+becomes a test that loads across a cut stand as they do without regions, a joined chain longer than
+the margin rests on the ground along its whole length, and results stay bit-identical on any worker
+count. Until it is done no vehicle or destruction gate relies on a split group. PHYS-13b waits for it.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) ("The group rule" and its limits); PHYS-06e.
+
+### PHYS-54 A crossing copies only the handle maps it changes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PHYS-06e | todo |
+
+**Scope.** What is left of finding 12 of `reviews/phys06e-ruling.md`. The engine's handle maps
+(`HandleMaps`) are shared with the published queries, so the first body to cross in a tick copies
+both route tables and the tables of the two regions, whose size grows with the world's bodies. With
+6,064 bodies all of a step's transfers, the copy included, take about 0.12 ms. Keep the routes in
+shared pages, so a crossing copies the pages it changes. `bench_seam_crossings` logs the cost, with a
+row at 20,000 bodies, and `bench_region_queries` must not get slower.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (world, regions and coordinates); PHYS-06e.
 
 ## Module rules for implementers
 
