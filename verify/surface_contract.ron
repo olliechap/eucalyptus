@@ -253,6 +253,12 @@
             reason: "refused (not_found): weather in session `s1` not found. Call env_setup on the session first.",
         ),
         (
+            tool: "gameplay_simulate_loot",
+            example: "Roll a table 1,000 times from seed 7",
+            code: "not_found",
+            reason: "refused (not_found): loot table `chest_common` not found. Call gameplay_validate_assets to list the .loot.ron files under content/.",
+        ),
+        (
             tool: "games_create",
             example: "A new game",
             code: "not_found",
