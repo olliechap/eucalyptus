@@ -1,8 +1,8 @@
 # What to use for X
 
 A short map from what a game needs to what the engine already has, for game makers (and the
-agents working for them). It covers 2D games first, since that is where most questions have come
-from. Each row names the crate and the type or function; the crate docs and module specs say more.
+agents working for them). The 2D rows come first, and the 3D ones are under
+[3D games](#3d-games). Each row names the crate and the type or function; the crate docs and module specs say more.
 The [game developer guide](guide/README.md) walks through each task with an example.
 If what you need is not here, check the crate table in [`engine/README.md`](../engine/README.md)
 before writing it yourself, and record a real gap in your game's `docs/engine-improvements.md`.
@@ -25,6 +25,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Need | Use |
 |---|---|
 | A collision grid with chunks, props as oriented boxes, circle moves, raycasts, sight | `euc_tilemap::CollisionWorld` (`move_circle`, `raycast`, `line_of_sight`, `insert_chunk`, `add_blocker`) |
+| Many enemies on a 3D navmesh, chasing, climbing | `euc_nav::Crowd` (guide: [Crowds and hordes](guide/crowds.md)) |
+| Enemies that fly, hover over a target and swoop | `euc_nav::FlightCrowd` over `euc_nav_build::bake_flight` (guide: [Flying enemies](guide/flying.md)) |
 | A body that walks, brakes, slows on slow ground and faces eight ways | `euc_gameplay_topdown::Walker`; `step_scaled` for a sprint or a slow |
 | A stamina meter (sprint, dodge) with a regen delay and an exhausted state | `euc_gameplay_topdown::Stamina` |
 | A car that drifts | `euc_gameplay_topdown::ArcadeCar` |
@@ -35,7 +37,12 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | "Who is in this arc in front of me" (melee, cones) | `euc_tilemap::Sector`, `overlap_arc`, `CollisionWorld::overlap_arc_visible`; `overlap_circle` for a radius |
 | "The first body this ray passes within r of, before a wall" (bullets, pellets) | `CollisionWorld::raycast_bodies` over a `Body` slice |
 | NPC sight cone, hearing and reaction delay | `euc_gameplay_topdown::Perception`, `SoundEvent`, `heard_by` |
+| 3D ground that is slippery, slow or bouncy | `euc_gameplay::SurfaceMovement`, by physics `SurfaceType` (GAME-67) |
+| Rivers, wind, bounce pads, low gravity, knockback on a 3D pawn | `euc_gameplay::MovementVolume` on a sensor, `MovementPush` on the pawn (GAME-68) |
+| A 3D character's arms, spine and head aimed at a target | `euc_animation::AimLayers` (ANIM-35) |
 | A camera that follows with a dead zone | `euc_gameplay_topdown::FollowCamera2d` (any units, so projected pixels work too) |
+| A 3D camera behind the shoulder or in the eyes, with shake, kick, landing dip, smoothed steps and a wider view at speed | `euc_gameplay::camera::CameraRig` with `CameraParams::feel`; `ShakeTriggers::on` and `kick_on` (guide: [Camera](guide/camera.md)) |
+| Slow motion, a freeze on a big hit, a pause that eases | `Client::time_flow` (`euc_kernel::TimeFlow`) and `Client::game_dt` (guide: [Slow motion and hit stop](guide/time.md)) |
 | Several places (outdoor areas, rooms) kept apart, with a fade between them | `euc_gameplay_topdown::Places<P>` (`go`, `take_exit`, `tick` gives the `PlaceChange` at the midpoint, `fade()` for a canvas grade or dither dissolve) and `ExitZone`; one `CollisionWorld` and `ChunkCache` per place, not one world cleared on each move |
 | Putting the player in a place with no transition (a loaded save, waking up, a test), a teleport within one place, a fade-in alone, or calling a move off | `Places::set_active`, `Places::hop` or `go_to(id, secs, Arrival)` (a `PlaceChange` with `from == to`), `Places::fade_in`, `Places::cancel` (GAME-59), not `go(id, 0.0)` then `tick(0.0)` or a jump of your own |
 | The heading the player arrives with through an exit, and which exit it was | `ExitZone::with_facing` and `with_tag`, read off the `PlaceChange`'s `facing` and `tag` (GAME-59), not a lookup of your own |
@@ -47,7 +54,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Which regions to generate or load round the player, and which to drop | `euc_tilemap::StreamedGrid` and `StreamChanges` |
 | Collision for regions as they arrive | `CollisionWorld::insert_chunk` and `remove_chunk` (a missing chunk reads as the `outside` value) |
 | Laying out regions as the player walks and dropping them, collision and props together | `euc_tilemap::StreamedRegions::update` with a `load` callback (`RegionLoad::set_cells`, `add_blocker`, `contains` to skip props drawn past the edge) and an `unload` callback |
-| A 2D map larger than memory, streamed around the camera | Cook it with `euc_tilemap_cook::MapCooker::cook_chunked` (`.tilechunks`); `euc_tilemap::StreamedTileMap` with `IoChunkReads` over `content.io()`: `update` each frame, `visible_sets` to draw, `value_cells` in `StreamedRegions`' `load`, and hold the fixed tick until `ready` (guide: `docs/guide/big-maps.md`) |
+| A 2D map larger than memory, streamed around the camera | Cook it with `euc_tilemap_cook::MapCooker::cook_chunked` (`.tilechunks`); `euc_tilemap::StreamedTileMap` with `IoChunkReads` over `content.io()`: `update` each frame, `visible_sets` to draw, `value_cells` in `StreamedRegions`' `load`, and hold the fixed tick until `ready`; `charge_to` shows its memory in the IO overlay; `set_tile` and `set_value` edit it, `save_edits` and `restore_edits` carry the edits through a save (guide: `docs/guide/big-maps.md`) |
 | A follow camera that never shows past an iso map's edge | `FollowCamera2d`, then `IsoCamera::clamp_to_ground(lo, hi, height)` (the map's projected diamond, not a screen box) |
 | A follow camera that may pass an iso map's edge, or follows on a map smaller than the view | `IsoCamera::clamp_to_ground_with(lo, hi, height, ClampMode::Corners { overscan_m })` or `ClampMode::Centre` |
 | A palette that changes (seasons, night) over baked chunks | Pass the new `Palette` to `ChunkCache::shade_baked`: it shades every chunk again by itself |
@@ -61,6 +68,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 
 | Need | Use |
 |---|---|
+| Fading what is close to a 3D camera, or between it and the player | `euc_renderer::ViewFade` on the `Camera` or `View`, with `FLAG_NEAR_FADE` and `FLAG_SIGHT_FADE` on what may fade (guide: [Camera](guide/camera.md#3d-fade-what-gets-in-the-way)) |
+| A 3D cylinder, cone, tube, ball or rounded box made in code, and many still ones drawn at once | `euc_renderer::MeshData::cylinder`, `cone`, `tube`, `rounded_box`; `MeshJoiner` (guide: [Shapes from code](guide/shapes.md)) |
 | A low-resolution pixel canvas scaled to the window | `euc_client::ClientDesc::two_d()` and the renderer's `Canvas2d` |
 | A texture rewritten every frame (a CPU-drawn picture) | the canvas's streaming textures (REND-27) |
 | The mouse in canvas pixels | `Client::cursor_canvas` |
@@ -68,6 +77,11 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Text that stays readable over busy ground | `TextStyle::outlined`, `shadowed`, `boxed` with `BitmapFont::styled_quads` |
 | A monospace UI font (panels, stats, logs) | `euc_ui`'s `mono-font` feature (or `euc_client`'s), `euc_ui::add_mono_font(ui.text_system())`, then `font-family: monospace` or the theme's `.mono` class (UI-22; JetBrains Mono, OFL-1.1) |
 | A panel in the engine's UI drawn each frame over the game | Your own `UiTree` and signals, then `Client::update_ui(&mut ui, &mut cx, dt)` before `render`/`render_2d`; `euc_client::PanelSample` is a small example (KERN-46) |
+| Damage, healing or score numbers that pop out of the world and add up | `euc_ui::NumberPops` with a `FloatingNumbers` widget (UI-41; `docs/guide/ui.md`) |
+| A banner that enters, holds and leaves, a pulse, a timed UI sequence | `@keyframes` and `animation` in a style sheet, then `UiAction::AnimationEnded` for the next step (UI-42) |
+| An inventory, score board, shop or feed: rows that follow a list | a `.mui` template's `each` with a `key`, or `euc_ui::KeyedRows` in code (UI-44; `docs/guide/ui.md`) |
+| A card or slot used many times, with a different item each time | a `.mui` template's `parts`, with props and slots (UI-44) |
+| A number that counts to its new value; a prize wheel, crate or slot strip | `euc_ui::Counter`; `euc_ui::Reel` with `stop` set to the item the game picked (UI-43) |
 | Text at window resolution over a scaled canvas, menus | `euc_ui`, which draws after the canvas |
 | Isometric or dimetric projection, picking a ground point at a height | `euc_iso::IsoProjection`, `IsoCamera`, `screen_to_plane` |
 | Depth-tested boxes, roofs, spheres, capsules, cylinders and sprites on the CPU | `euc_iso::IsoFrame` with `Draw` and `Prim`; `draw_parallel` over the job pool |
@@ -120,6 +134,33 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Surfaces lit by a painted sky's own colours, warm toward a sunset | Nothing: `AnalyticSky::directional_ambient` is on by default (ENV-31) |
 | Hundreds of animated 3D characters on screen | `euc_char_render::Characters::set_mesh_lods` (a lighter mesh by distance, capped near the camera); [Hordes](guide/hordes.md) |
 
+## 3D games
+
+Start from [Start a 3D game](guide/start-3d.md) and its example,
+`engine/crates/core/euc_client/examples/third_person.rs`.
+
+| Need | Use |
+|---|---|
+| A character that walks, sprints, crouches, slides, jumps, vaults and climbs | `euc_gameplay::spawn_player` and `MovementParams`, steered by a `ControllerInput` each tick (guide: [3D characters](guide/characters-3d.md)) |
+| Bound keys and sticks turned into what the character does | `euc_gameplay::intent_from_actions` with `IntentBindings` |
+| Mouse look that reaches the screen in one frame | `euc_input::LookLatch` in `client.input.runtime.look`; `add_turn` for stick look |
+| A third-person or first-person camera that stays out of walls | `CameraRig` on the controller, `AimRig` on the pawn, drawn from `CameraView` (guide: [3D camera](guide/camera-3d.md)) |
+| Camera shake, cuts, blends between cameras | `CameraRig::start_shake`, `CameraRig::cut`, `ViewCandidate` and `ViewArbiter` |
+| Smooth drawing between fixed ticks | `euc_physics::TickRecorder`, `euc_gameplay::PresentationRecorder` and `FramePresenter`, `publish_tick_alpha` (guide: [the frame](guide/start-3d.md#the-frame)) |
+| A first level out of boxes, ladders and checkpoints | `euc_gameplay::harness::GreyboxBuilder` (colliders; draw them yourself) |
+| A model file's scenery, with its materials | `Client::spawn_scene` (skinned meshes are left out, and named in `skipped`) |
+| An animated character from a model file | `Skeleton::from_scene`, `AnimClip::from_ir`, `Characters::add_mesh`, then `SkinnedCharacter`, `AnimGraphInstance` and `ModelFacing` on the pawn, with `install_character_poses`; plain material colours only, no textures yet (CHAR-39) |
+| Idle, walk and run blended by speed, jumps, one-shot moves | An `AnimGraph` (`.magraph`); gameplay sets `speed`, `falling` and the rest; `play_montage` |
+| Feet on slopes, heads that turn, things held in a hand | `FootIk`, `LookAt`, `SocketFollower` |
+| The sun and lamps | `client.features.world()?.lighting.set_light` with a `LightDesc`, in lux and lumens (guide: [3D lighting](guide/lighting-3d.md)) |
+| Sky, fog, clouds, exposure, bloom, grading | `WorldFeatures::environment` and `post` |
+| Paths round a 3D level | `euc_nav_build::bake_level` from a `PhysicsSource`, then `NavMesh::find_path` and `PathCorridor` (guide: [3D navigation](guide/navigation-3d.md)) |
+| Many agents that keep out of each other's way | `euc_nav::Crowd` with `PathRequests`; the game steers each pawn by its agent |
+| Moving things that block paths | `euc_nav_build::TileCache` obstacles |
+| Enemies that see, hear, decide and take cover | `euc_behavior` brains, run on pawns by `euc_gameplay::BotsPlugin` |
+| Sending a player back to a checkpoint | `Checkpoint` on a sensor collider, `RespawnRequest` on the pawn |
+| Health, damage, effects, pickups and doors | `euc_gameplay::CombatPlugin` with `AttributeSet`, `DamageTaker`, `Interactor`, `Interactable`; guns in `euc_gameplay_weapons` |
+
 ## Sound
 
 | Need | Use |
@@ -128,6 +169,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Sound effects made on the chip at start, no files | `ChipSynth::render_frames` (a closure writes the registers each frame) and `euc_audio_chip::load_effect` |
 | Play media louder or quieter, panned left or right, at another pitch | `AudioEngine::play_media_with` with `PlayOptions` |
 | Sounds placed in the world, quieter with distance, with variation | load the media under a name (`load_media` or `load_effect`), name it in a `SoundEvent` of a `SoundBank`, `post` it on an emitter; `ListenerPose::overhead` for a top-down or iso listener |
+| Music that follows the game: states, layers by intensity, changes on the beat or bar, stingers | `Audio::load_music` with a `MusicSet`, then `engine.music_mut()`: `request`, `set_intensity`, `stinger` ([Audio](guide/audio.md#music-that-follows-the-game)) |
 | Crossfading music | `AudioEngine::stop(instance, fade_ms)` and a second `play_media` |
 | An echo that music and sounds share (a delay, feedback, a low-pass in the loop) | `AudioEngine::set_bus_echo` with an `Echo` on a bus; play everything that shares it on that bus or buses under it |
 | Softer chip music: a sine whistle with glide and vibrato, a saw through a resonant low-pass, a triangle bass, a woodblock | `ChipEvent::Voice(Some(SoftVoice::..))` on a track (song version 2), then notes, `Vibrato`, `PitchSlide` and `NoteType` as on a pulse channel; `ChipSynth::set_soft_voice` for effects made in code |

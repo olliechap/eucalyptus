@@ -1,11 +1,11 @@
-//! VER-06: the streaming gates on a generated world.
+//! VER-06: the streaming gates on a generated world, and WPART-39's `interior_hop`.
 
 use euc_verify_bots::streaming::{
-    cases, circuit, drive_300, fly_500, generate, run_case, run_case_metered, run_case_timed,
-    teleport_random, StreamCase, StreamLimits, StreamReport, StreamRoute, StreamTiming,
-    StreamWorld, DRIVE_300_MPS, STREAM_TICK_HZ,
+    cases, circuit, drive_300, fly_500, generate, interior_hop, run_case, run_case_metered,
+    run_case_timed, teleport_random, StreamCase, StreamLimits, StreamReport, StreamRoute,
+    StreamTiming, StreamWorld, DRIVE_300_MPS, STREAM_TICK_HZ,
 };
-use euc_world::{PartitionRole, PartitionSettings};
+use euc_world::{PartitionRole, PartitionSettings, PortalGraph, PortalKind, PORTAL_STARTS_OPEN};
 
 fn slice() -> u32 {
     PartitionSettings::defaults(PartitionRole::Client)
@@ -92,8 +92,85 @@ fn laps_of_a_circuit_do_not_grow() {
     assert_eq!((report.leaked_entities, report.leaked_cells), (0, 0));
 }
 
-/// The spec's lengths: ten minutes on the ground, five in the air, twenty teleports, and the
-/// four laps of the circuit. Minutes of wall time even optimised, so only the nightly
+/// `interior_hop` with only the first `doors` street doors.
+fn hop(doors: u32) -> StreamCase {
+    let mut case = interior_hop();
+    case.route = StreamRoute::InteriorHop {
+        doors,
+        speed_mps: 5.0,
+        open_within_m: 2.0,
+    };
+    case
+}
+
+#[test]
+fn interior_hop_meets_the_target() {
+    let report = run(&hop(16));
+    assert_eq!(
+        report.check(&StreamLimits::target(slice())),
+        Vec::<String>::new()
+    );
+    // Sixteen buildings: 14 street doors, two openings, and 8 inner doors.
+    assert_eq!(report.doors_passed, 22);
+    assert!(report.ticks < interior_hop().max_ticks, "the walk ended");
+    assert_eq!(
+        (report.interior_pop_in_events, report.interior_pop_in_ticks),
+        (0, 0)
+    );
+    assert_eq!(report.interior_hole_ticks, 0);
+    assert_eq!(
+        (
+            report.interiors_leaked,
+            report.leaked_entities,
+            report.leaked_cells
+        ),
+        (0, 0, 0)
+    );
+    // Rooms really came up: some were live together, each 600 entities and its instance.
+    assert!(report.peak_live_entities > 3 * 601, "{report:?}");
+}
+
+#[test]
+fn the_interior_city_is_the_street_the_case_names() {
+    let (manifest, _) = generate(&StreamWorld::interior_city()).unwrap();
+    assert_eq!(
+        (manifest.interiors().count(), manifest.portals().count()),
+        (96, 96)
+    );
+    let street: Vec<_> = manifest.portals().filter(|p| p.to.is_none()).collect();
+    assert_eq!(street.len(), 64);
+    let open = |p: &&euc_world::PortalRecord| p.flags & PORTAL_STARTS_OPEN != 0;
+    assert_eq!(street.iter().filter(open).count(), 16);
+    assert_eq!(
+        street
+            .iter()
+            .filter(|p| p.kind == PortalKind::Opening)
+            .count(),
+        8
+    );
+    // Every inner door is closed, between a front room and its back room.
+    let inner: Vec<_> = manifest.portals().filter(|p| p.to.is_some()).collect();
+    assert_eq!(inner.len(), 32);
+    assert!(inner
+        .iter()
+        .all(|p| p.kind == PortalKind::Door && p.flags == 0));
+    let graph = PortalGraph::from_manifest(&manifest);
+    for room in manifest.interiors() {
+        assert_eq!(room.host.level(), 0);
+        assert_eq!(graph.interior_at(room.bounds.center()), Some(room.id));
+        assert!(room.bounds.min.0.x >= room.host.bounds(manifest.grid()).min.0.x);
+        assert!(room.bounds.max.0.x <= room.host.bounds(manifest.grid()).max.0.x);
+        // One instance list and the one level every room shares.
+        let payloads: Vec<_> = manifest.interior_payloads(&room).collect();
+        assert_eq!(payloads.len(), 2);
+    }
+    // A world without interiors has none: today's cases are what they were.
+    let (city, _) = generate(&StreamWorld::city()).unwrap();
+    assert_eq!((city.interiors().count(), city.portals().count()), (0, 0));
+}
+
+/// The spec's lengths: ten minutes on the ground, five in the air, twenty teleports, the
+/// four laps of the circuit, and the 64 buildings of `interior_hop`. Minutes of wall time even optimised, so only the nightly
 /// `gate.streaming_full` (verify/gates/engine.ron, VER-28) runs them:
 /// `cargo test -p euc_verify_bots --release --test streaming -- --ignored
 /// the_full_length_cases_meet_the_target --exact --nocapture`.
@@ -108,9 +185,17 @@ fn the_full_length_cases_meet_the_target() {
     let _bench = euc_verify_harness::bench::exclusive();
     let mut verdicts = Vec::new();
     let mut timings = Vec::new();
-    for case in [drive_300(), fly_500(), teleport_random(), circuit()] {
+    let mut doors_passed = 0;
+    for case in [
+        drive_300(),
+        fly_500(),
+        teleport_random(),
+        circuit(),
+        interior_hop(),
+    ] {
         let (report, timing) = run_case_timed(&case).unwrap();
         eprintln!("{report:?}");
+        doors_passed = doors_passed.max(report.doors_passed);
         verdicts.push(report.judge(slice()));
         timings.push(timing);
     }
@@ -142,6 +227,8 @@ fn the_full_length_cases_meet_the_target() {
         })
         .collect();
     assert!(missed.is_empty(), "missed the target: {missed:#?}");
+    // World partition's v2 row: 50 doors.
+    assert!(doors_passed >= 50, "{doors_passed} doors");
 }
 
 #[test]
@@ -232,6 +319,34 @@ fn the_gates_fail_when_streaming_is_made_worse() {
         .check(&StreamLimits::hard(slice()))
         .iter()
         .any(|line| line.contains("a teleport waited") || line.contains("never became ready")));
+    // Rooms asked for 3 m from the door on a slow disk: the door opens on nothing.
+    let mut late = hop(4);
+    late.name = "interior_hop_late".to_string();
+    late.interior_radii_m = Some((3.0, 2.0));
+    late.world.read_latency_ticks = 40;
+    let report = run(&late);
+    assert!(report.interior_pop_in_events > 0, "{report:?}");
+    let broken = report.check(&StreamLimits::hard(slice()));
+    assert!(
+        broken.iter().any(|line| {
+            line.starts_with("interior_hop_late: ")
+                && line.contains("interior pop-ins per 10 min, limit 3")
+        }),
+        "{broken:?}"
+    );
+    assert!(
+        broken
+            .iter()
+            .any(|line| line.contains("with an interior hole, limit 0")),
+        "{broken:?}"
+    );
+    // A room that never goes is a leak.
+    let mut left = report.clone();
+    left.interiors_leaked = 1;
+    assert!(left
+        .check(&StreamLimits::hard(slice()))
+        .iter()
+        .any(|line| line.contains("1 interiors left after the source was removed")));
     // The limits themselves.
     let target = StreamLimits::target(100);
     let hard = StreamLimits::hard(100);
@@ -247,6 +362,18 @@ fn the_gates_fail_when_streaming_is_made_worse() {
         (target.max_hole_cell_ticks, hard.max_hole_cell_ticks),
         (0, 0)
     );
+    // Interiors have the same two rows (reviews/wpart15-ruling.md D6).
+    assert_eq!(
+        (
+            target.max_interior_pop_ins_per_10_min,
+            hard.max_interior_pop_ins_per_10_min
+        ),
+        (0.0, 3.0)
+    );
+    assert_eq!(
+        (target.max_interior_hole_ticks, hard.max_interior_hole_ticks),
+        (0, 0)
+    );
 }
 
 #[test]
@@ -260,13 +387,32 @@ fn a_case_runs_the_same_twice_and_round_trips_through_ron() {
     let mut other = case.clone();
     other.world.seed += 1;
     assert_ne!(run_case(&other).unwrap().timeline_hash, first.timeline_hash);
+    // And with interiors, whose changes are part of the timeline.
+    let walk = hop(2);
+    let first = run_case(&walk).unwrap();
+    assert_eq!(run_case(&walk).unwrap(), first);
+    let mut other = walk.clone();
+    other.world.seed += 1;
+    assert_ne!(run_case(&other).unwrap().timeline_hash, first.timeline_hash);
     for case in cases().values() {
         let text = ron::to_string(case).unwrap();
         assert_eq!(&ron::from_str::<StreamCase>(&text).unwrap(), case);
+        // A case without interiors is written as it was before there were any.
+        assert_eq!(
+            text.contains("interior"),
+            case.name == "interior_hop",
+            "{text}"
+        );
     }
     assert_eq!(
         cases().keys().copied().collect::<Vec<_>>(),
-        ["circuit", "drive_300", "fly_500", "teleport_random"]
+        [
+            "circuit",
+            "drive_300",
+            "fly_500",
+            "interior_hop",
+            "teleport_random"
+        ]
     );
     let StreamRoute::Path { speed_mps, .. } = drive_300().route else {
         panic!("drive_300 is a path");
@@ -297,6 +443,27 @@ fn a_case_that_cannot_be_built_says_why() {
         laps: 1,
     };
     assert!(run_case(&case).unwrap_err().contains("speed"));
+    let mut world = StreamWorld::interior_city();
+    world.half_cells = 1;
+    assert!(generate(&world).unwrap_err().contains("do not fit"));
+    assert!(run_case(&hop(0)).unwrap_err().contains("street doors"));
+    assert!(run_case(&hop(65)).unwrap_err().contains("street with 64"));
+    let mut case = hop(1);
+    case.interior_radii_m = Some((10.0, 20.0));
+    assert!(run_case(&case).unwrap_err().contains("interior radii"));
+    case = hop(1);
+    case.route = StreamRoute::InteriorHop {
+        doors: 1,
+        speed_mps: f64::NAN,
+        open_within_m: 2.0,
+    };
+    assert!(run_case(&case).unwrap_err().contains("speed"));
+    case.route = StreamRoute::InteriorHop {
+        doors: 1,
+        speed_mps: 5.0,
+        open_within_m: -1.0,
+    };
+    assert!(run_case(&case).unwrap_err().contains("opens doors"));
 }
 
 /// The instruction count of world partition's update a tick (WPART-32), under `xtask instr`:

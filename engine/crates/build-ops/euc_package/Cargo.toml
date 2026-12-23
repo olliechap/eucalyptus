@@ -24,6 +24,10 @@ required-features = ["tools"]
 name = "server_image"
 required-features = ["tools"]
 
+[[test]]
+name = "cert"
+required-features = ["tools"]
+
 # `euc-package package` refuses a game whose build turns on a test-only feature (PKG-29).
 [[test]]
 name = "ship_features"

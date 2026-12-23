@@ -73,6 +73,7 @@ mod wit;
 mod wit_check;
 
 pub use docs::BANNER;
+pub use euc_script::wit::{wit_name, CAPABILITY_ATTR, CAPABILITY_GROUPS, WIT_PACKAGE};
 pub use graph_build::{
     GraphBuild, GraphManifest, GraphSet, ShipGraphsError, StaleShipped, GRAPHS_LOCK,
     GRAPHS_MANIFEST,
@@ -82,7 +83,7 @@ pub use graphs::{
     EMIT_STEP, EMIT_STEP_VERSION, GRAPHS_BANNER,
 };
 pub use nodes::{FORMAT as NODES_FORMAT, VERSION as NODES_VERSION};
-pub use wit::{wit_name, CAPABILITY_ATTR, CAPABILITY_GROUPS, WIT_BANNER, WIT_PACKAGE};
+pub use wit::WIT_BANNER;
 pub use wit_check::{check_wit, WitError};
 
 /// Bindgen over one registry at one API version.

@@ -96,3 +96,46 @@ fn an_upright_window_shows_the_turn_prompt() {
     let prompt = sample.ui().layout_rect(sample.touch().prompt()).unwrap();
     assert_eq!((prompt.w, prompt.h), (360.0, 640.0));
 }
+
+/// UI-42: the client moves animations by the frame's time, but not when the game already did.
+#[test]
+fn update_ui_advances_animations_once() {
+    use euc_ui::{Panel, ReactiveCx, ScreenLayer, UiAction, UiRootDesc, UiTree};
+    let mut client = Client::headless_for_test(desc(320, 180)).unwrap();
+    let mut ui = UiTree::new(UiRootDesc {
+        width: 320.0,
+        height: 180.0,
+        scale: 1.0,
+    });
+    ui.add_style_sheet(
+        "@keyframes in { from { opacity: 0; } to { opacity: 1; } } .in { animation: in 1s; }",
+    )
+    .unwrap();
+    let mut cx = ReactiveCx::new();
+    let (_, hud) = ui.push_screen(ScreenLayer::Hud);
+    let panel = ui.insert(hud, Panel).unwrap();
+    ui.add_class(panel, "in");
+    let opacity = |ui: &UiTree| ui.shown_style(panel).unwrap().opacity;
+    client.update_ui(&mut ui, &mut cx, 0.25);
+    let first = opacity(&ui);
+    client.update_ui(&mut ui, &mut cx, 0.25);
+    assert!((opacity(&ui) - first - 0.25).abs() < 1e-3, "{first}");
+
+    // The game's own `advance`, even of nothing, stands for that frame.
+    let held = opacity(&ui);
+    ui.advance(0.0);
+    client.update_ui(&mut ui, &mut cx, 0.25);
+    assert_eq!(opacity(&ui), held);
+
+    let mut ends = 0;
+    for _ in 0..8 {
+        let out = client.update_ui(&mut ui, &mut cx, 0.25);
+        ends += out
+            .commands
+            .iter()
+            .filter(|c| c.action == UiAction::AnimationEnded("in".into()))
+            .count();
+    }
+    assert_eq!(ends, 1);
+    assert_eq!(opacity(&ui), 1.0);
+}

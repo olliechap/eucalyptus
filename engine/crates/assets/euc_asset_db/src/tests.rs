@@ -434,6 +434,88 @@ fn queries_filter_and_page() {
     assert_eq!(db.query(&AssetQuery::default()).total, 6);
 }
 
+/// Extracted metadata is searchable, and both search indexes follow every kind of change
+/// (ADB-11).
+#[test]
+fn search_follows_metadata_moves_and_deletes() {
+    let dir = Scratch::new("search-follows");
+    dir.file("art/HDRDawnSky.png", b"png");
+    dir.file("art/StoneWall_LOD0.glb", b"glb");
+    let mut db = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+    let by_path = db.assign_path("art/HDRDawnSky.png");
+    let sky = db
+        .ensure_source("art/HDRDawnSky.png", types::TEXTURE, importer("png"))
+        .unwrap();
+    assert_ne!(by_path, sky, "the sidecar's id takes the path id's place");
+    let wall = db
+        .ensure_source("art/StoneWall_LOD0.glb", types::SCENE, importer("gltf"))
+        .unwrap();
+    let text = |db: &AssetDb, words: &str| -> Vec<AssetId> {
+        let hits = db.search_text(words, &AssetQuery::default(), 10);
+        hits.iter().map(|hit| hit.id).collect()
+    };
+    let fuzzy = |db: &AssetDb, words: &str| -> Vec<AssetId> {
+        let hits = db.search_fuzzy(words, &AssetQuery::default(), 10);
+        hits.iter().map(|hit| hit.id).collect()
+    };
+    assert_eq!(text(&db, "hdr sky"), [sky]);
+    assert_eq!(text(&db, "stone lod0"), [wall]);
+    assert_eq!(fuzzy(&db, "hdrdwnsky"), [sky]);
+    assert_eq!(fuzzy(&db, "stonewal"), [wall]);
+
+    let metadata = |px: i64| {
+        MetadataMap::from([
+            (metrics::TEXTURE_PX.to_string(), SettingValue::Int(px)),
+            (metrics::WIDTH.to_string(), SettingValue::Float(px as f64)),
+            (metrics::HEIGHT.to_string(), SettingValue::Int(512)),
+            (metrics::SOURCE_BYTES.to_string(), SettingValue::Int(77_777)),
+            (
+                "projection".to_string(),
+                SettingValue::Text("latlong".into()),
+            ),
+            ("tiled".to_string(), SettingValue::Bool(true)),
+            ("cut".to_string(), SettingValue::Bool(false)),
+        ])
+    };
+    db.set_metadata(sky, metadata(2048));
+    for words in ["sky 2048px", "2k sky", "2048x512", "latlong", "tiled"] {
+        assert_eq!(text(&db, words), [sky], "{words}");
+    }
+    for words in ["77777", "cut", "projection"] {
+        assert!(text(&db, words).is_empty(), "{words}");
+    }
+    db.set_metadata(sky, metadata(1000));
+    assert!(text(&db, "2048px").is_empty());
+    assert_eq!(text(&db, "1000px"), [sky]);
+    db.set_metadata(
+        wall,
+        MetadataMap::from([
+            (metrics::TRIANGLES.to_string(), SettingValue::Int(1200)),
+            (metrics::CLIP_SECONDS.to_string(), SettingValue::Float(11.6)),
+            (metrics::BONES.to_string(), SettingValue::Float(f64::NAN)),
+        ]),
+    );
+    assert_eq!(text(&db, "1200 triangles 12s"), [wall]);
+    assert!(text(&db, "bones").is_empty());
+
+    let mut txn = db.write();
+    txn.move_to(wall, "art/BrickArch.glb");
+    txn.commit().unwrap();
+    assert!(text(&db, "stone").is_empty());
+    assert!(fuzzy(&db, "stonewall").is_empty());
+    assert_eq!(fuzzy(&db, "brikarch"), [wall]);
+    assert_eq!(text(&db, "arch 1200"), [wall], "metadata stays");
+    let only_textures = AssetQuery {
+        types: vec![types::TEXTURE.into()],
+        ..Default::default()
+    };
+    assert!(db.search_fuzzy("brickarch", &only_textures, 10).is_empty());
+    let mut txn = db.write();
+    txn.delete(wall, DeletePolicy::Forbid);
+    txn.commit().unwrap();
+    assert!(text(&db, "brick").is_empty() && fuzzy(&db, "brickarch").is_empty());
+}
+
 #[test]
 fn deletes_refuse_referenced_assets_unless_forced() {
     let dir = Scratch::new("delete");

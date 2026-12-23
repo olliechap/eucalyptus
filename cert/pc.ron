@@ -1,0 +1,135 @@
+// What must be true before a PC build ships.
+//
+// Approved: reviews/pkg07-ruling.md, qa-lead (delegated, 2026-12-23)
+//
+// The engine's own release requirements, in its own words. This repository is public: no platform
+// holder's requirement ids, titles, text or paraphrases go in this file. Those belong in a
+// checklist kept outside the repository and given with `--checklist`.
+//
+// An `Auto` row passes by its verification gate and nothing else; `evidence` says what that gate
+// checks for the row. A `Manual` row needs a person's sign-off for the exact build. An agent never
+// signs off or waives a row, and no delegated ruling does. A change to a row needs a person.
+//
+// Check with: cargo run -p euc_package --bin euc-package -- cert check
+(
+    platform: Pc,
+    items: [
+        (
+            id: "EUC-PC-01",
+            owner: "security",
+            kind: Auto(gate: "gate.unit"),
+            text: "The install and each content package are signed, and a changed byte or another key is refused.",
+            evidence: "euc_package tests/end_to_end.rs: tampered_archives_and_untrusted_keys_fail, manifest_records_mpak_root, tampered_mpak_block_fails_verify_install; euc_io tests/signing.rs: tampered_block_refuses_mount, wrong_key_refuses_mount",
+            waivable: false,
+        ),
+        (
+            id: "EUC-PC-02",
+            owner: "security",
+            kind: Auto(gate: "gate.unit"),
+            text: "A dev key cannot sign or pass a shipping package.",
+            evidence: "euc_package src/sign.rs: dev_keys_cannot_sign_shipping_packages; src/pack.rs: packing_refuses_dev_keys_for_shipping_and_existing_images; tests/end_to_end.rs: tampered_archives_and_untrusted_keys_fail (a dev signature fails the release policy)",
+            waivable: false,
+        ),
+        (
+            id: "EUC-PC-03",
+            owner: "architect",
+            kind: Auto(gate: "gate.unit"),
+            text: "The package carries licence notices for its code and content; a missing text fails the pack.",
+            evidence: "euc_package src/notices.rs: notices_list_linked_crates_with_texts_and_content, missing_licence_text_or_content_licence_fails_the_pack; tests/end_to_end.rs: packing_twice_gives_the_same_bytes_and_the_archive_checks_out (NOTICES.txt in the archive)",
+            waivable: false,
+        ),
+        (
+            id: "EUC-PC-04",
+            owner: "architect",
+            kind: Auto(gate: "gate.unit"),
+            text: "An interrupted patch resumes or rolls back, and the old build stays playable.",
+            evidence: "euc_package src/apply.rs: an_interrupted_download_and_apply_resume_where_they_stopped, a_swap_cut_between_its_renames_is_finished_or_rolled_back, a_swap_whose_first_rename_failed_is_not_finished, apply_needs_every_chunk_and_changes_nothing_without_them",
+        ),
+        // Manual, not Auto: the ruling names gate.fuzz, which fuzzes no networking crate.
+        (
+            id: "EUC-PC-05",
+            owner: "security",
+            kind: Manual,
+            text: "Damaged files and packets are refused without a crash.",
+            evidence: "gate.fuzz fuzzes the file decoders and no networking crate's packet or RPC decoder; gate.cargo_fuzz fuzzes the replication and RPC decoders but does not run at a release (VER-71)",
+        ),
+        (
+            id: "EUC-PC-06",
+            owner: "qa-lead",
+            kind: Auto(gate: "gate.perf"),
+            text: "Benchmarks stay within their hard limits.",
+            evidence: "every ignored bench_* test in a release build; the gate runner fails each one with a budget in verify/baselines whose median is past its hard limit",
+        ),
+        (
+            id: "EUC-PC-20",
+            owner: "qa-lead",
+            kind: Manual,
+            text: "The first launch on the reference GPU has no pipeline hitch in its first 60 seconds (VER-20).",
+        ),
+        (
+            id: "EUC-PC-21",
+            owner: "security",
+            kind: Manual,
+            text: "Operating system code signing, and notarisation on macOS, check out on a clean machine.",
+            waivable: false,
+        ),
+        (
+            id: "EUC-PC-22",
+            owner: "qa-lead",
+            kind: Manual,
+            text: "The build installs, updates, starts and uninstalls from the channel players will use.",
+            waivable: false,
+        ),
+        (
+            id: "EUC-PC-23",
+            owner: "qa-lead",
+            kind: Manual,
+            text: "The game is playable from start to finish with keyboard and mouse and with a gamepad, and handles a gamepad unplugged and reconnected.",
+        ),
+        (
+            id: "EUC-PC-24",
+            owner: "qa-lead",
+            kind: Manual,
+            text: "Window modes, resolution changes, switching away, and sleep and resume keep the game running.",
+        ),
+        (
+            id: "EUC-PC-25",
+            owner: "qa-lead",
+            kind: Manual,
+            text: "Saves survive an update and the game being killed while saving.",
+            waivable: false,
+        ),
+        (
+            id: "EUC-PC-26",
+            owner: "qa-lead",
+            kind: Manual,
+            text: "Text size, subtitles, control remapping and screen reader menus work where the game offers them, and the store page claims no more than that.",
+        ),
+        (
+            id: "EUC-PC-27",
+            owner: "security",
+            kind: Manual,
+            text: "Telemetry waits for the player's choice, and the privacy policy is reachable in the game.",
+            waivable: false,
+        ),
+        (
+            id: "EUC-PC-28",
+            owner: "qa-lead",
+            kind: Manual,
+            text: "A crash report from this build shows function names.",
+        ),
+        (
+            id: "EUC-PC-29",
+            owner: "qa-lead",
+            kind: Manual,
+            text: "Every shipped language has been read in the game by someone who reads it.",
+        ),
+        (
+            id: "EUC-PC-30",
+            owner: "release-manager",
+            kind: Manual,
+            text: "Age ratings, credits, trademarks and store text are settled.",
+            waivable: false,
+        ),
+    ],
+)

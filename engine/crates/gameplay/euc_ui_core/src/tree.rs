@@ -11,7 +11,7 @@ use taffy::prelude::{
 };
 use taffy::style_helpers::{fr, length, line, span, TaffyAuto};
 
-use crate::anim::{self, Anim};
+use crate::anim::{self, Anim, Playing};
 use crate::draw::{DrawCmd, DrawList, ImageStore, Placement};
 use crate::geom::{Dir, Rect, Size};
 use crate::loc::Strings;
@@ -23,14 +23,17 @@ use crate::style::{
 use crate::text::TextSystem;
 use crate::widget::TextSource;
 use crate::widget::{
-    A11yRole, EditKey, EventResult, MeasureCx, PaintCx, PropValue, Screen, TextEdit, UiEvent,
-    Widget,
+    A11yRole, EditKey, EventResult, MeasureCx, Motion, PaintCx, PropValue, Screen, TextEdit,
+    UiEvent, Widget,
 };
 use crate::UiError;
 use euc_platform::a11y::A11yRequest;
 
 // The accessibility tree of a `UiTree` and the requests that come back from it (UI-12).
 mod a11y;
+mod loc_audit;
+
+pub use loc_audit::{LocAudit, LocAuditIssue, LocAuditKind};
 
 /// A node in a [`UiTree`]. Stale ids (of removed nodes) are ignored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -115,8 +118,10 @@ pub struct UiFrameInput {
     pub a11y: Vec<A11yRequest>,
 }
 
-/// What the UI asks of the game this frame.
+/// What the UI asks of the game this frame. More are added over time, so match the ones you
+/// use and leave the rest to a `_` arm.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum UiAction {
     /// A button was activated.
     Activated,
@@ -124,6 +129,11 @@ pub enum UiAction {
     Changed(PropValue),
     /// Back closed this screen.
     Closed,
+    /// The node's keyframe animation of this name ran to its end (UI-42).
+    AnimationEnded(String),
+    /// A widget that moves by itself got where it was going (UI-43): a counter reached its
+    /// value, a reel stopped.
+    Finished,
 }
 
 /// A UI to game command, handled by game code.
@@ -178,6 +188,12 @@ struct Node {
     /// What is painted: `style` with running transitions' current values.
     shown: Style,
     anims: Vec<Anim>,
+    /// The keyframe animations of its style's `animation`, ended ones too (UI-42).
+    playing: Vec<Playing>,
+    /// The widget is new or changed, so the next update asks whether it moves (UI-43).
+    due: bool,
+    /// Its last [`Widget::advance`] said it is moving.
+    moving: bool,
     /// Styled at least once, so a change can transition.
     styled: bool,
     taffy_style: taffy::Style,
@@ -205,7 +221,8 @@ struct ScreenEntry {
     id: ScreenId,
     layer: ScreenLayer,
     node: u32,
-    focus: Option<u32>,
+    /// Where focus was when another screen covered this one.
+    focus: Option<UiNodeId>,
 }
 
 /// A retained UI: one per screen-space root (or world panel, or split-screen viewport).
@@ -226,6 +243,8 @@ pub struct UiTree {
     next_screen: u32,
     bindings: Vec<BindingSlot>,
     by_signal: HashMap<u32, Vec<usize>>,
+    /// Slots of `bindings` whose node is gone, to use again.
+    free_bindings: Vec<usize>,
     layout_dirty: bool,
     order_dirty: bool,
     /// The set of drawn nodes changed (insert, remove, screens); the list is rebuilt.
@@ -239,6 +258,10 @@ pub struct UiTree {
     layers: [(DrawList, u64); ScreenLayer::ALL.len()],
     /// `ui.reduced_motion`: style changes take effect at once.
     reduced_motion: bool,
+    /// [`UiTree::advance`] was called since the last update.
+    advanced: bool,
+    /// What ended in `advance`, for the next update to report.
+    ended: Vec<(UiNodeId, UiAction)>,
     stats: UiStats,
     /// `ui.debug.layout`: outline every visible widget's box.
     debug_layout: bool,
@@ -284,6 +307,7 @@ impl UiTree {
             next_screen: 0,
             bindings: Vec::new(),
             by_signal: HashMap::new(),
+            free_bindings: Vec::new(),
             layout_dirty: true,
             order_dirty: false,
             emit_dirty: true,
@@ -292,6 +316,8 @@ impl UiTree {
             drawn_epoch: 0,
             layers: Default::default(),
             reduced_motion: false,
+            advanced: false,
+            ended: Vec::new(),
             debug_layout: false,
             stats: UiStats::default(),
             clipboard: String::new(),
@@ -316,6 +342,7 @@ impl UiTree {
 
     /// Resizes the viewport or changes the scale. Everything is laid out again.
     pub fn set_viewport(&mut self, width: f32, height: f32, scale: f32) {
+        let old_scale = self.desc.scale;
         self.desc = UiRootDesc {
             width: width.max(0.0),
             height: height.max(0.0),
@@ -326,6 +353,11 @@ impl UiTree {
             },
         };
         self.restyle_all();
+        // Text is measured in pixels, which a style in units does not show. A game may call this
+        // every frame, so only a new scale measures again.
+        if self.desc.scale != old_scale {
+            self.remeasure_all();
+        }
     }
 
     pub fn text_system(&mut self) -> &mut TextSystem {
@@ -384,35 +416,123 @@ impl UiTree {
         (list, *revision)
     }
 
-    /// Moves running style transitions on by `dt` seconds. Call it once a frame, before
-    /// [`UiTree::update`].
+    /// Moves everything that runs by itself on by `dt` seconds: style transitions, keyframe
+    /// animations and widgets that move ([`Widget::advance`]). Call it once a frame, before
+    /// [`UiTree::update`], which reports what ended. `euc_client`'s `Client::update_ui` calls
+    /// it with its own `dt` when the game has not; `advance(0.0)` holds the UI still.
+    ///
+    /// Animations on a screen that is not shown wait. One on an element that is not displayed,
+    /// or is under one that is not, goes back to its start and plays when it shows again.
     pub fn advance(&mut self, dt: f32) {
-        for n in &mut self.nodes {
-            if n.alive && !n.anims.is_empty() {
-                anim::advance(&mut n.anims, dt);
-                n.shown = anim::shown(&n.style, &n.anims);
-                n.paint_dirty = true;
+        self.advanced = true;
+        let reduced = self.reduced_motion;
+        let mut shown_screens: Option<Vec<u32>> = None;
+        for i in 0..self.nodes.len() {
+            let n = &self.nodes[i];
+            if !n.alive || (n.anims.is_empty() && n.playing.is_empty() && !n.moving) {
+                continue;
+            }
+            let id = self.id_of(i as u32);
+            let mut repaint = !self.nodes[i].anims.is_empty();
+            anim::advance(&mut self.nodes[i].anims, dt);
+            if !self.nodes[i].playing.is_empty() {
+                let screens = shown_screens.get_or_insert_with(|| self.visible_screens());
+                let (on_screen, displayed) = Self::showing(&self.nodes, screens, i);
+                for p in &mut self.nodes[i].playing {
+                    if !displayed {
+                        repaint |= p.rewind();
+                    } else if on_screen && p.moving(reduced) {
+                        repaint = true;
+                        if p.advance(dt) {
+                            let action = UiAction::AnimationEnded(p.name().to_string());
+                            self.ended.push((id, action));
+                        }
+                    }
+                }
+            }
+            let n = &mut self.nodes[i];
+            if repaint {
+                n.shown = anim::shown(&n.style, &n.anims, &n.playing, reduced);
+            }
+            n.paint_dirty |= repaint;
+            if n.moving {
+                self.move_widget(i, dt.max(0.0));
             }
         }
     }
 
-    /// True while a style transition is running.
+    /// [`Widget::advance`] on node `i`, with what follows from its answer.
+    fn move_widget(&mut self, i: usize, dt: f32) {
+        let id = self.id_of(i as u32);
+        let n = &mut self.nodes[i];
+        let motion = n.widget.advance(dt, self.reduced_motion);
+        n.due = false;
+        n.moving = motion == Motion::Moving;
+        n.paint_dirty |= motion != Motion::Still;
+        if motion == Motion::Ended {
+            self.ended.push((id, UiAction::Finished));
+        }
+    }
+
+    /// Whether node `i` is on one of the shown `screens`, and whether it and every element it
+    /// is in are displayed.
+    fn showing(nodes: &[Node], screens: &[u32], i: usize) -> (bool, bool) {
+        let mut cur = Some(i as u32);
+        let mut on_screen = false;
+        while let Some(c) = cur {
+            let n = &nodes[c as usize];
+            if n.style.display == Display::None {
+                return (on_screen, false);
+            }
+            on_screen |= screens.contains(&c);
+            cur = n.parent;
+        }
+        (on_screen, true)
+    }
+
+    /// True once [`UiTree::advance`] has been called since the last [`UiTree::update`].
+    pub fn has_advanced(&self) -> bool {
+        self.advanced
+    }
+
+    /// Plays the node's keyframe animations again from the start.
+    pub fn replay(&mut self, node: UiNodeId) {
+        let reduced = self.reduced_motion;
+        if let Some(n) = self.node_mut(node) {
+            for p in &mut n.playing {
+                p.rewind();
+            }
+            n.shown = anim::shown(&n.style, &n.anims, &n.playing, reduced);
+            n.paint_dirty = true;
+        }
+    }
+
+    /// True while a transition, a keyframe animation or a widget is moving.
     pub fn animating(&self) -> bool {
-        self.nodes.iter().any(|n| n.alive && !n.anims.is_empty())
+        self.nodes.iter().any(|n| {
+            n.alive
+                && (n.moving
+                    || !n.anims.is_empty()
+                    || n.playing.iter().any(|p| p.moving(self.reduced_motion)))
+        })
     }
 
     /// `ui.reduced_motion`: with it on, style changes take effect at once and running
-    /// transitions jump to their end.
+    /// transitions jump to their end. Keyframe animations keep their time but move nothing,
+    /// and those without an end do not play.
     pub fn set_reduced_motion(&mut self, on: bool) {
+        if self.reduced_motion == on {
+            return;
+        }
         self.reduced_motion = on;
-        if on {
-            for n in &mut self.nodes {
-                if !n.anims.is_empty() {
-                    n.anims.clear();
-                    n.shown = n.style.clone();
-                    n.paint_dirty = true;
-                }
+        for n in &mut self.nodes {
+            if on && !n.anims.is_empty() {
+                n.anims.clear();
+            } else if n.playing.is_empty() {
+                continue;
             }
+            n.shown = anim::shown(&n.style, &n.anims, &n.playing, on);
+            n.paint_dirty = true;
         }
     }
 
@@ -541,15 +661,80 @@ impl UiTree {
         if let Some(p) = parent {
             self.renew_emptied_layout_node(p);
         }
-        for slot in &mut self.bindings {
-            if slot.alive && self.nodes[slot.node.index as usize].generation != slot.node.generation
-            {
-                slot.alive = false;
+        for slot in 0..self.bindings.len() {
+            let binding = &self.bindings[slot];
+            if binding.alive && self.index(binding.node).is_none() {
+                self.free_binding(slot);
             }
         }
         self.layout_dirty = true;
         self.order_dirty = true;
         self.emit_dirty = true;
+    }
+
+    /// A binding whose node is gone runs no more, and its slot is used again.
+    fn free_binding(&mut self, slot: usize) {
+        let binding = &mut self.bindings[slot];
+        binding.alive = false;
+        for d in std::mem::take(&mut binding.deps) {
+            if let Some(slots) = self.by_signal.get_mut(&d) {
+                slots.retain(|s| *s != slot);
+                if slots.is_empty() {
+                    self.by_signal.remove(&d);
+                }
+            }
+        }
+        self.free_bindings.push(slot);
+    }
+
+    /// The node this one is in; `None` for the root and for a node that was removed.
+    pub fn parent(&self, node: UiNodeId) -> Option<UiNodeId> {
+        self.node(node)?.parent.map(|p| self.id_of(p))
+    }
+
+    /// Puts `nodes`, all children of `parent`, in this order right after the child `after`
+    /// (first of all with `None`). Its other children keep their order. The nodes keep their
+    /// state and focus, and an order that is already so changes nothing.
+    pub fn reorder(
+        &mut self,
+        parent: UiNodeId,
+        after: Option<UiNodeId>,
+        nodes: &[UiNodeId],
+    ) -> Result<(), UiError> {
+        let p = self.index(parent).ok_or(UiError::DeadNode)?;
+        let not_a_child = || UiError::Layout("reorder takes each child of the parent once".into());
+        let mut moved = BTreeSet::new();
+        for node in nodes {
+            let i = self.index(*node).ok_or(UiError::DeadNode)?;
+            if self.nodes[i as usize].parent != Some(p) || !moved.insert(i) {
+                return Err(not_a_child());
+            }
+        }
+        let old = &self.nodes[p as usize].children;
+        let mut order: Vec<u32> = old.iter().copied().filter(|c| !moved.contains(c)).collect();
+        let at = match after {
+            None => 0,
+            Some(after) => {
+                let a = self.index(after).ok_or(UiError::DeadNode)?;
+                order.iter().position(|c| *c == a).ok_or_else(not_a_child)? + 1
+            }
+        };
+        order.splice(at..at, nodes.iter().map(|n| n.index));
+        if *old == order {
+            return Ok(());
+        }
+        let taffy: Vec<NodeId> = order
+            .iter()
+            .map(|c| self.nodes[*c as usize].taffy)
+            .collect();
+        self.layout
+            .set_children(self.nodes[p as usize].taffy, &taffy)
+            .map_err(|e| UiError::Layout(e.to_string()))?;
+        self.nodes[p as usize].children = order;
+        self.layout_dirty = true;
+        self.order_dirty = true;
+        self.emit_dirty = true;
+        Ok(())
     }
 
     /// Sets the node's `#id` for style sheets, [`UiTree::find`] and commands.
@@ -728,17 +913,22 @@ impl UiTree {
         let i = self.index(node).ok_or(UiError::DeadNode)?;
         let (value, deps) = cx.track(|cx| f(cx));
         self.apply_prop(i, &prop, value);
-        let slot = self.bindings.len();
-        for d in &deps {
-            self.by_signal.entry(*d).or_default().push(slot);
-        }
-        self.bindings.push(BindingSlot {
+        let binding = BindingSlot {
             node,
             prop,
             f: Box::new(f),
             deps,
             alive: true,
-        });
+        };
+        let slot = self.free_bindings.pop().unwrap_or(self.bindings.len());
+        for d in &binding.deps {
+            self.by_signal.entry(*d).or_default().push(slot);
+        }
+        if slot < self.bindings.len() {
+            self.bindings[slot] = binding;
+        } else {
+            self.bindings.push(binding);
+        }
         Ok(())
     }
 
@@ -759,7 +949,6 @@ impl UiTree {
                 continue;
             }
             let Some(i) = self.index(self.bindings[slot].node) else {
-                self.bindings[slot].alive = false;
                 continue;
             };
             let (value, deps) = cx.track(|cx| (self.bindings[slot].f)(cx));
@@ -779,6 +968,7 @@ impl UiTree {
         let node = &mut self.nodes[i as usize];
         let relayout = node.widget.set_prop(prop, value);
         node.paint_dirty = true;
+        node.due = true;
         if relayout {
             let t = node.taffy;
             let _ = self.layout.mark_dirty(t);
@@ -792,9 +982,7 @@ impl UiTree {
     pub fn push_screen(&mut self, layer: ScreenLayer) -> (ScreenId, UiNodeId) {
         let id = ScreenId(self.next_screen);
         self.next_screen += 1;
-        if let Some(top) = self.focus_screen_index() {
-            self.screens[top].focus = self.focus;
-        }
+        let covered = self.focus_screen_index();
         let root = self
             .insert(self.root(), Screen)
             .expect("the root is a live container");
@@ -806,7 +994,11 @@ impl UiTree {
             node: i,
             focus: None,
         });
-        if layer.takes_focus() {
+        // A HUD, or a menu under an open dialog, covers nothing: focus stays where it is.
+        if self.focus_screen_index() == Some(self.screens.len() - 1) {
+            if let Some(covered) = covered {
+                self.screens[covered].focus = self.focused();
+            }
             self.focus = None;
             self.restyle_all();
         }
@@ -819,14 +1011,15 @@ impl UiTree {
         let Some(pos) = self.screens.iter().position(|s| s.id == id) else {
             return false;
         };
+        let had_focus = self.focus_screen_index() == Some(pos);
         let entry = self.screens.remove(pos);
         let node = self.id_of(entry.node);
         self.remove(node);
-        if entry.layer.takes_focus() {
+        if had_focus {
             self.focus = self
                 .focus_screen_index()
-                .and_then(|s| self.screens[s].focus)
-                .filter(|f| self.nodes[*f as usize].alive);
+                .and_then(|s| self.screens[s].focus.take())
+                .and_then(|f| self.index(f));
             self.restyle_all();
         }
         true
@@ -920,6 +1113,43 @@ impl UiTree {
             return false;
         }
         self.set_focus(Some(i));
+        true
+    }
+
+    /// Whether focus is on `node` or under it, or comes back there when the screens over it
+    /// close. Ask before removing a node, and give the focus on with [`UiTree::hand_focus`].
+    pub fn holds_focus(&self, node: UiNodeId) -> bool {
+        let Some(n) = self.index(node) else {
+            return false;
+        };
+        let kept = self.screens.iter().filter_map(|s| s.focus);
+        self.focused().into_iter().chain(kept).any(|f| {
+            std::iter::successors(self.index(f), |i| self.nodes[*i as usize].parent).any(|i| i == n)
+        })
+    }
+
+    /// Focuses the first widget at or under `node` that can take focus. On a screen that
+    /// another covers, that is where focus comes back to. False when there is none.
+    pub fn hand_focus(&mut self, node: UiNodeId) -> bool {
+        let Some(i) = self.index(node) else {
+            return false;
+        };
+        let mut found = Vec::new();
+        self.collect_focusable(i, &mut found);
+        let id = self.nodes[i as usize].screen;
+        let (Some(&first), Some(s)) = (
+            found.first(),
+            self.screens.iter().position(|s| Some(s.id) == id),
+        ) else {
+            return false;
+        };
+        if self.focus_screen_index() == Some(s) {
+            self.set_focus(Some(first));
+        } else if self.screens[s].layer.takes_focus() {
+            self.screens[s].focus = Some(self.id_of(first));
+        } else {
+            return false;
+        }
         true
     }
 
@@ -1017,6 +1247,7 @@ impl UiTree {
         if node.disabled {
             return None;
         }
+        node.due = true;
         let action = match node.widget.event(&ev, content, scale) {
             EventResult::Ignored | EventResult::Handled => return None,
             EventResult::Activated => UiAction::Activated,
@@ -1104,7 +1335,9 @@ impl UiTree {
                 let list = self.nodes[p as usize].rect;
                 let item = self.nodes[child as usize].rect;
                 let mut scroll = self.nodes[p as usize].scroll;
-                if item.y < list.y {
+                if item.is_empty() {
+                    // Not laid out yet: it has no place to scroll to.
+                } else if item.y < list.y {
                     scroll -= list.y - item.y;
                 } else if item.bottom() > list.bottom() {
                     scroll += item.bottom() - list.bottom();
@@ -1125,14 +1358,35 @@ impl UiTree {
     pub fn update(&mut self, cx: &mut ReactiveCx, input: &UiFrameInput) -> UiFrameOutput {
         let mut out = UiFrameOutput::default();
         let layouts = self.stats.layouts;
+        self.advanced = false;
+        self.run_bindings(cx);
+        for i in 0..self.nodes.len() {
+            if self.nodes[i].alive && self.nodes[i].due {
+                self.move_widget(i, 0.0);
+            }
+        }
+        for (node, action) in std::mem::take(&mut self.ended) {
+            if let Some(n) = self.node(node) {
+                out.commands.push(UiCommand {
+                    screen: n.screen,
+                    node,
+                    id: n.id.clone(),
+                    action,
+                });
+            }
+        }
         self.text.begin_frame();
         let landed = self.text.collect_fields();
         self.fields_landed(landed);
-        self.run_bindings(cx);
         if self.strings.revision() != self.strings_revision {
             self.strings_revision = self.strings.revision();
             self.a11y_revision += 1;
             self.restyle_all();
+            self.remeasure_all();
+            // Text can change under the same style and box.
+            for n in &mut self.nodes {
+                n.paint_dirty = n.alive;
+            }
         }
         // Layout first so input sees this frame's rects.
         self.restyle();
@@ -1335,6 +1589,17 @@ impl UiTree {
         self.layout_dirty = true;
     }
 
+    /// Measures every leaf again at the next layout: its text or the scale changed under unchanged
+    /// styles.
+    fn remeasure_all(&mut self) {
+        for n in &self.nodes {
+            if n.alive && !n.widget.is_container() {
+                let _ = self.layout.mark_dirty(n.taffy);
+            }
+        }
+        self.layout_dirty = true;
+    }
+
     /// The interaction states of node `i`, as selectors see them.
     fn states(&self, i: u32) -> States {
         let n = &self.nodes[i as usize];
@@ -1433,7 +1698,14 @@ impl UiTree {
             self.stats.nodes_styled += 1;
             let node = &mut self.nodes[i];
             node.style_dirty = false;
-            if node.style != style {
+            let plays = !(style.animations.is_empty() && node.playing.is_empty());
+            if plays {
+                anim::follow(&style.animations, &mut node.playing, |name| {
+                    self.sheet.tracks(name)
+                });
+            }
+            let restyled = node.style != style;
+            if restyled {
                 // Text measures by font, so a font change lays the leaf out again.
                 let remeasure = node.style.font_size != style.font_size
                     || node.style.font_family != style.font_family
@@ -1452,7 +1724,9 @@ impl UiTree {
                         reduced_motion,
                     );
                 }
-                node.shown = anim::shown(&node.style, &node.anims);
+            }
+            if restyled || plays {
+                node.shown = anim::shown(&node.style, &node.anims, &node.playing, reduced_motion);
                 node.paint_dirty = true;
             }
             node.styled = true;
@@ -1575,7 +1849,7 @@ impl UiTree {
         let mut lists: [DrawList; ScreenLayer::ALL.len()] = Default::default();
         let screens = self.visible_screens_by_layer();
         for &(layer, s) in &screens {
-            self.emit(s, Placement::IDENTITY, &mut lists[layer as usize]);
+            self.emit(s, Placement::IDENTITY, 1.0, &mut lists[layer as usize]);
         }
         if self.debug_layout {
             let top = &mut lists[ScreenLayer::Modal as usize];
@@ -1668,8 +1942,9 @@ impl UiTree {
     }
 
     /// Appends node `i` and everything under it to `out`, placed by its ancestors'
-    /// transforms (`outer`) and its own.
-    fn emit(&self, i: u32, outer: Placement, out: &mut DrawList) {
+    /// transforms (`outer`) and its own, and faded by its ancestors' opacity (`fade`); its own
+    /// opacity is in its paint already.
+    fn emit(&self, i: u32, outer: Placement, fade: f32, out: &mut DrawList) {
         let node = &self.nodes[i as usize];
         let shown = &node.shown;
         if shown.display == Display::None {
@@ -1692,17 +1967,23 @@ impl UiTree {
         } else {
             outer
         };
+        let start = out.cmds.len();
         if place.is_identity() {
             out.cmds.extend(node.paint.iter().cloned());
         } else {
             out.cmds.extend(node.paint.iter().map(|c| c.placed(&place)));
+        }
+        if fade != 1.0 {
+            for cmd in &mut out.cmds[start..] {
+                *cmd = cmd.clone().faded(fade);
+            }
         }
         let clip = shown.clip || node.widget.type_name() == "List";
         if clip {
             out.push(DrawCmd::PushClip(place.rect(node.rect)));
         }
         for &c in &node.children {
-            self.emit(c, place, out);
+            self.emit(c, place, fade * shown.opacity, out);
         }
         if clip {
             out.push(DrawCmd::PopClip);
@@ -1732,6 +2013,9 @@ impl UiTree {
             shown: style.clone(),
             style,
             anims: Vec::new(),
+            playing: Vec::new(),
+            due: true,
+            moving: false,
             styled: false,
             taffy_style: ts,
             local: Rect::ZERO,
@@ -1968,5 +2252,34 @@ fn to_taffy(s: &Style, scale: f32) -> taffy::Style {
         grid_column: place(s.column),
         grid_row: place(s.row),
         ..taffy::Style::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bindings_of_removed_nodes_give_their_slots_back() {
+        let mut ui = UiTree::new(UiRootDesc {
+            width: 100.0,
+            height: 100.0,
+            scale: 1.0,
+        });
+        let mut cx = ReactiveCx::new();
+        let kept = cx.signal(1.0f32);
+        let (_, screen) = ui.push_screen(ScreenLayer::Hud);
+        for _ in 0..100 {
+            let node = ui.insert(screen, Screen).unwrap();
+            for _ in 0..2 {
+                ui.bind(&cx, node, "value", move |cx| PropValue::Float(kept.get(cx)))
+                    .unwrap();
+            }
+            kept.set(&mut cx, 2.0);
+            ui.update(&mut cx, &UiFrameInput::default());
+            ui.remove(node);
+        }
+        assert_eq!(ui.bindings.len(), 2);
+        assert!(ui.by_signal.is_empty());
     }
 }

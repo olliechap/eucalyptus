@@ -1,7 +1,7 @@
 //! The particle domain (MAT-07): vertex stages a caller (VFX) registers, the draw a caller
 //! binds per material instance and stage, the two group 2 layouts (the scene depth, and with
-//! it the renderer's forward lighting for a stage's lit entry, VFX-07), and the CPU twin of the
-//! particle fragment.
+//! it the renderer's forward lighting for a stage's lit entry, VFX-07, or its pixel part,
+//! VFX-17), and the CPU twin of the particle fragment.
 
 use euc_rhi::{
     BindGroup, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindGroupLayoutDesc,
@@ -38,7 +38,9 @@ pub(crate) fn option_bits(options: ParticleOptions) -> u32 {
 }
 
 /// The text the RHI compiles for one particle stage: `compiled.wgsl`, a line
-/// `// particle stage <name>`, then the stage's WGSL. Its hash names the pipeline's shader.
+/// `// particle stage <name>`, then the stage's WGSL. Its hash names the pipeline's shader. A
+/// module compiled for `ParticleLighting::LitPerPixel` takes the stage's pixel part after it,
+/// behind a line `// particle stage <name>_pixel` (VFX-17).
 pub fn particle_module(
     compiled: &CompiledGraph,
     stage: &ParticleVertexStage,
@@ -50,12 +52,31 @@ pub fn particle_module(
     if !text.ends_with('\n') {
         text.push('\n');
     }
+    if let Some(pixel) = pixel_part(compiled, stage) {
+        text.push_str(&format!(
+            "// particle stage {}{PARTICLE_PIXEL_SUFFIX}\n",
+            stage.name
+        ));
+        text.push_str(&pixel.wgsl);
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+    }
     let hash = ContentHash::of(text.as_bytes());
     (text, hash)
 }
 
+/// What [`particle_module`] appends to a per-pixel lit material's module for `stage`.
+fn pixel_part<'a>(
+    compiled: &CompiledGraph,
+    stage: &'a ParticleVertexStage,
+) -> Option<&'a ParticlePixelStage> {
+    stage.pixel.as_ref().filter(|_| compiled.pixel_lit)
+}
+
 /// `compiled` completed for `stage`: the module [`particle_module`] gives, with the stage's lines
-/// in the source map as `particle_stage.<name>`, so an error in the stage names it and its line.
+/// in the source map as `particle_stage.<name>` (and its pixel part's as
+/// `particle_stage.<name>_pixel`), so an error in the stage names it and its line.
 pub(crate) fn stage_compiled(
     compiled: &CompiledGraph,
     stage: &ParticleVertexStage,
@@ -63,12 +84,20 @@ pub(crate) fn stage_compiled(
     let (wgsl, hash) = particle_module(compiled, stage);
     let mut out = compiled.clone();
     out.source_map.lines.push(LineOrigin::Generated);
-    let name = format!("particle_stage.{}", stage.name);
-    for line in 1..=stage.wgsl.lines().count() as u32 {
-        out.source_map.lines.push(LineOrigin::Include {
+    let lines = |name: String, text: &str| {
+        (1..=text.lines().count() as u32).map(move |line| LineOrigin::Include {
             name: name.clone(),
             line,
-        });
+        })
+    };
+    let name = format!("particle_stage.{}", stage.name);
+    if let Some(pixel) = pixel_part(compiled, stage) {
+        let pixel_name = format!("{name}{PARTICLE_PIXEL_SUFFIX}");
+        out.source_map.lines.extend(lines(name, &stage.wgsl));
+        out.source_map.lines.push(LineOrigin::Generated);
+        out.source_map.lines.extend(lines(pixel_name, &pixel.wgsl));
+    } else {
+        out.source_map.lines.extend(lines(name, &stage.wgsl));
     }
     out.wgsl = wgsl;
     out.hash = hash;
@@ -96,6 +125,9 @@ pub struct ParticleVertexStage {
     /// pipelines bind [`particle_volume_inputs_layout_desc`] at group 2. None: those materials
     /// draw as `Lit` ones do.
     pub volume_entries: Option<ParticleVolumeEntries>,
+    /// The part LitPerPixel materials draw with (VFX-17). None: those materials draw as `Lit`
+    /// ones do.
+    pub pixel: Option<ParticlePixelStage>,
     /// Group 1.
     pub layout: BindGroupLayoutDesc,
     pub topology: PrimitiveTopology,
@@ -114,6 +146,14 @@ impl ParticleVertexStage {
         if !name_ok {
             return Err(MaterialError::Format(format!(
                 "particle stage name {:?} must match [a-z0-9_]{{1,32}}",
+                self.name
+            )));
+        }
+        // `<stage>_pixel` labels a stage's per-pixel pipelines.
+        if self.name.ends_with(PARTICLE_PIXEL_SUFFIX) {
+            return Err(MaterialError::Format(format!(
+                "particle stage name {:?} must not end in {PARTICLE_PIXEL_SUFFIX}, which labels \
+                 a stage's per-pixel pipelines",
                 self.name
             )));
         }
@@ -142,8 +182,24 @@ impl ParticleVertexStage {
                 )));
             }
         }
+        if let Some(pixel) = &self.pixel {
+            let volume = self.volume_entries.iter();
+            let taken = std::iter::once(&self.entry)
+                .chain(&self.lit_entry)
+                .chain(volume.flat_map(|v| [&v.irradiance, &v.isotropic]))
+                .any(|n| *n == pixel.entry);
+            if pixel.entry.is_empty() || taken {
+                return Err(MaterialError::Format(format!(
+                    "particle stage {}'s pixel entry must be a vertex entry other than its other \
+                     entries",
+                    self.name
+                )));
+            }
+        }
+        let pixel_wgsl = self.pixel.as_ref().map_or("", |p| p.wgsl.as_str());
         for group in [0, 2, 3] {
-            if self.wgsl.contains(&format!("@group({group})")) {
+            let decl = format!("@group({group})");
+            if self.wgsl.contains(&decl) || pixel_wgsl.contains(&decl) {
                 return Err(MaterialError::Format(format!(
                     "particle stage {} declares @group({group}); a stage owns group 1 only",
                     self.name
@@ -163,6 +219,19 @@ pub struct ParticleVolumeEntries {
     pub isotropic: String,
 }
 
+/// Ends the label of a stage's per-pixel pipelines: `materials.<material>.particle.<stage>_pixel`.
+pub(crate) const PARTICLE_PIXEL_SUFFIX: &str = "_pixel";
+
+/// A stage's part for materials lit at each pixel (VFX-17). Appended to their modules only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParticlePixelStage {
+    /// Declares `entry` and what it needs besides the stage's own WGSL, under the same rules.
+    pub wgsl: String,
+    /// A vertex entry returning `ParticlePixelVarying`. Its pipelines bind
+    /// [`particle_lit_inputs_layout_desc`] at group 2.
+    pub entry: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ParticleStageId(pub u32);
 
@@ -176,6 +245,9 @@ pub struct ParticleDraw {
     pub fallback: bool,
     /// The group 2 this pipeline expects.
     pub inputs: ParticleInputs,
+    /// The pipeline lights each pixel (VFX-17): the instance's material is LitPerPixel, the
+    /// stage has a pixel part and the caller allowed it. False for a fallback.
+    pub per_pixel: bool,
 }
 
 /// Which group 2 a particle pipeline binds.
@@ -194,7 +266,9 @@ impl ParticleInputs {
     /// Which group 2 a pipeline drawn with `lighting` and `stage` binds: the volume one for a
     /// Volume or VolumeIsotropic material on a stage with volume entries; the lit one for any
     /// lit material on a stage with a `lit_entry` (a volume material on a stage without
-    /// volume entries is lit per vertex); otherwise the depth-only one.
+    /// volume entries is lit per vertex, and so is a LitPerPixel one drawn without a pixel
+    /// part); otherwise the depth-only one. A per-pixel pipeline
+    /// ([`crate::shader::particle_pixel_pipeline`]) binds the lit one.
     pub fn of(lighting: ParticleLighting, stage: &ParticleVertexStage) -> Self {
         let volume = matches!(
             lighting,
@@ -469,7 +543,8 @@ mod tests {
         let bits = |lighting, blend| super::option_bits(ParticleOptions { lighting, blend });
         assert_eq!(bits(ParticleLighting::Unlit, ParticleBlend::Alpha), 0);
         assert_eq!(bits(ParticleLighting::Lit, ParticleBlend::Alpha), 2);
-        // Every lit variant sets the lit bit and nothing else (VFX-27).
+        // Every lit variant sets the lit bit and nothing else (VFX-27, VFX-17).
+        assert_eq!(bits(ParticleLighting::LitPerPixel, ParticleBlend::Alpha), 2);
         assert_eq!(bits(ParticleLighting::Volume, ParticleBlend::Alpha), 2);
         assert_eq!(
             bits(ParticleLighting::VolumeIsotropic, ParticleBlend::Alpha),
@@ -490,5 +565,44 @@ mod tests {
             bits(ParticleLighting::Lit, ParticleBlend::Premultiplied),
             2 | (2 << 2)
         );
+    }
+
+    #[test]
+    fn pixel_parts_are_checked() {
+        use super::{ParticlePixelStage, ParticleVertexStage, ParticleVolumeEntries};
+        let stage = |name: &str, entry: &str, wgsl: &str| ParticleVertexStage {
+            name: name.into(),
+            wgsl: "// a stage\n".into(),
+            entry: "vs_unit".into(),
+            lit_entry: Some("vs_lit".into()),
+            volume_entries: Some(ParticleVolumeEntries {
+                irradiance: "vs_volume".into(),
+                isotropic: "vs_iso".into(),
+            }),
+            pixel: Some(ParticlePixelStage {
+                wgsl: wgsl.into(),
+                entry: entry.into(),
+            }),
+            layout: euc_rhi::BindGroupLayoutDesc::new("unit", Vec::new()),
+            topology: euc_rhi::PrimitiveTopology::TriangleList,
+            vertex_buffers: Vec::new(),
+        };
+        stage("unit", "vs_pixel", "").check().unwrap();
+        let refused = |s: ParticleVertexStage| s.check().unwrap_err().to_string();
+        for taken in ["", "vs_unit", "vs_lit", "vs_volume", "vs_iso"] {
+            let message = refused(stage("unit", taken, ""));
+            assert!(message.contains("pixel entry"), "{taken:?}: {message}");
+        }
+        for group in [0, 2, 3] {
+            let decl = format!("@group({group})");
+            let wgsl = format!("{decl} @binding(0) var<uniform> nope: vec4<f32>;");
+            assert!(refused(stage("unit", "vs_pixel", &wgsl)).contains(&decl));
+        }
+        // The label of another stage's per-pixel pipelines, with a pixel part or without.
+        let mut named = stage("unit_pixel", "vs_pixel", "");
+        assert!(named.check().is_err());
+        named.pixel = None;
+        assert!(refused(named).contains("unit_pixel"));
+        stage("unit_pixels", "vs_pixel", "").check().unwrap();
     }
 }

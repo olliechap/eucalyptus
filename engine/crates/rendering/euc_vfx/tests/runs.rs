@@ -225,6 +225,39 @@ fn the_cook_matches_the_runtime_for_the_sprite_stage() {
         .any(|l| l == "materials.vfx.sprite.alpha.particle.vfx_sprite"));
 }
 
+/// VFX-17: no standard material is lit at each pixel, so the sprite stage's pixel part adds no
+/// record and changes no module: the cook of the standard library is, record for record, the
+/// cook of the stages without one.
+#[test]
+fn the_pixel_part_leaves_the_standard_cook_as_it_was() {
+    let cook = |pixel: bool| {
+        let settings = euc_materials::MaterialSettings::default();
+        let mut cook = PsoCook::new(settings);
+        for material in euc_materials::MaterialLibrary::standard(settings).materials() {
+            cook.add_material(material.clone()).unwrap();
+        }
+        let renderers = euc_vfx::VfxRenderer::ALL;
+        for material in default_sprite_materials().into_iter().chain(
+            renderers
+                .map(euc_vfx::renderers::default_materials)
+                .concat(),
+        ) {
+            cook.add_material(material).unwrap();
+        }
+        for mut stage in euc_vfx::particle_stages() {
+            if !pixel {
+                stage.pixel = None;
+            }
+            cook.add_particle_stage(stage).unwrap();
+        }
+        cook.manifest().unwrap()
+    };
+    let (with, without) = (cook(true), cook(false));
+    assert!(with.records.len() > 60, "{}", with.records.len());
+    assert_eq!(with.records, without.records);
+    assert!(with.records.iter().all(|r| !r.label.ends_with("_pixel")));
+}
+
 #[test]
 fn the_cook_takes_every_renderer_stage() {
     let mut cook = PsoCook::new(euc_materials::MaterialSettings::default());

@@ -37,7 +37,7 @@
             // lets a player turn shake off or up to twice the authored amount (GAME-30).
             key: "gameplay.camera.shake_scale",
             name: "Camera shake",
-            help: "Scales camera shake from hits, explosions and landings. 0 turns it off; reduced motion turns it off too.",
+            help: "Scales camera shake from hits, explosions and landings, the kick as you fire and the wider view as you run. 0 turns it off; reduced motion turns it off too.",
             section: "Camera",
             kind: Float(min: 0.0, max: 2.0),
             default: 1.0,

@@ -9,7 +9,8 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use euc_audio::{
-    decode_media, encode_media, open_decoder, AudioConfig, AudioEngine, MediaCodec, SoundBank,
+    decode_media, encode_media, open_decoder, AudioConfig, AudioEngine, MediaCodec, MusicSet,
+    SoundBank,
 };
 use euc_audio_codec::{encode_opus, OpusEncodeSettings, OpusSignal};
 use euc_memory::CountingAllocator;
@@ -88,6 +89,62 @@ const BANK: &str = r#"(
     ],
 )"#;
 
+const MUSIC: &str = r#"(
+    version: 1,
+    name: "music",
+    segments: [
+        (name: "a", tempo: (bpm: 120.0, beats_per_bar: 3, changes: [(bar: 2, bpm: 90.5)]), bars: 4,
+         layers: [(media: "x"), (media: "y", volume_db: -3.0, level: [(0.2, 0.0), (0.8, 1.0)], fade_in_ms: 200)],
+         layer_changes: Beat),
+        (name: "b", tempo: (bpm: 61.0), layers: [(media: "x")]),
+    ],
+    states: [
+        (name: "calm", segments: ["a", "b"], end: LoopFrom(1)),
+        (name: "won", segments: ["b"], end: Then("calm")),
+    ],
+    transitions: [(to: Some("won"), via: Some("b"), fade_out_ms: 40)],
+    stingers: [(name: "s", media: "z", quantise: Bar, duck_db: 6.0)],
+)"#;
+
+fn music_text(bytes: &[u8]) -> Result<MusicSet, euc_audio::AudioError> {
+    MusicSet::from_ron(&String::from_utf8_lossy(bytes))
+}
+
+/// Plays a set the way a game does, over media of no particular length.
+fn play_music(engine: &mut AudioEngine, set: &MusicSet) {
+    if set.media().len() > 16 {
+        return;
+    }
+    for name in set.media() {
+        if engine.media_named(&name).is_none()
+            && engine.load_media(&name, &[0.1; 480], 1, 48_000).is_err()
+        {
+            return;
+        }
+    }
+    if engine.load_music(set).is_ok() {
+        for state in &set.states {
+            let id = euc_audio::MusicStateId::from_name(&state.name);
+            engine.music_mut().request(id, euc_audio::Quantise::Beat);
+            for s in &set.stingers {
+                let id = euc_audio::StingerId::from_name(&s.name);
+                engine.music_mut().stinger(id);
+            }
+            engine.mix(4096);
+            engine.mix(4096);
+        }
+        engine.unload_music();
+        engine.mix(8192);
+    }
+    for name in set.media() {
+        if let Some(id) = engine.media_named(&name) {
+            engine.unload_media(id);
+        }
+    }
+    engine.mix(64);
+    engine.mix(64);
+}
+
 fn bank_text(bytes: &[u8]) -> Result<SoundBank, euc_audio::AudioError> {
     SoundBank::from_ron(&String::from_utf8_lossy(bytes))
 }
@@ -105,6 +162,14 @@ fn fuzz_decoders() {
     for seed in &banks {
         assert!(bank_text(seed).is_ok());
     }
+    let sets = vec![
+        br#"(version: 1, name: "empty")"#.to_vec(),
+        MUSIC.as_bytes().to_vec(),
+    ];
+    for seed in &sets {
+        assert!(music_text(seed).is_ok());
+    }
+    let player = RefCell::new(AudioEngine::new(AudioConfig::default()).unwrap());
     // One headless engine for every bank: an engine is costly to make, and each bank is
     // unloaded again.
     let engine = RefCell::new(AudioEngine::new(AudioConfig::default()).unwrap());
@@ -131,6 +196,12 @@ fn fuzz_decoders() {
                 if let Ok(handle) = engine.load_bank(&bank) {
                     engine.unload_bank(&handle);
                 }
+            }
+        }))
+        .target(Target::new("audio_music", sets, move |bytes| {
+            round_trip(bytes, music_text, |set| set.to_ron().unwrap().into_bytes());
+            if let Ok(set) = music_text(bytes) {
+                play_music(&mut player.borrow_mut(), &set);
             }
         }))
         .run_or_panic();

@@ -13,11 +13,12 @@ ships = true
 [features]
 # The `world_*` agent surface over a host's headless sessions (WPART-21): tools builds only.
 # `euc_engine_mcp` registers it.
-tools = ["dep:euc_agent_surface", "dep:euc_ecs", "dep:serde_json", "dep:euc_io"]
+tools = ["dep:euc_agent_surface", "dep:serde_json", "dep:euc_io"]
 
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
-euc_ecs = { workspace = true, optional = true }
+# A portal names its door by `EntityGuid` (WPART-41); the surface spawns sources in a world.
+euc_ecs = { workspace = true }
 serde_json = { workspace = true, optional = true }
 # `world_setup`'s `disk: "io"` streams through a real IO service and attaches it to the
 # session for the `io_*` tools (IO-13).
@@ -41,7 +42,6 @@ serde = { workspace = true }
 [dev-dependencies]
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
-euc_ecs = { workspace = true }
 serde_json = { workspace = true }
 # The fuzz targets (VER-07).
 euc_verify_harness = { workspace = true }
