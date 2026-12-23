@@ -1178,8 +1178,8 @@ last-use serial (`note_buffer_uses`); a read of a buffer should note it too.
 calls), `src/mapped.rs` (a buffer mapped for its life, now a staging chunk's too),
 `CommandEncoder::{read_buffer, copy_texture, copy_texture_to_buffer}` and the submit's reads in
 `queue.rs`. On lavapipe with the Khronos layer (1.3.275) on and clean: the Vulkan CTS target runs
-182 tests (91 before), the unit tests 65, `tests/vulkan.rs` 21; `euc_rhi`'s CTS 473 and its unit
-tests 98. Twenty-four deliberate breakages of the new code each fail a test.
+182 tests (91 before), the unit tests 69, `tests/vulkan.rs` 21; `euc_rhi`'s CTS 473 and its unit
+tests 98. Thirty-four deliberate breakages of the new code each fail a test.
 Provisional on: RHI-10c, RHI-10b, RHI-10a (all review).
 Choices:
 - **One chunk model for both backends**, as RHI-10c did for staging: `ReadbackCore` and the wakers
@@ -1187,8 +1187,15 @@ Choices:
   mapping steps are immediate: a chunk is always mapped, "mapped" means its serial completed and
   its bytes were invalidated, and "unmapped" is bookkeeping.
 - **A device-path read's copy waits in a pending list** that the next submit on the graphics family
-  records after the pending uploads and before the caller's lists. That submit waits for the newest
-  work of every other queue, so a read sees everything submitted before the call on any queue.
+  records after the pending uploads and before the caller's lists.
+- **A submit that carries uploads or reads is ordered against every queue** (the safety read, M1):
+  it waits for the newest work of every other queue, and a later submit on another queue waits for
+  it while it runs (`Timeline::queue_waits`). A read sees everything submitted before the call on
+  any queue and nothing submitted after, and an upload never overtakes earlier work; the caller
+  has no fence on that submit to order them with. It costs queues some overlap until RHI-11
+  tracks which resources each queue uses.
+- **The buffers a pending read copies from are marked as used** at its submit's serial (H1), so an
+  in-place `DeviceUpload` write never lands under the copy.
 - **In-place reads copy nothing.** They wait for the work submitted so far and read the buffer's own
   memory. A claim pins the memory, so a buffer destroyed before the read is taken still gives its
   bytes. A command that writes a claimed buffer is logged and skipped, and a list recorded earlier
@@ -1198,7 +1205,13 @@ Choices:
 - **Invalidation is of whole atoms** (`nonCoherentAtomSize`), clamped to the end of a dedicated
   allocation, and happens when the read lands, once a chunk however many reads share it.
 - **A refused submit fails its reads** with `RhiError::Readback` instead of leaving them pending; a
-  lost device fails every read with `DeviceLost` and wakes its waker.
+  lost device fails every read with `DeviceLost` and wakes its waker. An in-place read whose flush
+  of a waiting upload is refused gives that error, not the buffer's old bytes (M3).
+- **New images' first layout moves survive a refused submit** (L1, from RHI-10c): they go back in
+  the pending list unless the image was destroyed since. A batch whose pending list could get no
+  command buffer is refused whole.
+- **1D textures have one row, and copy only to and from 1D textures** (M2), and a copy whose rows to
+  an image do not fit Vulkan's 32-bit texel count is refused: each reached the driver before.
 - **A read of a multisampled texture is refused** on both backends with a validation
   error (`TextureRead::new`), before anything reaches the driver.
 - **The CTS gets a `copies` area** for tests that need the copy commands and no passes, so those run
@@ -1214,6 +1227,13 @@ Still open:
 - Carried to VER-23: the CTS on a discrete GPU with dedicated compute and transfer families and the
   layer installed, for the cross-queue wait before a read, the host barrier and the cached
   readback memory.
+- Reading on the graphics family what another family's queue wrote gives undefined bytes by the
+  specification until RHI-11 moves ownership (resources are exclusive to a family).
+- Read (architect, delegated: Decision Maker, Opus 5.6; `reviews/rhi10d-safety-ruling.md`) at
+  `6870775`: `readback_core`, `readback.rs`, `mapped.rs`, `memory.rs`, `staging.rs` and the CTS
+  changes signed off; `copy.rs`, `queue.rs` and `uploads.rs` held for H1 and M1 to M3, which are
+  fixed as above, each with a test that fails without the fix. The re-read of those fixes is
+  outstanding.
 - Person check: a read never sees bytes from before its copy completed
   (`an_in_place_read_lands_only_after_the_work_before_it`,
   `a_pending_read_runs_before_the_lists_of_the_submit_that_carries_it`,

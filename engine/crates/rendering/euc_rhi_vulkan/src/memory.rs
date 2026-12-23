@@ -292,8 +292,8 @@ impl Allocator {
         if coherent {
             return Ok(());
         }
-        // A range in a block starts and ends on 256 bytes, the most an atom may be, and blocks are
-        // whole atoms, so rounding out reaches no other resource; a dedicated allocation may end
+        // A range in a block is whole 256-byte units of it, and an atom is at most 256 bytes, so
+        // rounding out reaches neither another resource nor the block's end; a dedicated allocation may end
         // inside an atom, where the range ends with it.
         let start = (range.offset + at) / self.atom * self.atom;
         let end = (range.offset + at + len).next_multiple_of(self.atom);

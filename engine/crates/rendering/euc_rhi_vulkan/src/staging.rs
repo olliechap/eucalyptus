@@ -73,6 +73,7 @@ pub(crate) enum Pending {
     },
     /// `UNDEFINED` to `GENERAL`, discarding nothing (the image is new).
     Init {
+        handle: RawHandle,
         image: vk::Image,
         range: vk::ImageSubresourceRange,
     },
@@ -327,7 +328,11 @@ impl StagingRing {
         if !shared.resources.texture_live(handle) {
             return;
         }
-        inner.pending.push(Pending::Init { image, range });
+        inner.pending.push(Pending::Init {
+            handle,
+            image,
+            range,
+        });
         inner.pending_dsts.insert(handle);
     }
 
@@ -513,6 +518,21 @@ impl StagingRing {
             pending: std::mem::take(&mut inner.pending),
             buffers: std::mem::take(&mut inner.pending_buffers),
         })
+    }
+
+    /// After a refused submit: puts back the first layout moves it carried, which every later use
+    /// of those images relies on. An image destroyed since is left out: its memory no longer waits
+    /// for the pending list.
+    pub(crate) fn put_back_inits(&self, shared: &Shared, taken: &[Pending]) {
+        let mut inner = self.lock();
+        for init in taken {
+            if let Pending::Init { handle, .. } = init
+                && shared.resources.texture_live(*handle)
+            {
+                inner.pending.push(*init);
+                inner.pending_dsts.insert(*handle);
+            }
+        }
     }
 
     /// After the submit (or after a refused one, with the newest serial before it): tags the

@@ -175,6 +175,41 @@ impl Timeline {
         }
     }
 
+    /// The other queues, each with the value on its semaphore, that a submit on queue `index`
+    /// waits for, so uploads and device-path reads land as if there were one queue. A submit that
+    /// carries them waits for the newest work of every other queue, which was all given to it
+    /// before; any other waits for the newest submit that carried some (`carried_at`), while that
+    /// runs. Called under the submit lock.
+    fn queue_waits(
+        &self,
+        index: usize,
+        carries_work: bool,
+        carried_at: Option<(usize, u64)>,
+    ) -> Vec<(usize, u64)> {
+        let others = self
+            .queues
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| *at != index);
+        if carries_work {
+            return others
+                .filter_map(|(at, queue)| Some((at, *queue.state().pending.back()?)))
+                .collect();
+        }
+        match carried_at {
+            Some((at, serial)) if at != index && serial > self.completed_cached() => {
+                // A later value of that queue covers the carrier too, and stays within the value
+                // difference of the newest one signalled on it.
+                let signalled = self.queues[at].state().signalled;
+                vec![(
+                    at,
+                    serial.max(signalled.saturating_sub(self.max_difference)),
+                )]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// The submit lock, held by every submit across `vkQueueSubmit2`.
     pub(crate) fn lock_submitted(&self) -> std::sync::MutexGuard<'_, u64> {
         self.submitted
@@ -982,32 +1017,13 @@ impl Queue {
             .iter()
             .map(|(fence, value)| (fence.inner.semaphore, *value))
             .collect();
-        // A submit on another queue than the one that carried the newest uploads waits for them
-        // while they run, so they land before it as on one queue.
-        let uploads_at = *shared
-            .uploads_at
+        // Waits on other queues' semaphores, noted on them once the submit is made.
+        let carries_work = uploads.is_some() || reads.is_some();
+        let carried_at = *shared
+            .carried_at
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        // Waits on other queues' semaphores, noted on them once the submit is made.
-        let mut queue_waits: Vec<(usize, u64)> = Vec::new();
-        if reads.is_some() {
-            // A read sees all work submitted before it, on any queue.
-            for (at, other) in shared.timeline.queues.iter().enumerate() {
-                if at != index
-                    && let Some(&newest) = other.state().pending.back()
-                {
-                    queue_waits.push((at, newest));
-                }
-            }
-        } else if let Some((at, upload_serial)) = uploads_at
-            && at != index
-            && upload_serial > shared.timeline.completed_cached()
-        {
-            // A later value of that queue covers the uploads too, and stays within the value
-            // difference of the newest one signalled on it.
-            let signalled = shared.timeline.queues[at].state().signalled;
-            queue_waits.push((at, upload_serial.max(signalled.saturating_sub(limit))));
-        }
+        let queue_waits = shared.timeline.queue_waits(index, carries_work, carried_at);
         wait_pairs.extend(
             queue_waits
                 .iter()
@@ -1064,8 +1080,8 @@ impl Queue {
             // value, with the newest of them known landed, or signalled earlier on this same queue
             // (whose signals land in submission order), or waited for by this batch. Each wait is
             // on a value a submit already made signals (a fence's promised value, the serial of
-            // the submit that carried the newest uploads, or another queue's newest), so no wait
-            // precedes its signal.
+            // the newest submit that carried uploads or reads, or another queue's newest:
+            // `queue_waits`), so no wait precedes its signal.
             //
             // No value is more than `maxTimelineSemaphoreValueDifference` from its semaphore's
             // current value or from a wait or signal outstanding on it
@@ -1080,6 +1096,15 @@ impl Queue {
                     .raw
                     .queue_submit2(*raw_queue, &[submit], vk::Fence::null())
             }
+        };
+        // Later uses rely on the pending list's layout moves, so a batch goes without it only if
+        // it is empty. (The log says why no command buffer could be had.)
+        let unrecorded = uploads.as_ref().is_some_and(|list| list.raw().is_none());
+        let submit_now = || {
+            if unrecorded {
+                return Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY);
+            }
+            submit_now()
         };
         #[cfg(not(test))]
         let result = submit_now();
@@ -1119,7 +1144,7 @@ impl Queue {
                 return Err(lost);
             }
             // Nothing ran: the closed chunks take the newest serial before this one, and the
-            // pending uploads are dropped (and said so).
+            // pending uploads are dropped (and said so), but for new images' first layout moves.
             if closing.is_some() {
                 shared.staging.after_submit(*submitted);
             }
@@ -1130,7 +1155,14 @@ impl Queue {
                 Some(reads) => shared.readback.reads_dropped(*submitted, reads),
                 None => shared.readback.after_submit(*submitted, std::iter::empty()),
             }
-            if uploads.is_some() {
+            if let Some(closing) = &closing {
+                shared.staging.put_back_inits(shared, &closing.pending);
+            }
+            if closing.as_ref().is_some_and(|c| {
+                c.pending
+                    .iter()
+                    .any(|p| !matches!(p, crate::staging::Pending::Init { .. }))
+            }) {
                 shared.errors.report(
                     ValidationKind::Backend,
                     "pending uploads were dropped with a failed submit",
@@ -1158,11 +1190,16 @@ impl Queue {
             shared.staging.after_submit(serial);
             self.device.note_buffer_uses(&closing.buffers, serial);
         }
-        if let Some(list) = &mut uploads {
+        if let Some(reads) = &reads {
+            self.device.note_buffer_uses(&reads.buffers, serial);
+        }
+        if carries_work {
             *shared
-                .uploads_at
+                .carried_at
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some((index, serial));
+        }
+        if let Some(list) = &mut uploads {
             list.retire(serial);
         }
         for list in &lists {
@@ -1243,7 +1280,52 @@ mod tests {
             let state = device.shared.timeline.queues[at].state();
             assert_eq!(state.waits.0.back(), Some(&(serial, read.serial())));
         }
+        // Work given to another queue after the read waits for its copy, which nothing else the
+        // caller has can order it after.
+        let graphics = || device.shared.timeline.queues[0].state().waits.0.clone();
+        let mut encoder = device.encoder(QueueKind::Copy);
+        encoder.update_buffer(buffer, 0, &[3; 16]);
+        let later = device
+            .queue(QueueKind::Copy)
+            .submit(vec![encoder.finish()], &[], &[])
+            .unwrap();
+        assert_eq!(graphics().back(), Some(&(read.serial(), later)));
         assert_eq!(read.wait(&device).unwrap(), [2; 16]);
+        assert!(device.take_validation_errors().is_empty());
+    }
+
+    /// An upload carried by another queue of the family lands after what the first queue was
+    /// given before it, and before what it is given next.
+    #[test]
+    fn a_submit_that_carries_uploads_is_ordered_against_every_queue() {
+        let Some(device) = device(1 << 31) else {
+            return;
+        };
+        let timeline = &device.shared.timeline;
+        let desc = BufferDesc::new("unit", 16, BufferUsage::COPY_SRC | BufferUsage::COPY_DST);
+        let buffer = device.create_buffer_init(&desc, &[1; 16]).unwrap();
+        device.wait_idle().unwrap();
+        let read = device.read_buffer_async(buffer, 0, 16).unwrap();
+        let earlier = read.serial();
+        device.write_buffer(buffer, 0, &[2; 16]).unwrap();
+        let carrier = submit(&device, QueueKind::Copy, &[], &[]).unwrap();
+        assert_eq!(
+            timeline.queues[0].state().waits.0.back(),
+            Some(&(earlier, carrier))
+        );
+        // Queue 0 has work of its own running, and still waits for the carrier.
+        let next = submit(&device, QueueKind::Graphics, &[], &[]).unwrap();
+        assert_eq!(
+            timeline.queues[2].state().waits.0.back(),
+            Some(&(carrier, next))
+        );
+        // Neither carries nor follows a carrier still running: no wait.
+        assert!(timeline.queue_waits(1, false, None).is_empty());
+        assert!(timeline
+            .queue_waits(2, false, Some((2, carrier)))
+            .is_empty());
+        assert_eq!(read.wait(&device).unwrap(), [1; 16]);
+        assert_eq!(device.read_buffer(buffer, 0, 16).unwrap(), [2; 16]);
         assert!(device.take_validation_errors().is_empty());
     }
 
@@ -1567,10 +1649,6 @@ mod tests {
     #[test]
     fn a_far_wait_for_uploads_moves_up_to_a_later_value() {
         let Some(device) = device(8) else { return };
-        // Stands in for a batch at serial 1 still running on the copy queue, so no later serial
-        // counts as completed and the uploads' submit is still waited for.
-        let copy = &device.shared.timeline.queues[2];
-        copy.state().pending.push_back(1);
         let buffer = device
             .create_buffer(&BufferDesc::new(
                 "far.upload",
@@ -1579,10 +1657,16 @@ mod tests {
             ))
             .unwrap();
         device.write_buffer(buffer, 0, &[7; 256]).unwrap();
-        for _ in 0..30 {
+        submit(&device, QueueKind::Graphics, &[], &[]).unwrap();
+        // Stands in for a batch at serial 1 still running on the copy queue, so no serial counts
+        // as completed and the uploads' submit is still waited for. Made up after that submit,
+        // which would wait for it.
+        let copy = &device.shared.timeline.queues[2];
+        copy.state().pending.push_back(1);
+        for _ in 1..30 {
             submit(&device, QueueKind::Graphics, &[], &[]).unwrap();
         }
-        assert_eq!(*device.shared.uploads_at.lock().unwrap(), Some((0, 1)));
+        assert_eq!(*device.shared.carried_at.lock().unwrap(), Some((0, 1)));
         assert_eq!(device.completed_serial(), 0);
         let serial = submit(&device, QueueKind::AsyncCompute, &[], &[]).unwrap();
         // 8 behind the graphics queue's newest signal, not the uploads' own serial.

@@ -68,17 +68,19 @@ impl Wakers {
     /// Stores `waker` for the read `key`; the newest waker wins.
     pub fn register(&self, key: u64, chunk: u32, waker: &Waker) {
         let mut slots = self.lock();
-        match slots.get_mut(&key) {
-            Some((_, old)) if old.will_wake(waker) => {}
-            Some(slot) => *slot = (chunk, waker.clone()),
-            None => {
-                slots.insert(key, (chunk, waker.clone()));
-            }
+        if slots.get(&key).is_some_and(|(_, old)| old.will_wake(waker)) {
+            return;
         }
+        let old = slots.insert(key, (chunk, waker.clone()));
+        // A waker may own the last hold on a task that holds another read, whose drop comes back
+        // here: no waker is dropped under the lock.
+        drop(slots);
+        drop(old);
     }
 
     pub fn remove(&self, key: u64) {
-        self.lock().remove(&key);
+        let gone = self.lock().remove(&key);
+        drop(gone);
     }
 
     /// Wakes the reads waiting on `chunk`.

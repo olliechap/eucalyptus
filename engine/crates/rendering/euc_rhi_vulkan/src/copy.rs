@@ -1,8 +1,9 @@
 //! Copy commands on Vulkan (RHI-10c), with `euc_rhi`'s checks: `copy_buffer`,
 //! `copy_buffer_to_texture`, `clear_buffer`, `update_buffer`, `copy_from_staging` and
 //! `copy_staging_to_texture`; and those that need the source's texels (RHI-10d): `copy_texture`,
-//! `copy_texture_to_buffer` and `read_buffer`. A bad copy is logged (`EncoderState`, or `InvalidHandle` for a
-//! destroyed resource) and skipped, as on `wgpu`, so nothing invalid reaches the driver.
+//! `copy_texture_to_buffer` and `read_buffer`. A bad copy is logged (`EncoderState`, or
+//! `InvalidHandle` for a destroyed resource) and skipped, as on `wgpu`, so nothing invalid reaches
+//! the driver.
 //!
 //! Until RHI-11 records the render graph's barriers, each copy has a full memory barrier before
 //! it (unless one was just recorded) and its list ends with one, so a copy is ordered against
@@ -96,7 +97,7 @@ pub(crate) fn record_pending(device: &Device, kind: QueueKind, pending: &[Pendin
     let images: Vec<vk::ImageMemoryBarrier2> = pending
         .iter()
         .filter_map(|p| match *p {
-            Pending::Init { image, range } => Some(
+            Pending::Init { image, range, .. } => Some(
                 vk::ImageMemoryBarrier2::default()
                     .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
                     .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
@@ -230,6 +231,10 @@ fn rows_problem(
             "{what}: offset {} is not a multiple of 4 and {block}",
             layout.offset
         ))
+    } else if image_rows.checked_mul(bh).is_none() {
+        Some(format!(
+            "{what}: {image_rows} rows to an image are too many"
+        ))
     } else if end.is_none_or(|end| end > size) {
         Some(format!("{what}: the rows overrun the {size}-byte buffer"))
     } else {
@@ -268,6 +273,9 @@ fn image_to_image(
     }
     if from.samples.max(1) != to.samples.max(1) {
         return Err("copy_texture between different sample counts".into());
+    }
+    if (from.dimension == TextureDimension::D1) != (to.dimension == TextureDimension::D1) {
+        return Err("copy_texture between a 1D texture and one that is not".into());
     }
     if !from.usage.contains(TextureUsage::COPY_SRC) {
         return Err(format!("copy_texture: {} lacks COPY_SRC", from.label));

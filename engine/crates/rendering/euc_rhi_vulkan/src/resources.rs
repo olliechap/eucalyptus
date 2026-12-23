@@ -399,6 +399,12 @@ impl Device {
                 desc.label
             )));
         }
+        if desc.dimension == TextureDimension::D1 && (h != 1 || d != 1) {
+            return Err(encoder_state(format!(
+                "1D texture {} is {w}x{h}x{d}; its height and depth are 1",
+                desc.label
+            )));
+        }
         let max_dim = self.shared.caps.max_texture_dimension_2d;
         if w > max_dim || h > max_dim {
             return Err(encoder_state(format!(

@@ -41,10 +41,10 @@ pub(crate) struct Shared {
     pub staging: StagingRing,
     /// The readback ring and the reads made in place (RHI-10d).
     pub readback: ReadbackRing,
-    /// The queue and serial of the newest submit that carried the ring's pending uploads: a
-    /// submit on another queue waits for it until it completes. Read and written under the
+    /// The queue and serial of the newest submit that carried the rings' pending uploads or reads:
+    /// a submit on another queue waits for it until it completes. Read and written under the
     /// submit lock.
-    pub uploads_at: Mutex<Option<(usize, u64)>>,
+    pub carried_at: Mutex<Option<(usize, u64)>>,
     /// The device was made with `VK_EXT_memory_budget`.
     pub memory_budget_ext: bool,
     pub depth24_stencil8: vk::Format,
@@ -203,7 +203,7 @@ impl Device {
                 resources: Resources::default(),
                 staging: StagingRing::new(weak.clone(), cap_bytes, max_buffer),
                 readback: ReadbackRing::default(),
-                uploads_at: Mutex::new(None),
+                carried_at: Mutex::new(None),
                 memory_budget_ext: s.memory_budget,
                 depth24_stencil8: s.depth24_stencil8,
                 info,

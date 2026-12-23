@@ -752,7 +752,8 @@ pub struct Readback {
     skip: usize,
     serial: u64,
     /// For a read recorded in a command list (RHI-26): its list's serial once submitted,
-    /// [`readback_core::READ_UNSUBMITTED`] before, [`readback_core::READ_ABANDONED`] if it never will be.
+    /// [`readback_core::READ_UNSUBMITTED`] before, [`readback_core::READ_ABANDONED`] if it never
+    /// will be.
     in_stream: Option<Arc<AtomicU64>>,
     done: bool,
     /// Its waker's key, while it has one.
