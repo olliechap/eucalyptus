@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [gameplay/ui-runtime.md](../../modules/gameplay/ui-runtime.md) |
-| Crates | `euc_ui` (L4), on `euc_ui_core` (L4: tree, signals, layout, styling, text) |
+| Crates | `euc_ui` (L4), on `euc_ui_core` (L4: tree, signals, layout, styling, text); `euc_loc_tools` (L4, a tool: cooked string tables) |
 | Level now | v1 with the P3 mission HUD and the menu cursor |
 | Next level | bitmap fonts, text input and the core split (M1), styling and world-space UI for the 3D slice (P3a), session browser (P3b), v2 (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -50,6 +50,8 @@
 - Screen readers on Linux, through AccessKit's AT-SPI adapter (UI-28, review).
 - Menu narration: `MenuNarrator` in `euc_ui_core`, the speech hook and system voices in
   `euc_platform::speech`, and `ui.narration` live (UI-31, review).
+- Cooked string tables (`.mloc`, `xtask loc-cook`) and `LocaleSet::switch`, which loads one language
+  at a time (UI-34, review).
 - **Missing:** style inheritance, box shadows, `em`
   units, field generation within its budget, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
@@ -1700,20 +1702,70 @@ Still open:
 
 **Spec.** Layout; Definition of done.
 
-### UI-34 Cooked tables and translators
+### UI-34 Cooked tables, one language at a time
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | UI-11 | todo |
+| P5 | M | UI-11, UI-36 | review |
 
-**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md).
-- `.mloc` as the spec gives it, with zstd through `euc_compress`.
-- An asset-pipeline processor that runs `LocKeySet` and `lint_tables` at cook time.
-- XLIFF 2.0 and PO import and export (crate or in-house, decided then).
-- Per-locale streaming.
-- Per-locale CLDR blob data if UI-11's size note asks for it.
+**Goal.** A game ships its strings as one small binary table per language, checked when it is built,
+and holds only the source language and the one in use.
 
-**Spec.** Localisation pipeline; Data formats and schemas.
+**Ruling.** reviews/ui34-ruling.md (Decision Maker, delegated, 2026-12-23) splits the outline: this
+package is the cooked table, its command and loading; XLIFF and PO are UI-40. It also settles: no
+asset-pipeline processor (the messages are at L4, so a tool crate above writes the file and the
+pipeline packs it), no zstd inside `.mloc` (the package compresses every block), no streaming by
+page (a language is one read), and no CLDR blob (every locale's plural, number and fallback data is
+94,780 bytes of wasm, 36,544 gzipped, against UI-11's 1 MB threshold).
+
+**Read first.** That ruling (points 1 to 8 are the format, API and tests); spec Localisation
+pipeline and Data formats; `euc_ui_core/src/loc/`; `xtask/src/loc_check.rs`.
+
+**Change.** `euc_ui_core`: new `src/loc/cooked.rs` and `locales.rs`; `loc/mod.rs`, `lib.rs`. New
+crate `euc_loc_tools`. `euc_asset_db` (a type), `euc_asset_pipeline` (a format row). `xtask`: new
+`loc_cook.rs`, `loc_check.rs`. `engine/layers.ron`: the crate's row and a peers edge.
+
+**API.** `StringTable::to_mloc(ids)` and `from_mloc(bytes)`; `Strings::remove(locale)`;
+`LocaleInfo`, `LocaleSet::{from_ron, source, locales, switch}`; `UiError::CookedTable`;
+`euc_loc_tools::{read_strings, cook, write}`; `AssetFormat::LocTable`, `types::LOC_TABLE`. As in
+the ruling's point 3.
+
+**Tests.** `euc_ui_core`: `tests/cooked.rs`, `tests/locales.rs`, and an `mloc` target in
+`fuzz_decoders`. `euc_loc_tools`: `tests/cook.rs`. `euc_asset_pipeline`:
+`a_string_table_is_packed_as_it_is`. `xtask`: `loc_cook_builds_the_fixtures`,
+`loc_cook_refuses_a_wrong_command`; the `loc_check_*` tests pass unchanged.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_ui_core -p euc_ui -p euc_loc_tools -p euc_asset_db -p euc_asset_pipeline`
+- `cargo test -p xtask loc_`; `loc-cook` and `loc-check` on the fixtures
+- `cargo clippy -p euc_ui --target wasm32-unknown-unknown -- -D warnings`
+- `cargo test -p euc_ui_core --release --test bench_locale_switch -- --ignored`
+- `cargo run -p xtask -- check-deps`, `check-server`, `check-settings`; last, `ci`
+
+**Review.** The decoder on hostile bytes; `switch` is all or nothing; no `icu_*` type public; no
+cooked file or game text committed; `loc-check` unchanged.
+
+**Built (review).** As ruled. Provisional on: UI-11 and UI-36 (review).
+- `.mloc` version 1 is described in `cooked.rs`. The lengths add up to the file exactly and text
+  runs in index order with no gap, so a table has one encoding: the fuzz target checks that every
+  file that reads is written back byte for byte. Beyond the ruling's limits, a tag is at most 255
+  bytes.
+- `switch` passes `read` the file name (`fr.mloc`); the game adds its folder. It asks for every
+  missing table before it returns an error, so a browser's fetches run together. It unloads only
+  the set's own languages, never a table the game added itself, and makes the source the fallback.
+  A file that holds another locale than its name says is an error.
+- `Strings::audit` lists a key by its hash when no table knows its id, so it still works over
+  tables cooked without ids.
+- `--allow-missing` or `--name` for a locale with no folder, and two folders that are one locale
+  (`pt_br` and `pt-BR`), are errors.
+- `bench_locale_switch` also switches from `.mloc`: in a release build on a container shared with other builds,
+  reading the 500-string table alone takes 0.28 ms (31,994 bytes) against 0.51 ms from RON, and
+  the whole cold switch 10.06 ms against 10.17 ms (15 samples each), nearly all of it layout.
+
+**Still open:**
+- Person check: the `layers.ron` row and edge for `euc_loc_tools` (a protected area).
 
 ### UI-35 Localisation agent tools
 
@@ -1907,7 +1959,9 @@ system when the player chose a language.
 | P6 | M | UI-11 | todo |
 
 **Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md). `:datetime`, `:date` and `:time`
-through `icu_datetime`, and `:currency` (crate decided then).
+through `icu_datetime`, and `:currency` (crate decided then). It adds functions to `mf2.rs`, so it
+keeps UI-40's `Display` and `Message::parts` exact, and it asks again whether CLDR data belongs in
+per-locale files: dates are larger than the plural and number data UI-34 measured.
 
 **Spec.** What to build 17.
 
@@ -1936,6 +1990,39 @@ track, box or value. Labels that fit on one line draw exactly as before. `loc_au
 each widget with a long label. A changed golden waits for a person.
 
 **Spec.** Text; Widgets; UI-35.
+
+### UI-40 Translators' files: XLIFF 2.0 and PO
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-34 | todo |
+
+**Goal.** A translator gets a game's strings in a file their tool opens (Poedit, Weblate, Crowdin),
+with notes, placeholders and their own language's plural forms, and the edited file comes back into
+the game's tables.
+
+**Ruling.** reviews/ui34-ruling.md, its UI-40 half: the units a message becomes, both formats, the
+API and command names, the import rules, the tests and Done when are binding there.
+
+**Scope.** Filed by UI-34's ruling.
+- `euc_loc_tools`: `exchange.rs`, `xliff.rs` (XLIFF 2.0, in-house over `quick-xml` 0.41, MIT, the
+  version already in the lock, banned elsewhere in `deny.toml`) and `po.rs` (in-house). Nothing
+  ships in a game.
+- `euc_ui_core::loc`: `Display` for `Message`, `Message::parts` and `from_parts`,
+  `plural_categories(locale, ordinal)`.
+- `xtask loc-export` and `loc-import`. Import writes only the target language's files, never the
+  source's, and refuses a DTD, an entity, an unknown placeholder and `msgid_plural`.
+
+**Read first.** That ruling; UI-34; `euc_ui_core/src/loc/mf2.rs`.
+
+**Settings.** None.
+
+**Still open:**
+- Person check: the XLIFF opens in Weblate or Crowdin and the PO in Poedit, with notes and
+  placeholders shown, and an edited file imports back. It needs no new account: Poedit alone covers
+  the PO half.
+
+**Spec.** Localisation pipeline; Data formats and schemas.
 
 ## Module rules for implementers
 

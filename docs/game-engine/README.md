@@ -333,7 +333,7 @@ engine/
 │   ├── gameplay/ (euc_input, euc_gameplay + euc_gameplay_abilities, euc_gameplay_weapons,
 │   │              euc_gameplay_save, euc_gameplay_camera, euc_script + euc_script_hot,
 │   │              euc_script_wasm, euc_script_graph, euc_script_bindgen, euc_ui_core, euc_ui,
-│   │              euc_narrative, euc_settings)
+│   │              euc_loc_tools, euc_narrative, euc_settings)
 │   ├── networking/(euc_transport + euc_transport_quic, euc_net_sim,
 │   │              euc_replication + euc_replication_macros, euc_replication_mesh,
 │   │              euc_netcode + euc_netcode_macros, euc_anticheat + euc_anticheat_integrity,

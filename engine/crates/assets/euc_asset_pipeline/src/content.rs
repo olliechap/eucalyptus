@@ -19,9 +19,8 @@
 //!
 //! [`Content::read`] gives the bytes of a file the cook packs as it is: a data file (`.ron`),
 //! a baked voxel field (`.voxbaked`, APIPE-49), a chunked tilemap (`.tilechunks`, TILE-05, read
-//! whole or by range through [`Content::io`]), or a plain file with an asset record (a font,
-//! a script, a style sheet). Files an importer
-//! reads are cooked into other formats, so asking `read` for one is an error in both modes.
+//! whole or by range through [`Content::io`]), a cooked string table (`.mloc`, UI-34), or a plain
+//! file with an asset record (a font, a script, a style sheet). Files an importer reads are cooked into other formats, so asking `read` for one is an error in both modes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -716,8 +715,8 @@ impl Content {
         }
     }
 
-    /// The bytes of a data file, a plain file, a baked voxel field (`.voxbaked`, APIPE-49) or a
-    /// chunked tilemap (`.tilechunks`, TILE-05), each packed as it is (see the module notes).
+    /// The bytes of a data file, a plain file, a baked voxel field (`.voxbaked`, APIPE-49), a
+    /// chunked tilemap (`.tilechunks`, TILE-05) or a string table (`.mloc`, UI-34), each packed as it is (see the module notes).
     pub fn read(&self, path: &str) -> Result<Vec<u8>, AssetError> {
         let scope = LoadingScope::begin(format!("content {path}"));
         match self.locate(
@@ -727,6 +726,7 @@ impl Content {
                 types::FILE,
                 types::VOXEL_BAKED,
                 types::TILE_CHUNKS,
+                types::LOC_TABLE,
             ],
             "read",
         )? {
@@ -1144,6 +1144,7 @@ impl Content {
                     types::FILE,
                     types::VOXEL_BAKED,
                     types::TILE_CHUNKS,
+                    types::LOC_TABLE,
                 ];
                 let type_id = known
                     .into_iter()

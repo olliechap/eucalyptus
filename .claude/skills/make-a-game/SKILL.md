@@ -48,7 +48,9 @@ screenshot when the change is visual.
 
 If the game has player-facing text, keep it in `strings/<locale>/` tables and run the engine's
 `cargo run -p xtask -- loc-check --strings <game>/strings --rust <game>/src` among the game's
-checks (guide page `ui.md`, "Translate my game's text"); never write UI text as literals.
+checks (guide page `ui.md`, "Translate my game's text"); never write UI text as literals. For a build that ships, run
+`xtask -- loc-cook` into the game's `content/loc` before `eucalyptus-cook`, and load languages with
+`LocaleSet::switch`; do not commit the cooked files.
 
 For each UI screen, a test asserts `euc_ui::a11y_audit(&ui.accessibility_tree())` is empty, so
 icon-only buttons, meters and meaningful images carry a screen-reader name (guide page `ui.md`,

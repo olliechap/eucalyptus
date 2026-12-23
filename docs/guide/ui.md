@@ -152,6 +152,53 @@ uses that the source does not, and bad folder names as errors (exit 1), and stal
 categories left to `*` and text over `max_chars` as warnings. `euc_ui::lint_tables` is the same
 check as a function.
 
+**Ship the tables cooked.** Loading RON is fine while you develop, and for a small game. To ship,
+cook the tables into the game's content, before `eucalyptus-cook` packs it:
+
+```bash
+cargo run -p xtask -- loc-cook --strings <game>/strings --rust <game>/src --out <game>/content/loc
+```
+
+It runs the same check, and on any error writes nothing and exits 1. It writes one
+`<tag>.mloc` per language and `locales.ron`, the list of languages with their own names (the string
+`locale.name` in each table, or `--name fr=Français`, or else the tag). They are build output:
+ignore `content/loc/` in the game's git. Comments and ids are left out, since ids can name content
+nobody should see yet, so a missing key draws as `⟦hash⟧`; `--ids` keeps ids for a playtest build.
+`--allow-missing de` lets a language that is still being translated through with warnings.
+
+Then load one language at a time. `switch` reads the source language and the wanted one, sets the
+locale and unloads the language before:
+
+```rust
+use euc_ui::{match_locale, LocaleSet, UiError};
+
+#[derive(Debug)]
+enum LoadError { Ui(UiError), Asset(AssetError) }
+impl From<UiError> for LoadError { fn from(e: UiError) -> Self { Self::Ui(e) } }
+
+let set = LocaleSet::from_ron(&content.text("loc/locales.ron")?)?;
+// The player's choice; when it is empty, the first language of their system the game has.
+let tags: Vec<&str> = set.locales().iter().map(|l| l.tag.as_str()).collect();
+let wanted = match settings.locale.as_str() {
+    "" => match_locale(&euc_platform::preferred_locales(), &tags).unwrap_or_default(),
+    chosen => chosen.to_string(),
+};
+let switched = set.switch(ui.strings_mut(), &wanted, &mut |file| {
+    content.read(&format!("loc/{file}")).map_err(LoadError::Asset)
+});
+match switched {
+    Ok(_) => settings.apply(&mut ui, display_scale)?,
+    // A browser is still fetching a table: nothing changed. Call it again next frame.
+    Err(LoadError::Asset(AssetError::Io(IoError::Pending { .. }))) => {}
+    Err(other) => return Err(other),
+}
+```
+
+It is all or nothing: after any error the old language is still there, whole. Call it before
+`UiSettings::apply`, at the start and when the player picks a language. Match the system's languages
+over the set's tags as above, not over `strings().locales()`, which lists only what is loaded. A
+language menu is `set.locales()`: show each `name` and store its `tag` in `ui.locale`.
+
 **Check the screens in a test.** `ui.loc_audit(Some("fr"))` lists what a French player would see
 wrong on the open screens: strings the tables lack, texts bigger than the box their widget gives
 them (with both sizes in pixels), and characters no font has. It leaves the tree as it was, so
@@ -239,4 +286,4 @@ What to tell players:
 - A paper theme: style sheets are the game's (a theme is a style sheet, not an engine change).
 - Right-to-left text and layout, script-aware line breaking and per-locale font chains (UI-32,
   UI-33); dates, times and
-  money in messages (UI-37); cooked tables and XLIFF or PO for translators (UI-34).
+  money in messages (UI-37); XLIFF and PO files for translators (UI-40).

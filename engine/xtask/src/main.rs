@@ -21,6 +21,7 @@ mod graphs;
 mod hot;
 mod layers;
 mod loc_check;
+mod loc_cook;
 mod lockfile;
 mod manifest;
 mod mutants;
@@ -78,6 +79,7 @@ fn main() {
         Some("fuzz-clippy") => fuzz_clippy_cmd(args.collect()),
         Some("loc-keys") => loc_keys(args.collect()),
         Some("loc-check") => loc_check(args.collect()),
+        Some("loc-cook") => loc_cook(args.collect()),
         Some("check-hot-reload") => check_hot_reload(args.collect()),
         Some("codegen") => codegen(false),
         Some("hot-build") => hot_build(args.collect()),
@@ -139,6 +141,7 @@ fn main() {
                 "       cargo run -p xtask -- loc-keys [--list] [--rust <dir>]... [--strings <dir>]..."
             );
             eprintln!("       {}", loc_check::USAGE);
+            eprintln!("       {}", loc_cook::USAGE);
             eprintln!("       cargo run -p xtask -- check-hot-reload [-p <crate>]...");
             eprintln!("       cargo run -p xtask -- codegen");
             eprintln!(
@@ -393,6 +396,22 @@ fn loc_check(args: Vec<String>) {
         Err(err) => {
             eprintln!("{err}");
             std::process::exit(2);
+        }
+    }
+}
+
+/// `xtask loc-cook` (UI-34): cooks a game's string tables, and exits 1, writing nothing, on any
+/// lint error.
+fn loc_cook(args: Vec<String>) {
+    match loc_cook::Args::parse(args).and_then(|args| loc_cook::run(&args)) {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+        }
+        Err(err) => {
+            eprintln!("{}", err.text);
+            std::process::exit(err.code);
         }
     }
 }

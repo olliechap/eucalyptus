@@ -12,8 +12,14 @@
 //! has is drawn from it and reported missing, as is a key no table has, which draws as `⟦id⟧`.
 //! Plural categories, digits and grouping come from ICU4X's compiled CLDR data, used here and
 //! nowhere else in the engine; no ICU type is part of this API.
+//!
+//! A game ships its tables cooked, one `.mloc` a locale ([`StringTable::to_mloc`],
+//! [`StringTable::from_mloc`], written by `xtask loc-cook`), and [`LocaleSet::switch`] loads the
+//! language in use and the source, not every language (UI-34).
 
+mod cooked;
 mod lint;
+mod locales;
 mod mf2;
 
 use std::cell::RefCell;
@@ -30,6 +36,7 @@ use icu_plurals::{PluralRuleType, PluralRules};
 use serde::Deserialize;
 
 pub use lint::{lint_tables, LocIssue, LocIssueKind, LocSeverity};
+pub use locales::{LocaleInfo, LocaleSet};
 pub use mf2::{LocError, Message};
 
 use crate::UiError;
@@ -577,6 +584,18 @@ impl Strings {
         self.tables.keys().map(String::as_str)
     }
 
+    /// Unloads a locale's table and returns it. `None`, and nothing changes, when it is not
+    /// loaded, is the fallback, or is one the current locale reads (its own or a CLDR parent's).
+    pub fn remove(&mut self, locale: &str) -> Option<StringTable> {
+        let tag = normalise_locale(locale).unwrap_or_else(|| locale.to_string());
+        if self.fallback.as_ref() == Some(&tag) || self.chain.contains(&tag) {
+            return None;
+        }
+        let table = self.tables.remove(&tag)?;
+        self.revision += 1;
+        Some(table)
+    }
+
     pub fn set_fallback(&mut self, locale: &str) {
         let tag = normalise_locale(locale).unwrap_or_else(|| locale.to_string());
         self.fallback_cldr = Cldr::new(&tag);
@@ -767,7 +786,8 @@ impl Strings {
             .collect()
     }
 
-    /// Keys the fallback table has and `locale` lacks.
+    /// Keys the fallback table has and `locale` lacks, by id (the hash in hex for a key whose
+    /// id no table knows, as in a table cooked without ids).
     pub fn audit(&self, locale: &str) -> Vec<String> {
         let tag = normalise_locale(locale).unwrap_or_else(|| locale.to_string());
         let (Some(table), Some(reference)) = (
@@ -777,10 +797,10 @@ impl Strings {
             return Vec::new();
         };
         let mut missing: Vec<String> = reference
-            .ids
-            .iter()
-            .filter(|(key, _)| table.get(**key).is_none())
-            .map(|(_, id)| id.clone())
+            .entries
+            .keys()
+            .filter(|key| table.get(**key).is_none())
+            .map(|key| self.id_text(*key))
             .collect();
         missing.sort();
         missing

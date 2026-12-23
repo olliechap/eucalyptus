@@ -207,6 +207,9 @@
         "euc_netcode_macros": 3,
         "euc_ui": 4,
         "euc_ui_core": 4,
+        // The build's side of localisation: string tables read from a game's folders and cooked to
+        // `.mloc` (ui-runtime spec, Crate(s); UI-34, reviews/ui34-ruling.md). Ships in no game.
+        "euc_loc_tools": 4,
         "euc_settings": 4,
         "euc_gameplay": 4,
         "euc_gameplay_grid": 4,
@@ -542,6 +545,9 @@
         ("euc_anticheat_server", "euc_anticheat"),
         // The game UI builds on the shared tree, layout, styling and text (UI-03).
         ("euc_ui", "euc_ui_core"),
+        // Cooking strings needs the table, message and lint types (ui-runtime spec, Crate(s);
+        // UI-34). euc_ui_core never depends on its tools.
+        ("euc_loc_tools", "euc_ui_core"),
         // The chip synth loads its songs into the mixer as media (AUD-03).
         ("euc_audio_chip", "euc_audio"),
         // The Vulkan backend speaks euc_rhi's descriptions, caps, errors and validation kinds

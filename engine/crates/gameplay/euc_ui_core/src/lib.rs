@@ -41,7 +41,8 @@ pub use hud_data::{
 };
 pub use loc::{
     lint_tables, match_locale, normalise_locale, LocArg, LocError, LocIssue, LocIssueKind,
-    LocSeverity, Message, PluralCategory, PseudoLoc, StringEntry, StringTable, Strings, LOCALE_KEY,
+    LocSeverity, LocaleInfo, LocaleSet, Message, PluralCategory, PseudoLoc, StringEntry,
+    StringTable, Strings, LOCALE_KEY,
 };
 pub use narration::{add_narration_strings, MenuNarrator, NARRATION_STRINGS};
 pub use raster::Canvas;
@@ -73,6 +74,9 @@ pub enum UiError {
     /// A string that is not a valid message (UI-11's MessageFormat 2 subset).
     #[error("string {id}: {error}")]
     Loc { id: String, error: LocError },
+    /// A cooked string table (`.mloc`) that cannot be written or read; the text says why.
+    #[error("cooked string table: {0}")]
+    CookedTable(String),
     #[error("no string table for locale {0}")]
     UnknownLocale(String),
     #[error("font: {0}")]

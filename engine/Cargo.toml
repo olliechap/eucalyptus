@@ -90,6 +90,7 @@ members = [
     "crates/networking/euc_anticheat_server",
     "crates/gameplay/euc_ui",
     "crates/gameplay/euc_ui_core",
+    "crates/gameplay/euc_loc_tools",
     "crates/gameplay/euc_settings",
     "crates/gameplay/euc_gameplay",
     "crates/gameplay/euc_gameplay_grid",
@@ -215,6 +216,7 @@ euc_anticheat_integrity = { path = "crates/networking/euc_anticheat_integrity" }
 euc_anticheat_server = { path = "crates/networking/euc_anticheat_server" }
 euc_ui = { path = "crates/gameplay/euc_ui" }
 euc_ui_core = { path = "crates/gameplay/euc_ui_core" }
+euc_loc_tools = { path = "crates/gameplay/euc_loc_tools" }
 euc_settings = { path = "crates/gameplay/euc_settings" }
 euc_gameplay = { path = "crates/gameplay/euc_gameplay" }
 euc_gameplay_grid = { path = "crates/gameplay/euc_gameplay_grid" }

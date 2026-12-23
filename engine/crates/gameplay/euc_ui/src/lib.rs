@@ -130,7 +130,8 @@ pub use hud::{
 };
 pub use loc::{
     lint_tables, match_locale, normalise_locale, LocArg, LocError, LocIssue, LocIssueKind,
-    LocSeverity, Message, PluralCategory, PseudoLoc, StringEntry, StringTable, Strings, LOCALE_KEY,
+    LocSeverity, LocaleInfo, LocaleSet, Message, PluralCategory, PseudoLoc, StringEntry,
+    StringTable, Strings, LOCALE_KEY,
 };
 // Menu narration: what is said, and the phrases a game translates (UI-31).
 pub use euc_ui_core::{add_narration_strings, MenuNarrator, Utterance, NARRATION_STRINGS};
