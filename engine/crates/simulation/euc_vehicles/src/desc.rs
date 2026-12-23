@@ -669,8 +669,8 @@ pub struct AssistDesc {
     pub steering: bool,
     /// Turns the steered wheels the way the vehicle goes as its rear slides.
     pub countersteer: bool,
-    /// ABS and TCS hold the slip ratio near this; under it on a surface of less grip, or as the
-    /// tyre also corners.
+    /// ABS and TCS hold the slip ratio near this on a surface of grip 1; in proportion to the grip
+    /// on others, and under it as the tyre also corners.
     pub target_slip_ratio: f32,
     /// How far the rear axle may slide sideways before ESC and the counter-steer helper act.
     #[reflect(hint(unit = "rad"))]

@@ -18,7 +18,7 @@
 
 use euc_math::{det, Vec3};
 
-use crate::desc::{sample_curve, AssistDesc, AxleDesc, TyreParams};
+use crate::desc::{sample_curve, AssistDesc, AxleDesc, TyreParams, MAX_WHEELS};
 use crate::tyre_models::{brush_share, FULL_SLIDE};
 use crate::{AssistMask, VehicleDesc, VehicleInput};
 
@@ -63,11 +63,14 @@ pub(crate) struct Stability {
     pub throttle: f32,
     /// The yaw rate to the left that the steer asks for by now.
     pub expected_rad_s: f32,
+    /// The grip of the ground under each axle, as far as is known.
+    grips: [f32; MAX_WHEELS],
 }
 
 impl Stability {
     /// `linear` and `angular` are the motion of the centre of mass in the chassis' frame, and
-    /// `expected_rad_s` what the last step answered.
+    /// `expected_rad_s` what the last step answered; `grips` is what each axle last stood on.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         desc: &VehicleDesc,
         turning: &Turning,
@@ -75,6 +78,7 @@ impl Stability {
         steer: f32,
         (linear, angular): (Vec3, Vec3),
         expected_rad_s: f32,
+        grips: [f32; MAX_WHEELS],
         dt: f32,
     ) -> Self {
         let mut out = Self {
@@ -83,6 +87,7 @@ impl Stability {
             yaw_rad_s: angular.y,
             throttle: 1.0,
             expected_rad_s: angular.y,
+            grips,
             ..Self::default()
         };
         if !(on.esc || on.countersteer) || out.ahead_mps <= LEAST_ASSISTED_MPS {
@@ -99,7 +104,7 @@ impl Stability {
             let asked = -turning.steady(desc, &out, on, steer);
             let lag = turning.lag_s_per_mps * out.ahead_mps + turning.bends_m / out.ahead_mps;
             let follows = dt / (dt + lag);
-            let most = turning.most_rad_s2 * dt;
+            let most = turning.most_rad_s2 * out.least_grip(desc) * dt;
             out.expected_rad_s =
                 expected_rad_s + ((asked - expected_rad_s) * follows).clamp(-most, most);
             let over = (out.yaw_rad_s - out.expected_rad_s) * out.yaw_rad_s.signum();
@@ -118,21 +123,29 @@ impl Stability {
         det::atan2(right, self.ahead_mps.max(LEAST_ASSISTED_MPS))
     }
 
+    /// What the ground holds under the axle it holds least.
+    fn least_grip(&self, desc: &VehicleDesc) -> f32 {
+        let grips = self.grips.iter().take(desc.axles.len());
+        grips.fold(f32::INFINITY, |least, grip| least.min(*grip))
+    }
+
     /// The angle the driver steers an axle's wheels by, to the right, as far as the steering
     /// assist lets him.
-    fn asked(&self, desc: &VehicleDesc, axle: &AxleDesc, on: AssistMask, steer: f32) -> f32 {
+    fn asked(&self, desc: &VehicleDesc, index: usize, on: AssistMask, steer: f32) -> f32 {
+        let axle = &desc.axles[index];
         let mut angle = steer * axle.max_steer_rad;
         if on.steering && axle.max_steer_rad != 0.0 && self.ahead_mps > LEAST_ASSISTED_MPS {
             let way = self.way(desc, axle.position[2]);
-            let most = most_slip_angle(&axle.wheel.tyre);
+            let most = most_slip_angle(&axle.wheel.tyre, self.grips[index]);
             angle = angle.clamp(way - most, way + most);
         }
         angle
     }
 
     /// The angle an axle's wheels are steered by, to the right.
-    pub fn steer(&self, desc: &VehicleDesc, axle: &AxleDesc, on: AssistMask, steer: f32) -> f32 {
-        let mut angle = self.asked(desc, axle, on, steer);
+    pub fn steer(&self, desc: &VehicleDesc, index: usize, on: AssistMask, steer: f32) -> f32 {
+        let axle = &desc.axles[index];
+        let mut angle = self.asked(desc, index, on, steer);
         // An axle that steers against the input is behind; turned into the slide it would feed it.
         if on.countersteer && axle.max_steer_rad > 0.0 {
             // Never past the way those wheels go: a driver who steers into the slide himself would
@@ -214,8 +227,8 @@ impl Turning {
     fn steady(&self, desc: &VehicleDesc, now: &Stability, on: AssistMask, steer: f32) -> f32 {
         // What the axles differ by: one that steers against the input turns the vehicle too.
         let (mut most, mut least) = (0.0f32, 0.0f32);
-        for axle in &desc.axles {
-            let angle = now.asked(desc, axle, on, steer);
+        for index in 0..desc.axles.len() {
+            let angle = now.asked(desc, index, on, steer);
             most = most.max(angle);
             least = least.min(angle);
         }
@@ -225,24 +238,26 @@ impl Turning {
             return 0.0;
         }
         let across = speed * speed * (most + least) / reach;
-        let held = self.most_mps2 * brush_share(across.abs() / self.most_mps2);
+        let most = (self.most_mps2 * now.least_grip(desc)).max(f32::MIN_POSITIVE);
+        let held = most * brush_share(across.abs() / most);
         held.copysign(across) / speed
     }
 }
 
-/// The slip angle from which a tyre holds no more, on a surface of grip 1.
-fn most_slip_angle(tyre: &TyreParams) -> f32 {
+/// The slip angle from which a tyre holds no more.
+fn most_slip_angle(tyre: &TyreParams, grip: f32) -> f32 {
     det::atan2(
-        FULL_SLIDE * tyre.peak_mu * tyre.nominal_load_n,
+        FULL_SLIDE * tyre.peak_mu * grip * tyre.nominal_load_n,
         tyre.cornering_stiffness,
     )
 }
 
 /// The slip ratio ABS and traction control hold a wheel to, as a speed of its rim over the ground.
-/// A tyre slides sooner where the ground holds less, and what it holds sideways it cannot hold
-/// along, so the target falls with the grip and with the slip across.
+/// A tyre slides sooner where the ground holds less and later where it holds more, and what it
+/// holds sideways it cannot hold along: the target goes with the grip and falls with the slip
+/// across.
 pub(crate) fn slip_speed(target: f32, tyre: &TyreParams, grip: f32, went_mps: [f32; 2]) -> f32 {
-    let target = target * grip.min(1.0);
+    let target = target * grip;
     let speed = went_mps[0].abs().max(LEAST_ASSISTED_MPS);
     let along = tyre.longitudinal_stiffness * target;
     let across = tyre.cornering_stiffness * went_mps[1] / speed;
@@ -255,15 +270,18 @@ pub(crate) fn slip_speed(target: f32, tyre: &TyreParams, grip: f32, went_mps: [f
 }
 
 /// The air's impulse over a step on a vehicle whose centre of pressure moves at `velocity` through
-/// it, in the axes that `ahead` and `up` are given in. `moved_kg` is the mass a push there moves.
-/// Drag is against the motion and never turns it round; lift is at right angles to it and takes no
-/// energy. The lift curve is read at the speed ahead, so a vehicle sliding sideways has none.
+/// it, in the axes that `ahead` and `up` are given in. `moved_kg` is the mass a push there against
+/// the motion moves, and `per_kg` at least what a push there in any direction moves it by.
+/// Drag is against the motion and never turns it round; lift is at right angles to it. A push at
+/// right angles held for a whole step still speeds a body up a little, so there is always at least
+/// the drag that takes that back: the air gives no energy. The lift curve is read at the speed
+/// ahead, so a vehicle sliding sideways has none.
 pub(crate) fn air(
     desc: &VehicleDesc,
     velocity: Vec3,
     ahead: Vec3,
     up: Vec3,
-    moved_kg: f32,
+    (moved_kg, per_kg): (f32, f32),
     dt: f32,
 ) -> Vec3 {
     let speed = velocity.length();
@@ -273,13 +291,18 @@ pub(crate) fn air(
     let aero = &desc.aero;
     let pressed = 0.5 * AIR_DENSITY * aero.frontal_area_m2;
     let drag = pressed * aero.drag_coefficient * speed;
-    let mut force = velocity * (-drag / (1.0 + drag * dt / moved_kg));
+    let mut against = drag * speed / (1.0 + drag * dt / moved_kg) * dt;
     let onto = velocity.dot(ahead).max(0.0);
+    let mut lift = Vec3::ZERO;
+    // A push along the motion gives `size * speed` and any push at most `size² * per_kg / 2`.
+    let most = speed / per_kg;
     if onto > 0.0 && !aero.lift_by_speed.is_empty() {
         let way = velocity * (1.0 / speed);
         let across = (up - way * up.dot(way)).normalize_or_zero();
-        let lift = pressed * sample_curve(&aero.lift_by_speed, onto) * onto * onto;
-        force += across * lift;
+        let size = pressed * sample_curve(&aero.lift_by_speed, onto) * onto * onto * dt;
+        let size = size.clamp(-most, most);
+        lift = across * size;
+        against = against.max(size * size / (most + (most * most - size * size).sqrt()));
     }
-    force * dt
+    lift - velocity * (against.min(most) / speed)
 }

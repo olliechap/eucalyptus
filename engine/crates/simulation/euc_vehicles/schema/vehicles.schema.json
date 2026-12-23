@@ -52,7 +52,7 @@
           "type": "bool"
         },
         {
-          "doc": "ABS and TCS hold the slip ratio near this; under it on a surface of less grip, or as the tyre also corners.",
+          "doc": "ABS and TCS hold the slip ratio near this on a surface of grip 1; in proportion to the grip on others, and under it as the tyre also corners.",
           "name": "target_slip_ratio",
           "type": "f32"
         },

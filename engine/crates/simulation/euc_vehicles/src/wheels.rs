@@ -570,6 +570,22 @@ pub fn step_wheels(
         1.0 / per_kg
     };
 
+    // What each axle's wheels stood on after the last step; where they are now is not known yet, and
+    // of an axle in the air nothing is.
+    let mut grips = [1.0f32; MAX_WHEELS];
+    let mut from = 0;
+    for (grip, axle) in grips.iter_mut().zip(&desc.axles) {
+        let wheels = &before.states[from..from + axle.wheel_count()];
+        from += axle.wheel_count();
+        let (mut sum, mut on) = (0.0, 0.0);
+        for wheel in wheels.iter().filter(|wheel| wheel.grounded) {
+            sum += ctx.surfaces.get(wheel.surface).grip_at(ctx.wetness);
+            on += 1.0;
+        }
+        if on > 0.0 {
+            *grip = sum / on;
+        }
+    }
     let still = turn.inverse();
     let stability = Stability::new(
         desc,
@@ -578,6 +594,7 @@ pub fn step_wheels(
         input.steer,
         (still.rotate(chassis.linear), still.rotate(chassis.angular)),
         before.expected_rad_s,
+        grips,
         ctx.dt,
     );
     input.throttle *= stability.throttle;
@@ -591,7 +608,7 @@ pub fn step_wheels(
     for (axle_index, axle) in desc.axles.iter().enumerate() {
         let count = axle.wheel_count();
         // To the right is a turn against +Y.
-        let steer_rad = stability.steer(desc, axle, on, input.steer);
+        let steer_rad = stability.steer(desc, axle_index, on, input.steer);
         for state in &mut wheels.states[first..first + count] {
             state.steer_rad = steer_rad;
         }
@@ -769,12 +786,15 @@ pub fn step_wheels(
     }
     let pressure = turn.rotate(vec3(desc.aero.centre_of_pressure));
     let through = chassis.linear + chassis.angular.cross(pressure - com);
+    let [ix, iy, iz] = desc.chassis.inertia;
+    let per_kg =
+        1.0 / desc.chassis.mass_kg + (pressure - com).dot(pressure - com) / ix.min(iy).min(iz);
     let air = assists::air(
         desc,
         through,
         turn.rotate(-Vec3::Z),
         up,
-        moved_kg(pressure, through.normalize_or_zero()),
+        (moved_kg(pressure, through.normalize_or_zero()), per_kg),
         ctx.dt,
     );
     if finite(air) && air != Vec3::ZERO {
