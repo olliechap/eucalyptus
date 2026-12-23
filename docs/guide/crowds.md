@@ -93,7 +93,12 @@ yourself. For each submesh `i` of the skinned `MeshIr` (part `i` of `spawn_parts
 
 The maps multiply the material's factors as glTF does: colour times the base colour, G times
 roughness, B times metallic, emissive times the emissive factor. Only the first UV set is read;
-occlusion maps and texture transforms are not. Crowd people get the same maps in CHAR-40.
+occlusion maps and texture transforms are not.
+
+For crowd people, call `Crowds::set_part_maps(mesh, i, Some(maps))` once per crowd mesh part:
+every outfit shares the maps, each outfit's material and the look's tint multiply them, and a
+promoted pedestrian's character takes them too. Pass the same colour texels to the impostor
+bake as `BakeMaterial::base_color_texture` so far people match.
 
 ## Not built yet
 

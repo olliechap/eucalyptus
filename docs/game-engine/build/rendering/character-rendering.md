@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/character-rendering.md](../../modules/rendering/character-rendering.md) |
 | Crates | `euc_char_render` (L3) |
-| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26); crowd switch fade (CHAR-31); crowd parts (CHAR-32); alpha-cut crowd parts (CHAR-35); skin on crowd bodies (CHAR-33); blob shadows (CHAR-37); crowd map shadows setting (CHAR-38); part colour maps (CHAR-39) |
+| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26); crowd switch fade (CHAR-31); crowd parts (CHAR-32); alpha-cut crowd parts (CHAR-35); skin on crowd bodies (CHAR-33); blob shadows (CHAR-37); crowd map shadows setting (CHAR-38); part colour maps (CHAR-39); crowd part colour maps (CHAR-40) |
 | Next level | v1 for the 3D slice's cast (P3a), skin, hair and crowds (P5), 150-participant LOD (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -65,7 +65,10 @@
   and impostors out of every shadow view and map.
 - Part colour maps (CHAR-39, review): `Characters::set_part_maps` gives a part base-colour,
   metal-rough and emissive textures, read with glTF's semantics in `char.gbuffer` and
-  `char.translucent` (group 3, bindings 4 to 6); crowd parts follow in CHAR-40.
+  `char.translucent` (group 3, bindings 4 to 6).
+- Crowd part colour maps (CHAR-40, review): `Crowds::set_part_maps` gives a crowd mesh part the
+  same maps, shared by its outfits and drawn through the part's record in `char.crowd`; promoted
+  characters take them.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
   skipping unseen skinning, `CharacterLodChain`, variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, cloth, the `r.char.*`
   settings other than the debug view, the `char.*` surface. Settings: 15 keys, 9 live
@@ -4750,7 +4753,7 @@ Implementation status).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-39, CHAR-35 | todo |
+| P5 | M | CHAR-39, CHAR-35 | review |
 
 **Goal.** A crowd mesh's parts draw CHAR-39's maps, so a textured crowd looks as its promoted
 characters do. Ruling `reviews/p5/char23-colour-ruling.md` (CHAR-40).
@@ -4767,6 +4770,22 @@ their pipelines. Parts without maps draw exactly as before. The impostor bake al
 
 **Tests.** One textured crowd part against the CPU twin; promotion keeping the colours; no-map
 frames bit-exact; every existing crowd test and golden unchanged.
+
+**Done when.** The tests pass on lavapipe and under `EUC_RHI_WEB_PROFILE`, with the full gate.
+
+**Built.** As scoped. A record's `.x` is now the cutoff's bits and `.y` the part's map bits, the
+uniform read as `vec4<u32>` by `vs_crowd_cut` and `vs_crowd_skin_model_cut` (the cutoff
+bitcast, so a small bit pattern is never a float); the map-only parts' records follow the cut
+parts' in `char.crowd_cuts`, with a cutoff of 0, and only the G-buffer list draws them through
+the record (`gbuffer_cut_of`); shadow and map lists still cut only alpha-cut parts. A change of
+maps bumps the coverage epoch, so promoted characters take it on the next frame, and leaving a
+look clears them. The CPU twin is held through the character path: the tests compare a mapped
+crowd card with its mapped character twin (`apply_part_maps`, CHAR-39). Measured on lavapipe, in
+`tests/crowd_cut_parts.rs`: the crowd and twin cards agree on every covered pixel to 2 channel
+steps in albedo, normals, depth, roughness-metal and emissive, mapped and mapped and cut, at two
+poses; cleared and white maps leave every G-buffer capture byte-identical; a promoted
+pedestrian's card changes no pixel by more than 2 steps (0 of 1,004). The vertex stages' text
+changed, so the cut pipelines re-cook again (CHAR-39 already re-cooked them; one batch).
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds).
 

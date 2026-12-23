@@ -55,6 +55,7 @@ use crate::blob::{BlobShadow, BlobSource};
 use crate::casters::{CrowdMapCut, CrowdMapMember, CrowdMapMesh};
 use crate::lod::screen_distance;
 use crate::lut::valid_path;
+use crate::part_maps::PartMaps;
 use crate::parts::{PartCoverage, PartDomain};
 use crate::skin::{skin_param, vertex_curvature, SKIN_MODEL_ID};
 use crate::{
@@ -333,7 +334,7 @@ pub(crate) fn crowd_wgsl() -> String {
 /// group 3's uniform record, as `CharOut`'s cutoff. A copy, so `vs_crowd`'s text and PSO stay
 /// as they are; a unit test keeps the two in step.
 const CROWD_CUT_WGSL: &str = r#"
-@group(3) @binding(3) var<uniform> crowd_cut: vec4<f32>;
+@group(3) @binding(3) var<uniform> crowd_cut: vec4<u32>;
 
 @vertex
 fn vs_crowd_cut(
@@ -358,7 +359,7 @@ fn vs_crowd_cut(
     let previous = crowd_skin_point(prev, joints, weights, position);
     let world = instance_point(slot, p);
     let v = finish(entry, world, prev_instance_point(slot, previous), instance_normal(slot, n), uv);
-    return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, 0.0, word, 0.0, world, vec2<u32>(0u, 0u), instance_tangent(slot, t), vec2<u32>(0u, 0u), crowd_cut.x);
+    return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, 0.0, word, 0.0, world, vec2<u32>(0u, 0u), instance_tangent(slot, t), vec2<u32>(0u, crowd_cut.y), bitcast<f32>(crowd_cut.x));
 }
 "#;
 
@@ -440,7 +441,7 @@ fn vs_crowd_skin_model_cut(
     let previous = crowd_skin_point(prev, joints, weights, position);
     let world = instance_point(slot, p);
     let v = finish(entry, world, prev_instance_point(slot, previous), instance_normal(slot, n), uv);
-    return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, 0.0, word, curvature, world, vec2<u32>(0u, 0u), instance_tangent(slot, t), vec2<u32>(0u, 0u), crowd_cut.x);
+    return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, 0.0, word, curvature, world, vec2<u32>(0u, 0u), instance_tangent(slot, t), vec2<u32>(0u, crowd_cut.y), bitcast<f32>(crowd_cut.x));
 }
 "#;
 
@@ -593,6 +594,8 @@ pub(crate) struct BatchDraw {
 pub(crate) struct CutDraw {
     pub coverage: Option<Texture>,
     pub offset: u32,
+    /// The part's colour, metal-rough and emissive maps (CHAR-40), bound in the G-buffer.
+    pub maps: PartMaps,
 }
 
 /// The bytes of one cutoff record in `char.crowd_cuts`: WebGPU's largest uniform offset
@@ -673,6 +676,8 @@ struct MeshEntry {
     outfit_impostors: BTreeMap<u16, ImpostorId>,
     /// Each part's coverage (CHAR-35), one a part.
     coverage: Vec<Option<PartCoverage>>,
+    /// Each part's colour, metal-rough and emissive maps (CHAR-40), one a part.
+    maps: Vec<Option<PartMaps>>,
     /// Its first vertex's bind-pose curvature in [`CrowdState::curvature`] (CHAR-33).
     first_curvature: u32,
     /// The soft round shadow under every member (CHAR-37).
@@ -801,11 +806,15 @@ pub(crate) struct CrowdState {
     /// Casting bodies in id order and every mesh's draw, for lighting's maps.
     pub(crate) map_members: Vec<CrowdMapMember>,
     pub(crate) map_meshes: Vec<Option<CrowdMapMesh>>,
-    /// Bumped by every `set_part_coverage` (CHAR-35), for the promoted characters.
+    /// Bumped by every `set_part_coverage` (CHAR-35) and `set_part_maps` (CHAR-40), for the
+    /// promoted characters.
     pub(crate) coverage_epoch: u64,
     /// The alpha-cut (mesh, part)s in that order, each with its coverage texture, and their
     /// cutoff records for `char.crowd_cuts` (CHAR-35).
     cuts: Vec<(u32, u32, Option<Texture>)>,
+    /// The (mesh, part)s with maps and no cut (CHAR-40), whose records follow the cuts' in
+    /// `cut_records`: drawn through the record-reading vertex stage in the G-buffer only.
+    mapped: Vec<(u32, u32, PartMaps)>,
     pub(crate) cut_records: Vec<u8>,
     /// For lighting's maps (CHAR-35): each casting body's entry for each cut part (its `mesh` the
     /// cut's index in `map_cuts`), and each cut's draw.
@@ -924,6 +933,7 @@ impl Default for CrowdState {
             map_meshes: Vec::new(),
             coverage_epoch: 0,
             cuts: Vec::new(),
+            mapped: Vec::new(),
             cut_records: Vec::new(),
             map_cut_members: Vec::new(),
             map_cuts: Vec::new(),
@@ -1063,6 +1073,7 @@ impl Crowds {
             grouped: BTreeSet::new(),
             variants: None,
             coverage: vec![None; parts.len()],
+            maps: vec![None; parts.len()],
             parts,
             outfit_impostors: BTreeMap::new(),
             first_curvature,
@@ -1757,6 +1768,44 @@ impl Crowds {
         Ok(())
     }
 
+    /// Gives part `part` of `mesh` colour, metal-rough and emissive maps (CHAR-40), shared by
+    /// every outfit: the outfit's material factors and the look's tint multiply them, as
+    /// [`crate::Characters::set_part_maps`]'s do. A promoted pedestrian's character takes the
+    /// same maps on its parts while it wears the look. `None`, or an empty [`PartMaps`], removes
+    /// them. For a crowd impostor, pass the same colour texels as the bake's
+    /// `BakeMaterial::base_color_texture`. Refused: an unknown mesh, then a part at or past
+    /// its parts.
+    pub fn set_part_maps(
+        &self,
+        mesh: CrowdMeshId,
+        part: u32,
+        maps: Option<PartMaps>,
+    ) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        let entry = state
+            .meshes
+            .get_mut(mesh.0 as usize)
+            .ok_or(CharacterError::UnknownCrowdMesh(mesh))?;
+        let parts = entry.maps.len();
+        let slot = entry
+            .maps
+            .get_mut(part as usize)
+            .ok_or(CharacterError::UnknownPart { part, parts })?;
+        *slot = maps.filter(|m| !m.is_empty());
+        state.coverage_epoch += 1;
+        Ok(())
+    }
+
+    /// Part `part`'s maps from [`Self::set_part_maps`] (CHAR-40).
+    pub fn part_maps(&self, mesh: CrowdMeshId, part: u32) -> Option<PartMaps> {
+        *self
+            .lock()
+            .meshes
+            .get(mesh.0 as usize)?
+            .maps
+            .get(part as usize)?
+    }
+
     /// Part `part`'s coverage from [`Self::set_part_coverage`] (CHAR-35).
     pub fn part_coverage(&self, mesh: CrowdMeshId, part: u32) -> Option<PartCoverage> {
         *self
@@ -2067,15 +2116,31 @@ impl CrowdState {
         self.kept_frustums.clear();
         self.kept_frustums.extend_from_slice(&frustums);
         // The alpha-cut parts and their cutoff records (CHAR-35), in (mesh, part) order.
+        // A record's `.x` is the cutoff's bits and `.y` the part's map bits (CHAR-40); the parts
+        // with maps and no cut follow, with a cutoff of 0.
         self.cuts.clear();
+        self.mapped.clear();
         self.cut_records.clear();
+        let mut record = |cutoff: f32, maps: PartMaps| {
+            let start = self.cut_records.len();
+            self.cut_records.resize(start + CROWD_CUT_RECORD, 0);
+            self.cut_records[start..start + 4].copy_from_slice(&cutoff.to_le_bytes());
+            self.cut_records[start + 4..start + 8].copy_from_slice(&maps.draw_bits().to_le_bytes());
+        };
         for (k, mesh) in self.meshes.iter().enumerate() {
             for (part, coverage) in mesh.coverage.iter().enumerate() {
                 if let Some(c) = coverage.filter(|c| c.cutoff > 0.0) {
                     self.cuts.push((k as u32, part as u32, c.texture));
-                    let start = self.cut_records.len();
-                    self.cut_records.resize(start + CROWD_CUT_RECORD, 0);
-                    self.cut_records[start..start + 4].copy_from_slice(&c.cutoff.to_le_bytes());
+                    record(c.cutoff, mesh.maps[part].unwrap_or_default());
+                }
+            }
+        }
+        for (k, mesh) in self.meshes.iter().enumerate() {
+            for (part, maps) in mesh.maps.iter().enumerate() {
+                let cut = mesh.coverage[part].is_some_and(|c| c.cutoff > 0.0);
+                if let Some(m) = maps.filter(|_| !cut) {
+                    self.mapped.push((k as u32, part as u32, m));
+                    record(0.0, m);
                 }
             }
         }
@@ -2319,6 +2384,7 @@ impl CrowdState {
                     cut: CutDraw {
                         coverage,
                         offset: (r * CROWD_CUT_RECORD) as u32,
+                        maps: m.maps[part as usize].unwrap_or_default(),
                     },
                 }
             });
@@ -2544,7 +2610,15 @@ impl CrowdState {
         let slot = scene.slot(instance).unwrap_or(0);
         let share_list = share;
         let share = if share { member.share } else { 0 };
-        let cut = part.and_then(|k| self.cut_of(mesh_id, k as u32));
+        // The G-buffer list also draws a part with maps through its record (CHAR-40); shadow
+        // lists cut only alpha-cut parts.
+        let cut = part.and_then(|k| {
+            if share_list {
+                self.gbuffer_cut_of(mesh_id, k as u32)
+            } else {
+                self.cut_of(mesh_id, k as u32)
+            }
+        });
         let (first_index, index_count) = match part {
             Some(k) => mesh
                 .parts
@@ -2600,13 +2674,34 @@ impl CrowdState {
 
     /// Part `part` of mesh `mesh`'s cut draw, when it is alpha-cut this frame (CHAR-35).
     fn cut_of(&self, mesh: u32, part: u32) -> Option<CutDraw> {
+        let maps = |m: &MeshEntry| m.maps.get(part as usize).copied().flatten();
         self.cuts
             .iter()
             .position(|c| c.0 == mesh && c.1 == part)
             .map(|r| CutDraw {
                 coverage: self.cuts[r].2,
                 offset: (r * CROWD_CUT_RECORD) as u32,
+                maps: self
+                    .meshes
+                    .get(mesh as usize)
+                    .and_then(maps)
+                    .unwrap_or_default(),
             })
+    }
+
+    /// Part `part` of mesh `mesh`'s record draw in the G-buffer: its cut, or its maps' record
+    /// when it has maps and no cut (CHAR-40).
+    fn gbuffer_cut_of(&self, mesh: u32, part: u32) -> Option<CutDraw> {
+        self.cut_of(mesh, part).or_else(|| {
+            self.mapped
+                .iter()
+                .position(|m| m.0 == mesh && m.1 == part)
+                .map(|r| CutDraw {
+                    coverage: None,
+                    offset: ((self.cuts.len() + r) * CROWD_CUT_RECORD) as u32,
+                    maps: self.mapped[r].2,
+                })
+        })
     }
 
     /// The batch draws of shadow view `view`, last prepared frame (CHAR-25).
@@ -3364,11 +3459,11 @@ mod tests {
                 .replace("fn vs_crowd(", "fn vs_crowd_cut(")
                 .replace(
                     "vec2<u32>(0u, 0u), 0.0);\n}",
-                    "vec2<u32>(0u, 0u), crowd_cut.x);\n}"
+                    "vec2<u32>(0u, crowd_cut.y), bitcast<f32>(crowd_cut.x));\n}"
                 )
         );
         assert_ne!(vs_crowd_cut, vs_crowd);
-        assert!(CROWD_CUT_WGSL.contains("@group(3) @binding(3) var<uniform> crowd_cut: vec4<f32>;"));
+        assert!(CROWD_CUT_WGSL.contains("@group(3) @binding(3) var<uniform> crowd_cut: vec4<u32>;"));
         assert!(crowd_cut_wgsl().starts_with(&crowd_wgsl()));
     }
 

@@ -2235,11 +2235,14 @@ fn apply_character_coverage(
     if let Some(from) = from.filter(|f| Some(*f) != to) {
         for k in 0..crowds.parts(from).unwrap_or(0).min(m) {
             let _ = characters.set_part_coverage(id, k, None);
+            let _ = characters.set_part_maps(id, k, None);
         }
     }
     if let Some(to) = to {
         for k in 0..crowds.parts(to).unwrap_or(0).min(m) {
             let _ = characters.set_part_coverage(id, k, crowds.part_coverage(to, k));
+            // The mesh's part maps too (CHAR-40), so promotion keeps the person's colours.
+            let _ = characters.set_part_maps(id, k, crowds.part_maps(to, k));
         }
     }
 }
@@ -2749,10 +2752,11 @@ impl CharacterFeature {
                                 (true, true) => skin_cut_pipeline,
                             });
                         }
-                        // An alpha-cut part (CHAR-35): its coverage and cutoff record in group 3;
-                        // back to the stand-ins after.
+                        // An alpha-cut part (CHAR-35), or one with maps (CHAR-40): its coverage,
+                        // record and maps in group 3; back to the stand-ins after.
                         match cut {
                             Some((cut, records)) => {
+                                let [color, mr, emissive] = cut.maps.bound(white);
                                 ctx.bind_sequential(
                                     3,
                                     "char.crowd_cut",
@@ -2766,9 +2770,9 @@ impl CharacterFeature {
                                             offset: u64::from(cut.offset),
                                             size: Some(16),
                                         },
-                                        BindingResource::Texture(white),
-                                        BindingResource::Texture(white),
-                                        BindingResource::Texture(white),
+                                        BindingResource::Texture(color),
+                                        BindingResource::Texture(mr),
+                                        BindingResource::Texture(emissive),
                                     ],
                                 );
                             }
