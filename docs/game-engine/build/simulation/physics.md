@@ -33,7 +33,9 @@
   over contacts and joints) as kinematic proxies whose MPSN state is written back; a proxy that was
   asleep wakes on the next step. Events only for listed pairs, no joint breaks. 32 calls among 300
   sleeping bodies take about 0.75 ms; rapier steps every awake body (PHYS-18, done).
-- **Missing:** regions and seams (PHYS-06a to PHYS-06e),
+- Region grid with bodies, joints, queries and rewind across edges (PHYS-06a, PHYS-06b, done;
+  PHYS-06d, PHYS-06e, review).
+- **Missing:** cell streaming of static colliders (PHYS-06c),
   cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, cloth, vehicle and destruction hooks, most of the agent
   surface. `physics.backend` defaults to `rapier`, the only backend built. Settings: 23 keys, 17 live.
@@ -1124,7 +1126,7 @@ until the rows above were logged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-06b, PHYS-06d | todo |
+| P4 | L | PHYS-06b, PHYS-06d | review |
 
 **Goal.** Bodies move freely across region edges in a live world: a body leaving a region is
 moved to its neighbour in the same tick with its pose re-based through `f64`; bodies in contact or
@@ -1194,6 +1196,56 @@ the seam tests 20 times in a row; `cargo run -p xtask -- determinism`; `cargo ru
 **Review.** Membership and transfers never depend on job timing or map order. No pair solved in
 two regions in one tick (read the ghost filter). The `f64` re-base rounds once. Seam rules in the
 spec are proposed text, not marked Decided.
+
+**Built (review).** `src/world/seams.rs` (new) holds membership, transfers, ghosts and the merge of
+events; `src/world/grid.rs` steps a grid world as "settle seams, step the regions in parallel,
+finish"; `src/rewind.rs` ends a body's entry in one region and starts it in the next with no jump.
+`create_joint` across regions moves the second body, `step_subset` works on a grid world, and
+`PhysicsStats` has `transfers`, `seam_groups`, `split_groups` and `ghosts`. PHYS-06a's assertion that
+a joint across regions is refused became one that the joint moves the second body. Tests: the seven
+listed, and `events_across_a_seam_are_those_of_one_region`,
+`a_loose_floor_holds_bodies_of_the_next_region`, `a_crossing_body_rewinds_without_a_jump` and
+`a_body_state_restore_undoes_a_crossing`. The debug suite runs the property test with 1,000 bodies
+and the determinism test with 200 bodies for 150 ticks (snapshot at 45); the listed sizes are the
+ignored release tests `seam_property_ballistic_at_full_size` and
+`seam_worlds_are_deterministic_at_full_size`, which pass. `euc_verify_scenes` lists no physics
+scene, so no `region seam crossing` scene was added.
+Provisional on: PHYS-06d
+
+**Where it differs from the steps.**
+- Step 1: a pair across an edge joins a group when its swept boxes meet for the coming tick, not
+  from the previous step's pairs, so no contact goes a tick unsolved. The group is simulated in the
+  region that holds all its centres when there is one, and the lowest handle's only otherwise; a
+  wholly sleeping group is not moved.
+- Step 2: a split group's contacts across the cut stay unsolved for as long as it is split, not for
+  one tick. Joined bodies are never cut apart, so a jointed cluster longer than the margin stays
+  whole and counts in `beyond_margin`.
+- Step 3: the backend's warm-start impulses and its sleep timer are private to it and are not
+  carried; a body may sleep up to `sleep_time_s` later after a crossing.
+- Step 4: loose static bodies are also copied, solid, into the neighbours they reach. Without that
+  a body in a group past the edge has no floor.
+
+**Measured against the test list.**
+- `seam_property_ballistic`: 0.0 m against a reference with the same tick rule that stores its
+  position as the world does, `f32` in the frame of the region that holds it (10,000 bodies, 600
+  ticks; 22,948 crossings on 256 m regions, 2,465 on 2,048 m). Against a position kept in `f64` the
+  end differs by 1.3 cm and 10.3 cm. One tick alone differs by up to 2.2e-4 m with no crossing, and
+  one `f32` step 1 km out is 6e-5 m, so 1e-5 m cannot hold against an `f64` position.
+- `seam_crossing_at_200_kmh`: impulse per tick within 0.55% (bound 1%). The path is within 9.73e-5 m
+  over the first 100 ticks on 256 m regions, 31 m past the seam, where the test holds the listed
+  1e-4 m; over all 150 ticks it is 1.41e-4 m (held to 2e-4 m). On 2,048 m regions it is 2.67e-4 m,
+  and the test holds it to the same slide as far from the origin with no seam (3.89e-4 m).
+- `stack_straddling_a_seam_settles`: 5.5 mm sideways, 5.7 mm away from the seam. The stack also
+  settles about 2.4 cm downwards in its first second, on and off the seam alike; the 1 cm bound is
+  held on the sideways drift and on all movement after that second.
+
+**Still open:**
+- Person check: the group rule under "World, regions and coordinates" in the module spec, marked
+  proposed there.
+- Person check: the module spec's seam row says "within 1e-5 m of an `f64` reference integration";
+  what holds is the reading above.
+- Person check: whether contacts across the cut of a split group may stay unsolved while it is split.
+- A moving ghost can wake a sleeping body beside it when their layers do not collide.
 
 ### In-house narrowphase, split (was PHYS-09)
 
