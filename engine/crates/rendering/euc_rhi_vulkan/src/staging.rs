@@ -939,6 +939,11 @@ mod tests {
             .unwrap();
         let closed = device.submit_with("unit", |_| {});
         device.shared.wait_serial(closed, None).unwrap();
+        assert_eq!(
+            device.shared.completed(),
+            closed,
+            "and seen, so a loss leaves it"
+        );
         let mut encoder = device.encoder(QueueKind::Graphics);
         encoder.copy_from_staging(&slice, target, 0);
         let lose = &device.shared.timeline.lose_next_submit;
