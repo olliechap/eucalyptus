@@ -1273,4 +1273,23 @@ fn lighting_takes_the_sky_sh_and_cubemap() {
     let cube = until_cubed(&mut rig, &view, 8);
     rig.render(&view);
     assert_eq!(lighting.sky_cubemap(), Some(cube));
+
+    // Back to the analytic sky (ENV-31): its own light replaces the capture's, and the cubemap of
+    // the sky no longer drawn goes, for good while the analytic sky draws.
+    let sun = Vec3::new(-1.0, -0.4, 0.0).normalize_or_zero();
+    lighting.set_light(1, euc_lighting::LightDesc::directional(sun, 50_000.0));
+    rig.env.set_atmosphere(None);
+    for _ in 0..3 {
+        rig.render(&view);
+        assert_eq!(lighting.sky_cubemap(), None);
+    }
+    let analytic = lighting.sky_sh().expect("the analytic sky's light");
+    assert_ne!(analytic.coeffs, sh.coefficients);
+    // And the atmosphere again: its cubemap comes back.
+    rig.env.set_atmosphere(Some(starless()));
+    for _ in 0..12 {
+        rig.render(&view);
+    }
+    assert_eq!(lighting.sky_cubemap(), Some(cube));
+    assert_ne!(lighting.sky_sh(), Some(analytic));
 }

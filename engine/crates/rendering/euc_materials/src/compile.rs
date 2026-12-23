@@ -3600,11 +3600,13 @@ mod tests {
     /// tables packed into one binding, a re-cook of those modules): REND-41's were Surface Raster
     /// 15298358762972360387, Surface Resolve 10938302932059688570, Masked Raster
     /// 2566757039906239923 and Translucent Raster 5635519547997234740.
+    /// LGT-56 changed the translucent one, on purpose, with every module that reads the forward
+    /// light (the sky's reflection spreads by roughness): it was 1954117857619770797.
     const VT_HASHES_REND_41: [&str; 4] = [
         "Surface Raster ContentHash(6659481844968456584)",
         "Surface Resolve ContentHash(7585725430007914377)",
         "Masked Raster ContentHash(17519699401512643282)",
-        "Translucent Raster ContentHash(1954117857619770797)",
+        "Translucent Raster ContentHash(2158269413539924966)",
     ];
 
     /// Recorded on `main` at `f99f2c5`, before REND-39 (`standard_modules_hash_as_before_virtual_textures`).
@@ -3613,14 +3615,18 @@ mod tests {
     /// recorded. They were opaque Raster 11155015131173919928, opaque Resolve
     /// 9307924111206687338, masked 4089439615912746946, translucent 9833956307634045834 and
     /// decal 5541705431166228560.
+    /// LGT-56 changed the three that read the forward light, on purpose (the sky's reflection
+    /// spreads by roughness, so those pipelines are cooked again): they were translucent
+    /// 12730114573874445175, particle 3947866247421288849 and particle_flipbook
+    /// 2142105916575439894.
     const STANDARD_HASHES_BEFORE_VT: [&str; 12] = [
         "standard.opaque Raster ContentHash(17997917817073393807)",
         "standard.opaque Resolve ContentHash(11107529932119254425)",
         "standard.masked Raster ContentHash(10310558537894507917)",
-        "standard.translucent Raster ContentHash(12730114573874445175)",
+        "standard.translucent Raster ContentHash(2193572834763179004)",
         "standard.decal Raster ContentHash(6222414418571613703)",
-        "standard.particle Raster ContentHash(3947866247421288849)",
-        "standard.particle_flipbook Raster ContentHash(2142105916575439894)",
+        "standard.particle Raster ContentHash(5937618777572812132)",
+        "standard.particle_flipbook Raster ContentHash(7260411228704758589)",
         "standard.post Raster ContentHash(18306229226686157486)",
         "standard.ui Raster ContentHash(8291109985691104133)",
         "standard.volume Raster ContentHash(3975514408496695339)",

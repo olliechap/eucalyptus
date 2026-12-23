@@ -246,6 +246,9 @@ Module rule 3 (and the module spec's "Human review required": crypto, handshake 
 - **The person's review is still required before `done`. Nothing in this ruling replaces it or counts as it.** This ruling decides the crate and the design so the code can be written; it does not review that code.
 - The reviewer reads all of `kx.rs` and the `provider()` change.
 - The reviewer also reads `ml-kem` 0.3.8's `unsafe` blocks: `src/algebra/montgomery.rs`, `montgomery/avx2.rs` and `montgomery/neon.rs`. That is the one part of the new tree where a bug could do more than lose the post-quantum half.
+- **Correction (2026-12-22, from the review notes):** the line above, and point 1's "about 730 lines", miss `unsafe` code in two other new packages that also runs in every hybrid handshake. The reviewer also reads:
+  - `keccak` 0.2.4: `src/lib.rs` (the run-time dispatch), `src/backends/x86.rs`, `src/backends/x86/times4.rs` and `src/backends/aarch64_sha3.rs`. `ml-kem` turns on its `parallel` feature, so the four-way AVX2, AVX-512 or ARM SHA-3 code is chosen at run time.
+  - `sponge-cursor` 0.1.0: `src/lib.rs` and `src/u64_le_utils.rs`.
 
 ## 6. Follow-ups
 

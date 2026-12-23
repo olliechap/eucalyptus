@@ -54,7 +54,7 @@ in a reviewed PR), not silently into code.
    status to `doing` in its first commit, and to `review` in its last.
 3. **Check locally.** GitHub Actions is off for this repository, so every WP is verified on a
    person's or agent's machine with the commands under its **Done when**, ending with
-   `cargo run -p xtask -- ci`.
+   `cargo run -p xtask -- ci --affected`.
 4. **Review.** Claude reviews the PR with the WP's **Review** list and the
    [standard review](#reviewing-a-wp). Findings go back to the implementer on the PR.
 5. **Merge.** A person merges and sets the status to `done` (AGENTS.md: a person marks work done).
@@ -199,7 +199,7 @@ These hold for every WP whether or not it repeats them. Put them in every prompt
     `euc_engine_mcp` registers them and hosts only cross-module tools (`engine_*`, `session_*`,
     `tasks_*`, `games_*`, the studio and `probe`). A new surface never goes into `euc_engine_mcp`.
 13. **Local checks.** `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, the
-    WP's tests, and finally `cargo run -p xtask -- ci` from `engine/`.
+    WP's tests, and finally `cargo run -p xtask -- ci --affected` from `engine/`.
 
 ## Handing a WP to a model
 
@@ -219,7 +219,7 @@ Then:
 - Implement exactly what <ID> describes. The API names in the WP are binding.
 - Write every test listed under Tests, plus any you need. Do not weaken an existing test.
 - Run every command under "Done when", from engine/, and fix what fails. Last, run
-  `cargo run -p xtask -- ci`.
+  `cargo run -p xtask -- ci --affected`.
 - Update the module spec's Implementation status and progress.md if the WP says so.
 - Set <ID>'s Status to `review` and open a pull request titled "<ID> <title>". In its description,
   list what you built, the commands you ran with their results, anything you could not do, and
@@ -237,7 +237,7 @@ with findings ranked by severity.
    justified or made private.
 3. **Tests.** Every listed test exists, asserts what the WP says, and would fail without the change.
    Run them.
-4. **Checks.** `cargo run -p xtask -- ci` passes on the reviewer's machine, not only the
+4. **Checks.** `cargo run -p xtask -- ci --affected` passes on the reviewer's machine, not only the
    implementer's.
 5. **Rules.** The thirteen rules above, especially layers, settings, determinism and licences.
 6. **Docs.** Implementation status, `progress.md` and the WP status are updated; nothing claims more

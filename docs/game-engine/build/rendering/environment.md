@@ -3635,3 +3635,36 @@ under load; the 12-wave batch 7.86 µs and the sample 200 ns in the same run).
 1. `euc_env_water` builds for servers: no renderer or GPU dependency.
 2. Water queries are deterministic; boats agree on client and server.
 3. Every GPU environment pass has a CPU reference.
+
+### ENV-31 The analytic sky lights by direction
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ENV-14, ENV-27 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine. A scene under the analytic sky was lit by two flat colours, so a sunset gradient showed in
+the sky and not on what stood under it.
+
+**Scope.** Project the sky as drawn onto L2 SH on the CPU when it changes and feed it to lighting, with
+a switch back to the flat pair; never over what a game sets itself.
+
+**Tests.** `the_sky_lights_by_direction_as_it_is_drawn` (within 6% of the brightest side),
+`lighting_gets_the_analytic_sky_by_direction`, `lighting_takes_the_sky_sh_and_cubemap` (atmosphere to
+analytic and back).
+
+**Done when.** `cargo test -p euc_env_render`; `cargo run -p xtask -- ci`.
+
+**Review.** The look of a scene under the analytic sky changes by default;
+`directional_ambient: false` is the look before.
+
+**Spec.** [environment.md](../../modules/rendering/environment.md) (analytic sky); ENV-14, ENV-27.
+
+**Built (review).** As scoped: 512 equal-area directions, projected only when the sky or sun changes. Also
+fixed: an atmosphere that came back with an unmoved sun was never captured again, and its cubemap
+stayed in reflections under the analytic sky. The projection takes about 0.05 ms (optimised, one core) and runs only with
+`directional_ambient` on, each frame while the sun moves. `masked_card.png` is re-blessed: the old
+golden was at FLIP 0.0177 against the new image (bound 0.01; no channel by more than 4 of 255) and
+the full-history run is at 0.0139 (bound 0.019). Ruling: `reviews/engine-feedback-ruling.md`.
+
+Still open:
+- Person check: the re-blessed `masked_card.png` and `directional_ambient` on by default, both ruled by delegation (Decision Maker, 2026-12-23), for the owner to overrule.

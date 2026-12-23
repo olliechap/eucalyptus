@@ -73,6 +73,10 @@ pub struct FrameShot {
     pub frame: u64,
 }
 
+/// The frames `--film` draws before each picture ([`ClientDesc::shot_warm`]): enough for
+/// temporal anti-aliasing to settle after the frames that were not drawn.
+pub const FILM_WARM: u32 = 8;
+
 /// Reports a window frame's error once while it repeats, and forgets it after a frame that
 /// rendered (the #908 review's G3).
 fn frame_result(
@@ -166,6 +170,12 @@ pub struct ClientDesc {
     /// Frames to save, in frame order, on an offscreen client: the frames step 1/60 s apart,
     /// and [`crate::run`] ends after the last (KERN-20).
     pub shots: Vec<FrameShot>,
+    /// How many frames before each of [`ClientDesc::shots`] are drawn, so exposure and the
+    /// passes that build on earlier frames settle; the game plays the other frames without
+    /// drawing them, which is what takes the time on a machine with no GPU. `None`, the
+    /// default, draws every frame. `--shot-warm` sets it, and `--film` sets
+    /// [`FILM_WARM`] (KERN-51).
+    pub shot_warm: Option<u32>,
     /// A recorded input session (`.mrec`) fed in from frame 0 ([`Input::replay`]).
     pub replay: Option<PathBuf>,
     /// Where to save this run's input as a recording when it stops.
@@ -238,6 +248,7 @@ impl ClientDesc {
                 ..OverlaySettings::default()
             },
             shots: Vec::new(),
+            shot_warm: None,
             replay: None,
             record: None,
             shot_scale: Some(1.0),
@@ -499,6 +510,8 @@ pub struct Client {
     /// Frame shots still to take, in frame order, and whether any were asked for.
     shots: Vec<FrameShot>,
     frame_shots: bool,
+    /// [`ClientDesc::shot_warm`].
+    shot_warm: Option<u32>,
     /// Where this run's input recording goes when it stops.
     record: Option<PathBuf>,
     latency: LatencyLog,
@@ -986,6 +999,7 @@ impl Client {
             frames: 0,
             frame_shots: desc.offscreen && !desc.shots.is_empty(),
             shots: desc.shots,
+            shot_warm: desc.shot_warm,
             record: desc.record,
         })
     }
@@ -1405,6 +1419,20 @@ impl Client {
         self.shots
             .first()
             .filter(|shot| self.frames > 0 && shot.frame <= self.frame_index())
+    }
+
+    /// Whether [`Client::render`] draws the frame being played. False only on an offscreen run
+    /// with frame shots and a [`ClientDesc::shot_warm`], for a frame too far from the next shot
+    /// to show in it. A game may skip its own drawing work on such a frame, but not its
+    /// simulation.
+    pub fn draws_this_frame(&self) -> bool {
+        match (self.frame_shots, self.shot_warm, self.shots.first()) {
+            (true, Some(warm), Some(shot)) => {
+                shot.frame <= self.frame_index().saturating_add(u64::from(warm))
+            }
+            (true, Some(_), None) => false,
+            _ => true,
+        }
     }
 
     /// How long to wait before the next frame: zero unless frames are capped
@@ -1849,6 +1877,13 @@ impl Client {
         }
         #[cfg(feature = "world")]
         self.stream_textures(camera);
+        if capture.is_none() && self.shot_warm.is_some() && self.frame_shots {
+            if !self.draws_this_frame() {
+                return Ok(());
+            }
+            // The frames that were not drawn took no time, so materials may still compile.
+            self.features.wait_for_materials();
+        }
         let drawn = self.draw(camera, capture);
         if self.renderer.device().is_lost() {
             self.recover_device()?;
@@ -2263,6 +2298,9 @@ impl Client {
             return Ok(());
         }
         let shot = self.shots.remove(0);
+        if let Some(dir) = shot.path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
         self.save_capture(&shot.path)?;
         println!("shot {} (frame {})", shot.path.display(), shot.frame);
         Ok(())

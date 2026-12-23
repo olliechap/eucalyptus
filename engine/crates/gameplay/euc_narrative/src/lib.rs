@@ -17,6 +17,7 @@ pub mod net;
 pub mod quest;
 pub mod runner;
 pub mod save;
+pub mod scene;
 pub mod stream;
 pub mod tracks;
 
@@ -31,9 +32,9 @@ use euc_math::{Spline, Vec3};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// The sequence format this build reads. Version 2 added tracks and rails; version 1 files have
-/// neither and still load.
-pub const SEQUENCE_VERSION: u16 = 2;
+/// The sequence format this build reads. Version 2 added tracks and rails, version 3 the scene
+/// overrides that hold while it plays; older files have none and still load.
+pub const SEQUENCE_VERSION: u16 = 3;
 
 #[derive(Debug, Error, Clone, PartialEq)]
 pub enum NarrativeError {
@@ -79,6 +80,9 @@ pub struct Sequence {
     pub rails: Vec<tracks::CameraRail>,
     #[serde(default)]
     pub tracks: Vec<tracks::Track>,
+    /// Named scene overrides ([`scene`]) that hold while it plays (version 3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<quest::QuestKey>,
 }
 
 impl Sequence {
@@ -97,6 +101,12 @@ impl Sequence {
     pub fn validate(&self) -> Result<(), NarrativeError> {
         if self.version > SEQUENCE_VERSION {
             return Err(NarrativeError::BadVersion(self.version));
+        }
+        if self.version < 3 && !self.overrides.is_empty() {
+            return Err(NarrativeError::Invalid(format!(
+                "{}: scene overrides need sequence version 3",
+                self.name
+            )));
         }
         if !(self.length_s.is_finite() && self.length_s >= 0.0) {
             return Err(NarrativeError::Invalid("length must be finite".into()));
@@ -334,6 +344,11 @@ impl Sequencer {
         self.sequence.is_some()
     }
 
+    /// The sequence playing.
+    pub fn sequence(&self) -> Option<&Arc<Sequence>> {
+        self.sequence.as_ref()
+    }
+
     pub fn time_s(&self) -> f64 {
         self.time_s
     }
@@ -364,6 +379,7 @@ impl CameraBeat {
             checkpoints: Vec::new(),
             rails: Vec::new(),
             tracks: Vec::new(),
+            overrides: Vec::new(),
         }
     }
 }

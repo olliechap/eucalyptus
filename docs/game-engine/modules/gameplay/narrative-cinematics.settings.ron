@@ -16,6 +16,7 @@
             scope: Game,
             phase: 5,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             key: "narrative.prefetch_wait_s",

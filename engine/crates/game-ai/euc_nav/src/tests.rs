@@ -692,7 +692,16 @@ fn settings_read_from_values() {
     values.set("nav.crowd_lod_distances.lod1", SettingValue::Int(50));
     values.set("nav.hierarchy_level2_min_m", SettingValue::Int(1024));
     values.set("nav.hierarchy_window_tiles", SettingValue::Int(64));
+    values.set("nav.flowfield_min_agents", SettingValue::Int(8));
+    values.set("nav.flowfield_nodes_per_tick", SettingValue::Int(512));
+    values.set("nav.flowfield_max_cost_m", SettingValue::Float(5.0));
     let s = NavSettings::from_values(&values);
+    let flow = CrowdConfig::from_settings(&s);
+    assert_eq!((flow.flow_min_agents, flow.flow_nodes_per_tick), (8, 512));
+    assert_eq!(
+        flow.flow_max_cost_m, 300.0,
+        "out of range keeps the default"
+    );
     assert_eq!(s.hierarchy.level2_min_m, 1024.0);
     assert_eq!(
         s.hierarchy.window_tiles, 4,
@@ -1217,4 +1226,36 @@ fn overlapping_detail_ranges_are_refused() {
             other => panic!("{ranges:?}: {other:?}"),
         }
     }
+}
+
+#[test]
+fn a_queued_request_can_be_given_a_new_goal() {
+    let mut mesh = NavMesh::new();
+    mesh.add_tile(plain(0, 0)).unwrap();
+    let mut requests = PathRequests::deterministic();
+    let ask = |x| {
+        PathQuery::new(
+            1,
+            NavLayer(0),
+            wp(1.0, 0.0, 1.0),
+            PathGoal::Point(wp(x, 0.0, 7.0)),
+        )
+    };
+    let first = requests.request(ask(3.0));
+    let second = requests.request(ask(5.0));
+    let goal = wp(7.0, 0.0, 1.0);
+    assert!(requests.retarget(first, wp(2.0, 0.0, 1.0), PathGoal::Point(goal)));
+    let one = PathBudget {
+        slice_max_nodes: 1,
+        max_nodes_per_tick: 1,
+        ..PathBudget::default()
+    };
+    requests.update(&mesh, &one);
+    // Its search has begun, and it kept its place before the second.
+    assert!(!requests.retarget(first, wp(2.0, 0.0, 1.0), PathGoal::Point(goal)));
+    assert!(requests.retarget(second, wp(2.0, 0.0, 1.0), PathGoal::Point(goal)));
+    requests.update(&mesh, &PathBudget::default());
+    let done = requests.take(first).unwrap();
+    assert!(done.corridor.unwrap().target().distance(goal) < 0.01);
+    assert!(!requests.retarget(first, goal, PathGoal::Point(goal)));
 }

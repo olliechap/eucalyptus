@@ -1438,7 +1438,7 @@ no samples. No settings. Person checks as MEM-07.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | MEM-01 | review |
+| P5 | S | MEM-01 | done |
 
 A block under 64 KiB is charged at its free to the freeing thread's tag; the spec moves to v2
 segments only past 5%. `--cfg euc_exact_tags` makes `LARGE_ALLOCATION` 0, so every block carries the
@@ -1466,6 +1466,8 @@ and the control, the same pair with the tick `Untagged`:
 
 Choices the WP did not make: (1) the runs are made comparable by waiting for each read when it is asked for (`SettledIo` around `IoBridge`) and handing it over at the streamer's next poll, so which cells load on which tick does not depend on thread timing, at the cost of reads that never overlap a tick; (2) the IO threads never flush their counters, so the totals are compared within what two such threads can hold back (`LAG_BYTES`, 256 KiB), not to the byte; (3) the figure is the worst sample on the WP's measure, with half of it (bytes on the wrong tag) beside it, as the MEM-23 ruling, point 4, says; (4) the tick runs under `World` by default, the tag world partition's spec charges, with `EUC_MEM23_TICK_TAG` to run it under another fixed tag (the control runs it `Untagged`), as the MEM-23 ruling, point 1, says. Clippy under the exact cfg passes: `RUSTFLAGS="--cfg euc_exact_tags" cargo clippy -p euc_memory --all-targets -- -D warnings` and the same for `-p euc_world --test small_object_tags` (2026-12-20); no ci step runs it, since the cfg is for a manual measurement. `xtask miri`: `euc_memory`'s library tests pass under Miri (96 passed, 6 ignored); the run was stopped at its 40-minute cap partway through `euc_kernel`'s scope tests, which this change does not touch, so the `euc_ecs` and `euc_web_memory` steps did not run; the merge runs `xtask ci`, Miri included, to completion. Not yet run: `xtask ci`, Windows and macOS. Since IO-38 the decode jobs and IO threads charge `Streaming`, not `Untagged`, so the test's control is `EUC_MEM23_TICK_TAG=Streaming`; IO-38's Built has the pair and the control measured after that change.
 
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1127. The figure is over the 5% trigger, so MEM-24 was built (review). Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
+
 ### MEM-24 Per-tag small-object segments, unforked
 
 | Milestone | Size | Depends on | Status |
@@ -1485,7 +1487,7 @@ sign-off; Windows and macOS runs. **Measure.** MEM-23's `small_object_tag_error_
 this backend against `--cfg euc_exact_tags`, is at most 1% at every sample on MEM-23's measure; the
 figure goes in Built.
 
-**Built (review).** Provisional on: MEM-23 (`review`; its open person checks carry over). A tag's
+**Built (review).** Provisional on: MEM-23 (`done`; its open person checks carry over). A tag's
 small blocks (under 64 KiB) come from its own 1 GiB span of one 256 GiB stretch of address space
 (`src/segments.rs`), reserved at the first small allocation and committed by mimalloc as it fills.
 A span is an exclusive mimalloc v3 arena with one heap, made at the tag's first small allocation. A

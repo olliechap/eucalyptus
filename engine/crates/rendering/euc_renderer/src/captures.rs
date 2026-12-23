@@ -312,6 +312,17 @@ impl CaptureBlock {
 /// Once the captures so far hold this much of a point, the rest are not read.
 const ACCUMULATED: f32 = 0.999;
 
+/// The share of the upper hemisphere in what a GGX lobe of `roughness` sees about a unit
+/// reflected direction of height `y`, for a sky of two colours (LGT-56): `refl_sky_share` in
+/// Rust. A mirror keeps the hard horizon; at roughness 1 it is the cosine lobe's `0.5 + 0.5 y`,
+/// so the reflection of a matte surface is as smooth as its diffuse light.
+pub fn sky_share(y: f32, roughness: f32) -> f32 {
+    let r = roughness.clamp(0.01, 1.0);
+    let a = r * r;
+    let h = y.clamp(-1.0, 1.0);
+    0.5 + 0.5 * h / (a + (1.0 - a) * h.abs())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,6 +456,46 @@ mod tests {
         assert_eq!(block.specular_masked(p, d, 0.3, f, 0b10, read), [4.0; 3]);
         // No bit: the fallback, exactly.
         assert_eq!(block.specular_masked(p, d, 0.3, f, 0, read), f);
+    }
+
+    /// `sky_share` against the lobe itself: the GGX distribution about the reflected direction
+    /// with the viewer along it, weighted by the cosine, as the prefiltered cubemaps are.
+    #[test]
+    fn the_sky_share_follows_the_lobe() {
+        let lobe = |y: f32, roughness: f32| {
+            let a2 = (roughness * roughness).powi(2);
+            let across = (1.0 - y * y).sqrt();
+            let (mut up, mut all) = (0.0f64, 0.0f64);
+            for i in 0..2000 {
+                // Angles from the reflected direction, denser near it.
+                let u = (i as f32 + 0.5) / 2000.0;
+                let t = u * u * std::f32::consts::FRAC_PI_2;
+                let c = (0.5 * t).cos();
+                let d = a2 / (c * c * (a2 - 1.0) + 1.0).powi(2);
+                let w = f64::from(d * t.cos() * t.sin() * u);
+                // The share of the ring at `t` above the horizon.
+                let x = -t.cos() * y / (t.sin() * across).max(1e-9);
+                up += w * f64::from(x.clamp(-1.0, 1.0).acos() / std::f32::consts::PI);
+                all += w;
+            }
+            (up / all) as f32
+        };
+        for roughness in [0.1, 0.2, 0.3, 0.45, 0.6, 0.75, 0.9, 1.0] {
+            let mut last = 0.0;
+            for i in -19..20 {
+                let y = i as f32 / 20.0;
+                let (got, want) = (sky_share(y, roughness), lobe(y, roughness));
+                assert!((got - want).abs() < 0.05, "{roughness} {y}: {got} {want}");
+                assert!(got >= last, "rises with y");
+                last = got;
+            }
+        }
+        for y in [-0.9f32, -0.3, 0.0, 0.4, 1.0] {
+            assert!((sky_share(y, 1.0) - (0.5 + 0.5 * y)).abs() < 1e-6);
+        }
+        // A mirror keeps the two halves apart, and the ends are the halves themselves.
+        assert!(sky_share(0.05, 0.0) > 0.99 && sky_share(-0.05, 0.0) < 0.01);
+        assert_eq!((sky_share(1.0, 0.7), sky_share(-1.0, 0.7)), (1.0, 0.0));
     }
 
     #[test]
