@@ -1987,7 +1987,7 @@ impl<K: Clone + Ord> KeyedRows<K> {
 `keyed_rows_from_code`, `reorder_takes_only_children`, `a_part_may_reuse_its_callers_item_name`,
 `over_is_a_path_in_the_same_element_or_prop`, `a_node_built_later_reads_unchanged_values`,
 `removing_the_component_empties_the_list`, `focus_under_a_modal_survives_row_changes`,
-`focus_stays_when_a_row_it_left_goes_under_a_hud`, `many_readers_copy_a_value_once`,
+`focus_stays_when_a_screen_that_covers_nothing_opens`, `many_readers_copy_a_value_once`,
 `a_row_the_game_removes_leaves_the_rest_in_order`, `bindings_of_removed_nodes_give_their_slots_back`,
 `check_types_lists_and_conditions`, `nested_lists_stop_at_the_live_limit`, the round trip, and the fuzz target with parts, lists and conditions.
 

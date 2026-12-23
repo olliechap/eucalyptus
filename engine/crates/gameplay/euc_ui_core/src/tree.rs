@@ -973,12 +973,7 @@ impl UiTree {
     pub fn push_screen(&mut self, layer: ScreenLayer) -> (ScreenId, UiNodeId) {
         let id = ScreenId(self.next_screen);
         self.next_screen += 1;
-        // A screen that takes no focus covers nothing: the one below keeps its own.
-        if layer.takes_focus()
-            && let Some(top) = self.focus_screen_index()
-        {
-            self.screens[top].focus = self.focused();
-        }
+        let covered = self.focus_screen_index();
         let root = self
             .insert(self.root(), Screen)
             .expect("the root is a live container");
@@ -990,7 +985,11 @@ impl UiTree {
             node: i,
             focus: None,
         });
-        if layer.takes_focus() {
+        // A HUD, or a menu under an open dialog, covers nothing: focus stays where it is.
+        if self.focus_screen_index() == Some(self.screens.len() - 1) {
+            if let Some(covered) = covered {
+                self.screens[covered].focus = self.focused();
+            }
             self.focus = None;
             self.restyle_all();
         }

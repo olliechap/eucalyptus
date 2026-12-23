@@ -286,7 +286,7 @@ fn focus_under_a_modal_survives_row_changes() {
 }
 
 #[test]
-fn focus_stays_when_a_row_it_left_goes_under_a_hud() {
+fn focus_stays_when_a_screen_that_covers_nothing_opens() {
     let items = (1..=4).map(|id| thing(id, 1)).collect();
     let mut set = Set::new(LIST, ScreenLayer::Menu, items);
     let rows = set.ui.children(set.root);
@@ -297,6 +297,23 @@ fn focus_stays_when_a_row_it_left_goes_under_a_hud() {
     assert!(set.ui.focus(rows[3]));
     set.bag().items.remove(0);
     set.frame();
+    assert_eq!(set.ui.focused(), Some(rows[3]));
+
+    // Nor does a menu that opens, and closes, under a dialog.
+    let mut set = Set::new(
+        LIST,
+        ScreenLayer::Modal,
+        (1..=4).map(|id| thing(id, 1)).collect(),
+    );
+    let rows = set.ui.children(set.root);
+    assert!(set.ui.focus(rows[0]));
+    let (menu, _) = set.ui.push_screen(ScreenLayer::Menu);
+    assert_eq!(set.ui.focused(), Some(rows[0]));
+    assert!(set.ui.focus(rows[3]));
+    set.bag().items.remove(0);
+    set.frame();
+    assert_eq!(set.ui.focused(), Some(rows[3]));
+    set.ui.pop_screen(menu);
     assert_eq!(set.ui.focused(), Some(rows[3]));
 
     // Closing a screen that another covers leaves the top one's focus alone.
