@@ -6,7 +6,9 @@
 //! stack (HUD, menus, modals), string tables keyed by [`LocKey`] and HUD widgets ([`Prompt`],
 //! [`Meter`], [`RingMeter`], [`Toast`], [`Subtitle`], [`Compass`]) and the mission HUD
 //! set ([`Crosshair`], [`HitMarker`], [`DamageIndicator`], [`KillFeed`], [`ObjectiveTracker`],
-//! [`Minimap`], [`WorldMarkers`] with [`project_markers`]), and the drawn touch controls
+//! [`Minimap`], [`WorldMarkers`] with [`project_markers`]), numbers that pop out of the world
+//! ([`FloatingNumbers`] with [`NumberPops`], UI-41), widgets that move by themselves ([`Counter`],
+//! [`Reel`], UI-43), and the drawn touch controls
 //! ([`TouchOverlay`], [`TouchUi`] with its "turn your phone" prompt and [`thumb_layout`], UI-23).
 //!
 //! The `mono-font` feature builds in the engine's monospace font (JetBrains Mono, OFL-1.1),
@@ -84,9 +86,12 @@ mod feature;
 mod fonts;
 mod gpu;
 mod hud;
+mod keyed;
 mod menu;
 mod mission;
+mod moving;
 mod name_entry;
+mod pops;
 mod sample;
 mod session_browser;
 mod template;
@@ -128,6 +133,7 @@ pub use hud::{
     control_label, Compass, CompassMark, Fade, Meter, Prompt, RingMeter, Subtitle,
     SubtitleSettings, Toast, ToastFeed,
 };
+pub use keyed::KeyedRows;
 pub use loc::{
     lint_tables, match_locale, normalise_locale, LocArg, LocError, LocIssue, LocIssueKind,
     LocSeverity, Message, PluralCategory, PseudoLoc, StringEntry, StringTable, Strings, LOCALE_KEY,
@@ -140,7 +146,9 @@ pub use mission::{
     ObjectiveTracker, Projected, ProjectionDesc, ScreenMarker, WorldMarker, WorldMarkerKind,
     WorldMarkers, CROSSHAIR_COLORS,
 };
+pub use moving::{Counter, Reel, ReelItem};
 pub use name_entry::{EntryKey, EntryPress, NameEntry};
+pub use pops::{FloatingNumbers, NumberPops, PopDesc, PopLook, ScreenPop};
 pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
 pub use sample::{
@@ -154,14 +162,16 @@ pub use session_browser::{
     SAMPLE_BROWSER_HEIGHT, SAMPLE_BROWSER_WIDTH,
 };
 pub use style::{
-    Align, Display, Easing, FlexDirection, Justify, Length, States, Style, StyleDiagnostic,
-    StyleSheet, StyleTarget, TextAlign, TextRendering, TextShadow, Track, Transition,
-    TransitionProperty, DEFAULT_THEME,
+    Align, Animation, Display, Easing, FlexDirection, Justify, Length, States, Style,
+    StyleDiagnostic, StyleSheet, StyleTarget, TextAlign, TextRendering, TextShadow, Track,
+    Transition, TransitionProperty, DEFAULT_THEME,
 };
 pub use template::{
-    to_prop, BindKind, BindSource, BoundPath, ExtractStats, TemplateA11y, TemplateBinding,
-    TemplateNode, TemplateProps, TemplateValue, UiBindings, UiTemplate, WidgetFactory,
-    MAX_TEMPLATE_DEPTH, MAX_TEMPLATE_NODES, TEMPLATE_EXTENSION, TEMPLATE_VERSION,
+    to_prop, BindKind, BindSource, BoundPath, ExtractStats, RowKey, TemplateA11y, TemplateBinding,
+    TemplateEach, TemplateNode, TemplatePart, TemplateProps, TemplateRow, TemplateValue,
+    TemplateWhen, UiBindings, UiTemplate, WhenTest, WidgetFactory, MAX_LIVE_NODES,
+    MAX_TEMPLATE_DEPTH, MAX_TEMPLATE_NODES, MAX_TEMPLATE_PARTS, TEMPLATE_EXTENSION,
+    TEMPLATE_VERSION,
 };
 pub use text::{
     AtlasGlyph, AtlasPage, BitmapFontDesc, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine,
@@ -178,8 +188,8 @@ pub use tree::{
 };
 pub use widgets::{
     A11yRole, AccessibilityNode, Button, Choice, EditKey, EventResult, Image, List, MeasureCx,
-    PaintCx, Panel, ProgressBar, PropValue, Screen, Slider, StickView, Text, TextEdit, TextSource,
-    Toggle, UiEvent, Widget,
+    Motion, PaintCx, Panel, ProgressBar, PropValue, Screen, Slider, StickView, Text, TextEdit,
+    TextSource, Toggle, UiEvent, Widget,
 };
 
 /// The UI scale setting.

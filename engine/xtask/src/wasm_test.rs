@@ -71,6 +71,9 @@ pub const REQUIRED: &[&str] = &[
     "page::web_tests::fullscreen_locks_landscape_and_leaving_unlocks",
     "page::web_tests::a_refused_lock_is_caught_and_not_asked_every_frame",
     "page::web_tests::a_page_without_the_api_is_skipped",
+    "page::web_tests::a_refused_pointer_lock_is_heard_with_and_without_a_promise",
+    "vibrate::web_tests::the_page_is_asked_to_vibrate_with_the_pattern",
+    "vibrate::web_tests::a_browser_without_vibration_is_skipped",
 ];
 
 /// What the step needs that this machine lacks, or `None`: node, the wasm32 target and the

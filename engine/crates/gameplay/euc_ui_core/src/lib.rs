@@ -34,7 +34,7 @@ pub use euc_reflect::LocKey;
 pub use geom::{Color, Dir, Edges, Rect, Size};
 pub use hud_data::{
     DamageArc, HudData, KillEntry, MapMarker, MapView, MarkerShape, Objective, ObjectiveState,
-    ScreenMarker, TouchButtonLook, WorldMarkerKind,
+    ReelItem, ScreenMarker, ScreenPop, TouchButtonLook, WorldMarkerKind,
 };
 pub use loc::{
     lint_tables, match_locale, normalise_locale, LocArg, LocError, LocIssue, LocIssueKind,
@@ -43,7 +43,7 @@ pub use loc::{
 pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
 pub use style::{
-    Align, BoxShadow, Display, Easing, FlexDirection, Justify, Length, States, Style,
+    Align, Animation, BoxShadow, Display, Easing, FlexDirection, Justify, Length, States, Style,
     StyleDiagnostic, StyleSheet, StyleTarget, TextAlign, TextRendering, TextShadow, Track,
     Transition, TransitionProperty, DEFAULT_THEME,
 };
@@ -57,8 +57,8 @@ pub use tree::{
     UiFrameInput, UiFrameOutput, UiNodeId, UiRootDesc, UiStats, UiTree,
 };
 pub use widget::{
-    A11yRole, AccessibilityNode, EditKey, EventResult, List, MeasureCx, PaintCx, Panel, PropValue,
-    Screen, TextEdit, TextSource, UiEvent, Widget,
+    A11yRole, AccessibilityNode, EditKey, EventResult, List, MeasureCx, Motion, PaintCx, Panel,
+    PropValue, Screen, TextEdit, TextSource, UiEvent, Widget,
 };
 
 /// Errors at the crate boundary.

@@ -53,8 +53,9 @@ pub use instances::{
 };
 pub use manifest::{InteriorDesc, ManifestBuilder, ManifestError, PortalDesc, PORTAL_SLACK_M};
 pub use statics::{
-    build_static_meshes, static_meshes_asset_id, StaticMeshBuild, StaticMeshError,
-    StaticMeshObject, StaticMeshPayload,
+    build_interior_static_meshes, build_static_meshes, interior_static_meshes_asset_id,
+    static_meshes_asset_id, InteriorStaticBuild, InteriorStaticMesh, InteriorStaticPayload,
+    StaticMeshBuild, StaticMeshError, StaticMeshObject, StaticMeshPayload,
 };
 pub use world_command::{cook_world_hlod, WorldHlodReport, HLOD_RECORD_DIR};
 

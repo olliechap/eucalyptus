@@ -733,6 +733,16 @@ impl Strings {
         }
     }
 
+    /// `value` with exactly `decimals` fraction digits, in the current locale's digits and
+    /// grouping: for a number shown with no message around it.
+    pub fn number(&self, value: f64, decimals: u8) -> String {
+        let mut text = format!("{value:.prec$}", prec = usize::from(decimals));
+        if text.starts_with('-') && !text.contains(|c| matches!(c, '1'..='9')) {
+            text.remove(0);
+        }
+        mf2::NumberData::format_number(&self.cldr, &text, true).unwrap_or(text)
+    }
+
     /// Text for a key with no arguments.
     pub fn get(&self, key: LocKey) -> String {
         self.format(key, &[])

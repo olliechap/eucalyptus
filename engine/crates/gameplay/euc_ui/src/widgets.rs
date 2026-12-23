@@ -7,7 +7,7 @@ use euc_input::StickPreview;
 
 pub use euc_ui_core::widget::{
     A11yLive, A11yRange, A11yRole, AccessibilityNode, EditKey, EventResult, List, MeasureCx,
-    PaintCx, Panel, PropValue, Screen, TextEdit, TextSource, UiEvent, Widget,
+    Motion, PaintCx, Panel, PropValue, Screen, TextEdit, TextSource, UiEvent, Widget,
 };
 
 use crate::draw::{DrawCmd, ImageId};
@@ -174,7 +174,7 @@ impl Widget for Toggle {
             mark,
             mark,
         );
-        let accent = cx.style.accent;
+        let accent = cx.style.accent.faded(cx.style.opacity);
         let fill = if self.on { accent } else { Color::TRANSPARENT };
         cx.list
             .rounded(r, mark * 0.2, fill, (2.0 * cx.scale).max(1.0), accent);
@@ -292,7 +292,7 @@ impl Widget for Slider {
         cx.list.rounded(
             bar,
             bar_h * 0.5,
-            cx.style.color.with_alpha(0.25),
+            cx.style.color.with_alpha(0.25 * cx.style.opacity),
             0.0,
             Color::TRANSPARENT,
         );
@@ -300,14 +300,14 @@ impl Widget for Slider {
         cx.list.rounded(
             filled,
             bar_h * 0.5,
-            cx.style.accent,
+            cx.style.accent.faded(cx.style.opacity),
             0.0,
             Color::TRANSPARENT,
         );
         cx.list.push(DrawCmd::Circle {
             center: (filled.right(), bar.y + bar_h * 0.5),
             radius: 7.0 * cx.scale,
-            color: cx.style.color,
+            color: cx.style.color.faded(cx.style.opacity),
             stroke: 0.0,
         });
     }
@@ -490,8 +490,9 @@ impl Widget for ProgressBar {
         let rect = cx.rect;
         let fill = Rect::new(rect.x, rect.y, rect.w * self.value, rect.h);
         let radius = cx.style.radius * cx.scale;
+        let color = cx.style.accent.faded(cx.style.opacity);
         cx.list
-            .rounded(fill, radius, cx.style.accent, 0.0, Color::TRANSPARENT);
+            .rounded(fill, radius, color, 0.0, Color::TRANSPARENT);
     }
     fn set_prop(&mut self, name: &str, value: PropValue) -> bool {
         if let ("value", PropValue::Float(v)) = (name, value) {
@@ -580,7 +581,7 @@ impl Widget for StickView {
         let (cx0, cy0) = area.center();
         let half = area.w.min(area.h) * 0.5;
         let line = (1.5 * cx.scale).max(1.0);
-        let ring = cx.style.border_color;
+        let ring = cx.style.border_color.faded(cx.style.opacity);
         let zone = self.preview.zone;
         cx.list.push(DrawCmd::Circle {
             center: (cx0, cy0),
@@ -614,13 +615,13 @@ impl Widget for StickView {
         cx.list.push(DrawCmd::Circle {
             center: to_screen(self.preview.raw),
             radius: dot,
-            color: cx.style.color,
+            color: cx.style.color.faded(cx.style.opacity),
             stroke: line,
         });
         cx.list.push(DrawCmd::Circle {
             center: to_screen(self.preview.processed),
             radius: dot * 0.8,
-            color: cx.style.accent,
+            color: cx.style.accent.faded(cx.style.opacity),
             stroke: 0.0,
         });
     }

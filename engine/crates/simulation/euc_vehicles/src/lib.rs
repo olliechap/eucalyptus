@@ -1,35 +1,69 @@
 //! Vehicles: everything a player or an NPC can drive, ride, sail or fly (vehicles spec).
 //!
-//! VEH-01 is the API skeleton: the [`VehicleDesc`] schema with its RON and cooked forms and
-//! its validation, the [`VehicleInput`] component gameplay writes, the [`Fidelity`] levels,
-//! the [`TyreModel`] seam and [`VehicleError`]. Nothing simulates yet: the spawner and the
-//! `Vehicle` component (VEH-02), wheel contacts (VEH-03), tyre models (VEH-04), the drivetrain
-//! (VEH-05), telemetry and events (VEH-07) and the pure step with its net state (VEH-08) each
-//! add their types with the code that fills them.
+//! A vehicle is an entity with a [`Vehicle`] component: which model it is and how much of the
+//! model it runs. The model is a [`VehicleModel`] in the [`VehicleModels`] resource, a validated
+//! [`VehicleDesc`] with its collision shape. [`VehiclesPlugin`] gives every such entity its one
+//! chassis body (module decision VEH-D1), and [`spawn_vehicle`] makes one. Gameplay writes
+//! [`VehicleInput`].
+//!
+//! Tyres are pure functions behind the [`TyreModel`] seam: [`BrushTyre`], [`MagicFormulaTyre`] and
+//! [`LookupTyre`], a table baked from either.
+//!
+//! Each tick [`step_wheels`] finds what every wheel stands on and answers with the impulses of its
+//! suspension and tyre; the [`SurfaceGripTable`] says how each surface grips.
+//!
+//! The same step runs the [`Drivetrain`]: engine, clutch, gearbox and differentials turn the wheels,
+//! whose tyres push the chassis.
+//!
+//! After the physics step every vehicle's [`VehicleTelemetry`] says how it drives, and its chassis'
+//! collisions come out as [`VehicleEvent`]s: what audio, effects, the HUD and haptics read.
+//!
+//! The rest arrives module by module: the net state (VEH-08) and the damage (VEH-12) each add
+//! their types with the code that fills them.
 //!
 //! This is a shared crate: a dedicated server links it. It names no rendering, windowing or
 //! audio crate, and reads no wall clock.
 
 mod desc;
+mod drivetrain;
 mod error;
 mod input;
+mod model;
+mod plugin;
 mod schema;
+mod spawn;
+mod surface;
+mod telemetry;
 mod tyre;
+mod tyre_models;
+mod wheels;
 
 pub mod examples;
 
 pub use desc::{
     sample_curve, AeroDesc, AssistDesc, AxleDesc, BuoyancyPoint, ChassisDesc, ControlAxis,
     CurvePoint, DamageComponentDesc, DamageDesc, DamagePart, DiffDesc, DiffKind, DiffLocation,
-    EngineDesc, GearboxDesc, HullDesc, LodDesc, RotorDesc, SeatDesc, SeatRole, SuspensionDesc,
-    TyreParams, VehicleClass, VehicleDesc, WheelDesc, WingSurfaceDesc, MAX_AXLES,
+    EngineDesc, GearboxDesc, HullDesc, LodDesc, MagicFormulaParams, RotorDesc, SeatDesc, SeatRole,
+    SuspensionDesc, TyreParams, VehicleClass, VehicleDesc, WheelDesc, WingSurfaceDesc, MAX_AXLES,
     MAX_BUOYANCY_POINTS, MAX_CURVE_POINTS, MAX_DAMAGE_COMPONENTS, MAX_SEATS, MAX_WHEELS,
     MAX_WING_SURFACES,
 };
+pub use drivetrain::Drivetrain;
 pub use error::VehicleError;
 pub use input::{AssistMask, GearRequest, VehicleInput};
+pub use model::{VehicleModel, VehicleModels};
+pub use plugin::{
+    VehicleSet, VehicleSettings, VehiclesPlugin, CHASSIS, SETTING_KEYS, SIMULATE, TELEMETRY,
+};
 pub use schema::{register_types, schema_json, SCHEMA_FORMAT, SCHEMA_TYPES};
-pub use tyre::{TyreContext, TyreForces, TyreModel};
+pub use spawn::{chassis_body, spawn_vehicle, spawn_vehicle_with, Vehicle, VehicleSpawn};
+pub use surface::{SurfaceGrip, SurfaceGripTable};
+pub use telemetry::{VehicleEvent, VehicleTelemetry, WheelTelemetry};
+pub use tyre::{TyreContext, TyreForces, TyreModel, TyreModelKind};
+pub use tyre_models::{BrushTyre, LookupTyre, MagicFormulaTyre};
+pub use wheels::{
+    step_wheels, ChassisForces, ChassisKinematics, WheelState, WheelStepContext, Wheels,
+};
 
 use euc_reflect::Reflect;
 use serde::{Deserialize, Serialize};
@@ -43,7 +77,7 @@ pub enum Fidelity {
     /// Every module, shape-cast wheels, every tick. Player vehicles and nearby AI.
     #[default]
     Full,
-    /// Ray wheels, lookup drivetrain and tyres, every second tick.
+    /// Ray wheels and one substep, with a table in place of the Magic Formula.
     Reduced,
     /// Follows a caller-supplied path with no physics body.
     Kinematic,
