@@ -8,6 +8,8 @@
 //! [`TileCache`] keeps each tile's compact heightfield so obstacles (doors, barricades,
 //! parked vehicles) carve tiles at runtime without voxelising again.
 //!
+//! [`bake_flight`] makes the space flying agents move in from the same triangles.
+//!
 //! Bakes are deterministic: no hash-map iteration decides output order, and the same input
 //! gives the same tile bytes.
 
@@ -18,6 +20,7 @@ mod agent_surface;
 mod cache;
 mod contour;
 mod detail;
+mod flight;
 mod heightgrid;
 mod ladders;
 mod lanes;
@@ -39,6 +42,7 @@ use euc_nav::{
 #[cfg(feature = "tools")]
 pub use agent_surface::NavSurface;
 pub use cache::{AreaMarkId, ObstacleId, RebuildBudget, TileCache, TILE_REBUILD_COST_MS};
+pub use flight::{bake_flight, FlightBuildConfig};
 pub use heightgrid::HeightGrid;
 pub use lanes::{
     cook_lane_cell, cook_lane_chunks, crossing_connectors, ConnectorCrossing, JunctionArmInput,

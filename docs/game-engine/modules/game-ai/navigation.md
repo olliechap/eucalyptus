@@ -58,6 +58,8 @@
 
 **Built, in review (climbs and knock-offs, NAV-25).** `NavLinkKind::Climb` goes up a wall, over its top and, past a parapet or a fence (`NavLink::lip_m`), down the far side; `NavLink::climb` makes one whose cost counts the metres climbed. `AutoLinkConfig::climbs` (off by default, `max_climb_m` 6 m) finds them one way: onto ledges and roofs, over parapets, and over fences from both sides, where a mantle will not do. It needs room for the body on the way up (eaves refuse), over and down, and a wall with no opening taller than the agent; with it on a tile sees about 2 m further past its edges (`NavBuildConfig::border_m`), so walls on tile lines count. The crowd takes climbs and ladders as legs, up, over and down (`travel.rs`), and every other kind as the timed straight slide it was. `CrowdAgent::link_motion` gives the leg, the way to face and what is left. `CrowdAgentParams::climb_speed_mps` and `Crowd::set_climb_speed` set one agent's speed at any time, 0 to hold it, so a game can follow its animation; it is not part of the filter, so agents of different speeds still share a flow field. `Crowd::knock_off_link` drops an agent from any link: `KnockedOff`, `AgentState::Falling` under `CrowdConfig::gravity_mps2`, `Landed { fell_m, speed_mps }`, and it plans again. A climber falls on its side of the wall, and off the top the way it is pushed. A path or target that comes in on a link no longer takes the agent off it. `.mnav` is version 3 and reads version 2; custom link kinds go up to 22. Tests: `euc_nav_build/tests/climb.rs` and `climb_links_round_trip_and_old_files_still_read`. Not built: agents on one link do not queue or avoid each other; a wall destroyed under a climber does not drop it by itself; climbing down is a drop or an authored two-way climb; searches count metres and not climbing time, so an agent may climb where walking round is quicker (raise the kind's `extra_m`). Ruling: `reviews/p5/nav25-ruling.md`.
 
+**Built, in review (flying agents, NAV-26).** `euc_nav_build::bake_flight` makes a `FlightVolume` from the triangles a navmesh bakes from: voxels of `nav.flight_voxel_size_m` (0.5 m), solid where any triangle may come within the clearance (the largest flyer's radius) of any part of them, in bricks of 32 a side with empty bricks not stored; `FlightVolumeBuilder` makes one from a game's own voxels. It answers `line_of_sight`, `nearest_open`, `rise` (straight up to a height or the first ceiling) and `space` (which open space a point is in, so an unreachable goal is refused without a search). `FlightSearch` is A* over the largest open cubes, sliced and capped, shortened by line of sight. `FlightCrowd` holds the flyers: `FlightTarget::Point`, `Above { point, height_m }`, `Stop` and `None`; a flyer that sees its goal flies straight at it, and the rest take turns within `nav.flight_nodes_per_tick` (2048) and keep their last way meanwhile. They avoid each other with ORCA in three dimensions (`orca3.rs`) and the final move is swept, so none enters a solid at any speed. `swoop` dives at a point that `aim_swoop` may move, sends `SwoopStruck` and `SwoopEnded`, climbs back to the height it began at and goes on to its target; others give way to a diver. `set_volume` changes the space at run time. Results are the same at any worker count, and a warmed step on the caller's thread allocates nothing (`euc_nav/tests/flight_alloc.rs`). Tests in `euc_nav_build/tests/flight.rs`: 30 routes through three towns are all found, never touch a wall, and are 1.038 times an any-angle reference's length at 95% and 1.047 at worst, for a median of 780 nodes and a worst of 12,794; 200 flyers chase a goal through a town for 720 ticks with none in a solid and no lasting overlap. `bench_flight` (release, 4-core build container, a 192 m town with towers): the bake takes 880 ms and gives 6.6 MB; 500 flyers with 285 waiting for a search, so the whole budget spent, step in 3.6 ms on one thread and 2.5 ms with 3 workers. Not built: changing part of a volume, streaming and a file format, perching and landing, turn-rate limits and banking, flyers and walkers avoiding each other, LOD, sharing a search between flyers with one goal, sky lanes, debug draw and agent tools. Ruling: `reviews/p5/nav26-ruling.md`.
+
 **Still to do.** The `euc_nav_build` crate split, watershed regions and contours (polygons are merged rectangles now), the detail mesh, the BV-tree (queries scan polygons), stitching tiles together, raycasts, sliced and hierarchical queries through `PathRequests`, crowds and avoidance, and flight. The debug draw settings are not read yet.
 
 ## Purpose and scope
@@ -341,9 +343,16 @@ Population agents take their LOD from their tier instead: Active 0, Reduced 1, M
 
 ### Flight and water
 
-- **Flight**: per-cell **sparse voxel octree** (Schwarz and Seidel-style SVO with 2 m leaf, 64 m
-  root per cell) marks blocked space from collision; A* over octree nodes with lazy theta*
-  smoothing. Coarse "sky lanes" above building height give cheap long routes for helicopters.
+- **Flight** (as built, NAV-26): a **sparse voxel octree** marks blocked space from collision:
+  bricks of 32 by 32 by 32 voxels, 0.5 m by default, each with its 2, 4, 8 and 16 voxel levels, and
+  nothing stored for an empty one. (The first design's 64 m root over 2 m leaves is the same shape at
+  2 m voxels, too coarse for windows and alleys.) Voxels are grown by the flyer's radius, so a flyer
+  is a point; flyers of very different sizes take a volume each. A* runs over the open cubes, moving
+  to the nearest point of each shared face, with the way left weighted 1.5 times, then drops the
+  points it can see past and draws in the corners. That replaces lazy theta*, which stays the
+  fallback if routes come out longer than its gate allows. Open space is numbered by connected
+  space, so out of reach is known at once. Per-cell volumes for streaming, and coarse "sky lanes"
+  above building height that give cheap long routes for helicopters, are not built.
 - **Water**: surface layer is a navmesh layer generated from water body polygons (from
   [environment](../rendering/environment.md) `WaterBody` data at cook time, depth-limited for boats);
   underwater uses the same SVO machinery with a depth mask.
@@ -746,10 +755,10 @@ MIT). The Recast FFI wrapper is the only `unsafe` and must be removed by the P4 
 - [ ] All hard-limit budgets met for P3 scale (64 agents, 1 km²).
 
 P4 (v1 ↑) adds the lane graph (item 15) for road traffic.
-v2 (P5) adds: in-house Rust generation and queries (no FFI), hierarchical pathfinding, sidewalk
+v2 (P5) adds: flying agents over an SVO, in-house Rust generation and queries (no FFI), hierarchical pathfinding, sidewalk
 graph, crowd LOD and flow fields at the P5 load (1,000 pedestrians, 400 vehicles), runtime rebuild for
 destruction, all target budgets at P5 load.
-v3 (P7) adds: flight SVO and water nav, server-sharded nav (tiles owned per shard, handoff of
+v3 (P7) adds: streamed flight volumes and water nav, server-sharded nav (tiles owned per shard, handoff of
 in-flight queries), learned congestion costs, crowd budgets at the P7 load (2,000 pedestrians,
 800 vehicles) in the same CPU budget, 200 km² flagship soak.
 
@@ -785,7 +794,7 @@ in-flight queries), learned congestion costs, crowd budgets at the P7 load (2,00
 8. **Hierarchical pathfinding**: level-1 and level-2 cluster graphs, incremental updates, lazy refinement. Gate: hierarchical optimality property test and long-path budget.
 9. **Lane and sidewalk graphs**: cook processors from road splines and city layouts; routing; pure-pursuit helper. Context: terrain-foliage `SplineRoad`, procgen `CityLayout` formats. Gate: lane graph golden; P4 road traffic runs with zero lane departures.
 10. **Crowd LOD and flow fields**. Gate: P5 city soak budgets.
-11. **Flight SVO and water nav** (P6–P7).
+11. **Flight SVO** (P5, NAV-26). Gate: route quality against an any-angle reference; no flyer in a solid. **Streamed flight volumes and water nav** (P6–P7).
 12. **Agent surface and editor panels** (editor work is a separate task in `euc_editor_world`).
 
 ### Context to give agents
@@ -850,8 +859,8 @@ Invariants exposed via `surface.invariants {namespace: "nav"}`: the eight invari
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
 | v1 | P3–P4 | Wrapped Recast/Detour; tiled cook processor; async sliced queries; Detour-style crowd; links and doors; agent surface; lane graph (P4) | P5 needs sidewalks, crowds and runtime tile rebuild; FFI `unsafe` exception expires at the P4 → P5 gate; crowd budget missed above 300 agents |
-| v2 | P5–P6 | In-house Rust generator and query engine; tile cache and destruction rebuild; HPA* hierarchy; sidewalk graph; SoA ORCA with LOD; flow fields | P7 needs flight and water nav and sharded worlds |
-| v3 | P7 | Flight SVO, water nav, server-mesh-aware nav (tiles and in-flight queries hand off with `ShardHandoff`), learned congestion costs from population telemetry, GPU-accelerated voxelisation for cook farm | — (10-year target) |
+| v2 | P5–P6 | In-house Rust generator and query engine; tile cache and destruction rebuild; HPA* hierarchy; sidewalk graph; SoA ORCA with LOD; flow fields; flight SVO and flyers | P7 needs streamed flight, water nav and sharded worlds |
+| v3 | P7 | Streamed flight volumes, water nav, server-mesh-aware nav (tiles and in-flight queries hand off with `ShardHandoff`), learned congestion costs from population telemetry, GPU-accelerated voxelisation for cook farm | — (10-year target) |
 
 10-year notes: agents will generate and modify city geometry continuously, so nav must be a
 fast, fully automatic derived artifact with machine-readable validation (`nav.validate`) rather

@@ -1332,20 +1332,20 @@ fn check_climb_speed(speed: Option<f32>) -> Result<(), NavError> {
 }
 
 /// The agents in a part of the crowd's list, with their ids.
-fn live(
-    part: &mut [Option<CrowdAgent>],
+pub(crate) fn live<T>(
+    part: &mut [Option<T>],
     offset: usize,
-) -> impl Iterator<Item = (u32, &mut CrowdAgent)> {
+) -> impl Iterator<Item = (u32, &mut T)> {
     part.iter_mut()
         .enumerate()
         .filter_map(move |(i, a)| Some(((offset + i) as u32, a.as_mut()?)))
 }
 
 /// Runs `f` over the list in parts, on `jobs` when given.
-fn each_agent(
-    agents: &mut [Option<CrowdAgent>],
+pub(crate) fn each_agent<T: Send>(
+    agents: &mut [Option<T>],
     jobs: Option<&JobSystem>,
-    f: impl Fn(usize, &mut [Option<CrowdAgent>]) + Sync,
+    f: impl Fn(usize, &mut [Option<T>]) + Sync,
 ) {
     match jobs {
         Some(jobs) => jobs.parallel_chunks_mut(agents, AGENTS_PER_JOB, f),

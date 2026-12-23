@@ -25,6 +25,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Need | Use |
 |---|---|
 | A collision grid with chunks, props as oriented boxes, circle moves, raycasts, sight | `euc_tilemap::CollisionWorld` (`move_circle`, `raycast`, `line_of_sight`, `insert_chunk`, `add_blocker`) |
+| Many enemies on a 3D navmesh, chasing, climbing | `euc_nav::Crowd` (guide: [Crowds and hordes](guide/crowds.md)) |
+| Enemies that fly, hover over a target and swoop | `euc_nav::FlightCrowd` over `euc_nav_build::bake_flight` (guide: [Flying enemies](guide/flying.md)) |
 | A body that walks, brakes, slows on slow ground and faces eight ways | `euc_gameplay_topdown::Walker`; `step_scaled` for a sprint or a slow |
 | A stamina meter (sprint, dodge) with a regen delay and an exhausted state | `euc_gameplay_topdown::Stamina` |
 | A car that drifts | `euc_gameplay_topdown::ArcadeCar` |

@@ -695,7 +695,11 @@ fn settings_read_from_values() {
     values.set("nav.flowfield_min_agents", SettingValue::Int(8));
     values.set("nav.flowfield_nodes_per_tick", SettingValue::Int(512));
     values.set("nav.flowfield_max_cost_m", SettingValue::Float(5.0));
+    values.set("nav.flight_nodes_per_tick", SettingValue::Int(256));
+    values.set("nav.flight_voxel_size_m", SettingValue::Float(9.0));
     let s = NavSettings::from_values(&values);
+    assert_eq!(FlightConfig::from_settings(&s).nodes_per_tick, 256);
+    assert_eq!(s.flight_voxel_size_m, 0.5, "out of range keeps the default");
     let flow = CrowdConfig::from_settings(&s);
     assert_eq!((flow.flow_min_agents, flow.flow_nodes_per_tick), (8, 512));
     assert_eq!(

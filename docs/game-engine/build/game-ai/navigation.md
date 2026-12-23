@@ -56,9 +56,12 @@
   `HierarchicalQuery` with windowed refinement). Tests in `euc_nav_build/tests/hierarchy.rs`.
 - Climbs (NAV-25, review): the auto link pass's climbs (`links.rs`), `travel.rs` in `euc_nav` (legs
   and falls), `Crowd::set_climb_speed` and `knock_off_link`. Tests in `euc_nav_build/tests/climb.rs`.
+- Flying agents (NAV-26, review): `flight.rs`, `flight_path.rs`, `flight_crowd.rs` and `orca3.rs` in
+  `euc_nav`, `bake_flight` in `euc_nav_build`. Tests in `euc_nav_build/tests/flight.rs` and
+  `euc_nav/tests/flight_alloc.rs`.
 - **Missing:** level-2 summaries of unloaded cells (NAV-21), hierarchical paths in
   `PathRequests` (NAV-22), an incremental mesh refresh (NAV-23), sidewalk graphs,
-  flight and water, a renderer path for the debug draws. Settings: 32 keys, 24
+  streamed flight volumes, water, a renderer path for the debug draws. Settings: 34 keys, 26
   live (the debug draws are not).
 
 ## Work packages
@@ -644,13 +647,14 @@ allocate. Gate: P5 city soak. Flow fields and the crowd on jobs moved to NAV-24.
 
 **Spec.** Task slicing step 7.
 
-### NAV-11 v3: flight, water and shard handoff
+### NAV-11 v3: water, streamed flight and shard handoff
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P7 | XL | NAV-09 | todo |
+| P7 | XL | NAV-09, NAV-26 | todo |
 
-**Scope.** Flight SVO, water nav, nav handoff between shards, learned congestion costs.
+**Scope.** Water nav, flight volumes streamed per cell, nav handoff between shards, learned
+congestion costs. Flying agents themselves moved to NAV-26.
 
 **Spec.** Task slicing step 11; Evolution path v3.
 
@@ -1540,6 +1544,63 @@ Still open:
 - A wall destroyed under a climber does not drop it; the game calls `knock_off_link`.
 - Climbing down is a drop or an authored two-way climb.
 - Searches count metres, not climbing time.
+
+### NAV-26 Flying agents
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | NAV-02, NAV-24 | review |
+
+**Goal.** Flying enemies head for a target at a chosen height, steer round walls and each other, and
+swoop on request. Asked for by a game (its engine feedback, entry 26). Split out of NAV-11: it needs
+nothing of sidewalks or shards.
+
+**Read first.** Module spec: Flight and water. `euc_nav/src/crowd.rs` (the shape to match);
+`euc_nav_build/src/source.rs`.
+
+**Change.** `euc_nav`: `flight.rs`, `flight_path.rs`, `flight_crowd.rs`, `orca3.rs` (new),
+`settings.rs`, `lib.rs`. `euc_nav_build`: `flight.rs` (new). The settings file, the module spec,
+`docs/guide/flying.md` (new).
+
+**API.** `FlightVolume`, `FlightVolumeBuilder`; `FlightSearch`; `FlightCrowd`, `FlightConfig`,
+`FlyerParams`, `FlightTarget`, `FlyerState`, `Swoop`, `FlightEvent`, `FlightFailure`; `bake_flight`,
+`FlightBuildConfig`.
+
+**Tests.** `euc_nav_build/tests/flight.rs`: every reachable route found, never within the clearance
+of a triangle, and within 1.15 of an any-angle reference's length on 95% and 1.5 on all; what is
+solid, open and out of reach; bad bakes refused; a window found; height under a ceiling and beside a
+roof; goals on floors, against walls and in solids; oversized flyers refused; a swoop at 30, 60 and
+144 Hz, near the floor, and past its target between ticks; swoops refused, blocked, missed, aimed and
+called off; others giving way to a diver and going round a stopped flyer; 200 flyers chasing one
+goal, none in a solid, no lasting overlap, the same at any worker count; nobody starved by a goal
+that never stops; capped searches; a changed volume; the ignored `bench_flight`. `euc_nav`:
+`tests/flight_alloc.rs` and the `orca3` tests.
+
+**Settings.** `nav.flight_nodes_per_tick` (2048) and `nav.flight_voxel_size_m` (0.5), both live.
+
+**Done when.** `cargo test -p euc_nav -p euc_nav_build`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** No path or move enters a solid. A running search is never restarted by a goal that
+moves. Jobs write only their own flyer. Damage stays the game's.
+
+**Provisional choices.** Depends on NAV-24, which is in review.
+
+**Built (review).** As above, ruled in `reviews/p5/nav26-ruling.md` (Decision Maker, delegated,
+2026-12-23). Numbers are in the module spec's status. Choices made while building:
+- **The search weighs the way left 1.5 times.** Over 60 routes a plain A* gave 1.029 times the
+  reference at 95% for a median of 4,671 nodes; this gives 1.038 for 285, well inside the gate.
+- **Down counts double when a goal is moved out of a solid**, so a point on a bridge finds the air
+  over it, not the air under it.
+
+Still open:
+- Changing part of a volume at run time: bake again and call `set_volume`. Streaming and a file
+  format: NAV-11.
+- Perching and landing, turn-rate limits and banking, flyers and walkers avoiding each other, flyer
+  LOD, sky lanes, debug draw and agent tools.
+- Flyers with one goal do not share a search. Most see it or need few nodes, but a big flock behind
+  tall towers hovers for some seconds at the default budget before the last has its first way.
+- `bench_flight` has no baseline row and no samples from the reference runner.
 
 ## Module rules for implementers
 

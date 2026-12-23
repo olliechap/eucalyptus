@@ -2,7 +2,8 @@
 
 `euc_nav::Crowd` walks many agents over a navmesh: it finds their way, keeps them from bumping into
 each other and keeps them on the ground. This page is for 3D games with a baked navmesh; a 2D game on
-a cell grid uses `GridPathFollower` ([Movement](movement.md)).
+a cell grid uses `GridPathFollower` ([Movement](movement.md)). Enemies that fly have a crowd of their own:
+[Flying enemies](flying.md).
 
 ## Make a horde chase the player
 
