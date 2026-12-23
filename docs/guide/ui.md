@@ -168,6 +168,84 @@ pops.show(&mut cx, &view, reduced_motion, |p| project(p)); // as for project_mar
 - `ui.numbers.max` caps how many show: `PopDesc::with_settings`, and `NumberPops::set_max` when it
   changes.
 
+## Build a list, a card or an inventory
+
+Write the screen as a `.mui` template. The game keeps its data in components or resources that
+derive `Reflect` (registered with `World::register_reflect` or `register_reflect_resource`), and the
+template follows it. A game with no ECS builds rows in code (below).
+
+```ron
+UiTemplate(
+    parts: {
+        "Slot": (
+            props: {"item": None, "tint": Some(Color("#ffffff"))},   // None: a use must give it
+            root: (widget: "Panel", classes: ["slot"], children: [
+                (widget: "Button", bind: [(prop: "label", source: Prop(name: "item", path: "name"))]),
+                (widget: "Text", props: {"color": Prop("tint")},
+                 bind: [(prop: "text", source: Prop(name: "item", path: "count"), kind: Some(Text))],
+                 when: Some((source: Prop(name: "item", path: "count"), test: Above(1.0)))),
+                (slot: Some("children")),
+            ]),
+        ),
+    },
+    root: (widget: "List", children: [
+        (part: Some("Slot"),
+         each: Some((source: Component(entity: "pawn", path: "Bag.items"), item: "it", key: Some("id"))),
+         bind: [(prop: "item", source: Item(name: "it"))]),
+        (widget: "Text", props: {"text": Key("bag.empty")},
+         when: Some((source: Component(entity: "pawn", path: "Bag.items"), test: No))),
+    ]),
+)
+```
+
+```rust
+let template = UiTemplate::from_ron(&text)?;
+template.check(&world)?;        // in development builds and tests: names and types
+let props = TemplateProps::default().entity("pawn", pawn);
+let (root, mut bindings) = template.instantiate(&mut ui, screen, &WidgetFactory::standard(), &props)?;
+
+// Each frame, before update_ui.
+bindings.extract(&world, &mut ui, &mut cx);
+
+// A command from a row says which item it was.
+if let Some(row) = bindings.row(&ui, command.node) {
+    buy(row.key);               // RowKey::Int(id)
+}
+```
+
+- **Parts.** A use gives props with `props` (constants) or `bind` (live values). Its children go in the
+  part's `children` slot, or in another with `fill: Some("name")`. What is written inside a slot shows
+  when nothing fills it.
+- **Lists.** `each` repeats its node for each element. Give a `key` that is each element's own (an id):
+  a row then keeps its widgets, focus and animations when the list is sorted or filtered. Without one,
+  rows go by position. `Item(name: "it", path: "name")` reads the element and `Index(name: "it")` its
+  place from 0. Lists nest.
+- **Conditions.** `when` builds the node while its test holds: `Yes` (the default), `No`, `Is(…)`,
+  `Not(…)`, `Above(…)`, `Below(…)`. Missing, `false`, 0, an empty text, an empty list and `None` are
+  `No`. On a node with `each` it filters the rows.
+- `each` and `when` cannot sit on the root of a template or a part; put a `Panel` around them.
+- A whole number shown as text needs `kind: Some(Text)`.
+- Put a long list on a component, not a resource: a component is read only when it was written, a
+  resource on every `extract`.
+- Every row has the same `id`, so find a row with `bindings.row`, not by `#id`.
+- `ExtractStats::cut` above 0 means rows were left out: over the list's `max`, or over 16,384 widgets
+  in one template.
+
+**In code.** `KeyedRows` does the same for rows you build yourself:
+
+```rust
+let mut rows = KeyedRows::new(list);   // .after(heading) to start below another child
+
+// When the players change.
+rows.sync(&mut ui, players.iter().map(|p| p.id), |ui, id| {
+    ui.insert(list, Button::new(TextSource::Raw(name_of(*id))))
+})?;
+let clicked = rows.key(&ui, command.node);
+```
+
+`sync` builds a row only for a new key; update what is in a row that stays with `set_prop` or a
+signal.
+
 ## Translate my game's text
 
 Player-facing text comes from string tables by id (`TextSource::key("shop.title")`, or
@@ -257,7 +335,8 @@ What the game does:
 
 ## Not built yet
 
-- Repeated rows, conditions and reusable parts in templates (UI-44): build those rows in code.
+- Lists that build only the rows on screen (UI-45): every row up to `max` (1,024 unless you set it)
+  is built, so page or filter a longer list.
 - A paper theme: style sheets are the game's (a theme is a style sheet, not an engine change).
 - Right-to-left text and layout, script-aware line breaking and per-locale font chains (UI-32,
   UI-33); the operating system's language when `ui.locale` is empty (UI-36); dates, times and

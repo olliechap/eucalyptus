@@ -70,6 +70,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | A panel in the engine's UI drawn each frame over the game | Your own `UiTree` and signals, then `Client::update_ui(&mut ui, &mut cx, dt)` before `render`/`render_2d`; `euc_client::PanelSample` is a small example (KERN-46) |
 | Damage, healing or score numbers that pop out of the world and add up | `euc_ui::NumberPops` with a `FloatingNumbers` widget (UI-41; `docs/guide/ui.md`) |
 | A banner that enters, holds and leaves, a pulse, a timed UI sequence | `@keyframes` and `animation` in a style sheet, then `UiAction::AnimationEnded` for the next step (UI-42) |
+| An inventory, score board, shop or feed: rows that follow a list | a `.mui` template's `each` with a `key`, or `euc_ui::KeyedRows` in code (UI-44; `docs/guide/ui.md`) |
+| A card or slot used many times, with a different item each time | a `.mui` template's `parts`, with props and slots (UI-44) |
 | A number that counts to its new value; a prize wheel, crate or slot strip | `euc_ui::Counter`; `euc_ui::Reel` with `stop` set to the item the game picked (UI-43) |
 | Text at window resolution over a scaled canvas, menus | `euc_ui`, which draws after the canvas |
 | Isometric or dimetric projection, picking a ground point at a height | `euc_iso::IsoProjection`, `IsoCamera`, `screen_to_plane` |

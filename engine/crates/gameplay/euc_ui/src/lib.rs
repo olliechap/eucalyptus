@@ -86,6 +86,7 @@ mod feature;
 mod fonts;
 mod gpu;
 mod hud;
+mod keyed;
 mod menu;
 mod mission;
 mod moving;
@@ -132,6 +133,7 @@ pub use hud::{
     control_label, Compass, CompassMark, Fade, Meter, Prompt, RingMeter, Subtitle,
     SubtitleSettings, Toast, ToastFeed,
 };
+pub use keyed::KeyedRows;
 pub use loc::{
     lint_tables, normalise_locale, LocArg, LocError, LocIssue, LocIssueKind, LocSeverity, Message,
     PluralCategory, PseudoLoc, StringEntry, StringTable, Strings, LOCALE_KEY,
@@ -165,9 +167,11 @@ pub use style::{
     Transition, TransitionProperty, DEFAULT_THEME,
 };
 pub use template::{
-    to_prop, BindKind, BindSource, BoundPath, ExtractStats, TemplateA11y, TemplateBinding,
-    TemplateNode, TemplateProps, TemplateValue, UiBindings, UiTemplate, WidgetFactory,
-    MAX_TEMPLATE_DEPTH, MAX_TEMPLATE_NODES, TEMPLATE_EXTENSION, TEMPLATE_VERSION,
+    to_prop, BindKind, BindSource, BoundPath, ExtractStats, RowKey, TemplateA11y, TemplateBinding,
+    TemplateEach, TemplateNode, TemplatePart, TemplateProps, TemplateRow, TemplateValue,
+    TemplateWhen, UiBindings, UiTemplate, WhenTest, WidgetFactory, MAX_LIVE_NODES,
+    MAX_TEMPLATE_DEPTH, MAX_TEMPLATE_NODES, MAX_TEMPLATE_PARTS, TEMPLATE_EXTENSION,
+    TEMPLATE_VERSION,
 };
 pub use text::{
     AtlasGlyph, AtlasPage, BitmapFontDesc, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine,

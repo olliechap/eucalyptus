@@ -218,7 +218,8 @@ struct ScreenEntry {
     id: ScreenId,
     layer: ScreenLayer,
     node: u32,
-    focus: Option<u32>,
+    /// Where focus was when another screen covered this one.
+    focus: Option<UiNodeId>,
 }
 
 /// A retained UI: one per screen-space root (or world panel, or split-screen viewport).
@@ -239,6 +240,8 @@ pub struct UiTree {
     next_screen: u32,
     bindings: Vec<BindingSlot>,
     by_signal: HashMap<u32, Vec<usize>>,
+    /// Slots of `bindings` whose node is gone, to use again.
+    free_bindings: Vec<usize>,
     layout_dirty: bool,
     order_dirty: bool,
     /// The set of drawn nodes changed (insert, remove, screens); the list is rebuilt.
@@ -301,6 +304,7 @@ impl UiTree {
             next_screen: 0,
             bindings: Vec::new(),
             by_signal: HashMap::new(),
+            free_bindings: Vec::new(),
             layout_dirty: true,
             order_dirty: false,
             emit_dirty: true,
@@ -648,15 +652,80 @@ impl UiTree {
         if let Some(p) = parent {
             self.renew_emptied_layout_node(p);
         }
-        for slot in &mut self.bindings {
-            if slot.alive && self.nodes[slot.node.index as usize].generation != slot.node.generation
-            {
-                slot.alive = false;
+        for slot in 0..self.bindings.len() {
+            let binding = &self.bindings[slot];
+            if binding.alive && self.index(binding.node).is_none() {
+                self.free_binding(slot);
             }
         }
         self.layout_dirty = true;
         self.order_dirty = true;
         self.emit_dirty = true;
+    }
+
+    /// A binding whose node is gone runs no more, and its slot is used again.
+    fn free_binding(&mut self, slot: usize) {
+        let binding = &mut self.bindings[slot];
+        binding.alive = false;
+        for d in std::mem::take(&mut binding.deps) {
+            if let Some(slots) = self.by_signal.get_mut(&d) {
+                slots.retain(|s| *s != slot);
+                if slots.is_empty() {
+                    self.by_signal.remove(&d);
+                }
+            }
+        }
+        self.free_bindings.push(slot);
+    }
+
+    /// The node this one is in; `None` for the root and for a node that was removed.
+    pub fn parent(&self, node: UiNodeId) -> Option<UiNodeId> {
+        self.node(node)?.parent.map(|p| self.id_of(p))
+    }
+
+    /// Puts `nodes`, all children of `parent`, in this order right after the child `after`
+    /// (first of all with `None`). Its other children keep their order. The nodes keep their
+    /// state and focus, and an order that is already so changes nothing.
+    pub fn reorder(
+        &mut self,
+        parent: UiNodeId,
+        after: Option<UiNodeId>,
+        nodes: &[UiNodeId],
+    ) -> Result<(), UiError> {
+        let p = self.index(parent).ok_or(UiError::DeadNode)?;
+        let not_a_child = || UiError::Layout("reorder takes each child of the parent once".into());
+        let mut moved = BTreeSet::new();
+        for node in nodes {
+            let i = self.index(*node).ok_or(UiError::DeadNode)?;
+            if self.nodes[i as usize].parent != Some(p) || !moved.insert(i) {
+                return Err(not_a_child());
+            }
+        }
+        let old = &self.nodes[p as usize].children;
+        let mut order: Vec<u32> = old.iter().copied().filter(|c| !moved.contains(c)).collect();
+        let at = match after {
+            None => 0,
+            Some(after) => {
+                let a = self.index(after).ok_or(UiError::DeadNode)?;
+                order.iter().position(|c| *c == a).ok_or_else(not_a_child)? + 1
+            }
+        };
+        order.splice(at..at, nodes.iter().map(|n| n.index));
+        if *old == order {
+            return Ok(());
+        }
+        let taffy: Vec<NodeId> = order
+            .iter()
+            .map(|c| self.nodes[*c as usize].taffy)
+            .collect();
+        self.layout
+            .set_children(self.nodes[p as usize].taffy, &taffy)
+            .map_err(|e| UiError::Layout(e.to_string()))?;
+        self.nodes[p as usize].children = order;
+        self.layout_dirty = true;
+        self.order_dirty = true;
+        self.emit_dirty = true;
+        Ok(())
     }
 
     /// Sets the node's `#id` for style sheets, [`UiTree::find`] and commands.
@@ -835,17 +904,22 @@ impl UiTree {
         let i = self.index(node).ok_or(UiError::DeadNode)?;
         let (value, deps) = cx.track(|cx| f(cx));
         self.apply_prop(i, &prop, value);
-        let slot = self.bindings.len();
-        for d in &deps {
-            self.by_signal.entry(*d).or_default().push(slot);
-        }
-        self.bindings.push(BindingSlot {
+        let binding = BindingSlot {
             node,
             prop,
             f: Box::new(f),
             deps,
             alive: true,
-        });
+        };
+        let slot = self.free_bindings.pop().unwrap_or(self.bindings.len());
+        for d in &binding.deps {
+            self.by_signal.entry(*d).or_default().push(slot);
+        }
+        if slot < self.bindings.len() {
+            self.bindings[slot] = binding;
+        } else {
+            self.bindings.push(binding);
+        }
         Ok(())
     }
 
@@ -866,7 +940,6 @@ impl UiTree {
                 continue;
             }
             let Some(i) = self.index(self.bindings[slot].node) else {
-                self.bindings[slot].alive = false;
                 continue;
             };
             let (value, deps) = cx.track(|cx| (self.bindings[slot].f)(cx));
@@ -901,7 +974,7 @@ impl UiTree {
         let id = ScreenId(self.next_screen);
         self.next_screen += 1;
         if let Some(top) = self.focus_screen_index() {
-            self.screens[top].focus = self.focus;
+            self.screens[top].focus = self.focused();
         }
         let root = self
             .insert(self.root(), Screen)
@@ -933,8 +1006,8 @@ impl UiTree {
         if entry.layer.takes_focus() {
             self.focus = self
                 .focus_screen_index()
-                .and_then(|s| self.screens[s].focus)
-                .filter(|f| self.nodes[*f as usize].alive);
+                .and_then(|s| self.screens[s].focus.take())
+                .and_then(|f| self.index(f));
             self.restyle_all();
         }
         true
@@ -1028,6 +1101,43 @@ impl UiTree {
             return false;
         }
         self.set_focus(Some(i));
+        true
+    }
+
+    /// Whether focus is on `node` or under it, or comes back there when the screens over it
+    /// close. Ask before removing a node, and give the focus on with [`UiTree::hand_focus`].
+    pub fn holds_focus(&self, node: UiNodeId) -> bool {
+        let Some(n) = self.index(node) else {
+            return false;
+        };
+        let kept = self.screens.iter().filter_map(|s| s.focus);
+        self.focused().into_iter().chain(kept).any(|f| {
+            std::iter::successors(self.index(f), |i| self.nodes[*i as usize].parent).any(|i| i == n)
+        })
+    }
+
+    /// Focuses the first widget at or under `node` that can take focus. On a screen that
+    /// another covers, that is where focus comes back to. False when there is none.
+    pub fn hand_focus(&mut self, node: UiNodeId) -> bool {
+        let Some(i) = self.index(node) else {
+            return false;
+        };
+        let mut found = Vec::new();
+        self.collect_focusable(i, &mut found);
+        let id = self.nodes[i as usize].screen;
+        let (Some(&first), Some(s)) = (
+            found.first(),
+            self.screens.iter().position(|s| Some(s.id) == id),
+        ) else {
+            return false;
+        };
+        if self.focus_screen_index() == Some(s) {
+            self.set_focus(Some(first));
+        } else if self.screens[s].layer.takes_focus() {
+            self.screens[s].focus = Some(self.id_of(first));
+        } else {
+            return false;
+        }
         true
     }
 
@@ -1213,7 +1323,9 @@ impl UiTree {
                 let list = self.nodes[p as usize].rect;
                 let item = self.nodes[child as usize].rect;
                 let mut scroll = self.nodes[p as usize].scroll;
-                if item.y < list.y {
+                if item.is_empty() {
+                    // Not laid out yet: it has no place to scroll to.
+                } else if item.y < list.y {
                     scroll -= list.y - item.y;
                 } else if item.bottom() > list.bottom() {
                     scroll += item.bottom() - list.bottom();

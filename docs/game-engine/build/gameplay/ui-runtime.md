@@ -45,6 +45,8 @@
   `lint_tables` and `xtask loc-check`, and `bench_locale_switch`.
 - Floating numbers (`NumberPops`, `FloatingNumbers`; UI-41, review), `@keyframes` animations with
   `opacity` that fades what is under it (UI-42, review), `Counter` and `Reel` (UI-43, review).
+- Template parts with props and slots, keyed lists (`each`), conditions (`when`) and `KeyedRows` for
+  rows built in code (UI-44, review).
 - **Missing:** style inheritance, box shadows, `em`
   units, field generation within its budget, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
@@ -1875,13 +1877,139 @@ Provisional on: UI-11 (review), UI-42 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | UI-07 | todo |
+| P5 | L | UI-07 | review |
 
-**Scope.** Split from the module spec's "Still to do" when UI-42 was filed: reusable template
-components with props and slots, `ForEach` with keys over a bound list, and `If`. A game builds
-repeated rows in code until then.
+**Goal.** A `.mui` template repeats a node for each element of a bound list, shows a node only while
+a condition holds, and reuses a part with props and slots, so a game builds an inventory, a score
+board or a card once as data. Filed from game feedback (entry 21). Ruling:
+reviews/ui44-ruling.md.
 
-**Spec.** What to build item 21; Reactivity model (keyed lists); the `.mui` format.
+**Read first.** Spec "What to build" item 21, Reactivity model (keyed lists), the `.mui` format;
+UI-07; `euc_ui/src/template.rs`; `euc_ui_core/src/tree.rs` (`insert_boxed`, `remove`, `bind`).
+
+**Change.** `euc_ui` (`src/template.rs`; `src/template/expand.rs`, `src/template/rows.rs` and
+`src/keyed.rs`, new); `euc_ui_core` (`tree.rs`: `reorder`, `parent`,
+`holds_focus`, `hand_focus`, binding slots reused);
+`engine/ci/code-pins/allow.ron`; `docs/guide/ui.md`; the module spec's Implementation status and
+`progress.md`.
+
+**API.**
+
+```ron
+UiTemplate(
+    parts: {
+        "Slot": (
+            props: {"item": None, "tint": Some(Color("#ffffff"))},   // None: must be given
+            root: (widget: "Panel", classes: ["slot"], children: [
+                (widget: "Text", bind: [(prop: "text", source: Prop(name: "item", path: "name"))]),
+                (widget: "Text", when: Some((source: Prop(name: "item", path: "count"), test: Above(1.0))),
+                 bind: [(prop: "text", source: Prop(name: "item", path: "count"))]),
+                (slot: Some("children")),
+            ]),
+        ),
+    },
+    root: (widget: "List", children: [
+        (part: Some("Slot"),
+         each: Some((source: Component(entity: "pawn", path: "Bag.items"), item: "it", key: Some("id"))),
+         bind: [(prop: "item", source: Item(name: "it"))]),
+        (widget: "Text", props: {"text": Key("bag.empty")},
+         when: Some((source: Component(entity: "pawn", path: "Bag.items"), test: No))),
+    ]),
+)
+```
+
+```rust
+pub struct UiTemplate { pub version: u32, pub parts: BTreeMap<String, TemplatePart>, pub root: TemplateNode }
+pub struct TemplatePart { pub props: BTreeMap<String, Option<TemplateValue>>, pub root: TemplateNode }
+pub struct TemplateNode { /* as now; exactly one of widget, part and slot */
+    pub part: Option<String>, pub slot: Option<String>, pub fill: Option<String>,
+    pub each: Option<TemplateEach>, pub when: Option<TemplateWhen> }
+pub struct TemplateEach { pub source: BindSource, pub item: String, pub key: Option<String>, pub max: u32 /* 1024 */ }
+pub struct TemplateWhen { pub source: BindSource, pub test: WhenTest /* Yes */ }
+pub enum WhenTest { Yes, No, Is(TemplateValue), Not(TemplateValue), Above(f32), Below(f32) }
+pub enum BindSource { /* as now */ Item { name: String, path: String }, Index { name: String }, Prop { name: String, path: String } }
+pub enum RowKey { Index(usize), Int(i64), Text(String) }
+pub struct TemplateRow { pub item: String, pub index: usize, pub key: RowKey, pub node: UiNodeId }
+pub const MAX_LIVE_NODES: usize = 16_384; // widgets one instance may have alive
+impl UiBindings { pub fn row(&self, tree: &UiTree, node: UiNodeId) -> Option<TemplateRow>; }
+pub struct ExtractStats { /* as now */ pub built: usize, pub removed: usize, pub cut: usize }
+impl UiTree { pub fn parent(&self, node) -> Option<UiNodeId>;
+              pub fn reorder(&mut self, parent, after: Option<UiNodeId>, nodes: &[UiNodeId]) -> Result<(), UiError>;
+              pub fn holds_focus(&self, node) -> bool; pub fn hand_focus(&mut self, node) -> bool; }
+/// The same keyed diff for rows built in code, for a game without an ECS.
+pub struct KeyedRows<K> { /* private */ }
+impl<K: Clone + Ord> KeyedRows<K> {
+    pub fn new(parent: UiNodeId) -> Self; pub fn after(self, sibling: UiNodeId) -> Self;
+    pub fn sync(&mut self, tree: &mut UiTree, keys: impl IntoIterator<Item = K>,
+                make: impl FnMut(&mut UiTree, &K) -> Result<UiNodeId, UiError>) -> Result<(), UiError>;
+    pub fn node(&self, key: &K) -> Option<UiNodeId>; pub fn key(&self, tree: &UiTree, node: UiNodeId) -> Option<&K>; }
+```
+
+**Steps.**
+
+1. The additions are optional fields, so the format stays version 1 (as UI-12's `a11y` did).
+2. Parts are expanded before anything is built. A use's `props` and `bind` are the part's props: a
+   constant one is written in, a bound one becomes a binding wherever the part names it. `Prop`
+   as a source extends the caller's path, so a part takes a whole row. Inside a part `Prop` names
+   only the part's own; a use's `id` and `a11y` go on the part's root and its classes are added.
+   An unknown prop or part, a missing one with no default, and a part that uses itself are errors,
+   in parts nothing uses too. Item names belong to where they are written, so a part may use its
+   caller's. A bound prop cannot go in an `a11y` label or what a `when` compares with.
+3. A part's `(slot: Some("children"))` is where a use's children go; a child's `fill` names another
+   slot. The slot's own children show when nothing fills it. What fills a slot reads the caller's
+   names. An unknown slot, or one named twice, is an error.
+4. `each` repeats its node for each element of a list. Rows keep their widgets, focus and state by
+   `key` (a whole number, text, toggle or enum variant inside the element; the position without one)
+   when the list is reordered, filtered or grows. A repeated key takes the next free row. Lists nest.
+   `Index` is the element's place in its list. When the row with focus goes, focus goes to the row
+   now in its place, else to the last row, else nowhere; under a dialog that is where focus comes
+   back to.
+5. `when` builds the node while its test holds and removes it when not. On a node with `each` it is
+   asked for each row and may read the row's element. A missing value counts as empty: `No` and `Not`
+   hold; `Some(x)` tests `x`. Neither may sit on a template's or part's root.
+6. `UiBindings::extract` does it: a list on a component is read only when the component changed, and
+   an element's bindings only when the element changed. Removed rows give their signals and binding
+   slots back, so a feed that runs all night does not grow.
+7. At most `max` rows are shown, counted after `when`, and at most `MAX_LIVE_NODES` widgets however
+   lists nest; `ExtractStats::cut` counts the rows left out. A long list that builds only
+   the rows on screen (virtualisation) is UI-45.
+8. The size limits count the expanded template; expansion stops at the limit.
+9. `check` types lists, keys, items and conditions; `entities` names theirs too. `UiBindings` keeps
+   a copy of the `WidgetFactory` to build rows, and is no longer `Clone`.
+10. `UiBindings::row` says which row a `UiCommand`'s node is in.
+
+**Tests.** `parts_take_props_constants_and_bindings`, `slots_fill_and_fall_back`,
+`bad_parts_are_errors_not_panics` (recursion, unknown names, expansion past the limit), `rows_follow_a_list_by_key`,
+`rows_sit_between_their_siblings`, `focus_survives_a_reorder_and_moves_on_when_its_row_goes`,
+`nested_lists`, `when_builds_and_removes`, `when_filters_rows`, `a_command_names_its_row`,
+`an_unchanged_list_costs_no_reads`, `rows_that_come_and_go_do_not_grow_memory`,
+`keyed_rows_from_code`, `reorder_takes_only_children`, `a_part_may_reuse_its_callers_item_name`,
+`over_is_a_path_in_the_same_element_or_prop`, `a_node_built_later_reads_unchanged_values`,
+`removing_the_component_empties_the_list`, `focus_under_a_modal_survives_row_changes`,
+`check_types_lists_and_conditions`, `nested_lists_stop_at_the_live_limit`, the round trip, and the fuzz target with parts, lists and conditions.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_ui -p euc_ui_core`, clippy, `check-code-pins`, `xtask ci`.
+
+**Review.** UI-07's tests pass unchanged; an unchanged list does no tree work.
+
+**Measured** (release, cloud container, the guide's bag with 1,000 rows of up to three widgets):
+14 ms to build and lay out once, 0.13 ms a frame with nothing changed, 1.7 ms when one element
+changes, 1.9 ms to reverse, 3.3 ms to clear.
+
+### UI-45 Long lists that build only the rows on screen
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-44 | todo |
+
+**Outline.** Scope: an `each` in a scrolling `List`, and `KeyedRows`, keep widgets only for the rows
+in view and a few either side, so a list of tens of thousands (a server browser, an auction house)
+costs what is on screen. Scroll length and place from one row height, or from measured rows; focus,
+controller navigation and the screen reader's item count work across rows that are not built; a row
+that scrolls away gives its widgets back. Spec: "Reactivity model" (keyed lists), "Layout".
+Start when a game has a list longer than UI-44's 1,024 rows.
 
 ## Module rules for implementers
 

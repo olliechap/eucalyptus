@@ -30,28 +30,61 @@
 //! )
 //! ```
 //!
+//! A node may repeat for each element of a list ([`TemplateEach`]), be there only while a
+//! condition holds ([`TemplateWhen`]), or use a part with props and slots ([`TemplatePart`])
+//! (UI-44):
+//!
+//! ```ron
+//! UiTemplate(
+//!     parts: {
+//!         "Slot": (
+//!             props: {"item": None},   // no default: it must be given
+//!             root: (widget: "Panel", classes: ["slot"], children: [
+//!                 (widget: "Text", bind: [(prop: "text", source: Prop(name: "item", path: "name"))]),
+//!                 (slot: Some("children")),
+//!             ]),
+//!         ),
+//!     },
+//!     root: (widget: "List", children: [
+//!         (part: Some("Slot"),
+//!          each: Some((source: Component(entity: "pawn", path: "Bag.items"), item: "it", key: Some("id"))),
+//!          bind: [(prop: "item", source: Item(name: "it"))]),
+//!         (widget: "Text", props: {"text": Key("bag.empty")},
+//!          when: Some((source: Component(entity: "pawn", path: "Bag.items"), test: No))),
+//!     ]),
+//! )
+//! ```
+//!
 //! Templates are engine data; the screens a game ships are its own content.
 
 use std::collections::BTreeMap;
 
-use euc_ecs::{EcsError, Entity, World, WorldId};
-use euc_reflect::{Path, PathSeg, TypeKind, Value};
+use euc_ecs::{EcsError, Entity, World};
+use euc_reflect::{Path, PathSeg, TypeInfo, TypeKind, Value};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Button, Color, Compass, Counter, FloatingNumbers, List, LocKey, Meter, Panel, ProgressBar,
-    Prompt, PropValue, ReactiveCx, Reel, RingMeter, Signal, Slider, Subtitle, Text, TextSource,
-    Toast, Toggle, UiError, UiNodeId, UiTree, Widget,
+    Prompt, PropValue, Reel, RingMeter, Slider, Subtitle, Text, TextSource, Toast, Toggle, UiError,
+    UiNodeId, UiTree, Widget,
 };
+
+mod expand;
+mod rows;
+
+use expand::{expand, Base, PlanNode, Source};
+pub use rows::{ExtractStats, RowKey, TemplateRow, UiBindings, MAX_LIVE_NODES};
 
 /// The `.mui` format version this build reads and writes.
 pub const TEMPLATE_VERSION: u32 = 1;
 /// The file extension of a UI template.
 pub const TEMPLATE_EXTENSION: &str = "mui";
-/// The most nodes one template may hold.
+/// The most nodes one template may hold, with its parts written in.
 pub const MAX_TEMPLATE_NODES: usize = 4096;
-/// The deepest a template's tree may go.
+/// The deepest a template's tree may go. A part inside a part is a level too.
 pub const MAX_TEMPLATE_DEPTH: usize = 32;
+/// The most parts one template may have.
+pub const MAX_TEMPLATE_PARTS: usize = 256;
 
 fn version() -> u32 {
     TEMPLATE_VERSION
@@ -62,14 +95,106 @@ fn version() -> u32 {
 pub struct UiTemplate {
     #[serde(default = "version")]
     pub version: u32,
+    /// Pieces that nodes use by name, with `part`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parts: BTreeMap<String, TemplatePart>,
     pub root: TemplateNode,
 }
 
-/// One widget of a template.
+impl Default for UiTemplate {
+    fn default() -> Self {
+        Self {
+            version: TEMPLATE_VERSION,
+            parts: BTreeMap::new(),
+            root: TemplateNode::default(),
+        }
+    }
+}
+
+/// A reusable piece of a template. A node that uses it (`part: Some("Slot")`) gives its props
+/// in `props` and `bind`, and fills its slots with its children. The use's `id` and `a11y` go
+/// on the part's root, and its classes are added there.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemplatePart {
+    /// Its props and their defaults; `None` must be given. In the part a prop is a constant
+    /// (`Prop("tint")` in `props`) or a source (`Prop(name: "item", path: "count")` in `bind`,
+    /// `each` and `when`). One given a binding may be used as either.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub props: BTreeMap<String, Option<TemplateValue>>,
+    pub root: TemplateNode,
+}
+
+/// Repeats a node for each element of a list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateEach {
+    /// The list. A missing one is empty.
+    pub source: BindSource,
+    /// What the node, and those under it, call the element: `Item(name: "it", path: "name")`.
+    pub item: String,
+    /// A path in the element to what tells it from the others: a whole number, text, a toggle
+    /// or an enum. A row keeps its widgets, focus and state while its key is in the list.
+    /// Without one a row belongs to its place in the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// The most rows to show, after `when` has left some out.
+    #[serde(default = "each_max", skip_serializing_if = "is_each_max")]
+    pub max: u32,
+}
+
+fn each_max() -> u32 {
+    1024
+}
+
+fn is_each_max(max: &u32) -> bool {
+    *max == each_max()
+}
+
+/// Keeps a node in the tree only while a test holds. With `each` it is asked for each row and
+/// may read the row's element.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateWhen {
+    pub source: BindSource,
+    #[serde(default)]
+    pub test: WhenTest,
+}
+
+/// What a [`TemplateWhen`] asks of its value. Empty is a missing value, false, 0, no text, an
+/// empty list or `None`; `Some(x)` is tested as `x`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WhenTest {
+    /// Not empty.
+    #[default]
+    Yes,
+    /// Empty.
+    No,
+    /// Equal to a `Raw` (text or an enum's variant), `Bool`, `Int` or `Float`.
+    Is(TemplateValue),
+    /// Not equal to it; a missing value is not.
+    Not(TemplateValue),
+    Above(f32),
+    Below(f32),
+}
+
+/// One node of a template: a widget, a part's use, or a slot in a part.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TemplateNode {
     /// The widget type, as the [`WidgetFactory`] names it: `Panel`, `Text`, `Meter`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub widget: String,
+    /// The part to use here, instead of `widget`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    /// In a part, instead of `widget`: where the children of the part's use go. `children`
+    /// takes those that name no slot. Its own children show when nothing fills it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<String>,
+    /// On a child of a part's use: the slot it fills, when that is not `children`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -84,6 +209,12 @@ pub struct TemplateNode {
     /// What a screen reader reads (UI-12): a name over the widget's label, or the node left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub a11y: Option<TemplateA11y>,
+    /// One of these for each element of a list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub each: Option<TemplateEach>,
+    /// Only while this holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<TemplateWhen>,
 }
 
 /// A template node's accessibility annotations (UI-12): a `Key` name for an icon-only button or
@@ -112,7 +243,8 @@ pub enum TemplateValue {
     Int(i64),
     /// `#rrggbb` or `#rrggbbaa`.
     Color(String),
-    /// A value the caller passes to [`UiTemplate::instantiate`] by name.
+    /// A value the caller passes to [`UiTemplate::instantiate`] by name; in a part, one of the
+    /// part's own props.
     Prop(String),
 }
 
@@ -125,7 +257,7 @@ pub struct TemplateBinding {
     /// fraction are `Float`, whole numbers `Int`, text and enum variants `Text`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<BindKind>,
-    /// A second path on the same entity or resource: the property gets `value / over` as a
+    /// A second path on the same entity, resource, list element or prop: the property gets `value / over` as a
     /// `Float`, for bars such as `Health.current` over `Health.max`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub over: Option<String>,
@@ -134,11 +266,26 @@ pub struct TemplateBinding {
 /// Where a bound value comes from. A path is `Type.field.field`; a field of digits indexes a
 /// list.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum BindSource {
     /// A component on the entity the caller names at instantiate (`pawn`, `target`).
     Component { entity: String, path: String },
     /// A resource registered with `World::register_reflect_resource`.
     Resource { path: String },
+    /// The element of the `each` around this node whose `item` is `name`, or a path in it.
+    Item {
+        name: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        path: String,
+    },
+    /// That element's place in its list, from 0.
+    Index { name: String },
+    /// In a part: what the prop `name` is bound to, or a path in it.
+    Prop {
+        name: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        path: String,
+    },
 }
 
 /// The property value a binding produces.
@@ -181,31 +328,43 @@ impl BoundPath {
                 "binding path `{text}` must start with a type name"
             )));
         }
-        let mut path = Path::root();
-        for part in parts {
-            if part.is_empty() {
-                return Err(UiError::Template(format!(
-                    "binding path `{text}` has an empty field"
-                )));
-            }
-            if part.bytes().all(|b| b.is_ascii_digit()) {
-                let index = part.parse().map_err(|_| {
-                    UiError::Template(format!("index `{part}` in `{text}` is too large"))
-                })?;
-                path = path.index(index);
-            } else if is_name(part) {
-                path = path.field(part);
-            } else {
-                return Err(UiError::Template(format!(
-                    "binding path `{text}` has a field `{part}` that is not a name"
-                )));
-            }
-        }
         Ok(Self {
             type_name: type_name.to_string(),
-            path,
+            path: fields(text, parts)?,
         })
     }
+}
+
+fn fields<'a>(text: &str, parts: impl Iterator<Item = &'a str>) -> Result<Path, UiError> {
+    let mut path = Path::root();
+    for part in parts {
+        if part.is_empty() {
+            return Err(UiError::Template(format!(
+                "binding path `{text}` has an empty field"
+            )));
+        }
+        if part.bytes().all(|b| b.is_ascii_digit()) {
+            let index = part.parse().map_err(|_| {
+                UiError::Template(format!("index `{part}` in `{text}` is too large"))
+            })?;
+            path = path.index(index);
+        } else if is_name(part) {
+            path = path.field(part);
+        } else {
+            return Err(UiError::Template(format!(
+                "binding path `{text}` has a field `{part}` that is not a name"
+            )));
+        }
+    }
+    Ok(path)
+}
+
+/// A path inside a list's element or a prop, `count` or `stats.0`; empty is the whole of it.
+fn relative(text: &str) -> Result<Path, UiError> {
+    if text.is_empty() {
+        return Ok(Path::root());
+    }
+    fields(text, text.split('.'))
 }
 
 fn is_name(text: &str) -> bool {
@@ -234,57 +393,50 @@ impl UiTemplate {
         ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default()).unwrap_or_default()
     }
 
-    /// Checks the version, the size and depth limits, and every binding path's syntax.
+    /// Checks the version, the size and depth limits, every binding path's syntax, and that
+    /// every part, prop, slot and list item that is named is there, in parts nobody uses too.
     pub fn validate(&self) -> Result<(), UiError> {
+        self.plan().map(|_| ())
+    }
+
+    fn plan(&self) -> Result<std::sync::Arc<PlanNode>, UiError> {
         if self.version != TEMPLATE_VERSION {
             return Err(UiError::Template(format!(
                 "version {} is not {TEMPLATE_VERSION}",
                 self.version
             )));
         }
-        let mut count = 0;
-        validate_node(&self.root, 1, &mut count)
+        expand(self)
     }
 
-    /// Types every binding against the reflected components and resources of `world`: the type
-    /// must be registered, its first field must exist, and a field whose type is known must suit
-    /// the binding's kind. Fields under a nested type are checked when they are read. A type
-    /// name that is unknown, or a short name more than one reflected type has, is an error
-    /// naming the candidates (ECS-22).
+    /// Types every binding, list and condition against the reflected components and resources
+    /// of `world`: the type must be registered, its first field must exist, and a field whose
+    /// type is known must suit the binding's kind, be a list for an `each`, and be a number for
+    /// `Above` and `Below`. The fields of a list's elements are checked where the element's
+    /// type is recorded; other nested fields are checked when they are read. A type name that
+    /// is unknown, or a short name more than one reflected type has, is an error naming the
+    /// candidates (ECS-22).
     ///
     /// A game's UI loader calls `UiTemplate::check(&world)` once the world has its
     /// registrations, in development builds and in tests.
     pub fn check(&self, world: &World) -> Result<(), UiError> {
-        let mut result = Ok(());
-        visit(&self.root, &mut |node| {
-            for binding in &node.bind {
-                if result.is_ok() {
-                    result = check_binding(world, binding);
-                }
-            }
-        });
-        result
+        let mut checker = Checker {
+            world,
+            elements: BTreeMap::new(),
+        };
+        let plan = self.plan()?;
+        plan.nodes().into_iter().try_for_each(|n| checker.node(n))
     }
 
-    /// The names of the entities the template's bindings use, sorted.
+    /// The names of the entities the template's bindings, lists and conditions use, sorted.
     pub fn entities(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        visit(&self.root, &mut |node| {
-            for binding in &node.bind {
-                if let BindSource::Component { entity, .. } = &binding.source
-                    && !out.contains(entity)
-                {
-                    out.push(entity.clone());
-                }
-            }
-        });
-        out.sort();
-        out
+        self.plan().map(|plan| entities(&plan)).unwrap_or_default()
     }
 
     /// Builds the tree under `parent` and returns its root with the binding table. Every widget
     /// type must be known to `factory` and every entity and `Prop` the template names must be in
-    /// `props`; on an error nothing is left in the tree.
+    /// `props`; on an error nothing is left in the tree. The rows of lists and what is under a
+    /// condition are built by [`UiBindings::extract`].
     pub fn instantiate(
         &self,
         tree: &mut UiTree,
@@ -292,147 +444,163 @@ impl UiTemplate {
         factory: &WidgetFactory,
         props: &TemplateProps,
     ) -> Result<(UiNodeId, UiBindings), UiError> {
-        self.validate()?;
-        let mut bindings = UiBindings::default();
-        for name in self.entities() {
+        let plan = self.plan()?;
+        let mut found = BTreeMap::new();
+        for name in entities(&plan) {
             let entity = props
                 .entities
                 .get(&name)
                 .ok_or_else(|| UiError::Template(format!("no entity named `{name}` was passed")))?;
-            bindings.entities.insert(name, *entity);
+            found.insert(name, *entity);
         }
-        let mut made = None;
-        let result = build(
-            tree,
-            parent,
-            &self.root,
-            factory,
-            props,
-            &mut bindings,
-            &mut made,
-        );
-        match result {
-            Ok(root) => Ok((root, bindings)),
-            Err(err) => {
-                if let Some(root) = made {
-                    tree.remove(root);
-                }
-                Err(err)
-            }
-        }
+        UiBindings::build(tree, parent, &plan, factory, &props.values, found)
     }
 }
 
-fn visit<'a>(node: &'a TemplateNode, f: &mut impl FnMut(&'a TemplateNode)) {
-    f(node);
-    for child in &node.children {
-        visit(child, f);
+fn entities(plan: &PlanNode) -> Vec<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for source in plan.nodes().into_iter().flat_map(|n| n.sources()) {
+        if let Base::Component { entity, .. } = &source.base {
+            out.insert(entity.clone());
+        }
     }
+    out.into_iter().collect()
 }
 
-fn validate_node(node: &TemplateNode, depth: usize, count: &mut usize) -> Result<(), UiError> {
-    *count += 1;
-    if *count > MAX_TEMPLATE_NODES {
-        return Err(UiError::Template(format!(
-            "more than {MAX_TEMPLATE_NODES} nodes"
-        )));
-    }
-    if depth > MAX_TEMPLATE_DEPTH {
-        return Err(UiError::Template(format!(
-            "deeper than {MAX_TEMPLATE_DEPTH} levels"
-        )));
-    }
-    if node.widget.is_empty() {
-        return Err(UiError::Template("a node has no widget type".into()));
-    }
-    for binding in &node.bind {
-        let path = match &binding.source {
-            BindSource::Component { entity, path } => {
-                if entity.is_empty() {
-                    return Err(UiError::Template(format!(
-                        "binding `{path}` names no entity"
-                    )));
-                }
-                path
+/// Types a template's sources against a world.
+struct Checker<'a> {
+    world: &'a World,
+    /// The element type of each list met so far, where it is recorded.
+    elements: BTreeMap<usize, &'a TypeInfo>,
+}
+
+impl<'a> Checker<'a> {
+    fn node(&mut self, node: &PlanNode) -> Result<(), UiError> {
+        if let Some(each) = &node.each
+            && let Some(info) = self.source(&each.source, None)?
+        {
+            if !matches!(info.kind, TypeKind::List) {
+                return Err(UiError::BindingType {
+                    path: each.source.to_string(),
+                    expected: "a list",
+                    found: info.name.to_string(),
+                });
             }
-            BindSource::Resource { path } => path,
+            if let Some(element) = info.element_type() {
+                self.elements.insert(each.scope, element);
+                if let Some(key) = &each.key {
+                    type_at(element, key, &each.source)?;
+                }
+            }
+        }
+        if let Some(when) = &node.when {
+            let number = matches!(when.test, WhenTest::Above(_) | WhenTest::Below(_));
+            self.source(&when.source, number.then_some(BindKind::Float))?;
+        }
+        for bind in &node.binds {
+            let kind = match bind.over {
+                Some(_) => Some(BindKind::Float),
+                None => bind.kind,
+            };
+            self.source(&bind.source, kind)?;
+            if let Some(over) = &bind.over {
+                let over = Source {
+                    base: bind.source.base.clone(),
+                    path: over.clone(),
+                };
+                self.source(&over, kind)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The type a source reads, where it is recorded.
+    fn source(
+        &self,
+        source: &Source,
+        kind: Option<BindKind>,
+    ) -> Result<Option<&'a TypeInfo>, UiError> {
+        let info: &TypeInfo = match &source.base {
+            Base::Component { type_name, .. } => self
+                .world
+                .reflected_info(type_name)
+                .map_err(|err| name_error(source, type_name, "component", err))?,
+            Base::Resource { type_name } => self
+                .world
+                .reflected_resource_info(type_name)
+                .map_err(|err| name_error(source, type_name, "resource", err))?,
+            Base::Item(scope) => {
+                let Some(element) = self.elements.get(scope) else {
+                    return Ok(None);
+                };
+                let found = type_at(element, &source.path, source)?;
+                if let (Some(info), Some(kind)) = (found, kind) {
+                    suits(source, info.name, kind)?;
+                }
+                return Ok(found);
+            }
+            Base::Index(_) => return Ok(None),
         };
-        let main = BoundPath::parse(path)?;
-        if let Some(over) = &binding.over {
-            let over = BoundPath::parse(over)?;
-            if over.type_name != main.type_name {
-                return Err(UiError::Template(format!(
-                    "`over` path {} must read the same type as {path}",
-                    over.type_name
-                )));
-            }
-            if matches!(binding.kind, Some(kind) if kind != BindKind::Float) {
-                return Err(UiError::Template(format!(
-                    "binding `{path}` with `over` makes a number"
-                )));
-            }
-        }
-    }
-    for child in &node.children {
-        validate_node(child, depth + 1, count)?;
-    }
-    Ok(())
-}
-
-fn check_binding(world: &World, binding: &TemplateBinding) -> Result<(), UiError> {
-    let (text, info) = match &binding.source {
-        BindSource::Component { path, .. } => {
-            let bound = BoundPath::parse(path)?;
-            let info = world
-                .reflected_info(&bound.type_name)
-                .map_err(|err| name_error(path, &bound.type_name, "component", err))?;
-            (path, info)
-        }
-        BindSource::Resource { path } => {
-            let bound = BoundPath::parse(path)?;
-            let info = world
-                .reflected_resource_info(&bound.type_name)
-                .map_err(|err| name_error(path, &bound.type_name, "resource", err))?;
-            (path, info)
-        }
-    };
-    let kind = if binding.over.is_some() {
-        Some(BindKind::Float)
-    } else {
-        binding.kind
-    };
-    let mut paths = vec![text.as_str()];
-    paths.extend(binding.over.as_deref());
-    for text in paths {
-        let bound = BoundPath::parse(text)?;
-        let Some(PathSeg::Field(first)) = bound.path.segments().first() else {
-            continue;
+        let Some(PathSeg::Field(first)) = source.path.segments().first() else {
+            return Ok(None);
         };
         if !matches!(info.kind, TypeKind::Struct | TypeKind::TupleStruct) {
-            continue;
+            return Ok(None);
         }
         let field = info.field(first).ok_or_else(|| {
-            UiError::Template(format!("`{text}`: {} has no field {first}", info.name))
+            UiError::Template(format!("`{source}`: {} has no field {first}", info.name))
         })?;
-        if bound.path.segments().len() > 1 {
-            continue;
+        if source.path.segments().len() > 1 {
+            // What is under it is checked when it is read.
+            return Ok(type_at(info, &source.path, source).ok().flatten());
         }
-        if let Some(kind) = kind
-            && !type_suits(field.type_name, kind)
-        {
-            return Err(UiError::BindingType {
-                path: text.to_string(),
-                expected: kind.name(),
-                found: field.type_name.to_string(),
-            });
+        if let Some(kind) = kind {
+            suits(source, field.type_name, kind)?;
         }
+        Ok(field.field_type())
     }
-    Ok(())
+}
+
+/// The type at `path` in `info`, where every type on the way is recorded.
+fn type_at<'a>(
+    info: &'a TypeInfo,
+    path: &Path,
+    source: &Source,
+) -> Result<Option<&'a TypeInfo>, UiError> {
+    let mut at = info;
+    for segment in path.segments() {
+        let next = match (segment, &at.kind) {
+            (PathSeg::Field(name), TypeKind::Struct | TypeKind::TupleStruct) => at
+                .field(name)
+                .ok_or_else(|| {
+                    UiError::Template(format!("`{source}`: {} has no field {name}", at.name))
+                })?
+                .field_type(),
+            (PathSeg::Index(_), TypeKind::List) => at.element_type(),
+            _ => None,
+        };
+        let Some(next) = next else {
+            return Ok(None);
+        };
+        at = next;
+    }
+    Ok(Some(at))
+}
+
+fn suits(source: &Source, type_name: &str, kind: BindKind) -> Result<(), UiError> {
+    if type_suits(type_name, kind) {
+        return Ok(());
+    }
+    Err(UiError::BindingType {
+        path: source.to_string(),
+        expected: kind.name(),
+        found: type_name.to_string(),
+    })
 }
 
 /// A binding's type name the world does not resolve: unknown, or a short name more than one
 /// reflected type has, naming their paths (ECS-22).
-fn name_error(path: &str, type_name: &str, what: &str, err: EcsError) -> UiError {
+fn name_error(path: &Source, type_name: &str, what: &str, err: EcsError) -> UiError {
     match err {
         EcsError::AmbiguousName { candidates, .. } => UiError::Template(format!(
             "`{path}`: {type_name} names more than one reflected {what}: {}; name one by its path",
@@ -482,65 +650,11 @@ impl TemplateProps {
     }
 }
 
-fn build(
-    tree: &mut UiTree,
-    parent: UiNodeId,
-    node: &TemplateNode,
-    factory: &WidgetFactory,
-    props: &TemplateProps,
-    bindings: &mut UiBindings,
-    made: &mut Option<UiNodeId>,
-) -> Result<UiNodeId, UiError> {
-    let widget = factory
-        .make(&node.widget)
-        .ok_or_else(|| UiError::Template(format!("no widget type is called {}", node.widget)))?;
-    let id = tree.insert_boxed(parent, widget)?;
-    made.get_or_insert(id);
-    if let Some(name) = &node.id {
-        tree.set_id(id, name);
-    }
-    for class in &node.classes {
-        tree.add_class(id, class);
-    }
-    for (prop, value) in &node.props {
-        tree.set_prop(id, prop, prop_value(value, props)?);
-    }
-    if let Some(a11y) = &node.a11y {
-        if let Some(label) = &a11y.label {
-            let PropValue::Text(text) = prop_value(label, props)? else {
-                return Err(UiError::Template(
-                    "an a11y label is text: a Key, Raw or a text Prop".into(),
-                ));
-            };
-            tree.set_a11y_label(id, Some(text));
-        }
-        if a11y.hidden {
-            tree.set_a11y_hidden(id, true);
-        }
-    }
-    for binding in &node.bind {
-        let (source, path) = match &binding.source {
-            BindSource::Component { entity, path } => (RowSource::Entity(entity.clone()), path),
-            BindSource::Resource { path } => (RowSource::Resource, path),
-        };
-        bindings.rows.push(BindingRow {
-            source,
-            path: BoundPath::parse(path)?,
-            over: binding.over.as_deref().map(BoundPath::parse).transpose()?,
-            resolved: None,
-            kind: binding.kind,
-            node: id,
-            prop: binding.prop.clone(),
-            signal: None,
-        });
-    }
-    for child in &node.children {
-        build(tree, id, child, factory, props, bindings, made)?;
-    }
-    Ok(id)
-}
-
-fn prop_value(value: &TemplateValue, props: &TemplateProps) -> Result<PropValue, UiError> {
+/// A constant as a property's value; `values` is what the caller passed.
+fn prop_value(
+    value: &TemplateValue,
+    values: &BTreeMap<String, PropValue>,
+) -> Result<PropValue, UiError> {
     Ok(match value {
         TemplateValue::Key(id) => PropValue::Text(TextSource::Loc(LocKey::from_id(id), Vec::new())),
         TemplateValue::Raw(text) => PropValue::Text(TextSource::Raw(text.clone())),
@@ -551,8 +665,7 @@ fn prop_value(value: &TemplateValue, props: &TemplateProps) -> Result<PropValue,
             Color::parse_hex(hex)
                 .ok_or_else(|| UiError::Template(format!("`{hex}` is not a colour")))?,
         ),
-        TemplateValue::Prop(name) => props
-            .values
+        TemplateValue::Prop(name) => values
             .get(name)
             .cloned()
             .ok_or_else(|| UiError::Template(format!("no value named `{name}` was passed")))?,
@@ -561,6 +674,7 @@ fn prop_value(value: &TemplateValue, props: &TemplateProps) -> Result<PropValue,
 
 /// Makes widgets by type name for templates. [`WidgetFactory::standard`] knows the engine's
 /// widgets; a game registers its own.
+#[derive(Clone, Debug)]
 pub struct WidgetFactory {
     makers: BTreeMap<String, fn() -> Box<dyn Widget>>,
 }
@@ -639,196 +753,6 @@ impl WidgetFactory {
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.makers.keys().map(String::as_str)
     }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-enum RowSource {
-    Entity(String),
-    Resource,
-}
-
-/// One row of the binding table.
-#[derive(Clone, Debug)]
-struct BindingRow {
-    source: RowSource,
-    path: BoundPath,
-    over: Option<BoundPath>,
-    /// The type's path, resolved from `path.type_name` by the first extract, so later extracts
-    /// look up by exact path (ECS-22). [`UiTemplate::check`] reports a name that does not
-    /// resolve.
-    resolved: Option<&'static str>,
-    kind: Option<BindKind>,
-    node: UiNodeId,
-    prop: String,
-    /// Made by the first extract that finds a value; it drives a tree binding on `node`.
-    signal: Option<Signal<PropValue>>,
-}
-
-/// The binding table an instantiated template returns: a flat list of
-/// `(entity or resource, type, field path, node, property)` rows.
-#[derive(Clone, Debug, Default)]
-pub struct UiBindings {
-    entities: BTreeMap<String, Entity>,
-    rows: Vec<BindingRow>,
-    /// The world tick of the last extract; `None` before the first.
-    since: Option<u64>,
-    /// The world and its `reflected_epoch` the rows' cached paths were resolved in. Another
-    /// world, or new reflected registrations, clear every cached path (ECS-22).
-    resolved_in: Option<(WorldId, u64)>,
-}
-
-/// What one [`UiBindings::extract`] did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ExtractStats {
-    /// Rows whose field was read.
-    pub read: usize,
-    /// Rows whose value changed, so their signal was written.
-    pub written: usize,
-    /// Rows skipped because their component did not change.
-    pub skipped: usize,
-    /// Rows whose type name did not resolve in this world: unknown, or a short name more than
-    /// one reflected type has. They read nothing. [`UiTemplate::check`] names them; a caller
-    /// seeing this above 0 runs it.
-    pub unresolved: usize,
-}
-
-impl UiBindings {
-    pub fn len(&self) -> usize {
-        self.rows.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-
-    /// Points the bindings that use `name` at another entity, such as a respawned pawn. They
-    /// are read again on the next extract.
-    pub fn set_entity(&mut self, name: &str, entity: Entity) {
-        if let Some(slot) = self.entities.get_mut(name)
-            && *slot != entity
-        {
-            *slot = entity;
-            self.since = None;
-        }
-    }
-
-    /// The signal behind a node's bound property, once an extract has given it a value. Code
-    /// can read it in memos and effects.
-    pub fn signal(&self, node: UiNodeId, prop: &str) -> Option<Signal<PropValue>> {
-        self.rows
-            .iter()
-            .find(|row| row.node == node && row.prop == prop)
-            .and_then(|row| row.signal)
-    }
-
-    /// Copies bound fields that changed since the last extract into their signals. A component
-    /// field is read only when its component's change tick moved; a resource field is read every
-    /// time. A field that is missing or cannot make the property's kind leaves the property as
-    /// it was. Call [`UiTree::update`] after it.
-    ///
-    /// Each row resolves its type name once, by the world's rule (a path, or a unique short
-    /// name), and reads by the path after that. When the world or its `reflected_epoch` changes,
-    /// every row resolves again and is read. A row whose name does not resolve reads nothing
-    /// and counts in [`ExtractStats::unresolved`]; [`UiTemplate::check`] reports why. A game's
-    /// UI loader calls `UiTemplate::check(&world)` once the world has its registrations, in
-    /// development builds and in tests.
-    pub fn extract(
-        &mut self,
-        world: &World,
-        tree: &mut UiTree,
-        cx: &mut ReactiveCx,
-    ) -> ExtractStats {
-        let mut stats = ExtractStats::default();
-        let key = (world.id(), world.reflected_epoch());
-        if self.resolved_in != Some(key) {
-            for row in &mut self.rows {
-                row.resolved = None;
-            }
-            self.resolved_in = Some(key);
-            self.since = None;
-        }
-        let since = self.since;
-        for row in &mut self.rows {
-            let resolved = match row.resolved {
-                Some(path) => path,
-                None => {
-                    let found = match &row.source {
-                        RowSource::Entity(_) => world.reflected_path(&row.path.type_name),
-                        RowSource::Resource => world.reflected_resource_path(&row.path.type_name),
-                    };
-                    // An unknown or ambiguous name reads nothing, as a missing field does, and is
-                    // counted.
-                    let Ok(path) = found else {
-                        stats.unresolved += 1;
-                        continue;
-                    };
-                    row.resolved = Some(path);
-                    path
-                }
-            };
-            let whole = match &row.source {
-                RowSource::Entity(name) => {
-                    let Some(&entity) = self.entities.get(name) else {
-                        continue;
-                    };
-                    if let Some(since) = since
-                        && !world
-                            .value_changed(entity, resolved, since)
-                            .unwrap_or(false)
-                    {
-                        stats.skipped += 1;
-                        continue;
-                    }
-                    world.get_value(entity, resolved)
-                }
-                RowSource::Resource => world.resource_value(resolved),
-            };
-            stats.read += 1;
-            let Some(value) = whole
-                .ok()
-                .flatten()
-                .and_then(|whole| row_value(row, &whole))
-            else {
-                continue;
-            };
-            match row.signal {
-                Some(signal) => {
-                    if signal.get_untracked(cx) != value {
-                        signal.set(cx, value);
-                        stats.written += 1;
-                    }
-                }
-                None => {
-                    let signal = cx.signal(value);
-                    if tree
-                        .bind(cx, row.node, row.prop.clone(), move |cx| signal.get(cx))
-                        .is_ok()
-                    {
-                        row.signal = Some(signal);
-                        stats.written += 1;
-                    }
-                }
-            }
-        }
-        // Writes stamped at the current tick are still to come in this tick, so the next
-        // extract looks from the tick before it.
-        self.since = Some(world.change_tick().saturating_sub(1));
-        stats
-    }
-}
-
-fn row_value(row: &BindingRow, whole: &Value) -> Option<PropValue> {
-    let value = row.path.path.get(whole)?;
-    if let Some(over) = &row.over {
-        let over = over.path.get(whole)?.as_f64()?;
-        let ratio = if over == 0.0 {
-            0.0
-        } else {
-            value.as_f64()? / over
-        };
-        return Some(PropValue::Float(ratio as f32));
-    }
-    to_prop(value, row.kind)
 }
 
 /// A reflected value as a property value of `kind`, or of the value's own kind.
