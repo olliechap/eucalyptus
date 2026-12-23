@@ -5,6 +5,9 @@
 //! cores, so the best one so far is an upper bound, and the nearest face a lower one: the search ends
 //! when they meet. A face's distance is signed, so the search also holds when the cores only touch and
 //! the origin lies on the boundary or a rounding outside it.
+//!
+//! Something deep inside a cylinder and near its axis has almost the same way out all round, and there the
+//! steps run out first, spent evenly on every way. As many again then go to the best way alone.
 
 use super::analytic::{on_triangle, Closest};
 use super::sat::push_along;
@@ -12,6 +15,11 @@ use super::shape::{Core, Solid};
 use super::vec::V;
 
 const MAX_STEPS: usize = 128;
+/// Steps more, near the best direction so far, for a search that used those up.
+const LAST_STEPS: usize = 128;
+/// The least cosine between a face and that direction for the face to be near it: a tenth of a radian,
+/// which is over twice as far apart as the first steps leave the directions round a cylinder.
+const NEAR_BEST: f64 = 0.995;
 /// The bounds this close, in metres, end the search.
 const TOLERANCE: f64 = 1e-9;
 
@@ -54,7 +62,7 @@ pub(crate) struct Polytope {
 
 /// Room for every search: a step adds a corner, and a closed surface of `n` corners has `2n - 4`
 /// triangles and `3n - 6` edges.
-const MAX_CORNERS: usize = MAX_STEPS + 4;
+const MAX_CORNERS: usize = MAX_STEPS + LAST_STEPS + 4;
 
 impl Polytope {
     pub fn new() -> Polytope {
@@ -191,10 +199,11 @@ impl Polytope {
         self.horizon.len() >= 3 && self.facets.len() <= 2 * self.corners.len() - 4
     }
 
-    fn nearest(&self) -> Option<usize> {
+    /// The nearest facet of those that `counts`.
+    fn nearest(&self, counts: impl Fn(&Facet) -> bool) -> Option<usize> {
         let mut best: Option<usize> = None;
         for (i, f) in self.facets.iter().enumerate() {
-            if f.off < best.map_or(f64::INFINITY, |b| self.facets[b].off) {
+            if counts(f) && f.off < best.map_or(f64::INFINITY, |b| self.facets[b].off) {
                 best = Some(i);
             }
         }
@@ -250,12 +259,16 @@ pub(crate) fn least_push(a: &Solid<'_>, b: &Solid<'_>, scratch: &mut Polytope) -
     scratch.corners.clear();
     scratch.facets.clear();
     if scratch.start(&corner, rounding) {
-        for _ in 0..MAX_STEPS {
-            let Some(i) = scratch.nearest() else {
+        for step in 0..MAX_STEPS + LAST_STEPS {
+            let anywhere = step < MAX_STEPS;
+            let Some(i) = scratch.nearest(|f| anywhere || f.normal.dot(best.0) > NEAR_BEST) else {
                 break;
             };
             let f = scratch.facets[i];
-            lower = f.off;
+            // Only the nearest facet of all bounds the push from below.
+            if anywhere {
+                lower = f.off;
+            }
             let c = corner(f.normal);
             let push = c.w.dot(f.normal);
             // A seed keeps its place unless it is beaten by more than rounding.

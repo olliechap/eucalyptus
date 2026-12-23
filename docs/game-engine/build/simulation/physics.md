@@ -1346,8 +1346,10 @@ No parry or rapier type in it.
   `a_shape_deep_inside_another_is_pushed_all_the_way_out`. `EUC_NARROW_CASES` sets the cases a
   pair (100 by default). Where the kernel finds no contact the deep test has the reference find the two
   apart, and it asks for a least count of overlaps. Points between two flat-sided shapes are held to
-  their surfaces from both sides. Every overlap search must end proven, but for a cylinder nested in a
-  cylinder or a capsule.
+  their surfaces from both sides. Every pair of kinds has a random stream of its own, so more cases always
+  include fewer. Overlap searches may end before their bounds meet only as "Done when" says, and a wrong
+  answer is reported before that is. `a_corner_near_a_cylinders_axis_takes_the_shortest_way_out` is the
+  case that showed the search at fault.
 - `parry.rs`: `where_parry_disagrees_the_reference_sides_with_the_kernel`.
 - `closed_forms.rs`: `level_capsules_part_sideways` (PHYS-22),
   `a_capsules_skin_over_an_edge_or_corner_is_pushed_straight_off_it` (PHYS-24, 30, 31),
@@ -1370,9 +1372,16 @@ No parry or rapier type in it.
 
 **Settings.** None. The prediction distance is the caller's.
 
-**Done when.** The tests pass. The gap is held to 1e-6 m and the points to 1e-5 m, the queries' own bar;
-a cylinder nested deep in a cylinder or a capsule to 1e-5 m and 1e-3 m, and no other pair
-(`reviews/destruction-kernel-ruling.md`, C2).
+**Done when.** The tests pass. The gap is held to 1e-6 m and the points to 1e-5 m, the queries' own bar,
+for every pair, deep in each other or not. An overlap search may end before its bounds meet only as
+follows (`reviews/exact-sweeps-midphase-ruling.md`, B5), and its contact is held to the same bars:
+
+| Pair | Shapes | Searches, of `n` cases a pair | Bounds apart |
+|---|---|---|---|
+| cylinder with cylinder or capsule | near touching | 1 + n/2,000 | 1e-3 m |
+| cylinder with cylinder or capsule | one inside the other | 1 + n/10 | 5e-3 m |
+| cylinder with triangle | one inside the other | 1 + n/2,000 | 1e-3 m |
+| any other | either | none | — |
 
 **Review.** A solver-side algorithm, so a person's review (the spec's "Human review required"). That no
 bar hides a wrong normal; that the reference is independent; that ids do not flicker at rest.
@@ -1432,21 +1441,53 @@ bar hides a wrong normal; that the reference is independent; that ids do not fli
 - A shape with no size (a flat box, a triangle with no area) is no contact.
 
 Limits: a cylinder's end is clipped as a 16-sided outline, so its points span up to 2% of the radius
-less than the real one, though each is on it, and which four are kept may change as it rocks. A
-capsule or cylinder nested in a cylinder on nearly the same axis has the same way out all round, so the
-search stops at its 128 steps: over 5,000 a pair the push was at most 3.3e-6 m over the least for a
-capsule and 8.3e-6 m for two cylinders, and a point up to 5.1e-4 m inside its shape. EPA starts afresh
-every call; keeping last tick's normal is PHYS-09c's to add.
+less than the real one, though each is on it, and which four are kept may change as it rocks. What is
+near a cylinder's axis, another round shape on nearly the same one above all, has almost the same way out
+all round, so the search uses up its 256 steps and does not prove its answer, though that is as close as any
+other pair's. Such a search takes about 0.4 ms, against 0.2 ms with 128 steps. EPA starts afresh every
+call; keeping last tick's normal is PHYS-09c's to add.
 
 **The algorithms review** (`reviews/destruction-kernel-ruling.md`, C) is the one the module spec asks a
 person for, delegated. Findings 1 to 4 are carried out, and finding 5 is PHYS-09c's:
 - An overlap search that ends before its bounds meet is counted, with the widest they were apart
   (`Scratch::unproven`); `narrow_alloc` prints it. No arithmetic changed, and the golden bits are the same.
-- The release matrix run again, 5,000 cases a pair, every bar held. 490,000 contacts near touching: the
+- The release matrix run again, 5,000 cases a pair, every bar held; the second review below replaces its
+  numbers for overlaps deep inside. 490,000 contacts near touching: the
   gap within 4.6e-7 m, a point within 6.2e-6 m, no search unproven. 245,000 deep cases, 235,994 of them
   overlaps and the rest shown apart by the reference: outside the nested round pairs the push is within
   4.9e-7 m, a point within 2e-7 m, and no search is unproven. The nested ones have 1,043 unproven of
   15,000, their bounds up to 2.8e-3 m apart, though the push itself is within 8.3e-6 m of the reference's.
+
+**The searches that end early** (`reviews/exact-sweeps-midphase-ruling.md`, B5). That "no search is
+unproven" near touching held at 5,000 cases a pair and not at 3,000, since one random stream was shared by
+all pairs, so another count drew other shapes.
+- **At 3,000 cases** on 564a23e5d and on PHYS-09b alike three searches failed the test. All three stopped at
+  the step limit, on axes parallel to within 7e-4 rad; "over the least" is by a scan of the ways round the
+  cylinder that uses neither the kernel's search nor the reference's:
+
+  | Pair | Overlap | Bounds apart | Push over the least |
+  |---|---|---|---|
+  | capsule, cylinder | 0.338 m | 1.3e-6 m | 6.0e-9 m |
+  | cylinder, cylinder | 0.333 m | 4.0e-4 m | under 1.5e-8 m |
+  | capsule, cylinder | 0.224 m | 8.3e-5 m | under 1e-8 m |
+
+  At 5,000 none ended early on either.
+- **With a stream a pair** one search ends early at 3,000 and at 5,000 cases a pair and nine at 20,000, of
+  1,960,000 contacts, all cylinders with cylinders or capsules, at most three to a pair, their bounds up to
+  2.3e-4 m apart and their pushes within 1.5e-8 m of the least.
+- **Deep inside, the search was at fault.** A triangle with a corner 5 mm off a cylinder's axis was pushed
+  1.1e-6 m over the least, past the bar. At 20,000 cases a pair two nested cylinders were pushed up to
+  2.8e-5 m over it, past even the 1e-5 m they were allowed. The 128 steps went evenly round the cylinder,
+  which leaves the best way tried up to a fortieth of a radian from the best there is.
+- **The fix, which changes the kernel's arithmetic.** A search that uses up its 128 steps takes up to 128
+  more, on the faces within 0.1 rad of the best way so far. Every other search, and every golden bit, is as
+  it was. Over 840,000 deep cases of the pairs with a cylinder no push is over 2e-7 m more than one with
+  400 steps more finds. 48 steps left one 2.0e-6 m over.
+- **Release, on the fix.** Near touching, 1,960,000 contacts: the gap within 4.9e-7 m, a point within
+  3.9e-6 m. Deep, 5,000 a pair, 245,000 cases: every pair's gap within 5.0e-7 m and its points within
+  2.0e-7 m, nested round pairs, which had points up to 5.4e-4 m off, included. At 20,000 a pair, 980,000 cases, they are within 5.4e-7 m and 2.0e-7 m. The looser bars for those
+  pairs are gone. 1,044 of the 5,000-case searches end early, 1,042 of them nested round pairs, their bounds
+  up to 2.7e-3 m apart.
 
 **Spec.** Task slicing step 11.
 
