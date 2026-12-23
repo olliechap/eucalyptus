@@ -330,6 +330,20 @@ impl RewoundEntries {
             .find_map(|i| c.at(i, self.tick))
     }
 
+    /// Whether a hitbox or a cover of `body` is in the view: a walk over all of them, for the
+    /// rare body with more than one handle in a region's window (PHYS-06e).
+    pub(crate) fn holds_body(&self, body: BodyHandle) -> bool {
+        let t = &self.interval.table;
+        self.interval
+            .a
+            .iter()
+            .any(|e| !e.left && t[e.rec as usize].record.body == body)
+            || self.cover.as_ref().is_some_and(|c| {
+                (0..c.entries.len())
+                    .any(|i| c.entries[i].body == body && c.at(i, self.tick).is_some())
+            })
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.len
     }
@@ -551,7 +565,7 @@ impl RewindBuffer {
                 Some(b) => b.view_at(&base, view_time)?.query,
                 None => base,
             };
-            parts.push(RegionPart::new(id, Arc::new(q), &live.maps));
+            parts.push(RegionPart::new(id, Arc::new(q), &live.maps).rewound());
         }
         let mut query = SceneQuery::empty(statics.origin, view_time.tick, statics.batch_bucket);
         query.regions = Some(Arc::new(RegionParts {

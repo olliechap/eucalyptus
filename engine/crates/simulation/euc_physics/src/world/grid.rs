@@ -501,6 +501,19 @@ impl PhysicsWorld {
         let route = route_of(&g.maps, body)?;
         g.check_pairs_of(&g.colliders_of(body));
         g.seams.statics.insert(body);
+        // Joints on a static's copy in another region.
+        let away: Vec<JointRoute> = g
+            .maps
+            .joints
+            .iter()
+            .map(|(_, _, j)| j)
+            .filter(|j| (j.a == body || j.b == Some(body)) && j.region != route.region)
+            .collect();
+        for j in away {
+            let w = g.region_mut(j.region);
+            w.destroy_joint(j.inner)?;
+            w.state.seam.unsettled = true;
+        }
         let w = g.region_mut(route.region);
         w.destroy_body(route.inner)?;
         w.state.seam.unsettled = true;
@@ -663,27 +676,42 @@ impl PhysicsWorld {
     }
 
     /// Joins two bodies, moving the second into the first's region, with everything joined to
-    /// it, when it is in another (PHYS-06e).
+    /// it, when it is in another (PHYS-06e). A static body stays where it is: the joint goes to
+    /// the other body's region and holds on to the static's copy there.
     pub(super) fn grid_create_joint(
         &mut self,
         desc: &JointDesc,
     ) -> Result<JointHandle, PhysicsError> {
         let origin = self.desc.origin;
         let g = self.grid.as_deref_mut().expect("grid world");
+        let limit = f64::from(WorldPos::MAX_LOCAL_RANGE);
         let a = route_of(&g.maps, desc.body_a)?;
+        if let Some(b) = desc.body_b {
+            route_of(&g.maps, b)?;
+        }
+        Self::joint_of(desc)?;
+        let region = g.joint_region(desc.body_a, desc.body_b).unwrap_or(a.region);
+        for h in [Some(desc.body_a), desc.body_b].into_iter().flatten() {
+            // A static of another region is measured from the joint's region by its copy.
+            let (w, b) = g.body(h).ok_or(PhysicsError::StaleHandle(h.to_bits()))?;
+            let at = w.body_pose(b).map(|(p, _)| p);
+            let distance = at.map_or(0.0, |p| p.distance(g.grid.origin(region)));
+            if g.is_static(h) && g.body_region(h) != Some(region) && distance > limit {
+                return Err(PhysicsError::OutOfRegion { distance, limit });
+            }
+        }
         if let Some(other) = desc.body_b
-            && route_of(&g.maps, other)?.region != a.region
+            && !g.is_static(other)
+            && g.body_region(other) != Some(region)
         {
-            Self::joint_of(desc)?;
             let moves: Vec<(BodyHandle, RegionId)> = g
                 .joined_to(other)
                 .into_iter()
-                .map(|h| (h, a.region))
+                .map(|h| (h, region))
                 .collect();
-            let limit = f64::from(WorldPos::MAX_LOCAL_RANGE);
             for (h, _) in &moves {
                 let at = g.body(*h).and_then(|(w, b)| w.body_pose(b));
-                let distance = at.map_or(0.0, |(p, _)| p.distance(g.grid.origin(a.region)));
+                let distance = at.map_or(0.0, |(p, _)| p.distance(g.grid.origin(region)));
                 if distance > limit {
                     return Err(PhysicsError::OutOfRegion { distance, limit });
                 }
@@ -691,21 +719,24 @@ impl PhysicsWorld {
             self.transfer(&moves);
         }
         let g = self.grid.as_deref_mut().expect("grid world");
-        let b = desc.body_b.map(|b| route_of(&g.maps, b)).transpose()?;
         let mut inner = desc.clone();
-        inner.body_a = a.inner;
-        inner.body_b = b.map(|b| b.inner);
-        if b.is_none() {
+        let mut held = |h: BodyHandle| {
+            g.inner_for_joint(h, region)
+                .ok_or(PhysicsError::StaleHandle(h.to_bits()))
+        };
+        inner.body_a = held(desc.body_a)?;
+        inner.body_b = desc.body_b.map(&mut held).transpose()?;
+        if desc.body_b.is_none() {
             // A joint to the world gives its world frame from the world's origin; the region's
             // anchor sits at the region's origin.
             finite_vec("frame_b", desc.frame_b.translation)?;
             inner.frame_b.translation = origin
                 .offset(desc.frame_b.translation)
-                .relative_to(g.grid.origin(a.region));
+                .relative_to(g.grid.origin(region));
         }
-        let joint = g.region_mut(a.region).create_joint(&inner)?;
+        let joint = g.region_mut(region).create_joint(&inner)?;
         let (i, gn) = g.maps.joints.insert(JointRoute {
-            region: a.region,
+            region,
             inner: joint,
             a: desc.body_a,
             b: desc.body_b,
@@ -728,7 +759,8 @@ impl PhysicsWorld {
     /// Teleports within the body's region while the target is inside its core and margin;
     /// otherwise moves the body, with its colliders, velocity and handles, to the region that
     /// holds the target. A jointed body stays in its region, whose `f32` frame must reach the
-    /// target; the next step moves it on with what it is joined to (PHYS-06e).
+    /// target; the next step moves it on with what it is joined to (PHYS-06e). A jointed static
+    /// moves as any static does, and its joints hold on to it where it is now.
     pub(super) fn grid_teleport_body(
         &mut self,
         body: BodyHandle,
@@ -742,11 +774,12 @@ impl PhysicsWorld {
         let g = self.grid.as_deref_mut().expect("grid world");
         let route = route_of(&g.maps, body)?;
         g.touch_static(body);
-        let jointed = g
-            .maps
-            .joints
-            .iter()
-            .any(|(_, _, j)| j.a == body || j.b == Some(body));
+        let fixed = g.is_static(body);
+        let jointed = !fixed
+            && g.maps
+                .joints
+                .iter()
+                .any(|(_, _, j)| j.a == body || j.b == Some(body));
         if jointed || g.grid.within_margin(route.region, position) {
             let w = g.region_mut(route.region);
             w.teleport_body(route.inner, position, rotation)?;
@@ -789,6 +822,11 @@ impl PhysicsWorld {
                 }
             }
         }
+        let joints = if fixed {
+            g.take_joints(|j| j.a == body || j.b == Some(body))
+        } else {
+            Vec::new()
+        };
         let w = g.region_mut(route.region);
         w.destroy_body(route.inner)?;
         w.state.seam.unsettled = true;
@@ -808,6 +846,7 @@ impl PhysicsWorld {
                 r.inner = c;
             }
         }
+        g.put_joints(joints);
         Ok(())
     }
 
@@ -962,8 +1001,17 @@ impl PhysicsWorld {
             if elsewhere {
                 away.insert(s.handle, s.region);
             }
+            // A static that is where the snapshot has it keeps its copies: a new one would wake
+            // what rests on it.
             if s.kind == BodyKind::Static {
-                g.seams.statics.insert(s.handle);
+                let now = g
+                    .region(route.region)
+                    .state
+                    .bodies
+                    .get(raw_body(route.inner));
+                if now.is_none_or(|rb| *rb.position() != pose(s.translation, s.rotation)) {
+                    g.seams.statics.insert(s.handle);
+                }
             }
         }
         if states

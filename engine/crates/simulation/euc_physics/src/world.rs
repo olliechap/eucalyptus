@@ -774,6 +774,14 @@ impl Hooks<'_> {
             .collides(layer(ctx.collider1), layer(ctx.collider2))
     }
 
+    fn solid_ghost(&self, ctx: &rp::PairFilterContext) -> bool {
+        [ctx.collider1, ctx.collider2].into_iter().any(|h| {
+            ctx.colliders
+                .get(h)
+                .is_some_and(|c| c.user_data & seams::SOLID != 0)
+        })
+    }
+
     /// Whether either collider is a ghost's (PHYS-06e), and if so whether the pair is detected:
     /// a ghost only meets the region's own moving bodies. A pair of two ghosts is their own
     /// region's, and a ghost on static geometry is seen where the body is.
@@ -802,6 +810,8 @@ impl rp::PhysicsHooks for Hooks<'_> {
         }
         match self.ghost(ctx) {
             None => Some(rp::SolverFlags::COMPUTE_RIGID_IMPULSES),
+            // A kinematic body's copy pushes as the body does.
+            Some(true) if self.solid_ghost(ctx) => Some(rp::SolverFlags::COMPUTE_RIGID_IMPULSES),
             // Detected, never solved.
             Some(true) => Some(rp::SolverFlags::empty()),
             Some(false) => None,
@@ -1835,10 +1845,10 @@ impl PhysicsWorld {
         if self.grid.is_some() {
             return self.lent(|w| w.grid_create_joint(desc));
         }
-        self.meta(desc.body_a)?;
+        self.joinable(desc.body_a)?;
         let body_b = match desc.body_b {
             Some(b) => {
-                self.meta(b)?;
+                self.joinable(b)?;
                 b
             }
             None => self.world_anchor()?,
@@ -2349,15 +2359,14 @@ impl PhysicsWorld {
                     .push(aabb.loosened(v + w * far.length() + c.contact_skin() + margin));
             }
         }
-        for (h, meta) in &st.body_meta {
-            if meta.kind != BodyKind::Kinematic {
-                continue;
-            }
-            let Some(rb) = st.bodies.get(raw_body(*h)) else {
+        let own = st.body_meta.iter();
+        let own = own.filter(|(_, m)| m.kind == BodyKind::Kinematic);
+        for (h, new) in own.map(|(h, _)| (*h, false)).chain(st.seam.solid_ghosts()) {
+            let Some(rb) = st.bodies.get(raw_body(h)) else {
                 continue;
             };
             let (now, next) = (*rb.position(), *rb.next_position());
-            if now == next {
+            if now == next && !new {
                 continue;
             }
             let dot = now.rotation.dot(next.rotation).abs().min(1.0);
@@ -2426,6 +2435,15 @@ impl PhysicsWorld {
             };
             if moving {
                 self.choose_neighbours(*h, s);
+            }
+        }
+        for (h, _) in st.seam.solid_ghosts() {
+            if st
+                .bodies
+                .get(raw_body(h))
+                .is_some_and(|rb| rb.position() != rb.next_position())
+            {
+                self.choose_neighbours(h, s);
             }
         }
         // Closure over contact pairs and joints.

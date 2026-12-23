@@ -4,28 +4,34 @@
 //! All of it runs once at the start of a step, on the calling thread, in engine handle order, so
 //! nothing depends on job timing or on the worker count:
 //!
-//! 1. **Groups.** Bodies in different regions whose solid colliders' boxes, swept over the coming
+//! 1. **Groups.** Dynamic bodies in different regions whose solid colliders' boxes, swept over the coming
 //!    tick, overlap are linked, and so are bodies of one region that share a contact pair or a
 //!    joint. A group reached from a link across regions, or from a body outside its region's
 //!    core, is simulated in one region: the one that holds every member's centre, or else the
-//!    region of the member with the lowest handle ([`PhysicsWorld::settle_seams`]).
+//!    first whose core and margin fit them all of the region the member with the lowest handle
+//!    is in, that member's home and each other member's home ([`PhysicsWorld::settle_seams`]).
+//!    When none fits, the group is split. A kinematic body joins a group by a joint only, and a
+//!    static body never: it stays in its region whatever is joined to it.
 //! 2. **Transfers.** Members in another region move there with their colliders and joints
 //!    ([`PhysicsWorld::transfer`]). The pose is re-based once, through `f64`.
-//! 3. **Ghosts.** Each region that will step gets kinematic copies of its neighbours' moving
-//!    bodies near the edge, detected but never solved, and solid copies of the loose static
-//!    bodies that reach into it, as a static batch already has.
+//! 3. **Ghosts.** Each region that will step gets kinematic copies of its neighbours' dynamic
+//!    bodies near the edge, detected but never solved, solid copies of their kinematic bodies
+//!    wherever its own bodies can meet them, and solid copies of the loose static bodies that
+//!    reach into it, as a static batch already has, or that a joint in it holds on to.
 //!
 //! Because a pair is linked before the step in which its bodies can meet, both are in one region
 //! when they do; a contact is solved by exactly one region. After the step the regions' contact
 //! events are merged against the pairs already reported, so a body that changes region raises no
 //! end and no second beginning for a contact it keeps.
 
-use super::grid::{BodyRoute, ColliderRoute, Grid};
+use super::grid::{BodyRoute, ColliderRoute, Grid, JointRoute};
 use super::*;
 use crate::region::SEAM_MARGIN_M;
 
 /// Set in the user data of a ghost's colliders, above the layer's byte.
 pub(super) const GHOST: u128 = 1 << 8;
+/// Set beside [`GHOST`] for a kinematic body's ghost, whose contacts are solved.
+pub(super) const SOLID: u128 = 1 << 9;
 
 /// Two engine colliders, the lower handle first.
 type Pair = (ColliderHandle, ColliderHandle);
@@ -47,6 +53,17 @@ pub(super) struct RegionSeam {
     pub(super) left_at: Option<u64>,
 }
 
+impl RegionSeam {
+    /// The backend's handles of the kinematic bodies' copies, each with whether it was made for
+    /// the coming step.
+    pub(super) fn solid_ghosts(&self) -> impl Iterator<Item = (BodyHandle, bool)> + '_ {
+        self.ghosts
+            .values()
+            .filter(|g| g.of == BodyKind::Kinematic)
+            .map(|g| (body_handle(g.raw), g.new))
+    }
+}
+
 /// A copy of another region's body.
 #[derive(Clone)]
 struct Ghost {
@@ -56,8 +73,11 @@ struct Ghost {
     source: Vec<rp::ColliderHandle>,
     /// The copies: the backend's handle and the engine's.
     colliders: Vec<(rp::ColliderHandle, ColliderHandle)>,
-    /// A copy of a static body: solid, and kept until that body changes.
-    fixed: bool,
+    /// What it is a copy of. A static body's is solid, and kept until that body changes; a
+    /// kinematic body's is solid; a dynamic body's is only detected.
+    of: BodyKind,
+    /// Made since the last step.
+    new: bool,
 }
 
 /// A region's contact events of one step, in its backend's handles.
@@ -142,6 +162,11 @@ struct Near {
 #[derive(Default)]
 pub(super) struct SeamScratch {
     near: Vec<Near>,
+    /// Every kinematic body, near an edge or not, for its copies.
+    movers: Vec<Near>,
+    /// How far each region's own dynamic bodies can reach past its core this tick, for the
+    /// regions where any can.
+    overhang: BTreeMap<RegionId, f64>,
     crossers: Vec<u32>,
     links: Vec<(BodyHandle, BodyHandle)>,
     boxes: [Vec<WorldBox>; 2],
@@ -181,6 +206,10 @@ struct GhostPose {
     held_still: bool,
 }
 
+fn has_colliders(rb: &rp::RigidBody) -> bool {
+    rb.is_enabled() && !rb.colliders().is_empty()
+}
+
 /// `v` measured from `from`, measured from `to`: added and subtracted in `f64`, rounded once.
 fn rebase(from: WorldPos, to: WorldPos, v: Vector) -> Vector {
     v3(from.offset(m3(v)).relative_to(to))
@@ -209,7 +238,7 @@ struct TakenCollider {
     slot: Option<(Pose, ColliderRecord)>,
 }
 
-struct TakenJoint {
+pub(super) struct TakenJoint {
     data: rp::GenericJoint,
     impulses: rapier3d::math::SpatialVector,
     meta: JointMeta,
@@ -229,6 +258,7 @@ impl PhysicsWorld {
         })
     }
 
+    /// `a` and `b` are the backend's handles: of a body here, or of a static's copy.
     fn put_joint(
         &mut self,
         mut j: TakenJoint,
@@ -380,9 +410,18 @@ impl PhysicsWorld {
             &mut st.soft_bodies,
             true,
         );
-        if g.fixed {
+        if g.of != BodyKind::Dynamic {
             st.seam.unsettled = true;
         }
+    }
+
+    /// Refuses a body a joint in this world cannot hold: neither its own nor a copy.
+    pub(super) fn joinable(&self, body: BodyHandle) -> Result<(), PhysicsError> {
+        let raw = raw_body(body);
+        if self.state.seam.ghosts.values().any(|g| g.raw == raw) {
+            return Ok(());
+        }
+        self.meta(body).map(|_| ())
     }
 
     fn insert_ghost(&mut self, body: BodyHandle, copy: GhostCopy) {
@@ -394,7 +433,7 @@ impl PhysicsWorld {
             st.seam.ghost_colliders.insert(collider_handle(h), engine);
             colliders.push((h, engine));
         }
-        if copy.fixed {
+        if copy.of == BodyKind::Static {
             st.seam.unsettled = true;
         }
         st.seam.ghosts.insert(
@@ -404,7 +443,8 @@ impl PhysicsWorld {
                 from: copy.from,
                 source: copy.source,
                 colliders,
-                fixed: copy.fixed,
+                of: copy.of,
+                new: true,
             },
         );
     }
@@ -429,16 +469,17 @@ struct GhostCopy {
     from: RegionId,
     source: Vec<rp::ColliderHandle>,
     colliders: Vec<(rp::Collider, ColliderHandle)>,
-    fixed: bool,
+    of: BodyKind,
 }
 
 impl Grid {
-    fn copy_of(&self, route: BodyRoute, to: RegionId, fixed: bool) -> Option<GhostCopy> {
+    fn copy_of(&self, route: BodyRoute, to: RegionId) -> Option<GhostCopy> {
         let w = self.regions.get(&route.region)?;
+        let of = w.state.body_meta.get(&route.inner)?.kind;
         let (from, to) = (self.grid.origin(route.region), self.grid.origin(to));
         let src = w.state.bodies.get(raw_body(route.inner))?;
         let mut rb = src.clone();
-        if !fixed {
+        if of != BodyKind::Static {
             let kind = if src.is_kinematic() {
                 rp::RigidBodyType::KinematicPositionBased
             } else {
@@ -458,8 +499,10 @@ impl Grid {
                 .handles
                 .collider(route.region, collider_handle(*raw))?;
             let mut c = c.clone();
-            if !fixed {
-                c.user_data |= GHOST;
+            match of {
+                BodyKind::Static => {}
+                BodyKind::Kinematic => c.user_data |= GHOST | SOLID,
+                BodyKind::Dynamic => c.user_data |= GHOST,
             }
             colliders.push((c, engine));
         }
@@ -468,13 +511,95 @@ impl Grid {
             from: route.region,
             source: src.colliders().to_vec(),
             colliders,
-            fixed,
+            of,
         })
     }
 
+    pub(super) fn is_static(&self, body: BodyHandle) -> bool {
+        self.body(body).and_then(|(w, b)| w.body_kind(b)) == Some(BodyKind::Static)
+    }
+
+    /// The region that holds a joint between these bodies: a static never moves for a joint, so
+    /// it is the region of the first body that is not static, or of the first when both are.
+    /// A static of another region is held by its copy there.
+    pub(super) fn joint_region(&self, a: BodyHandle, b: Option<BodyHandle>) -> Option<RegionId> {
+        let moving = [Some(a), b]
+            .into_iter()
+            .flatten()
+            .find(|h| !self.is_static(*h));
+        self.body_region(moving.unwrap_or(a))
+    }
+
+    /// `body`'s backend handle in region `to`: its own, or for a static of another region that
+    /// of its copy there, made now if there is none.
+    pub(super) fn inner_for_joint(&mut self, body: BodyHandle, to: RegionId) -> Option<BodyHandle> {
+        let route = self.maps.bodies.get(body.index(), body.generation())?;
+        if route.region == to {
+            return Some(route.inner);
+        }
+        debug_assert!(self.is_static(body), "joined bodies move together");
+        if !self.regions.get(&to)?.state.seam.ghosts.contains_key(&body) {
+            let copy = self.copy_of(route, to)?;
+            self.regions.get_mut(&to)?.insert_ghost(body, copy);
+        }
+        let ghost = self.regions.get(&to)?.state.seam.ghosts.get(&body)?;
+        Some(body_handle(ghost.raw))
+    }
+
+    /// The joints that `pick` chooses, taken out of their regions, by their slots.
+    pub(super) fn take_joints(
+        &mut self,
+        pick: impl Fn(&JointRoute) -> bool,
+    ) -> Vec<(u32, u32, TakenJoint)> {
+        let picked: Vec<(u32, u32, JointRoute)> = self
+            .maps
+            .joints
+            .iter()
+            .filter(|(_, _, j)| pick(j))
+            .collect();
+        picked
+            .into_iter()
+            .filter_map(|(i, g, j)| {
+                let w = self.regions.get_mut(&j.region)?;
+                Some((i, g, w.take_joint(j.inner)?))
+            })
+            .collect()
+    }
+
+    /// Puts taken joints back where their bodies are now.
+    pub(super) fn put_joints(&mut self, joints: Vec<(u32, u32, TakenJoint)>) {
+        for (i, gn, taken) in joints {
+            let Some(j) = self.maps.joints.get(i, gn) else {
+                continue;
+            };
+            let Some(region) = self.joint_region(j.a, j.b) else {
+                continue;
+            };
+            let a = self.inner_for_joint(j.a, region);
+            let b = j.b.map(|b| self.inner_for_joint(b, region));
+            let (Some(a), None | Some(Some(_))) = (a, b) else {
+                continue;
+            };
+            let inner = self
+                .region_mut(region)
+                .put_joint(taken, a, b.flatten())
+                .expect("a region has room for its anchor");
+            if let Some(r) = self.maps.joints.get_mut(i, gn) {
+                r.region = region;
+                r.inner = inner;
+            }
+        }
+    }
+
     /// Brings one loose static body's copies in the other regions up to date: one in every
-    /// region whose core plus margin its bounds reach.
-    fn sync_static(&mut self, body: BodyHandle, only: Option<RegionId>) {
+    /// region whose core plus margin its bounds reach, or where a joint needs it (`pins`, the
+    /// regions of joints to statics, sorted). A joint held by a copy goes to the new one.
+    fn sync_static(
+        &mut self,
+        body: BodyHandle,
+        only: Option<RegionId>,
+        pins: &[(BodyHandle, RegionId)],
+    ) {
         let route = self.maps.bodies.get(body.index(), body.generation());
         let bounds = route.and_then(|r| {
             let w = self.regions.get(&r.region)?;
@@ -504,9 +629,16 @@ impl Grid {
                     && max.0.z >= lo.0.z - m
                     && min.0.z < hi.0.z + m
             });
+            let pinned = pins.binary_search(&(body, id)).is_ok();
             let copy = route
-                .filter(|_| reaches)
-                .and_then(|r| self.copy_of(r, id, true));
+                .filter(|r| r.region != id && (reaches || pinned))
+                .and_then(|r| self.copy_of(r, id));
+            // Removing the copy would remove its joints.
+            let held = if pinned && route.is_some_and(|r| r.region != id) {
+                self.take_joints(|j| j.region == id && (j.a == body || j.b == Some(body)))
+            } else {
+                Vec::new()
+            };
             let Some(w) = self.regions.get_mut(&id) else {
                 continue;
             };
@@ -514,13 +646,33 @@ impl Grid {
             if let Some(copy) = copy {
                 w.insert_ghost(body, copy);
             }
+            self.put_joints(held);
         }
+    }
+
+    /// Each static body a joint holds, with the joint's region, sorted.
+    fn static_pins(&self) -> Vec<(BodyHandle, RegionId)> {
+        let mut pins = Vec::new();
+        for (_, _, j) in self.maps.joints.iter() {
+            for b in [Some(j.a), j.b].into_iter().flatten() {
+                if self.is_static(b) {
+                    pins.push((b, j.region));
+                }
+            }
+        }
+        pins.sort_unstable();
+        pins.dedup();
+        pins
     }
 
     /// Every change to a loose static body since the last step, and the regions made since.
     fn sync_statics(&mut self) {
+        if self.seams.statics.is_empty() && self.seams.made.is_empty() {
+            return;
+        }
+        let pins = self.static_pins();
         for body in std::mem::take(&mut self.seams.statics) {
-            self.sync_static(body, None);
+            self.sync_static(body, None, &pins);
         }
         let made = std::mem::take(&mut self.seams.made);
         if made.is_empty() {
@@ -539,7 +691,7 @@ impl Grid {
             .collect();
         for id in made {
             for body in &statics {
-                self.sync_static(*body, Some(id));
+                self.sync_static(*body, Some(id), &pins);
             }
         }
     }
@@ -547,6 +699,7 @@ impl Grid {
     /// The moving bodies near an edge or outside their region's core, in handle order.
     fn find_near(&self, s: &mut SeamScratch, dt: f32, listed: Option<&[BodyHandle]>) {
         s.near.clear();
+        s.movers.clear();
         let half = self.grid.size_m / 2.0;
         for (id, w) in &self.regions {
             let gravity = w.desc.gravity.length();
@@ -570,8 +723,10 @@ impl Grid {
                             * dt
                     }
                 } + margin;
+                let kinematic = meta.kind == BodyKind::Kinematic;
                 // Far from every edge, whatever it does this tick.
-                if over + radius.max(SEAM_MARGIN_M) < half
+                if !kinematic
+                    && over + radius.max(SEAM_MARGIN_M) < half
                     && over + radius + f64::from(motion) < half
                 {
                     continue;
@@ -587,7 +742,7 @@ impl Grid {
                 }
                 let reach = radius + f64::from(motion);
                 let crosses = over + reach >= half;
-                s.near.push(Near {
+                let n = Near {
                     body,
                     route: BodyRoute {
                         region: *id,
@@ -599,7 +754,13 @@ impl Grid {
                     motion,
                     radius,
                     crosses,
-                });
+                };
+                if kinematic {
+                    s.movers.push(n);
+                }
+                if !kinematic || crosses {
+                    s.near.push(n);
+                }
             }
         }
     }
@@ -638,8 +799,8 @@ impl Grid {
         }
     }
 
-    /// Links between bodies of different regions that can meet in the coming tick, both ways
-    /// round and sorted. Two bodies each wholly inside its own region's core cannot, so one of
+    /// Links between dynamic bodies of different regions that can meet in the coming tick, both
+    /// ways round and sorted. A kinematic body links nothing by touch: its copies are solid. Two bodies each wholly inside its own region's core cannot, so one of
     /// each pair is a crosser.
     fn find_links(&self, s: &mut SeamScratch, matrix: &CollisionMatrix, subset: bool) {
         s.links.clear();
@@ -669,7 +830,7 @@ impl Grid {
                     break;
                 }
                 // Each pair of crossers once.
-                let moving = a.kind == BodyKind::Dynamic || b.kind == BodyKind::Dynamic;
+                let moving = a.kind == BodyKind::Dynamic && b.kind == BodyKind::Dynamic;
                 if a.route.region == b.route.region
                     || !moving
                     || (b.crosses && j < *i as usize)
@@ -713,7 +874,7 @@ impl Grid {
     }
 
     /// Calls `f` for every moving body of `route`'s region that `route`'s body is jointed to,
-    /// and with `contacts` every one it shares a contact pair with.
+    /// and with `contacts` every dynamic one it shares a contact pair with, if it is dynamic.
     fn neighbours(
         &self,
         route: BodyRoute,
@@ -733,10 +894,11 @@ impl Grid {
             if other == raw {
                 return;
             }
-            // A ghost is not in the metadata; a static body links nothing.
+            // A ghost is not in the metadata. A static body links nothing, and a kinematic one
+            // only by a joint.
             let ok = st.body_meta.get(&h).is_some_and(|m| match m.kind {
                 BodyKind::Dynamic => true,
-                BodyKind::Kinematic => !contact || rb.is_dynamic(),
+                BodyKind::Kinematic => !contact,
                 BodyKind::Static => false,
             });
             if ok && let Some(engine) = self.maps.handles.body(route.region, h) {
@@ -746,7 +908,8 @@ impl Grid {
         for (a, b, _, _) in st.impulse_joints.attached_joints(raw) {
             consider(if a == raw { b } else { a }, false);
         }
-        let Some((matrix, any_layer)) = contacts.filter(|_| rb.is_enabled()) else {
+        let Some((matrix, any_layer)) = contacts.filter(|_| rb.is_enabled() && rb.is_dynamic())
+        else {
             return;
         };
         let layer = |c: &rp::Collider| CollisionLayer::new(c.user_data as u8).unwrap_or_default();
@@ -871,7 +1034,15 @@ impl Grid {
         } else {
             self.seams.groups += 1;
             let fits = |r: RegionId| group.iter().all(|m| self.grid.within_margin(r, m.at));
-            let owner = [low.region, low.home].into_iter().find(|r| fits(*r));
+            // The lowest handle's region, its home, then each other member's home in handle order.
+            let (mut owner, mut last) = (None, None);
+            for r in std::iter::once(low.region).chain(group.iter().map(|m| m.home)) {
+                if last != Some(r) && fits(r) {
+                    owner = Some(r);
+                    break;
+                }
+                last = Some(r);
+            }
             if let Some(owner) = owner {
                 moves.extend(group.iter().map(|m| (m.body, owner)));
             } else {
@@ -927,12 +1098,153 @@ impl Grid {
         group.iter().any(|m| to(m) != to(&group[0]))
     }
 
+    /// Notes how far each region's dynamic bodies, where they are now, reach past its core.
+    fn find_overhang(&self, s: &mut SeamScratch) {
+        s.overhang.clear();
+        for n in s.near.iter().filter(|n| n.kind == BodyKind::Dynamic) {
+            let Some(region) = self.body_region(n.body) else {
+                continue;
+            };
+            let over = self.outside(region, n.at) + n.reach;
+            if over > 0.0 {
+                let o = s.overhang.entry(region).or_insert(0.0);
+                *o = o.max(over);
+            }
+        }
+    }
+
+    /// How far `p` is outside region `r`'s core on x or z, whichever is more; negative inside.
+    fn outside(&self, r: RegionId, p: WorldPos) -> f64 {
+        let (lo, hi) = self.grid.bounds(r);
+        let x = (lo.0.x - p.0.x).max(p.0.x - hi.0.x);
+        let z = (lo.0.z - p.0.z).max(p.0.z - hi.0.z);
+        x.max(z)
+    }
+
+    /// Calls `f` with every other region in use that a kinematic body may be copied to: those
+    /// with dynamic bodies it could touch, or whose margin it reaches. The second argument is
+    /// whether it can touch one this tick.
+    fn mover_regions(
+        &self,
+        s: &SeamScratch,
+        widest: f64,
+        n: &Near,
+        mut f: impl FnMut(RegionId, bool),
+    ) {
+        let m = Vec3::new(1.0, 0.0, 1.0) * (widest + n.reach) as f32;
+        let (from, to) = (
+            self.grid.region_of(n.at.offset(-m)),
+            self.grid.region_of(n.at.offset(m)),
+        );
+        let own = self.body_region(n.body);
+        for x in from.x..=to.x {
+            for z in from.z..=to.z {
+                let id = RegionId { x, z };
+                if own == Some(id) || !self.regions.contains_key(&id) {
+                    continue;
+                }
+                let over = s.overhang.get(&id).copied().unwrap_or(0.0);
+                let d = self.outside(id, n.at) - n.reach;
+                if d < over.max(SEAM_MARGIN_M) {
+                    f(id, d < over);
+                }
+            }
+        }
+    }
+
+    /// Steps the regions that would sleep through a kinematic body of another: one that moves
+    /// where it can touch their bodies, or whose copy there is out of date or no longer wanted.
+    fn wake_regions(&mut self, s: &SeamScratch, widest: f64) {
+        if self.regions.values().all(|w| w.stepping) {
+            return;
+        }
+        let mut wake: BTreeSet<RegionId> = BTreeSet::new();
+        let mut kept: BTreeSet<(RegionId, BodyHandle)> = BTreeSet::new();
+        for n in &s.movers {
+            let Some(source) = self
+                .maps
+                .bodies
+                .get(n.body.index(), n.body.generation())
+                .and_then(|r| {
+                    let rb = self
+                        .regions
+                        .get(&r.region)?
+                        .state
+                        .bodies
+                        .get(raw_body(r.inner))?;
+                    Some((r.region, rb)).filter(|_| has_colliders(rb))
+                })
+            else {
+                continue;
+            };
+            let (region, rb) = source;
+            self.mover_regions(s, widest, n, |id, touches| {
+                let w = &self.regions[&id];
+                if w.stepping {
+                    return;
+                }
+                let Some(g) = w.state.seam.ghosts.get(&n.body) else {
+                    if touches {
+                        wake.insert(id);
+                    }
+                    return;
+                };
+                kept.insert((id, n.body));
+                let (a, b) = (self.grid.origin(region), self.grid.origin(id));
+                let same = g.from == region
+                    && g.source == rb.colliders()
+                    && w.state.bodies.get(g.raw).is_some_and(|ghost| {
+                        *ghost.position() == rebase_pose(a, b, rb.position())
+                            && *ghost.next_position() == rebase_pose(a, b, rb.next_position())
+                    });
+                if !same {
+                    wake.insert(id);
+                }
+            });
+        }
+        for (id, w) in &mut self.regions {
+            if w.stepping {
+                continue;
+            }
+            let mut ghosts = w.state.seam.ghosts.iter();
+            let gone =
+                ghosts.any(|(b, g)| g.of == BodyKind::Kinematic && !kept.contains(&(*id, *b)));
+            let dynamic = |m: &BodyMeta| m.kind == BodyKind::Dynamic;
+            w.stepping = (gone || wake.contains(id)) && w.state.body_meta.values().any(dynamic);
+        }
+    }
+
     /// Brings the ghosts of every region that will step up to date with their bodies, in region
     /// order and then handle order. A copy stays in place while its body stays near, and only
     /// its pose and velocity are written.
     fn sync_ghosts(&mut self, s: &mut SeamScratch, listed: Option<&[BodyHandle]>) {
         s.wanted.clear();
-        for n in &s.near {
+        self.find_overhang(s);
+        let widest = s.overhang.values().copied().fold(SEAM_MARGIN_M, f64::max);
+        self.wake_regions(s, widest);
+        let mut wanted = std::mem::take(&mut s.wanted);
+        for n in &s.movers {
+            let route = self.maps.bodies.get(n.body.index(), n.body.generation());
+            let body = route.and_then(|r| {
+                let w = self.regions.get(&r.region)?;
+                w.state.bodies.get(raw_body(r.inner))
+            });
+            let (Some(route), Some(true)) = (route, body.map(has_colliders)) else {
+                continue;
+            };
+            self.mover_regions(s, widest, n, |to, _| {
+                if self.regions[&to].stepping {
+                    wanted.push(GhostPose {
+                        to,
+                        body: n.body,
+                        route,
+                        held_still: false,
+                    });
+                }
+            });
+        }
+        s.wanted = wanted;
+        for n in s.near.iter().filter(|n| n.kind == BodyKind::Dynamic) {
             let Some(route) = self.maps.bodies.get(n.body.index(), n.body.generation()) else {
                 continue;
             };
@@ -940,7 +1252,7 @@ impl Grid {
                 .state
                 .bodies
                 .get(raw_body(route.inner))
-                .is_some_and(|rb| rb.is_enabled() && !rb.colliders().is_empty());
+                .is_some_and(has_colliders);
             if !enabled {
                 continue;
             }
@@ -966,8 +1278,7 @@ impl Grid {
                             to,
                             body: n.body,
                             route,
-                            held_still: n.kind == BodyKind::Dynamic
-                                && listed.is_some_and(|l| l.binary_search(&n.body).is_err()),
+                            held_still: listed.is_some_and(|l| l.binary_search(&n.body).is_err()),
                         });
                     }
                 }
@@ -987,7 +1298,7 @@ impl Grid {
                 .seam
                 .ghosts
                 .iter()
-                .filter(|(b, g)| !g.fixed && !wanted(b))
+                .filter(|(b, g)| g.of != BodyKind::Static && !wanted(b))
                 .map(|(b, _)| *b)
                 .collect();
             for b in gone {
@@ -1022,7 +1333,7 @@ impl Grid {
             .get(&body)
             .is_some_and(|g| g.from == route.region && g.source == rb.colliders());
         if !same {
-            let copy = self.copy_of(route, to, false);
+            let copy = self.copy_of(route, to);
             let Some(w) = self.regions.get_mut(&to) else {
                 return;
             };
@@ -1035,12 +1346,11 @@ impl Grid {
             return;
         };
         let st = &mut w.state;
-        let Some(ghost) = st
-            .seam
-            .ghosts
-            .get(&body)
-            .and_then(|g| st.bodies.get_mut(g.raw))
-        else {
+        let Some(g) = st.seam.ghosts.get_mut(&body) else {
+            return;
+        };
+        g.new = !same;
+        let Some(ghost) = st.bodies.get_mut(g.raw) else {
             return;
         };
         // Each setter leaves a value that is already set alone, so a still body's copy does
@@ -1345,7 +1655,8 @@ impl Grid {
 /// The grid world's side.
 impl PhysicsWorld {
     /// Moves bodies to other regions, in the order given, which must be handle order, with their
-    /// colliders and joints. Bodies joined together must be given together. Handles, velocities,
+    /// colliders and joints. Moving bodies joined together must be given together, and a static
+    /// one never. Handles, velocities,
     /// forces, the sleep flag and the hold state stay; the contact cache does not come along.
     /// Each recorded collider goes on in the new region's buffer from the newest
     /// slot, so a view across the move interpolates.
@@ -1357,17 +1668,7 @@ impl PhysicsWorld {
         let desc = &self.desc;
         let g = self.grid.as_deref_mut().expect("grid world");
         let moved = |b: BodyHandle| moves.binary_search_by_key(&b, |m| m.0).is_ok();
-        let joints: Vec<(u32, u32, TakenJoint)> = g
-            .maps
-            .joints
-            .iter()
-            .filter(|(_, _, j)| moved(j.a) || j.b.is_some_and(moved))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .filter_map(|(i, gn, j)| {
-                Some((i, gn, g.regions.get_mut(&j.region)?.take_joint(j.inner)?))
-            })
-            .collect();
+        let joints = g.take_joints(|j| moved(j.a) || j.b.is_some_and(moved));
         let mut colliders = Vec::new();
         for (body, to) in moves {
             let Some(route) = g.maps.bodies.get(body.index(), body.generation()) else {
@@ -1402,28 +1703,7 @@ impl PhysicsWorld {
             }
             g.seams.transfers += 1;
         }
-        for (i, gn, taken) in joints {
-            let Some(j) = g.maps.joints.get(i, gn) else {
-                continue;
-            };
-            let a = g.maps.bodies.get(j.a.index(), j.a.generation());
-            let b = j.b.map(|b| g.maps.bodies.get(b.index(), b.generation()));
-            let (Some(a), b) = (a, b.flatten()) else {
-                continue;
-            };
-            assert!(
-                b.is_none_or(|b| b.region == a.region),
-                "joined bodies move together"
-            );
-            let inner = g
-                .region_mut(a.region)
-                .put_joint(taken, a.inner, b.map(|b| b.inner))
-                .expect("a region has room for its anchor");
-            if let Some(r) = g.maps.joints.get_mut(i, gn) {
-                r.region = a.region;
-                r.inner = inner;
-            }
-        }
+        g.put_joints(joints);
         colliders.sort_unstable();
         g.check_pairs_of(&colliders);
     }

@@ -101,8 +101,9 @@ struct Flight {
 /// The reference follows the world's tick rule from the start, in one go: four substeps, each
 /// adding gravity to the velocity and the velocity to the position. Its world position is
 /// `f64`; what it adds is rounded where the world rounds, to `f32` in the frame of the region
-/// that holds the body, which the reference works out from its own position alone.
-fn ballistic(size: f64, n: usize, ticks: usize) -> Flight {
+/// that holds the body, which the reference works out from its own position alone. Every pose
+/// must equal it exactly, and stay within `drift` metres of a position kept in `f64`.
+fn ballistic(size: f64, n: usize, ticks: usize, drift: f64) -> Flight {
     let jobs = JobSystem::new(2);
     let mut d = desc(Some(size), WorldPos::ORIGIN);
     let grid = d.regions.unwrap();
@@ -172,7 +173,7 @@ fn ballistic(size: f64, n: usize, ticks: usize) -> Flight {
             assert_eq!(w.body_velocity(*b).unwrap().0, *v, "velocity");
             out.crossings += u64::from(was != Some(region));
             let off = apart(now.0, r.0);
-            violations += u32::from(off > 1e-5);
+            violations += u32::from(off != 0.0);
             out.from_reference = out.from_reference.max(off);
             out.from_f64_position = out.from_f64_position.max(apart(now.0, *f));
         }
@@ -181,13 +182,16 @@ fn ballistic(size: f64, n: usize, ticks: usize) -> Flight {
     assert_eq!(s.transfers, out.crossings);
     assert_eq!((s.seam_groups, s.beyond_margin), (0, 0));
     println!("ballistic: {n} bodies, {ticks} ticks, {size} m regions: {out:?}");
+    // Every pose at every tick is the reference's, to the last bit.
     assert_eq!(violations, 0, "{out:?}");
+    assert_eq!(out.from_reference, 0.0);
+    assert!(out.from_f64_position <= drift, "{out:?}");
     out
 }
 
 #[test]
 fn seam_property_ballistic() {
-    let flight = ballistic(256.0, 1_000, 600);
+    let flight = ballistic(256.0, 1_000, 600, 0.02);
     assert!(flight.crossings > 2_000, "{flight:?}");
 }
 
@@ -195,8 +199,8 @@ fn seam_property_ballistic() {
 #[test]
 #[ignore = "release: 10,000 bodies for 600 ticks, twice"]
 fn seam_property_ballistic_at_full_size() {
-    for (size, crossings) in [(256.0, 20_000), (2048.0, 2_000)] {
-        let flight = ballistic(size, 10_000, 600);
+    for (size, crossings, drift) in [(256.0, 20_000, 0.02), (2048.0, 2_000, 0.15)] {
+        let flight = ballistic(size, 10_000, 600, drift);
         assert!(flight.crossings > crossings, "{flight:?}");
     }
 }
@@ -251,8 +255,8 @@ fn slide(mut w: PhysicsWorld) -> (Vec<DVec3>, Vec<Vec3>, u64) {
 /// Over the seam the box moves as in a one-region world at a local origin: no tunnelling, and
 /// each tick's contact impulse within 1%. Its path is within 0.1 mm for 100 ticks, 31 m past the
 /// seam, in 256 m regions. In default regions an `f32` a kilometre from its origin is coarser
-/// than that: there the bound is what a one-region world gets as far from its own origin, with
-/// no seam.
+/// than that: there the bounds are what a one-region world gets as far from its own origin, with
+/// no seam, and 0.4 mm.
 #[test]
 fn seam_crossing_at_200_kmh() {
     let (want, push, _) = slide(plain_world());
@@ -281,7 +285,7 @@ fn seam_crossing_at_200_kmh() {
         if size == 256.0 {
             assert!(off <= 1e-4 && all <= 2e-4, "{off} {all}");
         } else {
-            assert!(all <= no_seam, "{all} against {no_seam}");
+            assert!(all <= no_seam && all <= 4e-4, "{all} against {no_seam}");
         }
     }
 }
@@ -490,6 +494,112 @@ fn group_too_large_for_a_margin_splits_and_is_counted() {
     }
     let home = w.body_region(short[0]);
     assert!(short.iter().all(|b| w.body_region(*b) == home));
+}
+
+/// What [`loaded_cut`] measured, in metres and m/s.
+#[derive(Debug)]
+struct Loaded {
+    /// How far a crate sank while the row was cut: on a slab of its own region, and on one the
+    /// other region holds.
+    own: f64,
+    across: f64,
+    /// Once the row is whole again: the fastest any crate went, and the most one rose above
+    /// where it was put.
+    speed: f32,
+    rise: f64,
+    /// The crates over the cut at the end: how high each centre is, and all crates' speed.
+    ends: Vec<f64>,
+    rest: f32,
+}
+
+/// Crates stand on a row of slabs too long for one region, two of them on a slab that the other
+/// region holds. After `ticks` the row is made short enough for one region, and runs for 10 s.
+fn loaded_cut(ticks: usize) -> Loaded {
+    let jobs = JobSystem::new(0);
+    let mut w = grid_world(256.0);
+    floor(&mut w, 120.0);
+    // Slabs 4 m long and 1 m high, one of them centred just over the seam.
+    let row: Vec<BodyHandle> = (0..41)
+        .map(|i| {
+            add(
+                &mut w,
+                BodyDesc::dynamic(at(-79.9 + 4.0 * f64::from(i), 0.5, Z)),
+                ColliderDesc::new(ShapeRef::cuboid(Vec3::new(2.0, 0.5, 2.0))),
+            )
+        })
+        .collect();
+    // The slab over the seam spans x = -1.9 to 2.1 and is region (0, 0)'s, as is x >= 0.
+    let xs = [-3.0, -1.2, -0.4, 1.0, 3.0];
+    let across = |x: f64| x > -1.9 && x < 0.0;
+    // One step first: it finds the contacts that make the row one group.
+    w.step(&jobs, DT);
+    let loads = xs.map(|x| add(&mut w, BodyDesc::dynamic(at(x, 1.25, Z)), cube(0.25)));
+    let mut out = Loaded {
+        own: 0.0,
+        across: 0.0,
+        speed: 0.0,
+        rise: 0.0,
+        ends: Vec::new(),
+        rest: 0.0,
+    };
+    for _ in 0..ticks {
+        w.step(&jobs, DT);
+        assert_eq!(w.stats().split_groups, 1);
+        for (x, b) in xs.iter().zip(&loads) {
+            let sunk = 1.25 - pos(&w, *b).y;
+            let most = if across(*x) {
+                &mut out.across
+            } else {
+                &mut out.own
+            };
+            *most = most.max(sunk);
+        }
+    }
+    // Ten slabs from each end leave 84 m, which one region holds.
+    for b in row[..10].iter().chain(&row[31..]) {
+        w.destroy_body(*b).unwrap();
+    }
+    for _ in 0..600 {
+        w.step(&jobs, DT);
+        assert_eq!(w.stats().split_groups, 0);
+        out.rest = 0.0;
+        for b in &loads {
+            let v = w.body_velocity(*b).unwrap().0.length();
+            out.speed = out.speed.max(v);
+            out.rest = out.rest.max(v);
+            out.rise = out.rise.max(pos(&w, *b).y - 1.25);
+        }
+    }
+    out.ends = xs
+        .iter()
+        .zip(&loads)
+        .filter(|(x, _)| across(**x))
+        .map(|(_, b)| pos(&w, *b).y)
+        .collect();
+    out
+}
+
+/// The limit PHYS-53 owns: a contact across a cut is not solved, so a crate on a slab the other
+/// region holds falls into it while the row is cut. Once the row is whole a crate that is still
+/// in the slab's upper part comes back out on top. One that has gone down to the floor's copy
+/// stays there and the slab ends up resting on it. Neither is thrown.
+#[test]
+fn loads_across_a_cut_sink_and_recover_without_being_thrown() {
+    let (brief, long) = (loaded_cut(12), loaded_cut(120));
+    println!("cut for 12 ticks {brief:?}\ncut for 120 ticks {long:?}");
+    for l in [&brief, &long] {
+        assert!(l.own < 0.03, "contacts inside a region hold: {l:?}");
+        assert!(l.rest < 0.01, "{l:?}");
+        assert!(l.speed < 2.0 && l.rise < 0.5, "not thrown: {l:?}");
+    }
+    assert!(brief.across > 0.15 && brief.across < 0.3, "{brief:?}");
+    assert!(
+        brief.ends.iter().all(|y| (y - 1.25).abs() < 0.03),
+        "{brief:?}"
+    );
+    // The floor stops them: 1 m down, not through.
+    assert!(long.across > 0.95 && long.across < 1.03, "{long:?}");
+    assert!(long.ends.iter().all(|y| *y > 0.2), "{long:?}");
 }
 
 // --------------------------------------------------------------- determinism
@@ -937,4 +1047,540 @@ fn a_body_state_restore_undoes_a_crossing() {
     assert_eq!(w.restore_present(&snap, &mut kept).unwrap(), 0);
     assert_eq!(w.body_region(b), home);
     assert_eq!(run(&mut w, &jobs, 10), first);
+}
+
+// ------------------------------------------------------------ joints to statics
+
+/// Runs `scene` in a world with no regions and on a grid, step by step, and checks that the
+/// bodies it gives keep within `within` metres of each other. Gives both worlds back, and how
+/// often each body changed region.
+fn beside_plain(
+    ticks: usize,
+    within: f64,
+    scene: impl Fn(&mut PhysicsWorld) -> Vec<BodyHandle>,
+) -> ([PhysicsWorld; 2], Vec<BodyHandle>, Vec<usize>) {
+    let jobs = JobSystem::new(0);
+    let (mut one, mut two) = (plain_world(), grid_world(256.0));
+    let (a, b) = (scene(&mut one), scene(&mut two));
+    assert_eq!(a, b, "the two worlds name bodies alike");
+    let mut crossed = vec![0; a.len()];
+    let mut was: Vec<_> = a.iter().map(|h| two.body_region(*h)).collect();
+    for t in 0..ticks {
+        one.step(&jobs, DT);
+        two.step(&jobs, DT);
+        for (i, h) in a.iter().enumerate() {
+            let off = apart(pos(&one, *h), pos(&two, *h));
+            assert!(off < within, "tick {t}: body {i} is {off} m away");
+            let now = two.body_region(*h);
+            crossed[i] += usize::from(now != was[i]);
+            was[i] = now;
+        }
+    }
+    ([one, two], a, crossed)
+}
+
+/// Bodies on joints to static bodies swing over the seam and back: the static stays where it is,
+/// whichever side of the joint it is on, and the joint holds as it does without regions.
+#[test]
+fn a_body_on_a_static_hook_crosses_both_ways() {
+    let scene = |w: &mut PhysicsWorld| {
+        let mut out = Vec::new();
+        for (i, z) in [0.0, 20.0].into_iter().enumerate() {
+            let side = if i == 0 { -1.0 } else { 1.0 };
+            let hook = add(w, BodyDesc::fixed(at(side, 20.0, Z + z)), cube(0.25));
+            let bob = add(
+                w,
+                BodyDesc {
+                    linear_velocity: Vec3::new(4.0, 0.0, 0.0),
+                    can_sleep: false,
+                    ..BodyDesc::dynamic(at(side, 15.0, Z + z))
+                },
+                cube(0.4),
+            );
+            let up = Transform {
+                translation: Vec3::new(0.0, 5.0, 0.0),
+                ..Transform::IDENTITY
+            };
+            let (body_a, body_b, frame_a, frame_b) = if i == 0 {
+                (bob, hook, up, Transform::IDENTITY)
+            } else {
+                (hook, bob, Transform::IDENTITY, up)
+            };
+            w.create_joint(&JointDesc {
+                frame_a,
+                frame_b,
+                ..JointDesc::new(body_a, Some(body_b), JointKind::Spherical)
+            })
+            .unwrap();
+            out.extend([hook, bob]);
+        }
+        // A door over the seam, overlapping the post it hangs from: the joint turns their
+        // contacts off, wherever the door is simulated.
+        let post = add(w, BodyDesc::fixed(at(-0.3, 5.0, Z - 20.0)), cube(0.5));
+        let door = add(
+            w,
+            BodyDesc {
+                linear_velocity: Vec3::new(0.0, 0.0, -1.5),
+                angular_velocity: Vec3::new(0.0, 1.5, 0.0),
+                can_sleep: false,
+                ..BodyDesc::dynamic(at(0.7, 5.0, Z - 20.0))
+            },
+            ColliderDesc::new(ShapeRef::cuboid(Vec3::new(1.0, 0.4, 0.1))),
+        );
+        w.create_joint(&JointDesc {
+            frame_a: frame(-1.0),
+            contacts_enabled: false,
+            ..JointDesc::new(
+                door,
+                Some(post),
+                JointKind::Revolute {
+                    axis: Vec3::new(0.0, 1.0, 0.0),
+                    limits: None,
+                },
+            )
+        })
+        .unwrap();
+        out.extend([post, door]);
+        out
+    };
+    let ([_, mut w], bodies, crossed) = beside_plain(600, 0.02, scene);
+    println!("on a hook: {crossed:?} crossings");
+    for (i, n) in crossed.iter().enumerate() {
+        assert!(if i % 2 == 0 { *n == 0 } else { *n >= 4 }, "{crossed:?}");
+    }
+    assert_eq!(w.stats().joints, 3);
+    // The bodies' states of another tick, from the other side, go back with their joints.
+    let jobs = JobSystem::new(0);
+    let snap = w
+        .snapshot_filtered(&PhysicsSnapshotFilter::default())
+        .unwrap();
+    let home = w.body_region(bodies[1]);
+    let first = run(&mut w, &jobs, 200);
+    while w.body_region(bodies[1]) == home {
+        w.step(&jobs, DT);
+    }
+    w.restore(&snap).unwrap();
+    assert_eq!(w.body_region(bodies[1]), home);
+    let off = |hashes: Vec<u64>| hashes.iter().zip(&first).filter(|(a, b)| a != b).count();
+    println!(
+        "{} of 200 ticks differ after a restore",
+        off(run(&mut w, &jobs, 200))
+    );
+    // Without its hook a bob falls, whichever region holds it.
+    while w.body_region(bodies[1]) == w.body_region(bodies[0]) {
+        w.step(&jobs, DT);
+    }
+    w.destroy_body(bodies[0]).unwrap();
+    assert_eq!(w.stats().joints, 2);
+    for _ in 0..60 {
+        w.step(&jobs, DT);
+    }
+    assert!(pos(&w, bodies[1]).y < 12.0, "{:?}", pos(&w, bodies[1]));
+}
+
+/// Joining a body to a static of the next region leaves the static, what rests on it, its
+/// queries and its snapshots alone; the joint follows a teleport of the static.
+#[test]
+fn a_joint_never_moves_a_static() {
+    let jobs = JobSystem::new(0);
+    let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+        rewind_ticks: 8,
+        ..desc(Some(256.0), WorldPos::ORIGIN)
+    })
+    .unwrap();
+    // The slab and what rests on it are region (-1, 0)'s; the lamp under it is over the seam.
+    let slab = add(
+        &mut w,
+        BodyDesc::fixed(at(-4.0, 9.5, Z)),
+        ColliderDesc::new(ShapeRef::cuboid(Vec3::new(6.0, 0.5, 4.0))),
+    );
+    let crates: Vec<BodyHandle> = (0..3)
+        .map(|i| {
+            let x = -8.0 + 3.0 * f64::from(i);
+            add(&mut w, BodyDesc::dynamic(at(x, 10.5, Z)), cube(0.5))
+        })
+        .collect();
+    let lamp = add(&mut w, BodyDesc::dynamic(at(1.0, 7.0, Z)), cube(0.3));
+    for _ in 0..3 {
+        w.step(&jobs, DT);
+    }
+    let before = w
+        .snapshot_filtered(&PhysicsSnapshotFilter::default())
+        .unwrap();
+    let home = w.body_region(slab);
+    for (a, b, fa, fb) in [
+        (
+            lamp,
+            slab,
+            Vec3::new(0.0, 2.0, 0.0),
+            Vec3::new(5.0, -0.5, 0.0),
+        ),
+        (
+            slab,
+            lamp,
+            Vec3::new(5.0, -0.5, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+        ),
+    ] {
+        let t = |translation| Transform {
+            translation,
+            ..Transform::IDENTITY
+        };
+        let joint = w
+            .create_joint(&JointDesc {
+                frame_a: t(fa),
+                frame_b: t(fb),
+                ..JointDesc::new(a, Some(b), JointKind::Spherical)
+            })
+            .unwrap();
+        assert_eq!(w.body_region(slab), home, "the static stays");
+        assert_ne!(w.body_region(lamp), home, "and so does the lamp");
+        w.restore(&before).unwrap();
+        if a == lamp {
+            w.destroy_joint(joint).unwrap();
+        }
+    }
+    let down = |w: &PhysicsWorld, x: f64, y: f64| {
+        let ray = Ray::new(at(x, y, Z), Vec3::new(0.0, -1.0, 0.0), 30.0);
+        w.query()
+            .raycast(&ray, &QueryFilter::default())
+            .map(|h| (h.body, h.distance))
+    };
+    for _ in 0..60 {
+        w.step(&jobs, DT);
+    }
+    for c in &crates {
+        assert!((pos(&w, *c).y - 10.5).abs() < 0.01, "{:?}", pos(&w, *c));
+    }
+    let hung = pos(&w, lamp);
+    assert!((hung.y - 7.0).abs() < 0.05, "{hung:?}");
+    // The rewind window is over: the slab answers under its own handle.
+    let (body, distance) = down(&w, -1.0, 12.0).expect("the slab");
+    assert_eq!(body, slab);
+    assert!((distance - 2.0).abs() < 1e-3);
+    // The slab goes up 1 m, and then into the region the lamp is in and out again.
+    for to in [at(-4.0, 10.5, Z), at(80.0, 10.5, Z), at(-4.0, 10.5, Z)] {
+        w.teleport_body(slab, to, Quat::IDENTITY).unwrap();
+        w.wake_up(lamp).unwrap();
+        let hook = DVec3::new(to.0.x - FAR + 5.0, 10.0, Z);
+        // The lamp is set under its hook, so only the joint has to hold it there.
+        let under = at(hook.x, 8.0, Z);
+        w.teleport_body(lamp, under, Quat::IDENTITY).unwrap();
+        w.set_velocity(lamp, Vec3::ZERO, Vec3::ZERO).unwrap();
+        for _ in 0..60 {
+            w.step(&jobs, DT);
+        }
+        let p = pos(&w, lamp);
+        assert!(apart(p, DVec3::new(hook.x, 8.0, Z)) < 0.05, "{p:?}");
+        assert_eq!(w.stats().joints, 1);
+        assert_eq!(down(&w, hook.x - 1.0, 14.0).map(|h| h.0), Some(slab));
+    }
+    w.destroy_body(slab).unwrap();
+    for _ in 0..60 {
+        w.step(&jobs, DT);
+    }
+    assert_eq!(w.stats().joints, 0);
+    assert!(pos(&w, lamp).y < 6.0);
+}
+
+// ------------------------------------------------------- filters in rewound views
+
+/// Naming a body in a filter works in a view from before it crossed, however often it has: a
+/// body that went to the next region and came back has had two handles in its first region.
+#[test]
+fn filters_name_a_crossed_body_in_a_rewound_view() {
+    let jobs = JobSystem::new(0);
+    let hit = |shape| ColliderDesc {
+        hit_relevant: true,
+        ..ColliderDesc::new(shape)
+    };
+    let mut w = grid_world(256.0);
+    let mover = add(
+        &mut w,
+        BodyDesc {
+            can_sleep: false,
+            gravity_scale: 0.0,
+            ..BodyDesc::dynamic(at(-0.5, 5.0, Z))
+        },
+        hit(ShapeRef::sphere(0.5)),
+    );
+    // Behind the mover, seen from above, and never moving.
+    let other = add(
+        &mut w,
+        BodyDesc::kinematic(at(0.0, 2.0, Z)),
+        hit(ShapeRef::cuboid(Vec3::new(3.0, 0.5, 3.0))),
+    );
+    let mut regions = Vec::new();
+    for t in 0..12 {
+        // Out for four ticks, back for four, out again.
+        let v = if (t / 4) % 2 == 0 { 15.0 } else { -15.0 };
+        w.set_velocity(mover, Vec3::new(v, 0.0, 0.0), Vec3::ZERO)
+            .unwrap();
+        w.step(&jobs, DT);
+        regions.push(w.body_region(mover).unwrap());
+    }
+    regions.dedup();
+    assert_eq!(regions.len(), 4, "out, back and out: {regions:?}");
+    let query = w.query();
+    let rewind = w.rewind().unwrap();
+    let c = w.colliders_of(mover)[0];
+    let down = Vec3::new(0.0, -1.0, 0.0);
+    let check = |q: &SceneQuery, p: WorldPos, what: &str| {
+        let from = p.offset(Vec3::new(0.0, 3.0, 0.0));
+        let ray = Ray::new(from, down, 10.0);
+        let all = QueryFilter::default();
+        let seen = |f: &QueryFilter| q.raycast(&ray, f).map(|h| h.body);
+        assert_eq!(seen(&all), Some(mover), "{what}");
+        assert_eq!(
+            seen(&all.exclude_body(mover)),
+            Some(other),
+            "{what}: exclude"
+        );
+        assert_eq!(
+            seen(&all.exclude_body(other)),
+            Some(mover),
+            "{what}: exclude"
+        );
+        let only = |b| {
+            let mut f = all;
+            f.only = Some(b);
+            f
+        };
+        assert_eq!(seen(&only(mover)), Some(mover), "{what}: only");
+        assert_eq!(seen(&only(other)), Some(other), "{what}: only");
+        // A sweep that starts inside the mover's own hitbox, as a shot does.
+        let shot = Projectile {
+            from: p,
+            velocity: down * 600.0,
+            radius: 0.05,
+            dt: DT as f32,
+        };
+        let own = q.sweep_projectile(&shot, &all.exclude_body(mover));
+        assert_eq!(own.map(|h| h.body), Some(other), "{what}: sweep");
+        let mut near = Vec::new();
+        q.overlap(
+            &ShapeRef::sphere(1.0),
+            p,
+            Quat::IDENTITY,
+            &only(mover),
+            &mut near,
+        );
+        assert_eq!(near.len(), 1, "{what}: overlap");
+    };
+    for tick in 1..12 {
+        for f in [0.0, 0.5] {
+            let t = TickTime::new(tick, f);
+            let view = rewind.view_at(&query, t).unwrap();
+            check(
+                &view,
+                rewind.pose_at(c, t).unwrap().0,
+                &format!("{tick}+{f}"),
+            );
+        }
+    }
+    check(&query, w.body_pose(mover).unwrap().0, "live");
+    // Gone since, it can still be named.
+    w.destroy_body(mover).unwrap();
+    let query = w.query();
+    let rewind = w.rewind().unwrap();
+    for tick in 1..12 {
+        let t = TickTime::new(tick, 0.0);
+        let view = rewind.view_at(&query, t).unwrap();
+        check(
+            &view,
+            rewind.pose_at(c, t).unwrap().0,
+            &format!("gone, {tick}"),
+        );
+    }
+}
+
+// ------------------------------------------------------------ kinematic bodies
+
+/// Crates ride a kinematic platform 170 m long that lies over the seam, too long for one region:
+/// each stands on it in its own region, as without regions.
+#[test]
+fn crates_ride_a_long_platform_over_a_seam() {
+    let jobs = JobSystem::new(0);
+    let place = |w: &mut PhysicsWorld| {
+        let platform = add(
+            w,
+            BodyDesc::kinematic(at(0.0, -0.5, Z)),
+            ColliderDesc::new(ShapeRef::cuboid(Vec3::new(85.0, 0.5, 3.0))),
+        );
+        let crates: Vec<BodyHandle> = [-80.0, -30.0, -0.2, 1.5, 30.0, 80.0]
+            .into_iter()
+            .map(|x| add(w, BodyDesc::dynamic(at(x, 0.5, Z)), cube(0.5)))
+            .collect();
+        (platform, crates)
+    };
+    let (mut one, mut two) = (plain_world(), grid_world(256.0));
+    let (platform, crates) = place(&mut one);
+    assert_eq!(place(&mut two), (platform, crates.clone()));
+    let grid = *two.region_grid().unwrap();
+    let mut x = 0.0;
+    let mut move_both = |one: &mut PhysicsWorld, two: &mut PhysicsWorld, dx: f64, y: f64| {
+        x += dx;
+        for w in [&mut *one, &mut *two] {
+            w.set_kinematic_target(platform, at(x, y - 0.5, Z), Quat::IDENTITY)
+                .unwrap();
+            w.step(&jobs, DT);
+        }
+        for (i, c) in crates.iter().enumerate() {
+            let (a, b) = (pos(one, *c), pos(two, *c));
+            assert!(apart(a, b) < 0.02, "crate {i}: {a:?} {b:?}");
+            assert!(b.y - y > 0.45, "crate {i} at {b:?} on {y}");
+        }
+        assert_eq!(two.stats().split_groups, 0);
+    };
+    // 3 m/s to the right for 2 s, which takes a crate over the seam, then to a stop.
+    for t in 0..150 {
+        move_both(
+            &mut one,
+            &mut two,
+            (0.05 * (150.0 - f64::from(t)) / 30.0).min(0.05),
+            0.0,
+        );
+    }
+    assert!(two.stats().transfers > 0);
+    for c in &crates {
+        let p = two.body_pose(*c).unwrap().0;
+        assert_eq!(two.body_region(*c), Some(grid.region_of(p)));
+    }
+    for _ in 0..240 {
+        move_both(&mut one, &mut two, 0.0, 0.0);
+    }
+    for c in &crates {
+        assert_eq!(two.is_sleeping(*c), Some(true), "asleep on the platform");
+    }
+    // It lifts them from their sleep, and they fall when it goes.
+    for t in 1..=30 {
+        move_both(&mut one, &mut two, 0.0, 0.02 * f64::from(t));
+    }
+    for _ in 0..240 {
+        move_both(&mut one, &mut two, 0.0, 0.6);
+    }
+    assert!(crates.iter().all(|c| two.is_sleeping(*c) == Some(true)));
+    for w in [&mut one, &mut two] {
+        w.destroy_body(platform).unwrap();
+        for _ in 0..30 {
+            w.step(&jobs, DT);
+        }
+        for c in &crates {
+            assert!(pos(w, *c).y < 0.5, "{:?}", pos(w, *c));
+        }
+    }
+}
+
+/// A kinematic body of one region runs into a crate asleep in the next, in a full step and in a
+/// subset step that does not list the crate.
+#[test]
+fn a_pusher_wakes_a_sleeping_crate_of_the_next_region() {
+    let jobs = JobSystem::new(0);
+    for subset in [false, true] {
+        let mut ends = Vec::new();
+        for mut w in [plain_world(), grid_world(256.0)] {
+            floor(&mut w, 20.0);
+            let c = add(&mut w, BodyDesc::dynamic(at(0.6, 0.5, Z)), cube(0.5));
+            let pusher = add(&mut w, BodyDesc::kinematic(at(-6.0, 0.5, Z)), cube(0.5));
+            for _ in 0..120 {
+                w.step(&jobs, DT);
+            }
+            assert_eq!(w.is_sleeping(c), Some(true));
+            for t in 1..=60 {
+                // It meets the crate between two ticks, not at one.
+                let x = -6.03 + 0.1 * f64::from(t);
+                w.set_kinematic_target(pusher, at(x, 0.5, Z), Quat::IDENTITY)
+                    .unwrap();
+                if subset {
+                    w.step_subset(&jobs, DT, &[]).unwrap();
+                } else {
+                    w.step(&jobs, DT);
+                }
+            }
+            ends.push(pos(&w, c));
+        }
+        assert!(apart(ends[0], ends[1]) < 0.01, "{subset}: {ends:?}");
+        let moved = ends[1].x > 0.8;
+        assert_eq!(moved, !subset, "{ends:?}");
+    }
+}
+
+// ------------------------------------------------------------ which region holds a group
+
+/// A row that only the region of a later member can hold goes there whole.
+#[test]
+fn a_group_goes_to_whichever_members_region_fits() {
+    let jobs = JobSystem::new(0);
+    let mut w = grid_world(256.0);
+    floor(&mut w, 100.0);
+    // From x = 60 back to x = -68: the region right of the seam reaches x = -64 only.
+    let row: Vec<BodyHandle> = (0..17)
+        .map(|i| {
+            add(
+                &mut w,
+                BodyDesc::dynamic(at(60.0 - 8.0 * f64::from(i), 0.5, Z)),
+                ColliderDesc::new(ShapeRef::cuboid(Vec3::new(4.0, 0.5, 0.5))),
+            )
+        })
+        .collect();
+    let (first, last) = (w.body_region(row[0]), w.body_region(row[16]));
+    assert_ne!(first, last);
+    w.step(&jobs, DT);
+    for _ in 0..30 {
+        w.step(&jobs, DT);
+        let s = w.stats();
+        assert_eq!((s.seam_groups, s.split_groups), (1, 0), "{s:?}");
+    }
+    for b in &row {
+        assert_eq!(w.body_region(*b), last);
+    }
+}
+
+// ------------------------------------------------------------ restores
+
+/// Restoring every body's state, statics included, leaves a sleeping pile on a static's copy
+/// asleep.
+#[test]
+fn a_restore_leaves_a_pile_asleep_on_a_static_of_the_next_region() {
+    let jobs = JobSystem::new(0);
+    let mut w = grid_world(256.0);
+    let slab = add(
+        &mut w,
+        BodyDesc::fixed(at(-5.0, -0.5, Z)),
+        ColliderDesc::new(ShapeRef::cuboid(Vec3::new(20.0, 0.5, 5.0))),
+    );
+    let pile: Vec<BodyHandle> = (0..4)
+        .map(|i| {
+            let (x, y) = (5.0 + f64::from(i % 2), 0.5 + f64::from(i / 2));
+            add(&mut w, BodyDesc::dynamic(at(x, y, Z)), cube(0.5))
+        })
+        .collect();
+    assert_ne!(w.body_region(slab), w.body_region(pile[0]));
+    for _ in 0..240 {
+        w.step(&jobs, DT);
+    }
+    let asleep = |w: &PhysicsWorld| pile.iter().all(|b| w.is_sleeping(*b) == Some(true));
+    assert!(asleep(&w));
+    let snap = w
+        .snapshot_filtered(&PhysicsSnapshotFilter {
+            bodies: BodySelection::All,
+        })
+        .unwrap();
+    for _ in 0..5 {
+        w.restore(&snap).unwrap();
+        w.step(&jobs, DT);
+        assert!(asleep(&w), "the restore woke the pile");
+    }
+    // A static that had moved goes back, and its copy with it.
+    w.teleport_body(slab, at(-5.0, -20.5, Z), Quat::IDENTITY)
+        .unwrap();
+    for _ in 0..20 {
+        w.step(&jobs, DT);
+    }
+    assert!(pos(&w, pile[0]).y < 0.2);
+    w.restore(&snap).unwrap();
+    for _ in 0..60 {
+        w.step(&jobs, DT);
+    }
+    assert!((pos(&w, pile[0]).y - 0.5).abs() < 0.01);
 }

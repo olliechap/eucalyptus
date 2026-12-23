@@ -1618,6 +1618,14 @@ impl SceneQuery {
         self.origin.offset(m3(v))
     }
 
+    /// Whether a rewound view's hitboxes or removed cover have a collider of `body`.
+    pub(crate) fn holds_past_body(&self, body: BodyHandle) -> bool {
+        self.dynamics
+            .rewound
+            .as_ref()
+            .is_some_and(|r| r.holds_body(body))
+    }
+
     pub(crate) fn trees(&self) -> [&QueryTree; 2] {
         [&self.statics, &self.dynamics]
     }

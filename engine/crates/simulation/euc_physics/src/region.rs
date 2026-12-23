@@ -7,7 +7,7 @@
 //! coordinates"). This file holds the grid's arithmetic and the engine-side handle slots;
 //! the world keeps the regions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use euc_math::{DVec3, WorldPos};
@@ -267,6 +267,9 @@ pub(crate) struct HandleMaps {
     collider_routes: ByHandle<(RegionId, ColliderHandle)>,
     retired_bodies: BTreeMap<(RegionId, BodyHandle), (BodyHandle, u64)>,
     retired_colliders: BTreeMap<(RegionId, ColliderHandle), (ColliderHandle, u64)>,
+    /// `retired_bodies` by the engine's handle: a body that has left a region and come back has
+    /// more than one handle there in the window (PHYS-06e).
+    former: BTreeSet<(BodyHandle, RegionId, BodyHandle)>,
     /// Static batches' home regions by their handles' index (PHYS-06b): each batch's body
     /// generation and part count. A batch's handles are its own in every region, so they pass
     /// through the maps unchanged.
@@ -342,6 +345,7 @@ impl HandleMaps {
                 .bodies
                 .remove(inner.index(), inner.generation());
             self.retired_bodies.insert(key, (body, tick));
+            self.former.insert((body, region, inner));
         }
     }
 
@@ -367,7 +371,14 @@ impl HandleMaps {
 
     /// Forgets retired handles that went before `oldest`.
     pub(crate) fn prune(&mut self, oldest: u64) {
-        self.retired_bodies.retain(|_, (_, t)| *t >= oldest);
+        let former = &mut self.former;
+        self.retired_bodies.retain(|(r, inner), (h, t)| {
+            let keep = *t >= oldest;
+            if !keep {
+                former.remove(&(*h, *r, *inner));
+            }
+            keep
+        });
         self.retired_colliders.retain(|_, (_, t)| *t >= oldest);
     }
 
@@ -376,6 +387,7 @@ impl HandleMaps {
     pub(crate) fn forget_region(&mut self, region: RegionId) {
         self.tables.remove(&region);
         self.retired_bodies.retain(|(r, _), _| *r != region);
+        self.former.retain(|(_, r, _)| *r != region);
         self.retired_colliders.retain(|(r, _), _| *r != region);
     }
 
@@ -414,6 +426,19 @@ impl HandleMaps {
                 .map(|r| (r, body));
         }
         self.body_routes.get(body.index(), body.generation())
+    }
+
+    /// The handles `body` had in `region` before it left or was destroyed, while the window
+    /// still holds them.
+    pub(crate) fn former_bodies(
+        &self,
+        region: RegionId,
+        body: BodyHandle,
+    ) -> impl Iterator<Item = BodyHandle> + '_ {
+        let (lo, hi) = (BodyHandle::new(0, 0), BodyHandle::new(u32::MAX, u32::MAX));
+        self.former
+            .range((body, region, lo)..=(body, region, hi))
+            .map(|(_, _, inner)| *inner)
     }
 
     /// Where an engine collider is: live first, then retired (a rewound view's collider).

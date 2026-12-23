@@ -46,6 +46,8 @@ pub(crate) struct RegionPart {
     bounds: Option<([f64; 3], [f64; 3])>,
     /// The region's live handles in the maps the query was built with.
     table: Arc<RegionTable>,
+    /// The part is a view of the past, so a body may be in it under a handle it had then.
+    rewound: bool,
 }
 
 impl RegionPart {
@@ -63,7 +65,14 @@ impl RegionPart {
             query,
             bounds,
             table: maps.table(id),
+            rewound: false,
         }
+    }
+
+    /// The part as a view of the past.
+    pub(crate) fn rewound(mut self) -> Self {
+        self.rewound = true;
+        self
     }
 
     /// Whether the part's box meets the world box `lo..hi`.
@@ -162,37 +171,56 @@ impl RegionParts {
             .map(|i| &self.parts[i])
     }
 
-    /// `filter` with its bodies as region `id`'s own, in `named` when it names any; `None` when
+    /// `filter` with its bodies as `part`'s own, in `named` when it names any; `None` when
     /// it can match nothing there (its `only` body is elsewhere).
     #[inline]
     fn filter_for<'a>(
         &self,
-        id: RegionId,
+        part: &RegionPart,
         filter: &'a QueryFilter,
         named: &'a mut QueryFilter,
     ) -> Option<&'a QueryFilter> {
         if filter.only.is_none() && filter.exclude.iter().all(Option::is_none) {
             return Some(filter);
         }
-        *named = self.filter_named(id, filter)?;
+        *named = self.filter_named(part, filter)?;
         Some(named)
     }
 
-    fn filter_named(&self, id: RegionId, filter: &QueryFilter) -> Option<QueryFilter> {
+    fn filter_named(&self, part: &RegionPart, filter: &QueryFilter) -> Option<QueryFilter> {
         let mut f = *filter;
         if let Some(only) = filter.only {
-            match self.maps.body_route(only) {
-                Some((r, inner)) if r == id => f.only = Some(inner),
-                _ => return None,
-            }
+            f.only = Some(self.inner_body(part, only)?);
         }
         for slot in f.exclude.iter_mut() {
-            *slot = slot.and_then(|b| match self.maps.body_route(b) {
-                Some((r, inner)) if r == id => Some(inner),
-                _ => None,
-            });
+            *slot = slot.and_then(|b| self.inner_body(part, b));
         }
         Some(f)
+    }
+
+    /// The part's own handle of an engine body: the live one, or in a view of the past the one
+    /// the body had there then. A region records a body under one handle at a time, so of
+    /// several only one is in the view.
+    fn inner_body(&self, part: &RegionPart, body: BodyHandle) -> Option<BodyHandle> {
+        let live = self
+            .maps
+            .body_route(body)
+            .and_then(|(r, inner)| (r == part.id).then_some(inner));
+        if !part.rewound {
+            return live;
+        }
+        let mut former = self.maps.former_bodies(part.id, body);
+        let Some(first) = former.next() else {
+            return live;
+        };
+        let mut rest = former.chain(live).peekable();
+        if rest.peek().is_none() {
+            return Some(first);
+        }
+        std::iter::once(first)
+            .chain(rest)
+            .find(|b| part.query.holds_past_body(*b))
+            .or(live)
     }
 
     /// The engine's handle of a part's body: from the part's own table, or the maps for a
@@ -267,7 +295,7 @@ impl RegionParts {
                 continue;
             }
             let mut named = QueryFilter::default();
-            let Some(f) = self.filter_for(part.id, filter, &mut named) else {
+            let Some(f) = self.filter_for(part, filter, &mut named) else {
                 continue;
             };
             let sub = Ray::new(at(ray.origin, d, t0), dir, (t1 - t0) as f32);
@@ -302,7 +330,7 @@ impl RegionParts {
                     continue;
                 };
                 let mut named = QueryFilter::default();
-                let Some(f) = self.filter_for(part.id, filter, &mut named) else {
+                let Some(f) = self.filter_for(part, filter, &mut named) else {
                     continue;
                 };
                 let sub = Ray::new(at(ray.origin, d, t0), dir, (t1 - t0) as f32);
@@ -358,7 +386,7 @@ impl RegionParts {
                 continue;
             }
             let mut named = QueryFilter::default();
-            let Some(f) = self.filter_for(part.id, filter, &mut named) else {
+            let Some(f) = self.filter_for(part, filter, &mut named) else {
                 continue;
             };
             let start = at(from, d, t0).relative_to(part.query.origin());
@@ -406,7 +434,7 @@ impl RegionParts {
                     continue;
                 }
                 let mut named = QueryFilter::default();
-                let Some(f) = self.filter_for(part.id, filter, &mut named) else {
+                let Some(f) = self.filter_for(part, filter, &mut named) else {
                     continue;
                 };
                 let p = pose(at.relative_to(part.query.origin()), rotation);
@@ -441,7 +469,7 @@ impl RegionParts {
                     continue;
                 }
                 let mut named = QueryFilter::default();
-                let Some(f) = self.filter_for(part.id, filter, &mut named) else {
+                let Some(f) = self.filter_for(part, filter, &mut named) else {
                     continue;
                 };
                 part.query.triangles(min, max, origin, f, tris);
@@ -473,7 +501,7 @@ impl RegionParts {
                 continue;
             }
             let mut named = QueryFilter::default();
-            let Some(f) = self.filter_for(part.id, filter, &mut named) else {
+            let Some(f) = self.filter_for(part, filter, &mut named) else {
                 continue;
             };
             if let Some(mut hit) = part.query.closest_point(at, max_dist, f) {
@@ -519,7 +547,7 @@ impl RegionParts {
         let second = touching.next();
         match (first, second) {
             (Some(part), None) => {
-                let f = self.filter_named(part.id, filter).unwrap_or_else(|| {
+                let f = self.filter_named(part, filter).unwrap_or_else(|| {
                     // Its `only` body is elsewhere: nothing here can match.
                     let mut none = *filter;
                     none.layers = Default::default();
