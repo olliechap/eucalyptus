@@ -4,8 +4,8 @@
 // ripple resolution and caustics scale with the preset. The spec gives only the High values; the
 // other tiers were chosen here. Competitive play uses the flat cloud layer and Low fog ("Risks and
 // open questions", "Performance budgets").
-// Ray tracing has no environment setting: water reflections reuse lighting's reflection result,
-// so they follow `r.gi.reflections`.
+// Ray tracing has no environment setting: water that mirrors lighting's ray-traced reflections will
+// follow `r.gi.reflections`. What lakes mirror from the picture follows `r.env.water_quality`.
 (
     module: "environment",
     prefixes: ["r.env."],
@@ -190,6 +190,26 @@
             phase: 4,
             live: true,
             spec: "Risks and open questions",
+        ),
+        (
+            // The tiers and what each draws are ruled in reviews/p5/env08-ruling.md, ENV-39.
+            key: "r.env.water_quality",
+            name: "Water quality",
+            help: "How water is shaded. High mirrors the shore and what stands on it in lakes and pools. Medium mirrors the sky and the lamps only. Low also looks straight through the water and leaves shadows out of it, for phones.",
+            section: "Water",
+            kind: Choice([
+                (value: "low", name: "Low"),
+                (value: "medium", name: "Medium"),
+                (value: "high", name: "High"),
+            ]),
+            default: "high",
+            tiers: (low: "low", medium: "medium", high: "high", ultra: "high"),
+            scope: Game,
+            player: Machine,
+            cost: [Gpu],
+            phase: 5,
+            live: true,
+            spec: "Water",
         ),
         (
             // 3 at High is the spec's value and its maximum. Low and Medium were chosen here.

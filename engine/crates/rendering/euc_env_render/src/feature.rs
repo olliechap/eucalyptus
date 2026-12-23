@@ -2768,7 +2768,8 @@ impl EnvironmentFeature {
     /// Takes the frame's water (ENV-07, ENV-38).
     fn prepare_water(&mut self, ctx: &PrepareContext<'_>) -> Result<(), RenderError> {
         let frame = {
-            let water = &self.shared.lock().water;
+            let shared = self.shared.lock();
+            let water = &shared.water;
             let look = |s: &StillSurface| {
                 let own = water.looks.get(&s.id).copied();
                 own.unwrap_or_else(|| WaterLook::of_kind(s.kind))
@@ -2779,6 +2780,7 @@ impl EnvironmentFeature {
                 still: water.still.iter().map(|s| (s.clone(), look(s))).collect(),
                 in_world: water.in_world.clone(),
                 time_s: water.time_s,
+                quality: shared.settings.water_quality,
             }
         };
         let undrawn = self.water.prepare(ctx, frame)?;

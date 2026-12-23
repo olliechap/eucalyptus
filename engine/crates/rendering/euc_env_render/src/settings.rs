@@ -1,5 +1,6 @@
 //! The `r.env.*` settings the sky, the atmosphere and height fog honour, from
-//! `environment.settings.ron`. Keys for water wait for that feature.
+//! `environment.settings.ron`. The keys for the
+//! ocean's cascades, ripples and caustics wait for those features.
 
 use euc_reflect::settings::SettingValue;
 
@@ -37,6 +38,8 @@ pub const CLOUD_TEMPORAL: &str = "r.env.cloud_temporal";
 /// `r.env.cloud_mode`: `volumetric`, or `flat` for the cached layer of the competitive tier
 /// (ENV-23).
 pub const CLOUD_MODE: &str = "r.env.cloud_mode";
+/// `r.env.water_quality`: `low`, `medium` or `high`, how water is shaded (ENV-39).
+pub const WATER_QUALITY: &str = "r.env.water_quality";
 
 /// Every key [`EnvSettings::apply`] reads.
 pub const KEYS: &[&str] = &[
@@ -55,6 +58,7 @@ pub const KEYS: &[&str] = &[
     CLOUD_SHADOW_RES,
     CLOUD_TEMPORAL,
     CLOUD_MODE,
+    WATER_QUALITY,
 ];
 
 /// How the clouds are drawn (`r.env.cloud_mode`).
@@ -67,6 +71,20 @@ pub enum CloudMode {
     /// marched from the main view's eye a sixty-fourth a frame and laid over sky pixels, and the
     /// shadow map is held and refreshed the same way.
     Flat,
+}
+
+/// How water is shaded (`r.env.water_quality`). The surface, its ripples, the sky and the lamps in
+/// it are the same in all three.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WaterQuality {
+    /// For phones: what lies beneath is taken from straight behind the pixel, and the light in the
+    /// water is not shadowed.
+    Low,
+    /// What lies beneath is sought where the bent look meets it.
+    Medium,
+    /// As `Medium`, and lakes and pools mirror the scene that is in the picture.
+    #[default]
+    High,
 }
 
 /// What the environment pass shows in place of the scene.
@@ -121,6 +139,7 @@ pub struct EnvSettings {
     pub cloud_shadow_res: u32,
     pub cloud_temporal: bool,
     pub cloud_mode: CloudMode,
+    pub water_quality: WaterQuality,
 }
 
 impl Default for EnvSettings {
@@ -141,6 +160,7 @@ impl Default for EnvSettings {
             cloud_shadow_res: 2_048,
             cloud_temporal: true,
             cloud_mode: CloudMode::Volumetric,
+            water_quality: WaterQuality::High,
         }
     }
 }
@@ -208,6 +228,15 @@ impl EnvSettings {
                 };
                 true
             }
+            WATER_QUALITY => {
+                self.water_quality = match value.as_str() {
+                    Some("low") => WaterQuality::Low,
+                    Some("medium") => WaterQuality::Medium,
+                    Some("high") => WaterQuality::High,
+                    _ => return false,
+                };
+                true
+            }
             CLOUD_TEMPORAL => match value.as_bool() {
                 Some(on) => {
                     self.cloud_temporal = on;
@@ -255,6 +284,8 @@ impl EnvSettings {
 
 #[cfg(test)]
 mod tests {
+    use euc_reflect::settings::ModuleSettings;
+
     use super::*;
 
     #[test]
@@ -312,6 +343,46 @@ mod tests {
         assert!(s.apply(FOG_SLICES, &SettingValue::Int(4)));
         assert_eq!(s.fog_slices, 16);
         assert!(!s.apply(FOG_SLICES, &SettingValue::Text("many".into())));
+    }
+
+    #[test]
+    fn water_quality_is_read() {
+        let mut s = EnvSettings::default();
+        assert_eq!(s.water_quality, WaterQuality::High);
+        for (name, want) in [
+            ("low", WaterQuality::Low),
+            ("medium", WaterQuality::Medium),
+            ("high", WaterQuality::High),
+        ] {
+            assert!(s.apply(WATER_QUALITY, &SettingValue::Text(name.into())));
+            assert_eq!(s.water_quality, want);
+        }
+        // Each preset's value in the settings file is one of them.
+        let file = include_str!(
+            "../../../../../docs/game-engine/modules/rendering/environment.settings.ron"
+        );
+        let module = ModuleSettings::from_ron(file).expect("the settings file");
+        let quality = module.settings.iter().find(|s| s.key == WATER_QUALITY);
+        let quality = quality.expect("the key");
+        assert!(s.apply(WATER_QUALITY, &quality.default));
+        assert_eq!(s.water_quality, EnvSettings::default().water_quality);
+        let tiers = quality.tiers.as_ref().expect("a value a preset");
+        let want = [
+            WaterQuality::Low,
+            WaterQuality::Medium,
+            WaterQuality::High,
+            WaterQuality::High,
+        ];
+        for (value, want) in [&tiers.low, &tiers.medium, &tiers.high, &tiers.ultra]
+            .into_iter()
+            .zip(want)
+        {
+            assert!(s.apply(WATER_QUALITY, value));
+            assert_eq!(s.water_quality, want);
+        }
+        assert!(!s.apply(WATER_QUALITY, &SettingValue::Text("best".into())));
+        assert!(!s.apply(WATER_QUALITY, &SettingValue::Int(1)));
+        assert_eq!(s.water_quality, WaterQuality::High);
     }
 
     #[test]

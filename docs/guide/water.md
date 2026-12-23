@@ -123,8 +123,21 @@ A lamp only does so where its light reaches the water, so its `range_m` must be 
 sqrt(h^2 + (D h / (h + e))^2)
 ```
 
-A lamp 3 m up, seen from 1.7 m up across 60 m of water, needs 39 m. The lamp's bulb itself, the far bank
-and lit windows are not mirrored yet (ENV-39).
+A lamp 3 m up, seen from 1.7 m up across 60 m of water, needs 39 m.
+
+## The shore in the water
+
+At the default quality, lakes and pools mirror the far bank, trees, boats and lit windows without any
+setup. Ripples break the image up, so use a slope of 0 to 0.02 for a clear one. The sea mirrors the sky and
+lamps only.
+
+The image is taken from the picture itself. What the picture does not hold, such as the top of a tower
+above the screen or the underside of a jetty, is not in the water. The sky, or what stands behind, shows
+there instead, and the image fades out toward the top of the screen, so no hard edge shows.
+
+Rails, wires and thin decks far off can be missing from the image. A bulb or a far window only a few pixels
+wide is dimmed in it, or it would sparkle in the ripples: give a lamp a light, whose streak is always drawn.
+In rough water the image has a fine grain, which temporal anti-aliasing smooths out.
 
 ## Pools indoors, and the sky
 
@@ -168,8 +181,16 @@ surface. An orthographic view shows lakes but no sea.
 
 ## Phones and browsers
 
-Lakes draw in the browser and on phones with the same call, and look the same. There is no cheaper tier
-yet (ENV-39). What costs is the part of the screen that water covers. A view draws at most 64 bodies,
+Lakes draw in the browser and on phones with the same call. `r.env.water_quality` sets how much they cost.
+It follows the quality preset, and players can change it.
+
+| Value | Preset | What it draws |
+|---|---|---|
+| `low` | Low | Colour, clarity, ripples, the sky and lamps. The bed is seen straight through, not bent, and shadows do not darken the water itself |
+| `medium` | Medium | The bed is bent as real water bends it, and shadows fall into the water. The sea looks its best |
+| `high` | High and Ultra | Lakes and pools also mirror the shore |
+
+What costs is the part of the screen that water covers. A view draws at most 64 bodies,
 the nearest first.
 
 ## How many waves
@@ -186,8 +207,8 @@ many boats on a server multiply the cost.
 ## Limits
 
 - **Rivers** are answered and can be moved, but not drawn (ENV-08).
-- **Not mirrored yet:** banks, trees, boats and windows (ENV-39). There is no foam, underwater fog or
-  caustics.
+- **Only what is on the screen is mirrored** in lakes and pools, and nothing of the scene in the sea. Thick
+  volumetric fog does not dim the image. There is no foam, underwater fog or caustics.
 - **Under the surface.** Glass and particles do not show through it. Meshes, impostors and meshlets do,
   and water never culls them. That also holds for murky water, so what lies deep under it still costs its
   drawing.

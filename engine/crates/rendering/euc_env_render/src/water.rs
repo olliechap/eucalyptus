@@ -711,6 +711,62 @@ pub(crate) fn seen_from(view: &View, low: [f64; 2], high: [f64; 2], level: f64) 
     Some(ground.hypot(eye.y - level))
 }
 
+/// The part of the picture that the rectangle round `shape` at `level` covers, `[x, y, width,
+/// height]` in pixels with a few to spare, or `None` when it covers none.
+pub(crate) fn screen_part(view: &View, shape: &Shape, level: f64) -> Option<[u32; 4]> {
+    let eye = view.position.0;
+    let matrix = view.view_proj(view.position);
+    let ([x0, z0], [x1, z1]) = (shape.low, shape.high);
+    let mut corners: Vec<Vec4> = [[x0, z0], [x1, z0], [x1, z1], [x0, z1]]
+        .iter()
+        .map(|[x, z]| [x - eye.x, level - eye.y, z - eye.z].map(|v| v as f32))
+        .map(|p| matrix.mul_vec4(Vec4::new(p[0], p[1], p[2], 1.0)))
+        .collect();
+    // Cut at each side of the view, so what is behind the eye is gone before the division. The
+    // sides stand a little out, for the sub-pixel jitter and rounding.
+    let sides: [fn(&Vec4) -> f32; 5] = [
+        |c| c.w - 1e-4,
+        |c| 1.01 * c.w - c.x,
+        |c| 1.01 * c.w + c.x,
+        |c| 1.01 * c.w - c.y,
+        |c| 1.01 * c.w + c.y,
+    ];
+    for side in sides {
+        let mut kept = Vec::with_capacity(corners.len() + 1);
+        for (i, a) in corners.iter().enumerate() {
+            let b = &corners[(i + 1) % corners.len()];
+            let (da, db) = (side(a), side(b));
+            if da >= 0.0 {
+                kept.push(*a);
+            }
+            if (da >= 0.0) != (db >= 0.0) {
+                let t = da / (da - db);
+                kept.push(*a + (*b - *a) * t);
+            }
+        }
+        corners = kept;
+    }
+    if corners.is_empty() {
+        return None;
+    }
+    let size = [view.width, view.height];
+    let mut part = [0; 4];
+    for axis in 0..2 {
+        let at = |c: &Vec4| {
+            let ndc = if axis == 0 { c.x } else { -c.y } / c.w;
+            (0.5 + 0.5 * ndc) * size[axis] as f32
+        };
+        let low = corners.iter().map(at).fold(f32::INFINITY, f32::min);
+        let high = corners.iter().map(at).fold(f32::NEG_INFINITY, f32::max);
+        // `as` holds a negative at 0.
+        let low = ((low - 2.0).floor() as u32).min(size[axis] - 1);
+        let high = ((high + 2.0).ceil() as u32).clamp(low + 1, size[axis]);
+        part[axis] = low;
+        part[axis + 2] = high - low;
+    }
+    Some(part)
+}
+
 /// One body as the shader takes it, `BODY_BYTES` long. `origin` is the scene's and `anchor` where
 /// the ripples' phases are formed, by the eye, so they are as fine 90 km out as at the origin.
 pub(crate) fn body_uniform(
@@ -1000,6 +1056,59 @@ mod tests {
         ] {
             assert_eq!(triangulate(&outline).map(|_| ()), Err(why), "{name}");
         }
+    }
+
+    #[test]
+    fn the_part_of_the_picture_holds_the_whole_body() {
+        use euc_math::{Quat, Vec3};
+        use euc_renderer::ViewId;
+
+        let square = |x: f64, z: f64, half: f64| {
+            let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+            Shape::new(&corners.map(|[a, b]| [x + a * half, z + b * half])).unwrap()
+        };
+        let mut rng = Rng::stream(2, StreamId::from_name("env39.part"));
+        let (mut partial, mut none) = (0, 0);
+        for _ in 0..400 {
+            let mut within = |a: f64, b: f64| a + (b - a) * f64::from(rng.f32());
+            let eye = DVec3::new(within(-20.0, 20.0), within(0.5, 30.0), within(-20.0, 20.0));
+            let turn = Quat::from_axis_angle(Vec3::Y, within(-3.1, 3.1) as f32)
+                * Quat::from_axis_angle(Vec3::X, within(-1.5, 0.4) as f32);
+            let mut view = View::perspective(ViewId(0), WorldPos(eye), 0.9, 640, 360);
+            view.rotation = turn;
+            let shape = square(within(-15.0, 15.0), within(-15.0, 15.0), within(1.0, 12.0));
+            let part = screen_part(&view, &shape, 0.0);
+            // Every point of the body that is in the picture is in the part.
+            let matrix = view.view_proj(view.position);
+            let mut seen = 0;
+            for i in 0..2_500 {
+                let share = |i: u32| f64::from(i) / 49.0;
+                let x = shape.low[0] + share(i % 50) * (shape.high[0] - shape.low[0]);
+                let z = shape.low[1] + share(i / 50) * (shape.high[1] - shape.low[1]);
+                let p = [x - eye.x, -eye.y, z - eye.z].map(|v| v as f32);
+                let c = matrix.mul_vec4(Vec4::new(p[0], p[1], p[2], 1.0));
+                if c.w <= 0.1 || c.x.abs() > c.w || c.y.abs() > c.w {
+                    continue;
+                }
+                seen += 1;
+                let at = [
+                    (0.5 + 0.5 * c.x / c.w) * 640.0,
+                    (0.5 - 0.5 * c.y / c.w) * 360.0,
+                ];
+                let [x, y, w, h] = part.expect("some of it is seen").map(|v| v as f32);
+                assert!(at[0] >= x && at[0] <= x + w, "{at:?} for {part:?}");
+                assert!(at[1] >= y && at[1] <= y + h, "{at:?} for {part:?}");
+            }
+            match part {
+                None => none += 1,
+                Some([x, y, w, h]) => {
+                    assert!(w > 0 && h > 0 && x + w <= 640 && y + h <= 360);
+                    partial += u32::from(seen > 0 && w * h < 640 * 360 / 2);
+                }
+            }
+        }
+        println!("{partial} parts under half the picture, {none} bodies out of it");
+        assert!(partial > 50 && none > 50);
     }
 
     fn lanes(ripples: Ripples, time_s: f64) -> Vec<[f32; 4]> {

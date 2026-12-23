@@ -73,7 +73,7 @@ pub use noise_set::{
 };
 pub use ocean::OceanLook;
 pub use ocean_gpu::OCEAN_PASS;
-pub use settings::{CloudMode, EnvDebugView, EnvSettings};
+pub use settings::{CloudMode, EnvDebugView, EnvSettings, WaterQuality};
 pub use sky::{
     composite, fog_amount_ray, fog_inscatter, fog_optical_depth, sky_ambient, sky_light_sh,
     sky_radiance, sky_radiance_scaled, sky_scale, AnalyticSky, DistanceFog, FogReference,

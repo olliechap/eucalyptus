@@ -70,9 +70,9 @@
   (`ocean.rs`, `ocean_gpu.rs`); no pass without a sea.
 - **Missing:** fly-through (ENV-24),
   light pollution, the height fog and aerial perspective on
-  translucents, drawing rivers (ENV-08), reflections of the scene in water (ENV-39), the ocean's cascades (ENV-32, ENV-33), the water query's hard limits on the
+  translucents, drawing rivers (ENV-08), the ocean's cascades (ENV-32, ENV-33), the water query's hard limits on the
   reference runner (ENV-20, a Person check), the water agent surface, the rain occlusion map (ENV-34), ripples, porosity and snow height (ENV-35), `env_wind()` in shaders, the rest of the `r.env.*` surface.
-  Settings: 21 keys, 14 live.
+  Settings: 22 keys, 15 live.
 
 ## Work packages
 
@@ -4271,7 +4271,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | ENV-38 | todo |
+| P5 | M | ENV-38 | review |
 
 **Goal.** Lakes mirror the bank, trees and lit windows; a phone gets a cheaper
 lake that is still a lake.
@@ -4296,6 +4296,93 @@ the lamp test, and its rectangle changes no water pixel. Every tier parses.
 **Goldens.** One new, `lake_far_shore.png`. ENV-38's two are drawn at `medium`, set in the test, and not re-blessed. **Done when.**
 Crate tests, `check-settings`, `xtask ci`; status `review`. **Review.** Person checks: the golden; a phone and a real GPU (VER-23,
 VER-20).
+
+**Built (review).** `settings.rs` has `WaterQuality` and reads the key; `water_gpu.rs` puts each tier's text together, so a tier
+compiles nothing it does not run, and has the march (`WATER_MIRROR_WGSL`); `water.rs` has the lakes' part of the picture
+(`screen_part`). ENV-38's functions are moved apart and not edited, but for three calls. How the text maps onto ENV-38, which replaced
+the tries by a walk of up to 12 samples along the bent look (`water_through`):
+- `low` has its own `water_through`: one read, at the pixel. The colour is what is straight behind it, and the way through is that of the
+  bent look to a flat bed at that height. The cascades' shadow is left out. The far shadow map and the probes' stay: they are cheap, and
+  keep the day out of a pool under a roof. The sea takes `low` too. While a sea is drawn the copy is whole.
+- `medium` is ENV-38's walk, for lakes and the sea. `high` is the same walk and the march, and the sea's text is `medium`'s.
+
+Where it goes past the text, or differs from it:
+- **The sides do not fade inside the picture.** A ray off still water runs all but straight up the picture. Fading the last 10% toward
+  the sides took the shore out of the water there, and cutting at the side left a wedge of sky. The picture's last column stands in past
+  a side instead, and fades out over the next 5% of the width. The top and bottom fade as ruled.
+- **More halvings where a step alone misses.** A step can go past the last pixels under a thing's top, so where a ray comes out further
+  off than what it was before, 4 halvings look at the top itself. Where it passes behind something, 4 more find where it comes out. If it
+  has by then gone further than the scenery it was before, it takes that scenery's light. Before that, slits of bright sky showed in
+  the images of trees.
+- **What runs away from the eye is one thing.** A deck, a pontoon or a flat roof seen from just over it goes metres further off from
+  one pixel to the next. A ray that passes under it does not take that for the next thing (`mirror_runs_on`): the two sides are one
+  surface where they are within the 0.5 m plus 2%, or keep their height where a step to another thing would run along the look. The
+  first alone was enough for a jetty by the eye and not for a low roof 30 m off. Before that, the water between a jetty and its image
+  filled with bars of sunlit plank.
+- **A small bright thing is dimmed.** What is over 4 times as bright as the sky mirrored there is held to 4 times what stands about it,
+  0.8% of the picture's height off (`mirror_light`). A bulb a few pixels wide left single white pixels in ripples that jumped each
+  frame, and `fwd_direct` draws the glint of its lamp. A lit window has itself about it and keeps its light.
+- **Rough water spreads the image.** Ripples too fine for a pixel turn the ray up and down by twice their lean. Where that is over a
+  pixel, eight places over the spread are read. One place made far water a mirror behind near water that was not. Their pattern is
+  another each frame, moved on as `fwd_ign` is, in a view that is jittered, as temporal anti-aliasing and temporal upscalers do. In any
+  other view it is fixed on the screen, so it does not crawl.
+- **Fog.** The height fog and the haze between the water and the thing dim it toward the mirrored sky.
+- The uniform's spare word holds the scene origin's height, for the fog. No binding, buffer or pass is new.
+
+Measured on lavapipe:
+
+| Gate | Allowed | Measured |
+|---|---|---|
+| The box's image from its place: perspective, by the picture's side, parallel | 1.5 px | 1.04, 0.50, 0.84 |
+| Its light against Fresnel times the box's | 5% | 0.06% |
+| Through haze, against the whole way's | 2% | 0.06% |
+| A box over the picture's top: against `medium`'s frame, NaN | the sky; none | the same bits; none |
+| Holes of sky in a bank's image, boards before it, four turns; to both sides of the picture | none | 0 of 77,536 pixels |
+| A deck on posts before a bank, 11 m off and 30 m off, against the scene from the eye's mirror place: pixels of a false deck; of the bank there | 150; 95% | 78, 53; 96.3%, 96.4% |
+| Four 0.15 m bulbs of 40,000 nits in ripples, 6 frames: the brightest water, against a 3,000 nit window's | 1.1 times | 1.0 (2.9 without the hold) |
+| That window's light in still water | 5% | 0.1% |
+| The scene's share at roughness 0.2, 0.25, 0.325, 0.37, 0.4 | 1, 1, 0.5, 0.2, 0, within 0.02 | 1.000, 1.000, 0.500, 0.200, 0.000 |
+| The grain: a pixel's most change from a frame to the next without jitter; what is left of it in the mean of 16 frames with it | 0.3%; 40% | 0.1%; 11% |
+| The light in shaded water, of that in the sun: `low`; `medium` and `high` | 1 within 0.02; 0.3 | 0.987; 0.0002 |
+| `medium` against ENV-38's commit, 198 frames of its 15 tests that read one | the same bits | the same bits |
+| The sea at `high` against ENV-38's commit, 63 frames of its tests | the same bits | the same bits |
+| `low`: Beer-Lambert straight down; the way over a flat bed, 8 to 65 degrees down | 2% | 0.09%; 0.16% |
+| `low`: the lamp's place; against `twin::local`; its streak | 1.5 px; 2%; 2 | 0.6 px; 0.12%; 3.7 |
+| `low`: a lake's pixels, with the copy's part and with all of it | the same bits | the same bits, 2,916 pixels |
+| Goldens, second run | FLIP 0.01 | 0 |
+
+The two comparisons with ENV-38's commit were made once, by hashing every target the tests read. In the repository the goldens and
+`the_sea_mirrors_no_scene` hold them. ENV-38's path has since been mended below this commit, and `medium` has its text unchanged.
+`no_line_shows_where_the_bent_look_leaves_the_view` and `a_side_out_of_the_picture_is_still_found` run at `medium`, as their beds glow
+and would be mirrored in the light they measure. Each of the tests of the deck, the bulbs, the fade, the grain and the shadow at `low`
+was seen to fail with what it tests taken out of the shader.
+
+Ran: every test of `euc_env_render`, `euc_settings` and `euc_client`; the new tests and the lamp's again with `EUC_RHI_WEB_PROFILE=1`; clippy with
+`-D warnings` on `euc_env_render`; `cargo check` of `euc_env_render` for wasm32; `cargo fmt --all --check`; `check-plan`,
+`check-settings`, `check-deps` and `check-code-pins`. The full `xtask ci` and `web-storage --update` have not run,
+nor has anything on a real GPU or a phone.
+After the review's fixes, which touch the shader and `tests/water.rs` only, every test of `euc_env_render` ran again, all of
+`tests/water.rs` with `EUC_RHI_WEB_PROFILE=1` too, and clippy, the wasm32 check and the four `xtask` checks. The tests of `euc_settings`
+and `euc_client` did not.
+
+Still open:
+- Person check: approve `lake_far_shore.png` (awaiting sign-off).
+- Person check: the sides, the extra halvings, what counts as one thing, the hold on small bright things and the spread, which go past
+  the ruling's text (awaiting sign-off).
+- Person check: a phone at `low`, and a real GPU (carried to VER-23), and the tiers' shading time (carried to VER-20). What `high`
+  costs over `medium` is counted, not timed. The march read the depth 23.6 to 24.8 times a pixel on average and 74 times at most, in
+  three scenes of 430,000 to 480,000 water pixels (a copy of it on the CPU). The search for a thing's top can run at every step, so the
+  most its text allows is 192. The light then takes 4 or 8 depth and colour reads, one more
+  colour read where something hides a part of it, and 4 more for each that is over 4 times as bright as the sky.
+- Only what the picture holds is mirrored. Where a jetty's underside would show, the water has what is behind the jetty, and what is
+  over the picture's top is sky.
+- Thin level things can drop out of the image: a rail, a wire, or a deck 0.4 m thick 38 m off, as the 24 steps go over them. More steps
+  would cost every pixel.
+- Volumetric fog and aerial perspective do not dim an image.
+- A lamp's bulb with a mesh of its own is mirrored on top of the lamp's glint, dimmed where it is small. Small things that are bright
+  and no lamp are dimmed too, such as a window 1 m wide over about 120 m off at a view angle of 0.9.
+- The spread's pattern shows as a fine grain in rough water seen without temporal anti-aliasing. With it the pattern changes each frame.
+  That was tested by the mean of 16 frames, not through post's own pass.
 
 ### ENV-40 White water
 

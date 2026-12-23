@@ -6,12 +6,14 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use euc_env_render::settings::WATER_QUALITY;
 use euc_env_render::{
     AnalyticSky, AtmosphereLuts, AtmosphereSky, EnvironmentFeature, EnvironmentHandle, FogSettings,
     OceanLook, SkyBrightness, SkyGradient, SkyInputs, OCEAN_COPY_PASS, OCEAN_PASS,
 };
 use euc_lighting::{LightDesc, LightingFeature, LightingHandle};
 use euc_math::{DVec3, Quat, Vec3, Vec4, WorldPos};
+use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::gbuffer_uses;
 use euc_renderer::{
     BuildContext, FrameInput, FrameReport, GeometryId, InsertionPoint, InstanceDesc, InstanceId,
@@ -186,6 +188,15 @@ impl Rig {
         };
         rig.even_sky([0.0; 3]);
         rig
+    }
+
+    /// Sets `r.env.water_quality`.
+    pub fn quality(&mut self, name: &str) {
+        let value = SettingValue::Text(name.into());
+        let used = self
+            .r
+            .apply_settings(&|k| (k == WATER_QUALITY).then(|| value.clone()));
+        assert_eq!(used, [WATER_QUALITY.to_string()]);
     }
 
     /// A sky of one radiance, in nits, in every direction above the horizon.

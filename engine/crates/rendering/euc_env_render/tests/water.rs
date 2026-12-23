@@ -1,4 +1,4 @@
-//! GPU tests of the drawn lakes and pools (ENV-38) on whatever adapter is present (lavapipe in
+//! GPU tests of the drawn lakes and pools (ENV-38, ENV-39) on whatever adapter is present (lavapipe in
 //! CI): the depth against `WaterQuery`, the light against Beer-Lambert, Fresnel and lighting's
 //! own lamps, the sky they mirror, how several bodies settle, and what must not change without
 //! one. The triangles, the ripples and the 2 cm rule alone are the unit tests of `src/water.rs`.
@@ -12,18 +12,19 @@ mod common;
 use common::*;
 
 use euc_env_render::{
-    AnalyticSky, OceanLook, Ripples, SkyBrightness, SkyGradient, WaterLook, OCEAN_COPY_PASS,
-    WATER_PASS,
+    AnalyticSky, DistanceFog, FogSettings, HeightFog, OceanLook, Ripples, SkyBrightness,
+    SkyGradient, WaterLook, OCEAN_COPY_PASS, WATER_PASS,
 };
 use euc_env_water::{
-    OceanSettings, RiverPoint, WaterBody, WaterBodyId, WaterQuery, WaterShape, WaterWorld,
+    OceanSettings, OceanWind, RiverPoint, WaterBody, WaterBodyId, WaterQuery, WaterShape,
+    WaterWorld,
 };
 use euc_lighting::{GpuLight, LightDesc, SkyCubemap, SkyLight};
-use euc_math::{Quat, Vec3, Vec4};
+use euc_math::{Quat, Vec2, Vec3, Vec4};
 use euc_renderer::forward_light::twin::{env_brdf, local};
 use euc_renderer::{
-    ForwardLocalLight, FrameReport, InstanceDesc, MaterialId, MaterialParams, MeshData, Projection,
-    View, ViewId, VIEW_KEEP_FRAMES,
+    BuildContext, ForwardLocalLight, FrameReport, InstanceDesc, MaterialId, MaterialParams,
+    MeshData, Projection, RenderFeature, RenderGraph, View, ViewId, VIEW_KEEP_FRAMES,
 };
 use euc_rhi::{
     Device, Format, TextureAspect, TextureDesc, TextureDimension, TextureRegion, TextureUsage,
@@ -230,9 +231,19 @@ fn the_far_lake_is_still() {
 
 #[test]
 fn a_flat_lake_follows_beer_lambert_and_fresnel() {
+    follows_beer_lambert_and_fresnel("high");
+}
+
+#[test]
+fn a_flat_lake_on_a_phone_follows_them_too() {
+    follows_beer_lambert_and_fresnel("low");
+}
+
+fn follows_beer_lambert_and_fresnel(quality: &str) {
     let Some(mut rig) = Rig::new() else {
         return;
     };
+    rig.quality(quality);
     let look = still(WaterLook::lake());
     let bed = rig.glowing([900.0, 1_000.0, 1_100.0]);
     let bed = rig.add_box(at(0.0, -1.0, 0.0), Vec3::new(60.0, 2.0, 60.0), bed);
@@ -392,9 +403,19 @@ fn deep_water_has_its_tint() {
 
 #[test]
 fn a_lamp_glints_where_it_should() {
+    glints_where_it_should("high");
+}
+
+#[test]
+fn a_lamp_glints_there_on_a_phone_too() {
+    glints_where_it_should("low");
+}
+
+fn glints_where_it_should(quality: &str) {
     let Some(mut rig) = Rig::new() else {
         return;
     };
+    rig.quality(quality);
     let look = WaterLook {
         roughness: 0.15,
         ..mirror()
@@ -944,6 +965,551 @@ fn what_is_gone_is_freed() {
     assert_eq!(device.labelled_bytes("env.water"), 0);
 }
 
+// ----- the scene in it, and phones -----
+
+/// Where the point `p` of the world is in the picture, in pixels.
+fn pixel_of(view: &View, p: [f64; 3]) -> [f32; 2] {
+    let eye = view.position.0;
+    let q = [p[0] - eye.x, p[1] - eye.y, p[2] - eye.z].map(|v| v as f32);
+    let clip = view
+        .view_proj(view.position)
+        .mul_vec4(Vec4::new(q[0], q[1], q[2], 1.0));
+    [
+        (0.5 + 0.5 * clip.x / clip.w) * view.width as f32 - 0.5,
+        (0.5 - 0.5 * clip.y / clip.w) * view.height as f32 - 0.5,
+    ]
+}
+
+/// A glowing box 2 m wide on the far bank of [`mirror`] water, its middle `up` metres high and its
+/// front 20 m from the eye's foot.
+fn box_over_a_mirror(rig: &mut Rig, up: f64) -> (WaterWorld, [f32; 3]) {
+    let nits = [900.0, 600.0, 300.0];
+    let glow = rig.glowing(nits);
+    rig.add_box(at(1.5, up, -21.0), Vec3::new(2.0, 2.0, 2.0), glow);
+    rig.env.set_water_look(LAKE, Some(mirror()));
+    (wide_lake(0.0), nits)
+}
+
+#[test]
+fn a_box_on_the_far_bank_is_mirrored_in_its_place() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let (water, nits) = box_over_a_mirror(&mut rig, 3.0);
+    rig.env.draw_water(&water, TICK, 0.0);
+    let level = camera(at(0.0, 4.0, 0.0), at(0.5, 0.0, -14.0));
+    for (name, view) in [
+        ("perspective", level.clone()),
+        (
+            "to one side",
+            camera(at(0.0, 4.0, 0.0), at(8.5, 0.0, -14.0)),
+        ),
+        ("parallel", flat(&level, 14.0)),
+    ] {
+        let frame = rig.settle(&view);
+        // The front's image under the water, and what of the picture is that water.
+        let want = pixel_of(&view, [1.5, -3.0, -20.0]);
+        let (mut sum, mut mean) = (0.0f32, [0.0f32; 2]);
+        for i in 0..frame.hdr.len() {
+            let wet =
+                seen_at(&view, &frame, i).is_some_and(|p| (view.position.0.y + p[1]).abs() < 1e-3);
+            // Of the box's front, not of its underside, which the picture has not got.
+            let p = [i as u32 % view.width, i as u32 / view.width].map(|v| v as f32);
+            if wet && p[1] >= pixel_of(&view, [1.5, -2.0, -20.0])[1] {
+                let w = luma(frame.hdr[i]);
+                sum += w;
+                mean = [mean[0] + w * p[0], mean[1] + w * p[1]];
+            }
+        }
+        let got = mean.map(|m| m / sum);
+        let off = (got[0] - want[0]).hypot(got[1] - want[1]);
+        let i = want[1].round() as usize * view.width as usize + want[0].round() as usize;
+        // Every ray of a parallel view runs as its middle one.
+        let ray = if name == "parallel" { centre(&view) } else { i };
+        let cos = match view.projection {
+            Projection::Orthographic { .. } => -view.rotation.rotate(Vec3::FORWARD).y,
+            _ => -pixel_dir(&view, ray).y,
+        };
+        let fit = env_brdf([WATER_F0; 3], mirror().roughness, cos)[1];
+        let light = [0, 1, 2].map(|c| frame.hdr[i][c] / (fit * nits[c]) - 1.0);
+        println!("{name}: {off:.2} pixels from {want:?}, its light off by {light:?}");
+        assert!(sum > 20.0, "{name}: {sum}");
+        assert!(off <= 1.5, "{name}: {got:?} for {want:?}");
+        assert!(light.iter().all(|l| l.abs() <= 0.05), "{name}: {light:?}");
+    }
+
+    // Through haze it is as dim as the whole way is long.
+    let view = level;
+    let i = {
+        let p = pixel_of(&view, [1.5, -3.0, -20.0]).map(|v| v.round() as usize);
+        p[1] * view.width as usize + p[0]
+    };
+    let clear = rig.settle(&view);
+    let near = length(seen_at(&view, &clear, i).expect("the water"));
+    let whole = {
+        // To the box's image, straight on.
+        let d = pixel_dir(&view, i);
+        20.0 / f64::from(-d.z)
+    };
+    let density = 0.03f32;
+    rig.env.set_fog(FogSettings {
+        enabled: true,
+        height_fog: HeightFog {
+            density: 0.0,
+            ..FogSettings::default().height_fog
+        },
+        distance: Some(DistanceFog {
+            start_m: 0.0,
+            density,
+            sky_fade_deg: 90.0,
+        }),
+        ..FogSettings::default()
+    });
+    let hazy = rig.settle(&view);
+    let got = hazy.hdr[i][1] / clear.hdr[i][1];
+    let want = (-density * whole as f32).exp();
+    println!("{near:.1} m to the water, {whole:.1} m in all: {got:.4} left, {want:.4} wanted");
+    assert!((got / want - 1.0).abs() <= 0.02, "{got} for {want}");
+}
+
+#[test]
+fn what_is_out_of_the_picture_leaves_the_sky() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let sky = [500.0, 700.0, 900.0];
+    rig.even_sky(sky);
+    // Over the top of the picture, where the still water would mirror it at its middle.
+    let (water, _) = box_over_a_mirror(&mut rig, 12.0);
+    rig.env.draw_water(&water, TICK, 0.0);
+    let view = camera(at(0.0, 4.0, 0.0), at(0.5, 0.0, -5.0));
+    let [medium, high] = ["medium", "high"].map(|quality| {
+        rig.quality(quality);
+        rig.settle(&view)
+    });
+    assert!(pixel_of(&view, [1.5, 11.0, -20.0])[1] < 0.0);
+    let image = pixel_of(&view, [1.5, -12.0, -20.0]);
+    assert!(image.iter().all(|v| (0.0..SIZE as f32).contains(v)));
+    for (a, b) in medium.hdr.iter().zip(&high.hdr) {
+        assert!(b[..3].iter().all(|c| c.is_finite()), "{b:?}");
+        assert_eq!(a, b);
+    }
+}
+
+/// The far shore is mirrored to the very sides of the picture, and a thing before it leaves no
+/// hole of sky: what the look off the water meets behind it is out of sight, but is no sky.
+#[test]
+fn the_mirrored_shore_has_no_holes() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    rig.even_sky([2_000.0; 3]);
+    let dim = rig.glowing([100.0; 3]);
+    // A bank 5 m high across the whole view, and boards that hang before it, up over its top.
+    rig.add_box(at(0.0, 2.0, -45.0), Vec3::new(200.0, 6.0, 10.0), dim);
+    for x in [-9.0, 0.0, 9.0] {
+        rig.add_box(at(x, 5.0, -32.0), Vec3::new(4.0, 6.0, 0.3), dim);
+    }
+    rig.env.set_water_look(LAKE, Some(mirror()));
+    rig.env.draw_water(&wide_lake(0.0), TICK, 0.0);
+    for (turn, lean) in [(0.0, 0.0), (6.0, 0.0), (-9.0, -1.0), (3.0, 1.0)] {
+        let eye = at(0.0, 2.2, 0.0);
+        let view = View::perspective(ViewId(0), eye, 0.9, 512, 320).looking_at(at(
+            turn,
+            1.0 + lean,
+            -30.0,
+        ));
+        let frame = rig.settle(&view);
+        let (mut holes, mut checked, mut sides) = (0, 0, [0; 2]);
+        for i in 0..frame.hdr.len() {
+            let Some(p) = seen_at(&view, &frame, i) else {
+                continue;
+            };
+            // Where the bank stands behind the whole of the pixel's mirrored look.
+            let d = pixel_dir(&view, i);
+            let far = (40.0 / f64::from(-d.z)) * f64::from(-d.y) - 2.2;
+            if (eye.0.y + p[1]).abs() > 1e-3 || !(0.1..4.8).contains(&far) {
+                continue;
+            }
+            checked += 1;
+            let fit = env_brdf([WATER_F0; 3], mirror().roughness, -d.y)[1];
+            holes += u32::from(frame.hdr[i][1] > fit * 1_000.0);
+            sides[0] += u32::from((i as u32).is_multiple_of(view.width));
+            sides[1] += u32::from((i as u32 + 1).is_multiple_of(view.width));
+        }
+        println!("turned to {turn}: {holes} holes in {checked} pixels, {sides:?} at the sides");
+        assert!(checked > 5_000 && sides.iter().all(|s| *s > 5));
+        assert_eq!(holes, 0);
+    }
+}
+
+/// A deck, a roof or a pontoon seen from just over it goes metres further off from one pixel to
+/// the next, and is still one thing: a look off the water that passes under it does not end on its
+/// top. What the water mirrors is held to the scene as the eye's own mirror image sees it, from
+/// under the surface.
+#[test]
+fn a_deck_does_not_hide_what_is_behind_it() {
+    let sky = [300.0, 400.0, 600.0];
+    let [deck, post, bank] = [
+        [900.0, 500.0, 100.0],
+        [20.0, 20.0, 20.0],
+        [100.0, 900.0, 100.0],
+    ];
+    // Its middle and size, and where its posts stand: a jetty, and a wide raft on legs far off.
+    let near = ([-3.5, 0.75, -11.0], [9.0, 0.15, 2.2], [-7.0f64, -3.5, 0.0]);
+    let far = ([-1.0, 1.05, -30.0], [18.0, 0.12, 9.0], [-9.0f64, -1.0, 7.0]);
+    for (name, (middle, size, posts)) in [("near", near), ("far", far)] {
+        let build = |rig: &mut Rig| {
+            let [deck, post, bank] = [deck, post, bank].map(|nits| rig.glowing(nits));
+            let [x, y, z] = middle;
+            rig.add_box(at(x, y, z), Vec3::new(size[0], size[1], size[2]), deck);
+            for x in posts {
+                rig.add_box(at(x, -0.5, z), Vec3::new(0.2, 2.4, 0.2), post);
+            }
+            rig.add_box(at(0.0, 0.5, -70.0), Vec3::new(400.0, 9.0, 20.0), bank);
+            rig.even_sky(sky);
+        };
+        let (Some(mut wet), Some(mut dry)) = (Rig::new(), Rig::new()) else {
+            return;
+        };
+        build(&mut wet);
+        build(&mut dry);
+        wet.env.set_water_look(LAKE, Some(mirror()));
+        wet.env.draw_water(&wide_lake(0.0), TICK, 0.0);
+        let from = |up: f64| {
+            let eye = at(1.0, up * 1.7, 0.0);
+            View::perspective(ViewId(0), eye, 0.9, 640, 360).looking_at(at(0.0, up * 0.4, -30.0))
+        };
+        let view = from(1.0);
+        let got = wet.settle(&view);
+        let want = dry.settle(&from(-1.0));
+        // The deck's light where it is not mirrored; the bank, and how much of it is there.
+        let (mut wrong, mut banks, mut right) = (0, 0, 0);
+        for i in 0..got.hdr.len() {
+            if seen_at(&view, &got, i).is_none_or(|p| (1.7 + p[1]).abs() > 2e-3) {
+                continue;
+            }
+            let (x, y) = (i as u32 % view.width, i as u32 / view.width);
+            let there = want.hdr[((view.height - 1 - y) * view.width + x) as usize];
+            let fit = env_brdf([WATER_F0; 3], mirror().roughness, -pixel_dir(&view, i).y);
+            let here = [0, 1, 2].map(|c| got.hdr[i][c] / fit[c]);
+            let is = |light: [f32; 3], what: [f32; 3]| {
+                (0..3).map(|c| (light[c] - what[c]).abs()).sum::<f32>() < 250.0
+            };
+            let there = [there[0], there[1], there[2]];
+            wrong += u32::from(is(here, deck) && !is(there, deck));
+            banks += u32::from(is(there, bank));
+            right += u32::from(is(there, bank) && is(here, bank));
+        }
+        println!("{name}: {wrong} pixels of a false deck, the bank at {right} of {banks}");
+        assert!(banks > 5_000, "{name}: {banks}");
+        assert!(wrong <= 150, "{name}: {wrong}");
+        assert!(
+            f64::from(right) >= 0.95 * f64::from(banks),
+            "{name}: {right} of {banks}"
+        );
+    }
+}
+
+/// A bulb a few pixels wide leaves no single white pixels in rippled water, where its lamp's glint
+/// is drawn by lighting. A lit window keeps its light.
+#[test]
+fn small_lamps_do_not_sparkle() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    rig.even_sky([200.0; 3]);
+    let dark = rig.glowing([20.0; 3]);
+    rig.add_box(at(0.0, 3.0, -75.0), Vec3::new(300.0, 7.0, 30.0), dark);
+    let pane = rig.glowing([3_000.0; 3]);
+    rig.add_box(at(12.0, 3.4, -59.9), Vec3::new(1.2, 1.2, 0.1), pane);
+    let view = |step: u32| {
+        let s = 0.06 * f64::from(step);
+        let eye = at(1.0 + s, 1.7, 2.0 - s);
+        View::perspective(ViewId(0), eye, 0.9, 960, 540).looking_at(at(s, 0.2, -30.0))
+    };
+    rig.env.draw_water(&wide_lake(0.0), TICK, 0.0);
+    // The window in still water, at its middle, and in ripples, its brightest.
+    rig.env.set_water_look(LAKE, Some(mirror()));
+    let still = rig.settle(&view(0));
+    let middle = pixel_of(&view(0), [12.0, -3.4, -59.85]).map(|v| v.round() as usize);
+    let i = middle[1] * 960 + middle[0];
+    let fit = env_brdf([WATER_F0; 3], mirror().roughness, -pixel_dir(&view(0), i).y)[1];
+    let kept = still.hdr[i][1] / (fit * 3_000.0);
+    println!("{kept:.3} of the window's light");
+    assert!((kept - 1.0).abs() <= 0.05, "{kept}");
+
+    let brightest = |rig: &mut Rig| {
+        let mut most = 0.0f32;
+        for step in 0..6 {
+            let view = view(step);
+            let frame = rig.settle(&view);
+            for i in 0..frame.hdr.len() {
+                let wet = seen_at(&view, &frame, i).is_some_and(|p| (1.7 + p[1]).abs() < 2e-3);
+                most = most.max(if wet { luma(frame.hdr[i]) } else { 0.0 });
+            }
+        }
+        most
+    };
+    rig.env.set_water_look(LAKE, Some(WaterLook::lake()));
+    let windows = brightest(&mut rig);
+    let bulb = rig.glowing([40_000.0; 3]);
+    for x in [-24.0, -8.0, 8.0, 24.0] {
+        rig.add_box(at(x, 4.2, -37.0), Vec3::ONE * 0.15, bulb);
+    }
+    let both = brightest(&mut rig);
+    println!("at most {windows:.0} nits with the window, {both:.0} with the bulbs too");
+    assert!(windows > 500.0, "{windows}");
+    assert!(both <= 1.1 * windows, "{both} for {windows}");
+}
+
+/// The scene leaves the mirror between the roughnesses 0.25 and 0.4, in a straight line.
+#[test]
+fn rough_water_lets_the_scene_go() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let glow = rig.glowing([1_000.0; 3]);
+    rig.add_box(at(0.0, 10.0, -21.0), Vec3::new(200.0, 40.0, 2.0), glow);
+    rig.env.draw_water(&wide_lake(0.0), TICK, 0.0);
+    let view = camera(at(0.0, 4.0, 0.0), at(0.0, 2.0, -20.0));
+    let i = {
+        let p = pixel_of(&view, [0.0, 0.0, -14.0]).map(|v| v.round() as usize);
+        p[1] * view.width as usize + p[0]
+    };
+    for (roughness, want) in [
+        (0.2, 1.0),
+        (0.25, 1.0),
+        (0.325, 0.5),
+        (0.37, 0.2),
+        (0.4, 0.0),
+    ] {
+        let look = WaterLook {
+            roughness,
+            ..mirror()
+        };
+        rig.env.set_water_look(LAKE, Some(look));
+        let got = rig.settle(&view).hdr[i][1];
+        let fit = env_brdf([WATER_F0; 3], roughness, -pixel_dir(&view, i).y)[1];
+        let share = got / (fit * 1_000.0);
+        println!("at {roughness}: {share:.3} of the scene, {want} wanted");
+        assert!((share - want).abs() <= 0.02, "{roughness}: {share}");
+    }
+}
+
+/// One jitter in every frame, so that nothing but the pattern changes.
+struct Jitter;
+
+impl RenderFeature for Jitter {
+    fn name(&self) -> &'static str {
+        "test.jitter"
+    }
+
+    fn jitter(&mut self, _view: &View, _frame: u64) -> Option<[f32; 2]> {
+        Some([0.01, 0.0])
+    }
+
+    fn build(&mut self, _: &View, _: &mut RenderGraph, _: &BuildContext<'_>) {}
+}
+
+/// The places rough water takes the image from make a grain. Without temporal anti-aliasing it
+/// stands still. With it, which the view's jitter tells, it is another each frame and evens out.
+#[test]
+fn the_grain_changes_only_for_temporal_anti_aliasing() {
+    let frames = |features: Vec<Box<dyn RenderFeature>>| {
+        let mut rig = Rig::with(features)?;
+        rig.even_sky([1_000.0; 3]);
+        let dark = rig.glowing([0.0; 3]);
+        rig.add_box(at(0.0, 1.0, -31.0), Vec3::new(200.0, 5.0, 2.0), dark);
+        let look = WaterLook {
+            roughness: 0.2,
+            ..mirror()
+        };
+        rig.env.set_water_look(LAKE, Some(look));
+        rig.env.draw_water(&wide_lake(0.0), TICK, 0.0);
+        let view = camera(at(0.0, 3.0, 0.0), at(0.0, 0.0, -12.0));
+        rig.settle(&view);
+        let green = |c: &[f32; 4]| c[1];
+        let frames = (0..16).map(|_| {
+            rig.frame(std::slice::from_ref(&view));
+            rig.read(view.id).hdr.iter().map(green).collect()
+        });
+        Some(frames.collect::<Vec<Vec<f32>>>())
+    };
+    let (Some(still), Some(moving)) = (frames(Vec::new()), frames(vec![Box::new(Jitter)])) else {
+        return;
+    };
+    // The rows where the box and the sky over it are in the water, but for the darkest. Lighting
+    // still settles by a last bit or two.
+    let rows = 36..64;
+    let pixels = rows.start * SIZE as usize..rows.end * SIZE as usize;
+    let change = |frames: &[Vec<f32>]| {
+        let mut most = 0.0f32;
+        for i in pixels.clone() {
+            for pair in frames.windows(2).filter(|_| still[0][i] > 5.0) {
+                most = most.max((pair[1][i] / pair[0][i] - 1.0).abs());
+            }
+        }
+        most
+    };
+    let changes = [change(&still), change(&moving)];
+    // How far off its row's mean a pixel is: the scene is all but the same along a row's middle.
+    let grain = |frame: &[f32]| {
+        let rows = frame[pixels.clone()].chunks(SIZE as usize);
+        mean(rows.map(|row| {
+            let middle = &row[56..72];
+            let level = mean(middle.iter().copied());
+            mean(middle.iter().map(|v| (v - level).abs())) / level
+        }))
+    };
+    let one = grain(&moving[0]);
+    let all: Vec<f32> = (0..moving[0].len())
+        .map(|i| mean(moving.iter().map(|frame| frame[i])))
+        .collect();
+    let all = grain(&all);
+    println!("from a frame to the next a pixel changes by {changes:?}, without and with it");
+    println!("the grain is {one:.4} in a frame and {all:.4} in the mean of 16");
+    assert!(changes[0] <= 0.003 && changes[1] > 0.02, "{changes:?}");
+    assert!(one > 0.01 && all <= 0.4 * one, "{all} for {one}");
+}
+
+/// The sun's cascades darken the light in the water at `medium` and `high`; `low` leaves them out.
+#[test]
+fn a_phones_lake_has_no_shadow_in_it() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let black = rig.glowing([0.0; 3]);
+    rig.add_box(at(0.0, -6.0, 0.0), Vec3::new(200.0, 2.0, 200.0), black);
+    // A roof over a part of the water that is seen past its side.
+    rig.add_box(at(-3.0, 3.0, 0.0), Vec3::new(5.0, 0.2, 5.0), black);
+    let sun = LightDesc::directional(Vec3::new(0.7, -0.7, 0.0).normalize_or_zero(), 50_000.0);
+    rig.lighting.set_light(1, sun.with_shadows(true));
+    let milk = WaterLook {
+        absorption_per_m: [0.5; 3],
+        scattering_per_m: [1.0; 3],
+        ..still(WaterLook::lake())
+    };
+    rig.env.set_water_look(LAKE, Some(milk));
+    rig.env.draw_water(&wide_lake(0.0), TICK, 0.0);
+    let view = down_from(1.0, 14.0, 0.0);
+    let light = |frame: &Frame, x: f64| {
+        let p = pixel_of(&view, [x, 0.0, 0.0]).map(|v| v.round() as usize);
+        frame.hdr[p[1] * view.width as usize + p[0]][1]
+    };
+    let shares = ["low", "medium", "high"].map(|quality| {
+        rig.quality(quality);
+        let frame = rig.settle(&view);
+        // Under the sun's way through the roof, 3 m on, and out of it.
+        light(&frame, 1.0) / light(&frame, 5.5)
+    });
+    println!("in the shadow, of the light out of it: {shares:?} at low, medium and high");
+    assert!((shares[0] - 1.0).abs() <= 0.02, "{shares:?}");
+    assert!(shares[1] < 0.3 && shares[2] < 0.3, "{shares:?}");
+}
+
+#[test]
+fn the_sea_mirrors_no_scene() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    rig.even_sky([500.0, 700.0, 900.0]);
+    let glow = rig.glowing([5_000.0; 3]);
+    rig.add_box(at(0.0, 3.0, -21.0), Vec3::new(4.0, 6.0, 2.0), glow);
+    let wind = OceanWind {
+        direction: Vec2::new(0.8, 0.6),
+        speed_mps: 4.0,
+    };
+    let mut sea = world([(LAKE, WaterBody::new(WaterShape::Ocean))]);
+    sea.set_ocean(OceanSettings::wind_sea(0.0, 5, wind), 0, 0)
+        .unwrap();
+    rig.env.draw_water(&sea, TICK, 0.0);
+    let view = camera(at(0.0, 4.0, 0.0), at(0.5, 0.0, -14.0));
+    let [medium, high] = ["medium", "high"].map(|quality| {
+        rig.quality(quality);
+        rig.settle(&view).bytes
+    });
+    assert!(medium == high);
+}
+
+/// On a phone the way to a flat bed is exact however low the look, and the copy of the scene is
+/// held to the water's part of the picture, which no pixel of the water shows.
+#[test]
+fn a_phones_lake_is_still_a_lake() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    rig.quality("low");
+    let glow = rig.glowing([1_000.0; 3]);
+    rig.add_box(at(0.0, -2.0, 0.0), Vec3::new(300.0, 2.0, 300.0), glow);
+    let ruler = ruler();
+    let look = WaterLook {
+        absorption_per_m: ruler.absorption_per_m,
+        scattering_per_m: ruler.scattering_per_m,
+        ..still(WaterLook::lake())
+    };
+    rig.env.set_water_look(LAKE, Some(look));
+    rig.env.draw_water(&wide_lake(0.0), TICK, 0.0);
+    let view = camera(at(0.0, 3.0, 0.0), at(0.0, 0.0, -4.0));
+    let frame = rig.settle(&view);
+    let (mut checked, mut worst) = (0, 0.0f64);
+    for i in 0..frame.hdr.len() {
+        let d = pixel_dir(&view, i);
+        if d.y > -0.1 {
+            continue;
+        }
+        let want = -1.0 / bent_down(d)[1];
+        checked += 1;
+        worst = worst.max((ruled(frame.hdr[i]) / want - 1.0).abs());
+    }
+    println!(
+        "{checked} pixels, the way through off by at most {:.2}%",
+        100.0 * worst
+    );
+    assert!(checked > 5_000 && worst <= 0.02, "{checked}, {worst}");
+
+    // One lake in the middle, then with ponds that take the rectangle to the picture's corners.
+    let view = down_from(0.0, 60.0, 0.0);
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    // 5 m over the ground there, so that they show.
+    let ponds = corners.iter().enumerate().map(|(i, [x, z])| {
+        let pond = WaterBody::pool(square(x * 26.0, z * 26.0, 3.0), 8.0, 1.0);
+        (WaterBodyId(10 + i as u32), pond)
+    });
+    let lake = || (LAKE, WaterBody::lake(square(0.0, 0.0, 14.0), 0.0, 3.0));
+    let one = world([lake()]);
+    let many = world(std::iter::once(lake()).chain(ponds));
+    // Each from its first frame, so that both have the same noise.
+    let [alone, among] = [one, many].map(|water| {
+        let mut rig = Rig::new().expect("a device");
+        rig.quality("low");
+        valley(&mut rig);
+        let sky = SkyBrightness::Hemispheres {
+            upper: [2_600.0, 4_300.0, 7_600.0],
+            lower: [1_300.0; 3],
+        };
+        rig.env.set_sky(AnalyticSky {
+            brightness: sky,
+            ambient: Some(sky),
+            ..AnalyticSky::default()
+        });
+        rig.env.draw_water(&water, TICK, 0.0);
+        rig.settle(&view)
+    });
+    let (mut wet, mut ponds) = (0, 0);
+    for i in 0..alone.hdr.len() {
+        let height = |frame: &Frame| seen_at(&view, frame, i).map(|p| 60.0 + p[1]);
+        ponds += u32::from(height(&among).is_some_and(|h| (h - 8.0).abs() < 1e-3));
+        let on = on_level(&view, i, 0.0).is_some_and(|p| p.iter().all(|v| v.abs() < 13.9));
+        if on && height(&alone).is_some_and(|h| h.abs() < 1e-3) {
+            wet += 1;
+            assert_eq!(alone.hdr[i], among.hdr[i], "pixel {i}");
+        }
+    }
+    println!("{wet} pixels of the lake are the same bits, {ponds} are ponds");
+    assert!(wet > 1_000 && ponds > 50);
+}
+
 // ----- in a valley -----
 
 /// The height of a hollow about 90 m by 60 m whose shore is pushed in and out, in rising ground.
@@ -1045,6 +1611,8 @@ fn no_line_shows_where_the_bent_look_leaves_the_view() {
     let Some(mut rig) = Rig::new() else {
         return;
     };
+    // Without the glowing shore mirrored in it: the light is to tell the way through the water.
+    rig.quality("medium");
     let glow = rig.glowing([1_000.0; 3]);
     add_hollow(&mut rig, glow, glow);
     let ruler = ruler();
@@ -1120,6 +1688,8 @@ fn a_side_out_of_the_picture_is_still_found() {
     let Some(mut rig) = Rig::new() else {
         return;
     };
+    // Without the glowing bed mirrored in it: the light is to tell the way through the water.
+    rig.quality("medium");
     let pond = Basin::pond(200.0, 3.0, 6.0);
     let glow = rig.glowing([1_000.0; 3]);
     pond.build(&mut rig, glow);
@@ -1235,6 +1805,7 @@ fn lake_day_golden() {
     let Some(mut rig) = Rig::new() else {
         return;
     };
+    rig.quality("medium");
     // The plain sky every game has: no atmosphere, no captured cubemap.
     let to_sun = Vec3::new(0.62, 0.55, -0.56).normalize_or_zero();
     let day = SkyBrightness::Hemispheres {
@@ -1263,6 +1834,7 @@ fn lake_lamps_golden() {
     let Some(mut rig) = Rig::new() else {
         return;
     };
+    rig.quality("medium");
     let night = SkyBrightness::Hemispheres {
         upper: [0.010, 0.016, 0.034],
         lower: [0.004, 0.005, 0.007],
@@ -1301,4 +1873,96 @@ fn lake_lamps_golden() {
     let frame = rig.settle(&view);
     let image = tonemap(&view, &frame.hdr, 0.18 / 0.05);
     against_golden(rig.r.device(), "lake_lamps", &image);
+}
+
+/// A house with lit windows, trees and a post on the hollow's far bank, at dusk.
+fn far_shore(rig: &mut Rig) {
+    let dusk = SkyBrightness::Hemispheres {
+        upper: [22.0, 30.0, 52.0],
+        lower: [7.0, 7.5, 8.0],
+    };
+    rig.env.set_sky(AnalyticSky {
+        brightness: dusk,
+        ambient: Some(dusk),
+        sun_disc: false,
+        ..AnalyticSky::default()
+    });
+    valley(rig);
+    let mut matt = |base_color: [f32; 3]| {
+        let [r, g, b] = base_color;
+        rig.material(MaterialParams {
+            base_color: [r, g, b, 1.0],
+            roughness: 0.95,
+            ..MaterialParams::default()
+        })
+    };
+    let wall = matt([0.42, 0.34, 0.26]);
+    let roof = matt([0.20, 0.06, 0.04]);
+    let bark = matt([0.10, 0.07, 0.05]);
+    let leaf = matt([0.03, 0.07, 0.025]);
+    let window = rig.glowing([95.0, 58.0, 22.0]);
+    // The house, its front to the water.
+    let (x, z) = (5.0, -36.0);
+    let foot = hollow(x, z) - 0.3;
+    rig.add_box(at(x, foot + 1.9, z), Vec3::new(9.0, 3.8, 5.0), wall);
+    let tilt = |a: f32| Quat::from_axis_angle(Vec3::X, a);
+    for (side, a) in [(1.35, 0.6), (-1.35, -0.6)] {
+        let slab = at(x, foot + 4.5, z + side);
+        rig.add_turned_box(slab, Vec3::new(9.8, 0.2, 3.6), tilt(a), roof);
+    }
+    for i in [-3.0, -1.0, 3.0] {
+        let pane = at(x + i, foot + 2.1, z + 2.5);
+        rig.add_box(pane, Vec3::new(1.0, 1.2, 0.1), window);
+    }
+    rig.add_box(
+        at(x + 1.0, foot + 1.3, z + 2.5),
+        Vec3::new(1.0, 2.2, 0.1),
+        roof,
+    );
+    // Firs: a trunk, and boxes turned on it that get smaller.
+    for (x, z, tall) in [
+        (-5.0, -37.0, 8.5),
+        (-9.5, -35.5, 6.5),
+        (-13.0, -38.0, 9.5),
+        (15.0, -34.0, 7.5),
+        (19.5, -35.0, 9.0),
+        (-22.0, -31.0, 7.0),
+        (27.0, -30.0, 6.5),
+    ] {
+        let foot = hollow(x, z) - 0.2;
+        rig.add_box(
+            at(x, foot + 0.4 * tall, z),
+            Vec3::new(0.35, 0.8 * tall as f32, 0.35),
+            bark,
+        );
+        for i in 0..5 {
+            let up = 0.22 + 0.17 * f64::from(i);
+            let wide = 0.42 * tall as f32 * (1.0 - 0.18 * i as f32);
+            let turn = Quat::from_axis_angle(Vec3::Y, 0.7 * i as f32 + x as f32);
+            let layer = Vec3::new(wide, 0.16 * tall as f32, wide);
+            rig.add_turned_box(at(x, foot + up * tall, z), layer, turn, leaf);
+        }
+    }
+}
+
+#[test]
+fn lake_far_shore_golden() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    rig.quality("high");
+    far_shore(&mut rig);
+    let look = WaterLook {
+        ripples: Ripples {
+            slope: 0.02,
+            ..WaterLook::lake().ripples
+        },
+        ..WaterLook::lake()
+    };
+    rig.env.set_water_look(LAKE, Some(look));
+    rig.env.draw_water(&hollow_lake(), TICK, 0.0);
+    let view = shot_from(at(4.0, 2.6, 31.0), at(-2.5, 0.0, 0.0));
+    let frame = rig.settle(&view);
+    let image = tonemap(&view, &frame.hdr, 0.18 / 18.0);
+    against_golden(rig.r.device(), "lake_far_shore", &image);
 }
