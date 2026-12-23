@@ -250,6 +250,30 @@ Module rule 3 (and the module spec's "Human review required": crypto, handshake 
   - `keccak` 0.2.4: `src/lib.rs` (the run-time dispatch), `src/backends/x86.rs`, `src/backends/x86/times4.rs` and `src/backends/aarch64_sha3.rs`. `ml-kem` turns on its `parallel` feature, so the four-way AVX2, AVX-512 or ARM SHA-3 code is chosen at run time.
   - `sponge-cursor` 0.1.0: `src/lib.rs` and `src/u64_le_utils.rs`.
 
+## 5a. Delegated review ruling (2026-12-23)
+
+**By:** Decision Maker (an AI model, Claude Opus 5.6), on the owner's instruction of 2026-12-23 that approvals and decisions go to another agent where possible. **No person has read this code. This sign-off is the Decision Maker's, not Ollie's, and it is not an audit.** It replaces one sentence of point 5: "The person's review is still required before `done`. Nothing in this ruling replaces it or counts as it."
+
+**Reviewed:** commit `a37a2e542` (PR 1136).
+
+- **a. Sound?** Yes, as far as it was read and tested: nothing critical, high or medium. Low findings:
+  - The server half of `a_seeded_sweep_of_hostile_shares_never_panics` almost never gets past the ML-KEM key check, because random keys fail it.
+  - Point 5's reading list also misses `cmov`, `hybrid-array` and `cpufeatures`, which contain `unsafe`.
+  - Nothing in xtask enforces review of a change to the locked crypto versions.
+- **b. May it stand in for the person's review?** Yes, as a delegated agent review, on these conditions:
+  1. It covers exactly the reviewed `kx.rs` and these locked versions: `ml-kem` 0.3.8, `module-lattice` 0.2.7, `keccak` 0.2.4, `sponge-cursor` 0.1.0, `sha3` 0.12.0, `shake` 0.1.0, `kem` 0.3.0, `ctutils` 0.4.7, `cmov` 0.5.4, `hybrid-array` 0.4.15, `cpufeatures` 0.3.2.
+  2. It is never recorded as an audit, a cargo-vet entry or a person's sign-off.
+  3. It openly replaces the sentence quoted above.
+  4. The owner's instruction is confirmed in the project chat (confirmed 2026-12-23). It is authority to delegate, not evidence that the code is safe.
+- **c. Status.** `done` once PR 1136 merges after the full gate with cargo-deny run, the `euc_tls` tests pass on aarch64 Linux under QEMU with and without SHA-3 instructions, and this is recorded. The Apple silicon Mac run is a follow-up.
+- **d. Later version changes.** Any change to a version listed in b.1 needs a fresh independent review of the upstream diff before merge. The ruling lets a delegated reviewer who did not make the change do it; `AGENTS.md` still asks for a person, and that stands until `AGENTS.md` changes. A person is needed in any case to record an audit, to use ML-KEM outside the hybrid, or to unban `aws-lc-rs`.
+
+**Accepted risk.** The hybrid keeps a connection as strong as X25519 if ML-KEM's maths or secrecy fails. It does not contain a memory-safety bug in the unaudited `unsafe` SIMD code. This is AI-written code reviewed by AI, so both could share a blind spot.
+
+**What the reviewer ran** (x86-64, AVX2 and AVX-512): the `euc_tls` tests; 40,000 cases of `ml-kem` against Go 1.27.5's `crypto/mlkem`, all identical; TLS against Go in both directions; valgrind with secrets marked undefined, which found no secret-dependent branch or index in encapsulation or decapsulation on the AVX2 path. Not checked: timing on hardware, independent interop over QUIC, the full text of RFC 10024.
+
+**QEMU runs** (`qemu-aarch64` 8.2.2, Rust 1.99, `cargo test --locked -p euc_tls --all-features --target aarch64-unknown-linux-gnu`, commit `a37a2e542`): all pass, with the network test ignored, on `-cpu max` (SHA-3 detected), on `-cpu cortex-a72` (SHA-3 not detected), and on `-cpu max` built with `-C target-feature=+sha3`.
+
 ## 6. Follow-ups
 
 - **File TRAN-49: "rustls 0.24 and `rustls-ring`".** P5, S, depends on TRAN-48, outline. It starts when rustls 0.24.0 is released stable.
