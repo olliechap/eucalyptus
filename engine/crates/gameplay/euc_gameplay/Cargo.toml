@@ -38,6 +38,8 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 blake3 = { workspace = true }
+# Save payloads are zstd frames (GAME-16); zstd only through euc_compress.
+euc_compress = { workspace = true }
 euc_world = { workspace = true, optional = true }
 
 [lints.rust]
@@ -69,6 +71,11 @@ harness = false
 # GAME-56: `gameplay.anim_lod_pin` allocates nothing on steady offline ticks.
 [[test]]
 name = "anim_lod_pin_alloc"
+harness = false
+
+# GAME-18: `gameplay.abilities` allocates nothing while abilities only wait.
+[[test]]
+name = "abilities_alloc"
 harness = false
 
 [[test]]

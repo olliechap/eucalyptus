@@ -10,7 +10,7 @@ use euc_gameplay::{
 };
 use euc_memory::CountingAllocator;
 use euc_physics::WorldTransform;
-use euc_verify_harness::fuzz::{round_trip, AllocProbe, Fuzzer, Target};
+use euc_verify_harness::fuzz::{round_trip, AllocBound, AllocProbe, Fuzzer, Target};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
@@ -20,8 +20,9 @@ const PROBE: AllocProbe = AllocProbe {
     largest: || GLOBAL.largest_allocation(),
 };
 
-/// The `.msav` frame: magic, format `u16`, schema `u32`, payload length `u64`, the payload, then
-/// a blake3 of everything before it.
+/// The `.msav` frame: magic, format `u16`, schema `u32`, stored length `u64`, the stored bytes,
+/// then a blake3 of everything before it. Format 2's stored bytes are the decoded length, the
+/// frame table and the zstd frames; format 1's are the JSON (GAME-16).
 const HEADER_LEN: usize = 18;
 const HASH_LEN: usize = 32;
 
@@ -99,6 +100,19 @@ fn old_file(schema: u32, payload: serde_json::Value) -> Vec<u8> {
         .unwrap()
 }
 
+/// A format-1 file (the JSON stored as it is), built by hand: no shipping code writes one.
+fn format1(schema: u32, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"MSAV");
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&schema.to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    out.extend_from_slice(payload);
+    let hash = blake3::hash(&out);
+    out.extend_from_slice(hash.as_bytes());
+    out
+}
+
 /// Files of this schema and of the older schemas the engine migrates (1: `save_id`s, 2: no
 /// tombstones), so mutations reach the migrations.
 fn saves() -> Vec<Vec<u8>> {
@@ -108,22 +122,31 @@ fn saves() -> Vec<Vec<u8>> {
         "save_id": 4, "transform": transform, "movement": null, "respawn": null,
     });
     let header = serde_json::to_value(header()).unwrap();
-    vec![
+    let schema1 = serde_json::json!({
+        "header": header, "global": { "pawns": [pawn] }, "subsystems": [], "cells": [],
+    });
+    let mut files = vec![
         codec.encode(&empty_game()).unwrap(),
         codec.encode(&rich_game()).unwrap(),
-        old_file(
-            1,
-            serde_json::json!({
-                "header": header, "global": { "pawns": [pawn] }, "subsystems": [], "cells": [],
-            }),
-        ),
+        old_file(1, schema1.clone()),
         old_file(
             2,
             serde_json::json!({
                 "header": header, "global": { "pawns": [] }, "subsystems": [], "cells": [],
             }),
         ),
-    ]
+    ];
+    // Format 1, so mutations of the JSON itself reach the parser and the migrations; and a
+    // format-2 file of more than one frame, so mutations reach the frame table (GAME-16).
+    files.push(format1(1, &serde_json::to_vec(&schema1).unwrap()));
+    files.push(format1(
+        codec.schema(),
+        &serde_json::to_vec(&rich_game()).unwrap(),
+    ));
+    let mut big = rich_game();
+    big.subsystems[0].data = (0..40_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    files.push(codec.encode(&big).unwrap());
+    files
 }
 
 /// Re-frames a mutated file: the payload length and the trailing hash.
@@ -154,7 +177,15 @@ fn fuzz_decoders() {
                     |game| codec.encode(game).unwrap(),
                 );
             })
-            .fixup(|b| reseal(b)),
+            .fixup(|b| reseal(b))
+            // A format-2 save allocates its stated decoded size once every frame has stated
+            // its chunk's size. Each 64 KiB chunk costs a 4-byte table entry and at least a
+            // ~9-byte zstd frame, so a valid file decodes to under 5,100 times its length
+            // (GAME-16); the payload's JSON then parses within that.
+            .alloc_bound(AllocBound {
+                floor: 1 << 20,
+                per_byte: 8192,
+            }),
         )
         .run_or_panic();
 }

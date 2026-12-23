@@ -1410,6 +1410,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_destruction"
+version = "0.1.0"
+dependencies = [
+ "euc_math",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "euc_diagnostics"
 version = "0.1.0"
 dependencies = [
@@ -1578,6 +1586,7 @@ dependencies = [
  "euc_asset_db",
  "euc_audio_types",
  "euc_behavior",
+ "euc_compress",
  "euc_ecs",
  "euc_gameplay_camera",
  "euc_gameplay_stamina",
@@ -2244,6 +2253,7 @@ dependencies = [
  "euc_kernel",
  "euc_math",
  "euc_procgen",
+ "euc_verify_harness",
 ]
 
 [[package]]
