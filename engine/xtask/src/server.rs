@@ -865,6 +865,9 @@ fn cfg_eval(tokens: &[String], at: &mut usize, cfgs: &Cfgs) -> Option<bool> {
             *at += 2;
             Some(cfgs.contains(&(name, Some(value))))
         }
+        // The literals, which rustc's list of set cfgs does not hold.
+        _ if name == "true" => Some(true),
+        _ if name == "false" => Some(false),
         _ => Some(cfgs.contains(&(name, None))),
     }
 }
@@ -2537,6 +2540,11 @@ mod tests {
         // What does not parse is followed.
         assert!(holds("cfg(all(unix)"));
         assert!(holds("cfg(not(unix, windows))"));
+        // `true` and `false` are literals, not cfgs a target sets.
+        assert!(holds("cfg(true)"));
+        assert!(!holds("cfg(false)"));
+        assert!(!holds("cfg(not(true))"));
+        assert!(holds("cfg(not(false))"));
     }
 
     #[test]
