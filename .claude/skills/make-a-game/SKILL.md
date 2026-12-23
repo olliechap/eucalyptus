@@ -66,6 +66,9 @@ checks `ready(area)` before every fixed tick, for the area the tick's `StreamedR
 area to `update` as a view. While `ready` is false it holds the tick and does not run it. Load
 timing may change only what is drawn; never let the simulation read a chunk that is not in.
 
+If the game changes the map while it runs, write each cell with `set_tile` or `set_value`, and
+the same cell in the collision world with `set_cell`; put `save_edits` in the save.
+
 ## 6. File engine feedback in rounds
 
 When the person asks for engine feedback, or a round is due, write

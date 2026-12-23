@@ -27,7 +27,9 @@
 //! large layers cut into square chunks a [`StreamedTileMap`] reads by byte range through
 //! `euc_io` around the game's views (TILE-05). It draws what is resident as the whole map would,
 //! and feeds a collision world's streamed regions from the same chunks; a game holds its fixed
-//! tick until [`StreamedTileMap::ready`] says the chunks the tick can read are in.
+//! tick until [`StreamedTileMap::ready`] says the chunks the tick can read are in. A game edits
+//! its cells at run time ([`StreamedTileMap::set_tile`]); the edits outlive their chunks and go
+//! in a save as [`TileEdits`] (TILE-17).
 
 #![forbid(unsafe_code)]
 
@@ -55,6 +57,9 @@ mod scope_tests;
 mod stream;
 #[cfg(test)]
 mod stream_tests;
+mod tile_edits;
+#[cfg(test)]
+mod tile_edits_tests;
 mod tile_stream;
 #[cfg(test)]
 mod tile_stream_tests;
@@ -84,9 +89,10 @@ pub use objects::{
 pub use polygon::{convex_pieces, MAX_POLYGON_POINTS};
 pub use query::{overlap_arc, overlap_circle, Body, BodyHit, Sector};
 pub use stream::{RegionLoad, StreamChanges, StreamedGrid, StreamedRegions, MAX_STREAM_SPAN};
+pub use tile_edits::{LayerEdits, TileEdits};
 pub use tile_stream::{
     CellRead, StreamMargins, StreamedTileMap, TileStreamChanges, TileStreamStats, STREAM_BUDGET_MB,
-    STREAM_MAX_REQUESTS,
+    STREAM_EDITS_MB, STREAM_MAX_REQUESTS,
 };
 
 use std::collections::BTreeMap;
@@ -139,6 +145,8 @@ pub enum TilemapError {
     Map(String),
     #[error("tile chunks: {0}")]
     Chunks(String),
+    #[error("tile edit: {0}")]
+    Edit(String),
 }
 
 /// A rectangle in pixels.

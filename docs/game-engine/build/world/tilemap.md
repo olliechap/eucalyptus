@@ -32,7 +32,7 @@
 - `src/chunked.rs`, `src/chunk_io.rs`, `src/tile_stream.rs` (TILE-05, review): chunked maps
   (`.tilechunks`), read by range through `euc_io` and streamed around views by
   `StreamedTileMap`; `MapCooker::cook_chunked` in `euc_tilemap_cook`. The crate depends on
-  `euc_io` too.
+  `euc_io` too. `src/tile_edits.rs` (TILE-17, review) keeps the game's edits to streamed cells.
 - **Missing:** autotile rules, Tiled templates, per-tile collision shapes, the editor paint tool.
 
 v2 has no phase: it starts when a 2D game needs it. Its WPs sit under P4 as a placeholder and can
@@ -1318,13 +1318,117 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | TILE-05 | todo |
+| P5 | M | TILE-05 | review |
 
 **Scope.** Filed by `reviews/tile05-ruling.md` point 12. `StreamedTileMap` is read-only. A game
 edits a streamed layer's cells; a dirty chunk is pinned, or saved as a delta, and survives
 eviction, and its edits read back when it streams in again.
 
 **Spec.** What to build item 6; TILE-05.
+
+**Goal.** A game changes cells of a streamed map while it runs. Drawing, reads and collision all
+give the changed cell, it lasts however its chunk comes and goes, and it goes in the game's save.
+
+**Read first.** `reviews/tile05-ruling.md` points 6, 7 and 12;
+`reviews/p5/parallel-batching-ruling.md`; `euc_tilemap/src/tile_stream.rs` (`each_streamed`,
+`stream_cell`, `region_cells`, `Charge`), `src/chunked.rs` (`decode_chunk`'s refusals),
+`src/collision.rs` (`insert_chunk`, `value`), `src/stream.rs` (`StreamedRegions`) and
+`src/explore.rs` (`ExploreSnapshot`, the model for a save).
+
+**Change.** New `euc_tilemap/src/tile_edits.rs` and `src/tile_edits_tests.rs`;
+`src/tile_stream.rs`, `src/chunked.rs` (`LayerRef` serialises), `src/collision.rs` (`set_cell`),
+`src/lib.rs`, `src/tile_stream_tests.rs` (helpers shared, the walk takes edits); the module spec
+and its settings, `progress.md`, `docs/guide/big-maps.md`, `docs/what-to-use.md` and the
+`make-a-game` skill. The `MTCH` format, `euc_io` and the cook do not change.
+
+**API.**
+
+```rust
+impl StreamedTileMap {
+    pub fn set_tile(&mut self, layer: u16, col: i32, row: i32, tile: TileId, flip: u8)
+        -> Result<(), TilemapError>;
+    pub fn set_value(&mut self, layer: u16, col: i32, row: i32, value: u8)
+        -> Result<(), TilemapError>;
+    pub fn save_edits(&self) -> TileEdits;
+    pub fn restore_edits(&mut self, edits: &TileEdits) -> Result<(), TilemapError>;
+}
+/// Serde. Layers in `LayerRef` order; cells row by row, as column, row, tile or value, flip.
+pub struct TileEdits { pub layers: Vec<LayerEdits> }
+pub struct LayerEdits { pub layer: LayerRef, pub width: u32, pub height: u32,
+                        pub cells: Vec<(u32, u32, u16, u8)> }
+pub const STREAM_EDITS_MB: &str = "tile.stream_edits_mb";
+// TileStreamStats gains edited_cells, edit_bytes and edit_limit_bytes; TilemapError gains Edit.
+impl CollisionWorld {
+    pub fn set_cell(&mut self, cell: (i32, i32), value: u8) -> bool; // false: chunk not loaded
+}
+```
+
+**Steps.**
+1. Keep edits as a delta: a sparse map of edited cells per chunk, apart from the resident chunks
+   and never written into them. Eviction, `ready` and `tile.stream_budget_mb` do not change.
+2. Read the delta over the cooked cell in the draw and in the one cell read that `tile`, `value`,
+   `value_cells` and `tile_cells` share. A chunk with no edits keeps its present loop.
+3. Take an edit whether or not its chunk is resident. A cell whose chunk is not resident still
+   draws nothing and reads `NotResident`, edited or not.
+4. Refuse, changing nothing: a layer that does not stream, a cell off the layer, a tile past its
+   set, a flip above 7, and a cell not edited before that would pass the limit. No refusal may
+   depend on what is resident.
+5. Count 16 bytes an edited cell and 128 a chunk with one. `tile.stream_edits_mb` bounds the sum;
+   `charge_to` adds it to the resident bytes, brought up to date by `update`.
+6. Save by layer cell, not by chunk, in one canonical order. Restore into a new store, checked as
+   an edit is, and swap it in only when all of it passes.
+7. `CollisionWorld::set_cell` for a region laid out before the edit, whose chunk the map may since
+   have dropped.
+
+**Tests.** In `src/tile_edits_tests.rs`:
+- `edits_draw_read_and_collide_as_the_edited_whole_map`: seeded edits on every streamed layer,
+  before and after the chunks are in, over empty chunks and layers cooked without flips, against
+  the same edits made to the whole map.
+- `edits_survive_eviction_and_read_back`: twice out and back, with an edit made while out.
+- `saved_edits_restore_and_replace`: through RON into a map of another chunk size with edits of
+  its own; the same cells edited in another order save the same; an empty save gives the cooked
+  map.
+- `bad_edits_and_saves_are_refused_and_change_nothing`.
+- `edits_stop_at_their_memory_limit_whatever_is_resident`: a map with everything resident and one
+  with nothing refuse the same edits.
+- `edits_are_charged_to_the_residency`, `a_loaded_collision_chunk_takes_a_cell`.
+- `an_edited_walk_is_the_same_whatever_the_load_timing`: TILE-05's walk with walls put up and
+  taken down round it, at 0 delay and two seeded delay scripts, bit for bit equal to the walk over
+  the edited whole map.
+
+**Settings.** `tile.stream_edits_mb` (Int 1 to 1024, default 16, MB, Game, phase 5, live).
+
+**Done when.** `cargo test -p euc_tilemap --features tools`; `cargo test -p euc_tilemap_cook -p
+euc_gameplay_topdown -p euc_iso`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask --
+ci`.
+
+**Review.** No edit's result depends on residency; no edit is ever dropped but by a restore; the
+draw of a map with no edits is the loop it was; a refused save leaves the map as it was.
+
+**Built (review).** As above.
+
+Provisional on: TILE-05 (`review`). The charge also builds on TILE-19 (`review`).
+
+Choices made here, and why:
+- **A delta, not a pinned chunk.** The scope allows either. A pinned chunk costs a whole chunk (2
+  to 192 KiB) for one cell, cannot take an edit before it is read, and would still need a delta to
+  save. The delta does all three alone.
+- **An edit past the limit is refused, not dropped later.** Losing a player's change silently is
+  worse than an error the game can answer. Lowering the limit drops nothing.
+- **An edited cell in a chunk that is not resident reads `NotResident`.** So `ready` and
+  `value_cells` keep one meaning, and the hold rule covers edits with nothing added.
+- **The game writes a laid-out region's cell itself** (`set_cell`). The map does not know the
+  collision world or, for a tile layer, what the game's flags mean there.
+- **A save is refused when a layer's size changed.** Its cells would land in the wrong places. A
+  re-cook that reorders layers of one size, or renumbers a set's tiles, is not detected.
+
+Still open:
+- Only streamed layers take edits; whether a layer streams depends on `min_layer_cells`. Taking
+  edits on the meta's layers too would need its own WP.
+- There is no call to set one cell back to the cooked map's; `restore_edits` replaces them all.
+- `bench_streamed_draw_1080p` times a map with no edits; a view full of edited chunks has no bench.
+- The full `cargo run -p xtask -- ci` was not run by the implementer: the batch's merge thread
+  runs it (`reviews/p5/parallel-batching-ruling.md`, Q1).
 
 ### TILE-18 Maps beyond the import limits
 
