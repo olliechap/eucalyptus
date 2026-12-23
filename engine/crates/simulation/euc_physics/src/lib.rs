@@ -24,6 +24,7 @@ mod agent_surface;
 mod ball_cast;
 mod capsule_pair;
 mod character;
+mod cloth;
 mod convert;
 mod cooked;
 mod debug;
@@ -55,6 +56,11 @@ pub use agent_surface::PhysicsSurface;
 pub use character::{
     move_and_slide, take_mover_counters, CharacterShape, GroundInfo, KinematicCharacter, MoveHits,
     MoveResult, MoveSettings, MoverCounters,
+};
+pub use cloth::{
+    ClothAttachment, ClothCollider, ClothDesc, ClothMesh, ClothPlane, ClothQuality, ClothShape,
+    ClothSim, CLOTH_CARRY_DISTANCE_M, CLOTH_QUALITY_SETTING, MAX_CLOTH_COLLIDERS, MAX_CLOTH_DT,
+    MAX_CLOTH_PLANES, MAX_CLOTH_SPEED, MAX_CLOTH_SUBSTEPS, MAX_CLOTH_VERTICES,
 };
 pub use cooked::CookedShapeRef;
 pub use debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};

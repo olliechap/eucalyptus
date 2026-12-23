@@ -85,3 +85,8 @@ harness = false
 [[test]]
 name = "region_alloc"
 harness = false
+
+# PHYS-12a: a warm cloth step allocates nothing, counted alone.
+[[test]]
+name = "cloth_alloc"
+harness = false
