@@ -316,7 +316,8 @@ struct Patch<'a> {
     /// The most the tyre holds, and its stiffness along and across, at this load.
     limit_n: f32,
     stiffness: [f32; 2],
-    relaxation_m: f32,
+    /// How far it rolls until it is bent, along and across.
+    relaxation_m: [f32; 2],
 }
 
 /// A tyre's answer to its wheel's spin, near one spin.
@@ -335,7 +336,7 @@ struct Bend {
     held: [f32; 2],
     /// How far past sliding it is dragged, 1 for not at all.
     dragged: f32,
-    /// How much of a further slide becomes slip.
+    /// How much of a further slide along becomes slip.
     gain: f32,
     /// How much of the patch slides, 0 to 1, and the speed it does it at.
     skid: f32,
@@ -378,25 +379,22 @@ impl<'a> Patch<'a> {
             dt,
             limit_n: friction_limit(params, load_n, grip),
             stiffness,
-            relaxation_m: params
-                .relaxation_length_m
-                .max(LEAST_RELAXATION_M)
-                .max(stiffness[0] / stiffest[0])
-                .max(stiffness[1] / stiffest[1]),
+            relaxation_m: [0, 1].map(|k| {
+                params
+                    .relaxation_length_m
+                    .max(LEAST_RELAXATION_M)
+                    .max(stiffness[k] / stiffest[k])
+            }),
         }
     }
 
     /// The bend after `h` seconds from `bend` with the wheel turning at `spin`.
     fn bent(&self, bend: [f32; 2], spin: f32, h: f32) -> Bend {
         let speed = self.went_mps[0].abs();
-        let settle = 1.0 / (1.0 + speed * h / self.relaxation_m);
-        let gain = if self.dragging {
-            h * settle / self.relaxation_m
-        } else {
-            0.0
-        };
+        let settle = self.relaxation_m.map(|m| 1.0 / (m + speed * h));
+        let gain = settle.map(|by| if self.dragging { h * by } else { 0.0 });
         let sliding = [spin * self.radius_m - self.went_mps[0], self.went_mps[1]];
-        let slip = [0, 1].map(|k| bend[k] * settle / self.relaxation_m + sliding[k] * gain);
+        let slip = [0, 1].map(|k| bend[k] * settle[k] + sliding[k] * gain[k]);
         // A patch bends no further than it takes to slide; past that it drags, and the tyre is
         // asked about the slip it rolls with. Bent further, it would spring back when the wheel
         // stops.
@@ -413,7 +411,7 @@ impl<'a> Patch<'a> {
             slip,
             held,
             dragged,
-            gain,
+            gain: gain[0],
             skid,
             slide_mps: skid * (sliding[0] * sliding[0] + sliding[1] * sliding[1]).sqrt(),
         }
@@ -453,7 +451,7 @@ impl<'a> Patch<'a> {
         let calm = (1.0 - (speed.max(rim.abs()) + self.across_mps.abs()) / STANDSTILL_MPS).max(0.0);
         let damp = [0, 1].map(|k| {
             let mass = self.corner_kg[k];
-            let rate = 2.0 * (self.stiffness[k] / self.relaxation_m * mass).sqrt() * calm;
+            let rate = 2.0 * (self.stiffness[k] / self.relaxation_m[k] * mass).sqrt() * calm;
             rate / (1.0 + rate * self.dt / mass)
         });
         let rolls_out = asked.map(|s| speed * s);
@@ -864,7 +862,7 @@ fn turn_wheels(
             for (mean, force) in corner.force.iter_mut().zip(force) {
                 *mean += force * share;
             }
-            corner.bend = bent.held.map(|s| s * patch.relaxation_m);
+            corner.bend = [0, 1].map(|k| bent.held[k] * patch.relaxation_m[k]);
             corner.slip = bent.held.map(|s| s * bent.dragged);
             corner.skid = bent.skid;
             corner.slide_mps = bent.slide_mps;

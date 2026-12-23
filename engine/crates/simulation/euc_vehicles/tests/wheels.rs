@@ -158,6 +158,12 @@ fn moved(from: WorldTransform, to: WorldTransform) -> f32 {
     to.position.relative_to(from.position).length()
 }
 
+/// Its centre of mass.
+fn centre(desc: &VehicleDesc) -> Vec3 {
+    let [x, y, z] = desc.chassis.com_offset;
+    Vec3::new(x, y, z)
+}
+
 #[test]
 fn a_parked_car_stands_on_its_springs() {
     let mut world = world();
@@ -506,9 +512,15 @@ fn steering_right_turns_right() {
     let turning = world.get::<Velocity>(car).unwrap().angular.y;
     // Right of −Z is +X, and a right turn is against +Y.
     assert!(v.x > 0.5 && turning < 0.0, "{v:?} {turning}");
-    // Slow cornering is geometry: speed over the turn's radius.
+    // Slow cornering is geometry: speed over the turn's radius, which grows by how much more the
+    // front tyres slip than the rear ones.
     let base = desc.axles[1].position[2] - desc.axles[0].position[2];
-    let by_hand = v.length() * (0.2 * desc.axles[0].max_steer_rad).tan() / base;
+    let [front, rear] = [0, 1].map(|i| {
+        let tyre = &desc.axles[i].wheel.tyre;
+        tyre.nominal_load_n / G / tyre.cornering_stiffness
+    });
+    let reach = base + (front - rear) * v.length() * v.length();
+    let by_hand = v.length() * (0.2 * desc.axles[0].max_steer_rad).tan() / reach;
     println!("yaw {turning} by hand -{by_hand}");
     assert!((-turning / by_hand - 1.0).abs() < 0.1);
 }
@@ -865,7 +877,7 @@ fn a_step_gives_numbers_and_takes_energy() {
                 assert!(impulse.length().is_finite());
                 assert!(impulse.y >= 0.0, "level ground only pushes up: {impulse:?}");
             }
-            let com = chassis.rotation.rotate(Vec3::new(0.0, -0.1, -0.1));
+            let com = chassis.rotation.rotate(centre(model.desc()));
             for (index, state) in wheels.states().iter().enumerate() {
                 assert!(state.spin_rad_s.is_finite());
                 if !state.grounded {
@@ -919,13 +931,15 @@ fn a_step_gives_numbers_and_takes_energy() {
                 );
             }
             last = chassis;
-            chassis.position = chassis.position.offset(chassis.linear * DT);
+            // The centre of mass goes by the speed it was given, and the car turns about it.
+            let middle = chassis.position.offset(com + chassis.linear * DT);
             let step = chassis.angular * DT;
             if step.length() > 0.0 {
                 chassis.rotation = (Quat::from_axis_angle(step.normalize_or_zero(), step.length())
                     * chassis.rotation)
                     .normalize_or_identity();
             }
+            chassis.position = middle.offset(chassis.rotation.rotate(centre(model.desc())) * -1.0);
         }
     }
     println!(
@@ -985,7 +999,7 @@ fn no_vehicle_gains_energy_on_level_ground() {
             let v = world.get::<Velocity>(car).unwrap();
             let w = p.rotation.inverse().rotate(v.angular);
             let [ix, iy, iz] = desc.chassis.inertia;
-            let com = p.position.0.y as f32 + p.rotation.rotate(Vec3::new(0.0, -0.1, -0.1)).y;
+            let com = p.position.0.y as f32 + p.rotation.rotate(centre(&bare_car())).y;
             0.5 * desc.chassis.mass_kg * v.linear.dot(v.linear)
                 + 0.5 * (ix * w.x * w.x + iy * w.y * w.y + iz * w.z * w.z)
                 + desc.chassis.mass_kg * G * com

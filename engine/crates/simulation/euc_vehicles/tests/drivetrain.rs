@@ -803,7 +803,10 @@ fn a_fast_chassis_passes_over_every_seam() {
     }
     for start in 0..12 {
         let back = 50.0 - 0.18 - 0.01 * start as f32;
-        caught += u32::from(lost_at_a_seam(car(), 6.0, 36.7, back, 90) > 0.5);
+        // The car the fault was found with: which start catches hangs on its weights.
+        let mut desc = car();
+        desc.chassis.com_offset[1] = -0.1;
+        caught += u32::from(lost_at_a_seam(desc, 6.0, 36.7, back, 90) > 0.5);
     }
     assert_eq!(caught, 0);
 }

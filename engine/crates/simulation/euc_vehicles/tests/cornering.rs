@@ -15,8 +15,9 @@ const DT: f32 = 1.0 / 60.0;
 
 /// Free, three brakes the tyres hold, and one that locks every wheel.
 const BRAKES: [f32; 5] = [0.0, 0.1, 0.25, 0.4, 1.0];
-/// How far the car goes, over a seam between slabs every [`SLAB_M`].
-const DISTANCE_M: f32 = 80.0;
+/// How far the car goes, over a seam between slabs every [`SLAB_M`]: at 40 m/s the four seconds that
+/// a brake just stronger than the tyre takes to lock it.
+const DISTANCE_M: f32 = 160.0;
 const SLAB_M: f32 = 5.0;
 
 /// Level ground, its top at 0, in slabs laid side by side.
