@@ -59,11 +59,6 @@ impl Pin {
         fence(Ordering::Acquire);
         last
     }
-
-    /// Whether both hold the same resource.
-    pub(crate) fn same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
 }
 
 /// What the copy and upload paths need of a live buffer.
@@ -1193,7 +1188,10 @@ impl Device {
             // destroyed before it.
             Retired::Heap(_) => retired.iter().any(|(at, _)| *at == WITH_PENDING),
         };
-        let serial = if pending { WITH_PENDING } else { *submitted };
+        // The batch that lost the device may still use it and never completes a serial, so it goes
+        // with the device.
+        let kept = pending || self.is_lost();
+        let serial = if kept { WITH_PENDING } else { *submitted };
         retired.push((serial, item));
     }
 

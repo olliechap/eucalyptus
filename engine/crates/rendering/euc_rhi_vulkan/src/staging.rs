@@ -891,6 +891,71 @@ mod tests {
         }
     }
 
+    /// A trimmed chunk a list names waits as a destroyed one does, its place in the ring taken by
+    /// the next; and one that waits at the device's end goes with it, which the layer checks.
+    #[test]
+    fn a_trimmed_chunk_waits_for_its_list_or_the_devices_end() {
+        let Some(device) = device() else { return };
+        let target = device
+            .create_buffer(&BufferDesc::new("unit", 4096, RW))
+            .unwrap();
+        for _ in 0..2 {
+            let slice = device.staging().write(&[7; 4096], 8).unwrap();
+            let mut encoder = device.encoder(QueueKind::Graphics);
+            encoder.copy_from_staging(&slice, target, 0);
+            let list = encoder.finish();
+            device.submit_with("unit", |_| {});
+            device.wait_idle().unwrap();
+            assert_eq!(device.staging().waiting(), 0, "pooled, so kept");
+            assert!(device.staging().trim() > 0);
+            assert_eq!(device.staging().waiting(), 1);
+            // The next chunk takes the id.
+            device.write_buffer(target, 0, &[9; 64]).unwrap();
+            device.submit_with("unit", |_| {});
+            device.wait_idle().unwrap();
+            assert_eq!(device.staging().waiting(), 1);
+            assert_eq!(device.read_mapped(target, 0, 4).unwrap(), [9; 4]);
+            // The list goes with nothing tried since: the chunk still waits.
+            drop(list);
+            assert_eq!(device.staging().waiting(), 1);
+        }
+        no_errors(&device);
+        let errors = device.shared.errors.clone();
+        drop(device);
+        assert!(errors.take().is_empty(), "nothing outlives the device");
+    }
+
+    /// The batch that lost the device may still run, so a frame end that waited for its submit
+    /// gives up nothing it reads.
+    #[test]
+    fn a_frame_end_after_a_loss_keeps_what_the_lost_batch_reads() {
+        let Some(device) = device() else { return };
+        let bytes = 5 << 20;
+        let desc = BufferDesc::new("unit", bytes, RW);
+        let target = device.create_buffer(&desc).unwrap();
+        let slice = device
+            .staging()
+            .alloc(bytes, 8, |mapped| mapped.fill(7))
+            .unwrap();
+        let closed = device.submit_with("unit", |_| {});
+        device.shared.wait_serial(closed, None).unwrap();
+        let mut encoder = device.encoder(QueueKind::Graphics);
+        encoder.copy_from_staging(&slice, target, 0);
+        let lose = &device.shared.timeline.lose_next_submit;
+        lose.store(true, std::sync::atomic::Ordering::Relaxed);
+        let lost = device
+            .queue(QueueKind::Graphics)
+            .submit(vec![encoder.finish()], &[], &[]);
+        assert!(lost.is_err() && device.is_lost());
+        let chunks = device.staging().chunk_mappings();
+        // What `end_frame` and `poll` do on a thread that checked for the loss before it.
+        device.end_ring_frames();
+        device.destroy_buffer(target);
+        device.collect_garbage();
+        assert_eq!(device.staging().chunk_mappings(), chunks);
+        assert_eq!(device.memory_report().pending_destroy, 1);
+    }
+
     #[test]
     fn copies_land_where_they_are_recorded() {
         let Some(device) = device() else { return };

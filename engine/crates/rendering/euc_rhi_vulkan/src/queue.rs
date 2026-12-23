@@ -156,7 +156,7 @@ pub(crate) struct Timeline {
     max_difference: u64,
     /// The next submit fails as a lost device's would, since no driver here loses one.
     #[cfg(test)]
-    lose_next_submit: AtomicBool,
+    pub(crate) lose_next_submit: AtomicBool,
     /// The next submit is refused before the driver sees it, as one out of host memory is.
     #[cfg(test)]
     pub(crate) refuse_next_submit: AtomicBool,
@@ -888,8 +888,9 @@ impl Queue {
         if let Some(lost) = shared.timeline.lost_error() {
             return Err(lost);
         }
-        // Under the submit lock, which `end_frame` advances the frame under: a slice still valid here
-        // stays so until this submit has tagged its chunk.
+        // Under the submit lock, which `end_frame` advances the frame under: a slice valid here stays
+        // so until this submit has its serial, and the frame's end tags the chunk with that or a
+        // newer one.
         let frame = shared.staging.frame();
         for list in &lists {
             if let Some(copied) = list.staging_frame
@@ -1180,7 +1181,9 @@ impl Queue {
                 return Err(lost);
             }
             // Nothing ran: the closed chunks take the newest serial before this one, the pending
-            // uploads are dropped (and said so), and every image rests in the state it did.
+            // uploads are dropped (and said so), and every image rests in the state it did. Their
+            // own list goes first, as it names the chunks and holds no pin.
+            drop(uploads.take());
             if closing.is_some() {
                 shared.staging.after_submit(*submitted);
             }

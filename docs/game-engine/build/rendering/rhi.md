@@ -1122,7 +1122,12 @@ Still open:
   the same bytes or texels have a barrier between them, and the layer's synchronisation checks are on
   in every test that asks for the layer (R4, done by RHI-11a,
   `uploads_over_each_other_land_in_order`); a chunk lives as long as an encoder or an unsubmitted list
-  that names it (R5, `a_chunk_outlives_the_list_that_names_it`).
+  that names it (R5, `a_chunk_outlives_the_list_that_names_it`). Read and signed off (architect,
+  delegated: Decision Maker, Opus 5.6; `reviews/rhi-r5-ruling.md`), on condition that the full
+  `xtask ci` passes at the merged head with the layer clean. Its notes L1 to L4 and L6 are done: on a
+  lost device nothing the lost batch may read is given up
+  (`a_frame_end_after_a_loss_keeps_what_the_lost_batch_reads`). L5 is recorded: a chunk kept only by a
+  list is in no statistic of the ring and not in `memory_report`.
 - Fixed after that read: RHI-10b's H1; texture regions whose origin plus size overflows are
   refused in `euc_rhi::staging_core`, for both backends (M3); a list for a queue of another
   family than graphics logs `Unsupported` and skips texture copies until RHI-11 (M4). Threaded
@@ -1363,7 +1368,7 @@ needs one. The staging ring's first layout moves (`Pending::Init`) are gone: a n
 the first submit that uses it, as any other. `InstanceDesc::api_validation` turns on the layer's
 synchronisation checks too, so every test that asks for the layer has them. On lavapipe with layer
 1.3.275 and those checks on, clean: the Vulkan CTS target runs 204 tests (182 before), the unit tests
-99, `tests/vulkan.rs` 21; `euc_rhi`'s CTS 474 and its unit tests 98. Nineteen deliberate breakages of
+101, `tests/vulkan.rs` 21; `euc_rhi`'s CTS 474 and its unit tests 98. Nineteen deliberate breakages of
 the new code each fail a test.
 Provisional on: RHI-10d, RHI-10c, RHI-10b, RHI-10a (all review).
 Choices:

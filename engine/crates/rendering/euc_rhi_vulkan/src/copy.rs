@@ -1014,11 +1014,11 @@ impl CommandEncoder {
             dst_offset,
             size,
         }];
-        // SAFETY: the buffer is recording; the chunk holds the slice's padded bytes (the ring placed
-        // them) and lives as long as this encoder and its list, which pin it (`keep_chunk`), then as
-        // long as the submit, whose serial or the frame's end tags it; a list from another frame is
-        // refused at submit. The destination is live with `TRANSFER_DST` and the range inside it
-        // (checked above).
+        // SAFETY: the buffer is recording; the chunk holds the slice's padded bytes (the ring
+        // placed them) and lives as long as this encoder and its list, which pin it
+        // (`keep_chunk`), then as long as the submit, whose serial or the frame's end tags it; a
+        // list from another frame is refused at submit. The destination is live with
+        // `TRANSFER_DST` and the range inside it (checked above).
         unsafe {
             self.device
                 .shared

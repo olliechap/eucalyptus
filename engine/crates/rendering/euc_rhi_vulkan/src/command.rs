@@ -253,11 +253,9 @@ impl CommandEncoder {
         self.device.shared.errors.report(kind, message);
     }
 
-    /// Keeps a staging chunk the list copies from; once for a run of slices of one chunk.
+    /// Keeps a staging chunk the list copies from.
     pub(crate) fn keep_chunk(&mut self, pin: Pin) {
-        if self.pins.last().is_none_or(|last| !last.same(&pin)) {
-            self.pins.push(pin);
-        }
+        self.pins.push(pin);
     }
 
     /// Records that the list uses `resource`, if its handle still resolves; whether it does.
@@ -390,7 +388,8 @@ fn begin(shared: &Arc<Shared>, queue: QueueKind) -> Option<PoolEntry> {
 
 /// A finished list, ready for [`crate::Queue::submit`]. Dropped unsubmitted, its pool goes back
 /// to the free list and the reads recorded in it fail. Until it is submitted or dropped it keeps
-/// the memory of every buffer and texture it names, destroyed ones included.
+/// the memory of every buffer and texture it names, destroyed ones included, and of every staging
+/// chunk it copies from; one the ring is done with is then in no statistic or report.
 pub struct CommandList {
     device: Device,
     queue: QueueKind,

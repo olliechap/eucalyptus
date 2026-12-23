@@ -315,9 +315,13 @@ impl Device {
     }
 
     /// Ends the staging and readback rings' frame at the newest serial, inside the submit lock, so
-    /// no submit can slip between the pinned chunks' tag and the frame's advance.
-    fn end_ring_frames(&self) {
+    /// no submit can slip between the pinned chunks' tag and the frame's advance. Not on a lost
+    /// device: the batch that lost it may still read a chunk, and never completes a serial.
+    pub(crate) fn end_ring_frames(&self) {
         let submitted = self.shared.timeline.lock_submitted();
+        if self.is_lost() {
+            return;
+        }
         self.shared.staging.end_frame(*submitted);
         self.shared.readback.end_frame(&self.shared, *submitted);
     }
