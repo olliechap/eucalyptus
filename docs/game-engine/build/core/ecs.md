@@ -2977,7 +2977,7 @@ world (ECS-31's rule).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-30 | todo |
+| P4 | M | ECS-30 | review |
 
 **Scope.** Filed by ECS-30. An entity built by inserting five components one at a time makes five
 archetype moves, each boxing and unboxing every value it already has, so `bench_spawn_batch` is
@@ -2985,7 +2985,88 @@ archetype moves, each boxing and unboxing every value it already has, so `bench_
 with a bundle) that finds the final archetype once and writes each value straight into its
 column, and move the bench to it.
 
+**Goal.** Several components go on an entity in one move, and nothing but the time tells it from
+the single inserts.
+
+**Read first.** `reviews/p5/batch4-ruling.md` point 8 (no new `unsafe` without a ruling); ECS-17
+(hook order), ECS-26 (command order), ECS-45 (moves); `euc_ecs/src/storage.rs`, `World::insert`,
+`src/hooks.rs`, `Commands` in `src/system.rs`.
+
+**API.**
+
+```rust
+/// Tuples of 1 to 12 components, in order. Sealed.
+pub trait Bundle: Send + 'static {}
+impl World {
+    /// Stops at the first refusal; what was stored before it stays.
+    pub fn insert_bundle<B: Bundle>(&mut self, entity: Entity, bundle: B) -> Result<(), EcsError>;
+}
+impl Commands<'_, '_> {
+    /// Drops a refused component and inserts the rest, as an `insert` for each does.
+    pub fn insert_bundle<B: Bundle>(&mut self, entity: Entity, bundle: B);
+}
+impl SpawnCommands<'_, '_> {
+    pub fn spawn_bundle<B: Bundle>(&mut self, bundle: B) -> Entity;
+}
+```
+
+**Steps.**
+1. Split a bundle into runs: neighbouring table components without hooks, each type once. Any
+   other component (sparse, hooked, `ChildOf`, `EntityGuid`, a relation, a type named again) goes
+   through `World::insert` at its place, so its hooks see what they would have seen.
+2. Store a run in one move: carry the row's columns over, then push each new value, or swap a held
+   one, in its column. Drop replaced values last.
+3. Keep each run's plan in the table it starts from, dropped with ECS-45's remembered moves. Make a
+   plan by walking the tables the single inserts would, so tables, their order and edges match.
+4. Move `bench_spawn_batch` to `spawn_bundle`.
+
+**Tests.** `src/bundle_tests.rs`:
+- `a_bundle_leaves_the_world_single_inserts_leave`: 400 seeds of 60 steps over 12 bundle shapes,
+  at once and through commands, with hooks that queue inserts, removes, bundles and despawns,
+  refusals, dead entities and reserved ids. After every step the result, hook calls, removal
+  records, tables, rows, ticks, edges, sparse sets, guid index and values equal the single inserts'.
+- `a_bundle_is_stored_in_one_move`: the tables passed over never held a row.
+- `every_value_drops_once_and_a_panicking_drop_leaves_rows_whole`.
+- `a_restore_forgets_plans_into_the_tables_it_drops`.
+- `a_spawned_bundle_matches_spawn_with`, under both executors.
+
+**Done when.** `cargo test -p euc_ecs`; `bench_spawn_batch` measured before and after, and its
+remaining cost named if it is past its limit; `cargo run -p xtask -- ci`.
+
 **Spec.** [ecs.md](../../modules/core/ecs.md) (Commands; Performance budgets).
+
+**Built (review).** As above, in `euc_ecs/src/bundle.rs` and `src/storage.rs`, with no `unsafe`.
+Provisional on: ECS-45 (`review`), whose moves this builds on.
+
+**Measured** (release, medians of 15, the binaries run in turn three times on a 4-core container
+that other builds were using):
+
+| Row | Before | After | Hard limit |
+|---|---|---|---|
+| `bench_spawn_batch` | 35.6 to 37.4 ms | **12.9 to 15.8 ms** | 6 ms |
+
+The row is still past its limit. Much of what is left is not the archetype move: a stand-in that
+boxes 100k closures of the same values and runs them into plain `Vec`s, with no ECS, takes 8.1 to
+10.6 ms in the same runs. By instruction count, of about 1,520 an entity, allocating and freeing
+(its boxed command, mostly) is about 400, the five column pushes about 350 and the insert's own
+bookkeeping about 350.
+
+Choices made here, and why:
+- **Tables passed over are still created, empty.** The single inserts create them, and query order
+  follows table order, so skipping them would change the order systems see entities in.
+- **A refusal.** `World::insert_bundle` stops, as `?` after each insert does; the commands go on, as
+  separate commands do.
+- **Replaced values are dropped once their run is stored**, not one by one, so a `Drop` that panics
+  leaves the row whole. This is the one difference from the single inserts.
+- **Tuples only.** A `Bundle` derive waits for `euc_ecs_macros`.
+
+The engine has no required components, so there is nothing to keep for them; when they are built,
+a bundle must match them too.
+
+Still open:
+
+- Person check: ECS-41: run `bench_spawn_batch` on the reference machine, and decide whether to file a
+  batched spawn (one command for many entities), which is what 6 ms would need on a container.
 
 ### ECS-42 Chunk-wise query iteration
 

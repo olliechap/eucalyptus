@@ -13,6 +13,7 @@
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+mod bundle;
 mod chunk;
 mod executor;
 mod guid;
@@ -30,6 +31,7 @@ mod world_rollback;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{ComponentType, EcsSurface};
+pub use bundle::Bundle;
 pub use guid::EntityGuid;
 use guid::{ComponentHooks, HookVerdict};
 pub use guid_mint::{GuidMinter, GuidMinterState};
@@ -3710,6 +3712,8 @@ fn name_error(err: euc_reflect::NameError, unknown: fn(String) -> EcsError) -> E
     }
 }
 
+#[cfg(test)]
+mod bundle_tests;
 #[cfg(test)]
 mod tests;
 
