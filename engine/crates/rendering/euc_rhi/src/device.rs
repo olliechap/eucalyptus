@@ -1909,13 +1909,13 @@ impl Device {
                 // dimension at creation, wgpu 31); others keep wgpu's own inference, which is
                 // the same as `default_view_dimension`.
                 texture_binding_view_dimension: matches!(desc.dimension, TextureDimension::Cube)
-                    .then(|| default_view_dimension(desc).to_wgpu()),
+                    .then(|| desc.default_view_dimension().to_wgpu()),
             })
         })?;
         let view = desc.usage.has_view_usage().then(|| {
             raw.create_view(&wgpu::TextureViewDescriptor {
                 label: Some(&desc.label),
-                dimension: Some(default_view_dimension(desc).to_wgpu()),
+                dimension: Some(desc.default_view_dimension().to_wgpu()),
                 ..Default::default()
             })
         });
@@ -2457,7 +2457,7 @@ impl Device {
                         }
                         Ok(tex.raw.create_view(&wgpu::TextureViewDescriptor {
                             label: None,
-                            dimension: Some(default_view_dimension(&tex.desc).to_wgpu()),
+                            dimension: Some(tex.desc.default_view_dimension().to_wgpu()),
                             aspect: if tex.desc.format.is_depth() {
                                 wgpu::TextureAspect::DepthOnly
                             } else {
@@ -3398,27 +3398,6 @@ fn validation(message: String) -> RhiError {
         ValidationKind::EncoderState,
         message,
     ))
-}
-
-fn default_view_dimension(desc: &TextureDesc) -> ViewDimension {
-    match desc.dimension {
-        TextureDimension::D1 => ViewDimension::D1,
-        TextureDimension::D3 => ViewDimension::D3,
-        TextureDimension::Cube => {
-            if desc.array_layers > 6 {
-                ViewDimension::CubeArray
-            } else {
-                ViewDimension::Cube
-            }
-        }
-        TextureDimension::D2 => {
-            if desc.array_layers > 1 {
-                ViewDimension::D2Array
-            } else {
-                ViewDimension::D2
-            }
-        }
-    }
 }
 
 #[allow(dead_code)]

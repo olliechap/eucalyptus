@@ -157,6 +157,7 @@ pub fn plan_queues(families: &[QueueFamily]) -> Option<QueuePlan> {
 
 /// The optional features an adapter has that the device turns on.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct Supported {
     pub bc: bool,
     pub fill_mode_non_solid: bool,
@@ -166,19 +167,30 @@ pub(crate) struct Supported {
     pub int64_atomics: bool,
     pub runtime_descriptor_array: bool,
     pub partially_bound: bool,
+    /// Any index but a constant into an array of sampled images.
+    pub sampled_dynamic: bool,
+    /// An index that differs between invocations as well.
     pub sampled_non_uniform: bool,
     pub sampled_update_after_bind: bool,
     pub host_query_reset: bool,
     pub maintenance4: bool,
     /// `VK_EXT_memory_budget`: the driver's budget and usage per heap (RHI-10b).
     pub memory_budget: bool,
+    /// Cube array views, for WGSL's `texture_cube_array` (RHI-12a).
+    pub cube_arrays: bool,
+    /// Storage images of WGSL's formats past the ones every adapter has.
+    pub storage_formats: bool,
+    pub anisotropy: bool,
     /// The depth-stencil format `Format::Depth24PlusStencil8` maps to (RHI-10b).
     pub depth24_stencil8: vk::Format,
 }
 
 impl Supported {
     fn bindless(&self) -> bool {
-        self.runtime_descriptor_array && self.partially_bound && self.sampled_non_uniform
+        self.runtime_descriptor_array
+            && self.partially_bound
+            && self.sampled_dynamic
+            && self.sampled_non_uniform
     }
 }
 
@@ -199,6 +211,7 @@ pub(crate) struct Adapter {
     pub max_allocations: u32,
     /// `nonCoherentAtomSize`: the unit mapped memory that is not coherent is invalidated in.
     pub non_coherent_atom: u64,
+    pub limits: vk::PhysicalDeviceLimits,
 }
 
 impl Adapter {
@@ -286,6 +299,9 @@ pub(crate) fn query(
     if f12.timeline_semaphore == vk::FALSE
         || f13.synchronization2 == vk::FALSE
         || f13.dynamic_rendering == vk::FALSE
+        || core.robust_buffer_access == vk::FALSE
+        || f13.robust_image_access == vk::FALSE
+        || f13.shader_zero_initialize_workgroup_memory == vk::FALSE
     {
         return None;
     }
@@ -332,12 +348,16 @@ pub(crate) fn query(
         int64_atomics: f12.shader_buffer_int64_atomics == vk::TRUE,
         runtime_descriptor_array: f12.runtime_descriptor_array == vk::TRUE,
         partially_bound: f12.descriptor_binding_partially_bound == vk::TRUE,
+        sampled_dynamic: core.shader_sampled_image_array_dynamic_indexing == vk::TRUE,
         sampled_non_uniform: f12.shader_sampled_image_array_non_uniform_indexing == vk::TRUE,
         sampled_update_after_bind: f12.descriptor_binding_sampled_image_update_after_bind
             == vk::TRUE,
         host_query_reset: f12.host_query_reset == vk::TRUE,
         maintenance4: f13.maintenance4 == vk::TRUE,
         memory_budget: has_extension(instance, raw, ash::ext::memory_budget::NAME),
+        cube_arrays: core.image_cube_array == vk::TRUE,
+        storage_formats: core.shader_storage_image_extended_formats == vk::TRUE,
+        anisotropy: core.sampler_anisotropy == vk::TRUE,
         depth24_stencil8: depth24_stencil8(instance, raw),
     };
     let limits = &props.limits;
@@ -432,12 +452,36 @@ pub(crate) fn query(
         max_timeline_difference: p12.max_timeline_semaphore_value_difference,
         max_allocations: limits.max_memory_allocation_count,
         non_coherent_atom: limits.non_coherent_atom_size,
+        limits: *limits,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binding_arrays_need_every_feature_they_use() {
+        let all = Supported {
+            runtime_descriptor_array: true,
+            partially_bound: true,
+            sampled_dynamic: true,
+            sampled_non_uniform: true,
+            ..Supported::default()
+        };
+        assert!(all.bindless());
+        let without: [fn(&mut Supported); 4] = [
+            |s| s.runtime_descriptor_array = false,
+            |s| s.partially_bound = false,
+            |s| s.sampled_dynamic = false,
+            |s| s.sampled_non_uniform = false,
+        ];
+        for take in without {
+            let mut some = all;
+            take(&mut some);
+            assert!(!some.bindless(), "{some:?}");
+        }
+    }
 
     const GRAPHICS: QueueFamily = QueueFamily {
         graphics: true,

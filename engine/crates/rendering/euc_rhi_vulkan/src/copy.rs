@@ -15,12 +15,12 @@ use std::sync::Arc;
 use ash::vk;
 use euc_rhi::staging_core::{check_texture_region, check_texture_upload, round_up};
 use euc_rhi::{
-    Buffer, BufferTextureLayout, BufferUsage, Format, QueueKind, RhiError, RhiValidationError,
-    StagingSlice, StagingTextureSlice, Texture, TextureAspect, TextureDesc, TextureDimension,
-    TextureRegion, TextureUsage, ValidationKind,
+    AccessScope, Buffer, BufferTextureLayout, BufferUsage, Format, QueueKind, RhiError,
+    RhiValidationError, StagingSlice, StagingTextureSlice, Texture, TextureAspect, TextureDesc,
+    TextureDimension, TextureRegion, TextureUsage, ValidationKind,
 };
 
-use crate::barriers::{Area, CopyUse, ImageStates, Span};
+use crate::barriers::{Area, ImageStates, Span, Use};
 use crate::command::{CommandEncoder, CommandList};
 use crate::device::Device;
 use crate::readback::{PendingRead, Readback};
@@ -208,20 +208,20 @@ pub(crate) fn record_reads(
 }
 
 /// A copy's read of `size` bytes of a buffer.
-fn read_from(buffer: vk::Buffer, offset: u64, size: u64) -> CopyUse<'static> {
-    CopyUse::Buffer {
+fn read_from(buffer: vk::Buffer, offset: u64, size: u64) -> Use<'static> {
+    Use::Buffer {
         buffer,
         span: Span::bytes(offset, size),
-        write: false,
+        access: AccessScope::COPY_SRC,
     }
 }
 
 /// A copy's write of `size` bytes of a buffer.
-fn written(buffer: vk::Buffer, offset: u64, size: u64) -> CopyUse<'static> {
-    CopyUse::Buffer {
+fn written(buffer: vk::Buffer, offset: u64, size: u64) -> Use<'static> {
+    Use::Buffer {
         buffer,
         span: Span::bytes(offset, size),
-        write: true,
+        access: AccessScope::COPY_DST,
     }
 }
 
@@ -230,12 +230,16 @@ fn image_side<'a>(
     states: &'a Arc<ImageStates>,
     copy: &vk::BufferImageCopy,
     write: bool,
-) -> CopyUse<'a> {
-    CopyUse::Image {
+) -> Use<'a> {
+    Use::Image {
         states,
         area: Area::of(&copy.image_subresource),
         span: Span::texels(copy.image_offset, copy.image_extent),
-        write,
+        access: if write {
+            AccessScope::COPY_DST
+        } else {
+            AccessScope::COPY_SRC
+        },
     }
 }
 
@@ -255,11 +259,15 @@ fn buffer_side(
     size: u64,
     copy: &vk::BufferImageCopy,
     write: bool,
-) -> CopyUse<'static> {
-    CopyUse::Buffer {
+) -> Use<'static> {
+    Use::Buffer {
         buffer,
         span: Span::bytes(copy.buffer_offset, size - copy.buffer_offset),
-        write,
+        access: if write {
+            AccessScope::COPY_DST
+        } else {
+            AccessScope::COPY_SRC
+        },
     }
 }
 
@@ -473,6 +481,11 @@ impl CommandEncoder {
         size: u64,
     ) -> Result<Readback, RhiError> {
         self.device.alive()?;
+        if self.in_pass() {
+            return Err(
+                self.refuse_read("read_buffer inside a pass; end the pass first".to_string())
+            );
+        }
         self.use_buffer(buffer);
         let Some(info) = self.device.buffer_info(buffer) else {
             self.report(
@@ -542,6 +555,9 @@ impl CommandEncoder {
         dst: Texture,
         dst_region: &TextureRegion,
     ) {
+        if !self.require_no_pass("copy_texture") {
+            return;
+        }
         if !self.may_use_textures("copy_texture") {
             return;
         }
@@ -564,17 +580,17 @@ impl CommandEncoder {
             }
         };
         let uses = [
-            CopyUse::Image {
+            Use::Image {
                 states: &from,
                 area: Area::of(&copy.src_subresource),
                 span: Span::texels(copy.src_offset, copy.extent),
-                write: false,
+                access: AccessScope::COPY_SRC,
             },
-            CopyUse::Image {
+            Use::Image {
                 states: &to,
                 area: Area::of(&copy.dst_subresource),
                 span: Span::texels(copy.dst_offset, copied_into(&copy)),
-                write: true,
+                access: AccessScope::COPY_DST,
             },
         ];
         let Some(cmd) = self.begin_copy(&uses) else {
@@ -608,6 +624,9 @@ impl CommandEncoder {
         dst: Buffer,
         layout: &BufferTextureLayout,
     ) {
+        if !self.require_no_pass("copy_texture_to_buffer") {
+            return;
+        }
         if !self.may_use_textures("copy_texture_to_buffer") {
             return;
         }
@@ -697,9 +716,9 @@ impl CommandEncoder {
     }
 
     /// The command buffer for a copy, after the barrier `uses` need; `None` on a lost device.
-    fn begin_copy(&mut self, uses: &[CopyUse<'_>]) -> Option<vk::CommandBuffer> {
+    fn begin_copy(&mut self, uses: &[Use<'_>]) -> Option<vk::CommandBuffer> {
         let cmd = self.entry.as_ref()?.buffer;
-        self.before_copy(uses);
+        self.before_uses(uses);
         self.stats.copies += 1;
         Some(cmd)
     }
@@ -740,6 +759,9 @@ impl CommandEncoder {
         dst_offset: u64,
         size: u64,
     ) {
+        if !self.require_no_pass("copy_buffer") {
+            return;
+        }
         if size == 0 {
             return;
         }
@@ -818,6 +840,9 @@ impl CommandEncoder {
         dst: Texture,
         region: &TextureRegion,
     ) {
+        if !self.require_no_pass("copy_buffer_to_texture") {
+            return;
+        }
         if !self.may_use_textures("copy_buffer_to_texture") {
             return;
         }
@@ -879,6 +904,9 @@ impl CommandEncoder {
     /// Zeroes `size` bytes (to the end with `None`). Offset and size must be multiples of 4 and
     /// inside a `COPY_DST` buffer; a bad clear is logged as `EncoderState` and skipped.
     pub fn clear_buffer(&mut self, buffer: Buffer, offset: u64, size: Option<u64>) {
+        if !self.require_no_pass("clear_buffer") {
+            return;
+        }
         self.use_buffer(buffer);
         let Some(info) = self.device.buffer_info(buffer) else {
             self.report(
@@ -927,6 +955,9 @@ impl CommandEncoder {
     /// Writes bytes into a buffer at this point of the command stream, through a staging copy.
     /// The length and offset must be multiples of 4.
     pub fn update_buffer(&mut self, buffer: Buffer, offset: u64, data: &[u8]) {
+        if !self.require_no_pass("update_buffer") {
+            return;
+        }
         if data.is_empty() {
             return;
         }
@@ -975,6 +1006,9 @@ impl CommandEncoder {
 
     /// Copies `src` (its size rounded up to 4) to `dst` at `dst_offset` here in the stream.
     pub fn copy_from_staging(&mut self, src: &StagingSlice, dst: Buffer, dst_offset: u64) {
+        if !self.require_no_pass("copy_from_staging") {
+            return;
+        }
         self.use_buffer(dst);
         let Some(chunk) = self.staging_source(src) else {
             return;
@@ -1034,6 +1068,9 @@ impl CommandEncoder {
         dst: Texture,
         region: &TextureRegion,
     ) {
+        if !self.require_no_pass("copy_staging_to_texture") {
+            return;
+        }
         if !self.may_use_textures("copy_staging_to_texture") {
             return;
         }

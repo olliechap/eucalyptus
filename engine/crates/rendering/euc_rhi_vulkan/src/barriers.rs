@@ -12,10 +12,11 @@
 //!   layout is the one the list knows, whatever the caller says the state was, so a wrong `before`
 //!   is an error in the log and never an invalid layout. A split barrier is an event set at its
 //!   begin and waited for at its end.
-//! - **Copies.** A copy asks for the barrier it needs and no more ([`CommandEncoder::before_copy`]):
-//!   one for the first copy of a list, one between copies that touch the same bytes, a layout move
-//!   where the image is in another state, and one at the list's end for what no barrier of the
-//!   caller's covers. A resource the caller moved to a copy state needs none.
+//! - **Copies and dispatches.** A copy, or a dispatch (RHI-12a), asks for the barrier it needs and no
+//!   more ([`CommandEncoder::before_uses`]): one for the first copy of a list and one for its first
+//!   dispatch, one between commands that touch the same bytes, a layout move where the image is in
+//!   another state, and one at the list's end for what no barrier of the caller's covers. A
+//!   resource the caller moved to the state it is used in needs none.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -63,16 +64,22 @@ impl Scope {
         )
     }
 
-    /// Every copy, clear and fill.
-    fn copies() -> Self {
-        Self::new(
-            Stage::ALL_TRANSFER,
-            Access::TRANSFER_READ | Access::TRANSFER_WRITE,
-        )
+    /// Every access of the flags in `access`.
+    fn uses(access: AccessScope) -> Self {
+        access_rows()
+            .into_iter()
+            .filter(|(flag, _)| access.contains(*flag))
+            .fold(Self::new(Stage::NONE, Access::NONE), |all, (_, row)| {
+                all.union(row)
+            })
     }
 
-    fn copy_writes() -> Self {
-        Self::new(Stage::ALL_TRANSFER, Access::TRANSFER_WRITE)
+    /// The stages of every access of the flags in `access`, and what those write: a read before a
+    /// barrier needs only to have finished.
+    fn writes(access: AccessScope) -> Self {
+        let written = Access::TRANSFER_WRITE | Access::SHADER_STORAGE_WRITE;
+        let all = Self::uses(access);
+        Self::new(all.stages, all.access & written)
     }
 }
 
@@ -199,12 +206,16 @@ pub(crate) fn state_row(state: TextureState) -> (Scope, Layout, TextureUsage) {
 
 /// The layout an image of `usage` has in `state`: the table's, or `GENERAL` where that layout
 /// needs a usage the image lacks (the log says so, and any image may be in `GENERAL`). A storage
-/// image is read in `GENERAL` too, the only layout a storage binding takes, read-only or not.
+/// image is read in `GENERAL` too, the only layout a storage binding takes, read-only or not. A
+/// depth target is sampled in the layout `DepthRead` has, so one descriptor serves both states.
 pub(crate) fn layout(state: TextureState, usage: TextureUsage) -> Layout {
     let (_, layout, needs) = state_row(state);
     let storage = state == TextureState::ShaderRead && usage.contains(TextureUsage::STORAGE);
     if storage || !usage.contains(needs) {
         return Layout::GENERAL;
+    }
+    if state == TextureState::ShaderRead && usage.contains(TextureUsage::DEPTH_STENCIL) {
+        return Layout::DEPTH_STENCIL_READ_ONLY_OPTIMAL;
     }
     layout
 }
@@ -335,7 +346,7 @@ impl Area {
         }
     }
 
-    fn overlaps(&self, other: &Self) -> bool {
+    pub(crate) fn overlaps(&self, other: &Self) -> bool {
         let meet = |a: &Range<u32>, b: &Range<u32>| a.start < b.end && b.start < a.end;
         meet(&self.mips, &other.mips) && meet(&self.layers, &other.layers)
     }
@@ -459,7 +470,7 @@ fn memory_barrier(src: Scope, dst: Scope) -> vk::MemoryBarrier2<'static> {
         .dst_access_mask(dst.access)
 }
 
-// ---------- Copies ----------
+// ---------- Uses ----------
 
 /// A box of bytes or texels: a buffer range is `[start, 0, 0]` to `[end, 1, 1]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -486,112 +497,215 @@ impl Span {
         }
     }
 
+    /// All of a mip and layer, as a shader binding uses it.
+    pub(crate) fn everything() -> Self {
+        Self {
+            lo: [0; 3],
+            hi: [u64::MAX; 3],
+        }
+    }
+
     fn overlaps(&self, other: &Self) -> bool {
         (0..3).all(|i| self.lo[i] < other.hi[i] && other.lo[i] < self.hi[i])
     }
 
-    /// Grows `into` to hold `self` too. The box around both may hold bytes neither does, which
-    /// costs a barrier and never misses one.
-    fn join(self, into: &mut Option<Self>) {
-        *into = Some(into.map_or(self, |held| Self {
-            lo: std::array::from_fn(|i| held.lo[i].min(self.lo[i])),
-            hi: std::array::from_fn(|i| held.hi[i].max(self.hi[i])),
-        }));
+    /// The box around both. It may hold bytes neither does, which costs a barrier and never misses
+    /// one.
+    fn join(self, other: Self) -> Self {
+        Self {
+            lo: std::array::from_fn(|i| other.lo[i].min(self.lo[i])),
+            hi: std::array::from_fn(|i| other.hi[i].max(self.hi[i])),
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum CopyKey {
+enum UseKey {
     Buffer(vk::Buffer),
     Image(vk::Image, u32, u32),
 }
 
-/// What the copies of a list have done to one buffer or subresource since a barrier last ordered
-/// it.
-#[derive(Clone, Copy, Debug, Default)]
-struct Copied {
-    /// Written, and not yet visible to a copy that reads.
-    unread: Option<Span>,
-    /// Written, and a copy that writes is not yet ordered after it.
-    unwritten: Option<Span>,
-    /// Read, and a copy that writes is not yet ordered after it.
-    read: Option<Span>,
-    /// The caller's barrier ordered whatever came before the list ahead of copies that read, and
-    /// of copies that write.
-    ready_to_read: bool,
-    ready_to_write: bool,
-    /// Copies nothing orders before what comes after the list.
-    open_writes: bool,
-    open_reads: bool,
+/// The accesses commands make, in the two classes a barrier orders whole: copies (clears and fills
+/// too), and shaders with the arguments the GPU reads for them.
+const COPIES: AccessScope = AccessScope::COPY_SRC.union(AccessScope::COPY_DST);
+const SHADERS: AccessScope = AccessScope::UNIFORM
+    .union(AccessScope::SHADER_READ)
+    .union(AccessScope::SHADER_WRITE)
+    .union(AccessScope::INDIRECT);
+const EVERY_USE: AccessScope = COPIES.union(SHADERS);
+
+/// The whole classes `access` touches.
+fn classes(access: AccessScope) -> AccessScope {
+    let mut out = AccessScope::NONE;
+    for class in [COPIES, SHADERS] {
+        if access.intersects(class) {
+            out = out | class;
+        }
+    }
+    out
 }
 
-impl Copied {
+/// Bytes a list's commands read or wrote with one kind of access, and what is ordered after them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Held {
+    /// One of `EVERY_USE`'s flags.
+    by: AccessScope,
+    span: Span,
+    /// The accesses a barrier has ordered after it, and shown it to if it is a write.
+    seen: AccessScope,
+    /// Nothing the caller recorded orders it before what comes after the list.
+    open: bool,
+}
+
+/// What a list has done to one buffer or subresource.
+#[derive(Clone, Debug, Default)]
+struct Touched {
+    held: Vec<Held>,
+    /// The accesses the caller's barriers ordered whatever came before the list ahead of.
+    ready: AccessScope,
+}
+
+impl Touched {
+    /// Joins what no longer differs and drops what nothing waits for.
+    fn compact(&mut self) {
+        let mut kept: Vec<Held> = Vec::new();
+        for held in self.held.drain(..) {
+            if held.seen.contains(EVERY_USE) && !held.open {
+                continue;
+            }
+            let same = |k: &&mut Held| (k.by, k.seen, k.open) == (held.by, held.seen, held.open);
+            match kept.iter_mut().find(same) {
+                Some(k) => k.span = k.span.join(held.span),
+                None => kept.push(held),
+            }
+        }
+        self.held = kept;
+    }
+
     /// The caller put a barrier from `before` to `after` on it.
     fn ordered(&mut self, before: AccessScope, after: AccessScope) {
-        let any = |scope: AccessScope, flag| scope.is_empty() || scope.contains(flag);
-        let writes = any(before, AccessScope::COPY_DST);
-        // Reads and writes are one stage, and a read needs only to have finished.
-        let reads = writes || before.contains(AccessScope::COPY_SRC);
-        let (to_read, to_write) = (
-            any(after, AccessScope::COPY_SRC),
-            any(after, AccessScope::COPY_DST),
-        );
-        if writes {
-            self.unread = self.unread.filter(|_| !to_read);
-            self.unwritten = self.unwritten.filter(|_| !to_write);
-            self.open_writes = false;
+        for held in &mut self.held {
+            // A read needs only to have finished, so any access of its stage covers it.
+            let covered = before.is_empty()
+                || before.contains(held.by)
+                || (!held.by.writes() && before.intersects(stage_of(held.by)));
+            if covered {
+                let shown = if after.is_empty() { EVERY_USE } else { after };
+                held.seen = held.seen | shown;
+                held.open = false;
+            }
         }
-        if reads {
-            self.read = self.read.filter(|_| !to_write);
-            self.open_reads = false;
-        }
+        self.compact();
+        self.ready = self.ready | after;
     }
 
-    fn conflicts(&self, span: &Span, write: bool) -> bool {
-        let hits = |held: &Option<Span>| held.is_some_and(|held| held.overlaps(span));
-        if write {
-            hits(&self.unwritten) || hits(&self.read)
-        } else {
-            hits(&self.unread)
-        }
+    /// The kinds of access `access` to `span` must wait for.
+    fn conflicts(&self, span: &Span, access: AccessScope) -> AccessScope {
+        self.held
+            .iter()
+            .filter(|held| {
+                (held.by.writes() || access.writes())
+                    && !held.seen.contains(access)
+                    && held.span.overlaps(span)
+            })
+            .fold(AccessScope::NONE, |all, held| all | held.by)
+    }
+
+    fn add(&mut self, span: Span, access: AccessScope) {
+        self.held.push(Held {
+            by: access,
+            span,
+            seen: AccessScope::NONE,
+            open: true,
+        });
+        self.compact();
     }
 }
 
-/// The copies of a list, as far as barriers go.
+/// The accesses made in the same stages as `access`.
+fn stage_of(access: AccessScope) -> AccessScope {
+    if COPIES.contains(access) {
+        COPIES
+    } else if access == AccessScope::INDIRECT {
+        access
+    } else {
+        AccessScope::UNIFORM | AccessScope::SHADER_READ | AccessScope::SHADER_WRITE
+    }
+}
+
+/// What a list's copies and dispatches have done, as far as barriers go.
 #[derive(Debug, Default)]
-pub(crate) struct Copies {
+pub(crate) struct Uses {
     /// Everything before the list, and before the last barrier that set this, is ordered ahead of
-    /// every copy from now on. Whatever records other work than copies (RHI-12's passes) clears it.
-    ready: bool,
-    done: HashMap<CopyKey, Copied>,
+    /// these accesses from now on. What the list itself did since is in `done`.
+    ready: AccessScope,
+    done: HashMap<UseKey, Touched>,
 }
 
-impl Copies {
-    /// A barrier ordered every copy so far ahead of every copy from now on.
-    fn settle(&mut self) {
-        for copied in self.done.values_mut() {
-            (copied.unread, copied.unwritten, copied.read) = (None, None, None);
+impl Uses {
+    /// A barrier ordered every use so far by one of `by` ahead of every use by one of `ahead_of`.
+    fn settle(&mut self, by: AccessScope, ahead_of: AccessScope) {
+        for touched in self.done.values_mut() {
+            for held in touched.held.iter_mut().filter(|h| by.contains(h.by)) {
+                held.seen = held.seen | ahead_of;
+            }
+            touched.compact();
         }
     }
 
-    fn open(&self) -> bool {
-        self.done.values().any(|c| c.open_writes || c.open_reads)
+    /// The kinds of access no barrier of the caller's covers that must finish before what follows
+    /// the list: every copy, and what shaders write.
+    fn open(&self) -> AccessScope {
+        self.done
+            .values()
+            .flat_map(|touched| &touched.held)
+            .filter(|held| held.open && (held.by.writes() || COPIES.contains(held.by)))
+            .fold(AccessScope::NONE, |all, held| all | held.by)
     }
 }
 
-/// One side of a copy.
-pub(crate) enum CopyUse<'a> {
+/// One buffer range or image area a command uses, with one kind of access.
+pub(crate) enum Use<'a> {
     Buffer {
         buffer: vk::Buffer,
         span: Span,
-        write: bool,
+        access: AccessScope,
     },
     Image {
         states: &'a Arc<ImageStates>,
         area: Area,
         span: Span,
-        write: bool,
+        access: AccessScope,
     },
+}
+
+impl Use<'_> {
+    fn access(&self) -> AccessScope {
+        match self {
+            Use::Buffer { access, .. } | Use::Image { access, .. } => *access,
+        }
+    }
+}
+
+/// The state an image is used in for `access`.
+pub(crate) fn used_in(access: AccessScope) -> TextureState {
+    match access {
+        AccessScope::COPY_SRC => TextureState::CopySrc,
+        AccessScope::COPY_DST => TextureState::CopyDst,
+        AccessScope::SHADER_WRITE => TextureState::StorageWrite,
+        _ => TextureState::ShaderRead,
+    }
+}
+
+/// The accesses an image moved to `state` is ready for.
+fn readied(state: TextureState) -> AccessScope {
+    match state {
+        TextureState::CopySrc => AccessScope::COPY_SRC,
+        TextureState::CopyDst => AccessScope::COPY_DST,
+        TextureState::ShaderRead | TextureState::DepthRead => AccessScope::SHADER_READ,
+        TextureState::StorageWrite => AccessScope::SHADER_WRITE,
+        _ => AccessScope::NONE,
+    }
 }
 
 // ---------- The encoder ----------
@@ -614,7 +728,7 @@ pub(crate) struct Tracking {
     pub images: Vec<ImageUse>,
     /// Where each image is in `images`.
     index: HashMap<vk::Image, usize>,
-    pub copies: Copies,
+    pub uses: Uses,
     splits: Vec<Split>,
     /// The state the last barrier left each mip in, for the checks.
     states: HashMap<(Texture, u32), TextureState>,
@@ -682,19 +796,15 @@ impl Tracking {
             sub.now = Some(after);
         }
         for (mip, layer) in area.each() {
-            let key = CopyKey::Image(states.image, mip, layer);
-            // Its copies are ordered by the move; what comes next is the caller's `after`.
-            self.copies.done.remove(&key);
-            if matches!(after, TextureState::CopySrc | TextureState::CopyDst) {
-                self.copies.done.insert(
-                    key,
-                    Copied {
-                        ready_to_read: after == TextureState::CopySrc,
-                        ready_to_write: after == TextureState::CopyDst,
-                        ..Copied::default()
-                    },
-                );
-            }
+            // What the list did to it is ordered by the move; what comes next is `after`'s.
+            let ready = readied(after);
+            self.uses.done.insert(
+                UseKey::Image(states.image, mip, layer),
+                Touched {
+                    ready,
+                    ..Touched::default()
+                },
+            );
         }
         moves
     }
@@ -753,6 +863,9 @@ impl CommandEncoder {
     /// split half with no other are logged as `BarrierMismatch`, and a destroyed resource as
     /// `InvalidHandle`.
     pub fn barriers(&mut self, barriers: &[Barrier]) {
+        if !self.require_no_pass("barriers") {
+            return;
+        }
         self.stats.barriers += barriers.len() as u32;
         let validate = self.device.validation_enabled();
         let supported = self.stages();
@@ -770,8 +883,11 @@ impl CommandEncoder {
                             .global
                             .map_or((src, dst), |(s, d)| (s.union(src), d.union(dst))),
                     );
-                    for copied in self.tracking.copies.done.values_mut() {
-                        copied.ordered(before, after);
+                    for touched in self.tracking.uses.done.values_mut() {
+                        let ready = touched.ready;
+                        touched.ordered(before, after);
+                        // It names no resource, so what came before the list may be another use.
+                        touched.ready = ready;
                     }
                 }
                 Barrier::Buffer {
@@ -800,7 +916,7 @@ impl CommandEncoder {
     }
 
     /// The stages this encoder's queue has.
-    fn stages(&self) -> Stage {
+    pub(crate) fn stages(&self) -> Stage {
         let shared = &self.device.shared;
         shared.timeline.queues[shared.plan.for_kind(self.queue())].stages
     }
@@ -832,15 +948,12 @@ impl CommandEncoder {
             self.issue(std::mem::take(batch));
         }
         batch.buffers.push((raw, src, dst));
-        let copied = self
-            .tracking
-            .copies
+        self.tracking
+            .uses
             .done
-            .entry(CopyKey::Buffer(raw))
-            .or_default();
-        copied.ordered(before, after);
-        copied.ready_to_read |= after.contains(AccessScope::COPY_SRC);
-        copied.ready_to_write |= after.contains(AccessScope::COPY_DST);
+            .entry(UseKey::Buffer(raw))
+            .or_default()
+            .ordered(before, after);
     }
 
     fn texture_barrier(
@@ -1185,11 +1298,11 @@ impl CommandEncoder {
     /// does not do.
     pub(crate) fn full_barrier(&mut self) {
         self.everything_after(Scope::all_before());
-        self.tracking.copies.ready = true;
-        self.tracking.copies.settle();
+        self.tracking.uses.ready = EVERY_USE;
+        self.tracking.uses.settle(EVERY_USE, EVERY_USE);
     }
 
-    /// A barrier from `src` to everything that follows, which covers every copy so far.
+    /// A barrier from `src` to everything that follows, which covers every use still open.
     fn everything_after(&mut self, src: Scope) {
         let mut dst = Scope::all_after();
         if std::mem::take(&mut self.host_read) {
@@ -1199,34 +1312,45 @@ impl CommandEncoder {
             global: Some((src, dst)),
             ..Batch::default()
         });
-        for copied in self.tracking.copies.done.values_mut() {
-            (copied.open_reads, copied.open_writes) = (false, false);
+        for touched in self.tracking.uses.done.values_mut() {
+            for held in &mut touched.held {
+                held.open = false;
+            }
         }
     }
 
-    /// Records the barrier a copy that makes `uses` needs before it, if any, and notes them:
-    /// - what came before the list is ordered ahead of its copies once, unless the caller's own
-    ///   barrier readied the resource;
-    /// - a copy that touches bytes an earlier copy of the list wrote, or writes bytes one read,
+    /// Records the barrier a command that makes `uses` needs before it, if any, and notes them:
+    /// - what came before the list is ordered ahead of its copies once, and of its shaders once,
+    ///   unless the caller's own barrier readied the resource;
+    /// - a command that touches bytes an earlier one of the list wrote, or writes bytes one read,
     ///   waits for it;
-    /// - an image is moved to its copy state where the list has it in another.
-    pub(crate) fn before_copy(&mut self, uses: &[CopyUse<'_>]) {
+    /// - an image is moved to the state it is used in where the list has it in another.
+    pub(crate) fn before_uses(&mut self, uses: &[Use<'_>]) {
         let mut batch = Batch::default();
         for one in uses {
-            if let CopyUse::Image {
+            if let Use::Image {
                 states,
                 area,
-                write,
+                access,
                 ..
             } = one
             {
                 self.settle_splits(Some((states.image, area)));
-                let state = copy_state(*write);
+                let state = used_in(*access);
+                // A depth target that is only tested is sampled in the layout it is in. Only a
+                // depth texture's descriptors name that layout, whatever state a barrier claims.
+                let depth = states.usage.contains(TextureUsage::DEPTH_STENCIL);
+                let fits = |now: TextureState| {
+                    now == state
+                        || (depth
+                            && state == TextureState::ShaderRead
+                            && now == TextureState::DepthRead)
+                };
                 let image = self.tracking.image(states);
                 let elsewhere = rectangles(area, |mip, layer| {
                     image.subs[states.at(mip, layer)]
                         .now
-                        .filter(|now| *now != state)
+                        .filter(|now| !fits(*now))
                 });
                 for (mip, layer) in area.each() {
                     let sub = &mut image.subs[states.at(mip, layer)];
@@ -1243,37 +1367,43 @@ impl CommandEncoder {
                 }
             }
         }
-        let copies = &mut self.tracking.copies;
-        let (mut first, mut conflict) = (false, false);
-        each_copied(uses, |key, span, write| {
-            let copied = copies.done.get(&key).copied().unwrap_or_default();
-            let readied = if write {
-                copied.ready_to_write
-            } else {
-                copied.ready_to_read
-            };
-            first |= !readied;
-            conflict |= copied.conflicts(span, write);
-        });
-        if first && !copies.ready {
-            batch.global = Some((Scope::all_before(), Scope::copies()));
-            copies.ready = true;
-            copies.settle();
-        } else if conflict {
-            batch.global = Some((Scope::copy_writes(), Scope::copies()));
-            copies.settle();
-        }
-        each_copied(uses, |key, span, write| {
-            let copied = copies.done.entry(key).or_default();
-            if write {
-                span.join(&mut copied.unread);
-                span.join(&mut copied.unwritten);
-                copied.open_writes = true;
-            } else {
-                span.join(&mut copied.read);
-                copied.open_reads = true;
+        let tracked = &mut self.tracking.uses;
+        let (mut first, mut conflicts) = (false, AccessScope::NONE);
+        each_used(uses, |key, span, access| {
+            let touched = tracked.done.get(&key);
+            let readied = touched.is_some_and(|t| t.ready.contains(access));
+            first |= !readied && !tracked.ready.contains(access);
+            if let Some(touched) = touched {
+                conflicts = conflicts | touched.conflicts(span, access);
             }
         });
+        let after = classes(
+            uses.iter()
+                .fold(AccessScope::NONE, |all, one| all | one.access()),
+        );
+        if first {
+            batch.global = Some((Scope::all_before(), Scope::uses(after)));
+            tracked.ready = tracked.ready | after;
+            tracked.settle(EVERY_USE, after);
+        } else if !conflicts.is_empty() {
+            let before = classes(conflicts);
+            batch.global = Some((Scope::writes(before), Scope::uses(after)));
+            tracked.settle(before, after);
+        }
+        each_used(uses, |key, span, access| {
+            tracked.done.entry(key).or_default().add(*span, access);
+        });
+        self.issue_supported(batch);
+    }
+
+    /// Issues a batch whose global scopes name whole classes of access, less the stages this
+    /// encoder's queue lacks.
+    fn issue_supported(&mut self, mut batch: Batch) {
+        let supported = self.stages() | Stage::ALL_COMMANDS;
+        if let Some((src, dst)) = &mut batch.global {
+            src.stages &= supported;
+            dst.stages &= supported;
+        }
         self.issue(batch);
     }
 
@@ -1289,8 +1419,14 @@ impl CommandEncoder {
         }
         self.settle_splits(None);
         self.tracking.splits.clear();
-        if self.tracking.copies.open() || self.host_read {
-            self.everything_after(Scope::copy_writes());
+        let mut open = classes(self.tracking.uses.open());
+        if self.host_read {
+            open = open | COPIES;
+        }
+        if !open.is_empty() {
+            let mut src = Scope::writes(open);
+            src.stages &= self.stages() | Stage::ALL_COMMANDS;
+            self.everything_after(src);
         }
         // The next list to use this list's events starts after it has finished, but the layer
         // counts a reset as done only once a barrier follows it.
@@ -1304,30 +1440,22 @@ impl CommandEncoder {
     }
 }
 
-fn copy_state(write: bool) -> TextureState {
-    if write {
-        TextureState::CopyDst
-    } else {
-        TextureState::CopySrc
-    }
-}
-
-fn each_copied(uses: &[CopyUse<'_>], mut visit: impl FnMut(CopyKey, &Span, bool)) {
+fn each_used(uses: &[Use<'_>], mut visit: impl FnMut(UseKey, &Span, AccessScope)) {
     for one in uses {
         match one {
-            CopyUse::Buffer {
+            Use::Buffer {
                 buffer,
                 span,
-                write,
-            } => visit(CopyKey::Buffer(*buffer), span, *write),
-            CopyUse::Image {
+                access,
+            } => visit(UseKey::Buffer(*buffer), span, *access),
+            Use::Image {
                 states,
                 area,
                 span,
-                write,
+                access,
             } => {
                 for (mip, layer) in area.each() {
-                    visit(CopyKey::Image(states.image, mip, layer), span, *write);
+                    visit(UseKey::Image(states.image, mip, layer), span, *access);
                 }
             }
         }
@@ -1787,7 +1915,7 @@ mod tests {
         assert_eq!(image.old, Layout::COLOR_ATTACHMENT_OPTIMAL);
         assert_eq!(image.new, Layout::SHADER_READ_ONLY_OPTIMAL);
         let (_, src, dst) = batch.buffers[0];
-        assert_eq!(src, Scope::copy_writes());
+        assert_eq!(src, Scope::writes(super::COPIES));
         assert_eq!(dst.stages, Stage::INDEX_INPUT | Stage::DRAW_INDIRECT);
         assert_eq!(
             dst.access,
@@ -2379,7 +2507,7 @@ mod tests {
         };
         assert_eq!(
             last.global,
-            Some((Scope::copy_writes(), Scope::all_after()))
+            Some((Scope::writes(super::COPIES), Scope::all_after()))
         );
         let ended = e.tracking.issued.len();
         e.close_barriers();

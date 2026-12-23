@@ -64,7 +64,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands, pipelines;
+    memory, staging, readback, compute, pipelines;
     #[test]
     fn create_buffer_init_with_uniform_usage_is_readable_by_shaders() {
         let Some(device) = device() else { return };
@@ -222,7 +222,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands, pipelines;
+    memory, staging, readback, compute, pipelines;
     #[test]
     fn upload_memory_buffers_serve_as_uniforms() {
         let Some(device) = device() else { return };

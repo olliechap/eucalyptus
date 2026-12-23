@@ -299,6 +299,9 @@ arboard = { version = "3.7", default-features = false }
 # The native Vulkan backend's bindings (RHI-10a), loading the Vulkan library at run time; the same
 # minor line wgpu 31 builds on, so the lock gains no crate.
 ash = "0.38"
+# WGSL to SPIR-V for the native Vulkan backend (RHI-12a; MIT OR Apache-2.0): the same release wgpu 31
+# translates with, so the lock gains no crate. A second version is not allowed.
+naga = { version = "31", default-features = false, features = ["wgsl-in", "spv-out"] }
 raw-window-handle = "0.6"
 # Screen readers (UI-12, reviews/ui12-ruling.md): AccessKit's tree types (MIT OR Apache-2.0) and its
 # winit adapter (Apache-2.0), used only through euc_platform's `accessibility` feature. The adapter

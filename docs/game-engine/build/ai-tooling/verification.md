@@ -2490,6 +2490,7 @@ Still open:
 - Person check: RHI-10c: on a discrete GPU with dedicated compute and transfer families, the same run (it has synchronisation validation on), for the uploads' family rule and the cross-queue wait; and with ReBAR, the in-place write tests.
 - Person check: RHI-10d: the Vulkan CTS on such a GPU (the cross-queue wait before a read, the host barrier, cached readback memory), and on one whose readback memory is not coherent if one can be found.
 - Person check: RHI-11a: on a discrete GPU, `cargo test -p euc_rhi_vulkan` with the Khronos layer: lavapipe ignores image layouts, so this is the first run where a wrong one, a wrong discard, a split barrier or an aliased texture's layout move could show in the texels.
+- Person check: RHI-12a: on the same GPU, the same run: descriptors, sampled and storage layouts, and the barriers between dispatches and copies, none of which lavapipe can get wrong; and one compute pipeline on each vendor's driver, since the SPIR-V is the engine's own translation.
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 

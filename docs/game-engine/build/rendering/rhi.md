@@ -1423,8 +1423,8 @@ Still open:
   a whole barrier and then with a split one can get `SYNC-HAZARD-WRITE-AFTER-READ` at
   `vkCmdWaitEvents2`. The same scopes as whole barriers are clean over 150 random runs, and the reader
   found no fault in the code. Do not widen a barrier to silence it. A newer layer has not been asked:
-  agents may not install one (the Decision Maker's ruling in PR 1156). RHI-12a decides, before engine
-  tests record split barriers here, how they stay clean.
+  agents may not install one (the Decision Maker's ruling in PR 1156). Ruled with RHI-12a
+  (`reviews/rhi12a-safety-ruling.md`): RHI-12g's `split_events` step settles it.
 - **Before RHI-12g:** the engine imports textures that keep their contents from frame to frame as
   `Undefined`: `euc_lighting/src/feature.rs` (the surface cache's radiance, the shadow maps),
   `euc_env_render/src/feature.rs` (fog and clouds) and `euc_renderer/src/renderer.rs` (the output)
@@ -1486,7 +1486,7 @@ separate compute and transfer families, layer on (with RHI-10a's, VER-23).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | RHI-11a | todo |
+| P4 | L | RHI-11a | review |
 
 **Goal.** The engine's WGSL runs as compute on the Vulkan backend: shader modules, bind group layouts
 and groups, push constants, pipelines compiled in the background, and compute passes.
@@ -1526,6 +1526,61 @@ clean; `cargo run -p xtask -- ci`.
 **Review.** `euc_rhi*` is protected (architect): every `unsafe` block and its `SAFETY` comment;
 descriptor lifetimes; that robust buffer access is on, since WGSL promises it.
 
+**Built (review).** `euc_rhi` gains `pipeline_core`: the pipeline table, its release rule and the
+compile thread, out of `PipelineCache`, which now sits on it. `euc_rhi_vulkan` gains `src/views.rs`,
+`binding.rs` (samplers, layouts, groups, descriptor pools), `shader.rs` (WGSL to SPIR-V and the checks
+of a shader against its layouts), `pipeline.rs` and `pass.rs`, and `barriers.rs` tracks shader work as
+it did copies. `naga` 31 is a direct dependency, at the version `wgpu` locks: the lock and the vet store
+gain nothing. The CTS has a new area, `compute`, and its pipeline helpers are in `shaders.rs`, which
+both targets include. On lavapipe with layer 1.3.275 and its synchronisation checks on, clean: the
+Vulkan CTS target runs 300 tests (204 before), `tests/compute.rs` 21, the unit tests 107 and
+`tests/vulkan.rs` 21; `euc_rhi`'s CTS 474 and its unit tests 98. Sixteen deliberate breakages of the
+new code: fifteen each fail a test. The other frees on a lost device, which the serial rule prevents
+by itself.
+Safety read: the Decision Maker (Opus 5.6, delegated, 2026-12-23), `reviews/rhi12a-safety-ruling.md`.
+Signed off once S1 to S7 were fixed as written, on condition that the full `xtask ci` passes at the
+merged head with the layer clean. They are, each with a test: an encoder dropped with a pass open after
+its device; a colour texture a barrier calls `DepthRead`; layouts with a binding of 1000 or more or an
+array over `max_bindless_resources`; `Bgra8Unorm` as a storage texture, refused; an indirect dispatch's
+buffer kept before it is looked up; the limits for what stands beside a binding array; and
+`shaderSampledImageArrayDynamicIndexing`, which `bindless` now needs.
+Provisional on: RHI-11a, RHI-10d, RHI-10c, RHI-10b, RHI-10a (all review).
+Choices:
+- **Step 5's `ready` is not cleared by a pass.** Work is tracked per resource and per kind of use
+  (copies, shaders), so a copy after a dispatch that wrote the same bytes waits for shader writes, and
+  the reverse, with nothing to clear. Dispatches order themselves as copies do, also against each
+  other, as WebGPU promises; the module spec says so now.
+- **One dispatch may not write a resource and use it in another way**, as on `wgpu`: a buffer as a
+  whole, an image by mip and layer.
+- **A depth image is sampled in the read-only depth layout**, so one descriptor serves `ShaderRead` and
+  `DepthRead`.
+- **Views, samplers and layouts are never freed one by one.** A view goes with its texture. The
+  descriptions a sampler can have are fewer than the samplers every adapter allows.
+- **A group owns nothing it names.** The list that binds it keeps each resource; a group with a
+  destroyed one is refused before its set is bound.
+- **Descriptor pools are counted here**, since lavapipe gives out more sets than a pool was made for.
+- **Texel loads rely on robust image access**, as `wgpu`'s do, and are not checked in the shader.
+  naga 31.0.1's `Restrict` writes invalid SPIR-V for unsigned coordinates; its `ReadZeroSkipWrite`
+  reads zeros on lavapipe where the mip differs between invocations. Past the edge a load reads zero;
+  what a mip that does not exist gives is not promised.
+- **Buffer accesses are clamped to the bound range** in the shader: robust buffer access alone may
+  return any byte of the buffer.
+- **Render pipeline descriptions fail** with a message that names RHI-12b.
+Still open:
+- Buffers and textures are not zeroed when made; `wgpu` zeroes them. For RHI-12g, before the engine
+  runs here.
+- An indirect dispatch with more groups than the adapter allows is not caught; `wgpu` checks it on the
+  GPU.
+- A binding array may be partly filled, and a shader that reads an empty slot is undefined, as on
+  `wgpu`.
+- The double-destroy tests that name a timestamp pool wait for RHI-12c; `tests/compute.rs` covers the
+  other kinds.
+- Pass timestamps are RHI-12c's; one named in a pass is reported as an unknown pool.
+- From the safety read: S8 (every descriptor pool counts as update-after-bind) is RHI-12e's, S9 (linear
+  filtering of a depth format the adapter does not filter) and S10 (the search in `keep_group`)
+  RHI-12b's, and `robustImageAccess2` with the T6 ruling RHI-12g's; each is in that package's steps.
+- Carried to VER-23: the same tests on a discrete GPU.
+
 ### RHI-12b Vulkan render pipelines, passes and draws
 
 | Milestone | Size | Depends on | Status |
@@ -1548,6 +1603,9 @@ indirect and count draws, and the command calls left over (markers, viewport and
 2. Fixed-function state from `PipelineDesc`, viewport and scissor dynamic, clip space as `wgpu`'s.
 3. Draws, each skipped and counted while its pipeline is `Pending`.
 4. Markers and object names through `VK_EXT_debug_utils` (RHI-10a's open item).
+5. From RHI-12a's safety read: refuse a filtering sampler on a depth texture where the adapter does not
+   filter that format (S9), and measure `keep_group`'s search on a list of thousands of transient
+   groups (S10).
 
 **Tests.** The CTS's `raster.rs`, `commands.rs`, `formats.rs`, `sprites.rs` and `labels.rs`, less the
 tests of `wgpu` interop; recording a steady frame allocates nothing (RHI-32's rule).
@@ -1622,7 +1680,9 @@ index, so MAT-08 can end the bind group per instance.
 
 **Change.** `BindlessHeap` and `BindlessIndex` in `euc_rhi`'s types, over update-after-bind descriptor
 arrays in `euc_rhi_vulkan`; slots retire by serial and carry a generation; the validation layer's
-shadow table. On `wgpu` the binding arrays it has, or `bindless: false`.
+shadow table. On `wgpu` the binding arrays it has, or `bindless: false`. Descriptor pools carry the
+update-after-bind flag only for the layouts that need it, in pools of their own (RHI-12a's safety read,
+S8).
 
 **Tests.** A CTS file `bindless.rs`: textures and buffers read by an index from a push constant; a slot
 reused only after its last submit completes; a stale index reported; the heap full; writes from many
@@ -1681,8 +1741,17 @@ module spec: Architecture, and the layer rules in `layers.ron`; every use of the
 depends on it (a trait object, an enum behind a feature, or the types moved to a crate below both),
 measured on the renderer's recording bench. Then forward, and turn `rhi.backend` live.
 
+Before the engine runs on Vulkan (`reviews/rhi12a-safety-ruling.md`): new buffers and textures read as
+zero; an indirect dispatch over the adapter's limit is caught or shown impossible; and
+`robustImageAccess2` is on where it exists, or the reason it is not is recorded. For the layer's false
+hazard on split barriers (T6): `DeviceDesc::split_events`, `true` by default; when `false` the end half
+of a split issues the whole barrier. Engine tests with the layer on set it to `false`; shipping devices
+and this backend's own tests do not. The shortest case is a test with events on, which expects exactly
+that one message on layer 1.3.275 and prints the count on another.
+
 **Tests.** The whole conformance suite on both backends, through `euc_rhi`'s own types; the renderer's
-golden images on Vulkan on lavapipe, within the goldens' tolerance; the recording bench no slower on
+golden images on Vulkan on lavapipe, within the goldens' tolerance, and once more with split barriers
+as events and the layer off; the recording bench no slower on
 `wgpu` than before.
 
 **Settings.** `rhi.backend` becomes `live: true`; `auto` keeps choosing `wgpu` until the person check

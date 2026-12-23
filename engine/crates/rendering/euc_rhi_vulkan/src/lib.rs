@@ -14,8 +14,9 @@
 //! the upload staging ring over persistently mapped upload memory ([`StagingRing`]), in-place
 //! writes of `DeviceUpload` buffers where the adapter has ReBAR, and the copy commands; RHI-10d
 //! the readback ring ([`Readback`]) and in-place reads; RHI-11a image states and the render graph's
-//! barriers. Ownership between queue families (RHI-11b), and bindless, pipelines and the swapchain
-//! (RHI-12) come later; until `euc_rhi::Device` forwards to a native backend, nothing in the engine
+//! barriers; RHI-12a views, samplers, bind groups, WGSL as SPIR-V and compute pipelines and passes.
+//! Ownership between queue families (RHI-11b), and render pipelines, bindless and the swapchain
+//! (RHI-12b to RHI-12g) come later; until `euc_rhi::Device` forwards to a native backend, nothing in the engine
 //! uses this crate, and `wgpu` stays the backend every game runs on.
 //!
 //! The device needs Vulkan 1.3 with timeline semaphores, `synchronization2` and dynamic
@@ -23,6 +24,7 @@
 //! relies on.
 
 mod barriers;
+mod binding;
 mod caps;
 mod command;
 mod copy;
@@ -31,19 +33,24 @@ mod instance;
 mod log;
 mod mapped;
 mod memory;
+mod pass;
+mod pipeline;
 mod pool;
 mod queue;
 mod readback;
 mod resources;
+mod shader;
 mod staging;
 mod tlsf;
 mod uploads;
+mod views;
 
 pub use caps::{plan_queues, QueueFamily, QueuePlan, QueueSlot, MIN_API_VERSION};
 pub use command::{CommandEncoder, CommandList};
 pub use device::{Device, MemoryHeap};
 pub use instance::{Instance, VALIDATION_LAYER};
 pub use memory::MemoryStats;
+pub use pipeline::PipelineCache;
 pub use queue::{Fence, Queue};
 pub use readback::{Readback, TextureReadback};
 pub use staging::StagingRing;

@@ -12,12 +12,16 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ash::vk;
+use euc_rhi::pipeline_core::next_list;
 use euc_rhi::{
-    AliasEvent, Buffer, EncoderStats, Placed, QueueKind, RawHandle, Texture, ValidationKind,
+    AliasEvent, Buffer, EncoderStats, PipelineHandle, Placed, QueueKind, RawHandle, Texture,
+    ValidationKind,
 };
 
 use crate::barriers::{ImageUse, Tracking};
+use crate::binding::{Group, ListSets};
 use crate::device::{Device, Shared};
+use crate::pass::PassState;
 use crate::readback::OwedRead;
 use crate::resources::Pin;
 
@@ -32,6 +36,8 @@ pub(crate) struct PoolEntry {
     events: Vec<vk::Event>,
     /// Events the buffer names: the first of `events`. Each is reset by the buffer that sets it.
     events_used: usize,
+    /// The descriptor sets of the list's own bind groups (RHI-12a).
+    pub(crate) sets: ListSets,
 }
 
 impl PoolEntry {
@@ -58,10 +64,11 @@ impl PoolEntry {
     /// # Safety
     /// No pending submit uses the pool's buffer, which is the only one that names its events, and
     /// `raw` made them all.
-    unsafe fn destroy(self, raw: &ash::Device) {
+    unsafe fn destroy(mut self, raw: &ash::Device) {
         // SAFETY: the caller's contract (VUID-vkDestroyCommandPool-commandPool-00041,
-        // VUID-vkDestroyEvent-event-01145).
+        // VUID-vkDestroyEvent-event-01145); only the pool's buffer binds its sets.
         unsafe {
+            self.sets.destroy(raw);
             raw.destroy_command_pool(self.pool, None);
             for event in self.events {
                 raw.destroy_event(event, None);
@@ -104,6 +111,7 @@ impl PoolRecycler {
                 buffer: buffers[0],
                 events: Vec::new(),
                 events_used: 0,
+                sets: ListSets::default(),
             }),
             Err(err) => {
                 // SAFETY: the pool holds no buffers and was never used.
@@ -121,6 +129,8 @@ impl PoolRecycler {
         let reset =
             unsafe { raw.reset_command_pool(entry.pool, vk::CommandPoolResetFlags::empty()) };
         entry.events_used = 0;
+        // SAFETY: as above: only the pool's buffer, now reset, binds its sets.
+        unsafe { entry.sets.reset(raw) };
         let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
         if reset.is_ok() && free.len() < MAX_FREE_POOLS {
             free.push(entry);
@@ -220,6 +230,13 @@ pub struct CommandEncoder {
     pub(crate) host_writes: Vec<RawHandle>,
     /// The in-stream reads it recorded.
     pub(crate) reads: Vec<OwedRead>,
+    /// The open pass and what is bound in it (RHI-12a).
+    pub(crate) pass: PassState,
+    /// The list's number in the pipeline cache, and the pipelines it noted there.
+    pub(crate) list: u64,
+    pub(crate) pipelines: Vec<PipelineHandle>,
+    /// Bind groups the list uses: held, their sets stay.
+    pub(crate) groups: Vec<Arc<Group>>,
 }
 
 impl CommandEncoder {
@@ -245,6 +262,10 @@ impl CommandEncoder {
             host_read: false,
             host_writes: Vec::new(),
             reads: Vec::new(),
+            pass: PassState::default(),
+            list: next_list(),
+            pipelines: Vec::new(),
+            groups: Vec::new(),
         }
     }
 
@@ -304,6 +325,7 @@ impl CommandEncoder {
 
     /// Ends recording.
     pub fn finish(mut self) -> CommandList {
+        self.close_pass();
         self.close_barriers();
         let shared = &self.device.shared;
         let mut entry = self.entry.take();
@@ -334,6 +356,8 @@ impl CommandEncoder {
             _pins: std::mem::take(&mut self.pins),
             staging_frame: self.staging_frame,
             host_writes: std::mem::take(&mut self.host_writes),
+            pipelines: std::mem::take(&mut self.pipelines),
+            groups: std::mem::take(&mut self.groups),
             // A list that could not be recorded copies nothing: its reads fail now.
             reads: if recorded {
                 std::mem::take(&mut self.reads)
@@ -346,7 +370,11 @@ impl CommandEncoder {
 
 impl Drop for CommandEncoder {
     fn drop(&mut self) {
+        // The pipeline an open pass has bound may be the last hold on it: it goes while this
+        // encoder's handle still keeps the device, which as its first field drops before the pass.
+        self.pass = PassState::default();
         // An encoder dropped while recording: resetting its pool resets the buffer.
+        self.device.shared.pipelines.settle(&self.pipelines, None);
         if let Some(entry) = self.entry.take() {
             self.device
                 .shared
@@ -408,6 +436,9 @@ pub struct CommandList {
     /// The readback buffers it writes, and the in-stream reads its submit settles (RHI-10d).
     pub(crate) host_writes: Vec<RawHandle>,
     pub(crate) reads: Vec<OwedRead>,
+    /// The pipelines it noted in the cache until it is submitted or dropped, and its groups.
+    pipelines: Vec<PipelineHandle>,
+    groups: Vec<Arc<Group>>,
 }
 
 impl CommandList {
@@ -427,8 +458,14 @@ impl CommandList {
         self.entry.as_ref().map(|e| e.buffer)
     }
 
-    /// The list was submitted at `serial`: its pool waits for that serial to complete.
+    /// The list was submitted at `serial`: its pool, and what it bound, wait for that serial to
+    /// complete.
     pub(crate) fn retire(&mut self, serial: u64) {
+        for group in &self.groups {
+            group.used_at(serial);
+        }
+        let noted = std::mem::take(&mut self.pipelines);
+        self.device.shared.pipelines.settle(&noted, Some(serial));
         if let Some(entry) = self.entry.take() {
             self.device.shared.pools.retire(serial, entry);
         }
@@ -437,6 +474,7 @@ impl CommandList {
 
 impl Drop for CommandList {
     fn drop(&mut self) {
+        self.device.shared.pipelines.settle(&self.pipelines, None);
         if let Some(entry) = self.entry.take() {
             self.device
                 .shared

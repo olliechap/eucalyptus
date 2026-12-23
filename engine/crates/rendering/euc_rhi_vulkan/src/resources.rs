@@ -15,7 +15,8 @@ use ash::vk;
 use euc_rhi::{
     AliasTracker, Buffer, BufferDesc, BufferUsage, Format, MemoryLocation, Placed, Placement,
     RawHandle, RhiError, RhiMemoryBudget, RhiMemoryReport, RhiValidationError, SharingMode,
-    Texture, TextureDesc, TextureDimension, TextureUsage, TransientHeap, ValidationKind,
+    Texture, TextureDesc, TextureDimension, TextureUsage, TextureView, TextureViewDesc,
+    TransientHeap, ValidationKind,
 };
 
 use crate::barriers::ImageStates;
@@ -24,6 +25,7 @@ use crate::memory::{
     Dedication, HostRange, MappedPtr, MemAlloc, MemoryStats, Owner, Tiling, DEDICATED_TARGET_BYTES,
 };
 use crate::pool::Pool;
+use crate::views::{self, ImageView, ViewKey};
 
 /// Where a resource's memory came from.
 enum Binding {
@@ -75,13 +77,43 @@ pub(crate) struct BufferInfo {
     pub last_use: u64,
 }
 
+/// What a bind group needs of a live buffer.
+pub(crate) struct BoundBuffer {
+    pub raw: vk::Buffer,
+    pub label: String,
+    pub size: u64,
+    pub usage: BufferUsage,
+    /// Keeps it from being freed while a descriptor is written.
+    pub pin: Pin,
+}
+
+/// What a bind group needs of a live texture, seen through one view.
+pub(crate) struct BoundTexture {
+    pub texture: Texture,
+    pub view: ImageView,
+    pub states: Arc<ImageStates>,
+    pub label: String,
+    pub usage: TextureUsage,
+    pub samples: u8,
+    pub pin: Pin,
+}
+
 struct TextureEntry {
     raw: vk::Image,
     /// The states its mips and layers rest in (RHI-11a).
     states: Arc<ImageStates>,
     desc: TextureDesc,
     memory: Binding,
+    /// Every view made of it, by what it shows (RHI-12a): they live as long as the image, so what
+    /// names one needs only the texture alive.
+    views: Mutex<Vec<(ViewKey, vk::ImageView)>>,
     pin: Pin,
+}
+
+/// A caller's view of a texture.
+struct ViewEntry {
+    texture: Texture,
+    view: ImageView,
 }
 
 struct HeapEntry {
@@ -94,6 +126,7 @@ struct HeapEntry {
 struct Tables {
     buffers: Pool<BufferEntry>,
     textures: Pool<TextureEntry>,
+    views: Pool<ViewEntry>,
     heaps: Pool<HeapEntry>,
     buffers_created: u64,
     textures_created: u64,
@@ -121,6 +154,39 @@ pub(crate) struct Resources {
     placed: Mutex<AliasTracker>,
     /// Placed resources alive: while 0, encoders note nothing for the aliasing check.
     placed_count: AtomicUsize,
+}
+
+impl TextureEntry {
+    /// # Safety
+    /// No submit or list still uses the image.
+    unsafe fn destroy_views(&self, raw: &ash::Device) {
+        for (_, view) in self
+            .views
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+        {
+            // SAFETY: the caller's contract: whatever uses a view uses its image.
+            unsafe { raw.destroy_image_view(view, None) };
+        }
+    }
+
+    /// The view of `key`, which `views::resolve` checked against the description.
+    fn view(
+        &self,
+        raw: &ash::Device,
+        key: ViewKey,
+        d24s8: vk::Format,
+    ) -> Result<ImageView, RhiError> {
+        let mut views = self.views.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, view)) = views.iter().find(|(k, _)| *k == key) {
+            return Ok(ImageView { raw: *view, key });
+        }
+        // SAFETY: the image is live: its entry is, under the table's lock.
+        let view = unsafe { views::create(raw, self.raw, key, d24s8) }?;
+        views.push((key, view));
+        Ok(ImageView { raw: view, key })
+    }
 }
 
 impl Resources {
@@ -206,8 +272,12 @@ impl Resources {
             }
         }
         for entry in tables.textures.drain() {
-            // SAFETY: as above (VUID-vkDestroyImage-image-01000).
-            unsafe { raw.destroy_image(entry.raw, None) };
+            // SAFETY: as above (VUID-vkDestroyImageView-imageView-01026,
+            // VUID-vkDestroyImage-image-01000).
+            unsafe {
+                entry.destroy_views(raw);
+                raw.destroy_image(entry.raw, None);
+            }
             if let Binding::Owned(alloc) = entry.memory {
                 // SAFETY: its only resource was just destroyed.
                 unsafe { device.memory.free(raw, alloc) };
@@ -770,6 +840,7 @@ impl Device {
         let handle = tables.textures.insert(TextureEntry {
             raw,
             states: ImageStates::new(raw, desc),
+            views: Mutex::default(),
             desc: desc.clone(),
             memory: Binding::Owned(alloc),
             pin: Pin::default(),
@@ -1022,6 +1093,7 @@ impl Device {
             tables.textures.insert(TextureEntry {
                 raw,
                 states: ImageStates::new(raw, desc),
+                views: Mutex::default(),
                 desc: desc.clone(),
                 memory: Binding::Placed,
                 pin: Pin::default(),
@@ -1113,6 +1185,105 @@ impl Device {
         }
     }
 
+    // ---------- Views ----------
+
+    /// A view of some of a texture's mips and layers. It is destroyed with its texture: until then
+    /// views of the same part share one `VkImageView`.
+    pub fn create_texture_view(
+        &self,
+        texture: Texture,
+        desc: &TextureViewDesc,
+    ) -> Result<TextureView, RhiError> {
+        self.alive()?;
+        let view = {
+            let tables = self.tables();
+            let entry = tables
+                .textures
+                .get(texture.raw())
+                .ok_or(RhiError::InvalidHandle(texture.raw()))?;
+            let key = views::resolve(&entry.desc, desc, self.shared.supported.cube_arrays)?;
+            entry.view(&self.shared.raw, key, self.shared.depth24_stencil8)?
+        };
+        let handle = self
+            .shared
+            .resources
+            .write()
+            .views
+            .insert(ViewEntry { texture, view });
+        Ok(TextureView::from_raw(handle))
+    }
+
+    /// Forgets the view; bind groups made with it keep working. A stale or already destroyed handle
+    /// logs one `InvalidHandle`.
+    pub fn destroy_texture_view(&self, view: TextureView) {
+        let mut tables = self.shared.resources.write();
+        let known = tables.views.retire(view.raw());
+        tables.views.free(view.raw());
+        drop(tables);
+        if !known {
+            self.shared.errors.report(
+                ValidationKind::InvalidHandle,
+                format!("destroy_texture_view on stale handle {view:?}"),
+            );
+        }
+    }
+
+    /// The texture a view was made from.
+    pub fn view_texture(&self, view: TextureView) -> Option<Texture> {
+        self.tables().views.get(view.raw()).map(|e| e.texture)
+    }
+
+    /// What `find` picks of a live texture's views, with what a bind group needs of the texture.
+    pub(crate) fn bound_texture(
+        &self,
+        texture: Texture,
+        find: impl FnOnce(&TextureDesc) -> Result<ViewKey, RhiError>,
+    ) -> Result<BoundTexture, RhiError> {
+        let tables = self.tables();
+        let entry = tables
+            .textures
+            .get(texture.raw())
+            .ok_or(RhiError::InvalidHandle(texture.raw()))?;
+        let key = find(&entry.desc)?;
+        Ok(BoundTexture {
+            texture,
+            view: entry.view(&self.shared.raw, key, self.shared.depth24_stencil8)?,
+            states: Arc::clone(&entry.states),
+            label: entry.desc.label.clone(),
+            usage: entry.desc.usage,
+            samples: entry.desc.samples,
+            pin: entry.pin.clone(),
+        })
+    }
+
+    /// As [`Self::bound_texture`], for a caller's view.
+    pub(crate) fn bound_view(&self, view: TextureView) -> Result<BoundTexture, RhiError> {
+        let gone = RhiError::InvalidHandle(view.raw());
+        let (texture, key) = self
+            .tables()
+            .views
+            .get(view.raw())
+            .map(|e| (e.texture, e.view.key))
+            .ok_or(gone)?;
+        self.bound_texture(texture, |_| Ok(key))
+    }
+
+    /// A live buffer's handle and size, its description's label and usage, and its pin.
+    pub(crate) fn bound_buffer(&self, buffer: Buffer) -> Result<BoundBuffer, RhiError> {
+        let tables = self.tables();
+        let entry = tables
+            .buffers
+            .get(buffer.raw())
+            .ok_or(RhiError::InvalidHandle(buffer.raw()))?;
+        Ok(BoundBuffer {
+            raw: entry.raw,
+            label: entry.desc.label.clone(),
+            size: entry.desc.size,
+            usage: entry.desc.usage,
+            pin: entry.pin.clone(),
+        })
+    }
+
     // ---------- Reports and budgets ----------
 
     /// Resource counts and bytes, as `euc_rhi` counts them: a buffer's size and a texture's
@@ -1138,10 +1309,14 @@ impl Device {
             buffer_bytes: tables.buffers.iter().map(|e| e.desc.size).sum(),
             textures: tables.textures.iter().count() as u32,
             texture_bytes: tables.textures.iter().map(|e| e.desc.size_bytes()).sum(),
-            pending_destroy: pending as u32,
+            pending_destroy: (pending + self.shared.bindings.pending()) as u32,
+            views: tables.views.live() as u32,
+            samplers: self.shared.bindings.samplers_alive() as u32,
+            bind_groups: self.shared.bindings.groups_alive() as u32,
+            bind_group_layouts: self.shared.bindings.layouts_alive() as u32,
+            pipelines: self.shared.pipelines.entries(),
             textures_created: tables.textures_created,
             buffers_created: tables.buffers_created,
-            ..RhiMemoryReport::default()
         }
     }
 
@@ -1271,8 +1446,13 @@ impl Device {
                 }
                 Retired::Texture(h) => {
                     if let Some(entry) = tables.textures.free(h) {
-                        // SAFETY: as for a buffer (VUID-vkDestroyImage-image-01000).
-                        unsafe { raw.destroy_image(entry.raw, None) };
+                        // SAFETY: as for a buffer (VUID-vkDestroyImageView-imageView-01026,
+                        // VUID-vkDestroyImage-image-01000). A bind group may still name a view, but
+                        // no list can bind that group again (`CommandEncoder::keep_group`).
+                        unsafe {
+                            entry.destroy_views(raw);
+                            raw.destroy_image(entry.raw, None);
+                        }
                         if let Binding::Owned(alloc) = entry.memory {
                             // SAFETY: as for a buffer.
                             unsafe { self.shared.memory.free(raw, alloc) };
