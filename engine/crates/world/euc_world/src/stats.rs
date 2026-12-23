@@ -3,8 +3,8 @@
 //! [`StreamingStats`] is what the partition knows about itself each tick: how many cells are
 //! in each state, how many bytes are in flight, and the counts the phase gates are written
 //! against: **pop-ins** (content cells in range of a source and not active), **holes** (pop-ins
-//! with no proxy on screen either) and **deadlines** (cells that became active by the tick
-//! the planner said they were needed, and interiors staged by the tick a source was predicted
+//! with no proxy on screen either) and **deadlines** (cells active by the tick a source was
+//! predicted to bring them inside their load radius, and interiors staged by the tick a source was predicted
 //! to reach their activate radius). [`StreamingStats::publish`] writes them to the engine's
 //! metrics under `world.*`.
 
@@ -50,10 +50,11 @@ pub struct StreamingStats {
     pub pop_in_events: u64,
     /// Cell-ticks of holes: `holes_now` summed over every tick.
     pub hole_cell_ticks: u64,
-    /// Cells that became active by their due tick, and interior wants staged by the tick a
-    /// source was predicted to reach the activate radius (WPART-47).
+    /// Wants of content cells active by the tick a source was predicted to bring the cell
+    /// inside its load radius (WPART-48), and interior wants staged by the tick a source was
+    /// predicted to reach the activate radius (WPART-47). Each want is judged once.
     pub deadlines_met: u64,
-    /// Cells that became active, and interior wants staged, after that tick.
+    /// Wants of cells and of interiors that were later than that tick.
     pub deadlines_missed: u64,
     pub requests: u64,
     pub read_failures: u64,

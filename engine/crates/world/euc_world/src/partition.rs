@@ -8,6 +8,7 @@ use euc_math::{DAabb, WorldPos};
 use euc_memory::{MemorySystem, PressureLevel, PressureScope};
 
 use crate::hlod_runtime::has_content;
+use crate::planner::EDGE_PAD_M;
 use crate::stats::{state_index, CELL_STATES};
 use crate::{
     gather_sources, Activation, CellId, CellIo, CellPayloadKind, CellState, CellStreamer,
@@ -407,12 +408,13 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
 
     /// Takes the tick's state changes into the timeline and refreshes the stats.
     fn observe(&mut self, tick: u64, sources: &[PlannerSource]) {
-        // Deadlines: a cell that became active is on time when it had a due tick and met it.
+        // Deadlines (WPART-48): each want once, when the cell becomes active, against when a
+        // source was predicted to bring it inside its load radius.
         for transition in self.streamer.drain_transitions() {
             if transition.to == CellState::Active
-                && let Some(due) = self.planner.due_tick(transition.cell)
+                && let Some(met) = self.planner.judge_cell(transition.cell, transition.tick)
             {
-                if transition.tick <= due {
+                if met {
                     self.stats.deadlines_met += 1;
                 } else {
                     self.stats.deadlines_missed += 1;
@@ -484,7 +486,7 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
                     continue;
                 }
                 let radius = f64::from(radius) * scale;
-                let reach = radius + grid.cell_size_m(level) * 0.5;
+                let reach = radius + grid.cell_size_m(level) * 0.5 + EDGE_PAD_M;
                 let mut query = DAabb {
                     min: source.position,
                     max: source.position,

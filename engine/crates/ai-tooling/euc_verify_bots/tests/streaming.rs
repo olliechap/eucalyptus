@@ -69,6 +69,9 @@ fn teleports_are_ready_within_the_fade() {
     );
     // Arriving at a region that is ready is not a pop-in.
     assert_eq!(report.pop_in_events, 0);
+    // Every content cell came with the pin, before the source: none was needed at a time, and
+    // the cells that only carry proxies ask for nothing (WPART-48).
+    assert_eq!((report.deadlines_met, report.deadlines_missed), (0, 0));
 }
 
 #[test]
@@ -129,6 +132,8 @@ fn interior_hop_meets_the_target() {
     // Time-to-need: the budget row's target for the rooms (WPART-47), each a want of its own.
     assert!(report.interior_deadline_hit_ratio() >= 0.995, "{report:?}");
     assert!(report.interior_deadlines_met >= 24, "{report:?}");
+    // And for the cells of the walk, which come one look-ahead sample ahead (WPART-48).
+    assert!(report.cell_deadlines().0 >= 15, "{report:?}");
     // Rooms really came up: some were live together, each 600 entities and its instance.
     assert!(report.peak_live_entities > 3 * 601, "{report:?}");
 }
@@ -293,8 +298,25 @@ fn the_gates_fail_when_streaming_is_made_worse() {
     let report = run(&slow);
     assert!(report.pop_in_events > 20, "{}", report.pop_in_events);
     let broken = report.check(&StreamLimits::hard(slice()));
-    assert_eq!(broken.len(), 1, "{broken:?}");
+    assert_eq!(broken.len(), 2, "{broken:?}");
     assert!(broken[0].starts_with("drive_300_blind: "), "{broken:?}");
+    // And after it needed them: the time-to-need row (WPART-48).
+    assert_eq!(report.cell_deadlines().0, 0);
+    assert!(
+        broken[1].contains("0.00% of cell deadlines met (0 of ") && broken[1].ends_with("98.0%"),
+        "{broken:?}"
+    );
+    // With all its look-ahead, a disk that takes longer than that is late too.
+    let mut slow = drive_300();
+    slow.name = "drive_300_slow".to_string();
+    slow.world.read_latency_ticks = 4 * STREAM_TICK_HZ;
+    slow.max_ticks = STREAM_TICK_HZ * 30;
+    let report = run(&slow);
+    assert!(report.cell_deadline_hit_ratio() < 0.5, "{report:?}");
+    assert!(report
+        .check(&StreamLimits::hard(slice()))
+        .iter()
+        .any(|line| line.contains("of cell deadlines met")));
     assert!(
         broken[0].contains("pop-ins per 10 min, limit 3"),
         "{broken:?}"
@@ -349,6 +371,27 @@ fn the_gates_fail_when_streaming_is_made_worse() {
             .any(|line| line.contains("with an interior hole, limit 0")),
         "{broken:?}"
     );
+    assert!(
+        broken
+            .iter()
+            .any(|line| line.contains("of interior deadlines met")),
+        "{broken:?}"
+    );
+    // Cells and interiors are held to the row apart: many of one do not hide the other's misses.
+    let mut hidden = report.clone();
+    (hidden.deadlines_met, hidden.deadlines_missed) = (100_002, 2);
+    (
+        hidden.interior_deadlines_met,
+        hidden.interior_deadlines_missed,
+    ) = (2, 2);
+    let broken = hidden.check(&StreamLimits::hard(slice()));
+    assert!(
+        broken
+            .iter()
+            .any(|line| line.contains("50.00% of interior deadlines met (2 of 4)")),
+        "{broken:?}"
+    );
+    assert!(!broken.iter().any(|line| line.contains("of cell deadlines")));
     // A room that never goes is a leak.
     let mut left = report.clone();
     left.interiors_leaked = 1;
@@ -370,6 +413,10 @@ fn the_gates_fail_when_streaming_is_made_worse() {
     assert_eq!(
         (target.max_hole_cell_ticks, hard.max_hole_cell_ticks),
         (0, 0)
+    );
+    assert_eq!(
+        (target.min_deadline_hit_ratio, hard.min_deadline_hit_ratio),
+        (0.995, 0.98)
     );
     // Interiors have the same two rows (reviews/wpart15-ruling.md D6).
     assert_eq!(

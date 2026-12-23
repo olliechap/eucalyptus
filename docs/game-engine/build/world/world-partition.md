@@ -45,7 +45,9 @@ which wants a profile before the P4 world. Memory's cell arenas (MEM-06, review)
 cell's data in one is WPART-22. Nav tiles stream as the `nav` payload kind from `euc_nav_world`
 (NAV-07, done). Interiors and portals (WPART-15, review) are in the manifest (version 2), searched per source
 through a `PortalGraph` with door state, and streamed and activated as a diff on their active
-host; their gate, `interior_hop` (WPART-39, review), walks 88 doors of a generated street. The
+host; their gate, `interior_hop` (WPART-39, review), walks 88 doors of a generated street. Each
+want of a cell or an interior is judged once against when a source was predicted to need it, and
+the streaming gates hold the time-to-need row (WPART-47 and WPART-48, review). The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.
@@ -4683,14 +4685,89 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WPART-47 | todo |
+| P5 | M | WPART-47 | review |
 
-**Scope.** Filed by `reviews/p5/batch3-ruling.md` (point 3). A cell first reached at a look-ahead sample
-is due at the sample before, which for a slow source is now. Judge each cell want once, on becoming
-active, against the tick its source was predicted to bring it inside the load radius (at once if
-already inside). A host wanted for an interior takes the interior's tick. IO due ticks do not change.
-`StreamLimits` gains the ratio for cells and interiors: 99.5% target, 98% hard. A case still under 98%
-is a planner fault to fix; the limit stays. A slow disk must fail.
+**Goal.** Filed by `reviews/p5/batch3-ruling.md` (point 3). A cell first reached at a look-ahead
+sample is due at the sample before, which for a slow source is now, so it always misses. A cell's
+deadline is when its source is predicted to bring it inside the load radius: a disk in time meets
+it and a slow one misses it. The streaming gates hold the time-to-need row: 99.5% target, 98% hard.
+
+**Read first.** `reviews/p5/batch3-ruling.md` (point 3); WPART-47's `Built`; `euc_world`'s
+`planner.rs` (`lookahead_samples`, `plan`, `visit`) and `partition.rs` (`observe`);
+`euc_verify_bots/src/streaming.rs` (`check`, `StreamLimits`).
+
+**Change.** `euc_world`: `src/planner.rs`, `src/partition.rs`, `src/stats.rs`, `tests/runtime.rs`,
+`tests/interiors.rs`. `euc_verify_bots`: `src/streaming.rs`, `tests/streaming.rs`. Docs:
+Implementation status here and in verification's spec, `progress.md`.
+
+**API.** `StreamLimits::min_deadline_hit_ratio` (0.995 target, 0.98 hard; a limits file without it
+takes the target); `StreamReport::cell_deadlines() -> (u64, u64)` and
+`cell_deadline_hit_ratio() -> f64`. No field of a report or of `StreamingStats` is added.
+
+**Steps.**
+1. The planner keeps, for each cell want not judged yet, the earliest tick a source was predicted
+   to bring the cell inside its load radius: 0 ticks on for a cell inside it now, else the crossing
+   between the sample before and the first one in reach, found on the motion model itself.
+2. A host wanted for an interior takes the tick a source reaches that interior's activate radius,
+   or its own crossing if that is sooner.
+3. When the cell becomes `Active` the want is judged against that tick, once. A want let go first
+   is not judged; one that no source made has no deadline.
+4. `check` holds the cells' share and the interiors' share to the ratio, each on its own.
+5. Find why a case is still under the row, and fix the planner.
+
+IO due ticks and the order of work do not change.
+
+**Tests.** `euc_world/src/planner.rs`:
+`the_time_to_reach_a_cell_is_when_the_motion_brings_it_into_range` (launch, braking, a turning
+aircraft, scripted). `tests/runtime.rs`:
+`a_slow_sources_cells_are_due_when_it_brings_them_into_range` (6, 230 and 250 ticks a read against
+4 s of look-ahead), `each_cell_want_is_judged_once_and_a_live_cell_has_no_deadline`,
+`a_source_that_speeds_up_brings_the_cell_deadline_forward`,
+`a_row_of_cells_exactly_at_the_radius_is_seen_ahead_of_from_either_side`. `tests/interiors.rs`: the
+host's deadline in the WPART-47 tests. `euc_verify_bots/tests/streaming.rs`: every case against the
+limits, and `the_gates_fail_when_streaming_is_made_worse` with two slow disks that break the row by
+name and a report whose cells must not hide its interiors.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook -p euc_verify_bots`; the ignored
+full-length test in release; `cargo run -p xtask -- ci`.
+
+**Review.** The limits are the row's, not a run's. No due tick given to the streamer changes.
+
+**Built (review).** As the text. Provisional on: WPART-47 (review). Choices made here:
+
+- *Cells without content are not judged.* A cell that carries only proxies has nothing of its own
+  to read (the HLOD runtime reads the proxy), and the row counts requests; pop-ins leave the same
+  cells out. Before, they were in the ratio: `teleport_random` judged 1,321 of them, all late, and
+  the drives counted them as met.
+- *A pinned region.* A cell that only a pin wants has no deadline. One that a source also needs has.
+- *Still active.* A cell wanted again before it went down is there already, and is not judged.
+- *Failures.* A cell that never becomes active is in `cells_failed`, as before.
+- *The planner fault.* With deadlines judged right, `drive_300` at full length still missed 31 of
+  3,274 (99.05%: inside the hard limit, under the target). On its last row the car runs exactly
+  384 m from a row of cells. `GridDesc::cell_range` gives a cell its lower edges and not its upper
+  ones, so look-ahead did not find that row and it was asked for only once in range, by the keep
+  radius's wider box; the pop-in count used the same box and did not see it either. Both boxes now
+  reach 1 mm further, and the distance decides. A row on the other side was always found.
+
+**Measured.** Full length, release, 4-core cloud container. Cell deadlines met of all judged, and
+interiors':
+
+| Case | Cells | Interiors |
+|---|---|---|
+| `drive_300` | 3,277 of 3,277 | none |
+| `fly_500` | 5,232 of 5,232 | none |
+| `circuit` | 1,014 of 1,014 | none |
+| `interior_hop` | 76 of 76 | 272 of 272 |
+| `teleport_random` | none: every content cell comes with the pin | none |
+
+No case has a pop-in or a hole. Look-ahead off, or a read as long as the look-ahead (4 s), at
+300 km/h breaks the hard limit.
+
+Still open:
+- `teleport_random` has no deadline to judge; what a teleport waits is its own row.
+- `xtask ci` was not run for this WP.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (Performance budgets, Testing); WPART-47.
 

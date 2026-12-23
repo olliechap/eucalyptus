@@ -187,7 +187,8 @@ pub struct StreamReport {
     pub pop_in_cell_ticks: u64,
     /// Cell-ticks with neither content nor a proxy on screen.
     pub hole_cell_ticks: u64,
-    /// Cells active, and interiors staged, by the tick they were needed (WPART-47).
+    /// Cells active, and interiors staged, by the tick a source was predicted to need them
+    /// (WPART-48, WPART-47).
     pub deadlines_met: u64,
     pub deadlines_missed: u64,
     pub cells_activated: u64,
@@ -250,12 +251,24 @@ impl StreamReport {
 
     /// The share of the interiors' deadlines met; 1 when there were none (WPART-47).
     pub fn interior_deadline_hit_ratio(&self) -> f64 {
-        let (met, missed) = (self.interior_deadlines_met, self.interior_deadlines_missed);
-        if met + missed == 0 {
-            1.0
-        } else {
-            met as f64 / (met + missed) as f64
-        }
+        hit_ratio(self.interior_deadlines_met, self.interior_deadlines_missed)
+    }
+
+    /// The share of the cells' deadlines met, without the interiors'; 1 when there were none
+    /// (WPART-48).
+    pub fn cell_deadline_hit_ratio(&self) -> f64 {
+        let (met, missed) = self.cell_deadlines();
+        hit_ratio(met, missed)
+    }
+
+    /// The cells' share of `deadlines_met` and `deadlines_missed`.
+    pub fn cell_deadlines(&self) -> (u64, u64) {
+        (
+            self.deadlines_met
+                .saturating_sub(self.interior_deadlines_met),
+            self.deadlines_missed
+                .saturating_sub(self.interior_deadlines_missed),
+        )
     }
 
     fn per_10_min(&self, events: u64) -> f64 {
@@ -295,6 +308,19 @@ impl StreamReport {
                 "{} interior-ticks with an interior hole, limit {}",
                 self.interior_hole_ticks, limits.max_interior_hole_ticks
             ));
+        }
+        // Cells and interiors apart, so that many of one never hide the other's misses.
+        let interiors = (self.interior_deadlines_met, self.interior_deadlines_missed);
+        for (what, (met, missed)) in [("cell", self.cell_deadlines()), ("interior", interiors)] {
+            let ratio = hit_ratio(met, missed);
+            if ratio < limits.min_deadline_hit_ratio || limits.min_deadline_hit_ratio.is_nan() {
+                fail(format!(
+                    "{:.2}% of {what} deadlines met ({met} of {}), limit {:.1}%",
+                    ratio * 100.0,
+                    met + missed,
+                    limits.min_deadline_hit_ratio * 100.0
+                ));
+            }
         }
         if self.max_spawned_in_tick > limits.max_spawned_in_tick {
             fail(format!(
@@ -345,6 +371,15 @@ impl StreamReport {
             }
         }
         broken
+    }
+}
+
+/// `met` of all; 1 when there were none.
+fn hit_ratio(met: u64, missed: u64) -> f64 {
+    if met + missed == 0 {
+        1.0
+    } else {
+        met as f64 / (met + missed) as f64
     }
 }
 
@@ -404,11 +439,22 @@ pub struct StreamLimits {
     /// The hole row again, for interiors.
     #[serde(default)]
     pub max_interior_hole_ticks: u64,
+    /// The time-to-need row: the least share of deadlines met, held by the cells and by the
+    /// interiors each on their own (WPART-48).
+    #[serde(default = "target_deadline_hit_ratio")]
+    pub min_deadline_hit_ratio: f64,
 }
+
+/// The time-to-need row's target, and its hard limit.
+fn target_deadline_hit_ratio() -> f64 {
+    0.995
+}
+const HARD_DEADLINE_HIT_RATIO: f64 = 0.98;
 
 impl StreamLimits {
     /// World partition's Target column: no pop-in and no hole, of cells or interiors, a
-    /// teleport ready in 1.5 s, no growth past 1% after warm-up. `activate_slice` is `world.activate_slice_entities`.
+    /// teleport ready in 1.5 s, no growth past 1% after warm-up, 99.5% of deadlines met.
+    /// `activate_slice` is `world.activate_slice_entities`.
     pub fn target(activate_slice: u32) -> Self {
         Self {
             max_pop_ins_per_10_min: 0.0,
@@ -418,16 +464,18 @@ impl StreamLimits {
             max_lap_growth: 0.01,
             max_interior_pop_ins_per_10_min: 0.0,
             max_interior_hole_ticks: 0,
+            min_deadline_hit_ratio: target_deadline_hit_ratio(),
         }
     }
 
     /// The Hard limit column: 3 pop-ins per 10 minutes, of cells and of interiors, a teleport
-    /// ready in 3 s.
+    /// ready in 3 s, 98% of deadlines met.
     pub fn hard(activate_slice: u32) -> Self {
         Self {
             max_pop_ins_per_10_min: 3.0,
             max_teleport_wait_ticks: STREAM_TICK_HZ * 3,
             max_interior_pop_ins_per_10_min: 3.0,
+            min_deadline_hit_ratio: HARD_DEADLINE_HIT_RATIO,
             ..Self::target(activate_slice)
         }
     }

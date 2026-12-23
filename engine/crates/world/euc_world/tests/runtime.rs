@@ -310,6 +310,132 @@ fn look_ahead_meets_its_deadlines_and_stops_the_pop_in() {
     assert_eq!(met, 0);
 }
 
+/// A source at `x` on the line z = 10, walking east at 5 m/s.
+fn walker(x: f64, speed: f32) -> PlannerSource {
+    PlannerSource {
+        velocity_m_s: Vec3::new(speed, 0.0, 0.0),
+        motion: MotionModel::Ground {
+            max_speed_mps: 80.0,
+        },
+        ..player(x, 10.0)
+    }
+}
+
+/// The deadlines met and missed so far.
+fn deadlines(rig: &Rig) -> (u64, u64) {
+    let stats = rig.partition.stats();
+    assert_eq!(
+        (
+            stats.interior_deadlines_met,
+            stats.interior_deadlines_missed
+        ),
+        (0, 0)
+    );
+    (stats.deadlines_met, stats.deadlines_missed)
+}
+
+#[test]
+fn a_slow_sources_cells_are_due_when_it_brings_them_into_range() {
+    // WPART-48: 4 s of look-ahead of a walker is one sample, 20 m on, and a cell first in range
+    // there is due for the IO at the sample before it, which is now.
+    let walk = |latency: u32| {
+        let mut rig = Rig::new(leaf_settings(200.0, 4.0), 16, 1);
+        rig.run(&[walker(0.0, 0.0)], 30);
+        let (mut met, mut missed) = (0, 0);
+        // Two cells on: 256 m. The first 40 m are not counted: setting off brings cells into
+        // reach that are closer than the look-ahead.
+        for i in 0..3_072u32 {
+            if i == 480 {
+                (met, missed) = deadlines(&rig);
+                rig.io.set_latency(latency, 0);
+            }
+            rig.step(&[walker(f64::from(i) * 5.0 / 60.0, 5.0)]);
+            if latency == 6 && i > 30 {
+                assert_eq!(rig.partition.stats().pop_ins_now, 0);
+            }
+        }
+        rig.run(&[walker(256.0, 0.0)], latency + 5);
+        let after = deadlines(&rig);
+        (after.0 - met, after.1 - missed)
+    };
+    let (met, missed) = walk(6);
+    assert!(met >= 8, "{met}");
+    assert_eq!(missed, 0);
+    // The disk has all but a few of the 4 s, and no more.
+    assert_eq!(walk(230), (met, 0));
+    assert_eq!(walk(250), (0, met));
+}
+
+#[test]
+fn a_row_of_cells_exactly_at_the_radius_is_seen_ahead_of_from_either_side() {
+    // The loose bounds of a row of cells end at z = 320, and of another start at z = 192: 200 m
+    // from each of these lines, where one row was only found once it was in range.
+    for z in [520.0, -8.0] {
+        let mut rig = Rig::new(leaf_settings(200.0, 4.0), 16, 1);
+        rig.io.set_latency(10, 0);
+        rig.run(&[player(-1_500.0, z)], 60);
+        let mut before = rig.partition.stats();
+        for i in 0..2_000u32 {
+            if i == 120 {
+                before = rig.partition.stats();
+            }
+            rig.step(&[PlannerSource {
+                position: pos(-1_500.0 + f64::from(i), z),
+                ..walker(0.0, 60.0)
+            }]);
+        }
+        let after = rig.partition.stats();
+        assert_eq!(after.deadlines_missed, before.deadlines_missed, "z = {z}");
+        assert_eq!(after.pop_in_events, before.pop_in_events, "z = {z}");
+        assert!(after.deadlines_met > before.deadlines_met + 40);
+    }
+}
+
+#[test]
+fn each_cell_want_is_judged_once_and_a_live_cell_has_no_deadline() {
+    let mut rig = Rig::new(leaf_settings(200.0, 4.0), 16, 1);
+    rig.io.set_latency(3, 0);
+    rig.run(&[walker(0.0, 0.0)], 30);
+    let first = deadlines(&rig);
+    // In range when it was wanted, so due at once: a disk with a latency misses every one.
+    assert_eq!(first.0, 0);
+    assert_eq!(first.1, u64::from(rig.partition.stats().wanted));
+    // Staying, and stopping and starting, says nothing more of them.
+    rig.run(&[walker(0.0, 0.0)], 60);
+    assert_eq!(deadlines(&rig), first);
+    // Let go before they are there, and wanted again: judged once, when they come.
+    rig.run(&[], 30);
+    assert_eq!(rig.partition.stats().wanted, 0);
+    rig.run(&[walker(0.0, 0.0)], 2);
+    rig.run(&[], 30);
+    assert_eq!(deadlines(&rig), first);
+    rig.run(&[walker(0.0, 0.0)], 30);
+    assert_eq!(deadlines(&rig), (0, first.1 * 2));
+}
+
+#[test]
+fn a_source_that_speeds_up_brings_the_cell_deadline_forward() {
+    let run = |speed: f32| {
+        let mut rig = Rig::new(leaf_settings(200.0, 4.0), 16, 1);
+        // 200 m and 18 m short of the cells whose loose bounds start at x = 192.
+        rig.run(&[walker(-26.0, 0.0)], 30);
+        rig.io.set_latency(100, 0);
+        let before = deadlines(&rig);
+        // Walking, they are 3.6 s away; then, for a moment, on its way at `speed`.
+        rig.run(&[walker(-26.0, 5.0)], 5);
+        rig.run(&[walker(-26.0, speed)], 5);
+        rig.run(&[walker(-26.0, 5.0)], 150);
+        let after = deadlines(&rig);
+        (after.0 - before.0, after.1 - before.1)
+    };
+    // One at a corner is closer than the disk's 100 ticks at any speed.
+    let (met, missed) = run(5.0);
+    assert!(met >= 2 && missed <= 1, "{met} met, {missed} missed");
+    let faster = run(20.0);
+    assert_eq!(faster.0, 0);
+    assert!(faster.1 >= met + missed, "{} missed", faster.1);
+}
+
 #[test]
 fn the_timeline_keeps_the_newest_transitions() {
     let mut rig = Rig::new(leaf_settings(200.0, 0.0), 8, 1);

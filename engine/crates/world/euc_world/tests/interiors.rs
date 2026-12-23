@@ -790,20 +790,21 @@ fn moving(x: f64, speed: f32) -> PlannerSource {
     }
 }
 
-/// The interior deadlines met and missed so far. They count in the totals beside the one cell of
-/// these worlds, the host, which is wanted for its interiors alone, so due at once and late.
+/// The interior deadlines met and missed so far.
 fn interior_deadlines(rig: &Rig) -> (u64, u64) {
     let stats = rig.partition.stats();
-    let host = u64::from(rig.partition.cell_state(host()) == CellState::Active);
-    let interiors = (
+    (
         stats.interior_deadlines_met,
         stats.interior_deadlines_missed,
-    );
-    assert_eq!(
-        (stats.deadlines_met, stats.deadlines_missed),
-        (interiors.0, interiors.1 + host)
-    );
-    interiors
+    )
+}
+
+/// The same of the one cell of these worlds, the host, which is wanted for its interiors alone:
+/// the rest of the totals.
+fn host_deadlines(rig: &Rig) -> (u64, u64) {
+    let stats = rig.partition.stats();
+    let (met, missed) = interior_deadlines(rig);
+    (stats.deadlines_met - met, stats.deadlines_missed - missed)
 }
 
 #[test]
@@ -818,6 +819,9 @@ fn an_interior_deadline_is_when_the_source_reaches_the_activate_radius() {
         rig.at(20.0, 2 * latency);
         assert_eq!(rig.state(SHOP), CellState::Active);
         assert_eq!(rig.state(BACK), CellState::Loaded);
+        // The host is needed when its first interior is (WPART-48): 300 ticks after it is wanted.
+        let host = if latency < 300 { (1, 0) } else { (0, 1) };
+        assert_eq!(host_deadlines(&rig), host);
         interior_deadlines(&rig)
     };
     assert_eq!(walk(6), (2, 0));
@@ -833,6 +837,8 @@ fn an_interior_wanted_from_inside_the_activate_radius_is_due_at_once() {
     rig.at(10.0, 30);
     // The shop, 10 m away, could not be there; the back room, 30 m away, is needed in 15 s.
     assert_eq!(interior_deadlines(&rig), (1, 1));
+    // Nor could the host: it is needed with the shop.
+    assert_eq!(host_deadlines(&rig), (0, 1));
 }
 
 #[test]
@@ -864,7 +870,7 @@ fn each_interior_want_is_judged_once() {
     rig.at(-10.0, 1);
     rig.at(-60.0, 60);
     assert_eq!(rig.state(SHOP), CellState::Unloaded);
-    assert_eq!(rig.partition.stats().deadlines_met, 3);
+    assert_eq!(interior_deadlines(&rig), (3, 0));
 }
 
 #[test]
@@ -898,6 +904,9 @@ fn a_pinned_interior_has_no_deadline() {
         ),
         (0, 0)
     );
+    // Nor has the host it brings.
+    assert_eq!(rig.partition.cell_state(host()), CellState::Active);
+    assert_eq!(host_deadlines(&rig), (0, 0));
 }
 
 #[test]
