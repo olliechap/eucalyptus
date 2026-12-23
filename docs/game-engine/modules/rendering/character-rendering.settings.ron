@@ -36,6 +36,20 @@
             spec: "Data formats and schemas",
         ),
         (
+            key: "r.char.near_cap",
+            name: "Near character limit",
+            help: "Most characters drawn at the near LOD. The rest of those near drop to the crowd LOD, farthest first, players last.",
+            section: "Level of detail",
+            kind: Int(min: 0, max: 1000),
+            default: 56,
+            unit: "characters",
+            scope: Game,
+            cost: [Gpu],
+            phase: 5,
+            live: true,
+            spec: "Data formats and schemas",
+        ),
+        (
             key: "r.char.animtex",
             name: "Animation-texture crowds",
             help: "Skins crowd characters from baked bone textures in the vertex shader, so they skip the hero skinning path.",
@@ -111,7 +125,7 @@
         (
             key: "r.char.debug_view",
             name: "Character debug view",
-            help: "Colours characters by one of their render properties. Skin profile colours each skin family by the family in its G-buffer model word, and characters without skin grey.",
+            help: "Colours characters by one of their render properties. Skin profile colours each skin family by the family in its G-buffer model word, and characters without skin grey. Crowd batch colours crowd bodies by the batch they draw in, and characters grey.",
             section: "Debugging",
             kind: Choice([
                 (value: "off", name: "Off"),

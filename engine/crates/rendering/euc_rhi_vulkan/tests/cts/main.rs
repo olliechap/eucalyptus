@@ -1,9 +1,9 @@
 //! The conformance suite (RHI-09) on the Vulkan backend (RHI-10a): `euc_rhi`'s own area files,
 //! included unchanged, against this crate's types through `target`. The areas that apply to
 //! what is built run here; the rest join as their slices land (instance, device and queues now;
-//! memory, placed resources and budgets in RHI-10b; staging and copies in RHI-10c; readback in
-//! RHI-10d). Tests of `wgpu`-only promises and of areas not built yet are dropped by `target`'s
-//! macros.
+//! memory, placed resources and budgets in RHI-10b; staging and copies in RHI-10c; readback and
+//! texture copies in RHI-10d). Tests of `wgpu`-only promises and of areas not built yet are
+//! dropped by `target`'s macros.
 //!
 //! GPU tests return early without a Vulkan 1.3 adapter, unless `EUC_REQUIRE_GPU=1`; the
 //! Khronos validation layer checks every device here when it is installed, and its errors fail
@@ -31,6 +31,9 @@ mod buffers;
 mod lifetime;
 #[path = "../../../euc_rhi/tests/cts/memory.rs"]
 mod memory;
+#[allow(unused_imports, dead_code)]
+#[path = "../../../euc_rhi/tests/cts/readback.rs"]
+mod readback;
 #[path = "../../../euc_rhi/tests/cts/staging.rs"]
 mod staging;
 #[allow(unused_imports, unused_macros, dead_code)]

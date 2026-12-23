@@ -1512,6 +1512,9 @@ fed confirmed inputs.
 **Scope.** `bench_rewind_150x60` and `bench_rewind_48x128` inside budget; adaptive buffers; projectile
 catch-up; owned vehicle prediction.
 
+Carried from PHYS-06d (`reviews/physics-vehicles-recut-ruling.md`, 1): the cost of a rewound view on a grid
+world at 150 players (0.7 µs a view inside a region and 1.5 µs on a corner of four, at 16 players).
+
 **Tests.** The `good_wifi` bot soak measures the budget row "Misprediction visible snaps
 (> 5 cm) ≤ 1% of corrections".
 

@@ -22,6 +22,8 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Make menus readable by screen readers (labels, the audit) | [UI](ui.md#make-menus-readable-by-screen-readers) |
 | Read keys, pads, the mouse, clicks and touch | [Input](input.md) |
 | Walk a character, collide, walk to a clicked point | [Movement](movement.md) |
+| Make many characters walk a navmesh, or a horde chase the player | [Crowds and hordes](crowds.md) |
+| Draw hundreds of 3D characters: a lighter mesh by distance | [Hordes](hordes.md) |
 | Follow the player with the camera: top-down, isometric, or 3D with shake, kick and landing dip | [Camera](camera.md) |
 | Slow motion, a freeze on a big hit, a pause that eases back | [Slow motion and hit stop](time.md) |
 | Have several places or rooms and move between them | [Places and rooms](places.md) |
@@ -29,6 +31,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Give a character abilities with costs, cooldowns and timed steps | [Abilities](abilities.md) |
 | Stream a 2D map larger than memory around the camera | [Stream a large 2D map](big-maps.md) |
 | Shade an isometric pixel scene: ramps, dither, shadows, light, sway | [Isometric style](iso-style.md) |
+| Run conversations with choices, barks and voice lines; cutscenes that switch data layers | [Dialogue and scenes](dialogue.md) |
 | Play music and sound effects | [Audio](audio.md) |
 | Ask where the water is for boats and swimming, and how many waves to use | [Water and waves](water.md) |
 | Build for the browser and package a release | [Web build](web.md) |

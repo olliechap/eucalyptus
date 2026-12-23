@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [rendering/rhi.md](../../modules/rendering/rhi.md) |
-| Crates | `euc_rhi` (L2, over `wgpu`); `euc_rhi_vulkan` (L2, over `ash`: instance, device, queues and fences, RHI-10a; memory, RHI-10b; staging, ReBAR writes and copies, RHI-10c); `euc_rhi_d3d12`, `euc_rhi_metal` are specified, not built |
+| Crates | `euc_rhi` (L2, over `wgpu`); `euc_rhi_vulkan` (L2, over `ash`: instance, device, queues and fences, RHI-10a; memory, RHI-10b; staging, ReBAR writes and copies, RHI-10c; readback, RHI-10d); `euc_rhi_d3d12`, `euc_rhi_metal` are specified, not built |
 | Level now | v1 on `wgpu` |
 | Next level | v1 complete (M1), low-latency present and PSO cache for the 3D slice (P3a), native backends (P4 to P5) |
 | Checked against | `main` at `7ae8947` |
@@ -52,7 +52,11 @@
   `wgpu` ring; `DeviceUpload` buffers written in place where the memory is ReBAR or unified and
   nothing in flight uses them; the copy commands with `euc_rhi`'s checks; the CTS's staging file
   runs on it (91 tests on lavapipe).
-- **Missing:** the Vulkan backend's readback and passes (RHI-10d on), D3D12 and
+- Vulkan readback (RHI-10d, review): the readback ring on chunks of readback memory mapped once
+  for their life, sharing `euc_rhi::readback_core` with the `wgpu` ring; in-stream, device-path and
+  in-place reads, texture reads, and texture-to-texture and texture-to-buffer copies; the CTS's
+  buffer, texture, lifetime and readback files run on it (182 tests on lavapipe).
+- **Missing:** the Vulkan backend's barriers and passes (RHI-11a on), D3D12 and
   Metal, issued split barriers, bindless heap, separate compute
   and copy queues, GPU breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is applied (RHI-01).
   Settings: 11 keys, 4 live.
@@ -756,7 +760,7 @@ Still open:
   (architect, delegated, 2026-12-08, `reviews/p4-pr895-retro-review.md`); the lavapipe tests
   under the Khronos layer stand in for §7.3's Miri test, and BUILD-40 makes the gate run the
   layer.
-- Held for RHI-37: timeline wait and signal values are not kept within
+- Held for RHI-37 (built, review), which keeps timeline wait and signal values within
   `maxTimelineSemaphoreValueDifference` (`reviews/done-sweep/batch38-ruling-a.md`).
 - Carried to VER-23: the queue plan and the timeline on a discrete GPU with dedicated compute and
   transfer families.
@@ -920,11 +924,27 @@ Still open:
 - Debug names on Vulkan buffers, images and memory (RHI-10a's open item).
 - Defragmentation: blocks are not compacted; a long session's worst case is bounded by TLSF's
   classes and the one-empty-block rule, not by moving resources.
-- Person check: the TLSF allocator (module spec, "Human review required"): `src/tlsf.rs` and its
-  property and churn tests (10,000 allocations at about 70% full: the fragmentation metric peaks
+- Person check, met (architect, delegated: Decision Maker, Opus 5.5;
+  `reviews/rhi37-rhi10b-rhi10c-safety-ruling.md`): the TLSF allocator (module spec, "Human review
+  required"): `src/tlsf.rs` and its property and churn tests (10,000 allocations at about 70% full: the fragmentation metric peaks
   near 0.70 and a 16 MiB range is always free).
 - Person check: every new `unsafe` block in `euc_rhi_vulkan` (`memory.rs`, `resources.rs`,
   `command.rs`, `caps.rs`), each with its `SAFETY` comment; the crate's allowance is unchanged.
+  The same read did not sign off `memory.rs` and `resources.rs`; its findings are fixed (next
+  item). The re-read of `0984c6a`
+  signed them off, `command.rs` and `caps.rs` included (architect, delegated: Decision Maker, Opus 5.5;
+  `reviews/rhi37-rhi10b-rhi10c-reread.md`), on condition that the full `xtask ci` passes at the
+  merged head with the Khronos layer clean. A
+  later read (`reviews/rhi10d-reread-2.md`, G1) found a hole in H2's fix, a heap freed while a
+  resource placed in it was halfway destroyed; fixed with RHI-10d.
+- Fixed after that read, each with a test that fails without the fix: a list naming a buffer or
+  texture destroyed since it was recorded is refused at submit (`InvalidHandle`, nothing
+  submitted), and a list keeps the memory of what it names until it is dropped (H1); a heap, and
+  anything a pending upload still writes, is freed only after the submit that carries the upload
+  (H2); placing in a heap and destroying it exclude each other (M1); an allocation larger than its
+  heap or past `maxMemoryAllocationCount` is refused before the driver sees it (M2); multisampled
+  `STORAGE` textures are refused (L1); `MappedPtr::add` is `unsafe` (L2); `Tlsf::free` checks a
+  stale allocation in release builds too (L3).
 - Person check: that freed memory is never reused before its serial completes
   (`destroyed_memory_is_reused_only_after_its_serial_completes`, `a_collect_frees_only_serials_that_completed`).
 - Person check, met (architect, delegated, sweep-all-e-ruling.md): `Barrier::Aliasing` takes `Placed`, and `ValidationKind::Aliasing` is stable code 10; the `euc_rhi` side of #900 is signed off there. The `euc_rhi_vulkan` code waits on its own retro review.
@@ -1060,7 +1080,7 @@ Choices:
   its `device_on(WriteThrough)` gives `None`.
 Still open:
 - Texture upload contents are checked by the validation layer only: the CTS's texture upload
-  tests read back, and join in RHI-10d. Buffer copies and uploads are checked byte for byte by
+  tests read back, and joined in RHI-10d. Buffer copies and uploads are checked byte for byte by
   the unit tests, which read lavapipe's host-visible device memory directly.
 - Ownership of exclusive resources between queue families (uploads are on the graphics family)
   and image layouts beyond `GENERAL` (RHI-11).
@@ -1069,7 +1089,20 @@ Still open:
 - Person check, met (architect, delegated, sweep-all-e-ruling.md): the public `euc_rhi::staging_core` module (moved unchanged in logic) and `StagingStats::direct_writes`.
 - Person check: every new `unsafe` block in `euc_rhi_vulkan` (`memory.rs` mapping and
   `MappedPtr`'s `Send`/`Sync`, `staging.rs`, `uploads.rs`, `copy.rs`, `command.rs`), each with
-  its `SAFETY` comment; the crate's allowance is unchanged.
+  its `SAFETY` comment; the crate's allowance is unchanged. Read (architect, delegated: Decision
+  Maker, Opus 5.5; `reviews/rhi37-rhi10b-rhi10c-safety-ruling.md`) and not signed off; its findings
+  are fixed (next item). The re-read of `0984c6a`
+  signed them off, `command.rs` included (architect, delegated: Decision Maker, Opus 5.5;
+  `reviews/rhi37-rhi10b-rhi10c-reread.md`), on condition that the full `xtask ci` passes at the
+  merged head with the Khronos layer clean. A
+  later read (`reviews/rhi10d-reread.md`, F1) found that a buffer with a texture's raw handle
+  could be written in place under its own upload; fixed with RHI-10d.
+- Fixed after that read: RHI-10b's H1; texture regions whose origin plus size overflows are
+  refused in `euc_rhi::staging_core`, for both backends (M3); a list for a queue of another
+  family than graphics logs `Unsupported` and skips texture copies until RHI-11 (M4). Threaded
+  tests cover fills against a submit and in-place writes against a submit (L4:
+  `uploads_from_many_threads_land_whole_while_another_submits`,
+  `in_place_writes_never_tear_under_a_submit_that_reads_them`).
 - Person check: that no chunk is reused before its serial completes (the shared `StagingCore`
   and its property test `staging_alloc_and_retire_hold_their_invariants`; on Vulkan
   `chunks_stay_mapped_for_their_life`), and that an in-place write never races a submit
@@ -1092,7 +1125,7 @@ here should note their placed resources for the aliasing check, as `euc_rhi`'s d
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | RHI-10c | todo |
+| P4 | M | RHI-10c | review |
 
 **Goal.** Copies to the CPU on the Vulkan backend through the readback ring's contract (RHI-22,
 RHI-26, RHI-27): pooled chunks in host-visible cached memory, persistently mapped, with `Readback`
@@ -1142,33 +1175,409 @@ in the six staging tests wrapped in `needs!(staging, readback; ...)` and the tex
 that read back, which check texture upload contents for the first time on Vulkan. Buffers keep a
 last-use serial (`note_buffer_uses`); a read of a buffer should note it too.
 
-### RHI-11 Vulkan backend: barriers and async compute
+**Built (review).** As above, with the changes the choices below name. `euc_rhi` gains a public
+`readback_core` module (the ring's chunk model, `ReadbackCore`, its wakers, `check_buffer_read` and
+`TextureRead`, moved out of the `wgpu` glue with their unit tests). `euc_rhi_vulkan` gains
+`src/readback.rs` (the ring, in-place reads, `Readback`, `TextureReadback` and the `Device` read
+calls), `src/mapped.rs` (a buffer mapped for its life, now a staging chunk's too),
+`CommandEncoder::{read_buffer, copy_texture, copy_texture_to_buffer}` and the submit's reads in
+`queue.rs`. On lavapipe with the Khronos layer (1.3.275) on and clean: the Vulkan CTS target runs
+182 tests (91 before), the unit tests 73, `tests/vulkan.rs` 21; `euc_rhi`'s CTS 473 and its unit
+tests 98. Forty-one deliberate breakages of the new code each fail a test.
+Provisional on: RHI-10c, RHI-10b, RHI-10a (all review).
+Choices:
+- **One chunk model for both backends**, as RHI-10c did for staging: `ReadbackCore` and the wakers
+  moved from `euc_rhi/src/readback.rs` with their tests, and both rings drive them. On Vulkan the
+  mapping steps are immediate: a chunk is always mapped, "mapped" means its serial completed and
+  its bytes were invalidated, and "unmapped" is bookkeeping.
+- **A device-path read's copy waits in a pending list** that the next submit on the graphics family
+  records after the pending uploads and before the caller's lists.
+- **A submit that carries uploads or reads is ordered against every queue** (the safety read, M1):
+  it waits for the newest work of every other queue, and a later submit on another queue waits for
+  it while it runs (`Timeline::queue_waits`). A read sees everything submitted before the call on
+  any queue and nothing submitted after, and an upload never overtakes earlier work; the caller
+  has no fence on that submit to order them with. It costs queues some overlap until RHI-11
+  tracks which resources each queue uses.
+- **The buffers a pending read copies from are marked as used** at its submit's serial (H1), so an
+  in-place `DeviceUpload` write never lands under the copy. The pending lists of both rings are
+  keyed by typed handles: a buffer and a texture may have the same raw handle, and the untyped
+  keys hid a buffer's use behind such a texture, for RHI-10c's uploads too (the re-read's F1).
+- **In-place reads copy nothing.** They wait for the work submitted so far and read the buffer's own
+  memory. A claim pins the memory, so a buffer destroyed before the read is taken still gives its
+  bytes. A command that writes a claimed buffer is logged and skipped, and a list recorded earlier
+  that writes one is skipped at submit, alone (RHI-27's and RHI-38's rules).
+- **Writes into readback memory end in a barrier to the host** (`HOST` stage, `HOST_READ`), which a
+  completed timeline wait does not imply. Only lists that write such memory pay for it.
+- **Invalidation is of whole atoms** (`nonCoherentAtomSize`), clamped to the end of a dedicated
+  allocation, and happens when the read lands, once a chunk however many reads share it.
+- **A refused submit fails its reads** with `RhiError::Readback` instead of leaving them pending; a
+  lost device fails every read with `DeviceLost` and wakes its waker. An in-place read whose flush
+  of a waiting upload is refused gives that error, not the buffer's old bytes (M3).
+- **New images' first layout moves survive a refused submit** (L1, from RHI-10c): they go back in
+  the pending list unless the image was destroyed since and no copy still names it (F4). A batch
+  whose pending list could get no command buffer is refused whole.
+- **1D textures have one row, and copy only to and from 1D textures** (M2), and a copy whose rows to
+  an image do not fit Vulkan's 32-bit texel count, or whose row is over 2^31 - 1 bytes (F2), is
+  refused: each reached the driver before.
+- **A read of a multisampled texture is refused** on both backends with a validation
+  error (`TextureRead::new`), before anything reaches the driver.
+- **The CTS gets a `copies` area** for tests that need the copy commands and no passes, so those run
+  on Vulkan now; the four texture tests that relied on `wgpu` clearing new textures write zeros
+  first, since Vulkan does not clear.
+Still open:
+- `TimestampReadback` and the two CTS tests that read timestamps: the Vulkan backend has no
+  timestamp pools or passes until RHI-11 and RHI-12. The shared core carries the rule already.
+- `copy_texture` and `copy_texture_to_buffer` in a list for a queue outside the graphics family
+  are skipped as RHI-10c's texture copies are, until RHI-11 moves ownership.
+- Real non-coherent memory: lavapipe has only coherent types. A test pretends otherwise, so the
+  Khronos layer checks the ranges, but nothing here shows stale bytes when the call is missing.
+- Carried to VER-23: the CTS on a discrete GPU with dedicated compute and transfer families and the
+  layer installed, for the cross-queue wait before a read, the host barrier and the cached
+  readback memory.
+- Reading on the graphics family what another family's queue wrote gives undefined bytes by the
+  specification until RHI-11 moves ownership (resources are exclusive to a family).
+- Read (architect, delegated: Decision Maker, Opus 5.6; `reviews/rhi10d-safety-ruling.md`) at
+  `6870775`: `readback_core`, `readback.rs`, `mapped.rs`, `memory.rs`, `staging.rs` and the CTS
+  changes signed off; `copy.rs`, `queue.rs` and `uploads.rs` held for H1 and M1 to M3, which are
+  fixed as above, each with a test that fails without the fix. The re-read at `26db4ed`
+  (`reviews/rhi10d-reread.md`) signed off M1, M3 and the wakers, accepted L1, and held the rest for
+  F1 to F3; those and F4 to F6 are fixed and signed off at `35be623`
+  (`reviews/rhi10d-reread-2.md`). That read found one more fault, from RHI-10b: a heap destroyed
+  while another thread was halfway through destroying a resource placed in it could be freed under
+  a copy still pending (G1). It is fixed as the read asked, with its test, which signs off RHI-10d
+  with no further read, on condition that the full `xtask ci` passes at the merged head with the
+  Khronos layer clean.
+- For RHI-11, from that re-read: a placed texture's first layout move runs at the front of the next
+  graphics submit, before the caller's aliasing barrier, so on real hardware it may destroy bytes
+  that submit still uses in the same memory. It must move to the aliasing barrier.
+- Person check: a read never sees bytes from before its copy completed
+  (`an_in_place_read_lands_only_after_the_work_before_it`,
+  `a_pending_read_runs_before_the_lists_of_the_submit_that_carries_it`,
+  `reads_from_many_threads_each_see_their_own_writes`).
+- Person check: every `unsafe` block in `readback.rs`, `mapped.rs`, `memory.rs`'s invalidate and
+  the new copies in `copy.rs` and `queue.rs`, and the public `euc_rhi::readback_core` module.
+
+### The Vulkan backend's second half, split (was RHI-11 and RHI-12)
+
+RHI-11 (P4, XL, barriers and async compute) and RHI-12 (P4, XL, bindless, pipelines and swapchain)
+were split on 2026-12-23, against the code as RHI-10d left it, into nine packages. Where older text
+says "RHI-11" or "RHI-12", this is who does it:
+
+| Package | Takes | Can start after |
+|---|---|---|
+| RHI-11a | Image states, precise and split barriers, the aliasing barrier's layout move | RHI-10d |
+| RHI-11b | Ownership between queue families, ordering per resource, texture copies on every queue | RHI-11a |
+| RHI-12a | Shader modules, bind groups, compute pipelines and passes | RHI-11a |
+| RHI-12b | Render pipelines, passes and draws | RHI-12a |
+| RHI-12c | Timestamps, breadcrumbs, loss reports | RHI-12b |
+| RHI-12d | The driver's pipeline cache on disk | RHI-12a |
+| RHI-12e | The bindless heap | RHI-12a |
+| RHI-12f | Swapchain and latency hooks | RHI-12b |
+| RHI-12g | `euc_rhi::Device` over either backend, `rhi.backend` live | all of the above |
+
+RHI-11b and RHI-12a can run side by side, and so can RHI-12b, RHI-12d and RHI-12e. The shortest way
+to the P5 packages that wait on this backend (RHI-16 and what follows it) is RHI-11a, RHI-12a,
+RHI-12e, RHI-12b, RHI-12f, RHI-11b, RHI-12c, RHI-12d, RHI-12g, then RHI-13. `wgpu` stays the backend
+every game runs on until RHI-12g.
+
+### RHI-11a Vulkan image states and precise barriers
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | RHI-10d | todo |
+| P4 | L | RHI-10d | todo |
 
-**Scope.** Issued split barriers from the render graph's lists, separate compute and copy queues with
-timeline semaphores.
+**Goal.** The barriers the render graph computes reach the driver as they are: each names its stages,
+accesses and layouts, split barriers begin early and end late, and an image is in the layout its
+state asks for, in place of one full memory barrier and `GENERAL` everywhere.
 
-**Spec.** Task slicing step 8.
+**Read first.** Module spec: Synchronisation, invariants, "Human review required". RHI-10b's,
+RHI-10c's and RHI-10d's Choices; `euc_rhi/src/command.rs` (`Barrier`, `TextureState`, `SplitPhase`,
+`barriers`, `texture_barrier`); `euc_rhi_vulkan/src/{command,copy,staging,resources}.rs`; the CTS's
+`barriers.rs`.
 
-### RHI-12 Vulkan backend: bindless, pipelines and swapchain
+**Change.** `euc_rhi_vulkan`: a mapping table from `AccessScope` and `TextureState` to stage, access
+and layout; a layout per mip and layer kept per list, and across submits under the submit lock;
+`CommandEncoder::barriers` and `tracked_state` with `euc_rhi`'s checks; the CTS target's `barriers`
+area.
+
+**Steps.**
+1. The mapping table, as data, with a test that every state and access scope has a row.
+2. Each list records the state it expects of each subresource first and leaves it in last; a submit
+   puts a small list of layout moves in front where the image rests elsewhere.
+3. `Global`, `Buffer` and `Texture` barriers issued through `vkCmdPipelineBarrier2`; split ones as
+   `vkCmdSetEvent2` and `vkCmdWaitEvents2`, with events pooled by serial, or as one full barrier at
+   the end where the two halves are in different lists.
+4. Copies ask for the barrier they need instead of a full one each side. The staging and readback
+   pending lists keep full barriers at their ends: their submit cannot know what came before.
+5. A placed texture's first layout move goes with the caller's aliasing barrier, not at the front of
+   the next submit, where it can destroy bytes still in use (`reviews/rhi10d-reread.md`, N2).
+
+**Tests.** The CTS's `barriers.rs` except its pass tests; every pair of states on one image, contents
+kept, with the layer's synchronisation validation on (`VkValidationFeaturesEXT`); a list recorded
+before another that leaves the image elsewhere; a refused submit leaves the tracked layouts as they
+were; an aliasing barrier while the overlapped resource is still read.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_rhi_vulkan -p euc_rhi` with the Khronos layer installed and
+clean; `cargo run -p xtask -- ci`.
+
+**Review.** `euc_rhi*` is protected (architect): every `unsafe` block and its `SAFETY` comment; the
+mapping table, row by row, against the specification's synchronisation chapter (a person's check, as
+RHI-13's is); that a refused or lost submit cannot leave a tracked layout the image is not in.
+
+### RHI-11b Vulkan queue ownership and async compute
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | RHI-11 | todo |
+| P4 | L | RHI-11a | todo |
 
-**Scope.** Descriptor-indexing bindless heap, pipeline cache, swapchain with latency hooks. Full
-conformance suite passes.
+**Goal.** Compute and copy work runs on its own queue families beside graphics, with ownership moved
+by the render graph's barriers and each submit waiting only for the work it shares resources with.
 
-**Spec.** Task slicing step 8.
+**Read first.** Module spec: Synchronisation (queue ownership). `QueueTransfer` in
+`euc_rhi/src/command.rs`; RHI-37's Choices; `Timeline::queue_waits`; RHI-10d's Choice on submits that
+carry uploads or reads, and its Still open.
+
+**Change.** `euc_rhi_vulkan`: release and acquire halves from `queue_transfer`; the family that owns
+each exclusive resource, tracked as layouts are; uploads, reads and texture copies on any queue; a
+submit lock per queue where serials allow it.
+
+**Steps.**
+1. Ownership tracked, and a use on a family that does not own the resource refused with
+   `BarrierMismatch` unless its contents are discarded.
+2. Release and acquire pairs. A transfer names the submit that released, and the acquiring submit
+   waits for it.
+3. `queue_waits` narrowed: a carrier waits only for the newest use of what it copies, by queue.
+4. Texture copies on compute and copy families, within `minImageTransferGranularity`.
+5. RHI-37's rule for a fence signalled from two queues kept; its text says what waits lift it.
+6. Decide whether submits on different queues may run at once, or record why the one lock stays.
+
+**Tests.** Unit tests with a made-up family plan, since lavapipe has one family: the pairs recorded,
+the waits chosen and the refusals. The texture tests on every queue. A copy queue uploading while
+graphics draws, ordered only by the transfer.
+
+**Settings.** `rhi.async_compute` read by the backend: off, compute work runs on the graphics queue.
+REND-09 makes it live.
+
+**Done when.** `cargo test -p euc_rhi_vulkan -p euc_rhi` with the Khronos layer installed and
+clean; `cargo run -p xtask -- ci`.
+
+**Review.** `euc_rhi*` is protected (architect): every `unsafe` block and its `SAFETY` comment, and
+that no submit reads what another queue is still writing. **Person check:** a discrete GPU with
+separate compute and transfer families, layer on (with RHI-10a's, VER-23).
+
+### RHI-12a Vulkan shaders, bind groups and compute pipelines
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | RHI-11a | todo |
+
+**Goal.** The engine's WGSL runs as compute on the Vulkan backend: shader modules, bind group layouts
+and groups, push constants, pipelines compiled in the background, and compute passes.
+
+**Read first.** Module spec: Pipelines and the pipeline cache. `euc_rhi/src/{binding,pipeline}.rs`,
+the compute calls in `command.rs`; the CTS's `binding.rs`, `views_samplers.rs`, `pipelines.rs`,
+`release.rs`.
+
+**Change.** `euc_rhi_vulkan`: `src/{views,binding,pipeline}.rs`; WGSL to SPIR-V through `naga`, at
+the version `wgpu` already locks (MIT OR Apache-2.0, already in the tree; a second version is not
+allowed); what `PipelineCache` can share moves to a core in `euc_rhi`, as the two rings' did.
+
+**Steps.**
+1. Texture views and samplers, with `euc_rhi`'s checks and deferred destruction.
+2. Layouts shared by description; groups from descriptor pools that retire by serial;
+   `bind_transient` from a pool per list.
+3. Pipelines compiled off the calling thread, `Pending` until then, failures as status, released as
+   RHI-25 releases them.
+4. Compute passes, `dispatch` and `dispatch_indirect`. Every buffer and texture a group names is
+   noted as used by the list, so `write_direct` never writes under a dispatch and a list naming a
+   destroyed one is refused.
+
+**Tests.** The CTS's `binding.rs`, `views_samplers.rs`, `pipelines.rs` and `release.rs` as far as they
+need no render pass; an in-place write after a dispatch that reads the buffer; a group destroyed while
+its list waits; two threads compiling one pipeline.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_rhi_vulkan -p euc_rhi` with the Khronos layer installed and
+clean; `cargo run -p xtask -- ci`.
+
+**Review.** `euc_rhi*` is protected (architect): every `unsafe` block and its `SAFETY` comment;
+descriptor lifetimes; that robust buffer access is on, since WGSL promises it.
+
+### RHI-12b Vulkan render pipelines, passes and draws
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | RHI-12a | todo |
+
+**Goal.** The conformance suite's raster tests draw the same pixels on the Vulkan backend as on
+`wgpu`.
+
+**Read first.** `RenderPassDesc`, the pass and draw calls in `euc_rhi/src/command.rs`; `sprites.rs`;
+the CTS's `raster.rs`, `commands.rs`, `formats.rs`, `sprites.rs`, `labels.rs`.
+
+**Change.** `euc_rhi_vulkan`: `src/pass.rs`, graphics pipelines over dynamic rendering, direct, indexed,
+indirect and count draws, and the command calls left over (markers, viewport and scissor).
+
+**Steps.**
+1. Attachments with load, store and resolve; their states come from RHI-11a's tracking.
+2. Fixed-function state from `PipelineDesc`, viewport and scissor dynamic, clip space as `wgpu`'s.
+3. Draws, each skipped and counted while its pipeline is `Pending`.
+4. Markers and object names through `VK_EXT_debug_utils` (RHI-10a's open item).
+
+**Tests.** The CTS's `raster.rs`, `commands.rs`, `formats.rs`, `sprites.rs` and `labels.rs`, less the
+tests of `wgpu` interop; recording a steady frame allocates nothing (RHI-32's rule).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_rhi_vulkan -p euc_rhi` with the Khronos layer installed and
+clean; `cargo run -p xtask -- ci`.
+
+**Review.** `euc_rhi*` is protected (architect): every `unsafe` block and its `SAFETY` comment.
+
+### RHI-12c Vulkan timestamps, breadcrumbs and loss reports
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | RHI-12b | todo |
+
+**Goal.** GPU timings and device-loss reports work on the Vulkan backend as they do on `wgpu`.
+
+**Read first.** `euc_rhi/src/{query,pass_timer,timed_pass,lost}.rs`; RHI-02's, RHI-08's and RHI-26's
+Built paragraphs; module spec: GPU crash diagnostics.
+
+**Change.** Query pools, `write_timestamp`, `resolve_timestamps` and `TimestampReadback` (carried from
+RHI-10d), per-pass timings on the CPU clock, breadcrumbs the GPU writes, and `lost_report`.
+
+**Tests.** The CTS's `timestamps.rs`, the two timestamp tests of `readback.rs`, the pass tests of
+`device.rs`; a simulated loss names the pass that was running.
+
+**Settings.** `rhi.breadcrumbs` read by the backend.
+
+**Done when.** `cargo test -p euc_rhi_vulkan -p euc_rhi` with the Khronos layer installed and
+clean; `cargo run -p xtask -- ci`.
+
+**Review.** `euc_rhi*` is protected (architect): every `unsafe` block and its `SAFETY` comment.
+**Person check:** a real device loss on a real driver, and timings on a discrete GPU.
+
+### RHI-12d The Vulkan driver pipeline cache on disk
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | RHI-12a | todo |
+
+**Goal.** A second launch on the Vulkan backend compiles nothing it compiled before.
+
+**Read first.** `euc_rhi/src/pso_disk.rs`; RHI-05's, RHI-19's, RHI-20's and RHI-31's Built paragraphs.
+
+**Change.** `VkPipelineCache` data in the `.mpso` file `euc_rhi` already writes, its header checked
+against this device before the driver sees it; the crash marker unchanged.
+
+**Tests.** The CTS's `pso_disk.rs`; a blob from another driver, or cut short, is dropped and nothing
+else is lost.
+
+**Settings.** `rhi.pso_cache_path`, already live.
+
+**Done when.** `cargo test -p euc_rhi_vulkan -p euc_rhi` with the Khronos layer installed and
+clean; `cargo run -p xtask -- ci`.
+
+**Review.** `euc_rhi*` is protected (architect): every `unsafe` block and its `SAFETY` comment; that
+no blob reaches the driver without its header and checksum checked.
+
+### RHI-12e The Vulkan bindless heap
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | RHI-12a | todo |
+
+**Goal.** One descriptor-indexing heap holds every shader-visible resource, and shaders reach them by
+index, so MAT-08 can end the bind group per instance.
+
+**Read first.** Module spec: Bindless model. `DeviceCaps::{bindless, max_bindless_resources}` and
+`MAX_BINDLESS_TEXTURES`; MAT-08.
+
+**Change.** `BindlessHeap` and `BindlessIndex` in `euc_rhi`'s types, over update-after-bind descriptor
+arrays in `euc_rhi_vulkan`; slots retire by serial and carry a generation; the validation layer's
+shadow table. On `wgpu` the binding arrays it has, or `bindless: false`.
+
+**Tests.** A CTS file `bindless.rs`: textures and buffers read by an index from a push constant; a slot
+reused only after its last submit completes; a stale index reported; the heap full; writes from many
+threads while another submits.
+
+**Settings.** `rhi.validate_bindless_gpu` stays for MAT-08's shaders. A heap size, if one is needed,
+is declared in `rhi.settings.ron`.
+
+**Done when.** `cargo test -p euc_rhi_vulkan -p euc_rhi` with the Khronos layer installed and
+clean; `cargo run -p xtask -- ci`.
+
+**Review.** `euc_rhi*` is protected (architect): every `unsafe` block and its `SAFETY` comment; the
+public API (new in `euc_rhi`), which D3D12 and Metal must also be able to serve.
+
+### RHI-12f The Vulkan swapchain and latency hooks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | RHI-12b | todo |
+
+**Goal.** The Vulkan backend presents to a window, with the present modes and latency providers the
+`wgpu` path has.
+
+**Read first.** `euc_rhi/src/{swapchain,latency}.rs`; module spec: Present and low latency; RHI-01's
+and RHI-07's Built paragraphs.
+
+**Change.** Surfaces through the platform's window handles, a `VkSwapchainKHR` with its binary
+semaphores beside the timeline, `rhi.present_mode`, HDR formats where offered, resize and loss of the
+surface, and `VK_KHR_present_wait` for the frame's end where the driver has it.
+
+**Tests.** What `VK_EXT_headless_surface` allows on lavapipe: acquire, draw, present, resize, an
+out-of-date surface, and dropping the swapchain with frames in flight. The latency provider's tests.
+
+**Settings.** `rhi.present_mode`, `rhi.low_latency`, `rhi.max_frames_in_flight`, already live.
+
+**Done when.** `cargo test -p euc_rhi_vulkan -p euc_rhi` with the Khronos layer installed and
+clean; `cargo run -p xtask -- ci`.
+
+**Review.** `euc_rhi*` is protected (architect): every `unsafe` block and its `SAFETY` comment, and
+the semaphores' reuse. **Person check:** a window on Windows and Linux, each present mode, resizing,
+alt-tab and a second monitor.
+
+### RHI-12g One device over either backend, and `rhi.backend` live
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | RHI-11b, RHI-12c, RHI-12d, RHI-12e, RHI-12f | todo |
+
+**Goal.** `euc_rhi::Device` runs on `wgpu` or on Vulkan, chosen by `rhi.backend`, and the renderer
+draws the same frame on both. `wgpu` stays the default until the numbers and a person say otherwise.
+
+**Read first.** RHI-10a's Choices (types of the same shape, forwarding decided later) and Still open;
+module spec: Architecture, and the layer rules in `layers.ron`; every use of the `wgpu_*` interop calls.
+
+**Change.** Decide first, by a ruling recorded in `reviews/`, how `euc_rhi` reaches a backend that
+depends on it (a trait object, an enum behind a feature, or the types moved to a crate below both),
+measured on the renderer's recording bench. Then forward, and turn `rhi.backend` live.
+
+**Tests.** The whole conformance suite on both backends, through `euc_rhi`'s own types; the renderer's
+golden images on Vulkan on lavapipe, within the goldens' tolerance; the recording bench no slower on
+`wgpu` than before.
+
+**Settings.** `rhi.backend` becomes `live: true`; `auto` keeps choosing `wgpu` until the person check
+below.
+
+**Done when.** `cargo test -p euc_rhi_vulkan -p euc_rhi` with the Khronos layer installed and
+clean; `cargo run -p xtask -- ci`.
+
+**Review.** `euc_rhi*` is protected (architect): every `unsafe` block and its `SAFETY` comment; the
+forwarding ruling; that a game links no second backend it does not ask for. **Person check:** the
+P3a phase game on a discrete GPU on both backends, frame times recorded, before any default changes.
 
 ### RHI-13 D3D12 backend
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | RHI-12 | todo |
+| P4 | XL | RHI-12g | todo |
 
 **Scope.** The same areas on D3D12; a person reviews the Enhanced Barriers mapping table before code.
 
@@ -1178,7 +1587,7 @@ conformance suite passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | RHI-07, RHI-12 | blocked: decision (vendor SDK licences) |
+| P5 | M | RHI-07, RHI-12f | blocked: decision (vendor SDK licences) |
 
 **Scope.** Optional vendor latency SDK providers behind features, with the fallback as default.
 
@@ -1188,7 +1597,7 @@ conformance suite passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | XL | RHI-12 | todo |
+| P5 | XL | RHI-12g | todo |
 
 **Scope.** Metal with argument-buffer bindless.
 
@@ -1198,7 +1607,7 @@ conformance suite passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | XL | RHI-12, RHI-13 | todo |
+| P5 | XL | RHI-12g, RHI-13 | todo |
 
 **Scope.** Mesh-shader pipelines, acceleration structures, ray query and RT pipelines, capability
 gated, on Vulkan and D3D12.
@@ -1209,7 +1618,7 @@ gated, on Vulkan and D3D12.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | XL | RHI-12 | blocked: decision (needs a devkit and NDA) |
+| P6 | XL | RHI-12g | blocked: decision (needs a devkit and NDA) |
 
 **Scope.** Console backends in private repositories, NDA-cleared people and agents only.
 
@@ -2257,7 +2666,7 @@ exactly one read starts, the other gets `RhiError::Validation`, and the one land
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | RHI-10a | todo |
+| P4 | S | RHI-10a | review |
 
 **Order.** RHI-37 starts with RHI-10a at `review` (`cargo run -p xtask -- plan --ready --allow-review`): RHI-10a is held until RHI-37 is done, and RHI-37's code fixes what RHI-10a merged, so neither waits on the other (`reviews/done-sweep/batch48-ruling-a.md`, "RHI-10a and the chain").
 
@@ -2296,6 +2705,51 @@ tests pass with the Khronos layer installed and clean.
 **Review.** `euc_rhi*` is protected: an architect read of the new checks and SAFETY text.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (Synchronisation), RHI-10a.
+
+**Built (review).** As above, in `queue.rs`, with the limit read into the adapter
+(`caps.rs`). On lavapipe with the Khronos layer (1.3.275) on and clean: 51 unit tests, 91 CTS
+tests and 21 in `vulkan.rs`.
+Provisional on: RHI-10a (review).
+Choices:
+- **Outstanding waits count too.** Vulkan measures a value against every outstanding wait and
+  signal, not only the current value, so a fence and a queue semaphore each remember the waits of
+  submits not known complete. A signal is measured from the lowest of those and the current
+  value. A wait is measured from the newest signalled value, which is always current or
+  outstanding. The driver is asked for a counter only when the cached one is too old to tell.
+- **An idle queue is raised to the newest submitted serial**, not the newest completed one: with
+  nothing outstanding on its semaphore nobody can wait for a value in between, and `completed`
+  reads only queues with pending serials. A raise longer than the limit goes in steps, since a
+  host signal has the same rule (VUID-VkSemaphoreSignalInfo-value-03260).
+- **A queue held back by the whole difference waits** for what holds it, inside the submit lock:
+  its own work, or every queue's when a submit elsewhere waits on it. It takes 2^31 submits
+  during one batch.
+- **The wait a submit makes for another queue's uploads** moves up to a later value of that queue
+  when the uploads' serial is out of range; the later value covers them.
+- **A lost submit** also closes its staging chunks at the serial it would have taken, and marks
+  the loss before letting go of the submit lock, so no other submit takes that serial.
+- **A wait that returns counts as proof.** On lavapipe a counter read can lag behind a
+  `vkWaitSemaphores` that has already returned (found by repeating the tests), so what was
+  waited for is recorded as finished, on the queues and on fences, whatever the counter says.
+- **A finished serial does not prove a fence value.** A batch signals its queue's semaphore and
+  its fences in no set order, so a fence can be a moment behind the serial. The difference is
+  measured from what the fence itself was read at or waited for.
+- **A fence is signalled in value order** (the safety read, C2): a submit that names one fence twice
+  in its signals is refused, and so is a signal on a fence whose newest signal another queue made
+  and has not finished, unless the same submit waits on that value (both `FenceOrder`). Submits
+  on different queues finish in no set order, and VUID-VkSubmitInfo2-semaphore-03882 forbids the
+  lower signal coming second.
+- **A loss is checked again under the submit lock** (C1), so a submit that waited while another
+  lost the device takes no serial.
+- **The tests lower the limit and check it themselves.** A test build checks every batch's
+  values against the semaphores before submitting, because the layer sees only
+  lavapipe's own limit; the loss is injected, because no driver here loses a device.
+Still open:
+- Person check: an architect read of the checks and `SAFETY` text (`euc_rhi*` is protected). Read
+  (architect, delegated: Decision Maker, Opus 5.5; `reviews/rhi37-rhi10b-rhi10c-safety-ruling.md`): accepted
+  for `review` once C1 and C2 were met. They are, with C3 and C4. The re-read of `0984c6a`
+  signed them off (architect, delegated: Decision Maker, Opus 5.5;
+  `reviews/rhi37-rhi10b-rhi10c-reread.md`), on condition that the full `xtask ci` passes at the
+  merged head with the Khronos layer clean.
 
 ### RHI-38 A staged write and an in-place read of one buffer exclude each other
 

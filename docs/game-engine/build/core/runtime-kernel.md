@@ -2890,6 +2890,29 @@ still holds; the loom models pass.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (job system); KERN-11b.
 
+### KERN-51 Filming a scripted run
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | KERN-20 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine. Checking an animation without a GPU meant drawing every frame of a run, or a flag of the
+game's own that did not.
+
+**Scope.** `--film DIR@FROM-TO/EVERY` and `--shot-warm N|all` in `ClientArgs`, `ClientDesc::shot_warm`
+and `Client::draws_this_frame`. No video encoder: the pictures are numbered for any tool.
+
+**Tests.** `a_film_plays_every_frame_and_draws_only_near_its_pictures`, `a_film_is_a_run_of_shots`.
+
+**Done when.** `cargo test -p euc_client --lib args`; `cargo test -p euc_client --test frame_shots`, with and
+without `--no-default-features`; `cargo run -p xtask -- ci`.
+
+**Review.** `--shot` alone still draws every frame, so shots taken before are unchanged.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md); KERN-20.
+
+**Built (review).** As scoped. Ruling: `reviews/engine-feedback-ruling.md`.
+
 ### KERN-52 Slow motion and hit stop for games
 
 | Milestone | Size | Depends on | Status |

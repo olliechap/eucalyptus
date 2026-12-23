@@ -14,11 +14,12 @@
 //! generation `h1`; part `i`'s collider has the same index and generation `h1 + 1 + i`.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_physics_format::{canonical_static_batch, encode_static_batch, PartShape, StaticBatchData};
 use rapier3d::math::{Pose, Vector};
+use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::shape::SharedShape;
 
 use crate::convert::{rot, shared_shape};
@@ -46,6 +47,28 @@ pub(crate) struct BatchCollider {
     pub material: PhysicsMaterialId,
 }
 
+/// Most backend children in one piece of a compound a world has cut up ([`Cut`]).
+const CUT_CHILDREN: usize = 64;
+
+/// Where a part is among a batch's backend colliders: `count` children of a compound from
+/// `first`, or with a `count` of 0 the whole collider.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PartPlace {
+    pub collider: u32,
+    pub first: u32,
+    pub count: u32,
+}
+
+/// One of the batch's backend compounds in pieces of a few parts that lie close together
+/// (PHYS-13a), for a world that has taken a part out of it: taking the next one out builds one
+/// piece again, not the compound, and wakes only what lies near that piece.
+pub(crate) struct Cut {
+    /// Each piece's children, as indices into the compound's.
+    pub pieces: Vec<(Vec<u32>, SharedShape)>,
+    /// The piece each child is in.
+    pub piece_of: Vec<u32>,
+}
+
 pub(crate) struct Prepared {
     pub origin: WorldPos,
     /// The point the query entries are posed from: the home region's origin on a grid; without
@@ -60,6 +83,10 @@ pub(crate) struct Prepared {
     pub layers: LayerMask,
     pub tree: Arc<QueryTree>,
     pub colliders: Vec<BatchCollider>,
+    pub places: Vec<PartPlace>,
+    /// By backend collider, made when a world first takes a part out, or ahead of it by
+    /// [`PreparedStaticBatch::prepare_part_removal`]. `None` for a collider that is one shape.
+    cuts: OnceLock<Vec<Option<Cut>>>,
     pub memory: usize,
 }
 
@@ -167,7 +194,11 @@ impl PreparedStaticBatch {
         let fr = frame.0;
         let mut entries = Vec::with_capacity(canon.parts.len());
         let mut groups: BTreeMap<(u8, u16), Vec<(Pose, SharedShape)>> = BTreeMap::new();
-        let mut colliders = Vec::new();
+        let mut colliders: Vec<BatchCollider> = Vec::new();
+        // Each part's place: its compound's key or its own collider's number, and its children.
+        type LayerMaterial = (u8, u16);
+        let mut places: Vec<(Option<LayerMaterial>, u32, u32)> =
+            Vec::with_capacity(canon.parts.len());
         let mut layers = LayerMask::NONE;
         for (i, p) in canon.parts.iter().enumerate() {
             let what = |w: &str| format!("part {i}: {w}");
@@ -202,6 +233,13 @@ impl PreparedStaticBatch {
                     (s.clone(), Backend::Child(s), None)
                 }
             };
+            let key = (p.layer, p.material);
+            let first = groups.get(&key).map_or(0, |g| g.len() as u32);
+            places.push(match &backend {
+                Backend::Child(_) => (Some(key), first, 1),
+                Backend::Children(c) => (Some(key), first, c.len() as u32),
+                Backend::Own(_) => (None, colliders.len() as u32, 0),
+            });
             match backend {
                 Backend::Child(s) => groups
                     .entry((p.layer, p.material))
@@ -242,6 +280,23 @@ impl PreparedStaticBatch {
                 part,
             });
         }
+        let numbers: BTreeMap<(u8, u16), u32> =
+            groups.keys().zip(0..).map(|(k, i)| (*k, i)).collect();
+        let places = places
+            .into_iter()
+            .map(|(key, first, count)| match key {
+                Some(k) => PartPlace {
+                    collider: numbers[&k],
+                    first,
+                    count,
+                },
+                None => PartPlace {
+                    collider: numbers.len() as u32 + first,
+                    first: 0,
+                    count: 0,
+                },
+            })
+            .collect();
         // One compound per layer and material, in that order, before the parts of their own.
         let mut compounds: Vec<BatchCollider> = groups
             .into_iter()
@@ -299,6 +354,8 @@ impl PreparedStaticBatch {
             layers,
             tree: Arc::new(tree),
             colliders: compounds,
+            places,
+            cuts: OnceLock::new(),
             memory,
         })))
     }
@@ -330,6 +387,41 @@ impl PreparedStaticBatch {
         ColliderHandle::new(b.index(), b.generation().wrapping_add(1).wrapping_add(part))
     }
 
+    /// Makes ready for parts to be taken out of the batch in a world (PHYS-13a), on any thread:
+    /// a cell's staging step calls it for a batch with destructible parts. Without it the first
+    /// [`crate::PhysicsWorld::replace_static_with_compound`] on a part does the same work, in
+    /// proportion to the batch's parts, and says so in the log of a development build. It takes about as much memory again as the batch's
+    /// backend compounds.
+    pub fn prepare_part_removal(&self) {
+        self.cuts();
+    }
+
+    /// Whether [`Self::prepare_part_removal`], or a part taken out, has done that work.
+    pub(crate) fn is_ready_to_cut(&self) -> bool {
+        self.0.cuts.get().is_some()
+    }
+
+    /// Each backend compound in pieces. The same batch gives the same pieces on any thread.
+    pub(crate) fn cuts(&self) -> &[Option<Cut>] {
+        self.0.cuts.get_or_init(|| {
+            let mut parts: Vec<Vec<(u32, u32)>> = vec![Vec::new(); self.0.colliders.len()];
+            for p in self.0.places.iter().filter(|p| p.count > 0) {
+                parts[p.collider as usize].push((p.first, p.count));
+            }
+            let colliders = self.0.colliders.iter().zip(&parts);
+            colliders.map(|(c, parts)| cut(&c.shape, parts)).collect()
+        })
+    }
+
+    /// The part a collider handle names, if it is one of this batch's.
+    pub(crate) fn part_of(&self, collider: ColliderHandle) -> Option<u32> {
+        let b = self.0.body;
+        let part = collider
+            .generation()
+            .wrapping_sub(b.generation().wrapping_add(1));
+        (collider.index() == b.index() && part < self.0.parts).then_some(part)
+    }
+
     /// Whether this batch's handles and another's could name the same part: the same index
     /// and overlapping generation runs. Identical content always does.
     pub(crate) fn clashes(&self, other: &Prepared) -> bool {
@@ -355,6 +447,60 @@ impl PreparedStaticBatch {
         let shift = Vector::new((d.x - o.x) as f32, (d.y - o.y) as f32, (d.z - o.z) as f32);
         Arc::new(self.0.tree.shifted(shift))
     }
+}
+
+/// A compound in pieces: its parts (first child and count each) in the order of a Morton curve
+/// through their middles, cut every [`CUT_CHILDREN`] children. A part is never cut.
+fn cut(shape: &SharedShape, parts: &[(u32, u32)]) -> Option<Cut> {
+    let compound = shape.as_compound()?;
+    let children = compound.shapes();
+    let whole = compound.local_aabb();
+    let size = whole.extents();
+    let middle = |first: u32, count: u32| {
+        let mut b = Aabb::new_invalid();
+        for a in &compound.aabbs()[first as usize..(first + count) as usize] {
+            b.merge(a);
+        }
+        let at = b.center() - whole.mins;
+        [at.x / size.x, at.y / size.y, at.z / size.z]
+    };
+    let mut order: Vec<(u32, u32, u32)> = parts
+        .iter()
+        .map(|&(first, count)| {
+            let mut key = 0;
+            for (axis, t) in middle(first, count).into_iter().enumerate() {
+                // Ten bits an axis; a flat axis (0 / 0) counts for nothing.
+                let t = (t * 1023.0).clamp(0.0, 1023.0) as u32;
+                key |= (0..10).fold(0, |k, b| k | (t >> b & 1) << (3 * b + axis));
+            }
+            (key, first, count)
+        })
+        .collect();
+    order.sort_unstable();
+    let mut pieces: Vec<Vec<u32>> = vec![Vec::new()];
+    for (_, first, count) in order {
+        let last = pieces.last_mut().expect("starts with one");
+        if !last.is_empty() && last.len() + count as usize > CUT_CHILDREN {
+            pieces.push(Vec::new());
+        }
+        let last = pieces.last_mut().expect("starts with one");
+        last.extend(first..first + count);
+    }
+    let mut piece_of = vec![0; children.len()];
+    let pieces = pieces
+        .into_iter()
+        .zip(0..)
+        .map(|(mut list, n)| {
+            list.sort_unstable();
+            for i in &list {
+                piece_of[*i as usize] = n;
+            }
+            let shape =
+                SharedShape::compound(list.iter().map(|i| children[*i as usize].clone()).collect());
+            (list, shape)
+        })
+        .collect();
+    Some(Cut { pieces, piece_of })
 }
 
 /// A primitive part's shape as a [`ShapeRef`].

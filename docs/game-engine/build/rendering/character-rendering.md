@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/character-rendering.md](../../modules/rendering/character-rendering.md) |
 | Crates | `euc_char_render` (L3) |
-| Level now | P2 (skinned hero) |
+| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07) |
 | Next level | v1 for the 3D slice's cast (P3a), skin, hair and crowds (P5), 150-participant LOD (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -25,11 +25,16 @@
 - Eyes and teeth (CHAR-03, done): shading models 2 and 3, `Characters::set_eye` and
   `set_teeth`, the iris with parallax made in `char.gbuffer`, lighting's `eye_direct` and
   `teeth_direct`.
+- Crowds from animation textures (CHAR-07, review): `AnimTexture` (`.manimtex` v1) baked by
+  `euc_client::bake_crowd_atlas`, `Crowds` members drawn one instanced draw per crowd mesh in
+  `char.crowd`, and `CrowdCharacter`/`CrowdFrame` kept by `euc_client`'s `client.crowd_frames`
+  while animation runs a pedestrian as a `PhaseOnly`.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
-  skipping unseen skinning, `CharacterLodChain`, crowds, hair, cloth, the `r.char.*`
-  settings other than the debug view, the `char.*` surface. Settings: 9 keys, none live:
-  `r.char.debug_view` is read, but it is a `Session` setting, and those are not live until they
-  arrive with Play.
+  skipping unseen skinning, `CharacterLodChain`, crowd shadows (CHAR-25), crowd appearance from
+  the seed (CHAR-26), crowd atlases in the cook (CHAR-27), hair, cloth, the `r.char.*`
+  settings other than the debug view, the `char.*` surface. Settings: 9 keys, 2 live
+  (`r.char.lod_distances_m`, `r.char.hero_cap`): `r.char.debug_view` is read, but it is a
+  `Session` setting, and those are not live until they arrive with Play.
 
 ## Work packages
 
@@ -197,12 +202,371 @@ GPU pass against the oracle), and the three contract tests.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | CHAR-05 | todo |
+| P5 | L | CHAR-05, ANIM-11 | review |
 
-**Scope.** `CrowdRenderBatch` with baked animation textures (cook and vertex shader). Gate: 200
-instances inside the hard limit.
+**Goal.** Crowd bodies drawn from animation textures, the spec's LOD2. A skeleton's clips are
+baked at 30 Hz into a bone-palette atlas (`AnimTexture`, `.manimtex` v1), and a vertex shader
+skins each body from it. A crowd body is a hidden GPU-scene instance with a clip and a phase. All
+bodies of one crowd mesh are one instanced draw per view (`CrowdRenderBatch`) in a timed
+`char.crowd` pass into the G-buffer, with motion vectors and no `SkinnedMesh`. An ECS pedestrian is
+drawn as a crowd body exactly while animation runs it as a `PhaseOnly` phase (ANIM-11), through
+`euc_client`'s `client.crowd_frames`, and by the GPU skinning path while promoted, never both. A
+CPU twin checks the skinning. `bench_crowd_p5` measures 200 bodies on hardware. Ruling:
+`reviews/p5/next-wp-after-wpart15-ruling.md` (R1 to R16).
 
-**Spec.** Task slicing step 6.
+**Read first.** The ruling. Module spec: Implementation status (CHAR-01, CHAR-05, CHAR-18,
+CHAR-22); What to build 13 to 15; "LOD selection"; "Crowds"; "Frame placement"; the Public API
+sketch (`CrowdRenderBatch`, `CrowdInstance`); Data formats (`.manimtex`); Integration points
+(animation, population, geometry); Interface requests; Performance budgets; Testing; Invariants;
+Known traps; Human review required. Animation spec: Implementation status (ANIM-11) and the
+`crowd_clip_key` formula in Data formats. CHAR-18 and CHAR-24 in this build spec. Code:
+- `euc_char_render`: `src/feature.rs` (`DRAW_WGSL`, `vs_deformed`, `fs_character`, `register`,
+  `extract`, `update_scene`, `sync_ecs`, `classify`, `sphere_in_frustum`, `prepare`, `build`,
+  `grow`, `KEYS`, `apply_setting`, `counters`, `debug_tint`, `apply_debug_view`), `src/lod.rs`,
+  `src/components.rs`, `src/lib.rs`, `tests/characters.rs`, `tests/ecs.rs`, `tests/skin.rs` (image
+  twins);
+- `euc_renderer`: `src/mesh.rs` (skinned layout, `MeshPool`), `src/deferred.rs`
+  (`vertex_layout`), `src/shaders.rs` (`skin_point`, `skin_normal`, `affine_*`, `instance_*`,
+  `finish`, `visible`), `src/scene.rs` (`spawn`, `FLAG_HIDDEN`);
+- `euc_geometry`: `src/timing.rs`, `tests/bench.rs` (`bench_crowd_skinning`, the "not measured"
+  rule);
+- `euc_animation`: `src/lod.rs` (`PhaseOnly`, `crowd_clip_key`), `src/crowd.rs`, `src/ecs.rs`
+  (`ModelFacing`), `src/pose.rs` (`write_palette`, `Placement`), `src/mclip.rs` (format style),
+  `src/fixture.rs`, `tests/crowd.rs` (promotion set-up);
+- `euc_client`: `src/character_poses.rs`, `src/features.rs`, `Cargo.toml`,
+  `tests/character_poses.rs`.
+
+**Change.**
+- `euc_char_render`:
+  - `src/anim_texture.rs` (new): `AnimTexture`, `AnimTextureClip`, `CrowdClip`,
+    `AnimTextureError`, the `.manimtex` v1 reader and writer, the twin, the constants (R3).
+  - `src/crowd.rs` (new): `Crowds`, `CrowdAtlasId`, `CrowdMeshId`, `CrowdId`, `CrowdDesc`,
+    `CrowdStats`, `CrowdRenderBatch`, the clip spheres, culling and batching, `CROWD_SKIN_WGSL` and
+    `vs_crowd`, the `char.crowd` pipeline, layout and pass helpers, the ECS member sync (R5, R7).
+  - `src/components.rs`: `CrowdCharacter`, `CrowdFrame` (R8).
+  - `src/feature.rs`: the feature owns a `Crowds` and calls the crowd code from `register`,
+    `extract` (and `Without<CrowdFrame>` on the character query), `update_scene`, `prepare`,
+    `build` and `destroy`; `CharacterDebugView::Batch`; counters (R6, R10).
+  - `src/lib.rs`: exports and the crate doc's list of what is built.
+- `euc_client`: `src/crowd_frames.rs` (new: `bake_crowd_atlas`, `CrowdBakeError`,
+  `install_crowd_frames`, `write_crowd_frames`, `CrowdFrameScratch`, `CROWD_FRAMES`), `src/lib.rs`
+  exports, `src/features.rs` (`WorldFeatures::crowds`), `Cargo.toml` (one `[[test]] name =
+  "crowd_frames"`, `required-features = ["world"]`, and the optional `euc_physics` dependency under
+  `world`: the ruling's "Follow-up ruling: TickAlpha in euc_client"). Nothing else.
+- Tests:
+  - new: `euc_char_render/tests/crowds.rs`, `euc_char_render/tests/bench_crowd.rs`,
+    `euc_client/tests/crowd_frames.rs`, the unit tests in `anim_texture.rs`;
+  - additions: `euc_char_render/tests/ecs.rs`.
+
+  No existing assertion changes.
+- Settings: one help-text sentence on `r.char.debug_view` (R12).
+- Docs as Step 9 lists.
+
+No new crate, third-party dependency, golden or baseline, and no new crate edge but `euc_client`
+to `euc_physics`, already linked under `world`. `euc_animation`,
+`euc_renderer`, `euc_geometry` and `euc_rhi` are not changed.
+
+**API.**
+
+```rust
+// euc_char_render::anim_texture
+pub const ANIMTEX_MAGIC: [u8; 4] = *b"MATX";
+pub const ANIMTEX_VERSION: u16 = 1;
+pub const MAX_ANIMTEX_DIM: u32 = 8192;
+pub const CROWD_BAKE_HZ: f32 = 30.0;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CrowdClip(pub u16);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AnimTextureClip { pub key: u64, pub first_row: u32, pub frames: u16, pub duration_s: f32 }
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimTexture { /* joints, bake_hz, clips, rows (row 0 the bind row) */ }
+impl AnimTexture {
+    pub fn new(joints: u16, bake_hz: f32) -> Result<Self, AnimTextureError>;
+    /// `rows`: `frames × joints` palette entries, frame-major. Refused past the limits.
+    pub fn add_clip(&mut self, key: u64, duration_s: f32, frames: u16, rows: &[[f32; 12]])
+        -> Result<CrowdClip, AnimTextureError>;
+    pub fn clip(&self, key: u64) -> Option<CrowdClip>;
+    pub fn clips(&self) -> &[AnimTextureClip];
+    pub fn joints(&self) -> u16;
+    pub fn rows(&self) -> u32;
+    pub fn bake_hz(&self) -> f32;
+    pub fn resident_bytes(&self) -> u64;
+    /// The CPU twin of `vs_crowd`'s palette fetch; `None` is the bind row.
+    pub fn sample_rows(&self, clip: Option<CrowdClip>, phase: f32, out: &mut Vec<[f32; 12]>);
+    pub fn to_bytes(&self) -> Vec<u8>;
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, AnimTextureError>;
+}
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum AnimTextureError { Malformed(String), TooLarge(String), DuplicateClip(u64), BadClip(String) }
+
+// euc_char_render::crowd
+pub const CROWD_PASS: &str = "char.crowd";
+pub const CROWD_SKIN_WGSL: &str = /* palette fetch and skin functions */;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)] pub struct CrowdAtlasId(pub u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)] pub struct CrowdMeshId(pub u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)] pub struct CrowdId(pub u32);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrowdDesc { pub mesh: CrowdMeshId, pub material: MaterialId,
+                       pub position: WorldPos, pub rotation: Quat, pub scale: Vec3 }
+impl CrowdDesc { pub fn new(mesh: CrowdMeshId, material: MaterialId, position: WorldPos) -> Self; }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CrowdStats { pub members: u32, pub drawn: u32, pub culled: u32,
+                        pub batches: u32, pub unbaked: u32, pub atlas_bytes: u64 }
+/// One instanced draw: the drawn bodies of one crowd mesh, last prepared frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CrowdRenderBatch { pub mesh: CrowdMeshId, pub atlas: CrowdAtlasId,
+                              pub first_instance: u32, pub instances: u32 }
+#[derive(Clone, Default)]
+pub struct Crowds(/* Arc<Mutex<..>> */);
+impl Crowds {
+    pub fn add_atlas(&self, device: &Device, atlas: AnimTexture) -> Result<CrowdAtlasId, CharacterError>;
+    pub fn atlas(&self, id: CrowdAtlasId) -> Option<Arc<AnimTexture>>;
+    pub fn add_mesh(&self, device: &Device, scene: &mut GpuScene, mesh: &MeshData,
+                    atlas: CrowdAtlasId) -> Result<CrowdMeshId, CharacterError>;
+    pub fn spawn(&self, scene: &mut GpuScene, desc: CrowdDesc) -> Result<CrowdId, CharacterError>;
+    pub fn despawn(&self, scene: &mut GpuScene, id: CrowdId);
+    pub fn set_frame(&self, id: CrowdId, clip: Option<CrowdClip>, phase: f32) -> Result<(), CharacterError>;
+    pub fn set_transform(&self, scene: &mut GpuScene, id: CrowdId, position: WorldPos,
+                         rotation: Quat, scale: Vec3) -> Result<(), CharacterError>;
+    pub fn teleport(&self, scene: &mut GpuScene, id: CrowdId, position: WorldPos,
+                    rotation: Quat, scale: Vec3) -> Result<(), CharacterError>;
+    /// World sphere (scene-origin relative) of the body's current clip, as culling uses it.
+    pub fn bounds(&self, scene: &GpuScene, id: CrowdId) -> Option<(Vec3, f32)>;
+    pub fn instance(&self, id: CrowdId) -> Option<InstanceId>;
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+    pub fn stats(&self) -> CrowdStats;
+    pub fn batches(&self) -> Vec<CrowdRenderBatch>;
+}
+
+// euc_char_render::components
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrowdCharacter { pub mesh: CrowdMeshId, pub material: MaterialId, pub scale: Vec3 }
+impl CrowdCharacter { pub fn new(mesh: CrowdMeshId, material: MaterialId) -> Self; }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrowdFrame { pub clip_key: u64, pub phase: f32, pub facing: f32 }
+
+// euc_char_render::feature
+impl CharacterFeature { pub fn crowds(&self) -> Crowds; }
+pub enum CharacterDebugView { /* …, */ Batch }
+pub enum CharacterError { /* …, */ UnknownCrowdMesh(CrowdMeshId), UnknownCrowd(CrowdId),
+    UnknownAtlas(CrowdAtlasId), CrowdJoints { mesh: u32, atlas: u16 }, AnimTexture(AnimTextureError) }
+
+// euc_client (feature `world`)
+pub const CROWD_FRAMES: &str = "client.crowd_frames";
+pub fn bake_crowd_atlas(skeleton: &Skeleton, clips: &[Arc<AnimClip>], hz: f32)
+    -> Result<AnimTexture, CrowdBakeError>;
+#[derive(Debug, thiserror::Error)]
+pub enum CrowdBakeError { Anim(AnimError), Texture(AnimTextureError) }
+/// Writes `CrowdFrame` for `CrowdCharacter` entities with `PhaseOnly`, removes it from the
+/// others; returns how many it wrote.
+pub fn write_crowd_frames(world: &mut World, scratch: &mut CrowdFrameScratch) -> u32;
+pub fn install_crowd_frames(world: &mut World);
+#[derive(Debug, Default)] pub struct CrowdFrameScratch { /* entity list */ }
+// WorldFeatures gains `pub crowds: Crowds`.
+```
+
+If a name or signature must differ to fit the code (a derive, an iterator, `thiserror` in
+`euc_client`), change the spelling, not the meaning, and say so in the PR.
+
+**Steps.**
+1. **`AnimTexture`** (R3) with its unit tests. Run `cargo test -p euc_char_render --lib` first.
+2. **The bake and glue** in `euc_client` (R4, R8 second half) with `baked_rows_are_the_clip_at_each_frame`
+   and `crowd_frames_follow_phase_only`. This shows the data matches animation before any GPU
+   work.
+3. **`Crowds`** (R5): atlases, meshes, clip spheres, members, previous frame.
+4. **The draw** (R7): `CROWD_SKIN_WGSL`, `vs_crowd`, the `char.crowd` layout and pipeline in
+   `register`, culling and batches in `prepare`, the pass in `build`, `destroy`. Then
+   `crowd_skinning_matches_the_cpu_twin` and `a_crowd_member_draws_like_its_character_twin`.
+5. **ECS** (R6, R8 first half): components, extract, member sync, `Without<CrowdFrame>`. Then the
+   `ecs.rs` additions and `promotion_and_demotion_swap_the_draw`.
+6. **Debug views, stats and counters** (R9, R10).
+7. **The bench** (R11).
+8. **Checks**: every command under Done when, including the web profile run.
+9. **Docs** (R14):
+   - Module spec:
+     - a new Implementation status paragraph, "Done (crowds from animation textures, CHAR-07)",
+       saying what was built in the terms above, with the twin tolerances measured. It records
+       the differences from the sketch:
+       - no `CrowdInstance` type (members are `Crowds` entries);
+       - `batches()` is on `Crowds` and returns last frame's;
+       - no seed or palette yet;
+       - the `.manimtex` header;
+       - `Rgba32Float` only;
+       - batching inline in `prepare`;
+       - no shadows;
+       - crowd bodies follow animation's form rather than the table's distance (the 80 to 96 m
+         gap of R6).
+     - "Still to do" drops "`CrowdRenderBatch` with animation textures" and gains CHAR-25 to
+       CHAR-27, `r.char.animtex` off, packed half, and zero-allocation extract.
+     - Data formats: the `.manimtex` bullet gives the v1 layout and names `bake_crowd_atlas`.
+     - Integration points: the animation row names `PhaseOnly::clip_key` and `drawn_phase`, read
+       through `euc_client`'s `client.crowd_frames`.
+
+     Not "Risks and open questions", Design decisions or the Definition of done boxes.
+   - Runtime-kernel spec Implementation status: a paragraph for `euc_client`'s crowd glue, as
+     CHAR-18 added one.
+   - Build spec:
+     - this WP's Status and its `Built` paragraph;
+     - "Where the code stands": a crowd bullet, the Missing list without "crowds" (naming CHAR-25
+       to CHAR-27), and "Settings: 9 keys, 2 live";
+     - the Level now row gains "crowds from animation textures (CHAR-07)";
+     - CHAR-08's Scope sentence;
+     - CHAR-25 to CHAR-27 appended after CHAR-24.
+   - `progress.md`, the settings file and `docs/what-to-use.md`, as the ruling's list says.
+
+**Tests.** Generated neutral data only: tube and bar meshes, the animation fixtures'
+skeletons and clips, ids from counters, no names from any game. GPU tests return early with no
+adapter and ran on lavapipe here.
+
+`euc_char_render/src/anim_texture.rs` (unit):
+- `anim_textures_round_trip_and_refuse_bad_bytes`:
+  - `to_bytes` then `from_bytes` is equal, and its bytes are identical;
+  - every truncation is refused;
+  - 2,000 seeded single-byte changes are each refused or decode to a texture that re-encodes to
+    the changed bytes;
+  - nothing panics.
+- `the_twin_interpolates_and_wraps`:
+  - phase `f / frames` gives frame `f` exactly;
+  - halfway gives the mean;
+  - phase 0.999 blends the last frame toward frame 0;
+  - phases −0.25 and 1.25 equal 0.75 and 0.25;
+  - NaN gives frame 0;
+  - `None` gives the identity for every joint.
+- `atlas_limits_are_refused`, one case each:
+  - 0 joints, or 2731 joints;
+  - rows past 8192;
+  - a duplicate key;
+  - rows not `frames × joints`;
+  - a NaN row;
+  - `bake_hz` 0 or 121;
+  - duration 0 or NaN.
+
+`euc_char_render/tests/crowds.rs` (GPU):
+- `crowd_skinning_matches_the_cpu_twin`: a compute pass running `CROWD_SKIN_WGSL` over a two-bone
+  bar's vertices, with an atlas of two clips, at nine phases (on frames, between frames, across
+  the wrap). Positions, normals, tangents and previous positions are within 1e-4 of
+  `sample_rows` skinned on the CPU (module rule 2).
+- `a_crowd_member_draws_like_its_character_twin`: one crowd member, and in a second frame one
+  character of the same mesh, transform and material posed with `set_pose_rows(sample_rows(..))`.
+  In the `Normals` and `Depth` captures (`render_and_capture`):
+  - coverage differs on at most 1 % of the covered pixels;
+  - where both cover, channels differ by at most 2/255;
+  - the same holds with the member turned by a `CrowdFrame`-style facing against the character
+    turned the same way.
+- `motion_vectors_follow_the_phase_and_snaps_have_none`:
+  - a member whose phase advances shows motion on its moving limb in `MotionVectors`;
+  - a member that only translates shows the instance's motion;
+  - after `teleport`, a clip change or the first draw, every pixel of it has zero motion.
+- `members_batch_by_mesh_and_culled_ones_are_not_drawn`:
+  - three crowd meshes on two atlases, with members in view and behind the camera;
+  - `batches()` gives three batches in mesh order with the counts in view;
+  - `stats()` agrees, and so do the counters;
+  - geometry's `Skinning` has no instance for any member;
+  - `CharacterStats` is unchanged (the spec's "LOD2 produces a `CrowdRenderBatch` and no
+    `SkinnedMesh`").
+- `clip_spheres_hold_every_frame`: for each clip of a bent tube, `bounds` holds every vertex the
+  CPU twin skins at 64 phases, at three transforms with non-uniform scale.
+- `unbaked_clips_draw_the_bind_pose_and_are_counted`: a member with `clip: None` draws the same
+  pixels as a character in the bind pose, and `unbaked` counts it.
+- `bad_crowd_meshes_and_ids_are_refused`: an unskinned mesh, a joint past the atlas, an unknown
+  atlas, mesh or member, and an atlas past the limits each give their `CharacterError`, and none
+  panics.
+- `debug_views_tint_crowd_members`: under `r.char.debug_view` `batch`, two meshes' members take
+  two palette colours and a character is grey. Under `lod`, members take the `Crowd` colour.
+  `off` restores every override.
+
+`euc_char_render/tests/ecs.rs` (additions):
+- `ecs_crowd_members_follow_their_entities`: an entity with `CrowdCharacter`, `WorldTransform`
+  and `CrowdFrame` draws as the handle's member does. A phase or position change moves it. A
+  `drawn_snaps` change draws with no motion. Removing `CrowdFrame` or the entity despawns the
+  member.
+- `an_entity_draws_as_a_crowd_member_or_a_character_never_both`: an entity with
+  `SkinnedCharacter` and `CrowdCharacter` is in `Crowds` and not `Characters` while it has a
+  `CrowdFrame`, and the reverse without one, through three swaps. `len()` of the two together is
+  1 on every frame.
+
+`euc_char_render/tests/bench_crowd.rs`: `bench_crowd_p5` (ignored; R11) and
+`the_crowd_draws_headless`: 200 members, one batch, `drawn` 200, with the lavapipe time printed.
+
+`euc_client/tests/crowd_frames.rs`:
+- `baked_rows_are_the_clip_at_each_frame`: the biped fixture's skeleton and two
+  `biped_cycle` clips baked at 30 Hz.
+  - At every phase `f / frames`, `sample_rows` equals bit for bit the `write_palette` (identity
+    placement, origin camera) of `PhaseOnly::sample_pose` at that phase.
+  - Between frames, each joint's translation is within a bound the test measures and asserts at
+    1.3 times the measured worst. The PR states it.
+  - Keys equal `PhaseOnly::clip_key`.
+- `crowd_frames_follow_phase_only`: `AnimationPlugin`, physics' `TickRecorder` and
+  `publish_tick_alpha`, a `CrowdAnim` entity with `CrowdCharacter` and `ModelFacing(PI)`, no
+  viewer (so it stays `PhaseOnly`). At alphas 0.25, 0.75 and 1, `CrowdFrame` holds `clip_key`,
+  `drawn_phase(alpha)` and the facing.
+- `promotion_and_demotion_swap_the_draw`: the same with `AnimLodViewer` walking to 10 m and back
+  past 100 m. `CrowdFrame` is present exactly on the frames the entity has `PhaseOnly`.
+  `CharacterPose` is written exactly on the others. With an adapter, `Characters::len() +
+  Crowds::len()` is 1 on every frame.
+- `bad_bakes_are_refused`: a clip for another skeleton, `hz` 0, and an atlas past the limits.
+- `installs_once`.
+
+**Settings.** No key is added and none becomes live. `r.char.debug_view`'s help text gains the
+`batch` sentence. `cargo run -p xtask -- check-settings` passes.
+
+**Done when.**
+- `cargo test -p euc_char_render` (unit, `crowds`, `ecs`, `bench_crowd`, and every existing test)
+- `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test crowds --test ecs`
+- `cargo test -p euc_char_render --test bench_crowd -- --ignored bench_crowd_p5` (prints "not
+  measured" on lavapipe)
+- `cargo test -p euc_char_render --features tools`
+- `cargo test -p euc_client --test crowd_frames --test character_poses`
+- `cargo test -p euc_animation --test crowd` (unchanged)
+- `cargo run -p xtask -- check-settings`, `check-deps`, `check-server`, `check-plan`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - every existing `euc_char_render` and `euc_client` test passes with no expectation changed;
+  - no `Cargo.toml` `[dependencies]` changed except `euc_client`'s `euc_physics` (the follow-up
+    ruling);
+  - `euc_animation`, `euc_renderer`, `euc_geometry` and `euc_rhi` are untouched;
+  - no golden, baseline or protected path changed.
+
+**Review.**
+- `euc_char_render` does not link `euc_animation`. The only meeting point is
+  `euc_client::crowd_frames`.
+- Crowd members never enter geometry's `Skinning` (invariant 2). An entity is never drawn by
+  both paths.
+- The twin is the shader's arithmetic, and the bake samples through animation's own
+  `sample_pose` and `write_palette`.
+- Previous phase and snaps give correct motion vectors. A clip change or teleport has none.
+- The pipeline uses at most 4 bind groups and passes under the web profile.
+- No LOD distance, cap or shading-model id changed. No Open section edited.
+- `.manimtex` v1 has one encoding, and `from_bytes` never panics.
+- The `euc_client` edits are the five R13 names.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (What to build
+14; Crowds; Data formats; Performance budgets; Task slicing step 6).
+
+**Built (review).** Provisional on: ANIM-11 (`review`). `AnimTexture` and `.manimtex` v1
+(`anim_texture.rs`), `Crowds` with atlases, crowd meshes, clip spheres, members and the
+`char.crowd` pass (`crowd.rs`: `CROWD_SKIN_WGSL`, `vs_crowd`, culling and batching in `prepare`,
+eight words a member), `CrowdCharacter` and `CrowdFrame` with the extract, member sync and
+`Without<CrowdFrame>` on the character query, the `batch` debug view, `CrowdStats` and four
+counters; in `euc_client`, `bake_crowd_atlas`, `install_crowd_frames` (`client.crowd_frames`) and
+`WorldFeatures::crowds`. Differences from the text above, each recorded in the PR:
+- `vs_crowd` takes a vertex's weights over their sum (and leaves a vertex with none as it is), as
+  geometry's skinning takes a character's, so a body and its character twin agree on a mesh whose
+  weights do not sum to one; the renderer's `skin_point` does not. Without it the twin missed by
+  3 % of pixels on the test bar.
+- The twin snaps a phase within four `f32` steps of a frame to that frame (`frame_pick`, and the
+  shader's `crowd_pick`), so `sample_rows` at `f / frames` is frame `f` bit for bit.
+- The crowd counters are reported once an animation texture has been added, so a feature with no
+  crowd reports the four counters it did before and no existing assertion changes.
+- `CharacterFeature::crowd_timings` (new) gives the `char.crowd` timings `bench_crowd_p5` reads, and
+  `Crowds::clip(mesh, key)` (new) finds a key in a mesh's atlas for the ECS sync.
+- `euc_client` gains the optional `euc_physics` dependency (follow-up ruling).
+Measured: compute twin 2.4e-7 at worst; image twin 0 % coverage difference and 2/255; bake between
+frames 19.3 mm worst on the biped fixture (bound 25 mm); `the_crowd_draws_headless` about 110 to
+140 ms of `char.crowd` for 200 bodies at 320 × 180 on lavapipe. Person check for VER-20:
+`bench_crowd_p5` on a GPU with timestamps, against the LOD2 bone-texture row (≤ 0.20 ms, hard limit
+0.40 ms); on lavapipe it records nothing.
 
 ### CHAR-08 Impostors for far characters
 
@@ -210,7 +574,7 @@ instances inside the hard limit.
 |---|---|---|---|
 | P5 | M | CHAR-07, GEOM-05 | todo |
 
-**Scope.** LOD3 draws one quad from geometry's impostor atlas.
+**Scope.** LOD3 draws one quad from geometry's impostor atlas. Makes `r.char.lod2_cap` live: past the cap, the farthest crowd bodies (`Crowds`, CHAR-07) draw as impostors. A `PhaseOnly` body beyond the table's impostor distance draws as an impostor; CHAR-07 draws every one as a body.
 
 **Spec.** Task slicing step 7.
 
@@ -239,7 +603,7 @@ overflow; `bench_hero_hair`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-05 | todo |
+| P5 | M | CHAR-05, PHYS-12a | todo |
 
 **Scope.** Cloth through `ClothDeformSource`. Gate: normals within 5° of a finite-difference check.
 
@@ -1081,7 +1445,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-16 | todo |
+| P5 | M | CHAR-16, MAT-08 | todo |
 
 **Scope (as outlined).** Filed by the CHAR-16 done ruling (`reviews/done-sweep/batch27-ruling-A.md` P11). CHAR-16 holds a character's
 normal map on the character (`set_normal_map`), since `euc_char_render` has no edge to
@@ -1118,6 +1482,91 @@ and is closed as met by REND-48 if the recount shows nothing is left.
 VER-42's allow-list.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md).
+
+### CHAR-25 Crowd shadows
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-07, CHAR-21 | todo |
+
+**Scope.** Filed by `reviews/p5/next-wp-after-wpart15-ruling.md` (R2). Crowd bodies cast into the
+renderer's shadow depth and into lighting's sun cascades and spot and point maps, through
+CHAR-21's `MapCasters` hook, with a depth-only `vs_crowd`. Culling counts shadow views and maps as
+`classify` does for characters. `CrowdCharacter` and `CrowdDesc` gain `cast_shadow`. Gate: a crowd
+body's shadow in a sun cascade covers the texels its character twin's does, within CHAR-07's
+image tolerance, and a demoted pedestrian keeps its shadow.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds; Frame
+placement).
+
+### CHAR-26 Crowd appearance from the agent seed
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-07 | todo |
+
+**Scope.** Filed by `reviews/p5/next-wp-after-wpart15-ruling.md` (R2). The spec's variant table
+(RON, at most 256 a archetype: tint, outfit material, face preset) chosen by the agent's
+`appearance_seed` (population's interface request). `CrowdCharacter` and `CrowdDesc` gain `seed`,
+and the same variant is applied when animation promotes the pedestrian to the GPU skinning path
+(CHAR-D4). Crowd meshes with several parts, one material each as CHAR-19. The skin shading model
+on crowd skin. Alpha-cut and translucent crowd parts. `profile` debug colours for crowds. Gate: the
+spec's "seed → variant stable across promotion, 10k seeds" and "0 identity pops over a 60 s walk".
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds;
+CHAR-D4; Testing).
+
+### CHAR-27 Crowd atlases in the cook
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | CHAR-07 | todo |
+
+**Scope.** Filed by `reviews/p5/next-wp-after-wpart15-ruling.md` (R2). A cook step that reads a
+skeleton and its `.mclip` files and writes the `.manimtex` that `euc_client::bake_crowd_atlas` makes
+at load, byte for byte, packaged so a game ships atlases instead of baking at start. The resident
+total is reported under `MemTag::Character` against "Animation textures resident" (≤ 32 MB, 48 MB).
+The crate is chosen when this is expanded: the asset pipeline is L1 and cannot link
+`euc_animation`. Gate: two cooks give the same bytes, and a cooked atlas draws the same pixels as
+the baked one.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Data formats;
+Performance budgets).
+
+### CHAR-36 A lighter mesh for each level of detail
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-05 | review |
+
+**Goal.** A character mesh can name a lighter mesh for the near and the crowd LOD, on the same
+skeleton, so a far character stops costing its full mesh. Ruling: `reviews/char36-ruling.md`.
+CHAR-25 to CHAR-35 are taken by the crowd packages that follow CHAR-07.
+
+**Tests.** `euc_char_render/tests/mesh_lods.rs`:
+`a_character_draws_a_lighter_mesh_at_each_lod`, `a_horde_skins_only_the_meshes_it_draws`,
+`morph_weights_follow_a_character_through_its_lods` and `lods_that_do_not_fit_are_refused`. In
+`lod.rs`: `a_horde_at_the_camera_overflows_to_the_crowd` and
+`a_character_on_an_edge_does_not_flicker`. Geometry's
+`a_released_instance_holds_no_vertices_and_morphs_are_shared`.
+
+**Done when.** `cargo test -p euc_char_render -p euc_geometry`; `cargo run -p xtask -- ci`.
+
+**Built.** `Characters::set_mesh_lods`, `mesh_lods` and `drawn_mesh`, `CharacterLods`,
+`CharacterLodMesh`, `CharacterLodChain::near_cap` (`r.char.near_cap`, live, default 56) and
+`LOD_HYSTERESIS`. Geometry's `Skinning` gained `set_source`, `release`, `add_released`,
+`set_shared_morphs` and `still_morphs`.
+- `bench_horde` on a software driver (lavapipe), 200 bodies of 14,000, 5,000 or 1,800 triangles, 127
+  in view: skinned vertices fall from 889,508 to 204,408, and the median frame from 296 ms to 55 ms
+  (201 to 52 ms in an earlier run). A GPU is not measured.
+
+**Still open:**
+- A character only a shadow map sees competes for hero and near places by distance with those a
+  camera sees, as heroes did before. Ranking the camera's first would swap meshes as it turns.
+- The competitive limit of 16 characters at LOD0 and LOD1 is CHAR-12's.
+- Every LOD is skinned in its own pose. Bodies that share baked animation are CHAR-07.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), LOD selection.
 
 ## Module rules for implementers
 
