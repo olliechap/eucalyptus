@@ -1,11 +1,14 @@
 //! Vehicles: everything a player or an NPC can drive, ride, sail or fly (vehicles spec).
 //!
-//! VEH-01 is the API skeleton: the [`VehicleDesc`] schema with its RON and cooked forms and
-//! its validation, the [`VehicleInput`] component gameplay writes, the [`Fidelity`] levels,
-//! the [`TyreModel`] seam and [`VehicleError`]. Nothing simulates yet: the spawner and the
-//! `Vehicle` component (VEH-02), wheel contacts (VEH-03), tyre models (VEH-04), the drivetrain
-//! (VEH-05), telemetry and events (VEH-07) and the pure step with its net state (VEH-08) each
-//! add their types with the code that fills them.
+//! A vehicle is an entity with a [`Vehicle`] component: which model it is and how much of the
+//! model it runs. The model is a [`VehicleModel`] in the [`VehicleModels`] resource, a validated
+//! [`VehicleDesc`] with its collision shape. [`VehiclesPlugin`] gives every such entity its one
+//! chassis body (module decision VEH-D1), and [`spawn_vehicle`] makes one. Gameplay writes
+//! [`VehicleInput`].
+//!
+//! What moves a vehicle arrives module by module: wheel contacts and suspension (VEH-03), tyre
+//! models behind the [`TyreModel`] seam (VEH-04), the drivetrain (VEH-05), telemetry and events
+//! (VEH-07) and the net state (VEH-08) each add their types with the code that fills them.
 //!
 //! This is a shared crate: a dedicated server links it. It names no rendering, windowing or
 //! audio crate, and reads no wall clock.
@@ -13,7 +16,10 @@
 mod desc;
 mod error;
 mod input;
+mod model;
+mod plugin;
 mod schema;
+mod spawn;
 mod tyre;
 
 pub mod examples;
@@ -28,7 +34,10 @@ pub use desc::{
 };
 pub use error::VehicleError;
 pub use input::{AssistMask, GearRequest, VehicleInput};
+pub use model::{VehicleModel, VehicleModels};
+pub use plugin::{VehicleSet, VehiclesPlugin, CHASSIS, SIMULATE};
 pub use schema::{register_types, schema_json, SCHEMA_FORMAT, SCHEMA_TYPES};
+pub use spawn::{chassis_body, spawn_vehicle, spawn_vehicle_with, Vehicle, VehicleSpawn};
 pub use tyre::{TyreContext, TyreForces, TyreModel};
 
 use euc_reflect::Reflect;

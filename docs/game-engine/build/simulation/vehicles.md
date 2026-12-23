@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | API skeleton and `VehicleDesc` schema (VEH-01, done); nothing simulates |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, review); no wheel forces |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -12,8 +12,9 @@
 
 `euc_vehicles` holds the `VehicleDesc` schema (RON and cooked forms, validation, the checked-in
 schema export and four neutral example descriptions), `VehicleInput`, `Fidelity`, the `TyreModel`
-trait and `VehicleError` (VEH-01, done). Nothing simulates: it has no physics dependency yet.
-VEH-02 onward are outlines, to be expanded as they start. Since 2026-12-23
+trait and `VehicleError` (VEH-01, done), and the `Vehicle` component, the model registry, the
+spawner and `VehiclesPlugin`, which gives each vehicle its chassis body (VEH-02, review). The rest
+are outlines, to be expanded as they start. Since 2026-12-23
 (`reviews/physics-vehicles-recut-ruling.md`, 2) they run on the physics backend there is and no
 longer wait for the in-house solver. That ruling's conditions hold for every package below: nothing
 here mentions the backend or works around it, gates before PHYS-11 are analytic or plausibility
@@ -144,7 +145,8 @@ pub mod examples { pub const CAR_RON, MOTORBIKE_RON, GRAVITY_CART_RON, BOAT_RON:
 2. The description types, each `Serialize + Deserialize + Reflect` with `#[serde(default)]` so a
    RON file names only what differs from the documented default, and a `#[reflect(path =
    "euc_vehicles::<Name>")]` pin so a type's path survives a move between modules. Units are in
-   field names and `hint(unit)`; positions are chassis-frame metres, +X right, +Y up, +Z forward.
+   field names and `hint(unit)`; positions are chassis-frame metres, +X right, +Y up, +Z forward
+   (−Z forward since VEH-02: +Z forward with +X right was not the engine's right-handed frame).
 3. `validate`: first a walk of the reflected value that refuses any NaN or infinity by path, so
    a field added later is covered without a new check; then ranges, class requirements (wheeled
    classes need an axle, two-wheelers exactly two single wheels, a boat a hull, a helicopter a
@@ -218,11 +220,98 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-01 | todo |
+| P4 | M | VEH-01 | review |
 
-**Scope.** Components, `VehicleSet`, chassis body creation. Gate: spawn and despawn tests.
+**Goal.** A vehicle is an entity: a `Vehicle` component and a `WorldTransform` are enough, and the
+plugin gives it the one chassis body its model describes (VEH-D1), keeps the body in step with the
+model and the fidelity, and takes it away with the entity. The systems that will push the body have
+their place in the tick.
 
-**Spec.** Task slicing step 2.
+**Read first.** Module spec: Body model, Tick pipeline, Public API sketch, invariants 4 to 7, Task
+slicing step 2. `euc_physics` (`PhysicsPlugin`, `RigidBody`, `Collider`, `MassProps::Explicit`,
+`Ccd::Swept`, `PhysicsWorld::body_of`), `euc_ecs` (`QueryState`, `SystemSet`, `SpawnCommands`).
+`reviews/physics-vehicles-recut-ruling.md`, 2.
+
+**Change.** `euc_vehicles`: new `src/model.rs`, `src/spawn.rs`, `src/plugin.rs`, `tests/spawn.rs`;
+`src/error.rs`, `src/schema.rs` and the checked-in schema (`Vehicle`); the chassis frame (step 1)
+in `src/desc.rs` and `descs/*.vehicle.ron`. Dependencies: `euc_physics` (L2, down from L3) and
+`euc_math`. No physics API changes.
+
+**API.**
+
+```rust
+pub struct Vehicle { pub model: AssetId, pub fidelity: Fidelity }        // Component, Reflect
+pub struct VehicleModel { /* Arc<VehicleDesc>, RigidBody, Arc<Collider> */ }
+impl VehicleModel {
+    pub fn new(desc: VehicleDesc) -> Result<Self, VehicleError>;          // the chassis box
+    pub fn with_collider(desc: VehicleDesc, collider: Collider) -> Result<Self, VehicleError>;
+    pub fn desc(&self) -> &Arc<VehicleDesc>;  pub fn rigid_body(&self) -> &RigidBody;
+    pub fn collider(&self) -> &Collider;
+}
+pub struct VehicleModels { /* by AssetId */ }                             // Resource
+impl VehicleModels { insert, remove, get, iter, len, is_empty }
+pub struct VehicleSpawn { pub model: AssetId, pub position: WorldPos, pub rotation: Quat,
+    pub velocity: Velocity, pub fidelity: Fidelity }                      // VehicleSpawn::at
+pub fn spawn_vehicle(world: &mut World, spawn: &VehicleSpawn) -> Result<Entity, VehicleError>;
+pub fn spawn_vehicle_with(commands: &mut SpawnCommands, models: &VehicleModels,
+    spawn: &VehicleSpawn) -> Result<Entity, VehicleError>;
+pub fn chassis_body(world: &World, vehicle: Entity) -> Result<BodyHandle, VehicleError>;
+pub struct VehiclesPlugin;  impl VehiclesPlugin { pub fn install(&self, world: &mut World)
+    -> Result<(), VehicleError>; }
+pub struct VehicleSet;      impl VehicleSet { PREPARE, SIMULATE: SystemSet }
+pub const CHASSIS: &str = "vehicles.chassis";  pub const SIMULATE: &str = "vehicles.simulate";
+// VehicleError gains UnknownModel(AssetId), InvalidSpawn(String), NoChassis(Entity), NoPhysics.
+```
+
+**Steps.**
+1. The chassis frame is the engine's: +X right, +Y up, −Z forward (math module, invariant 1). VEH-01
+   wrote +Z forward with +X right, which is left-handed: a vehicle asked to steer right would have
+   turned left on screen. The examples' and the default hull's Z values change sign; nothing else
+   read them.
+2. `VehicleModel`: a validated description, the `RigidBody` it means (explicit mass, centre of mass
+   and inertia, `Ccd::Swept`, no damping of its own) and its collider, worked out once.
+3. `vehicles.chassis`, before `physics.pose_colliders`: a vehicle whose `RigidBody` is not its
+   model's, or whose `Collider` has another shape, gets the model's; a Kinematic one loses both. So
+   a vehicle from a snapshot or an editor is completed, a reloaded model reaches its vehicles, and
+   a fidelity change makes or removes the body.
+4. `vehicles.simulate`, between `physics.sync_in` and `physics.step`: a body made this tick starts
+   at the vehicle's `Velocity`. VEH-03 adds the wheel forces here.
+5. `spawn_vehicle` and `spawn_vehicle_with` check the spawn before anything is made.
+
+**Tests.** `tests/spawn.rs`: `a_spawned_vehicle_gets_one_chassis_body_from_its_model`,
+`despawning_a_vehicle_destroys_its_body` (and 50 spawn and despawn rounds leave nothing),
+`a_bad_spawn_is_refused_and_leaves_nothing`, `models_refuse_what_cannot_be_simulated`,
+`a_bare_vehicle_component_is_completed`, `fidelity_decides_whether_there_is_a_body`,
+`reloading_a_model_keeps_its_vehicles_moving`, `a_games_collider_settings_are_kept`,
+`a_system_can_spawn_with_commands`, `the_plugin_needs_physics_and_runs_around_its_sync` (order, and
+no ambiguity in the tick), `a_vehicle_survives_a_world_snapshot`. `tests/desc.rs`:
+`examples_face_the_engines_forward`.
+
+**Settings.** None change.
+
+**Done when.** `cargo test -p euc_vehicles`, `xtask check-deps`, `check-server`, `check-plan` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** One body per vehicle and no jointed wheels. No body number that is not the
+description's. Nothing names the physics backend.
+
+**Built (review).** As above. Differences from the module spec's sketch:
+- **The chassis handle is not kept in `Vehicle`.** Physics already records which body an entity has
+  and changes the handle when mass or fidelity changes; a copy would go stale on a restore.
+  `chassis_body` asks physics and reports `NoChassis`.
+- **`Vehicle.model` is an `AssetId` into `VehicleModels`**: there is no `AssetRef` type. The
+  per-instance `tuning` patch is not built; it comes with the first code that tunes one vehicle
+  (VEH-12).
+- **`spawn_vehicle` takes a `VehicleSpawn` and returns a `Result`**, with a start velocity, and has
+  a form for the world and one for a system's commands.
+- `VehicleTelemetry` and `VehicleNetState` are not attached: VEH-07 and VEH-08 add them.
+- In a networked client the world is stepped by prediction, not by `physics.step`
+  (`StepMode::External`); running `vehicles.simulate` inside that loop is VEH-08's.
+
+Still open:
+- For the Decision Maker: the chassis frame's change of forward from +Z to −Z in the VEH-01 schema's
+  meaning (no field, name or number format changes; a description written before it has its Z
+  values negated).
 
 ### VEH-03 Wheel contacts and suspension
 

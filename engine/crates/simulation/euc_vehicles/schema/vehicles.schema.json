@@ -772,6 +772,21 @@
       "kind": "struct",
       "name": "TyreParams"
     },
+    "euc_vehicles::Vehicle": {
+      "fields": [
+        {
+          "doc": "The [`VehicleModel`] in [`VehicleModels`].",
+          "name": "model",
+          "type": "AssetId"
+        },
+        {
+          "name": "fidelity",
+          "type": "Fidelity"
+        }
+      ],
+      "kind": "struct",
+      "name": "Vehicle"
+    },
     "euc_vehicles::VehicleClass": {
       "kind": "enum",
       "name": "VehicleClass",
@@ -825,7 +840,7 @@
           "type": "ChassisDesc"
         },
         {
-          "doc": "Axles, front first.",
+          "doc": "Axles, front first (the front is −Z).",
           "name": "axles",
           "type": "Vec<AxleDesc>"
         },

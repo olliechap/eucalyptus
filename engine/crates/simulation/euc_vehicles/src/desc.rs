@@ -5,9 +5,10 @@
 //! changes handling is in it (module invariant 7), and a description that could put a NaN into
 //! the simulation is refused when it is loaded ([`VehicleDesc::validate`], invariant 6).
 //!
-//! Frames and units: positions are in the chassis frame in metres, +X right, +Y up, +Z forward,
-//! measured from the chassis body's origin. Angles are radians, forces newtons, torques newton
-//! metres, masses kilograms, speeds metres per second.
+//! Frames and units: positions are in the chassis frame in metres, measured from the chassis
+//! body's origin: +X right, +Y up, −Z forward, the engine's frame everywhere (math module).
+//! Angles are radians, forces newtons, torques newton metres, masses kilograms, speeds metres
+//! per second.
 
 use euc_asset_db::AssetId;
 use euc_reflect::{FromReflect, Reflect, Value};
@@ -501,7 +502,7 @@ impl Default for HullDesc {
             planing_speed_mps: 8.0,
             planing_lift: 0.4,
             max_thrust_n: 6_000.0,
-            propeller_position: [0.0, -0.3, -2.0],
+            propeller_position: [0.0, -0.3, 2.0],
             max_rudder_rad: 0.5,
         }
     }
@@ -755,7 +756,7 @@ pub struct VehicleDesc {
     pub name: String,
     pub class: VehicleClass,
     pub chassis: ChassisDesc,
-    /// Axles, front first.
+    /// Axles, front first (the front is −Z).
     pub axles: Vec<AxleDesc>,
     /// `None` for a vehicle nothing powers (a gravity cart, a glider, a mount).
     pub engine: Option<EngineDesc>,

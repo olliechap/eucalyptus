@@ -12,6 +12,9 @@ ships = true
 
 [dependencies]
 euc_ecs = { workspace = true }
+euc_math = { workspace = true }
+# The chassis body, the wheels' scene queries and the job pool.
+euc_physics = { workspace = true }
 euc_reflect = { workspace = true }
 euc_asset_db = { workspace = true }
 serde = { workspace = true }
@@ -19,8 +22,6 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-# Seeded streams for the property tests.
-euc_math = { workspace = true }
 # The fuzz targets (VER-07).
 euc_verify_harness = { workspace = true }
 euc_memory = { workspace = true }
