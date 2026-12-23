@@ -77,6 +77,9 @@ struct SlotEntry {
     /// The body was teleported or restored since the previous slot: interpolating into this
     /// entry keeps the earlier pose, so no hitbox is swept between the two places.
     jump: bool,
+    /// The body moved to another region after this slot's tick (PHYS-06e): the entry ends the
+    /// interval before it, and the other region's slot of the same tick starts the next one.
+    left: bool,
     /// The collider's side-table record: an index into `RewindBuffer::records`.
     rec: u32,
 }
@@ -317,6 +320,7 @@ impl RewoundEntries {
             .interval
             .a
             .binary_search_by_key(&collider, |e| e.collider)
+            && !self.interval.a[i].left
         {
             return Some(self.hit(i));
         }
@@ -611,7 +615,10 @@ impl RewindBuffer {
             + self.changed.capacity() * size_of::<Changed>();
         let mut stats = RewindStats {
             slots: self.slots.len() as u32,
-            colliders: self.slots.back().map_or(0, |s| s.entries.len() as u32),
+            colliders: self
+                .slots
+                .back()
+                .map_or(0, |s| s.entries.iter().filter(|e| !e.left).count() as u32),
             removed_cover: self.cover.len() as u32,
             changed_statics: self.changed.len() as u32,
             dropped: self.dropped,
@@ -709,8 +716,70 @@ impl RewindBuffer {
                 t: [pose.translation.x, pose.translation.y, pose.translation.z],
                 q: [r.x, r.y, r.z, r.w],
                 jump,
+                left: false,
                 rec,
             });
+        }
+    }
+
+    /// The collider's body moves to another region before the next step (PHYS-06e): its entry in
+    /// the slot for `tick`, the newest, no longer starts an interval here. Gives the recorded
+    /// pose and what [`Self::arrive`] needs; `None` when that slot does not hold it.
+    pub(crate) fn leave(
+        &mut self,
+        collider: ColliderHandle,
+        tick: u64,
+    ) -> Option<(Pose, ColliderRecord)> {
+        let slot = self.slots.back_mut().filter(|s| s.tick == tick)?;
+        let i = slot
+            .entries
+            .binary_search_by_key(&collider, |e| e.collider)
+            .ok()?;
+        slot.interval = OnceLock::new();
+        let e = &mut Arc::make_mut(&mut slot.entries)[i];
+        e.left = true;
+        Some((e.pose(), (*self.records[e.rec as usize].record).clone()))
+    }
+
+    /// The other half of [`Self::leave`]: the collider under its new handle joins this region's
+    /// slot for `tick` at the pose the old one recorded, in this region's frame, so a view
+    /// between `tick` and the next slot interpolates as if the body had always been here.
+    pub(crate) fn arrive(
+        &mut self,
+        collider: ColliderHandle,
+        tick: u64,
+        pose: &Pose,
+        record: ColliderRecord,
+    ) {
+        if self.slots.back().is_none_or(|s| s.tick != tick) {
+            self.begin(tick);
+        }
+        let Some(slot) = self.slots.back() else {
+            return;
+        };
+        let Err(at) = slot.entries.binary_search_by_key(&collider, |e| e.collider) else {
+            return;
+        };
+        if slot.entries.len() >= self.max_colliders {
+            self.dropped += 1;
+            return;
+        }
+        let rec = self.insert_record(collider, record);
+        self.ages[rec as usize].last_tick = tick;
+        let r = pose.rotation;
+        if let Some(slot) = self.slots.back_mut() {
+            slot.interval = OnceLock::new();
+            Arc::make_mut(&mut slot.entries).insert(
+                at,
+                SlotEntry {
+                    collider,
+                    t: [pose.translation.x, pose.translation.y, pose.translation.z],
+                    q: [r.x, r.y, r.z, r.w],
+                    jump: false,
+                    left: false,
+                    rec,
+                },
+            );
         }
     }
 
@@ -966,11 +1035,14 @@ impl RewindBuffer {
         view_time: TickTime,
     ) -> Option<(WorldPos, Quat)> {
         if let Some(r) = &self.regions {
-            let (id, inner) = r.handles.collider_route(collider)?;
-            return r.subs.get(&id)?.buf.as_ref()?.pose_at(inner, view_time);
+            // A body that changed region (PHYS-06e) was recorded under another handle there.
+            return r
+                .handles
+                .collider_routes(collider)
+                .find_map(|(id, inner)| r.subs.get(&id)?.buf.as_ref()?.pose_at(inner, view_time));
         }
         let i = self.index_of(view_time).ok()?;
-        let a = self.slots[i].find(collider)?;
+        let a = self.slots[i].find(collider).filter(|e| !e.left)?;
         let b = self.slots.get(i + 1).and_then(|s| s.find(collider));
         let pose = interpolate(a, b, view_time.fraction);
         Some((
@@ -1012,11 +1084,12 @@ impl RewindBuffer {
         let cover = (!self.cover.is_empty())
             .then(|| Arc::clone(self.cover_tree.get_or_init(|| Arc::new(self.build_cover()))));
         let n = interval.a.len();
-        let len = n + self
-            .cover
-            .iter()
-            .filter(|c| c.since <= tick && c.removed_at > tick)
-            .count();
+        let len = interval.groups.items.len()
+            + self
+                .cover
+                .iter()
+                .filter(|c| c.since <= tick && c.removed_at > tick)
+                .count();
         let entries = RewoundEntries {
             cells: (0..n).map(|_| OnceLock::new()).collect(),
             interval,
@@ -1091,6 +1164,10 @@ impl RewindBuffer {
                 }
             }
             next.push(k);
+            // It moved to another region, whose tree has it for this interval.
+            if ea.left {
+                continue;
+            }
             // Every recorded collider has a live record while it is in the window.
             let e = &self.records[ea.rec as usize];
             keys.push((e.record.body.to_bits(), ai as u32));

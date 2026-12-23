@@ -227,11 +227,17 @@ impl RegionParts {
     }
 
     pub(crate) fn collider_info(&self, collider: ColliderHandle) -> Option<ColliderInfo> {
-        let (id, inner) = self.maps.collider_route(collider)?;
-        let part = self.part(id)?;
-        let mut info = part.query.collider_info(inner)?;
-        info.body = self.body(part, info.body);
-        Some(info)
+        // In a rewound view a body that has since changed region is under its old handle.
+        self.maps
+            .collider_route(collider)
+            .into_iter()
+            .chain(self.maps.collider_routes(collider))
+            .find_map(|(id, inner)| {
+                let part = self.part(id)?;
+                let mut info = part.query.collider_info(inner)?;
+                info.body = self.body(part, info.body);
+                Some(info)
+            })
     }
 
     /// A projectile batch's order key: the start's cell from the grid's anchor. Only the order

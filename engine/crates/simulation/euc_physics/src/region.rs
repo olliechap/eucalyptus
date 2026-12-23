@@ -426,13 +426,23 @@ impl HandleMaps {
                 .batch_region(collider.index(), collider.generation(), true)
                 .map(|r| (r, collider));
         }
+        self.collider_routes(collider).next()
+    }
+
+    /// Every region that has had the collider, with its handle there: the live one first, then
+    /// the retired ones still in the window. Static batches are not in it.
+    pub(crate) fn collider_routes(
+        &self,
+        collider: ColliderHandle,
+    ) -> impl Iterator<Item = (RegionId, ColliderHandle)> + '_ {
         self.collider_routes
             .get(collider.index(), collider.generation())
-            .or_else(|| {
+            .into_iter()
+            .chain(
                 self.retired_colliders
                     .iter()
-                    .find(|(_, (h, _))| *h == collider)
-                    .map(|(k, _)| *k)
-            })
+                    .filter(move |(_, (h, _))| *h == collider)
+                    .map(|(k, _)| *k),
+            )
     }
 }
