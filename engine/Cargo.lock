@@ -1350,6 +1350,8 @@ dependencies = [
  "euc_materials",
  "euc_math",
  "euc_memory",
+ "euc_nav",
+ "euc_nav_build",
  "euc_netcode",
  "euc_online",
  "euc_package",
