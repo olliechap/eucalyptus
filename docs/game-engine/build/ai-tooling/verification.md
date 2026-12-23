@@ -5038,9 +5038,23 @@ person holding the phone.
 
 **Tests.** `web_phone`'s `tests/town.rs`; `xtask`'s `web_phone` tests; `xtask web-phone --smoke`.
 
+**Measured on a Pixel 6** (Ollie, 2026-12-23; Android 16, the Claude app's web view on Chrome 159,
+1080 x 2008; it chose Phone by itself, with no errors, and gave no GPU times):
+
+| Phase | Frames a second | Median ms | CPU ms | Render scale |
+|---|---|---|---|---|
+| Phone | 8.4 | 113 | 15 | 0.50 |
+| Phone, every shadow redrawn | 8.9 | 112 | 10 | 0.50 |
+| Low | 6.6 | 152 | 18 | 0.66 |
+| Medium | 5.5 | 181 | 17 | 0.66 |
+| Phone, automatic quality | 11.4 | 75 | 13 | 0.34, all 8 steps taken |
+
+Phone is too slow to play there. The CPU's part is small, and keeping still shadows made no
+difference, so the cost is probably in the GPU's other passes.
+
 **Still open.**
-- Person check: open the page on a real Android phone in Chrome and record its results here, with the
-  preset it chose by itself (`chosen`) and whether the shadows and the picture look right.
+- Find and cut the GPU cost that keeps the Pixel 6 at 8 frames a second.
+- Person check: whether the shadows and the picture look right on the Pixel 6.
 - Person check: the same on a real iPhone in Safari (iOS 26 or newer).
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Web budgets).
