@@ -34,7 +34,9 @@
 
 **Done (telemetry and events, VEH-07, review).** After the physics step `vehicles.telemetry` fills every vehicle's `VehicleTelemetry` (speed, rpm, load, gear, throttle, airborne, and for each wheel its slip, load, surface, contact point, how much of it slides and how fast) and turns physics impacts on a chassis into `VehicleEvent::Impact` with the point, normal, impulse and surface struck. It is no part of the simulation's state. The damage events and `DamageEvent` for destruction are not built.
 
-**Still to do.** Assists and aero (VEH-06), the pure step and net state (VEH-08), fidelity LOD (VEH-09), wheels on dynamic bodies (VEH-16) and the rest of the build spec. Of the `vehicles.*` settings only `vehicles.tyre_model` and `vehicles.substeps` are read.
+**Done (assists and aero, VEH-06, review).** ABS and traction control are limits inside the implicit drivetrain solve: a brake does not take a wheel below its slip target's speed, and the clutch and the engine bring it no further above. Steering assist keeps the front tyres at the slip angle where they hold the most, the stability assist brakes the outer front wheel and closes the throttle when the rear slides or the vehicle turns faster than its steer asks for, and the counter-steer helper turns the wheels into a slide. A player's input, the description and the `vehicles.assists_default.*` settings choose among them. Drag and lift act at the centre of pressure. The example car and cart are tuned to design targets written first and judged on scripted 60 Hz traces (`tests/handling`), with two misses the build spec records; the traces are recorded again after PHYS-57 before anyone approves the handling. Reduced on a mesh costs 3.4 to 3.6 µs against its hard 3.
+
+**Still to do.** The pure step and net state (VEH-08), fidelity LOD (VEH-09), wheels on dynamic bodies (VEH-16) and the rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps` and `vehicles.assists_default.*` are read.
 
 ## Purpose and scope
 
