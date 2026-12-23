@@ -4,7 +4,8 @@
 //! Script types, and every struct or enum a written item reaches, become definitions in one
 //! `types` interface. Functions go to one interface per capability group, named by
 //! `#[script_api(attr(capability = "<group>"))]`, so a host that links only the granted
-//! interfaces enforces capabilities at link time. A `mod` world imports every group. Every item
+//! interfaces enforces capabilities at link time. A `mod` world imports every group and exports
+//! `run-system`, which the WASM host calls (SCRIPT-07). Every item
 //! that cannot be written is listed with the reason, in [`crate::Bindgen::wit_refused`] and in a
 //! comment block at the end of the package.
 //!
@@ -15,29 +16,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use euc_reflect::{FieldInfo, FnInfo, Pass, Receiver, ScriptTypeInfo, TypeInfo, TypeKind};
+use euc_script::wit::{capability_group, wit_name, CAPABILITY_GROUPS, RUN_SYSTEM, WIT_PACKAGE};
 use euc_script::ApiVersion;
 
 use crate::Refusal;
-
-/// The capability groups, in the module spec's order: one WIT interface each.
-pub const CAPABILITY_GROUPS: [&str; 9] = [
-    "ecs-read",
-    "ecs-write",
-    "spawn",
-    "events",
-    "ui",
-    "audio",
-    "net",
-    "storage",
-    "log",
-];
-
-/// The attr key a function names its capability group with:
-/// `#[script_api(call, attr(capability = "ecs-read"))]`.
-pub const CAPABILITY_ATTR: &str = "capability";
-
-/// The WIT package's name, before the version.
-pub const WIT_PACKAGE: &str = "euc:game";
 
 /// The banner at the top of the package.
 pub const WIT_BANNER: &str =
@@ -97,63 +79,6 @@ pub(crate) const KEYWORDS: &[&str] = &[
     "with",
     "world",
 ];
-
-/// A Rust path or name as a WIT identifier, without the `%` a keyword is written with.
-///
-/// Each `::` and `_` separates words, as does each camel-case boundary (`WorldClock` is
-/// `world-clock`, `HTTPServer` `http-server`); words are lower case. A word that starts with a
-/// digit joins the word before it (`foo_2d` is `foo2d`), since a WIT word cannot start with one.
-/// A leading `r#` on a segment is dropped. `None` when the text holds a character other than an
-/// ASCII letter, digit, `_` or `:`, has no word, or starts with a digit.
-pub fn wit_name(rust: &str) -> Option<String> {
-    let mut words: Vec<String> = Vec::new();
-    for segment in rust.split("::") {
-        let segment = segment.strip_prefix("r#").unwrap_or(segment);
-        for part in segment.split('_') {
-            if !part.chars().all(|ch| ch.is_ascii_alphanumeric()) {
-                return None;
-            }
-            for word in camel_words(part) {
-                let word = word.to_ascii_lowercase();
-                if word.starts_with(|ch: char| ch.is_ascii_digit()) {
-                    words.last_mut()?.push_str(&word);
-                } else {
-                    words.push(word);
-                }
-            }
-        }
-    }
-    if words.is_empty() {
-        None
-    } else {
-        Some(words.join("-"))
-    }
-}
-
-/// The camel-case words of `part` (ASCII letters and digits only): a boundary before an upper
-/// case letter after a lower case letter or digit, and before the last of a run of upper case
-/// letters followed by a lower case one.
-fn camel_words(part: &str) -> Vec<&str> {
-    let bytes = part.as_bytes();
-    let mut words = Vec::new();
-    let mut start = 0;
-    for i in 1..bytes.len() {
-        let (prev, cur) = (bytes[i - 1], bytes[i]);
-        let next_lower = bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase);
-        let boundary = cur.is_ascii_uppercase()
-            && (prev.is_ascii_lowercase()
-                || prev.is_ascii_digit()
-                || (prev.is_ascii_uppercase() && next_lower));
-        if boundary {
-            words.push(&part[start..i]);
-            start = i;
-        }
-    }
-    if start < bytes.len() {
-        words.push(&part[start..]);
-    }
-    words
-}
 
 /// An identifier as written: `%` before a keyword.
 pub(crate) fn ident(name: &str) -> String {
@@ -565,38 +490,6 @@ impl FuncDecl {
     }
 }
 
-/// The capability group `info` names, or why it names none.
-pub(crate) fn capability_group(info: &FnInfo) -> Result<&'static str, String> {
-    match info.attr(CAPABILITY_ATTR) {
-        None => Err(format!(
-            "it has no capability group: mark it `attr(capability = \"...\")` with one of {}",
-            groups_list()
-        )),
-        Some(None) => Err(format!(
-            "its `capability` attr has no value: give one of {}",
-            groups_list()
-        )),
-        Some(Some(group)) => CAPABILITY_GROUPS
-            .iter()
-            .find(|known| **known == group)
-            .copied()
-            .ok_or_else(|| {
-                format!(
-                    "`{group}` is not a capability group: give one of {}",
-                    groups_list()
-                )
-            }),
-    }
-}
-
-fn groups_list() -> String {
-    CAPABILITY_GROUPS
-        .iter()
-        .map(|group| format!("`{group}`"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 fn stability_doc(stability: &str, since: Option<&str>) -> String {
     match since {
         Some(since) => format!("Stability: {stability}, since {since}."),
@@ -627,15 +520,7 @@ fn function(types: &mut Types<'_>, info: &'static FnInfo) -> Result<FuncDecl, St
     if info.receiver != Receiver::None {
         return Err("it is a method, and a WIT function has no receiver".to_string());
     }
-    let group = capability_group(info)?;
-    if group == "ecs-read"
-        && let Some(slot) = info.context.iter().find(|slot| slot.pass == Pass::Mut)
-    {
-        return Err(format!(
-                "it is in `ecs-read` but takes its host context `{}` as `&mut`, and a reader takes no `&mut` host context",
-                slot.name
-            ));
-    }
+    let group = capability_group(info)?.as_str();
     let name = wit_name(&path).ok_or_else(|| format!("`{path}` has no WIT name"))?;
     let mut seen: BTreeMap<String, &str> = BTreeMap::new();
     let mut params = Vec::new();
@@ -946,6 +831,11 @@ impl Package {
         for group in CAPABILITY_GROUPS {
             let _ = writeln!(out, "    import {group};");
         }
+        out.push_str("\n    /// Runs the manifest's system number `system` for fixed tick `tick` of `dt` seconds.\n");
+        let _ = writeln!(
+            out,
+            "    export {RUN_SYSTEM}: func(system: u32, tick: u64, dt: f64);"
+        );
         out.push_str("}\n");
         if !self.refused.is_empty() {
             out.push_str("\n// Not in this package:\n");
@@ -978,40 +868,6 @@ impl Package {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn paths_become_kebab_case() {
-        assert_eq!(
-            wit_name("euc_weather::wind::velocity").as_deref(),
-            Some("euc-weather-wind-velocity")
-        );
-        assert_eq!(
-            wit_name("euc_weather::clock::WorldClock").as_deref(),
-            Some("euc-weather-clock-world-clock")
-        );
-        assert_eq!(wit_name("euc_math::Vec3").as_deref(), Some("euc-math-vec3"));
-        assert_eq!(wit_name("HTTPServer").as_deref(), Some("http-server"));
-        assert_eq!(wit_name("altitude_m").as_deref(), Some("altitude-m"));
-        assert_eq!(wit_name("r#type").as_deref(), Some("type"));
-    }
-
-    #[test]
-    fn a_word_starting_with_a_digit_joins_the_one_before() {
-        assert_eq!(wit_name("foo_2d").as_deref(), Some("foo2d"));
-        assert_eq!(wit_name("Vec3A").as_deref(), Some("vec3-a"));
-        assert_eq!(wit_name("2d"), None);
-        assert_eq!(wit_name("0"), None);
-    }
-
-    #[test]
-    fn empty_words_and_other_characters_have_no_name() {
-        assert_eq!(wit_name("_leading").as_deref(), Some("leading"));
-        assert_eq!(wit_name("a__b").as_deref(), Some("a-b"));
-        assert_eq!(wit_name("_"), None);
-        assert_eq!(wit_name(""), None);
-        assert_eq!(wit_name("Vec<u8>"), None);
-        assert_eq!(wit_name("é"), None);
-    }
 
     #[test]
     fn keywords_are_written_with_a_percent() {

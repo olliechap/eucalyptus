@@ -763,8 +763,9 @@ Choices and why:
 Still open:
 - No engine crate marks a function yet; the first adopters come with SCRIPT-05's bindgen.
 - Calls through `Value`, fallible (`Result`) returns and host context parameters such as a
-  `&mut World` the host supplies: REFL-17. Async functions and callbacks wait for the WASM
-  sandbox (SCRIPT-07) to say how a script awaits or is called back; overloading needs nothing,
+  `&mut World` the host supplies: REFL-17. Async functions and callbacks waited for the WASM
+  sandbox to say how a script awaits: it calls guests synchronously, so an async function cannot be
+  linked, and a script waits through SCRIPT-34's events (`reviews/script07-ruling.md`); overloading needs nothing,
   since Rust has none and paths differ.
 - `#[script_api]` on types, resources and events: REFL-16. Functions in the schema export and
   the agent catalogue: REFL-18.

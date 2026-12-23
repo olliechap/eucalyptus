@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [gameplay/scripting.md](../../modules/gameplay/scripting.md) |
-| Crates | `euc_script` and `euc_script_bindgen` (L4), `euc_script_engine_api` (L5, tool); `euc_script_hot`, `euc_script_wasm` and `euc_script_graph` are specified, not built |
+| Crates | `euc_script`, `euc_script_bindgen` and `euc_script_wasm` (L4), `euc_script_engine_api` (L5, tool); `euc_script_hot` and `euc_script_graph` are specified, not built |
 | Level now | v1 partial: visual-script graphs with an interpreter, cdylib reload |
 | Next level | plugin ABI, reload and migrations (M1), debugger (P3a), bindgen and the Rust back end (P4), WASM sandbox and mods (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -21,9 +21,9 @@
   world, register, restore; rollback on a panicking `register`), tested on a fixture crate.
 - SCRIPT-02 (done): `src/migrate.rs` migrates reflected components on a swap (renames, added
   defaults, declared removals, `script.migration_policy`) and reports lossy ones.
-- **Missing:** WASM, more engine adopters of `#[script_api]`, the `HotReload` watcher and
+- **Missing:** WASM events, text, lists and batched queries, a guest SDK, more engine adopters of `#[script_api]`, the `HotReload` watcher and
   builder, the 2 s edit-to-running target on a game. Migration across a library build of the
-  fixture game crate is SCRIPT-16 (done). Settings: 13 keys, 5 live.
+  fixture game crate is SCRIPT-16 (done). Settings: 14 keys, 10 live.
 - SCRIPT-03 (review): `DiagnosticSite` on every diagnostic, `script.graph.interpret_in_pie` read
   (`GraphBackend`), and engine-mcp's `script_compile`, `script_errors` and `script_reload`.
 - SCRIPT-04 (done): `src/debug.rs`, breakpoints on nodes, pause and step on the tick boundary,
@@ -53,6 +53,10 @@
   variable and host reads as typed locals, frame reads once per block, a path's blocks in one
   call; cheaper host bookkeeping; op-bound logic graphs beside the corpus. 1.3× on the corpus
   (host-bound) and 5.3 to 5.5× on op-bound graphs; SCRIPT-28 is filed for the rest.
+- SCRIPT-07 (review): `euc_script_wasm` runs core WASM modules built from bindgen's WIT on
+  `wasmi`: link-time capabilities, fuel, memory, table and stack limits, fault policies, one
+  checked guest-memory range, no `unsafe`; a security suite, fuzz targets and a determinism
+  golden. `euc_script::wit` holds the names host and bindgen share. Not cleared for strangers' mods.
 
 ## Work packages
 
@@ -679,14 +683,58 @@ Person check:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch48-ruling-b.md` B5; record `reviews/done-sweep/SCRIPT-06.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; retro-read in B5; `graph_equivalence.rs` at L12517, strict at L12543). Every dependency is `done`.
 
-### SCRIPT-07 WASM sandbox
+### SCRIPT-07 WASM sandbox core
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | XL | SCRIPT-05 | todo |
+| P5 | L | SCRIPT-05, SCRIPT-21 | review |
 
-**Scope.** `euc_script_wasm` with link-time capabilities, limits, fuel and deterministic mode. Gate:
-the sandbox security suite and determinism test.
+**Goal.** `euc_script_wasm` loads a guest built from `euc:game`'s WIT, links only what its manifest
+asks for and its grant allows, and runs it on the fixed tick under fuel and memory limits. A hostile
+guest cannot harm the host, and the same guest gives the same results on every run. Ruling:
+`reviews/script07-ruling.md`; its points 1, 2 and 4 to 13 are the design, API, tests and docs.
+
+**Read first.** That ruling; module spec "WASM sandbox" and invariants 1 to 3; SCRIPT-18, SCRIPT-21
+and SCRIPT-32a; `euc_script/src/reflected.rs`, `euc_script_bindgen/src/wit.rs`,
+`euc_reflect/src/call.rs`, `euc_verify_harness/src/fuzz.rs`.
+
+**Tests.** Ruling point 11. **Done when.** Ruling point 14. **Review.** Ruling points 14 and 15.
+
+**Built.** `euc_script_wasm`: `manifest.rs` (`ModManifest`, `CapabilityGrant`), `load.rs` (every check
+of ruling point 5, in order, then the instance), `abi.rs` (layouts, lifting and lowering, and
+`guest_range`, the one check of a guest's pointer), `bindings.rs` (host functions by group, with code
+pins, and one call through the boundary), `host.rs` (the modules, the tick, the context swap and the
+fault policies), `error.rs`, `settings.rs`. `euc_script::wit` has the group names, `wit_name` and the
+`ecs-read` rule, which bindgen re-exports; the `mod` world exports `run-system` and `check_wit` reads
+functions a world exports. Tests: `security.rs`, `host.rs`, `determinism.rs` (golden in debug and
+release), `fuzz.rs`, and `wasm_abi.rs` in `euc_script_engine_api`, which holds the ABI to `wit-parser`
+over the engine API and over a fixture with every type the host carries.
+
+What the code does that the ruling does not say, or says otherwise:
+- **A host function's panic is caught inside the host function too**, not only around the guest's
+  call: on x86-64 `wasmi`'s instruction handlers have a C ABI, so a panic that reaches them aborts
+  the process. It becomes `WasmFault::Panic` there, and the outcome is as ruled. A panic that starts
+  inside those handlers still aborts; none is known for a module `wasmparser` accepts.
+- `WasmHost::set_content_hash` is how a caller gives the hash `WasmModuleInfo` reports, since the
+  ruled `load` has no argument for it. `WasmBindings::signature` and `abi`'s layouts are public for the
+  `wit-parser` tests; no runtime type is in them.
+- A `reload` whose manifest has another `id` is refused. A rollback never goes back to code linked
+  with a group the reload's grant took away. A reload enables a disabled module, as a graph's does.
+- `u64` parameters and returns are refused: reflection's `Value` has no form for them.
+- The first bytes checked are for a component, before the validator, so its error can name it.
+- A section that says it holds more items than it has bytes, and any group of types, are refused
+  before the validator: it makes room for the stated number first, so 40 bytes could ask for tens
+  of megabytes. The fuzz targets found this.
+
+Still open: SCRIPT-08, SCRIPT-33 to SCRIPT-37. A panicking host function also makes the platform's
+crash hook write a report, since the hook runs before a panic is caught.
+
+Person check:
+- A security read of the boundary: `abi.rs`, `load.rs`'s linking, `bindings.rs`'s call, and the swap
+  and fault path in `host.rs`.
+- `engine/layers.ron` (row and peer edge), the `engine/ci/code-pins/allow.ron` rows and
+  `engine/deny.toml`, against the ruling.
+- The determinism golden and the two regenerated WIT packages.
 
 **Spec.** Task slicing steps 6 and 8.
 
@@ -696,8 +744,9 @@ the sandbox security suite and determinism test.
 |---|---|---|---|
 | P5 | L | SCRIPT-07 | todo |
 
-**Scope.** Batched ECS views for WASM modules (an `unsafe` boundary with a person's review). Gate: Miri
-where possible, robustness tests, perf.
+**Scope.** Batched ECS views for WASM modules (a guest-memory boundary with a person's review; probably
+all safe Rust, since `wasmi` lends guest memory as ordinary slices). Grants for single component sets
+come with it. Gate: Miri where possible, robustness tests, perf.
 
 **Spec.** Task slicing step 7.
 
@@ -705,7 +754,7 @@ where possible, robustness tests, perf.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | SCRIPT-07, SCRIPT-06 | todo |
+| P5 | L | SCRIPT-07, SCRIPT-06, SCRIPT-33, SCRIPT-34 | todo |
 
 **Scope.** Graphs to WASM, the mod loader, the trial-then-promote pipeline for agent-written code.
 
@@ -2893,8 +2942,76 @@ pending.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
 
+### SCRIPT-33 Guest SDK and Rust guests
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | SCRIPT-07 | todo |
+
+**Scope.** Filed by SCRIPT-07's ruling. `euc_mod_sdk` over `wit-bindgen` (allowed licences; exact
+version decided there), a template mod, a guide page, and a Rust guest fixture built offline from the
+workspace lock. Gate: that guest runs in the host, in debug and release.
+
+**Spec.** Ruling `reviews/script07-ruling.md`, "Follow-ups".
+
+### SCRIPT-34 WASM events, log, random numbers and a client time limit
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | SCRIPT-07 | todo |
+
+**Scope.** Filed by SCRIPT-07's ruling. An `on-event` export, event emission, a `log` function with a
+rate limit, a host-seeded random stream per module, text and list parameters with size caps, and
+`deterministic: false` modules under `script.wasm.epoch_ms`, by running fuel in slices and checking an
+injected clock between them. Gate: the security suite extended to each.
+
+**Spec.** Ruling `reviews/script07-ruling.md`, "Follow-ups" and point 9.
+
+### SCRIPT-35 Wasmtime back end
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | SCRIPT-07 | blocked: decision (Ollie: the Apache-2.0 WITH LLVM-exception licence) |
+
+**Scope.** Filed by SCRIPT-07's ruling. An optional desktop and server back end on the current LTS line
+(48 at the ruling) with async, Winch, GC, WASI and the pooling allocator off, NaN canonicalisation on,
+and the same security suite. `wasmi` stays the reference. Fuel totals may differ between runtimes, so a
+session's peers must use one runtime for any deterministic module. Gate: the compute and host-call
+budgets.
+
+**Spec.** Ruling `reviews/script07-ruling.md`, "Follow-ups" and "For Ollie".
+
+### SCRIPT-36 WASM in the browser and on ARM64, benches and soak
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | SCRIPT-07 | todo |
+
+**Scope.** Filed by SCRIPT-07's ruling. `euc_script` does not compile for wasm32 today, because
+`plugin.rs` needs `DynLib`: gate the plugin loader out there. Then run the determinism golden in
+`xtask wasm-test` and on ARM64; add `bench_host_call`, `bench_instantiate` and `bench_wasm_vs_native`;
+run the 50-module soak; run the security suite in release in the gate, then decide `auto-dispatch`.
+Person check: an ARM64 run, if no ARM64 runner exists.
+
+**Spec.** Ruling `reviews/script07-ruling.md`, "Follow-ups".
+
+### SCRIPT-37 WASM guest state in saves and rollback
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | SCRIPT-07 | todo |
+
+**Scope.** Filed by SCRIPT-07's ruling. Guest memory lives outside the ECS, so saves and rollback miss
+it. Snapshot and restore it, or define a stateless mode. Gate: a rollback and replay of 1,000 ticks
+gives the same hash.
+
+**Spec.** Ruling `reviews/script07-ruling.md`, "Follow-ups".
+
 ## Module rules for implementers
 
 1. A failed reload or compile keeps the last good program running.
 2. Scripts reach the engine only through declared bindings.
 3. Deterministic mode uses fuel, never time.
+4. RustSec does not carry `wasmi`'s fixes, so cargo-deny will not warn. Read its changelog at each
+   release. A release that fixes memory safety, validation or translation gets its own bump PR, with
+   the security and determinism suites rerun. A changed golden is a reviewed change.
