@@ -613,13 +613,14 @@
         (
             key: "input.access.copilot",
             name: "Copilot",
-            help: "Merges a second controller into this player, so two people can share the controls.",
+            help: "Merges a second controller into this player, so two people can share the controls. Turn it on, then press a button on the second controller.",
             section: "Accessibility",
             kind: Toggle,
             default: false,
             scope: Game,
             player: Profile,
             phase: 5,
+            live: true,
             spec: "What to build",
         ),
         (

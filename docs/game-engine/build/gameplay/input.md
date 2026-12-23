@@ -40,10 +40,12 @@
 - `remap.rs`: `ControlRemap` as data (pairs, and a layer under a shift control), stick swap and
   one-handed layouts, applied where `PlayerControls` reads a binding's control; prompts,
   rebinding and the flick stick follow it (INPUT-21, review).
+- `device.rs`: a copilot device per player, merged with their own in `PlayerControls`, which
+  holds pad controls per device (INPUT-22, review).
 - **Missing:** the `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, the overlay drawn over a viewport, a kernel phase that writes frames onto entities, look into view angles, aim assist, haptic assets through the asset
-  database, copilot (INPUT-22), late latch for gamepad look and gyro still in the ring, a pad motion backend, per-event
+  database, late latch for gamepad look and gyro still in the ring, a pad motion backend, per-event
   latency stats.
-  Settings: 50 keys, 41 live.
+  Settings: 50 keys, 42 live.
 
 ## Work packages
 
@@ -758,15 +760,55 @@ Decisions made here, for the reviewer:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | INPUT-11 | todo |
+| P5 | M | INPUT-11 | review |
 
-**Scope.** Filed by the INPUT-11 ruling (`reviews/input11-ruling.md`, point 19). `DeviceManager::set_copilot(player, Option<DeviceId>)` routes a second device's events to the player. A button is down while either device holds it; each stick or axis takes the larger magnitude, as claims across bindings already do. Haptics play on both pads. The last device kind follows the most recent input.
-- *Settings.* `input.access.copilot` becomes live. It must not clash with INPUT-12's split-screen join-on-press: a copilot device is never offered a new slot.
-- *Recording.* As in the ruling's point 9.
+**Goal.** Two people share one player's controls: a helper's pad presses the same buttons and pushes the same sticks as the player's own, in any game, with nothing for the game to do.
 
-**Tests.** `copilot_merges_buttons_and_the_larger_stick`, `a_copilot_device_does_not_join_as_a_player`, `haptics_reach_both_pads`.
+**Read first.** `reviews/input11-ruling.md` points 9, 13 and 19; `reviews/p5/parallel-batching-ruling.md` Q2 (what the toggle does); module spec, What to build items 6 and 15; `euc_input/src/device.rs`, `control.rs` (`PlayerControls`), `runtime.rs` (`feed`), `haptics.rs` (`update`); INPUT-12's scope (join-on-press).
 
-**Spec.** What to build item 15; Task slicing step 12.
+**Change.** `euc_input`: `device.rs` (the copilot and its setting); `control.rs` (pad buttons and axes held per device); `map.rs` (`process` passes the device; letting go of a device); `rebind.rs` (a capture mutes the pad it came from); `runtime.rs` (`feed`, `apply_tuning`, `apply_cvars`); `haptics.rs` (a pad that stops driving a player stops); `access.rs` (`AccessTuning.copilot`, the key constant). `input.settings.ron`; the docs.
+
+**API.**
+```rust
+impl DeviceManager {
+    pub fn set_copilot(&mut self, player: PlayerSlot, device: Option<DeviceId>);
+    pub fn copilot(&self, player: PlayerSlot) -> Option<DeviceId>;
+    pub fn seek_copilot(&mut self, player: PlayerSlot, on: bool);   // what the row does
+}
+pub struct AccessTuning { /* as now */ pub copilot: bool }
+pub const COPILOT_KEY: &str;
+```
+
+**Steps.**
+1. A button is down while either device holds it: the first press is the press, the last release the release. A stick or axis is the one pushed further, a stick whole and not axis by axis.
+2. A copilot is over the device's own assignment: `player_for`, `pads_for` and `players` answer for the player it helps, and it goes back when it stops. INPUT-12 offers a slot only to a device `player_for` answers `None` for, so never to a copilot.
+3. The row (batching ruling): on, the next free pad whose button is pressed becomes the copilot, with that press; off, it stops. A pad is free when it has no player, or, where every pad is the default player's, when it is not the pad they play on. An unplugged copilot keeps its place until another free pad is pressed.
+4. A device that stops driving a player, or is unplugged, lets go of what it held, at the next sample.
+5. Haptics go to every pad in `pads_for`; the last device kind already follows the most recent input.
+
+**Tests.** `tests/copilot.rs`: `copilot_merges_buttons_and_the_larger_stick`, `a_copilot_device_does_not_join_as_a_player` (and the row on and off), `haptics_reach_both_pads` (and the freed pad stops), `a_one_player_game_takes_its_other_pad_as_the_copilot`, `an_unplugged_copilot_lets_go_and_can_be_replaced`, `a_players_own_pad_goes_back_to_them`, `glyphs_and_frames_follow_the_most_recent_input`, `each_pad_has_its_own_one_handed_shift`, `the_flick_stick_takes_the_stick_pushed_further`, `raw_replay_with_a_copilot_is_bit_identical`. `modifier.rs`: `access_rows_read_from_settings` gains the row. Every existing test passes unchanged.
+
+**Settings.** `input.access.copilot` live; its help says to press a button on the second controller.
+
+**Done when.**
+- `cargo test -p euc_input -p euc_settings`
+- clippy, native and wasm32
+- `cargo run -p xtask -- check-settings` and `check-server`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- With one pad, the states are today's.
+- Merging adds no press.
+- Nothing stays held when a device goes.
+
+**Built (review).** Provisional on: INPUT-11 (review); it also builds on INPUT-21 (review). `DeviceManager` keeps a copilot per player over the assignments, the players whose row is on, which pads the game assigned itself, and the pad the default player last played on. `InputRuntime::apply_tuning` turns the row on or off for its player and `apply_cvars` for the first player only: the row is one profile's, and with several local players it must not take several joining pads. Only a change of the row ends a copilot, so one the game set with `set_copilot` stays while the row is off. `PlayerControls` holds pad buttons, axes, pulled triggers, rebind-muted controls and INPUT-21's shift per device, and merges when read; keyboards, mice and touch stay one device, since the platform may report a release under another id than its press. `HapticsPlayer::update` sends `Stop` to a connected pad that rumbled for a player and drives none now. The flick stick turns by the merged right stick once a second pad has sent an axis. No `.mrec` version, `INPUT_FRAME_VERSION` or schema hash moved; which pad becomes the copilot follows from the recorded events, and the row is configuration the replayer sets.
+
+Change of behaviour without a copilot: two pads that both drive one player (every pad does in a one-player game) used to overwrite each other, so one pad's release let go of the other's button; they now merge by the same rule. A pad that is unplugged now lets go of its buttons and sticks even if the backend sent no releases.
+
+**Still open.**
+- In a one-player game every pad drives player 0 already, so turning the row off leaves the second pad working there, as before this WP. Question: should the default player ignore a second pad unless the row is on?
+- INPUT-12 builds join-on-press; its test should cover a waiting row (a free pad pressed becomes the copilot, not a new player).
+- Person check: two real pads on one player (buttons, sticks, rumble on both, unplugging either), and the row's wording.
 
 ## Module rules for implementers
 

@@ -3,14 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use euc_math::Vec2;
-use euc_platform::{InputEvent, PadAxis, RawInputEvent, Side};
+use euc_platform::{DeviceId, InputEvent, PadAxis, RawInputEvent, Side};
 
 use crate::access::{HoldAssist, Latch, LatchEvent};
 use crate::action::{
     ActionId, ActionPhase, ActionState, ActionValue, ActionValueKind, InputAction,
 };
 use crate::context::{Binding, ConsumePolicy, ContextStack, InputContext};
-use crate::control::{stick_axes, Control, ControlKey, PlayerControls};
+use crate::control::{Control, ControlKey, PlayerControls};
 use crate::modifier::InputTuning;
 use crate::rebind::{Overrides, PendingRebind, RebindOptions, RebindStatus, RebindTicket};
 use crate::remap::{ControlRemap, Hand, ReachedBy, Routes};
@@ -94,6 +94,8 @@ pub(crate) struct PlayerRuntime {
     sample: u64,
     /// Which remap `controls` has (INPUT-21).
     remap: RemapSource,
+    /// Devices that stopped driving the player since the last sample (INPUT-22).
+    dropped: Vec<DeviceId>,
     // Buffers reused by every sample, so the passes allocate nothing once warm.
     live: Vec<LiveBinding>,
     latch_events: Vec<LatchEvent>,
@@ -257,12 +259,12 @@ impl ActionMap {
         self.state(player, action).value.as_vec2()
     }
 
-    /// The raw position of a physical stick, before any remap or dead zone. The dead-zone visualizer reads it.
+    /// The raw position of a physical stick, before any remap or dead zone: of the player's
+    /// pads, the one pushed furthest. The dead-zone visualizer reads it.
     pub fn raw_stick(&self, player: PlayerSlot, side: Side) -> Vec2 {
-        let (x, y) = stick_axes(side);
         self.players
             .get(&player)
-            .map(|p| Vec2::new(p.controls.axis(x), p.controls.axis(y)))
+            .map(|p| p.controls.physical_stick(side))
             .unwrap_or(Vec2::ZERO)
     }
 
@@ -520,6 +522,14 @@ impl ActionMap {
             .and_then(|p| p.controls.look_stick())
     }
 
+    /// Lets go, at the end of the next sample, of everything `device` holds for a player it no
+    /// longer drives: it was unplugged, or it was their copilot (INPUT-22).
+    pub(crate) fn drop_device(&mut self, player: PlayerSlot, device: DeviceId) {
+        if let Some(runtime) = self.players.get_mut(&player) {
+            runtime.dropped.push(device);
+        }
+    }
+
     /// Applies one slice of timestamped events for a player and evaluates every action at
     /// `now_ns`. Events should be in timestamp order, as [`euc_platform::RawInput`] drains
     /// them.
@@ -540,13 +550,19 @@ impl ActionMap {
                 continue;
             }
             if let Some(runtime) = self.players.get_mut(&player) {
-                runtime
-                    .controls
-                    .apply_with_touch(&event.kind, event.t_ns, &self.touch);
+                runtime.controls.apply_with_touch(
+                    event.device,
+                    &event.kind,
+                    event.t_ns,
+                    &self.touch,
+                );
                 runtime.controls.log_look_stick(event.t_ns);
             }
         }
         if let Some(runtime) = self.players.get_mut(&player) {
+            for device in std::mem::take(&mut runtime.dropped) {
+                runtime.controls.drop_device(device, now_ns);
+            }
             runtime.controls.end_sample(now_ns);
         }
         self.expire_rebind(now_ns);

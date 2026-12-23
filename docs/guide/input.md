@@ -42,7 +42,7 @@ Nothing else changes in the game: it reads the same actions, and `Hold { secs }`
 | Whether an action is being held for the player | `map.assisted(PLAYER, action)`; frames sent to a server carry `InputFrameFlags::ACCESSIBILITY_TOGGLE` |
 
 Slowing the game down is not an input setting: a single-player game that offers it changes its
-own simulation rate. A second controller for a helper (INPUT-22) is still to come.
+own simulation rate.
 
 ## Stick swap and one-handed play
 
@@ -61,6 +61,19 @@ game reads the same actions. Prompts are the game's to get right:
 Do not write "hold LB" or "right stick" in text: ask for the label. An action bound to a shoulder
 button arrives when the button is let go under a one-handed layout, since a tap is what tells it
 from the shift.
+
+## A copilot: two pads, one player
+
+`input.access.copilot` on the Accessibility page lets a helper share the player's controls: the
+player turns it on, and the next controller pressed that no player has joins them. Both pads press
+the same actions, the stick pushed further wins, and rumble plays on both. A one-player game does
+nothing.
+
+| Need | Use |
+|---|---|
+| Your own "press a button on the helper's pad" page | `client.input.runtime.devices.set_copilot(PLAYER, Some(device))`, `None` to end it; `copilot(PLAYER)` reads it |
+| Local players who join by pressing a button | Set `devices.default_player = None`, `assign` each pad that joins, and offer a slot only when `devices.player_for(device)` is `None`: a copilot answers with the player it helps |
+| Copilot for a second local player | `runtime.apply_tuning(player, tuning)` with that player's own settings; the settings screen's row is the first player's |
 
 ## The mouse and clicks
 

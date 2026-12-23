@@ -76,15 +76,20 @@ impl InputRuntime {
     pub fn apply_tuning(&mut self, player: PlayerSlot, tuning: InputTuning) {
         self.haptics.set_vibration(player, tuning.vibration);
         self.map.set_preset(player, &tuning.bindings_preset);
+        self.devices.seek_copilot(player, tuning.access.copilot);
         self.map.set_tuning(player, tuning);
     }
 
-    /// Reads the `input.*` cvars player settings wrote and applies them to every player.
+    /// Reads the `input.*` cvars player settings wrote and applies them to every player. The
+    /// copilot row is one player's: the first, whose settings they are.
     pub fn apply_cvars(&mut self, cvars: &CVarRegistry) {
         let tuning = InputTuning::from_cvars(cvars);
         for player in self.devices.players() {
             self.haptics.set_vibration(player, tuning.vibration);
             self.map.set_preset(player, &tuning.bindings_preset);
+        }
+        if let Some(first) = self.devices.players().first() {
+            self.devices.seek_copilot(*first, tuning.access.copilot);
         }
         self.map.set_default_tuning(tuning);
         if let Some(look) = self.look.as_mut() {
@@ -150,7 +155,15 @@ impl InputRuntime {
     /// every player at `now_ns`.
     pub fn feed(&mut self, devices: &[DeviceEvent], events: &[RawInputEvent], now_ns: u64) {
         self.now_ns = now_ns;
+        // A pad that went away lets go of what it held, after its last events.
+        let mut gone: Vec<(PlayerSlot, DeviceId)> = Vec::new();
         for event in devices {
+            match event {
+                DeviceEvent::Removed(id) => {
+                    gone.extend(self.devices.player_for(*id).map(|player| (player, *id)));
+                }
+                DeviceEvent::Added(info) => gone.retain(|(_, id)| *id != info.id),
+            }
             self.devices.handle(event);
             self.gyro.device_event(event);
         }
@@ -164,6 +177,10 @@ impl InputRuntime {
             if let Some(player) = self.devices.player_for(event.device) {
                 by_player.entry(player).or_default().push(*event);
             }
+        }
+        gone.extend(self.devices.drain_rerouted());
+        for (player, device) in gone {
+            self.map.drop_device(player, device);
         }
         for (player, events) in by_player {
             self.map.process(player, &events, now_ns);

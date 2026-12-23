@@ -26,6 +26,8 @@ pub const HOLD_ASSIST_KEY: &str = "input.access.hold_assist";
 pub const REPEAT_PRESS_SECS_KEY: &str = "input.access.repeat_press_secs";
 /// `input.access.timing_leniency` (live): the multiplier on tap, double-tap and buffer windows.
 pub const TIMING_LENIENCY_KEY: &str = "input.access.timing_leniency";
+/// `input.access.copilot` (live): whether a second pad drives this player too.
+pub const COPILOT_KEY: &str = "input.access.copilot";
 
 /// The repeated-press window when the setting is not read: the row's default.
 pub const REPEAT_PRESS_SECS_DEFAULT: f32 = 0.5;
@@ -87,6 +89,8 @@ pub struct AccessTuning {
     pub stick_swap: bool,
     /// The hand that plays alone, for a one-handed layout (INPUT-21).
     pub one_handed: Option<Hand>,
+    /// Whether the player's copilot is on ([`crate::DeviceManager::seek_copilot`], INPUT-22).
+    pub copilot: bool,
 }
 
 impl Default for AccessTuning {
@@ -98,6 +102,7 @@ impl Default for AccessTuning {
             timing_leniency: 1.0,
             stick_swap: false,
             one_handed: None,
+            copilot: false,
         }
     }
 }
@@ -127,6 +132,9 @@ impl AccessTuning {
         }
         if let Some(v) = get(STICK_SWAP_KEY).and_then(|v| v.as_bool()) {
             t.stick_swap = v;
+        }
+        if let Some(v) = get(COPILOT_KEY).and_then(|v| v.as_bool()) {
+            t.copilot = v;
         }
         t.one_handed = match get(ONE_HANDED_KEY).as_ref().and_then(|v| v.as_str()) {
             Some("left") => Some(Hand::Left),

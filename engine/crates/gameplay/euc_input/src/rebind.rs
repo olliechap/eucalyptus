@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use euc_math::Vec2;
-use euc_platform::{KeyCode, PadButton, RawInputEvent, RawInputKind};
+use euc_platform::{DeviceId, KeyCode, PadButton, RawInputEvent, RawInputKind};
 use serde::{Deserialize, Serialize};
 
 use crate::access::{AccessibilityProfile, ActionAssist};
@@ -713,7 +713,7 @@ impl ActionMap {
         if pending.family.is_some_and(|f| f != control.family()) && !is_cancel {
             return false;
         }
-        self.suppress(player, &physical);
+        self.suppress(player, event.device, &physical);
         if is_cancel {
             let second = pending
                 .cancel
@@ -749,12 +749,12 @@ impl ActionMap {
         true
     }
 
-    fn suppress(&mut self, player: PlayerSlot, control: &Control) {
+    fn suppress(&mut self, player: PlayerSlot, device: DeviceId, control: &Control) {
         let mut keys: Vec<ControlKey> = Vec::new();
         control.keys(&mut keys);
         let controls = &mut self.players.entry(player).or_default().controls;
         for key in keys {
-            controls.suppress(key);
+            controls.suppress(device, key);
         }
     }
 

@@ -5,7 +5,9 @@ use std::fmt;
 use std::str::FromStr;
 
 use euc_math::Vec2;
-use euc_platform::{DeviceKind, KeyCode, MouseButton, PadAxis, PadButton, RawInputKind, Side};
+use euc_platform::{
+    DeviceId, DeviceKind, KeyCode, MouseButton, PadAxis, PadButton, RawInputKind, Side,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::remap::{Routes, SHIFT_TAP_SECS};
@@ -368,7 +370,41 @@ struct HeldShift {
     settled: bool,
 }
 
-/// One player's control state, merged across the devices assigned to the player.
+/// A control of one device.
+type Physical = (DeviceId, ControlKey);
+
+/// The device an event's control is tracked under: each pad is its own, so two pads can hold
+/// one button (INPUT-22). Keyboards, mice and touch screens merge into one, as the platform
+/// may report a press and its release from different devices.
+fn source(device: DeviceId, key: ControlKey) -> DeviceId {
+    match key {
+        ControlKey::PadButton(_) | ControlKey::PadAxis(_) => device,
+        _ => DeviceId::KEYBOARD,
+    }
+}
+
+/// Whether a shift on one device applies to the controls of another: on two pads each has its
+/// own.
+fn covers(shift: DeviceId, device: DeviceId) -> bool {
+    shift == device || shift == DeviceId::KEYBOARD || device == DeviceId::KEYBOARD
+}
+
+/// The first of the largest values.
+fn furthest<V: Copy, T>(
+    values: impl Iterator<Item = (V, T)>,
+    size: impl Fn(V) -> f32,
+) -> Option<(V, T)> {
+    values.reduce(|best, next| {
+        if size(next.0) > size(best.0) {
+            next
+        } else {
+            best
+        }
+    })
+}
+
+/// One player's control state, merged across the devices assigned to the player: a button is
+/// down while any of them holds it, and an axis or stick is the one pushed furthest.
 ///
 /// Buttons are tracked by the control they read as: an event finds that control through the
 /// player's remap when it goes down, and keeps it until it is let go. Axes are kept as the
@@ -378,12 +414,12 @@ pub(crate) struct PlayerControls {
     pub keys: BTreeMap<KeyCode, ButtonTrack>,
     pub mouse: BTreeMap<MouseButton, ButtonTrack>,
     pub pad: BTreeMap<PadButton, ButtonTrack>,
-    pub axes: BTreeMap<PadAxis, f32>,
+    axes: BTreeMap<(DeviceId, PadAxis), f32>,
     pub mouse_delta: Vec2,
     pub wheel: f32,
     pub cursor: Option<Vec2>,
     /// Controls a rebind capture took. They read as released or centred until they rest.
-    pub suppressed: BTreeSet<ControlKey>,
+    suppressed: BTreeSet<Physical>,
     /// Controls that had an event in the current sample.
     pub touched: BTreeSet<ControlKey>,
     /// The touch layout's buttons, by index (INPUT-19).
@@ -394,11 +430,12 @@ pub(crate) struct PlayerControls {
     pub touch: TouchState,
     /// The player's remap (INPUT-21).
     remap: Option<Routes>,
-    shift: Option<HeldShift>,
+    /// The shift of each device that holds one.
+    shifts: BTreeMap<DeviceId, HeldShift>,
     /// Every physical button that is down, with the control it reads as.
-    held: BTreeMap<ControlKey, ControlKey>,
+    held: BTreeMap<Physical, ControlKey>,
     /// Every physical trigger off its rest, with the axis it reads as.
-    pulled: BTreeMap<PadAxis, PadAxis>,
+    pulled: BTreeMap<(DeviceId, PadAxis), PadAxis>,
     /// Where bindings read the right stick after each event of the sample, for the flick
     /// stick. `None` when the device's own right-stick events say the same.
     look_stick: Option<Vec<(u64, Vec2)>>,
@@ -427,9 +464,12 @@ impl PlayerControls {
         self.mouse_delta = Vec2::ZERO;
         self.wheel = 0.0;
         self.touched.clear();
-        match (&self.remap, &mut self.look_stick) {
-            (Some(_), Some(log)) => log.clear(),
-            (_, log) => *log = None,
+        if self.moves_look_stick() {
+            if let Some(log) = &mut self.look_stick {
+                log.clear();
+            }
+        } else {
+            self.look_stick = None;
         }
     }
 
@@ -438,7 +478,7 @@ impl PlayerControls {
     /// again to count.
     pub fn set_remap(&mut self, remap: Option<Routes>, t_ns: u64) {
         self.remap = remap;
-        self.shift = None;
+        self.shifts.clear();
         self.look_stick = Some(vec![(t_ns, self.stick(Side::Right).0)]);
     }
 
@@ -453,13 +493,19 @@ impl PlayerControls {
 
     /// Settles what fell due by the end of the sample.
     pub fn end_sample(&mut self, now_ns: u64) {
-        self.settle_shift(now_ns);
+        self.settle_shifts(now_ns);
         self.log_look_stick(now_ns);
     }
 
-    /// Notes the right stick as bindings read it, when a remap moved it.
+    /// Whether bindings may read the right stick otherwise than one pad's events give it.
+    fn moves_look_stick(&self) -> bool {
+        self.remap.is_some() || self.pads().nth(1).is_some()
+    }
+
+    /// Notes the right stick as bindings read it, when a remap or a second pad may move it.
     pub fn log_look_stick(&mut self, t_ns: u64) {
-        if self.remap.is_none() {
+        // Once started, the log runs to the end of its sample.
+        if self.look_stick.is_none() && !self.moves_look_stick() {
             return;
         }
         let value = self.stick(Side::Right).0;
@@ -470,54 +516,100 @@ impl PlayerControls {
     }
 
     /// What a physical control reads as now.
-    fn route(&self, key: ControlKey) -> ControlKey {
+    fn route(&self, (device, key): Physical) -> ControlKey {
         match &self.remap {
-            Some(remap) => remap.read_as(key, self.shift.is_some()),
+            Some(remap) => {
+                let shifted = self.shifts.keys().any(|by| covers(*by, device));
+                remap.read_as(key, shifted)
+            }
             None => key,
         }
     }
 
     /// The control a physical button or key reads as: while it is down, the one it went down as.
-    fn button_route(&self, key: ControlKey) -> ControlKey {
+    fn button_route(&self, from: Physical) -> ControlKey {
         self.held
-            .get(&key)
+            .get(&from)
             .copied()
-            .unwrap_or_else(|| self.route(key))
+            .unwrap_or_else(|| self.route(from))
     }
 
     /// The axis a physical axis reads as. A trigger keeps the one it was pulled as.
-    fn axis_route(&self, axis: PadAxis) -> PadAxis {
-        if let Some(to) = self.pulled.get(&axis) {
+    fn axis_route(&self, device: DeviceId, axis: PadAxis) -> PadAxis {
+        if let Some(to) = self.pulled.get(&(device, axis)) {
             return *to;
         }
-        match self.route(ControlKey::PadAxis(axis)) {
+        match self.route((device, ControlKey::PadAxis(axis))) {
             ControlKey::PadAxis(to) => to,
             _ => axis,
         }
     }
 
-    /// Once the shift has been down longer than a tap by `t_ns` with nothing else in use, it
+    /// Once a shift has been down longer than a tap by `t_ns` with nothing else in use, it
     /// reads as its own pair in the layer, from the instant the tap time ran out.
-    fn settle_shift(&mut self, t_ns: u64) {
-        let Some(shift) = self.shift else { return };
-        let due_ns = shift
-            .since_ns
-            .saturating_add(crate::trigger::secs_to_ns(SHIFT_TAP_SECS));
-        if shift.settled || t_ns <= due_ns {
-            return;
+    fn settle_shifts(&mut self, t_ns: u64) {
+        let tap_ns = crate::trigger::secs_to_ns(SHIFT_TAP_SECS);
+        let due = |s: &HeldShift| !s.settled && t_ns > s.since_ns.saturating_add(tap_ns);
+        while let Some((&device, &shift)) = self.shifts.iter().find(|(_, s)| due(s)) {
+            self.shifts.insert(
+                device,
+                HeldShift {
+                    settled: true,
+                    ..shift
+                },
+            );
+            let alone = !shift.used
+                && !self.held.keys().any(|(by, _)| covers(device, *by))
+                && !self
+                    .axes
+                    .iter()
+                    .any(|((by, _), v)| covers(device, *by) && v.abs() >= REST_AXIS);
+            if let Some(to) = self.remap.as_ref().and_then(Routes::held_shift)
+                && alone
+            {
+                self.held.insert((device, shift.key), to);
+                self.track_button(to, true, shift.since_ns.saturating_add(tap_ns));
+            }
         }
-        self.shift = Some(HeldShift {
-            settled: true,
-            ..shift
-        });
-        let alone =
-            !shift.used && self.held.is_empty() && self.axes.values().all(|v| v.abs() < REST_AXIS);
-        if let Some(to) = self.remap.as_ref().and_then(Routes::held_shift)
-            && alone
-        {
-            self.held.insert(shift.key, to);
-            self.track_button(to, true, due_ns);
+    }
+
+    /// Something other than its shift was used on `device`: a shift over it is no tap.
+    fn use_shifts(&mut self, device: DeviceId) {
+        for (by, shift) in &mut self.shifts {
+            shift.used |= covers(*by, device);
         }
+    }
+
+    /// Lets go of everything `device` holds, at `t_ns`: it was unplugged, or drives another
+    /// player now.
+    pub fn drop_device(&mut self, device: DeviceId, t_ns: u64) {
+        self.shifts.remove(&device);
+        let held: Vec<Physical> = self
+            .held
+            .keys()
+            .filter(|(by, _)| *by == device)
+            .copied()
+            .collect();
+        for from in held {
+            self.let_go(from, t_ns);
+        }
+        self.axes.retain(|(by, _), _| *by != device);
+        self.pulled.retain(|(by, _), _| *by != device);
+        self.suppressed.retain(|(by, _)| *by != device);
+        self.log_look_stick(t_ns);
+    }
+
+    /// A physical button is no longer down. Returns false when it was not.
+    fn let_go(&mut self, from: Physical, t_ns: u64) -> bool {
+        let Some(to) = self.held.remove(&from) else {
+            return false;
+        };
+        // Another button that reads as the same control may still hold it.
+        if !self.held.values().any(|held| *held == to) {
+            self.touched.insert(to);
+            self.track_button(to, false, t_ns);
+        }
+        true
     }
 
     /// True if any of `keys` had an event in the current sample.
@@ -530,13 +622,19 @@ impl PlayerControls {
     pub fn fit_touch(&mut self, setup: &TouchSetup, t_ns: u64) {
         for i in self.touch.fit(setup) {
             self.touched.insert(ControlKey::TouchButton(i));
-            self.button(ControlKey::TouchButton(i), false, t_ns);
+            self.button(DeviceId::KEYBOARD, ControlKey::TouchButton(i), false, t_ns);
         }
     }
 
     /// Applies an event with the game's touch controls: a finger to the touch controls, and the
     /// pointer's mouse events, unless a finger on a control made them, to [`Self::apply`].
-    pub fn apply_with_touch(&mut self, kind: &RawInputKind, t_ns: u64, setup: &TouchSetup) {
+    pub fn apply_with_touch(
+        &mut self,
+        device: DeviceId,
+        kind: &RawInputKind,
+        t_ns: u64,
+        setup: &TouchSetup,
+    ) {
         if let RawInputKind::Touch {
             id,
             phase,
@@ -562,23 +660,28 @@ impl PlayerControls {
             }
             if let Some((i, pressed)) = out.button {
                 self.touched.insert(ControlKey::TouchButton(i));
-                self.button(ControlKey::TouchButton(i), pressed, t_ns);
+                self.button(
+                    DeviceId::KEYBOARD,
+                    ControlKey::TouchButton(i),
+                    pressed,
+                    t_ns,
+                );
             }
             if let Some(i) = out.tap {
                 // A tap is a press and a release at its lift, as one click.
                 self.touched.insert(ControlKey::TouchTap(i));
-                self.button(ControlKey::TouchTap(i), true, t_ns);
-                self.button(ControlKey::TouchTap(i), false, t_ns);
+                self.button(DeviceId::KEYBOARD, ControlKey::TouchTap(i), true, t_ns);
+                self.button(DeviceId::KEYBOARD, ControlKey::TouchTap(i), false, t_ns);
             }
             return;
         }
         if self.touch.swallows(kind) {
             return;
         }
-        self.apply(kind, t_ns);
+        self.apply(device, kind, t_ns);
     }
 
-    pub fn apply(&mut self, kind: &RawInputKind, t_ns: u64) {
+    pub fn apply(&mut self, device: DeviceId, kind: &RawInputKind, t_ns: u64) {
         let key = match *kind {
             RawInputKind::Key { key, .. } => Some(ControlKey::Key(key)),
             RawInputKind::MouseButton { button, .. } => Some(ControlKey::Mouse(button)),
@@ -594,8 +697,8 @@ impl PlayerControls {
             | RawInputKind::Touch { .. } => None,
         };
         self.touched.extend(key.map(|key| match key {
-            ControlKey::PadAxis(axis) => ControlKey::PadAxis(self.axis_route(axis)),
-            key => self.button_route(key),
+            ControlKey::PadAxis(axis) => ControlKey::PadAxis(self.axis_route(device, axis)),
+            key => self.button_route((source(device, key), key)),
         }));
         match *kind {
             RawInputKind::Key {
@@ -604,40 +707,38 @@ impl PlayerControls {
                 repeat,
             } => {
                 if !repeat {
-                    self.button(ControlKey::Key(key), pressed, t_ns);
+                    self.button(DeviceId::KEYBOARD, ControlKey::Key(key), pressed, t_ns);
                 }
             }
             RawInputKind::MouseButton { button, pressed } => {
-                self.button(ControlKey::Mouse(button), pressed, t_ns)
+                self.button(DeviceId::KEYBOARD, ControlKey::Mouse(button), pressed, t_ns)
             }
             RawInputKind::PadButton { button, pressed } => {
-                self.button(ControlKey::PadButton(button), pressed, t_ns)
+                self.button(device, ControlKey::PadButton(button), pressed, t_ns)
             }
             RawInputKind::PadAxis { axis, value } => {
-                let key = ControlKey::PadAxis(axis);
+                let from = (device, axis);
+                let key = (device, ControlKey::PadAxis(axis));
                 let value = if value.is_finite() { value } else { 0.0 };
                 if self.suppressed.contains(&key) {
                     if value.abs() < REST_AXIS {
                         self.suppressed.remove(&key);
                     } else {
-                        self.axes.insert(axis, 0.0);
+                        self.axes.insert(from, 0.0);
                         return;
                     }
                 }
-                self.settle_shift(t_ns);
-                let was = self.axes.insert(axis, value).unwrap_or(0.0);
-                if let Some(shift) = &mut self.shift
-                    && was.abs() < REST_AXIS
-                    && value.abs() >= REST_AXIS
-                {
-                    shift.used = true;
+                self.settle_shifts(t_ns);
+                let was = self.axes.insert(from, value).unwrap_or(0.0);
+                if was.abs() < REST_AXIS && value.abs() >= REST_AXIS {
+                    self.use_shifts(device);
                 }
                 if axis.is_trigger() {
                     if value.abs() > TRIGGER_REST {
-                        let to = self.axis_route(axis);
-                        self.pulled.insert(axis, to);
+                        let to = self.axis_route(device, axis);
+                        self.pulled.insert(from, to);
                     } else {
-                        self.pulled.remove(&axis);
+                        self.pulled.remove(&from);
                     }
                 }
             }
@@ -673,48 +774,51 @@ impl PlayerControls {
         }
     }
 
-    /// A physical button or key went down or was let go.
-    fn button(&mut self, key: ControlKey, pressed: bool, t_ns: u64) {
-        if self.suppressed.contains(&key) {
+    /// A physical button or key of `device` went down or was let go.
+    fn button(&mut self, device: DeviceId, key: ControlKey, pressed: bool, t_ns: u64) {
+        let from = (device, key);
+        if self.suppressed.contains(&from) {
             if !pressed {
-                self.suppressed.remove(&key);
+                self.suppressed.remove(&from);
             }
             return;
         }
-        self.settle_shift(t_ns);
+        self.settle_shifts(t_ns);
+        let is_shift = self.shifts.get(&device).is_some_and(|s| s.key == key);
         if pressed {
-            if self.held.contains_key(&key) || self.shift.is_some_and(|s| s.key == key) {
+            if self.held.contains_key(&from) || is_shift {
                 return;
             }
+            self.use_shifts(device);
             if self.remap.as_ref().and_then(Routes::shift) == Some(key) {
-                self.shift = Some(HeldShift {
-                    key,
-                    since_ns: t_ns,
-                    used: false,
-                    settled: false,
-                });
+                self.shifts.insert(
+                    device,
+                    HeldShift {
+                        key,
+                        since_ns: t_ns,
+                        used: false,
+                        settled: false,
+                    },
+                );
                 return;
             }
-            if let Some(shift) = &mut self.shift {
-                shift.used = true;
-            }
-            let to = self.route(key);
-            self.held.insert(key, to);
+            let to = self.route(from);
+            self.held.insert(from, to);
             self.track_button(to, true, t_ns);
             return;
         }
-        let shift = self.shift.take_if(|s| s.key == key);
-        if let Some(to) = self.held.remove(&key) {
-            // Another button that reads as the same control may still hold it.
-            if !self.held.values().any(|held| *held == to) {
-                self.track_button(to, false, t_ns);
-            }
-        } else if let Some(shift) = shift
+        let shift = if is_shift {
+            self.shifts.remove(&device)
+        } else {
+            None
+        };
+        if !self.let_go(from, t_ns)
+            && let Some(shift) = shift
             && !shift.used
             && !shift.settled
         {
             // Tapped alone: its own press and release, at the times they were made.
-            let to = self.route(key);
+            let to = self.route(from);
             self.touched.insert(to);
             self.track_button(to, true, shift.since_ns);
             if !self.held.values().any(|held| *held == to) {
@@ -744,71 +848,93 @@ impl PlayerControls {
     }
 
     /// Forgets a physical control taken by a rebind capture until it returns to rest.
-    pub fn suppress(&mut self, key: ControlKey) {
-        let to = self.button_route(key);
-        self.held.remove(&key);
-        self.shift.take_if(|s| s.key == key);
+    pub fn suppress(&mut self, device: DeviceId, key: ControlKey) {
+        let from = (source(device, key), key);
+        let to = self.button_route(from);
+        self.held.remove(&from);
+        if self.shifts.get(&from.0).is_some_and(|s| s.key == key) {
+            self.shifts.remove(&from.0);
+        }
         if !self.held.values().any(|held| *held == to)
             && let Some(track) = self.track_mut(to)
         {
             *track = ButtonTrack::default();
         }
         if let ControlKey::PadAxis(axis) = key {
-            self.axes.insert(axis, 0.0);
-            self.pulled.remove(&axis);
+            self.axes.insert((from.0, axis), 0.0);
+            self.pulled.remove(&(from.0, axis));
         }
-        self.suppressed.insert(key);
+        self.suppressed.insert(from);
     }
 
-    /// A physical axis, before any remap.
+    /// The pads that sent an axis.
+    fn pads(&self) -> impl Iterator<Item = DeviceId> + '_ {
+        let mut last = None;
+        self.axes
+            .keys()
+            .map(|(device, _)| *device)
+            .filter(move |device| last.replace(*device) != Some(*device))
+    }
+
+    /// A physical axis, before any remap: of the player's pads, the one pushed furthest.
     pub fn axis(&self, axis: PadAxis) -> f32 {
-        self.axes.get(&axis).copied().unwrap_or(0.0)
+        furthest(
+            self.axes
+                .iter()
+                .filter(|((_, a), _)| *a == axis)
+                .map(|(_, v)| (*v, ())),
+            |v| v.abs(),
+        )
+        .map_or(0.0, |(v, ())| v)
+    }
+
+    /// One pad's physical stick.
+    fn pad_stick(&self, device: DeviceId, side: Side) -> Vec2 {
+        let axis = |a| self.axes.get(&(device, a)).copied().unwrap_or(0.0);
+        let (x, y) = stick_axes(side);
+        Vec2::new(axis(x), axis(y))
+    }
+
+    /// A physical stick, before any remap: of the player's pads, the one pushed furthest.
+    pub fn physical_stick(&self, side: Side) -> Vec2 {
+        furthest(
+            self.pads().map(|pad| (self.pad_stick(pad, side), ())),
+            Vec2::length,
+        )
+        .map_or(Vec2::ZERO, |(v, ())| v)
     }
 
     /// One axis as bindings read it: of the physical axes that read as it, the one pushed
     /// furthest.
     fn read_axis(&self, axis: PadAxis) -> (f32, PadAxis) {
-        if self.remap.is_none() && self.pulled.iter().all(|(from, to)| from == to) {
-            return (self.axis(axis), axis);
-        }
-        let mut best = (0.0f32, axis);
-        for (&from, &value) in &self.axes {
-            if self.axis_route(from) == axis && value.abs() > best.0.abs() {
-                best = (value, from);
-            }
-        }
-        best
+        furthest(
+            self.axes
+                .iter()
+                .filter(|((device, from), _)| self.axis_route(*device, *from) == axis)
+                .map(|((_, from), v)| (*v, *from)),
+            |v| v.abs(),
+        )
+        .unwrap_or((0.0, axis))
     }
 
     /// A stick as bindings read it, and the physical stick it came from: of the physical
-    /// sticks that read as it, the one pushed furthest.
+    /// sticks that read as it on any of the player's pads, the one pushed furthest.
     fn stick(&self, side: Side) -> (Vec2, Side) {
         let (x, y) = stick_axes(side);
-        let physical = |s: Side| {
-            let (x, y) = stick_axes(s);
-            Vec2::new(self.axis(x), self.axis(y))
-        };
-        if self.remap.is_none() {
-            return (physical(side), side);
-        }
-        let mut best = (Vec2::ZERO, side);
-        let mut whole = false;
-        for from in [side, other_side(side)] {
-            let (fx, fy) = stick_axes(from);
-            if (self.axis_route(fx), self.axis_route(fy)) == (x, y) {
-                whole = true;
-                let value = physical(from);
-                if value.length() > best.0.length() {
-                    best = (value, from);
-                }
-            }
-        }
-        if !whole {
+        let sides = [side, other_side(side)];
+        let whole = self
+            .pads()
+            .flat_map(|pad| sides.map(|from| (pad, from)))
+            .filter(|(pad, from)| {
+                let (fx, fy) = stick_axes(*from);
+                (self.axis_route(*pad, fx), self.axis_route(*pad, fy)) == (x, y)
+            })
+            .map(|(pad, from)| (self.pad_stick(pad, from), from));
+        furthest(whole, Vec2::length).unwrap_or_else(|| {
             // Axes remapped one by one.
             let ((vx, from), (vy, _)) = (self.read_axis(x), self.read_axis(y));
-            best = (Vec2::new(vx, vy), axis_side(from));
-        }
-        best
+            (Vec2::new(vx, vy), axis_side(from))
+        })
     }
 
     fn track(&self, key: ControlKey) -> ButtonTrack {
@@ -935,6 +1061,7 @@ mod tests {
     fn composite_diagonals_stay_inside_the_unit_circle() {
         let mut controls = PlayerControls::default();
         controls.apply(
+            DeviceId::KEYBOARD,
             &RawInputKind::Key {
                 key: KeyCode::W,
                 pressed: true,
@@ -943,6 +1070,7 @@ mod tests {
             1,
         );
         controls.apply(
+            DeviceId::KEYBOARD,
             &RawInputKind::Key {
                 key: KeyCode::D,
                 pressed: true,

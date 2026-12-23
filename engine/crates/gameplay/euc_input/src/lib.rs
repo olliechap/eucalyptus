@@ -71,7 +71,7 @@ mod touch;
 mod trigger;
 
 pub use access::{
-    AccessTuning, AccessibilityProfile, ActionAssist, HoldAssist, HOLD_ASSIST_KEY,
+    AccessTuning, AccessibilityProfile, ActionAssist, HoldAssist, COPILOT_KEY, HOLD_ASSIST_KEY,
     REPEAT_PRESS_SECS_DEFAULT, REPEAT_PRESS_SECS_KEY, TIMING_LENIENCY_KEY, TIMING_LENIENCY_MAX,
 };
 pub use action::{ActionId, ActionPhase, ActionState, ActionValue, ActionValueKind, InputAction};
