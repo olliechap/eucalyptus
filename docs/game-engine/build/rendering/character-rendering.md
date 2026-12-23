@@ -4737,7 +4737,7 @@ refusals; and the `character_color_mapped.png` golden. `character_normal_mapped.
 
 **Done when.** The tests pass on lavapipe and under `EUC_RHI_WEB_PROFILE`, with the full gate.
 Person check (delegated, the Decision Maker at review): approving `character_color_mapped.png`
-into `goldens`. Carried to VER-20: the three extra samples on every character pixel, against the
+into `goldens`; approved (`reviews/p5/batch5-merge-ruling.md`). Carried to VER-20: the three extra samples on every character pixel, against the
 character fragment budget, as CHAR-16's was.
 
 **Built.** As scoped. `group3_entries` builds group 3 for every bind site (the G-buffer, depth
