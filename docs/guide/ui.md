@@ -169,12 +169,12 @@ that has those languages, from the game's own `content/`, and add it with
 
 ## Make menus readable by screen readers
 
-On Windows (NVDA, Narrator) and macOS (VoiceOver) a screen reader reads and drives the UI that
-`Client::update_ui` is given: titles, buttons, toggles and their state, sliders and their value,
-and the focus as it moves. The reader's own commands (activate, focus, up and down on a slider)
-arrive as the same `UiCommand`s a key or click makes, so the game does nothing new for them. The
-player's `ui.screen_reader` setting (on by default, at the next start) turns it off. Linux and
-the browser are not built yet (UI-28, UI-29).
+On Windows (NVDA, Narrator), macOS (VoiceOver) and Linux (Orca) a screen reader reads and drives the
+UI that `Client::update_ui` is given: titles, buttons, toggles and their state, sliders and their
+value, and the focus as it moves. The reader's own commands (activate, focus, up and down on a
+slider) arrive as the same `UiCommand`s a key or click makes, so the game does nothing new for them.
+The player's `ui.screen_reader` setting (on by default, at the next start) turns it off. The browser
+is not built yet (UI-29).
 
 What the game does:
 
@@ -224,7 +224,8 @@ What the game does:
 What to tell players:
 
 - Use narration or a screen reader, not both. With NVDA, JAWS or VoiceOver running, narration says
-  nothing. Windows does not report Narrator, so both would speak.
+  nothing. Windows does not report Narrator and Linux does not report Orca, so there both would
+  speak.
 - On Linux it needs speech-dispatcher, which most desktops install. Without it the game logs one
   line and goes on in silence.
 - On Windows some languages have only newer voices that SAPI, which the engine uses, does not

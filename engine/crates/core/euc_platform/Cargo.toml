@@ -30,8 +30,8 @@ test-net = []
 # normal build has no gate at all (PLAT-02).
 test-crash-gate = []
 # Screen readers (UI-12): `a11y::ScreenReaderBridge` over AccessKit's winit adapter, on Windows
-# (UI Automation) and macOS (NSAccessibility). Elsewhere the bridge is the same type and does
-# nothing; Linux waits on UI-28 and the browser on UI-29. The plain-data tree in `a11y` needs no
+# (UI Automation), macOS (NSAccessibility) and Linux (AT-SPI, UI-28). Elsewhere the bridge is the
+# same type and does nothing; the browser waits on UI-29. The plain-data tree in `a11y` needs no
 # feature.
 accessibility = ["window", "dep:accesskit", "dep:accesskit_winit"]
 # The system's voice for menu narration (UI-31): `speech::Speech::system`. SAPI on Windows,
@@ -74,10 +74,16 @@ web-sys = { workspace = true, features = ["console", "Document", "DomException",
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 sdl3-sys = { workspace = true, optional = true }
 
-# AccessKit's winit adapter (UI-12, `accessibility`), on the two desktops it has a backend for
-# without an async runtime. Apache-2.0.
+# AccessKit's winit adapter (UI-12, `accessibility`): UI Automation and NSAccessibility.
+# Apache-2.0.
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 accesskit_winit = { workspace = true, optional = true }
+
+# The same on Linux, AT-SPI over D-Bus (UI-28, reviews/ui28-ruling.md). `accesskit_unix` runs its
+# connection on async-executor and async-io, the one exception to "no async runtime in a client";
+# `xtask check-server` refuses any other path to them, and deny.toml the tokio backend.
+[target.'cfg(target_os = "linux")'.dependencies]
+accesskit_winit = { workspace = true, optional = true, features = ["accesskit_unix", "async-io"] }
 
 # Raw Input on the raw input thread (PLAT-05).
 [target.'cfg(windows)'.dependencies]
@@ -120,6 +126,11 @@ libc = { workspace = true }
 # The AccessKit conversions (UI-12): `cargo test -p euc_platform --features accessibility`.
 [[test]]
 name = "a11y"
+required-features = ["accessibility"]
+
+# UI-28's hand-run check: the bridge on a machine with no session bus.
+[[test]]
+name = "a11y_linux"
 required-features = ["accessibility"]
 
 [[example]]

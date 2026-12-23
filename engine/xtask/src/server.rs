@@ -1,7 +1,8 @@
 //! `xtask check-server`: no `shared` or `server` crate may pull window, GPU, audio-device,
 //! gamepad or editor-UI code, or a `client` or `tool` workspace crate, into its normal
 //! dependency closure. No `shared`, `server` or `client` crate may pull an async runtime
-//! ([`NO_ASYNC_RUNTIME`]; KERNEL-D8).
+//! ([`NO_ASYNC_RUNTIME`]; KERNEL-D8), but for the one path [`RUNTIME_EXCEPTIONS`] lets a client
+//! take.
 //!
 //! It reads `cargo metadata` once and resolves features itself. A `shared` crate is checked as a
 //! server links it: with no features of its own, so a default feature that exists for clients
@@ -41,7 +42,41 @@ pub const FORBIDDEN: &[&str] = &[
 /// `target_os = "emscripten"`, alone or as a direct term of `all`):
 /// winit's and wgpu's web backends would otherwise trip it on every native target. The browser
 /// builds ([`WEB_BUILDS`]) are checked on their own, exactly, on a wasm32 resolve (BUILD-31).
-pub const NO_ASYNC_RUNTIME: &[&str] = &["tokio", "async-std", "smol", "async-executor"];
+///
+/// `async-io` is the reactor `async-executor` runs on, and `zruntime` zbus 6's own runtime. One
+/// path is let through, for clients only: [`RUNTIME_EXCEPTIONS`].
+pub const NO_ASYNC_RUNTIME: &[&str] = &[
+    "tokio",
+    "async-std",
+    "smol",
+    "async-executor",
+    "async-io",
+    "zruntime",
+];
+
+/// A runtime a `client` crate may link, as long as every path to it goes through one package.
+pub struct RuntimeException {
+    /// The runtime, one of [`NO_ASYNC_RUNTIME`].
+    pub runtime: &'static str,
+    /// The package every path to it must go through.
+    pub only_through: &'static str,
+}
+
+/// The exceptions to [`NO_ASYNC_RUNTIME`], each a person's decision. AccessKit's Linux adapter
+/// talks to Orca over D-Bus on threads of its own that sleep while no screen reader is in use
+/// (UI-28; Ollie, 2026-12-23, reviews/ui28-ruling.md). Clients only: `shared` and `server` crates
+/// get none, and neither does `tokio`. `zruntime` is not covered either: an AccessKit that moves
+/// to it needs a new decision, so do not add it here with an upgrade.
+pub const RUNTIME_EXCEPTIONS: &[RuntimeException] = &[
+    RuntimeException {
+        runtime: "async-executor",
+        only_through: "accesskit_unix",
+    },
+    RuntimeException {
+        runtime: "async-io",
+        only_through: "accesskit_unix",
+    },
+];
 
 /// The browser's target. Its dependency tree is `cargo metadata --filter-platform` for it
 /// ([`web_metadata`]): Cargo keeps the edges only it asks for and drops the ones it does not.
@@ -307,7 +342,7 @@ pub fn check_server_builds(
             continue;
         }
         let on = features.iter().map(|f| f.to_string()).collect();
-        let parents = meta.walk(root, on, false, Platforms::All).0;
+        let parents = meta.walk(root, on, false, Platforms::All, &[]).0;
         for found in parents.keys() {
             let target = &meta.packages[found];
             if found != root && forbidden.contains(&target.name.as_str()) {
@@ -436,7 +471,7 @@ pub fn check_unfinished(json: &Value, rules: &[(&str, &str)]) -> Result<usize, S
             } else {
                 BTreeSet::new()
             };
-            let (parents, enabled) = meta.walk(member, defaults, false, Platforms::All);
+            let (parents, enabled) = meta.walk(member, defaults, false, Platforms::All, &[]);
             if !parents.contains_key(owner) {
                 continue;
             }
@@ -552,7 +587,7 @@ pub fn check_web_lean(json: &Value, rules: &[(&str, &[&str], &[&str])]) -> Resul
             .find(|id| meta.packages[*id].name == *crate_name)
             .ok_or_else(|| format!("{crate_name} is not a workspace crate"))?;
         let on = features.iter().map(|f| f.to_string()).collect();
-        let parents = meta.walk(root, on, false, Platforms::Wasm).0;
+        let parents = meta.walk(root, on, false, Platforms::Wasm, &[]).0;
         let build = if features.is_empty() {
             "no default features".to_string()
         } else {
@@ -924,8 +959,10 @@ fn web_links(
 /// in its normal closure (only `tool` and `service` crates may), leaving out edges only WebAssembly targets ask for (`target_arch` wasm32/wasm64, `target_family = "wasm"`,
 /// `target_os = "emscripten"`, alone or as a direct term of `all`). `shared` crates are
 /// built with no features of their own, and `server` and `client` crates with their defaults.
-/// `Ok` carries the number of crates checked; `Err` lists one line per crate and runtime, with
-/// the path.
+/// A `client` crate may link a runtime [`RUNTIME_EXCEPTIONS`] names when no path to it is left
+/// once the exception's package is taken out of the graph; a path that is left is the one
+/// reported. `Ok` carries the number of crates checked; `Err` lists one line per crate and
+/// runtime, with the path.
 pub fn check_async_runtime(json: &Value, runtimes: &[&str]) -> Result<usize, String> {
     let meta = Metadata::parse(json)?;
     let mut errors = Vec::new();
@@ -938,18 +975,37 @@ pub fn check_async_runtime(json: &Value, runtimes: &[&str]) -> Result<usize, Str
             _ => continue,
         };
         checked += 1;
-        let parents = meta.walk(id, roots, false, Platforms::NotWasm).0;
+        let parents = meta
+            .walk(id, roots.clone(), false, Platforms::NotWasm, &[])
+            .0;
         for found in parents.keys() {
             let target = &meta.packages[found];
-            if runtimes.contains(&target.name.as_str()) {
-                errors.push(format!(
-                    "{} ({}) links {}, an async runtime (KERNEL-D8): {}",
-                    package.name,
-                    package.side.as_deref().unwrap_or_default(),
-                    target.name,
-                    meta.path(&parents, found).join(" -> ")
-                ));
+            if !runtimes.contains(&target.name.as_str()) {
+                continue;
             }
+            let through: Vec<&str> = RUNTIME_EXCEPTIONS
+                .iter()
+                .filter(|e| e.runtime == target.name && package.side.as_deref() == Some("client"))
+                .map(|e| e.only_through)
+                .collect();
+            let mut path = meta.path(&parents, found);
+            if !through.is_empty() {
+                // The walk again without the packages this runtime may come through.
+                let rest = meta
+                    .walk(id, roots.clone(), false, Platforms::NotWasm, &through)
+                    .0;
+                if !rest.contains_key(found) {
+                    continue;
+                }
+                path = meta.path(&rest, found);
+            }
+            errors.push(format!(
+                "{} ({}) links {}, an async runtime (KERNEL-D8): {}",
+                package.name,
+                package.side.as_deref().unwrap_or_default(),
+                target.name,
+                path.join(" -> ")
+            ));
         }
     }
     if errors.is_empty() {
@@ -1163,22 +1219,24 @@ impl Metadata {
     /// Every package a build of `root` with `features` links, each with the package that first
     /// pulled it in.
     fn closure(&self, root: &str, features: BTreeSet<String>) -> Parents {
-        self.walk(root, features, false, Platforms::All).0
+        self.walk(root, features, false, Platforms::All, &[]).0
     }
 
     /// Every package a build of `root`'s own tests links with no features asked for: its
     /// dev-dependencies join, though theirs do not. Also gives the features each package ends
     /// up with.
     fn closure_with_dev(&self, root: &str) -> (Parents, BTreeMap<String, BTreeSet<String>>) {
-        self.walk(root, BTreeSet::new(), true, Platforms::All)
+        self.walk(root, BTreeSet::new(), true, Platforms::All, &[])
     }
 
+    /// `without` names packages left out of the graph: no edge into them is followed.
     fn walk(
         &self,
         root: &str,
         features: BTreeSet<String>,
         root_dev: bool,
         on: Platforms,
+        without: &[&str],
     ) -> (Parents, BTreeMap<String, BTreeSet<String>>) {
         let mut parents = BTreeMap::from([(root.to_string(), None)]);
         let mut enabled: BTreeMap<String, BTreeSet<String>> =
@@ -1190,6 +1248,9 @@ impl Metadata {
             };
             let dev = root_dev && id == root;
             for (target, features) in self.active_edges(&id, package, &enabled[&id], dev, on) {
+                if without.contains(&self.packages[&target].name.as_str()) {
+                    continue;
+                }
                 let first = !parents.contains_key(&target);
                 if first {
                     parents.insert(target.clone(), Some(id.clone()));
@@ -2009,6 +2070,165 @@ mod tests {
             err,
             "euc_game (client) links tokio, an async runtime (KERNEL-D8): euc_game -> tokio"
         );
+    }
+
+    /// The shape of UI-28: a crate of `side` that turns on platform's `accessibility`, whose
+    /// winit adapter brings AccessKit's Linux adapter and, under zbus, async-executor and
+    /// async-io. `backend` is a runtime of the adapter's own.
+    fn screen_reader_workspace(side: &str, backend: Option<&str>) -> Fixture {
+        let mut fixture = Fixture::new();
+        let mut unix: Vec<Dep> = vec![
+            ("async-executor", false, true, &[]),
+            ("zbus", false, true, &[]),
+        ];
+        unix.extend(backend.map(|name| -> Dep { (name, false, true, &[]) }));
+        fixture
+            .add(
+                "euc_game",
+                Some(side),
+                json!({}),
+                &[("euc_platform", false, false, &["accessibility"])],
+                &[],
+            )
+            .add(
+                "euc_platform",
+                Some("shared"),
+                json!({"accessibility": ["dep:accesskit_winit"]}),
+                &[("accesskit_winit", true, false, &[])],
+                &[],
+            )
+            .add(
+                "accesskit_winit",
+                None,
+                json!({}),
+                &[("accesskit_unix", false, true, &[])],
+                &[],
+            )
+            .add("accesskit_unix", None, json!({}), &unix, &[])
+            .add(
+                "zbus",
+                None,
+                json!({}),
+                &[
+                    ("async-executor", false, true, &[]),
+                    ("async-io", false, true, &[]),
+                ],
+                &[],
+            )
+            .add("async-executor", None, json!({}), &[], &[])
+            .add("async-io", None, json!({}), &[], &[]);
+        if let Some(name) = backend {
+            fixture.add(name, None, json!({}), &[], &[]);
+        }
+        fixture
+    }
+
+    /// `fixture` with a normal dependency of `name` on `dep`, a package it already holds.
+    fn with_dep(mut fixture: Fixture, name: &str, dep: &str) -> Value {
+        fixture.dev_dep(name, dep, true, &[]);
+        let id = format!("{name}#0.1.0");
+        let package = fixture.packages.iter_mut().find(|p| p["id"] == id).unwrap();
+        let entry = package["dependencies"].as_array_mut().unwrap().last_mut();
+        entry.unwrap()["kind"] = json!(null);
+        let node = fixture.nodes.iter_mut().find(|n| n["id"] == id).unwrap();
+        let edge = node["deps"].as_array_mut().unwrap().last_mut();
+        edge.unwrap()["dep_kinds"][0]["kind"] = json!(null);
+        fixture.json()
+    }
+
+    #[test]
+    fn the_accesskit_unix_exception_passes_a_client() {
+        // The runtime exceptions name runtimes the check knows, through one package, and tokio
+        // and zbus 6's own runtime are not among them (reviews/ui28-ruling.md).
+        let names: Vec<_> = RUNTIME_EXCEPTIONS
+            .iter()
+            .map(|e| (e.runtime, e.only_through))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("async-executor", "accesskit_unix"),
+                ("async-io", "accesskit_unix")
+            ]
+        );
+        assert!(names.iter().all(|(r, _)| NO_ASYNC_RUNTIME.contains(r)));
+        // The client passes; so does platform, which links none of it without the feature.
+        let json = screen_reader_workspace("client", None).json();
+        assert_eq!(check_async_runtime(&json, NO_ASYNC_RUNTIME), Ok(2));
+    }
+
+    #[test]
+    fn a_second_path_to_async_executor_is_refused() {
+        // Another crate that pulls zbus: the first path found may be the allowed one, but the
+        // error names the one that is not.
+        let json = with_dep(screen_reader_workspace("client", None), "euc_game", "zbus");
+        assert_eq!(
+            check_async_runtime(&json, NO_ASYNC_RUNTIME).unwrap_err(),
+            "euc_game (client) links async-executor, an async runtime (KERNEL-D8): euc_game -> zbus -> async-executor\n\
+             euc_game (client) links async-io, an async runtime (KERNEL-D8): euc_game -> zbus -> async-io"
+        );
+        // A path that is only longer than the allowed one counts too.
+        let mut fixture = screen_reader_workspace("client", None);
+        fixture
+            .add(
+                "helper",
+                None,
+                json!({}),
+                &[("helper-io", false, true, &[])],
+                &[],
+            )
+            .add(
+                "helper-io",
+                None,
+                json!({}),
+                &[("helper-bus", false, true, &[])],
+                &[],
+            )
+            .add(
+                "helper-bus",
+                None,
+                json!({}),
+                &[("async-executor", false, true, &[])],
+                &[],
+            );
+        let err = check_async_runtime(&with_dep(fixture, "euc_game", "helper"), NO_ASYNC_RUNTIME)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "euc_game (client) links async-executor, an async runtime (KERNEL-D8): \
+             euc_game -> helper -> helper-io -> helper-bus -> async-executor"
+        );
+    }
+
+    #[test]
+    fn tokio_through_accesskit_unix_is_refused() {
+        // The adapter's tokio backend, and zbus 6's own runtime, which nobody has allowed.
+        for runtime in ["tokio", "zruntime"] {
+            let json = screen_reader_workspace("client", Some(runtime)).json();
+            assert_eq!(
+                check_async_runtime(&json, NO_ASYNC_RUNTIME).unwrap_err(),
+                format!(
+                    "euc_game (client) links {runtime}, an async runtime (KERNEL-D8): euc_game -> \
+                     euc_platform -> accesskit_winit -> accesskit_unix -> {runtime}"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_shared_or_server_crate_gets_no_exception() {
+        for side in ["shared", "server"] {
+            let json = screen_reader_workspace(side, None).json();
+            assert_eq!(
+                check_async_runtime(&json, NO_ASYNC_RUNTIME).unwrap_err(),
+                format!(
+                    "euc_game ({side}) links async-executor, an async runtime (KERNEL-D8): euc_game -> \
+                     euc_platform -> accesskit_winit -> accesskit_unix -> async-executor\n\
+                     euc_game ({side}) links async-io, an async runtime (KERNEL-D8): euc_game -> \
+                     euc_platform -> accesskit_winit -> accesskit_unix -> zbus -> async-io"
+                )
+            );
+        }
     }
 
     /// ONLN-18 C2: `euc_tls`'s optional `tokio` feature may be turned on by a service crate

@@ -451,6 +451,7 @@ CPU prepares frame N+1 while the GPU renders frame N, but input is sampled as la
 | Network IO (server) | `euc_transport` | Batched datagrams through platform `NetSubmit` (PLAT-D8) |
 | Crash watchdog | `euc_platform` | Hang detection from the main thread's heartbeat (`Watchdog`, PLAT-03) |
 | Speech | `euc_platform` | Only while menu narration is on, on Windows and Linux; blocked otherwise (UI-31) |
+| Screen reader (three) | AccessKit, through `euc_platform` | Linux clients only, while `ui.screen_reader` is on: AccessKit's own thread, `async-io`'s reactor and a `blocking` pool thread (the pool can grow). They talk D-Bus and sleep while no screen reader is in use; no engine code runs on them but the bridge's flags and request queue (UI-28) |
 
 ### 8.3 Worlds
 

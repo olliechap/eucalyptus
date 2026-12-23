@@ -111,8 +111,8 @@ euc_vfx = { workspace = true, optional = true }
 thiserror = { workspace = true }
 winit = { workspace = true }
 
-# Screen readers (UI-12): AccessKit's bridge on Windows and macOS, for every native game. The
-# browser has no AccessKit backend; its bridge is UI-29.
+# Screen readers (UI-12): AccessKit's bridge on Windows, macOS and Linux (UI-28), for every native
+# game. The browser has no AccessKit backend; its bridge is UI-29.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs", "speech", "accessibility"] }
 

@@ -142,10 +142,14 @@ fn updates_build_a_valid_accesskit_tree() {
     let dialog = find(&tree, 6).unwrap();
     assert_eq!(dialog.role(), Role::Dialog);
     assert!(dialog.is_modal());
+    let toast = find(&tree, 7).unwrap();
+    assert_eq!(toast.data().live(), Some(accesskit::Live::Polite));
     assert_eq!(
-        find(&tree, 7).unwrap().data().live(),
-        Some(accesskit::Live::Polite)
+        toast.data().value(),
+        Some("Saved"),
+        "AccessKit names static text by its value"
     );
+    assert!(toast.label_comes_from_value());
 }
 
 #[test]

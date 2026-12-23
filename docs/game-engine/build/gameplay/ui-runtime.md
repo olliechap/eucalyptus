@@ -47,6 +47,7 @@
   `ui_set_locale` tools (UI-35, review).
 - The system's language when `ui.locale` is empty: `euc_platform::preferred_locales` matched
   against the loaded tables by `match_locale` (UI-36, review).
+- Screen readers on Linux, through AccessKit's AT-SPI adapter (UI-28, review).
 - Menu narration: `MenuNarrator` in `euc_ui_core`, the speech hook and system voices in
   `euc_platform::speech`, and `ui.narration` live (UI-31, review).
 - **Missing:** style inheritance, box shadows, `em`
@@ -1510,11 +1511,59 @@ row); UI-10, UI-19.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | UI-12 | todo |
+| P5 | M | UI-12 | review |
 
-**Scope.** Orca reads and drives the UI on Linux through AT-SPI, by `accesskit_unix` behind `ScreenReaderBridge`. AccessKit's Unix adapter runs D-Bus on `async-io` (`async-executor`) or `tokio`, which `NO_ASYNC_RUNTIME` refuses for client crates and `deny.toml` bans (UI-12): it first needs a ruling on an exception for AccessKit's own D-Bus thread, or an upstream blocking backend. Carries the person check: Orca reads and drives the sample menu (`examples/a11y_menu.rs`).
+**Scope.** Orca reads and drives the UI on Linux through AT-SPI, by `accesskit_unix` (its
+`async-io` backend) behind `ScreenReaderBridge`. AccessKit's D-Bus threads (three, asleep when
+idle) are the one exception to "no async runtime in a client", allowed by Ollie on 2026-12-23 for
+clients only and through `accesskit_unix` only, and enforced by `xtask check-server` and
+`deny.toml`. AccessKit's move to zbus 6 (AccessKit#881) brings `zruntime`, which the exception does
+not cover: that upgrade needs a new answer.
 
-**Spec.** reviews/ui12-ruling.md point 15; [ui-runtime.md](../../modules/gameplay/ui-runtime.md) "Accessibility".
+**Ruling.** reviews/ui28-ruling.md; "The package" and its must-nots are binding.
+
+**Spec.** That ruling; reviews/ui12-ruling.md point 15;
+[ui-runtime.md](../../modules/gameplay/ui-runtime.md) "Accessibility";
+[platform.md](../../modules/core/platform.md) Implementation status.
+
+**Settings.** `ui.screen_reader`'s help names Orca; no new key.
+
+**Done when.**
+- `cargo test -p euc_platform --features accessibility`
+- `cargo test -p xtask server::`
+- `dbus-run-session -- xvfb-run -a cargo test -p euc_platform --features accessibility --test
+  a11y_linux -- --ignored`
+- `cargo run -p xtask -- check-server`, `check-settings`, then `ci` with cargo-deny run
+- `cargo tree -p euc_client -i async-executor` shows no path but through `accesskit_unix`
+
+**Review.** `RUNTIME_EXCEPTIONS` names no `tokio` or `zruntime`; shared and server crates get no
+exception; every D-Bus crate in `deny.toml` is wrapped; no `cfg` in callers.
+
+**Built (review).** As the ruling says. Provisional on: UI-12 (review).
+- `euc_platform`: `accesskit_winit` on Linux with `accesskit_unix` and `async-io`; every `cfg` of
+  `ScreenReaderBridge` takes Linux. The lock gains 47 packages, all under `accesskit_unix`, two of
+  them (`windows-sys` and `windows-link` 0.101) for Windows targets only.
+- `xtask/src/server.rs`: `RuntimeException`, `RUNTIME_EXCEPTIONS`; `check_async_runtime` walks a
+  client again without the exception's package; `NO_ASYNC_RUNTIME` gains `async-io` and `zruntime`.
+- `deny.toml`: wrappers for the adapter and the D-Bus stack, `tokio` denied on `accesskit_unix` and
+  `zbus`.
+- Two faults of UI-12, found by reading the sample menu over D-Bus: static text had no name on any
+  platform, because AccessKit names a `Label` by its value (`to_accesskit` now sets it), and
+  `examples/a11y_menu.rs` put its slider outside the menu, where it was neither drawn nor read.
+
+**Tests.** `xtask`: `the_accesskit_unix_exception_passes_a_client`,
+`a_second_path_to_async_executor_is_refused`, `tokio_through_accesskit_unix_is_refused` (and
+`zruntime`), `a_shared_or_server_crate_gets_no_exception`. `euc_platform`:
+`no_session_bus_is_harmless` (`#[ignore]`, by hand), and the static text's name in
+`updates_build_a_valid_accesskit_tree`.
+
+**Still open:**
+- Person check: on GNOME (Wayland) and one X11 desktop, with Orca running, `cargo run -p euc_client
+  --example a11y_menu --no-default-features`: Orca reads the window's and menu's titles, each
+  button, the toggle's state and the slider's value, follows the focus, and its activate and value
+  commands work; the window shows normally after its hidden start.
+- Person check: frame time in a sample scene with Orca off is the same as with `ui.screen_reader`
+  off, and CPU and frame time with Orca running are acceptable.
 
 ### UI-29 Screen readers in the browser
 

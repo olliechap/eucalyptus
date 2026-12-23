@@ -95,7 +95,7 @@
             // before the window first shows, so a change waits for the next start.
             key: "ui.screen_reader",
             name: "Screen reader support",
-            help: "Lets screen readers such as NVDA and VoiceOver read and use menus. Takes effect at the next start.",
+            help: "Lets screen readers such as NVDA, VoiceOver and Orca read and use menus. Takes effect at the next start.",
             section: "Accessibility",
             kind: Toggle,
             default: true,
