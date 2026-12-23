@@ -116,11 +116,13 @@ impl ViewFade {
     /// The uniforms for a view whose scene origin is `origin`.
     pub fn uniforms(&self, origin: WorldPos) -> ViewFadeUniforms {
         let mut out = ViewFadeUniforms::default();
-        if let Some(near) = self.near {
-            if near.gone_m.is_finite() && near.solid_m.is_finite() && near.solid_m > 0.0 {
-                out.fade[0] = near.gone_m.clamp(0.0, near.solid_m);
-                out.fade[1] = near.solid_m;
-            }
+        if let Some(near) = self.near
+            && near.gone_m.is_finite()
+            && near.solid_m.is_finite()
+            && near.solid_m > 0.0
+        {
+            out.fade[0] = near.gone_m.clamp(0.0, near.solid_m);
+            out.fade[1] = near.solid_m;
         }
         if let Some(s) = self.sight {
             let sizes = [s.radius_m, s.feather_m, s.clear_m];
