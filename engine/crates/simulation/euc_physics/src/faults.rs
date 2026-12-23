@@ -19,7 +19,7 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 ///
 /// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`,
 /// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`, `phys25`, `phys30`, `phys26`, `phys31`,
-/// `phys27`, `phys35`, `phys39`, `phys58`) names
+/// `phys27`, `phys35`, `phys39`, `phys58`, `phys57`) names
 /// `change`: every thread then starts with that change switched off, so a whole test run shows
 /// the values main had before it (the pin proof's matrix). The switches below still set it per
 /// thread.
@@ -54,6 +54,8 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// once) stay: they move no output and no count.
 ///
 /// PHYS-58's `phys58` leaves a ray that parry finds no height field for as a miss.
+///
+/// PHYS-57's `phys57` keeps the speculative contacts that a body's motion does not reach.
 fn before(change: &str) -> bool {
     std::env::var("EUC_PHYSICS_BEFORE").is_ok_and(|v| v.split(',').any(|c| c.trim() == change))
 }
@@ -87,6 +89,7 @@ thread_local! {
     static PHYS39_OFF: Cell<bool> = Cell::new(before("phys39"));
     static EXACT_BALL_OFF: Cell<bool> = Cell::new(before("phys27"));
     static CELL_LINES_OFF: Cell<bool> = Cell::new(before("phys58"));
+    static UNREACHED_KEPT: Cell<bool> = Cell::new(before("phys57"));
     static HULLSHIFT_OFF: Cell<bool> =
         Cell::new(before("phys24") || before("clip") || before("rebase") || before("hullshift"));
 }
@@ -200,6 +203,17 @@ pub fn set_cell_lines_off(off: bool) -> bool {
 
 pub(crate) fn cell_lines_off() -> bool {
     CELL_LINES_OFF.with(Cell::get)
+}
+
+/// Keeps the speculative contacts that a body's motion does not reach on this thread (`true`), as
+/// before PHYS-57, or turns that back off. A world with regions reads it on the threads that step
+/// them, so there only `EUC_PHYSICS_BEFORE` holds for all.
+pub fn set_unreached_kept(kept: bool) -> bool {
+    UNREACHED_KEPT.with(|c| c.replace(kept))
+}
+
+pub(crate) fn unreached_kept() -> bool {
+    UNREACHED_KEPT.with(Cell::get)
 }
 
 /// How many times this thread's credit rule zeroed a credit across that still pointed out of a

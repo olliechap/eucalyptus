@@ -666,6 +666,7 @@ fn an_automatic_shifts_by_speed_and_throttle_without_hunting() {
 #[test]
 fn a_climb_does_not_make_an_automatic_hunt() {
     let mut most = 0;
+    let (mut furthest, mut fastest_loss) = (0.0f64, 0.0f32);
     for degrees in [6.0f32, 10.0, 14.0] {
         for open in [0.4, 0.6, 1.0] {
             let desc = car();
@@ -673,14 +674,12 @@ fn a_climb_does_not_make_an_automatic_hunt() {
             let mut world = empty_world(desc);
             let tilt = Quat::from_axis_angle(Vec3::X, degrees.to_radians());
             let normal = tilt.rotate(Vec3::Y);
-            // One slab 2.4 km long: at speed the chassis can catch on a seam of a tilted road
-            // (`canary_a_fast_chassis_catches_on_a_tilted_seam`).
-            slab(
-                &mut world,
-                WorldPos::ORIGIN.offset(-normal),
-                tilt,
-                Vec3::new(20.0, 1.0, 1200.0),
-            );
+            // Slabs 100 m long, whose seams a fast chassis must not catch on (PHYS-57).
+            for i in -3..12 {
+                let at = tilt.rotate(-Vec3::Z) * (100.0 * i as f32) - normal;
+                let half = Vec3::new(20.0, 1.0, 50.0);
+                slab(&mut world, WorldPos::ORIGIN.offset(at), tilt, half);
+            }
             let car = spawn_vehicle(
                 &mut world,
                 &VehicleSpawn {
@@ -691,12 +690,19 @@ fn a_climb_does_not_make_an_automatic_hunt() {
             .unwrap();
             input(&mut world, car, |input| input.throttle = open);
             let (mut shifts, mut gear) = (0, 0);
+            let mut speed = 0.0f32;
             for _ in 0..1200 {
                 run(&mut world, 1);
                 let now = train(&world, car).gear;
                 shifts += i32::from(now != gear);
                 gear = now;
+                // No seam takes any speed.
+                let v = ahead(&world, car);
+                fastest_loss = fastest_loss.max(speed - v);
+                speed = v;
             }
+            let end = world.get::<WorldTransform>(car).unwrap().position;
+            furthest = furthest.max(end.distance(WorldPos::ORIGIN));
             println!(
                 "{degrees} degrees, throttle {open}: {shifts} shifts, gear {gear}, {} m/s",
                 ahead(&world, car)
@@ -704,46 +710,86 @@ fn a_climb_does_not_make_an_automatic_hunt() {
             most = most.max(shifts);
         }
     }
+    println!("the furthest climbed {furthest} m, at most {fastest_loss} m/s lost in a tick");
+    assert!(fastest_loss < 0.5, "{fastest_loss} m/s lost in a tick");
+    assert!(furthest > 400.0, "it crossed few seams: {furthest} m");
     assert!(most <= 6, "{most} shifts in 20 s of climbing");
 }
 
-/// Pins a fault of the chassis' contacts, not of the wheels, on purpose: a fast body's speculative
-/// contacts reach 0.5 m, and the box of a car 0.28 m above two slabs laid end to end on a slope now
-/// and then meets the end of the next one, losing half its speed in a tick. When physics no longer
-/// does this, this fails: then lay the road of `a_climb_does_not_make_an_automatic_hunt` in slabs.
-#[test]
-fn canary_a_fast_chassis_catches_on_a_tilted_seam() {
-    let mut caught = 0;
-    for start in 0..12 {
-        let desc = car();
-        let y = height(&desc) as f32;
-        let mut world = empty_world(desc);
-        let tilt = Quat::from_axis_angle(Vec3::X, 6.0f32.to_radians());
-        let (normal, ahead_of) = (tilt.rotate(Vec3::Y), tilt.rotate(-Vec3::Z));
-        for i in 0..2 {
-            let at = ahead_of * (100.0 * i as f32) - normal;
-            let half = Vec3::new(20.0, 1.0, 50.0);
-            slab(&mut world, WorldPos::ORIGIN.offset(at), tilt, half);
-        }
-        let from = normal * y + ahead_of * (0.18 + 0.01 * start as f32);
-        let car = spawn_vehicle(
-            &mut world,
-            &VehicleSpawn {
-                rotation: tilt,
-                velocity: Velocity {
-                    linear: ahead_of * 36.7,
-                    ..Velocity::default()
-                },
-                ..VehicleSpawn::at(CAR, WorldPos::ORIGIN.offset(from))
-            },
-        )
-        .unwrap();
-        input(&mut world, car, |input| input.throttle = 1.0);
-        run(&mut world, 90);
-        caught += u32::from(ahead(&world, car) < 33.0);
+/// The most speed the car loses in a tick on full throttle, over two slabs laid end to end that
+/// climb by `degrees` with their seam at the origin, from `back` m before it.
+fn lost_at_a_seam(desc: VehicleDesc, degrees: f32, speed: f32, back: f32, ticks: usize) -> f32 {
+    let y = height(&desc) as f32;
+    let mut world = empty_world(desc);
+    let tilt = Quat::from_axis_angle(Vec3::X, degrees.to_radians());
+    let (normal, ahead_of) = (tilt.rotate(Vec3::Y), tilt.rotate(-Vec3::Z));
+    for side in [-50.0, 50.0] {
+        let half = Vec3::new(20.0, 1.0, 50.0);
+        let at = ahead_of * side - normal;
+        slab(&mut world, WorldPos::ORIGIN.offset(at), tilt, half);
     }
-    println!("{caught} of 12 cars caught");
-    assert!(caught > 0);
+    let car = spawn_vehicle(
+        &mut world,
+        &VehicleSpawn {
+            rotation: tilt,
+            velocity: Velocity {
+                linear: ahead_of * speed,
+                ..Velocity::default()
+            },
+            ..VehicleSpawn::at(CAR, WorldPos::ORIGIN.offset(normal * y - ahead_of * back))
+        },
+    )
+    .unwrap();
+    input(&mut world, car, |input| input.throttle = 1.0);
+    let (mut now, mut most) = (speed, 0.0f32);
+    for _ in 0..ticks {
+        run(&mut world, 1);
+        let next = ahead(&world, car);
+        most = most.max(now - next);
+        now = next;
+    }
+    let end = world.get::<WorldTransform>(car).unwrap().position;
+    let past = end.relative_to(WorldPos::ORIGIN).dot(ahead_of);
+    assert!(
+        past > 2.0 || most > 0.5,
+        "it did not reach the seam: {past}"
+    );
+    most
+}
+
+/// PHYS-57's gate on a whole car: level and up slopes to 20 degrees and down one, at 20 to 80 m/s,
+/// with its box 0.28, 0.18 and 0.08 m over the road, from 60 starts spread over the way it goes in
+/// a tick. The last starts are those that found the fault, 12 a centimetre apart.
+#[test]
+fn a_fast_chassis_passes_over_every_seam() {
+    const TICKS: f32 = 16.0;
+    let mut caught = 0;
+    for degrees in [0.0f32, 6.0, 12.0, 20.0, -6.0] {
+        for (speed, lower) in [
+            (20.0f32, 0.2f32),
+            (36.7, 0.0),
+            (36.7, 0.2),
+            (60.0, 0.1),
+            (80.0, 0.0),
+            (80.0, 0.1),
+        ] {
+            let mut worst = 0.0f32;
+            for start in 0..60 {
+                let mut desc = car();
+                desc.chassis.half_extents_m[1] += lower;
+                let back = speed / 60.0 * (TICKS + start as f32 / 60.0);
+                let lost = lost_at_a_seam(desc, degrees, speed, back, TICKS as usize + 14);
+                caught += u32::from(lost > 0.5);
+                worst = worst.max(lost);
+            }
+            println!("{degrees} degrees, {speed} m/s, {lower} m lower: at most {worst} m/s a tick");
+        }
+    }
+    for start in 0..12 {
+        let back = 50.0 - 0.18 - 0.01 * start as f32;
+        caught += u32::from(lost_at_a_seam(car(), 6.0, 36.7, back, 90) > 0.5);
+    }
+    assert_eq!(caught, 0);
 }
 
 #[test]

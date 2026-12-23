@@ -1721,7 +1721,7 @@ stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deter
 | P4 | L | PHYS-09d, PHYS-10 | todo |
 
 **Scope.** Speculative and swept CCD in the in-house solver; D6 joints for ragdolls, props and off-road
-vehicles. Name what builds hulls from bare points once the backend goes (PHYS-09c). PHYS-57's gate runs on it too. Run the whole vehicle suite on both backends and record its feel goldens again; the default
+vehicles. Name what builds hulls from bare points once the backend goes (PHYS-09c). PHYS-57's gate (`tests/unreached.rs`, and `a_fast_chassis_passes_over_every_seam` of `euc_vehicles`) runs on it too. Run the whole vehicle suite on both backends and record its feel goldens again; the default
 backend changes only when a person approves the feel (`reviews/physics-vehicles-recut-ruling.md`, 2).
 
 **Spec.** Task slicing step 13.
@@ -4066,7 +4066,7 @@ take `f32` coordinates from the world's or the region's origin, as every query d
 
 Still open:
 - A chassis can catch on a seam of a tilted road, which is a fault of contacts and not of queries:
-  PHYS-57.
+  closed by PHYS-57.
 - `raycast` can fall through a height field between two cells (above), and so could `raycast_exact` on fields
   whose cells are not a power of two: both closed by PHYS-58.
 - The wheel step on terrain is over its hard limits on this machine (VEH-03's table): VER-20.
@@ -4096,24 +4096,97 @@ row, and a batch not marked stays bit for bit as it is. Before DEST-04's gate.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-55, VEH-05 | todo |
+| P4 | M | PHYS-55, VEH-05 | review |
 
-**Scope.** Filed by `reviews/exact-sweeps-midphase-ruling.md`, A, ruling 1. A fast body's speculative
-contacts reach 0.5 m (`physics.ccd_swept_speed_mps` times a tick). On a road of slabs that slopes, a car's
-box 0.28 m above the surface so meets the end of the next slab, and falls from 37 to between 13 and
-31 m/s in one tick, from 12 or more of 60 starts. Do not shorten the reach, which is what stops a fast body
-in front of a thin wall: drop a speculative contact that the body's motion would not reach within the
-tick. Done before VEH-06's traces are recorded; VEH-06's code may start without it.
+**Goal.** Filed by `reviews/exact-sweeps-midphase-ruling.md`, A, ruling 1. A fast body's speculative
+contacts reach 0.5 m (`physics.ccd_swept_speed_mps` times a tick), and the solver takes each one for an
+endless plane. On a road of slabs that slopes, a car's box 0.28 m above the surface so met the end of the next
+slab, and fell from 37 to between 13 and 31 m/s in one tick, from 12 or more of 60 starts. The reach stays,
+since it is what stops a fast body in front of a thin wall; a speculative contact that the body's motion
+does not reach within the tick is dropped. Before VEH-06's traces are recorded.
 
-**Gate.** A car over two slabs laid end to end, level and tilted up to 20 degrees, at 20 to 80 m/s, at
+**Read first.** The ruling; `world.rs` (`Hooks`, `insert_ready`, `advance`); the backend's
+`modify_solver_contacts`.
+
+**Change.** `euc_physics`: new `src/unreached.rs`; `world.rs`, `faults.rs`; new `tests/unreached.rs`;
+`tests/regions.rs`. `euc_vehicles`: two tests in `tests/drivetrain.rs`.
+
+**API.** None. The `test-faults` token `phys57` and `faults::set_unreached_kept` keep every contact, for
+the paired rows.
+
+**Steps.**
+1. The colliders of a dynamic body whose `Ccd` is not `Off` ask for the backend's hook on solver contacts. A
+   contact within the prediction distance (2 cm), which any body has, is never looked at.
+2. A contact further off is dropped only when one direction proves that the two shapes stay more than
+   the solver's allowed error (5 mm) apart for the whole tick: the path with gravity and applied force, the
+   turn to first order, and a bound on what that leaves out and on rounding. A turn over 0.5 rad proves nothing.
+3. GJK between the shape swept along its path and the other proposes the direction, and so do the two
+   faces nearest to it. The proof is the engine's own arithmetic, so a poor direction can only keep a contact.
+4. A contact whose own normal is that direction is a true plane between the two and stays. Resting, stacks
+   and flat floors so keep the contacts they had.
+5. Of a mesh, a compound or a height field, every part whose box holds the contact's point has to be proven.
+
+**Tests.** `tests/unreached.rs`: `a_fast_box_passes_over_every_seam` (the gate, 6,000 passes on each of five
+kinds of road), `a_slab_may_be_kilometres_long`, `a_seam_on_a_region_edge_is_passed_too`,
+`nothing_goes_deeper_into_a_wall_than_it_did`, `a_fast_box_goes_no_deeper_into_a_pole_than_it_did`,
+`two_fast_bodies_go_no_deeper_into_each_other_than_they_did` (each tick taken twice from one snapshot, with
+the change and without), `stacks_are_bit_for_bit_what_they_were`, and the ignored `bench_unreached_contacts`.
+`euc_vehicles`' `tests/drivetrain.rs`: `a_fast_chassis_passes_over_every_seam` in place of
+`canary_a_fast_chassis_catches_on_a_tilted_seam`, and `a_climb_does_not_make_an_automatic_hunt` on slabs
+100 m long.
+
+**Settings.** None.
+
+**Done when.** A car over two slabs laid end to end, level and tilted up to 20 degrees, at 20 to 80 m/s, at
 several ride heights, from at least 60 starts each: none catches. The test of a car at 80 m/s into a 10 cm
-pole still passes. PHYS-11 runs the same tests on the in-house backend.
+pole passes. `cargo test -p euc_physics -p euc_vehicles`, `xtask check-plan`, `check-deps`, `check-server`
+and `cargo run -p xtask -- ci` pass. PHYS-11 runs the same tests on the in-house backend.
 
-**Done when.** The gate; `canary_a_fast_chassis_catches_on_a_tilted_seam` is replaced by it;
-`a_climb_does_not_make_an_automatic_hunt` is back on slabs 100 m long in place of its one of 2.4 km, which is
-accepted until then (ruling 3); and `cargo run -p xtask -- ci`.
+**Review.** That the proof holds for the whole tick; the 1 cm bound of the paired tests and the thrown
+bodies below; the changed golden.
 
-**Spec.** [physics.md](../../modules/simulation/physics.md) (CCD); VEH-03's "Still open".
+**Built (review).** As above. Provisional on: PHYS-55 (review), VEH-05 (review).
+
+Passes caught, of 6,000 on each road (0, 3, 6, 12 and 20 degrees; 20, 36.7, 60 and 80 m/s; the box 2.1, 5, 10, 28
+and 45 cm up; 60 starts):
+
+| Road | Before | Now |
+|---|---|---|
+| Boxes | 1,888 | 0 |
+| Hulls | 2,120 | 0 |
+| Meshes | 1,083 | 0 |
+| One static batch | 1,881 | 0 |
+| Height fields | 1,591 | 0 |
+
+- A whole car loses at most 0.125 m/s in a tick, which is the slope and its drag. The climbs come out on
+  slabs of 100 m as on one slab (515.7 m the furthest).
+- **Nothing tunnels that did not.** In a room of walls and a mesh, 23,040 body-ticks a row, the count more
+  than 2 cm deep never rises (29, 58, 73, 123 as before, and 176 now 175). No body-tick is deeper up to
+  29 m/s; at 60 and 90 m/s the worst is deeper by 5.0 and 5.6 mm. None is deeper into a pole at 20 to
+  80 m/s, nor into another fast body.
+- **Thrown bodies are not quite covered.** The proof takes the motion the body has when the tick starts. One
+  that strikes something and is turned aside in that tick can meet a surface whose contact was dropped.
+  With velocities set at random every 6 ticks, which is no kept test, none of 113,000 body-ticks up to 29 m/s
+  was deeper, and 2 of 102,000 at 60 to 90 m/s were, by 2.2 and 2.5 cm. A run of the harness on a slightly
+  earlier version had one go from 0.25 to 0.70 m deep. A joint that turns a body aside is the same case
+  and was not measured.
+- **One golden changed:** `regions.rs::no_grid_world_is_unchanged`. Its pile has boxes, balls and capsules
+  that fall past each other's edges faster than 1.2 m/s. The first contact dropped is in tick 15, between bodies 11
+  and 12: 2.06 cm apart across a level normal, while one falls straight down at 2.45 m/s past the other. The
+  test now runs twice: with the change off it still gives the old values, so nothing else moved.
+
+Cost: in release the step's time is within noise of what it was (40 cars at 40 m/s: 0.093 to 0.091 ms on boxes,
+0.141 to 0.142 on meshes, 0.148 to 0.146 on fields; a pile of 1,000: 1.47 to 1.48 ms). By instructions counted
+over a whole run, `bench_seam_field_4k` is up 0.6 % and `bench_seam_line_2k` 0.7 %. No allocation.
+
+Limits:
+- A box less than 2 cm above the road has ordinary contacts, which stay. At 1 cm up to 7 of 60 starts are still
+  caught on boxes (20 to 50 before) and about 15 on fields; one that slides on its belly is as it was. Seams
+  between separate colliders are PHYS-09d's.
+- A world with regions reads the fault switch on the threads that step them, so there only the environment
+  variable compares before and after.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (Narrowphase, speculative contacts); VEH-03.
 
 ### PHYS-58 `raycast` misses height fields along cell lines
 

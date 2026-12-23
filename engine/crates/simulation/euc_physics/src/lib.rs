@@ -49,6 +49,7 @@ pub mod snapshot;
 mod static_batch;
 mod tick_interp;
 mod types;
+mod unreached;
 mod world;
 
 /// Whether this build of `euc_physics` has the `test-faults` feature: the shipped-build cost bin

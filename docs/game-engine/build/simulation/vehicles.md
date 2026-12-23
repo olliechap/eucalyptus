@@ -492,13 +492,9 @@ Still open:
   next one too, so it takes one tick of gravity without its wheels. Nothing holds a body but
   prediction, whose loop does not run the wheels yet; telling the two steps apart needs an accessor in
   physics for "held out of the step that follows" (the review's finding 6).
-- A fast chassis catches on a seam of a tilted road (found by PHYS-55, not caused by it). A fast body's
-  speculative contacts reach 0.5 m (`physics.ccd_swept_speed_mps` × a tick), and the box of the example
-  car, 0.28 m above two slabs laid end to end on 6 degrees, meets the end of the next slab and falls from
-  37 to between 13 and 31 m/s in one tick; from 60 starts a centimetre apart it caught 12 or more with
-  the old wheel sweeps and with the new. None caught on level slabs, nor with the reach at 0.33 m. It is
-  physics' to fix, in PHYS-57, before VEH-06's traces are recorded.
-  `tests/drivetrain.rs::canary_a_fast_chassis_catches_on_a_tilted_seam` pins it.
+- Closed by PHYS-57 (review): a fast chassis caught on a seam of a tilted road, on a speculative contact with
+  the end of the next slab, and fell from 37 to between 13 and 31 m/s in one tick.
+  `tests/drivetrain.rs::a_fast_chassis_passes_over_every_seam` holds it.
 - For VEH-16: wheels on dynamic bodies.
 - The review asked for a fresh reviewer on finding 1's fix before this is `done`.
 - For VEH-09: a parked vehicle never sleeps, because its wheels push it every tick.
@@ -653,7 +649,7 @@ hand), `airborne_wheels_are_stable` (the gate: 18 cases with 0.05 kg m² wheels)
 `a_centre_differential_shares_between_the_axles`, `a_car_pulls_away_and_shifts_up`,
 `the_engine_idles_and_keeps_to_its_redline`, `a_shift_cuts_the_drive_for_its_time`, `a_shift_does_not_jerk_the_car_back`,
 `an_automatic_shifts_by_speed_and_throttle_without_hunting`,
-`a_climb_does_not_make_an_automatic_hunt` (9 climbs, on one slab 2.4 km long since PHYS-55), `gears_are_asked_for_and_refused`, `a_gear_asked_for_during_a_shift_comes_after_it`,
+`a_climb_does_not_make_an_automatic_hunt` (9 climbs, on slabs 100 m long since PHYS-57), `gears_are_asked_for_and_refused`, `a_gear_asked_for_during_a_shift_comes_after_it`,
 `reverse_drives_backwards`, `a_closed_throttle_brakes_by_the_engine` (by hand),
 `the_clutch_pedal_lets_go`, `an_electric_motor_pulls_from_standstill`,
 `a_cart_has_wheels_and_no_engine`, `the_answer_does_not_hang_on_the_substeps`,
@@ -728,7 +724,7 @@ plausibility, and handling feel on traces: the method and bounds in
 
 Still open:
 - The handling-feel check waits for PHYS-55 (`reviews/vehicles-cloth-ruling.md`, 6), which is in review, and
-  no trace is recorded before PHYS-57, the seam fault under VEH-03's "Still open"; the code may start
+  no trace is recorded before PHYS-57, the seam fault VEH-03 found, in review too; the code may start
   (`reviews/exact-sweeps-midphase-ruling.md`, A, ruling 1).
 - The step's cost is measured on a height field and a mesh as well as on slabs, for both tyre models at
   both fidelities (ruling 4 of the same).
