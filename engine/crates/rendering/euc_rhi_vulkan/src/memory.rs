@@ -30,7 +30,7 @@
 //! only once its serial has completed (invariant 2).
 
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use ash::vk;
@@ -85,15 +85,30 @@ unsafe impl Sync for MappedPtr {}
 
 impl MappedPtr {
     /// The address `offset` bytes in.
-    fn add(self, offset: u64) -> MappedPtr {
-        // SAFETY: callers pass the offset of a range inside the mapped allocation, so the result
-        // stays inside it (and is not null).
+    ///
+    /// # Safety
+    /// `offset` is inside the mapping `self` points into.
+    unsafe fn add(self, offset: u64) -> MappedPtr {
+        // SAFETY: the caller's contract, so the result stays inside the mapping (and is not null).
         MappedPtr(unsafe { self.0.add(offset as usize) })
     }
 
     pub(crate) fn as_ptr(self) -> *mut u8 {
         self.0.as_ptr()
     }
+}
+
+/// Where the CPU sees a resource's bytes: its host address, and its place in the mapped memory,
+/// for the invalidate that non-coherent memory needs before a read (RHI-10d).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HostRange {
+    pub base: MappedPtr,
+    pub size: u64,
+    memory: vk::DeviceMemory,
+    offset: u64,
+    type_index: u32,
+    /// The memory is the resource's alone and ends with it.
+    dedicated: bool,
 }
 
 /// A resource's memory.
@@ -120,6 +135,18 @@ enum Source {
 }
 
 impl MemAlloc {
+    /// Its bytes as the CPU sees them, when the memory is mapped.
+    pub(crate) fn host_range(&self) -> Option<HostRange> {
+        self.mapped.map(|base| HostRange {
+            base,
+            size: self.size,
+            memory: self.memory,
+            offset: self.offset,
+            type_index: self.type_index,
+            dedicated: self.dedicated(),
+        })
+    }
+
     pub(crate) fn dedicated(&self) -> bool {
         matches!(self.source, Source::Dedicated)
     }
@@ -172,9 +199,19 @@ pub(crate) struct Allocator {
     dedicated: AtomicU64,
     dedicated_bytes: AtomicU64,
     next_block: AtomicU64,
+    /// `vkAllocateMemory` allocations alive, and how many may be.
+    allocations: AtomicU32,
+    max_allocations: u32,
     /// `vkMapMemory` calls made: one per host-visible block or dedicated allocation, never one
     /// per use (RHI-10c).
     maps: AtomicU64,
+    /// `nonCoherentAtomSize`: what an invalidate's range is rounded out to.
+    atom: u64,
+    /// `vkInvalidateMappedMemoryRanges` calls made.
+    invalidates: AtomicU64,
+    /// Treats every memory type as non-coherent, which no readback memory here is.
+    #[cfg(test)]
+    pub(crate) pretend_non_coherent: std::sync::atomic::AtomicBool,
 }
 
 fn list_index(type_index: u32, tiling: Tiling) -> usize {
@@ -197,7 +234,14 @@ fn out_of_memory(location: MemoryLocation, bytes: u64) -> RhiError {
 }
 
 impl Allocator {
-    pub(crate) fn new(props: &vk::PhysicalDeviceMemoryProperties) -> Self {
+    /// The allocator over an adapter's memory, which allows `max_allocations`
+    /// (`maxMemoryAllocationCount`) allocations at once and invalidates mapped memory in units of
+    /// `atom` (`nonCoherentAtomSize`).
+    pub(crate) fn new(
+        props: &vk::PhysicalDeviceMemoryProperties,
+        max_allocations: u32,
+        atom: u64,
+    ) -> Self {
         let types = props.memory_types_as_slice().to_vec();
         let heaps = props.memory_heaps_as_slice().to_vec();
         Self {
@@ -208,7 +252,13 @@ impl Allocator {
             dedicated: AtomicU64::new(0),
             dedicated_bytes: AtomicU64::new(0),
             next_block: AtomicU64::new(1),
+            allocations: AtomicU32::new(0),
+            max_allocations,
             maps: AtomicU64::new(0),
+            atom: atom.max(1),
+            invalidates: AtomicU64::new(0),
+            #[cfg(test)]
+            pretend_non_coherent: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -221,6 +271,47 @@ impl Allocator {
         self.flags(type_index).contains(
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
         )
+    }
+
+    /// Makes what the GPU wrote to `len` bytes at `at` of `range` visible to the CPU: nothing in
+    /// coherent memory, an invalidate elsewhere. The writes must have completed, with a barrier to
+    /// the host after them.
+    ///
+    /// # Safety
+    /// The range's memory is alive.
+    pub(crate) unsafe fn invalidate(
+        &self,
+        raw: &ash::Device,
+        range: &HostRange,
+        at: u64,
+        len: u64,
+    ) -> Result<(), vk::Result> {
+        let coherent = self.host_coherent(range.type_index);
+        #[cfg(test)]
+        let coherent = coherent && !self.pretend_non_coherent.load(Ordering::Relaxed);
+        if coherent {
+            return Ok(());
+        }
+        // A range in a block is whole 256-byte units of it, and an atom is at most 256 bytes, so
+        // rounding out reaches neither another resource nor the block's end; a dedicated
+        // allocation may end inside an atom, where the range ends with it.
+        let start = (range.offset + at) / self.atom * self.atom;
+        let end = (range.offset + at + len).next_multiple_of(self.atom);
+        let end = if range.dedicated {
+            end.min(range.size)
+        } else {
+            end
+        };
+        let mapped = vk::MappedMemoryRange::default()
+            .memory(range.memory)
+            .offset(start)
+            .size(end - start);
+        // SAFETY: the memory is alive (the caller's contract) and mapped whole for its life
+        // (VUID-VkMappedMemoryRange-memory-00684); the range lies inside it, starts on an atom
+        // and ends on one or at the memory's end (-offset-00687, -size-01390).
+        unsafe { raw.invalidate_mapped_memory_ranges(&[mapped]) }?;
+        self.invalidates.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 
     fn heap_of(&self, type_index: u32) -> usize {
@@ -390,12 +481,33 @@ impl Allocator {
         if owner.is_some() {
             info = info.push_next(&mut dedicated);
         }
+        // Refused as the driver's own out-of-memory is: more than the heap holds
+        // (VUID-vkAllocateMemory-pAllocateInfo-01713), or one allocation too many
+        // (VUID-vkAllocateMemory-maxMemoryAllocationCount-04101). The place is taken before the
+        // call, so threads allocating at once cannot pass the count together.
+        let fits = size <= self.heaps[self.heap_of(type_index)].size;
+        let counted = fits
+            && self
+                .allocations
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |alive| {
+                    (alive < self.max_allocations).then_some(alive + 1)
+                })
+                .is_ok();
+        if !counted {
+            return Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+        }
         // SAFETY: `type_index` is one of this physical device's memory types (`candidates`
         // only yields indices below its type count, VUID-vkAllocateMemory-pAllocateInfo-01714);
         // `size` is above 0; a dedicated owner is a live buffer or image of this device with no
         // memory bound yet, whose requirements asked for `size` from a type in its bits
         // (VUID-VkMemoryDedicatedAllocateInfo-image-02964, -buffer-02965).
-        let memory = unsafe { raw.allocate_memory(&info, None) }?;
+        let memory = match unsafe { raw.allocate_memory(&info, None) } {
+            Ok(memory) => memory,
+            Err(err) => {
+                self.allocations.fetch_sub(1, Ordering::Relaxed);
+                return Err(err);
+            }
+        };
         let mapped = if map
             && self
                 .flags(type_index)
@@ -413,6 +525,7 @@ impl Allocator {
                 Err(err) => {
                     // SAFETY: nothing is bound to the memory yet.
                     unsafe { raw.free_memory(memory, None) };
+                    self.allocations.fetch_sub(1, Ordering::Relaxed);
                     return Err(err);
                 }
             }
@@ -451,7 +564,9 @@ impl Allocator {
             offset: range.offset,
             size: req.size,
             type_index,
-            mapped: block.mapped.map(|base| base.add(range.offset)),
+            // SAFETY: the block's TLSF handed the range out, so it lies inside the block, all of
+            // which is mapped.
+            mapped: block.mapped.map(|base| unsafe { base.add(range.offset) }),
             source: Source::Block {
                 block: block.id,
                 tiling,
@@ -493,6 +608,7 @@ impl Allocator {
             // Cannot happen: the block holds the request with its worst padding. Give it back.
             // SAFETY: the memory was just allocated and nothing is bound to it.
             unsafe { raw.free_memory(memory, None) };
+            self.allocations.fetch_sub(1, Ordering::Relaxed);
             self.heap_bytes[self.heap_of(type_index)].fetch_sub(size, Ordering::Relaxed);
             return Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
         };
@@ -524,13 +640,15 @@ impl Allocator {
                 let Some(at) = list.blocks.iter().position(|b| b.id == block) else {
                     return;
                 };
-                list.blocks[at].tlsf.free(range);
+                let held = list.blocks[at].tlsf.free(range);
+                debug_assert!(held, "freed a range its block does not hold");
                 let empties = list.blocks.iter().filter(|b| b.tlsf.is_empty()).count();
                 if list.blocks[at].tlsf.is_empty() && empties > 1 {
                     let gone = list.blocks.swap_remove(at);
                     // SAFETY: the block holds no allocation, so nothing is bound to its memory
                     // that is still used (the caller's contract for the last one freed).
                     unsafe { raw.free_memory(gone.memory, None) };
+                    self.allocations.fetch_sub(1, Ordering::Relaxed);
                     self.heap_bytes[self.heap_of(alloc.type_index)]
                         .fetch_sub(gone.tlsf.capacity(), Ordering::Relaxed);
                 }
@@ -552,6 +670,7 @@ impl Allocator {
         // SAFETY: the caller's contract (VUID-vkFreeMemory-memory-00677: no submitted command
         // still refers to it).
         unsafe { raw.free_memory(memory, None) };
+        self.allocations.fetch_sub(1, Ordering::Relaxed);
         self.heap_bytes[self.heap_of(type_index)].fetch_sub(size, Ordering::Relaxed);
         self.dedicated.fetch_sub(1, Ordering::Relaxed);
         self.dedicated_bytes.fetch_sub(size, Ordering::Relaxed);
@@ -575,6 +694,12 @@ impl Allocator {
     #[cfg(test)]
     pub(crate) fn map_count(&self) -> u64 {
         self.maps.load(Ordering::Relaxed)
+    }
+
+    /// `vkInvalidateMappedMemoryRanges` calls made so far, for the tests.
+    #[cfg(test)]
+    pub(crate) fn invalidate_count(&self) -> u64 {
+        self.invalidates.load(Ordering::Relaxed)
     }
 
     pub(crate) fn stats(&self) -> MemoryStats {
@@ -680,7 +805,7 @@ mod tests {
                 },
             };
         }
-        Allocator::new(&props)
+        Allocator::new(&props, 4096, 64)
     }
 
     use vk::MemoryPropertyFlags as F;

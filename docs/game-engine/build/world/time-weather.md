@@ -32,10 +32,10 @@
   up under the grid's weather and dry under sun, wind and warmth; a pure `WetnessModel::step`.
 - `EnvSurface` (WTHR-08, done): eleven `env_*` tools over a host's sessions behind the `tools`
   feature, registered by `euc_engine_mcp`.
-- Shelter mask and wetness clipmap (WTHR-09, review): four exposure classes per region sliced
+- Shelter mask and wetness clipmap (WTHR-09, done): four exposure classes per region sliced
   at `env.wetness_hz`, `sample_sheltered` over a `ShelterMap` the `"shelter"` cell payload
   fills (`SHLT` v1), and `WetnessClipmap`, a client render cache of three 256² levels.
-- Seasons and data-layer signals (WTHR-15, review): `SeasonState` from
+- Seasons and data-layer signals (WTHR-15, done): `SeasonState` from
   `SeasonCalendar::state_at`, blended over `blend_days`, drives the grid's temperature; the
   hour, season id and `env.night` flag go into the world's `LayerContext` through the
   `LayerSignals` latch, and `WorldPartitionPlugin` evaluates the layers against it.
@@ -966,7 +966,7 @@ surface holds no state of its own outside the session's world.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | WTHR-08, WPART-06 | review |
+| P5 | L | WTHR-08, WPART-06 | done |
 
 **Ruling.** `reviews/wthr09-ruling.md` (Decision Maker, 2026-12-18) split the old "Clipmap,
 shelter, seasons and data layers" into this WP and WTHR-15 (seasons and data-layer signals).
@@ -1145,6 +1145,8 @@ are not the reference runner's numbers (VER-20).
 - `xtask ci` (hours long) was not run for this WP. The commands under "Done when" but `ci`
   were, with fmt, clippy (native, `tools` and wasm32), `check-plan`, `check-deps`,
   `check-det-math`, `check-feature-tests` and `budgets-sync --check`.
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1115. `bench_wetness` misses its 0.15 ms target on a container (0.196 to 0.234 ms) and is inside its 0.30 ms hard limit; its reference run is carried to VER-20. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
 ### WTHR-10 Lightning strikes and the competitive lock
 
@@ -1378,7 +1380,7 @@ stable to within 1 % across two runs.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WTHR-08, WPART-10 | review |
+| P5 | M | WTHR-08, WPART-10 | done |
 
 **Ruling.** Filed by `reviews/wthr09-ruling.md` (Decision Maker, 2026-12-18), which split it
 from the old WTHR-09. Its sections 3, 4 and 5 are the design and its "must not" list binds it.
@@ -1499,6 +1501,8 @@ Still open:
 - Outside scope, noted: world partition's spec table of dependents (the time-weather row) and
   time-weather's "Interfaces" row and items 12 and 13 still say weather requests layer switches
   through `set_layer_state`; the ruling replaced that with conditions.
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1126. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
 ### WTHR-16 Shelter from data layers
 

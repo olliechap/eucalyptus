@@ -29,7 +29,7 @@
   `MapCooker`, the cook step `euc.tilemap.import`. `euc_tilemap` gained empty cells, flips,
   margin and spacing, several sets per map (`visible_sets`), layer offsets, hidden layers,
   layer properties, value layers and ellipse, polyline and tile objects.
-- `src/chunked.rs`, `src/chunk_io.rs`, `src/tile_stream.rs` (TILE-05, review): chunked maps
+- `src/chunked.rs`, `src/chunk_io.rs`, `src/tile_stream.rs` (TILE-05, done): chunked maps
   (`.tilechunks`), read by range through `euc_io` and streamed around views by
   `StreamedTileMap`; `MapCooker::cook_chunked` in `euc_tilemap_cook`. The crate depends on
   `euc_io` too. `src/tile_edits.rs` (TILE-17, review) keeps the game's edits to streamed cells.
@@ -689,7 +689,7 @@ for byte; the existing tests pass.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | TILE-02, IO-02 | review |
+| P5 | L | TILE-02, IO-02 | done |
 
 **Scope.** Layers split into chunks that stream through `euc_io`, for maps larger than memory.
 
@@ -772,6 +772,8 @@ output.
 Still open:
 - The full `cargo run -p xtask -- ci` was not run by the implementer (the build container has
   four cores); the WP's own tests, clippy and the named xtask checks were.
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1109. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
 ### TILE-06 Collision grid: chunks, blockers and queries
 

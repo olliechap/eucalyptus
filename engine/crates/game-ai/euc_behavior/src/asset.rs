@@ -8,13 +8,18 @@ use euc_ecs::Resource;
 use serde::{Deserialize, Serialize};
 
 use crate::hsm::{State, Transition, When};
+use crate::utility::{Consideration, Input, OptionC};
 use crate::{
     BbKeyDef, BbLayout, BbType, BehaviorError, BehaviorTree, BrainAssetId, BtNodeDef, BtStatus,
     BtTaskRegistry, Hsm, HsmDef,
 };
+use crate::{
+    ResponseCurve, UtilitySet, UtilitySetDef, MAX_CONSIDERATIONS, MAX_OPTIONS, MAX_UTILITY_SETS,
+};
 
-/// The brain asset format's version; the RON and the cooked bytes both carry it.
-pub const BRAIN_FORMAT_VERSION: u32 = 1;
+/// The brain asset format's version; the RON and the cooked bytes both carry it. Version 2 adds
+/// utility sets (BEH-11); version 1 still loads.
+pub const BRAIN_FORMAT_VERSION: u32 = 2;
 
 /// A brain as an author writes it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -28,6 +33,9 @@ pub struct BrainAssetDef {
     /// The state machine; without one, the first tree runs on its own.
     #[serde(default)]
     pub machine: Option<HsmDef>,
+    /// Named utility sets states may host (version 2).
+    #[serde(default)]
+    pub utility: Vec<(String, UtilitySetDef)>,
 }
 
 impl BrainAssetDef {
@@ -47,15 +55,33 @@ pub struct BrainAsset {
     pub layout: Arc<BbLayout>,
     pub trees: Vec<BehaviorTree>,
     pub machine: Option<Hsm>,
+    pub utility: Vec<UtilitySet>,
 }
 
 impl BrainAsset {
     /// Cooks a definition against the task registry.
     pub fn cook(def: &BrainAssetDef, registry: &BtTaskRegistry) -> Result<Self, BehaviorError> {
-        if def.version != BRAIN_FORMAT_VERSION {
+        if def.version != 1 && def.version != BRAIN_FORMAT_VERSION {
             return Err(BehaviorError::InvalidAsset(format!(
-                "brain `{}`: format version {}, expected {BRAIN_FORMAT_VERSION}",
+                "brain `{}`: format version {}, expected 1 or {BRAIN_FORMAT_VERSION}",
                 def.name, def.version
+            )));
+        }
+        let uses_utility = !def.utility.is_empty()
+            || def
+                .machine
+                .as_ref()
+                .is_some_and(|m| m.states.iter().any(|s| s.utility.is_some()));
+        if def.version == 1 && uses_utility {
+            return Err(BehaviorError::InvalidAsset(format!(
+                "brain `{}`: utility sets need format version 2",
+                def.name
+            )));
+        }
+        if def.utility.len() > MAX_UTILITY_SETS {
+            return Err(BehaviorError::InvalidAsset(format!(
+                "brain `{}`: more than {MAX_UTILITY_SETS} utility sets",
+                def.name
             )));
         }
         if def.trees.is_empty() {
@@ -65,6 +91,7 @@ impl BrainAsset {
             )));
         }
         let layout = Arc::new(BbLayout::cook(&def.blackboard)?);
+        crate::civilian::check_layout(&layout)?;
         let mut trees = Vec::new();
         for (i, (name, t)) in def.trees.iter().enumerate() {
             if def.trees[..i].iter().any(|(n, _)| n == name) {
@@ -74,9 +101,22 @@ impl BrainAsset {
             }
             trees.push(BehaviorTree::cook(name, t, registry, &layout)?);
         }
+        let tree_index = |n: &str| def.trees.iter().position(|(t, _)| t == n).map(|i| i as u16);
+        let mut utility = Vec::new();
+        for (i, (name, u)) in def.utility.iter().enumerate() {
+            if def.utility[..i].iter().any(|(n, _)| n == name) {
+                return Err(BehaviorError::InvalidAsset(format!(
+                    "utility set `{name}` declared twice"
+                )));
+            }
+            utility.push(UtilitySet::cook(name, u, &layout, registry, tree_index)?);
+        }
         let machine = match &def.machine {
-            Some(m) => Some(Hsm::cook(m, &layout, |n| {
-                def.trees.iter().position(|(t, _)| t == n).map(|i| i as u16)
+            Some(m) => Some(Hsm::cook(m, &layout, tree_index, |n| {
+                def.utility
+                    .iter()
+                    .position(|(u, _)| u == n)
+                    .map(|i| i as u16)
             })?),
             None => None,
         };
@@ -85,6 +125,7 @@ impl BrainAsset {
             layout,
             trees,
             machine,
+            utility,
         })
     }
 
@@ -96,7 +137,16 @@ impl BrainAsset {
             .map(|i| i as u16)
     }
 
-    /// The cooked bytes: a versioned header, the layout, each tree's cooked form and the machine.
+    /// The utility set with this name.
+    pub fn utility_set(&self, name: &str) -> Option<u16> {
+        self.utility
+            .iter()
+            .position(|u| u.name == name)
+            .map(|i| i as u16)
+    }
+
+    /// The cooked bytes: a versioned header, the layout, each tree's cooked form, the machine and
+    /// (version 2) the utility sets.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = W(Vec::new());
         w.0.extend_from_slice(b"EBRN");
@@ -121,7 +171,7 @@ impl BrainAsset {
                 w.u16(m.states.len() as u16);
                 for s in &m.states {
                     w.str(&s.name);
-                    for o in [s.parent, s.tree, s.initial] {
+                    for o in [s.parent, s.tree, s.initial, s.utility] {
                         w.u16(o.unwrap_or(u16::MAX));
                     }
                     w.u16(s.transitions.len() as u16);
@@ -144,6 +194,10 @@ impl BrainAsset {
                 }
             }
         }
+        w.u16(self.utility.len() as u16);
+        for u in &self.utility {
+            write_set(&mut w, u);
+        }
         w.0
     }
 
@@ -156,9 +210,9 @@ impl BrainAsset {
             return Err(bad("not a cooked brain"));
         }
         let version = r.u32()?;
-        if version != BRAIN_FORMAT_VERSION {
+        if version != 1 && version != BRAIN_FORMAT_VERSION {
             return Err(bad(&format!(
-                "format version {version}, expected {BRAIN_FORMAT_VERSION}"
+                "format version {version}, expected 1 or {BRAIN_FORMAT_VERSION}"
             )));
         }
         let name = r.str()?;
@@ -190,6 +244,7 @@ impl BrainAsset {
                     let name = r.str()?;
                     let opt = |v: u16| (v != u16::MAX).then_some(v);
                     let (parent, tree, init) = (opt(r.u16()?), opt(r.u16()?), opt(r.u16()?));
+                    let utility = if version >= 2 { opt(r.u16()?) } else { None };
                     if tree.is_some_and(|t| usize::from(t) >= trees.len()) {
                         return Err(bad("tree index out of range"));
                     }
@@ -223,6 +278,7 @@ impl BrainAsset {
                         tree,
                         initial: init,
                         transitions,
+                        utility,
                     });
                 }
                 let m = Hsm { states, initial };
@@ -231,6 +287,29 @@ impl BrainAsset {
             }
             _ => return Err(bad("unknown machine marker")),
         };
+        let mut utility = Vec::new();
+        if version >= 2 {
+            let count = usize::from(r.u16()?);
+            if count > MAX_UTILITY_SETS {
+                return Err(bad("utility set count out of range"));
+            }
+            for _ in 0..count {
+                let mut set = read_set(&mut r)?;
+                set.rebind(&layout, registry, trees.len())?;
+                if utility.iter().any(|u: &UtilitySet| u.name == set.name) {
+                    return Err(bad("a utility set declared twice"));
+                }
+                utility.push(set);
+            }
+        }
+        if let Some(m) = &machine
+            && m.states
+                .iter()
+                .any(|s| s.utility.is_some_and(|u| usize::from(u) >= utility.len()))
+        {
+            return Err(bad("utility set index out of range"));
+        }
+        crate::civilian::check_layout(&layout)?;
         if r.at != bytes.len() {
             return Err(bad("trailing bytes"));
         }
@@ -239,8 +318,157 @@ impl BrainAsset {
             layout,
             trees,
             machine,
+            utility,
         })
     }
+}
+
+fn f32_bits(w: &mut W, v: f32) {
+    w.u32(v.to_bits());
+}
+
+fn write_set(w: &mut W, u: &UtilitySet) {
+    w.str(&u.name);
+    f32_bits(w, u.inertia);
+    w.u8(u.top_n);
+    w.u8(u.options.len() as u8);
+    for o in &u.options {
+        w.str(&o.name);
+        w.u16(o.tree);
+        w.u8(o.rank);
+        f32_bits(w, o.weight);
+        w.u8(o.count);
+        let range = usize::from(o.first)..usize::from(o.first) + usize::from(o.count);
+        for c in &u.considerations[range] {
+            w.u8(match c.input {
+                Input::Key(_) => 0,
+                Input::DistanceTo(_) => 1,
+                Input::ThreatAwareness => 2,
+                Input::ThreatDistance => 3,
+                Input::TicksSinceChosen => 4,
+                Input::Scorer(_) => 5,
+            });
+            w.str(&c.name);
+            f32_bits(w, c.lo);
+            f32_bits(w, c.hi);
+            f32_bits(w, c.missing);
+            match &c.curve {
+                ResponseCurve::Linear { m, b } => {
+                    w.u8(0);
+                    f32_bits(w, *m);
+                    f32_bits(w, *b);
+                }
+                ResponseCurve::Logistic { k, x0 } => {
+                    w.u8(1);
+                    f32_bits(w, *k);
+                    f32_bits(w, *x0);
+                }
+                ResponseCurve::Exponential { k } => {
+                    w.u8(2);
+                    f32_bits(w, *k);
+                }
+                ResponseCurve::Piecewise(points) => {
+                    w.u8(3);
+                    w.u8(points.len() as u8);
+                    for (x, y) in points {
+                        f32_bits(w, *x);
+                        f32_bits(w, *y);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn read_set(r: &mut R<'_>) -> Result<UtilitySet, BehaviorError> {
+    let bad = |why: &str| BehaviorError::InvalidAsset(format!("cooked brain: {why}"));
+    let name = r.str()?;
+    let inertia = r.f32()?;
+    let top_n = r.u8()?;
+    let count = usize::from(r.u8()?);
+    if count == 0 || count > MAX_OPTIONS {
+        return Err(bad("utility option count out of range"));
+    }
+    let mut options = Vec::with_capacity(count);
+    let mut considerations = Vec::new();
+    for i in 0..count {
+        let oname = r.str()?;
+        let tree = r.u16()?;
+        let rank = r.u8()?;
+        let weight = r.f32()?;
+        let n = r.u8()?;
+        if usize::from(n) > MAX_CONSIDERATIONS {
+            return Err(bad("consideration count out of range"));
+        }
+        let first = considerations.len() as u16;
+        for _ in 0..n {
+            let tag = r.u8()?;
+            let cname = r.str()?;
+            let (lo, hi, missing) = (r.f32()?, r.f32()?, r.f32()?);
+            let input = match tag {
+                // Keys and scorers are bound by name in `UtilitySet::rebind`.
+                0 => Input::Key(0),
+                1 => Input::DistanceTo(0),
+                2 => Input::ThreatAwareness,
+                3 => Input::ThreatDistance,
+                4 => Input::TicksSinceChosen,
+                5 => Input::Scorer(0),
+                _ => return Err(bad("unknown consideration input")),
+            };
+            let curve = match r.u8()? {
+                0 => ResponseCurve::Linear {
+                    m: r.f32()?,
+                    b: r.f32()?,
+                },
+                1 => ResponseCurve::Logistic {
+                    k: r.f32()?,
+                    x0: r.f32()?,
+                },
+                2 => ResponseCurve::Exponential { k: r.f32()? },
+                3 => {
+                    let points = usize::from(r.u8()?);
+                    if points > crate::MAX_CURVE_POINTS {
+                        return Err(bad("too many curve points"));
+                    }
+                    let mut p = Vec::with_capacity(points);
+                    for _ in 0..points {
+                        p.push((r.f32()?, r.f32()?));
+                    }
+                    ResponseCurve::Piecewise(p)
+                }
+                _ => return Err(bad("unknown response curve")),
+            };
+            considerations.push(Consideration {
+                input,
+                name: cname,
+                lo,
+                hi,
+                missing,
+                curve,
+                option: i as u8,
+            });
+        }
+        options.push(OptionC {
+            name: oname,
+            tree,
+            rank,
+            weight,
+            comp: if n == 0 {
+                0.0
+            } else {
+                1.0 - 1.0 / f32::from(n)
+            },
+            first,
+            count: n,
+        });
+    }
+    Ok(UtilitySet {
+        name,
+        options,
+        considerations,
+        inertia,
+        top_n,
+    })
 }
 
 fn type_code(t: BbType) -> u8 {
@@ -312,6 +540,9 @@ impl R<'_> {
     fn u32(&mut self) -> Result<u32, BehaviorError> {
         let b = self.take(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+    fn f32(&mut self) -> Result<f32, BehaviorError> {
+        Ok(f32::from_bits(self.u32()?))
     }
     fn str(&mut self) -> Result<String, BehaviorError> {
         let n = usize::from(self.u16()?);
