@@ -338,10 +338,10 @@ fn full_history_used(client: &Client) -> bool {
     bytes == full
 }
 
-// Measured on lavapipe, 2026-12-11 (POST-26): the Rgba16Float run's FLIP mean against
-// `masked_card.png`, the compact history's golden, is 0.0142 (p99 0.044, max 0.048), and the
-// compact run's is 0. The gap is rounding noise of the compact history (6 and 5 mantissa
-// bits); any lag is under 0.1 code. The bound is the measurement times 1.3, rounded up at two
+// Measured on lavapipe, 2026-12-23 (ENV-31, which re-blessed the golden; 0.0142 at POST-26): the
+// Rgba16Float run's FLIP mean against `masked_card.png`, the compact history's golden, is 0.0139
+// (p99 0.047, max 0.052), and the compact run's is 0. The gap is rounding noise of the compact history (6 and 5 mantissa
+// bits); any lag is under 0.1 code. The bound is POST-26's measurement times 1.3, rounded up at two
 // significant figures (reviews/post26-golden-ruling.md C2); re-measure it when either history
 // path moves (C9).
 const MASKED_CARD_FULL_HISTORY_FLIP: f32 = 0.019;

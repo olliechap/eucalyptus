@@ -7,6 +7,7 @@
 //! stays the cook's (`.procbake.ron` through the bake generator). Graphs that read authored
 //! rasters (`source.*` nodes) are refused here; bake them.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -17,6 +18,7 @@ use euc_agent_surface::{
 };
 use euc_asset_pipeline::encode_png;
 use euc_kernel::JobSystem;
+use euc_procgen::geom2d::ring_centroid;
 use euc_procgen::{
     compile, diagnose, is_source_node, CompileOptions, CompiledGraph, EvalConfig, EvalMode,
     EvalRequest, Evaluator, Field, GenOutput, GridRect, Located, NodeRegistry, NodeStableId,
@@ -449,6 +451,24 @@ fn find(data: &PinData, id: OutputElementId) -> Option<[f64; 2]> {
             .find(|s| s.id == id)
             .and_then(|s| s.points.first())
             .map(|v| [v.pos[0], v.pos[2]]),
+        // A block or lot by its centroid, or a junction by its point.
+        PinData::CityLayout(city) => city
+            .lots
+            .iter()
+            .find(|l| l.id == id)
+            .map(|l| ring_centroid(&l.polygon).to_m())
+            .or_else(|| {
+                city.blocks
+                    .iter()
+                    .find(|b| b.id == id)
+                    .map(|b| ring_centroid(&b.polygon).to_m())
+            })
+            .or_else(|| {
+                city.junctions
+                    .iter()
+                    .find(|j| j.id == id)
+                    .map(|j| city.road_graph.vertices[j.vertex as usize].to_m())
+            }),
         _ => None,
     }
 }
@@ -612,6 +632,27 @@ fn output_json(pin: &PinRef, data: &PinData) -> Value {
                 }),
             )
         }
+        PinData::CityLayout(city) => {
+            let mut blocks: BTreeMap<&str, usize> = BTreeMap::new();
+            for b in &city.blocks {
+                *blocks.entry(b.kind.name()).or_default() += 1;
+            }
+            let mut junctions: BTreeMap<&str, usize> = BTreeMap::new();
+            for j in &city.junctions {
+                *junctions.entry(j.kind.name()).or_default() += 1;
+            }
+            (
+                "city",
+                json!({
+                    "districts": city.districts.len(),
+                    "blocks": blocks,
+                    "lots": city.lots.len(),
+                    "junctions": junctions,
+                    "elements": city.lots.iter().take(MAX_LISTED_ELEMENTS).map(|l| element_json(l.id, ring_centroid(&l.polygon).to_m())).collect::<Vec<_>>(),
+                    "truncated": city.lots.len() > MAX_LISTED_ELEMENTS,
+                }),
+            )
+        }
         #[allow(unreachable_patterns)]
         _ => ("other", Value::Null),
     };
@@ -748,5 +789,93 @@ impl AgentSurface for ProcgenSurface {
             "procgen_explain" => self.explain(args).map(ToolOutput::new),
             _ => Err(ToolError::failed(format!("`{tool}` has no handler"))),
         }
+    }
+}
+
+#[cfg(test)]
+mod city_tests {
+    use super::*;
+    use euc_procgen::{
+        EvalMode, GenContext, GenSpline, GridRect, NodeStableId, NodeTypeName, ParamValue, Params,
+        SplineClass, SplineSet, SplineVertex,
+    };
+
+    /// A layout of a 3 × 3 grid of 120 m blocks.
+    fn grid_city() -> euc_procgen::city::CityLayout {
+        let mut splines = Vec::new();
+        for k in 0..4 {
+            let at = k as f64 * 120.0;
+            for (i, pts) in [[[at, -10.0], [at, 370.0]], [[-10.0, at], [370.0, at]]]
+                .into_iter()
+                .enumerate()
+            {
+                splines.push(GenSpline {
+                    id: OutputElementId(10 + 2 * k + i as u64),
+                    class: SplineClass::Road,
+                    tag: "local".into(),
+                    lanes_each_way: 1,
+                    speed_limit_mps: 10.0,
+                    points: pts
+                        .iter()
+                        .map(|p| SplineVertex {
+                            pos: [p[0], 0.0, p[1]],
+                            width_m: 8.0,
+                            bank_rad: 0.0,
+                        })
+                        .collect(),
+                });
+            }
+        }
+        let region = GridRect::new(-50, -50, 450, 450);
+        let set = SplineSet::new(region, 1.0, splines).unwrap();
+        let ring = [[0.0, 0.0], [360.0, 0.0], [360.0, 360.0], [0.0, 360.0]]
+            .iter()
+            .map(|[x, z]| ParamValue::List(vec![ParamValue::Float(*x), ParamValue::Float(*z)]))
+            .collect();
+        let params = Params::new()
+            .with(
+                "districts",
+                ParamValue::List(vec![ParamValue::List(vec![
+                    ParamValue::Text("all".into()),
+                    ParamValue::List(ring),
+                    ParamValue::List(vec![]),
+                ])]),
+            )
+            .with("sidewalk_m", ParamValue::Float(3.0))
+            .with("min_lot_m2", ParamValue::Float(300.0))
+            .with("max_lot_m2", ParamValue::Float(2000.0))
+            .with("min_frontage_m", ParamValue::Float(8.0))
+            .with("split_jitter", ParamValue::Float(0.1))
+            .with("curve_step_m", ParamValue::Float(4.0))
+            .with("max_height_gap_m", ParamValue::Float(1.5));
+        let p = euc_procgen_nodes_offline::city::CityParams::read(&params).unwrap();
+        let ctx = GenContext {
+            seed: 1,
+            node: NodeStableId(2),
+            region,
+            tile: None,
+            resolution_m: 1.0,
+            mode: EvalMode::Offline,
+            sources: None,
+        };
+        let ty = NodeTypeName::new("city.layout", 1).unwrap();
+        euc_procgen_nodes_offline::city::layout(ctx.node, &ty, ctx.hash_rng(), &set, &p).unwrap()
+    }
+
+    #[test]
+    fn a_layout_is_reported_and_its_lots_are_found() {
+        let city = Arc::new(grid_city());
+        let data = PinData::CityLayout(Arc::clone(&city));
+        let report = output_json(&PinRef::new(NodeStableId(2), "city"), &data);
+        assert_eq!(report["kind"], "city");
+        assert_eq!(report["detail"]["blocks"]["subdivided"], 9);
+        assert_eq!(report["detail"]["lots"], city.lots.len());
+        let listed = report["detail"]["elements"].as_array().unwrap();
+        assert_eq!(listed.len(), city.lots.len().min(MAX_LISTED_ELEMENTS));
+        let lot = &city.lots[3];
+        let at = find(&data, lot.id).expect("the lot is found");
+        assert_eq!(at, ring_centroid(&lot.polygon).to_m());
+        assert!(find(&data, city.blocks[0].id).is_some());
+        assert!(find(&data, OutputElementId(1)).is_none());
     }
 }

@@ -102,10 +102,10 @@ fn contact_roi(setup: &Setup) -> Rect {
 
 #[test]
 fn contact_shadows_match_the_reference() {
-    // Measured on lavapipe. Sun: full 0.0728 (contact off 0.0980), ROI 0.1151 (off 0.1655),
+    // Measured on lavapipe. Sun: full 0.0771 (contact off 0.0980), ROI 0.1237 (off 0.1655),
     // noise floor 0.0064; above the High ceiling of 0.05 because the raster path has no
-    // interreflection fill in the shadows (see the PR). Lamp: full 0.0556 (off 0.0800), ROI
-    // 0.0959 (off 0.1447), noise floor 0.0052.
+    // interreflection fill in the shadows (see the PR). Lamp: full 0.0593 (off 0.0800), ROI
+    // 0.1033 (off 0.1447), noise floor 0.0052.
     let cases = [
         ("sun", contact_sun(), 0.095_f32),
         ("lamp", contact_lamp(), 0.073_f32),
@@ -563,6 +563,77 @@ fn open_ground_ratio(name: &str, setup: &Setup, size: u32) {
     eprintln!("{name}: open ground under jitter: contact on / off = {ratio}");
     // Measured 1.000; the bound is that over 1.003, tighter than 0.995.
     assert!(ratio >= 0.997, "{name}: {ratio}");
+}
+
+/// A post with a thin sheet hanging 3 cm in front of it, as a hem hangs off a leg.
+fn hem_scene(elevation: f32, azimuth: f32) -> Setup {
+    let (e, az) = (elevation.to_radians(), azimuth.to_radians());
+    let travel = Vec3::new(az.sin() * e.cos(), -e.sin(), -az.cos() * e.cos());
+    Setup {
+        blocks: vec![
+            contact_scene().blocks[0],
+            Block::on_ground(0.0, 0.0, Vec3::new(0.3, 1.2, 0.2), plain()),
+            Block {
+                centre: Vec3::new(0.0, 0.9, 0.13),
+                size: Vec3::new(0.4, 0.4, 0.006),
+                surface: plain(),
+            },
+        ],
+        sun: Some(LightDesc::directional(travel, 10_000.0)),
+        eye: Vec3::new(0.3, 1.0, 1.8),
+        target: Vec3::new(0.0, 0.55, 0.0),
+        fov: 0.8,
+        ..contact_scene()
+    }
+}
+
+/// How much single pixels stand out of `visible`: each pixel's difference from the nearest of
+/// at least three of its four neighbours, summed. An edge adds nothing; a dot adds its depth.
+fn speckle(visible: &[f32], size: u32) -> f32 {
+    let w = size as usize;
+    let mut sum = 0.0;
+    for y in 1..w - 1 {
+        for x in 1..w - 1 {
+            let i = y * w + x;
+            let mut d = [i - 1, i + 1, i - w, i + w].map(|n| visible[n] - visible[i]);
+            d.sort_by(f32::total_cmp);
+            sum += d[1].max(-d[2]).max(0.0);
+        }
+    }
+    sum
+}
+
+/// LGT-57: a sheet a pixel or two thin along the ray is hit by some rays' steps and missed by
+/// their neighbours', which drew dotted lines along hems under a low sun. The march now
+/// weighs a hit by the steps around it, so contact shadows add next to no lone dark pixels.
+#[test]
+fn contact_shadows_draw_no_dots_around_thin_sheets() {
+    const SIZE: u32 = 384;
+    let settings = base_settings();
+    let mut added = [0.0; 2];
+    for (added, (elevation, azimuth)) in added.iter_mut().zip([(12.0, 60.0), (20.0, -40.0)]) {
+        let setup = hem_scene(elevation, azimuth);
+        let Some(on) = run(&setup, settings, SIZE, 1, 1, None) else {
+            return;
+        };
+        let off = with(settings, &[(CONTACT_SHADOWS, SettingValue::Bool(false))]);
+        let off = run(&setup, off, SIZE, 1, 1, None).unwrap();
+        let mut unshadowed = setup.clone();
+        unshadowed.sun = setup.sun.map(|sun| sun.with_shadows(false));
+        let lit = run(&unshadowed, settings, SIZE, 1, 1, None).unwrap();
+        let visible = |shot: &Shot| -> Vec<f32> {
+            let ratio = |(c, lit): (&[f32; 3], &[f32; 3])| match lit[0] > 1.0 {
+                true => c[0] / lit[0],
+                false => 1.0,
+            };
+            shot.hdr.iter().zip(&lit.hdr).map(ratio).collect()
+        };
+        let (on, off) = (speckle(&visible(&on), SIZE), speckle(&visible(&off), SIZE));
+        eprintln!("sun {elevation}° up: speckle {on:.1} with contact shadows, {off:.1} without");
+        *added = on - off;
+    }
+    // Measured on lavapipe: 0.9 and 0.4 added; 17.4 and 6.4 before the hits were weighed.
+    assert!(added.iter().all(|&a| a <= 4.0), "{added:?}");
 }
 
 /// POST-30: the resolve stores only what a half float holds. A floor lit far past 65504 nits

@@ -12,6 +12,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Need | Use |
 |---|---|
 | A seeded random stream (dice, loot, spawns) | `euc_math::Rng` (PCG, seeded with SplitMix64; one `StreamId` per use) and `Rng::range_u32` for unbiased ranges |
+| Items, an inventory with slots and equipment, loot tables | `euc_gameplay`'s `ItemCatalog`, `Inventory`, `InventoryTxn` and `LootTables` (guide: [Items, inventory and loot](guide/items.md)); `Carried` for a plain count |
+| Abilities with tag conditions, costs, cooldowns and timed steps; an item that casts one | `euc_gameplay`'s `AbilityDef`, `AbilityLibrary`, `try_activate` and `InventoryOp::Use` (guide: [Abilities](guide/abilities.md)) |
 | A fresh seed for a new run, on desktop and in the browser | `euc_platform::entropy_seed()` (outside the fixed tick; record it with the run) |
 | A random value from a position or an id, with no state | `euc_math::HashRng` |
 | Value, Perlin or simplex noise, fBm, domain warp | `euc_math::Noise` (`value2`, `perlin2`, `simplex2`, `fbm3`, `domain_warp3`) |
@@ -107,6 +109,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Planks, tile courses and bark in ramp shading | `Ramp::with_grain` and `Grain`; `IsoFrame::shade_with` for a game's own offset |
 | Falling through to ground when the layer under is hidden too | `IsoFrame::with_ground_layer`, `ChunkCache::with_ground_layer` |
 | The same frame on the GPU | `euc_iso::IsoGpu` and `GpuChunkCache`; switch when the CPU frame no longer fits the budget |
+| A character's expressions and other shapes from a glTF file | Nothing to convert: they import by name (APIPE-56); `euc_client::morph_targets_from_ir` for the GPU, `MorphTargets::index_of("smile")` for a shape's index |
+| Surfaces lit by a painted sky's own colours, warm toward a sunset | Nothing: `AnalyticSky::directional_ambient` is on by default (ENV-31) |
 | Hundreds of animated 3D characters on screen | `euc_char_render::Characters::set_mesh_lods` (a lighter mesh by distance, capped near the camera); [Hordes](guide/hordes.md) |
 
 ## Sound
@@ -165,6 +169,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | A fixed tick | `euc_kernel::TickClock` |
 | Split work over the job pool | `JobSystem::parallel_for`, `parallel_chunks_mut` (one slice), `parallel_rows` (several per-pixel buffers in step) |
 | Screenshots after playing for a while, replayed input | `--shot PATH@N`, `--replay FILE`, `--record FILE` (KERN-20) |
+| Pictures of an animation or a whole scripted run | `--film DIR@FROM-TO/EVERY` (KERN-51), instead of a flag of your own |
 
 ## Building for the web
 

@@ -367,6 +367,12 @@ pub struct MorphTargets {
 }
 
 impl MorphTargets {
+    /// The index of the first target named `name`: its place in the weights
+    /// ([`Skinning::set_morph_weights`]).
+    pub fn index_of(&self, name: &str) -> Option<usize> {
+        self.targets.iter().position(|t| t.name == name)
+    }
+
     /// Checks the targets against a mesh of `vertex_count` vertices: every delta list has one
     /// entry a vertex, every value is finite, and there are at most [`MAX_MORPH_TARGETS`].
     pub fn check(&self, vertex_count: u32) -> Result<(), RenderError> {
