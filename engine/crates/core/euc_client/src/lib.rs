@@ -115,7 +115,7 @@ pub use client::{
 };
 pub use content::{
     content_pin, content_source, content_source_from, packaged_content, parse_content_digests,
-    parse_content_variants, pick_content_variant, pinned_memory, ContentVariant,
+    parse_content_variants, pick_content_variant, pinned_memory, ContentKey, ContentVariant,
     CONTENT_DIGESTS_META, KNOWN_CONTENT_FEATURES,
 };
 pub use euc_asset_pipeline::{Content, ContentSource};

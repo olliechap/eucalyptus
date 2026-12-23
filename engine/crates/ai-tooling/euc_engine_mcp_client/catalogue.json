@@ -4861,6 +4861,9 @@
                     },
                     "priority": {
                       "type": "integer"
+                    },
+                    "verified": {
+                      "type": "boolean"
                     }
                   },
                   "type": "object"
@@ -4874,9 +4877,9 @@
             "type": "object"
           },
           "permission": "world.read",
-          "summary": "The IO service's mounts, highest priority first: id, name, priority and kind (package, loose, memory, mod or custom).",
+          "summary": "The IO service's mounts, highest priority first: id, name, priority, kind (package, loose, memory, mod or custom) and whether it is a verified signed package.",
           "title": "Mount stack",
-          "version": 1
+          "version": 2
         },
         {
           "examples": [

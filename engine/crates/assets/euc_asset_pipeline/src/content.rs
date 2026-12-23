@@ -35,7 +35,8 @@ use euc_io::package::type_code;
 use euc_io::ranged::RangedBytes;
 use euc_io::{
     priority, Deadline, DirMount, Io, IoConfig, IoPriority, IoRequest, IoSettings, LoadingScope,
-    PackageMount, PackageReader, RequestHandle, ResidencyManager, StreamCategory, Vfs,
+    PackageMount, PackageReader, RequestHandle, ResidencyManager, SignatureFault, StreamCategory,
+    VerifyingKey, Vfs,
 };
 
 use crate::cook::{
@@ -69,8 +70,10 @@ pub enum ContentSource {
     Memory(Arc<[u8]>),
     /// The cook's package in range chunks, read over HTTP a chunk at a time (IO-17): a browser
     /// build fetches its tables, then the start set ([`Content::fetch_start`]) before the game
-    /// starts, and the rest as it is read. It is mounted unverified: every block is checked
-    /// against its 32-bit hash, which catches a broken fetch, not a forged block (IO-22).
+    /// starts, and the rest as it is read. [`Content::open_trusted`] checks its signature from
+    /// the tables before anything past them is fetched, and every block against its signed leaf.
+    /// Opened without a key it is unverified: a block's hashes then catch a broken fetch, not a
+    /// forged block (IO-22).
     ///
     /// A read of content outside the start set whose chunks are not in yet fails with
     /// `AssetError::Io(IoError::Pending)`, from every synchronous call (`read`, `read_id`,
@@ -185,37 +188,70 @@ pub struct StartProgress {
 }
 
 impl Content {
-    /// Opens `source` with the IO service's default settings.
+    /// Opens `source` with the IO service's default settings, unverified: no signature is
+    /// checked. A game's shipped content opens with [`Content::open_trusted`].
     pub fn open(source: ContentSource) -> Result<Self, AssetError> {
         Self::open_with(source, &IoSettings::default())
     }
 
     /// Opens `source` with these IO settings: the scheduler's threads and limits, the
-    /// residency budgets, and when a package's blocks are checked.
+    /// residency budgets, and when a package's blocks are checked. Unverified, as
+    /// [`Content::open`] is; [`Content::open_trusted`] checks the package's signature.
     pub fn open_with(source: ContentSource, settings: &IoSettings) -> Result<Self, AssetError> {
-        Self::open_on(source, settings, None)
+        Self::open_on(source, settings, None, None)
     }
 
     /// [`Content::open_with`] whose package reads decode on `jobs` instead of on the IO threads
-    /// (IO-12).
+    /// (IO-12). Unverified, as [`Content::open`] is; [`Content::open_trusted`] checks the
+    /// package's signature.
     pub fn open_with_jobs(
         source: ContentSource,
         settings: &IoSettings,
         jobs: Arc<euc_kernel::JobSystem>,
     ) -> Result<Self, AssetError> {
-        Self::open_on(source, settings, Some(jobs))
+        Self::open_on(source, settings, Some(jobs), None)
+    }
+
+    /// Opens `source` only when it is a package signed with `key` that carries its block hash
+    /// table (IO-37); its reads decode on `jobs` when it is given. Anything else is an error
+    /// ([`euc_io::IoError::Untrusted`]), a content folder too, since a folder has no signature;
+    /// there is no unverified way past it. The check comes before any block is read, and before
+    /// anything past a ranged package's tables is fetched; a ranged package's pin comes before
+    /// it (IO-24). Every read then checks its blocks against their signed leaves: no setting
+    /// (`io.verify_blocks`) turns that off. The registry beside a package file is matched by
+    /// build id alone (IO-39).
+    pub fn open_trusted(
+        source: ContentSource,
+        settings: &IoSettings,
+        jobs: Option<Arc<euc_kernel::JobSystem>>,
+        key: &VerifyingKey,
+    ) -> Result<Self, AssetError> {
+        Self::open_on(source, settings, jobs, Some(key))
     }
 
     fn open_on(
         source: ContentSource,
         settings: &IoSettings,
         jobs: Option<Arc<euc_kernel::JobSystem>>,
+        key: Option<&VerifyingKey>,
     ) -> Result<Self, AssetError> {
         let vfs = Vfs::new();
+        // The one way a package mounts here: verified whenever there is a key.
+        let mount_package = |mount: PackageMount| match key {
+            Some(key) => vfs.mount_verified(mount, key, priority::BASE),
+            None => Ok(vfs.mount(Box::new(mount), priority::BASE)),
+        };
         let mut paths = BTreeMap::new();
         let mut registry = None;
         match &source {
             ContentSource::Folder(dir) => {
+                if let Some(key) = key {
+                    return Err(AssetError::Io(euc_io::IoError::Untrusted {
+                        package: dir.display().to_string(),
+                        key: key.id(),
+                        why: SignatureFault::Folder,
+                    }));
+                }
                 if !dir.is_dir() {
                     return Err(AssetError::Io(euc_io::IoError::NotFound(format!(
                         "content folder {}",
@@ -234,7 +270,7 @@ impl Content {
                 )?;
                 let mount = PackageMount::new(reader);
                 paths = package_paths(&mount);
-                vfs.mount(Box::new(mount), priority::BASE);
+                mount_package(mount)?;
             }
             ContentSource::Ranged(bytes) => {
                 // Every block is checked, whatever `io.verify_blocks` says: its bytes came over
@@ -242,19 +278,20 @@ impl Content {
                 let mount = PackageMount::new(PackageReader::from_ranged(Arc::clone(bytes))?);
                 paths = package_paths(&mount);
                 paths.remove(DEPENDENCY_INDEX);
-                vfs.mount(Box::new(mount), priority::BASE);
+                mount_package(mount)?;
             }
             ContentSource::Package(file) => {
                 // Read with `io.backend`'s pool (IO-07).
                 let mount =
                     PackageMount::open_with(file, settings.verify_blocks, settings.file_reads()?)?;
                 paths = package_paths(&mount);
+                let build_id = mount.reader().header().build_id;
+                mount_package(mount)?;
                 // The registry beside the package must list the package's build id, so a
                 // registry from another cook is refused rather than read.
                 let beside = file.with_extension("mreg");
                 if beside.is_file() {
                     let read = RuntimeRegistry::open(&beside)?;
-                    let build_id = mount.reader().header().build_id;
                     let index = read.package_index(build_id).ok_or_else(|| {
                         let listed: Vec<String> = read
                             .packages()
@@ -270,7 +307,6 @@ impl Content {
                     })?;
                     registry = Some((read, index));
                 }
-                vfs.mount(Box::new(mount), priority::BASE);
             }
         }
         let residency = Arc::new(ResidencyManager::new(settings.budgets()));

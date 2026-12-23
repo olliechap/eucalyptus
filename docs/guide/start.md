@@ -49,6 +49,16 @@ Use `world.allow_ambiguity(a, b)` only where the order really does not matter.
 `world.check_schedule(label)` gives the same error without running. The engine's own gameplay
 systems run in the order in `euc_gameplay`'s plugin doc.
 
+A game made before the engine had content keys adds one line where it makes its `ClientDesc`:
+
+```rust
+desc.content_key = euc_client::content_key!();
+```
+
+It changes nothing when the game runs from cargo. In a packaged build the game then loads only
+content signed with the key it was packed with ([Web](web.md), "Sign the content"), and a shipping
+desktop pack that holds a content package is refused without it.
+
 ## Test without a window
 
 `Client::headless` with `desc.offscreen = true` gives a client with a GPU device and no window

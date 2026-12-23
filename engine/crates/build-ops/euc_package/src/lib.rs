@@ -15,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod content_key;
 mod digest;
 pub mod manifest;
 pub mod sign;
@@ -63,6 +64,7 @@ pub mod web;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{PackageSurface, PACKAGE_OUT_DIR};
+pub use content_key::{content_key_value, parse_content_key, CONTENT_KEY_ENV, CONTENT_KEY_PREFIX};
 pub use digest::Digest;
 pub use manifest::{
     BuildId, ChunkParams, ChunkRef, FileRole, MpakEntry, MpakRoot, NoticesRef, PackageManifest,

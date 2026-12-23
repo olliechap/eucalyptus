@@ -136,6 +136,8 @@ wasm-bindgen-test = { workspace = true }
 euc_lighting_bake = { workspace = true }
 # client_2d.rs builds Opus media by hand to check a build without Opus refuses it (AUD-12).
 euc_audio_codec = { workspace = true }
+# content.rs and client_2d.rs sign test packages with keys made on the spot (IO-37).
+ed25519-dalek = { workspace = true }
 # roaming.rs builds an online client on the in-process fake (SET-05).
 euc_transport = { workspace = true }
 # smoke.rs draws a networked smoke on a client of the gameplay-net scene (GAME-44).

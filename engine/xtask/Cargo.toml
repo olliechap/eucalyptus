@@ -44,6 +44,8 @@ euc_compress = { workspace = true }
 # The browser soak's dev sign-in token (VER-34, ONLN-26): minted here, never in the page.
 euc_online = { workspace = true, features = ["tools"] }
 blake3 = { workspace = true }
+# The browser smoke signs its fixture's package with a key made at run time (IO-37).
+ed25519-dalek = { workspace = true }
 
 [dev-dependencies]
 euc_verify_harness = { workspace = true }

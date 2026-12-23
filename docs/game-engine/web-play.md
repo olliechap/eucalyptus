@@ -81,9 +81,12 @@ release's page names each package's digest in `<meta name="euc-content-digests">
 client refuses any other package (an older release served in its place, or another build's
 tables) on every route, before any block is read, with no fallback; every range answer must
 keep the package's length, and a chunk from another build fails its block's leaf and is fetched
-again. The package's signature check runs either way. Not yet met over HTTP: a
-package read in range chunks can be checked block by block against its signature (IO-22,
-done), but `Content` has no trusted key yet, so it mounts unverified (IO-37). Its fetched chunks are
+again. In a release built with `--key`
+the package's signature check runs either way (IO-37, review): the wasm carries the public half
+of the key the package is signed with, the client refuses a package that is not signed with it on
+every route, and a package read in range chunks is checked block by block against that signature
+(IO-22, done). A release built without `--key` is pinned but its signature is not checked, and
+the console says so. A package's fetched chunks are
 kept within `io.web_chunk_budget_mb`, least recently used dropped first (IO-21, done), which a
 3D web game whose package is over about 1 GiB needs before it ships.
 

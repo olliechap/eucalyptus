@@ -56,7 +56,10 @@ icon-only buttons, meters and meaningful images carry a screen-reader name (guid
 
 For the browser, use `xtask web` (guide page `web.md`): `--smoke`, or `--smoke --no-browser`
 where there is no Chromium. If the game keeps a page of its own, check it with `--page <file>`
-too, not with a script of your own.
+too, not with a script of your own. For a release add `--package <dir>` and, when the game has a
+content package, `--key <file>`, which signs the package and makes the game refuse any other. The
+key file stays outside every repository; a person makes and keeps the release key (guide page
+`web.md`, "Sign the content").
 
 ## 5. Hold the tick on a streamed map
 

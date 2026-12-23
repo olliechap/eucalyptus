@@ -334,7 +334,8 @@ document text); a missing gate fails the report.
 | P6 | XL | PKG-06, IO-09 | todo |
 
 **Scope.** Apply a patch without a client restart at a world-partition cell boundary, DLC mounts with
-entitlements.
+entitlements. Patch and DLC packages mount through `Vfs::mount_verified`, so they may shadow a
+verified base package; an unverified one never does (IO-37).
 
 **Spec.** Task slicing step 10; [Evolution path](../../modules/build-ops/packaging-deployment.md#evolution-path) v2.
 

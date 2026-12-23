@@ -757,6 +757,9 @@ come with it. Gate: Miri where possible, robustness tests, perf.
 | P5 | L | SCRIPT-07, SCRIPT-06, SCRIPT-33, SCRIPT-34 | todo |
 
 **Scope.** Graphs to WASM, the mod loader, the trial-then-promote pipeline for agent-written code.
+The loader checks a mod's own signature, then passes `Vfs::mount_mod` the ids the mod asks for that
+the game also permits, never the mod's list alone: those ids may stand in front of a verified
+package (IO-37).
 
 **Spec.** Task slicing step 11.
 

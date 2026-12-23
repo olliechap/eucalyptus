@@ -1173,6 +1173,7 @@ name = "euc_asset_pipeline"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "ed25519-dalek",
  "euc_agent_surface",
  "euc_asset_db",
  "euc_asset_format",
@@ -1331,6 +1332,7 @@ dependencies = [
 name = "euc_client"
 version = "0.1.0"
 dependencies = [
+ "ed25519-dalek",
  "euc_animation",
  "euc_asset_db",
  "euc_asset_pipeline",
@@ -8151,6 +8153,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "ed25519-dalek",
  "euc_agents",
  "euc_asset_db",
  "euc_asset_format",

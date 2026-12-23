@@ -124,6 +124,11 @@ pub struct ClientDesc {
     /// Where the game's content comes from ([`crate::content_source`] finds it). `None` for a
     /// game that loads none.
     pub content: Option<ContentSource>,
+    /// The key the game's content package must be signed with (IO-37):
+    /// `desc.content_key = euc_client::content_key!();`. With one, the game starts only on a
+    /// package signed with it, on every route, and a content folder is refused; nothing at run
+    /// time turns that off. `None`, as in a run from cargo, checks no signature.
+    pub content_key: Option<crate::ContentKey>,
     /// The content paths a browser build fetches before the game starts, when its package is in
     /// range chunks (the `web-client` cook, IO-17): each path comes with everything it needs, as
     /// the cook's dependency index records it, and the rest is fetched as it is read. Empty
@@ -219,6 +224,7 @@ impl ClientDesc {
             input: InputDesc::default(),
             audio: AudioConfig::default(),
             content: None,
+            content_key: None,
             start_content: Vec::new(),
             pipeline: PipelineKind::Deferred,
             canvas: false,
@@ -873,10 +879,16 @@ impl Client {
             );
         }
         let jobs = job_pool(&desc.kernel);
+        // A key that does not read stops the game: it is never taken for no key (IO-37).
+        let content_key = desc.content_key.map(|k| k.verifying_key()).transpose()?;
         let content = match desc.content {
             Some(source) => {
-                Content::open_with_jobs(source.clone(), &IoSettings::default(), Arc::clone(&jobs))
-                    .map_err(|e| format!("{source}: {e}"))?
+                let (at, io) = (source.to_string(), IoSettings::default());
+                match &content_key {
+                    Some(key) => Content::open_trusted(source, &io, Some(Arc::clone(&jobs)), key),
+                    None => Content::open_with_jobs(source, &io, Arc::clone(&jobs)),
+                }
+                .map_err(|e| format!("{at}: {e}"))?
             }
             None => Content::empty(),
         };

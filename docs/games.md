@@ -46,6 +46,11 @@ fields this way. And give every `match` on an engine enum the game does not own 
 `_` arm, unless the game wants the compiler to point at each new case (`RawInputKind::Touch`,
 `Control::Touch*` and `ControlKey::Touch*` arrived this way).
 
+A game from before IO-37 also adds `desc.content_key = euc_client::content_key!();` where it makes
+its `ClientDesc`. `euc-package package` and `xtask web --key` then build it to load only content
+signed with their key; a shipping desktop pack that holds a content package is refused without
+the line. A run from cargo has no key and loads its content folder as before.
+
 ## Toolchain
 
 Copy the engine's `engine/rust-toolchain.toml` into the game's repository root, so both build with
