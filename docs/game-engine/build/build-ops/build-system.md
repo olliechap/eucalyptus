@@ -2405,7 +2405,7 @@ determinism double run passing across a v1 and a v3 build, and `cargo run -p xta
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | — | todo |
+| P5 | M | — | review |
 
 **Goal.** Filed by `reviews/build13-ruling.md` §2, split from BUILD-13. cargo-vet was never set
 up: there is no `supply-chain/`, no vet step, and only `euc_build`'s `tool_missing` and
