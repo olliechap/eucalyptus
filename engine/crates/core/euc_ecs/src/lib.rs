@@ -954,6 +954,8 @@ pub struct World {
     deferred: Vec<WorldOp>,
     events: EventQueues,
     codecs: Vec<Codec>,
+    /// One per relation kind in the hook table, in `NAME` order (ECS-43).
+    relation_codecs: Vec<Codec>,
     reflected: Vec<ReflectReg>,
     reflected_resources: Vec<ResourceReg>,
     /// Advances once per `Tick` schedule run and once per query iteration. Atomic so a
@@ -1035,6 +1037,7 @@ impl World {
             deferred: Vec::new(),
             events: EventQueues::default(),
             codecs: Vec::new(),
+            relation_codecs: Vec::new(),
             reflected: Vec::new(),
             reflected_resources: Vec::new(),
             change_tick: AtomicU64::new(1),
@@ -1973,6 +1976,7 @@ impl World {
             debug_assert!(false, "the component name `{name}` is reserved");
             return;
         }
+        self.assert_not_a_relation_kind(name);
         let name = (self.interners.name)(name);
         self.register_component::<T>(name, self.is_sparse::<T>());
         if self.codecs.iter().any(|codec| codec.name == name) {
@@ -2011,6 +2015,7 @@ impl World {
             debug_assert!(false, "the component name `ChildOf` is reserved");
             return;
         }
+        self.assert_not_a_relation_kind(name);
         self.register_component::<T>(name, self.is_sparse::<T>());
         if self.reflected.iter().any(|reg| reg.name == name) {
             return;
@@ -2038,6 +2043,15 @@ impl World {
             decode: Box::new(decode_rows_reflect::<T>),
             cosmetic: false,
         });
+    }
+
+    /// A relation kind's name is its snapshot column's (ECS-43), so no component's column may
+    /// have it, whichever is registered first ([`Self::register_relation`] checks the other way).
+    fn assert_not_a_relation_kind(&self, name: &str) {
+        assert!(
+            self.relation_part(name).is_none(),
+            "component name `{name}` is taken by a relation kind in this world"
+        );
     }
 
     /// [`Self::register_reflected`] for a component that is presentation state (ECS-24), such
@@ -2279,11 +2293,13 @@ impl World {
     fn snapshot_ron_of(&self, cosmetic: bool) -> Result<String, EcsError> {
         // The built-in guid column comes first, and only while a live entity holds a guid, so
         // the bytes depend on the world's state and not on when its first guid arrived. The
-        // `ChildOf` column follows by the same rule (ECS-16).
+        // `ChildOf` column follows by the same rule (ECS-16), then one per relation kind in
+        // `NAME` order (ECS-43).
         let columns = self
             .guid_column()
             .into_iter()
             .chain(self.child_of_column())
+            .chain(self.relation_columns())
             .chain(
                 self.codecs
                     .iter()
@@ -2310,13 +2326,13 @@ impl World {
         // it was.
         let guids = self.check_guid_column(&snap)?;
         let links = Self::check_child_of_column(&snap)?;
+        let mut staged = self.stage_relations(&snap)?;
         // Every column has a codec, checked before anything changes too (ECS-22), and every
         // row decodes before anything changes (ECS-31).
         for column in &snap.columns {
             self.check_column_known(&column.type_name)?;
         }
         let entities = snap.generations.len();
-        let mut staged = Vec::new();
         for column in &snap.columns {
             if let Some(index) = self.codec_index(&column.type_name) {
                 staged.push((self.codecs[index].decode)(&column.rows, entities)?);
@@ -2329,8 +2345,8 @@ impl World {
         self.with_hooks_muted(|world| staged.into_iter().try_for_each(|apply| apply(world)))
     }
 
-    /// Like [`Self::restore_ron`], but a column whose name no registered component has is
-    /// skipped and named in the result rather than failing the restore. Returns how many
+    /// Like [`Self::restore_ron`], but a column whose name no registered component or relation
+    /// kind has is skipped and named in the result rather than failing the restore. Returns how many
     /// columns were restored and the names skipped. A hot reload restores this way after a
     /// game drops a component type.
     pub fn restore_ron_known(&mut self, text: &str) -> Result<(usize, Vec<String>), EcsError> {
@@ -2338,16 +2354,17 @@ impl World {
             ron::from_str(text).map_err(|err| EcsError::Snapshot(err.to_string()))?;
         let guids = self.check_guid_column(&snap)?;
         let links = Self::check_child_of_column(&snap)?;
+        let mut staged = self.stage_relations(&snap)?;
         let has_links = snap
             .columns
             .iter()
             .any(|column| column.type_name == hierarchy::CHILD_OF_COLUMN);
         let entities = snap.generations.len();
-        let mut staged = Vec::new();
         let mut skipped = Vec::new();
         for column in snap.columns {
             if column.type_name == guid::GUID_COLUMN
                 || column.type_name == hierarchy::CHILD_OF_COLUMN
+                || self.relation_part(&column.type_name).is_some()
             {
                 continue;
             }
@@ -3522,6 +3539,7 @@ impl World {
     fn check_column_known(&self, name: &str) -> Result<(), EcsError> {
         if name == guid::GUID_COLUMN
             || name == hierarchy::CHILD_OF_COLUMN
+            || self.relation_part(name).is_some()
             || self.codecs.iter().any(|codec| codec.name == name)
         {
             return Ok(());
@@ -3552,6 +3570,7 @@ impl World {
         for name in guid_column
             .into_iter()
             .chain(child_of_column)
+            .chain(self.relation_column_names())
             .chain(self.codecs.iter().map(|codec| codec.name))
         {
             for byte in name.as_bytes() {

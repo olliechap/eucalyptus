@@ -1512,9 +1512,9 @@ Unchanged and passing: `child_despawn_cascades`, `world_without_hierarchy_snapsh
 for `euc_script`, `euc_vfx` (with `tests/attach.rs`), `euc_netcode`, `euc_animation`,
 `euc_physics` and `euc_anticheat`.
 
-**Still open.** Relations in world snapshots (ECS-43) and several targets per kind (ECS-44). The
+**Still open.** Several targets per kind (ECS-44); world snapshots carry relations since ECS-43. The
 benches have not run on the console-baseline machine. The full `cargo run -p xtask -- ci` is for
-review. No crate uses relations yet; none may before ECS-43.
+review. No crate uses relations yet.
 
 **Settings.** None.
 
@@ -3005,7 +3005,10 @@ within 1.5 times a plain loop on the same runner.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | ECS-13 | todo |
+| P5 | M | ECS-13 | review |
+
+**Goal.** A world's relations survive every world snapshot: RON, `MSNP`, an agent session's restore
+and a plugin swap, and two worlds that differ only in a relation do not hash the same.
 
 **Scope.** Filed by `reviews/ecs13-ruling.md` section 7. A built-in column per hooked relation
 kind, named `R::NAME`, written only while a live entity holds it; rows are the target's
@@ -3016,6 +3019,62 @@ check each column first (target alive in the header, not the entity itself; else
 swap keeps relations; a kind's `NAME` may not equal a reflected name. A world with no relation
 snapshots byte for byte as before (pinned); the MSNP version is unchanged by it (ECS-40 owns the binary format); the state view and the hash see
 relations. ECS-14 checks, when it is expanded, whether shard handoff needs this.
+
+**Read first.** `reviews/ecs13-ruling.md` sections 3 and 7; `src/hierarchy.rs` (the `ChildOf`
+column), `src/relation.rs`, `World::snapshot_ron_of`, `restore_ron` and `restore_ron_known` in
+`src/lib.rs`; `reviews/p5/game16-ruling.md` (saves hold no world snapshot, so their format is not
+touched).
+
+**Change.**
+- `src/hierarchy.rs`: the `ChildOf` column's writer and row checks become shared functions for any
+  column of links; `ChildOf` adds its cycle check on top. Its bytes do not change.
+- `src/relation.rs`: a kind that joins the hook table also adds a `Codec`, as a registered component
+  does, to a list of the world's in `NAME` order. Its rows are written only while a live entity
+  relates through it; a restore checks them against the header, decodes them and stores them
+  through the hooks. No new kind of holder, so the code pin check's list does not change.
+- `src/lib.rs`: columns are `EntityGuid`, `ChildOf`, the kinds in `NAME` byte order, then the
+  components in registration order. The schema hash reads the same names in the same order. Both
+  registrations of a component refuse a kind's name, and a kind refuses a component column's.
+
+**Tests** (`tests/relations.rs`): `relations_survive_every_restore`,
+`relation_columns_are_in_name_order_before_components`, `world_without_relations_snapshots_as_before`
+(a hash taken before this WP), `state_hash_and_schema_hash_see_relations`,
+`restore_refuses_bad_relation_columns`, `an_unregistered_kind_is_refused_or_skipped_by_name`,
+`a_kind_cannot_share_a_components_column`. They replace `snapshot_restore_leaves_no_relations`, which
+pinned the gap this WP closes. In `euc_script`:
+`a_swap_keeps_relations_of_kinds_the_new_plugin_registers`.
+
+**Done when.**
+- `cargo test -p euc_ecs -p euc_script`.
+- The tests of the crates that write or read world snapshots, or saves: `euc_gameplay` (with
+  `--features world`), `euc_replication`, `euc_netcode`, `euc_verify`, `euc_verify_harness`,
+  `euc_engine_mcp`, `euc_physics`, `euc_voxel_net` and `euc_gameplay_net`.
+
+**Review.** No world without a relation changes a byte; a bad column leaves the world as it was; no
+snapshot shows the order a world met its kinds in.
+
+**Built (review).** As above.
+
+Provisional on: ECS-13 (`review`).
+
+Choices made here, and why:
+- **A name clash panics, both ways round**, in release builds too, as two kinds with one name do. A
+  silent return would leave a component out of every snapshot.
+- **The clash is on column names.** A reflected component's column is its type path, so a kind named
+  `Hit` and a component `game::Hit` can share a world.
+- **A kind must be known to the world a snapshot is restored into.** A kind first met when something
+  related through it is known only to that world. So a game or plugin calls
+  `World::register_relation` where it registers its components; a swap names a kind the new plugin
+  does not register among the types it dropped.
+- **An `MSNP` or RON snapshot from before this WP** still restores: it has no relation column, so
+  its world has no relations.
+
+Still open:
+- Renaming a kind drops the relations of older snapshots; there is no alias. Snapshots are not a
+  persistent format, so nothing kept on disk by the engine is affected.
+- `Relation<R>` is not reflected, so `ecs_get` and `ecs_set` do not read or write one by name.
+- A state hash walks the entities once per kind the world knows. No bench covers it, as no engine
+  crate uses a relation yet.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (Relations; Data formats); ECS-13, ECS-16.
 
