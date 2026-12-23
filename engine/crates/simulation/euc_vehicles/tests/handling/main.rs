@@ -50,8 +50,12 @@ fn report(out: &mut String, vehicle: &str, setup: &Setup, trace: &Trace) {
 
 /// Grip, speed and steady hands a little off: what each does to the measures. Those that should
 /// hardly move are compared with the drive as it is meant, in %; the rest must still hold, but for
-/// the design targets, which are for that drive.
-fn small_changes(vehicle: &Vehicle, tyres: TyreModelKind) -> Vec<(String, Measure)> {
+/// the design targets, which are for that drive. `show` is given every drive.
+fn small_changes(
+    vehicle: &Vehicle,
+    tyres: TyreModelKind,
+    show: &mut dyn FnMut(&str, &Trace),
+) -> Vec<(String, Measure)> {
     let meant = Setup::new(tyres, Ground::Slabs);
     let base = drives::all(vehicle, meant);
     let mut out = Vec::new();
@@ -81,6 +85,7 @@ fn small_changes(vehicle: &Vehicle, tyres: TyreModelKind) -> Vec<(String, Measur
         ),
     ] {
         for now in drives::all(vehicle, setup) {
+            show(name, &now);
             for now in now.measures {
                 let was = base
                     .iter()
@@ -107,9 +112,11 @@ fn small_changes(vehicle: &Vehicle, tyres: TyreModelKind) -> Vec<(String, Measur
 /// What the example vehicles miss, in the build spec's words: VEH-06, "Built". A drive that no
 /// longer misses is taken off here; one that starts to is a regression.
 fn missed(vehicle: &Vehicle, tyres: TyreModelKind) -> &'static [(&'static str, &'static str)] {
-    // The corrected checks of the review have not been run yet.
-    let _ = (vehicle, tyres);
-    &[]
+    match (vehicle.name, tyres) {
+        // On the road over hills: 94.8.
+        ("car", TyreModelKind::Brush) => &[("slalom", "lowest speed, % of asked")],
+        _ => &[],
+    }
 }
 
 fn handles(vehicle: &Vehicle, tyres: TyreModelKind) {
@@ -159,7 +166,8 @@ fn the_cart_handles_on_either_tyre() {
 fn record() {
     let folder = std::env::var("EUC_TRACES").expect("EUC_TRACES names a folder");
     let folder = std::path::Path::new(&folder);
-    std::fs::create_dir_all(folder).unwrap();
+    let changed = folder.join("small_changes");
+    std::fs::create_dir_all(&changed).unwrap();
     let mut summary =
         String::from("result,vehicle,tyre_model,ground,trace,measure,value,least,most\n");
     for vehicle in vehicles() {
@@ -194,7 +202,30 @@ fn record() {
         String::from("result,vehicle,tyre_model,change,trace,measure,value,least,most\n");
     for vehicle in vehicles() {
         for tyres in TyreModelKind::ALL {
-            for (change, m) in small_changes(&vehicle, tyres) {
+            let mut keep = |change: &str, trace: &Trace| {
+                // Those that take the most grip, or are held by hands that shake.
+                if ![
+                    "slalom",
+                    "slalom_unscaled",
+                    "stop",
+                    "power_slide",
+                    "straight",
+                ]
+                .contains(&trace.name)
+                {
+                    return;
+                }
+                let name = format!(
+                    "{}-{}-{}-{}.csv",
+                    vehicle.name,
+                    trace.name,
+                    tyres.key(),
+                    change.replace(' ', "_")
+                );
+                let every = if trace.rig.samples.len() > 2000 { 6 } else { 1 };
+                std::fs::write(changed.join(name), trace.rig.csv(every)).unwrap();
+            };
+            for (change, m) in small_changes(&vehicle, tyres, &mut keep) {
                 row(&mut changes, vehicle.name, tyres, &change, &m);
             }
         }
