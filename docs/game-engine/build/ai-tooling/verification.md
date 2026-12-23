@@ -47,7 +47,7 @@
 - VER-37 (done): `xtask mutants`, an in-repo `syn` mutator over the code a day's changes
   touched; `FindingKind::Test` and a task for a crate whose tests let more than 20% of mutants
   survive; the nightly `gate.mutation`.
-- VER-39 (review): `euc_verify_harness`'s tests kill every mutant over the whole crate but those
+- VER-39 (done): `euc_verify_harness`'s tests kill every mutant over the whole crate but those
   on lines marked equivalent; equivalent markers, `--file` and `--skip` in `xtask mutants`, and
   its timed-out suites killed whole.
 - **Missing:** the HUD in the bot observation, the net soak over real UDP (MCP-23), a signed hidden-variant policy and store (VER-38 built the mechanism),
@@ -1283,7 +1283,7 @@ hold the WP.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VER-37, VER-38 | review |
+| P4 | M | VER-37, VER-38 | done |
 
 **Goal.** `euc_verify_harness` holds the tools that check everyone else's code: the fuzzer, the
 bench guard, `scratch_dir`, `#[euc_test]`'s runner and the hidden-variant guard. VER-37's first
@@ -1448,12 +1448,16 @@ mutant silently (the run prints every skip).
 - **Still open:**
   - The golden digests in `fuzz::tests::the_mutator_is_pinned` make any change to the mutator a
     deliberate one: a change there changes every reproducer's input, and the test says so.
-  - Equivalent markers are trusted text; a reviewer reads each reason. Person check: the marker
-    as the allow-list mechanism, and the nine reasons above.
+  - Equivalent markers are trusted text; a reviewer reads each reason. Read (delegated,
+    `reviews/done-sweep/sweep11-ruling.md`): the mechanism and eight reasons approved. The
+    `hidden.add` reason was refused, since a target's name can hold a variant's bytes; that marker
+    is gone and a test kills the mutant.
   - The container restarted four times during the runs (resources were normal each time: a
     5-second memory, process and disk log showed nothing), so the runs were split with `--file`
     and `--skip`; the whole-crate figure is the sum of those pieces.
   - The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/done-sweep/sweep11-ruling.md`. The marker mechanism and eight of the nine reasons approved. The ninth, on the hidden run's guard feed, was refused: the marker is removed and `a_failure_that_spells_out_a_fetched_variant_is_withheld` kills that mutant. Base: main `b7a0eda19`, gated as `73a1cd775` (same tree, `7a5468ad`). Every dependency is `done`.
 
 ### VER-08 Visual classifier checks
 
@@ -2255,6 +2259,10 @@ Still open:
 - Person check: ECS-45: in the same run, record `bench_despawn_batch` (hard limit 4 ms; 3.7 to 4.0 ms on a 4-core container) and `bench_despawn_tracked` (4 ms; 5.0 to 5.4 ms there). If the tracked row misses 4 ms, file a batched-despawn WP. Carried by `reviews/p4-followups-ruling.md` point 1.
 - Person check: ECS-13: on the reference machine, run `cargo test --release -p euc_ecs --test bench -- --ignored --nocapture --test-threads=1 relation` and record `bench_relation_link` (150 ns target, 300 ns hard limit; 160 ns on a 4-core container) and `bench_relation_cascade_despawn` (3 ms target, 6 ms hard limit; 8.6 ms there, over the limit). If the cascade misses 6 ms, file a WP. Carried by `reviews/done-sweep/sweep10.md`.
 - Person check: WTHR-09: on the reference machine, run `cargo test --release -p euc_weather --test bench -- --ignored --nocapture --test-threads=1 bench_wetness` and record it against its row (0.15 ms target, 0.30 ms hard limit; 0.196 to 0.234 ms on a 4-core container). Over the target goes to a person; over the hard limit files a WP. Carried by `reviews/done-sweep/sweep10.md`.
+- Person check: ADB-07: record reference samples for `bench_cycles_edit_5m`, `bench_cycles_batch_1k_5m`, `bench_reverse_deps`, `bench_cell_closure`, `bench_mreg_resolve_5m` and `bench_mreg_open_5m`; then keep or restate the `bench_mreg_resolve_5m` row (100/300 ns), with ADB-14. Carried by `reviews/done-sweep/sweep11-ruling.md`.
+- Person check: MEM-07: run `bench_arena`: `bench_frame_alloc` against its 2 ns target and 4 ns hard limit, for `FrameArena` and the virtual `Arena` (3.77 and 4.19 ns on a shared container). Over 4 ns files a WP. Carried by `reviews/done-sweep/sweep11-ruling.md`.
+- Person check: WPART-16: the cook time of the proxy atlases (`reviews/wpart16-ruling.md` D7). Carried by `reviews/done-sweep/sweep11-ruling.md`.
+- Person check: TERR-10: time `foliage.interaction` with 64 stamps a frame, within the ground-cover budget, beside the TERR-09/TERR-19/TERR-22 line. Carried by `reviews/done-sweep/sweep11-ruling.md`.
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -2482,6 +2490,10 @@ Still open:
 - Person check: VER-49, GEOM-30: on a machine with a display and a real GPU, open the 3D web fixture's page (`cargo run -p xtask -- web --manifest-path engine/xtask/fixtures/web_3d/Cargo.toml --out target/web-3d --serve 8080`) in desktop Chrome: the sunlit surfaces and the shadows look right at the preset the page picks; record the adapter, the preset (the page's `euc: first frame quality` line) and the Chrome version. (`reviews/p4w-pr1062-review.md`, "Hardware and person checks") GEOM-30: the same page on the same GPU draws through the cull's per-view lists sized by draws, on WebGPU's path without indirect count (each bin's draws issued, the unused ones empty): no object is missing or doubled against the native frame, and the console shows no WebGPU validation error; one files a GEOM WP. (`reviews/p4w-pr1067-review.md`, "Person and hardware checks"; `reviews/done-sweep/sweep7-ruling.md` row 3)
 - Person check: PKG-32: on Windows, from `engine/`, run `cargo test -p euc_package --lib apply::` natively (the applicator's tests, `a_swap_whose_first_rename_failed_is_not_finished` among them); and once a launcher uses the applicator, apply an update while another process holds a file of the install open, so the first rename fails: the launcher must not report the update installed, the install must still run the old build, and after the file is closed the next apply must swap without downloading again. A failure files a PKG WP. (sweep8-ruling.md row 16)
 - Person check: POST-34: on a machine with a real GPU, run `EUC_REQUIRE_GPU=1 cargo test -p euc_post --test gpu -- taau_quality_at_33_percent upscalers_compared_on_the_quality_scenes --nocapture`; the adapter line must name the hardware GPU and both tests pass. Their bounds are lavapipe measurements plus about 30%; loosening one needs a person. Carried by `reviews/done-sweep/sweep10.md`.
+- Person check: MEM-07: `cargo test -p euc_memory` on Windows, for `MEM_DECOMMIT`; the same run as MEM-06's. Carried by `reviews/done-sweep/sweep11-ruling.md`.
+- Person check: WPART-16: resident bytes of the proxies and atlases in a real session (`reviews/wpart16-ruling.md` D7), with WPART-42. Carried by `reviews/done-sweep/sweep11-ruling.md`.
+- Person check: TERR-10: look at trails and flattened grass in a lit scene on real hardware: the 80 degree lay, and how mesh plants respond. Carried by `reviews/done-sweep/sweep11-ruling.md`.
+- Person check: INPUT-11: toggle and repeated presses on a pad and a keyboard (aim, sprint, a 1 s hold), and whether `off` and 0.5 s are the right defaults. Carried by `reviews/done-sweep/sweep11-ruling.md`.
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 

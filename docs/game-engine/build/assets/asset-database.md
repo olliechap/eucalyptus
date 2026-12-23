@@ -5,7 +5,7 @@
 | Module spec | [assets/asset-database.md](../../modules/assets/asset-database.md) |
 | Crates | `euc_asset_db` (L1); `euc_asset_db_index` is specified, not built |
 | Level now | v1 |
-| Next level | v2 at scale (P5): cycle upkeep and 5M graph and registry budgets (ADB-07, review); tokenizer, branch switch, whole-database budgets and registry lookup at 5M (ADB-11 to ADB-14) |
+| Next level | v2 at scale (P5): cycle upkeep and 5M graph and registry budgets (ADB-07, done); tokenizer, branch switch, whole-database budgets and registry lookup at 5M (ADB-11 to ADB-14) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -25,7 +25,7 @@
 - ADB-06 (review): cached source hashes (`refresh_source_hashes`), duplicate sources
   (`duplicates`, `content.duplicate`, `asset_duplicates`), engine prop and foliage budget
   classes, and a 5,000-source volume test.
-- ADB-07 (review): `graph.rs` keeps the cook cycles (Hard and Build) up to date as edges change,
+- ADB-07 (done): `graph.rs` keeps the cook cycles (Hard and Build) up to date as edges change,
   in batches for an open and a commit, so a save no longer makes a pass over the whole graph;
   `tests/support/corpus.rs` generates a seeded graph and `.mreg` of any size, and
   `tests/scale.rs` holds 50,000-asset correctness tests and six 5M-asset benches for `gate.perf`.
@@ -291,7 +291,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | ADB-06 | review |
+| P5 | L | ADB-06 | done |
 
 **Ruling.** `reviews/adb07-ruling.md` (Decision Maker, for the project owner and as qa-lead,
 2026-12-18): SPLIT. ADB-07 builds incremental cycle upkeep and the 5M graph and registry budgets.
@@ -423,6 +423,8 @@ Still open:
   (reviews/adb07-ruling.md, follow-up).
 
 **Spec.** [Evolution path](../../modules/assets/asset-database.md#evolution-path) v2.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/done-sweep/sweep11-ruling.md`. The six budget rows approved as provisional; `bench_mreg_resolve_5m` stays at 100/300 ns with its miss on record (ADB-14). Samples carried to VER-20. Base: main `b7a0eda19`, gated as `73a1cd775` (same tree, `7a5468ad`). Every dependency is `done`.
 
 ### ADB-08 v3 shared index and signed attestations
 

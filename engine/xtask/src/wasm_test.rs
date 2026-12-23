@@ -26,7 +26,7 @@ pub const CRATES: &[&str] = &[
 /// (KERN-19), and its browser connector is in `net` (KERN-45).
 pub const LEAN_CRATES: &[(&str, &str)] = &[("euc_client", "net")];
 
-/// Tests that must run and pass on wasm32: KERN-32's, MEM-18's, RHI-34's, AUD-20's (and
+/// Tests that must run and pass on wasm32: KERN-32's, MEM-18's, MEM-07's, RHI-34's, AUD-20's (and
 /// AUD-22's), TRAN-34's, ONLN-26's, KERN-45's, PLAT-36's, PLAT-38's and PLAT-39's. Others may
 /// run beside them. Node has no WebCodecs, so AUD-20's checks the refusal there; its decode test
 /// runs here too and checks the decode only in a browser that has WebCodecs.
@@ -38,6 +38,7 @@ pub const REQUIRED: &[&str] = &[
     "r#virtual::tests::whole_block_first_allocations_past_a_page_are_aligned",
     "r#virtual::tests::whole_block_a_refused_block_is_refunded_and_retried",
     "r#virtual::tests::whole_block_a_range_never_committed_frees_nothing",
+    "r#virtual::tests::a_whole_block_range_decommits_nothing",
     "profile::tests::auto_picks_web_in_a_browser",
     "profile::tests::builtin_hard_budgets_fit_the_limit_less_headroom",
     "profile::tests::every_builtin_profile_validates",

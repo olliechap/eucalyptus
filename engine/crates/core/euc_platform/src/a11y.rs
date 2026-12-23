@@ -207,7 +207,10 @@ mod accesskit_glue {
 
     fn node(n: &AccessibilityNode, update: &A11yUpdate, title: &str) -> Node {
         let mut out = Node::new(role(n));
-        if !n.label.is_empty() {
+        if n.role == A11yRole::Text {
+            // AccessKit names a `Role::Label` node from its value and ignores its label.
+            out.set_value(n.label.as_str());
+        } else if !n.label.is_empty() {
             out.set_label(n.label.as_str());
         } else if n.id == update.root && !title.is_empty() {
             out.set_label(title);

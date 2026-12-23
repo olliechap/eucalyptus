@@ -31,7 +31,7 @@ with an impostor asset is placed in the descriptor, not merged (WPART-20, done);
 baker (GEOM-05, done) makes that asset, and nothing in this cook calls it yet. With
 `world.hlod_atlas_px` above 0 (it ships 0) the cook merges a proxy's materials before
 simplifying and bakes it a CPU material atlas (albedo, normal, orm, emissive; `MHLD` v3, the
-`hlod_atlas` payload in `MHAT`), which the runtime reads with the proxy (WPART-16, review);
+`hlod_atlas` payload in `MHAT`), which the runtime reads with the proxy (WPART-16, done);
 nothing draws it yet (WPART-42). The HLOD runtime (WPART-09, done) keeps the proxies near the
 sources resident, shows one for each region whose content is not live, and holds a released cell
 until its proxy is on screen; a render feature to draw them is not built. `WorldPartition` reads
@@ -3251,8 +3251,9 @@ bytes.
 
 Still open:
 - WPART-39: the generated city with at least 50 doors and the `interior_hop` gate.
-- Person check: the MWMF v2 interior and portal tables (module "Human review required";
-  delegated to review by the ruling).
+- Person check, met (delegated, `reviews/done-sweep/sweep11-ruling.md`): the MWMF v2 interior and
+  portal tables (module "Human review required"). WPART-15 is marked once WPART-39 is at review or
+  done (D9); the format needs no second read unless its bytes change.
 - Carried to VER-20: the `euc.world.activate` span through the full `interior_hop` on the
   reference machine (WPART-39).
 - Not built here, filed: portal frusta and HLOD inside (WPART-40); interiors from the world file,
@@ -3273,7 +3274,7 @@ review): the MWMF v2 interior and portal tables.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | WPART-09, WPART-20, WPART-28, LGT-20, GEOM-05 | review |
+| P5 | L | WPART-09, WPART-20, WPART-28, LGT-20, GEOM-05 | done |
 
 **Ruling.** Expanded from the outline "In-house spatial index and scene-aware HLOD" by
 `reviews/wpart16-ruling.md` (Decision Maker, delegated, 2026-12-18). D1 splits it: this WP is
@@ -3433,6 +3434,8 @@ Still open:
   WPART-43.
 - Cook time on the reference machine and resident bytes on real content: VER-20 and VER-23
   (D7).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/done-sweep/sweep11-ruling.md`. MHLD v3 and MHAT v1 approved. Cook time carried to VER-20, resident bytes to VER-23. Base: main `b7a0eda19`, gated as `73a1cd775` (same tree, `7a5468ad`). Every dependency is `done`.
 
 ### WPART-17 Batched server cell membership
 
@@ -4446,6 +4449,9 @@ gains `interior_radii_m: Option<(f32, f32)>`. `StreamReport` gains `doors_passed
 `StreamLimits` gains `max_interior_pop_ins_per_10_min`, `max_interior_hole_ticks` (D6 values).
 `pub fn interior_hop() -> StreamCase` (64 doors at 5 m/s), added to `cases()`.
 
+Also, if `manifest.rs` is touched: the MWMF v2 reader accepts -0.0, where the format promises one
+encoding; refuse it (`reviews/done-sweep/sweep11-ruling.md`, WPART-15).
+
 **Tests.** `interior_hop_meets_the_target` (16 doors, debug); the ignored
 `the_full_length_cases_meet_the_target` adds `interior_hop()` and asserts `doors_passed >= 50`, so
 `gate.streaming_full` runs it nightly with no protected file changed;
@@ -4499,6 +4505,10 @@ and drawn untextured. `feature.rs`: `upload_cooked_texture`, a bind group a prox
 clamp; WGSL multiplies the record's constants by the samples, normal from the atlas; a proxy
 without one binds 1×1 white; shadows unchanged. `HlodDrawCounters::{atlases, atlas_failures}`,
 `HlodFeatureCounters::atlas_bytes`; `world.hlod_atlas_px` default 512.
+
+From WPART-16's done ruling (`reviews/done-sweep/sweep11-ruling.md`): a v2 descriptor under 96 bytes
+is refused as shorter than its header, not as another version, and nothing at runtime checks that a
+non-zero emissive scale has an emissive texture. Take both in here.
 
 **Tests.** CPU decode and counters; lavapipe `a_textured_proxy_writes_its_atlas_into_the_gbuffer`
 (FLIP mean ≤ 0.01 against the atlas sampled on the CPU), WPART-27's IoU test with atlases (1.000,

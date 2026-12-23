@@ -147,6 +147,33 @@ fn updates_build_a_valid_accesskit_tree() {
     );
 }
 
+/// What the platform adapters read and announce for a text node is its value: AccessKit's
+/// `Role::Label` takes its name from there, not from its label.
+#[test]
+fn text_has_a_name_an_adapter_reads() {
+    let full = menu();
+    let mut tree = Tree::new(to_accesskit(&full, "Sample game"), true);
+    let toast = find(&tree, 7).unwrap();
+    assert_eq!(toast.role(), Role::Label);
+    assert!(toast.label_comes_from_value());
+    assert_eq!(toast.value().as_deref(), Some("Saved"));
+
+    // A live text that changes carries its new words.
+    let mut changed = full.node(A11yNodeId(7)).unwrap().clone();
+    changed.label = "Checkpoint reached".into();
+    let partial = A11yUpdate {
+        nodes: vec![changed],
+        full: false,
+        ..full.clone()
+    };
+    tree.update_and_process_changes(
+        to_accesskit(&partial, "Sample game"),
+        &mut Changes(Vec::new()),
+    );
+    let toast = find(&tree, 7).unwrap();
+    assert_eq!(toast.value().as_deref(), Some("Checkpoint reached"));
+}
+
 #[test]
 fn partial_updates_apply() {
     let full = menu();
