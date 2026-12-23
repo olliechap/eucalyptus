@@ -77,6 +77,7 @@ pub mod scenario;
 pub mod script_api;
 mod shake;
 mod sight;
+mod surroundings;
 mod tags;
 mod warped;
 
@@ -183,6 +184,9 @@ pub use sight::{
     follow_sight_blocker, live_sight_blockers, sight_blocked, sight_blockers_at, sight_tick,
     smoke_volume, smoke_volumes_at, spawn_sight_blocker, SightBlocker, SightBlockerStats,
     SightBlocking, SmokeShape, SmokeSpawn, SIGHT_BLOCKERS,
+};
+pub use surroundings::{
+    MoveEnvironment, MovementPush, MovementVolume, SurfaceMovement, SurfaceResponse,
 };
 pub use tags::{TagBits, TagId, TagRegistry, TagSet, TagTable, INLINE_TAGS, MAX_TAGS};
 pub use warped::{
