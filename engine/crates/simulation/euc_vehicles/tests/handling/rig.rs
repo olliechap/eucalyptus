@@ -11,7 +11,7 @@ use euc_physics::{
 };
 use euc_vehicles::{
     spawn_vehicle, SurfaceGripTable, TyreModelKind, VehicleDesc, VehicleInput, VehicleModel,
-    VehicleModels, VehicleSettings, VehicleSpawn, VehiclesPlugin, Wheels,
+    VehicleModels, VehicleSettings, VehicleSpawn, VehiclesPlugin, WheelState, Wheels,
 };
 
 pub const DT: f32 = 1.0 / 60.0;
@@ -24,7 +24,21 @@ pub enum Ground {
     Slabs,
     /// Level height fields of 100 m, in cells of 1 m.
     Terrain,
+    /// The same height fields with waves 0.2 m high, 50 m long along the way and 33 m across it.
+    Rolling,
+    /// A road over hills of 6 m, of slabs of 10 m laid end to end: every seam between two of the
+    /// same slope is a tilted one, and at the others the slope changes by 2 degrees.
+    Seams,
 }
+
+/// The slopes of the slabs of one hill, in degrees.
+pub const HILL: [f32; 18] = [
+    2.0, 4.0, 6.0, 6.0, 6.0, 6.0, 4.0, 2.0, 0.0, -2.0, -4.0, -6.0, -6.0, -6.0, -6.0, -4.0, -2.0,
+    0.0,
+];
+/// Where the first hill starts.
+pub const HILLS_FROM_M: f32 = 20.0;
+pub const SEAM_M: f32 = 10.0;
 
 /// What a trace is run on and with.
 #[derive(Clone, Copy, Debug)]
@@ -36,6 +50,8 @@ pub struct Setup {
     pub pace: f32,
     /// The most the steering is off at any tick, as a share of full lock.
     pub noise: f32,
+    /// Which noise.
+    pub seed: u64,
 }
 
 impl Setup {
@@ -46,6 +62,7 @@ impl Setup {
             grip: 1.0,
             pace: 1.0,
             noise: 0.0,
+            seed: 1,
         }
     }
 }
@@ -73,6 +90,33 @@ pub struct Sample {
     pub rpm: f32,
     pub grounded: usize,
     pub slip: [f32; 4],
+    /// Where the vehicle points, to the right of −Z.
+    pub heading: f32,
+    /// Of each wheel: how far its suspension is compressed, what it carries and what its tyre
+    /// pushes the vehicle to the right with.
+    pub travel_m: [f32; 4],
+    pub load_n: [f32; 4],
+    pub side_n: [f32; 4],
+}
+
+/// The mean of several drives, tick by tick, of what the vehicle's body does.
+pub fn mean_drive(drives: &[Vec<Sample>]) -> Vec<Sample> {
+    let share = 1.0 / drives.len() as f32;
+    let mut out = drives[0].clone();
+    for (tick, out) in out.iter_mut().enumerate() {
+        let of = |f: fn(&Sample) -> f32| drives.iter().map(|d| f(&d[tick])).sum::<f32>() * share;
+        out.right_m = of(|s| s.right_m);
+        out.ahead_m = of(|s| s.ahead_m);
+        out.height_m = of(|s| s.height_m);
+        out.speed = of(|s| s.speed);
+        out.along = of(|s| s.along);
+        out.across = of(|s| s.across);
+        out.yaw_rate = of(|s| s.yaw_rate);
+        out.sideslip = of(|s| s.sideslip);
+        out.roll = of(|s| s.roll);
+        out.pitch = of(|s| s.pitch);
+    }
+    out
 }
 
 /// The line the bot follows, from the origin along −Z.
@@ -164,6 +208,12 @@ pub fn ride_height(desc: &VehicleDesc) -> f32 {
         - load / suspension.spring_n_per_m
 }
 
+/// The height of rolling ground; level where the vehicle starts.
+pub fn rolling(x: f32, z: f32) -> f32 {
+    let wave = |at: f32, long: f32| 1.0 - (std::f32::consts::TAU * at / long).cos();
+    0.05 * (wave(z, 50.0) + wave(x, 100.0 / 3.0))
+}
+
 impl Rig {
     /// The vehicle rolling ahead from the origin at `speed`, with `length` metres before it, on
     /// ground that falls by `slope` radians.
@@ -194,9 +244,11 @@ impl Rig {
             samples: Vec::new(),
             setup,
             bot: Bot::default(),
-            rng: Rng::stream(0x7665_6836, StreamId(1)),
+            rng: Rng::stream(0x7665_6836, StreamId(setup.seed)),
         };
-        if slope == 0.0 {
+        if setup.ground == Ground::Seams && slope == 0.0 {
+            rig.hills(length);
+        } else if slope == 0.0 {
             for z in -(length / 100.0).ceil() as i32 - 1..=1 {
                 for x in -1..=2 {
                     rig.ground(100.0 * x as f32, 100.0 * z as f32, [100.0, 100.0], tilt);
@@ -224,19 +276,29 @@ impl Rig {
 
     fn ground(&mut self, x: f32, z: f32, size: [f32; 2], rotation: Quat) {
         let (shape, down) = match self.setup.ground {
-            Ground::Slabs => (
+            Ground::Slabs | Ground::Seams => (
                 ShapeRef::Box {
                     half_extents: Vec3::new(0.5 * size[0], 1.0, 0.5 * size[1]),
                 },
                 1.0,
             ),
-            Ground::Terrain => {
+            Ground::Terrain | Ground::Rolling => {
                 let [cols, rows] = size.map(|s| s as u32 + 1);
+                let mut heights = vec![0.0; (rows * cols) as usize];
+                if self.setup.ground == Ground::Rolling && rotation == Quat::IDENTITY {
+                    for (i, height) in heights.iter_mut().enumerate() {
+                        let (col, row) = (i as u32 % cols, i as u32 / cols);
+                        *height = rolling(
+                            x + col as f32 - 0.5 * size[0],
+                            z + row as f32 - 0.5 * size[1],
+                        );
+                    }
+                }
                 (
                     ShapeRef::HeightField {
                         rows,
                         cols,
-                        heights: vec![0.0; (rows * cols) as usize],
+                        heights,
                         scale: Vec3::new(size[0], 1.0, size[1]),
                     },
                     0.0,
@@ -249,6 +311,40 @@ impl Rig {
             .insert(entity, WorldTransform { position, rotation })
             .unwrap();
         self.world.insert(entity, Collider::new(shape)).unwrap();
+    }
+
+    /// The road of [`Ground::Seams`], level behind and up to where the hills start.
+    fn hills(&mut self, length: f32) {
+        let half = |along: f32| Vec3::new(200.0, 1.0, 0.5 * along);
+        let mut slab = |ahead: f32, height: f32, along: f32, degrees: f32| {
+            let rotation = Quat::from_axis_angle(Vec3::X, degrees.to_radians());
+            let entity = self.world.spawn();
+            let middle = world_pos(50.0, height, -ahead);
+            let position = middle.offset(rotation.rotate(-Vec3::Y));
+            self.world
+                .insert(entity, WorldTransform { position, rotation })
+                .unwrap();
+            let half_extents = half(along);
+            self.world
+                .insert(entity, Collider::new(ShapeRef::Box { half_extents }))
+                .unwrap();
+        };
+        slab(HILLS_FROM_M - 100.0, 0.0, 200.0, 0.0);
+        let (mut ahead, mut height) = (HILLS_FROM_M, 0.0);
+        for degrees in HILL.iter().cycle() {
+            if ahead > length + 100.0 {
+                break;
+            }
+            let (rise, run) = degrees.to_radians().sin_cos();
+            let to = (ahead + SEAM_M * run, height + SEAM_M * rise);
+            slab(
+                0.5 * (ahead + to.0),
+                0.5 * (height + to.1),
+                SEAM_M,
+                *degrees,
+            );
+            (ahead, height) = to;
+        }
     }
 
     /// A box on the ground across the way, `ahead` of the origin.
@@ -304,10 +400,13 @@ impl Rig {
         let wheels = self.world.get::<Wheels>(self.vehicle).unwrap();
         let train = wheels.drivetrain();
         let states = wheels.states();
-        let mut slip = [0.0; 4];
-        for (slip, wheel) in slip.iter_mut().zip(states) {
-            *slip = wheel.slip[0];
-        }
+        let of = |f: fn(&WheelState) -> f32| {
+            let mut out = [0.0; 4];
+            for (out, wheel) in out.iter_mut().zip(states) {
+                *out = f(wheel);
+            }
+            out
+        };
         Sample {
             t: (self.samples.len() + 1) as f32 * DT,
             right_m: at.position.0.x as f32,
@@ -329,7 +428,11 @@ impl Rig {
             shifting: train.shift_left_s > 0.0,
             rpm: train.engine_rpm(),
             grounded: if up.y > 0.0 { wheels.grounded() } else { 0 },
-            slip,
+            slip: of(|w| w.slip[0]),
+            heading: ahead.x.atan2(-ahead.z),
+            travel_m: of(|w| w.compression_m),
+            load_n: of(|w| w.load_n),
+            side_n: of(|w| w.force_n[1]),
         }
     }
 
@@ -394,7 +497,9 @@ impl Rig {
         let mut out = String::from(
             "t_s,right_m,ahead_m,height_m,speed_kmh,along_g,across_g,yaw_deg_s,sideslip_deg,\
              roll_deg,pitch_deg,steer,road_deg,throttle,brake,gear,shifting,rpm,wheels_down,\
-             slip_fl,slip_fr,slip_rl,slip_rr\n",
+             slip_fl,slip_fr,slip_rl,slip_rr,heading_deg,\
+             travel_mm_fl,travel_mm_fr,travel_mm_rl,travel_mm_rr,\
+             load_n_fl,load_n_fr,load_n_rl,load_n_rr,side_n_fl,side_n_fr,side_n_rl,side_n_rr\n",
         );
         for s in self.samples.iter().step_by(every) {
             let _ = write!(
@@ -422,6 +527,13 @@ impl Rig {
             );
             for slip in s.slip {
                 let _ = write!(out, ",{slip:.3}");
+            }
+            let _ = write!(out, ",{:.2}", s.heading.to_degrees());
+            for travel in s.travel_m {
+                let _ = write!(out, ",{:.1}", travel * 1000.0);
+            }
+            for force in s.load_n.iter().chain(&s.side_n) {
+                let _ = write!(out, ",{force:.0}");
             }
             out.push('\n');
         }

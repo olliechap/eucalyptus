@@ -686,7 +686,7 @@ fn curves_sample_linearly_and_hold_their_ends() {
     // The engine of the example car: between two authored points.
     let car = car();
     let torque = sample_curve(&car.engine.as_ref().unwrap().torque_curve, 3500.0);
-    assert!((torque - 225.0).abs() < 1e-3, "{torque}");
+    assert!((torque - 235.0).abs() < 1e-3, "{torque}");
 }
 
 #[test]

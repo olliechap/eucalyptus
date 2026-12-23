@@ -134,7 +134,11 @@ fn by_hand(
 #[test]
 fn a_rolling_wheel_corners_as_its_tyre_says() {
     let world = ground();
-    let model = VehicleModel::new(examples::car().unwrap()).unwrap();
+    let mut desc = examples::car().unwrap();
+    // Whatever the example is tuned to: with these no share in `BRAKES` holds a wheel close to
+    // where it locks.
+    (desc.axles[0].brake_torque_nm, desc.axles[1].brake_torque_nm) = (1900.0, 1000.0);
+    let model = VehicleModel::new(desc).unwrap();
     let mut failed = Vec::new();
     for tyres in TyreModelKind::ALL {
         for fidelity in [Fidelity::Full, Fidelity::Reduced] {

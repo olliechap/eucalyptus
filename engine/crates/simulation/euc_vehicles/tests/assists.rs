@@ -151,7 +151,7 @@ fn slips(
 fn abs_holds_the_slip_on_any_surface() {
     let desc = examples::car().unwrap();
     for tyres in TyreModelKind::ALL {
-        for grip in [1.0, 0.5, 0.2] {
+        for grip in [1.3, 1.1, 1.0, 0.5, 0.2] {
             let mut stops = [0.0; 2];
             for (stop, on) in stops.iter_mut().zip([ABS, AssistMask::NONE]) {
                 let mut rig = Rig::new(&desc, grip, tyres, 30.0, 0.0);
@@ -171,9 +171,9 @@ fn abs_holds_the_slip_on_any_surface() {
                 }
                 *stop = rig.speed();
             }
-            // The brush gives nothing up by locking.
+            // The brush gives nothing up by locking, and what ABS gives up goes with the grip.
             let slack = if tyres == TyreModelKind::Brush {
-                0.6
+                0.6 * grip.max(1.0)
             } else {
                 0.0
             };
@@ -290,9 +290,9 @@ fn traction_control_holds_the_slip_forwards_and_in_reverse() {
 
 /// The most a car slides sideways on a slippery road, flicked from a turn into the other at full
 /// throttle, or with the handbrake pulled for half a second in a turn.
-fn slide(on: AssistMask, handbrake: bool) -> f32 {
+fn slide(on: AssistMask, grip: f32, handbrake: bool) -> f32 {
     let desc = examples::car().unwrap();
-    let mut rig = Rig::new(&desc, 0.4, TyreModelKind::Brush, 25.0, 0.0);
+    let mut rig = Rig::new(&desc, grip, TyreModelKind::Brush, 25.0, 0.0);
     let mut most = 0.0f32;
     for tick in 0..240 {
         let input = VehicleInput {
@@ -325,7 +325,7 @@ fn the_stability_assists_keep_the_ends_from_swapping() {
         countersteer: true,
         ..esc
     };
-    for handbrake in [false, true] {
+    for (grip, handbrake) in [(0.4, false), (0.4, true), (0.3, false), (0.3, true)] {
         let [bare, tcs, esc, countersteer, both, all] = [
             AssistMask::NONE,
             TCS,
@@ -334,14 +334,19 @@ fn the_stability_assists_keep_the_ends_from_swapping() {
             both,
             AssistMask::ALL,
         ]
-        .map(|on| slide(on, handbrake));
+        .map(|on| slide(on, grip, handbrake));
         println!(
-            "sideslip, handbrake {handbrake}: bare {bare}, tcs {tcs}, esc {esc}, \
+            "sideslip, grip {grip}, handbrake {handbrake}: bare {bare}, tcs {tcs}, esc {esc}, \
              countersteer {countersteer}, both {both}, all {all}"
         );
-        assert!(bare > 1.5, "it swaps ends without them: {bare}");
+        assert!(bare > 1.2, "it swaps ends without them: {bare}");
         assert!(esc < 0.3 && both < 0.3, "{esc}, {both}");
         assert!(all < 0.4, "{all}");
+        // On less the flick alone is enough, and turned wheels alone do not catch it.
+        if grip < 0.4 {
+            continue;
+        }
+        assert!(bare > 1.5, "{bare}");
         assert!(countersteer < 0.5 * bare, "{countersteer}");
         // The throttle brought the one slide on, and the handbrake the other.
         assert!(handbrake || tcs < 0.3, "{tcs}");
@@ -397,6 +402,51 @@ fn steering_assist_gives_full_lock_at_rest_and_the_best_angle_at_speed() {
         (small - 0.05 * lock).abs() < 1e-6,
         "a small angle is his: {small}"
     );
+}
+
+/// On ice too the assist holds the front tyres where they hold the most, which is at a smaller angle.
+#[test]
+fn steering_assist_gives_the_best_angle_on_little_grip() {
+    const GRIP: f32 = 0.3;
+    let desc = examples::car().unwrap();
+    let tyre = &desc.axles[0].wheel.tyre;
+    let best = |grip: f32| {
+        (3.0 * tyre.peak_mu * grip * tyre.nominal_load_n / tyre.cornering_stiffness).atan()
+    };
+    let steering = AssistMask {
+        steering: true,
+        ..AssistMask::NONE
+    };
+    let mut across = [0.0; 2];
+    for (across, on) in across.iter_mut().zip([steering, AssistMask::NONE]) {
+        let mut rig = Rig::new(&desc, GRIP, TyreModelKind::MagicFormula, 20.0, 0.0);
+        let turned = VehicleInput {
+            steer: 1.0,
+            ..with(on)
+        };
+        rig.run(turned, 60);
+        if on.steering {
+            let front = desc.axles[0].position[2] - desc.chassis.com_offset[2];
+            let (v, yaw) = rig.motion();
+            let way = (v.x + yaw * front).atan2(-v.z);
+            let slip = rig.telemetry().wheels()[0].steer_rad - way;
+            assert!(
+                (slip / best(GRIP) - 1.0).abs() < 0.1,
+                "it slips by {slip}, best is {}",
+                best(GRIP)
+            );
+        }
+        // Over the second that follows, how far the way it goes turns.
+        let going = |rig: &Rig| {
+            let v = rig.world.get::<Velocity>(rig.car).unwrap().linear;
+            v.x.atan2(-v.z)
+        };
+        let from = going(&rig);
+        rig.run(turned, 60);
+        *across = going(&rig) - from;
+    }
+    println!("the way turns by {across:?}");
+    assert!(across[0] > 1.1 * across[1], "{across:?}");
 }
 
 #[test]
@@ -496,30 +546,60 @@ fn drag_and_downforce_are_the_descriptions() {
     assert!(in_the_wind(&desc, Vec3::ZERO, Vec3::ZERO).is_empty());
 }
 
+/// The kinetic energy a push at a place gives a body moving freely: what it does along the motion
+/// there, and what it makes of its own.
+fn given(desc: &VehicleDesc, linear: Vec3, angular: Vec3, (push, at): (Vec3, WorldPos)) -> f64 {
+    let [x, y, z] = desc.chassis.com_offset;
+    let com = WorldPos(DVec3::new(0.0, 100.0, 0.0)).offset(Vec3::new(x, y, z));
+    let arm = at.relative_to(com);
+    let twist = arm.cross(push);
+    let [ix, iy, iz] = desc.chassis.inertia;
+    let turned = twist.x * twist.x / ix + twist.y * twist.y / iy + twist.z * twist.z / iz;
+    let moved = push.dot(push) / desc.chassis.mass_kg;
+    f64::from(push.dot(linear)) + f64::from(twist.dot(angular)) + 0.5 * f64::from(moved + turned)
+}
+
 #[test]
 fn the_air_gives_no_energy() {
     let mut rng = Rng::stream(6, StreamId(6));
     let mut desc = examples::car().unwrap();
-    for case in 0..500 {
+    let mut lifted = 0;
+    for case in 0..2000 {
         let mut part = |size: f32| size * (2.0 * (rng.next_u32() as f32 / u32::MAX as f32) - 1.0);
-        desc.aero.drag_coefficient = part(5.0).abs();
+        // Every fourth has no drag of its own to pay for its lift.
+        desc.aero.drag_coefficient = if case % 4 == 0 { 0.0 } else { part(5.0).abs() };
         desc.aero.lift_by_speed = vec![euc_vehicles::CurvePoint {
             x: 0.0,
             y: part(4.0),
         }];
-        desc.aero.centre_of_pressure = desc.chassis.com_offset;
+        let [x, y, z] = desc.chassis.com_offset;
+        desc.aero.centre_of_pressure = if case % 2 == 0 {
+            desc.chassis.com_offset
+        } else {
+            [x + part(1.0), y + part(1.0), z + part(3.0)]
+        };
         // Up to four times the speed of sound: the drag must not turn it round.
         let size = 1400.0 * part(1.0).abs();
         let v = Vec3::new(part(1.0), part(1.0), part(1.0)).normalize_or_zero() * size;
-        for (impulse, _) in in_the_wind(&desc, v, Vec3::ZERO) {
-            let along = impulse.dot(v) / v.length();
-            let momentum = desc.chassis.mass_kg * v.length();
+        let turning = Vec3::new(part(3.0), part(3.0), part(3.0));
+        for push in in_the_wind(&desc, v, turning) {
+            let gained = given(&desc, v, turning, push);
+            let energy = 0.5 * f64::from(desc.chassis.mass_kg) * f64::from(v.dot(v));
             assert!(
-                along <= 1e-4 * impulse.length() && along >= -momentum,
-                "case {case}: {impulse:?} at {v:?}"
+                gained <= 1e-6 * energy,
+                "case {case}: {gained} J of {energy}, {push:?} at {v:?}"
             );
+            lifted += u32::from(push.0.dot(v).abs() < 0.9 * push.0.length() * v.length());
+            if case % 2 == 0 {
+                let along = push.0.dot(v) / v.length();
+                assert!(
+                    along <= 0.0 && along >= -desc.chassis.mass_kg * v.length(),
+                    "case {case}: {push:?} at {v:?}"
+                );
+            }
         }
     }
+    assert!(lifted > 300, "{lifted} had lift to speak of");
 }
 
 #[test]

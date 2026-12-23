@@ -13,7 +13,8 @@ use drives::{Measure, Trace, Vehicle};
 use euc_vehicles::TyreModelKind;
 use rig::{Ground, Setup};
 
-const GROUNDS: [Ground; 2] = [Ground::Slabs, Ground::Terrain];
+const LEVEL: [Ground; 2] = [Ground::Slabs, Ground::Terrain];
+const ROUGH: [Ground; 2] = [Ground::Rolling, Ground::Seams];
 
 fn vehicles() -> [Vehicle; 2] {
     [drives::car(), drives::cart()]
@@ -49,8 +50,12 @@ fn report(out: &mut String, vehicle: &str, setup: &Setup, trace: &Trace) {
 
 /// Grip, speed and steady hands a little off: what each does to the measures. Those that should
 /// hardly move are compared with the drive as it is meant, in %; the rest must still hold, but for
-/// the design targets, which are for that drive.
-fn small_changes(vehicle: &Vehicle, tyres: TyreModelKind) -> Vec<(String, Measure)> {
+/// the design targets, which are for that drive. `show` is given every drive.
+fn small_changes(
+    vehicle: &Vehicle,
+    tyres: TyreModelKind,
+    show: &mut dyn FnMut(&str, &Trace),
+) -> Vec<(String, Measure)> {
     let meant = Setup::new(tyres, Ground::Slabs);
     let base = drives::all(vehicle, meant);
     let mut out = Vec::new();
@@ -79,9 +84,14 @@ fn small_changes(vehicle: &Vehicle, tyres: TyreModelKind) -> Vec<(String, Measur
             },
         ),
     ] {
-        for (was, now) in base.iter().zip(drives::all(vehicle, setup)) {
-            for (was, now) in was.measures.iter().zip(now.measures) {
-                let measure = match (was.steady, now.steady) {
+        for now in drives::all(vehicle, setup) {
+            show(name, &now);
+            for now in now.measures {
+                let was = base
+                    .iter()
+                    .flat_map(|trace| &trace.measures)
+                    .find(|was| (was.trace, &was.what) == (now.trace, &now.what));
+                let measure = match (was.and_then(|was| was.steady), now.steady) {
                     (Some(was), Some(is)) => Measure {
                         what: format!("{}: moved by, %", now.what),
                         value: 100.0 * (is / was - 1.0),
@@ -102,12 +112,9 @@ fn small_changes(vehicle: &Vehicle, tyres: TyreModelKind) -> Vec<(String, Measur
 /// What the example vehicles miss, in the build spec's words: VEH-06, "Built". A drive that no
 /// longer misses is taken off here; one that starts to is a regression.
 fn missed(vehicle: &Vehicle, tyres: TyreModelKind) -> &'static [(&'static str, &'static str)] {
-    const LIFT: (&str, &str) = ("lift_in_turn", "yaw rate 1.5 s later, % of before");
     match (vehicle.name, tyres) {
-        ("car", TyreModelKind::Brush) => &[LIFT],
-        ("car", TyreModelKind::MagicFormula) => {
-            &[LIFT, ("circle", "understeer gradient on target")]
-        }
+        // On the road over hills: 94.8.
+        ("car", TyreModelKind::Brush) => &[("slalom", "lowest speed, % of asked")],
         _ => &[],
     }
 }
@@ -115,7 +122,13 @@ fn missed(vehicle: &Vehicle, tyres: TyreModelKind) -> &'static [(&'static str, &
 fn handles(vehicle: &Vehicle, tyres: TyreModelKind) {
     let known = missed(vehicle, tyres);
     let mut missed = Vec::new();
-    for trace in drives::all(vehicle, Setup::new(tyres, Ground::Slabs)) {
+    let level = Setup::new(tyres, Ground::Slabs);
+    let mut traces = drives::all(vehicle, level);
+    traces.extend(drives::once(vehicle, level));
+    for ground in ROUGH {
+        traces.extend(drives::rough(vehicle, Setup::new(tyres, ground)));
+    }
+    for trace in traces {
         for m in trace.measures {
             if !m.holds() {
                 missed.push((m.trace, m.what, m.value));
@@ -153,14 +166,22 @@ fn the_cart_handles_on_either_tyre() {
 fn record() {
     let folder = std::env::var("EUC_TRACES").expect("EUC_TRACES names a folder");
     let folder = std::path::Path::new(&folder);
-    std::fs::create_dir_all(folder).unwrap();
+    let changed = folder.join("small_changes");
+    std::fs::create_dir_all(&changed).unwrap();
     let mut summary =
         String::from("result,vehicle,tyre_model,ground,trace,measure,value,least,most\n");
     for vehicle in vehicles() {
         for tyres in TyreModelKind::ALL {
-            for ground in GROUNDS {
+            for ground in LEVEL.into_iter().chain(ROUGH) {
                 let setup = Setup::new(tyres, ground);
-                for trace in drives::all(&vehicle, setup) {
+                let traces = if ROUGH.contains(&ground) {
+                    drives::rough(&vehicle, setup)
+                } else {
+                    let mut traces = drives::all(&vehicle, setup);
+                    traces.extend(drives::once(&vehicle, setup));
+                    traces
+                };
+                for trace in traces {
                     report(&mut summary, vehicle.name, &setup, &trace);
                     let name = format!(
                         "{}-{}-{}-{}.csv",
@@ -181,7 +202,30 @@ fn record() {
         String::from("result,vehicle,tyre_model,change,trace,measure,value,least,most\n");
     for vehicle in vehicles() {
         for tyres in TyreModelKind::ALL {
-            for (change, m) in small_changes(&vehicle, tyres) {
+            let mut keep = |change: &str, trace: &Trace| {
+                // Those that take the most grip, or are held by hands that shake.
+                if ![
+                    "slalom",
+                    "slalom_unscaled",
+                    "stop",
+                    "power_slide",
+                    "straight",
+                ]
+                .contains(&trace.name)
+                {
+                    return;
+                }
+                let name = format!(
+                    "{}-{}-{}-{}.csv",
+                    vehicle.name,
+                    trace.name,
+                    tyres.key(),
+                    change.replace(' ', "_")
+                );
+                let every = if trace.rig.samples.len() > 2000 { 6 } else { 1 };
+                std::fs::write(changed.join(name), trace.rig.csv(every)).unwrap();
+            };
+            for (change, m) in small_changes(&vehicle, tyres, &mut keep) {
                 row(&mut changes, vehicle.name, tyres, &change, &m);
             }
         }

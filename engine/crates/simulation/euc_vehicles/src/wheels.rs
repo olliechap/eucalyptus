@@ -275,9 +275,31 @@ pub(crate) fn spring_force(suspension: &SuspensionDesc, compression_m: f32) -> f
     suspension.spring_n_per_m * x * rising + suspension.bump_stop_n_per_m * past
 }
 
+/// How fast the spring's force rises there.
+fn spring_rate(suspension: &SuspensionDesc, compression_m: f32) -> f32 {
+    let x = compression_m.max(0.0);
+    let stop = if x > suspension.travel_m {
+        suspension.bump_stop_n_per_m
+    } else {
+        0.0
+    };
+    let rising = 1.0 + suspension.progression * x / suspension.travel_m;
+    suspension.spring_n_per_m * rising + stop
+}
+
+/// A spring that carries more than this many times the corner's own weight is stopping a fall. No
+/// vehicle leans on a wheel that hard for long.
+const FALL_LOADS: f32 = 3.0;
+const STANDARD_GRAVITY: f32 = 9.81;
+
 /// The suspension's force: spring and damper. `corner_kg` is the mass the wheel moves. A damper
 /// can stop the wheel within a tick but never throw it back, and a spring can return what the tick
 /// could move, so that no stiffness in a description blows the step up.
+///
+/// A stiff spring that stops a fall throws the corner up again within a tick or two, before a
+/// damper that goes by the speed at the start of a tick has felt it move. Past [`FALL_LOADS`] the
+/// force is therefore the one that fits the place and the speed the tick ends with: the damper then
+/// takes its share, and a light, stiff cart lands instead of bouncing.
 fn suspension_force(
     suspension: &SuspensionDesc,
     compression_m: f32,
@@ -293,7 +315,16 @@ fn suspension_force(
         suspension.rebound_damping
     };
     let damper = rate * closing_mps / (1.0 + rate * dt / corner_kg);
-    (spring + damper).max(0.0)
+    let force = spring + damper;
+    let held = FALL_LOADS * STANDARD_GRAVITY * corner_kg;
+    let beyond = spring - held;
+    if beyond.is_nan() || beyond <= 0.0 {
+        return force.max(0.0);
+    }
+    let stiff = rate + spring_rate(suspension, compression_m) * dt;
+    let landed = held + (beyond + stiff * closing_mps) / (1.0 + stiff * dt / corner_kg);
+    let falling = (beyond / held).min(1.0);
+    (force + (landed - force) * falling).max(0.0)
 }
 
 /// One wheel's tyre on the ground for one tick: everything about it that the substeps share.
@@ -404,7 +435,16 @@ impl<'a> Patch<'a> {
         if bent > FULL_SLIDE {
             held = slip.map(|s| s * (FULL_SLIDE / bent));
             let rolling = sliding.map(|v| v / speed.max(LEAST_ROLLING_MPS));
-            dragged = (size(rolling) / FULL_SLIDE).max(1.0);
+            let pulled = size(rolling);
+            dragged = (pulled / FULL_SLIDE).max(1.0);
+            // Under a wheel that stands still or spins it no longer knows how it was bent and
+            // pushes straight against its motion. The lengths along and across differ, and by them
+            // alone a locked wheel would push a little to one side for good.
+            let straight = (2.0 * rolling[0].abs() - 1.0).clamp(0.0, 1.0);
+            if straight > 0.0 {
+                held = [0, 1]
+                    .map(|k| held[k] + (rolling[k] * (FULL_SLIDE / pulled) - held[k]) * straight);
+            }
         }
         let skid = (bent / FULL_SLIDE).min(1.0);
         Bend {
@@ -570,6 +610,22 @@ pub fn step_wheels(
         1.0 / per_kg
     };
 
+    // What each axle's wheels stood on after the last step; where they are now is not known yet, and
+    // of an axle in the air nothing is.
+    let mut grips = [1.0f32; MAX_WHEELS];
+    let mut from = 0;
+    for (grip, axle) in grips.iter_mut().zip(&desc.axles) {
+        let wheels = &before.states[from..from + axle.wheel_count()];
+        from += axle.wheel_count();
+        let (mut sum, mut on) = (0.0, 0.0);
+        for wheel in wheels.iter().filter(|wheel| wheel.grounded) {
+            sum += ctx.surfaces.get(wheel.surface).grip_at(ctx.wetness);
+            on += 1.0;
+        }
+        if on > 0.0 {
+            *grip = sum / on;
+        }
+    }
     let still = turn.inverse();
     let stability = Stability::new(
         desc,
@@ -578,6 +634,7 @@ pub fn step_wheels(
         input.steer,
         (still.rotate(chassis.linear), still.rotate(chassis.angular)),
         before.expected_rad_s,
+        grips,
         ctx.dt,
     );
     input.throttle *= stability.throttle;
@@ -591,7 +648,7 @@ pub fn step_wheels(
     for (axle_index, axle) in desc.axles.iter().enumerate() {
         let count = axle.wheel_count();
         // To the right is a turn against +Y.
-        let steer_rad = stability.steer(desc, axle, on, input.steer);
+        let steer_rad = stability.steer(desc, axle_index, on, input.steer);
         for state in &mut wheels.states[first..first + count] {
             state.steer_rad = steer_rad;
         }
@@ -769,12 +826,15 @@ pub fn step_wheels(
     }
     let pressure = turn.rotate(vec3(desc.aero.centre_of_pressure));
     let through = chassis.linear + chassis.angular.cross(pressure - com);
+    let [ix, iy, iz] = desc.chassis.inertia;
+    let per_kg =
+        1.0 / desc.chassis.mass_kg + (pressure - com).dot(pressure - com) / ix.min(iy).min(iz);
     let air = assists::air(
         desc,
         through,
         turn.rotate(-Vec3::Z),
         up,
-        moved_kg(pressure, through.normalize_or_zero()),
+        (moved_kg(pressure, through.normalize_or_zero()), per_kg),
         ctx.dt,
     );
     if finite(air) && air != Vec3::ZERO {

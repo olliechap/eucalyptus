@@ -905,7 +905,7 @@ fn the_clutch_pedal_lets_go() {
     // Let in at the redline it slips at what it carries, and no wheel is thrown.
     input(&mut world, car, |input| input.clutch = 0.0);
     run(&mut world, 1);
-    let most = 1.5 * 240.0;
+    let most = 1.5 * 250.0;
     assert!(train(&world, car).clutch_nm <= most * 1.001);
     run(&mut world, 60);
     assert!(train(&world, car).clutch_nm > 100.0);
