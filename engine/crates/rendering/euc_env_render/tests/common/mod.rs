@@ -212,6 +212,9 @@ impl Rig {
                 lower: nits,
             }),
             sun_disc: false,
+            // Even light has no direction. Lit by direction (ENV-31), what stands in it is up to
+            // 2% off itself from a frame to the next, which these tests would take for the water.
+            directional_ambient: false,
             gradient: Some(SkyGradient {
                 zenith: [shape; 3],
                 horizon: [shape; 3],
