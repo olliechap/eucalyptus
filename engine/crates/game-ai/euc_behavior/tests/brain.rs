@@ -5,6 +5,7 @@ use euc_ecs::{Entity, World, WorldDesc};
 use euc_math::{Rng, StreamId};
 
 const GUARD: &str = include_str!("../examples/neutral.brain.ron");
+const CIVILIAN: &str = include_str!("../examples/civilian.brain.ron");
 
 fn guard() -> BrainAsset {
     BrainAsset::cook(
@@ -137,7 +138,7 @@ fn bad_machines_are_refused() {
     let reg = BtTaskRegistry::new();
     let base = BrainAssetDef::from_ron(GUARD).unwrap();
     let edits: [fn(&mut BrainAssetDef); 6] = [
-        |d| d.version = 2,
+        |d| d.version = 3,
         |d| d.machine.as_mut().unwrap().initial = "idle".into(),
         |d| d.machine.as_mut().unwrap().states[1].parent = Some("idle".into()),
         |d| d.machine.as_mut().unwrap().states[0].initial = Some("search".into()),
@@ -166,10 +167,10 @@ fn the_brain_asset_round_trips() {
         &BRAIN_FORMAT_VERSION.to_le_bytes(),
         "versioned"
     );
-    let mut v2 = bytes.clone();
-    v2[4] = 2;
+    let mut v3 = bytes.clone();
+    v3[4] = 3;
     assert!(
-        BrainAsset::from_bytes(&v2, &reg).is_err(),
+        BrainAsset::from_bytes(&v3, &reg).is_err(),
         "another version is refused"
     );
 }
@@ -177,23 +178,25 @@ fn the_brain_asset_round_trips() {
 #[test]
 fn cooked_brains_survive_random_bytes() {
     let reg = BtTaskRegistry::new();
-    let bytes = guard().to_bytes();
+    let civilian = BrainAsset::cook(&BrainAssetDef::from_ron(CIVILIAN).unwrap(), &reg).unwrap();
     let mut rng = Rng::stream(3, StreamId(8));
     let mut loaded = 0;
-    for _ in 0..3000 {
-        let mut b = bytes.clone();
-        for _ in 0..rng.range_u32(1..5) {
-            let at = rng.range_u32(0..b.len() as u32) as usize;
-            b[at] = rng.range_u32(0..256) as u8;
-        }
-        if rng.range_u32(0..5) == 0 {
-            b.truncate(rng.range_u32(0..b.len() as u32) as usize);
-        }
-        if let Ok(a) = BrainAsset::from_bytes(&b, &reg) {
-            loaded += 1;
-            let mut one = One::new(a);
-            for _ in 0..10 {
-                one.think();
+    for bytes in [guard().to_bytes(), civilian.to_bytes()] {
+        for _ in 0..3000 {
+            let mut b = bytes.clone();
+            for _ in 0..rng.range_u32(1..5) {
+                let at = rng.range_u32(0..b.len() as u32) as usize;
+                b[at] = rng.range_u32(0..256) as u8;
+            }
+            if rng.range_u32(0..5) == 0 {
+                b.truncate(rng.range_u32(0..b.len() as u32) as usize);
+            }
+            if let Ok(a) = BrainAsset::from_bytes(&b, &reg) {
+                loaded += 1;
+                let mut one = One::new(a);
+                for _ in 0..10 {
+                    one.think();
+                }
             }
         }
     }
@@ -319,4 +322,55 @@ fn the_transition_log_stays_bounded_over_10000_state_changes() {
     // The newest change, this tick's, is the last one kept.
     let last = *b.rt.transitions.last().unwrap();
     assert_eq!(last.0, b.tick - 1);
+}
+
+/// The neutral example cooked at format version 1, captured on 6fc9317a (before BEH-11).
+const NEUTRAL_V1_HEX: &str = "4542524e010000000d006578616d706c655f677561726403000500616c657274000800736561726368656401040063616c6d00030035000000454254000100040069646c650100050100000000000100010005007469636b73000000000080842e410100000004007761697400006e0000004542540001000600736561726368030000030005020000000000050300010001000200010005007469636b73000000000000000840020003006b6579010100050076616c756500000000000000f03f020000000400776169740100030073657401000100080073656172636865644600000045425400010006007265706f72740100050100010000000100020003006b6579010200050076616c756500000000000000f03f01000100030073657401000200040063616c6d0100000500040063616c6dffffffff010001000200000000060000000000000000040069646c6500000000ffff00000500616c657274ffffffff030001000000000200060000000000000000060073656172636802000100ffff01000400010006007265706f727402000200ffff0000";
+
+fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn the_civilian_brain_round_trips_and_version_1_still_loads() {
+    let reg = BtTaskRegistry::new();
+    let def = BrainAssetDef::from_ron(CIVILIAN).unwrap();
+    assert_eq!(def.version, 2);
+    assert_eq!(
+        BrainAssetDef::from_ron(&def.to_ron().unwrap()).unwrap(),
+        def,
+        "RON"
+    );
+    let a = BrainAsset::cook(&def, &reg).unwrap();
+    assert_eq!(a.utility.len(), 2);
+    assert_eq!(a.utility_set("react"), Some(1));
+    let b = BrainAsset::from_bytes(&a.to_bytes(), &reg).unwrap();
+    assert_eq!(b, a, "cooked bytes");
+    assert_eq!(b.to_bytes(), a.to_bytes());
+
+    // The base commit's version 1 bytes of the neutral example still load, equal today's cook
+    // of the same RON, and think the same.
+    let v1 = BrainAsset::from_bytes(&unhex(NEUTRAL_V1_HEX), &reg).unwrap();
+    assert_eq!(v1, guard(), "version 1 loads as the RON cooks");
+    let (mut x, mut y) = (One::new(v1), One::new(guard()));
+    for i in 0..50 {
+        if i == 10 {
+            x.set_bool("alert", true);
+            y.set_bool("alert", true);
+        }
+        assert_eq!(x.think(), y.think(), "think {i}");
+        assert_eq!(x.rt.leaf, y.rt.leaf);
+        assert_eq!(x.rt.trace, y.rt.trace);
+    }
+
+    // Version 1 cannot use utility sets.
+    let mut old = def.clone();
+    old.version = 1;
+    assert!(
+        BrainAsset::cook(&old, &reg).is_err(),
+        "a version 1 RON using utility is refused"
+    );
 }

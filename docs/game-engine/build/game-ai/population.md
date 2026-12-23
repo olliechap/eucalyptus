@@ -936,7 +936,10 @@ Person checks made (delegated): the tool descriptions approved; `catalogue.json`
 |---|---|---|---|
 | P5 | M | POP-06 | todo |
 
-**Scope.** Police and service dispatch, hooks a game's wanted system calls. Gate: the drill.
+**Scope.** Police and service dispatch, hooks a game's wanted system calls. Gate: the drill. Turns behaviour's
+`CallPolice` events (BEH-11: caller, its position, the suspect and where the caller perceived it)
+into incidents with the caller as a witness; this needs the `euc_population -> euc_behavior` peer
+edge the population spec's Depends on already names.
 
 **Spec.** Task slicing step 6.
 
@@ -946,7 +949,9 @@ Person checks made (delegated): the tool descriptions approved; `catalogue.json`
 |---|---|---|---|
 | P5 | M | POP-06, WPART-13 | todo |
 
-**Scope.** Daily schedules, saved state, designer overrides. Gate: save round trip.
+**Scope.** Daily schedules, saved state, designer overrides. Gate: save round trip. Provides
+`PopulationOverrides::push` and `pop` and `PopulationOverride` as the population spec's API
+sketch names them; narrative's scene overrides bind to them in NARR-22.
 
 **Spec.** Task slicing step 7.
 

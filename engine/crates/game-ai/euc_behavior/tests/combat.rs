@@ -482,3 +482,40 @@ fn traces_are_stable_and_change_nothing() {
     debug_draw(&mut a.w, WorldPos::ORIGIN, &mut draw);
     assert!(draw.lines().len() >= 2, "{} lines", draw.lines().len());
 }
+
+/// FNV-1a 64 over 600 ticks of `step`'s records: fire, seen, token, and look as f64 bits.
+fn combat_digest() -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |v: u64| {
+        for b in v.to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for t in run(7, Difficulty::Normal, 600) {
+        for i in 0..t.fire.len() {
+            mix(u64::from(t.fire[i]) | u64::from(t.seen[i]) << 1 | u64::from(t.token[i]) << 2);
+            match t.look[i] {
+                Some(p) => {
+                    mix(1);
+                    mix(p.0.x.to_bits());
+                    mix(p.0.y.to_bits());
+                    mix(p.0.z.to_bits());
+                }
+                None => mix(0),
+            }
+        }
+    }
+    h
+}
+
+/// Brains without a utility set decide exactly as before the decide passes (BEH-11): the digest
+/// was printed on the base commit 6fc9317a, before the passes existed.
+#[test]
+fn combat_decisions_match_the_base_commit() {
+    let digest = combat_digest();
+    println!("combat digest {digest:#018x}");
+    assert_eq!(digest, BASE_COMBAT_DIGEST);
+}
+
+const BASE_COMBAT_DIGEST: u64 = 0x387c_0df2_3f57_5abf;

@@ -224,24 +224,59 @@ fn phase_only_crowds_advance_without_a_graph() {
     }
 }
 
-/// The PhaseOnly precursor of `bench_phase_only`: 1,000 pedestrians' phases, one tick.
+/// A world with only animation, a viewer at the origin and `n` crowd characters 100 to 299 m
+/// out, so every one stays a phase and its distance is tested each tick.
+fn crowd_world(n: usize) -> World {
+    let (graph, _) = walker();
+    let crowd = CrowdAnim::new(graph, "moves", walk_clip(), 1.0)
+        .unwrap()
+        .with_param("speed", ParamValue::Float(1.4))
+        .unwrap();
+    let mut w = world();
+    w.insert_resource(AnimLodViewer(wp(0.0)));
+    for i in 0..n {
+        let angle = i as f64 * 2.399_963;
+        let d = 100.0 + (i % 200) as f64;
+        let e = w.spawn();
+        w.insert(
+            e,
+            WorldTransform::at(WorldPos(DVec3::new(d * angle.cos(), 0.0, d * angle.sin()))),
+        )
+        .unwrap();
+        w.insert(e, crowd.clone()).unwrap();
+        w.insert(e, crowd.phase_only((i as f32 * 0.37).fract()))
+            .unwrap();
+    }
+    w
+}
+
+/// The P5 crowd row (ANIM-11): one tick of a world holding 1,000 crowd pedestrians, as
+/// `anim.evaluate` runs it (distance test, band and advance for each). The same tick with no
+/// crowd is printed beside it, not recorded.
 #[test]
 #[ignore = "a benchmark"]
+// The empty-world comparison reads the wall clock, as the bench harness does.
+#[allow(clippy::disallowed_methods)]
 fn bench_phase_only() {
     // Alone in this process for the whole bench (VER-26).
     let _alone = euc_verify_harness::bench::exclusive();
-    let clip = walk_clip();
-    let mut crowd: Vec<PhaseOnly> = (0..1000)
-        .map(|i| {
-            PhaseOnly::new(
-                Arc::clone(&clip),
-                (i as f32 * 0.37).fract(),
-                0.8 + (i % 5) as f32 * 0.1,
-            )
+    let mut empty = crowd_world(0);
+    let mut samples: Vec<f64> = (0..200)
+        .map(|_| {
+            let started = std::time::Instant::now();
+            empty.run_schedule();
+            started.elapsed().as_secs_f64() * 1000.0
         })
         .collect();
+    samples.sort_by(f64::total_cmp);
+    println!(
+        "bench_phase_only: the same tick with no crowd, median {:.4} ms",
+        samples[samples.len() / 2]
+    );
+    let mut w = crowd_world(1000);
     euc_verify_harness::bench::measure(
         concat!(env!("CARGO_PKG_NAME"), "::bench_phase_only"),
-        || advance_phase_only(&mut crowd, 1.0 / 60.0),
+        || w.run_schedule(),
     );
+    assert_eq!(w.resource::<AnimStats>().unwrap().lods[3], 1000);
 }

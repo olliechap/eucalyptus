@@ -36,7 +36,7 @@ pub enum ParamValue {
 }
 
 impl ParamValue {
-    fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
             Self::Float(_) => "float",
             Self::Bool(_) => "bool",
@@ -479,6 +479,67 @@ impl AnimGraphInstance {
     pub fn node_phase(&self, node: &str) -> Option<f32> {
         let i = self.graph.node_names.iter().position(|n| n == node)?;
         Some(self.nodes[i].phase)
+    }
+
+    /// Sets a clip or blend-space node's phase and marks it started, so the next advance
+    /// continues from it (a crowd character's promotion seeks its graph to its phase, ANIM-11).
+    /// A looping node's phase is wrapped to 0..1; a one-shot node's is clamped to 0..=1. Any
+    /// other node is refused with [`AnimError::Graph`] and nothing changes.
+    pub fn seek_node(&mut self, node: &str, phase: f32) -> Result<(), AnimError> {
+        let i = self
+            .graph
+            .node_names
+            .iter()
+            .position(|n| n == node)
+            .ok_or_else(|| AnimError::Graph(format!("no node named {node}")))?;
+        if !phase.is_finite() {
+            return Err(AnimError::Graph(format!("{node} cannot seek to {phase}")));
+        }
+        let looping = match &self.graph.nodes[i] {
+            BNode::Clip { looping, .. } => *looping,
+            BNode::Blend1D { points, .. } => Self::clip_info(&self.graph, points[0].1).1,
+            BNode::Blend2D { points, .. } => Self::clip_info(&self.graph, points[0].1).1,
+            _ => {
+                return Err(AnimError::Graph(format!(
+                    "{node} is not a clip or blend space, so it has no phase to seek"
+                )))
+            }
+        };
+        let rt = &mut self.nodes[i];
+        rt.phase = if looping {
+            phase.rem_euclid(1.0)
+        } else {
+            phase.clamp(0.0, 1.0)
+        };
+        rt.started = true;
+        // Not this tick's stamp: the next advance moves it.
+        rt.stamp = self.tick;
+        Ok(())
+    }
+
+    /// Sets a parameter and, for an eased float, its eased value too, so the graph reads the
+    /// value at once instead of easing from where it was (a crowd character's promotion).
+    pub(crate) fn set_at_once(&mut self, name: &str, value: ParamValue) -> Result<(), AnimError> {
+        self.set(name, value)?;
+        if let Some(i) = self.graph.param_index(name) {
+            self.eased[i as usize] = value.as_f32();
+        }
+        Ok(())
+    }
+
+    /// Whether the instance is where a fresh one starts, so a crowd character may give it up
+    /// (ANIM-11): every machine in its default state with no crossfade, no montage on any
+    /// slot, not driven from the network, not predicted, no correction fading.
+    pub(crate) fn is_settled(&self) -> bool {
+        self.graph
+            .machines
+            .iter()
+            .zip(&self.machines)
+            .all(|(b, m)| m.current == b.default && m.previous.is_none() && !m.from_frozen)
+            && self.montages.iter().all(Option::is_none)
+            && !self.driven
+            && self.predicted_dt.is_none()
+            && self.ghost.is_none()
     }
 
     /// Root motion from the last evaluation.

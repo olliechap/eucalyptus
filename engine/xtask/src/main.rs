@@ -38,6 +38,7 @@ mod soak;
 mod starter;
 mod supply_chain;
 mod target_guard;
+mod test_jobs;
 mod wasm_test;
 mod web;
 mod web_3d;
@@ -98,6 +99,9 @@ fn main() {
         Some("test-no-default") => test_no_default(args.collect()),
         Some("web") => web(args.collect()),
         Some("wasm-test") => wasm_test_cmd(),
+        Some("affected") => affected_cmd(args.collect()),
+        Some("test-jobs") => test_jobs_cmd(args.collect()),
+        Some("test-record") => test_record(args.collect()),
         Some("web-storage") => web_storage_cmd(args.collect()),
         Some("web-3d") => web_3d_cmd(args.collect()),
         Some("web-phone") => web_phone_cmd(args.collect()),
@@ -110,6 +114,8 @@ fn main() {
             eprintln!("       cargo run -p xtask -- check-deps");
             eprintln!("       cargo run -p xtask -- debug-test");
             eprintln!("       cargo run -p xtask -- web-memory-test");
+            eprintln!("       {}", test_jobs::USAGE);
+            eprintln!("       {}", affected::USAGE);
             eprintln!(
                 "       cargo run -p xtask -- test-no-default [--build-only <crate>[,<crate>...]]"
             );
@@ -127,7 +133,7 @@ fn main() {
             eprintln!("       cargo run -p xtask -- check-code-pins [--list]");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
             eprintln!(
-                "       cargo run -p xtask -- ci [--affected [--base <ref>]] [--pipeline <file>] [--allow-missing <tool>] [--shared-target] [--resume | --resume-from-stage <name>]"
+                "       cargo run -p xtask -- ci [--affected [--base <ref>]] [--pipeline <file>] [--allow-missing <tool>] [--shared-target] [--test-jobs <N>] [--resume | --resume-from-stage <name>]"
             );
             eprintln!("       cargo run -p xtask -- determinism");
             eprintln!("       cargo run -p xtask -- determinism-net");
@@ -175,6 +181,31 @@ fn main() {
             );
             std::process::exit(2);
         }
+    }
+}
+
+/// Prints the crates `ci --affected` would test (BUILD-51).
+fn affected_cmd(args: Vec<String>) {
+    if let Err(err) = affected::print(&workspace_root(), args) {
+        eprintln!("affected: {err}");
+        std::process::exit(1);
+    }
+}
+
+/// Runs what `cargo test` would, several test programs at once (BUILD-51).
+fn test_jobs_cmd(args: Vec<String>) {
+    let root = workspace_root();
+    if let Err(err) = test_jobs::run(&root, &target_guard::target_dir(&root), args) {
+        eprintln!("test-jobs: {err}");
+        std::process::exit(1);
+    }
+}
+
+/// The runner `test-jobs` has cargo start in each test program's place (BUILD-51).
+fn test_record(args: Vec<String>) {
+    if let Err(err) = test_jobs::record(args) {
+        eprintln!("test-record: {err}");
+        std::process::exit(1);
     }
 }
 
@@ -891,6 +922,10 @@ fn loom(args: Vec<String>) {
 /// from that step, when every step before it has passed. A resume at another HEAD or tree, on a
 /// dirty tree, or with other options is refused. The last line of a resumed run says so and
 /// names the logs of the steps it did not run again.
+///
+/// BUILD-51: `--test-jobs <N>` runs the `affected` test step's programs N at a time
+/// ([`test_jobs`]); the last line says so. It is part of the run's options, so a resume must
+/// give it again.
 fn ci(args: Vec<String>) {
     use euc_build::resume::{
         ci_options, log_name, resume_plan, resumed_note, CiStamp, ResumeFrom, StageRecord,
@@ -909,6 +944,7 @@ fn ci(args: Vec<String>) {
     // NETC-27: a target directory another checkout built into is refused unless this is set.
     let mut shared_target = false;
     let mut resume: Option<ResumeFrom> = None;
+    let mut test_jobs: Option<usize> = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -923,6 +959,13 @@ fn ci(args: Vec<String>) {
             "--base" => base = args.next().unwrap_or(base),
             "--pipeline" => file = args.next().unwrap_or(file),
             "--shared-target" => shared_target = true,
+            "--test-jobs" => match test_jobs::parse_jobs(&args.next().unwrap_or_default()) {
+                Ok(jobs) => test_jobs = Some(jobs),
+                Err(err) => {
+                    eprintln!("ci: --test-jobs: {err}");
+                    std::process::exit(2);
+                }
+            },
             "--resume" => resume = Some(ResumeFrom::FirstNotPassed),
             "--resume-from-stage" => match args.next() {
                 Some(name) => resume = Some(ResumeFrom::Stage(name)),
@@ -971,9 +1014,9 @@ fn ci(args: Vec<String>) {
             eprintln!("ci: --base {base} does not resolve to a commit");
             std::process::exit(1);
         }
-        ci_options(Some((&base, &commit)), &allow_missing)
+        ci_options(Some((&base, &commit)), &allow_missing, test_jobs)
     } else {
-        ci_options(None, &allow_missing)
+        ci_options(None, &allow_missing, test_jobs)
     };
     let stamp = CiStamp::new(
         &git_out(&["rev-parse", "HEAD"]),
@@ -1026,14 +1069,17 @@ fn ci(args: Vec<String>) {
         .unwrap_or(0);
     let logs = format!("{LOGS_DIR}/{run_id}");
     let skipped_earlier: Vec<_> = plan.iter().flatten().cloned().collect();
+    let mut affected_note = None;
+    let mut ran_side_by_side = false;
     let affected = if affected_flag && settings.affected_tests {
         match affected::select(&root, &base) {
             Ok(Some(set)) => {
                 println!("affected crates since {base}: {}", set.len());
+                affected_note = Some(affected::tested(&root, &base, &set));
                 Some(set)
             }
             Ok(None) => {
-                println!("a change outside the crates reaches everything: testing all crates");
+                println!("the change reaches the toolchain, the whole workspace or the check itself: testing all crates");
                 None
             }
             Err(err) => {
@@ -1192,9 +1238,22 @@ fn ci(args: Vec<String>) {
                     }
                     cargo_args.extend(rest);
                 }
-                let mut command = std::process::Command::new(&cargo_bin);
-                command.args(cargo_args);
-                command
+                let side_by_side = test_jobs
+                    .filter(|_| step.affected)
+                    .and_then(|jobs| test_jobs::step_args(&cargo_args, jobs));
+                match side_by_side {
+                    Some(xtask_args) => {
+                        ran_side_by_side = true;
+                        let mut command = std::process::Command::new(&exe);
+                        command.args(xtask_args);
+                        command
+                    }
+                    None => {
+                        let mut command = std::process::Command::new(&cargo_bin);
+                        command.args(cargo_args);
+                        command
+                    }
+                }
             }
             CiStep::Xtask(xtask_args) => {
                 let mut command = std::process::Command::new(&exe);
@@ -1238,6 +1297,8 @@ fn ci(args: Vec<String>) {
     });
     report.debug = debug;
     report.tests_serial = serial_reason;
+    report.affected = affected_note;
+    report.test_jobs = test_jobs.filter(|_| ran_side_by_side);
     if validation == gpu::Validation::Allowed {
         report.skipped_checks.push(format!(
             "Vulkan validation layer, not installed (--allow-missing {})",

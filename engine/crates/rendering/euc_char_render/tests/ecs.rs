@@ -248,3 +248,172 @@ fn a_snapped_character_has_no_motion_on_its_first_frame() {
     assert_eq!(characters.len(), 1);
     assert_eq!(r.device().take_validation_errors(), Vec::new());
 }
+
+/// A crowd mesh, the one-joint cube, on an atlas: clip key 5, four frames, joint 0 moved 0.1 m right a
+/// frame (CHAR-07).
+fn crowd_rig(r: &mut Renderer, crowds: &euc_char_render::Crowds) -> euc_char_render::CrowdMeshId {
+    let device = r.device().clone();
+    let mut atlas = euc_char_render::AnimTexture::new(1, 30.0).unwrap();
+    let frames: Vec<[f32; 12]> = (0..4).map(|f| rows(0.1 * f as f32)[0]).collect();
+    atlas.add_clip(5, 4.0 / 30.0, 4, &frames).unwrap();
+    let atlas = crowds.add_atlas(&device, atlas).unwrap();
+    let mut cube = MeshData::cube(0.5);
+    cube.joints = vec![[0, 0, 0, 0]; cube.positions.len()];
+    cube.weights = vec![[1.0, 0.0, 0.0, 0.0]; cube.positions.len()];
+    crowds
+        .add_mesh(&device, r.scene_mut(), &cube, atlas)
+        .unwrap()
+}
+
+/// [`setup`] with the feature's crowd handle and a crowd mesh ([`crowd_rig`]).
+#[allow(clippy::type_complexity)]
+fn crowd_setup() -> Option<(
+    Renderer,
+    Characters,
+    euc_char_render::Crowds,
+    euc_char_render::CrowdMeshId,
+    CharacterMeshId,
+    MaterialId,
+)> {
+    let device = Device::headless_for_test()?;
+    let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
+    let feature = CharacterFeature::new();
+    let characters = feature.characters();
+    let crowds = feature.crowds();
+    r.add_feature(Box::new(feature)).expect("feature");
+    let mut cube = MeshData::cube(0.5);
+    cube.joints = vec![[0, 0, 0, 0]; cube.positions.len()];
+    cube.weights = vec![[1.0, 0.0, 0.0, 0.0]; cube.positions.len()];
+    let mesh = characters.add_mesh(&device, r.scene_mut(), &cube).unwrap();
+    let material = r
+        .scene_mut()
+        .add_material(SkinProfile::with_albedo([0.6, 0.5, 0.4]).standard_material());
+    let crowd_mesh = crowd_rig(&mut r, &crowds);
+    Some((r, characters, crowds, crowd_mesh, mesh, material))
+}
+
+#[test]
+fn ecs_crowd_members_follow_their_entities() {
+    use euc_char_render::{CrowdCharacter, CrowdClip, CrowdDesc, CrowdFrame};
+    use euc_physics::PreviousTransform;
+    let Some((mut by_handle, _, crowds, mesh, _, material)) = crowd_setup() else {
+        return;
+    };
+    let (mut by_ecs, _, ecs_crowds, ecs_mesh, _, ecs_material) = crowd_setup().unwrap();
+    assert_eq!((mesh, material), (ecs_mesh, ecs_material));
+    by_handle.set_debug_view(DebugView::Albedo);
+    by_ecs.set_debug_view(DebugView::Albedo);
+    let facing = 0.4f32;
+    let turn = |q: Quat| q * Quat::from_axis_angle(Vec3::Y, facing);
+
+    let mut desc = CrowdDesc::new(mesh, material, at(-0.3, 0.1, 0.0));
+    desc.rotation = turn(turned());
+    let id = crowds.spawn(by_handle.scene_mut(), desc).unwrap();
+    crowds.set_frame(id, Some(CrowdClip(0)), 0.5).unwrap();
+
+    let mut world = World::new(WorldDesc::default());
+    let entity: Entity = world.spawn();
+    world
+        .insert(entity, CrowdCharacter::new(mesh, material))
+        .unwrap();
+    world
+        .insert(
+            entity,
+            WorldTransform {
+                position: at(-0.3, 0.1, 0.0),
+                rotation: turned(),
+            },
+        )
+        .unwrap();
+    let frame_of = |phase: f32| CrowdFrame {
+        clip_key: 5,
+        phase,
+        facing,
+    };
+    world.insert(entity, frame_of(0.5)).unwrap();
+    by_ecs.extract(&world);
+    let golden = frame(&mut by_handle);
+    assert!(golden.chunks(4).any(|p| p[0] > 0), "the body shows");
+    assert_eq!(frame(&mut by_ecs), golden, "first frame");
+    assert_eq!(ecs_crowds.len(), 1);
+
+    // The phase and the place change; the handle's member does the same.
+    *world.get_mut::<CrowdFrame>(entity).unwrap() = frame_of(0.75);
+    world.get_mut::<WorldTransform>(entity).unwrap().position = at(0.2, -0.1, 0.0);
+    by_ecs.extract(&world);
+    crowds.set_frame(id, Some(CrowdClip(0)), 0.75).unwrap();
+    crowds
+        .set_transform(
+            by_handle.scene_mut(),
+            id,
+            at(0.2, -0.1, 0.0),
+            turn(turned()),
+            Vec3::ONE,
+        )
+        .unwrap();
+    assert_eq!(frame(&mut by_ecs), frame(&mut by_handle), "moved");
+
+    // A snap draws with no motion: the instance's last place is this frame's.
+    let device = by_ecs.device().clone();
+    assert!(PreviousTransform::track(&mut world, entity));
+    world.get_mut::<WorldTransform>(entity).unwrap().position = at(40.0, 0.0, 0.0);
+    PreviousTransform::snap(&mut world, entity);
+    by_ecs.extract(&world);
+    frame(&mut by_ecs);
+    let gpu = by_ecs.scene_mut().read_instances(&device).unwrap()[0];
+    assert_eq!(gpu.transform, gpu.previous, "a snap has no motion");
+
+    // Without its frame, or without the entity, there is no member.
+    world.remove::<CrowdFrame>(entity).unwrap();
+    by_ecs.extract(&world);
+    frame(&mut by_ecs);
+    assert!(ecs_crowds.is_empty());
+    world.insert(entity, frame_of(0.1)).unwrap();
+    by_ecs.extract(&world);
+    frame(&mut by_ecs);
+    assert_eq!(ecs_crowds.len(), 1);
+    world.despawn(entity).unwrap();
+    by_ecs.extract(&world);
+    frame(&mut by_ecs);
+    assert!(ecs_crowds.is_empty());
+    assert!(by_ecs.scene().is_empty());
+    assert_eq!(by_ecs.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn an_entity_draws_as_a_crowd_member_or_a_character_never_both() {
+    use euc_char_render::{CrowdCharacter, CrowdFrame};
+    let Some((mut r, characters, crowds, mesh, character_mesh, material)) = crowd_setup() else {
+        return;
+    };
+    let mut world = World::new(WorldDesc::default());
+    let entity = world.spawn();
+    world
+        .insert(entity, SkinnedCharacter::new(character_mesh, material))
+        .unwrap();
+    world
+        .insert(entity, CrowdCharacter::new(mesh, material))
+        .unwrap();
+    world
+        .insert(entity, WorldTransform::at(WorldPos::ORIGIN))
+        .unwrap();
+    let crowd_frame = CrowdFrame {
+        clip_key: 5,
+        phase: 0.2,
+        facing: 0.0,
+    };
+    for k in 0..7 {
+        let as_crowd = k % 2 == 1;
+        if as_crowd {
+            world.insert(entity, crowd_frame).unwrap();
+        } else if world.get::<CrowdFrame>(entity).is_some() {
+            world.remove::<CrowdFrame>(entity).unwrap();
+        }
+        r.extract(&world);
+        frame(&mut r);
+        assert_eq!(crowds.len(), usize::from(as_crowd), "frame {k}");
+        assert_eq!(characters.len(), usize::from(!as_crowd), "frame {k}");
+        assert_eq!(crowds.len() + characters.len(), 1);
+    }
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
