@@ -14,23 +14,25 @@ const DT: f32 = 1.0 / 60.0;
 
 /// Free, three brakes the tyres hold, and one that locks every wheel.
 const BRAKES: [f32; 5] = [0.0, 0.1, 0.25, 0.4, 1.0];
-/// How far the car goes, on one slab: a sweep across the seam of two has the wheel touch the
-/// next slab's edge a few millimetres off.
+/// How far the car goes, over a seam between slabs every [`SLAB_M`].
 const DISTANCE_M: f32 = 80.0;
+const SLAB_M: f32 = 5.0;
 
-/// A level slab, its top at 0.
+/// Level ground, its top at 0, in slabs laid side by side.
 fn ground() -> World {
     let mut world = World::new(WorldDesc::default());
     PhysicsPlugin::new(PhysicsWorldDesc::default())
         .install(&mut world)
         .unwrap();
-    let entity = world.spawn();
-    let position = WorldPos(DVec3::new(0.0, -1.0, -0.5 * f64::from(DISTANCE_M)));
-    world.insert(entity, WorldTransform::at(position)).unwrap();
-    let half_extents = Vec3::new(50.0, 1.0, 50.0);
-    world
-        .insert(entity, Collider::new(ShapeRef::Box { half_extents }))
-        .unwrap();
+    for i in -4..(DISTANCE_M / SLAB_M) as i32 + 4 {
+        let entity = world.spawn();
+        let position = WorldPos(DVec3::new(0.0, -1.0, -f64::from(SLAB_M) * f64::from(i)));
+        world.insert(entity, WorldTransform::at(position)).unwrap();
+        let half_extents = Vec3::new(50.0, 1.0, 0.5 * SLAB_M);
+        world
+            .insert(entity, Collider::new(ShapeRef::Box { half_extents }))
+            .unwrap();
+    }
     world.run_schedule();
     world
 }

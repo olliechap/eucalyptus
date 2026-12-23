@@ -16,12 +16,17 @@
 //! engine builds; no `mul_add` or transcendental function. Nothing is allocated. A cylinder, a
 //! cone, a convex hull with a round border over a shape this module does not know, or a compound
 //! with such a part is left to parry ([`Cast::Unsupported`]).
+//!
+//! [`cast_ray`] is the same for a ray (PHYS-55).
 
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::shape::{ConvexPolyhedron, Shape, Triangle, TypedShape};
 
 use crate::local_frame::rotate;
+
+mod ray;
+pub(crate) use ray::{cast_ray, RayCast};
 
 type D3 = [f64; 3];
 
@@ -58,7 +63,7 @@ fn unit(a: D3) -> Option<D3> {
     (l > 0.0 && l.is_finite()).then(|| mul(a, 1.0 / l))
 }
 
-/// Whether PHYS-27's exact ball sweep is on: always, but under the `test-faults` switch that
+/// Whether the exact ball sweeps and rays are on: always, but under the `test-faults` switch that
 /// restores parry's shape cast for the pins and the rows that show what it moved.
 pub(crate) fn exact_balls() -> bool {
     #[cfg(feature = "test-faults")]
@@ -192,24 +197,26 @@ fn cast_local(ray: &Ray, shape: &dyn Shape, part: u32) -> Cast {
         )),
         TypedShape::Triangle(t) => hit(triangle(ray, t, part)),
         TypedShape::TriMesh(m) => {
-            let mut best = None;
-            chunks(ray, &mut best, &mut |aabb, best| {
+            let mut best: Option<Touch> = None;
+            pieces(ray, &m.local_aabb(), &mut |aabb| {
                 for i in m.bvh().intersect_aabb(aabb) {
                     if let Some(t) = triangle(ray, &m.triangle(i), i) {
-                        keep(best, t);
+                        keep(&mut best, t);
                     }
                 }
+                best.map(|t| t.t)
             });
             hit(best)
         }
         TypedShape::HeightField(h) => {
-            let mut best = None;
-            chunks(ray, &mut best, &mut |aabb, best| {
+            let mut best: Option<Touch> = None;
+            pieces(ray, h.root_aabb(), &mut |aabb| {
                 h.map_elements_in_local_aabb(aabb, &mut |i, tri| {
                     if let Some(t) = triangle(ray, tri, i) {
-                        keep(best, t);
+                        keep(&mut best, t);
                     }
                 });
+                best.map(|t| t.t)
             });
             hit(best)
         }
@@ -250,16 +257,31 @@ fn swept_aabb(ray: &Ray, a: f64, b: f64) -> Aabb {
     crate::local_frame::composite::outward(lo, hi)
 }
 
-/// The ray in pieces of 2 m, nearest first, each piece's box handed to `each`; stops once the
-/// best touch so far is within the pieces done (a touch at `t` meets the box of the piece holding
-/// `t`, so no later piece can hold an earlier one).
-fn chunks(ray: &Ray, best: &mut Option<Touch>, each: &mut dyn FnMut(&Aabb, &mut Option<Touch>)) {
+/// The ray in pieces of 2 m, nearest first, each piece's box handed to `each`, which answers with
+/// the best touch so far; stops once that is within the pieces done (a touch at `t` meets the box
+/// of the piece holding `t`, so no later piece can hold an earlier one). Only the part of the ray
+/// near `bounds`, the shape's box, is walked: the length of a query costs nothing beyond it.
+fn pieces(ray: &Ray, bounds: &Aabb, each: &mut dyn FnMut(&Aabb) -> Option<f64>) {
     const PIECE: f64 = 2.0;
-    let mut a = 0.0;
-    loop {
-        let b = (a + PIECE).min(ray.len);
-        each(&swept_aabb(ray, a, b), best);
-        if b >= ray.len || best.is_some_and(|t| t.t <= b) {
+    let (lo, hi) = (d(bounds.mins), d(bounds.maxs));
+    let (mut a, mut end) = (0.0f64, ray.len);
+    for k in 0..3 {
+        // Twice the margin a piece's box has, so that a piece this leaves out meets nothing.
+        let grow = ray.r + 2e-3;
+        let (lo, hi) = (lo[k] - grow - ray.o[k], hi[k] + grow - ray.o[k]);
+        if ray.v[k] == 0.0 {
+            if lo > 0.0 || hi < 0.0 {
+                return;
+            }
+            continue;
+        }
+        let (x, y) = (lo / ray.v[k], hi / ray.v[k]);
+        a = a.max(x.min(y));
+        end = end.min(x.max(y));
+    }
+    while a <= end {
+        let b = (a + PIECE).min(end);
+        if each(&swept_aabb(ray, a, b)).is_some_and(|t| t <= b) || b <= a {
             return;
         }
         a = b;

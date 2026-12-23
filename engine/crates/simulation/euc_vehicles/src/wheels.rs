@@ -21,8 +21,8 @@
 use euc_ecs::Component;
 use euc_math::{det, Quat, Vec3, WorldPos};
 use euc_physics::{
-    BodyHandle, MaterialTable, PhysicsMaterialId, QueryFilter, Ray, SceneQuery, ShapeRef,
-    SurfaceType, WorldTransform,
+    BodyHandle, MaterialTable, PhysicsMaterialId, QueryFilter, Ray, SceneQuery, SurfaceType,
+    WorldTransform,
 };
 use serde::{Deserialize, Serialize};
 
@@ -218,14 +218,7 @@ fn contact(
     let surface = |material: PhysicsMaterialId| ctx.materials.get(material).surface;
 
     if fidelity == Fidelity::Full {
-        let hit = ctx.query.sweep(
-            &ShapeRef::Sphere { radius },
-            mount,
-            Quat::IDENTITY,
-            down,
-            rest,
-            &filter,
-        )?;
+        let hit = ctx.query.sweep_ball(radius, mount, down, rest, &filter)?;
         let upright = hit.normal.dot(wheel.up);
         let sideways = hit.normal.dot(wheel.across);
         if !hit.penetrating
@@ -249,7 +242,7 @@ fn contact(
         }
     }
     // From one radius above the mount, so ground up at the mount is still below the start.
-    let hit = ctx.query.raycast(
+    let hit = ctx.query.raycast_exact(
         &Ray::new(mount.offset(wheel.up * radius), down, rest + 2.0 * radius),
         &filter,
     )?;

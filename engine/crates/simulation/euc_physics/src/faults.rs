@@ -41,7 +41,8 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// PHYS-26's `phys26` takes a capsule inside a parallel cylinder back to the core's segment
 /// query. `phys24` turns it off too, since the closed form is on the core path.
 ///
-/// PHYS-27's `phys27` sweeps a projectile's ball with parry's shape cast again.
+/// PHYS-27's `phys27` sweeps a projectile's ball with parry's shape cast again, and what PHYS-55
+/// gave the same precision: `SceneQuery::sweep_ball`, and `raycast_exact` with parry's ray cast.
 ///
 /// PHYS-35's `phys35` gives the mover's advance and start pass every candidate part again, in
 /// collider-then-part order, with none left out by its reach bound.
@@ -177,7 +178,8 @@ pub(crate) fn phys39_off() -> bool {
 }
 
 /// Restores projectile sweeps before PHYS-27 on this thread (`true`), or turns it back off: a
-/// projectile's ball is swept with parry's shape cast, which stops short of a large surface.
+/// projectile's ball is swept with parry's shape cast, which stops short of a large surface, and
+/// so are `SceneQuery::sweep_ball`'s; `raycast_exact` casts parry's ray.
 /// Only for the pins and the rows that show what PHYS-27 moved.
 pub fn set_exact_ball_off(off: bool) -> bool {
     EXACT_BALL_OFF.with(|c| c.replace(off))

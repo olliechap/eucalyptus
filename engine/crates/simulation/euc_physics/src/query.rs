@@ -1661,7 +1661,7 @@ pub(crate) struct SweepOptions {
     /// Only static colliders (NETC-46's extrapolation sweep).
     pub statics_only: bool,
     /// A ball swept exactly in `f64` (PHYS-27, `ball_cast`) where the target's shape allows:
-    /// projectile sweeps only.
+    /// projectile sweeps and [`SceneQuery::sweep_ball`] only.
     pub exact_ball: bool,
 }
 
@@ -1759,6 +1759,37 @@ impl SceneQuery {
         Some((PRay::new(self.local(ray.origin), v3(dir)), ray.max_dist))
     }
 
+    /// [`Self::ray_hit`] in `f64` (PHYS-55, `ball_cast`) where the shape allows.
+    fn exact_ray_hit(&self, e: &QueryEntry, ray: &PRay, max: f32) -> Option<RayHit> {
+        use crate::ball_cast::{cast_ray, RayCast};
+        if !crate::ball_cast::exact_balls() {
+            return self.ray_hit(e, ray, max);
+        }
+        let hit = match cast_ray(ray.origin, ray.dir, max, &e.pose, &*e.shape) {
+            RayCast::Hit(hit) => hit,
+            RayCast::Miss => return None,
+            RayCast::Unsupported => return self.ray_hit(e, ray, max),
+        };
+        let (feature, material) = if e.shape.as_trimesh().is_some() {
+            (hit.sub, e.material_of(hit.sub))
+        } else {
+            (hit.feature, e.material)
+        };
+        let distance = (hit.t as f32).min(max);
+        Some(RayHit {
+            position: self.world(ray.point_at(distance)),
+            normal: Vec3::new(hit.n[0] as f32, hit.n[1] as f32, hit.n[2] as f32),
+            distance,
+            body: e.body,
+            collider: e.collider,
+            entity: e.entity,
+            material,
+            feature,
+            user_tag: e.user_tag,
+            part: e.part,
+        })
+    }
+
     fn ray_hit(&self, e: &QueryEntry, ray: &PRay, max: f32) -> Option<RayHit> {
         let hit = e.shape.cast_ray_and_get_normal(&e.pose, ray, max, true)?;
         // A mesh reports the triangle it hit; other shapes their face, edge or vertex.
@@ -1787,8 +1818,22 @@ impl SceneQuery {
 
     /// The closest hit along the ray. Ties go to the lower collider handle.
     pub fn raycast(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit> {
+        self.cast_ray(ray, filter, false)
+    }
+
+    /// [`Self::raycast`] exact on a shape of any size (PHYS-55): a box, hull, ball, capsule, mesh,
+    /// height field or compound of those is met in closed form in `f64`, where [`Self::raycast`]
+    /// loses precision with the shape's size. A cylinder or cone is met as `raycast` meets it. Ties
+    /// go to the lower collider handle. Allocates nothing. Costs more than `raycast` on a mesh or a
+    /// height field, more so the longer the ray's way over it; it is for short rays that carry
+    /// something, such as a wheel's.
+    pub fn raycast_exact(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit> {
+        self.cast_ray(ray, filter, true)
+    }
+
+    pub(crate) fn cast_ray(&self, ray: &Ray, filter: &QueryFilter, exact: bool) -> Option<RayHit> {
         if let Some(parts) = &self.regions {
-            return parts.raycast(ray, filter);
+            return parts.raycast(ray, filter, exact);
         }
         let (r, max) = self.local_ray(ray)?;
         let mut best: Option<RayHit> = None;
@@ -1796,7 +1841,12 @@ impl SceneQuery {
             if !filter.passes(e) {
                 return;
             }
-            if let Some(hit) = self.ray_hit(e, &r, max) {
+            let hit = if exact {
+                self.exact_ray_hit(e, &r, max)
+            } else {
+                self.ray_hit(e, &r, max)
+            };
+            if let Some(hit) = hit {
                 let better = match best {
                     None => true,
                     Some(b) => {
@@ -2086,16 +2136,34 @@ impl SceneQuery {
                 penetrating: hit.distance <= 0.0,
             });
         }
-        let ball = rapier3d::parry::shape::Ball::new(p.radius);
+        self.sweep_ball(p.radius, p.from, dir, dist, filter)
+    }
+
+    /// Moves a ball from `from` along `dir` up to `dist` and reports its first hit, exact on a
+    /// shape of any size (PHYS-55): what [`Self::sweep_projectile`] does for a move given as a
+    /// direction and a length. [`Self::sweep`] of a sphere loses precision with the size of the
+    /// shape it meets. A ball that starts touching is a hit at 0, `penetrating`, along the way out
+    /// of the nearest point. A cylinder, a cone or a compound with one is met as `sweep` meets it.
+    /// Allocates nothing.
+    pub fn sweep_ball(
+        &self,
+        radius: f32,
+        from: WorldPos,
+        dir: Vec3,
+        dist: f32,
+        filter: &QueryFilter,
+    ) -> Option<SweepHit> {
+        if !(radius.is_finite() && radius > 0.0) {
+            return None;
+        }
+        let ball = rapier3d::parry::shape::Ball::new(radius);
         let options = SweepOptions {
             exact_ball: true,
             ..SweepOptions::default()
         };
-        if let Some(parts) = &self.regions {
-            return parts.sweep(&ball, p.from, Quat::IDENTITY, dir, dist, filter, options);
-        }
-        let start = pose(p.from.relative_to(self.origin), Quat::IDENTITY);
-        self.sweep_local(&ball, &start, v3(dir), dist, filter, options)
+        self.sweep_shape(&ball, from, Quat::IDENTITY, dir, dist, filter, options)
+            .ok()
+            .flatten()
     }
 
     /// Moves `shape` from `from` along `dir` up to `dist` and reports the first hit. A sphere
@@ -2252,7 +2320,7 @@ impl SceneQuery {
             }
         }
         let mut best: Option<(f32, ColliderHandle, SweepHit)> = None;
-        // PHYS-27: a projectile's ball is swept exactly where the target's shape allows.
+        // PHYS-27, PHYS-55: a ball swept exactly where the target's shape allows.
         let exact = options
             .exact_ball
             .then(|| shape.as_ball())

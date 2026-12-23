@@ -3,7 +3,8 @@
 //! addendum's §8). PHYS-24 does not change either path. Since PHYS-27 a projectile's ball is
 //! swept exactly in `f64` (`ball_cast.rs`), with parry's shape cast under the `phys27` switch;
 //! overlaps use parry's intersection test (GJK only, a height field triangle by triangle since
-//! PHYS-28). These rows say how exact they are, so a later change to either is measured against
+//! PHYS-28). PHYS-55 gives a scene query the same ball (`SceneQuery::sweep_ball`) and an exact ray
+//! (`raycast_exact`), on the same rows. These rows say how exact they are, so a later change to either is measured against
 //! them.
 
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
@@ -170,10 +171,75 @@ struct Row {
     deg: f32,
 }
 
+/// Which entry point a row asks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ask {
+    Projectile,
+    /// PHYS-55's two.
+    SweepBall,
+    /// A ray: its ball has no radius.
+    RayExact,
+    /// The plain ones, parry's.
+    Sweep,
+    Raycast,
+}
+
+impl Ask {
+    /// How far it goes from `from` to the first hit within `dist`, and the hit's normal.
+    fn hit(
+        self,
+        q: &SceneQuery,
+        from: WorldPos,
+        radius: f32,
+        dir: Vec3,
+        dist: f32,
+    ) -> Option<(f32, Vec3)> {
+        let filter = QueryFilter::default();
+        let sweep = |h: SweepHit| (h.distance, h.normal);
+        let ray = |h: RayHit| (h.distance, h.normal);
+        match self {
+            Ask::Projectile => {
+                let speed = 300.0f32;
+                let shot = Projectile {
+                    from,
+                    velocity: dir * speed,
+                    radius,
+                    dt: dist / speed,
+                };
+                q.sweep_projectile(&shot, &filter).map(sweep)
+            }
+            Ask::SweepBall => q.sweep_ball(radius, from, dir, dist, &filter).map(sweep),
+            Ask::Sweep => q
+                .sweep(
+                    &ShapeRef::Sphere { radius },
+                    from,
+                    Quat::IDENTITY,
+                    dir,
+                    dist,
+                    &filter,
+                )
+                .map(sweep),
+            Ask::RayExact => q
+                .raycast_exact(&Ray::new(from, dir, dist), &filter)
+                .map(ray),
+            Ask::Raycast => q.raycast(&Ray::new(from, dir, dist), &filter).map(ray),
+        }
+    }
+
+    fn radii(self) -> &'static [f32] {
+        match self {
+            // The last two are wheels.
+            Ask::SweepBall | Ask::Sweep => &[0.02, 0.05, 0.2, 0.32, 0.5],
+            Ask::Projectile => &RADII,
+            Ask::RayExact | Ask::Raycast => &[0.0],
+        }
+    }
+}
+
 /// A ball of `radius` starting `gap` off the face, moving into it at `angle` off the face. The
 /// exact travel to the touch is `gap / sin(angle)`. A case whose touch would be past the face's
 /// end is not counted.
-fn sweep(face: &Face, radius: f32, gap: f64, angle_deg: f64, row: &mut Row) {
+fn sweep(ask: Ask, face: &Face, radius: f32, gap: f64, angle_deg: f64, row: &mut Row) {
     let a = angle_deg.to_radians();
     let from = face.point + face.normal * (f64::from(radius) + gap) + face.tangent * 0.37;
     let dir = face.normal * -a.sin() + face.tangent * a.cos();
@@ -181,25 +247,17 @@ fn sweep(face: &Face, radius: f32, gap: f64, angle_deg: f64, row: &mut Row) {
     if 0.37 + exact * a.cos() + f64::from(radius) > face.length {
         return;
     }
-    let speed = 300.0f32;
-    let dt = ((exact + 0.5) / f64::from(speed)) as f32;
-    let shot = Projectile {
-        from: wp(from),
-        velocity: dir.f32() * speed,
-        radius,
-        dt,
-    };
     row.cases += 1;
-    let q = face.world.query();
-    let Some(hit) = q.sweep_projectile(&shot, &QueryFilter::default()) else {
+    let (from, dist) = (wp(from), (exact + 0.5) as f32);
+    let Some((distance, normal)) = ask.hit(&face.world.query(), from, radius, dir.f32(), dist)
+    else {
         row.missed += 1;
         return;
     };
-    let off = (exact - f64::from(hit.distance)) * a.sin();
+    let off = (exact - f64::from(distance)) * a.sin();
     row.short = row.short.max(off);
     row.through = row.through.max(-off);
-    let deg = hit
-        .normal
+    let deg = normal
         .dot(face.normal.f32())
         .clamp(-1.0, 1.0)
         .acos()
@@ -214,9 +272,9 @@ const ANGLES: [f64; 5] = [1.0, 5.0, 30.0, 60.0, 90.0];
 const YAWS: [f32; 3] = [0.0, 17.0, 63.0];
 const RADII: [f32; 3] = [0.02, 0.05, 0.2];
 
-fn sweep_rows(gaps: &[f64], angles: &[f64]) -> Vec<(String, Row)> {
+fn sweep_rows(ask: Ask, gaps: &[f64], angles: &[f64]) -> Vec<(String, Row)> {
     let mut rows = Vec::new();
-    for radius in RADII {
+    for &radius in ask.radii() {
         for kind in 0..4 {
             let mut row = Row::default();
             let mut label = "";
@@ -225,7 +283,7 @@ fn sweep_rows(gaps: &[f64], angles: &[f64]) -> Vec<(String, Row)> {
                 label = face.label;
                 for &gap in gaps {
                     for &angle in angles {
-                        sweep(&face, radius, gap, angle, &mut row);
+                        sweep(ask, &face, radius, gap, angle, &mut row);
                     }
                 }
             }
@@ -273,7 +331,14 @@ fn canary_a_ball_cast_stops_short_of_a_large_wall() {
     let was = euc_physics::faults::set_exact_ball_off(true);
     let mut row = Row::default();
     for yaw in YAWS {
-        sweep(&faces(yaw).swap_remove(0), 0.02, 0.1, 90.0, &mut row);
+        sweep(
+            Ask::Projectile,
+            &faces(yaw).swap_remove(0),
+            0.02,
+            0.1,
+            90.0,
+            &mut row,
+        );
     }
     euc_physics::faults::set_exact_ball_off(was);
     assert!(row.missed == 0 && row.short > 5e-3, "{row:?}");
@@ -287,12 +352,267 @@ fn a_ball_sweep_is_exact_on_a_large_surface() {
     // normal within 0.1°, from 1 m to 1 cm away and from a muzzle 2 mm to 0.1 mm off it, and
     // none is missed.
     for (gaps, angles) in [(&FAR_GAPS[..], &ANGLES[..]), (&NEAR_GAPS[..], &ANGLES[..])] {
-        for (label, row) in sweep_rows(gaps, angles) {
+        for (label, row) in sweep_rows(Ask::Projectile, gaps, angles) {
             assert!(
                 row.missed == 0 && row.short <= 1e-4 && row.through <= 1e-4 && row.deg <= 0.1,
                 "{label}, gaps {gaps:?}: {row:?}"
             );
         }
+    }
+}
+
+/// PHYS-55: the same rows for a scene query's ball, wheels' sizes included, and for a ray.
+#[test]
+fn a_query_ball_and_ray_are_exact_on_a_large_surface() {
+    for ask in [Ask::SweepBall, Ask::RayExact] {
+        for gaps in [&FAR_GAPS[..], &NEAR_GAPS[..]] {
+            for (label, row) in sweep_rows(ask, gaps, &ANGLES) {
+                assert!(
+                    row.cases > 0
+                        && row.missed == 0
+                        && row.short <= 1e-4
+                        && row.through <= 1e-4
+                        && row.deg <= 0.1,
+                    "{ask:?}, {label}, gaps {gaps:?}: {row:?}"
+                );
+            }
+        }
+    }
+}
+
+/// How far 2,000 casts at a tilted box `half` metres to a side are off its top, along the top's
+/// normal, and how many miss. From 1.2 m over a point anywhere on it, up to 30 degrees off its
+/// normal, as a vehicle's suspension points. `reach` is how far from the middle the points go.
+fn tilted(ask: Ask, half: f32, reach: f64, radius: f32) -> (u32, f64, f32) {
+    let mut seed = 55u64;
+    let mut rnd = move || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+    };
+    let (mut missed, mut worst, mut deg) = (0, 0.0f64, 0.0f32);
+    for degrees in [5.0f32, 10.0, 20.0, 35.0] {
+        let rot = Quat::from_axis_angle(
+            Vec3::new(1.0, 0.0, 0.3).normalize_or_zero(),
+            degrees.to_radians(),
+        );
+        // The top's axes, to `f64`'s precision: a rotation is the unit one nearest its numbers.
+        let turned = |v: D| {
+            let q = [rot.x, rot.y, rot.z, rot.w].map(f64::from);
+            let k = 2.0 / (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+            let cross = |a: D, b: D| {
+                D(
+                    a.1 * b.2 - a.2 * b.1,
+                    a.2 * b.0 - a.0 * b.2,
+                    a.0 * b.1 - a.1 * b.0,
+                )
+            };
+            let u = D(q[0], q[1], q[2]);
+            let c = cross(u, v);
+            v + c * (k * q[3]) + cross(u, c) * k
+        };
+        let (x, n, z) = (
+            turned(D(1.0, 0.0, 0.0)),
+            turned(D::Y),
+            turned(D(0.0, 0.0, 1.0)),
+        );
+        let mut w = world();
+        let centre = Vec3::new(3.0, -7.0, 2.0);
+        fixed(
+            &mut w,
+            D::of(centre),
+            rot,
+            ShapeRef::cuboid(Vec3::new(half, 1.0, half)),
+        );
+        let q = w.query();
+        for _ in 0..500 {
+            let on = D::of(centre) + n * 1.0 + x * (reach * rnd()) + z * (reach * rnd());
+            let from = on + n * (1.2 + f64::from(radius));
+            let dir = (n * -1.0 + x * (0.4 * rnd()) + z * (0.4 * rnd()))
+                .f32()
+                .normalize_or_zero();
+            let Some((distance, normal)) = ask.hit(&q, wp(from), radius, dir, 2.0) else {
+                missed += 1;
+                continue;
+            };
+            let d = D::of(dir);
+            let falls = -(d.0 * n.0 + d.1 * n.1 + d.2 * n.2);
+            worst = worst.max((1.2 - f64::from(distance) * falls).abs());
+            deg = deg.max(normal.dot(n.f32()).clamp(-1.0, 1.0).acos().to_degrees());
+        }
+    }
+    (missed, worst, deg)
+}
+
+/// What a wheel meets on a tilted slab 200 m and 8 km across. On the larger the bound is what `f32`
+/// coordinates 4 km out leave: half of 2^-11 m on each axis, twice, for the start and the slab.
+#[test]
+fn a_ball_and_a_ray_find_a_tilted_slab_of_any_size() {
+    for (half, reach, most) in [(100.0, 95.0, 1e-4), (4000.0, 3900.0, 6e-4)] {
+        for (ask, radius) in [(Ask::SweepBall, 0.32), (Ask::RayExact, 0.0)] {
+            let (missed, worst, deg) = tilted(ask, half, reach, radius);
+            println!("{ask:?}, {half} m: {missed} missed, {worst:.2e} m, {deg:.3} degrees");
+            assert!(missed == 0 && worst <= most && deg <= 0.1);
+        }
+    }
+}
+
+/// The exact queries are asked for: `sweep` and `raycast`, which cameras use, are parry's to the
+/// bit whether the exact ones are on or off, and a 200 m wall shows that the two differ.
+#[test]
+fn plain_sweeps_and_rays_do_not_take_the_exact_path() {
+    for ask in [Ask::Sweep, Ask::Raycast] {
+        let on = format!("{:?}", sweep_rows(ask, &FAR_GAPS, &ANGLES));
+        let was = euc_physics::faults::set_exact_ball_off(true);
+        let off = format!("{:?}", sweep_rows(ask, &FAR_GAPS, &ANGLES));
+        euc_physics::faults::set_exact_ball_off(was);
+        assert_eq!(on, off, "{ask:?}");
+    }
+    let short = sweep_rows(Ask::Sweep, &FAR_GAPS, &ANGLES)
+        .iter()
+        .fold(0.0, |worst: f64, (_, row)| worst.max(row.short));
+    assert!(short > 5e-3, "{short}");
+}
+
+/// On shapes a few metres across, where parry is good, the exact ray gives `raycast`'s hit: its
+/// distance, normal, feature, material, tag and body, inside a shape and out, filters included.
+#[test]
+fn an_exact_ray_reports_what_a_ray_reports() {
+    let mut seed = 5u64;
+    let mut rnd = move || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 11) as f32 / (1u64 << 53) as f32 * 2.0 - 1.0
+    };
+    let half = Vec3::new(1.2, 0.7, 0.9);
+    let shapes = [
+        ShapeRef::cuboid(half),
+        ShapeRef::sphere(0.9),
+        ShapeRef::capsule(0.6, 0.5),
+        ShapeRef::ConvexHull {
+            points: box_points(half),
+        },
+        ShapeRef::Cylinder {
+            half_height: 0.8,
+            radius: 0.6,
+        },
+        ShapeRef::TriMesh {
+            vertices: box_points(half),
+            // Two triangles a side, the corners numbered as `box_points` makes them.
+            indices: vec![
+                [0, 1, 3],
+                [0, 3, 2],
+                [4, 7, 5],
+                [4, 6, 7],
+                [0, 5, 1],
+                [0, 4, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [0, 2, 6],
+                [0, 6, 4],
+                [1, 5, 7],
+                [1, 7, 3],
+            ],
+        },
+        ShapeRef::HeightField {
+            rows: 4,
+            cols: 5,
+            heights: (0..20).map(|i| 0.1 * ((i * 7) % 5) as f32).collect(),
+            scale: Vec3::new(3.0, 1.0, 3.0),
+        },
+    ];
+    for (kind, shape) in shapes.into_iter().enumerate() {
+        let mut w = world();
+        let body = w
+            .create_body(&BodyDesc {
+                rotation: Quat::from_axis_angle(
+                    Vec3::new(rnd(), rnd(), rnd()).normalize_or_zero(),
+                    rnd(),
+                ),
+                ..BodyDesc::fixed(wp(D(4.0, 1.0, -2.0)))
+            })
+            .unwrap();
+        let mut collider = ColliderDesc::new(shape);
+        collider.user_tag = 6;
+        collider.material = PhysicsMaterialId(1);
+        w.attach_collider(body, &collider).unwrap();
+        let q = w.query();
+        let filter = QueryFilter::default();
+        let (mut hits, mut inside, mut edges) = (0, 0, 0);
+        for i in 0..2_000 {
+            let near = if i % 10 == 0 { 0.4 } else { 3.0 };
+            let from = Vec3::new(4.0 + near * rnd(), 1.0 + near * rnd(), -2.0 + near * rnd());
+            let aim = Vec3::new(4.0 + rnd(), 1.0 + rnd(), -2.0 + rnd());
+            let ray = Ray::new(wp(D::of(from)), aim - from, 2.5 + 2.0 * rnd());
+            let (a, b) = (q.raycast(&ray, &filter), q.raycast_exact(&ray, &filter));
+            let (Some(a), Some(b)) = (a, b) else {
+                // One may just reach what the other just does not, and GJK, which parry casts
+                // into a hull, is now and then a few millimetres off at an edge.
+                edges += u32::from(a.is_some() != b.is_some());
+                continue;
+            };
+            if a.distance == 0.0 {
+                inside += 1;
+                assert_eq!(b.distance, 0.0, "shape {kind}");
+                // A cylinder, shape 4, is parry's either way, and parry gives it a normal.
+                assert!(b.normal == Vec3::ZERO || kind == 4, "shape {kind}");
+                continue;
+            }
+            hits += 1;
+            if (a.distance - b.distance).abs() > 1e-4 || a.normal.dot(b.normal) < 0.9999 {
+                edges += 1;
+                continue;
+            }
+            assert!(a.position.distance(b.position) < 2e-4, "shape {kind}");
+            assert_eq!(
+                (a.body, a.collider, a.material, a.user_tag, a.part, a.feature),
+                (b.body, b.collider, b.material, b.user_tag, b.part, b.feature),
+                "shape {kind}: {a:?} {b:?}"
+            );
+        }
+        println!("shape {kind}: {hits} hits, {inside} from inside, {edges} at an edge");
+        assert!(hits > 400 && edges <= 4);
+        assert_eq!(inside > 20, kind < 5, "solids alone have an inside");
+        let ray = Ray::new(wp(D(4.0, 9.0, -2.0)), -Vec3::Y, 20.0);
+        assert!(q.raycast_exact(&ray, &filter).is_some());
+        assert!(q.raycast_exact(&ray, &filter.exclude_body(body)).is_none());
+        for bad in [f32::NAN, f32::INFINITY, -1.0] {
+            assert!(q
+                .raycast_exact(
+                    &Ray {
+                        max_dist: bad,
+                        ..ray
+                    },
+                    &filter
+                )
+                .is_none());
+            assert!(q
+                .sweep_ball(bad, ray.origin, ray.dir, 20.0, &filter)
+                .is_none());
+            assert!(q
+                .sweep_ball(0.1, ray.origin, ray.dir, bad, &filter)
+                .is_none());
+        }
+        // The length costs nothing: a mesh is walked only where it is.
+        let far = Ray {
+            max_dist: f32::MAX,
+            ..ray
+        };
+        assert_eq!(
+            q.raycast_exact(&far, &filter).map(|h| h.distance),
+            q.raycast_exact(&ray, &filter).map(|h| h.distance)
+        );
+        assert!(q
+            .raycast_exact(
+                &Ray {
+                    dir: Vec3::Y,
+                    ..far
+                },
+                &filter
+            )
+            .is_none());
     }
 }
 
@@ -388,13 +708,22 @@ fn entry_point_table() {
     println!();
     println!("| Projectile sweep | Start gaps | Cases | Missed | Worst stop short of the face (m) | Worst past the face (m) | Worst normal error (°) |");
     println!("|---|---|---|---|---|---|---|");
-    for (gaps, name) in [
-        (&FAR_GAPS[..], "0.01 to 1 m"),
-        (&NEAR_GAPS[..], "1e-4 to 2e-3 m"),
-    ] {
-        for (label, row) in sweep_rows(gaps, &ANGLES) {
+    let asks = [
+        Ask::Projectile,
+        Ask::SweepBall,
+        Ask::Sweep,
+        Ask::RayExact,
+        Ask::Raycast,
+    ];
+    for (ask, (gaps, name)) in asks.into_iter().flat_map(|a| {
+        [
+            (a, (&FAR_GAPS[..], "0.01 to 1 m")),
+            (a, (&NEAR_GAPS[..], "1e-4 to 2e-3 m")),
+        ]
+    }) {
+        for (label, row) in sweep_rows(ask, gaps, &ANGLES) {
             println!(
-                "| {label} | {name} | {} | {} | {:.2e} | {:.2e} | {:.3} |",
+                "| {ask:?}, {label} | {name} | {} | {} | {:.2e} | {:.2e} | {:.3} |",
                 row.cases, row.missed, row.short, row.through, row.deg
             );
         }
@@ -406,7 +735,7 @@ fn entry_point_table() {
     println!("|---|---|---|");
     for angle in ANGLES {
         let (mut short, mut through) = (0.0f64, 0.0f64);
-        for (_, row) in sweep_rows(&FAR_GAPS, &[angle]) {
+        for (_, row) in sweep_rows(Ask::Projectile, &FAR_GAPS, &[angle]) {
             short = short.max(row.short);
             through = through.max(row.through);
         }

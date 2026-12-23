@@ -673,15 +673,14 @@ fn a_climb_does_not_make_an_automatic_hunt() {
             let mut world = empty_world(desc);
             let tilt = Quat::from_axis_angle(Vec3::X, degrees.to_radians());
             let normal = tilt.rotate(Vec3::Y);
-            for i in -12..12 {
-                let along = tilt.rotate(Vec3::new(0.0, 0.0, -100.0 * i as f32));
-                slab(
-                    &mut world,
-                    WorldPos::ORIGIN.offset(along - normal),
-                    tilt,
-                    Vec3::new(20.0, 1.0, 50.0),
-                );
-            }
+            // One slab 2.4 km long: at speed the chassis can catch on a seam of a tilted road
+            // (`canary_a_fast_chassis_catches_on_a_tilted_seam`).
+            slab(
+                &mut world,
+                WorldPos::ORIGIN.offset(-normal),
+                tilt,
+                Vec3::new(20.0, 1.0, 1200.0),
+            );
             let car = spawn_vehicle(
                 &mut world,
                 &VehicleSpawn {
@@ -706,6 +705,45 @@ fn a_climb_does_not_make_an_automatic_hunt() {
         }
     }
     assert!(most <= 6, "{most} shifts in 20 s of climbing");
+}
+
+/// Pins a fault of the chassis' contacts, not of the wheels, on purpose: a fast body's speculative
+/// contacts reach 0.5 m, and the box of a car 0.28 m above two slabs laid end to end on a slope now
+/// and then meets the end of the next one, losing half its speed in a tick. When physics no longer
+/// does this, this fails: then lay the road of `a_climb_does_not_make_an_automatic_hunt` in slabs.
+#[test]
+fn canary_a_fast_chassis_catches_on_a_tilted_seam() {
+    let mut caught = 0;
+    for start in 0..12 {
+        let desc = car();
+        let y = height(&desc) as f32;
+        let mut world = empty_world(desc);
+        let tilt = Quat::from_axis_angle(Vec3::X, 6.0f32.to_radians());
+        let (normal, ahead_of) = (tilt.rotate(Vec3::Y), tilt.rotate(-Vec3::Z));
+        for i in 0..2 {
+            let at = ahead_of * (100.0 * i as f32) - normal;
+            let half = Vec3::new(20.0, 1.0, 50.0);
+            slab(&mut world, WorldPos::ORIGIN.offset(at), tilt, half);
+        }
+        let from = normal * y + ahead_of * (0.18 + 0.01 * start as f32);
+        let car = spawn_vehicle(
+            &mut world,
+            &VehicleSpawn {
+                rotation: tilt,
+                velocity: Velocity {
+                    linear: ahead_of * 36.7,
+                    ..Velocity::default()
+                },
+                ..VehicleSpawn::at(CAR, WorldPos::ORIGIN.offset(from))
+            },
+        )
+        .unwrap();
+        input(&mut world, car, |input| input.throttle = 1.0);
+        run(&mut world, 90);
+        caught += u32::from(ahead(&world, car) < 33.0);
+    }
+    println!("{caught} of 12 cars caught");
+    assert!(caught > 0);
 }
 
 #[test]

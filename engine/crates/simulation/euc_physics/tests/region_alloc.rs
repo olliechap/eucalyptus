@@ -130,6 +130,11 @@ fn main() {
                 q.sweep(&s, r.origin, Quat::IDENTITY, r.dir, r.max_dist, &filter)
                     .is_some(),
             );
+            hits += usize::from(q.raycast_exact(r, &filter).is_some());
+            hits += usize::from(
+                q.sweep_ball(0.3, r.origin, r.dir, r.max_dist, &filter)
+                    .is_some(),
+            );
             hits += usize::from(q.closest_point(r.origin, 3.0, &filter).is_some());
         }
         q.sweep_projectiles(&shots, &filter, &mut swept);

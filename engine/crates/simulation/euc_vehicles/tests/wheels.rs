@@ -185,8 +185,19 @@ fn with_wheels(desc: &VehicleDesc) -> f32 {
     1.0 + turning / desc.chassis.mass_kg
 }
 
-/// A slope of `degrees` that climbs towards −Z, turned about its normal by `heading`.
-fn park_on_slope(degrees: f32, heading: f32, model: AssetId, set: fn(&mut VehicleInput)) -> f32 {
+/// Half the width and length of the slopes: a ramp, and a hillside 200 m across, on which parry's
+/// sweeps are off by up to 5 mm (PHYS-55).
+const SLOPES: [f32; 2] = [10.0, 100.0];
+
+/// How far a vehicle creeps in a minute on a square slope of `degrees` that climbs towards −Z,
+/// turned about its normal by `heading`.
+fn park_on_slope(
+    half: f32,
+    degrees: f32,
+    heading: f32,
+    model: AssetId,
+    set: fn(&mut VehicleInput),
+) -> f32 {
     let mut world = world();
     let tilt = Quat::from_axis_angle(Vec3::X, degrees.to_radians());
     let normal = tilt.rotate(Vec3::Y);
@@ -194,7 +205,7 @@ fn park_on_slope(degrees: f32, heading: f32, model: AssetId, set: fn(&mut Vehicl
         &mut world,
         WorldPos::ORIGIN.offset(-normal),
         tilt,
-        Vec3::new(10.0, 1.0, 10.0),
+        Vec3::new(half, 1.0, half),
     );
     let desc = if model == CAR {
         examples::car().unwrap()
@@ -225,18 +236,20 @@ fn park_on_slope(degrees: f32, heading: f32, model: AssetId, set: fn(&mut Vehicl
 /// The gate: under a centimetre of creep in a minute on 20 degrees, whichever way it faces.
 #[test]
 fn a_parked_car_does_not_creep_on_a_slope() {
-    for heading in [0.0, 0.8, std::f32::consts::FRAC_PI_2, std::f32::consts::PI] {
-        let crept = park_on_slope(20.0, heading, CAR, |input| input.brake = 1.0);
-        println!("heading {heading}: {crept} m");
-        assert!(crept < 0.01, "heading {heading}: {crept} m in a minute");
+    for half in SLOPES {
+        for heading in [0.0, 0.8, std::f32::consts::FRAC_PI_2, std::f32::consts::PI] {
+            let crept = park_on_slope(half, 20.0, heading, CAR, |input| input.brake = 1.0);
+            println!("{half} m, heading {heading}: {crept} m");
+            assert!(crept < 0.01, "heading {heading}: {crept} m in a minute");
+        }
+        // The handbrake holds the rear axle alone.
+        let crept = park_on_slope(half, 10.0, 0.0, CAR, |input| input.handbrake = true);
+        println!("{half} m, handbrake: {crept} m");
+        assert!(crept < 0.01, "{crept}");
+        let crept = park_on_slope(half, 15.0, 0.0, CART, |input| input.handbrake = true);
+        println!("{half} m, cart: {crept} m");
+        assert!(crept < 0.01, "{crept}");
     }
-    // The handbrake holds the rear axle alone.
-    let crept = park_on_slope(10.0, 0.0, CAR, |input| input.handbrake = true);
-    println!("handbrake: {crept} m");
-    assert!(crept < 0.01, "{crept}");
-    let crept = park_on_slope(15.0, 0.0, CART, |input| input.handbrake = true);
-    println!("cart: {crept} m");
-    assert!(crept < 0.01, "{crept}");
 }
 
 #[test]
