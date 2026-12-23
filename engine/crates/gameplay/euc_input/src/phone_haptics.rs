@@ -54,7 +54,7 @@ pub(crate) fn pattern(duration_ms: u32, strength_at: impl Fn(u32) -> f32) -> (Ve
         at += slot;
     }
     // A pause at the end does nothing, and neither does a pattern that is all pause.
-    if out.len() % 2 == 0 {
+    if out.len().is_multiple_of(2) {
         out.pop();
     }
     if out == [0] {
