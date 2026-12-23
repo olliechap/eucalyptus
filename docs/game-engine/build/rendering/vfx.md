@@ -645,7 +645,7 @@ here, for a person to confirm:
 - The sprite stage's shared prelude changed with the block, so a game reruns its PSO cook once.
 
 Still open:
-- Weather falls under roofs: no occlusion map (ENV-09). No splashes. No gust read. VFX-23 owns them.
+- Weather falls under roofs: no occlusion map (ENV-34). No splashes. No gust read. VFX-23 owns them.
 - Carried to VER-20 (delegated review, Decision Maker, 2026-11-21): VFX-12: time the rain example (8,192 particles) and the weather step on the reference GPU against vfx's budget rows.
 - Carried to VER-23 (delegated review, Decision Maker, 2026-11-21): VFX-12: run cargo test -p euc_vfx on real GPU hardware and look at the three example effects in a game, in wind and while moving fast.
 - Person check (delegated, Decision Maker, 2026-11-21): confirm the intensity curves and that the weather data arrives through the Vfx handle until the environment publishes WetnessParams: met; the curves are documented, clamped constants (weather.rs:36 to :42, intensity_follows_the_rates_and_the_wind at ci L10211) a game can bypass with set_spawn_scale, and the handle keeps euc_vfx free of euc_weather and euc_env_render (layer check L13513). The hand-off to WetnessParams is recorded in ENV-09. reviews/done-sweep/batch14-ruling-c.md C3.
@@ -884,14 +884,77 @@ module's spec.
 |---|---|---|---|
 | P5 | M | VFX-07 | todo |
 
-**Scope.** `ParticleLighting::LitPerPixel`, a fragment entry `fs_material_particle_lit` on
-`particle_lit_inputs_layout_desc` (no layout change), and the particle domain reading the `normal`
-pin in the billboard's tangent frame (a tangent varying). Froxel lookup scaled to full-resolution
-pixels under VFX-13. Low tier falls back to per-vertex. A per-material opt-in for few, large
-particles: fireballs and hero smoke. An occluding effect (VFX-11) never takes the low-tier
-fallback: it lights the same on every tier (rule 4).
+**Goal.** A few large particles (a fireball, hero smoke) are lit at each pixel with a normal map, so
+a light close to one shows as a spot rather than a wash, and a flipbook's relief turns with the light.
 
-**Spec.** `reviews/vfx07-lit-particles-flipbooks.md`, Follow-up WPs.
+**Read first.** Module spec: Implementation status (VFX-07, VFX-11, VFX-27), Performance.
+`reviews/p5/vfx17-ruling.md`. VFX-07's Built paragraph. `euc_materials/src/{material,particle,shader,
+compile,runtime}.rs`; `euc_vfx/src/{sprite,feature}.rs`; `euc_vfx/tests/{lit,flipbook,smoke}.rs`.
+
+**Change.**
+- `euc_materials`: the variant; the varying and `fs_material_particle_lit`; `normal` read in the
+  Particle domain when the lighting is `LitPerPixel` (it still warns otherwise); the second pipeline,
+  its manifest label and its cook records; `ParticleDraw`.
+- `euc_vfx`: the sprite stage's pixel part; tier choice; counters; the CPU twin.
+- Docs: module specs of vfx and materials-shaders (Implementation status), `progress.md`, and the
+  guide or `what-to-use` page that lists particle lighting, if one does.
+
+**API.**
+
+```rust
+// euc_materials
+pub enum ParticleLighting { Unlit, Lit, Volume, VolumeIsotropic, LitPerPixel }
+
+/// A stage's part for materials lit at each pixel. Appended to their modules only.
+pub struct ParticlePixelStage {
+    pub wgsl: String,
+    /// A vertex entry returning `ParticlePixelVarying`.
+    pub entry: String,
+}
+pub struct ParticleVertexStage { /* as now */ pub pixel: Option<ParticlePixelStage> }
+```
+
+The runtime call that resolves a draw takes whether per-pixel lighting is allowed. `ParticleDraw`
+gains `per_pixel: bool`. The manifest label is `materials.<material>.particle.<stage>_pixel`; it must
+stay under the existing label parser, and `<stage>_pixel` is refused as a stage's own name.
+
+**Steps.**
+1. Enum, varying, entry and compile; assert the pinned hashes first.
+2. Stage API and checks (empty entry, an entry name already used), the two pipelines, cook records.
+3. Sprite tangent and pixel entry, with the CPU twin beside it.
+4. Tier choice, occluding rule, counters.
+5. Tests, docs, gate.
+
+**Tests.** The tolerance is VFX-07's: `|gpu - twin| <= 2e-3 + 1e-2 * |twin|` per channel.
+- Near light: a point light 0.25 m in front of the centre of a 2 m sprite. Inverse square alone makes
+  the centre `(0.25^2 + 1 + 1) / 0.25^2 = 33` times the corner. The frame matches the per-pixel twin at
+  every covered pixel; the per-vertex twin, as a control, fails the same tolerance at the centre.
+- Normal map: a tilted constant normal matches the twin, and the unmapped twin fails.
+- Flat map: a constant (0, 0, 1) normal is within the tolerance of an unconnected pin.
+- Handedness: a normal tilted to +X is brighter with the light on the +`u` side than on the other, and
+  the same for +Y towards decreasing `v`; again with the sprite rotated 90 degrees and with `u` flipped.
+- Flipbook: two frames tilted opposite ways, at blends 0, 0.5 and 1, match the twin of the blended
+  normal; at 0.5 the result is symmetric about the centre within the tolerance.
+- Far from the origin: the near-light case at 100 km gives the origin case's frame within the tolerance.
+- Target size: the same view at half resolution matches the twin (D6).
+- Low: the frame is bit-identical to the same graph as `Lit`. Low to High and back compiles nothing.
+- Occluding: smoke paint with this material is bit-identical at every tier, with spawn scale held at 1.
+- Fallback: ribbon, beam and mesh draws of this material equal `Lit`, and `per_pixel` is false.
+- Existing: `standard_modules_hash_as_before_virtual_textures` passes unedited, and a PSO cook of the
+  standard library has the records it had before.
+- Counters, permutation count and the `normal` warning for the other four modes.
+
+**Settings.** None. The live `vfx.tier` chooses; the material opts in.
+
+**Goldens.** None. Every check is against a twin or another frame of the same run.
+
+**Done when.** `cargo test -p euc_materials -p euc_vfx`; `xtask ci`; status `review`.
+
+**Review.**
+- Real-GPU run: carried to VER-23.
+- Person check, carried to VER-20: the fragment cost on the reference machine. `bench_explosion_hero`
+  with its fireball set to `LitPerPixel` stays within the spec's row (target 2.0 ms, hard limit 2.5 ms).
+  Nothing on lavapipe says anything about this, and the hand-in must not suggest it does.
 
 ### VFX-18 Spawn parameters
 
@@ -1351,11 +1414,11 @@ opacity is unchanged against the twin; a dropped view frees its buffer.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VFX-12, ENV-09 | todo |
+| P5 | M | VFX-12, ENV-34 | todo |
 
 **Goal.** Filed by the VFX-12 done ruling (`reviews/done-sweep/batch14-ruling-c.md` C3), for the module's What to build item 13
 ("environment occlusion depth map … splash spawns on surfaces"), which no WP held. Rain and snow
-are removed under the environment's top-down rain occlusion depth map (ENV-09); splashes spawn
+are removed under the environment's top-down rain occlusion depth map (ENV-34); splashes spawn
 where rain meets a surface; the `Wind` module may read the volume's gust channel (ENV-12); and
 `set_wind` refuses a volume texture that is not a 3D `Rgba32Float`.
 
@@ -1799,6 +1862,17 @@ Person checks:
 - Cooked particle PSOs must be cooked again once (every particle material module hash changed).
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B10; record `reviews/done-sweep/VFX-27.md`. Carried to VER-23 (the real-GPU run) and VER-20 (`bench_spawn_storm` lit, both volume modes).
+
+### VFX-28 Per-pixel light for ribbons, beams and meshes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | VFX-17, VFX-27 | todo |
+
+**Scope.** Outline, filed by `reviews/p5/vfx17-ruling.md`; expand before starting. Pixel entries for
+the ribbon, beam and mesh stages, and lighting-volume modes evaluated at the pixel.
+
+**Spec.** [vfx.md](../../modules/rendering/vfx.md); VFX-17 and VFX-27 above.
 
 ## Module rules for implementers
 

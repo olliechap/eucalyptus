@@ -3279,20 +3279,100 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed and clear (`reviews/done-sweep/retro-ENV-26.md`); the contract change approved (P6); carry: a real GPU run to VER-20 (P7); record `reviews/done-sweep/ENV-26.md`, on the full ci at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`, "ci ok"; the commits since touch none of its crates, per the ruling). Every dependency is `done`.
 
-### ENV-07 Ocean
+### ENV-07 Ocean: the queried sea, drawn
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P5 | L | ENV-02 | todo |
 
-**Scope.** GPU FFT ocean on a projected grid, with shading, over ENV-02's Gerstner swell
-(`OceanSettings::waves`). The matching CPU cascade in `euc_env_water` as a per-tick grid that
-`WaterQuery` samples by lookup, with `r.env.water.cpu_fft_res`. Gate: GPU and CPU agree.
-Bringing `bench_water_sample` to its budget is no longer here: ENV-20 (P4) took it, by making
-the Gerstner evaluator cheap rather than by a grid, which ENV-02's sea cannot use (ENV-20,
-Built); the cascade's lookups must keep within ENV-20's numbers.
+**Goal.** A client draws the sea its `WaterWorld` answers: the same height at the same tick, on a
+projected grid to the horizon, lit by the scene's lights and sky, with fog over it.
 
-**Spec.** Task slicing step 6.
+**Read first.** `reviews/p5/env07-ruling.md`; module spec "Water", "Threading", Invariants, Budgets,
+Human review required; `euc_env_water/src/{waves,kernel,world}.rs`;
+`euc_env_render/src/{feature,clouds_gpu,atmosphere_gpu}.rs`; `ForwardLightReads` in `euc_renderer`.
+
+**Change.** `euc_env_water`: `world.rs`, `waves.rs`, `lib.rs` (the accessor). `euc_env_render`:
+`ocean.rs` (new: look, uniform data, CPU twin), `ocean_gpu.rs` (new: WGSL, pipelines, targets),
+`feature.rs` (hooks), `lib.rs`, `Cargo.toml`, `tests/ocean.rs` (new), `tests/goldens/` (new files
+only). `engine/layers.ron` (one edge). `engine/ci/web-storage-targets.ron` through
+`xtask web-storage --update` if it asks. No change in `euc_renderer`, `euc_lighting`,
+`euc_materials` or `euc_post`.
+
+**API** (binding names).
+```rust
+// euc_env_water
+/// The sea at one tick, for a renderer: what `sample` evaluates, before it is evaluated.
+pub struct OceanSurface { pub now: OceanWaveState, pub from: Option<(OceanWaveState, f64)> } // share of `from`
+pub struct OceanWaveState { pub sea_level_m: f64, pub waves: Vec<GerstnerWave>, pub time_s: f64 }
+impl WaterWorld { pub fn ocean_surface(&self, tick: u64, alpha: f64) -> Option<OceanSurface> }
+// `waves` is the list the set was built from. None without an Ocean body.
+// alpha 0 is `tick`; up to 1 is the way to the next tick, clamped.
+// euc_env_render
+pub struct OceanLook { pub absorption_per_m: [f32; 3], pub scattering_per_m: [f32; 3], pub roughness: f32 }
+impl EnvironmentHandle { pub fn set_ocean(&self, surface: Option<OceanSurface>);
+    pub fn set_ocean_look(&self, look: OceanLook); }
+```
+`OceanLook::default()` is clear sea water: absorption 0.34, 0.0565, 0.0092 per metre (pure water
+near 650, 550 and 450 nm), scattering 0.002, 0.003, 0.004, roughness 0.05. Non-finite or negative
+values are clamped to 0; roughness to 0.02..=1. A sea with non-finite numbers is not drawn.
+
+**Steps.**
+1. The accessor, with tests, and the layer edge.
+2. `ocean.rs`: phases anchored in `f64`, the uniform block, and a CPU twin of the shader.
+3. The WGSL surface function, proved by a compute test before anything is drawn.
+4. The copy pass, the grid, depth, normal and motion.
+5. Shading, then the goldens. Free per-view state in `forget_view` and all of it in `destroy`.
+
+**Tests.** `euc_env_water`: `the_ocean_surface_is_what_a_sample_reads` (evaluating the returned waves
+gives `sample`'s height to the bit at `alpha` 0, during a blend too); `no_ocean_body_no_surface`;
+every existing test unedited.
+`euc_env_render/tests/ocean.rs`:
+- `the_shader_sea_is_the_queried_sea`: a fully developed 10 m/s sea, 10,000 seeded points within
+  1 km of the anchor, waves not faded: `|GPU - WaterQuery| <= 1e-3 m x
+  (1 + sum of amplitudes)`. Basis: its shortest wave is about 12 m, so phases stay under 1,000 rad, where `f32` rounds to 6e-5 rad; a few roundings and
+  the Newton steps' gain of at most `1 / (1 - 0.9)` stay under 1e-3 rad.
+- `the_drawn_sea_is_the_queried_sea`: read back depth from an eye 20 m up, pixels within 60 m:
+  height error 0.15 m at p99 and 0.25 m at most (the spec's row). Basis: rows are about 1 m apart
+  there, so the chord error of a wave is under `A k^2 / 8`.
+- `a_blending_sea_agrees_too`: the first test, half way through a change.
+- `the_sea_at_90_km_is_the_sea_at_the_origin`: the same view, waves given phases that match: FLIP mean at
+  most 0.01, heights within 1e-3 m.
+- `no_ocean_draws_the_same_bits`: image bit for bit, and no `env.ocean*` pass, with none set.
+- `flat_water_follows_beer_lambert`: a calm sea over an emissive bed at 1, 5 and 20 m seen straight
+  down: transmitted light within 2% of `(1 - F) x exp(-(a + s) x path)`.
+- `grazing_water_reflects_and_steep_water_does_not`: Fresnel at 0 and 85 degrees within 0.02 of the exact
+  dielectric value for the flat sea under a uniform sky (allowing `fwd_env_brdf`'s fit: assert
+  against that function's CPU twin, and record its gap from the exact value in `Built`).
+- `the_sea_hides_and_is_hidden`: a box above the surface shows; one below shows only through it; depth
+  and motion hold the sea's; a crest hides the trough behind it.
+- `fog_covers_the_sea`: with height fog, a sea pixel at 2 km differs from the no-fog one by the CPU
+  fog twin's amount within 2%.
+- `an_eye_under_water_draws_without_a_hole_or_a_nan`; `an_orthographic_view_draws_no_sea`;
+  `forgotten_views_free_the_sea` (counts return to the start).
+
+**Goldens.** Three new files only, in `euc_env_render/tests/goldens/`: `ocean_noon.png`,
+`ocean_sunset.png`, `ocean_shore.png` (a sloping bed), written with `EUC_ENV_BLESS=1` and compared at
+FLIP mean 0.01 on the software driver, like the sky's. Each has a check that holds on any GPU: noon,
+the sun's glitter is the brightest part of the sea; sunset, the sea under the sun is redder than the
+sea away from it; shore, blue over red rises with depth. **No existing golden may be re-blessed.** If
+one moves, the no-ocean path is wrong: fix the code.
+
+**Settings.** None. `r.env.ocean_cascades` is ENV-32's and `r.env.water.cpu_fft_res` is ENV-33's;
+both stay without `live: true`.
+
+**Docs.** Spec: Implementation status, "Still to do", the "Everything needed" order line;
+`progress.md` row 21; `docs/guide/water.md` (how to draw the sea; its FFT note now names ENV-33);
+ENV-30's route that names "ENV-07's cascade" now names ENV-33.
+
+**Done when.** `cargo test -p euc_env_water -p euc_env_render`; `cargo run -p xtask -- ci`.
+
+**Review.** `git diff` on `kernel.rs` and `sample*` is empty. The shader's sine is the kernel's
+polynomial. No storage buffer in the new stages. No golden changed but the three added.
+Still open:
+- Person check: approve `ocean_noon.png`, `ocean_sunset.png` and `ocean_shore.png`.
+- Person check: the new edge in `engine/layers.ron` (and the web storage targets, if touched).
+- Person check: the sea on a real GPU (carried to VER-23). Water shading time is VER-20's.
 
 ### ENV-08 Rivers and lakes
 
@@ -3310,18 +3390,100 @@ Built); the cascade's lookups must keep within ENV-20's numbers.
 |---|---|---|---|
 | P5 | M | WTHR-09, MAT-10 | todo |
 
-**Scope.** Surface shader functions with materials. Gate: the city rain golden. Publishes the top-down rain occlusion depth map VFX-23 reads, and `WetnessParams`' rain and snow rates; until then a game fills VFX-12's `WeatherDrive` itself. Inserts, centres and uploads `euc_weather`'s `WetnessClipmap` (WTHR-09), whose puddle byte already carries the `SHLT` capacity: the shaders must not multiply puddles by the shelter mask again (reviews/wthr09-ruling.md).
+**Goal.** Rain wets every opaque surface, fills puddles where `SurfaceWetness` says they lie, and
+snow covers what faces up, with no work per material; a dry world draws the same bits as before.
 
-**Spec.** Task slicing step 8.
+**Read first.** `reviews/p5/env09-ruling.md`; `reviews/wthr09-ruling.md`; module spec "Weather on
+surfaces", What to build 12, ENV-D6 and ENV-D8; `euc_weather/src/{clipmap,wetness,grid}.rs`;
+`euc_renderer/src/{deferred,media}.rs`; the decal passes in `euc_materials/src/feature.rs`.
 
-### ENV-10 Deterministic FFT, ripples, underwater and caustics
+**Change.** `euc_renderer`: `surface_weather.rs` (new), `lib.rs`. `euc_env_render`: `wetness.rs` (new:
+params, follow, row diff), `wetness_gpu.rs` (new: texture, copy and surface passes), `feature.rs`
+(hooks, `uses`), `settings.rs` (debug view), `lib.rs`, `tests/wetness.rs` (new), `tests/goldens/`
+(new files only). `engine/ci/web-storage-targets.ron` through `xtask web-storage --update` if it
+asks. No new crate edge, and no change in `euc_materials`, `euc_terrain_render` or `euc_weather`.
+
+**API** (binding names).
+```rust
+// euc_renderer
+pub const SURFACE_WEATHER_WGSL: &str; // env_wetness(), env_snow(), env_puddle_cover(); no bindings
+pub struct SurfacePixel { pub albedo: [f32; 3], pub normal: [f32; 3], pub roughness: f32, pub metallic: f32 }
+pub struct SurfaceWeather { pub wetness: f32, pub puddle: f32, pub snow: f32 }
+pub fn env_wetness(p: SurfacePixel, w: SurfaceWeather, puddle_threshold: f32, xz: [f64; 2]) -> SurfacePixel;
+pub fn env_snow(p: SurfacePixel, w: SurfaceWeather) -> SurfacePixel; // the CPU twins
+// euc_env_render
+pub struct WetnessParams { pub global: f32, pub puddle_threshold: f32, pub rain_rate_mmph: f32,
+    pub snow_rate_mmph: f32, pub snow_cover: f32 }
+/// Call each frame before the simulation ticks, on a client. Inserts the clipmap when the World
+/// has `SurfaceWetness`, and centres it. Never call it on a server.
+pub fn follow_wetness(world: &mut World, eye: WorldPos);
+impl EnvironmentHandle { pub fn wetness(&self) -> WetnessParams;
+    pub fn set_surface_weather(&self, on: bool); // default on; needs a clipmap to draw
+    pub fn set_puddle_threshold(&self, t: f32); } // 0..=1, default 0.4; NaN is ignored
+```
+
+**Steps.**
+1. `surface_weather.rs`: WGSL, twin and their agreement test.
+2. `follow_wetness`; `extract` copies the changed rows and the open-sky sample at the eye.
+3. The texture and the upload rule of D5.
+4. `env.surface_copy` (albedo and normal to transients) and `env.surface_weather` (raster, both
+   targets, `discard` on dry, sky and non-standard pixels), last in `MaterialResolve`.
+5. The `wetness` debug view: red wetness, green puddle, blue snow, for opaque pixels.
+6. Goldens, docs. Free everything in `destroy` and per-view state in `forget_view`.
+
+**Tests.** `euc_renderer`: `the_wgsl_matches_the_twin` (10,000 seeded inputs in a compute pass, within
+1e-4; the noise is formed from an integer anchor and a fraction, so world position costs no bits);
+`dry_is_the_identity` (exact bits); `a_soaked_rough_dielectric_keeps_a_fifth_of_its_albedo` (r 0.9, up 1:
+0.2 within 1e-6) and `metal_does_not_darken`; `a_puddle_is_flat_and_smooth`; `no_puddle_on_a_slope`
+(none at or below `up` 0.90, about 26 degrees); `snow_lies_on_what_faces_up` (none at `up` 0.5, full
+at 0.8); `outputs_stay_in_range_for_any_input`.
+`euc_env_render/tests/wetness.rs`:
+- `a_dry_world_draws_the_same_bits`: image and G-buffer equal bit for bit, and no pass added, in each case:
+  no clipmap, an all-zero clipmap, the handle off.
+- `every_kind_of_surface_gets_wet`: a graph material, a terrain tile and a decal darken in one frame, to
+  the twin within 1.5/255 in stored albedo and 1/1024 in roughness.
+- `the_gpu_reads_the_texel_the_cpu_wrote`: 1,000 points on all three levels, across the toroidal seam, at
+  negative coordinates and 90 km out, within 1/255 of the level's texel.
+- `a_moved_clipmap_never_shows_another_place`: centre moved with no refresh: the old picture stays; after
+  the refresh, the new texels, at every point.
+- `only_changed_rows_upload`: 26 changed rows upload 26 rows; a still clipmap uploads none.
+- `the_puddle_byte_is_final`: a shelter map of capacity 128 with full coarse puddles gives the cover of
+  puddle 128/255, not of its square.
+- `skin_and_sky_are_left_alone`; `captures_and_shadows_are_left_alone`;
+  `occlusion_emissive_and_depth_keep_their_bits`.
+- `the_surface_pass_runs_after_every_gbuffer_writer`: over the client's feature set in any add order.
+- `wetness_params_follow_the_weather`: rain above `snow_below_c`, snow at it, zeros in clear air.
+- `forgotten_views_free_the_wetness_targets`.
+
+**Goldens.** Three new files only, in `euc_env_render/tests/goldens/`: `city_rain.png` (the gate: a
+street, kerbs and boxes made in the test, soaked, with puddles), `city_snow.png` and
+`wetness_debug.png`. Written with `EUC_ENV_BLESS=1`, compared at FLIP mean 0.01 on the software driver.
+Each has a check that holds on any GPU: rain, the street's mean luma is lower than in the dry frame and
+the puddle pixels mirror the sky; snow, roofs are brighter than walls; debug, the channels are the
+twin's. **No existing golden in any crate may be re-blessed**; one that moves means D4 is broken.
+
+**Settings.** No new key. `r.env.debug_view`'s `wetness` value starts to draw, so its `phase: 5`
+mark goes, as the values that already draw have none. `puddle_threshold` is the game's.
+
+**Docs.** Spec: Implementation status (with D2's departure), "Still to do"; `progress.md` row 21; the
+known limits in the Findings' last bullet. No guide page covers weather.
+
+**Done when.** `cargo test -p euc_renderer -p euc_env_render`; `cargo run -p xtask -- ci`.
+
+**Review.** No shelter or exposure input in the shader. Module hashes in `compile.rs` unchanged. The dry
+test compares bits. No storage buffer in the new render stages.
+Still open:
+- Person check: approve `city_rain.png`, `city_snow.png` and `wetness_debug.png`.
+- Person check: a wet city at night on a real GPU (carried to VER-23). Pass time is VER-20's.
+
+### ENV-10 Ripples, underwater and caustics
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | L | ENV-08 | todo |
+| P6 | L | ENV-08, ENV-33 | todo |
 
-**Scope.** In-house deterministic CPU FFT for networked boats; wakes, underwater, caustics, a third
-cloud layer.
+**Scope.** Wakes, underwater, caustics, a third cloud layer. The deterministic CPU FFT is ENV-33's
+(`reviews/p5/env07-ruling.md`).
 
 **Spec.** Task slicing step 9; Evolution path v2.
 
@@ -3614,7 +3776,7 @@ counts return to their starting values.
 - a per-target x86-64-v3 build of the kernel, if the build module allows it;
 - the rotation pass for the third Newton step, with its bound restated;
 - a documented wave-count budget for games;
-- ENV-07's cascade carrying the wind sea.
+- ENV-33's cascade carrying the wind sea.
 
 **Done when.** VER-20's run of ENV-02's water line, recorded, under the hard limits, or a person's ruling on the budget rows.
 
@@ -3622,13 +3784,69 @@ counts return to their starting values.
 from a shared-container number. ENV-30 stays open, moves to P4m and depends on VER-20's reference-runner run,
 which picks the next step: if the sample is over, the rotation pass for the third Newton step
 with its bound restated (measured, not widened to pass); if the batch is over on an x86-64-v3
-build (BUILD-47), the wind sea moves to ENV-07's cascade; only if both still miss does a person
+build (BUILD-47), the wind sea moves to ENV-33's cascade; only if both still miss does a person
 restate the rows. Runtime dispatch is out (it needs `unsafe`). Done now: the 12-wave budget in
 the module spec and in `docs/guide/water.md`, and `bench_water_batch_by_waves` (printed, not
 recorded) at 6, 12 and 24 waves: 6.29, 7.87 and 12.59 µs a 64-point batch here (4-vCPU container
 under load; the 12-wave batch 7.86 µs and the sample 200 ns in the same run).
 
 **Spec.** [environment.md](../../modules/rendering/environment.md), ENV-20.
+
+### ENV-32 Ocean detail cascades and foam
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | ENV-07 | todo |
+
+**Scope.** In-house Stockham compute FFT, 256², tiles of 250 m, 37 m and 5 m, for waves shorter than the
+Gerstner and ENV-33 sea carries, so none is drawn twice. Clamped to 0.15 m in total. Drawn only: a test
+holds `WaterQuery`'s bits with it on and off. Foam where the Jacobian folds. Within 8 storage buffers
+a stage. Makes `r.env.ocean_cascades` live and
+draws the `ocean_cascades` debug view. Gates: the GPU transform against a direct DFT on the CPU,
+relative error at most 1e-5 RMS; Parseval; height never past the clamp. Re-blesses only ENV-07's
+three goldens, each a Person check. Timing: VER-20.
+**Spec.** What to build 6; Budgets "Ocean FFT". Decisions: `reviews/p5/env07-ruling.md` D9, D11.
+
+### ENV-33 The wind sea's CPU cascade
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ENV-07 | todo |
+
+**Scope.** `reviews/p5/env07-ruling.md` D10 in full: the opt-in 64² cascade on the queried surface,
+identical bits on every target, the per-tick ring, and the renderer reading the same table. Makes
+`r.env.water.cpu_fft_res` live (16, 32, 64, 128 or 256; other values are refused). Corrects the
+spec's `rustfft` rows. Gates: forced bit hashes of the table and samples, the same on x86-64 and
+wasm32; a cold tick equals a prepared one bit for bit; the drawn-sea test of ENV-07 with the cascade
+on; D10's cost rule. Person check: the change to what `WaterQuery` answers when it is on, and
+ocean determinism (module "Human review required"), before a game turns it on.
+**Spec.** "Water"; Budgets "Server water update"; Evolution path v2.
+
+### ENV-34 Rain occlusion map
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ENV-09 | todo |
+
+**Scope.** `reviews/p5/env09-ruling.md` D10 in full. Gates: `rain_covered` agrees with a CPU ray cast up
+through box scenes everywhere but within one texel (0.125 m) of an edge; a roof's top is wet and the
+floor under it is not covered-wet; no extra view and no texture in dry weather, and the dry frame keeps its
+bits; moving the eye 31 m draws no new map, 33 m draws one; a reader with no publisher builds. Memory is
+16 MB while it rains, reported. Re-blesses at most ENV-09's `city_rain.png` and `city_snow.png` (roof
+tops), each a Person check.
+**Spec.** "Weather on surfaces" (2k, 256 m, on demand); [vfx.md](../../modules/rendering/vfx.md) item 13.
+
+### ENV-35 Rain ripples, porosity and snow height
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ENV-34 | todo |
+
+**Scope.** Ripples in puddles and streaks on walls, by rain rate; porosity per material and terrain's
+`accepts_wetness` and `accepts_snow` per layer, carried to the surface pass; models other than standard;
+translucent and forward surfaces through `SURFACE_WEATHER_WGSL`; snow height. The flag channel in the
+G-buffer is a renderer decision to take first, not here.
+**Spec.** What to build 12; [terrain-foliage.md](../../modules/world/terrain-foliage.md) Interface requests.
 
 ## Module rules for implementers
 

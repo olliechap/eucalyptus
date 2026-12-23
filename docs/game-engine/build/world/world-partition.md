@@ -4479,11 +4479,86 @@ what it sees, and exterior cells beyond the portal frustum drop to HLOD while a 
 |---|---|---|---|
 | P5 | M | WPART-15, WPART-35 | todo |
 
-**Scope.** Filed by `reviews/wpart15-ruling.md`. `interiors` and `portals` in `eucalyptus-cook
-world`'s file, per-interior `static_meshes`, `WorldStatics` supporting interiors, and
-`world_portals`/`world_set_portal` tools.
+**Goal.** A world file can describe rooms and the doors into them; the cook writes them; a client
+streams and draws their meshes; an agent can list and move the doors.
 
-**Spec.** "Interiors and portals"; `reviews/wpart15-ruling.md`.
+**Read first.** Module spec: "Interiors and portals", Agent surface, Human review required.
+`reviews/wpart15-ruling.md` D1 to D6. `reviews/p5/wpart41-ruling.md`.
+`euc_world_cook/src/{world_command,statics,manifest,agent_surface}.rs`,
+`euc_world/src/activate/interiors.rs`, `euc_world_render/src/statics.rs`.
+
+**Change.** Cook: `world_command.rs`, `statics.rs`. Draw: `euc_world_render/src/statics.rs`. Tools:
+`agent_surface.rs`, the regenerated `euc_engine_mcp_client/catalogue.json`, `verify/surface_contract.ron`.
+Docs: module spec (Implementation status, Agent surface), `docs/agents.md`'s tool table, `progress.md`,
+and wherever the world file format is described.
+
+**API.**
+
+```rust
+// euc_world_cook
+pub struct InteriorStaticMesh { pub interior: InteriorId, pub mesh: StaticMeshObject }
+/// Host cells come from `GridDesc::assign`. `StaticMeshObject::cell` must be that host.
+pub fn build_interior_static_meshes(
+    grid: &GridDesc, world: AssetId, interiors: &[InteriorDesc], objects: &[InteriorStaticMesh],
+) -> Result<InteriorStaticBuild, StaticMeshError>;
+impl InteriorStaticBuild { pub fn add_to_manifest(&self, builder: &mut ManifestBuilder); }
+pub fn interior_static_meshes_asset_id(world: AssetId, interior: InteriorId) -> AssetId;
+
+// euc_world_render
+impl WorldStatics {
+    pub fn interior_static_cell(&self, interior: InteriorId) -> Option<StaticCellId>;
+    pub fn interior_instances(&self, interior: InteriorId) -> Vec<InstanceId>;
+}
+```
+
+Match the signatures beside them where these differ in detail (argument types, error variants).
+
+Tools: `world_portals { interior?, limit? }` returns, for each portal in id order, `id`, `from`, `to`,
+`kind`, `door`, `centre`, `openness`, `sealed`, `host` and `interior_state`, with the total when cut.
+`world_set_portal { portal, openness?, sealed? }` needs one of the two, refuses an openness outside
+0 to 1 and an openness for an `Opening`, answers `not_found` for an unknown portal, and returns the
+portal's row.
+
+**Steps.**
+1. Parse and refuse (D1 to D3), with tests on small files.
+2. Build the payloads and add interiors and portals to the manifest (D4, D5, D9).
+3. Interior sets in `WorldStatics` (D6).
+4. The end-to-end test: cook, stream, draw.
+5. Tools and `rooms` (D10); regenerate the catalogue; review the surface contract's diff by hand.
+6. Docs, then the gate.
+
+**Tests.** Bounds come from the format, not from a run.
+- Cook: two cooks of one file are byte-identical; reordering `interiors`, `portals` and `objects`
+  changes no byte; a file with no interiors gives the manifest it gave before (compare with one built
+  through `ManifestBuilder` directly); one case for each refusal in D3, and one `finish` refusal passed on.
+- HLOD: the same exterior with and without rooms has equal proxies, keys and record.
+- Placement: each streamed instance is within `CellFrame::max_error_m` of its bit depth, plus 1e-9 m,
+  of the file's `f64` position. The test asks the frame for the bound and types no number.
+- Life: no interior instance exists before the interior is `Active`; closing the door and leaving takes
+  exactly the interior's instances; the host's `InstanceId`s are the same before and after; a host that
+  leaves takes both; a layer switched on the host does not touch the interior's set.
+- Drawing (lavapipe): a room's meshes as an interior, and the same meshes as base content of the same
+  host, give bit-identical HDR frames. Control: with the interior not active the frame differs.
+- A payload with another cell's header fails the interior and leaves its host `Active`.
+- End to end: a cooked file with two rooms and an interior-to-interior portal streams from disk bytes;
+  opening the door makes the far room `Active`; `interior_pop_ins_now` ends at 0.
+- Tools: list, filter and limit; set and read back; each refusal; `rooms: 0` leaves `world_setup`'s
+  reply unchanged; `rooms: 4` then `world_run_until` settles.
+
+**Settings.** None. The radii are WPART-15's `world.interior_*`.
+
+**Goldens.** None added or re-blessed. If an existing golden moves, this WP has a bug.
+
+**Done when.** `cargo test -p euc_world_cook -p euc_world_render -p euc_world`, the `euc_engine_mcp`
+and surface contract tests, and `xtask ci` pass; status `review`.
+
+**Review.**
+- Provisional on: WPART-15 (`review`). Its open Person check on the version 2 manifest's interior and
+  portal tables applies here too, and this WP is not `done` before it.
+- Person check: the world source file's new `interiors`, `portals` and `interior` fields, and `cell`
+  becoming optional (module spec, "Human review required": source file format changes).
+- Real-GPU run: carried to VER-23.
+
 ### WPART-42 Textured HLOD proxies
 
 | Milestone | Size | Depends on | Status |
@@ -4551,6 +4626,17 @@ size-over-distance test stays the rule for what is shown. Servers run no HLOD; s
 never networked (WORLD-D8). Trigger: the P5 game's numbers show occluded cells costing budget.
 
 **Spec.** Evolution path v2 (GPU-assisted desirability).
+
+### WPART-46 Baked lighting inside interiors
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | WPART-41, LGT-37 | todo |
+
+**Scope.** Outline, filed by `reviews/p5/wpart41-ruling.md`; expand before starting. The baked-lighting
+payload kind supports interiors, and its receivers are found by interior as well as by cell and layer.
+
+**Spec.** "Interiors and portals"; `reviews/p5/wpart41-ruling.md`.
 
 ## Module rules for implementers
 

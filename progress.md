@@ -794,7 +794,7 @@ Roadmap: P1 — · P2 S player character · P3 **v1** the mission's cast · P4 �
 
 **To do**
 - **P3 (v1):** sparse blendshape deltas shared per mesh; `CharacterLodChain`; occlusion culling and LOD of characters; skipping skinning no view sees; dual-quaternion skinning chosen per mesh; the remaining `r.char.*` settings and the `char.*` surface.
-- **P5 (v2):** subsurface blur, hair strands, `CrowdRenderBatch` with animation textures, impostors, cloth rendering, 1,000 pedestrians.
+- **P5 (v2):** subsurface blur, hair strands, `CrowdRenderBatch` with animation textures, impostors, cloth rendering (CHAR-11, waits for PHYS-12), 1,000 pedestrians.
 - **P6:** 150-participant LOD policy.
 - **P7 (v3):** 2,000 pedestrians, fur, wrinkle maps.
 
