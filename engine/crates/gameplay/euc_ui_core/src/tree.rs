@@ -973,7 +973,10 @@ impl UiTree {
     pub fn push_screen(&mut self, layer: ScreenLayer) -> (ScreenId, UiNodeId) {
         let id = ScreenId(self.next_screen);
         self.next_screen += 1;
-        if let Some(top) = self.focus_screen_index() {
+        // A screen that takes no focus covers nothing: the one below keeps its own.
+        if layer.takes_focus()
+            && let Some(top) = self.focus_screen_index()
+        {
             self.screens[top].focus = self.focused();
         }
         let root = self
@@ -1000,10 +1003,11 @@ impl UiTree {
         let Some(pos) = self.screens.iter().position(|s| s.id == id) else {
             return false;
         };
+        let had_focus = self.focus_screen_index() == Some(pos);
         let entry = self.screens.remove(pos);
         let node = self.id_of(entry.node);
         self.remove(node);
-        if entry.layer.takes_focus() {
+        if had_focus {
             self.focus = self
                 .focus_screen_index()
                 .and_then(|s| self.screens[s].focus.take())
@@ -2228,5 +2232,34 @@ fn to_taffy(s: &Style, scale: f32) -> taffy::Style {
         grid_column: place(s.column),
         grid_row: place(s.row),
         ..taffy::Style::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bindings_of_removed_nodes_give_their_slots_back() {
+        let mut ui = UiTree::new(UiRootDesc {
+            width: 100.0,
+            height: 100.0,
+            scale: 1.0,
+        });
+        let mut cx = ReactiveCx::new();
+        let kept = cx.signal(1.0f32);
+        let (_, screen) = ui.push_screen(ScreenLayer::Hud);
+        for _ in 0..100 {
+            let node = ui.insert(screen, Screen).unwrap();
+            for _ in 0..2 {
+                ui.bind(&cx, node, "value", move |cx| PropValue::Float(kept.get(cx)))
+                    .unwrap();
+            }
+            kept.set(&mut cx, 2.0);
+            ui.update(&mut cx, &UiFrameInput::default());
+            ui.remove(node);
+        }
+        assert_eq!(ui.bindings.len(), 2);
+        assert!(ui.by_signal.is_empty());
     }
 }

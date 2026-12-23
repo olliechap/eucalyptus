@@ -142,7 +142,7 @@ struct Names {
     items: BTreeMap<String, usize>,
     /// Inside a part: its props. A template's own `Prop`s are the caller's, looked up when it
     /// is built.
-    props: Option<BTreeMap<String, Given>>,
+    props: Option<Arc<BTreeMap<String, Given>>>,
 }
 
 /// What fills the slots of the part being written in.
@@ -234,7 +234,7 @@ impl<'a> Expander<'a> {
         }
         let names = Names {
             items: BTreeMap::new(),
-            props: Some(props),
+            props: Some(Arc::new(props)),
         };
         self.open.push(name);
         let root = self.node(&part.root, &names, fills, depth)?;
@@ -459,6 +459,11 @@ impl<'a> Expander<'a> {
         }
 
         let root = self.part(name, given, &mut fills, depth + 1)?;
+        if let Some(slot) = fills.keys().next() {
+            return err(format!(
+                "part `{name}`: the slot `{slot}` is inside another slot that is filled too"
+            ));
+        }
         let mut root = Arc::unwrap_or_clone(root);
         if node.id.is_some() {
             root.id.clone_from(&node.id);

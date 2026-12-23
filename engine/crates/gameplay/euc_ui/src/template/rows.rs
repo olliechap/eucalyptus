@@ -1,7 +1,9 @@
 //! The live side of a template (UI-44): the binding rows, and the lists and conditions that
 //! build and remove widgets as the values behind them change.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::ops::Deref;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use euc_ecs::{Entity, World, WorldId};
@@ -54,12 +56,35 @@ struct Reader {
     present: bool,
 }
 
-enum Read {
+enum Read<'a> {
     /// Nothing was written since the last read.
     Same,
     Unresolved,
-    Value(Option<Value>),
+    Value(Option<Held<'a>>),
 }
+
+/// A value a source is in, shared by everything that reads it.
+enum Held<'a> {
+    Element(&'a Value),
+    Index(Value),
+    Whole(Rc<Value>),
+}
+
+impl Deref for Held<'_> {
+    type Target = Value;
+
+    fn deref(&self) -> &Value {
+        match self {
+            Self::Element(value) => value,
+            Self::Index(value) => value,
+            Self::Whole(value) => value,
+        }
+    }
+}
+
+/// The components (with their entity) and resources one extract has copied out of the world,
+/// by type path.
+type Fetched = HashMap<(Option<Entity>, &'static str), Option<Rc<Value>>>;
 
 /// The rows around the widget being read, innermost last.
 type Items<'a> = Vec<Item<'a>>;
@@ -93,7 +118,13 @@ impl Reader {
 
     /// The whole component, resource or element. `watch` also reports a component that was
     /// taken away.
-    fn read(&mut self, from: &From, items: &Items, watch: bool) -> Read {
+    fn read<'i>(
+        &mut self,
+        from: &From,
+        fetched: &mut Fetched,
+        items: &Items<'i>,
+        watch: bool,
+    ) -> Read<'i> {
         let (entity, resolved) = match &self.source.base {
             Base::Item(scope) | Base::Index(scope) => {
                 let Some(item) = items.iter().rev().find(|i| i.scope == *scope) else {
@@ -105,9 +136,9 @@ impl Reader {
                     return Read::Same;
                 }
                 return Read::Value(Some(if index {
-                    Value::I64(item.index as i64)
+                    Held::Index(Value::I64(item.index as i64))
                 } else {
-                    item.value.clone()
+                    Held::Element(item.value)
                 }));
             }
             Base::Component { entity, type_name } => {
@@ -132,7 +163,11 @@ impl Reader {
         self.resolved = Some(resolved);
         let Some(name) = entity else {
             self.fresh = false;
-            return Read::Value(from.world.resource_value(resolved).ok().flatten());
+            let whole = fetched.entry((None, resolved)).or_insert_with(|| {
+                let value = from.world.resource_value(resolved);
+                value.ok().flatten().map(Rc::new)
+            });
+            return Read::Value(whole.clone().map(Held::Whole));
         };
         let Some(&entity) = from.entities.get(name) else {
             return Read::Same;
@@ -152,9 +187,12 @@ impl Reader {
             }
         }
         self.fresh = false;
-        let value = from.world.get_value(entity, resolved).ok().flatten();
-        self.present = value.is_some();
-        Read::Value(value)
+        let whole = fetched.entry((Some(entity), resolved)).or_insert_with(|| {
+            let value = from.world.get_value(entity, resolved);
+            value.ok().flatten().map(Rc::new)
+        });
+        self.present = whole.is_some();
+        Read::Value(whole.clone().map(Held::Whole))
     }
 }
 
@@ -218,10 +256,12 @@ impl Row {
 }
 
 impl Group {
-    fn shown(&self) -> impl DoubleEndedIterator<Item = UiNodeId> + '_ {
+    /// Its rows' widgets in order, without any the game removed itself.
+    fn shown<'a>(&'a self, tree: &'a UiTree) -> impl DoubleEndedIterator<Item = UiNodeId> + 'a {
         self.rows
             .iter()
             .filter_map(|(_, row)| row.made.as_ref().map(|(node, _)| *node))
+            .filter(|node| tree.is_alive(*node))
     }
 }
 
@@ -254,6 +294,9 @@ pub struct UiBindings {
 pub struct ExtractStats {
     /// Bindings, lists and conditions that were read.
     pub read: usize,
+    /// Components and resources copied out of the world for them: each once, however many read
+    /// it.
+    pub fetched: usize,
     /// Bindings whose value changed, so their signal was written.
     pub written: usize,
     /// Bindings, lists and conditions skipped because their component or list element did not
@@ -510,10 +553,12 @@ impl UiBindings {
             shared: &self.shared,
             spare: &mut self.spare,
             live: self.root.live(),
+            fetched: Fetched::new(),
             stats: ExtractStats::default(),
         };
         pass.instance(&mut self.root, &Items::new(), tree, cx);
-        let stats = pass.stats;
+        let mut stats = pass.stats;
+        stats.fetched = pass.fetched.len();
         // Writes stamped at the current tick are still to come in this tick, so the next
         // extract looks from the tick before it.
         self.since = Some(world.change_tick().saturating_sub(1));
@@ -569,12 +614,13 @@ struct Pass<'a> {
     shared: &'a Shared,
     spare: &'a mut Vec<Signal<PropValue>>,
     live: usize,
+    fetched: Fetched,
     stats: ExtractStats,
 }
 
 impl Pass<'_> {
-    fn read(&mut self, reader: &mut Reader, items: &Items, watch: bool) -> Read {
-        let read = reader.read(&self.from, items, watch);
+    fn read<'i>(&mut self, reader: &mut Reader, items: &Items<'i>, watch: bool) -> Read<'i> {
+        let read = reader.read(&self.from, &mut self.fetched, items, watch);
         match read {
             Read::Same => self.stats.skipped += 1,
             Read::Unresolved => self.stats.unresolved += 1,
@@ -599,7 +645,7 @@ impl Pass<'_> {
             let near = before[i - group.between..]
                 .iter()
                 .rev()
-                .find_map(|g| g.shown().next_back());
+                .find_map(|g| g.shown(tree).next_back());
             let after = near.or(group.after).filter(|node| tree.is_alive(*node));
             self.group(group, after, items, tree, cx);
         }
@@ -655,7 +701,7 @@ impl Pass<'_> {
         if !tree.is_alive(group.parent) {
             return;
         }
-        let before: Vec<UiNodeId> = group.shown().collect();
+        let before: Vec<UiNodeId> = group.shown(tree).collect();
         let mut retired = self.follow_list(group, items);
 
         // Which rows show: those whose condition holds, up to the most the list may have.
@@ -730,9 +776,9 @@ impl Pass<'_> {
                 }
             }
         }
-        let shown: Vec<UiNodeId> = group.shown().collect();
+        let shown: Vec<UiNodeId> = group.shown(tree).collect();
         if shown != before {
-            // Fails only when the game removed a row itself; the rest stay where they are.
+            // Every node is a live child of the parent, so this does not fail.
             let _ = tree.reorder(group.parent, after, &shown);
         }
 

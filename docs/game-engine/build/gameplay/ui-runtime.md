@@ -1932,7 +1932,7 @@ pub enum RowKey { Index(usize), Int(i64), Text(String) }
 pub struct TemplateRow { pub item: String, pub index: usize, pub key: RowKey, pub node: UiNodeId }
 pub const MAX_LIVE_NODES: usize = 16_384; // widgets one instance may have alive
 impl UiBindings { pub fn row(&self, tree: &UiTree, node: UiNodeId) -> Option<TemplateRow>; }
-pub struct ExtractStats { /* as now */ pub built: usize, pub removed: usize, pub cut: usize }
+pub struct ExtractStats { /* as now */ pub fetched: usize, pub built: usize, pub removed: usize, pub cut: usize }
 impl UiTree { pub fn parent(&self, node) -> Option<UiNodeId>;
               pub fn reorder(&mut self, parent, after: Option<UiNodeId>, nodes: &[UiNodeId]) -> Result<(), UiError>;
               pub fn holds_focus(&self, node) -> bool; pub fn hand_focus(&mut self, node) -> bool; }
@@ -1968,7 +1968,8 @@ impl<K: Clone + Ord> KeyedRows<K> {
    asked for each row and may read the row's element. A missing value counts as empty: `No` and `Not`
    hold; `Some(x)` tests `x`. Neither may sit on a template's or part's root.
 6. `UiBindings::extract` does it: a list on a component is read only when the component changed, and
-   an element's bindings only when the element changed. Removed rows give their signals and binding
+   an element's bindings only when the element changed. A component or resource is copied out once an
+   extract however many bindings read it (`ExtractStats::fetched`). Removed rows give their signals and binding
    slots back, so a feed that runs all night does not grow.
 7. At most `max` rows are shown, counted after `when`, and at most `MAX_LIVE_NODES` widgets however
    lists nest; `ExtractStats::cut` counts the rows left out. A long list that builds only
@@ -1986,6 +1987,8 @@ impl<K: Clone + Ord> KeyedRows<K> {
 `keyed_rows_from_code`, `reorder_takes_only_children`, `a_part_may_reuse_its_callers_item_name`,
 `over_is_a_path_in_the_same_element_or_prop`, `a_node_built_later_reads_unchanged_values`,
 `removing_the_component_empties_the_list`, `focus_under_a_modal_survives_row_changes`,
+`focus_stays_when_a_row_it_left_goes_under_a_hud`, `many_readers_copy_a_value_once`,
+`a_row_the_game_removes_leaves_the_rest_in_order`, `bindings_of_removed_nodes_give_their_slots_back`,
 `check_types_lists_and_conditions`, `nested_lists_stop_at_the_live_limit`, the round trip, and the fuzz target with parts, lists and conditions.
 
 **Settings.** None.

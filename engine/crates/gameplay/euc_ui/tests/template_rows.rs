@@ -91,7 +91,7 @@ impl Set {
         set
     }
 
-    /// Two extracts, the second with nothing new, so that a repeat changes nothing either.
+    /// One frame: a tick of the world, an extract and an update.
     fn frame(&mut self) -> ExtractStats {
         self.world.run_schedule();
         let stats = self.extract();
@@ -283,6 +283,74 @@ fn focus_under_a_modal_survives_row_changes() {
         .unwrap();
     set.ui.pop_screen(modal);
     assert_eq!(set.ui.focused(), None);
+}
+
+#[test]
+fn focus_stays_when_a_row_it_left_goes_under_a_hud() {
+    let items = (1..=4).map(|id| thing(id, 1)).collect();
+    let mut set = Set::new(LIST, ScreenLayer::Menu, items);
+    let rows = set.ui.children(set.root);
+    assert!(set.ui.focus(rows[0]));
+    // A HUD over the menu covers nothing, so the player goes on using the menu.
+    set.ui.push_screen(ScreenLayer::Hud);
+    assert_eq!(set.ui.focused(), Some(rows[0]));
+    assert!(set.ui.focus(rows[3]));
+    set.bag().items.remove(0);
+    set.frame();
+    assert_eq!(set.ui.focused(), Some(rows[3]));
+
+    // Closing a screen that another covers leaves the top one's focus alone.
+    let (under, _) = set.ui.push_screen(ScreenLayer::Modal);
+    let (_, over) = set.ui.push_screen(ScreenLayer::Modal);
+    let ok = Button::new(TextSource::Raw("OK".into()));
+    let ok = set.ui.insert(over, ok).unwrap();
+    assert!(set.ui.focus(ok));
+    set.ui.pop_screen(under);
+    assert_eq!(set.ui.focused(), Some(ok));
+}
+
+#[test]
+fn many_readers_copy_a_value_once() {
+    // Every row asks about the component and a resource, and inner rows about the outer element.
+    let mut set = Set::new(
+        r#"UiTemplate(root: (widget: "Panel", children: [
+            (widget: "Panel", each: Some((source: Component(entity: "pawn", path: "Bag.items"), item: "it", key: Some("id"))),
+             when: Some((source: Component(entity: "pawn", path: "Bag.title"))),
+             children: [
+                (widget: "Text", bind: [(prop: "text", source: Item(name: "it", path: "name"))]),
+                (widget: "Text", when: Some((source: Resource(path: "Feed.open"), test: No)),
+                 bind: [(prop: "text", source: Component(entity: "pawn", path: "Bag.title"))]),
+             ]),
+        ]))"#,
+        ScreenLayer::Hud,
+        (0..50).map(|id| thing(id, 1)).collect(),
+    );
+    set.frame();
+    // Nothing written: the resource, once, for 50 conditions.
+    let stats = set.frame();
+    assert_eq!((stats.fetched, stats.read), (1, 50));
+    // The component too, for the list, 50 conditions and 50 bindings.
+    set.bag().items[3].name = "new".into();
+    let stats = set.frame();
+    assert_eq!((stats.fetched, stats.read), (2, 152));
+    assert_eq!(stats.written, 1);
+}
+
+#[test]
+fn a_row_the_game_removes_leaves_the_rest_in_order() {
+    let mut set = Set::new(
+        r#"UiTemplate(root: (widget: "Panel", children: [
+            (widget: "Text", each: Some((source: Component(entity: "pawn", path: "Bag.items"), item: "it", key: Some("id"))),
+             bind: [(prop: "text", source: Item(name: "it", path: "name"))]),
+            (widget: "Text", props: {"text": Raw("last")}),
+        ]))"#,
+        ScreenLayer::Hud,
+        vec![thing(1, 1), thing(2, 1)],
+    );
+    set.ui.remove(set.ui.children(set.root)[0]);
+    set.bag().items.push(thing(3, 1));
+    set.frame();
+    assert_eq!(set.texts(), ["thing2", "thing3", "last"]);
 }
 
 #[test]
@@ -645,6 +713,13 @@ fn bad_parts_are_errors_not_panics() {
                 r#"(widget: "Panel")"#,
             ),
             "only `slot`",
+        ),
+        (
+            part(
+                r#""A": (root: (widget: "Panel", children: [(slot: Some("s"), children: [(slot: Some("t"))])]))"#,
+                r#"(part: Some("A"), children: [(widget: "Text", fill: Some("s")), (widget: "Text", fill: Some("t"))])"#,
+            ),
+            "inside another slot",
         ),
         // Outside a part.
         (

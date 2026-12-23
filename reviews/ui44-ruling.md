@@ -27,3 +27,10 @@ corrections below.
    that row's reason says so. One new `call-only` row, `KeyedRows::sync`.
 8. **Breaking.** `UiBindings` is no longer `Clone`: two copies would both own the same rows. A signal
    from `UiBindings::signal` is a row's only while that row is there.
+
+**The written code** (Decision Maker, 2026-12-23). The code pin rows are approved. Two defects had to
+be fixed before merge, and were: a HUD screen pushed over a menu left a stale saved focus, so removing
+the row it named moved the player's focus; and every binding copied the whole component or resource
+it read, so a condition on each of 1,000 rows cost a quarter of a second. Fixed too: a slot filled
+inside another filled slot is an error, rows stay in order when the game removes one itself, and a
+part's props are shared, not copied, while a template loads.

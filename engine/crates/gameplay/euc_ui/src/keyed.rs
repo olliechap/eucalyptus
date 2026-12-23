@@ -105,7 +105,8 @@ impl<K: Clone + Ord> KeyedRows<K> {
 
     /// Makes the rows follow `keys`. `make` builds a new key's row: it inserts one widget into
     /// the parent and returns it. A key given twice has two rows. When `make` fails the rows
-    /// built so far stay, and the next call builds the rest.
+    /// built so far stay, and the next call builds the rest. A row put anywhere else is an
+    /// error; it stays where `make` put it, for the caller to remove.
     pub fn sync(
         &mut self,
         tree: &mut UiTree,
