@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::anim::PropertyTrack;
 use crate::geom::{Color, Edges};
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -170,6 +171,8 @@ pub struct Style {
     pub scale: f32,
     /// `transition`: which properties ease to a new value, and how.
     pub transitions: Vec<Transition>,
+    /// `animation`: the `@keyframes` the element plays, later ones over earlier ones.
+    pub animations: Vec<Animation>,
 }
 
 /// A property that can transition.
@@ -222,6 +225,25 @@ pub struct Transition {
     pub duration: f32,
     pub delay: f32,
     pub easing: Easing,
+}
+
+/// One `animation` entry (UI-42): plays the `@keyframes` called `name`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Animation {
+    pub name: String,
+    /// Seconds for one run of the keyframes.
+    pub duration: f32,
+    pub delay: f32,
+    /// The curve between each pair of keyframes that sets none of its own.
+    pub easing: Easing,
+    /// How many times it runs; `None` runs until it is taken away.
+    pub iterations: Option<u32>,
+    /// Every second run goes backwards.
+    pub alternate: bool,
+    /// The first keyframe shows during the delay (`backwards` or `both`).
+    pub fill_backwards: bool,
+    /// The last keyframe stays after the end (`forwards` or `both`).
+    pub fill_forwards: bool,
 }
 
 impl Style {
@@ -309,6 +331,7 @@ impl Default for Style {
             translate: (0.0, 0.0),
             scale: 1.0,
             transitions: Vec::new(),
+            animations: Vec::new(),
         }
     }
 }
@@ -531,6 +554,128 @@ pub struct StyleDiagnostic {
 pub struct StyleSheet {
     rules: Vec<Rule>,
     vars: BTreeMap<String, String>,
+    keyframes: BTreeMap<String, Vec<Keyframe>>,
+}
+
+/// One block of a `@keyframes`: its declarations, checked when parsed, at one time (0 to 1).
+#[derive(Clone, Debug, PartialEq)]
+struct Keyframe {
+    at: f32,
+    decls: Vec<(String, String)>,
+    lines: Vec<usize>,
+}
+
+/// The declarations of a rule's body, whose first line is `line`, each with its line.
+fn declarations(
+    body: &str,
+    mut line: usize,
+    problems: &mut Vec<StyleDiagnostic>,
+) -> (Vec<(String, String)>, Vec<usize>) {
+    let mut decls = Vec::new();
+    let mut lines = Vec::new();
+    for part in body.split(';') {
+        let here = line + leading_lines(part);
+        line += newlines(part);
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let Some((name, value)) = part.split_once(':') else {
+            problems.push(StyleDiagnostic {
+                line: here,
+                message: format!("expected `name: value`, found `{part}`"),
+            });
+            continue;
+        };
+        decls.push((name.trim().to_string(), value.trim().to_string()));
+        lines.push(here);
+    }
+    (decls, lines)
+}
+
+fn newlines(t: &str) -> usize {
+    t.matches('\n').count()
+}
+
+/// The newlines before `t`'s first word.
+fn leading_lines(t: &str) -> usize {
+    newlines(&t[..t.len() - t.trim_start().len()])
+}
+
+/// The index of the brace that closes a block whose text starts at `text`, one level deep.
+fn block_end(text: &str) -> Option<usize> {
+    let mut depth = 1;
+    for (i, c) in text.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The blocks of a `@keyframes`, in time order; `line` is the line its body starts on.
+fn keyframes(body: &str, mut line: usize, problems: &mut Vec<StyleDiagnostic>) -> Vec<Keyframe> {
+    let mut frames = Vec::new();
+    let mut rest = body;
+    while !rest.trim().is_empty() {
+        let block = rest
+            .find('{')
+            .and_then(|open| Some((open, open + 1 + rest[open + 1..].find('}')?)));
+        let Some((open, close)) = block else {
+            problems.push(StyleDiagnostic {
+                line: line + leading_lines(rest),
+                message: "@keyframes: expected `50% { ... }`".into(),
+            });
+            break;
+        };
+        let head = &rest[..open];
+        let (decls, lines) = declarations(&rest[open + 1..close], line + newlines(head), problems);
+        for time in head.split(',') {
+            let time = time.trim();
+            let at = match time {
+                "from" => Some(0.0),
+                "to" => Some(1.0),
+                _ => time
+                    .strip_suffix('%')
+                    .and_then(|p| p.trim().parse::<f32>().ok())
+                    .map(|p| p / 100.0)
+                    .filter(|p| (0.0..=1.0).contains(p)),
+            };
+            match at {
+                Some(at) => frames.push(Keyframe {
+                    at,
+                    decls: decls.clone(),
+                    lines: lines.clone(),
+                }),
+                None => problems.push(StyleDiagnostic {
+                    line: line + leading_lines(head),
+                    message: format!("@keyframes: not `from`, `to` or a percentage: `{time}`"),
+                }),
+            }
+        }
+        line += newlines(&rest[..=close]);
+        rest = &rest[close + 1..];
+    }
+    frames.sort_by(|a, b| a.at.total_cmp(&b.at));
+    frames
+}
+
+/// The property a keyframe's declaration animates, or `None` for its own easing.
+fn keyframe_property(name: &str) -> Result<Option<TransitionProperty>, String> {
+    if name == "animation-timing-function" {
+        return Ok(None);
+    }
+    transition_property(name)
+        .filter(|p| *p != TransitionProperty::All)
+        .map(Some)
+        .ok_or_else(|| format!("{name} cannot be animated"))
 }
 
 impl StyleSheet {
@@ -549,7 +694,12 @@ impl StyleSheet {
                 });
                 break;
             };
-            let Some(close) = rest[open..].find('}').map(|c| c + open) else {
+            let at_rule = rest[..open].trim().strip_prefix('@').map(str::trim);
+            let end = match at_rule {
+                Some(_) => block_end(&rest[open + 1..]),
+                None => rest[open + 1..].find('}'),
+            };
+            let Some(close) = end.map(|c| c + open + 1) else {
                 problems.push(StyleDiagnostic {
                     line,
                     message: "a rule has no closing brace".into(),
@@ -558,28 +708,24 @@ impl StyleSheet {
             };
             let head = &rest[..open];
             let body = &rest[open + 1..close];
-            let lead = |t: &str| t[..t.len() - t.trim_start().len()].matches('\n').count();
-            let rule_line = line + lead(head);
-            let mut decls = Vec::new();
-            let mut lines = Vec::new();
-            let mut decl_line = line + head.matches('\n').count();
-            for part in body.split(';') {
-                let here = decl_line + lead(part);
-                decl_line += part.matches('\n').count();
-                let part = part.trim();
-                if part.is_empty() {
-                    continue;
+            let rule_line = line + leading_lines(head);
+            let body_line = line + newlines(head);
+            line += newlines(&rest[..=close]);
+            rest = &rest[close + 1..];
+            if let Some(rule) = at_rule {
+                match rule.split_once(char::is_whitespace) {
+                    Some(("keyframes", name)) if is_animation_name(name.trim()) => {
+                        let frames = keyframes(body, body_line, &mut problems);
+                        sheet.keyframes.insert(name.trim().to_string(), frames);
+                    }
+                    _ => problems.push(StyleDiagnostic {
+                        line: rule_line,
+                        message: format!("expected `@keyframes name`, found `@{rule}`"),
+                    }),
                 }
-                let Some((name, value)) = part.split_once(':') else {
-                    problems.push(StyleDiagnostic {
-                        line: here,
-                        message: format!("expected `name: value`, found `{part}`"),
-                    });
-                    continue;
-                };
-                decls.push((name.trim().to_string(), value.trim().to_string()));
-                lines.push(here);
+                continue;
             }
+            let (decls, lines) = declarations(body, body_line, &mut problems);
             for selector in head.split(',') {
                 match Selector::parse(selector) {
                     Ok(sel) if sel.is_root() => {
@@ -604,8 +750,6 @@ impl StyleSheet {
                     }),
                 }
             }
-            line += rest[..=close].matches('\n').count();
-            rest = &rest[close + 1..];
         }
         // Check every declaration against a scratch style.
         let mut checked = std::collections::BTreeSet::new();
@@ -625,6 +769,31 @@ impl StyleSheet {
                 }
             }
         }
+        for frame in sheet.keyframes.values().flatten() {
+            for ((name, value), line) in frame.decls.iter().zip(&frame.lines) {
+                let checked_value = keyframe_property(name).and_then(|property| {
+                    let mut scratch = Style::default();
+                    let parent = Style::default();
+                    if value.trim() == "inherit" {
+                        return Err("inherit does not work in @keyframes".into());
+                    }
+                    match property {
+                        Some(_) => apply(&mut scratch, name, value, &Cx::new(&sheet.vars, &parent)),
+                        None => easing(resolve_var(value, &sheet.vars)?)
+                            .map(|_| ())
+                            .ok_or_else(|| format!("{name}: {value}")),
+                    }
+                });
+                if let Err(message) = checked_value
+                    && checked.insert((*line, message.clone()))
+                {
+                    problems.push(StyleDiagnostic {
+                        line: *line,
+                        message,
+                    });
+                }
+            }
+        }
         if problems.is_empty() {
             Ok(sheet)
         } else {
@@ -640,6 +809,41 @@ impl StyleSheet {
             self.rules.push(rule);
         }
         self.vars.extend(other.vars);
+        self.keyframes.extend(other.keyframes);
+    }
+
+    /// The `@keyframes` called `name`, one track for each property it animates (UI-42).
+    pub(crate) fn tracks(&self, name: &str) -> Option<Vec<PropertyTrack>> {
+        let frames = self.keyframes.get(name)?;
+        let parent = Style::default();
+        let cx = Cx::new(&self.vars, &parent);
+        let mut tracks: Vec<PropertyTrack> = Vec::new();
+        for frame in frames {
+            let own = frame
+                .decls
+                .iter()
+                .rev()
+                .find(|(n, _)| n == "animation-timing-function")
+                .and_then(|(_, v)| easing(resolve_var(v, &self.vars).ok()?));
+            for (name, value) in &frame.decls {
+                let Ok(Some(property)) = keyframe_property(name) else {
+                    continue;
+                };
+                let mut style = Style::default();
+                if apply(&mut style, name, value, &cx).is_err() {
+                    continue;
+                }
+                let i = tracks
+                    .iter()
+                    .position(|t| t.property == property)
+                    .unwrap_or_else(|| {
+                        tracks.push(PropertyTrack::new(property));
+                        tracks.len() - 1
+                    });
+                tracks[i].set(frame.at, &style, own);
+            }
+        }
+        Some(tracks)
     }
 
     /// The style for a target: matching rules by specificity, then source order, applied over
@@ -983,25 +1187,15 @@ fn transitions(v: &str) -> Result<Vec<Transition>, String> {
     v.split(',')
         .map(|entry| {
             let mut words = entry.split_whitespace();
-            let property = match words.next() {
-                Some("all") => TransitionProperty::All,
-                Some("opacity") => TransitionProperty::Opacity,
-                Some("transform") => TransitionProperty::Transform,
-                Some("color") => TransitionProperty::Color,
-                Some("background") => TransitionProperty::Background,
-                Some("border-color") => TransitionProperty::BorderColor,
-                Some("accent-color") => TransitionProperty::AccentColor,
-                other => return Err(format!("transition: {}", other.unwrap_or(""))),
-            };
+            let name = words.next().unwrap_or("");
+            let property =
+                transition_property(name).ok_or_else(|| format!("transition: {name}"))?;
             let mut times = Vec::new();
-            let mut easing = Easing::Linear;
+            let mut curve = Easing::Linear;
             for word in words {
-                match word {
-                    "linear" => easing = Easing::Linear,
-                    "ease-in" => easing = Easing::EaseIn,
-                    "ease-out" => easing = Easing::EaseOut,
-                    "ease" | "ease-in-out" => easing = Easing::EaseInOut,
-                    time => times.push(seconds(time)?),
+                match easing(word) {
+                    Some(e) => curve = e,
+                    None => times.push(seconds(word)?),
                 }
             }
             match times[..] {
@@ -1009,10 +1203,99 @@ fn transitions(v: &str) -> Result<Vec<Transition>, String> {
                     property,
                     duration,
                     delay: times.get(1).copied().unwrap_or(0.0),
-                    easing,
+                    easing: curve,
                 }),
                 _ => Err(format!("transition needs a duration: {entry}")),
             }
+        })
+        .collect()
+}
+
+/// A property's name in `transition` and `@keyframes`.
+fn transition_property(name: &str) -> Option<TransitionProperty> {
+    Some(match name {
+        "all" => TransitionProperty::All,
+        "opacity" => TransitionProperty::Opacity,
+        "transform" => TransitionProperty::Transform,
+        "color" => TransitionProperty::Color,
+        "background" => TransitionProperty::Background,
+        "border-color" => TransitionProperty::BorderColor,
+        "accent-color" => TransitionProperty::AccentColor,
+        _ => return None,
+    })
+}
+
+fn easing(word: &str) -> Option<Easing> {
+    Some(match word {
+        "linear" => Easing::Linear,
+        "ease-in" => Easing::EaseIn,
+        "ease-out" => Easing::EaseOut,
+        "ease" | "ease-in-out" => Easing::EaseInOut,
+        _ => return None,
+    })
+}
+
+/// A name for `@keyframes`: letters, digits, `-` and `_`, not starting with a digit.
+fn is_animation_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_alphabetic() || c == '-' || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+}
+
+/// `none`, or comma-separated entries of a `@keyframes` name, a duration and, in any order, an
+/// easing, a delay, a count or `infinite`, `alternate`, and `forwards`, `backwards` or `both`.
+fn animations(v: &str) -> Result<Vec<Animation>, String> {
+    if v.trim() == "none" {
+        return Ok(Vec::new());
+    }
+    v.split(',')
+        .map(|entry| {
+            let mut a = Animation {
+                name: String::new(),
+                duration: 0.0,
+                delay: 0.0,
+                easing: Easing::Linear,
+                iterations: Some(1),
+                alternate: false,
+                fill_backwards: false,
+                fill_forwards: false,
+            };
+            let mut times = Vec::new();
+            for word in entry.split_whitespace() {
+                if let Some(e) = easing(word) {
+                    a.easing = e;
+                    continue;
+                }
+                match word {
+                    "infinite" => a.iterations = None,
+                    "alternate" => a.alternate = true,
+                    "forwards" => a.fill_forwards = true,
+                    "backwards" => a.fill_backwards = true,
+                    "both" => (a.fill_forwards, a.fill_backwards) = (true, true),
+                    _ if word.starts_with(|c: char| c.is_ascii_digit() || c == '.') => {
+                        match word.parse::<u32>() {
+                            Ok(0) => return Err(format!("animation runs no times: {entry}")),
+                            Ok(n) => a.iterations = Some(n),
+                            Err(_) => times.push(seconds(word)?),
+                        }
+                    }
+                    _ if a.name.is_empty() && is_animation_name(word) => a.name = word.into(),
+                    _ => return Err(format!("animation: {word}")),
+                }
+            }
+            match times[..] {
+                [duration] => a.duration = duration,
+                [duration, delay] => (a.duration, a.delay) = (duration, delay),
+                _ => return Err(format!("animation needs a duration: {entry}")),
+            }
+            if a.name.is_empty() {
+                return Err(format!("animation needs a name: {entry}"));
+            }
+            if a.iterations.is_none() && a.duration <= 0.0 {
+                return Err(format!("an infinite animation needs a duration: {entry}"));
+            }
+            Ok(a)
         })
         .collect()
 }
@@ -1153,6 +1436,7 @@ fn apply(style: &mut Style, name: &str, value: &str, cx: &Cx) -> Result<(), Stri
         "opacity" => style.opacity = number(v)?.clamp(0.0, 1.0),
         "transform" => (style.translate, style.scale) = transform(v)?,
         "transition" => style.transitions = transitions(v)?,
+        "animation" => style.animations = animations(v)?,
         _ => return Err(format!("unknown property {name}")),
     }
     Ok(())
@@ -1205,6 +1489,7 @@ fn inherit(style: &mut Style, name: &str, p: &Style) -> Result<(), String> {
         "opacity" => style.opacity = p.opacity,
         "transform" => (style.translate, style.scale) = (p.translate, p.scale),
         "transition" => style.transitions.clone_from(&p.transitions),
+        "animation" => style.animations.clone_from(&p.animations),
         _ => return Err(format!("unknown property {name}")),
     }
     Ok(())

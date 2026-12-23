@@ -43,7 +43,7 @@ pub use loc::{
 pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
 pub use style::{
-    Align, BoxShadow, Display, Easing, FlexDirection, Justify, Length, States, Style,
+    Align, Animation, BoxShadow, Display, Easing, FlexDirection, Justify, Length, States, Style,
     StyleDiagnostic, StyleSheet, StyleTarget, TextAlign, TextRendering, TextShadow, Track,
     Transition, TransitionProperty, DEFAULT_THEME,
 };
@@ -57,8 +57,8 @@ pub use tree::{
     UiRootDesc, UiStats, UiTree,
 };
 pub use widget::{
-    A11yRole, AccessibilityNode, EditKey, EventResult, List, MeasureCx, PaintCx, Panel, PropValue,
-    Screen, TextEdit, TextSource, UiEvent, Widget,
+    A11yRole, AccessibilityNode, EditKey, EventResult, List, MeasureCx, Motion, PaintCx, Panel,
+    PropValue, Screen, TextEdit, TextSource, UiEvent, Widget,
 };
 
 /// Errors at the crate boundary.

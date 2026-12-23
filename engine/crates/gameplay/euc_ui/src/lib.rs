@@ -154,9 +154,9 @@ pub use session_browser::{
     SAMPLE_BROWSER_HEIGHT, SAMPLE_BROWSER_WIDTH,
 };
 pub use style::{
-    Align, Display, Easing, FlexDirection, Justify, Length, States, Style, StyleDiagnostic,
-    StyleSheet, StyleTarget, TextAlign, TextRendering, TextShadow, Track, Transition,
-    TransitionProperty, DEFAULT_THEME,
+    Align, Animation, Display, Easing, FlexDirection, Justify, Length, States, Style,
+    StyleDiagnostic, StyleSheet, StyleTarget, TextAlign, TextRendering, TextShadow, Track,
+    Transition, TransitionProperty, DEFAULT_THEME,
 };
 pub use template::{
     to_prop, BindKind, BindSource, BoundPath, ExtractStats, TemplateA11y, TemplateBinding,
@@ -178,8 +178,8 @@ pub use tree::{
 };
 pub use widgets::{
     A11yRole, AccessibilityNode, Button, Choice, EditKey, EventResult, Image, List, MeasureCx,
-    PaintCx, Panel, ProgressBar, PropValue, Screen, Slider, StickView, Text, TextEdit, TextSource,
-    Toggle, UiEvent, Widget,
+    Motion, PaintCx, Panel, ProgressBar, PropValue, Screen, Slider, StickView, Text, TextEdit,
+    TextSource, Toggle, UiEvent, Widget,
 };
 
 /// The UI scale setting.

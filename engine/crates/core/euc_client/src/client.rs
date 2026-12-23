@@ -1226,6 +1226,10 @@ impl Client {
         // A screen reader's requests are frame input, as a key or click is (UI-12).
         self.screen_reader.take_requests(&mut self.a11y_requests);
         input.a11y.append(&mut self.a11y_requests);
+        // Transitions and animations run on this frame's time unless the game moved them (UI-42).
+        if !ui.has_advanced() {
+            ui.advance(dt);
+        }
         self.clipboard.before(ui, &input);
         let out = ui.update(cx, &input);
         self.clipboard.after(ui);

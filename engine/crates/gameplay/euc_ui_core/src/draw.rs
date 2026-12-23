@@ -336,6 +336,34 @@ impl DrawCmd {
         }
         cmd
     }
+
+    /// This command with its alpha times `k`: what an ancestor's `opacity` does to it (UI-42).
+    /// Clips and occluders carry no colour and stay as they are.
+    pub fn faded(mut self, k: f32) -> DrawCmd {
+        match &mut self {
+            DrawCmd::Rect { color, .. }
+            | DrawCmd::BoxShadow { color, .. }
+            | DrawCmd::Glyph { color, .. }
+            | DrawCmd::GlyphShadow { color, .. }
+            | DrawCmd::FieldGlyph { color, .. }
+            | DrawCmd::Circle { color, .. }
+            | DrawCmd::Arc { color, .. }
+            | DrawCmd::Line { color, .. }
+            | DrawCmd::Image { tint: color, .. }
+            | DrawCmd::TurnedImage { tint: color, .. }
+            | DrawCmd::Material { tint: color, .. } => *color = color.faded(k),
+            DrawCmd::RoundedRect {
+                color,
+                border_color,
+                ..
+            } => {
+                *color = color.faded(k);
+                *border_color = border_color.faded(k);
+            }
+            DrawCmd::PushClip(_) | DrawCmd::PopClip | DrawCmd::Occlude(_) => {}
+        }
+        self
+    }
 }
 
 /// The commands for one UI frame.
