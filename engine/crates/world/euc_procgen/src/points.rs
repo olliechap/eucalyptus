@@ -33,6 +33,18 @@ impl OutputElementId {
         ))
     }
 
+    /// The id of an element `node` makes from geometry rather than a lattice cell: a block
+    /// from its anchor half-edge, a junction from its point (PROC-13). `key` names the element
+    /// and nothing else, never its order or the seed.
+    pub fn keyed(node: NodeStableId, key: &[u64]) -> Self {
+        let mut hash = mix64(node.0 ^ 0x6b65_7965_645f_6964);
+        for (i, k) in key.iter().enumerate() {
+            hash =
+                mix64(hash ^ mix64(k.wrapping_add((i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))));
+        }
+        Self(hash)
+    }
+
     /// The id of what `node` makes from the element `self`: a placement from a point.
     pub fn derived(self, node: NodeStableId) -> Self {
         Self(mix64(self.0 ^ mix64(node.0 ^ 0x6465_7269_7665_6421)))
