@@ -88,6 +88,37 @@ fn box_points(half: Vec3) -> Vec<Vec3> {
     p
 }
 
+/// Two triangles a side, outward, the corners numbered as `box_points` makes them.
+const BOX_SIDES: [[u16; 3]; 12] = [
+    [0, 1, 3],
+    [0, 3, 2],
+    [4, 7, 5],
+    [4, 6, 7],
+    [0, 5, 1],
+    [0, 4, 5],
+    [2, 3, 7],
+    [2, 7, 6],
+    [0, 2, 6],
+    [0, 6, 4],
+    [1, 5, 7],
+    [1, 7, 3],
+];
+
+/// A cooked compound of boxes, each a middle and half extents.
+fn cooked_boxes(boxes: &[(Vec3, Vec3)]) -> ShapeRef {
+    let hull = |(middle, half): &(Vec3, Vec3)| euc_physics_format::ConvexHull {
+        vertices: box_points(*half)
+            .into_iter()
+            .map(|p| *middle + p)
+            .map(|p| [p.x, p.y, p.z])
+            .collect(),
+        triangles: BOX_SIDES.to_vec(),
+    };
+    let shape = euc_physics_format::CookedShape::Compound(boxes.iter().map(hull).collect());
+    let bytes = euc_physics_format::encode(&shape, [0; 16]).unwrap();
+    ShapeRef::Cooked(CookedShapeRef::decode(&bytes).unwrap())
+}
+
 /// A wall whose face, through the origin, faces the yawed −X, of each kind, plus a height-field
 /// floor whose surface is `y = 0`. The walls are 200 m long but for the hull, which is at
 /// PHYS-24's 10 m cap (`MAX_HULL_HALF_EXTENT_M`): a larger hull is refused.
@@ -500,21 +531,7 @@ fn an_exact_ray_reports_what_a_ray_reports() {
         },
         ShapeRef::TriMesh {
             vertices: box_points(half),
-            // Two triangles a side, the corners numbered as `box_points` makes them.
-            indices: vec![
-                [0, 1, 3],
-                [0, 3, 2],
-                [4, 7, 5],
-                [4, 6, 7],
-                [0, 5, 1],
-                [0, 4, 5],
-                [2, 3, 7],
-                [2, 7, 6],
-                [0, 2, 6],
-                [0, 6, 4],
-                [1, 5, 7],
-                [1, 7, 3],
-            ],
+            indices: BOX_SIDES.map(|t| t.map(u32::from)).to_vec(),
         },
         ShapeRef::HeightField {
             rows: 4,
@@ -522,6 +539,13 @@ fn an_exact_ray_reports_what_a_ray_reports() {
             heights: (0..20).map(|i| 0.1 * ((i * 7) % 5) as f32).collect(),
             scale: Vec3::new(3.0, 1.0, 3.0),
         },
+        // A step of two boxes and a third apart from them. No `ShapeRef` makes a rounded shape:
+        // `ball_cast::ray::tests::a_ray_into_a_rounded_shape_meets_its_surface` covers those.
+        cooked_boxes(&[
+            (Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.6, 0.7, 0.9)),
+            (Vec3::new(0.3, -0.3, 0.0), Vec3::new(0.3, 0.4, 0.9)),
+            (Vec3::new(1.1, 0.2, 0.1), Vec3::new(0.2, 0.5, 0.6)),
+        ]),
     ];
     for (kind, shape) in shapes.into_iter().enumerate() {
         let mut w = world();
@@ -574,7 +598,8 @@ fn an_exact_ray_reports_what_a_ray_reports() {
         }
         println!("shape {kind}: {hits} hits, {inside} from inside, {edges} at an edge");
         assert!(hits > 400 && edges <= 4);
-        assert_eq!(inside > 20, kind < 5, "solids alone have an inside");
+        let hollow = kind == 5 || kind == 6;
+        assert_eq!(inside > 20, !hollow, "solids alone have an inside");
         let ray = Ray::new(wp(D(4.0, 9.0, -2.0)), -Vec3::Y, 20.0);
         assert!(q.raycast_exact(&ray, &filter).is_some());
         assert!(q.raycast_exact(&ray, &filter.exclude_body(body)).is_none());

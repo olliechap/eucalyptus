@@ -207,7 +207,10 @@ throttle thresholds with hysteresis and a shift time during which torque is cut.
 Measured (VEH-05, release, shared cloud machine): Full 8.5 µs with the brush and 9.8 µs with the Magic
 Formula, Reduced 2.0 and 2.1 µs a step. With PHYS-55's exact queries, against the ones before on the same
 busy machine: Full 7.2 against 11.9 µs on boxes and 13.8 against 65.8 µs on a height field; Reduced 2.3
-against 2.2 µs on boxes and 2.6 against 2.4 µs on a height field. The brush costs half of what its table would, so a brush game's
+against 2.2 µs on boxes and 2.6 against 2.4 µs on a height field, all with the brush. With the Magic
+Formula, on that machine, Full takes 16.4 µs on a height field and 13.5 on a mesh and Reduced 3.6 and 3.3 µs,
+and Reduced on a mesh takes 3.1 µs with the brush: over the hard limits, which the reference machine
+decides (VER-20). The brush costs half of what its table would, so a brush game's
 Reduced vehicles ask it directly.
 
 Promotion from Kinematic to Reduced/Full computes a consistent state (velocity, wheel spin from

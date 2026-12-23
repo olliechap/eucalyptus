@@ -256,9 +256,10 @@ fn triangle_ray(ray: &Ray, tri: &Triangle, part: u32) -> Option<RayTouch> {
     // are where it is met, as shares of the triangle.
     let whole = edges[0].0 + edges[1].0 + edges[2].0;
     // On an edge or a vertex the signs are rounding alone, and round a vertex they need not agree
-    // on any triangle. So one counts as on the edge within ten thousand times `f64`'s rounding,
-    // which is some 1e-10 m a hundred metres off, and never past a millionth of the triangle, so
-    // that a ray nearly in its plane meets nothing beside it.
+    // on any triangle. So one counts as on the edge within ten thousand times `f64`'s rounding of
+    // the two corners' distances: past the edge by up to `1e-12 · |p| · |q| / |q − p|`, which for
+    // an edge of 1 m is 1e-8 m a hundred metres off and 1e-10 m ten metres off. It is never past a
+    // millionth of the triangle, so that a ray nearly in its plane meets nothing beside it.
     let share = 1e-6 * whole.abs();
     for (s, p, q) in edges {
         let past = if whole > 0.0 { -s } else { s };
@@ -286,7 +287,10 @@ fn triangle_ray(ray: &Ray, tri: &Triangle, part: u32) -> Option<RayTouch> {
 mod tests {
     use super::*;
     use rapier3d::math::Rotation;
-    use rapier3d::parry::shape::{Compound, Cuboid, SharedShape, TriMesh};
+    use rapier3d::parry::query::Ray as PRay;
+    use rapier3d::parry::shape::{
+        Compound, Cuboid, RoundConvexPolyhedron, RoundCuboid, SharedShape, TriMesh,
+    };
 
     fn rng(seed: u64) -> impl FnMut() -> f64 {
         let mut s = seed;
@@ -360,6 +364,64 @@ mod tests {
             hits > 900 && inside > 100 && parts.iter().all(|&p| p > 300),
             "{hits} {inside} {parts:?}"
         );
+    }
+
+    /// No `ShapeRef` makes a rounded shape, so `tests/entry_points.rs` cannot ask for one: a round
+    /// box and the same as a round hull, on the surface the shape has by its definition and where
+    /// parry finds it, which is up to 0.1 mm off that surface.
+    #[test]
+    fn a_ray_into_a_rounded_shape_meets_its_surface() {
+        let half = Vector::new(0.9, 0.5, 0.7);
+        let mut pts = Vec::new();
+        for x in [-1.0, 1.0] {
+            for y in [-1.0, 1.0] {
+                for z in [-1.0, 1.0] {
+                    pts.push(Vector::new(x * half.x, y * half.y, z * half.z));
+                }
+            }
+        }
+        let border_radius = 0.3;
+        let boxed = RoundCuboid {
+            inner_shape: Cuboid::new(half),
+            border_radius,
+        };
+        let hull = RoundConvexPolyhedron {
+            inner_shape: ConvexPolyhedron::from_convex_hull(&pts).unwrap(),
+            border_radius,
+        };
+        let mut rnd = rng(9);
+        for (shape, name) in [(&boxed as &dyn Shape, "box"), (&hull, "hull")] {
+            let (mut hits, mut inside, mut edges) = (0, 0, 0);
+            for _ in 0..4000 {
+                let mut p = |k: f64| Vector::from_array([0, 1, 2].map(|_| (k * rnd()) as f32));
+                let (from, aim) = (p(3.0), p(1.0));
+                let dir = (aim - from).normalize();
+                let theirs = shape.cast_local_ray_and_get_normal(&PRay::new(from, dir), 4.0, true);
+                let ours = hit(cast_ray(from, dir, 4.0, &Pose::IDENTITY, shape));
+                let (Some(theirs), Some(ours)) = (theirs, ours) else {
+                    edges += u32::from(theirs.is_some() != ours.is_some());
+                    continue;
+                };
+                if theirs.time_of_impact == 0.0 {
+                    inside += 1;
+                    assert_eq!((ours.t, ours.n), (0.0, [0.0; 3]), "{name}");
+                    continue;
+                }
+                hits += 1;
+                // From the point met to the nearest point of the box within: the border long, and
+                // the normal.
+                let at = [0, 1, 2].map(|k| f64::from(from[k]) + ours.t * f64::from(dir[k]));
+                let out = [0, 1, 2].map(|k| at[k] - at[k].clamp(-d(half)[k], d(half)[k]));
+                let gap = dot(out, out).sqrt() - f64::from(border_radius);
+                assert!(gap.abs() < 1e-6, "{name}: {gap}");
+                assert!(dot(ours.n, unit(out).unwrap()) > 1.0 - 1e-9, "{name}");
+                // The way along the ray that parry's 0.1 mm makes grows as the ray grazes.
+                let off = (ours.t - f64::from(theirs.time_of_impact)).abs();
+                edges += u32::from(off * -dot(ours.n, d(dir)) > 2e-4);
+            }
+            println!("round {name}: {hits} hits, {inside} from inside, {edges} differ");
+            assert!(hits > 1500 && inside > 20 && edges <= 8, "{name}");
+        }
     }
 
     /// Rays aimed at every vertex and along every edge of an uneven mesh: none slips through, and

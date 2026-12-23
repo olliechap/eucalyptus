@@ -436,7 +436,13 @@ example car at 60 Hz, all again after the review's findings and with VEH-05's sp
 | 10 cm bump at 150 km/h | rises 0.45 m, 13 degrees off level, settles | stays upright |
 | 80 m/s into a 10 cm pole, 15 runs | at most 5 mm of the pole inside the chassis' box | 20 mm |
 | One step under power, release, shared cloud machine | Full 8.5 µs, Reduced 2.0 µs | 15 µs for a whole vehicle |
-| The same with PHYS-55's queries, median of 8 or 12 paired runs on a busier machine: before → now | slabs: Full 11.9 → 7.2 µs, Reduced 2.2 → 2.3 µs; height field: 65.8 → 13.8, 2.4 → 2.6; mesh: 64.6 → 14.4, 3.3 → 3.1 | 15 and 3 µs |
+| The same with PHYS-55's queries, the brush only, median of 8 or 12 paired runs on a busier machine: before → now | slabs: Full 11.9 → 7.2 µs, Reduced 2.2 → 2.3 µs; height field: 65.8 → 13.8, 2.4 → 2.6; mesh: 64.6 → 14.4, 3.3 → 3.1 | 15 and 3 µs |
+| Now with the Magic Formula too, median of 9 runs on that busy machine (load 6 on 4 cores) | slabs: Full 5.0 with the brush and 7.2 µs with the Magic Formula, Reduced 2.3 and 2.5; height field: 10.5 and **16.4**, 2.6 and **3.6**; mesh: 11.1 and 13.5, **3.1** and **3.3** | 15 and 3 µs; in bold, over |
+
+**On terrain the step misses its hard limits here.** The Magic Formula is over at Full on a height field
+and at Reduced on both, and Reduced on a mesh is over 3 µs with the brush as well. Slabs are within them.
+The reference machine decides (VER-20); a hard limit missed there means culling triangles in the exact
+sweep first (`reviews/exact-sweeps-midphase-ruling.md`, A, ruling 4). VEH-06 measures on terrain too.
 
 **Wheels take a dynamic body for fixed ground.** On one they feel none of its velocity, and they put
 no impulse on it: a car on a moving truck's bed is dragged as if the bed stood still, and a plank under
@@ -491,7 +497,7 @@ Still open:
   car, 0.28 m above two slabs laid end to end on 6 degrees, meets the end of the next slab and falls from
   37 to between 13 and 31 m/s in one tick; from 60 starts a centimetre apart it caught 12 or more with
   the old wheel sweeps and with the new. None caught on level slabs, nor with the reach at 0.33 m. It is
-  physics' to fix, and needs a package before VEH-06's traces are read on a road of slabs.
+  physics' to fix, in PHYS-57, before VEH-06's traces are recorded.
   `tests/drivetrain.rs::canary_a_fast_chassis_catches_on_a_tilted_seam` pins it.
 - For VEH-16: wheels on dynamic bodies.
 - The review asked for a fresh reviewer on finding 1's fix before this is `done`.
@@ -721,8 +727,11 @@ plausibility, and handling feel on traces: the method and bounds in
 **Spec.** Task slicing step 6.
 
 Still open:
-- The handling-feel check waits for PHYS-55 (`reviews/vehicles-cloth-ruling.md`, 6), which is in review. On a
-  sloping road of slabs it also meets the seam fault under VEH-03's "Still open".
+- The handling-feel check waits for PHYS-55 (`reviews/vehicles-cloth-ruling.md`, 6), which is in review, and
+  no trace is recorded before PHYS-57, the seam fault under VEH-03's "Still open"; the code may start
+  (`reviews/exact-sweeps-midphase-ruling.md`, A, ruling 1).
+- The step's cost is measured on a height field and a mesh as well as on slabs, for both tyre models at
+  both fidelities (ruling 4 of the same).
 - Person check: VEH-01: read the example descriptions' numbers before a game copies them; they are plausible, not tuned, and nothing has driven them (handling feel is a person's call, module rule 3).
 
 ### VEH-07 Telemetry and events

@@ -1510,7 +1510,7 @@ stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deter
 | P4 | L | PHYS-10 | todo |
 
 **Scope.** Speculative and swept CCD in the in-house solver; D6 joints for ragdolls, props and off-road
-vehicles. Name what builds hulls from bare points once the backend goes (PHYS-09c). Run the whole vehicle suite on both backends and record its feel goldens again; the default
+vehicles. Name what builds hulls from bare points once the backend goes (PHYS-09c). PHYS-57's gate runs on it too. Run the whole vehicle suite on both backends and record its feel goldens again; the default
 backend changes only when a person approves the feel (`reviews/physics-vehicles-recut-ruling.md`, 2).
 
 **Spec.** Task slicing step 13.
@@ -3810,10 +3810,12 @@ impl SceneQuery {
 **Tests.** `tests/entry_points.rs`: `a_query_ball_and_ray_are_exact_on_a_large_surface` (the rows
 PHYS-27 measured, with wheels' radii added: 0.1 mm and 0.1°, none missed),
 `a_ball_and_a_ray_find_a_tilted_slab_of_any_size` (200 m and 8 km),
-`plain_sweeps_and_rays_do_not_take_the_exact_path`, `an_exact_ray_reports_what_a_ray_reports` (seven
-shapes, 14,000 rays: the same distance, normal, feature, material and body as `raycast` on shapes 2 m
+`plain_sweeps_and_rays_do_not_take_the_exact_path`, `an_exact_ray_reports_what_a_ray_reports` (eight
+shapes, a cooked compound among them, 16,000 rays: the same distance, normal, feature, material and body as `raycast` on shapes 2 m
 across; filters, bad input, a length of `f32::MAX`). `ball_cast::ray::tests`: a box, a hull and a
-compound agree; `no_ray_slips_between_triangles` (6,084 rays at the vertices and edges of an uneven mesh).
+compound agree; `a_ray_into_a_rounded_shape_meets_its_surface` (8,000 rays at a round box and a round hull,
+which no `ShapeRef` makes: within 1e-6 m, where parry is up to 0.1 mm off);
+`no_ray_slips_between_triangles` (6,084 rays at the vertices and edges of an uneven mesh).
 `region_queries.rs` compares 5,000 exact rays across four regions with one region's, and
 `region_alloc.rs` counts both at 0 allocations when warm. `euc_vehicles`: the slope tests on a 20 m and
 a 200 m box, and `a_rolling_wheel_corners_as_its_tyre_says` over a seam every 5 m.
@@ -3852,9 +3854,13 @@ Limits: a cylinder, a cone or a compound with one is met as `sweep` and `raycast
 take `f32` coordinates from the world's or the region's origin, as every query does.
 
 Still open:
-- A chassis can catch on a seam of a tilted road, which is a fault of contacts and not of queries: see
-  VEH-03's "Still open".
-- `raycast` can fall through a height field between two cells (above); it needs a package of its own.
+- A chassis can catch on a seam of a tilted road, which is a fault of contacts and not of queries:
+  PHYS-57.
+- `raycast` can fall through a height field between two cells (above): PHYS-58.
+- The wheel step on terrain is over its hard limits on this machine (VEH-03's table): VER-20.
+
+**Review.** Read by delegated review (`reviews/exact-sweeps-midphase-ruling.md`, A): the code passes, and its
+three findings are carried out.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries); PHYS-27.
 
@@ -3873,6 +3879,44 @@ only what is near the part. What the pieces add to the batch's insert is held to
 row, and a batch not marked stays bit for bit as it is. Before DEST-04's gate.
 
 **Spec.** PHYS-13a; [physics.md](../../modules/simulation/physics.md) (Performance budgets).
+
+### PHYS-57 A fast chassis catches on a tilted seam between slabs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-55, VEH-05 | todo |
+
+**Scope.** Filed by `reviews/exact-sweeps-midphase-ruling.md`, A, ruling 1. A fast body's speculative
+contacts reach 0.5 m (`physics.ccd_swept_speed_mps` times a tick). On a road of slabs that slopes, a car's
+box 0.28 m above the surface so meets the end of the next slab, and falls from 37 to between 13 and
+31 m/s in one tick, from 12 or more of 60 starts. Do not shorten the reach, which is what stops a fast body
+in front of a thin wall: drop a speculative contact that the body's motion would not reach within the
+tick. Done before VEH-06's traces are recorded; VEH-06's code may start without it.
+
+**Gate.** A car over two slabs laid end to end, level and tilted up to 20 degrees, at 20 to 80 m/s, at
+several ride heights, from at least 60 starts each: none catches. The test of a car at 80 m/s into a 10 cm
+pole still passes. PHYS-11 runs the same tests on the in-house backend.
+
+**Done when.** The gate; `canary_a_fast_chassis_catches_on_a_tilted_seam` is replaced by it;
+`a_climb_does_not_make_an_automatic_hunt` is back on slabs 100 m long in place of its one of 2.4 km, which is
+accepted until then (ruling 3); and `cargo run -p xtask -- ci`.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (CCD); VEH-03's "Still open".
+
+### PHYS-58 `raycast` misses height fields along cell lines
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-55 | todo |
+
+**Scope.** Filed by `reviews/exact-sweeps-midphase-ruling.md`, A, ruling 2. The backend's ray slips through a
+height field between two cells or triangles (PHYS-55 measured it). Hitscan, lag compensation, line of
+sight, cover and movement use these rays. Cover `raycast`, `raycast_all`, `batch_raycast` and rewound rays,
+with vertical rays on the cell lines and corners of unturned fields. Preferred: when the backend misses a
+height field whose box the ray crosses, ask the exact test, so that hits found today keep their bits.
+Before the P4 gate.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries); PHYS-55.
 
 ### PHYS-38 Hull vertex budget below six
 
