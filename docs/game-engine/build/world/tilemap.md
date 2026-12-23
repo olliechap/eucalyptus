@@ -1424,8 +1424,9 @@ Choices made here, and why:
 
 Still open:
 - Only streamed layers take edits; whether a layer streams depends on `min_layer_cells`. Taking
-  edits on the meta's layers too would need its own WP.
-- There is no call to set one cell back to the cooked map's; `restore_edits` replaces them all.
+  edits on the meta's layers too is TILE-20.
+- There is no call to set one cell back to the cooked map's; `restore_edits` replaces them all
+  (TILE-20).
 - `bench_streamed_draw_1080p` times a map with no edits; a view full of edited chunks has no bench.
 - The full `cargo run -p xtask -- ci` was not run by the implementer: the batch's merge thread
   runs it (`reviews/p5/parallel-batching-ruling.md`, Q1).
@@ -1558,6 +1559,18 @@ Still open:
 - Under memory pressure a streamed map gives nothing back beyond its own budget, by the ruling.
 - The full `cargo run -p xtask -- ci` was not run by the implementer: the batch's merge thread
   runs it (`reviews/p5/parallel-batching-ruling.md`, Q1).
+
+### TILE-20 Edits to layers that do not stream
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | TILE-17 | todo |
+
+**Scope.** Filed by `reviews/p5/batch2-ruling.md` (point 5). `StreamedTileMap::set_tile` and `set_value` also
+take a chunked map's resident layers, parallax layers included, under the same limit and in the same
+save. Add a call that restores one cooked cell.
+
+**Spec.** [tilemap.md](../../modules/world/tilemap.md); TILE-17.
 
 ## Module rules for implementers
 

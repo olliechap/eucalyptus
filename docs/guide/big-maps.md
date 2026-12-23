@@ -111,7 +111,8 @@ collision.set_cell((col, row), FLOOR);              // a region already laid out
   until then the cell reads `NotResident`. An edit's result never depends on load timing, so edits
   made on the fixed tick replay the same.
 - **Only streamed layers take edits.** A layer under `min_layer_cells` stays in the meta and
-  refuses them; lower `min_layer_cells` when cooking if the game edits it.
+  refuses them; lower `min_layer_cells` when cooking if the game edits it. A parallax layer never
+  streams whatever `min_layer_cells` is, so it takes no edits (TILE-20).
 - **`tile.stream_edits_mb`** (default 16, about a million cells) bounds the edits. Past it, a cell
   not edited before is refused with an error and nothing changes; edited cells can still change.
   `stats()` gives `edited_cells`, `edit_bytes` and `edit_limit_bytes`. The bytes are outside
