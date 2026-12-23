@@ -162,7 +162,8 @@ impl Device {
             // SAFETY: the queue was asked for at device creation: its family and index are in
             // `queue_infos` (VUID-vkGetDeviceQueue-queueFamilyIndex-00384 and -queueIndex-00385).
             let queue = unsafe { raw.get_device_queue(slot.family, slot.index) };
-            match PhysQueue::new(&raw, queue, slot.family) {
+            let stages = adapter.families[slot.family as usize].stages();
+            match PhysQueue::new(&raw, queue, slot.family, stages) {
                 Ok(queue) => queues.push(queue),
                 Err(err) => {
                     // SAFETY: only these semaphores and the device exist, and nothing was

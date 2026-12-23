@@ -18,6 +18,7 @@ use euc_rhi::{
     Texture, TextureDesc, TextureDimension, TextureUsage, TransientHeap, ValidationKind,
 };
 
+use crate::barriers::ImageStates;
 use crate::device::Device;
 use crate::memory::{
     Dedication, HostRange, MappedPtr, MemAlloc, MemoryStats, Owner, Tiling, DEDICATED_TARGET_BYTES,
@@ -75,6 +76,8 @@ pub(crate) struct BufferInfo {
 
 struct TextureEntry {
     raw: vk::Image,
+    /// The states its mips and layers rest in (RHI-11a).
+    states: Arc<ImageStates>,
     desc: TextureDesc,
     memory: Binding,
     pin: Pin,
@@ -760,14 +763,12 @@ impl Device {
         tables.textures_created += 1;
         let handle = tables.textures.insert(TextureEntry {
             raw,
+            states: ImageStates::new(raw, desc),
             desc: desc.clone(),
             memory: Binding::Owned(alloc),
             pin: Pin::default(),
         });
         drop(tables);
-        self.shared
-            .staging
-            .init_image(handle, raw, full_range(desc, plan.layers, plan.mips));
         Ok(Texture::from_raw(handle))
     }
 
@@ -1014,14 +1015,12 @@ impl Device {
             tables.textures_created += 1;
             tables.textures.insert(TextureEntry {
                 raw,
+                states: ImageStates::new(raw, desc),
                 desc: desc.clone(),
                 memory: Binding::Placed,
                 pin: Pin::default(),
             })
         };
-        self.shared
-            .staging
-            .init_image(handle, raw, full_range(desc, plan.layers, plan.mips));
         let texture = Texture::from_raw(handle);
         self.record_placement(&mut placed, texture.into(), heap, offset, req.size);
         Ok(texture)
@@ -1081,11 +1080,18 @@ impl Device {
         })
     }
 
-    /// A live texture's image and description.
-    pub(crate) fn texture_info(&self, texture: Texture) -> Option<(vk::Image, TextureDesc)> {
+    /// A live texture's image, with its states, and description.
+    pub(crate) fn texture_info(&self, texture: Texture) -> Option<(Arc<ImageStates>, TextureDesc)> {
         let tables = self.tables();
         let entry = tables.textures.get(texture.raw())?;
-        Some((entry.raw, entry.desc.clone()))
+        Some((Arc::clone(&entry.states), entry.desc.clone()))
+    }
+
+    /// A live texture's image and states, without copying its description.
+    pub(crate) fn texture_states(&self, texture: Texture) -> Option<Arc<ImageStates>> {
+        let tables = self.tables();
+        let entry = tables.textures.get(texture.raw())?;
+        Some(Arc::clone(&entry.states))
     }
 
     /// Records that the submit at `serial` uses these buffers.
@@ -1167,7 +1173,7 @@ impl Device {
                 || self.shared.readback.is_pending_src(resource)
         };
         let pending = match item {
-            // A copy or layout move in the staging ring's pending list still writes it, or one in
+            // A copy in the staging ring's pending list still writes it, or one in
             // the readback ring's still reads it: it waits for the submit that carries the lists,
             // which is the next one on the graphics family.
             Retired::Buffer(h) => named(Placed::Buffer(Buffer::from_raw(h))),
@@ -1328,17 +1334,6 @@ pub(crate) fn aspects(format: Format) -> vk::ImageAspectFlags {
         vk::ImageAspectFlags::DEPTH
     } else {
         vk::ImageAspectFlags::COLOR
-    }
-}
-
-/// Every mip and layer of an image made from `desc`.
-fn full_range(desc: &TextureDesc, layers: u32, mips: u32) -> vk::ImageSubresourceRange {
-    vk::ImageSubresourceRange {
-        aspect_mask: aspects(desc.format),
-        base_mip_level: 0,
-        level_count: mips,
-        base_array_layer: 0,
-        layer_count: layers,
     }
 }
 

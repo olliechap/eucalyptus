@@ -4,12 +4,8 @@
 //! per list keeps recording free of locks and lets any thread record (a pool is externally
 //! synchronised, and a list is used by one thread at a time).
 //!
-//! RHI-10a records no commands of its own: an encoder makes an empty list, which submits as a
-//! real command buffer. RHI-10b adds [`CommandEncoder::barriers`], which checks barriers, notes
-//! placed resources for the aliasing check and records one conservative memory barrier; RHI-10c
-//! adds the copies (`copy.rs`), each with a full memory barrier before it and one at the end of
-//! its list, so a copy and whatever reads or writes its bytes before or after it are ordered as
-//! `wgpu` orders them. Precise barriers (RHI-11), and passes and draws (RHI-12) record into the
+//! The barriers a list records, and the image states it needs and leaves, are in `barriers.rs`
+//! (RHI-11a); the copies in `copy.rs` (RHI-10c, RHI-10d). Passes and draws (RHI-12) record into the
 //! same buffers.
 
 use std::collections::VecDeque;
@@ -17,10 +13,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ash::vk;
 use euc_rhi::{
-    AliasEvent, Barrier, Buffer, EncoderStats, Placed, QueueKind, RawHandle, Texture,
-    ValidationKind,
+    AliasEvent, Buffer, EncoderStats, Placed, QueueKind, RawHandle, Texture, ValidationKind,
 };
 
+use crate::barriers::{ImageUse, Tracking};
 use crate::device::{Device, Shared};
 use crate::readback::OwedRead;
 use crate::resources::Pin;
@@ -28,11 +24,44 @@ use crate::resources::Pin;
 /// Free pools the recycler keeps; more are destroyed as they come back.
 const MAX_FREE_POOLS: usize = 64;
 
-/// A command pool with its one primary command buffer.
+/// A command pool with its one primary command buffer, and the events its split barriers use.
 pub(crate) struct PoolEntry {
     family: u32,
     pool: vk::CommandPool,
     pub(crate) buffer: vk::CommandBuffer,
+    events: Vec<vk::Event>,
+    /// Events the buffer names: the first of `events`. Each is reset by the buffer that sets it.
+    events_used: usize,
+}
+
+impl PoolEntry {
+    /// An event nothing else in the buffer uses, unsignalled when the buffer runs: `None` when
+    /// Vulkan has none to give.
+    pub(crate) fn event(&mut self, raw: &ash::Device) -> Option<vk::Event> {
+        if self.events_used == self.events.len() {
+            let info = vk::EventCreateInfo::default().flags(vk::EventCreateFlags::DEVICE_ONLY);
+            // SAFETY: a live device with `synchronization2` on; events need no feature off the portability subset, which this
+            // backend does not turn on (VUID-vkCreateEvent-events-04468).
+            let event = unsafe { raw.create_event(&info, None) }.ok()?;
+            self.events.push(event);
+        }
+        self.events_used += 1;
+        Some(self.events[self.events_used - 1])
+    }
+
+    /// # Safety
+    /// No pending submit uses the pool's buffer, which is the only one that names its events, and
+    /// `raw` made them all.
+    unsafe fn destroy(self, raw: &ash::Device) {
+        // SAFETY: the caller's contract (VUID-vkDestroyCommandPool-commandPool-00041,
+        // VUID-vkDestroyEvent-event-01145).
+        unsafe {
+            raw.destroy_command_pool(self.pool, None);
+            for event in self.events {
+                raw.destroy_event(event, None);
+            }
+        }
+    }
 }
 
 /// The device's command pools: free ones by family, and ones a submit still runs, by serial.
@@ -67,6 +96,8 @@ impl PoolRecycler {
                 family,
                 pool,
                 buffer: buffers[0],
+                events: Vec::new(),
+                events_used: 0,
             }),
             Err(err) => {
                 // SAFETY: the pool holds no buffers and was never used.
@@ -77,19 +108,20 @@ impl PoolRecycler {
     }
 
     /// Returns a pool whose buffer was never submitted (or whose submit completed).
-    fn release(&self, raw: &ash::Device, entry: PoolEntry) {
+    fn release(&self, raw: &ash::Device, mut entry: PoolEntry) {
         // SAFETY: the pool's buffer is not pending on any queue: it was never submitted, or its
         // submit has completed (VUID-vkResetCommandPool-commandPool-00040); the caller owns the
         // pool exclusively.
         let reset =
             unsafe { raw.reset_command_pool(entry.pool, vk::CommandPoolResetFlags::empty()) };
+        entry.events_used = 0;
         let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
         if reset.is_ok() && free.len() < MAX_FREE_POOLS {
             free.push(entry);
         } else {
             drop(free);
             // SAFETY: as above, nothing pending uses the pool or its buffer.
-            unsafe { raw.destroy_command_pool(entry.pool, None) };
+            unsafe { entry.destroy(raw) };
         }
     }
 
@@ -149,22 +181,10 @@ impl PoolRecycler {
             .into_iter()
             .chain(in_flight.into_iter().map(|(_, e)| e))
         {
-            // SAFETY: the caller's contract: nothing pending uses any pool
-            // (VUID-vkDestroyCommandPool-commandPool-00041).
-            unsafe { raw.destroy_command_pool(entry.pool, None) };
+            // SAFETY: the caller's contract: nothing pending uses any pool.
+            unsafe { entry.destroy(raw) };
         }
     }
-}
-
-/// What the encoder recorded last, for the copies' barriers (RHI-10c).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Last {
-    /// Nothing yet: earlier submits may still touch a copy's bytes.
-    Nothing,
-    /// A full memory barrier: the next copy needs none before it.
-    Barrier,
-    /// A transfer command: a barrier must follow before anything else, or at the list's end.
-    Copy,
 }
 
 /// Records commands for one queue kind.
@@ -177,7 +197,8 @@ pub struct CommandEncoder {
     /// resources and validation is on (RHI-10b).
     aliases: Vec<AliasEvent>,
     alias_tracking: bool,
-    pub(crate) last: Last,
+    /// Its barriers, and the images it moves (RHI-11a).
+    pub(crate) tracking: Tracking,
     /// Live buffers and textures this list's commands touch: its submit refuses it if one has
     /// been destroyed since, and sets the buffers' last-use serial (RHI-10c).
     pub(crate) buffer_uses: Vec<RawHandle>,
@@ -210,7 +231,7 @@ impl CommandEncoder {
             stats: EncoderStats::default(),
             aliases: Vec::new(),
             alias_tracking,
-            last: Last::Nothing,
+            tracking: Tracking::default(),
             buffer_uses: Vec::new(),
             texture_uses: Vec::new(),
             pins: Vec::new(),
@@ -226,125 +247,8 @@ impl CommandEncoder {
         self.device.shared.errors.report(kind, message);
     }
 
-    /// Checks barriers from the render graph and records them. Until RHI-11 issues each one
-    /// precisely, a call with any barrier records one full memory barrier (every stage's
-    /// writes made visible to every later stage), which orders whatever the list holds; image
-    /// layouts are not tracked yet. Barriers on destroyed resources are logged; uses of placed
-    /// resources, and `Barrier::Aliasing`, are noted for the aliasing check its submit runs.
-    pub fn barriers(&mut self, barriers: &[Barrier]) {
-        if barriers.is_empty() {
-            return;
-        }
-        self.stats.barriers += barriers.len() as u32;
-        let validate = self.device.validation_enabled();
-        for barrier in barriers {
-            match *barrier {
-                Barrier::Global { .. } => {}
-                Barrier::Buffer { buffer, .. } => {
-                    if !self.use_buffer(buffer) && validate {
-                        self.report(
-                            ValidationKind::InvalidHandle,
-                            format!("barrier on destroyed buffer {buffer:?}"),
-                        );
-                    }
-                }
-                Barrier::Texture { texture, .. } => {
-                    if !self.use_texture(texture) && validate {
-                        self.report(
-                            ValidationKind::InvalidHandle,
-                            format!("barrier on destroyed texture {texture:?}"),
-                        );
-                    }
-                }
-                Barrier::Aliasing { before, after } => {
-                    self.note(AliasEvent::Activate(after));
-                    self.keep(after);
-                    if validate {
-                        for resource in before.into_iter().chain([after]) {
-                            let live = match resource {
-                                Placed::Buffer(b) => self.device.buffer_desc(b).is_some(),
-                                Placed::Texture(t) => self.device.texture_desc(t).is_some(),
-                            };
-                            if !live {
-                                self.report(
-                                    ValidationKind::InvalidHandle,
-                                    format!("aliasing barrier on destroyed {resource:?}"),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        // A placed texture made active by an aliasing barrier starts over from `UNDEFINED`: its
-        // bytes are another resource's until written.
-        let mut images = Vec::new();
-        for barrier in barriers {
-            if let Barrier::Aliasing {
-                after: Placed::Texture(texture),
-                ..
-            } = *barrier
-                && let Some((image, desc)) = self.device.texture_info(texture)
-            {
-                images.push(
-                    vk::ImageMemoryBarrier2::default()
-                        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                        .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                        .dst_access_mask(
-                            vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
-                        )
-                        .old_layout(vk::ImageLayout::UNDEFINED)
-                        .new_layout(vk::ImageLayout::GENERAL)
-                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                        .image(image)
-                        .subresource_range(crate::copy::whole_image(&desc)),
-                );
-            }
-        }
-        self.full_barrier(&images);
-    }
-
-    /// Records one full memory barrier (every stage's writes visible to every later stage's
-    /// reads and writes), with `images` moved between layouts in the same dependency. After a
-    /// copy into readback memory it makes the bytes visible to the host too, which waiting for the
-    /// submit does not.
-    pub(crate) fn full_barrier(&mut self, images: &[vk::ImageMemoryBarrier2<'_>]) {
-        let Some(entry) = &self.entry else { return };
-        let all = vk::PipelineStageFlags2::ALL_COMMANDS;
-        let (host_stage, host_access) = if self.host_read {
-            (vk::PipelineStageFlags2::HOST, vk::AccessFlags2::HOST_READ)
-        } else {
-            (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE)
-        };
-        let memory = [vk::MemoryBarrier2::default()
-            .src_stage_mask(all)
-            .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
-            .dst_stage_mask(all | host_stage)
-            .dst_access_mask(
-                vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE | host_access,
-            )];
-        let dependency = vk::DependencyInfo::default()
-            .memory_barriers(&memory)
-            .image_memory_barriers(images);
-        // SAFETY: the buffer is recording (begun in `begin`) and only this encoder has it; no
-        // render pass is open (none exist before RHI-12); `ALL_COMMANDS`, `HOST` and the memory
-        // and host access flags are valid on every queue family with `synchronization2` on
-        // (VUID-vkCmdPipelineBarrier2-synchronization2-03848); each image barrier names a live
-        // image of this device, a subresource range inside it, and the layout it is in (the
-        // callers' contract), with no queue family transfer.
-        unsafe {
-            self.device
-                .shared
-                .raw
-                .cmd_pipeline_barrier2(entry.buffer, &dependency)
-        };
-        self.last = Last::Barrier;
-        self.host_read = false;
-    }
-
     /// Records that the list uses `resource`, if its handle still resolves; whether it does.
-    fn keep(&mut self, resource: Placed) -> bool {
+    pub(crate) fn keep(&mut self, resource: Placed) -> bool {
         let Some(pin) = self.device.shared.resources.pin(resource) else {
             return false;
         };
@@ -389,9 +293,7 @@ impl CommandEncoder {
 
     /// Ends recording.
     pub fn finish(mut self) -> CommandList {
-        if self.last == Last::Copy || self.host_read {
-            self.full_barrier(&[]);
-        }
+        self.close_barriers();
         let shared = &self.device.shared;
         let mut entry = self.entry.take();
         if let Some(recorded) = entry.take() {
@@ -417,6 +319,7 @@ impl CommandEncoder {
             aliases: std::mem::take(&mut self.aliases),
             buffer_uses: std::mem::take(&mut self.buffer_uses),
             texture_uses: std::mem::take(&mut self.texture_uses),
+            images: std::mem::take(&mut self.tracking.images),
             _pins: std::mem::take(&mut self.pins),
             staging_frame: self.staging_frame,
             host_writes: std::mem::take(&mut self.host_writes),
@@ -486,6 +389,8 @@ pub struct CommandList {
     /// (RHI-10c).
     pub(crate) buffer_uses: Vec<RawHandle>,
     pub(crate) texture_uses: Vec<RawHandle>,
+    /// The states it needs its images in and leaves them in (RHI-11a).
+    pub(crate) images: Vec<ImageUse>,
     _pins: Vec<Pin>,
     pub(crate) staging_frame: Option<u64>,
     /// The readback buffers it writes, and the in-stream reads its submit settles (RHI-10d).

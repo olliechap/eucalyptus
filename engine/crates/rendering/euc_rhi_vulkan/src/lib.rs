@@ -13,8 +13,8 @@
 //! (`tests/cts`). RHI-10b adds memory (TLSF blocks, buffers, textures, placed resources); RHI-10c
 //! the upload staging ring over persistently mapped upload memory ([`StagingRing`]), in-place
 //! writes of `DeviceUpload` buffers where the adapter has ReBAR, and the copy commands; RHI-10d
-//! the readback ring ([`Readback`]) and in-place reads. Barriers and async compute (RHI-11), and
-//! bindless, pipelines and the swapchain (RHI-12) come later; until `euc_rhi::Device` forwards to
+//! the readback ring ([`Readback`]) and in-place reads; RHI-11a image states and the render graph's
+//! barriers. Ownership between queue families (RHI-11b), and bindless, pipelines and the swapchain (RHI-12) come later; until `euc_rhi::Device` forwards to
 //! a native backend, nothing in the engine uses this crate, and `wgpu` stays the backend every
 //! game runs on.
 //!
@@ -22,6 +22,7 @@
 //! rendering; adapters without them are not listed. Every `unsafe` block names the Vulkan rule it
 //! relies on.
 
+mod barriers;
 mod caps;
 mod command;
 mod copy;

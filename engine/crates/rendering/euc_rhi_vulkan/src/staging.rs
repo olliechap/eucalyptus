@@ -9,14 +9,13 @@
 //!   list. The next submit on a queue of the graphics family records the list into a command
 //!   buffer that runs first in its batch, between full memory barriers, so the uploads land
 //!   before anything that submit or a later one runs. A submit on another queue family carries
-//!   none of them (resources are owned by the graphics family until RHI-11 moves ownership);
+//!   none of them (resources are owned by the graphics family until RHI-11b moves ownership);
 //!   [`crate::Device::flush_uploads`] submits them alone.
 //! - **In-stream slices** ([`StagingRing::alloc`], `write`, `write_texture`) are copied where
 //!   [`crate::CommandEncoder::copy_from_staging`] records them, and pin their chunk to the end
 //!   of the frame, as on `wgpu`.
-//! - **Images** are created in `UNDEFINED`; each new texture's move to `GENERAL`, the layout every
-//!   image rests in until RHI-11 tracks layouts, rides the pending list too, so it runs before any
-//!   submit that could use the texture.
+//! - **Images** are moved to the state the copies need by the submit, as for any list
+//!   (`barriers.rs`), and rest in it after.
 //!
 //! A submit closes every open chunk and tags it with its serial; a chunk holding an in-stream
 //! slice is tagged at the frame's end instead. A chunk goes back to the free list only once its
@@ -37,6 +36,7 @@ use euc_rhi::{
     StagingEvent, StagingSlice, StagingStats, StagingTextureSlice, Texture, ValidationKind,
 };
 
+use crate::barriers::ImageStates;
 use crate::device::Shared;
 use crate::mapped::MappedBuffer;
 
@@ -54,8 +54,8 @@ pub(crate) struct Chunk {
     writers: AtomicU32,
 }
 
-/// A copy, or an image's first layout, the next graphics-family submit records first.
-#[derive(Clone, Copy, Debug)]
+/// A copy the next graphics-family submit records first.
+#[derive(Clone, Debug)]
 pub(crate) enum Pending {
     Buffer {
         src: vk::Buffer,
@@ -69,13 +69,7 @@ pub(crate) enum Pending {
     Image {
         src: vk::Buffer,
         copy: vk::BufferImageCopy,
-        dst: vk::Image,
-    },
-    /// `UNDEFINED` to `GENERAL`, discarding nothing (the image is new).
-    Init {
-        handle: RawHandle,
-        image: vk::Image,
-        range: vk::ImageSubresourceRange,
+        dst: Arc<ImageStates>,
     },
 }
 
@@ -297,7 +291,7 @@ impl StagingRing {
     /// pending list. The caller checked the destination and the region.
     pub(crate) fn upload_texture(
         &self,
-        dst: vk::Image,
+        dst: Arc<ImageStates>,
         handle: RawHandle,
         layout: &TexelLayout,
         data: &[u8],
@@ -319,29 +313,6 @@ impl StagingRing {
                 .insert(Placed::Texture(Texture::from_raw(handle)));
         })?;
         live.then_some(()).ok_or(RhiError::InvalidHandle(handle))
-    }
-
-    /// Queues a new image's move from `UNDEFINED` to `GENERAL` ahead of its first use.
-    pub(crate) fn init_image(
-        &self,
-        handle: RawHandle,
-        image: vk::Image,
-        range: vk::ImageSubresourceRange,
-    ) {
-        let Ok(shared) = self.shared() else { return };
-        let mut inner = self.lock();
-        // Another thread can only guess the new handle, but a guess must not free the image here.
-        if !shared.resources.texture_live(handle) {
-            return;
-        }
-        inner.pending.push(Pending::Init {
-            handle,
-            image,
-            range,
-        });
-        inner
-            .pending_dsts
-            .insert(Placed::Texture(Texture::from_raw(handle)));
     }
 
     fn stage_texture(
@@ -526,35 +497,6 @@ impl StagingRing {
             pending: std::mem::take(&mut inner.pending),
             buffers: std::mem::take(&mut inner.pending_buffers),
         })
-    }
-
-    /// After a refused submit: puts back the first layout moves it carried, which every later use
-    /// of those images relies on. The move of an image destroyed since is left out, unless a copy
-    /// queued since still names the image: its memory waits for the pending lists only then. Called
-    /// under the submit lock, which a destroy needs before it asks whether the lists name it.
-    pub(crate) fn put_back_inits(&self, shared: &Shared, taken: &[Pending]) {
-        for init in taken {
-            let Pending::Init { handle, .. } = *init else {
-                continue;
-            };
-            let texture = Placed::Texture(Texture::from_raw(handle));
-            let wanted = {
-                let mut inner = self.lock();
-                let wanted =
-                    shared.resources.texture_live(handle) || inner.pending_dsts.contains(&texture);
-                if wanted {
-                    inner.pending.push(*init);
-                    inner.pending_dsts.insert(texture);
-                }
-                wanted
-            };
-            // No read of a destroyed texture can be queued any more, so the answer stays.
-            if !wanted && shared.readback.is_pending_src(texture) {
-                let mut inner = self.lock();
-                inner.pending.push(*init);
-                inner.pending_dsts.insert(texture);
-            }
-        }
     }
 
     /// After the submit (or after a refused one, with the newest serial before it): tags the
@@ -1116,7 +1058,7 @@ mod tests {
         no_errors(&device);
     }
 
-    /// M4: another family's list may run before the submit that moves a new image to `GENERAL`.
+    /// M4: another family's list may run before the submit that first moves a new image.
     #[test]
     fn another_familys_list_copies_no_textures() {
         let Some(device) = device() else { return };

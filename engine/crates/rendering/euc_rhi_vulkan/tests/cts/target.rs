@@ -16,8 +16,8 @@ macro_rules! wgpu_only {
 }
 
 /// Instance, device, queues, memory (RHI-10b), staging (RHI-10c), readback and the copy commands
-/// (RHI-10d) are built: an item that needs only those is kept. Passes and timestamps (`commands`)
-/// and `pipelines` (RHI-11, RHI-12) drop their tests. As a slice lands, its area joins the kept
+/// (RHI-10d), and barriers (RHI-11a) are built: an item that needs only those is kept. Passes and
+/// timestamps (`commands`) and `pipelines` (RHI-12) drop their tests. As a slice lands, its area joins the kept
 /// ones.
 macro_rules! needs {
     (; $($item:item)*) => { $($item)* };

@@ -40,6 +40,29 @@ impl QueueFamily {
             count: props.queue_count,
         }
     }
+
+    /// The pipeline stages a barrier on a queue of the family may name, of those the engine uses
+    /// (the specification's table of supported pipeline stages).
+    pub(crate) fn stages(&self) -> vk::PipelineStageFlags2 {
+        use vk::PipelineStageFlags2 as S;
+        let mut stages = S::ALL_COMMANDS | S::ALL_TRANSFER | S::HOST;
+        if self.graphics || self.compute {
+            stages |= S::DRAW_INDIRECT;
+        }
+        if self.compute {
+            stages |= S::COMPUTE_SHADER;
+        }
+        if self.graphics {
+            stages |= S::VERTEX_ATTRIBUTE_INPUT
+                | S::INDEX_INPUT
+                | S::VERTEX_SHADER
+                | S::FRAGMENT_SHADER
+                | S::EARLY_FRAGMENT_TESTS
+                | S::LATE_FRAGMENT_TESTS
+                | S::COLOR_ATTACHMENT_OUTPUT;
+        }
+        stages
+    }
 }
 
 /// One Vulkan queue the device creates: its family and its index in the family.
@@ -165,6 +188,8 @@ pub(crate) struct Adapter {
     pub raw: vk::PhysicalDevice,
     pub info: AdapterInfo,
     pub plan: QueuePlan,
+    /// The adapter's queue families, which the plan's slots index.
+    pub families: Vec<QueueFamily>,
     pub supported: Supported,
     pub heaps: Vec<MemoryHeap>,
     /// `maxTimelineSemaphoreValueDifference`: how far apart a timeline semaphore's current value
@@ -400,6 +425,7 @@ pub(crate) fn query(
     Some(Adapter {
         raw,
         info,
+        families,
         plan,
         supported,
         heaps,
