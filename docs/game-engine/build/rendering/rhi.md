@@ -3043,7 +3043,7 @@ process.
    - CONTRIBUTING (Checks): the new last-line form.
    - `docs/agents.md` ("Say what could not run"): a serial run is said in the PR.
    - Update build-system's and rhi's Implementation status and `progress.md`'s rows.
-7. **Not in scope.** No engine lock and no layer settings. No agent downloads or builds a layer: the implementer's attempt was refused by the permission check, which must not be retried or worked around (see "Needs a person").
+7. **Not in scope.** No engine lock and no layer settings. No agent downloads or builds a layer: the implementer's attempt was refused by the permission check, which must not be retried or worked around (see "Needs a person"). This is a standing rule for every agent: `reviews/validation-layer-ruling.md`.
 
 **Tests.** `gpu.rs` unit tests:
 - version parsing: "1.3.275", "1.4.304", "1.4.363", a missing field and garbage;

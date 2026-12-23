@@ -2912,3 +2912,27 @@ without `--no-default-features`; `cargo run -p xtask -- ci`.
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md); KERN-20.
 
 **Built (review).** As scoped. Ruling: `reviews/engine-feedback-ruling.md`.
+
+### KERN-55 The largest reservation fills quickly under Miri
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | KERN-11b, KERN-34 | review |
+
+**Goal.** Filed from BUILD-51's full check. `reserve_clamps_an_impossible_request` reserves the most a
+pool grants, and since KERN-11b that fills an arena of 131,072 job slots. Under Miri the test took about
+20 minutes of a 37-minute step. Containers without Miri skip the step, so most runs did not show it.
+
+**Scope.** `MAX_RESERVED_QUEUE_BYTES` is 64 KiB under Miri (512 jobs, two arena chunks) and stays 16 MiB
+everywhere else.
+
+**Tests.** The existing `reserve_clamps_an_impossible_request`, under Miri and natively.
+
+**Done when.** `cargo run -p xtask -- miri`; `cargo test -p euc_kernel`;
+`cargo run -p xtask -- ci --affected --test-jobs 4`.
+
+**Built (review).** As scoped. The whole Miri step took about 14 minutes, against about 37 before, and
+passes; the three `reserve` tests together take 9 s under Miri. Native `euc_kernel` tests pass, the 114
+library tests in 0.6 s. Ruling: `reviews/validation-layer-ruling.md`, item 5.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (job system).
