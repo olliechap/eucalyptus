@@ -225,6 +225,24 @@ impl PathRequests {
         ticket
     }
 
+    /// Gives a queued query a new start and goal and keeps its place and age in the queue, so an
+    /// agent whose goal keeps moving is still served in turn. Returns false, and changes nothing,
+    /// once the search has started or the ticket is not queued.
+    pub fn retarget(&mut self, ticket: PathTicket, start: WorldPos, goal: PathGoal) -> bool {
+        match self
+            .pending
+            .iter_mut()
+            .find(|p| p.ticket == ticket && p.search.is_none())
+        {
+            Some(p) => {
+                p.query.start = start;
+                p.query.goal = goal;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Drops a queued query or a finished result.
     pub fn cancel(&mut self, ticket: PathTicket) {
         self.pending.retain(|p| p.ticket != ticket);

@@ -2595,7 +2595,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | POST-06 | review |
+| P5 | S | POST-06 | done |
 
 **Goal.** `r.post.scale` and `TAAU_CAPS` allow 33%, and no test covers it. FSR 1 and TAAU have
 never been scored on the same scenes. This WP adds both as tests, so POST-19's trigger and
@@ -2667,6 +2667,8 @@ Still open:
   confirms them (carried to VER-23).
 - Follow-up for a person to weigh, recorded and not fixed: FSR 1 at 50% scores worse than
   bilinear on the moving wire (0.0129 against 0.0084).
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1123. Its bounds are lavapipe measurements; the real GPU run is carried to VER-23. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
 ### POST-35 Plain nearest and bilinear upscaling, and a colour limit
 

@@ -29,6 +29,7 @@ fn shot(start_s: f64, x: f32, cut: bool) -> CameraShot {
 fn sequence() -> Sequence {
     Sequence {
         version: SEQUENCE_VERSION,
+        overrides: vec![],
         name: "test.stream".into(),
         length_s: 10.0,
         shots: vec![shot(0.0, 0.0, false), shot(3.0, 2000.0, true)],
