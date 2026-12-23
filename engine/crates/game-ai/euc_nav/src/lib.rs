@@ -1,7 +1,8 @@
 //! Navigation runtime: tiled navmeshes stitched at tile edges, off-mesh links with gates,
 //! nearest-point, raycast and random-point queries, A* path searches with string pulling,
 //! sliced path requests under a per-tick budget, path corridors that follow a moving agent,
-//! and a crowd with ORCA local avoidance. For 2D games, [`find_grid_path`] runs A* over a
+//! flow fields that answer every agent sharing a goal from one search, and a crowd with ORCA
+//! local avoidance that uses them. For 2D games, [`find_grid_path`] runs A* over a
 //! grid of cells whose costs come from a callback, and [`smooth_grid_path`] straightens the
 //! result with the game's own line-of-sight test.
 //!
@@ -13,9 +14,11 @@
 
 mod crowd;
 mod debug;
+mod flow;
 mod format;
 mod geom;
 mod grid;
+mod hierarchy;
 mod lane;
 mod lane_capacity;
 mod lane_follow;
@@ -33,11 +36,16 @@ use thiserror::Error;
 
 pub use crowd::{
     AgentState, Crowd, CrowdAgent, CrowdAgentId, CrowdAgentParams, CrowdConfig, CrowdEvent,
-    CrowdLod, MoveTarget,
+    CrowdFlowStats, CrowdLod, MoveTarget,
 };
 pub use debug::{debug_lines, DebugExtras, NavDebugFlags, NavDebugLine, QueryHeat};
+pub use flow::{FlowField, FlowFieldQuery};
 pub use format::{decode_tiles, encode_tiles, MNAV_EXTENSION, MNAV_VERSION};
 pub use grid::{find_grid_path, smooth_grid_path, GridCell, GridPath, GridPathQuery};
+pub use hierarchy::{
+    dijkstra_path_cost, flat_path_cost, HierarchicalPath, HierarchicalQuery, HierarchyConfig,
+    HierarchyNodeKey, HierarchyQueryStats, HierarchySyncStats, NavHierarchy, PORTAL_RUN_SPLIT_M,
+};
 pub use lane::{
     ChunkConnector, ChunkJunction, ChunkLane, ConnectorKind, JunctionId, Lane, LaneChunk,
     LaneChunkKey, LaneConnector, LaneCost, LaneGraph, LaneId, LaneKey, LaneKind, LaneKindMask,

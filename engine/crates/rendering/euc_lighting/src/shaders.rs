@@ -736,12 +736,30 @@ fn ambient_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 /// the capture array.
 pub const SPECULAR_AMBIENT_WGSL: &str = r#"
 // The sky in direction `d` for a GGX lobe of `roughness`: the sky cubemap's mip for that
-// roughness where one is set, else the sky's SH or hemispheres.
+// roughness where one is set, else the sky's SH or hemispheres, seen through the lobe (LGT-56).
 fn sky_specular(d: vec3<f32>, roughness: f32) -> vec3<f32> {
     if ((lighting.counts.w & FLAG_SKY_CUBE) != 0u) {
         return sky_cube_at(d, clamp(roughness, 0.0, 1.0) * lighting.sky_sh[0].w);
     }
-    return sky_radiance(d);
+    if ((lighting.counts.w & FLAG_SKY_SH) != 0u) {
+        return sh_specular(lighting.sky_sh, d, roughness);
+    }
+    return mix(lighting.sky_down.rgb, lighting.sky_up.rgb, refl_sky_share(d.y, roughness));
+}
+
+// SH radiance seen by a GGX lobe of `roughness` about `d`: each band times the lobe's, a fit
+// within 0.03 that is a mirror at 0 and the cosine lobe (2/3 and 1/4) at 1.
+// `euc_lighting::specular_bands` is the CPU twin.
+fn sh_specular(sh: array<vec4<f32>, 9>, d: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let r = clamp(roughness, 0.0, 1.0);
+    let b1 = 1.0 - r * r * (0.452 + r * (0.36333333 - 0.482 * r));
+    let b2 = 1.0 - r * r * (1.472 + r * (0.028 - 0.75 * r));
+    let b = sh_basis(d);
+    var out = sh[0].rgb * b[0];
+    for (var k = 1u; k < 9u; k = k + 1u) {
+        out = out + sh[k].rgb * (b[k] * select(b2, b1, k < 4u));
+    }
+    return max(out, vec3<f32>(0.0));
 }
 
 // `ambient_radiance` for a reflection: the probes where they cover `p`, else the sky as
@@ -2330,57 +2348,87 @@ const CONTACT_THICKNESS_SCALE: f32 = 0.02;
 // covers the half-pixel offset twice over plus gentle curvature.
 const CONTACT_SAME_SURFACE_M: f32 = 0.002;
 const CONTACT_SAME_SURFACE_PX: f32 = 1.0;
+// A ray that ends behind the camera has no length on screen: longer than any step count.
+const CONTACT_MAX_SPAN: f32 = 1024.0;
+// Where a hit is checked again, in steps either side of it.
+const CONTACT_AROUND: array<f32, 4> = array<f32, 4>(-0.5, -0.25, 0.25, 0.5);
+
+// Whether the ray at `q` is just behind a drawn surface that is not the receiver's own `plane`:
+// 1 or 0, or -1 where the ray has left the screen or passed the near plane.
+fn contact_hit(q: vec3<f32>, near: f32, start: vec2<i32>, plane: ScreenPlane) -> f32 {
+    if (-q.z <= near) {
+        return -1.0;
+    }
+    let at = project_view(q);
+    if (at.z < 0.5) {
+        return -1.0;
+    }
+    let sp = render_texel(at.xy);
+    // The pixels round the receiver's: half a pixel either way decides whether the ray is behind
+    // what they show, so where two surfaces meet they would answer by chance.
+    if (all(abs(sp - start) <= vec2<i32>(1))) {
+        return 0.0;
+    }
+    let sd = textureLoad(depth_tex, sp, 0).x;
+    if (sd <= 0.0) {
+        return 0.0;
+    }
+    let own = plane_depth(plane, vec2<f32>(sp) + vec2<f32>(0.5));
+    let tol = max(CONTACT_SAME_SURFACE_M, CONTACT_SAME_SURFACE_PX * own.y);
+    if (own.x > 0.0 && sd >= own.x - tol) {
+        return 0.0;
+    }
+    let gap = -q.z - sd;
+    return select(0.0, 1.0, gap > 0.0 && gap < max(CONTACT_THICKNESS_M, CONTACT_THICKNESS_SCALE * sd));
+}
 
 // Visibility along a short screen-space ray from view-space point `pv` (shading normal `nv`)
-// toward the light (`lv`), up to `max_len` metres: 0 at the first sample behind the depth
-// buffer that is not the receiver's own `plane`.
+// toward the light (`lv`), up to `max_len` metres: 0 where it runs behind the depth buffer, past
+// the receiver's own `plane`, for as long as a step.
+// The steps are jittered per pixel, so a stretch behind a surface shorter than a step (the edge
+// of any shadow, the whole of a thin hem's) is found by some pixels and missed by the next: a
+// dotted line. So a hit counts by how much of the step around it is behind the surface too
+// (LGT-57), and a lone sample leaves its pixel lit.
 fn contact_shadow(pv: vec3<f32>, nv: vec3<f32>, plane: ScreenPlane, lv: vec3<f32>, max_len: f32, pixel: vec2<f32>, salt: f32) -> f32 {
     let d = -pv.z;
     let near = max(u_view.params.x, 1e-3);
     let origin = pv + nv * max(CONTACT_NORMAL_OFFSET_M, CONTACT_NORMAL_OFFSET_SCALE * d);
     let end = origin + lv * max_len;
-    if (-end.z > near && length(project_view(end).xy - project_view(origin).xy) < 1.0) {
-        return 1.0;
+    var span = f32(CONTACT_MAX_SPAN);
+    if (-end.z > near) {
+        span = length(project_view(end).xy - project_view(origin).xy);
+        if (span < 1.0) {
+            return 1.0;
+        }
     }
-    let steps = max(u32(lighting.sun_bias.w), 1u);
+    // No more steps than the pixels the ray crosses.
+    let steps = clamp(u32(ceil(min(span, CONTACT_MAX_SPAN))), 1u, max(u32(lighting.sun_bias.w), 1u));
     let jitter = ign(pixel, salt);
     let start = vec2<i32>(pixel);
+    let stride = lv * (max_len / f32(steps));
+    var dark = 0.0;
     for (var k = 0u; k < steps; k = k + 1u) {
-        let q = origin + lv * ((f32(k) + jitter) / f32(steps) * max_len);
-        if (-q.z <= near) {
-            return 1.0;
+        let t = f32(k) + jitter;
+        let hit = contact_hit(origin + stride * t, near, start, plane);
+        if (hit < 0.0) {
+            break;
         }
-        let at = project_view(q);
-        if (at.z < 0.5) {
-            return 1.0;
-        }
-        let sp = render_texel(at.xy);
-        if (all(sp == start)) {
-            continue;
-        }
-        let sd = textureLoad(depth_tex, sp, 0).x;
-        if (sd <= 0.0) {
-            continue;
-        }
-        let own = plane_depth(plane, vec2<f32>(sp) + vec2<f32>(0.5));
-        let tol = max(CONTACT_SAME_SURFACE_M, CONTACT_SAME_SURFACE_PX * own.y);
-        if (own.x > 0.0 && sd >= own.x - tol) {
-            continue;
-        }
-        let gap = -q.z - sd;
-        if (gap > 0.0 && gap < max(CONTACT_THICKNESS_M, CONTACT_THICKNESS_SCALE * sd)) {
-            return 0.0;
+        if (hit > 0.0) {
+            var around = 0.0;
+            for (var j = 0; j < 4; j = j + 1) {
+                let at = t + CONTACT_AROUND[j];
+                if (at > 0.0 && at <= f32(steps)) {
+                    around = around + max(contact_hit(origin + stride * at, near, start, plane), 0.0);
+                }
+            }
+            dark = max(dark, 0.25 * around);
+            if (dark >= 1.0) {
+                break;
+            }
         }
     }
-    return 1.0;
+    return 1.0 - dark;
 }
-
-
-
-
-
-
-
 
 fn froxel_of(px: vec2<f32>, view_depth: f32) -> u32 {
     let g = lighting.grid;

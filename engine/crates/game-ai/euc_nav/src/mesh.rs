@@ -229,6 +229,11 @@ impl NavMesh {
         self.add_tile(tile)
     }
 
+    /// The slot the tile at `key` is in, while it is loaded.
+    pub(crate) fn slot_of(&self, key: NavTileKey) -> Option<u32> {
+        self.index.get(&key).copied()
+    }
+
     pub fn tile(&self, key: NavTileKey) -> Option<&NavTile> {
         let slot = *self.index.get(&key)?;
         self.slots.get(slot as usize)?.tile.as_deref()

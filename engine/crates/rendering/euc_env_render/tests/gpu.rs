@@ -585,6 +585,111 @@ fn the_sky_follows_lightings_sun_and_feeds_its_ambient() {
     assert!(rel(got[1], want[1]) < 0.01, "{got:?} vs {want:?}");
 }
 
+/// ENV-31: lighting gets the analytic sky's light by direction while that sky lights the scene,
+/// and nothing a game gave lighting itself is replaced or hidden.
+#[test]
+fn lighting_gets_the_analytic_sky_by_direction() {
+    let lighting = LightingFeature::new();
+    let handle = lighting.handle();
+    let Some(mut rig) = Rig::new(false, Some(lighting)) else {
+        return;
+    };
+    rig.env.set_fog(no_fog());
+    handle.set_light(
+        1,
+        LightDesc::directional(Vec3::new(-1.0, -0.1, 0.0).normalize_or_zero(), 20_000.0),
+    );
+    let sunset = AnalyticSky {
+        gradient: Some(SkyGradient {
+            zenith: [0.15, 0.2, 0.45],
+            horizon: [0.5, 0.35, 0.5],
+            horizon_sun: [1.6, 0.6, 0.2],
+            ..SkyGradient::default()
+        }),
+        ..AnalyticSky::default()
+    };
+    rig.env.set_sky(sunset);
+    let view = camera(at(0.0, 0.0, 0.0), at(0.0, 0.1, -1.0));
+    // The first frame publishes the sun, the second feeds its sky.
+    rig.render(&view);
+    rig.render(&view);
+    let sh = handle.sky_sh().expect("the sky's light by direction");
+    let warmth = |n: Vec3| sh.irradiance(n)[0] / sh.irradiance(n)[2];
+    assert!(
+        warmth(Vec3::X) > 1.3 * warmth(-Vec3::X),
+        "the sun side is warmer"
+    );
+    // The hemisphere pair is the same sky's.
+    let (upper, _) = handle.sky_radiance().unwrap();
+    assert!(rel(sh.irradiance(Vec3::Y)[0], upper[0] * std::f32::consts::PI) < 0.15);
+
+    // Flat ambient on request, and back.
+    let flat = AnalyticSky {
+        directional_ambient: false,
+        ..sunset
+    };
+    rig.env.set_sky(flat);
+    rig.render(&view);
+    assert_eq!(handle.sky_sh(), None);
+    assert_eq!(handle.sky_radiance().unwrap().0, upper);
+    rig.env.set_sky(sunset);
+    rig.render(&view);
+    assert_eq!(handle.sky_sh(), Some(sh));
+
+    // A game's own harmonics stay, whatever the sky does, until the game takes them away.
+    let own = euc_lighting::ShL2 {
+        coeffs: [[7.0; 3]; 9],
+    };
+    handle.set_sky_sh(Some(own));
+    rig.env.set_sky(AnalyticSky {
+        night_floor: 0.01,
+        ..sunset
+    });
+    rig.render(&view);
+    rig.env.set_sky(flat);
+    rig.render(&view);
+    assert_eq!(handle.sky_sh(), Some(own));
+    handle.set_sky_sh(None);
+    rig.env.set_sky(sunset);
+    rig.render(&view);
+    assert_eq!(handle.sky_sh(), Some(sh));
+
+    // A game's own sky light is not hidden behind the analytic sky's harmonics.
+    let given = SkyLight {
+        intensity_scale: 1.0,
+        upper_hemisphere_color: [5.0, 6.0, 7.0],
+        lower_hemisphere_color: [1.0; 3],
+    };
+    handle.set_sky(given);
+    rig.render(&view);
+    assert_eq!(handle.sky_sh(), None);
+    assert_eq!(handle.sky_radiance(), Some(given.radiance()));
+    // Nor under the atmosphere, once the game lights that itself.
+    rig.env.set_sky(AnalyticSky {
+        night_floor: 0.03,
+        ..sunset
+    });
+    rig.render(&view);
+    assert!(handle.sky_sh().is_some());
+    rig.env
+        .set_atmosphere(Some(euc_env_render::AtmosphereSky::default()));
+    handle.set_sky(given);
+    rig.render(&view);
+    assert_eq!(handle.sky_sh(), None);
+
+    // Following lighting's sky light, the feature gives it nothing.
+    rig.env.set_atmosphere(None);
+    rig.env.set_sky(sunset);
+    rig.render(&view);
+    assert!(handle.sky_sh().is_some());
+    rig.env.set_sky(AnalyticSky {
+        brightness: SkyBrightness::Lighting,
+        ..sunset
+    });
+    rig.render(&view);
+    assert_eq!(handle.sky_sh(), None);
+}
+
 #[test]
 fn the_sky_follows_lightings_sky_light_and_leaves_it_alone() {
     let lighting = LightingFeature::new();

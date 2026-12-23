@@ -7,13 +7,20 @@
 //! | 4 | magic `MSAV` |
 //! | 2 | container format, [`SAVE_FORMAT`] |
 //! | 4 | payload schema version, [`SAVE_SCHEMA`] when written |
-//! | 8 | payload length |
-//! | n | payload: the [`SaveGame`] as JSON |
+//! | 8 | stored length: the bytes from here to the hash |
+//! | 8 | decoded length of the payload, at most [`MAX_SAVE_PAYLOAD`] |
+//! | 4 × n | stored length of each of the n frames |
+//! | … | n zstd frames: the payload cut into [`SAVE_CHUNK`]-byte chunks, each compressed alone |
 //! | 32 | blake3 hash of every byte before it |
 //!
-//! Files from a newer format or schema are refused. Older schemas are brought forward by the
-//! codec's [`Migration`]s, one version at a time, before the payload is parsed. The spec's zstd
-//! sections and reflect-binary payload wait for those dependencies.
+//! The payload is the [`SaveGame`] as JSON. Format 2 (GAME-16) compresses it, through
+//! `euc_compress`, in independent 64 KiB chunks, since `euc_compress` refuses a frame whose
+//! window is over 128 KiB; every chunk but the last decodes to exactly 64 KiB. The hash is
+//! checked before anything is decompressed. Format 1 files, whose stored bytes are the JSON
+//! itself, still load; nothing writes them. Files from a newer format or schema are refused.
+//! Older schemas are brought forward by the codec's [`Migration`]s, one version at a time,
+//! before the payload is parsed. The spec's reflect-binary payload, compressed per section, is
+//! its own work.
 //!
 //! A saved entity's identity is its [`EntityGuid`] (GAME-31): a [`Persistent`] entity is saved
 //! under its guid and a load finds it with [`World::guid_entity`]. Persistent entities spawned in
@@ -46,8 +53,17 @@ use serde::{Deserialize, Serialize};
 use crate::{CharacterMovement, RespawnPoint};
 
 pub const SAVE_MAGIC: [u8; 4] = *b"MSAV";
-/// Container format this build reads and writes.
-pub const SAVE_FORMAT: u16 = 1;
+/// Container format this build writes; it reads every format up to it. Format 1 stored the
+/// JSON payload as it is; format 2 (GAME-16) stores it as zstd frames over [`SAVE_CHUNK`]-byte
+/// chunks.
+pub const SAVE_FORMAT: u16 = 2;
+/// The payload bytes each format-2 frame holds; the last frame holds the rest.
+pub const SAVE_CHUNK: usize = 64 * 1024;
+/// The largest decoded payload a save may state: a larger claim is refused as corrupt before
+/// anything is allocated.
+pub const MAX_SAVE_PAYLOAD: u64 = 256 * 1024 * 1024;
+/// The zstd level saves are written at.
+const SAVE_ZSTD_LEVEL: u8 = 3;
 /// Payload schema this build writes. Raise it, and add a [`Migration`] to [`engine_migrations`],
 /// when `SaveGame` changes. Schema 2 (GAME-31) keys entities by guid instead of `save_id`;
 /// schema 3 (GAME-43) adds tombstones; schema 4 (GAME-45) moves cell content's tombstones and
@@ -388,16 +404,105 @@ impl SaveCodec {
         self.encode_payload(self.schema, &payload)
     }
 
-    /// Frames a raw payload under `schema`. Used for files from older builds in tests and tools.
+    /// Frames a raw JSON payload under `schema` in the current format. Used for files from
+    /// older builds in tests and tools.
     pub fn encode_payload(&self, schema: u32, payload: &[u8]) -> Result<Vec<u8>, SaveError> {
-        let mut out = Vec::with_capacity(HEADER_LEN + payload.len() + HASH_LEN);
+        if payload.len() as u64 > MAX_SAVE_PAYLOAD {
+            return Err(SaveError::Corrupt(format!(
+                "payload of {} bytes is over the {MAX_SAVE_PAYLOAD}-byte limit",
+                payload.len()
+            )));
+        }
+        let chunks = payload.len().div_ceil(SAVE_CHUNK);
+        let mut frames = Vec::with_capacity(payload.len() / 4 + 64);
+        let mut lengths = Vec::with_capacity(chunks);
+        for chunk in payload.chunks(SAVE_CHUNK) {
+            let start = frames.len();
+            euc_compress::compress_zstd(chunk, SAVE_ZSTD_LEVEL, None, &mut frames)
+                .map_err(|e| SaveError::Corrupt(format!("compressing the payload: {e}")))?;
+            lengths.push((frames.len() - start) as u32);
+        }
+        let stored = 8 + 4 * chunks + frames.len();
+        let mut out = Vec::with_capacity(HEADER_LEN + stored + HASH_LEN);
         out.extend_from_slice(&SAVE_MAGIC);
         out.extend_from_slice(&SAVE_FORMAT.to_le_bytes());
         out.extend_from_slice(&schema.to_le_bytes());
+        out.extend_from_slice(&(stored as u64).to_le_bytes());
         out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
-        out.extend_from_slice(payload);
+        for len in lengths {
+            out.extend_from_slice(&len.to_le_bytes());
+        }
+        out.extend_from_slice(&frames);
         let hash = blake3::hash(&out);
         out.extend_from_slice(hash.as_bytes());
+        Ok(out)
+    }
+
+    /// The JSON payload of a format-2 file's stored bytes (after the hash was checked).
+    fn decompress_payload(stored: &[u8]) -> Result<Vec<u8>, SaveError> {
+        let corrupt = |m: String| SaveError::Corrupt(m);
+        if stored.len() < 8 {
+            return Err(corrupt("no decoded length".into()));
+        }
+        let mut word = [0u8; 8];
+        word.copy_from_slice(&stored[..8]);
+        let decoded = u64::from_le_bytes(word);
+        if decoded > MAX_SAVE_PAYLOAD {
+            return Err(corrupt(format!(
+                "payload claims {decoded} bytes, over the {MAX_SAVE_PAYLOAD}-byte limit"
+            )));
+        }
+        let decoded = decoded as usize;
+        let chunks = decoded.div_ceil(SAVE_CHUNK);
+        let table_end = 8 + 4 * chunks;
+        if stored.len() < table_end {
+            return Err(corrupt(format!(
+                "the frame table of {chunks} frames is cut short"
+            )));
+        }
+        let mut sum = 0usize;
+        for i in 0..chunks {
+            let at = 8 + 4 * i;
+            let len =
+                u32::from_le_bytes([stored[at], stored[at + 1], stored[at + 2], stored[at + 3]])
+                    as usize;
+            sum = sum.saturating_add(len);
+        }
+        if sum != stored.len() - table_end {
+            return Err(corrupt(format!(
+                "frames hold {} bytes, the table states {sum}",
+                stored.len() - table_end
+            )));
+        }
+        // Every frame must state the size of its chunk before anything is allocated.
+        let mut at = table_end;
+        for i in 0..chunks {
+            let t = 8 + 4 * i;
+            let len = u32::from_le_bytes([stored[t], stored[t + 1], stored[t + 2], stored[t + 3]])
+                as usize;
+            let want = (decoded - i * SAVE_CHUNK).min(SAVE_CHUNK) as u64;
+            let states = euc_compress::zstd_frame_content_size(&stored[at..at + len])
+                .map_err(|e| corrupt(format!("frame {i}: {e}")))?;
+            if states != want {
+                return Err(corrupt(format!(
+                    "frame {i}: states {states} bytes, its chunk is {want}"
+                )));
+            }
+            at += len;
+        }
+        let mut out = vec![0u8; decoded];
+        let mut decoder =
+            euc_compress::BlockDecoder::new().map_err(|e| corrupt(format!("no decoder: {e}")))?;
+        let mut at = table_end;
+        for (i, dst) in out.chunks_mut(SAVE_CHUNK).enumerate() {
+            let t = 8 + 4 * i;
+            let len = u32::from_le_bytes([stored[t], stored[t + 1], stored[t + 2], stored[t + 3]])
+                as usize;
+            decoder
+                .decompress_zstd(&stored[at..at + len], dst, None)
+                .map_err(|e| corrupt(format!("frame {i}: {e}")))?;
+            at += len;
+        }
         Ok(out)
     }
 
@@ -444,8 +549,16 @@ impl SaveCodec {
                 supported: self.schema,
             });
         }
-        let mut value: serde_json::Value = serde_json::from_slice(&bytes[HEADER_LEN..end])
-            .map_err(|e| SaveError::Corrupt(e.to_string()))?;
+        let stored = &bytes[HEADER_LEN..end];
+        let decompressed;
+        let payload = if format == 1 {
+            stored
+        } else {
+            decompressed = Self::decompress_payload(stored)?;
+            &decompressed[..]
+        };
+        let mut value: serde_json::Value =
+            serde_json::from_slice(payload).map_err(|e| SaveError::Corrupt(e.to_string()))?;
         for from in schema..self.schema {
             let migration = self
                 .migrations
