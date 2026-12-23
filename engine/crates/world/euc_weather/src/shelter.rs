@@ -142,6 +142,48 @@ impl ShelterMask {
         Ok(())
     }
 
+    /// The `[exposure, capacity]` bytes at `x`, `z` of this mask cut `side` texels a side, which
+    /// is at least its own: those of the texel under that one's middle.
+    fn texel_of(&self, side: usize, x: usize, z: usize) -> [u8; 2] {
+        let own = usize::from(self.side);
+        let index = |v: usize| {
+            if own == side {
+                v
+            } else {
+                (2 * v + 1) * own / (2 * side)
+            }
+        };
+        let at = index(z) * own + index(x);
+        [self.exposure[at], self.puddle_capacity[at]]
+    }
+
+    /// A cell's mask while several layers are active on it (WTHR-17): each texel, both bytes of
+    /// it, is that of the last of `layers` that differs from `base` there, or else the base's.
+    /// Without a base it is open sky. The mask is as fine as the finest of them.
+    fn combined(base: Option<&ShelterMask>, layers: &[&ShelterMask]) -> Option<Self> {
+        let all = || base.iter().chain(layers);
+        let side = all().map(|mask| mask.side).max()?;
+        let finest = all().find(|mask| mask.side == side)?;
+        let mut out = Self::open(finest.cell, finest.resolution_m, side);
+        let side = usize::from(side);
+        for z in 0..side {
+            for x in 0..side {
+                let under = base.map_or([255, 255], |base| base.texel_of(side, x, z));
+                let texel = layers
+                    .iter()
+                    .rev()
+                    .map(|layer| layer.texel_of(side, x, z))
+                    .find(|texel| *texel != under)
+                    .unwrap_or(under);
+                [
+                    out.exposure[z * side + x],
+                    out.puddle_capacity[z * side + x],
+                ] = texel;
+            }
+        }
+        Some(out)
+    }
+
     /// Every rule, against the world's grid: the header's, the planes' lengths, a cell in the
     /// grid, and `side × resolution_m` equal to the leaf's edge.
     pub(crate) fn check(&self, grid: &GridDesc) -> Result<(), EnvError> {
@@ -166,7 +208,7 @@ impl ShelterMask {
 #[derive(Clone, Debug)]
 struct Resident {
     /// Shared with [`ShelterKind`], which keeps every mask of a live cell so that one a data
-    /// layer covers can come back.
+    /// layer covers can come back, unless it is several layers' combined.
     mask: Arc<ShelterMask>,
     /// The cell's corner with the least x and z.
     min_x_m: f64,
@@ -308,11 +350,17 @@ impl ShelterMap {
         }
     }
 
-    /// Whether `mask` itself, not one equal to it, is `cell`'s resident mask.
-    fn holds(&self, cell: CellId, mask: &Arc<ShelterMask>) -> bool {
-        self.masks
-            .get(&cell)
-            .is_some_and(|resident| Arc::ptr_eq(&resident.mask, mask))
+    /// Whether `cell`'s resident mask is `mask` or equal to it. An equal one is let go for
+    /// `mask`, so only one is kept; no reader can tell, and the revision stays.
+    fn holds(&mut self, cell: CellId, mask: &Arc<ShelterMask>) -> bool {
+        let Some(resident) = self.masks.get_mut(&cell) else {
+            return false;
+        };
+        let same = Arc::ptr_eq(&resident.mask, mask) || resident.mask == *mask;
+        if same {
+            resident.mask = mask.clone();
+        }
+        same
     }
 
     fn changed(&mut self, cell: CellId) {
@@ -534,11 +582,14 @@ impl ShelterCursor<'_> {
 /// [`ShelterMap`] while its cell is active.
 ///
 /// A cell can also have a mask in several data layers (a destruction state: the roof is gone).
-/// While such a layer is active on the cell its mask **replaces** the whole of the cell's mask,
-/// and the mask it replaced comes back when the layer goes off (WTHR-16). Where several layers
-/// have one, world partition's override order decides: the greater priority wins, then the
-/// greater id, and any layer wins over the base. Which mask is resident depends only on which
-/// layers are active, never on the order they were switched in.
+/// While one such layer is active on the cell its mask **replaces** the whole of the cell's mask,
+/// and the mask it replaced comes back when the layer goes off (WTHR-16). While several are, they
+/// combine texel by texel (WTHR-17): the highest layer whose texel differs from the base mask's
+/// wins it, both its bytes, and where none differs the base shows; a cell without a base mask
+/// counts as open sky. So two layers that each break one building of a cell both show. The order
+/// is world partition's override order: the greater priority is higher, then the greater id, and
+/// any layer is over the base. Which mask is resident depends only on which layers are active,
+/// never on the order they were switched in.
 ///
 /// A dedicated server loads masks, a layer's too, only for modes that need exact puddles
 /// (`env.server_precise_wetness`); otherwise it keeps the coarse values alone.
@@ -574,7 +625,7 @@ impl ShelterKind {
     }
 
     /// Sets a data layer's priority, as the world's manifest gives it: where two active layers
-    /// have a mask for the same cell, the greater priority wins, then the greater id. A layer
+    /// change the same texel of a cell, the greater priority wins, then the greater id. A layer
     /// never set has priority 0. Call it before the kind is registered.
     pub fn set_layer_priority(&mut self, layer: DataLayerId, priority: i16) {
         self.priorities.insert(layer, priority);
@@ -585,7 +636,8 @@ impl ShelterKind {
         self.cells.values().flatten().filter(|m| !m.active).count()
     }
 
-    /// The place of a layer's mask in the override order: the greatest active one is resident.
+    /// The place of a layer's mask in the override order: the greatest active one that
+    /// changes a texel wins it.
     fn rank(&self, layer: Option<DataLayerId>) -> (bool, i16, u32) {
         match layer {
             None => (false, 0, 0),
@@ -606,29 +658,43 @@ impl ShelterKind {
         }
     }
 
-    /// Makes the winning active mask of `cell` its resident one, or leaves it with none. The
+    /// The mask `cell`'s active ones make: the base alone, a layer's in its place, or several
+    /// layers' combined.
+    fn effective(&self, cell: CellId) -> Option<Arc<ShelterMask>> {
+        let mut active: Vec<&LayerMask> = self
+            .cells
+            .get(&cell)?
+            .iter()
+            .filter(|mask| mask.active)
+            .collect();
+        active.sort_unstable_by_key(|mask| self.rank(mask.layer));
+        let (base, layers) = match active.split_first() {
+            Some((first, rest)) if first.layer.is_none() => (Some(&*first.mask), rest),
+            _ => (None, &active[..]),
+        };
+        if layers.len() < 2 {
+            return active.last().map(|mask| mask.mask.clone());
+        }
+        let layers: Vec<&ShelterMask> = layers.iter().map(|mask| &*mask.mask).collect();
+        ShelterMask::combined(base, &layers).map(Arc::new)
+    }
+
+    /// Makes the mask of `cell`'s active ones its resident one, or leaves it with none. The
     /// map's revision moves only when that is a change.
     fn apply(&self, cell: CellId, world: &mut World) {
-        let winner = self
-            .cells
-            .get(&cell)
-            .into_iter()
-            .flatten()
-            .filter(|mask| mask.active)
-            .max_by_key(|mask| self.rank(mask.layer))
-            .map(|mask| &mask.mask);
-        if winner.is_some() && world.resource::<ShelterMap>().is_none() {
+        let mask = self.effective(cell);
+        if mask.is_some() && world.resource::<ShelterMap>().is_none() {
             world.insert_resource(ShelterMap::new(self.grid));
         }
         let Some(map) = world.resource_mut::<ShelterMap>() else {
             return;
         };
-        match winner {
-            Some(mask) if map.holds(cell, mask) => {}
+        match mask {
+            Some(mask) if map.holds(cell, &mask) => {}
             Some(mask) => {
                 // Checked against the same grid at load; a map made on another grid refuses
                 // it, and the cell activates without shelter rather than failing late.
-                let _ = map.insert_shared(mask.clone());
+                let _ = map.insert_shared(mask);
             }
             None => map.remove(cell),
         }

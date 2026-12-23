@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use euc_ddc::{DerivedDataCache, StepRunner};
+use euc_ecs::{World, WorldDesc};
 use euc_math::{DVec3, Quat, WorldPos};
 use euc_terrain::{
     FoliagePlacement, FoliageTier, FoliageType, ProfilePoint, RoadProfile, SplineKind, SplinePoint,
@@ -16,8 +17,8 @@ use euc_terrain_cook::{
     FoliageInputs, ShelterCanopy, ShelterInputs, ShelterLayer, ShelterMesh, SourceSet, SourceTile,
     TerrainCook, TerrainCookError, TerrainCooker, TerrainStep,
 };
-use euc_weather::{ShelterMap, ShelterMask};
-use euc_world::{CellId, DataLayerId, GridDesc};
+use euc_weather::{ShelterKind, ShelterMap, ShelterMask};
+use euc_world::{CellId, CellPayloadKind, DataLayerId, GridDesc};
 
 /// The cell whose minimum corner is world (0, 0).
 const X0: u32 = 512;
@@ -552,6 +553,49 @@ fn a_destroyed_roof_is_a_whole_mask_of_its_layer() {
         [(11, 11), (15, 15), (45, 15)].map(|(x, z)| (at(&own, x, z).0, at(&broken, x, z).0)),
         // The corner, the rest of that roof, and the house still standing.
         [(0, 0), (0, 255), (0, 0)]
+    );
+}
+
+#[test]
+fn two_layers_that_each_break_a_roof_show_as_both_broken() {
+    // A bowl round the houses, so the capacity plane has something in it too.
+    let sources = ground(1, |x, z| ((x - 40.0).powi(2) + (z - 40.0).powi(2)) / 900.0);
+    let house = |id, x: f64| slab(id, [x, x + 10.0], [10.0, 20.0], 20.0);
+    let broken = |id: u32, hides: &[u64]| ShelterLayer {
+        layer: DataLayerId(id),
+        hides: hides.iter().copied().collect(),
+        meshes: Vec::new(),
+    };
+    let mut inputs = meshes(vec![house(1, 10.0), house(2, 40.0), house(3, 80.0)]);
+    // The third layer is what the first two make together.
+    inputs.layers = vec![broken(1, &[1]), broken(2, &[2]), broken(3, &[1, 2])];
+    let cook = cook("two-layers", &sources, &[], None, &inputs);
+    let c = cell(0, 0);
+    let mut kind = ShelterKind::new(GridDesc::default(), false);
+    let mut world = World::new(WorldDesc::default());
+    kind.on_loaded(c, None, &cook.shelter[0].1, &mut world)
+        .unwrap();
+    let mut both = None;
+    for (layer, _, bytes) in &cook.shelter_layers {
+        if layer.0 == 3 {
+            both = Some(ShelterMask::decode(bytes).unwrap());
+        } else {
+            kind.on_loaded(c, Some(*layer), bytes, &mut world).unwrap();
+        }
+    }
+    kind.on_activate(c, &mut world);
+    let mut whole = ShelterMap::new(GridDesc::default());
+    whole.insert(both.unwrap()).unwrap();
+    let map = world.resource::<ShelterMap>().unwrap();
+    for (x, z) in (0..128).flat_map(|z| (0..128).map(move |x| (x, z))) {
+        let p = WorldPos(DVec3::new(f64::from(x) + 0.5, 0.0, f64::from(z) + 0.5));
+        assert_eq!(map.exposure_at(p), whole.exposure_at(p), "{x},{z}");
+        assert_eq!(map.capacity_at(p), whole.capacity_at(p), "{x},{z}");
+    }
+    let exposure = |x| map.exposure_at(WorldPos(DVec3::new(x, 0.0, 15.0)));
+    assert_eq!(
+        [15.0, 45.0, 85.0].map(exposure),
+        [Some(1.0), Some(1.0), Some(0.0)]
     );
 }
 
