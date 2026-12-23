@@ -1199,11 +1199,11 @@ fn cost_on(ground: &str) {
         }
     }
     run(&mut world, 1);
-    let model = VehicleModel::new(bare_car()).unwrap();
+    let model = VehicleModel::new(examples::car().unwrap()).unwrap();
     let physics = world.resource::<PhysicsWorld>().unwrap();
     let query = physics.query();
     let chassis = ChassisKinematics {
-        position: at(0.0, ride_height(&bare_car()) - 0.08, 0.0),
+        position: at(0.0, ride_height(&examples::car().unwrap()) - 0.08, 0.0),
         rotation: Quat::IDENTITY,
         linear: Vec3::new(0.5, 0.0, -20.0),
         angular: Vec3::ZERO,
@@ -1219,29 +1219,40 @@ fn cost_on(ground: &str) {
                 tyres,
                 wetness: 0.0,
                 substeps: 4,
-                assists: AssistMask::NONE,
+                assists: AssistMask::ALL,
                 dt: DT,
             };
-            let mut wheels = Wheels::default();
-            // Pulling in gear, with a slipping differential: the dearest step.
-            let input = VehicleInput {
-                throttle: 0.8,
-                ..VehicleInput::default()
-            };
-            let name = format!("{ground}: {tyres:?} {fidelity:?}, 1000 steps");
-            euc_verify_harness::bench::measure(&name, || {
-                for _ in 0..1000 {
-                    std::hint::black_box(step_wheels(
-                        &ctx,
-                        &model,
-                        fidelity,
-                        &input,
-                        &chassis,
-                        &mut wheels,
-                    ));
-                }
-            });
-            assert_eq!(wheels.grounded(), 4, "{name}");
+            // Pulling in gear with a slipping differential, on the brakes with ABS at work, and
+            // sliding in a turn with every assist at it.
+            for (drive, input, across) in [
+                ("pulling", [0.8, 0.0, 0.0], 0.5),
+                ("braking", [0.0, 1.0, 0.0], 0.5),
+                ("sliding", [1.0, 0.3, 0.5], 5.0),
+            ] {
+                let mut wheels = Wheels::default();
+                let input = VehicleInput {
+                    throttle: input[0],
+                    brake: input[1],
+                    steer: input[2],
+                    ..VehicleInput::default()
+                };
+                let mut chassis = chassis;
+                chassis.linear.x = across;
+                let name = format!("{ground}: {tyres:?} {fidelity:?} {drive}, 1000 steps");
+                euc_verify_harness::bench::measure(&name, || {
+                    for _ in 0..1000 {
+                        std::hint::black_box(step_wheels(
+                            &ctx,
+                            &model,
+                            fidelity,
+                            &input,
+                            &chassis,
+                            &mut wheels,
+                        ));
+                    }
+                });
+                assert_eq!(wheels.grounded(), 4, "{name}");
+            }
         }
     }
 }

@@ -13,8 +13,8 @@
 //!   slides sideways past `stability_slip_rad`, and brakes that wheel as the vehicle turns faster
 //!   than its steer asks for. What it asks for is the steady turn of the vehicle's own weights and
 //!   tyres, reached as quickly as they reach it.
-//! - **Counter-steer** turns the wheels the way the vehicle goes, by as much as the rear slides
-//!   past the same angle.
+//! - **Counter-steer** turns the wheels towards the way they go over the ground, by as much as the
+//!   rear slides past the same angle.
 
 use euc_math::{det, Vec3};
 
@@ -135,7 +135,14 @@ impl Stability {
         let mut angle = self.asked(desc, axle, on, steer);
         // An axle that steers against the input is behind; turned into the slide it would feed it.
         if on.countersteer && axle.max_steer_rad > 0.0 {
-            angle += self.slide_rad;
+            // Never past the way those wheels go: a driver who steers into the slide himself would
+            // be thrown into the next one.
+            let way = self.way(desc, axle.position[2]);
+            angle = if self.slide_rad > 0.0 {
+                angle.max(way.min(angle + self.slide_rad))
+            } else {
+                angle.min(way.max(angle + self.slide_rad))
+            };
         }
         let lock = axle.max_steer_rad.abs();
         angle.clamp(-lock, lock)

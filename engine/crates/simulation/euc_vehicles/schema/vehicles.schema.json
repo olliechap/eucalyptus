@@ -69,6 +69,18 @@
           "unit": "1/rad"
         },
         {
+          "doc": "How much faster than its steer asks for the vehicle may turn before ESC brakes the outer front wheel.",
+          "name": "stability_yaw_rad_s",
+          "type": "f32",
+          "unit": "rad/s"
+        },
+        {
+          "doc": "The share of that brake for each radian per second past it.",
+          "name": "stability_yaw_gain",
+          "type": "f32",
+          "unit": "s/rad"
+        },
+        {
           "doc": "Two-wheelers: how hard the rider-balance controller holds the lean, 0 for none.",
           "max": 1.0,
           "min": 0.0,

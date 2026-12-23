@@ -99,6 +99,45 @@ fn small_changes(vehicle: &Vehicle, tyres: TyreModelKind) -> Vec<(String, Measur
     out
 }
 
+/// What the example vehicles miss, in the build spec's words: VEH-06, "Built". A drive that no
+/// longer misses is taken off here; one that starts to is a regression.
+const MISSED: &[(&str, &str)] = &[("lift_in_turn", "yaw rate 1.5 s later, % of before")];
+
+fn handles(vehicle: &Vehicle, tyres: TyreModelKind) {
+    let mut missed = Vec::new();
+    for trace in drives::all(vehicle, Setup::new(tyres, Ground::Slabs)) {
+        for m in trace.measures {
+            if !m.holds() {
+                missed.push((m.trace, m.what, m.value));
+            }
+        }
+    }
+    let known: &[_] = if vehicle.name == "car" { MISSED } else { &[] };
+    let same = missed.len() == known.len()
+        && missed
+            .iter()
+            .zip(known)
+            .all(|(m, k)| (m.0, m.1.as_str()) == *k);
+    assert!(same, "{} misses {missed:?}", vehicle.name);
+}
+
+#[test]
+fn the_car_handles_on_the_brush() {
+    handles(&drives::car(), TyreModelKind::Brush);
+}
+
+#[test]
+fn the_car_handles_on_the_magic_formula() {
+    handles(&drives::car(), TyreModelKind::MagicFormula);
+}
+
+#[test]
+fn the_cart_handles_on_either_tyre() {
+    for tyres in TyreModelKind::ALL {
+        handles(&drives::cart(), tyres);
+    }
+}
+
 /// Writes every trace to the folder `EUC_TRACES` names.
 #[test]
 #[ignore = "writes files for a review; run in release"]
