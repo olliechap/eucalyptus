@@ -1454,11 +1454,122 @@ person for, delegated. Findings 1 to 4 are carried out, and finding 5 is PHYS-09
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-09a | todo |
+| P4 | L | PHYS-09a | review |
 
-**Scope.** Triangle meshes, height fields and compounds on PHYS-09a's kernel. Gate: the shape
-matrix's composite rows, no ghost contacts on internal edges, and feature ids that stay the same
-across ticks.
+**Goal.** Contacts of triangle meshes, height fields and compounds, on PHYS-09a's kernel: a floor in
+pieces holds a body as one slab does, with nothing to trip on where the pieces meet, and with points
+whose names last from tick to tick.
+
+**Read first.** PHYS-09a above, its Built and its limits. "Collision detection" in
+[physics.md](../../modules/simulation/physics.md). `reviews/physics-vehicles-recut-ruling.md`, 4, and
+`reviews/destruction-kernel-ruling.md`, C.
+
+**Change.** New files under `src/narrow/`: `tree.rs`, `surface.rs`, `compound.rs`, `facing.rs`,
+`midphase.rs`. `manifold.rs` and `shape.rs` gain what those need and `narrow.rs` the exports; the kernel's
+arithmetic and golden bits stay. `probe.rs` and `tests/narrow_alloc.rs` gain the composites. Nothing in
+the step, the queries or the mover calls it.
+
+**API.** All crate-private: `contacts(&Shape, &Placement, &Shape, &Placement, prediction, &mut Scratch)
+-> &[Patch]`; `Shape::{Convex, Mesh, Field, Compound}`; `Mesh::new(vertices, triangles)`;
+`Field::new(rows, cols, heights, size, holes)`; `Compound::new(pieces)` with `Piece`; `SurfaceError`;
+`Patch { normal, points() }`; `PatchPoint { point, parts }`. A point's name is its two parts and two
+features.
+
+**Steps.**
+1. A box tree over triangles and pieces; a height field's cells by their place, with the least and
+   greatest height of each block of 16 by 16 cells.
+2. The kernel on each pair of parts whose boxes meet.
+3. One-sided surfaces, and which ways an edge or corner may push, given what lies beside it.
+4. Compound pieces that meet flush.
+5. Contacts on one flat gathered into one patch of at most four points.
+
+**Tests.** In `src/narrow/tests/` unless named; `EUC_NARROW_CASES` sets the count.
+- `composites.rs`: `a_closed_mesh_touches_as_the_solid_it_bounds`, `a_box_in_pieces_touches_as_one`,
+  `a_height_field_is_the_mesh_of_its_triangles`,
+  `every_composite_pair_finds_the_nearest_of_its_parts` (the shape matrix's composite rows).
+- `edges.rs`: `a_floor_in_pieces_is_as_smooth_as_a_slab`, `a_step_is_felt_by_its_riser`,
+  `a_wall_and_a_lip_of_a_compound_are_felt`, `the_bottom_of_a_valley_is_two_slopes`,
+  `surfaces_push_out_of_their_fronts_only`, `a_ball_crosses_from_tile_to_tile`,
+  `a_box_over_two_tiles_is_held_as_by_one_field`, `what_sinks_into_the_ground_is_pushed_up`,
+  `names_last_while_the_same_parts_touch`.
+- `composite_bits.rs`: `the_composite_bits_are_the_golden_ones` (also 1.5 km out, and with a used
+  scratch), `two_convex_shapes_are_the_kernels`, `bad_surfaces_and_compounds_are_refused`,
+  `degenerate_triangles_and_places_give_nothing`.
+- `tests/narrow_alloc.rs`: five grounds under nine shapes allocate nothing once warm.
+
+**Settings.** None. The prediction distance is the caller's.
+
+**Done when.** The tests pass: no contact on an inner edge of a flat floor tilts by more than 1e-3 or is
+off by more than 1e-4 m, a composite's gap is that of its nearest part, and a body at rest keeps its
+points' names.
+
+**Review.** A solver-side algorithm, so a person's review (the spec's "Human review required"). That no
+real edge, step or wall is smoothed away with the ghosts; that the limits below are the right ones to
+leave to PHYS-09c.
+
+**Built (review).** Provisional on: PHYS-09a. `contacts` walks A's parts near B, then B's near each, and
+runs the kernel on every pair.
+- **Surfaces.** A mesh or height field is solid behind its triangles: none pushes backwards, and none
+  pushes a shape whose middle is past it. A mesh's corners in the same place are one, so a texture seam
+  is no edge. Along the way the kernel would push, the triangles round that edge or corner are looked at:
+  if one rises farther that way, the contact is taken again along the least push that nothing beside it
+  stands in, and dropped if a neighbour's contact clears it.
+- **Borders.** A mesh's open rim and a height field's holes are real edges. A height field's outer border
+  is taken to go on level, so two tiles side by side have no ghost between them.
+- **Compounds.** A contact that pushes into the piece beside it is taken again off a flat of either piece,
+  a neighbour's way, or a pair of edges, if that is no more than twice the deepest push.
+- **Patches.** Contacts with normals within 1e-4 on planes within 1e-4 m are one patch of up to four
+  points, chosen from its corners, which do not flicker as the deepest point does.
+- **No ghosts.** Release, 3,000 places of each of six shapes on a height field, a mesh and flush tiles,
+  54,000 in all, from 15 mm deep to 20 mm clear, half of them near a line between cells, the floor turned
+  any way: always one patch, tilted by at most 1.0e-5 on surfaces and 4.5e-5 on tiles, its gap within
+  1.0e-5 m of one slab's.
+- **Against solids.** Release, 100,000 a shape: a closed mesh, to 5 cm deep, and a box of eight flush
+  boxes, to 1 cm deep, have the solid's gap within 1.0e-5 m, but for 2 cases of the cut box against box
+  hulls, pushed up to 0.54 mm more than the whole box is. A height field and the mesh of its triangles,
+  with and without holes, agree in all but 478 of 95,320, where an `f32` corner decides between edges as
+  near.
+- **Composite rows.** 50 ordered pairs of a mesh, height field or compound with each convex shape and each
+  other, at least 300 touching in each: the gap is within 4.5e-6 m of the nearest part's.
+- **Names.** Cubes and box hulls rocking by 1e-4 rad keep every name for 100 ticks on a height field, a
+  mesh and tiles, and by 1e-5 rad over a table's rim. No two points have one name.
+- **Bits.** One golden in debug and release, the same 1.5 km out and with a used scratch. No allocation
+  once warm, in 45 pairs of ground and shape. No `unsafe`.
+- **Cost.** The VM of PHYS-09a (shared, load 2), one thread, median of 21 rounds, resting flat and any way
+  round, in µs, on cells of half a metre, so a one-metre box is over up to 18 triangles:
+
+  | On | Ball | Box | Cylinder | 40-corner hull |
+  |---|---|---|---|---|
+  | rough height field | 3.0, 3.1 | 15, 30 | 45, 156 | 44, 213 |
+  | rough mesh | 5.6, 4.3 | 26, 39 | 60, 195 | 61, 262 |
+  | flush boxes | 5.2, 12 | 41, 143 | 59, 211 | 94, 252 |
+
+  No row asks for these; PHYS-09c's step does.
+
+**Where it differs from the spec's text.**
+- The trees are binary, unquantised and built when a shape is made, not the cooked 4-wide, 16-byte ones,
+  so format version 2's midphase sections are not added. A height field has one level of blocks in place
+  of a quadtree. Both change speed and loading, not contacts.
+- parry's meshes are two-sided and these are not. A mesh wound inside out, or a wall of one sheet hit from
+  behind, stops holding when PHYS-09c switches over. A sheet with both windings holds from both sides.
+- With a surface on a surface, A's is the solid and B's triangles are two-sided sheets. Two height fields
+  never touch.
+
+Limits:
+- Only parts of one shape know each other. Flush pieces that are separate colliders, two meshes side by
+  side, and a mesh whose triangles meet part way along an edge can still trip a body.
+- Two height field tiles that meet at a ridge push along their own slopes, not off the ridge: over a ridge
+  of 17° a side a box is pushed up to 1.2 mm more than one field would. A ball or capsule is not.
+- Something deep is pushed out some way, but not always the shortest. Over level ground, a ridge and a
+  hollow a box, a capsule and a ball are pushed back up from 16 cm. In a closed mesh deeper than about
+  8 cm the triangle it should leave by may not be reached, and its contact may be missing.
+- Where the outlines of two flats share more than four corners, which four are kept may change as the body
+  rocks, as in PHYS-09a.
+- A corner shared by several triangles moves between them, and so changes its name, as a body slides from
+  one to the next.
+
+For a ruling: whether a mesh needs a two-sided flag, and whether PHYS-09c or the static batch smooths
+seams between separate colliders.
 
 **Spec.** Task slicing step 11.
 

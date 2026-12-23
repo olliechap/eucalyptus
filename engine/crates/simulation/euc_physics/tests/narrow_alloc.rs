@@ -1,4 +1,5 @@
-//! PHYS-09a: once its scratch is made, the contact kernel allocates nothing, whatever the pair. Its own
+//! PHYS-09a and PHYS-09b: once its scratch is made, the contact kernel allocates nothing, whatever the
+//! pair, and nor do meshes, height fields and compounds once a pair of them has been seen. Its own
 //! test binary without libtest's harness, so nothing else allocates while the counting allocator
 //! counts. With `EUC_NARROW_BENCH=1` it times each pair as well (run it in release).
 
@@ -8,7 +9,7 @@
 use std::time::Instant;
 
 use euc_memory::CountingAllocator;
-use euc_physics::narrow_probe::every_pair;
+use euc_physics::narrow_probe::{every_composite, every_pair, Run};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
@@ -18,9 +19,12 @@ const COUNT: usize = 100;
 fn main() {
     let bench = std::env::var("EUC_NARROW_BENCH").is_ok();
     let (mut pairs, mut touched) = (0, 0);
-    let (unproven, apart) = every_pair(COUNT, &mut |a, b, runs| {
+    let mut measure = |a: &str, b: &str, runs: [Run<'_>; 2], warm: bool| {
         let mut medians = [0.0; 2];
         for (run, median) in runs.into_iter().zip(&mut medians) {
+            if warm {
+                run();
+            }
             let before = GLOBAL.report().allocations;
             touched += run();
             let allocated = GLOBAL.report().allocations - before;
@@ -34,8 +38,10 @@ fn main() {
             let [resting, any] = medians;
             println!("bench_narrow {a} on {b}: resting {resting:.0} ns, any way round {any:.0} ns");
         }
-    });
-    assert!(pairs == 49 && touched > 5000, "{pairs} {touched}");
+    };
+    let (unproven, apart) = every_pair(COUNT, &mut |a, b, runs| measure(a, b, runs, false));
+    every_composite(COUNT, &mut |a, b, runs| measure(a, b, runs, true));
+    assert!(pairs == 49 + 45 && touched > 10_000, "{pairs} {touched}");
     println!("narrow_alloc: {touched} contacts of {pairs} pairs of shapes allocated nothing");
     println!("narrow_alloc: {unproven} pushes not proven the least, the widest by {apart:.1e} m");
 }
