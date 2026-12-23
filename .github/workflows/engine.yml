@@ -42,6 +42,13 @@ jobs:
         run: |
           curl -sSfL https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz | tar xz -C "$RUNNER_TEMP"
           mv "$RUNNER_TEMP/cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny" "$HOME/.cargo/bin/"
+      # The same for cargo-vet (BUILD-48).
+      - name: cargo vet
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/vet.tar.xz" https://github.com/mozilla/cargo-vet/releases/download/v0.10.5/cargo-vet-x86_64-unknown-linux-gnu.tar.xz
+          echo "b4f365ae6acf5f4600e3d4f39102e1ea01228e8b91690ca928324a0aadc267ae  $RUNNER_TEMP/vet.tar.xz" | sha256sum -c
+          tar xJf "$RUNNER_TEMP/vet.tar.xz" -C "$RUNNER_TEMP"
+          mv "$RUNNER_TEMP/cargo-vet-x86_64-unknown-linux-gnu/cargo-vet" "$HOME/.cargo/bin/"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: engine
