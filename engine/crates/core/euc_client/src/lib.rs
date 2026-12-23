@@ -70,6 +70,8 @@ mod audio;
 mod character_poses;
 mod client;
 mod content;
+#[cfg(feature = "world")]
+mod crowd_frames;
 mod features;
 mod frame_check;
 mod input;
@@ -117,6 +119,11 @@ pub use content::{
     content_pin, content_source, content_source_from, packaged_content, parse_content_digests,
     parse_content_variants, pick_content_variant, pinned_memory, ContentVariant,
     CONTENT_DIGESTS_META, KNOWN_CONTENT_FEATURES,
+};
+#[cfg(feature = "world")]
+pub use crowd_frames::{
+    bake_crowd_atlas, install_crowd_frames, write_crowd_frames, CrowdBakeError, CrowdFrameScratch,
+    CROWD_FRAMES,
 };
 pub use euc_asset_pipeline::{Content, ContentSource};
 #[cfg(feature = "world")]

@@ -11,13 +11,22 @@
 //! not depend on `euc_animation`. Animation's `SkinningPalette` is camera-relative world space;
 //! the game client writes an animated ECS character's [`CharacterPose`] in model space
 //! (`euc_client::install_character_poses`, CHAR-18).
+//!
+//! Crowd bodies (CHAR-07, the spec's LOD2) are drawn from animation textures instead: an
+//! [`AnimTexture`] holds a skeleton's clips as bone palettes at 30 Hz (`.manimtex` v1, baked by
+//! `euc_client::bake_crowd_atlas`), and [`Crowds`] members are hidden scene instances with a clip
+//! and a phase, skinned in the vertex shader and drawn one instanced draw per crowd mesh in the
+//! `char.crowd` pass. An ECS entity with a [`CrowdCharacter`] and a [`CrowdFrame`] is drawn that
+//! way, and as a character only while it has no `CrowdFrame`.
 
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+mod anim_texture;
 mod casters;
 mod components;
+mod crowd;
 pub mod eye;
 mod feature;
 mod lod;
@@ -30,7 +39,18 @@ pub mod teeth;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{CharSurface, CHAR_VIEW_SIZE};
-pub use components::{CharacterMorphWeights, CharacterPose, CharacterSkin, SkinnedCharacter};
+pub use anim_texture::{
+    AnimTexture, AnimTextureClip, AnimTextureError, CrowdClip, ANIMTEX_MAGIC, ANIMTEX_VERSION,
+    CROWD_BAKE_HZ, MAX_ANIMTEX_DIM,
+};
+pub use components::{
+    CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter, CrowdFrame,
+    SkinnedCharacter,
+};
+pub use crowd::{
+    crowd_skin_wgsl, CrowdAtlasId, CrowdDesc, CrowdId, CrowdMeshId, CrowdRenderBatch, CrowdStats,
+    Crowds, CROWD_PASS, CROWD_SKIN_WGSL,
+};
 pub use euc_geometry::{
     morph_point, skin_normal, skin_normal_dq, skin_point, skin_point_dq, MorphTarget, MorphTargets,
     PassTimings, SkinWeights, Skinning, SkinningMethod,
@@ -40,12 +60,13 @@ pub use eye::{
     EYE_PARAM_BITS, EYE_WGSL, IRIS_DEPTH_MAX_MM,
 };
 pub use feature::{
-    CharacterDebugView, CharacterDesc, CharacterFeature, CharacterId, CharacterMeshId,
-    CharacterStats, Characters, SkinFamilyConflict, SkinnedVertex, DEFORMED, DEFORMED_STRIDE,
-    PROFILE_PALETTE,
+    CharacterDebugView, CharacterDesc, CharacterFeature, CharacterId, CharacterLodMesh,
+    CharacterLods, CharacterMeshId, CharacterStats, Characters, SkinFamilyConflict, SkinnedVertex,
+    DEFORMED, DEFORMED_STRIDE, PROFILE_PALETTE,
 };
 pub use lod::{
-    screen_distance, CharacterLod, CharacterLodChain, CharacterTier, REFERENCE_FOV_Y_DEG,
+    screen_distance, CharacterLod, CharacterLodChain, CharacterTier, LOD_HYSTERESIS,
+    REFERENCE_FOV_Y_DEG,
 };
 pub use normal_map::{perturb_normal, unpack_normal, CharacterNormalMap};
 pub use parts::{part_domain, part_opacity, PartCoverage, PartDomain};
@@ -84,10 +105,22 @@ pub enum CharacterError {
     InvalidSkin,
     #[error("a normal map's strength must be finite and not negative")]
     InvalidNormalMap,
+    #[error("a mesh's LODs: {0}")]
+    InvalidLods(String),
     #[error("a part coverage's cutoff must be finite and in 0..=1")]
     InvalidCoverage,
     #[error("part {part} of a mesh with {parts} parts")]
     UnknownPart { part: u32, parts: usize },
+    #[error("unknown crowd mesh {0:?}")]
+    UnknownCrowdMesh(CrowdMeshId),
+    #[error("unknown crowd member {0:?}")]
+    UnknownCrowd(CrowdId),
+    #[error("unknown animation texture {0:?}")]
+    UnknownAtlas(CrowdAtlasId),
+    #[error("a crowd mesh uses joint {mesh}, but its animation texture has {atlas} joints")]
+    CrowdJoints { mesh: u32, atlas: u16 },
+    #[error(transparent)]
+    AnimTexture(#[from] AnimTextureError),
     #[error(transparent)]
     Render(#[from] RenderError),
     #[error(transparent)]

@@ -42,12 +42,25 @@
       "updated_from": ""
     },
     {
-      "bench": "euc_animation::bench_phase_only",
+      "bench": "euc_animation::bench_phase_only_2k",
       "metric": "PhaseOnly advance, P7 (v3) 2,000 pedestrians",
       "unit": "s",
       "dimension": "time",
       "target": 0.00005,
       "hard_limit": 0.0001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/simulation/animation.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_animation::bench_phase_only",
+      "metric": "PhaseOnly advance, P5 (v2) 1,000 pedestrians",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00003,
+      "hard_limit": 0.00006,
       "higher_is_better": false,
       "samples": [],
       "tolerance_pct": 5.0,
