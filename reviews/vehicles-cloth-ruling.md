@@ -45,7 +45,7 @@ from the code; nothing was built or run.
 9. `done` by delegated review, each on the full `xtask ci` with cargo-deny on the final commit: VEH-04
    first (finding 7), VEH-02 (finding 3), VEH-03 after both (findings 1, 4, 5, ruling 4, and a fresh
    reviewer on finding 1's fix). PHYS-12a waits for a person to approve the gallery.
-   Finding 2 does not block VEH-03 if Built states it and a vehicle package is filed, before the P4
+   Finding 2 does not block VEH-03 if Built states it and a vehicle package is filed (VEH-16), before the P4
    gate. Finding 6: fix it or carry it to VEH-08 by name. VEH-05 waits for finding 1's fix.
 
 Not decided: handling feel, the gallery's look, reference-machine results.

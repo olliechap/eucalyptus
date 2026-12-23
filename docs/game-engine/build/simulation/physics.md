@@ -3497,6 +3497,26 @@ row at 20,000 bodies, and `bench_region_queries` must not get slower.
 4. `unsafe` only in `euc_physics_simd`.
 5. `euc_physics` never depends on `euc_physics_cook`; cooked data reaches it as `.mphys` bytes.
 
+### PHYS-55 Exact ball sweeps and rays on large shapes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-27 | todo |
+
+**Goal.** Filed by `reviews/vehicles-cloth-ruling.md`, ruling 6. A vehicle's wheel sweeps and rays are
+parry's, which lose precision with the size of the shape: 5 mm on a 200 m tilted box, missed sweeps on
+an 8 km one, and PHYS-27 measured 1.5 cm and up to 31° on 200 m walls, meshes included.
+
+**Scope.** Ball sweeps and rays against large boxes, hulls, meshes and height fields through PHYS-27's
+exact ball cast. Opt-in for a query, or shown not to change what cameras get today.
+
+**Tests.** The rows PHYS-27 measured, for scene queries; `euc_vehicles`' slope tests on a 200 m box.
+
+**Done when.** The tests above, before the P4 gate. VEH-06's handling-feel check waits for it; no
+other vehicle package does, and none works around it.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries); PHYS-27.
+
 ### PHYS-38 Hull vertex budget below six
 
 | Milestone | Size | Depends on | Status |
