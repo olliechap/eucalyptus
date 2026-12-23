@@ -32,7 +32,9 @@
 
 **Done (drivetrain and gearbox, VEH-05, review).** Each wheel spins by its own inertia, solved implicitly in `vehicles.substeps` substeps with its tyre, its brake and the drivetrain. Engine (torque curve, engine braking, idle control, exact limiter) or electric motor, a clutch that takes up from idle, a manual or automatic gearbox with a shift time, and open, limited slip and locked differentials on axles and between them. The engine's speed, the gear and the wheels' spin are in `Wheels`, so a step is still a pure function of its arguments. Balanced to 0.006 N m a substep; a car pulls within 0.5 % of a by-hand figure in each gear.
 
-**Still to do.** Assists and aero (VEH-06), telemetry and events (VEH-07), the pure step and net state (VEH-08), fidelity LOD (VEH-09) and the rest of the build spec. Of the `vehicles.*` settings only `vehicles.tyre_model` and `vehicles.substeps` are read.
+**Done (telemetry and events, VEH-07, review).** After the physics step `vehicles.telemetry` fills every vehicle's `VehicleTelemetry` (speed, rpm, load, gear, throttle, airborne, and for each wheel its slip, load, surface, contact point, how much of it slides and how fast) and turns physics impacts on a chassis into `VehicleEvent::Impact` with the point, normal, impulse and surface struck. It is no part of the simulation's state. The damage events and `DamageEvent` for destruction are not built.
+
+**Still to do.** Assists and aero (VEH-06), the pure step and net state (VEH-08), fidelity LOD (VEH-09) and the rest of the build spec. Of the `vehicles.*` settings only `vehicles.tyre_model` and `vehicles.substeps` are read.
 
 ## Purpose and scope
 

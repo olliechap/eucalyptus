@@ -69,6 +69,9 @@ pub struct WheelState {
     pub force_n: [f32; 2],
     /// Slip ratio, and the tangent of the slip angle, at the end of the step.
     pub slip: [f32; 2],
+    /// How much of the patch slides, 0 to 1, and how fast that rubber is dragged over the ground.
+    pub skid: f32,
+    pub slide_mps: f32,
     pub grounded: bool,
     pub surface: SurfaceType,
     /// The middle of the contact patch from the chassis body's origin, in world axes.
@@ -333,6 +336,9 @@ struct Bend {
     dragged: f32,
     /// How much of a further slide becomes slip.
     gain: f32,
+    /// How much of the patch slides, 0 to 1, and the speed it does it at.
+    skid: f32,
+    slide_mps: f32,
 }
 
 impl<'a> Patch<'a> {
@@ -401,11 +407,14 @@ impl<'a> Patch<'a> {
             let rolling = sliding.map(|v| v / speed.max(LEAST_ROLLING_MPS));
             dragged = (size(rolling) / FULL_SLIDE).max(1.0);
         }
+        let skid = (bent / FULL_SLIDE).min(1.0);
         Bend {
             slip,
             held,
             dragged,
             gain,
+            skid,
+            slide_mps: skid * (sliding[0] * sliding[0] + sliding[1] * sliding[1]).sqrt(),
         }
     }
 
@@ -484,6 +493,8 @@ struct Corner<'a> {
     force: [f32; 2],
     bend: [f32; 2],
     slip: [f32; 2],
+    skid: f32,
+    slide_mps: f32,
     /// Moment of inertia, and the most its brake and rolling resistance hold it with.
     inertia: f32,
     hold_nm: f32,
@@ -710,6 +721,8 @@ pub fn step_wheels(
             load_n: load,
             force_n: force,
             slip: corner.slip,
+            skid: corner.skid,
+            slide_mps: corner.slide_mps,
             grounded: true,
             surface: contact.surface,
             point: array(contact.point),
@@ -781,6 +794,8 @@ fn turn_wheels(
             }
             corner.bend = bent.held.map(|s| s * patch.relaxation_m);
             corner.slip = bent.held.map(|s| s * bent.dragged);
+            corner.skid = bent.skid;
+            corner.slide_mps = bent.slide_mps;
         }
     }
     drive.finish(drivetrain);

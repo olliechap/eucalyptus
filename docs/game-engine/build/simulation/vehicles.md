@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, review); tyre models (VEH-04, review); wheel contacts, suspension and tyre forces (VEH-03, review); drivetrain and gearbox (VEH-05, review) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, review); tyre models (VEH-04, review); wheel contacts, suspension and tyre forces (VEH-03, review); drivetrain and gearbox (VEH-05, review); telemetry and impact events (VEH-07, review) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -16,8 +16,8 @@ trait and `VehicleError` (VEH-01, done), and the `Vehicle` component, the model 
 spawner and `VehiclesPlugin`, which gives each vehicle its chassis body (VEH-02, review), and the
 three tyre models (VEH-04, review), and the wheel step: contacts, suspension, anti-roll bars and tyre
 forces, with a standstill hold (VEH-03, review), and the drivetrain: wheel spin, engine, clutch,
-gearbox and differentials (VEH-05, review). A vehicle drives, brakes, steers and parks. The rest are
-outlines, to be expanded as they start. Since 2026-12-23
+gearbox and differentials (VEH-05, review), and telemetry with impact events (VEH-07, review). A
+vehicle drives, brakes, steers and parks, and tells audio and effects about it. The rest are outlines, to be expanded as they start. Since 2026-12-23
 (`reviews/physics-vehicles-recut-ruling.md`, 2) they run on the physics backend there is and no
 longer wait for the in-house solver. That ruling's conditions hold for every package below: nothing
 here mentions the backend or works around it, gates before PHYS-11 are analytic or plausibility
@@ -668,11 +668,73 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VEH-05 | todo |
+| P4 | S | VEH-05 | review |
 
-**Scope.** Slip, load, RPM and impact events for audio and VFX. Gate: consumer smoke test.
+**Goal.** Audio, effects, the HUD, haptics and AI can read how every vehicle drives and what it hit,
+without this crate knowing any of them, and reading changes nothing.
 
-**Spec.** Task slicing step 7.
+**Read first.** Module spec: Telemetry and events, Integration points, VEH-D6, Task slicing step 7.
+`euc_physics` (`CollisionEvent::Impact`, `PhysicsWorld::events`, `SYNC_OUT`), `euc_ecs` (events, sets,
+cosmetic components).
+
+**Change.** `euc_vehicles`: new `src/telemetry.rs` and `tests/telemetry.rs`; `src/wheels.rs`
+(`WheelState::skid` and `slide_mps`), `src/plugin.rs` (`vehicles.telemetry`, the component on every
+vehicle). No new dependency and no physics API change.
+
+**API.**
+
+```rust
+pub struct VehicleTelemetry { pub speed_mps, engine_rpm, engine_load: f32, pub gear: i8,
+    pub shifting: bool, pub throttle: f32, pub airborne: bool, /* wheels */ }       // Component
+impl VehicleTelemetry { pub fn wheels(&self) -> &[WheelTelemetry]; }
+pub struct WheelTelemetry { pub grounded: bool, pub surface: SurfaceType, pub spin_rad_s,
+    slip_ratio, slip_angle, load_n, skid, slide_mps, compression_m: f32, pub point: [f32; 3] }
+#[non_exhaustive]
+pub enum VehicleEvent { Impact { vehicle: Entity, other: Entity, point: WorldPos, normal: Vec3,
+    impulse: f32, surface: SurfaceType } }                                          // Event
+pub const TELEMETRY: &str = "vehicles.telemetry";   // VehicleSet::REPORT
+```
+
+**Steps.**
+1. The step says of each wheel how much of its patch slides and how fast that rubber is dragged.
+2. `vehicles.telemetry`, after `physics.sync_out`: fills the component of every vehicle, a Kinematic
+   one's speed alone.
+3. The same system turns each physics impact on a chassis into a `VehicleEvent`, in physics' order, in
+   the run that made it: a reader sees it together with its `CollisionEvent`.
+4. The component is cosmetic to the ECS: snapshots and tools have it, a state's hash does not.
+
+**Tests.** `tests/telemetry.rs`: `a_consumer_hears_a_drive_and_changes_nothing` (the gate: an
+`Extract` bridge turns a launch, a hard stop and a crash into engine, gear, skid, smoke and crash
+cues; the world's hash is the same without it), `telemetry_follows_a_drive`,
+`a_skid_is_told_by_how_much_and_how_fast_it_slides`, `a_car_in_the_air_says_so`,
+`a_kinematic_vehicle_tells_its_speed_only`, `a_crash_into_a_wall_is_one_impact` (both orders of the
+pair), `two_cars_that_collide_tell_one_impact_each`,
+`telemetry_is_told_after_the_step_and_is_not_state`.
+
+**Settings.** None change.
+
+**Done when.** `cargo test -p euc_vehicles`, `xtask check-deps`, `check-server`, `check-plan` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** Nothing in the simulation reads telemetry. No threshold for a sound or an effect is in
+this crate.
+
+**Built (review).** As above. Provisional on: VEH-05 (review). Measured: a car at 10 m/s into a wall
+tells one impact of 13,698 N s, against 13,500 of momentum. Differences from the module spec:
+- **The gate's consumer is a stand-in in the test**, not the engine's audio and VFX crates: they may
+  not be linked from here (no crate edge), and the bridge is a game's. Nothing was heard or seen.
+- **`skid` and `slide_mps` are two numbers.** A tyre at its limit in a slow corner slides all of its
+  patch and hardly moves; a skid's sound needs both.
+- **Only `Impact` is declared.** `ComponentDamaged`, `TyreBurst`, `Destroyed` and the damage summary
+  come with VEH-12, `RiderEjected` with VEH-10, `OccupantChanged` with the seats; the enum is
+  non-exhaustive so that they can. Destruction's `DamageEvent` has no crate yet.
+- **An impact also has the normal and the surface struck**, for sparks and the sound's material, and
+  `other` is not optional: physics names both entities.
+- **Wheels are a fixed array behind `wheels()`**, as in `Wheels`.
+
+Still open:
+- For VEH-08: a client that re-simulates raises impacts again; prediction decides which are first.
+- For VEH-10 to VEH-13: haptics' hints are the slip, load and compression here; no curve is given.
 
 ### VEH-08 Net state and pure step
 

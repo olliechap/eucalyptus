@@ -15,8 +15,11 @@
 //! The same step runs the [`Drivetrain`]: engine, clutch, gearbox and differentials turn the wheels,
 //! whose tyres push the chassis.
 //!
-//! The rest arrives module by module: telemetry and events (VEH-07) and the net state (VEH-08)
-//! each add their types with the code that fills them.
+//! After the physics step every vehicle's [`VehicleTelemetry`] says how it drives, and its chassis'
+//! collisions come out as [`VehicleEvent`]s: what audio, effects, the HUD and haptics read.
+//!
+//! The rest arrives module by module: the net state (VEH-08) and the damage (VEH-12) each add
+//! their types with the code that fills them.
 //!
 //! This is a shared crate: a dedicated server links it. It names no rendering, windowing or
 //! audio crate, and reads no wall clock.
@@ -30,6 +33,7 @@ mod plugin;
 mod schema;
 mod spawn;
 mod surface;
+mod telemetry;
 mod tyre;
 mod tyre_models;
 mod wheels;
@@ -48,10 +52,13 @@ pub use drivetrain::Drivetrain;
 pub use error::VehicleError;
 pub use input::{AssistMask, GearRequest, VehicleInput};
 pub use model::{VehicleModel, VehicleModels};
-pub use plugin::{VehicleSet, VehicleSettings, VehiclesPlugin, CHASSIS, SETTING_KEYS, SIMULATE};
+pub use plugin::{
+    VehicleSet, VehicleSettings, VehiclesPlugin, CHASSIS, SETTING_KEYS, SIMULATE, TELEMETRY,
+};
 pub use schema::{register_types, schema_json, SCHEMA_FORMAT, SCHEMA_TYPES};
 pub use spawn::{chassis_body, spawn_vehicle, spawn_vehicle_with, Vehicle, VehicleSpawn};
 pub use surface::{SurfaceGrip, SurfaceGripTable};
+pub use telemetry::{VehicleEvent, VehicleTelemetry, WheelTelemetry};
 pub use tyre::{TyreContext, TyreForces, TyreModel, TyreModelKind};
 pub use tyre_models::{BrushTyre, LookupTyre, MagicFormulaTyre};
 pub use wheels::{
