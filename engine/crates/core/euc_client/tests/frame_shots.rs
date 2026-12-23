@@ -1,6 +1,6 @@
-//! KERN-20: shots at given frames of an offscreen run, several in one run, and a recorded input
-//! session replayed from frame 0, on a headless GPU device. The game is a 2D canvas, so this runs
-//! in both builds.
+//! KERN-20 and KERN-51: shots at given frames of an offscreen run, several in one run, a film of
+//! many that draws only near them, and a recorded input session replayed from frame 0, on a
+//! headless GPU device. The game is a 2D canvas, so this runs in both builds.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -147,6 +147,53 @@ fn two_shots_in_one_run_land_at_their_frames() {
     );
     assert_eq!(log.len(), 4);
     assert!(!skipped.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_film_plays_every_frame_and_draws_only_near_its_pictures() {
+    let dir = temp("frame_film");
+    let out = dir.join("walk");
+    let film = format!("{}@4-24/10", out.display());
+    let (result, log) = walk(desc(&["--film", &film, "--shot-warm", "2"]));
+    result.unwrap();
+    // The game played every frame on the fixed step, so the pictures show the frames asked for.
+    assert_eq!(log.len(), 25);
+    assert!((log[24].1 - 25.0 / 60.0).abs() < 1e-4, "{}", log[24].1);
+    for frame in [4, 14, 24] {
+        let path = out.join(format!("frame_{frame:05}.png"));
+        assert_eq!(square_x(&path), frame * 4, "frame {frame}");
+    }
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 3);
+    // Only each picture's frame and the two before it were drawn: after any other frame, the
+    // last one drawn is still what the client holds.
+    let mut client =
+        Client::headless_for_test(desc(&["--film", &film, "--shot-warm", "2"])).unwrap();
+    let canvas = client.features.canvas().unwrap().clone();
+    let square = canvas.add_texture(4, 4, vec![255; 64]).unwrap();
+    let mut drawn = Vec::new();
+    while !client.frame_shots_done() {
+        client.begin_frame();
+        let index = client.frame_index();
+        let mut frame = CanvasFrame::new(320, 180);
+        frame.push(CanvasQuad::new(
+            square,
+            [0, 0, 4, 4],
+            [(index * 4) as i32, 8],
+        ));
+        canvas.submit(frame);
+        let draws = client.draws_this_frame();
+        client.render_2d(None).unwrap();
+        let shown = client.capture().ok().map(|(w, _, rgba)| {
+            let at = |x: &u32| rgba[((9 * w + x) * 4) as usize] == 255;
+            u64::from((0..w).find(at).unwrap() / 4)
+        });
+        assert_eq!(draws, shown == Some(index), "frame {index}");
+        if shown == Some(index) {
+            drawn.push(index);
+        }
+    }
+    assert_eq!(drawn, [2, 3, 4, 12, 13, 14, 22, 23, 24]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

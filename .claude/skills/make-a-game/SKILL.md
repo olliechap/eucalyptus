@@ -43,7 +43,7 @@ crate. `docs/games.md` in the engine has the details.
 ## 4. Check frames without a person
 
 Test the simulation alone, draw offscreen in tests (`Client::headless`), and use `--shot`,
-`--replay` and `--record` for screenshots (guide page `checking-frames.md`). Show the person a
+`--film`, `--replay` and `--record` for screenshots (guide page `checking-frames.md`). Show the person a
 screenshot when the change is visual.
 
 If the game has player-facing text, keep it in `strings/<locale>/` tables and run the engine's
