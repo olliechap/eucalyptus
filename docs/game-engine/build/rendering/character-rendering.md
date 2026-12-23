@@ -1519,7 +1519,7 @@ VER-42's allow-list.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md).
 
-### CHAR-40 Cloth sheen shading model
+### CHAR-44 Cloth sheen shading model
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
@@ -1531,7 +1531,7 @@ sheen amount goes in the metallic slot and its roughness in the 7-bit parameter,
 contract, with the next free model id. The sheen is **isotropic**: the G-buffer holds no tangent.
 
 MAT-11's scope also names a cloth model, though registration itself came with CHAR-02. Whoever expands
-CHAR-40 or MAT-11 first strikes cloth from the other, so it is built once.
+CHAR-44 or MAT-11 first strikes cloth from the other, so it is built once.
 
 **Open for a person.** The character spec's item 12 says "anisotropic sheen". Isotropic is less than
 that. A person accepts the change of wording, or this waits for a tangent in the extended G-buffer.
