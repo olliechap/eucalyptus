@@ -24,7 +24,17 @@
 
 **Done.** The API skeleton (VEH-01, done): the crate `euc_vehicles` (shared, L3) with the `VehicleDesc` schema and its parts (chassis, axles and wheels, suspension, tyre parameters, engine, gearbox, differentials, aero, hull, rotor, wing surfaces, assists, damage components, seats, LOD overrides). A description loads from RON (`from_ron`) or its cooked `euc_reflect` binary (`from_binary`), and `validate` refuses one that could not be simulated with the name of the wrong field: any NaN or infinity, found by a walk of the reflected value, a missing part its class needs, an index out of range, drive shares that do not add up. `schema_json` exports every reflected type of the crate as one JSON document, checked in as `schema/vehicles.schema.json`; type paths are pinned to `euc_vehicles::<Name>`. Four neutral example descriptions (a car, a motorbike, a gravity cart, a boat) are in `descs/` and `examples`. Also declared: the `VehicleInput` component with `sanitised`, `GearRequest`, `AssistMask`, `Fidelity`, the `TyreModel` trait with `TyreContext` and `TyreForces`, and `VehicleError`. Differences from the sketch below (plain `Vec`, arrays and `CurvePoint` curves in place of `SmallVec`, `Vec3` and `Spline`; `collider` as `Option<AssetId>` with a box fallback; no `AssetRef` sub-assets) are listed in the build spec under VEH-01.
 
-**Still to do.** Everything that simulates: the `Vehicle` component, spawner and plugin (VEH-02), wheel contacts and suspension (VEH-03), tyre models (VEH-04), drivetrain (VEH-05), assists and aero (VEH-06), telemetry and events (VEH-07), the pure step and net state (VEH-08), fidelity LOD (VEH-09) and the rest of the build spec. No `vehicles.*` setting is read yet.
+**Done (spawner and chassis bodies, VEH-02, review).** `Vehicle` names a model and a fidelity; `VehicleModels` holds each loaded `VehicleModel` (a validated description with its collider). `VehiclesPlugin` gives every vehicle its one chassis body with the description's mass, centre of mass and inertia and `Ccd::Swept`, follows a reloaded model and a fidelity change (Kinematic has no body) while keeping the vehicle's speed and what a game set on its collider, and orders `vehicles.chassis` before `physics.pose_colliders` and `vehicles.simulate` between `physics.sync_in` and `physics.step`. `spawn_vehicle` and `spawn_vehicle_with` make one; `chassis_body` finds its body. The chassis frame is the engine's: +X right, +Y up, −Z forward.
+
+**Done (tyre models, VEH-04, review).** `BrushTyre` (the default), `MagicFormulaTyre` and `LookupTyre`, a 13 kB table baked from any model and within 0.4 % of it. All three share one normalised slip, so load, surface grip and combined slip follow one friction circle. `TyreParams` gained the pneumatic trail and the Magic Formula's shape. The wheel step calls them (VEH-03).
+
+**Done (wheel contacts and suspension, VEH-03, review).** `step_wheels` is a pure function: it finds what each wheel stands on in the last query snapshot (a ball sweep at Full, one ray at Reduced), works out spring, damper, bump stop and anti-roll forces, bends each tyre's patch and answers with one impulse per wheel, which `vehicles.simulate` applies in entity order after stepping vehicles in parallel. The bend is what holds a parked vehicle: under 0.3 mm of creep in a minute on 20 degrees. A rolling wheel's side force is its tyre model's within 1 % of its load, free or braked, from 1 to 40 m/s. A dynamic body under a wheel still counts as fixed ground (VEH-16). `SurfaceGripTable` gives each surface its grip, wet grip and rolling resistance; `VehicleSettings` holds the live `vehicles.tyre_model` and the wetness gameplay supplies.
+
+**Done (drivetrain and gearbox, VEH-05, review).** Each wheel spins by its own inertia, solved implicitly in `vehicles.substeps` substeps with its tyre, its brake and the drivetrain. Engine (torque curve, engine braking, idle control, exact limiter) or electric motor, a clutch that takes up from idle, a manual or automatic gearbox with a shift time over whose first quarter the clutch opens, and open, limited slip and locked differentials on axles and between them. The engine's speed, the gear and the wheels' spin are in `Wheels`, so a step is still a pure function of its arguments. Balanced to 0.006 N m a substep; a car pulls within 0.5 % of a by-hand figure in each gear.
+
+**Done (telemetry and events, VEH-07, review).** After the physics step `vehicles.telemetry` fills every vehicle's `VehicleTelemetry` (speed, rpm, load, gear, throttle, airborne, and for each wheel its slip, load, surface, contact point, how much of it slides and how fast) and turns physics impacts on a chassis into `VehicleEvent::Impact` with the point, normal, impulse and surface struck. It is no part of the simulation's state. The damage events and `DamageEvent` for destruction are not built.
+
+**Still to do.** Assists and aero (VEH-06), the pure step and net state (VEH-08), fidelity LOD (VEH-09), wheels on dynamic bodies (VEH-16) and the rest of the build spec. Of the `vehicles.*` settings only `vehicles.tyre_model` and `vehicles.substeps` are read.
 
 ## Purpose and scope
 
@@ -85,7 +95,7 @@ Targets that drive the design:
 11. **Helicopter model**: rotor thrust from collective, cyclic tilt torque, tail rotor anti-torque, ground effect, vortex-ring-state approximation, auto-hover assist for casual modes.
 12. **Fixed-wing model**: lift/drag polars per surface, stall and spin approximation, control surface moments, throttle/thrust, landing gear as wheels.
 13. **Damage model**: component health, effects on handling (engine power loss, misaligned steering, punctured tyres → rim contact), fire and explosion triggers; consumes physics `Impact` events and gameplay damage.
-14. **Fidelity LOD**: Full (all modules), Reduced (ray wheels, lookup drivetrain, 30 Hz update), Kinematic (follows a spline from population's traffic lanes with analytic suspension bob); seamless promotion/demotion without visible pops.
+14. **Fidelity LOD**: Full (all modules), Reduced (ray wheels, the drivetrain in one substep, 30 Hz update), Kinematic (follows a spline from population's traffic lanes with analytic suspension bob); seamless promotion/demotion without visible pops.
 15. **AI driving interface**: `VehicleInput` from gameplay (it converts behaviour's `Drive` request; behaviour has no vehicles edge), `VehicleCapabilities` computed from desc and current damage, `predict_path(input_sequence, ticks)` cheap forward simulation for planners.
 16. **Network support**: `VehicleNetState` (compact, quantised), deterministic `step_vehicle` for re-simulation, extrapolation hints (velocity, angular velocity, steering) for remote interpolation.
 17. **Telemetry**: `VehicleTelemetry` component updated each tick for audio (RPM, load, throttle, gear, turbo, skid per wheel, surface), VFX (tyre smoke, sparks, wake spray), UI (speed, gear) and haptics (rumble from slip and kerbs).
@@ -159,14 +169,15 @@ Default `BrushTyre` (Pacejka "Tyre and Vehicle Dynamics" brush model, combined s
 
 The `TyreModel` trait allows a `MagicFormulaTyre` (Pacejka 2002-lite coefficients) for teams that
 want to tune against real data, and a `LookupTyre` (2D tables baked from either model) for
-Reduced fidelity, which costs ~10% of the brush model.
+Reduced fidelity. Measured (VEH-04): the table costs half the Magic Formula and twice the brush, so
+it stands in for the Magic Formula and a brush game's Reduced vehicles ask the brush.
 
 ### Drivetrain
 
 The engine, clutch, gearbox, differentials and wheels form a small chain of rotating inertias.
-Each substep solves it implicitly (one tridiagonal-like system per vehicle, ≤ 8 unknowns) with
-the clutch and limited-slip differentials as torque-limited couplings, which stays stable when
-the wheel is airborne (tiny effective inertia) or locked. Automatic gearbox logic uses RPM and
+Each substep solves it implicitly, with the brakes, the clutch and the limited-slip differentials as
+torque-limited couplings whose torques are found one against the others (VEH-05), which stays stable
+when the wheel is airborne (tiny effective inertia) or locked. Automatic gearbox logic uses RPM and
 throttle thresholds with hysteresis and a shift time during which torque is cut.
 
 ### Two-wheelers, boats and aircraft
@@ -190,8 +201,12 @@ throttle thresholds with hysteresis and a shift time during which torque is cut.
 | LOD | Used for | Contact | Drivetrain | Rate | Cost target |
 |---|---|---|---|---|---|
 | Full | Player-driven, nearby AI (≤ 150 m), all server-side player vehicles | Shape sweeps per wheel | Implicit chain, 4 substeps | Every tick | ≤ 15 µs |
-| Reduced | AI traffic 150–400 m | Single ray per wheel | Lookup torque, 1 substep, `LookupTyre` | Every 2nd tick (30 Hz) | ≤ 3 µs |
+| Reduced | AI traffic 150–400 m | Single ray per wheel | The same, 1 substep; the brush itself, or `LookupTyre` for the Magic Formula | Every 2nd tick (30 Hz, VEH-09) | ≤ 3 µs |
 | Kinematic | Traffic 400 m+ and off-screen | None (analytic) | None | 10 Hz | ≤ 0.3 µs |
+
+Measured (VEH-05, release, shared cloud machine): Full 8.5 µs with the brush and 9.8 µs with the Magic
+Formula, Reduced 2.0 and 2.1 µs a step. The brush costs half of what its table would, so a brush game's
+Reduced vehicles ask it directly.
 
 Promotion from Kinematic to Reduced/Full computes a consistent state (velocity, wheel spin from
 speed, suspension at static load) one tick before switching, so there is no visual pop. Kinematic
@@ -606,7 +621,7 @@ iterate tuning to plausibility targets headlessly; humans approve feel.
 | ID | Decision | Rationale | Alternatives rejected |
 |---|---|---|---|
 | VEH-D1 | One chassis body per wheeled vehicle; wheel state in vehicle SoA (raycast/shape-cast vehicle) | Cheap, stable at speed, easy rollback | Wheels as jointed bodies (unstable, costly); fully kinematic cars (no physical interaction) |
-| VEH-D2 | Brush tyre model by default, Magic Formula optional, lookup for Reduced | Physically grounded, few parameters, tunable | Magic Formula only (many coefficients, hard for designers); pure friction cones (arcade only) |
+| VEH-D2 | Brush tyre model by default, Magic Formula optional, with a lookup in its place for Reduced | Physically grounded, few parameters, tunable | Magic Formula only (many coefficients, hard for designers); pure friction cones (arcade only) |
 | VEH-D3 | Implicit drivetrain solve with torque-limited couplings | Stable with airborne or locked wheels | Explicit integration (needs tiny steps) |
 | VEH-D4 | Three fidelity LODs with stateful promotion | Hits 800-vehicle budget without pops | Single fidelity (too costly); despawn/respawn (visible pops) |
 | VEH-D5 | Pure `step_vehicle` and complete `VehicleNetState` | Prediction and replays require it | Hidden state in systems |

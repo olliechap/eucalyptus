@@ -2721,6 +2721,7 @@ dependencies = [
  "euc_ecs",
  "euc_math",
  "euc_memory",
+ "euc_physics",
  "euc_reflect",
  "euc_verify_harness",
  "serde",
