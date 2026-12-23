@@ -19,9 +19,10 @@
   of `euc_audio` (AUD-03) so the core mixer has no retro-synth code.
 - Only `euc_client` and games depend on `euc_audio`; servers send sound events through gameplay
   without the mixer, but there is no server-safe types crate yet.
-- **Missing:** vehicle loops, music state, reverb zones and baked acoustics, voice
+- **Missing:** vehicle loops, reverb zones and baked acoustics, voice
   chat. Settings: 24 keys, 20 live. (Since built: `euc_audio_types`, ADPCM and Opus with
-  streaming (AUD-01, APIPE-08), and `euc_audio_world` with an `AcousticQuery` over physics (AUD-05).)
+  streaming (AUD-01, APIPE-08), `euc_audio_world` with an `AcousticQuery` over physics (AUD-05), and music
+  that follows the game (AUD-08).)
 - AUD-04 (done): `capture.rs` (`capture`, `encode_wav16`), `AudioEngine::voices`, and engine-mcp's
   `audio_*` tools over a headless engine.
 
@@ -164,23 +165,107 @@ doors and interiors.
 
 **Spec.** Evolution path v1.x (P4).
 
-### AUD-08 Music state, reverb zones and baked acoustics
+### AUD-08 Music that follows the game
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | AUD-07 | todo |
+| P5 | L | — | review |
 
-**Scope.** `MusicState` with bar-quantised transitions, reverb zones, baked probe descriptors, a native
-`AudioDevice` on platform. Gate: bar-quantised transition test. Mix snapshots bring the
-`audio_snapshot` tool (`{asset, blend_ms}`, `world.write`) that AUD-18 left for them.
+**Goal.** A game says what is happening (a state, an intensity, a one-off event) and the music
+follows in time: layers fade in and out, changes wait for the beat or bar, and stingers play over
+the top.
 
-**Spec.** Task slicing step 11; Evolution path v2.
+This WP was one outline with reverb zones, baked acoustics, mix snapshots and the native device.
+None of those is needed for music, and music needs nothing of AUD-07, so they are now AUD-26, which
+keeps the dependency on AUD-07, and AUD-08 is the music alone.
+
+**Read first.** Module spec, Adaptive music and the Music rows of Data formats and Testing;
+`engine.rs` (`update_voices`, `try_post`), `rt.rs` (`start`, `render_voice`), `stream.rs`.
+
+**Change.** `euc_audio/src/music.rs` (new), `engine.rs`, `rt.rs`, `stream.rs`; the ids in
+`euc_audio_types`; `euc_client/src/audio.rs`; the guide's audio page.
+
+**API.**
+
+```rust
+// euc_audio_types
+pub struct MusicStateId(pub u32); pub struct StingerId(pub u32); // from_name, as ParamId
+// euc_audio
+pub enum Quantise { Immediate, Beat, Bar, SegmentEnd }
+pub struct MusicSet { version, name, segments, states, transitions, stingers } // RON
+impl MusicSet { from_ron, to_ron, media, validate }
+impl AudioEngine {
+    pub fn load_music(&mut self, set: &MusicSet) -> Result<(), AudioError>;
+    pub fn unload_music(&mut self);
+    pub fn music(&self) -> &MusicState;
+    pub fn music_mut(&mut self) -> &mut MusicState;
+}
+impl MusicState {
+    pub fn request(&mut self, state: MusicStateId, quantise: Quantise) -> bool;
+    pub fn request_in(&mut self, state: MusicStateId, seconds: f32, quantise: Quantise) -> bool;
+    pub fn stop(&mut self, quantise: Quantise, fade_ms: u32);
+    pub fn stinger(&mut self, stinger: StingerId) -> bool;
+    pub fn set_intensity(&mut self, intensity: f32);
+    pub fn set_intensity_over(&mut self, intensity: f32, seconds: f32);
+    pub fn intensity(&self) -> f32;
+    pub fn state(&self) -> Option<MusicStateId>;
+    pub fn segment(&self) -> Option<&str>;
+    pub fn pending(&self) -> Option<Option<MusicStateId>>;
+    pub fn position(&self) -> Option<MusicPosition>; // bar, beat, phase
+    pub fn seconds_to(&self, quantise: Quantise) -> Option<f32>;
+}
+// euc_client
+impl Audio { pub fn load_music(&mut self, content: &Content, file: &str) -> Result<MusicSet, String>; }
+```
+
+**Tests.** `a_change_asked_for_mid_bar_starts_on_the_next_bar` (the gate: 120 BPM, to the sample);
+beat, segment-end and immediate changes; segments follow without a gap; intensity fades without a
+step, across a loop too; stingers land on the beat and duck; layers stay in phase when streamed,
+starved of voices and through stalls; the allocation test plays music; the set's reader is fuzzed.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_audio -p euc_audio_types -p euc_client`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The audio thread still never allocates, locks or decodes; a mix without music is bit
+for bit what it was; no game's names in the format.
+
+**Built (review).** `euc_audio/src/music.rs` holds the authored `MusicSet` (states of segments, segments of
+layers with a tempo map, transitions with an optional segment between, stingers) and `MusicState`,
+which plans on the game thread and starts voices on exact frames ahead of time: a change is handed
+over 0.2 s before its line, so a game can still change its mind, and the next segment 0.5 s before,
+so its streams are open. A game that updates rarely plans further ahead. On the audio thread a
+voice gained an optional `Level` (two straight fades worked out from the frame number, the same
+struct both threads use) and, with it, a lock to the clock: a music voice that starts late, comes
+back from being virtual or whose stream runs dry skips to where it should be, so layers cannot
+drift. Music voices are always real, silent layers included. Layers play on `music.score` and
+stingers on `music.stinger`, two buses under `music`. Streams of layers that open together ahead
+of time take turns at their first fill when there is no job system, one a frame. Tests are in
+`music_tests.rs`, `rt_alloc.rs` (`follow_music`), `fuzz.rs` (`audio_music`) and `euc_client`'s
+`audio.rs`. Deviations from the module spec's sketch, which is updated: `MusicState` belongs to
+the engine rather than being an ECS resource, because `euc_audio` has no ECS sync; a stinger's
+quantise is authored with it. Limits: crossfades are straight lines, not equal power; the duck
+under a stinger moves with the game's updates; a stream of a layer still counts against
+`snd.max_streams`; there is no agent tool for music yet (AUD-26).
+
+**Ruling (Decision Maker, by delegation, 2026-12-23, on `f720972a6`).** (1) The split of AUD-08 and
+AUD-26, with AUD-09 on AUD-26: approved. (2) The module spec design (engine-owned `MusicState`,
+authored stinger quantise, `MusicSet` RON version 1, the public API): approved with changes to the
+guide, made. (3) The real-time change in `rt.rs`, `engine.rs` and `stream.rs`, reviewed as the
+spec's human-review item: approved with one change. It does not allocate, lock, decode or panic,
+and the mix without music takes the old path. Required before `done`, and made, each with a test:
+a layer's fade is not put off by each new intensity (`a_moving_intensity_is_heard_as_it_moves`); a
+state's own ending does not block a request (`a_request_replaces_a_state_s_own_ending`); a stinger
+shorter than its release still ducks (`a_short_stinger_ducks_too`); a stream's lead counts only
+once its voice has started (`streams_opened_ahead_keep_the_lead_figure_honest`). Any further
+change to `rt.rs` goes back for review.
 
 ### AUD-09 Voice playback and microphone
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | M | AUD-08 | todo |
+| P6 | M | AUD-26 | todo |
 
 **Scope.** `push_voice`, proximity and radio voice, microphone capture at 48 kHz.
 
@@ -531,7 +616,7 @@ bad packet loads with no allocation larger than its decoded samples. `euc_audio`
 
 **Goal.** Off the P3b → P4 gate. Filed by the AUD-04 done ruling (`reviews/done-sweep/batch15-ruling-c.md` C1). What to build item 21
 asks for setting parameters, golden audio compare and mix snapshots, and no WP owns them: add
-`audio_stop`, `audio_set_param` and `audio_golden_compare` over the headless engine, (`audio_snapshot` moved to AUD-08). Rewrite the module spec's Agent surface table to
+`audio_stop`, `audio_set_param` and `audio_golden_compare` over the headless engine, (`audio_snapshot` moved to AUD-08, now AUD-26). Rewrite the module spec's Agent surface table to
 the built `audio_*` names, the `ms` input and the capture directory.
 
 **Tests.** Each tool through a `Registry`, with its permissions; the contract test covers the new
@@ -549,10 +634,10 @@ tools.
 
 Tests: `stop_and_set_param` (an instance parameter bound to volume takes the voice to -60 dB and back over a ramp, a global parameter reaches an instance without its own, a faded stop ends the voice, ended and unknown instances and an over-long fade are refused), `golden_compare_matches_a_capture` (a capture against its copy matches; one sample 512 LSB off gives frame 100, -36 dB, within -30 dB and not -60 dB; a different length and a non-WAV are refused or never match; `..` is refused), `readers_cannot_post_or_capture` (every write tool and the compare are `permission_denied` for a `world.read` grant), `compare_pcm_reports_differences`, and the engine MCP contract and catalogue tests over the new tools.
 
-`audio_snapshot` moved to AUD-08 (:175), which makes mix snapshots first; AUD-18 does not wait on it.
+`audio_snapshot` moved to AUD-08, now AUD-26, which makes mix snapshots first; AUD-18 does not wait on it.
 
 Still open:
-- `audio_snapshot`, with AUD-08.
+- `audio_snapshot`, with AUD-26.
 - Posting in 3D at an emitter position or at a tick, and reaching the engine of a running session or game rather than the server's own: neither is asked for by this WP.
 - `audio_invariants` from the spec's table footnote is not served.
 
@@ -996,6 +1081,18 @@ integer channels not promised bit for bit across platforms. On the noise channel
 voice, raw noise notes and drums play the soft voice at its current pitch, not noise.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 11: MARK; built in #1045 (`e7c870d2f`); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
+### AUD-26 Reverb zones, baked acoustics and mix snapshots
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | AUD-07 | todo |
+
+**Scope.** Split from AUD-08. Reverb zones, baked probe descriptors, a native `AudioDevice` on
+platform. Mix snapshots bring the `audio_snapshot` tool (`{asset, blend_ms}`, `world.write`) that
+AUD-18 left for them, and the agent surface gains a tool to load and drive music (AUD-08).
+
+**Spec.** Evolution path v2.
 
 ## Module rules for implementers
 
