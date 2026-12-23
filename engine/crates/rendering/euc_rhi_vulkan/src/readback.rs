@@ -34,8 +34,8 @@ use euc_rhi::readback_core::{
     READ_ABANDONED, READ_UNSUBMITTED,
 };
 use euc_rhi::{
-    Buffer, BufferUsage, MemoryLocation, RawHandle, ReadbackStats, RhiError, RhiValidationError,
-    Texture, TextureAspect, TextureData, TextureRegion, ValidationKind,
+    Buffer, BufferUsage, MemoryLocation, Placed, RawHandle, ReadbackStats, RhiError,
+    RhiValidationError, Texture, TextureAspect, TextureData, TextureRegion, ValidationKind,
 };
 
 use crate::copy::image_copy;
@@ -80,8 +80,9 @@ struct Inner {
     pending: Vec<PendingRead>,
     /// The chunks the pending list writes.
     pending_chunks: Vec<u32>,
-    /// Buffers and textures the pending list reads.
-    pending_srcs: HashSet<RawHandle>,
+    /// Buffers and textures the pending list reads. Typed, as a buffer and a texture may have the
+    /// same raw handle.
+    pending_srcs: HashSet<Placed>,
     /// The buffers among them, for their last-use serial.
     pending_buffers: Vec<RawHandle>,
     /// Lists kept between calls, so submits, polls and frame ends allocate nothing once they have
@@ -210,19 +211,23 @@ impl ReadbackRing {
         &self,
         shared: &Shared,
         bytes: u64,
-        source: RawHandle,
+        source: Placed,
         live: impl FnOnce() -> bool,
         record: impl FnOnce(&RingSlice) -> PendingRead,
     ) -> Result<RingSlice, RhiError> {
         let mut inner = self.lock();
         if !live() {
-            return Err(RhiError::InvalidHandle(source));
+            return Err(RhiError::InvalidHandle(match source {
+                Placed::Buffer(b) => b.raw(),
+                Placed::Texture(t) => t.raw(),
+            }));
         }
         let slice = Self::place(&mut inner, shared, bytes, false)?;
-        let read = record(&slice);
-        inner.pending.push(read);
-        if inner.pending_srcs.insert(source) && matches!(read, PendingRead::Buffer { .. }) {
-            inner.pending_buffers.push(source);
+        inner.pending.push(record(&slice));
+        if inner.pending_srcs.insert(source)
+            && let Placed::Buffer(buffer) = source
+        {
+            inner.pending_buffers.push(buffer.raw());
         }
         if !inner.pending_chunks.contains(&slice.chunk) {
             inner.pending_chunks.push(slice.chunk);
@@ -230,9 +235,9 @@ impl ReadbackRing {
         Ok(slice)
     }
 
-    /// True when the pending list reads `handle`.
-    pub(crate) fn is_pending_src(&self, handle: RawHandle) -> bool {
-        self.lock().pending_srcs.contains(&handle)
+    /// True when the pending list reads `resource`.
+    pub(crate) fn is_pending_src(&self, resource: Placed) -> bool {
+        self.lock().pending_srcs.contains(&resource)
     }
 
     /// A read is taken or dropped.
@@ -789,7 +794,7 @@ impl Device {
         let slice = shared.readback.alloc_pending(
             shared,
             size,
-            handle,
+            Placed::Buffer(buffer),
             || shared.resources.buffer_live(handle),
             |slice| PendingRead::Buffer {
                 src: info.raw,
@@ -908,7 +913,7 @@ impl Device {
         let slice = shared.readback.alloc_pending(
             shared,
             size,
-            handle,
+            Placed::Texture(texture),
             || shared.resources.texture_live(handle),
             |slice| PendingRead::Image {
                 src: image,
@@ -1280,6 +1285,161 @@ mod tests {
             assert_eq!(device.read_buffer(buffer, 0, 4096).unwrap(), [0xee; 4096]);
         }
         no_errors(&device);
+    }
+
+    /// A buffer and a texture of one number are two resources, to each ring's pending list and to
+    /// the in-place writes that ask it.
+    #[test]
+    fn a_texture_with_a_buffers_number_does_not_hide_its_use() {
+        const LEN: u64 = 32 << 20;
+        let Some(device) = device() else { return };
+        let texture = device
+            .create_texture(&TextureDesc::d2("unit", 4, 4, Format::R32Uint, TEXELS))
+            .unwrap();
+        let desc =
+            BufferDesc::new("unit.upload", 4096, RW).with_memory(MemoryLocation::DeviceUpload);
+        let buffer = device.create_buffer(&desc).unwrap();
+        assert_eq!(buffer.raw(), texture.raw(), "the first of each");
+        let busy = init(&device, &vec![0; LEN as usize]);
+        let clear = || {
+            device.submit_with("unit", |encoder| encoder.clear_buffer(busy, 0, None));
+        };
+        // The upload: its copy waits beside the texture's, and a write after its submit is ordered.
+        // The device copies into the buffer whether or not it could be written in place.
+        device
+            .write_texture(texture, &TextureRegion::full(4, 4), &[9; 64], None)
+            .unwrap();
+        let info = device.buffer_info(buffer).unwrap();
+        device
+            .shared
+            .staging
+            .upload_buffer::<fn(&mut [u8])>(
+                (info.raw, buffer.raw(), false),
+                0,
+                4096,
+                Some(&[1; 4096]),
+                None,
+            )
+            .unwrap();
+        clear();
+        assert_eq!(
+            device.buffer_info(buffer).unwrap().last_use,
+            device.submitted_serial()
+        );
+        device.write_buffer(buffer, 0, &[2; 4096]).unwrap();
+        assert_eq!(device.read_buffer(buffer, 0, 4096).unwrap(), [2; 4096]);
+        // The read, in one pending list with one of the texture.
+        device.wait_idle().unwrap();
+        set_foreign(&device, true);
+        let texels = device.read_texture_async(texture, 0, 0).unwrap();
+        let mut read = device.read_buffer_async(buffer, 0, 4096).unwrap();
+        set_foreign(&device, false);
+        clear();
+        assert_eq!(
+            device.buffer_info(buffer).unwrap().last_use,
+            device.submitted_serial()
+        );
+        device.write_buffer(buffer, 0, &[3; 4096]).unwrap();
+        device.wait_idle().unwrap();
+        assert_eq!(read.try_take().unwrap().unwrap(), [2; 4096]);
+        assert_eq!(texels.wait(&device).unwrap().bytes, [9; 64]);
+        no_errors(&device);
+    }
+
+    /// A texture written or read, then destroyed, by another thread while a submit is refused: its
+    /// copy still runs, so its first layout move must too. The layer reports it if not.
+    #[test]
+    fn a_refused_move_goes_back_for_a_copy_queued_since() {
+        let Some(device) = device() else { return };
+        let shared = &device.shared;
+        // Leaves a free chunk in the staging ring: making one takes the submit lock, held below.
+        init(&device, &[0; 1024]);
+        device.submit_with("unit", |_| {});
+        device.wait_idle().unwrap();
+        for reads in [false, true] {
+            let texture = device
+                .create_texture(&TextureDesc::d2("unit", 4, 4, Format::R32Uint, TEXELS))
+                .unwrap();
+            // A submit's steps, with the other thread's between them.
+            let submitted = shared.timeline.lock_submitted();
+            let closing = shared.staging.before_submit().unwrap();
+            let (image, desc) = device.texture_info(texture).unwrap();
+            let region = TextureRegion::full(4, 4);
+            let read = reads.then(|| {
+                let copy = |slice: &super::RingSlice| super::PendingRead::Image {
+                    src: image,
+                    copy: super::image_copy(&desc, &region, slice.offset, 256, 4),
+                    dst: slice.buffer,
+                };
+                let source = texture.into();
+                let slice = shared
+                    .readback
+                    .alloc_pending(shared, 1024, source, || true, copy)
+                    .unwrap();
+                device.ring_readback(slice, 1024, None)
+            });
+            if !reads {
+                device
+                    .write_texture(texture, &region, &[9; 64], None)
+                    .unwrap();
+            }
+            std::thread::scope(|scope| {
+                scope.spawn(|| device.destroy_texture(texture));
+                while shared.resources.texture_live(texture.raw()) {
+                    std::thread::yield_now();
+                }
+                shared.staging.after_submit(*submitted);
+                shared.resources.pending_carried(*submitted);
+                shared.staging.put_back_inits(shared, &closing.pending);
+                drop(submitted);
+            });
+            device.poll();
+            assert_eq!(device.memory_report().pending_destroy, 1);
+            device.submit_with("unit", |_| {});
+            device.wait_idle().unwrap();
+            assert_eq!(device.memory_report().pending_destroy, 0);
+            drop(read);
+            no_errors(&device);
+        }
+    }
+
+    #[test]
+    fn a_batch_whose_pending_list_is_not_recorded_is_refused_whole() {
+        let Some(device) = device() else { return };
+        let buffer = init(&device, &[5; 64]);
+        device.wait_idle().unwrap();
+        let texture = device
+            .create_texture(&TextureDesc::d2("unit", 4, 4, Format::R32Uint, TEXELS))
+            .unwrap();
+        let unrecorded = &device.shared.timeline.unrecorded_next_submit;
+        unrecorded.store(true, Ordering::Relaxed);
+        let before = device.submitted_serial();
+        let mut encoder = device.encoder(QueueKind::Graphics);
+        encoder.clear_buffer(buffer, 0, None);
+        let refused = device
+            .queue(QueueKind::Graphics)
+            .submit(vec![encoder.finish()], &[], &[]);
+        assert!(
+            matches!(refused, Err(RhiError::Validation(_))),
+            "{refused:?}"
+        );
+        assert_eq!(device.submitted_serial(), before);
+        assert_eq!(device.take_validation_errors().len(), 1);
+        assert_eq!(device.read_buffer(buffer, 0, 64).unwrap(), [5; 64]);
+        device
+            .write_texture(texture, &TextureRegion::full(4, 4), &[9; 64], None)
+            .unwrap();
+        assert_eq!(device.read_texture(texture, 0, 0).unwrap().bytes, [9; 64]);
+        no_errors(&device);
+        // Unrecorded because another thread lost the device: that is what the caller is told.
+        device.write_buffer(buffer, 0, &[6; 64]).unwrap();
+        unrecorded.store(true, Ordering::Relaxed);
+        let lose = &device.shared.timeline.lose_while_recording;
+        lose.store(true, Ordering::Relaxed);
+        let lost = device
+            .queue(QueueKind::Graphics)
+            .submit(Vec::new(), &[], &[]);
+        assert!(matches!(lost, Err(RhiError::DeviceLost(_))), "{lost:?}");
     }
 
     #[test]
@@ -1667,6 +1827,17 @@ mod tests {
                 .iter()
                 .all(|e| e.kind == ValidationKind::EncoderState));
         }
+        // A row longer than Vulkan can say in bytes, which one row never reaches the end of.
+        let long = rows(0, 1 << 31);
+        device.submit_with("unit", |e| {
+            e.copy_texture_to_buffer(a, &one, out, &long);
+            e.copy_buffer_to_texture(out, &long, a, &one);
+        });
+        let errors = device.take_validation_errors();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors
+            .iter()
+            .all(|e| e.kind == ValidationKind::EncoderState));
         for texture in [msaa, stencil, no_src] {
             assert!(device.read_texture(texture, 0, 0).is_err());
         }

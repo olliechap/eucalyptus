@@ -293,8 +293,8 @@ impl Allocator {
             return Ok(());
         }
         // A range in a block is whole 256-byte units of it, and an atom is at most 256 bytes, so
-        // rounding out reaches neither another resource nor the block's end; a dedicated allocation may end
-        // inside an atom, where the range ends with it.
+        // rounding out reaches neither another resource nor the block's end; a dedicated
+        // allocation may end inside an atom, where the range ends with it.
         let start = (range.offset + at) / self.atom * self.atom;
         let end = (range.offset + at + len).next_multiple_of(self.atom);
         let end = if range.dedicated {

@@ -231,6 +231,11 @@ fn rows_problem(
             "{what}: offset {} is not a multiple of 4 and {block}",
             layout.offset
         ))
+    } else if layout.bytes_per_row > i32::MAX as u32 {
+        Some(format!(
+            "{what}: {} bytes per row are too many",
+            layout.bytes_per_row
+        ))
     } else if image_rows.checked_mul(bh).is_none() {
         Some(format!(
             "{what}: {image_rows} rows to an image are too many"
@@ -592,7 +597,8 @@ impl CommandEncoder {
             return true;
         }
         let message = format!(
-            "{what} on {:?}, whose queue family cannot use textures yet; copy on the graphics queue",
+            "{what} on {:?}, whose queue family cannot use textures yet; copy on the graphics \
+             queue",
             self.queue()
         );
         self.report(ValidationKind::Unsupported, message);

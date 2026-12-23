@@ -156,6 +156,12 @@ pub(crate) struct Timeline {
     /// The next submit is refused before the driver sees it, as one out of host memory is.
     #[cfg(test)]
     pub(crate) refuse_next_submit: AtomicBool,
+    /// The next submit finds no command buffer for its pending uploads.
+    #[cfg(test)]
+    pub(crate) unrecorded_next_submit: AtomicBool,
+    /// And that is because another thread lost the device meanwhile.
+    #[cfg(test)]
+    pub(crate) lose_while_recording: AtomicBool,
 }
 
 impl Timeline {
@@ -172,6 +178,10 @@ impl Timeline {
             lose_next_submit: AtomicBool::new(false),
             #[cfg(test)]
             refuse_next_submit: AtomicBool::new(false),
+            #[cfg(test)]
+            unrecorded_next_submit: AtomicBool::new(false),
+            #[cfg(test)]
+            lose_while_recording: AtomicBool::new(false),
         }
     }
 
@@ -1098,13 +1108,21 @@ impl Queue {
             }
         };
         // Later uses rely on the pending list's layout moves, so a batch goes without it only if
-        // it is empty. (The log says why no command buffer could be had.)
+        // it is empty.
         let unrecorded = uploads.as_ref().is_some_and(|list| list.raw().is_none());
-        let submit_now = || {
-            if unrecorded {
-                return Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY);
+        #[cfg(test)]
+        let unrecorded = {
+            if shared.timeline.lose_while_recording.load(Ordering::Relaxed) {
+                shared.lose("another thread");
             }
-            submit_now()
+            let flag = &shared.timeline.unrecorded_next_submit;
+            unrecorded || flag.swap(false, Ordering::Relaxed)
+        };
+        let submit_now = || match shared.timeline.lost_error() {
+            _ if !unrecorded => submit_now(),
+            // Lost by another thread since the check above: why there is no command buffer.
+            Some(_) => Err(vk::Result::ERROR_DEVICE_LOST),
+            None => Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY),
         };
         #[cfg(not(test))]
         let result = submit_now();
@@ -1168,7 +1186,12 @@ impl Queue {
                     "pending uploads were dropped with a failed submit",
                 );
             }
-            return refuse(ValidationKind::Backend, format!("vkQueueSubmit2: {err}"));
+            let what = if unrecorded {
+                "no command buffer for the pending uploads, so the submit was not made"
+            } else {
+                "vkQueueSubmit2"
+            };
+            return refuse(ValidationKind::Backend, format!("{what}: {err}"));
         }
         *submitted = serial;
         if closing.is_some() || reads.is_some() {
@@ -1254,6 +1277,43 @@ mod tests {
 
     const WAIT: Duration = Duration::from_secs(60);
 
+    /// A made-up batch running on queue `at`: nothing that waits for the queue's newest work
+    /// finishes, and no serial from this one on counts as completed, until it is dropped (by a
+    /// failed test too, whose device waits for its work).
+    struct Held {
+        device: Device,
+        at: usize,
+        serial: u64,
+    }
+
+    impl Held {
+        fn new(device: &Device, at: usize) -> Self {
+            let timeline = &device.shared.timeline;
+            let mut submitted = timeline.lock_submitted();
+            *submitted += 1;
+            let mut state = timeline.queues[at].state();
+            state.pending.push_back(*submitted);
+            state.signalled = *submitted;
+            Self {
+                device: device.clone(),
+                at,
+                serial: *submitted,
+            }
+        }
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let shared = &self.device.shared;
+            let info = vk::SemaphoreSignalInfo::default()
+                .semaphore(shared.timeline.queues[self.at].semaphore)
+                .value(self.serial);
+            // SAFETY: a live timeline semaphore below `serial`, which only `new` promised; every
+            // signal pending on it is higher.
+            unsafe { shared.raw.signal_semaphore(&info) }.unwrap();
+        }
+    }
+
     /// A read sees work submitted before it on any queue, so its submit waits for each other
     /// queue's newest. One Vulkan queue runs them all here, so the wait itself is looked at.
     #[test]
@@ -1264,21 +1324,19 @@ mod tests {
         let desc = BufferDesc::new("unit", 16, BufferUsage::COPY_SRC | BufferUsage::COPY_DST);
         let buffer = device.create_buffer_init(&desc, &[1; 16]).unwrap();
         device.wait_idle().unwrap();
-        let mut newest = Vec::new();
-        for kind in [QueueKind::AsyncCompute, QueueKind::Copy] {
-            let mut encoder = device.encoder(kind);
-            encoder.update_buffer(buffer, 0, &[2; 16]);
-            newest.push(
-                device
-                    .queue(kind)
-                    .submit(vec![encoder.finish()], &[], &[])
-                    .unwrap(),
-            );
-        }
+        let mut encoder = device.encoder(QueueKind::Copy);
+        encoder.update_buffer(buffer, 0, &[2; 16]);
+        device
+            .queue(QueueKind::Copy)
+            .submit(vec![encoder.finish()], &[], &[])
+            .unwrap();
+        // Done, so that a held batch's signal is the only one pending on its queue.
+        device.wait_idle().unwrap();
+        let held = [1, 2].map(|at| Held::new(&device, at));
         let read = device.read_buffer_async(buffer, 0, 16).unwrap();
-        for (at, serial) in [1, 2].into_iter().zip(newest) {
-            let state = device.shared.timeline.queues[at].state();
-            assert_eq!(state.waits.0.back(), Some(&(serial, read.serial())));
+        for batch in &held {
+            let state = device.shared.timeline.queues[batch.at].state();
+            assert_eq!(state.waits.0.back(), Some(&(batch.serial, read.serial())));
         }
         // Work given to another queue after the read waits for its copy, which nothing else the
         // caller has can order it after.
@@ -1290,8 +1348,9 @@ mod tests {
             .submit(vec![encoder.finish()], &[], &[])
             .unwrap();
         assert_eq!(graphics().back(), Some(&(read.serial(), later)));
+        drop(held);
         assert_eq!(read.wait(&device).unwrap(), [2; 16]);
-        assert!(device.take_validation_errors().is_empty());
+        no_errors(&device);
     }
 
     /// An upload carried by another queue of the family lands after what the first queue was
@@ -1305,6 +1364,7 @@ mod tests {
         let desc = BufferDesc::new("unit", 16, BufferUsage::COPY_SRC | BufferUsage::COPY_DST);
         let buffer = device.create_buffer_init(&desc, &[1; 16]).unwrap();
         device.wait_idle().unwrap();
+        let held = Held::new(&device, 1);
         let read = device.read_buffer_async(buffer, 0, 16).unwrap();
         let earlier = read.serial();
         device.write_buffer(buffer, 0, &[2; 16]).unwrap();
@@ -1324,9 +1384,10 @@ mod tests {
         assert!(timeline
             .queue_waits(2, false, Some((2, carrier)))
             .is_empty());
+        drop(held);
         assert_eq!(read.wait(&device).unwrap(), [1; 16]);
         assert_eq!(device.read_buffer(buffer, 0, 16).unwrap(), [2; 16]);
-        assert!(device.take_validation_errors().is_empty());
+        no_errors(&device);
     }
 
     /// A device whose driver allows timeline values `limit` apart, with each queue kind

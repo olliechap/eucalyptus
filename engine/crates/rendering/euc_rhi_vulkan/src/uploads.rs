@@ -55,7 +55,10 @@ impl Device {
 
     /// Queues an upload that lands before the next submit. Short writes are padded to 4 bytes
     /// when the buffer has room. A `DeviceUpload` buffer the CPU can write is written in place
-    /// when nothing in flight uses it; otherwise the bytes go through the staging ring.
+    /// when nothing in flight uses it; otherwise the bytes go through the staging ring. If the
+    /// submit that carries them is refused, on whichever thread, they are lost: that submit gives
+    /// the error, the validation log says uploads were dropped, and a later read of the buffer
+    /// gives its old bytes.
     pub fn write_buffer(&self, buffer: Buffer, offset: u64, data: &[u8]) -> Result<(), RhiError> {
         self.alive()?;
         if data.is_empty() {
@@ -171,7 +174,7 @@ impl Device {
         let _submits = shared.timeline.lock_submitted();
         let last_use = self.buffer_info(buffer).map_or(u64::MAX, |b| b.last_use);
         if last_use > completed.max(shared.timeline.completed_cached())
-            || shared.staging.is_pending_dst(buffer.raw())
+            || shared.staging.is_pending_dst(buffer.into())
         {
             return false;
         }

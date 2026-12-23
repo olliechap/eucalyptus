@@ -1092,7 +1092,9 @@ Still open:
   are fixed (next item). The re-read of `0984c6a`
   signed them off, `command.rs` included (architect, delegated: Decision Maker, Opus 5.5;
   `reviews/rhi37-rhi10b-rhi10c-reread.md`), on condition that the full `xtask ci` passes at the
-  merged head with the Khronos layer clean.
+  merged head with the Khronos layer clean. A
+  later read (`reviews/rhi10d-reread.md`, F1) found that a buffer with a texture's raw handle
+  could be written in place under its own upload; fixed with RHI-10d.
 - Fixed after that read: RHI-10b's H1; texture regions whose origin plus size overflows are
   refused in `euc_rhi::staging_core`, for both backends (M3); a list for a queue of another
   family than graphics logs `Unsupported` and skips texture copies until RHI-11 (M4). Threaded
@@ -1178,8 +1180,8 @@ last-use serial (`note_buffer_uses`); a read of a buffer should note it too.
 calls), `src/mapped.rs` (a buffer mapped for its life, now a staging chunk's too),
 `CommandEncoder::{read_buffer, copy_texture, copy_texture_to_buffer}` and the submit's reads in
 `queue.rs`. On lavapipe with the Khronos layer (1.3.275) on and clean: the Vulkan CTS target runs
-182 tests (91 before), the unit tests 69, `tests/vulkan.rs` 21; `euc_rhi`'s CTS 473 and its unit
-tests 98. Thirty-four deliberate breakages of the new code each fail a test.
+182 tests (91 before), the unit tests 72, `tests/vulkan.rs` 21; `euc_rhi`'s CTS 473 and its unit
+tests 98. Forty-one deliberate breakages of the new code each fail a test.
 Provisional on: RHI-10c, RHI-10b, RHI-10a (all review).
 Choices:
 - **One chunk model for both backends**, as RHI-10c did for staging: `ReadbackCore` and the wakers
@@ -1195,7 +1197,9 @@ Choices:
   has no fence on that submit to order them with. It costs queues some overlap until RHI-11
   tracks which resources each queue uses.
 - **The buffers a pending read copies from are marked as used** at its submit's serial (H1), so an
-  in-place `DeviceUpload` write never lands under the copy.
+  in-place `DeviceUpload` write never lands under the copy. The pending lists of both rings are
+  keyed by typed handles: a buffer and a texture may have the same raw handle, and the untyped
+  keys hid a buffer's use behind such a texture, for RHI-10c's uploads too (the re-read's F1).
 - **In-place reads copy nothing.** They wait for the work submitted so far and read the buffer's own
   memory. A claim pins the memory, so a buffer destroyed before the read is taken still gives its
   bytes. A command that writes a claimed buffer is logged and skipped, and a list recorded earlier
@@ -1208,10 +1212,11 @@ Choices:
   lost device fails every read with `DeviceLost` and wakes its waker. An in-place read whose flush
   of a waiting upload is refused gives that error, not the buffer's old bytes (M3).
 - **New images' first layout moves survive a refused submit** (L1, from RHI-10c): they go back in
-  the pending list unless the image was destroyed since. A batch whose pending list could get no
+  the pending list unless the image was destroyed since and no copy still names it (F4). A batch whose pending list could get no
   command buffer is refused whole.
 - **1D textures have one row, and copy only to and from 1D textures** (M2), and a copy whose rows to
-  an image do not fit Vulkan's 32-bit texel count is refused: each reached the driver before.
+  an image do not fit Vulkan's 32-bit texel count, or whose row is over 2^31 - 1 bytes (F2), is
+  refused: each reached the driver before.
 - **A read of a multisampled texture is refused** on both backends with a validation
   error (`TextureRead::new`), before anything reaches the driver.
 - **The CTS gets a `copies` area** for tests that need the copy commands and no passes, so those run
@@ -1232,8 +1237,12 @@ Still open:
 - Read (architect, delegated: Decision Maker, Opus 5.6; `reviews/rhi10d-safety-ruling.md`) at
   `6870775`: `readback_core`, `readback.rs`, `mapped.rs`, `memory.rs`, `staging.rs` and the CTS
   changes signed off; `copy.rs`, `queue.rs` and `uploads.rs` held for H1 and M1 to M3, which are
-  fixed as above, each with a test that fails without the fix. The re-read of those fixes is
-  outstanding.
+  fixed as above, each with a test that fails without the fix. The re-read at `26db4ed`
+  (`reviews/rhi10d-reread.md`) signed off M1, M3 and the wakers, accepted L1, and held the rest for
+  F1 to F3; those and F4 to F6 are fixed, and the read of these last changes is outstanding.
+- For RHI-11, from that re-read: a placed texture's first layout move runs at the front of the next
+  graphics submit, before the caller's aliasing barrier, so on real hardware it may destroy bytes
+  that submit still uses in the same memory. It must move to the aliasing barrier.
 - Person check: a read never sees bytes from before its copy completed
   (`an_in_place_read_lands_only_after_the_work_before_it`,
   `a_pending_read_runs_before_the_lists_of_the_submit_that_carries_it`,
@@ -1261,7 +1270,7 @@ of another family than graphics: precise barriers and ownership moves lift the s
 | P4 | XL | RHI-11 | todo |
 
 **Scope.** Descriptor-indexing bindless heap, pipeline cache, swapchain with latency hooks. Full
-conformance suite passes.
+conformance suite passes. Timestamp pools and `TimestampReadback`, carried from RHI-10d.
 
 **Spec.** Task slicing step 8.
 

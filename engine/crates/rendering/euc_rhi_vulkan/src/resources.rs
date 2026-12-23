@@ -1159,13 +1159,16 @@ impl Device {
             .retired
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let named = |resource| {
+            self.shared.staging.is_pending_dst(resource)
+                || self.shared.readback.is_pending_src(resource)
+        };
         let pending = match item {
             // A copy or layout move in the staging ring's pending list still writes it, or one in
             // the readback ring's still reads it: it waits for the submit that carries the lists,
             // which is the next one on the graphics family.
-            Retired::Buffer(h) | Retired::Texture(h) => {
-                self.shared.staging.is_pending_dst(h) || self.shared.readback.is_pending_src(h)
-            }
+            Retired::Buffer(h) => named(Placed::Buffer(Buffer::from_raw(h))),
+            Retired::Texture(h) => named(Placed::Texture(Texture::from_raw(h))),
             // Its memory outlives whatever was placed in it, so it waits as long as any resource
             // destroyed before it.
             Retired::Heap(_) => retired.iter().any(|(at, _)| *at == WITH_PENDING),

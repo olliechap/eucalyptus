@@ -33,8 +33,8 @@ use euc_rhi::staging_core::{
     TexelLayout, WriterGuard,
 };
 use euc_rhi::{
-    MemoryLocation, RawHandle, RhiError, RhiValidationError, StagingBacking, StagingEvent,
-    StagingSlice, StagingStats, StagingTextureSlice, ValidationKind,
+    Buffer, MemoryLocation, Placed, RawHandle, RhiError, RhiValidationError, StagingBacking,
+    StagingEvent, StagingSlice, StagingStats, StagingTextureSlice, Texture, ValidationKind,
 };
 
 use crate::device::Shared;
@@ -87,8 +87,9 @@ struct Inner {
     core: StagingCore,
     chunks: Vec<Option<Arc<Chunk>>>,
     pending: Vec<Pending>,
-    /// Buffers and textures the pending list writes.
-    pending_dsts: HashSet<RawHandle>,
+    /// Buffers and textures the pending list writes. Typed, as a buffer and a texture may have the
+    /// same raw handle.
+    pending_dsts: HashSet<Placed>,
     /// The buffers among them, for their last-use serial.
     pending_buffers: Vec<RawHandle>,
 }
@@ -267,8 +268,8 @@ impl StagingRing {
             SliceKind::Device,
             upload,
             |shared, inner, src, offset| {
-                // Checked under the ring's lock, which a destroy takes to ask whether the list writes
-                // the buffer.
+                // Checked under the ring's lock, which a destroy takes to ask whether the list
+                // writes the buffer.
                 live = shared.resources.buffer_live(handle);
                 if !live {
                     return;
@@ -281,7 +282,10 @@ impl StagingRing {
                     size: copy,
                     host,
                 });
-                if inner.pending_dsts.insert(handle) {
+                if inner
+                    .pending_dsts
+                    .insert(Placed::Buffer(Buffer::from_raw(handle)))
+                {
                     inner.pending_buffers.push(handle);
                 }
             },
@@ -310,7 +314,9 @@ impl StagingRing {
                 copy: copy.buffer_offset(offset),
                 dst,
             });
-            inner.pending_dsts.insert(handle);
+            inner
+                .pending_dsts
+                .insert(Placed::Texture(Texture::from_raw(handle)));
         })?;
         live.then_some(()).ok_or(RhiError::InvalidHandle(handle))
     }
@@ -333,7 +339,9 @@ impl StagingRing {
             image,
             range,
         });
-        inner.pending_dsts.insert(handle);
+        inner
+            .pending_dsts
+            .insert(Placed::Texture(Texture::from_raw(handle)));
     }
 
     fn stage_texture(
@@ -486,9 +494,9 @@ impl StagingRing {
             .map(|c| c.memory.buffer)
     }
 
-    /// True when the pending list writes `handle`.
-    pub(crate) fn is_pending_dst(&self, handle: RawHandle) -> bool {
-        self.lock().pending_dsts.contains(&handle)
+    /// True when the pending list writes `resource`.
+    pub(crate) fn is_pending_dst(&self, resource: Placed) -> bool {
+        self.lock().pending_dsts.contains(&resource)
     }
 
     /// True when device-path uploads wait for a submit.
@@ -521,16 +529,30 @@ impl StagingRing {
     }
 
     /// After a refused submit: puts back the first layout moves it carried, which every later use
-    /// of those images relies on. An image destroyed since is left out: its memory no longer waits
-    /// for the pending list.
+    /// of those images relies on. The move of an image destroyed since is left out, unless a copy
+    /// queued since still names the image: its memory waits for the pending lists only then. Called
+    /// under the submit lock, which a destroy needs before it asks whether the lists name it.
     pub(crate) fn put_back_inits(&self, shared: &Shared, taken: &[Pending]) {
-        let mut inner = self.lock();
         for init in taken {
-            if let Pending::Init { handle, .. } = init
-                && shared.resources.texture_live(*handle)
-            {
+            let Pending::Init { handle, .. } = *init else {
+                continue;
+            };
+            let texture = Placed::Texture(Texture::from_raw(handle));
+            let wanted = {
+                let mut inner = self.lock();
+                let wanted =
+                    shared.resources.texture_live(handle) || inner.pending_dsts.contains(&texture);
+                if wanted {
+                    inner.pending.push(*init);
+                    inner.pending_dsts.insert(texture);
+                }
+                wanted
+            };
+            // No read of a destroyed texture can be queued any more, so the answer stays.
+            if !wanted && shared.readback.is_pending_src(texture) {
+                let mut inner = self.lock();
                 inner.pending.push(*init);
-                inner.pending_dsts.insert(*handle);
+                inner.pending_dsts.insert(texture);
             }
         }
     }
