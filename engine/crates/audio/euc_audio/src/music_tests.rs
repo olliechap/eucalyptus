@@ -607,3 +607,114 @@ fn loading_other_music_stops_the_first() {
     audio.set_mix_settings(mix);
     assert!(near(hear(&mut audio, 10_000)[9_999], 0.01));
 }
+
+/// With updates closer together than the audio thread's margin, a fade that each new intensity put
+/// off would never begin.
+#[test]
+fn a_moving_intensity_is_heard_as_it_moves() {
+    for (layer_changes, buffer_frames) in [
+        (Quantise::Immediate, 256),
+        (Quantise::Immediate, 1024),
+        (Quantise::Beat, 1024),
+    ] {
+        let mut set = set();
+        set.segments[0].layer_changes = layer_changes;
+        set.segments[0].layers[1].level = vec![[0.0, 0.0], [1.0, 1.0]];
+        let mut audio = AudioEngine::new(AudioConfig {
+            buffer_frames,
+            ..AudioConfig::default()
+        })
+        .unwrap();
+        load_levels(&mut audio);
+        audio.load_music(&set).unwrap();
+        audio.music_mut().request(CALM, Quantise::Bar);
+        audio.music_mut().set_intensity_over(1.0, 3.0);
+        let mut last = 0.0;
+        for _ in 0..(3 * RATE - 4_800) / 400 {
+            last = audio.mix(400)[0];
+        }
+        assert!(last > 0.2, "{layer_changes:?} {buffer_frames}: {last}");
+    }
+}
+
+#[test]
+fn a_request_replaces_a_state_s_own_ending() {
+    for quantise in [Quantise::Bar, Quantise::Beat, Quantise::Immediate] {
+        let mut audio = engine();
+        let lost = MusicStateId::from_name("lost");
+        audio.music_mut().request(lost, Quantise::Bar);
+        let asked = BAR - 20_000;
+        let mut heard = hear(&mut audio, asked);
+        let start = first(&heard, 0.3);
+        assert_eq!(audio.music().pending(), None);
+        audio.music_mut().request(BATTLE, quantise);
+        heard.extend(hear(&mut audio, 2 * BAR));
+        let at = first(&heard, 0.4);
+        if quantise == Quantise::Immediate {
+            assert!(at - asked < RATE / 50, "{at}");
+        } else {
+            assert_eq!(at, start + BAR, "{quantise:?}");
+        }
+        assert_eq!(audio.music().state(), Some(BATTLE));
+    }
+}
+
+#[test]
+fn a_short_stinger_ducks_too() {
+    for frames in [6_000, 12_000, 24_000] {
+        let mut set = set();
+        set.stingers[0].quantise = Quantise::Immediate;
+        set.stingers[0].duck_attack_ms = 50;
+        set.stingers[0].duck_release_ms = 500;
+        let mut audio = engine();
+        // Silent, so only the layer is heard.
+        audio
+            .load_media("clear", &vec![0.0; frames], 1, RATE as u32)
+            .unwrap();
+        audio.load_music(&set).unwrap();
+        audio.music_mut().request(BATTLE, Quantise::Bar);
+        hear(&mut audio, 10_000);
+        audio.music_mut().stinger(CLEAR);
+        let heard = hear(&mut audio, frames + 30_000);
+        let least = heard.iter().copied().fold(1.0, f32::min);
+        assert!(least < 0.06, "{frames} frames: down only to {least}");
+        assert!(near(heard[frames + 29_999], 0.4), "and back");
+    }
+}
+
+/// Unloading while a stinger ducks the layers fades them from where they are, never up.
+#[test]
+fn unloading_under_a_duck_is_quiet() {
+    let mut audio = engine();
+    audio.music_mut().request(BATTLE, Quantise::Bar);
+    hear(&mut audio, 10_000);
+    audio.music_mut().stinger(CLEAR);
+    hear(&mut audio, BEAT);
+    assert!(audio.mix(1)[0] < 0.1);
+    audio.unload_music();
+    assert!(hear(&mut audio, 10_000).iter().all(|&s| s < 0.1));
+}
+
+#[test]
+fn streams_opened_ahead_keep_the_lead_figure_honest() {
+    let mut audio = AudioEngine::new(AudioConfig::default()).unwrap();
+    load_levels(&mut audio);
+    for name in ["base", "drums", "battle"] {
+        let bytes = encode_media(MediaCodec::ImaAdpcm, &vec![0.1; BAR], 1, RATE as u32).unwrap();
+        audio.load_media_streamed(name, bytes, 0).unwrap();
+    }
+    let mut set = set();
+    set.segments[0].bars = 1;
+    let third = MusicLayer {
+        media: "battle".into(),
+        ..set.segments[0].layers[0].clone()
+    };
+    set.segments[0].layers.push(third);
+    audio.load_music(&set).unwrap();
+    audio.music_mut().request(CALM, Quantise::Bar);
+    hear(&mut audio, 3 * BAR);
+    let stats = audio.stats();
+    assert_eq!(stats.stream_underruns, 0);
+    let lead = stats.stream_min_lead_ms.unwrap();
+    assert!(lead > 200.0, "{lead} ms");
+}

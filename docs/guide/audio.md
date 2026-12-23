@@ -73,7 +73,7 @@ const FIGHT: MusicStateId = MusicStateId::from_name("fight");
 // At start. The music plays once a state is asked for.
 audio.load_music(&client.content, "music/music.ron")?;
 
-// Any time after. Asking again for the state that plays does nothing, so ask every frame.
+// Any time after. Asking again for a looping state that plays does nothing, so ask every frame.
 let music = audio.engine.music_mut();
 music.request(FIGHT, Quantise::Bar);
 music.set_intensity(enemies as f32 / 40.0);
@@ -84,12 +84,16 @@ music.stinger(StingerId::from_name("clear")); // once, when it happens
   the sample. Anything past the last bar, such as a reverb's tail, rings over what follows.
 - **Build up to something you can see coming.** `set_intensity_over(1.0, 20.0)` rises over a 20 s
   break, and `request_in(FIGHT, 20.0, Quantise::Bar)` changes on the bar line nearest its end. To
-  land exactly, start the round when `music.seconds_to(Quantise::Bar)` runs out.
+  land exactly, start the round once `music.seconds_to(Quantise::Bar)` is less than a frame
+  (it then counts down to the next bar).
 - **An intro:** `end: LoopFrom(1)` plays the first segment once and loops the rest. A piece that
-  plays once is a state with `end: Then("calm")` or `end: Stop`.
+  plays once is a state with `end: Then("calm")` or `end: Stop`: ask for it once, not every frame,
+  or it plays again.
 - **Move things with the beat:** `music.position()` gives the bar, the beat and how far through it.
 - **Songs made in code work too:** load each layer under its name (`euc_audio_chip::load_song`,
   `load_media`) and call `engine.load_music(&set)` yourself.
+- **Up to 16 layers of long sounds.** Cooked music streams, and a segment and the one after it
+  overlap for a moment, so each layer needs two of `snd.max_streams` (32).
 - An echo or a volume for all the music goes on the bus `music`. The layers have `music.score` to
   themselves, whose volume the engine moves when a stinger ducks them, and stingers
   `music.stinger`.

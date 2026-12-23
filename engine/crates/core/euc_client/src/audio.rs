@@ -75,7 +75,8 @@ impl Audio {
 
     /// Loads the music set at `file` in the game's content (such as `music/music.ron`) and every
     /// layer and stinger it plays, from `<media>.wav` in the set's folder, replacing the music
-    /// loaded before. Then ask [`AudioEngine::music_mut`] for a state.
+    /// loaded before. Then ask [`AudioEngine::music_mut`] for a state. Music that plays from a
+    /// sound of the same name is cut off: stop it first, with a fade, to change sets smoothly.
     pub fn load_music(&mut self, content: &Content, file: &str) -> Result<MusicSet, String> {
         let text = content.text(file).map_err(|e| e.to_string())?;
         let set = MusicSet::from_ron(&text).map_err(|e| format!("{file}: {e}"))?;

@@ -249,6 +249,18 @@ quantise is authored with it. Limits: crossfades are straight lines, not equal p
 under a stinger moves with the game's updates; a stream of a layer still counts against
 `snd.max_streams`; there is no agent tool for music yet (AUD-26).
 
+**Ruling (Decision Maker, by delegation, 2026-12-23, on `f720972a6`).** (1) The split of AUD-08 and
+AUD-26, with AUD-09 on AUD-26: approved. (2) The module spec design (engine-owned `MusicState`,
+authored stinger quantise, `MusicSet` RON version 1, the public API): approved with changes to the
+guide, made. (3) The real-time change in `rt.rs`, `engine.rs` and `stream.rs`, reviewed as the
+spec's human-review item: approved with one change. It does not allocate, lock, decode or panic,
+and the mix without music takes the old path. Required before `done`, and made, each with a test:
+a layer's fade is not put off by each new intensity (`a_moving_intensity_is_heard_as_it_moves`); a
+state's own ending does not block a request (`a_request_replaces_a_state_s_own_ending`); a stinger
+shorter than its release still ducks (`a_short_stinger_ducks_too`); a stream's lead counts only
+once its voice has started (`streams_opened_ahead_keep_the_lead_figure_honest`). Any further
+change to `rt.rs` goes back for review.
+
 ### AUD-09 Voice playback and microphone
 
 | Milestone | Size | Depends on | Status |

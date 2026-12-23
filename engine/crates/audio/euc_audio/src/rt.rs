@@ -1179,7 +1179,9 @@ impl AudioRenderer {
         }
         v.step = v.target_step;
         v.lowpass = v.target_lowpass;
+        // A music stream opens before its start and may fill later; its lead counts from there.
         if let Some(stream) = &v.stream
+            && frame0 + frames as u64 > v.start_frame
             && !stream.ended.load(Ordering::Acquire)
         {
             let lead = (stream.frames.len() / src_channels) as u64;

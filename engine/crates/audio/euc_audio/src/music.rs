@@ -178,7 +178,8 @@ pub struct Stinger {
     #[serde(default = "on_the_beat")]
     pub quantise: Quantise,
     /// How far the layers drop while it plays, in dB, and how fast they go down and come back.
-    /// They are back up when it ends.
+    /// They are back up when it ends, or later for a stinger shorter than two releases: they stay
+    /// down for the first half of it at least.
     #[serde(default)]
     pub duck_db: f32,
     #[serde(default = "duck_attack")]
@@ -598,6 +599,8 @@ struct Playing {
     change: bool,
     /// Falls silent here, with nothing after it.
     stops: Option<f64>,
+    /// It was asked to, rather than its state ending there by itself, which a request replaces.
+    stop_asked: bool,
 }
 
 impl Playing {
@@ -821,6 +824,8 @@ impl MusicState {
             next_key: self.next_key,
             now: self.now,
             rate: self.rate,
+            // The layers fade out as far down as they were.
+            ducks: std::mem::take(&mut self.ducks),
             ..Self::default()
         };
     }
@@ -829,8 +834,9 @@ impl MusicState {
 
     /// Changes to `state` on the next beat, bar or segment end; from silence it starts at once.
     /// Asking for the state that plays, or is about to, changes nothing, so a game can ask every
-    /// frame for the state it wants; a new request replaces one still waiting. False when the set
-    /// has no such state.
+    /// frame for a state that loops. Ask once for one that ends by itself ([`MusicEnd::Then`],
+    /// [`MusicEnd::Stop`]), or it plays again. A new request replaces one still waiting. False
+    /// when the set has no such state.
     pub fn request(&mut self, state: MusicStateId, quantise: Quantise) -> bool {
         self.request_in(state, 0.0, quantise)
     }
@@ -936,7 +942,7 @@ impl MusicState {
         match (&self.request, &self.playing) {
             (Some(request), _) => Some(request.to),
             (None, _) if change.is_some() => Some(self.heading()),
-            (None, Some(p)) if p.stops.is_some() => Some(None),
+            (None, Some(p)) if p.stop_asked => Some(None),
             _ => None,
         }
     }
@@ -949,7 +955,8 @@ impl MusicState {
     }
 
     /// Seconds until the music's next beat, bar or segment end, so a game can hold something
-    /// back to land on it. `None` in silence.
+    /// back to land on it: act once it is less than a frame, since it then starts again from the
+    /// next one. `None` in silence.
     pub fn seconds_to(&self, quantise: Quantise) -> Option<f32> {
         let (p, grid) = self.playing_grid()?;
         let rate = f64::from(self.rate.max(1));
@@ -971,7 +978,7 @@ impl MusicState {
     /// The state the music is in once what is already handed over has happened.
     fn heading(&self) -> Option<MusicStateId> {
         let last = self.next.as_ref().or(self.playing.as_ref())?;
-        if last.stops.is_some() {
+        if last.stop_asked {
             return None;
         }
         Some(self.loaded.as_ref()?.state_id(last.state))
@@ -1003,8 +1010,13 @@ impl MusicState {
                 (self.intensity_target - self.intensity) * step_s / self.intensity_left_s;
             self.intensity_left_s -= step_s;
         }
+        self.ducks.retain(|d| d.ends > now);
+        let duck_db = |ducks: &[Duck]| {
+            let ducks = ducks.iter().map(|d| d.level.value(now));
+            ducks.fold(0.0, f32::max)
+        };
         let Some(loaded) = self.loaded.take() else {
-            return 0.0;
+            return duck_db(&self.ducks);
         };
         // A game that updates rarely plans further ahead, so no line falls between two updates.
         let stride = 2.0 * elapsed as f64;
@@ -1028,10 +1040,8 @@ impl MusicState {
             silent > now
         });
         self.ringing.retain(|v| v.ends > now as f64);
-        self.ducks.retain(|d| d.ends > now);
         self.loaded = Some(loaded);
-        let duck = |d: &Duck| d.level.value(now);
-        self.ducks.iter().map(duck).fold(0.0, f32::max)
+        duck_db(&self.ducks)
     }
 
     /// Makes the next segment the one that plays once its time has come, catching up with a
@@ -1179,6 +1189,7 @@ impl MusicState {
             voices,
             change: false,
             stops: None,
+            stop_asked: false,
         }
     }
 
@@ -1201,7 +1212,7 @@ impl MusicState {
         }
         // A change already handed over happens first.
         let committed = self.next.as_ref().is_some_and(|n| n.change)
-            || self.playing.as_ref().is_some_and(|p| p.stops.is_some());
+            || self.playing.as_ref().is_some_and(|p| p.stop_asked);
         if committed {
             return;
         }
@@ -1245,6 +1256,9 @@ impl MusicState {
         }
         match to {
             Some(to) => {
+                if let Some(p) = &mut self.playing {
+                    p.stops = None;
+                }
                 let step = loaded.first(from, to);
                 let mut next = self.enter(loaded, clock, seconds, out, (to, step), at, fade_in);
                 next.change = true;
@@ -1253,6 +1267,7 @@ impl MusicState {
             None => {
                 if let Some(p) = &mut self.playing {
                     p.stops = Some(at);
+                    p.stop_asked = true;
                 }
             }
         }
@@ -1288,7 +1303,7 @@ impl MusicState {
                 continue;
             };
             let start = at.round() as u64;
-            let ends = (at + length * clock.rate) as u64;
+            let ends = start + (length * clock.rate) as u64;
             out.push(Action::Start {
                 key: self.next_key,
                 media: def.media.clone(),
@@ -1302,7 +1317,10 @@ impl MusicState {
                 let attack = clock.frames(def.duck_attack_ms);
                 let release = clock.frames(def.duck_release_ms);
                 let mut level = Level::enter(start, attack, def.duck_db);
-                let back = ends.saturating_sub(u64::from(release)).max(start + 1);
+                let back = ends
+                    .saturating_sub(u64::from(release))
+                    .max(start + (ends - start) / 2)
+                    .max(start + u64::from(attack) + 1);
                 level.fade(start, back, 0.0, release);
                 self.ducks.push(Duck {
                     level,
@@ -1348,8 +1366,13 @@ impl MusicState {
                     } else {
                         layer.fade_out_ms
                     };
-                    v.level
-                        .fade(clock.now, at.round() as u64, target, clock.frames(ms));
+                    // A fade still to begin takes the new level when it does: put off each time,
+                    // it would never begin while the intensity keeps moving.
+                    let mut at = at.round() as u64;
+                    if v.level.next.at > clock.now {
+                        at = at.min(v.level.next.at);
+                    }
+                    v.level.fade(clock.now, at, target, clock.frames(ms));
                 }
                 v.target = target;
                 out.push(Action::Level {
