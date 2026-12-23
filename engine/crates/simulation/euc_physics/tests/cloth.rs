@@ -6,7 +6,7 @@ mod cloth_scenes;
 
 use std::fmt::Write as _;
 
-use cloth_scenes::{cape, forty, gallery, step_one, top_row, v, wp, DT};
+use cloth_scenes::{cape, forty, gallery, sheet_on_box, step_one, top_row, v, wp, DT};
 use euc_kernel::JobSystem;
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::*;
@@ -279,6 +279,87 @@ fn a_moving_collider_pushes_and_drags_but_does_not_throw() {
 }
 
 #[test]
+fn a_struck_scrap_goes_no_faster_than_what_struck_it() {
+    // One triangle in the way of a ball, with no wind or weight: all its speed is from contact. A corner may go
+    // faster as the scrap turns, so this is its middle.
+    let mut d = ClothDesc::new(
+        ClothMesh {
+            positions: vec![v(-0.03, 0.02, 0.0), v(0.05, 0.03, 0.0), v(0.0, -0.06, 0.0)],
+            triangles: vec![[0, 1, 2]],
+        },
+        Vec::new(),
+    );
+    (d.gravity, d.air_drag, d.damping) = (STILL, 0.0, 0.0);
+    let mut sim = ClothSim::new(&d).unwrap();
+    let mut fastest = 0.0f32;
+    for t in 1..=60 {
+        let ball = ClothCollider {
+            velocity: v(0.0, 0.0, 6.0),
+            ..ClothCollider::new(
+                ClothShape::Sphere { radius: 0.2 },
+                wp(0.0, 0.0, -1.0 + f64::from(t) * 0.1),
+            )
+        };
+        let before = sim.positions().1.to_vec();
+        sim.step(DT, STILL, &[ball]).unwrap();
+        let middle = |p: &[Vec3]| (p[0] + p[1] + p[2]) * (1.0 / 3.0);
+        let moved = middle(sim.positions().1) - middle(&before);
+        fastest = fastest.max(moved.length() / DT);
+    }
+    assert!(
+        (5.8..6.06).contains(&fastest),
+        "{fastest} m/s off a 6 m/s ball"
+    );
+}
+
+/// How many edges pass through a triangle they share no corner with.
+fn crossings(mesh: &ClothMesh, p: &[Vec3]) -> usize {
+    let mut edges = std::collections::BTreeSet::new();
+    for t in &mesh.triangles {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            edges.insert((a.min(b), a.max(b)));
+        }
+    }
+    let mut found = 0;
+    for t in &mesh.triangles {
+        let [a, b, c] = t.map(|i| p[i as usize]);
+        let n = (b - a).cross(c - a);
+        for (i, j) in &edges {
+            if t.contains(i) || t.contains(j) {
+                continue;
+            }
+            let (e, f) = (p[*i as usize], p[*j as usize]);
+            let (de, df) = ((e - a).dot(n), (f - a).dot(n));
+            if de * df >= 0.0 {
+                continue;
+            }
+            let at = e + (f - e) * (de / (de - df));
+            let inside = [(a, b), (b, c), (c, a)]
+                .iter()
+                .all(|(q, r)| (*r - *q).cross(at - *q).dot(n) > 0.0);
+            found += usize::from(inside);
+        }
+    }
+    found
+}
+
+#[test]
+fn a_draped_sheet_does_not_pass_through_itself() {
+    for mut s in gallery() {
+        if !matches!(s.name, "curtain" | "sheet_on_sphere" | "sheet_on_box") {
+            continue;
+        }
+        for t in 0..s.ticks {
+            s.tick(t);
+            if t % 30 == 29 {
+                let n = crossings(&s.mesh, s.sim.positions().1);
+                assert_eq!(n, 0, "{} after {} ticks", s.name, t + 1);
+            }
+        }
+    }
+}
+
+#[test]
 fn friction_carries_a_sheet_on_a_moving_plate() {
     let ride = |friction| {
         let mut d = sheet(0.5, 8);
@@ -381,6 +462,23 @@ fn seam_vertices_at_one_place_move_as_one() {
 }
 
 #[test]
+fn both_sides_of_a_seam_may_be_attached() {
+    let mut mesh = ClothMesh::sheet(1.0, 1.0, 5, 5);
+    // The seam runs down from vertex 2, whose copy is vertex 25.
+    mesh.positions.push(mesh.positions[2]);
+    for t in &mut mesh.triangles {
+        if t.contains(&2) && t.contains(&3) {
+            *t = t.map(|i| if i == 2 { 25 } else { i });
+        }
+    }
+    let hold = (0..5).chain([25]).map(ClothAttachment::at_rest).collect();
+    let mut sim = ClothSim::new(&ClothDesc::new(mesh.clone(), hold)).unwrap();
+    run(&mut sim, 60, STILL, &[]);
+    let p = sim.positions().1;
+    assert_eq!((p[2], p[25]), (mesh.positions[2], mesh.positions[2]));
+}
+
+#[test]
 fn attachments_reach_their_targets_and_can_be_moved() {
     let mut sim = ClothSim::new(&ClothDesc {
         position: wp(100.0, 5.0, 0.0),
@@ -473,7 +571,12 @@ fn bad_input_is_an_error_and_moves_nothing() {
         ("position", |d| d.position = wp(f64::INFINITY, 0.0, 0.0)),
         ("rotation", |d| d.rotation.w = 2.0),
         ("attachment", |d| d.attachments[0].vertex = 16),
-        ("twice", |d| d.attachments[0].vertex = 1),
+        ("two places", |d| {
+            d.attachments[0] = ClothAttachment {
+                vertex: 1,
+                target: Some(STILL),
+            }
+        }),
         ("target", |d| {
             d.attachments[0].target = Some(v(1e6, 0.0, 0.0))
         }),
@@ -725,4 +828,24 @@ fn measure_cloth_40_serial() {
         step();
     }
     euc_verify_harness::bench::measure("euc_physics::measure_cloth_40_serial", step);
+}
+
+/// The draped sheet's tick on one thread, with and without keeping out of itself.
+#[test]
+#[ignore = "a benchmark"]
+fn measure_self_collision() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    for (name, self_collision) in [("on", true), ("off", false)] {
+        let mut s = sheet_on_box(self_collision);
+        let mut tick = 0;
+        for _ in 0..120 {
+            s.tick(tick);
+            tick += 1;
+        }
+        let name = format!("euc_physics::measure_self_collision_{name}");
+        euc_verify_harness::bench::measure(&name, || {
+            s.tick(tick);
+            tick += 1;
+        });
+    }
 }

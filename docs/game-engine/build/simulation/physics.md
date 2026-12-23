@@ -1411,9 +1411,11 @@ Convex}`, `ClothPlane`, `ClothQuality`, and the limits as constants.
 **Tests.** In `tests/cloth.rs` unless named:
 - Shape: `a_new_cloth_is_its_mesh_in_authored_order`, `a_hanging_sheet_settles_without_stretching`,
   `compliance_makes_cloth_stretchier_and_stiffer_to_fold`, `a_creased_rest_shape_keeps_its_crease`,
-  `long_range_attachments_hold_a_cape_in_a_violent_move`, `seam_vertices_at_one_place_move_as_one`.
+  `long_range_attachments_hold_a_cape_in_a_violent_move`, `seam_vertices_at_one_place_move_as_one`,
+  `both_sides_of_a_seam_may_be_attached`.
 - Contact: `cloth_stays_outside_every_shape`, `a_moving_collider_pushes_and_drags_but_does_not_throw`,
-  `friction_carries_a_sheet_on_a_moving_plate`.
+  `a_struck_scrap_goes_no_faster_than_what_struck_it`, `friction_carries_a_sheet_on_a_moving_plate`,
+  `a_draped_sheet_does_not_pass_through_itself`.
 - Air: `wind_lifts_a_flag_and_no_wind_blows_it_apart`,
   `free_cloth_falls_no_faster_than_the_air_lets_it`.
 - Frames: `attachments_reach_their_targets_and_can_be_moved`,
@@ -1423,13 +1425,16 @@ Convex}`, `ClothPlane`, `ClothQuality`, and the limits as constants.
 - Determinism: `forty_capes_are_the_same_bits_on_any_number_of_workers` (serial, 0, 1, 3, 13),
   `a_clone_steps_on_as_the_original_does`, `cloth_gallery_matches_its_golden`.
 - `src/cloth/build.rs`: `no_block_has_a_particle_twice`.
+- `src/cloth/contact.rs`: `a_push_apart_adds_no_speed_and_keeps_momentum`,
+  `parting_particles_keep_their_speed`, `the_buckets_find_what_a_search_of_every_pair_finds`.
 - `tests/cloth_alloc.rs`: a warm step allocates nothing.
 - `bench_cloth_40` (ignored).
 
 **Settings.** `physics.cloth_quality` becomes live.
 
-**Done when.** The tests pass, `bench_cloth_40` is within its row on the reference machine, and a
-person has approved the gallery.
+**Done when.** The tests pass and a person has approved the gallery. `bench_cloth_40` on the reference
+machine is carried to VER-20 (`reviews/vehicles-cloth-ruling.md`, B7): over 1.0 ms there reopens this
+package, and between 0.6 and 1.0 ms is a budget question for a person.
 
 **Review.** No NaN gets past the boundary; the block packing never puts one particle in two lanes of a
 block; contacts do not add speed; nothing depends on the worker count.
@@ -1437,7 +1442,8 @@ block; contacts do not add speed; nothing depends on the worker count.
 **Spec.** Task slicing step 14.
 
 **Built (review).** `src/cloth.rs` is the API, `src/cloth/build.rs` makes the constraints,
-`src/cloth/solve.rs` steps them and `src/cloth/collide.rs` is contact. Only `lib.rs` and `Cargo.toml`
+`src/cloth/solve.rs` steps them, `src/cloth/collide.rs` is contact with colliders and
+`src/cloth/contact.rs` the cloth's contact with itself. Only `lib.rs` and `Cargo.toml`
 changed besides.
 - **Solver.** One projection of each constraint per substep, 8 substeps authored by default. Links and
   folds are packed eight to a block with no particle twice in a block. The arithmetic is `+ - * /` and
@@ -1449,6 +1455,14 @@ changed besides.
 - **Contact.** A collider carries its velocity, and each substep sees it on its way to its final pose.
   A particle pushed out takes the collider's velocity plus what friction leaves of its slide, so it is
   never thrown.
+- **Self-contact.** `ClothDesc::self_collision`, off by default. Once a tick a hashed grid lists the
+  pairs of particles that may meet, and each substep keeps every pair 0.55 of the longest edge apart
+  (or their rest distance, if that is less), which is nearer than a particle needs to slip through a
+  triangle. The first gallery had none, and a person turned it down: the sheets' corners and the
+  curtain's edge had folded through themselves, 122, 50 and 32 crossings of an edge and a triangle.
+  Now they have none at any tenth tick (the test looks at every thirtieth). The draped 28 × 28 sheet takes 0.61 ms a tick on one thread
+  against 0.25 ms without. Only the pair list can grow in a step, and only past 24 pairs a particle.
+- **Stiffness.** `bend_compliance` defaults to 0.5 m/N, from 1.0, against small crinkles.
 - **Budget.** `bench_cloth_40`, release: 40 walking capes of 20 × 30 particles at Medium (4 of 8
   substeps), 7 colliders and wind each, one job a cape. Eight rounds of 200 ticks with 3 workers and
   the caller on a shared 4-vCPU host (family 6 model 207 stepping 2, load 1.4 to 2.0): medians 1.00 to
@@ -1460,7 +1474,8 @@ changed besides.
 - **Gallery.** Six scenes: a pleated curtain, a flag in 8 m/s of wind, a cape walking and running, a
   sheet over a sphere and one over a box. `tests/golden/cloth_gallery.txt` holds the hash of each
   scene's final bits, its worst edge stretch and its box; `EUC_CLOTH_GALLERY_DUMP=<dir>` writes the
-  meshes as OBJ.
+  meshes as OBJ. The curtain is drawn along its hooks over a second; the first one moved them in one
+  tick, which stretched an edge 1.54 times against 1.04 now.
 
 Differences from the sketch:
 - `mesh` is the plain `ClothMesh` (the recut ruling), and `ClothDesc` also has `max_stretch`, density,
@@ -1468,17 +1483,22 @@ Differences from the sketch:
 - `step` returns a `Result`: the caller's wind and colliders are checked, and an error moves nothing.
 - The frame, attachment and teleport calls are new, since the sketch had no way to move a cape's
   owner.
+- `ClothDesc::self_collision` is new.
 - Shear has no compliance of its own; a triangle's edges resist it.
 
-Limits: no self-collision, so folds of a cloth pass through each other; a collider's turn within a tick
+Limits: with self-collision folds stay a little over half an edge apart, so a coarse mesh folds
+thickly, and without it they pass through each other; a creased rest shape keeps the size of a crease
+and not its side, so one pushed through flat rests reversed; a frame that moves over 16 m in a tick
+carries the cloth instead of dragging it; a collider's turn within a tick
 is not followed, only its move; contact is per vertex, so a shape smaller than a triangle can poke
 through; an edge stretches for a few ticks when contact or a hard start pulls on it (worst in the
-gallery 1.57 times, the running cape). Soft bodies are not in this package.
+gallery 1.25 times, the running cape). Soft bodies are not in this package.
 
 Still open:
-- Person check: approve the gallery golden, `tests/golden/cloth_gallery.txt`, from the picture
-  `physics-vehicles/cloth-gallery.png` on the project mount or the OBJ dump.
-- Person check: `bench_cloth_40` on the reference machine (14 workers) against 0.6 ms and the 1.0 ms
+- Person check: done. A person approved the gallery on 2026-12-23
+  (`physics-vehicles/cloth-gallery-2.png` on the project mount), after turning the first one down (see
+  Self-contact).
+- Carried to VER-20: `bench_cloth_40` on the reference machine (14 workers) against 0.6 ms and the 1.0 ms
   hard limit.
 
 ### PHYS-12b Ragdoll drives

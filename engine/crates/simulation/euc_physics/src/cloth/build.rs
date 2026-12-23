@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BinaryHeap};
 
 use euc_math::Vec3;
 
+use super::contact::SelfContact;
 use super::solve::{FoldBlock, Folds, LinkBlock, Links, Solver, Tether, LANES, TETHERS};
 use super::ClothDesc;
 use crate::types::PhysicsError;
@@ -77,12 +78,22 @@ pub(super) fn build(desc: &ClothDesc) -> Result<Built, PhysicsError> {
         let Some(&p) = particle_of.get(a.vertex as usize) else {
             return Err(bad(format!("cloth attachment to vertex {}", a.vertex)));
         };
-        if inv_mass[p as usize] == 0.0 {
-            return Err(bad(format!("cloth vertex {} is attached twice", a.vertex)));
+        let target = a.target.unwrap_or(rest[p as usize]);
+        // The two sides of a texture seam may both be attached, to one place.
+        if inv_mass[p as usize] == 0.0
+            && anchors
+                .iter()
+                .zip(&targets)
+                .any(|(q, t)| *q == p && *t != target)
+        {
+            return Err(bad(format!(
+                "cloth vertex {} is attached to two places",
+                a.vertex
+            )));
         }
         inv_mass[p as usize] = 0.0;
         anchors.push(p);
-        targets.push(a.target.unwrap_or(rest[p as usize]));
+        targets.push(target);
     }
 
     // Every edge resists stretch, and the two triangles on an edge resist folding.
@@ -103,6 +114,12 @@ pub(super) fn build(desc: &ClothDesc) -> Result<Built, PhysicsError> {
         }
     }
 
+    // A particle slips through a triangle where all three corners are far enough away, and no
+    // point of one is farther from them all than half its longest side.
+    let itself = desc.self_collision.then(|| {
+        let longest = stretch.iter().fold(0.0f32, |m, l| m.max(l.rest));
+        SelfContact::new(0.55 * longest, rest.clone(), inv_mass.clone())
+    });
     let tethers = tethers(n, &stretch, &anchors, desc.max_stretch);
     // The last particle has no mass and no neighbours; the empty lanes of a block point at it.
     let len = (n + 1).next_multiple_of(LANES);
@@ -122,6 +139,7 @@ pub(super) fn build(desc: &ClothDesc) -> Result<Built, PhysicsError> {
         tethers,
         anchors,
         triangles,
+        itself,
         inv_mass.clone(),
         area,
     );

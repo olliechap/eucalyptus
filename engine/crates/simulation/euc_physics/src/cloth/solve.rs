@@ -5,6 +5,7 @@
 use euc_math::{Quat, Vec3, WorldPos};
 
 use super::collide::{self, Placed};
+use super::contact::SelfContact;
 use super::{ClothCollider, ClothDesc};
 
 /// Constraints and collisions are worked this many at a time.
@@ -244,6 +245,7 @@ pub(super) struct Solver {
     tethers: Vec<Tether>,
     anchors: Vec<Anchor>,
     triangles: Vec<[u16; 3]>,
+    itself: Option<SelfContact>,
     /// Particles that are the cloth's; the rest fill the last block.
     count: usize,
     tuned_h: f32,
@@ -262,6 +264,7 @@ impl Solver {
         tethers: Vec<Tether>,
         anchors: Vec<u16>,
         triangles: Vec<[u16; 3]>,
+        itself: Option<SelfContact>,
         inv_mass: Vec<f32>,
         area: Vec<f32>,
     ) -> Solver {
@@ -293,6 +296,7 @@ impl Solver {
                 })
                 .collect(),
             triangles,
+            itself,
             count,
             tuned_h: 0.0,
             gravity: desc.gravity,
@@ -368,6 +372,9 @@ impl Solver {
             self.tuned_h = h;
         }
         self.blow(dt, wind);
+        if let Some(itself) = &mut self.itself {
+            itself.find_pairs(&self.p, &self.v, dt);
+        }
         for s in 1..=substeps {
             self.predict(h);
             let t = s as f32 / substeps as f32;
@@ -377,6 +384,9 @@ impl Solver {
             self.stretch.project(&mut self.p);
             self.bend.project(&mut self.p);
             self.pull_tethers();
+            if let Some(itself) = &self.itself {
+                itself.push_apart(&mut self.p, &mut self.prev, self.friction);
+            }
             self.collide(h, dt * (1.0 - t), colliders, origin);
             self.find_velocities(h);
         }

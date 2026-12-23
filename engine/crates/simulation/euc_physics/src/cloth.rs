@@ -13,6 +13,7 @@
 
 mod build;
 mod collide;
+mod contact;
 mod solve;
 
 use std::sync::Arc;
@@ -112,6 +113,7 @@ pub struct ClothDesc {
     /// Where the cloth's frame starts.
     pub position: WorldPos,
     pub rotation: Quat,
+    /// Vertices at one position may each have one, with the same target.
     pub attachments: Vec<ClothAttachment>,
     /// How easily the triangles' edges stretch, in m/N; 0 is rigid. The edges resist shear too.
     pub stretch_compliance: f32,
@@ -119,7 +121,8 @@ pub struct ClothDesc {
     /// long-range attachments. 1 for cloth, more for something elastic.
     pub max_stretch: f32,
     /// How easily two triangles fold about their shared edge, in m/N of the edge's distance from
-    /// the line between the corners across it; 0 keeps the rest shape's folds.
+    /// the line between the corners across it; 0 keeps the rest shape's folds. A creased rest shape
+    /// keeps the size of its creases and not their side, so one pushed through flat rests reversed.
     pub bend_compliance: f32,
     /// Substeps per tick at [`ClothQuality::High`]; see [`ClothQuality::substeps`].
     pub substeps: u8,
@@ -129,6 +132,11 @@ pub struct ClothDesc {
     pub thickness: f32,
     /// Coulomb friction against colliders.
     pub friction: f32,
+    /// Whether the cloth keeps out of itself. For cloth that folds over, such as a sheet on a
+    /// table; a cape or flag seldom needs it, and it costs more than the rest of the step.
+    /// Its folds stay a little over half the longest edge apart, since a particle could slip
+    /// through a triangle nearer than that: a finer mesh folds tighter.
+    pub self_collision: bool,
     /// The rate motion dies away without wind, per second.
     pub damping: f32,
     /// Drag coefficient against the air; about 1 for a flat sheet, 0 for no wind at all.
@@ -147,11 +155,12 @@ impl ClothDesc {
             attachments,
             stretch_compliance: 1e-6,
             max_stretch: 1.0,
-            bend_compliance: 1.0,
+            bend_compliance: 0.5,
             substeps: 8,
             density: 0.25,
             thickness: 0.01,
             friction: 0.3,
+            self_collision: false,
             damping: 0.5,
             air_drag: 1.0,
             gravity: Vec3::new(0.0, -9.81, 0.0),

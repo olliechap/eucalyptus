@@ -116,8 +116,26 @@ fn flat(size: f32, n: u32, y: f64) -> ClothDesc {
     }
     ClothDesc {
         position: wp(0.0, y, 0.0),
+        self_collision: true,
         ..ClothDesc::new(mesh, Vec::new())
     }
+}
+
+/// The gallery's last scene, with and without keeping out of itself.
+pub fn sheet_on_box(self_collision: bool) -> Scene {
+    let desc = ClothDesc {
+        self_collision,
+        ..flat(1.6, 28, 1.2)
+    };
+    scene("sheet_on_box", desc, 180, |_, _| {
+        (
+            Vec3::ZERO,
+            vec![
+                ClothCollider::new(ClothShape::cuboid(v(0.45, 0.3, 0.3)), wp(0.0, 0.6, 0.0)),
+                ClothCollider::new(ClothShape::ground(), wp(0.0, 0.0, 0.0)),
+            ],
+        )
+    })
 }
 
 /// The gallery, in a fixed order.
@@ -125,25 +143,15 @@ pub fn gallery() -> Vec<Scene> {
     vec![
         scene(
             "curtain",
-            ClothDesc::new(
-                ClothMesh::sheet(1.5, 1.5, 24, 24),
-                (0..24)
-                    .step_by(4)
-                    .chain([23])
-                    .map(|c| ClothAttachment {
-                        vertex: c,
-                        // Pleated: a sheet pressed together exactly in its plane has no side to
-                        // fold to.
-                        target: Some(v(
-                            (c as f32 / 23.0 - 0.5) * 1.1,
-                            0.0,
-                            if c % 8 == 0 { 0.06 } else { -0.06 },
-                        )),
-                    })
-                    .collect(),
-            ),
+            ClothDesc {
+                self_collision: true,
+                ..ClothDesc::new(
+                    ClothMesh::sheet(1.5, 1.5, 25, 25),
+                    (0..25).step_by(4).map(ClothAttachment::at_rest).collect(),
+                )
+            },
             240,
-            |_, _| (Vec3::ZERO, Vec::new()),
+            draw_curtain,
         ),
         scene(
             "flag_8mps",
@@ -186,16 +194,21 @@ pub fn gallery() -> Vec<Scene> {
                 ],
             )
         }),
-        scene("sheet_on_box", flat(1.6, 28, 1.2), 180, |_, _| {
-            (
-                Vec3::ZERO,
-                vec![
-                    ClothCollider::new(ClothShape::cuboid(v(0.45, 0.3, 0.3)), wp(0.0, 0.6, 0.0)),
-                    ClothCollider::new(ClothShape::ground(), wp(0.0, 0.0, 0.0)),
-                ],
-            )
-        }),
+        sheet_on_box(true),
     ]
+}
+
+/// Draws the curtain's seven hooks together over a second, every other one to the front, so it
+/// hangs in pleats.
+fn draw_curtain(sim: &mut ClothSim, t: u32) -> (Vec3, Vec<ClothCollider>) {
+    let drawn = ((t + 1) as f32 * DT).min(1.0);
+    for i in 0..7u32 {
+        let side = if i % 2 == 0 { 0.06 } else { -0.06 };
+        let x = (i as f32 / 6.0 - 0.5) * (1.5 - 0.4 * drawn);
+        sim.set_attachment(i as usize, v(x, 0.0, side * drawn))
+            .unwrap();
+    }
+    (Vec3::ZERO, Vec::new())
 }
 
 /// Moves a caped walker's frame and gives its proxies for tick `t` at `speed` along -z.

@@ -6,7 +6,7 @@
 #[path = "support/cloth_scenes.rs"]
 mod cloth_scenes;
 
-use cloth_scenes::{cape, step_one, wp};
+use cloth_scenes::{cape, gallery, step_one, wp, DT};
 use euc_memory::CountingAllocator;
 use euc_physics::{ClothQuality, ClothSim};
 
@@ -29,5 +29,16 @@ fn main() {
     let allocated = GLOBAL.report().allocations - before;
     assert_ne!(sim.positions().0, first_origin, "the origin followed");
     assert_eq!(allocated, 0, "allocations in 899 warm steps");
+
+    // A sheet folding over itself on a box; its own colliders are a list a tick.
+    let mut sheet = gallery().pop().unwrap();
+    let mut own = 0;
+    for tick in 0..sheet.ticks {
+        let (wind, colliders) = (sheet.drive)(&mut sheet.sim, tick);
+        let before = GLOBAL.report().allocations;
+        sheet.sim.step(DT, wind, &colliders).unwrap();
+        own += GLOBAL.report().allocations - before;
+    }
+    assert_eq!(own, 0, "allocations of a sheet that keeps out of itself");
     println!("cloth_alloc: 899 warm steps of a 600-particle cape allocated nothing");
 }
