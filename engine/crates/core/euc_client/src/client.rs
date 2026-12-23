@@ -479,6 +479,7 @@ pub struct Client {
     /// `page`.
     grab_refused: bool,
     /// Frames left to ask again for a capture the window system refused.
+    #[cfg(not(target_arch = "wasm32"))]
     grab_tries: u32,
     /// Whether the window shows the cursor.
     cursor_shown: bool,
@@ -948,6 +949,7 @@ impl Client {
             offscreen: desc.offscreen,
             captured: false,
             grab_refused: false,
+            #[cfg(not(target_arch = "wasm32"))]
             grab_tries: 0,
             cursor_shown: true,
             cursor: None,
