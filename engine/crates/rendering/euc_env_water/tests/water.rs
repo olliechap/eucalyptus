@@ -1297,3 +1297,51 @@ fn moves_that_cannot_be_made_are_refused() {
     assert_eq!(world.set_rise(LAKE, 2.0, u64::MAX - 1, 1), Ok(()));
     assert_eq!(world.rise_m(LAKE, u64::MAX, 1.0), Some(2.0));
 }
+
+#[test]
+fn the_still_surfaces_are_what_a_sample_reads() {
+    let world = mixed_world();
+    let still = |world: &WaterWorld, tick, alpha| -> Vec<_> {
+        world.still_surfaces(tick, alpha).collect::<Vec<_>>()
+    };
+    // The lakes and pools alone, by id.
+    let kinds: Vec<_> = still(&world, 0, 0.0)
+        .iter()
+        .map(|s| (s.id, s.kind))
+        .collect();
+    let want: Vec<_> = world
+        .bodies()
+        .filter(|(_, b)| matches!(b.kind(), WaterBodyKind::Lake | WaterBodyKind::Pool))
+        .map(|(id, b)| (id, b.kind()))
+        .collect();
+    assert!(!want.is_empty());
+    assert_eq!(kinds, want);
+
+    let mut world = WaterWorld::new(HZ).unwrap();
+    let outline = corners(0.0, 0.0, 10.0);
+    world
+        .insert(LAKE, WaterBody::lake(outline.clone(), 1.3, 3.0))
+        .unwrap();
+    let first = still(&world, 0, 0.0).remove(0);
+    assert_eq!(first.outline.as_ref(), outline.as_slice());
+    world.set_level(LAKE, 2.0, 100, 7).unwrap();
+    for tick in 95..115 {
+        let s = still(&world, tick, 0.0).remove(0);
+        let sampled = world.sample(at(1.0, 0.0, 1.0), tick).unwrap();
+        assert_eq!(s.level_m.to_bits(), sampled.surface_height_m.to_bits());
+        assert!(std::sync::Arc::ptr_eq(&s.outline, &first.outline));
+        let next = still(&world, tick + 1, 0.0).remove(0).level_m;
+        let half = still(&world, tick, 0.5).remove(0).level_m;
+        assert!((half - 0.5 * (s.level_m + next)).abs() < 1e-12);
+        assert_eq!(still(&world, tick, 7.0).remove(0).level_m, next);
+    }
+    // Drained: gone from the tick `sample` says so, and back once it is filled.
+    world.set_level(LAKE, -5.0, 200, 60).unwrap();
+    for tick in 195..270 {
+        let wet = world.sample(at(1.0, 0.0, 1.0), tick).is_some();
+        assert_eq!(still(&world, tick, 0.0).len(), usize::from(wet), "{tick}");
+    }
+    assert!(still(&world, 270, 0.0).is_empty());
+    world.set_level(LAKE, 1.0, 300, 60).unwrap();
+    assert_eq!(still(&world, 360, 0.0).len(), 1);
+}

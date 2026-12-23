@@ -11,9 +11,10 @@
 //! ground under the water from [`WaterBed`] (terrain implements it) and the [`Underwater`]
 //! component. The ocean is summed in `f32` lanes after an `f64` phase anchor, one point or a
 //! block of points at a time (ENV-20). [`WaterWorld::ocean_surface`] hands a renderer the sea it
-//! evaluates (ENV-07). A lake, pool or river moves up and down at the game's call
-//! ([`WaterWorld::set_level`], [`WaterWorld::set_rise`], ENV-37). Drawing the water is `euc_env_render`'s (ENV-07, ENV-08), and a CPU FFT
-//! cascade for the wind sea is ENV-33's.
+//! evaluates (ENV-07), and [`WaterWorld::still_surfaces`] its lakes and pools (ENV-38). A lake,
+//! pool or river moves up and down at the game's call ([`WaterWorld::set_level`],
+//! [`WaterWorld::set_rise`], ENV-37). Drawing the water is `euc_env_render`'s (ENV-07, ENV-38,
+//! ENV-08), and a CPU FFT cascade for the wind sea is ENV-33's.
 //!
 //! Axes are the world's: Y is up; a body's outline and a wave's direction are on the ground
 //! plane, `x` along world X and the second coordinate along world Z.
@@ -40,7 +41,7 @@ pub use waves::{
     GerstnerWave, OceanSettings, OceanWaves, OceanWind, WaveSpectrum, DEFAULT_WAVE_COUNT, GRAVITY,
     MAX_CHOPPINESS, MAX_WAVES, NEWTON_STEPS,
 };
-pub use world::{OceanSurface, OceanWaveState, WaterWorld};
+pub use world::{OceanSurface, OceanWaveState, StillSurface, WaterWorld};
 
 use euc_math::{DAabb, Vec3, WorldPos};
 use euc_terrain::{SamplePrecision, Terrain};

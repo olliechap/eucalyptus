@@ -1,22 +1,54 @@
 # Water and waves
 
-A game with a sea, rivers or lakes asks the engine where the water is: the surface height, its
-normal and the flow at a point, for boats, swimming and splashes. The sea can be drawn from the same
-answer, so a boat sits on the waves the player sees.
+A lake, a pool or a sea in a game is one body in a `WaterWorld`. The engine draws it, and answers where
+its surface is for boats, swimming and splashes. Both come from the same place, so a boat sits on the
+water the player sees.
 
-## Asking about water
+## A lake in ten lines
 
-`euc_env_water::WaterWorld` holds the water bodies (an ocean, rivers, lakes) and answers queries
-through the `WaterQuery` trait. Queries are deterministic, so a boat floats the same on the client
-and the server.
+`WaterWorld` holds the water: lakes, pools, rivers and a sea. Make it once and keep it with your game's
+state. Only the last line below is called every frame. You need no terrain, atmosphere, material or mesh.
 
 ```rust
-let s = world.sample(pos, tick);                 // Option<WaterSample>: height, normal, flow
-world.sample_batch(&hull_points, tick, &mut out); // many points at once, the same bits as one by one
+use euc_env_render::WaterLook;
+use euc_env_water::{WaterBody, WaterBodyId, WaterWorld};
+
+const LAKE: WaterBodyId = WaterBodyId(1); // any number, a different one for each body
+
+// Once, when the place loads. The outline is [x, z] corners in world metres, in order round the lake.
+let outline = vec![[-30.0, -20.0], [10.0, -30.0], [35.0, 0.0], [15.0, 25.0], [-25.0, 20.0]];
+let mut water = WaterWorld::new(60)?;                                       // ticks a second
+water.insert(LAKE, WaterBody::lake(outline, 1.5, 3.0))?;                    // level, depth in metres
+env.set_water_look(LAKE, Some(WaterLook::tinted([0.10, 0.16, 0.12], 2.5))); // optional
+
+// Once, when something makes the lake rise: to 3 m, over 20 s.
+water.set_level(LAKE, 3.0, tick, 20 * 60)?;
+
+// Every frame, with the same `water`.
+env.draw_water(&water, tick, alpha);
 ```
 
-Ask for a hull's points with `sample_batch`: it does them 16 at a time and costs less a point
-than calling `sample` in a loop (about 120 ns against 200 ns here).
+`env` is the environment's `EnvironmentHandle`, which the client makes for you: it is
+`WorldFeatures::environment` in `euc_client`, so `let env = client.features.world()?.environment.clone();`.
+A client that draws only 2D has none, and `world()` says so.
+
+`tick` is the tick being shown and `alpha` how far the frame is toward the next one, the same two you draw
+the boats with. The surface is drawn exactly where a query says it is. `env.stop_drawing_water()` draws
+none. `env.undrawn_water()` lists the bodies that could not be drawn and why, so look there first when a
+lake is missing.
+
+## Colour, clarity and ripples
+
+`WaterLook::lake()` and `WaterLook::pool()` are what lakes and pools look like until you give one a look.
+
+- **Colour and clarity.** `WaterLook::tinted(color, clarity_m)` is water that has the colour `color` where
+  it is deep, and lets a twentieth of the light through after `clarity_m` metres. A pond is about 2 m
+  clear, a lake 4 m, a pool 25 m. Colours are linear and dark: 0.1 to 0.4 looks right.
+- **Ripples.** `look.ripples.slope` is how steep they are: 0 is a mirror, 0.02 a sheltered pool, 0.05 a
+  light breeze, 0.2 (the most) a stiff one. `length_m` is the longest, from crest to crest, and `toward`
+  the way they run, which is down the wind.
+- **Ripples are drawn only.** A query answers flat water, so they move no boat.
+- **Hiding one.** `visible: false` leaves a body undrawn, and queries still answer for it.
 
 To let a river carry a walking 3D player, copy the sample's `flow_mps` into the pawn's
 `MovementPush` ([Surfaces and pushes](surfaces.md#a-river-from-the-water-itself)).
@@ -26,7 +58,6 @@ To let a river carry a walking 3D player, copy the sample's `flow_mps` into the 
 A lake, pool or river can rise and fall while the game runs: a lock, a flood, a drained pool.
 
 ```rust
-world.insert(LAKE, WaterBody::lake(outline, 1.3, 3.0))?; // [x, z] corners, level, depth
 world.set_level(LAKE, 3.0, tick, 20 * 60)?;              // to 3 m over 20 s at 60 Hz
 world.set_rise(RIVER, 1.5, tick, 10 * 60)?;              // 1.5 m above where it was authored
 ```
@@ -40,11 +71,6 @@ is in `set_ocean`.
   the whole move. Spread a move that boats or swimmers feel over some ticks.
 - **What a query says.** The surface and `depth_m` gain the rise, and `flow_mps.y` the speed it moves
   at. `world.rise_m(id, tick, alpha)` is the rise itself, between two ticks when you draw.
-- **Draining.** Where the water falls by `depth_m` or more there is none, and `sample` is `None`. Give a
-  body the depth it can drain to, also when you ask through `WaterOverBed`. A falling river narrows,
-  as it is shallower toward its banks.
-- **The outline.** It does not grow with the level. Draw it past the shore, to where the highest level
-  reaches, and let the ground cut it (`WaterOverBed`).
 - **Streaming.** A body that is removed forgets its moves. Keep `rise_keys(id)` before you remove it,
   and give them to `set_rise_keys` after you insert it again.
 
@@ -69,30 +95,82 @@ world.set_level(msg.id, msg.level_m, msg.at_tick, msg.over_ticks)?; // on the se
 - A body keeps its newest 128 moves, the planned ones too. Ticks before the oldest one kept hold the
   level that move starts from. Even with a call every tick, the last 126 ticks read as they did.
 
-## Drawing the sea
+## The outline, the depth and the ground
 
-Each frame, hand the environment the sea of your `WaterWorld` at the tick being shown and how far
-the frame is toward the next one:
+- **Draw the outline past the shore.** It does not grow with the level. Take it to where the highest
+  level reaches, and let the ground cut it. The picture finds the shore by itself, from the depth of
+  the ground; a query finds it when you ask through `WaterOverBed`.
+- **An outline must not cross itself.** Queries still answer for one that does, but it is not drawn.
+  For an island, run a cut from the shore to it, go round it, and come back along the same cut.
+- **Keep an outline to a few thousand points.** It is cut into triangles in the frame it first draws, and
+  again when it changes. At a few thousand points that takes a few milliseconds; at 65,536, the most
+  allowed, it can take a tenth of a second. A corner every metre or two of shore is plenty, as the ground
+  cuts the shore you see.
+- **`depth_m` is how deep a query says the water is**, and how far it can drain. Where the level falls by
+  `depth_m` or more there is no water, and `sample` is `None`. Give a body the depth it can drain to,
+  also when you ask through `WaterOverBed`. A falling river narrows, as it is shallower toward its banks.
+- **Ground under it, or none.** With ground, the water is clear at the shore and takes its colour as it
+  gets deeper, by the ground that is drawn and not by `depth_m`. With none it is bottomless: only its
+  own colour shows.
 
-```rust
-env.set_ocean(world.ocean_surface(tick, alpha)); // env: EnvironmentHandle; None draws no sea
+## Lamps in the water
+
+Lamps shine in water without any setup: a point or spot light in lighting makes a streak toward the eye.
+A lamp only does so where its light reaches the water, so its `range_m` must be long enough. For a lamp
+`h` metres above the water and an eye `e` metres above it, `D` metres apart, it is at least
+
+```text
+sqrt(h^2 + (D h / (h + e))^2)
 ```
 
-`ocean_surface` is `None` until the world has a `WaterShape::Ocean` body. Give the same tick and
-`alpha` you draw the boats with. The sea is drawn over the opaque scene in every perspective view, and
-the fog and the sky treat it as a surface.
+A lamp 3 m up, seen from 1.7 m up across 60 m of water, needs 39 m. The lamp's bulb itself, the far bank
+and lit windows are not mirrored yet (ENV-39).
 
-- **The sky it mirrors.** With the physical sky, call `env.set_sky_capture(true)`, or the sea
-  reflects the plain analytic sky instead.
+## Pools indoors, and the sky
+
+Water mirrors the sky there is: the physical sky's cubemap with `env.set_sky_capture(true)`, else a
+cubemap you gave lighting, else the environment's analytic sky while it is shown, else lighting's ambient
+light. Indoors that would put daylight on a pool under a roof. Set `look.sky` to 0 there and it mirrors
+only lighting's ambient light where it is, or between 0 and 1 beside a wide window.
+
+## Swimming and boats
+
+`WaterWorld` answers queries through the `WaterQuery` trait: the height of the surface, its normal and
+the flow at a point. Queries are deterministic, so a boat floats the same on the client
+and the server.
+
+```rust
+let s = world.sample(pos, tick);                 // Option<WaterSample>: height, normal, flow
+world.sample_batch(&hull_points, tick, &mut out); // many points at once, the same bits as one by one
+```
+
+Ask for a hull's points with `sample_batch`: it does them 16 at a time and costs less a point
+than calling `sample` in a loop (about 120 ns against 200 ns here).
+
+## Drawing the sea
+
+`env.draw_water` draws the sea too, once the world has a `WaterShape::Ocean` body. For the sea alone,
+hand it over by itself each frame instead:
+
+```rust
+env.set_ocean(world.ocean_surface(tick, alpha)); // None draws no sea
+```
+
+The sea is drawn over the opaque scene in every perspective view, and the fog and the sky treat it as a
+surface. An orthographic view shows lakes but no sea.
+
+- **The sky it mirrors.** The same as a lake's, above. With the physical sky, call
+  `env.set_sky_capture(true)`, or the sea reflects the plain analytic sky instead.
 - **The water.** `env.set_ocean_look(OceanLook { .. })` sets how much light a metre of water absorbs
   and scatters, for red, green and blue, and how rough the surface is below the smallest wave. The
   default is clear sea water; raise the absorption and the scattering for a murky one.
 - **The bed.** Put ground under the shallows. Where nothing is behind the water it is bottomless.
-- **What to avoid.** Glass and particles under the surface do not show through it. With
-  `CullingFeature`, keep `geo.two_pass_occlusion` on, and do not put impostors or meshlets under the
-  sea: they can vanish (GEOM-33).
 
-There is no underwater fog, foam, or reflection of ships and shores yet.
+## Phones and browsers
+
+Lakes draw in the browser and on phones with the same call, and look the same. There is no cheaper tier
+yet (ENV-39). What costs is the part of the screen that water covers. A view draws at most 64 bodies,
+the nearest first.
 
 ## How many waves
 
@@ -105,8 +183,22 @@ next multiple. Measured on a shared 4-vCPU container (slower than the reference 
 (`bench_water_batch_by_waves`). Keep to 12 or fewer unless a profile says you can afford more;
 many boats on a server multiply the cost.
 
-## Not built yet
+## Limits
 
-Lakes, pools and rivers are answered and can be moved, but not drawn (ENV-38, ENV-08). An FFT cascade for the open sea (ENV-33) will
-carry the small wind waves, so fewer Gerstner waves are summed directly, and ENV-32 adds finer detail
-to the drawn sea. The 12-wave limits are not yet met on every machine (ENV-30).
+- **Rivers** are answered and can be moved, but not drawn (ENV-08).
+- **Not mirrored yet:** banks, trees, boats and windows (ENV-39). There is no foam, underwater fog or
+  caustics.
+- **Under the surface.** Glass and particles do not show through it. With `CullingFeature`, keep
+  `geo.two_pass_occlusion` on, and do not put impostors or meshlets under water: they can vanish
+  (GEOM-33).
+- **What lies beneath is taken from the picture.** The bed close to your feet is often below the
+  picture's edge, and there its depth is a guess, so the water can be too dark or too clear. Near the
+  edge what lies under the water is drawn stretched, up to about three times, so a rock or a shadow there
+  looks bent, and it moves as the camera turns. A rock about to leave the picture can have a thin bright
+  outline or faint short streaks. Beside a rock farther in, single pixels along its outline can be off.
+- **Lakes that overlap.** At different heights the higher one shows, although a query may name the lower
+  one by its priority (ENV-42). Within 2 cm, the one a query names shows. A lake at the height of a calm
+  sea can flicker against it: keep them a few centimetres apart.
+- **The sea's waves.** An FFT cascade for the open sea (ENV-33) will carry the small wind waves, so fewer
+  Gerstner waves are summed directly, and ENV-32 adds finer detail to the drawn sea. The 12-wave limits
+  are not yet met on every machine (ENV-30).

@@ -70,7 +70,7 @@
   (`ocean.rs`, `ocean_gpu.rs`); no pass without a sea.
 - **Missing:** fly-through (ENV-24),
   light pollution, the height fog and aerial perspective on
-  translucents, drawing lakes (ENV-38) and rivers (ENV-08), the ocean's cascades (ENV-32, ENV-33), the water query's hard limits on the
+  translucents, drawing rivers (ENV-08), reflections of the scene in water (ENV-39), the ocean's cascades (ENV-32, ENV-33), the water query's hard limits on the
   reference runner (ENV-20, a Person check), the water agent surface, the rain occlusion map (ENV-34), ripples, porosity and snow height (ENV-35), `env_wind()` in shaders, the rest of the `r.env.*` surface.
   Settings: 21 keys, 14 live.
 
@@ -4016,6 +4016,8 @@ has anything on a real GPU.
 Still open:
 - Person check: approve the new `ocean_shore.png` (awaiting sign-off).
 - Person check: the sea on a real GPU and its shading time (carried to VER-23 and VER-20).
+- ENV-38 replaced this search with one along the look's track, and its **Built** note has the gates' new
+  numbers. What follows was measured before that.
 - The bed is only known where the picture shows it, so other views than the gates' can still miss. In the
   200 m pond with the eye turned 35 degrees along the shore, 9% of the water's pixels, in one lower corner,
   take the floor's path (up to 8.3 m for 2.7 m), as the near side they should meet is out of the picture. A
@@ -4111,7 +4113,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | ENV-07, ENV-36, ENV-37 | todo |
+| P5 | M | ENV-07, ENV-36, ENV-37 | review |
 
 **Goal.** Every lake and pool in a `WaterWorld` is on screen at
 its queried height, with its colour, ripples, the sky and lamps in it, in any 3D game, native or browser.
@@ -4173,6 +4175,98 @@ mean 0.01. No existing one is re-blessed. **Settings.** None. **Done when.** Bot
 
 **Review.** Person checks: the two goldens; `WaterWorld`'s accessor; web storage targets (pair `env.water`, at most 4 storage buffers);
 a real GPU (VER-23); shading time (VER-20).
+
+**Built (review).** As above. `water.rs` has the look, the ripples, the triangles, the 2 cm rule and the
+uniform; `water_gpu.rs` the text both surfaces share, `env.ocean_copy` and `env.water`; `ocean_gpu.rs` keeps
+the sea's surface alone. The GPU tests' rig moved from `tests/ocean.rs` to `tests/common/mod.rs`, and the
+sea's test functions are unedited. Where it differs from the text, or the text leaves it open:
+- **The search for what lies beneath is new, for the sea too.** ENV-36's tries drew ragged patches and
+  lines over an uneven bed seen from 1.7 m up. Now the bent look's track is followed in clip space, where
+  the gap to a flat bed falls in a straight line. Four depths are mixed at each sample, but only where they
+  lie on one surface, so a thing's edge is never mixed with the bed behind it. At the picture's edge the
+  fall over the last twentieth of the picture's height goes on, so what is guessed there meets what is
+  found. Where the gap falls three times faster than over a flat bed, the look passes behind something, and
+  the bed goes on from before it; without that rule every rock has a bright halo. It takes at most 12
+  samples, against 3 tries before; over an even bed it is one or two.
+- **A look that leaves the picture also reads along its edge.** Up to six more planes, of four depths each,
+  are read farther along the edge, and the nearest one that closes the hollow is kept. That finds the side
+  of a pond that is in the picture elsewhere. The guess is held between nothing and the straight way.
+- **The colour's place eases off toward the picture's edge.** From two thirds of the way out, the place the
+  bed's colour is read from nears the edge without reaching it, on both axes. Before, every look that left
+  the picture read its last row, which drew long smears up from it. Now what lies there is stretched, up to
+  about three times.
+- **A ripple seen square to the look fades too.** Only by the ruling's rule, the few ripples whose crests
+  run away from the eye stayed past 200 m, as spokes, and changed a pixel by 0.53% (0.5% allowed). A pixel
+  now counts as at least a tenth of its longer side wide.
+- **The uniform** is 320 bytes a body, 20,496 in all; the ruling estimated 592 and 37,888.
+- **Rivers** are named by `undrawn_water` until ENV-08.
+- A drained body, or one out of view, makes no pass. It keeps its triangles, as does a hidden one; they are
+  freed when the body leaves the world or its outline changes.
+- **The 2 cm rule** compares only bodies whose bounds meet, found by a sweep along x, and does nothing while
+  no level moves.
+
+Measured on lavapipe:
+
+| Gate | Allowed | Measured |
+|---|---|---|
+| Triangles' area; containment tests a point at 65,536 points | 1e-9; 64 | within 1e-9; 18.5 (a noisy shore), 0.7 (a comb), 0.9 (a smooth ring), 5.1 (a smooth ring in a ring), 36.7 (a smooth spiral) |
+| The 2 cm rule over 1,024 separate pools: pairs looked at; pairs kept | 64 a pool; none | 15.5 a pool; none |
+| Drawn height against the query, still, mid-rise and 90 km out | 1e-3 m | 1.2e-5 m |
+| Rms slope; kept plus lost variance; shader against twin | 2%; 1e-4; 1e-3 | 0.3%; within 1e-4; 2.3e-8 |
+| Ripples like themselves, 4 `L` to 200 m | 0.85 | 0.821 at 2 m, 0.778 at 0.8 m |
+| Two frames a third of a second apart, past 200 m | 0.5% | 0.10% |
+| Beer-Lambert, both projections | 2% | 0.09% |
+| Reflectance against the fit, 0 and 85 degrees, both projections | 0.002 | 0.0002 |
+| Deep tint's channel ratios | 2% | 0.08% |
+| Lamp: brightest pixel; against `twin::local`; past its range | 1.5 px; 2%; none | 0.6 px; 0.12%; none |
+| Lamp's streak, length over width | 2 | 3.7 |
+| Sky: gradient, plain, off, a game's cubemap, no share, half | 2% | 0.4%; the sea's cases 0.4% |
+| The shore's fade at 0.5, 1, 1.5 and 2.5 cm deep, share of the reflection | 0.01 | 0.2500, 0.5000, 0.7498, 1.0000 |
+| Motion vectors against the camera's move, share of the screen | 1e-4 | 6.1e-5 |
+| A bar at the picture's lower edge: rows covered, against without water | 4 times | 21 against 7 (62 before the colour's place eased) |
+| Goldens, second run | FLIP 0.01 | 0 |
+
+ENV-36's gates over the new search, every pixel within 10%: the shore 1.13% at worst at 160 rows and 0.47% at
+720 (0.55% and 0.38% before), the 60 m pond 1.7% (4.4%), the 200 m pond 3.1% (0.95%). The post's two paths hold
+within 2%. `ocean_noon.png` and `ocean_sunset.png` are at FLIP mean 0 and `ocean_shore.png` at 0.0010; none is
+re-blessed.
+
+`no_line_shows_where_the_bent_look_leaves_the_view` turns the camera through 13 directions at two heights
+over a hollow with an uneven bed. How far off the path is changes by at most 4.7% from a pixel to the next
+(6% allowed); with ENV-36's search it was 87%. The path is over 10% wrong at 0.9% of the lower water from
+1.7 m up (4.6% before) and at none from 6 m up. That test measures the length of the path only. It does not
+judge the colour, which is stretched near the edge.
+
+`a_side_out_of_the_picture_is_still_found` turns the eye 20, 35 and 50 degrees along the shore of the 200 m
+pond from 1.7 m up, and 35 degrees from 6 m up: no pixel is over 10% wrong (0.5% allowed), where 14% of
+them were at 1.7 m before the planes along the edge.
+
+On the CPU, optimised: the 2 cm rule takes 0.05 ms for 1,000 separate pools and 0.15 ms for 2,000. Cutting
+an outline of 16,384 points takes 4 to 23 ms and one of 65,536 points 19 to 113 ms, by its shape, once.
+
+Ran: every test of `euc_env_water`, `euc_env_render` and `euc_client`; the lake's tests again with
+`EUC_RHI_WEB_PROFILE=1`; clippy with `-D warnings` on the two changed crates; `cargo check` of the client for
+wasm32 as the browser builds it, and of `euc_terrain_render` and `euc_env_render_cook`;
+`cargo fmt --all --check`; `check-plan`, `check-settings`, `check-deps`, `check-server` and
+`check-code-pins`. After the review's fixes, which touch `euc_env_render` only, its tests ran again, the
+lake's with the web profile too, with clippy, format, the checks above and `cargo check` of the crate for
+wasm32 and of its three users; the tests of `euc_env_water` and `euc_client` did not. The full `xtask ci` and
+`web-storage --update` have not run, nor has anything on a real GPU.
+
+Still open:
+- Person check: approve `lake_day.png` and `lake_lamps.png` (awaiting sign-off).
+- Person check: `WaterWorld::still_surfaces` and `StillSurface`, and the sea's changed search (awaiting
+  sign-off).
+- Person check: the web storage targets once `web-storage --update` adds `env.water`.
+- Person check: lakes on a real GPU (carried to VER-23), and their shading time, with the longer search
+  (carried to VER-20).
+- The bed out of the picture is still a guess where the picture shows it nowhere. In the 200 m pond, looking
+  straight out from 6 m up, the near side is out of the picture and 9% of the water's pixels are over 10%
+  wrong, down to a fifth of the true path at worst.
+- Near the lower edge what lies under the water is drawn stretched, so rocks and shadows there bend, and a
+  crease in the bed can show as a faint line away from its place. They move as the camera turns. A rock
+  about to leave the picture can have a thin bright outline, and faint short streaks on its steep face.
+- Beside a thing standing in the water, single pixels along its outline can still be off.
 
 ### ENV-39 The shore in the water, and water for phones
 

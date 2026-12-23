@@ -2,6 +2,7 @@
 //! answer "is this point in me, and where is my surface".
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use euc_math::{DAabb, DVec3, Spline, SplineKind as CurveKind, Vec3, WorldPos};
 use euc_terrain::{SplineKind, SplineRoad};
@@ -405,7 +406,7 @@ impl BodyHit {
 /// A lake or pool ready to test points against.
 #[derive(Clone, Debug)]
 pub(crate) struct CompiledStill {
-    outline: Vec<[f64; 2]>,
+    outline: Arc<[[f64; 2]]>,
     level_m: f64,
     depth_m: f32,
 }
@@ -586,7 +587,7 @@ impl Compiled {
         Ok(match shape {
             WaterShape::Ocean => Compiled::Ocean,
             WaterShape::Lake(still) | WaterShape::Pool(still) => Compiled::Still(CompiledStill {
-                outline: still.outline.clone(),
+                outline: still.outline.as_slice().into(),
                 level_m: still.level_m,
                 depth_m: still.depth_m,
             }),
@@ -603,6 +604,16 @@ impl Compiled {
         }
     }
 
+    /// A still body's outline and its level `rise_m` above the authored one; `None` for other
+    /// bodies and for one that has fallen to its authored bed, as [`BodyHit::raised`].
+    pub fn still(&self, rise_m: f64) -> Option<(Arc<[[f64; 2]]>, f64)> {
+        let Compiled::Still(still) = self else {
+            return None;
+        };
+        let dry = rise_m < 0.0 && f64::from(still.depth_m) + rise_m <= 0.0;
+        (!dry).then(|| (still.outline.clone(), still.level_m + rise_m))
+    }
+
     /// Bounds of a still body or river, from the bed to the surface. `None` for the ocean.
     pub fn bounds(&self) -> Option<DAabb> {
         let at = |x, y, z| WorldPos(DVec3::new(x, y, z));
@@ -610,7 +621,7 @@ impl Compiled {
             Compiled::Ocean => None,
             Compiled::Still(s) => {
                 let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
-                for p in &s.outline {
+                for p in s.outline.iter() {
                     lo = [lo[0].min(p[0]), lo[1].min(p[1])];
                     hi = [hi[0].max(p[0]), hi[1].max(p[1])];
                 }

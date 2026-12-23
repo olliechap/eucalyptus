@@ -73,6 +73,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | A low-resolution pixel canvas scaled to the window | `euc_client::ClientDesc::two_d()` and the renderer's `Canvas2d` |
 | A texture rewritten every frame (a CPU-drawn picture) | the canvas's streaming textures (REND-27) |
 | The mouse in canvas pixels | `Client::cursor_canvas` |
+| A lake, a pool or a sea in a 3D game, with its colour, ripples and lamps in it | `euc_env_water::WaterWorld`, then `EnvironmentHandle::draw_water` each frame and `WaterLook` for the look (guide: [Water and waves](guide/water.md)) |
 | Small HUD text | `BitmapFont::small` (a built-in 4 × 6 font); `BitmapFont::debug` is 8 × 8 |
 | Text that stays readable over busy ground | `TextStyle::outlined`, `shadowed`, `boxed` with `BitmapFont::styled_quads` |
 | A monospace UI font (panels, stats, logs) | `euc_ui`'s `mono-font` feature (or `euc_client`'s), `euc_ui::add_mono_font(ui.text_system())`, then `font-family: monospace` or the theme's `.mono` class (UI-22; JetBrains Mono, OFL-1.1) |

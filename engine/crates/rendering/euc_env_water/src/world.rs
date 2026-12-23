@@ -1,6 +1,7 @@
 //! [`WaterWorld`]: the bodies and the ocean of one world, answering [`WaterQuery`].
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use euc_math::{DAabb, Vec3, WorldPos};
 
@@ -74,6 +75,21 @@ pub struct OceanWaveState {
     /// The list the set was built from, directions made unit.
     pub waves: Vec<GerstnerWave>,
     pub time_s: f64,
+}
+
+/// A lake or pool as a renderer draws it: flat water at `level_m` inside `outline`.
+/// [`WaterWorld::still_surfaces`] makes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StillSurface {
+    pub id: WaterBodyId,
+    pub kind: WaterBodyKind,
+    /// [`WaterBody::priority`].
+    pub priority: i16,
+    /// The shore on the ground plane, `[x, z]` in world metres. The same allocation for as long
+    /// as the body is in the world, so it is cheap to tell that it has not changed.
+    pub outline: Arc<[[f64; 2]]>,
+    /// World height of the surface, its rise included.
+    pub level_m: f64,
 }
 
 /// The ocean's answer at a point: surface height, normal, flow and depth.
@@ -437,6 +453,22 @@ impl WaterWorld {
             current,
             previous: Some((previous, previous.phases(t), share)),
         }
+    }
+
+    /// The lakes and pools that hold water, by id, for a renderer: at `alpha` 0 each stands where
+    /// [`WaterQuery::sample`] answers at `tick`, and up to 1 (clamped) it is on the way to where
+    /// it stands at the next tick. One that has been drained to its bed is left out.
+    pub fn still_surfaces(&self, tick: u64, alpha: f64) -> impl Iterator<Item = StillSurface> + '_ {
+        self.bodies.iter().filter_map(move |entry| {
+            let (outline, level_m) = entry.compiled.still(entry.rise.between(tick, alpha))?;
+            Some(StillSurface {
+                id: entry.id,
+                kind: entry.body.kind(),
+                priority: entry.body.priority,
+                outline,
+                level_m,
+            })
+        })
     }
 
     /// The sea at `tick` for a renderer, or `None` without a [`crate::WaterShape::Ocean`] body.
