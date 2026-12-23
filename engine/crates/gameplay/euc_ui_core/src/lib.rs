@@ -34,7 +34,7 @@ pub use euc_reflect::LocKey;
 pub use geom::{Color, Dir, Edges, Rect, Size};
 pub use hud_data::{
     DamageArc, HudData, KillEntry, MapMarker, MapView, MarkerShape, Objective, ObjectiveState,
-    ScreenMarker, TouchButtonLook, WorldMarkerKind,
+    ReelItem, ScreenMarker, ScreenPop, TouchButtonLook, WorldMarkerKind,
 };
 pub use loc::{
     lint_tables, normalise_locale, LocArg, LocError, LocIssue, LocIssueKind, LocSeverity, Message,

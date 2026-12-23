@@ -6,7 +6,9 @@
 //! stack (HUD, menus, modals), string tables keyed by [`LocKey`] and HUD widgets ([`Prompt`],
 //! [`Meter`], [`RingMeter`], [`Toast`], [`Subtitle`], [`Compass`]) and the mission HUD
 //! set ([`Crosshair`], [`HitMarker`], [`DamageIndicator`], [`KillFeed`], [`ObjectiveTracker`],
-//! [`Minimap`], [`WorldMarkers`] with [`project_markers`]), and the drawn touch controls
+//! [`Minimap`], [`WorldMarkers`] with [`project_markers`]), numbers that pop out of the world
+//! ([`FloatingNumbers`] with [`NumberPops`], UI-41), widgets that move by themselves ([`Counter`],
+//! [`Reel`], UI-43), and the drawn touch controls
 //! ([`TouchOverlay`], [`TouchUi`] with its "turn your phone" prompt and [`thumb_layout`], UI-23).
 //!
 //! The `mono-font` feature builds in the engine's monospace font (JetBrains Mono, OFL-1.1),
@@ -86,7 +88,9 @@ mod gpu;
 mod hud;
 mod menu;
 mod mission;
+mod moving;
 mod name_entry;
+mod pops;
 mod sample;
 mod session_browser;
 mod template;
@@ -140,7 +144,9 @@ pub use mission::{
     ObjectiveTracker, Projected, ProjectionDesc, ScreenMarker, WorldMarker, WorldMarkerKind,
     WorldMarkers, CROSSHAIR_COLORS,
 };
+pub use moving::{Counter, Reel, ReelItem};
 pub use name_entry::{EntryKey, EntryPress, NameEntry};
+pub use pops::{FloatingNumbers, NumberPops, PopDesc, PopLook, ScreenPop};
 pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
 pub use sample::{

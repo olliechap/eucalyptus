@@ -1258,6 +1258,10 @@ impl UiTree {
             self.strings_revision = self.strings.revision();
             self.a11y_revision += 1;
             self.restyle_all();
+            // Text can change under the same style and box.
+            for n in &mut self.nodes {
+                n.paint_dirty = n.alive;
+            }
         }
         // Layout first so input sees this frame's rects.
         self.restyle();

@@ -786,6 +786,100 @@ mod tests {
     use super::*;
 
     #[test]
+    fn faded_reaches_every_colour_and_leaves_the_rest() {
+        let rect = Rect::new(1.0, 2.0, 3.0, 4.0);
+        let color = Color::rgba(0.1, 0.2, 0.3, 0.8);
+        let image = ImageId(0);
+        let cmds = |color: Color| {
+            vec![
+                DrawCmd::Rect { rect, color },
+                DrawCmd::RoundedRect {
+                    rect,
+                    radius: 1.0,
+                    color,
+                    border_width: 1.0,
+                    border_color: color,
+                },
+                DrawCmd::BoxShadow {
+                    rect,
+                    radius: 1.0,
+                    blur: 1.0,
+                    color,
+                },
+                DrawCmd::Image {
+                    rect,
+                    image,
+                    uv: rect,
+                    tint: color,
+                },
+                DrawCmd::Glyph {
+                    rect,
+                    page: 0,
+                    uv: rect,
+                    color,
+                },
+                DrawCmd::GlyphShadow {
+                    rect,
+                    page: 0,
+                    uv: rect,
+                    color,
+                    blur: 1.0,
+                },
+                DrawCmd::FieldGlyph {
+                    rect,
+                    page: 0,
+                    uv: rect,
+                    color,
+                    range: 4.0,
+                    blur: 0.0,
+                },
+                DrawCmd::Circle {
+                    center: (0.0, 0.0),
+                    radius: 1.0,
+                    color,
+                    stroke: 0.0,
+                },
+                DrawCmd::Arc {
+                    center: (0.0, 0.0),
+                    radius: 1.0,
+                    width: 1.0,
+                    start: 0.0,
+                    sweep: 1.0,
+                    color,
+                },
+                DrawCmd::Line {
+                    from: (0.0, 0.0),
+                    to: (1.0, 1.0),
+                    width: 1.0,
+                    color,
+                },
+                DrawCmd::TurnedImage {
+                    rect,
+                    pivot: (0.0, 0.0),
+                    angle: 0.0,
+                    image,
+                    uv: rect,
+                    tint: color,
+                    mask: None,
+                },
+                DrawCmd::Material {
+                    rect,
+                    material: 0,
+                    uv: rect,
+                    tint: color,
+                },
+                DrawCmd::PushClip(rect),
+                DrawCmd::PopClip,
+                DrawCmd::Occlude(None),
+            ]
+        };
+        let half: Vec<DrawCmd> = cmds(color).into_iter().map(|c| c.faded(0.5)).collect();
+        assert_eq!(half, cmds(color.with_alpha(0.4)));
+        let same: Vec<DrawCmd> = cmds(color).into_iter().map(|c| c.faded(1.0)).collect();
+        assert_eq!(same, cmds(color));
+    }
+
+    #[test]
     fn box_shadow_blurs_like_css() {
         // A wide box: across its left edge the shadow is a Gaussian step with sigma = blur / 2.
         let rect = Rect::new(100.0, 0.0, 400.0, 400.0);
