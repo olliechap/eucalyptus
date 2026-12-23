@@ -4014,8 +4014,8 @@ Ran: every test of `euc_env_render`; clippy with `-D warnings`; `cargo fmt --all
 has anything on a real GPU.
 
 Still open:
-- Person check: approve the new `ocean_shore.png` (awaiting sign-off).
-- Person check: the sea on a real GPU and its shading time (carried to VER-23 and VER-20).
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 1.) Approve the new `ocean_shore.png`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23 and VER-20.) The sea on a real GPU and its shading time.
 - ENV-38 replaced this search with one along the look's track, and its **Built** note has the gates' new
   numbers. What follows was measured before that.
 - The bed is only known where the picture shows it, so other views than the gates' can still miss. In the
@@ -4107,7 +4107,8 @@ with `-D warnings` on it; `cargo check --all-targets` of `euc_env_render`, its o
 has not run.
 
 Still open:
-- Person check: the changed `WaterQuery` semantics, awaiting sign-off against the terms of D4.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 2.) The changed `WaterQuery` semantics,
+  against the terms of D4.
 
 ### ENV-38 Lakes and pools, drawn
 
@@ -4200,10 +4201,10 @@ sea's test functions are unedited. Where it differs from the text, or the text l
   now counts as at least a tenth of its longer side wide.
 - **The uniform** is 320 bytes a body, 20,496 in all; the ruling estimated 592 and 37,888.
 - **Rivers** are named by `undrawn_water` until ENV-08.
-- A drained body, or one out of view, makes no pass. It keeps its triangles, as does a hidden one; they are
-  freed when the body leaves the world or its outline changes.
-- **The 2 cm rule** compares only bodies whose bounds meet, found by a sweep along x, and does nothing while
-  no level moves.
+- A drained body, or one out of view, makes no pass. It keeps its triangles, as does a hidden one, until the
+  body leaves the world. A new outline is cut when the body is next shown.
+- **The 2 cm rule** compares only bodies whose bounds meet, found by a sweep along the axis they are spread
+  furthest on, and does nothing while no level moves.
 
 Measured on lavapipe:
 
@@ -4254,12 +4255,13 @@ wasm32 and of its three users; the tests of `euc_env_water` and `euc_client` did
 `web-storage --update` have not run, nor has anything on a real GPU.
 
 Still open:
-- Person check: approve `lake_day.png` and `lake_lamps.png` (awaiting sign-off).
-- Person check: `WaterWorld::still_surfaces` and `StillSurface`, and the sea's changed search (awaiting
-  sign-off).
-- Person check: the web storage targets once `web-storage --update` adds `env.water`.
-- Person check: lakes on a real GPU (carried to VER-23), and their shading time, with the longer search
-  (carried to VER-20).
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 3.) Approve `lake_day.png` and `lake_lamps.png`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 4 to 6.) `WaterWorld::still_surfaces` and
+  `StillSurface`, the sea's changed search, and the limits near the picture's lower edge.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met in advance on the terms of reviews/p5/env08-signoffs.md 7.) The web storage
+  targets once `web-storage --update` adds `env.water`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23 and VER-20.) Lakes on a real GPU, and their shading
+  time, with the longer search.
 - The bed out of the picture is still a guess where the picture shows it nowhere. In the 200 m pond, looking
   straight out from 6 m up, the near side is out of the picture and 9% of the water's pixels are over 10%
   wrong, down to a fifth of the true path at worst.
