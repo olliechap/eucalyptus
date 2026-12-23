@@ -3385,7 +3385,7 @@ from a list of waves, so the accessor's test evaluates what it returned. Choices
   the far sea mirrored the ground half of the cubemap, a brown band under the horizon.
 - The refracted look is one read of the scene. Where to look comes from up to three tries at the bed's
   plane in the depth copy: from the straight depth alone, a shelving bed showed a hard line where the
-  look was rejected. A fainter line remains where a shelving bed is seen low (ENV-36).
+  look was rejected. A fainter line stayed where a shelving bed is seen low, until ENV-36.
 - `the_shader_sea_is_the_queried_sea` and `a_blending_sea_agrees_too` are unit tests in `ocean_gpu.rs`,
   not `tests/ocean.rs`: the WGSL and its uniform are private. `the_bed_is_not_culled_by_the_sea_over_it`
   is an extra test.
@@ -3962,7 +3962,7 @@ G-buffer is a renderer decision to take first, not here.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | ENV-07 | todo |
+| P5 | S | ENV-07 | review |
 
 **Scope.** Filed by `reviews/p5/rendering-batch-signoffs.md` 8a. In `ocean_through`'s tries, a plane is no
 longer refused for being further than its own bed pixel; the check that the bed is seen where the plane puts
@@ -3974,6 +3974,54 @@ ponds of 60 m (sides 1 in 4, 3 m deep) and 200 m (1 in 3, 6 m), seen from 1.7 m 
 path at every pixel over at least 10 cm of water in a view 720 rows high (at 128 rows there are too few
 pixels to find a far bed's plane).
 **Spec.** [environment.md](../../modules/rendering/environment.md), "Water".
+
+**Built (review).** `ocean_through`, `ocean_reach` and `ocean_pixel` in `ocean_gpu.rs`. A plane further than
+its own bed pixel is no longer refused, and if no try lands the path is at most the straight distance.
+Without the limit alone the gates still failed (31% of the pixels of the 200 m pond, 833 pixels of the 60 m
+one), for reasons a model of one column of the picture does not show, so three things more changed:
+- **The check is made along the look through the pixel that is read.** It compared the bed there with the
+  exact point, and a pixel that sees a bed at 4 degrees covers metres of it, so right planes were refused.
+  Now it asks where that pixel's own look meets the plane, and holds it to a tenth of the path instead of a
+  quarter.
+- **A point past the view's edge.** Near the bottom and the sides the bent look meets the bed outside the
+  picture. The bed at the nearest edge pixel is used there, and it may only shorten the path.
+- **The next try goes where the refused plane is**, when that is nearer than the last guess, and otherwise
+  half as far as before. A second slope that cuts the first one off is found this way.
+
+There are still at most three tries, and no new texel read in a try. No other water shading changed.
+
+Measured on lavapipe, before and after (every pixel within 10%):
+
+| Gate | Pixels | Over 10% before | Worst before | Over 10% now | Worst now |
+|---|---|---|---|---|---|
+| Shore, 9 m up, 160 rows, 20 to 150 m | 21,792 | 824 | 61% at 94 m | 0 | 0.55% |
+| Shore, 720 rows | 441,966 | 14,007 | 37% at 82 m | 0 | 0.38% |
+| Pond of 60 m, 1.7 m up, 720 rows | 483,462 | 51,598 | 109% | 0 | 4.4% |
+| Pond of 200 m, 1.7 m up, 720 rows | 467,426 | 197,504 | 236% | 0 | 0.95% |
+
+The tests read the path from the colour: a bed of one brightness under water that only absorbs. The ponds
+are square, and the eye is over the middle of one shore, looking across. The distance is from the eye.
+`water_with_no_bed_to_find_is_no_longer_than_the_straight_way` holds the last fallback: on a post in
+bottomless water the path is the bent one on its face, and the straight one below, both within 2%.
+
+`ocean_shore.png` is re-blessed (FLIP mean 0.0071 from the old one). The step from green to blue across the
+far water is now a gradual change over the same five rows. The sides of the three rocks under water are one
+to three rows shorter and bluer at the foot, as their faces are now seen bent too. The rest is unchanged,
+and `ocean_noon.png` and `ocean_sunset.png` pass at FLIP mean 0.
+
+Ran: every test of `euc_env_render`; clippy with `-D warnings`; `cargo fmt --all --check`; `check-plan`,
+`check-settings`, `check-deps` and `check-code-pins`. The full `xtask ci` and `web-storage` have not run, nor
+has anything on a real GPU.
+
+Still open:
+- Person check: approve the new `ocean_shore.png` (awaiting sign-off).
+- Person check: the sea on a real GPU and its shading time (carried to VER-23 and VER-20).
+- The bed is only known where the picture shows it, so other views than the gates' can still miss. In the
+  200 m pond with the eye turned 35 degrees along the shore, 9% of the water's pixels, in one lower corner,
+  take the floor's path (up to 8.3 m for 2.7 m), as the near side they should meet is out of the picture. A
+  line can show where that corner begins. It was 26% before. From 6 m up the lowest 50 rows are up to 28%
+  long. Two more views of that pond keep 2 stray pixels each. A 60 m pond has none over 10% in seven other
+  views, 5.7% off at worst. These views are not tests.
 
 ### ENV-37 A water level the game can move
 

@@ -908,6 +908,217 @@ fn the_bed_is_not_culled_by_the_sea_over_it() {
     rig.no_errors();
 }
 
+// ----- how much water a pixel looks through (ENV-36) -----
+
+/// A basin whose floor and sides all glow alike: each is a slab under the plane at
+/// `level + along . (x, z)`, given as `(level, along)`, and the bed at a point is the highest.
+struct Basin(Vec<(f64, [f64; 2])>);
+
+impl Basin {
+    /// A square pond `size_m` across, `depth_m` deep, with sides that fall one metre in `run`.
+    /// The sides rise on past the shore, over the horizon.
+    fn pond(size_m: f64, run: f64, depth_m: f64) -> Self {
+        let side = |x: f64, z: f64| (-0.5 * size_m / run, [x / run, z / run]);
+        let floor = (-depth_m, [0.0; 2]);
+        let sides = [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)];
+        Self(
+            std::iter::once(floor)
+                .chain(sides.map(|(x, z)| side(x, z)))
+                .collect(),
+        )
+    }
+
+    fn build(&self, rig: &mut Rig, material: MaterialId) {
+        const THICK: f64 = 20.0;
+        const WIDE: f32 = 1_500.0;
+        for &(level, [x, z]) in &self.0 {
+            let up = Vec3::new(-x as f32, 1.0, -z as f32).normalize_or_zero();
+            let axis = Vec3::Y.cross(up);
+            let turn = Quat::from_axis_angle(
+                if axis.length() > 0.0 {
+                    axis.normalize_or_zero()
+                } else {
+                    Vec3::X
+                },
+                up.y.clamp(-1.0, 1.0).acos(),
+            );
+            let top = at(0.0, level, 0.0);
+            let centre = top.offset(up * (-0.5 * THICK as f32));
+            rig.add_turned_box(centre, Vec3::new(WIDE, THICK as f32, WIDE), turn, material);
+        }
+    }
+
+    /// The bed's height.
+    fn bed(&self, x: f64, z: f64) -> f64 {
+        let over = self.0.iter().map(|(h, a)| h + a[0] * x + a[1] * z);
+        over.fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    /// Metres from the point `p` in the water along the unit direction `t` to the bed.
+    fn reach(&self, p: [f64; 3], t: [f64; 3]) -> f64 {
+        let to = self.0.iter().filter_map(|(h, a)| {
+            let over = p[1] - (h + a[0] * p[0] + a[1] * p[2]);
+            let closing = a[0] * t[0] + a[1] * t[2] - t[1];
+            (closing > 0.0).then_some(over / closing)
+        });
+        to.fold(f64::INFINITY, f64::min)
+    }
+}
+
+/// The unit direction of a look `d` bent into flat water.
+fn bent_down(d: Vec3) -> [f64; 3] {
+    let n = 1.333;
+    let (x, z) = (f64::from(d.x) / n, f64::from(d.z) / n);
+    [x, -(1.0 - x * x - z * z).sqrt(), z]
+}
+
+/// Water that only absorbs, each channel at its own rate, so a colour tells the way through it.
+const RULER_PER_M: [f32; 3] = [0.0, 0.03, 0.5];
+
+fn ruler() -> OceanLook {
+    OceanLook {
+        absorption_per_m: RULER_PER_M,
+        scattering_per_m: [0.0; 3],
+        ..OceanLook::default()
+    }
+}
+
+/// The metres of water a white light was seen through by [`ruler`].
+fn ruled(c: [f32; 4]) -> f64 {
+    let by = |i: usize| -f64::from((c[i] / c[0]).ln()) / f64::from(RULER_PER_M[i]);
+    if by(2) < 8.0 {
+        by(2)
+    } else {
+        by(1)
+    }
+}
+
+/// Holds the way through the water at every pixel of `view` within 10% of the exact one, over at
+/// least 10 cm of water and `near_far` metres from the eye.
+fn assert_paths(name: &str, basin: &Basin, view: &View, near_far: [f64; 2]) {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let glow = rig.glowing([1_000.0; 3]);
+    basin.build(&mut rig, glow);
+    rig.env.set_ocean_look(ruler());
+    rig.env.set_ocean(calm(0.0));
+    let frame = rig.settle(view);
+    let eye = view.position.0;
+    let (mut checked, mut wrong, mut worst) = (0, 0, (0.0f64, String::new()));
+    for i in 0..frame.depth.len() {
+        let Some(q) = seen_at(view, &frame, i) else {
+            continue;
+        };
+        let d = pixel_dir(view, i);
+        if d.y >= 0.0 || !(near_far[0]..=near_far[1]).contains(&length(q)) {
+            continue;
+        }
+        let far = eye.y / f64::from(-d.y);
+        let p = [
+            eye.x + f64::from(d.x) * far,
+            0.0,
+            eye.z + f64::from(d.z) * far,
+        ];
+        // The water, not the bank before it.
+        if basin.bed(p[0], p[2]) > -0.1 || (q[1] + eye.y).abs() > 0.02 {
+            continue;
+        }
+        checked += 1;
+        let want = basin.reach(p, bent_down(d));
+        let got = ruled(frame.hdr[i]);
+        let off = (got / want - 1.0).abs();
+        wrong += u32::from(off.is_nan() || off > 0.1);
+        if off.is_nan() || off > worst.0 {
+            let (x, y) = (i as u32 % view.width, i as u32 / view.width);
+            worst = (
+                off,
+                format!("at ({x}, {y}), {far:.1} m away: {got:.3} m for {want:.3} m"),
+            );
+        }
+    }
+    println!(
+        "{name}: {checked} pixels, {wrong} over 10%, the worst {:.2}% {}",
+        100.0 * worst.0,
+        worst.1
+    );
+    assert!(checked > 10_000, "{name}: {checked} pixels of water");
+    assert_eq!(wrong, 0, "{name}: {:.2}% {}", 100.0 * worst.0, worst.1);
+}
+
+/// `rows` high, from `eye` toward `target`.
+fn wide(rows: u32, eye: WorldPos, target: WorldPos) -> View {
+    View::perspective(ViewId(0), eye, 0.9, rows * 16 / 9, rows).looking_at(target)
+}
+
+#[test]
+fn a_shelving_sea_bed_is_as_far_as_it_is() {
+    // The golden's shore: through height 0 at z 0, down 1 in 8 toward -z, level at 14 m.
+    let shore = Basin(vec![(0.0, [0.0, 0.125]), (-14.0, [0.0; 2])]);
+    for rows in [160, 720] {
+        let view = wide(rows, at(0.0, 9.0, 11.0), at(0.0, 0.0, -30.0));
+        assert_paths(&format!("shore, {rows} rows"), &shore, &view, [20.0, 150.0]);
+    }
+}
+
+#[test]
+fn a_60_m_pond_is_as_deep_as_it_is() {
+    let view = wide(720, at(0.0, 1.7, 30.0), at(0.0, 0.0, 0.0));
+    assert_paths("60 m pond", &Basin::pond(60.0, 4.0, 3.0), &view, [0.0, 1e3]);
+}
+
+#[test]
+fn a_200_m_pond_is_as_deep_as_it_is() {
+    let view = wide(720, at(0.0, 1.7, 100.0), at(0.0, 0.0, 0.0));
+    let pond = Basin::pond(200.0, 3.0, 6.0);
+    assert_paths("200 m pond", &pond, &view, [0.0, 1e3]);
+}
+
+#[test]
+fn water_with_no_bed_to_find_is_no_longer_than_the_straight_way() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    // A post in water with no bottom, whose face is seen bent. A look bent under its foot meets
+    // nothing, so no try lands, while the plane of its face goes on down, further along the look
+    // than the face behind.
+    let glow = rig.glowing([1_000.0; 3]);
+    rig.add_box(at(0.0, -0.5, -11.0), Vec3::new(8.0, 3.0, 2.0), glow);
+    rig.env.set_ocean_look(ruler());
+    rig.env.set_ocean(calm(0.0));
+    let view = View::perspective(ViewId(0), at(0.0, 9.0, 0.0), 0.4, SIZE, SIZE)
+        .looking_at(at(0.0, -1.0, -10.0));
+    let frame = rig.settle(&view);
+    let mut checked = [0; 2];
+    for y in 0..SIZE {
+        let i = (y * SIZE + SIZE / 2) as usize;
+        let d = pixel_dir(&view, i);
+        // Where the look meets the water, and the face straight on from there and bent.
+        let (dx, dy, dz) = (f64::from(d.x), f64::from(d.y), f64::from(d.z));
+        let far = 9.0 / -dy;
+        let left = 10.0 + dz * far;
+        let straight = left / -dz;
+        let t = bent_down(d);
+        let bent = left / -t[2];
+        // Clear of the foot, at 2 m, by a quarter of a metre: the bent look meets the face, or it
+        // passes under the foot while the straight one meets the face.
+        let foot = bent * -t[1];
+        let (case, want) = if left > 0.05 && foot < 1.75 {
+            (0, bent)
+        } else if left > 0.05 && foot > 2.25 && straight * -dy < 1.75 {
+            (1, straight)
+        } else {
+            continue;
+        };
+        assert!((dx * far).abs() < 1.0);
+        checked[case] += 1;
+        let got = ruled(frame.hdr[i]);
+        println!("row {y}: {got:.3} m, straight {straight:.3} m, bent {bent:.3} m");
+        assert!((got / want - 1.0).abs() < 0.02, "{got} for {want}");
+    }
+    assert!(checked.iter().all(|c| *c >= 3), "{checked:?} rows");
+}
+
 // ----- goldens -----
 
 const SHOT: [u32; 2] = [256, 160];

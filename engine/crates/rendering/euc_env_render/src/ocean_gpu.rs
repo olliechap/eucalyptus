@@ -289,29 +289,33 @@ fn ocean_bed_step(px: vec2<i32>, step: vec2<i32>, bed: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(select(bed - b.xyz, a.xyz - bed, da < db), found);
 }
 
-// How far along `t` from the surface point `p` the bed at a pixel is, going by its plane; below 0
-// when that is behind `p` or further than `bed` itself.
-fn ocean_reach(p: vec3<f32>, t: vec3<f32>, px: vec2<i32>, bed: vec3<f32>) -> f32 {
+// The bed's plane at a pixel: its normal, of any length, and how far along `t` from the surface
+// point `p` it is, below 0 when that is behind `p` or there is no plane.
+fn ocean_reach(p: vec3<f32>, t: vec3<f32>, px: vec2<i32>, bed: vec3<f32>) -> vec4<f32> {
     let a = ocean_bed_step(px, vec2<i32>(1, 0), bed);
     let b = ocean_bed_step(px, vec2<i32>(0, 1), bed);
-    if (a.w > 0.0 && b.w > 0.0) {
-        let n = cross(a.xyz, b.xyz);
-        let reach = dot(n, bed - p) / dot(n, t);
-        if (reach > 0.0 && reach < distance(bed, p)) {
-            return reach;
-        }
-    }
-    return -1.0;
+    let n = cross(a.xyz, b.xyz);
+    let reach = dot(n, bed - p) / dot(n, t);
+    return vec4<f32>(n, select(-1.0, reach, a.w > 0.0 && b.w > 0.0 && reach > 0.0));
 }
 
-// The pixel that sees the point `at`, and 1, or 0 for a point beside or behind the eye.
-fn ocean_pixel(at: vec3<f32>) -> vec3<i32> {
+struct OceanPixel {
+    // The nearest pixel of the view to the point.
+    px: vec2<i32>,
+    // Whether the point is before the eye, and whether it is in the view.
+    ahead: bool,
+    inside: bool,
+};
+
+// The pixel that sees the point `at`.
+fn ocean_pixel(at: vec3<f32>) -> OceanPixel {
     let clip = u_view.view_proj * vec4<f32>(at, 1.0);
     if (clip.w < 1e-4) {
-        return vec3<i32>(0);
+        return OceanPixel(vec2<i32>(0), false, false);
     }
-    let uv = vec2<f32>(0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w);
-    return vec3<i32>(render_texel(uv * u_view.viewport.xy), 1);
+    let ndc = clip.xy / clip.w;
+    let uv = vec2<f32>(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y);
+    return OceanPixel(render_texel(uv * u_view.viewport.xy), true, all(abs(ndc) < vec2<f32>(1.0)));
 }
 
 // What lies along `t` past the surface point `p`: one look at the scene where the refracted ray
@@ -328,36 +332,51 @@ fn ocean_through(p: vec3<f32>, t: vec3<f32>, pos: vec4<f32>) -> OceanSeen {
     if (!out.found) {
         return out;
     }
-    out.path = ocean_reach(p, t, px, bed.xyz);
-    if (out.path < 0.0) {
+    let straight = distance(bed.xyz, p);
+    var guess = ocean_reach(p, t, px, bed.xyz).w;
+    if (guess < 0.0) {
         // No plane to go by: down to the height of what is straight behind.
-        let straight = distance(bed.xyz, p);
         let drop = (bed.y - p.y) * sign(t.y);
-        out.path = select(straight, min(drop / max(abs(t.y), 0.05), straight), drop > 0.0);
+        guess = select(straight, drop / max(abs(t.y), 0.05), drop > 0.0);
     }
-    var bent = ocean_pixel(p + t * out.path);
+    // Unless the bed is found below, no further than what is straight behind.
+    out.path = min(guess, straight);
     // Look for it there, and nearer when something else, such as a rock before it, is there.
-    var guess = out.path;
     for (var n = 0; n < 3; n = n + 1) {
         let near = ocean_pixel(p + t * guess);
-        let at = ocean_bed(near.xy);
-        if (near.z > 0 && at.w > 0.0) {
-            // Taken only when the bed is seen where its plane says it is.
-            let reach = ocean_reach(p, t, near.xy, at.xyz);
-            let to = p + t * max(reach, 0.0);
-            let there = ocean_pixel(to);
-            let seen = ocean_bed(there.xy);
-            if (there.z > 0 && seen.w > 0.0 && distance(seen.xyz, to) < 0.25 * reach) {
-                out.path = reach;
-                bent = there;
+        let last = guess;
+        guess = guess * 0.5;
+        let at = ocean_bed(near.px);
+        if (!near.ahead || at.w <= 0.0) {
+            continue;
+        }
+        let plane = ocean_reach(p, t, near.px, at.xyz);
+        let there = ocean_pixel(p + t * plane.w);
+        let seen = ocean_bed(there.px);
+        if (plane.w < 0.0 || !there.ahead || seen.w <= 0.0) {
+            continue;
+        }
+        // Taken only when the bed is seen where its plane says it is, both along the look through
+        // that pixel: a bed seen low is metres long in one pixel.
+        let look = normalize(seen.xyz - u_view.camera_pos.xyz);
+        let off = dot(plane.xyz, seen.xyz - at.xyz) / dot(plane.xyz, look);
+        if (abs(off) < 0.1 * plane.w) {
+            if (there.inside) {
+                out.path = plane.w;
                 break;
             }
+            // Past the view's edge only the bed at the edge is known: it may bring the bed
+            // nearer, never further.
+            out.path = min(out.path, plane.w);
+        } else if (plane.w < last) {
+            // Another plane cuts this one off: look where they meet.
+            guess = plane.w;
         }
-        guess = guess * 0.5;
     }
-    let depth = textureLoad(scene_depth, bent.xy, 0).r;
-    if (bent.z > 0 && depth > 0.0 && depth <= pos.z) {
-        out.color = textureLoad(scene_tex, bent.xy, 0).rgb;
+    let bent = ocean_pixel(p + t * out.path);
+    let depth = textureLoad(scene_depth, bent.px, 0).r;
+    if (bent.ahead && depth > 0.0 && depth <= pos.z) {
+        out.color = textureLoad(scene_tex, bent.px, 0).rgb;
     }
     return out;
 }
