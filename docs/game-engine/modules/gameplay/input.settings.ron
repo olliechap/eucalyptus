@@ -39,6 +39,21 @@
             live: true,
         ),
         (
+            // Chosen here (PLAT-43): the pad's default look speed.
+            key: "input.mouse.edge_look_speed",
+            name: "Edge look speed",
+            help: "How fast the view turns with the mouse at the edge of the screen, when the mouse cannot be captured, most often in a browser. 0 turns it off.",
+            section: "Mouse",
+            kind: Int(min: 0, max: 720),
+            default: 180,
+            unit: "°/s",
+            scope: Game,
+            player: Profile,
+            phase: 5,
+            live: true,
+            spec: "Public API sketch",
+        ),
+        (
             // player-settings.md "Practice" names aim ratios but gives no default or range; 1.0
             // within 0.1 to 4 is the chosen default and range.
             key: "input.mouse.aim_ratio",
@@ -253,7 +268,7 @@
             // player-settings.md says 0 is off but gives no default; 100% is the chosen default.
             key: "input.haptics.vibration",
             name: "Vibration",
-            help: "Strength of controller rumble. 0% turns it off.",
+            help: "Strength of controller rumble, and of a phone's vibration when you play on its touch screen in a browser that allows it. 0% turns it off.",
             section: "Haptics",
             kind: Int(min: 0, max: 100),
             default: 100,
@@ -521,7 +536,6 @@
                 (value: "default", name: "Default"),
                 (value: "southpaw", name: "Southpaw"),
                 (value: "legacy", name: "Legacy"),
-                (value: "one_handed", name: "One-handed", phase: 5),
             ]),
             default: "default",
             scope: Game,
@@ -582,25 +596,46 @@
         (
             key: "input.access.stick_swap",
             name: "Swap sticks",
-            help: "Swaps the left and right sticks.",
+            help: "Swaps the left and right sticks, and their clicks. Each stick keeps its own dead zone.",
             section: "Accessibility",
             kind: Toggle,
             default: false,
             scope: Game,
             player: Profile,
             phase: 5,
+            live: true,
+            spec: "What to build",
+        ),
+        (
+            // INPUT-21 (reviews/input11-ruling.md, point 18): takes over from the `one_handed`
+            // option of `input.bindings.preset`, which named actions only a game knows.
+            key: "input.access.one_handed",
+            name: "One-handed controller",
+            help: "Plays with one hand: hold that hand's shoulder button and its stick, buttons and trigger work as the other side's. Tap the shoulder button for itself, or hold it alone for the other one.",
+            section: "Accessibility",
+            kind: Choice([
+                (value: "off", name: "Off"),
+                (value: "left", name: "Left hand"),
+                (value: "right", name: "Right hand"),
+            ]),
+            default: "off",
+            scope: Game,
+            player: Profile,
+            phase: 5,
+            live: true,
             spec: "What to build",
         ),
         (
             key: "input.access.copilot",
             name: "Copilot",
-            help: "Merges a second controller into this player, so two people can share the controls.",
+            help: "Merges a second controller into this player, so two people can share the controls. Turn it on, then press a button on the second controller.",
             section: "Accessibility",
             kind: Toggle,
             default: false,
             scope: Game,
             player: Profile,
             phase: 5,
+            live: true,
             spec: "What to build",
         ),
         (

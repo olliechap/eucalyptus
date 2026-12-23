@@ -932,9 +932,11 @@ budgets; Task slicing step 8).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | PHYS-12, CHAR-04 | todo |
+| P5 | L | PHYS-12b, CHAR-04 | todo |
 
 **Scope.** Blending between animated and ragdoll poses; facial weights and a viseme map for lipsync.
+PHYS-12b's drives hold a ragdoll's pose and nothing drives its root: balance and moving about are this
+package's or the game's.
 
 **Spec.** Task slicing steps 10 and 11.
 
@@ -1673,6 +1675,85 @@ and its clips follow its speed changes.
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (Motion matching; Integration
 points, gameplay-framework).
+
+### ANIM-34 Files that hold only animation
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ANIM-05 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine. A `.glb` with joints and clips and no mesh stopped
+with "scene has no skin 0", so exporters had to add a skin nothing used.
+
+**Scope.** `Skeleton::from_nodes`, used by `from_scene` for a scene with no skins;
+`Skeleton::matched_to` and `AnimClip::from_scene`, which match another file's clips by joint name.
+
+**Tests.** `euc_animation/tests/clip_files.rs`; `a_file_of_only_animation_cooks_and_loads`.
+
+**Done when.** `cargo test -p euc_animation`; `cargo test -p euc_asset_pipeline --lib`;
+`cargo run -p xtask -- ci`.
+
+**Review.** A scene with a skin builds the skeleton it built, hash included.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md); ANIM-05.
+
+**Built (review).** As scoped. The importer and the cook already took such files.
+
+### ANIM-35 Arms, spine and head that aim at a target
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ANIM-04, ANIM-19 | review |
+
+**Goal.** Gameplay sets a target and the character aims at it: each arm on its own target, sharing
+the turn with the spine, within limits, rising and lowering smoothly. Asked for by a game's
+feedback (entry 23): `AimOffset` needs nine authored poses and serves one direction, and nothing
+drove it, `LookAt` or `HandIk` from gameplay.
+
+**Read first.** ANIM-04 and ANIM-19 above; `euc_animation/src/ik.rs`, `aim.rs`, `sockets.rs`; the
+LOD section of `ecs.rs`.
+
+**Change.** `euc_animation/src/aim_layers.rs` (new), `ecs.rs`, `lib.rs`.
+
+**API.** `AimLayers` (a component) with `ArmAim`, `AimSpine`, `HeadLook` and a `HandIk` hold;
+`AimTarget { None, Point, Direction, Entity }`; `ArmLimits`; `AimGrip { barrel, top, muzzle }`;
+`ArmAim::weight`, `on_target` and `error`; the system `anim.aim`; `AnimStats::aim_errors`.
+
+**Steps.** 1. Each arm's held direction, limits and easing. 2. The spine's share. 3. The arm solve,
+with the muzzle's line through the target. 4. Head and off hand. 5. The system, after
+`anim.mounts` and before `anim.sockets`. 6. The animation's own joints put back before the next
+evaluate.
+
+**Tests.** `euc_animation/tests/aim.rs`: an arm's line runs through targets all over its reach; two
+arms hold two targets; the spine takes its share and no more; an arm stops at its limits or lowers
+past them; rising, swinging and lowering never jump; a body that turns leaves the aim where it was;
+the head looks and returns; the off hand holds the aimed weapon; bad rigs are refused; the system
+follows an entity and a weapon on a socket follows the hand, the same for 1 and 4 workers; a
+reduced LOD rate never blends the aim into the animation.
+
+**Settings.** None: the values belong to a character.
+
+**Done when.** The tests above pass; `cargo run -p xtask -- ci`.
+
+**Review.** The arm placed from proportions, not a pose; the restore before evaluate.
+
+**Built (review).** As in the API. Choices:
+- **No aiming pose or clip is needed.** The arm is placed from the skeleton's proportions, so any
+  rig with an upper arm, a forearm and a hand works, and the arm holds still while the legs run.
+- **The direction is held in the world**, so a body that turns under the arm does not drag it.
+- **The animation's joints are put back before the next `anim.evaluate`**, because the LOD blend
+  starts from the world's `Pose`.
+- **Opposite targets.** The spine follows the mean of the raised arms, so two arms aiming to
+  opposite sides leave it facing ahead.
+
+Still open:
+- `AimOffset` is still the game's to apply, and there is no aim offset graph node.
+- Targets are not replicated. A game sets them on each side, from the remote pawn's look or its own
+  replicated target.
+- An arm does not avoid the body or a wall.
+- Person check (goes to the Decision Maker): how an aiming character looks in motion on a skinned
+  rig: raising and lowering, a swing between targets, both arms on opposite targets, the outward
+  limit, straight up and down, and walking while aiming. The WP is not `done` before it passes.
 
 ## Module rules for implementers
 

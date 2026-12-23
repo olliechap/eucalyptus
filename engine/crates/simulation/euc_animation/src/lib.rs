@@ -54,6 +54,7 @@
 #[cfg(feature = "tools")]
 mod agent_surface;
 mod aim;
+mod aim_layers;
 mod clip;
 mod crowd;
 mod debug;
@@ -84,6 +85,7 @@ mod warp;
 #[cfg(feature = "tools")]
 pub use agent_surface::AnimSurface;
 pub use aim::{AimOffset, HandIk, LookAt, LookAtReport, MAX_AIM_POINTS};
+pub use aim_layers::{AimGrip, AimLayers, AimSpine, AimTarget, ArmAim, ArmLimits, HeadLook, AIM};
 pub use clip::{
     notifies_crossed, AnimClip, AnimNotify, AnimTag, ClipNotify, RootMotionDelta, MAX_CLIP_SECONDS,
     MAX_LOOPS_PER_TICK, MAX_MORPH_FLOATS,
@@ -144,7 +146,7 @@ pub use rig::{
     MSKEL_EXTENSION,
 };
 pub use settings::{AnimConfig, SETTING_KEYS};
-pub use skeleton::{Skeleton, MAX_JOINTS};
+pub use skeleton::{Skeleton, MAX_JOINTS, NO_NODE};
 pub use socket::{SocketAttach, SocketFollower, SOCKETS};
 pub use tick_pose::{drawn_pose, record_poses, register_previous_pose, PreviousPose};
 pub use warp::{warp_delta, MotionWarp, WarpStep, WarpTarget};

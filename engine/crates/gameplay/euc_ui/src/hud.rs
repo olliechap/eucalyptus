@@ -686,6 +686,10 @@ impl Widget for Subtitle {
     fn live(&self) -> A11yLive {
         A11yLive::Polite
     }
+    /// The line is being spoken already, so menu narration never reads it (UI-31).
+    fn spoken(&self) -> bool {
+        true
+    }
     any_impl!();
 }
 
@@ -804,7 +808,7 @@ impl Widget for Compass {
                     let h = (area.h * 0.6).round();
                     cx.list.push(DrawCmd::Rect {
                         rect: Rect::new((x - line).round(), area.bottom() - h, line * 2.0, h),
-                        color,
+                        color: color.faded(opacity),
                     });
                 }
             }

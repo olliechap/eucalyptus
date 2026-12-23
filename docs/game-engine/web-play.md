@@ -81,9 +81,12 @@ release's page names each package's digest in `<meta name="euc-content-digests">
 client refuses any other package (an older release served in its place, or another build's
 tables) on every route, before any block is read, with no fallback; every range answer must
 keep the package's length, and a chunk from another build fails its block's leaf and is fetched
-again. The package's signature check runs either way. Not yet met over HTTP: a
-package read in range chunks can be checked block by block against its signature (IO-22,
-done), but `Content` has no trusted key yet, so it mounts unverified (IO-37). Its fetched chunks are
+again. In a release built with `--key`
+the package's signature check runs either way (IO-37, review): the wasm carries the public half
+of the key the package is signed with, the client refuses a package that is not signed with it on
+every route, and a package read in range chunks is checked block by block against that signature
+(IO-22, done). A release built without `--key` is pinned but its signature is not checked, and
+the console says so. A package's fetched chunks are
 kept within `io.web_chunk_budget_mb`, least recently used dropped first (IO-21, done), which a
 3D web game whose package is over about 1 GiB needs before it ships.
 
@@ -169,8 +172,9 @@ A person re-reads these; the plan does not edit them.
 - **`deny.toml`'s `webpki-root-certs` exception** (`reviews/p3b-crates-tran04-decision.md`) rests
   on the engine shipping no web build. BUILD-31 keeps TLS out of browser builds so it stays true
   in effect. Re-read by a person: it stands (Ollie, 2026-12-01, project chat cmsg_01LTfZgig7JEGHXLqUk7Vi14SF8CxuE35X4QVLfzrPD36S, taking the recommendation).
-- **`check-server`'s wasm32 exemption** (BUILD-18) narrows when a web build ships; BUILD-31 runs
-  the async-runtime check on wasm32. A person answered that `wasm-bindgen-futures` does not count
+- **`check-server`'s wasm32 exemption** has narrowed, since a web build ships: BUILD-31 runs the
+  async-runtime check on the browser client's wasm32 builds, and BUILD-18 (review) on every
+  shared, server and client crate. A person answered that `wasm-bindgen-futures` does not count
   as an async runtime, since it only drives the page's own microtask queue (Ollie, 2026-12-01, project chat cmsg_01LTfZgig7JEGHXLqUk7Vi14SF8CxuE35X4QVLfzrPD36S, taking the recommendation).
 - **`transport.md`'s Open question on browser clients** and **`online-services.md`'s on region
   ping from a web build**: answered by the online step, which Ollie accepted on 2026-12-01.

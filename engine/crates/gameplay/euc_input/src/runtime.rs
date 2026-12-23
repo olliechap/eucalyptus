@@ -6,12 +6,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use euc_kernel::{App, EnginePlugin, FramePhase};
-use euc_platform::{now_ns, DeviceEvent, RawInput, RawInputEvent};
+use euc_math::Vec2;
+use euc_platform::{now_ns, DeviceEvent, DeviceId, PadAxis, RawInput, RawInputEvent, RawInputKind};
 use euc_reflect::settings::SettingValue;
 use euc_reflect::CVarRegistry;
 
 use crate::assemble::InputFrameAssembler;
 use crate::device::DeviceManager;
+use crate::edge_look::EdgeLook;
 use crate::frame::InputFrame;
 use crate::gyro::{GyroLook, GyroSettings, GYRO_KEYS};
 use crate::haptics::HapticsPlayer;
@@ -43,6 +45,8 @@ pub struct InputRuntime {
     pub gyro: GyroLook,
     /// The mouse look the settings last applied ([`Self::apply_cvars`]).
     mouse: MouseSensitivity,
+    /// How a mouse that cannot be captured turns the view (PLAT-43).
+    edge_look: EdgeLook,
     /// The zoom the game is aiming through, or `None` at the hip.
     aim: Option<AimZoom>,
     peeked: Vec<RawInputEvent>,
@@ -63,6 +67,7 @@ impl InputRuntime {
             assist: None,
             gyro: GyroLook::default(),
             mouse: MouseSensitivity::default(),
+            edge_look: EdgeLook::default(),
             aim: None,
             peeked: Vec::new(),
             events: Vec::new(),
@@ -75,15 +80,20 @@ impl InputRuntime {
     pub fn apply_tuning(&mut self, player: PlayerSlot, tuning: InputTuning) {
         self.haptics.set_vibration(player, tuning.vibration);
         self.map.set_preset(player, &tuning.bindings_preset);
+        self.devices.seek_copilot(player, tuning.access.copilot);
         self.map.set_tuning(player, tuning);
     }
 
-    /// Reads the `input.*` cvars player settings wrote and applies them to every player.
+    /// Reads the `input.*` cvars player settings wrote and applies them to every player. The
+    /// copilot row is one player's: the first, whose settings they are.
     pub fn apply_cvars(&mut self, cvars: &CVarRegistry) {
         let tuning = InputTuning::from_cvars(cvars);
         for player in self.devices.players() {
             self.haptics.set_vibration(player, tuning.vibration);
             self.map.set_preset(player, &tuning.bindings_preset);
+        }
+        if let Some(first) = self.devices.players().first() {
+            self.devices.seek_copilot(*first, tuning.access.copilot);
         }
         self.map.set_default_tuning(tuning);
         if let Some(look) = self.look.as_mut() {
@@ -111,6 +121,7 @@ impl InputRuntime {
                 look.set_aim(&self.mouse, self.aim);
             }
         }
+        self.edge_look = EdgeLook::from_settings(get);
         if GYRO_KEYS.iter().any(|key| get(key).is_some()) {
             self.gyro.settings = GyroSettings::from_settings(get);
         }
@@ -119,6 +130,12 @@ impl InputRuntime {
     /// The mouse look the settings last applied.
     pub fn mouse(&self) -> MouseSensitivity {
         self.mouse
+    }
+
+    /// How a mouse that cannot be captured turns the view, as the settings last applied say
+    /// (PLAT-43).
+    pub fn edge_look(&self) -> EdgeLook {
+        self.edge_look
     }
 
     /// Aims through `aim` (the game's hip and zoomed fields of view), or back at the hip for
@@ -149,7 +166,15 @@ impl InputRuntime {
     /// every player at `now_ns`.
     pub fn feed(&mut self, devices: &[DeviceEvent], events: &[RawInputEvent], now_ns: u64) {
         self.now_ns = now_ns;
+        // A pad that went away lets go of what it held, after its last events.
+        let mut gone: Vec<(PlayerSlot, DeviceId)> = Vec::new();
         for event in devices {
+            match event {
+                DeviceEvent::Removed(id) => {
+                    gone.extend(self.devices.player_for(*id).map(|player| (player, *id)));
+                }
+                DeviceEvent::Added(info) => gone.retain(|(_, id)| *id != info.id),
+            }
             self.devices.handle(event);
             self.gyro.device_event(event);
         }
@@ -164,13 +189,25 @@ impl InputRuntime {
                 by_player.entry(player).or_default().push(*event);
             }
         }
+        gone.extend(self.devices.drain_rerouted());
+        for (player, device) in gone {
+            self.map.drop_device(player, device);
+        }
         for (player, events) in by_player {
+            self.map.process(player, &events, now_ns);
             if let Some(look) = self.look.as_mut().filter(|look| look.player == player) {
                 look.observe(&events, now_ns);
-                let (yaw, pitch) = self.gyro.observe(&events, now_ns, self.aim.is_some());
+                let aiming = self.aim.is_some();
+                let (yaw, pitch) = match self.map.look_stick(player) {
+                    // The flick stick follows the right stick as bindings read it (INPUT-21).
+                    Some(stick) if self.gyro.settings.flick_stick => {
+                        self.gyro
+                            .observe(&with_look_stick(&events, stick), now_ns, aiming)
+                    }
+                    _ => self.gyro.observe(&events, now_ns, aiming),
+                };
                 look.add_turn(yaw, pitch);
             }
-            self.map.process(player, &events, now_ns);
             if let Some(frames) = self.frames.as_mut() {
                 frames.observe(&self.map, player, now_ns);
             }
@@ -248,6 +285,25 @@ impl InputRuntime {
     pub fn now_ns(&self) -> u64 {
         self.now_ns
     }
+}
+
+/// `events` with `stick`, the right stick as bindings read it, in place of the pads' own axes.
+fn with_look_stick(events: &[RawInputEvent], stick: &[(u64, Vec2)]) -> Vec<RawInputEvent> {
+    let mut out: Vec<RawInputEvent> = events
+        .iter()
+        .filter(|e| !matches!(e.kind, RawInputKind::PadAxis { .. }))
+        .copied()
+        .collect();
+    for &(t_ns, value) in stick {
+        for (axis, value) in [(PadAxis::RightX, value.x), (PadAxis::RightY, value.y)] {
+            out.push(RawInputEvent {
+                device: DeviceId::FIRST_PAD,
+                t_ns,
+                kind: RawInputKind::PadAxis { axis, value },
+            });
+        }
+    }
+    out
 }
 
 /// Which clock the plugin samples at.

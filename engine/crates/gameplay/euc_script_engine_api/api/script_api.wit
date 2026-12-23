@@ -166,4 +166,7 @@ world mod {
     import net;
     import storage;
     import log;
+
+    /// Runs the manifest's system number `system` for fixed tick `tick` of `dt` seconds.
+    export run-system: func(system: u32, tick: u64, dt: f64);
 }

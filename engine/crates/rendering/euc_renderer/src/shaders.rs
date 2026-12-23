@@ -54,8 +54,88 @@ struct ViewUniforms {
     alloc: vec4<f32>,
     // last frame's render size and its reciprocal, for reading render-size histories
     prev_viewport: vec4<f32>,
+    // Fading by view (REND-59): (gone m, solid m, sight targets, sight amount); a solid distance
+    // of 0 is no near fade
+    fade: vec4<f32>,
+    // (radius m, feather m, clear m, 0) of the sight fade
+    fade_sight: vec4<f32>,
+    // each sight target relative to the scene origin
+    sight_targets: array<vec4<f32>, 4>,
 };
 @group(0) @binding(0) var<uniform> u_view: ViewUniforms;
+
+// `FLAG_NEAR_FADE` and `FLAG_SIGHT_FADE`, in `instance_info.z`.
+const INSTANCE_NEAR_FADE: u32 = 16u;
+const INSTANCE_SIGHT_FADE: u32 = 32u;
+const VIEW_FADE_MIN_RAMP_M: f32 = 1e-4;
+
+// True when this view fades anything, so the others need not read an instance's flags.
+fn view_fades() -> bool {
+    return u_view.fade.y > 0.0 || u_view.fade.z > 0.0;
+}
+
+// The share of its pixels an instance with `flags` loses at the fragment whose
+// @builtin(position) is `frag`: `ViewFade::share`.
+fn view_fade_share(frag: vec4<f32>, flags: u32) -> f32 {
+    let perspective = u_view.camera_pos.w != 0.0;
+    let near = (flags & INSTANCE_NEAR_FADE) != 0u && u_view.fade.y > 0.0 && perspective;
+    let sight = (flags & INSTANCE_SIGHT_FADE) != 0u && u_view.fade.z > 0.0;
+    if (!near && !sight) {
+        return 0.0;
+    }
+    let ndc = vec2<f32>(frag.x * u_view.viewport.z * 2.0 - 1.0, 1.0 - frag.y * u_view.viewport.w * 2.0);
+    let h = u_view.inv_view_proj * vec4<f32>(ndc, frag.z, 1.0);
+    let eye = u_view.camera_pos.xyz;
+    let p = h.xyz / h.w - eye;
+    var share = 0.0;
+    if (near) {
+        let ramp = max(u_view.fade.y - u_view.fade.x, VIEW_FADE_MIN_RAMP_M);
+        share = clamp((u_view.fade.y - length(p)) / ramp, 0.0, 1.0);
+    }
+    if (sight) {
+        let radius = u_view.fade_sight.x;
+        let ramp = max(u_view.fade_sight.y, VIEW_FADE_MIN_RAMP_M);
+        let clear = u_view.fade_sight.z;
+        let forward = -vec3<f32>(u_view.view_m[0].z, u_view.view_m[1].z, u_view.view_m[2].z);
+        for (var i = 0u; i < min(u32(u_view.fade.z), 4u); i = i + 1u) {
+            let t = u_view.sight_targets[i].xyz - eye;
+            // Metres before the target along the view, and how far from it the pixel's ray
+            // passes.
+            var before = 0.0;
+            var miss = 0.0;
+            if (perspective) {
+                let reach = max(length(t), VIEW_FADE_MIN_RAMP_M);
+                let depth = dot(p, t) / reach;
+                if (depth <= 0.0) {
+                    continue;
+                }
+                before = reach - depth;
+                miss = length(p * (reach / depth) - t);
+            } else {
+                before = dot(t - p, forward);
+                miss = length(t - p - forward * before);
+            }
+            let front = clamp((before - clear) / ramp, 0.0, 1.0);
+            let inside = 1.0 - clamp((miss - radius) / ramp, 0.0, 1.0);
+            share = max(share, u_view.fade.w * front * inside);
+        }
+    }
+    return share;
+}
+
+// True when the fragment is one the instance loses. The pattern moves every frame only while
+// the view is jittered, so temporal anti-aliasing blends it; without that it holds still, as
+// dots.
+fn view_faded_out(frag: vec4<f32>, flags: u32) -> bool {
+    let share = view_fade_share(frag, flags);
+    if (share <= 0.0) {
+        return false;
+    }
+    let moving = u_view.jitter.x != 0.0 || u_view.jitter.y != 0.0;
+    let p = floor(frag.xy) + select(0.0, 5.588238 * (u_view.params.w % 64.0), moving);
+    let threshold = fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+    return threshold < share;
+}
 
 // The texel of a pixel position in a render-size texture, clamped to the render rectangle.
 fn render_texel(px: vec2<f32>) -> vec2<i32> {
@@ -882,6 +962,10 @@ fn skinned_vertex(
 fn fs_gbuffer(in: VsOut, @builtin(front_facing) front: bool) -> GBufferOut {
     // A fading instance's mesh leaves the impostor's pixels (GEOM-25).
     if (mesh_faded_out(in.clip.xy, in.ids.y >> 8u)) {
+        discard;
+    }
+    // Close to the camera, or in the way of what it follows (REND-59).
+    if (view_fades() && view_faded_out(in.clip, instance_flags(in.ids.x))) {
         discard;
     }
     return gbuffer_out(in, front);
@@ -2421,6 +2505,9 @@ pub const TRANSLUCENT_DEFAULT_WGSL: &str = r#"
 @fragment
 fn fs_translucent_default(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let slot = in.ids.x;
+    if (view_fades() && view_faded_out(in.clip, instance_flags(slot))) {
+        discard;
+    }
     let material = materials[instance_material(slot)];
     let tint = instance_tint(slot);
     var s: TranslucentSurface;

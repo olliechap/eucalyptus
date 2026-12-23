@@ -8,21 +8,26 @@
 //! proxy at the opacity between its last two ticks ([`interpolate_opacity`]), the mesh and its
 //! impostors alike; a proxy fully in at the last tick is drawn whole ([`drawn_opacity`]). A proxy that leaves `shown()` keeps one more tick at opacity 0, so its fade
 //! ends between ticks rather than at one, and is then dropped with its impostor group.
+//!
+//! A proxy with a baked material atlas (WPART-42) has its textures decoded with its mesh and is
+//! drawn with them in place of its materials' constants. An atlas that cannot be used is counted
+//! ([`HlodDrawCounters::atlas_failures`]) and the proxy drawn untextured.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use euc_asset_db::AssetId;
+use euc_asset_pipeline::{CookedTexture, TextureFormat};
 use euc_geometry::{ImpostorId, ImpostorPlacement, ImpostorRange, Impostors};
 use euc_math::WorldPos;
 use euc_renderer::MaterialParams;
-use euc_world::{hlod_origin, CellId, GridDesc, HlodDesc, HlodRuntime};
+use euc_world::{hlod_origin, CellId, GridDesc, HlodAtlas, HlodDesc, HlodRuntime};
 
 /// What the HLOD feature needs from a game's assets.
 pub trait HlodAssets {
-    /// The parameters a proxy submesh of `material` is drawn with. A proxy has no baked
-    /// material atlas yet, so a material is constant over the submesh. [`AssetId::NONE`] is the
-    /// default material.
+    /// The parameters a proxy submesh of `material` is drawn with where the proxy has no baked
+    /// material atlas: a material is constant over the submesh. [`AssetId::NONE`] is the default
+    /// material, which is also what an atlas proxy falls back to when its atlas cannot be used.
     fn material(&self, material: AssetId) -> MaterialParams {
         let _ = material;
         MaterialParams::default()
@@ -83,6 +88,9 @@ pub struct ProxySubmesh {
 pub struct ProxyMesh {
     /// Position then normal, per vertex.
     pub vertices: Vec<[f32; 6]>,
+    /// Where each vertex is in the proxy's material atlas; empty when the cooked mesh has no UV
+    /// for every vertex.
+    pub uv0: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
     pub submeshes: Vec<ProxySubmesh>,
 }
@@ -112,6 +120,11 @@ impl ProxyMesh {
                 [p[0], p[1], p[2], n[0], n[1], n[2]]
             })
             .collect();
+        let uv0 = if mesh.uv0.len() == count {
+            mesh.uv0
+        } else {
+            Vec::new()
+        };
         let total = mesh.indices.len() as u32;
         let ranges: Vec<(u32, u32, u32)> = if mesh.submeshes.is_empty() {
             vec![(0, total, 0)]
@@ -142,8 +155,84 @@ impl ProxyMesh {
         }
         Ok(ProxyMesh {
             vertices,
+            uv0,
             indices: mesh.indices,
             submeshes,
+        })
+    }
+}
+
+/// The atlas levels that are drawn: 1 + log2 of the padding the cook keeps round every chart
+/// (`euc_world_cook::HLOD_ATLAS_PADDING_PX`, 4 texels). Below the last level neighbouring charts
+/// mix, normals included: a wall takes the roof's colour and, worse, its normal. The last level
+/// drawn is the sampler's floor. Not a setting, because it follows the baked bytes.
+pub const HLOD_ATLAS_LEVELS: usize = 3;
+
+/// A proxy's baked material atlas ready to upload: the textures of an [`HlodAtlas`], decoded and
+/// checked.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ProxyAtlas {
+    /// Base colour, BC7 sRGB.
+    pub albedo: CookedTexture,
+    /// The normal in the proxy's space as `xyz * 0.5 + 0.5`, BC7 linear.
+    pub normal: CookedTexture,
+    /// Occlusion, roughness and metallic, BC7 linear.
+    pub orm: CookedTexture,
+    /// Emission over `emissive_scale`, BC7 sRGB.
+    pub emissive: Option<CookedTexture>,
+    /// What the emissive texture's 1.0 stands for; 0 without one.
+    pub emissive_scale: f32,
+}
+
+impl ProxyAtlas {
+    /// The atlas of `desc` from its container's bytes (`MHAT`). Every texture must be the
+    /// descriptor's side, square, with every mip, in the format the cook bakes it in; the first
+    /// [`HLOD_ATLAS_LEVELS`] are kept.
+    pub fn decode(bytes: &[u8], desc: &HlodDesc) -> Result<ProxyAtlas, String> {
+        let atlas = HlodAtlas::parse(bytes).map_err(|e| e.to_string())?;
+        if atlas.px != desc.atlas_px {
+            return Err(format!(
+                "a side of {} texels, not the descriptor's {}",
+                atlas.px, desc.atlas_px
+            ));
+        }
+        let texture = |name: &str, bytes: &[u8], format: TextureFormat| {
+            let mut cooked = CookedTexture::decode(bytes).map_err(|e| format!("{name}: {e}"))?;
+            let px = u32::from(desc.atlas_px);
+            if (cooked.width, cooked.height) != (px, px) {
+                return Err(format!(
+                    "{name}: {} x {}, not {px} x {px}",
+                    cooked.width, cooked.height
+                ));
+            }
+            if cooked.format != format {
+                return Err(format!(
+                    "{name}: {}, not {}",
+                    cooked.format.as_str(),
+                    format.as_str()
+                ));
+            }
+            // The side is a power of two, so the full chain ends at one texel.
+            if cooked.mips.len() as u32 != px.trailing_zeros() + 1 {
+                return Err(format!("{name}: {} mips", cooked.mips.len()));
+            }
+            cooked.mips.truncate(HLOD_ATLAS_LEVELS);
+            Ok(cooked)
+        };
+        let emissive = atlas
+            .emissive
+            .map(|bytes| texture("emissive", bytes, TextureFormat::Bc7Srgb))
+            .transpose()?;
+        Ok(ProxyAtlas {
+            albedo: texture("albedo", atlas.albedo, TextureFormat::Bc7Srgb)?,
+            normal: texture("normal", atlas.normal, TextureFormat::Bc7)?,
+            orm: texture("orm", atlas.orm, TextureFormat::Bc7)?,
+            emissive_scale: if emissive.is_some() {
+                desc.emissive_scale
+            } else {
+                0.0
+            },
+            emissive,
         })
     }
 }
@@ -155,6 +244,11 @@ pub struct HlodDrawCounters {
     pub meshes: u64,
     /// Proxy meshes that did not decode; the proxy is drawn as its impostors alone.
     pub mesh_failures: u64,
+    /// Baked material atlases decoded.
+    pub atlases: u64,
+    /// Atlases that did not decode, or whose textures' side or format is not what the descriptor
+    /// and the cook say; the proxy is drawn untextured.
+    pub atlas_failures: u64,
     /// Impostor placements set, over every proxy.
     pub impostors_placed: u64,
     /// Impostor placements whose asset was not loaded when last asked; asked again each tick.
@@ -171,6 +265,8 @@ pub(crate) struct Entry {
     pub bounds_max: [f32; 3],
     /// The uploaded mesh's id, unique over the table's life; `None` for impostors alone.
     pub mesh: Option<(u64, Arc<ProxyMesh>)>,
+    /// The mesh's material atlas; `None` when the proxy is drawn untextured.
+    pub atlas: Option<Arc<ProxyAtlas>>,
     previous: f32,
     current: f32,
     /// This frame's opacity.
@@ -228,7 +324,7 @@ impl HlodProxies {
     }
 
     /// Once a tick, after the partition's update: mirrors `runtime.shown()`. New proxies decode
-    /// their mesh and place their impostors; each proxy's opacity steps a tick.
+    /// their mesh and material atlas and place their impostors; each proxy's opacity steps a tick.
     pub fn sync(&self, runtime: &HlodRuntime, grid: &GridDesc, assets: &mut dyn HlodAssets) {
         let mut table = self.lock();
         let table = &mut *table;
@@ -278,11 +374,27 @@ impl HlodProxies {
                         },
                         None => None,
                     };
+                    let mut atlas = None;
+                    if let Some((_, mesh)) = &mesh
+                        && desc.atlas != AssetId::NONE
+                    {
+                        atlas = runtime
+                            .atlas_bytes(draw.cell)
+                            .filter(|_| !mesh.uv0.is_empty())
+                            .and_then(|bytes| ProxyAtlas::decode(bytes, desc).ok())
+                            .map(Arc::new);
+                        if atlas.is_some() {
+                            table.counters.atlases += 1;
+                        } else {
+                            table.counters.atlas_failures += 1;
+                        }
+                    }
                     table.entries.entry(draw.cell).or_insert(Entry {
                         origin: hlod_origin(draw.cell, grid),
                         bounds_min: desc.bounds_min,
                         bounds_max: desc.bounds_max,
                         mesh,
+                        atlas,
                         previous: 0.0,
                         current: 0.0,
                         drawn: 0.0,

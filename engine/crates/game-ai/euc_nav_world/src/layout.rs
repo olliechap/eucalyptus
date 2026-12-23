@@ -106,7 +106,8 @@ impl NavCellLayout {
     /// What to gather for a cell's bake, in metres from [`Self::cell_origin`]: the cell and
     /// `border_m` beyond it on the ground plane, at every height. The border is what the
     /// tiles at the cell's edge need from its neighbours so that both sides of an edge bake
-    /// the same; the agent's radius and a few voxels is enough.
+    /// the same: `NavBuildConfig::border_m` in `euc_nav_build` gives it, the agent's radius
+    /// and a few voxels, or more with climbs on.
     pub fn bake_bounds(&self, border_m: f32) -> Aabb {
         let border = if border_m.is_finite() {
             border_m.max(0.0)

@@ -9,6 +9,8 @@
 targets = []
 
 [advisories]
+# cargo-deny 0.22 narrows its default to direct dependencies; `all` keeps every version the same.
+unmaintained = "all"
 # Unmaintained-crate advisories already in the tree. Each entry names the crate that pulls it in, what
 # replacing it would take, its approver and a review-by date (cargo-deny has no expiry field). Remove
 # an entry when that crate drops the dependency; cargo-deny's `advisory-not-detected` warning says so.
@@ -18,6 +20,10 @@ ignore = [
     # releases. exr is used only by euc_asset_pipeline's EXR importer. Replacing it means a
     # `[patch]` fork of pulp onto `pastey`, or another EXR decoder.
     { id = "RUSTSEC-2024-0436", reason = "paste via pulp <- exr <- euc_asset_pipeline; build-time proc macro, no fix upstream (delegated review 2026-11-06; review by 2027-05-06)" },
+    # The D-Bus crates below were merged into zbus 6 (2026-10-16) and get no more releases of their own.
+    { id = "RUSTSEC-2026-0370", reason = "zvariant via zbus 5 <- accesskit_unix; no upgrade until AccessKit moves to zbus 6 (AccessKit#881) (delegated review 2026-12-23, reviews/p5-held-batch-crates-ruling.md; review by 2027-03-23)" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names, as RUSTSEC-2026-0370" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, as RUSTSEC-2026-0370" },
 ]
 
 [licenses]
@@ -79,18 +85,38 @@ deny = [
     { crate = "quinn-udp", wrappers = ["quinn"], reason = "TRAN-35" },
     { crate = "rustls-native-certs", wrappers = ["rustls-platform-verifier", "wtransport"], reason = "TRAN-35: the OS trust store only through euc_tls's verifier; wtransport's client path is unused" },
     { crate = "arboard", wrappers = ["euc_platform"], reason = "PLAT-07: the desktop clipboard, only through euc_platform's window feature (reviews/plat07-ruling.md)" },
+    { crate = "sys-locale", wrappers = ["euc_platform"], reason = "UI-36: the system's preferred languages, only through euc_platform's window feature (reviews/p5/parallel-batching-ruling.md)" },
     { crate = "icu_plurals", wrappers = ["euc_ui_core"], reason = "UI-11: CLDR data only through euc_ui_core (reviews/ui11-ruling.md)" },
     { crate = "icu_decimal", wrappers = ["euc_ui_core"], reason = "UI-11: CLDR data only through euc_ui_core (reviews/ui11-ruling.md)" },
     { crate = "icu_locale", wrappers = ["euc_ui_core"], reason = "UI-11: CLDR data only through euc_ui_core (reviews/ui11-ruling.md)" },
     { crate = "sdl3-sys", wrappers = ["euc_platform"], reason = "PLAT-10: desktop gamepads only, inside euc_platform (delegated review 2026-11-01)" },
     { crate = "sdl3-src", wrappers = ["sdl3-sys"], reason = "PLAT-10: SDL is built from source by sdl3-sys" },
-    { crate = "accesskit", wrappers = ["euc_platform", "accesskit_winit", "accesskit_consumer", "accesskit_windows", "accesskit_macos", "accesskit_ios"], reason = "UI-12: the screen-reader tree only through euc_platform's accessibility feature (reviews/ui12-ruling.md)" },
+    { crate = "accesskit", wrappers = ["euc_platform", "accesskit_winit", "accesskit_consumer", "accesskit_windows", "accesskit_macos", "accesskit_ios", "accesskit_unix", "accesskit_atspi_common"], reason = "UI-12: the screen-reader tree only through euc_platform's accessibility feature (reviews/ui12-ruling.md)" },
     { crate = "accesskit_winit", wrappers = ["euc_platform"], reason = "UI-12: screen readers only through euc_platform's accessibility feature" },
-    { crate = "accesskit_consumer", wrappers = ["euc_platform", "accesskit_windows", "accesskit_macos", "accesskit_ios"], reason = "UI-12: AccessKit's tree checker, under its adapters and euc_platform's tests" },
+    { crate = "accesskit_consumer", wrappers = ["euc_platform", "accesskit_windows", "accesskit_macos", "accesskit_ios", "accesskit_atspi_common"], reason = "UI-12: AccessKit's tree checker, under its adapters and euc_platform's tests" },
     { crate = "accesskit_windows", wrappers = ["accesskit_winit"], reason = "UI-12" },
     { crate = "accesskit_macos", wrappers = ["accesskit_winit"], reason = "UI-12" },
     { crate = "accesskit_ios", wrappers = ["accesskit_winit"], reason = "UI-12: in the lock for iOS only; the engine does not ship iOS" },
-    { crate = "accesskit_unix", reason = "UI-12: needs an async runtime; Linux waits on UI-28" },
+    { crate = "wasmi", wrappers = ["euc_script_wasm"], reason = "SCRIPT-07: guests run only in the sandbox crate (reviews/script07-ruling.md)" },
+    { crate = "wasmi_core", wrappers = ["wasmi", "wasmi_ir"], reason = "SCRIPT-07" },
+    { crate = "wasmi_ir", wrappers = ["wasmi"], reason = "SCRIPT-07" },
+    { crate = "wasmi_collections", wrappers = ["wasmi"], reason = "SCRIPT-07" },
+    { crate = "wasmparser", wrappers = ["euc_script_wasm", "wasmi", "wasm-encoder", "wasm-metadata", "wit-component", "wit-parser"], reason = "SCRIPT-07: modules are checked only in the sandbox crate; the rest are wasmi's own and the test tools'" },
+    { crate = "wat", wrappers = ["euc_script_wasm", "euc_script_engine_api", "wit-component"], reason = "SCRIPT-07: test guests only" },
+    { crate = "wit-parser", wrappers = ["euc_script_engine_api", "wit-component"], reason = "SCRIPT-07: the reference canonical ABI, in tests only" },
+    { crate = "wit-component", wrappers = ["euc_script_engine_api"], reason = "SCRIPT-07: a dummy guest, in tests only" },
+    { crate = "wasmtime", reason = "SCRIPT-35: waits for Ollie's licence decision" },
+    # AccessKit's Linux adapter and the D-Bus stack under it, the one async runtime a client may
+    # link (Ollie, 2026-12-23): each only from the parents it has there. `xtask check-server`
+    # refuses any other path, and any at all in a shared or server crate.
+    { crate = "accesskit_unix", wrappers = ["accesskit_winit"], reason = "UI-28: Linux screen readers, clients only (reviews/ui28-ruling.md)" },
+    { crate = "accesskit_atspi_common", wrappers = ["accesskit_unix"], reason = "UI-28" },
+    { crate = "atspi", wrappers = ["accesskit_unix"], reason = "UI-28" },
+    { crate = "zbus", wrappers = ["accesskit_unix", "atspi-common", "atspi-proxies"], reason = "UI-28: D-Bus only under accesskit_unix" },
+    { crate = "async-executor", wrappers = ["accesskit_unix", "zbus"], reason = "UI-28: only under accesskit_unix" },
+    { crate = "async-io", wrappers = ["zbus", "async-process", "async-signal"], reason = "UI-28: only under accesskit_unix" },
+    { crate = "async-process", wrappers = ["zbus"], reason = "UI-28: only under accesskit_unix" },
+    { crate = "blocking", wrappers = ["zbus", "async-process"], reason = "UI-28: only under accesskit_unix" },
 ]
 
 # zstd (IO-05 decision): libzstd is built from zstd-sys's vendored sources with prebuilt bindings,
@@ -124,6 +150,22 @@ deny = ["use-pkg-config", "use-vcpkg", "sdl-video", "sdl-audio", "sdl-gpu", "sdl
 [[bans.features]]
 crate = "arboard"
 deny = ["image-data", "wayland-data-control"]
+
+# wasmi (SCRIPT-07 ruling): the loop every build runs, debug ones included, with no SIMD, no 64-bit
+# memory and no text format. Another feature here changes what every module computes or may do.
+[[bans.features]]
+crate = "wasmi"
+allow = ["std", "stable", "validate", "deterministic", "portable-dispatch"]
+exact = true
+
+# AccessKit's Linux adapter (UI-28; reviews/ui28-ruling.md): the async-io backend, never tokio.
+[[bans.features]]
+crate = "accesskit_unix"
+deny = ["tokio"]
+
+[[bans.features]]
+crate = "zbus"
+deny = ["tokio"]
 
 [sources]
 unknown-registry = "deny"

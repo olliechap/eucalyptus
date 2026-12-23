@@ -36,6 +36,10 @@ pub struct NavSettings {
     pub flowfield_nodes_per_tick: u32,
     /// `nav.flowfield_max_cost_m`: the path cost a crowd's flow fields reach out to.
     pub flowfield_max_cost_m: f32,
+    /// `nav.flight_nodes_per_tick`: steps the searches of a crowd of flyers take per tick.
+    pub flight_nodes_per_tick: u32,
+    /// `nav.flight_voxel_size_m`: voxel size of baked flight volumes.
+    pub flight_voxel_size_m: f32,
     /// `nav.orca_max_neighbours`: neighbours each agent avoids at full crowd LOD.
     pub orca_max_neighbours: u32,
     /// `nav.crowd_lod_distances.lod0` to `lod2`: the farthest an agent may be from the
@@ -61,6 +65,8 @@ impl Default for NavSettings {
             flowfield_min_agents: 32,
             flowfield_nodes_per_tick: 2048,
             flowfield_max_cost_m: 300.0,
+            flight_nodes_per_tick: 2048,
+            flight_voxel_size_m: 0.5,
             orca_max_neighbours: 10,
             crowd_lod_distances_m: [40.0, 120.0, 300.0],
             rebuild_budget_ms: 2.0,
@@ -110,6 +116,12 @@ impl NavSettings {
         }
         if let Some(v) = num("nav.flowfield_max_cost_m", 16.0, 4096.0) {
             out.flowfield_max_cost_m = v as f32;
+        }
+        if let Some(v) = num("nav.flight_nodes_per_tick", 64.0, 65536.0) {
+            out.flight_nodes_per_tick = v as u32;
+        }
+        if let Some(v) = num("nav.flight_voxel_size_m", 0.1, 4.0) {
+            out.flight_voxel_size_m = v as f32;
         }
         if let Some(v) = num("nav.rebuild_budget_ms", 0.1, 10.0) {
             out.rebuild_budget_ms = v as f32;

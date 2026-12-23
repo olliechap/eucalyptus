@@ -6,9 +6,9 @@
 //! schedule. The feature simulates particles in compute (spawn, update, free list, depth
 //! collision) and draws them as sorted soft sprites in the translucent slot, each emitter
 //! through its Particle-domain material ([`sprite`]): lit materials light each sprite corner
-//! from the renderer's forward lighting, and flipbooks play frames of an atlas. Emitters may
-//! draw as ribbons (trails), beams (tracers) or small solids (casings, debris) instead
-//! ([`renderers`]).
+//! from the renderer's forward lighting (LitPerPixel ones each pixel, along a normal map), and
+//! flipbooks play frames of an atlas. Emitters may draw as ribbons (trails), beams (tracers) or
+//! small solids (casings, debris) instead ([`renderers`]).
 //! A hit becomes an effect, a pooled decal and a sound cue through the impact table
 //! ([`impact`]).
 //!

@@ -551,3 +551,39 @@ fn tampered_mpak_block_fails_verify_install() {
     ));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// IO-37 C6: in a game's own repository, which has no engine in it, the commands that read or
+/// write a secret key still refuse one inside it.
+#[test]
+fn a_games_repository_keeps_its_secret_keys_out() {
+    let dir = temp_dir("game-repository");
+    let game = dir.join("game");
+    std::fs::create_dir_all(game.join(".git")).unwrap();
+    std::fs::create_dir_all(game.join("src")).unwrap();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_euc-package"))
+            .current_dir(game.join("src"))
+            .args(args)
+            .output()
+            .unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap())
+    };
+    assert!(!run(&["keygen", "--out", "../dev.key"]).0);
+    assert!(!game.join("dev.key").exists());
+    assert!(run(&["keygen", "--out", "../../dev.key"]).0);
+    // An engine folder that is not there names no project, so it clears no key.
+    let typo = ["keygen", "--out", "../dev.key", "--engine", "../engnie"];
+    assert!(!run(&typo).0 && !game.join("dev.key").exists());
+    std::fs::copy(dir.join("dev.key"), game.join("dev.key")).unwrap();
+    let (ok, out) = run(&["content-key", "--key", "../dev.key"]);
+    assert!(!ok && out.is_empty(), "{out}");
+    let (ok, out) = run(&["content-key", "--key", "../../dev.key"]);
+    assert!(
+        ok && out.starts_with(euc_package::CONTENT_KEY_PREFIX),
+        "{out}"
+    );
+    // The public half may lie in the repository.
+    std::fs::copy(dir.join("dev.key.pub"), game.join("dev.key.pub")).unwrap();
+    assert_eq!(run(&["content-key", "--key", "../dev.key.pub"]).1, out);
+    let _ = std::fs::remove_dir_all(&dir);
+}

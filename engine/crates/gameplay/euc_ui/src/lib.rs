@@ -6,7 +6,9 @@
 //! stack (HUD, menus, modals), string tables keyed by [`LocKey`] and HUD widgets ([`Prompt`],
 //! [`Meter`], [`RingMeter`], [`Toast`], [`Subtitle`], [`Compass`]) and the mission HUD
 //! set ([`Crosshair`], [`HitMarker`], [`DamageIndicator`], [`KillFeed`], [`ObjectiveTracker`],
-//! [`Minimap`], [`WorldMarkers`] with [`project_markers`]), and the drawn touch controls
+//! [`Minimap`], [`WorldMarkers`] with [`project_markers`]), numbers that pop out of the world
+//! ([`FloatingNumbers`] with [`NumberPops`], UI-41), widgets that move by themselves ([`Counter`],
+//! [`Reel`], UI-43), and the drawn touch controls
 //! ([`TouchOverlay`], [`TouchUi`] with its "turn your phone" prompt and [`thumb_layout`], UI-23).
 //!
 //! The `mono-font` feature builds in the engine's monospace font (JetBrains Mono, OFL-1.1),
@@ -84,9 +86,12 @@ mod feature;
 mod fonts;
 mod gpu;
 mod hud;
+mod keyed;
 mod menu;
 mod mission;
+mod moving;
 mod name_entry;
+mod pops;
 mod sample;
 mod session_browser;
 mod template;
@@ -128,10 +133,14 @@ pub use hud::{
     control_label, Compass, CompassMark, Fade, Meter, Prompt, RingMeter, Subtitle,
     SubtitleSettings, Toast, ToastFeed,
 };
+pub use keyed::KeyedRows;
 pub use loc::{
-    lint_tables, normalise_locale, LocArg, LocError, LocIssue, LocIssueKind, LocSeverity, Message,
-    PluralCategory, PseudoLoc, StringEntry, StringTable, Strings, LOCALE_KEY,
+    lint_tables, match_locale, normalise_locale, LocArg, LocError, LocIssue, LocIssueKind,
+    LocSeverity, LocaleInfo, LocaleSet, Message, PluralCategory, PseudoLoc, StringEntry,
+    StringTable, Strings, LOCALE_KEY,
 };
+// Menu narration: what is said, and the phrases a game translates (UI-31).
+pub use euc_ui_core::{add_narration_strings, MenuNarrator, Utterance, NARRATION_STRINGS};
 pub use menu::MenuCursor;
 pub use mission::{
     nameplate_size, project_markers, project_markers_measured, Crosshair, CrosshairStyle,
@@ -140,7 +149,9 @@ pub use mission::{
     ObjectiveTracker, Projected, ProjectionDesc, ScreenMarker, WorldMarker, WorldMarkerKind,
     WorldMarkers, CROSSHAIR_COLORS,
 };
+pub use moving::{Counter, Reel, ReelItem};
 pub use name_entry::{EntryKey, EntryPress, NameEntry};
+pub use pops::{FloatingNumbers, NumberPops, PopDesc, PopLook, ScreenPop};
 pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
 pub use sample::{
@@ -154,14 +165,16 @@ pub use session_browser::{
     SAMPLE_BROWSER_HEIGHT, SAMPLE_BROWSER_WIDTH,
 };
 pub use style::{
-    Align, Display, Easing, FlexDirection, Justify, Length, States, Style, StyleDiagnostic,
-    StyleSheet, StyleTarget, TextAlign, TextRendering, TextShadow, Track, Transition,
-    TransitionProperty, DEFAULT_THEME,
+    Align, Animation, Display, Easing, FlexDirection, Justify, Length, States, Style,
+    StyleDiagnostic, StyleSheet, StyleTarget, TextAlign, TextRendering, TextShadow, Track,
+    Transition, TransitionProperty, DEFAULT_THEME,
 };
 pub use template::{
-    to_prop, BindKind, BindSource, BoundPath, ExtractStats, TemplateA11y, TemplateBinding,
-    TemplateNode, TemplateProps, TemplateValue, UiBindings, UiTemplate, WidgetFactory,
-    MAX_TEMPLATE_DEPTH, MAX_TEMPLATE_NODES, TEMPLATE_EXTENSION, TEMPLATE_VERSION,
+    to_prop, BindKind, BindSource, BoundPath, ExtractStats, RowKey, TemplateA11y, TemplateBinding,
+    TemplateEach, TemplateNode, TemplatePart, TemplateProps, TemplateRow, TemplateValue,
+    TemplateWhen, UiBindings, UiTemplate, WhenTest, WidgetFactory, MAX_LIVE_NODES,
+    MAX_TEMPLATE_DEPTH, MAX_TEMPLATE_NODES, MAX_TEMPLATE_PARTS, TEMPLATE_EXTENSION,
+    TEMPLATE_VERSION,
 };
 pub use text::{
     AtlasGlyph, AtlasPage, BitmapFontDesc, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine,
@@ -173,13 +186,13 @@ pub use touch::{
     TurnPhoneIcon, TOUCH_STRINGS, TURN_PROMPT_CLASS,
 };
 pub use tree::{
-    nav_score, ScreenId, ScreenLayer, UiAction, UiCommand, UiFrameInput, UiFrameOutput, UiNodeId,
-    UiRootDesc, UiStats, UiTree,
+    nav_score, LocAudit, LocAuditIssue, LocAuditKind, ScreenId, ScreenLayer, UiAction, UiCommand,
+    UiFrameInput, UiFrameOutput, UiNodeId, UiRootDesc, UiStats, UiTree,
 };
 pub use widgets::{
     A11yRole, AccessibilityNode, Button, Choice, EditKey, EventResult, Image, List, MeasureCx,
-    PaintCx, Panel, ProgressBar, PropValue, Screen, Slider, StickView, Text, TextEdit, TextSource,
-    Toggle, UiEvent, Widget,
+    Motion, PaintCx, Panel, ProgressBar, PropValue, Screen, Slider, StickView, Text, TextEdit,
+    TextSource, Toggle, UiEvent, Widget,
 };
 
 /// The UI scale setting.
@@ -188,6 +201,13 @@ pub const SCALE_KEY: &str = "ui.scale";
 pub const DEBUG_LAYOUT_KEY: &str = "ui.debug.layout";
 /// Screen-reader support (UI-12): read by the client when it opens its window.
 pub const SCREEN_READER_KEY: &str = "ui.screen_reader";
+/// Menu narration (UI-31): menus read aloud with the system's voice, off by default. The client
+/// applies it and the two below when settings change.
+pub const NARRATION_KEY: &str = "ui.narration";
+/// Menu narration's speed, in percent of the voice's own.
+pub const NARRATION_RATE_KEY: &str = "ui.narration_rate";
+/// Menu narration's volume, 0 to 100.
+pub const NARRATION_VOLUME_KEY: &str = "ui.narration_volume";
 /// The reduced-motion accessibility setting.
 pub const REDUCED_MOTION_KEY: &str = "ui.reduced_motion";
 /// The size at and above which text draws from distance-field glyphs (UI-10).
@@ -201,7 +221,7 @@ pub const PSEUDO_LOC_KEY: &str = "ui.pseudo_loc";
 /// The live `ui.*` settings the runtime reads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiSettings {
-    /// `ui.locale`; empty means the system locale (the fallback table).
+    /// `ui.locale`; empty follows the system's preferred languages (UI-36).
     pub locale: String,
     /// `ui.scale`, clamped to 0.5..=2.0.
     pub scale: f32,
@@ -270,7 +290,29 @@ impl UiSettings {
     /// the layout debug view, reduced motion, the distance-field threshold and prewarm (for
     /// fonts loaded from now on), the pseudo-locale and the locale. A locale with no table in
     /// its CLDR chain is an error and leaves the locale unchanged.
+    ///
+    /// With `ui.locale` empty, the locale is the first of the system's preferred languages
+    /// ([`euc_platform::preferred_locales`]) that a loaded table serves ([`match_locale`]), or
+    /// the fallback table when none does, so add the game's tables first. The system is asked on
+    /// every call: apply settings when they change, not every frame. A test that must not depend
+    /// on the machine's language calls [`Self::apply_with_locales`].
     pub fn apply(&self, ui: &mut UiTree, display_scale: f32) -> Result<(), UiError> {
+        let preferred = if self.locale.is_empty() {
+            euc_platform::preferred_locales()
+        } else {
+            Vec::new()
+        };
+        self.apply_with_locales(ui, display_scale, &preferred)
+    }
+
+    /// [`Self::apply`] with the system's preferred languages given: `&[]` is a system that names
+    /// none.
+    pub fn apply_with_locales(
+        &self,
+        ui: &mut UiTree,
+        display_scale: f32,
+        preferred: &[String],
+    ) -> Result<(), UiError> {
         let d = ui.desc();
         ui.set_viewport(d.width, d.height, self.scale * display_scale.max(0.1));
         ui.set_debug_layout(self.debug_layout);
@@ -278,7 +320,14 @@ impl UiSettings {
         ui.set_field_min_px(self.field_min_px);
         ui.set_field_prewarm(self.field_prewarm);
         ui.strings_mut().set_pseudo(self.pseudo_loc);
-        ui.strings_mut().set_locale(&self.locale)
+        let strings = ui.strings_mut();
+        if self.locale.is_empty() {
+            let tables: Vec<&str> = strings.locales().collect();
+            let matched = match_locale(preferred, &tables).unwrap_or_default();
+            strings.set_locale(&matched)
+        } else {
+            strings.set_locale(&self.locale)
+        }
     }
 }
 

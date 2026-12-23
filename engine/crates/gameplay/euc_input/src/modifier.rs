@@ -247,7 +247,8 @@ pub struct InputTuning {
     pub buffer_secs_default: f32,
     /// The binding preset the player picked.
     pub bindings_preset: String,
-    /// Hold assists and timing leniency (`input.access.*`, INPUT-11).
+    /// Hold assists, timing leniency (INPUT-11), control remaps (INPUT-21) and copilot (INPUT-22), from
+    /// `input.access.*`.
     pub access: AccessTuning,
 }
 
@@ -504,8 +505,18 @@ mod tests {
         assert!(close(set.repeat_press_secs, 0.8) && close(set.timing_leniency, 2.5));
         let toggle = read(&[(HOLD_ASSIST_KEY, SettingValue::Text("toggle".into()))]);
         assert_eq!(toggle.hold_assist, HoldAssist::Toggle);
+        use crate::remap::{Hand, ONE_HANDED_KEY, STICK_SWAP_KEY};
+        assert!(!none.stick_swap && none.one_handed.is_none() && !none.copilot);
+        assert!(read(&[(crate::access::COPILOT_KEY, SettingValue::Bool(true))]).copilot);
+        let swapped = read(&[
+            (STICK_SWAP_KEY, SettingValue::Bool(true)),
+            (ONE_HANDED_KEY, SettingValue::Text("right".into())),
+        ]);
+        assert!(swapped.stick_swap);
+        assert_eq!(swapped.one_handed, Some(Hand::Right));
         // Out of range or unknown values keep the defaults.
         let bad = read(&[
+            (ONE_HANDED_KEY, SettingValue::Text("both".into())),
             (HOLD_ASSIST_KEY, SettingValue::Text("sometimes".into())),
             (REPEAT_PRESS_SECS_KEY, SettingValue::Float(0.1)),
             (TIMING_LENIENCY_KEY, SettingValue::Float(4.0)),

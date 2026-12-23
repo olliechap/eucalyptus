@@ -18,6 +18,7 @@ use euc_math::{Vec2, Vec3, WorldPos};
 
 use crate::flow::{sees, FlowAim};
 use crate::geom::{closest_on_segment, dist_xz};
+use crate::travel::{ClimbSpeeds, Fall, LinkMotion, LinkTravel, LinkWay, Travel};
 use crate::{
     CorridorEvent, FlowField, LinkId, NavError, NavLayer, NavLinkKind, NavMesh, NavSettings,
     PathCorridor, PathFailure, PathGoal, PathPoll, PathPriority, PathQuery, PathRequests,
@@ -79,6 +80,8 @@ pub enum AgentState {
         link: LinkId,
         kind: NavLinkKind,
     },
+    /// Knocked off a link and in the air ([`Crowd::knock_off_link`]).
+    Falling,
     Arrived,
     /// The last path request failed; it is retried after the re-plan interval.
     Failed(PathFailure),
@@ -103,6 +106,8 @@ pub struct CrowdAgentParams {
     pub path_priority: PathPriority,
     /// Distance from the goal that counts as arrived.
     pub arrive_radius_m: f32,
+    /// Speed on climb and ladder links; see [`Crowd::set_climb_speed`].
+    pub climb_speed_mps: Option<f32>,
 }
 
 impl Default for CrowdAgentParams {
@@ -118,19 +123,9 @@ impl Default for CrowdAgentParams {
             filter: QueryFilter::default(),
             path_priority: PathPriority::Ambient,
             arrive_radius_m: 0.3,
+            climb_speed_mps: None,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct LinkTravel {
-    link: LinkId,
-    from: WorldPos,
-    to: WorldPos,
-    /// The polygon it lands on, for an agent that has no corridor to say so.
-    land: Option<PolyRef>,
-    t: f32,
-    duration: f32,
 }
 
 /// An agent in the crowd.
@@ -147,7 +142,8 @@ pub struct CrowdAgent {
     corridor: Option<PathCorridor>,
     ticket: Option<PathTicket>,
     state: AgentState,
-    travel: Option<LinkTravel>,
+    /// The link it is on, or its fall from one.
+    travel: Option<Travel>,
     retry_s: f32,
     walls: Vec<(Vec3, Vec3)>,
     walls_at: Option<WorldPos>,
@@ -234,6 +230,22 @@ impl CrowdAgent {
         self.following
     }
 
+    /// How it is moving along the link it is on, to play and turn a climbing animation by.
+    pub fn link_motion(&self) -> Option<LinkMotion> {
+        match self.travel.as_ref()? {
+            Travel::Link(l) => Some(l.motion(self.pos)),
+            Travel::Fall(_) => None,
+        }
+    }
+
+    /// The state of an agent off a link with no path in hand.
+    fn between_paths(&self) -> AgentState {
+        match self.target {
+            MoveTarget::Point(_) | MoveTarget::FollowPath(_) => AgentState::WaitingForPath,
+            _ => AgentState::Idle,
+        }
+    }
+
     fn leave_field(&mut self) {
         self.field = None;
         self.following = false;
@@ -271,6 +283,18 @@ pub enum CrowdEvent {
         agent: CrowdAgentId,
         link: LinkId,
     },
+    /// The agent was knocked off a link and is falling; sent in place of `LinkFinished`.
+    KnockedOff {
+        agent: CrowdAgentId,
+        link: LinkId,
+    },
+    /// A falling agent landed, `fell_m` below where it was hit, at `speed_mps` downwards. It
+    /// walks on at once; to keep it down, stop it here.
+    Landed {
+        agent: CrowdAgentId,
+        fell_m: f32,
+        speed_mps: f32,
+    },
 }
 
 /// Crowd-wide settings.
@@ -304,6 +328,8 @@ pub struct CrowdConfig {
     /// The path cost a field reaches out to (`nav.flowfield_max_cost_m`); agents beyond it plan
     /// their own paths.
     pub flow_max_cost_m: f32,
+    /// Pull on agents knocked off links.
+    pub gravity_mps2: f32,
 }
 
 impl Default for CrowdConfig {
@@ -320,6 +346,7 @@ impl Default for CrowdConfig {
             flow_min_agents: 32,
             flow_nodes_per_tick: 2048,
             flow_max_cost_m: 300.0,
+            gravity_mps2: 9.81,
         }
     }
 }
@@ -574,6 +601,7 @@ impl Crowd {
         pos: WorldPos,
         params: CrowdAgentParams,
     ) -> Result<CrowdAgentId, NavError> {
+        check_climb_speed(params.climb_speed_mps)?;
         let (poly, snapped) = mesh
             .nearest_poly(params.layer, pos, self.config.path_extents, &params.filter)
             .ok_or(NavError::OffMesh)?;
@@ -682,10 +710,86 @@ impl Crowd {
             }
             if matches!(target, MoveTarget::None | MoveTarget::Stop) {
                 a.corridor = None;
-                a.state = AgentState::Idle;
+                if a.travel.is_none() {
+                    a.state = AgentState::Idle;
+                }
             }
         }
         Ok(())
+    }
+
+    /// Sets how fast the agent goes on [`NavLinkKind::Climb`] and [`NavLinkKind::Ladder`] links,
+    /// now and on later ones: up, over the top and down. 0 holds it where it is. A game can set
+    /// it every tick from how far its climbing animation moves. `None` goes back to the pace its
+    /// filter gives the kind, and to walking over the top.
+    pub fn set_climb_speed(
+        &mut self,
+        id: CrowdAgentId,
+        speed_mps: Option<f32>,
+    ) -> Result<(), NavError> {
+        check_climb_speed(speed_mps)?;
+        self.agents
+            .get_mut(id.0 as usize)
+            .and_then(Option::as_mut)
+            .ok_or(NavError::UnknownAgent(id))?
+            .params
+            .climb_speed_mps = speed_mps;
+        Ok(())
+    }
+
+    /// Knocks the agent off the link it is on: it falls from where it is, lands on the mesh and
+    /// plans again. False when it is on no link, or already falling.
+    ///
+    /// `push` is a velocity in metres a second. Its horizontal part carries the agent along the
+    /// ground below, stopping at walls and mesh edges there, so it does not carry it over a
+    /// further ledge; a downward part speeds the fall and an upward one is ignored. A climber
+    /// falls on the side of the wall it is on, and off the top to the side it is pushed. One
+    /// that is jumping lands on floor below it, or else at the end of the jump it is nearer.
+    ///
+    /// A target set while it falls is kept. An agent on a path it was given
+    /// ([`MoveTarget::FollowPath`]) goes on with it when it lands where the link began, and
+    /// otherwise gets [`CrowdEvent::PathFailed`].
+    pub fn knock_off_link(
+        &mut self,
+        mesh: &NavMesh,
+        id: CrowdAgentId,
+        push: Vec3,
+    ) -> Result<bool, NavError> {
+        if !(push.x.is_finite() && push.y.is_finite() && push.z.is_finite()) {
+            return Err(NavError::BadProfile("a push must be finite".into()));
+        }
+        let extents = self.config.path_extents;
+        let a = self
+            .agents
+            .get_mut(id.0 as usize)
+            .and_then(Option::as_mut)
+            .ok_or(NavError::UnknownAgent(id))?;
+        let Some(Travel::Link(on)) = &a.travel else {
+            return Ok(false);
+        };
+        let link = on.link;
+        let (layer, filter) = (a.params.layer, a.params.filter);
+        let below = on
+            .open_air()
+            .then(|| mesh.floor_below(layer, a.pos, &filter))
+            .flatten();
+        let snap = |end: WorldPos| mesh.nearest_poly(layer, end, extents, &filter);
+        let (first, second) = on.falls_to(a.pos, push);
+        let (poly, ground) = below
+            .or_else(|| snap(first))
+            .or_else(|| snap(second))
+            .ok_or(NavError::OffMesh)?;
+        a.travel = Some(Travel::Fall(Fall::new(a.pos, poly, ground, push)));
+        a.vel = Vec3::ZERO;
+        a.aim = None;
+        a.in_sight = false;
+        a.state = AgentState::Falling;
+        if matches!(a.target, MoveTarget::Point(_)) {
+            a.corridor = None;
+            a.replan = true;
+        }
+        self.events.push(CrowdEvent::KnockedOff { agent: id, link });
+        Ok(true)
     }
 
     /// Moves an agent instantly, snapped to the mesh; its corridor is re-planned.
@@ -707,7 +811,9 @@ impl Crowd {
         a.pos = snapped;
         a.poly = Some(poly);
         a.vel = Vec3::ZERO;
-        a.travel = None;
+        if a.travel.take().is_some() {
+            a.state = a.between_paths();
+        }
         a.corridor = None;
         a.aim = None;
         a.in_sight = false;
@@ -818,6 +924,7 @@ impl Crowd {
         let range = config.neighbour_range_m.max(0.1);
         let reach = (f64::from(range) / cell).ceil() as i64;
         let extents = config.path_extents;
+        let gravity = config.gravity_mps2;
         each_agent(&mut self.agents, jobs, |offset, part| {
             let mut neighbours: Vec<(f32, u32)> = Vec::new();
             let mut lines: Vec<Line> = Vec::new();
@@ -988,7 +1095,7 @@ impl Crowd {
         });
         each_agent(&mut self.agents, jobs, |offset, part| {
             for (i, a) in live(part, offset) {
-                integrate(a, CrowdAgentId(i), mesh, extents, dt);
+                integrate(a, CrowdAgentId(i), mesh, extents, gravity, dt);
             }
         });
         self.collect_events();
@@ -1184,7 +1291,7 @@ impl Crowd {
             let Some(Some(field)) = a.field.and_then(|f| self.fields.get_mut(f as usize)) else {
                 continue;
             };
-            let landing = a.travel.as_ref().and_then(|t| t.land);
+            let landing = a.travel.as_ref().and_then(Travel::landing);
             let Some(poly) = landing.or(a.poly) else {
                 continue;
             };
@@ -1215,21 +1322,30 @@ impl Crowd {
     }
 }
 
+fn check_climb_speed(speed: Option<f32>) -> Result<(), NavError> {
+    match speed {
+        Some(v) if !(v.is_finite() && v >= 0.0) => {
+            Err(NavError::BadProfile("climb speed must be 0 or more".into()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The agents in a part of the crowd's list, with their ids.
-fn live(
-    part: &mut [Option<CrowdAgent>],
+pub(crate) fn live<T>(
+    part: &mut [Option<T>],
     offset: usize,
-) -> impl Iterator<Item = (u32, &mut CrowdAgent)> {
+) -> impl Iterator<Item = (u32, &mut T)> {
     part.iter_mut()
         .enumerate()
         .filter_map(move |(i, a)| Some(((offset + i) as u32, a.as_mut()?)))
 }
 
 /// Runs `f` over the list in parts, on `jobs` when given.
-fn each_agent(
-    agents: &mut [Option<CrowdAgent>],
+pub(crate) fn each_agent<T: Send>(
+    agents: &mut [Option<T>],
     jobs: Option<&JobSystem>,
-    f: impl Fn(usize, &mut [Option<CrowdAgent>]) + Sync,
+    f: impl Fn(usize, &mut [Option<T>]) + Sync,
 ) {
     match jobs {
         Some(jobs) => jobs.parallel_chunks_mut(agents, AGENTS_PER_JOB, f),
@@ -1316,7 +1432,9 @@ fn plan(
                             }
                             a.corridor = Some(c);
                             a.partial = partial;
-                            a.state = AgentState::Walking;
+                            if a.travel.is_none() {
+                                a.state = AgentState::Walking;
+                            }
                             // A new path to a point it has arrived at does not arrive again.
                             if matches!(a.target, MoveTarget::Point(_)) {
                                 a.goal_moved = true;
@@ -1331,7 +1449,9 @@ fn plan(
                                 _ => PathFailure::Unreachable,
                             };
                             a.corridor = None;
-                            a.state = AgentState::Failed(f);
+                            if a.travel.is_none() {
+                                a.state = AgentState::Failed(f);
+                            }
                             a.retry_s = replan_interval;
                             a.outbox.push(CrowdEvent::PathFailed {
                                 agent: id,
@@ -1458,18 +1578,28 @@ fn start_link(
     let Some((_, s, _, e)) = mesh.link_ends(link) else {
         return false;
     };
-    let to = if reverse { s } else { e };
-    let length = a.pos.distance(to) as f32;
+    let (start, to) = if reverse { (e, s) } else { (s, e) };
     let cost = a.params.filter.link_costs.get(kind);
-    let duration = length / (a.params.max_speed_mps * cost.pace).max(0.1) + cost.settle_s;
-    a.travel = Some(LinkTravel {
+    let lip = mesh.link(link).map_or(0.0, |l| l.lip_m);
+    let snap = mesh.link(link).map_or(0.0, |l| l.radius_m);
+    let way = match kind {
+        NavLinkKind::Climb => LinkWay::upright(a.pos, start, to, lip, snap.min(a.params.radius_m)),
+        NavLinkKind::Ladder => LinkWay::upright(a.pos, start, to, 0.0, 0.0),
+        _ => {
+            let length = a.pos.distance(to) as f32;
+            let duration = length / (a.params.max_speed_mps * cost.pace).max(0.1) + cost.settle_s;
+            LinkWay::slide(a.pos, duration.max(1e-3))
+        }
+    };
+    a.travel = Some(Travel::Link(LinkTravel {
         link,
-        from: a.pos,
+        kind,
+        reverse,
+        start,
         to,
         land,
-        t: 0.0,
-        duration: duration.max(1e-3),
-    });
+        way,
+    }));
     a.state = AgentState::OnLink { link, kind };
     a.outbox.push(CrowdEvent::LinkStarted {
         agent: id,
@@ -1673,18 +1803,30 @@ fn refresh_walls(a: &mut CrowdAgent, mesh: &NavMesh, tau_o: f32) {
     }
 }
 
-/// Moves the agent by its new velocity, or along the link it is on.
-fn integrate(a: &mut CrowdAgent, id: CrowdAgentId, mesh: &NavMesh, extents: Vec3, dt: f32) {
-    if let Some(travel) = a.travel.as_mut() {
-        travel.t += dt;
-        let f = (travel.t / travel.duration).min(1.0);
-        let from = travel.from;
-        let to = travel.to;
-        let d = to.relative_to(from);
-        a.pos = from.offset(d * f);
-        a.vel = d * (1.0 / travel.duration);
-        if f >= 1.0 {
-            let (link, land) = (travel.link, travel.land);
+/// Takes an agent on a link, or falling from one, a step along.
+fn travel(
+    a: &mut CrowdAgent,
+    id: CrowdAgentId,
+    mesh: &NavMesh,
+    extents: Vec3,
+    gravity: f32,
+    dt: f32,
+) {
+    match a.travel.as_mut() {
+        None => {}
+        Some(Travel::Link(on)) => {
+            let cost = a.params.filter.link_costs.get(on.kind);
+            let speeds = ClimbSpeeds {
+                walk: a.params.max_speed_mps.max(0.1),
+                pace: (a.params.max_speed_mps * cost.pace).max(0.1),
+                settle_s: cost.settle_s,
+                set: a.params.climb_speed_mps,
+            };
+            let done = on.step(&mut a.pos, &mut a.vel, &speeds, dt);
+            if !done {
+                return;
+            }
+            let (link, reverse, to, land) = (on.link, on.reverse, on.to, on.land);
             a.travel = None;
             a.pos = to;
             a.vel = Vec3::ZERO;
@@ -1692,8 +1834,11 @@ fn integrate(a: &mut CrowdAgent, id: CrowdAgentId, mesh: &NavMesh, extents: Vec3
                 mesh.nearest_poly(a.params.layer, to, extents, &a.params.filter)
                     .map(|(p, _)| p)
             };
+            // A path that came in on the way may start with another link, or none.
+            let step = crate::CorridorStep::Link { link, reverse };
             if a.corridor
                 .as_mut()
+                .filter(|c| c.steps().first() == Some(&step))
                 .and_then(|c| c.finish_link(mesh))
                 .is_some()
             {
@@ -1706,9 +1851,64 @@ fn integrate(a: &mut CrowdAgent, id: CrowdAgentId, mesh: &NavMesh, extents: Vec3
                 a.poly = nearest();
                 a.corridor = None;
                 a.replan = true;
+                a.state = a.between_paths();
             }
             a.outbox.push(CrowdEvent::LinkFinished { agent: id, link });
         }
+        Some(Travel::Fall(fall)) => {
+            let p = &a.params;
+            let Some(landing) = fall.step(
+                mesh,
+                p.layer,
+                &p.filter,
+                extents,
+                (p.max_speed_mps, gravity),
+                dt,
+                &mut a.pos,
+                &mut a.vel,
+            ) else {
+                return;
+            };
+            a.travel = None;
+            a.poly = landing.poly;
+            a.vel = Vec3::ZERO;
+            a.walls_at = None;
+            a.outbox.push(CrowdEvent::Landed {
+                agent: id,
+                fell_m: landing.fell_m,
+                speed_mps: landing.speed_mps,
+            });
+            a.state = a.between_paths();
+            if matches!(a.target, MoveTarget::FollowPath(_)) && a.ticket.is_none() {
+                let kept = a.corridor.as_mut().is_some_and(|c| {
+                    c.polys().first().copied() == landing.poly
+                        && c.is_valid(mesh)
+                        && c.advance(mesh, a.pos, &a.params.filter) != CorridorEvent::Invalidated
+                });
+                if kept {
+                    a.state = AgentState::Walking;
+                } else {
+                    let failure = PathFailure::Unreachable;
+                    a.corridor = None;
+                    a.state = AgentState::Failed(failure);
+                    a.outbox.push(CrowdEvent::PathFailed { agent: id, failure });
+                }
+            }
+        }
+    }
+}
+
+/// Moves the agent by its new velocity, or along the link it is on.
+fn integrate(
+    a: &mut CrowdAgent,
+    id: CrowdAgentId,
+    mesh: &NavMesh,
+    extents: Vec3,
+    gravity: f32,
+    dt: f32,
+) {
+    if a.travel.is_some() {
+        travel(a, id, mesh, extents, gravity, dt);
         return;
     }
     let want = Vec3::new(a.next_vel.x, 0.0, a.next_vel.y);

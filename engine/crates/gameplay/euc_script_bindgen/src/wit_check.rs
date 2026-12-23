@@ -3,7 +3,8 @@
 //!
 //! It parses the single-package subset bindgen writes and that a hand-written file of the same
 //! shape uses: `package` with a version, `interface`s holding `use`, `type` aliases, `record`,
-//! `variant`, `enum`, `flags` and functions, and `world`s that `import` or `export` interfaces;
+//! `variant`, `enum`, `flags` and functions, and `world`s that `import` or `export` interfaces and
+//! `export` functions over primitive types;
 //! `//` and `/* */` comments (doc comments included). Anything else (resources, foreign
 //! packages, `include`, gates such as `@since`, nested packages) is reported as unsupported
 //! rather than accepted unchecked.
@@ -263,8 +264,10 @@ struct Interface {
 struct World {
     name: String,
     line: usize,
-    /// `(interface, line)` for each `import` or `export`.
+    /// `(interface, line)` for each `import` or `export` of an interface.
     refs: Vec<(String, usize)>,
+    /// `(name, types, line)` for each function the world exports itself.
+    funcs: Vec<(String, Vec<Ty>, usize)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -690,15 +693,27 @@ impl Parser {
         let (name, line) = self.ident()?;
         self.punct("{")?;
         let mut refs = Vec::new();
+        let mut funcs = Vec::new();
         while !self.peek_punct("}") {
             if self.peek().is_none() {
                 return err(line, format!("world `{name}` is not closed"));
             }
-            if self.peek_keyword("import") || self.peek_keyword("export") {
+            let export = self.peek_keyword("export");
+            if export || self.peek_keyword("import") {
                 self.at += 1;
                 let (target, at) = self.ident()?;
                 if self.peek_punct(":") {
-                    return err(at, "named world items are not supported by this checker");
+                    self.at += 1;
+                    if !export || !self.peek_keyword("func") {
+                        return err(
+                            at,
+                            "a named world item is supported by this checker only as an exported function",
+                        );
+                    }
+                    let types = self.func()?;
+                    self.punct(";")?;
+                    funcs.push((target, types, at));
+                    continue;
                 }
                 self.punct(";")?;
                 refs.push((target, at));
@@ -710,7 +725,12 @@ impl Parser {
             }
         }
         self.punct("}")?;
-        Ok(World { name, line, refs })
+        Ok(World {
+            name,
+            line,
+            refs,
+            funcs,
+        })
     }
 }
 
@@ -898,6 +918,21 @@ fn check(file: &File) -> Result<(), WitError> {
                     *line,
                     format!("world `{}` names `{target}` twice", world.name),
                 );
+            }
+        }
+        // A world has no scope of types here (no `use`), so its functions take primitives and
+        // the types built from them.
+        for (name, types, line) in &world.funcs {
+            if !seen.insert(name) {
+                return err(
+                    *line,
+                    format!("world `{}` names `{name}` twice", world.name),
+                );
+            }
+            let mut named = Vec::new();
+            types.iter().for_each(|ty| ty.named(&mut named));
+            if let Some((ty, line)) = named.first() {
+                return err(*line, format!("no type `{ty}` in world `{}`", world.name));
             }
         }
     }

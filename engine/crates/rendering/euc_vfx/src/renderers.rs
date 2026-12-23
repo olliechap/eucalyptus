@@ -425,6 +425,7 @@ fn stage(name: &str, body: &str, entry: &str) -> ParticleVertexStage {
             irradiance: format!("{entry}_volume"),
             isotropic: format!("{entry}_volume_isotropic"),
         }),
+        pixel: None,
         layout: stage_layout(),
         topology: PrimitiveTopology::TriangleList,
         vertex_buffers: Vec::new(),

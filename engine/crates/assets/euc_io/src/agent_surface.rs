@@ -323,10 +323,11 @@ impl AgentSurface for IoSurface {
             ToolDesc::new(
                 "io_mounts",
                 "Mount stack",
-                "The IO service's mounts, highest priority first: id, name, priority and kind (package, loose, memory, mod or custom).",
+                "The IO service's mounts, highest priority first: id, name, priority, kind (package, loose, memory, mod or custom) and whether it is a verified signed package.",
                 Permission::WorldRead,
             )
-            .output(serde_json::json!({"type": "object", "properties": {"mounts": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "kind": {"type": "string"}, "name": {"type": "string"}, "priority": {"type": "integer"}}}}}, "required": ["mounts"]}))
+            .output(serde_json::json!({"type": "object", "properties": {"mounts": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "kind": {"type": "string"}, "name": {"type": "string"}, "priority": {"type": "integer"}, "verified": {"type": "boolean"}}}}}, "required": ["mounts"]}))
+            .version(2)
             .input(session_only()),
             ToolDesc::new(
                 "io_overlay",
@@ -365,6 +366,7 @@ impl AgentSurface for IoSurface {
                             "name": m.name,
                             "priority": m.priority,
                             "kind": kind_name(m.kind),
+                            "verified": m.verified,
                         })
                     })
                     .collect();
@@ -486,6 +488,7 @@ mod tests {
         assert_eq!(mounts["mounts"][0]["name"], "mem");
         assert_eq!(mounts["mounts"][0]["kind"], "memory");
         assert_eq!(mounts["mounts"][0]["priority"], 5);
+        assert_eq!(mounts["mounts"][0]["verified"], false);
         let page = call(&mut registry, "io_overlay", json!({})).unwrap();
         assert_eq!(page["categories"].as_array().unwrap().len(), 7);
         assert_eq!(page["recent_misses"][0]["tag"], "hero");
