@@ -1335,7 +1335,8 @@ eviction, and its edits read back when it streams in again.
 **Scope.** Filed by `reviews/tile05-ruling.md` point 12. Tiled `.world` files and LDtk
 multi-level worlds are assembled into one chunk file, with streamed layers allowed past
 `MAX_LAYER_CELLS`. With it, an `eucalyptus-cook` subcommand that calls `MapCooker` (missing since
-TILE-03).
+TILE-03). Rerun TILE-19's `chunk_layout_table` at the new sizes, and propose a Morton-ordered `MTCH`
+version 2 only if reads arrive late.
 
 **Spec.** What to build items 5 and 6; TILE-03; TILE-05.
 

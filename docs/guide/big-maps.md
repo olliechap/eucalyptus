@@ -19,7 +19,9 @@ std::fs::write(content_dir.join("maps/world.tilechunks"), &cooked.bytes)?;
 - **What streams:** tile layers with no parallax and value layers whose cells are the map's
   tiles, each of at least `min_layer_cells` cells. Small layers, parallax layers, tile sets,
   object layers and properties stay in the map's meta, always resident.
-- **The chunk size** (16 to 256 cells, a power of two) is fixed per map. Chunks whose cells are
+- **The chunk size** (16 to 256 cells, a power of two) is fixed per map. On a layer thousands of
+  cells wide, 64-cell chunks cost fewer reads than 32 once a row of chunks holds more bytes than
+  `io.coalesce_gap_kb`. Chunks whose cells are
   all empty take no bytes and no read.
 - `euc_tilemap::write_chunked` does the same from a `TileMapAsset` you built yourself, and
   `ChunkedMap::load_whole` reads a chunked file back whole (for tools and small maps).
