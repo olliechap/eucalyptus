@@ -551,6 +551,8 @@ fn only_the_role_s_people_sign_once_it_has_any() {
     let held: &[(&str, &[&str])] = &[("qa-lead", &["Grace"]), ("security", &["Ada"])];
     refused(judge(held, "Ada"), &["T-03", "Ada", "qa-lead"]);
     judge(held, "grace").unwrap();
+    // An owner who is a person, not a role, in any case too.
+    refused(judge(&[("lead", &["QA-Lead"])], "Ada"), &["T-03", "Ada"]);
 }
 
 #[test]
@@ -620,6 +622,19 @@ fn a_report_with_an_outside_checklist_is_confidential_and_stays_outside() {
     assert_eq!(std::fs::read_dir(&project).unwrap().count(), 0);
     report.write(&temp.join("out"), &project).unwrap();
     assert!(temp.join("out").join(CERT_REPORT_JSON).is_file());
+
+    // A link into the project, then a folder that is not there yet: the system would make it and
+    // land in the project.
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(temp.join("linked/project")).unwrap();
+        let project = temp.join("linked/project");
+        std::fs::create_dir_all(project.join("sub")).unwrap();
+        std::os::unix::fs::symlink(project.join("sub"), temp.join("link")).unwrap();
+        let inside = temp.join("link/../new/../out");
+        refused(report.write(&inside, &project), &["outside"]);
+        assert!(!project.join("out").exists());
+    }
 
     // One without an outside file says nothing of the kind and may go in the project.
     let open = judge(&[green()], &[]).unwrap();
@@ -947,6 +962,30 @@ fn an_unverified_or_dev_package_gives_no_report() {
     refused(web(&release), &["does not pin", "content.mpak"]);
     std::fs::remove_file(release.join("content.mpak")).unwrap();
     web(&release).unwrap();
+    // A compressed copy, which a host serves in the file's place, that holds something else, or
+    // that is of no file here.
+    for ext in ["br", "gz"] {
+        let copy = release.join(format!("index.html.{ext}"));
+        let packed = std::fs::read(&copy).unwrap();
+        let other = page.replace("euc-content", "xuc-content");
+        let forged = if ext == "br" {
+            euc_package::web::brotli(other.as_bytes())
+        } else {
+            euc_package::web::gzip(other.as_bytes())
+        };
+        for bytes in [&forged[..], &packed[..packed.len() / 2], b""] {
+            write(&copy, bytes);
+            refused(web(&release), &[&format!("index.html.{ext}")]);
+        }
+        write(&copy, &packed);
+        web(&release).unwrap();
+    }
+    write(
+        &release.join("content.mpak.gz"),
+        euc_package::web::gzip(b"x"),
+    );
+    assert!(web(&release).is_err());
+    std::fs::remove_file(release.join("content.mpak.gz")).unwrap();
     // One changed byte in the module, the wasm or the package.
     for ext in ["js", "wasm", "mpak"] {
         let file = std::fs::read_dir(&release)
@@ -1085,6 +1124,14 @@ fn cert_exit_codes() {
     assert!(!temp.join("out").exists() && !project.join("out").exists());
     write(&project.join("cert/bad.ron"), "(platform: Web, items: [])");
     assert_eq!(run(&["check", here[0], here[1]]).0, 1);
+    // A good checklist under a name no report reads.
+    write(&project.join("cert/bad.ron"), LIST.replace("T-", "U-"));
+    let (code, _, err) = run(&["check", here[0], here[1]]);
+    assert_eq!(code, 1);
+    assert!(
+        err.contains("bad.ron") && err.contains("a report reads web.ron"),
+        "{err}"
+    );
 
     // Usage: no command, an unknown one, a missing option, an unknown option or platform, a
     // trusted key where nothing is signed, and none where something is.

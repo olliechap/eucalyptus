@@ -285,14 +285,17 @@ mod tools {
         }
     }
 
-    /// Fails when `path` resolves inside `root`. The key file may not exist yet, so the
-    /// nearest existing ancestor is resolved and the rest is joined on. Both the resolved path
-    /// and a purely lexical reading (`..` removed first) must fall outside `root`.
+    /// Fails when `path` resolves inside `root`. The key file may not exist yet, so a part that
+    /// does not exist is taken as written. Both the path as the system walks it and a purely
+    /// lexical reading (`..` removed first) must fall outside `root`. A `root` that does not exist
+    /// is an error: nothing would be inside it.
     pub(crate) fn refuse_inside(path: &Path, root: Option<&Path>) -> Result<(), PackageError> {
         let Some(root) = root else {
             return Ok(());
         };
-        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let root = root
+            .canonicalize()
+            .map_err(|err| PackageError::io(root, err))?;
         let absolute = if path.is_absolute() {
             path.to_path_buf()
         } else {
@@ -300,32 +303,34 @@ mod tools {
                 .map_err(|err| PackageError::io(path, err))?
                 .join(path)
         };
-        let resolved = normalize(&resolve_existing(&absolute));
-        let lexical = resolve_existing(&normalize(&absolute));
-        if resolved.starts_with(&root) || lexical.starts_with(&root) {
+        let walked = walk(&absolute);
+        let lexical = walk(&normalize(&absolute));
+        if walked.starts_with(&root) || lexical.starts_with(&root) {
             Err(PackageError::SecretInRepo(path.display().to_string()))
         } else {
             Ok(())
         }
     }
 
-    /// The nearest existing ancestor of `path`, canonicalized, with the rest joined back on.
-    fn resolve_existing(path: &Path) -> PathBuf {
-        let mut probe = path.to_path_buf();
-        let mut rest = Vec::new();
-        let found = loop {
-            match probe.canonicalize() {
-                Ok(found) => break found,
-                Err(_) => match (probe.file_name(), probe.parent()) {
-                    (Some(name), Some(parent)) => {
-                        rest.push(name.to_owned());
-                        probe = parent.to_path_buf();
+    /// `path` as the system walks it once its missing folders are made: links are followed part
+    /// by part, so a `..` after one leaves the folder the link names.
+    fn walk(path: &Path) -> PathBuf {
+        let mut out = PathBuf::new();
+        for part in path.components() {
+            match part {
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => {
+                    out.push(other);
+                    if let Ok(found) = out.canonicalize() {
+                        out = found;
                     }
-                    _ => break probe,
-                },
+                }
             }
-        };
-        rest.iter().rev().fold(found, |acc, part| acc.join(part))
+        }
+        out
     }
 
     /// Removes `.` and `..` components without touching the file system.
@@ -431,6 +436,22 @@ mod tests {
             Err(PackageError::SecretInRepo(_))
         ));
         assert!(!project.join("keys/dev.key").exists());
+        // A missing folder and a `..` after a link into the project: the system makes the folder
+        // and lands in the project, though neither the text nor any existing part says so.
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(project.join("sub")).unwrap();
+            std::os::unix::fs::symlink(project.join("sub"), dir.join("link")).unwrap();
+            assert!(matches!(
+                key.save(&dir.join("link/../new/../keys/dev.key"), Some(&project)),
+                Err(PackageError::SecretInRepo(_))
+            ));
+            assert!(!project.join("new").exists() && !project.join("keys").exists());
+        }
+        // A project that is not there holds nothing, so it cannot clear a key.
+        assert!(key
+            .save(&dir.join("secrets/typo.key"), Some(&dir.join("projcet")))
+            .is_err());
         let outside = dir.join("secrets/dev.key");
         key.save(&outside, Some(&project)).unwrap();
         assert!(key.save(&outside, Some(&project)).is_err());

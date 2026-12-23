@@ -571,8 +571,8 @@ fn server_key(package: &Path) -> Result<String, PackageError> {
 
 /// Checks a release folder [`crate::web::pack_web`] wrote. The key is the page's hash, which
 /// names the module and the packages by hash, and the module names the wasm so; each is checked
-/// here. The notices, wasm-bindgen's snippets and the `.br` and `.gz` copies are not named by
-/// hash.
+/// here, and so is that each `.br` and `.gz` copy, which a host serves in a file's place, holds
+/// that file. The notices and wasm-bindgen's snippets are not named by hash.
 fn web_key(package: &Path) -> Result<String, PackageError> {
     let path = package.join(PAGE_FILE);
     let page_bytes = std::fs::read(&path).map_err(|err| PackageError::io(&path, err))?;
@@ -658,7 +658,27 @@ fn web_key(package: &Path) -> Result<String, PackageError> {
             )));
         }
     }
+    for copy in &files {
+        check_copy(package, copy)?;
+    }
     Ok(blake3::hash(&page_bytes).to_hex()[..32].to_string())
+}
+
+/// A `.br` or `.gz` file must unpack to the file it is named after; any other file passes.
+fn check_copy(package: &Path, copy: &str) -> Result<(), PackageError> {
+    let Some((name, ext @ ("br" | "gz"))) = copy.rsplit_once('.') else {
+        return Ok(());
+    };
+    let read = |rel: &str| {
+        let path = package.join(rel);
+        std::fs::read(&path).map_err(|err| PackageError::io(&path, err))
+    };
+    let (packed, original) = (read(copy)?, read(name)?);
+    if crate::web::unpack(&packed, ext == "br", original.len()).as_ref() == Some(&original) {
+        Ok(())
+    } else {
+        Err(PackageError::FileMismatch(copy.to_string()))
+    }
 }
 
 /// `page` without its HTML comments.
@@ -1219,12 +1239,13 @@ fn sign_off_problems(
         }
     }
     // Names compare as the studio compares them: case does not matter.
-    let is = |name: &String| name.trim().to_lowercase() == by.to_lowercase();
+    let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
+    let is = |name: &String| same(name, by);
     let holders = people.get(&item.owner).filter(|names| !names.is_empty());
     let allowed = match holders {
         Some(names) => names.iter().any(is),
         // An owner who is one of the people, not a role.
-        None if people.values().flatten().any(|name| *name == item.owner) => is(&item.owner),
+        None if people.values().flatten().any(|n| same(n, &item.owner)) => is(&item.owner),
         None => true,
     };
     if !allowed {

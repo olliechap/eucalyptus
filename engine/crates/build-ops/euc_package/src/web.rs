@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::content_key::the_content_key;
@@ -77,6 +77,8 @@ const BROTLI_QUALITY: i32 = 11;
 const BROTLI_WINDOW: i32 = 22;
 /// miniz_oxide's strongest deflate level.
 const DEFLATE_LEVEL: u8 = 10;
+/// Magic, deflate, no flags, time 0, "maximum compression", OS unknown.
+const GZIP_HEADER: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 255];
 
 /// What the size report's line about the content's signature starts with (IO-37); `xtask web
 /// --key --package` reads it.
@@ -279,8 +281,7 @@ pub fn check_wasm_size(bytes: u64, max_mb: u32) -> Result<(), PackageError> {
 pub fn gzip(bytes: &[u8]) -> Vec<u8> {
     let deflated = miniz_oxide::deflate::compress_to_vec(bytes, DEFLATE_LEVEL);
     let mut out = Vec::with_capacity(deflated.len() + 18);
-    // Magic, deflate, no flags, time 0, "maximum compression", OS unknown.
-    out.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 255]);
+    out.extend_from_slice(&GZIP_HEADER);
     out.extend_from_slice(&deflated);
     out.extend_from_slice(&crc32(bytes).to_le_bytes());
     out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
@@ -300,6 +301,24 @@ pub fn brotli(bytes: &[u8]) -> Vec<u8> {
     // Reading a slice and writing a Vec cannot fail.
     let _ = brotli::BrotliCompress(&mut input, &mut out, &params);
     out
+}
+
+/// What [`brotli`] (`br`) or [`gzip`] packed into `packed`, at most `len` bytes and one more;
+/// `None` when it does not read as what they write.
+pub(crate) fn unpack(packed: &[u8], br: bool, len: usize) -> Option<Vec<u8>> {
+    if br {
+        let mut out = Vec::with_capacity(len);
+        brotli::Decompressor::new(packed, 4096)
+            .take(len as u64 + 1)
+            .read_to_end(&mut out)
+            .ok()?;
+        return Some(out);
+    }
+    let end = packed.len().checked_sub(8)?;
+    let deflated = packed.get(..end)?.strip_prefix(&GZIP_HEADER)?;
+    let out = miniz_oxide::inflate::decompress_to_vec_with_limit(deflated, len).ok()?;
+    let trailer = [crc32(&out).to_le_bytes(), (out.len() as u32).to_le_bytes()].concat();
+    (packed[end..] == trailer).then_some(out)
 }
 
 /// The CRC-32 (IEEE) gzip's trailer holds.

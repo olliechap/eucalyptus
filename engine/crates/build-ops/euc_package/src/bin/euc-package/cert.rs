@@ -76,14 +76,24 @@ fn check(args: &Args) -> Result<ExitCode, Stop> {
         .map_err(Stop::Usage)?;
     let project = project(args)?;
     let gates = gate_ids(&project)?;
-    let mut paths = ron_files(&project.join(CERT_DIR))?;
+    let own = project.join(CERT_DIR);
+    let mut paths = ron_files(&own)?;
     paths.extend(args.all("checklist").into_iter().map(PathBuf::from));
     let (mut rows, mut auto) = (0, 0);
     let mut problems = Vec::new();
     for path in &paths {
         let checked = Checklist::load(path, &project)
             .and_then(|(list, _)| list.check(&gates).map(|()| list))
-            .map_err(|err| err.to_string());
+            .map_err(|err| err.to_string())
+            .and_then(|list| {
+                // `report` reads one file of cert/, by its platform's name; it would leave the
+                // rows of any other out without a word.
+                let read = own_file(list.platform);
+                if path.parent() == Some(&own) && *path != own.join(&read) {
+                    return Err(format!("a report reads {read}, never this file"));
+                }
+                Ok(list)
+            });
         match checked {
             Ok(list) => {
                 let n = auto_rows(&list);
@@ -109,6 +119,11 @@ fn check(args: &Args) -> Result<ExitCode, Stop> {
         rows - auto
     );
     Ok(ExitCode::SUCCESS)
+}
+
+/// The name of a platform's checklist in cert/.
+fn own_file(platform: CertPlatform) -> String {
+    format!("{}.ron", platform.as_str())
 }
 
 fn auto_rows(list: &Checklist) -> usize {
@@ -156,9 +171,7 @@ fn report(args: &Args) -> Result<ExitCode, Stop> {
     let build = CertBuild::open(platform, &package, &trusted, commit)?;
     let mut confidential = false;
     let mut checklists = Vec::new();
-    let own = project
-        .join(CERT_DIR)
-        .join(format!("{}.ron", platform.as_str()));
+    let own = project.join(CERT_DIR).join(own_file(platform));
     for path in std::iter::once(own).chain(args.all("checklist").into_iter().map(PathBuf::from)) {
         let (list, outside) = Checklist::load(&path, &project)?;
         confidential |= outside;
