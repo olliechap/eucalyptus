@@ -13,11 +13,12 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
+use crate::content_key::the_content_key;
 use crate::notices::{Notices, NOTICES_JSON_FILE, NOTICES_TEXT_FILE};
-use crate::PackageError;
+use crate::{PackageError, PublicKey};
 
 /// The page. It keeps its name: it is the folder's entry point, and a host revalidates it.
 pub const PAGE_FILE: &str = "index.html";
@@ -76,6 +77,12 @@ const BROTLI_QUALITY: i32 = 11;
 const BROTLI_WINDOW: i32 = 22;
 /// miniz_oxide's strongest deflate level.
 const DEFLATE_LEVEL: u8 = 10;
+/// Magic, deflate, no flags, time 0, "maximum compression", OS unknown.
+const GZIP_HEADER: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 255];
+
+/// What the size report's line about the content's signature starts with (IO-37); `xtask web
+/// --key --package` reads it.
+pub const CONTENT_SIGNATURE: &str = "content signature: ";
 
 /// Whether `pack_web` runs `wasm-opt`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,6 +156,9 @@ pub struct WebRelease {
     pub files: Vec<WebFile>,
     /// The packages the page pins, BC first, then ETC2.
     pub packages: Vec<WebPackage>,
+    /// The id of the content key the release's wasm carries, which signed every package it ships
+    /// (IO-37). `None`: the game does not check its content's signature.
+    pub content_key: Option<String>,
     pub wasm_opt: WasmOptOutcome,
     /// The release's wasm, after `wasm-opt`.
     pub wasm_bytes: u64,
@@ -211,6 +221,13 @@ impl WebRelease {
                 package.path, package.digest, package.build_id
             ));
         }
+        match &self.content_key {
+            Some(key) => out.push_str(&format!("{CONTENT_SIGNATURE}checked with key {key}\n")),
+            None if self.packages.is_empty() => {}
+            None => out.push_str(&format!(
+                "{CONTENT_SIGNATURE}not checked (built without --key)\n"
+            )),
+        }
         out.push_str(&format!(
             "wasm: {:.2} MB of {} MB (package.web_max_wasm_mb)\n",
             self.wasm_bytes as f64 / MB as f64,
@@ -264,8 +281,7 @@ pub fn check_wasm_size(bytes: u64, max_mb: u32) -> Result<(), PackageError> {
 pub fn gzip(bytes: &[u8]) -> Vec<u8> {
     let deflated = miniz_oxide::deflate::compress_to_vec(bytes, DEFLATE_LEVEL);
     let mut out = Vec::with_capacity(deflated.len() + 18);
-    // Magic, deflate, no flags, time 0, "maximum compression", OS unknown.
-    out.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 255]);
+    out.extend_from_slice(&GZIP_HEADER);
     out.extend_from_slice(&deflated);
     out.extend_from_slice(&crc32(bytes).to_le_bytes());
     out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
@@ -285,6 +301,24 @@ pub fn brotli(bytes: &[u8]) -> Vec<u8> {
     // Reading a slice and writing a Vec cannot fail.
     let _ = brotli::BrotliCompress(&mut input, &mut out, &params);
     out
+}
+
+/// What [`brotli`] (`br`) or [`gzip`] packed into `packed`, at most `len` bytes and one more;
+/// `None` when it does not read as what they write.
+pub(crate) fn unpack(packed: &[u8], br: bool, len: usize) -> Option<Vec<u8>> {
+    if br {
+        let mut out = Vec::with_capacity(len);
+        brotli::Decompressor::new(packed, 4096)
+            .take(len as u64 + 1)
+            .read_to_end(&mut out)
+            .ok()?;
+        return Some(out);
+    }
+    let end = packed.len().checked_sub(8)?;
+    let deflated = packed.get(..end)?.strip_prefix(&GZIP_HEADER)?;
+    let out = miniz_oxide::inflate::decompress_to_vec_with_limit(deflated, len).ok()?;
+    let trailer = [crc32(&out).to_le_bytes(), (out.len() as u32).to_le_bytes()].concat();
+    (packed[end..] == trailer).then_some(out)
 }
 
 /// The CRC-32 (IEEE) gzip's trailer holds.
@@ -369,6 +403,17 @@ fn pack_web_with(
         WasmOpt::Auto => optimise_wasm(wasm_opt, wasm)?,
     };
     check_wasm_size(wasm.len() as u64, request.max_wasm_mb)?;
+
+    // The key the shipped wasm trusts, read from its final bytes: every package must be signed
+    // with it, or the page would refuse to start (IO-37).
+    let content_key = the_content_key(WASM_FILE, &wasm)?;
+    if let Some(key) = &content_key {
+        for (name, bytes) in [(CONTENT_FILE, &content), (CONTENT_ETC2_FILE, &content_etc2)] {
+            if let Some(bytes) = bytes {
+                check_signed(name, bytes, key)?;
+            }
+        }
+    }
 
     // The wasm first, then the module that names it, then the page that names both.
     let wasm_bytes = wasm.len() as u64;
@@ -516,6 +561,7 @@ fn pack_web_with(
         dir: out.to_path_buf(),
         files: written,
         packages,
+        content_key: content_key.map(|key| key.key_id()),
         wasm_opt,
         wasm_bytes,
         max_wasm_bytes: u64::from(request.max_wasm_mb) * MB,
@@ -554,6 +600,21 @@ fn pin_package(
         .digest()
         .map_err(|err| PackageError::Invalid(format!("{name}: {err}")))?;
     Ok((digest, reader.header().build_id))
+}
+
+/// The package `name` mounts verified with `key`, as the page will mount it (IO-37).
+fn check_signed(name: &str, bytes: &[u8], key: &PublicKey) -> Result<(), PackageError> {
+    let refused = |err: euc_io::IoError| {
+        PackageError::Invalid(format!(
+            "the game would refuse its content: {err}. Sign the package with the key the game was \
+             built with (`xtask web --key`)"
+        ))
+    };
+    let key = euc_io::VerifyingKey::from_bytes(*key.as_bytes()).map_err(refused)?;
+    euc_io::Vfs::new()
+        .mount_package_bytes_verified(name, bytes.into(), &key)
+        .map(|_| ())
+        .map_err(refused)
 }
 
 /// `text` without its `<meta name="name" ...>` tags and the line break after each.
@@ -1053,6 +1114,81 @@ mod tests {
         let err = pack_web(&request(site, 16), &out).unwrap_err().to_string();
         assert!(err.contains("content-etc2.mpak does not open"), "{err}");
         assert!(!out.exists());
+    }
+
+    /// IO-37: a release whose wasm carries a content key ships only packages signed with it, both
+    /// of them; one with two keys is refused, and one with none says its content is not checked.
+    #[test]
+    fn a_web_release_ships_only_packages_its_wasm_trusts() {
+        use crate::pack::tests::test_key;
+        use crate::sign::SigningKey;
+        let key = test_key(crate::KeyKind::Release, "web-release");
+        let other = test_key(crate::KeyKind::Release, "web-other");
+        let id = key.public_key().key_id();
+        let pack = |name: &str, keys: &[&SigningKey], signers: [Option<&SigningKey>; 2]| {
+            let site = site(name, 64, false);
+            let wasm = site.join(WASM_FILE);
+            let mut bytes = std::fs::read(&wasm).unwrap();
+            for key in keys {
+                bytes.extend(crate::content_key_value(&key.public_key()).into_bytes());
+            }
+            std::fs::write(&wasm, bytes).unwrap();
+            for (file, build, signer) in [
+                (CONTENT_FILE, 7, signers[0]),
+                (CONTENT_ETC2_FILE, 9, signers[1]),
+            ] {
+                std::fs::write(site.join(file), mpak(build, true)).unwrap();
+                if let Some(signer) = signer {
+                    euc_io::sign_package(&site.join(file), signer).unwrap();
+                }
+            }
+            let out = temp(&format!("{name}-out"));
+            let packed = pack_web(&request(site, 16), &out).map_err(|err| err.to_string());
+            assert_eq!(out.exists(), packed.is_ok(), "a refusal writes nothing");
+            packed
+        };
+        let release = pack("trusted", &[&key], [Some(&key), Some(&key)]).unwrap();
+        assert_eq!(release.content_key.as_deref(), Some(id.as_str()));
+        assert!(
+            release
+                .report()
+                .contains(&format!("content signature: checked with key {id}\n")),
+            "{}",
+            release.report()
+        );
+        for (name, signers, package, why) in [
+            (
+                "trusted-unsigned",
+                [None, None],
+                CONTENT_FILE,
+                "is not signed",
+            ),
+            (
+                "trusted-other",
+                [Some(&other), Some(&key)],
+                CONTENT_FILE,
+                "its signature does not match",
+            ),
+            (
+                "trusted-etc2",
+                [Some(&key), Some(&other)],
+                CONTENT_ETC2_FILE,
+                "its signature does not match",
+            ),
+        ] {
+            let err = pack(name, &[&key], signers).unwrap_err();
+            assert!(
+                err.contains(&format!("`{package}`")) && err.contains(why) && err.contains(&id),
+                "{name}: {err}"
+            );
+        }
+        let err = pack("trusted-two", &[&key, &other], [Some(&key), Some(&key)]).unwrap_err();
+        assert!(err.contains("more than one content key"), "{err}");
+        let release = pack("trusted-none", &[], [None, None]).unwrap();
+        assert_eq!(release.content_key, None);
+        assert!(release
+            .report()
+            .contains("content signature: not checked (built without --key)\n"));
     }
 
     #[test]

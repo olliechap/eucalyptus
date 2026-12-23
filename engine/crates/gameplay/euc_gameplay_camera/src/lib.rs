@@ -19,12 +19,20 @@
 //! [`CameraRig::update_shaken`] turns the view by their offset and moves the point the sweep
 //! starts from, so the camera still stays out of walls.
 //!
+//! Shooter feel (GAME-70, `feel`) is another, of options that are off by default: smoothed steps,
+//! a landing dip, a kick, a wider view at speed and a tall screen's framing.
+//!
 //! The active view (GAME-23, [`view`]) chooses one camera to draw from among rigs and cinematic,
 //! photo, spectator and replay cameras, and blends between them.
 
+mod feel;
 mod shake;
 pub mod view;
 
+pub use feel::{
+    CameraFeel, CameraFeelState, CameraMotion, Kick, KickFeel, LandingDip, SpeedFov, StepSmoothing,
+    TallScreen,
+};
 pub use shake::{
     shake_offset, RunningShake, Shake, ShakeOffset, ShakeSettings, REDUCED_MOTION_KEY,
     SHAKE_SCALE_KEY,
@@ -92,6 +100,8 @@ pub struct CameraParams {
     pub max_pitch_deg: f32,
     /// The camera while aiming. `None` (the default) never zooms, whatever the pawn does.
     pub aim: Option<AimParams>,
+    /// Steps smoothed, landing dip, kick, speed and tall screens (GAME-70). All off by default.
+    pub feel: CameraFeel,
 }
 
 impl Default for CameraParams {
@@ -106,6 +116,7 @@ impl Default for CameraParams {
             min_pitch_deg: -70.0,
             max_pitch_deg: 70.0,
             aim: None,
+            feel: CameraFeel::default(),
         }
     }
 }
@@ -145,7 +156,7 @@ impl CameraParams {
                 "fov or pitch limits out of range".into(),
             ));
         }
-        Ok(())
+        self.feel.validate()
     }
 }
 
@@ -174,6 +185,9 @@ pub struct CameraRig {
     /// when it changes, so the frame that draws it keeps no motion history.
     #[serde(default)]
     pub cuts: u32,
+    /// Where [`CameraParams::feel`] is now (GAME-70). A cut clears it.
+    #[serde(default)]
+    pub feel_state: CameraFeelState,
 }
 
 impl Default for CameraRig {
@@ -188,6 +202,7 @@ impl Default for CameraRig {
             pivot_offset: Vec3::ZERO,
             shakes: Vec::new(),
             cuts: 0,
+            feel_state: CameraFeelState::default(),
         }
     }
 }
@@ -216,6 +231,34 @@ pub struct CameraPose {
     pub yaw: f32,
     pub pitch: f32,
     pub aim: f32,
+}
+
+/// One frame of a rig besides its pose, for [`CameraRig::update_frame`]. The default has no time
+/// in it, no shake and nothing known of the pawn's motion or the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraFrame {
+    /// Seconds in the frame, real ones: slow motion does not slow the camera's own movement.
+    pub dt: f32,
+    pub shake: ShakeOffset,
+    /// How the followed thing moves. `None` smooths no steps, dips on no landing and widens for
+    /// no speed.
+    pub motion: Option<CameraMotion>,
+    /// The screen's width over its height, for [`TallScreen`].
+    pub aspect: Option<f32>,
+    /// How much of the dip, the kick and the widening is drawn: [`ShakeSettings::effective`].
+    pub motion_scale: f32,
+}
+
+impl Default for CameraFrame {
+    fn default() -> Self {
+        Self {
+            dt: 0.0,
+            shake: ShakeOffset::default(),
+            motion: None,
+            aspect: None,
+            motion_scale: 1.0,
+        }
+    }
 }
 
 /// Hamilton product `a * b`: rotate by `b`, then by `a`. Now `euc_math`'s `Quat * Quat`, the
@@ -264,6 +307,14 @@ impl CameraRig {
         shake_offset(&self.shakes, now_s, scale)
     }
 
+    /// Kicks the view, as a shot does (GAME-70). Does nothing on a rig whose
+    /// [`CameraFeel::kick`] is off.
+    pub fn kick(&mut self, kick: Kick) {
+        if let Some(feel) = self.params.feel.kick.filter(|feel| feel.peak_s > 0.0) {
+            self.feel_state.kick(&feel, kick);
+        }
+    }
+
     /// [`CameraRig::update_shaken`] with no shake.
     pub fn update(
         &mut self,
@@ -292,7 +343,37 @@ impl CameraRig {
         dt: f32,
         shake: &ShakeOffset,
     ) -> CameraView {
+        let frame = CameraFrame {
+            dt,
+            shake: *shake,
+            ..CameraFrame::default()
+        };
+        self.update_frame(query, filter, pose, &frame)
+    }
+
+    /// [`CameraRig::update_shaken`] with everything a frame can tell the rig: what
+    /// [`CameraParams::feel`] needs besides the pose (GAME-70).
+    pub fn update_frame(
+        &mut self,
+        query: &SceneQuery,
+        filter: &QueryFilter,
+        pose: &CameraPose,
+        frame: &CameraFrame,
+    ) -> CameraView {
+        let (dt, shake) = (frame.dt, &frame.shake);
         let p = self.params;
+        if !self.started {
+            // A cut: nothing carries over, and there is no last frame to measure from.
+            self.feel_state = CameraFeelState::default();
+        }
+        let scale = if frame.motion_scale.is_finite() {
+            frame.motion_scale.max(0.0)
+        } else {
+            0.0
+        };
+        let feel = self
+            .feel_state
+            .step(&p.feel, frame.motion.as_ref(), dt, scale);
         let pitch = pose
             .pitch
             .clamp(p.min_pitch_deg.to_radians(), p.max_pitch_deg.to_radians());
@@ -323,13 +404,31 @@ impl CameraRig {
         } else {
             Vec3::ZERO
         };
+        let fov_deg = lerp(p.fov_deg, aim.fov_deg, t);
+        let (fov_deg, distance_scale) = match (p.feel.tall_screen, frame.aspect) {
+            (Some(tall), Some(aspect)) => tall.frame(aspect, fov_deg, p.fov_deg),
+            _ => (fov_deg, 1.0),
+        };
+        let ball = ShapeRef::sphere(p.collision_radius);
+        let filter = &filter.layers(LayerMask(filter.layers.0 & p.collision_layers.0));
+        // A smoothed step or a dip stops short of a ceiling or a floor.
+        let raised = |from: WorldPos| {
+            if feel.up_m == 0.0 {
+                return from;
+            }
+            let (way, dist) = (Vec3::UP * feel.up_m.signum(), feel.up_m.abs());
+            let reach = query
+                .sweep(&ball, from, Quat::IDENTITY, way, dist, filter)
+                .map_or(dist, |h| h.distance.clamp(0.0, dist));
+            from.offset(way * reach)
+        };
         let position = match self.mode {
-            CameraMode::FirstPerson => pose.eye,
+            CameraMode::FirstPerson => raised(pose.eye),
             CameraMode::ThirdPerson => {
-                let from = pose.shoulder.offset(offset + shake_move);
-                let ball = ShapeRef::sphere(p.collision_radius);
-                let filter = &filter.layers(LayerMask(filter.layers.0 & p.collision_layers.0));
-                let dist = lerp(p.follow_distance, aim.follow_distance, t);
+                let from = raised(pose.shoulder.offset(offset + shake_move));
+                let dist = (lerp(p.follow_distance, aim.follow_distance, t) * distance_scale
+                    + feel.back_m)
+                    .max(0.0);
                 let back = rotation.rotate(Vec3::Z);
                 let reach = query
                     .sweep(&ball, from, Quat::IDENTITY, back, dist, filter)
@@ -337,7 +436,12 @@ impl CameraRig {
                 from.offset(back * reach)
             }
         };
-        let turned = rotation * shake.rotation;
+        let mut turned = rotation * shake.rotation;
+        if feel.pitch != 0.0 || feel.yaw != 0.0 {
+            turned = turned
+                * Quat::from_axis_angle(Vec3::UP, -feel.yaw)
+                * Quat::from_axis_angle(Vec3::X, feel.pitch);
+        }
         let rotation = if [turned.w, turned.x, turned.y, turned.z]
             .iter()
             .all(|v| v.is_finite())
@@ -349,7 +453,12 @@ impl CameraRig {
         CameraView {
             position,
             rotation,
-            fov_deg: lerp(p.fov_deg, aim.fov_deg, t),
+            // A game's own field of view is drawn as it is; only what speed adds is bounded.
+            fov_deg: if feel.fov_deg == 0.0 {
+                fov_deg
+            } else {
+                (fov_deg + feel.fov_deg * (1.0 - t)).clamp(1.0, 170.0)
+            },
             mode: self.mode,
         }
     }

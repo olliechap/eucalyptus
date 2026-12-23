@@ -17,7 +17,7 @@
 //! however many of its walls a ray crosses.
 //!
 //! Portal paths, reverb zones and the `Underwater` listener need world-partition interiors and
-//! the environment module, and come with AUD-07 and AUD-08.
+//! the environment module, and come with AUD-07 and AUD-26.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

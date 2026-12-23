@@ -87,8 +87,8 @@ pub use compile::{
     card_capture_domain, compile, switch_permutations, validate, validate_with_models,
     wgsl_location, CompileOptions, CompiledGraph, CostLimits, LineOrigin, Severity, ShaderCost,
     ShaderDiagnostic, ShaderIncludes, ShaderVariant, SourceMap, FS_CARD, FS_DECAL, FS_FORWARD,
-    FS_GBUFFER, FS_PARTICLE, FS_POST, FS_RESOLVE, FS_SHADOW, FS_UI, VS_CARD, VS_DECAL, VS_POST,
-    VS_SKINNED, VS_STATIC, VS_TILE, VS_UI,
+    FS_GBUFFER, FS_PARTICLE, FS_PARTICLE_LIT, FS_POST, FS_RESOLVE, FS_SHADOW, FS_UI, VS_CARD,
+    VS_DECAL, VS_POST, VS_SKINNED, VS_STATIC, VS_TILE, VS_UI,
 };
 pub use decal::{
     decal_layout_desc, decal_merge_layout_desc, DecalDesc, DecalError, DecalId, Decals,
@@ -126,8 +126,8 @@ pub use params::{
 pub use particle::{
     particle_inputs_group, particle_inputs_layout_desc, particle_lit_inputs_group,
     particle_lit_inputs_layout_desc, particle_module, particle_volume_inputs_group,
-    particle_volume_inputs_layout_desc, ParticleDraw, ParticleInputs, ParticleStageId,
-    ParticleVertexStage, ParticleVolumeEntries,
+    particle_volume_inputs_layout_desc, ParticleDraw, ParticleInputs, ParticlePixelStage,
+    ParticleStageId, ParticleVertexStage, ParticleVolumeEntries,
 };
 pub use post::{
     post_frame_bytes, post_frame_layout_desc, post_inputs_layout_desc, PostDraw, POST_FORMAT,
@@ -144,12 +144,13 @@ pub use runtime::{
 pub use settings::{MaterialSettings, MATERIAL_SETTINGS};
 pub use shader::{
     card_capture_pipeline, decal_pipeline, foliage_pipeline, format_label, particle_pipeline,
-    post_pipeline, resolve_pipeline, terrain_pipeline, ui_pipeline, volume_pipeline, MaterialPass,
-    SceneLayouts, VertexPath, DECAL_MERGE_WGSL, DECAL_TARGET_FORMATS, DECAL_TEMPLATE_WGSL,
-    FOLIAGE_TEMPLATE_WGSL, FORWARD_WGSL, MATERIAL_CARD_WGSL, MATERIAL_COMMON_WGSL,
-    MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL, PARTICLE_DEPTH,
-    PARTICLE_TEMPLATE_WGSL, PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL, TERRAIN_TEMPLATE_WGSL,
-    UI_TEMPLATE_WGSL, VOLUME_TEMPLATE_WGSL,
+    particle_pixel_pipeline, post_pipeline, resolve_pipeline, terrain_pipeline, ui_pipeline,
+    volume_pipeline, MaterialPass, SceneLayouts, VertexPath, DECAL_MERGE_WGSL,
+    DECAL_TARGET_FORMATS, DECAL_TEMPLATE_WGSL, FOLIAGE_TEMPLATE_WGSL, FORWARD_WGSL,
+    MATERIAL_CARD_WGSL, MATERIAL_COMMON_WGSL, MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL,
+    MATERIAL_RESOLVE_WGSL, PARTICLE_DEPTH, PARTICLE_PIXEL_VARYING_WGSL, PARTICLE_TEMPLATE_WGSL,
+    PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL, TERRAIN_TEMPLATE_WGSL, UI_TEMPLATE_WGSL,
+    VOLUME_TEMPLATE_WGSL,
 };
 pub use shading::{ShadingModelError, ShadingModelRegistry};
 pub use terrain::{terrain_module, TerrainDraw, TerrainStage, TerrainStageId};

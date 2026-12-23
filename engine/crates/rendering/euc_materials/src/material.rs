@@ -147,10 +147,15 @@ pub enum ParticleLighting {
     /// base × the lighting volume's mean radiance + emissive (VFX-27): for sprites that
     /// scatter light every way alike (smoke, dust), so they do not darken facing away.
     VolumeIsotropic,
+    /// base × the light `Lit` gives, evaluated at each pixel along the graph's `normal` in the
+    /// stage's tangent frame + emissive (VFX-17): for a few large sprites (a fireball, hero
+    /// smoke). The only particle lighting that reads `normal`. A stage without a pixel part
+    /// lights it as `Lit`, and so does VFX at `vfx.tier` Low.
+    LitPerPixel,
 }
 
 impl ParticleLighting {
-    /// Every variant but `Unlit`: the fragment multiplies base colour by the stage's lighting.
+    /// Every variant but `Unlit`: the fragment multiplies base colour by a lighting term.
     pub fn is_lit(self) -> bool {
         self != ParticleLighting::Unlit
     }

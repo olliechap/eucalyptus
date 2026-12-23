@@ -1,5 +1,8 @@
 # Camera
 
+This page is for 2D and isometric games, and the feel of a 3D shooter's camera
+([below](#3d-follow-a-pawn-first-or-third-person)). For the rest of 3D, see [3D camera](camera-3d.md).
+
 ## Top-down: follow in metres
 
 `euc_gameplay_topdown::FollowCamera2d` follows a target with a dead zone, exponential smoothing
@@ -93,3 +96,44 @@ Nothing fades until it opts in, with `FLAG_NEAR_FADE`, `FLAG_SIGHT_FADE` or both
 with its walls) fills at most `fill` of the canvas on each axis (0.6 leaves a margin), centres the
 view on it, and returns the share of the canvas it covers. Use it for rooms that do not
 scroll; pair it with `IsoFrame::set_paper` ([Places](places.md#diorama-rooms)).
+
+## 3D: follow a pawn, first or third person
+
+`euc_gameplay::camera::CameraRig` on the player's controller entity follows the pawn it possesses
+(or its `target`): third person behind the shoulder, out of walls, or `CameraRig::first_person()`.
+Add `euc_gameplay::FramePresentationPlugin` so it moves every drawn frame, and draw from the
+`CameraView` it writes (position, rotation, `fov_deg`).
+
+`CameraParams::feel` turns on what makes a shooter's camera feel solid. Each part is off until you
+set it, and `CameraFeel::shooter()` is all five at their defaults:
+
+```rust
+rig.params.feel = CameraFeel {
+    landing: Some(LandingDip { max_m: 0.15, ..LandingDip::default() }),
+    tall_screen: None,
+    ..CameraFeel::shooter()
+};
+```
+
+| Part | What it does | What it needs |
+|---|---|---|
+| `steps` | Glides over stairs and curbs instead of jumping with the feet | Nothing: it reads the pawn |
+| `landing` | Dips on a landing, deeper from a faster fall | Nothing |
+| `kick` | Kicks the view up, sideways and back as a gun fires | `ShakeTriggers::kick_on`, below |
+| `speed_fov` | Widens the view with speed over the ground; aiming takes it away | Nothing. A vehicle it follows counts too |
+| `tall_screen` | On a screen taller than it is wide, widens the view until enough shows from side to side, and moves back | `world.insert_resource(ViewAspect(width / height))` when the window is resized |
+
+Kicks and shakes come from your own events, so a game maps its shot once:
+
+```rust
+let mut triggers = ShakeTriggers::default();
+triggers.kick_on::<WeaponFired>(|shot| Some(KickAt {
+    target: Some(shot.owner),                 // only the rig following who fired
+    kick: Kick { pitch_deg: 0.8, back_m: 0.03, ..Kick::default() },
+}));
+world.insert_resource(triggers);
+```
+
+All of it is drawn only: the aim, the recoil and the shots do not move. The player's shake setting
+scales the dip, the kick and the widening, and reduced motion turns them off. A teleport or a respawn
+clears them. `CameraRig::kick` kicks one rig by hand.

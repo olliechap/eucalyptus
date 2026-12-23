@@ -504,3 +504,126 @@ fn streaming_texture_survives_device_loss_as_transparent() {
     assert_eq!(texel(&shot, 5, 1), [255, 0, 0]);
     assert!(client.renderer.device().take_validation_errors().is_empty());
 }
+
+/// A key made for one test from the seed `byte`, never a real one.
+struct TestKey(ed25519_dalek::SigningKey);
+
+impl TestKey {
+    fn new(byte: u8) -> Self {
+        Self(ed25519_dalek::SigningKey::from_bytes(&[byte; 32]))
+    }
+}
+
+impl euc_io::PackageSigner for TestKey {
+    fn public_key(&self) -> [u8; 32] {
+        self.0.verifying_key().to_bytes()
+    }
+
+    fn sign(&self, message: &[u8]) -> [u8; 64] {
+        ed25519_dalek::Signer::sign(&self.0, message).to_bytes()
+    }
+}
+
+/// IO-37: a client that carries a content key starts only on a package signed with it. A package
+/// without a signature, one signed with another key and a content folder each stop it from
+/// starting, with no fallback to the content folder or to no content.
+#[test]
+fn a_client_with_a_key_refuses_unsigned_content() {
+    use euc_client::{ContentKey, ContentSource};
+    use euc_io::PackageSigner;
+    use euc_package::{KeyKind, PublicKey};
+
+    let dir = temp("content_key");
+    let (key, other) = (TestKey::new(1), TestKey::new(2));
+    let package = |name: &str, signer: Option<&TestKey>| {
+        let mut writer = euc_io::PackageWriter::new(7, 0);
+        writer.set_block_leaves(true);
+        writer
+            .add(euc_io::PackageAsset {
+                id: euc_asset_db::AssetId::from_path("a.bin"),
+                type_name: euc_asset_db::types::FILE.into(),
+                path: Some("a.bin".into()),
+                locality: 0,
+                levels: vec![vec![7; 5000]],
+            })
+            .unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, writer.finish().unwrap()).unwrap();
+        if let Some(signer) = signer {
+            euc_io::sign_package(&path, signer).unwrap();
+        }
+        ContentSource::Package(path)
+    };
+    let public = PublicKey::from_bytes(KeyKind::Dev, key.public_key()).unwrap();
+    let build_key = ContentKey::from_build(Some(euc_package::content_key_value(&public).leak()));
+    let open = |source: ContentSource| {
+        let mut desc = desc().two_d();
+        desc.content = Some(source);
+        desc.content_key = build_key;
+        Client::headless_for_test(desc)
+    };
+
+    let client = open(package("signed.mpak", Some(&key))).unwrap();
+    assert_eq!(client.content.read("a.bin").unwrap(), vec![7u8; 5000]);
+    drop(client);
+
+    let folder = dir.join("content");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.bin"), b"loose").unwrap();
+    for (source, says) in [
+        (package("unsigned.mpak", None), "is not signed"),
+        (package("other.mpak", Some(&other)), "content key"),
+        (ContentSource::Folder(folder), "content key"),
+    ] {
+        let at = source.to_string();
+        let err = match open(source) {
+            Ok(_) => panic!("{at} started the game"),
+            Err(err) => err,
+        };
+        assert!(err.contains(&at) && err.contains(says), "{at}: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `ui.narration` through the client's own path (UI-31): a settings commit reaches the voice, and
+/// `update_ui` speaks the tree the game shows.
+#[test]
+fn narration_follows_the_settings_and_the_ui() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use euc_platform::speech::{Speech, SpeechBackend, SpeechParams, Utterance};
+    use euc_reflect::settings::SettingValue;
+    use euc_ui::{ReactiveCx, ScreenLayer, TextSource, UiRootDesc, UiTree};
+
+    struct Recorder(Rc<RefCell<Vec<String>>>);
+    impl SpeechBackend for Recorder {
+        fn speak(&mut self, utterance: &Utterance) {
+            self.0.borrow_mut().push(utterance.text.clone());
+        }
+        fn stop(&mut self) {}
+        fn set_params(&mut self, params: SpeechParams) {
+            self.0
+                .borrow_mut()
+                .push(format!("rate {}", params.rate_percent));
+        }
+    }
+
+    let said = Rc::new(RefCell::new(Vec::new()));
+    let mut client = Client::headless_for_test(desc().two_d()).unwrap();
+    client.set_speech(Speech::with_backend(Box::new(Recorder(Rc::clone(&said)))));
+    let mut ui = UiTree::new(UiRootDesc::default());
+    let mut cx = ReactiveCx::new();
+    let (_, screen) = ui.push_screen(ScreenLayer::Modal);
+    ui.set_a11y_label(screen, Some(TextSource::Raw("Paused".into())));
+    client.update_ui(&mut ui, &mut cx, 0.016);
+    assert!(said.borrow().is_empty(), "off by default");
+    let store = &mut client.settings.store;
+    store
+        .set("ui.narration_rate", SettingValue::Int(200))
+        .unwrap();
+    store.set("ui.narration", SettingValue::Bool(true)).unwrap();
+    client.apply_settings();
+    client.update_ui(&mut ui, &mut cx, 0.016);
+    assert_eq!(*said.borrow(), ["rate 200", "Paused"]);
+}

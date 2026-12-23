@@ -387,3 +387,384 @@ fn world_hlod_writes_atlases_from_the_cooks_materials() {
         .keys()
         .any(|name| name.ends_with(".hlod_atlas")));
 }
+
+// ----- interiors and portals (WPART-41) -----
+
+const INTERIORS: [&str; 2] = [
+    "(id: 1, bounds: ((10.0, 0.0, 10.0), (18.0, 3.0, 16.0)))",
+    "(id: 2, bounds: ((18.0, 0.0, 10.0), (26.0, 3.0, 16.0)))",
+];
+const PORTALS: [&str; 2] = [
+    "(id: 1, from: 1, to: None, kind: Door, starts_open: false, starts_sealed: false, \
+     door: Some(77), centre: (14.0, 1.1, 10.0), normal: (0.0, 0.0, -1.0), \
+     half_extents: (0.5, 1.1))",
+    "(id: 2, from: 1, to: Some(2), kind: Opening, starts_sealed: true, \
+     centre: (18.0, 1.1, 13.0), normal: (1.0, 0.0, 0.0), half_extents: (0.5, 1.1))",
+];
+const EXTERIOR: [&str; 3] = [
+    "(guid: 1, cell: (0, 512, 512, 0), mesh: \"props/box.obj\", position: (40.0, 0.0, 40.0))",
+    "(guid: 2, cell: (0, 513, 512, 0), mesh: \"props/tall.obj\", position: (170.0, 0.0, 40.0))",
+    "(guid: 3, cell: (0, 512, 512, 0), mesh: \"props/tall.obj\", layer: Some(3), \
+     position: (70.0, 0.0, 20.0))",
+];
+const INSIDE: [&str; 3] = [
+    "(guid: 11, interior: Some(1), mesh: \"props/box.obj\", position: (12.0, 0.0, 12.0))",
+    "(guid: 10, interior: Some(1), mesh: \"props/tall.obj\", position: (16.0, 0.5, 14.0), \
+     flags: 1)",
+    "(guid: 12, interior: Some(2), mesh: \"props/box.obj\", position: (22.0, 0.0, 13.0))",
+];
+
+/// A world file with the night layer and these lists.
+fn rooms_file(interiors: &[&str], portals: &[&str], objects: &[&str]) -> String {
+    let list = |name: &str, items: &[&str]| match items {
+        [] => String::new(),
+        _ => format!("{name}: [{}], ", items.join(", ")),
+    };
+    format!(
+        "(world: \"e0c41157\", layers: [(id: 3, kind: TimeOfDay)], {}{}objects: [{}])",
+        list("interiors", interiors),
+        list("portals", portals),
+        objects.join(", ")
+    )
+}
+
+/// The world of the lists above.
+fn rooms() -> String {
+    rooms_file(&INTERIORS, &PORTALS, &[&EXTERIOR[..], &INSIDE].concat())
+}
+
+/// Cooks `world` with `--out` through the library, and returns the report and every file of
+/// the output folder, which held nothing before.
+fn cook(
+    project: &Project,
+    world: &str,
+) -> Result<
+    (
+        euc_world_cook::WorldHlodReport,
+        std::collections::BTreeMap<String, Vec<u8>>,
+    ),
+    String,
+> {
+    let file = project.path().join("world.hlod.ron");
+    std::fs::write(&file, world).unwrap();
+    let out = project.path().join("out");
+    let _ = std::fs::remove_dir_all(&out);
+    let report = euc_world_cook::cook_world_hlod(
+        project.path(),
+        &project.path().join("content"),
+        &file,
+        Some(&out),
+        &euc_world_cook::HlodSettings::default(),
+    )?;
+    Ok((report, outputs(project)))
+}
+
+fn manifest_of(files: &std::collections::BTreeMap<String, Vec<u8>>) -> &Vec<u8> {
+    files
+        .iter()
+        .find(|(name, _)| name.ends_with(".manifest"))
+        .expect("a manifest")
+        .1
+}
+
+#[test]
+fn a_world_files_interiors_and_portals_are_cooked() {
+    use euc_world::{
+        CellId, InteriorId, PortalId, PortalKind, StaticMeshes, WorldManifest,
+        PORTAL_STARTS_SEALED, STATIC_MESHES_KIND,
+    };
+    use euc_world_cook::interior_static_meshes_asset_id;
+
+    let project = Project::new("rooms");
+    let lines = hlod(&project, &rooms());
+    // The counts of the first line stay the exterior's: two cells' base sets and one layer's.
+    assert!(
+        lines[0].ends_with("3 static mesh payloads of 3 meshes"),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines[1], "2 interiors, 2 portals, 3 interior static meshes",
+        "{lines:?}"
+    );
+    let files = outputs(&project);
+    let manifest = WorldManifest::open(manifest_of(&files).clone()).unwrap();
+    let host = CellId::new(0, 512, 512, 0).unwrap();
+    let world = euc_asset_db::AssetId(0xe0c4_1157);
+    for (id, meshes) in [(1, 2), (2, 1)] {
+        let interior = manifest.find_interior(InteriorId(id)).unwrap();
+        assert_eq!(interior.host, host);
+        let payloads: Vec<_> = manifest.interior_payloads(&interior).collect();
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(payloads[0].kind, STATIC_MESHES_KIND);
+        assert_eq!(payloads[0].layer, None);
+        assert_eq!(
+            payloads[0].asset,
+            interior_static_meshes_asset_id(world, InteriorId(id))
+        );
+        let bytes = &files[&format!("{:032x}.static_meshes", payloads[0].asset.0)];
+        assert_eq!(payloads[0].stored_bytes as usize, bytes.len());
+        let cooked = StaticMeshes::decode(bytes).unwrap();
+        assert_eq!(cooked.cell, host, "the header names the host");
+        assert_eq!(cooked.meshes.len(), meshes);
+        // Every mesh it names is a dependency of the interior.
+        let deps: Vec<_> = manifest.interior_dependencies(&interior).collect();
+        assert_eq!(deps.len(), meshes);
+        assert!(cooked.meshes.iter().all(|m| deps.contains(&m.mesh)));
+        if id == 1 {
+            // Guid 10, listed after 11, comes first.
+            assert_eq!(cooked.meshes[0].position.0.x, 16.0);
+            assert_eq!(cooked.meshes[0].flags, 1);
+        }
+    }
+    let door = manifest.find_portal(PortalId(1)).unwrap();
+    assert_eq!((door.from, door.to), (InteriorId(1), None));
+    assert_eq!((door.kind, door.flags), (PortalKind::Door, 0));
+    assert_eq!(door.door.map(|d| d.0), Some(77));
+    assert_eq!(
+        [door.centre.0.x, door.centre.0.y, door.centre.0.z],
+        [14.0, 1.1, 10.0]
+    );
+    assert_eq!(
+        (door.normal, door.half_extents),
+        ([0.0, 0.0, -1.0], [0.5, 1.1])
+    );
+    let inner = manifest.find_portal(PortalId(2)).unwrap();
+    assert_eq!((inner.from, inner.to), (InteriorId(1), Some(InteriorId(2))));
+    assert_eq!(
+        (inner.kind, inner.flags, inner.door),
+        (PortalKind::Opening, PORTAL_STARTS_SEALED, None)
+    );
+
+    // An interior with no meshes has no payload, and is valid.
+    let (report, files) = cook(
+        &project,
+        &rooms_file(&INTERIORS, &PORTALS, &[EXTERIOR[0], INSIDE[2]]),
+    )
+    .unwrap();
+    assert_eq!((report.interiors, report.interior_static_meshes), (2, 1));
+    let manifest = WorldManifest::open(manifest_of(&files).clone()).unwrap();
+    let empty = manifest.find_interior(InteriorId(1)).unwrap();
+    assert_eq!(manifest.interior_payloads(&empty).count(), 0);
+}
+
+#[test]
+fn a_world_with_rooms_cooks_to_the_same_bytes_in_any_order() {
+    let project = Project::new("rooms-order");
+    let (_, first) = cook(&project, &rooms()).unwrap();
+    let (_, second) = cook(&project, &rooms()).unwrap();
+    assert!(second == first, "the same file twice");
+    let reversed = |items: &[&'static str]| items.iter().rev().copied().collect::<Vec<_>>();
+    let objects = reversed(&[&EXTERIOR[..], &INSIDE].concat());
+    let (_, other) = cook(
+        &project,
+        &rooms_file(&reversed(&INTERIORS), &reversed(&PORTALS), &objects),
+    )
+    .unwrap();
+    assert!(other == first, "the same lists reversed");
+}
+
+/// A file with no interiors gives the manifest `ManifestBuilder` gives when it is handed the
+/// layers, the proxies and the static meshes alone.
+#[test]
+fn a_world_without_rooms_keeps_its_manifest() {
+    use euc_asset_db::{types, AssetDb, AssetId, DbSettings};
+    use euc_asset_pipeline::{CookMode, CookTarget, Cooker};
+    use euc_math::{DVec3, Quat, Vec3, WorldPos};
+    use euc_world::{CellId, DataLayerId, DataLayerKind, GridDesc, ManifestLayer};
+    use euc_world_cook::{
+        build_hlod, build_static_meshes, HlodSettings, HlodSource, ManifestBuilder,
+        NoHlodMaterials, StaticMeshObject,
+    };
+
+    let project = Project::new("no-rooms");
+    let (report, files) = cook(&project, &rooms_file(&[], &[], &EXTERIOR)).unwrap();
+    assert_eq!((report.interiors, report.portals), (0, 0));
+    assert!(!report.lines().iter().any(|line| line.contains("interior")));
+
+    let content = project.path().join("content");
+    let mut db = AssetDb::open(&content, DbSettings::load(project.path()).unwrap()).unwrap();
+    let cooked = Cooker::new(project.path(), &content)
+        .unwrap()
+        .cook(&mut db, &CookTarget::editor(), CookMode::Development, None)
+        .unwrap();
+    let mesh = |path: &str| {
+        cooked
+            .sources
+            .iter()
+            .filter(|source| source.path == path)
+            .flat_map(|source| &source.artifacts)
+            .find(|artifact| artifact.type_id == types::MESH)
+            .unwrap()
+    };
+    let (small, tall) = (mesh("props/box.obj"), mesh("props/tall.obj"));
+    let meshes = std::collections::BTreeMap::from([
+        (small.id, small.bytes.clone()),
+        (tall.id, tall.bytes.clone()),
+    ]);
+    let night = DataLayerId(3);
+    let grid = GridDesc::default();
+    let world = AssetId(0xe0c4_1157);
+    let mut sources = Vec::new();
+    let mut statics = Vec::new();
+    for (guid, cell, mesh, layer, x, z) in [
+        (1, 512, small, None, 40.0, 40.0),
+        (2, 513, tall, None, 170.0, 40.0),
+        (3, 512, tall, Some(night), 70.0, 20.0),
+    ] {
+        let cell = CellId::new(0, cell, 512, 0).unwrap();
+        let position = WorldPos(DVec3::new(x, 0.0, z));
+        statics.push(StaticMeshObject {
+            guid,
+            cell,
+            layer,
+            mesh: mesh.id,
+            material: AssetId::NONE,
+            position,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+            flags: 0,
+        });
+        if layer.is_none() {
+            sources.push(HlodSource {
+                guid,
+                cell,
+                mesh: mesh.id,
+                mesh_hash: mesh.hash,
+                position,
+                rotation: Quat::IDENTITY,
+                scale: Vec3::ONE,
+                materials: Vec::new(),
+                material_hashes: Vec::new(),
+                impostor: None,
+            });
+        }
+    }
+    let mut builder = ManifestBuilder::new(grid);
+    builder.add_layer(ManifestLayer {
+        id: night,
+        kind: DataLayerKind::TimeOfDay,
+        priority: 0,
+        replicated: false,
+    });
+    build_hlod(
+        &grid,
+        world,
+        &sources,
+        &meshes,
+        &NoHlodMaterials,
+        &HlodSettings::default(),
+    )
+    .unwrap()
+    .add_to_manifest(&mut builder);
+    build_static_meshes(&grid, world, &statics)
+        .unwrap()
+        .add_to_manifest(&mut builder);
+    assert_eq!(*manifest_of(&files), builder.finish().unwrap());
+}
+
+/// Rooms never feed the HLOD: the exterior's proxies, their keys and the cook's record are
+/// the same with them and without.
+#[test]
+fn rooms_leave_the_hlod_as_it_is() {
+    use euc_world::{WorldManifest, HLOD_DESC_KIND, HLOD_MESH_KIND};
+
+    // One project, so the assets keep their ids; its caches and record cleared each time.
+    let project = Project::new("rooms-hlod");
+    let hlod_of = |world: &str| {
+        let _ = std::fs::remove_dir_all(project.path().join(".eucalyptus"));
+        let (report, files) = cook(&project, world).unwrap();
+        let record = std::fs::read(&report.record).unwrap();
+        let manifest = WorldManifest::open(manifest_of(&files).clone()).unwrap();
+        let mut listed = Vec::new();
+        for cell in manifest.cells() {
+            for payload in manifest.payloads(&cell) {
+                if [HLOD_DESC_KIND, HLOD_MESH_KIND].contains(&payload.kind) {
+                    listed.push((cell.id, payload));
+                }
+            }
+        }
+        let proxies: Vec<(String, Vec<u8>)> = files
+            .into_iter()
+            .filter(|(name, _)| name.ends_with(".mesh") || name.ends_with(".hlod_desc"))
+            .collect();
+        assert!(!proxies.is_empty() && listed.len() == proxies.len());
+        (report, listed, proxies, record)
+    };
+    let without = hlod_of(&rooms_file(&[], &[], &EXTERIOR));
+    let with = hlod_of(&rooms());
+    assert_eq!((without.0.interiors, with.0.interiors), (0, 2));
+    assert_eq!(with.0.proxies, without.0.proxies);
+    assert_eq!(with.0.steps, without.0.steps);
+    assert_eq!(with.0.rebuilt, without.0.rebuilt);
+    assert_eq!(with.1, without.1, "the manifest's records of them");
+    assert!(with.2 == without.2, "the proxies' bytes");
+    // The record holds each step's recipe, children and output hashes: its key.
+    assert!(with.3 == without.3, "the cook records");
+}
+
+#[test]
+fn a_bad_room_fails_the_command_with_its_name() {
+    let project = Project::new("rooms-bad");
+    let with = |object: &'static str| rooms_file(&INTERIORS, &PORTALS, &[EXTERIOR[0], object]);
+    let cases = [
+        (
+            with("(guid: 5, cell: (0, 512, 512, 0), interior: Some(1), mesh: \"props/box.obj\", position: (12.0, 0.0, 12.0))"),
+            "object 5: it has a `cell` and an `interior`",
+        ),
+        (
+            with("(guid: 5, mesh: \"props/box.obj\", position: (12.0, 0.0, 12.0))"),
+            "object 5: it has no `cell` and no `interior`",
+        ),
+        (
+            with("(guid: 5, interior: Some(1), layer: Some(3), mesh: \"props/box.obj\", position: (12.0, 0.0, 12.0))"),
+            "object 5: it is in an interior and a data layer",
+        ),
+        (
+            with("(guid: 5, interior: Some(1), impostor: Some(\"props/box.obj\"), mesh: \"props/box.obj\", position: (12.0, 0.0, 12.0))"),
+            "object 5: it is in an interior and has an `impostor`",
+        ),
+        (
+            with("(guid: 5, interior: Some(9), mesh: \"props/box.obj\", position: (12.0, 0.0, 12.0))"),
+            "object 5: interior 9 is not in the world's interiors",
+        ),
+        (
+            with("(guid: 5, interior: Some(1), mesh: \"props/box.obj\", position: (19.0, 0.0, 12.0))"),
+            "object 5: its pivot is outside the bounds of its interior 1",
+        ),
+        // The exterior's guid again, inside. No such mesh: the guids are checked before a cook.
+        (
+            with("(guid: 1, interior: Some(1), mesh: \"props/none.obj\", position: (12.0, 0.0, 12.0))"),
+            "object 1 is listed twice",
+        ),
+        // `finish`'s refusals are passed on.
+        (
+            rooms_file(&INTERIORS, &PORTALS[..1], &EXTERIOR),
+            "has no portal",
+        ),
+    ];
+    for (world, why) in &cases {
+        let err = cook(&project, world).unwrap_err();
+        assert!(err.contains(why), "{err}");
+        // Nothing was written.
+        assert!(!project.path().join("out").exists(), "{why}");
+        assert!(!project
+            .path()
+            .join(euc_world_cook::HLOD_RECORD_DIR)
+            .exists());
+    }
+    // The last, by the command with no `--out`: still refused.
+    let file = project.path().join("world.hlod.ron");
+    let out = Command::new(env!("CARGO_BIN_EXE_eucalyptus-cook-world"))
+        .args(["hlod", "--project"])
+        .arg(project.path())
+        .arg("--world")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("InteriorId(2)") && stderr.contains("has no portal"),
+        "{stderr}"
+    );
+}

@@ -41,6 +41,7 @@ use swash::{CacheKey, FontRef, StringId};
 
 use crate::draw::DrawCmd;
 use crate::field::{generate, Shape};
+use crate::geom::{Rect, Size};
 use crate::style::{TextAlign, TextRendering};
 use crate::UiError;
 
@@ -455,6 +456,27 @@ pub struct TextSystem {
     awaiting: bool,
     inline_fields: u64,
     job_fields: u64,
+    /// Texts painted while an audit runs (UI-35), recorded instead of drawn.
+    probe: Option<Vec<DrawnText>>,
+}
+
+/// One text a widget painted while [`crate::UiTree::loc_audit`] runs.
+#[derive(Clone, Debug)]
+pub(crate) struct DrawnText {
+    pub text: String,
+    /// The box the widget gave the text.
+    pub area: Rect,
+    /// The size of the text laid out in it.
+    pub size: Size,
+    pub wrap: bool,
+}
+
+/// What an audit set aside, to put back: the layout cache and the characters no font has, so an
+/// audit neither fills the cache nor reports characters the game never drew.
+pub(crate) struct SavedText {
+    layouts: HashMap<LayoutKey, Rc<TextLayout>>,
+    missing: BTreeSet<char>,
+    shaped: u64,
 }
 
 /// The name of the job that makes a distance field.
@@ -542,6 +564,7 @@ impl TextSystem {
             awaiting: false,
             inline_fields: 0,
             job_fields: 0,
+            probe: None,
         }
     }
 
@@ -755,6 +778,75 @@ impl TextSystem {
     /// Characters no font in the chain has, seen since the last call.
     pub fn take_missing(&mut self) -> Vec<char> {
         std::mem::take(&mut self.missing).into_iter().collect()
+    }
+
+    /// Starts an audit: until [`Self::end_probe`], painted text is recorded and not drawn, so
+    /// the glyph atlas is untouched.
+    pub(crate) fn begin_probe(&mut self) -> SavedText {
+        self.probe = Some(Vec::new());
+        SavedText {
+            layouts: std::mem::take(&mut self.layouts),
+            missing: std::mem::take(&mut self.missing),
+            shaped: self.shaped,
+        }
+    }
+
+    pub(crate) fn end_probe(&mut self, saved: SavedText) {
+        self.probe = None;
+        self.layouts = saved.layouts;
+        self.missing = saved.missing;
+        self.shaped = saved.shaped;
+    }
+
+    /// Records a painted text for the audit that is running; `false` when none is.
+    pub(crate) fn probe_text(
+        &mut self,
+        text: &str,
+        area: Rect,
+        layout: &TextLayout,
+        wrap: bool,
+    ) -> bool {
+        let Some(probe) = &mut self.probe else {
+            return false;
+        };
+        probe.push(DrawnText {
+            text: text.to_string(),
+            area,
+            size: Size {
+                w: layout.width,
+                h: layout.height,
+            },
+            wrap,
+        });
+        true
+    }
+
+    /// The texts painted since the last call.
+    pub(crate) fn take_probed(&mut self) -> Vec<DrawnText> {
+        self.probe.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// The characters of `text` that neither `font` nor the fallback chain has, each once, in
+    /// the order they first appear.
+    pub(crate) fn uncovered(&self, font: Option<FontId>, text: &str) -> Vec<char> {
+        let font = font.filter(|f| self.known(*f));
+        let bitmap = font.and_then(|f| self.bitmap(f));
+        let primary = font.map_or(0, |f| usize::from(f.0));
+        let mut out = Vec::new();
+        for ch in text.chars() {
+            let covered = ch.is_control()
+                || ch.is_whitespace()
+                || out.contains(&ch)
+                || match bitmap {
+                    Some(face) => face.glyphs.contains_key(&ch),
+                    // With no font at all nothing is drawn, and nothing is reported.
+                    None => self.fonts.is_empty() || self.font_for(ch, primary).is_some(),
+                };
+            if !covered {
+                out.push(ch);
+            }
+        }
+        out
     }
 
     /// Strings shaped so far (cache misses). Tests use it to see the cache work.

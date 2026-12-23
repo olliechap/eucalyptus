@@ -32,6 +32,7 @@ pub mod shaders;
 pub mod shading_model;
 mod shapes;
 pub mod static_instance;
+pub mod surface_weather;
 #[cfg(feature = "test-scene")]
 pub mod test_scene;
 pub mod texture;
@@ -123,6 +124,9 @@ pub use shading_model::{ShadingModelDesc, ShadingModelResource, ShadingModelTabl
 pub use static_instance::{
     NotCompact, StaticInstance, MAX_STATIC_CELLS, STATIC_CELL_STRIDE, STATIC_FLAG_MASK,
     STATIC_INSTANCE_BYTES,
+};
+pub use surface_weather::{
+    env_snow, env_wetness, SurfacePixel, SurfaceWeather, SURFACE_WEATHER_WGSL,
 };
 pub use texture::{gpu_format, upload_cooked_texture, UploadedTexture};
 pub use translucency::{

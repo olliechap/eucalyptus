@@ -8,6 +8,11 @@ version = "0.10"
 version = "0.25.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.accesskit_atspi_common]]
+version = "0.21.2"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
 [[exemptions.accesskit_consumer]]
 version = "0.39.3"
 criteria = "safe-to-deploy"
@@ -19,6 +24,11 @@ criteria = "safe-to-deploy"
 [[exemptions.accesskit_macos]]
 version = "0.27.3"
 criteria = "safe-to-deploy"
+
+[[exemptions.accesskit_unix]]
+version = "0.24.2"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
 
 [[exemptions.accesskit_windows]]
 version = "0.35.3"
@@ -116,6 +126,51 @@ criteria = "safe-to-deploy"
 version = "0.2.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.async-broadcast]]
+version = "0.7.2"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.async-channel]]
+version = "2.5.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.async-executor]]
+version = "1.14.1"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.async-io]]
+version = "2.6.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.async-lock]]
+version = "3.5.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.async-process]]
+version = "2.6.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.async-recursion]]
+version = "1.2.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.async-signal]]
+version = "0.2.14"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.async-task]]
+version = "4.8.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
 [[exemptions.async-trait]]
 version = "0.1.92"
 criteria = "safe-to-deploy"
@@ -123,6 +178,21 @@ criteria = "safe-to-deploy"
 [[exemptions.atomic-waker]]
 version = "1.1.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.atspi]]
+version = "0.29.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.atspi-common]]
+version = "0.13.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.atspi-proxies]]
+version = "0.13.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
 
 [[exemptions.autocfg]]
 version = "1.5.1"
@@ -183,6 +253,11 @@ criteria = "safe-to-deploy"
 [[exemptions.block2]]
 version = "0.6.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.blocking]]
+version = "1.7.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
 
 [[exemptions.brotli]]
 version = "9.1.3"
@@ -420,6 +495,21 @@ criteria = "safe-to-deploy"
 version = "0.14.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.endi]]
+version = "1.1.1"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.enumflags2]]
+version = "0.7.12"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.enumflags2_derive]]
+version = "0.7.12"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
 [[exemptions.equivalent]]
 version = "1.0.3"
 criteria = "safe-to-deploy"
@@ -431,6 +521,16 @@ criteria = "safe-to-deploy"
 [[exemptions.error-code]]
 version = "3.4.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.event-listener]]
+version = "5.4.2"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.event-listener-strategy]]
+version = "0.5.4"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
 
 [[exemptions.exr]]
 version = "1.74.2"
@@ -515,6 +615,21 @@ criteria = "safe-to-deploy"
 [[exemptions.futures-core]]
 version = "0.3.34"
 criteria = "safe-to-deploy"
+
+[[exemptions.futures-io]]
+version = "0.3.34"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.futures-lite]]
+version = "2.7.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.futures-macro]]
+version = "0.3.34"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
 
 [[exemptions.futures-sink]]
 version = "0.3.34"
@@ -644,6 +759,11 @@ criteria = "safe-to-deploy"
 version = "0.5.3"
 criteria = "safe-to-deploy"
 
+[[exemptions.hex]]
+version = "0.4.3"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
 [[exemptions.httlib-huffman]]
 version = "0.3.4"
 criteria = "safe-to-deploy"
@@ -740,6 +860,11 @@ criteria = "safe-to-deploy"
 version = "2.4.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.id-arena]]
+version = "2.3.0"
+criteria = "safe-to-run"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
 [[exemptions.idna]]
 version = "1.1.0"
 criteria = "safe-to-deploy"
@@ -831,6 +956,11 @@ criteria = "safe-to-deploy"
 [[exemptions.lazy_static]]
 version = "1.5.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.leb128fmt]]
+version = "0.1.0"
+criteria = "safe-to-run"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
 
 [[exemptions.lebe]]
 version = "0.5.3"
@@ -939,6 +1069,11 @@ criteria = "safe-to-deploy"
 [[exemptions.memmap2]]
 version = "0.9.12"
 criteria = "safe-to-deploy"
+
+[[exemptions.memoffset]]
+version = "0.9.1"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
 
 [[exemptions.meshopt]]
 version = "0.6.2"
@@ -1232,6 +1367,16 @@ criteria = "safe-to-deploy"
 version = "5.5.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.ordered-stream]]
+version = "0.2.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.parking]]
+version = "2.2.1"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
 [[exemptions.parking_lot]]
 version = "0.12.5"
 criteria = "safe-to-deploy"
@@ -1268,6 +1413,26 @@ criteria = "safe-to-deploy"
 version = "0.8.3"
 criteria = "safe-to-deploy"
 
+[[exemptions.phf]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.phf_generator]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.phf_macros]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.phf_shared]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
 [[exemptions.pin-project]]
 version = "1.1.13"
 criteria = "safe-to-deploy"
@@ -1279,6 +1444,11 @@ criteria = "safe-to-deploy"
 [[exemptions.pin-project-lite]]
 version = "0.2.17"
 criteria = "safe-to-deploy"
+
+[[exemptions.piper]]
+version = "0.2.5"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
 
 [[exemptions.pkg-config]]
 version = "0.3.34"
@@ -1632,6 +1802,11 @@ criteria = "safe-to-deploy"
 version = "1.0.157"
 criteria = "safe-to-deploy"
 
+[[exemptions.serde_repr]]
+version = "0.1.21"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
 [[exemptions.sha2]]
 version = "0.11.1"
 criteria = "safe-to-deploy"
@@ -1676,6 +1851,11 @@ criteria = "safe-to-deploy"
 version = "0.1.5"
 criteria = "safe-to-deploy"
 
+[[exemptions.siphasher]]
+version = "1.0.5"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
 [[exemptions.skrifa]]
 version = "0.44.0"
 criteria = "safe-to-deploy"
@@ -1708,6 +1888,11 @@ criteria = "safe-to-deploy"
 version = "2.15.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.spin]]
+version = "0.9.9"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
 [[exemptions.spirv]]
 version = "0.4.0+sdk-1.4.341.0"
 criteria = "safe-to-deploy"
@@ -1727,6 +1912,11 @@ criteria = "safe-to-deploy"
 [[exemptions.strict-num]]
 version = "0.1.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.string-interner]]
+version = "0.19.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
 
 [[exemptions.subtle]]
 version = "2.6.1"
@@ -1755,6 +1945,11 @@ criteria = "safe-to-deploy"
 [[exemptions.synstructure]]
 version = "0.14.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.sys-locale]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
 
 [[exemptions.taffy]]
 version = "0.15.1"
@@ -1920,6 +2115,11 @@ criteria = "safe-to-deploy"
 version = "1.20.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.uds_windows]]
+version = "1.2.1"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
 [[exemptions.ufbx]]
 version = "0.11.5"
 criteria = "safe-to-deploy"
@@ -2023,6 +2223,56 @@ criteria = "safe-to-run"
 [[exemptions.wasm-bindgen-test-shared]]
 version = "0.2.130"
 criteria = "safe-to-run"
+
+[[exemptions.wasm-encoder]]
+version = "0.264.0"
+criteria = "safe-to-run"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.wasm-metadata]]
+version = "0.264.0"
+criteria = "safe-to-run"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.wasmi]]
+version = "2.0.6"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.wasmi_collections]]
+version = "2.0.6"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.wasmi_core]]
+version = "2.0.6"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.wasmi_ir]]
+version = "2.0.6"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.wasmparser]]
+version = "0.228.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.wasmparser]]
+version = "0.264.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.wast]]
+version = "264.0.0"
+criteria = "safe-to-run"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.wat]]
+version = "1.264.0"
+criteria = "safe-to-run"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
 
 [[exemptions.wayland-backend]]
 version = "0.3.17"
@@ -2264,6 +2514,16 @@ criteria = "safe-to-deploy"
 version = "0.57.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.wit-component]]
+version = "0.264.0"
+criteria = "safe-to-run"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.wit-parser]]
+version = "0.264.0"
+criteria = "safe-to-run"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
 [[exemptions.writeable]]
 version = "0.6.4"
 criteria = "safe-to-deploy"
@@ -2327,6 +2587,41 @@ criteria = "safe-to-deploy"
 [[exemptions.yoke-derive]]
 version = "0.8.4"
 criteria = "safe-to-deploy"
+
+[[exemptions.zbus]]
+version = "5.19.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.zbus-lockstep]]
+version = "0.5.2"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.zbus-lockstep-macros]]
+version = "0.5.2"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.zbus_macros]]
+version = "5.19.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.zbus_names]]
+version = "4.3.5"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.zbus_xml]]
+version = "5.2.1"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.zcheapstr]]
+version = "1.4.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
 
 [[exemptions.zeno]]
 version = "0.3.3"
@@ -2399,3 +2694,18 @@ criteria = "safe-to-deploy"
 [[exemptions.zune-jpeg]]
 version = "0.5.15"
 criteria = "safe-to-deploy"
+
+[[exemptions.zvariant]]
+version = "5.15.1"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.zvariant_derive]]
+version = "5.15.1"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"
+
+[[exemptions.zvariant_utils]]
+version = "4.2.0"
+criteria = "safe-to-deploy"
+notes = "new: reviews/p5-held-batch-crates-ruling.md"

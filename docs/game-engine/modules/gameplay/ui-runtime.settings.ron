@@ -8,8 +8,8 @@
     prefixes: ["ui."],
     settings: [
         (
-            // The operating system's language is not read yet: empty selects the fallback
-            // (source) table until UI-36 adds `euc_platform::preferred_locales()`.
+            // Empty asks `euc_platform::preferred_locales()` for the player's languages and takes
+            // the first a loaded table serves, else the fallback (source) table (UI-36).
             key: "ui.locale",
             name: "Language",
             help: "Language for all text. Empty follows the operating system's language. Switching takes effect without a restart.",
@@ -95,7 +95,7 @@
             // before the window first shows, so a change waits for the next start.
             key: "ui.screen_reader",
             name: "Screen reader support",
-            help: "Lets screen readers such as NVDA and VoiceOver read and use menus. Takes effect at the next start.",
+            help: "Lets screen readers such as NVDA, VoiceOver and Orca read and use menus. Takes effect at the next start.",
             section: "Accessibility",
             kind: Toggle,
             default: true,
@@ -107,16 +107,47 @@
             spec: "Accessibility",
         ),
         (
+            // Read by `euc_client`'s `Client::apply_settings`, with the two below (UI-31): the
+            // system's voice exists only while it is on.
             key: "ui.narration",
             name: "Menu narration",
-            help: "Reads menus aloud with text to speech.",
+            help: "Reads menus aloud with your system's voice. Turn it off if you use a screen reader.",
             section: "Accessibility",
             kind: Toggle,
             default: false,
             scope: Game,
             player: Profile,
             phase: 5,
-            spec: "What to build",
+            live: true,
+            spec: "Accessibility",
+        ),
+        (
+            key: "ui.narration_rate",
+            name: "Narration speed",
+            help: "How fast menu narration speaks. 100 is the voice's normal speed.",
+            section: "Accessibility",
+            kind: Int(min: 50, max: 300),
+            default: 100,
+            unit: "%",
+            scope: Game,
+            player: Profile,
+            phase: 5,
+            live: true,
+            spec: "Accessibility",
+        ),
+        (
+            key: "ui.narration_volume",
+            name: "Narration volume",
+            help: "How loud menu narration is. The game's own volume settings do not change it.",
+            section: "Accessibility",
+            kind: Int(min: 0, max: 100),
+            default: 100,
+            unit: "%",
+            scope: Game,
+            player: Profile,
+            phase: 5,
+            live: true,
+            spec: "Accessibility",
         ),
         (
             // The spec names subtitle visibility but gives no default; on is the chosen default.
@@ -250,6 +281,20 @@
             scope: Game,
             cost: [Cpu, Gpu],
             phase: 3,
+            live: true,
+            spec: "World-space UI",
+        ),
+        (
+            // UI-41's ruling: the same default as nameplates; 0 turns the numbers off.
+            key: "ui.numbers.max",
+            name: "Floating numbers",
+            help: "Most numbers popping out of the world at once, such as damage. 0 shows none.",
+            section: "World-space UI",
+            kind: Int(min: 0, max: 256),
+            default: 64,
+            scope: Game,
+            cost: [Cpu, Gpu],
+            phase: 5,
             live: true,
             spec: "World-space UI",
         ),

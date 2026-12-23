@@ -43,6 +43,20 @@
             spec: "What to build",
             live: true,
         ),
+        // The spec gives no size. 16 MB is about a million edited cells, at 16 bytes a cell.
+        (
+            key: "tile.stream_edits_mb",
+            name: "Streamed map edits",
+            help: "The most memory a streamed map's edited cells may take. Past it an edit to a new cell is refused; edits already made are never dropped. A save holding more does not load.",
+            section: "Streaming",
+            kind: Int(min: 1, max: 1024),
+            default: 16,
+            unit: "MB",
+            scope: Game,
+            phase: 5,
+            spec: "What to build",
+            live: true,
+        ),
     ],
     rules: [],
 )

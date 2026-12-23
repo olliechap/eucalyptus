@@ -360,3 +360,124 @@ fn box_shadow_matches_its_golden() {
     }
     check("box_shadow", &ui);
 }
+
+/// A HUD-sized tree with the engine font over a mid-grey ground.
+fn moving_tree(layer: euc_ui::ScreenLayer) -> (UiTree, euc_ui::UiNodeId) {
+    let mut ui = UiTree::new(UiRootDesc {
+        width: W as f32,
+        height: H as f32,
+        scale: 1.0,
+    });
+    ui.text_system().add_font("ui", font()).unwrap();
+    let (_, screen) = ui.push_screen(layer);
+    ui.set_style(screen, "background", "#5a6a80");
+    ui.set_style(screen, "padding", "20");
+    ui.set_style(screen, "gap", "12");
+    ui.set_style(screen, "align-items", "start");
+    (ui, screen)
+}
+
+/// Numbers out of the world (UI-41): one just hit, a critical, one half risen in a colour of its
+/// own with a message, and one fading.
+#[test]
+fn floating_numbers_match_their_golden() {
+    use euc_math::{DVec3, WorldPos};
+    let (mut ui, screen) = moving_tree(euc_ui::ScreenLayer::World);
+    let mut table = euc_ui::StringTable::new("en");
+    table.insert("t.heal", "+{$n :integer}").unwrap();
+    ui.strings_mut().add(table);
+    let mut cx = ReactiveCx::new();
+    let mut desc = euc_ui::PopDesc::default();
+    desc.looks.push(euc_ui::PopLook {
+        color: Some(Color::rgba8(120, 230, 120, 255)),
+        group: 1,
+        message: Some(euc_ui::LocKey::from_id("t.heal")),
+        ..euc_ui::PopLook::default()
+    });
+    let mut pops = euc_ui::NumberPops::new(&mut cx, desc);
+    let node = ui
+        .insert(screen, euc_ui::FloatingNumbers::default())
+        .unwrap();
+    pops.bind(&mut ui, &cx, node).unwrap();
+    let at = |x: f64| WorldPos(DVec3 { x, y: 0.0, z: 5.0 });
+    pops.add(1, at(0.2), 36.0, 0);
+    pops.tick(0.35);
+    pops.add(2, at(0.4), 250.0, 2);
+    pops.tick(0.35);
+    pops.add(3, at(0.6), 1840.0, 1);
+    pops.tick(0.05);
+    pops.add(4, at(0.85), 12.0, 0);
+    let view = euc_ui::ProjectionDesc::new(
+        euc_ui::Rect::new(0.0, 0.0, W as f32, H as f32),
+        WorldPos::ORIGIN,
+    );
+    pops.show(&mut cx, &view, false, |p| {
+        Some(euc_ui::Projected {
+            x: p.0.x as f32 * W as f32,
+            y: H as f32 * 0.6,
+            depth: 5.0,
+        })
+    });
+    ui.update(&mut cx, &euc_ui::UiFrameInput::default());
+    check("floating_numbers", &ui);
+}
+
+/// A counter part way through its count (UI-43), in a banner part way through its keyframes
+/// (UI-42), so its panel, border and text are all faded alike.
+#[test]
+fn counter_matches_its_golden() {
+    let (mut ui, screen) = moving_tree(euc_ui::ScreenLayer::Hud);
+    ui.strings_mut().add(euc_ui::StringTable::new("en"));
+    ui.add_style_sheet(
+        "@keyframes in { from { opacity: 0; transform: translate(-40, 0); } to { opacity: 1; } }
+         .banner { animation: in 1s; border-width: 2; border-color: #ffd24a; }
+         Counter { font-size: 40; }",
+    )
+    .unwrap();
+    let mut cx = ReactiveCx::new();
+    for class in ["banner", "still"] {
+        let panel = ui.insert(screen, euc_ui::Panel).unwrap();
+        ui.add_class(panel, class);
+        let node = ui.insert(panel, euc_ui::Counter::new(0.0)).unwrap();
+        ui.set_prop(node, "seconds", euc_ui::PropValue::Float(1.0));
+        ui.set_prop(node, "value", euc_ui::PropValue::Int(12_500));
+    }
+    ui.update(&mut cx, &euc_ui::UiFrameInput::default());
+    ui.advance(0.5);
+    ui.update(&mut cx, &euc_ui::UiFrameInput::default());
+    check("counter", &ui);
+}
+
+/// A reel between two items (UI-43), with images, labels and tile colours.
+#[test]
+fn reel_matches_its_golden() {
+    let (mut ui, screen) = moving_tree(euc_ui::ScreenLayer::Hud);
+    ui.add_style_sheet("Reel { min-width: 0; width: 100%; height: 110; padding: 6; }")
+        .unwrap();
+    let mut rgba = Vec::new();
+    for y in 0..8 {
+        for x in 0..8 {
+            let lit = (x + y) % 4 < 2;
+            rgba.extend(if lit {
+                [255, 220, 90, 255]
+            } else {
+                [70, 50, 20, 255]
+            });
+        }
+    }
+    let image = ui.images_mut().add(8, 8, rgba).unwrap();
+    let items = (0..6)
+        .map(|i| euc_ui::ReelItem {
+            image: (i % 2 == 0).then_some(image),
+            color: (i % 3 == 0).then_some(Color::rgba8(130, 60, 160, 255)),
+            ..euc_ui::ReelItem::new(euc_ui::TextSource::Raw(format!("Item {i}")))
+        })
+        .collect();
+    let mut cx = ReactiveCx::new();
+    let node = ui.insert(screen, euc_ui::Reel::new(items)).unwrap();
+    ui.set_prop(node, "stop", euc_ui::PropValue::Int(2));
+    ui.update(&mut cx, &euc_ui::UiFrameInput::default());
+    ui.advance(1.93);
+    ui.update(&mut cx, &euc_ui::UiFrameInput::default());
+    check("reel", &ui);
+}
