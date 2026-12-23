@@ -3,11 +3,13 @@
 //! [`EucAllocator`] forwards to mimalloc and charges every allocation to the thread's current
 //! [`MemTag`], set with [`with_tag`]. Accounting never allocates.
 //!
-//! - An allocation of [`LARGE_ALLOCATION`] bytes or more carries a 16-byte header with its tag,
-//!   so its free charges that tag on whichever thread frees it.
-//! - A smaller allocation has no header: its free charges the freeing thread's current tag. A
-//!   small block made under one tag and freed under another moves its bytes between the two;
-//!   the totals over every tag stay exact.
+//! - A free, and a resize, charges the tag that made the block, on whichever thread does it.
+//! - An allocation of [`LARGE_ALLOCATION`] bytes or more carries a 16-byte header with its tag.
+//! - A smaller one has no header: it comes from its tag's own span of address space, so its
+//!   address gives its tag (`segments.rs`, MEM-24). One the span cannot serve carries a header.
+//! - A browser, a 32-bit build and Miri have no spans: a small block's free or resize there
+//!   charges the thread's current tag, so one made under one tag and freed under another moves
+//!   its bytes between the two; the totals over every tag stay exact.
 //! - Each thread counts in its own counters and adds them to the process totals when a tag's
 //!   count or bytes pass a threshold, so [`tag_stats`] can lag by a few operations per thread.
 //!   [`flush_thread_counters`] adds the calling thread's counters now; a thread should call it
@@ -29,10 +31,10 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 #[cfg(not(any(miri, target_arch = "wasm32")))]
 use mimalloc::MiMalloc;
 
-use crate::{leak, MemTag};
+use crate::{leak, segments, MemTag};
 
 /// Allocations of this many bytes or more carry their tag in a header. Built with
-/// `--cfg euc_exact_tags` it is 1, so every block does: MEM-23 measures small-block tags
+/// `--cfg euc_exact_tags` it is 1, so every block does: MEM-23's test checks small-block tags
 /// against that build.
 #[cfg(not(euc_exact_tags))]
 pub const LARGE_ALLOCATION: usize = 64 * 1024;
@@ -42,7 +44,8 @@ pub const LARGE_ALLOCATION: usize = 64 * 1024;
 #[cfg(euc_exact_tags)]
 pub const LARGE_ALLOCATION: usize = 1;
 
-/// Bytes of header in front of a large allocation: the tag and the requested size.
+/// Bytes of header in front of a large allocation, or of a small one its tag's span could not
+/// serve: the tag and the requested size.
 const HEADER: usize = 16;
 /// Marks a header, with the tag in its low byte, so a debug build catches a bad free.
 const MAGIC: u64 = 0xE0C_A11C_0000_0000;
@@ -60,8 +63,8 @@ static BACKEND: System = System;
 /// What [`EucAllocator`] has counted for one tag across the process.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TagStats {
-    /// Bytes allocated minus bytes freed. A tag can go negative when it frees small blocks
-    /// another tag made.
+    /// Bytes allocated minus bytes freed. On a build with no tagged spans (a browser, 32-bit),
+    /// a tag can go negative when it frees small blocks another tag made.
     pub live_bytes: i64,
     pub allocations: u64,
     pub frees: u64,
@@ -205,6 +208,13 @@ pub fn tag_stats(tag: MemTag) -> TagStats {
     }
 }
 
+/// How many tags have a span of their own for their small blocks (MEM-24): at most 128, and 0 on
+/// a build that has none. A tag without one, and one whose span is full, pays a 16-byte header a
+/// block.
+pub fn tagged_spans() -> usize {
+    segments::count()
+}
+
 /// The global allocator: mimalloc with tag accounting.
 ///
 /// Install it in a binary with
@@ -223,7 +233,7 @@ impl Default for EucAllocator {
     }
 }
 
-/// The backend layout of a large allocation, and where the caller's bytes start in it. The
+/// The backend layout of an allocation with a header, and where the caller's bytes start in it. The
 /// start is a multiple of both the caller's alignment and the header size, so the header sits
 /// aligned just before it.
 fn large_layout(layout: Layout) -> Option<(Layout, usize)> {
@@ -252,12 +262,12 @@ unsafe fn write_header(base: *mut u8, offset: usize, tag: MemTag, size: usize) -
     }
 }
 
-/// The tag in a large allocation's header.
+/// The tag in an allocation's header.
 ///
 /// # Safety
 ///
-/// `ptr` was returned by [`EucAllocator`] for a layout of at least [`LARGE_ALLOCATION`] bytes
-/// and is not freed.
+/// `ptr` was returned by [`EucAllocator`] and is not freed, and it has a header: its layout is
+/// at least [`LARGE_ALLOCATION`] bytes, or this build has tagged spans and it is in none.
 unsafe fn header_tag(ptr: *mut u8) -> MemTag {
     // SAFETY: `write_header` put the header in the `HEADER` bytes before `ptr`, aligned.
     let word = unsafe { ptr.sub(HEADER).cast::<u64>().read() };
@@ -270,96 +280,139 @@ unsafe fn header_tag(ptr: *mut u8) -> MemTag {
     MemTag(word as u8)
 }
 
-// SAFETY: every block comes from mimalloc, which meets `GlobalAlloc`'s contract. A small block
-// is passed through as it is. A large block is a bigger mimalloc block whose start is moved
-// forward by an offset that is a multiple of the caller's alignment, and freeing or resizing
-// it moves back by the same offset, computed from the same layout. Counting touches only
+/// Makes a block of `layout` charged to `tag`.
+#[inline]
+fn alloc_tagged(tag: MemTag, layout: Layout, zeroed: bool) -> *mut u8 {
+    let small = layout.size() < LARGE_ALLOCATION;
+    if small {
+        let ptr = if segments::BUILT {
+            segments::alloc(tag, layout.size(), layout.align(), zeroed)
+        } else {
+            // SAFETY: the layout has a non-zero size, as `GlobalAlloc`'s contract requires.
+            unsafe { backend_alloc(layout, zeroed) }
+        };
+        if !ptr.is_null() {
+            count(tag, Event::Alloc(layout.size()), false);
+            leak::on_alloc(ptr, layout.size(), tag);
+            return ptr;
+        }
+        if !segments::BUILT {
+            return ptr;
+        }
+        // The tag's span could not serve it: it carries a header, as a large block does.
+    }
+    alloc_with_header(tag, layout, zeroed, !small)
+}
+
+fn alloc_with_header(tag: MemTag, layout: Layout, zeroed: bool, flush_now: bool) -> *mut u8 {
+    let Some((large, offset)) = large_layout(layout) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: `large` has a non-zero size.
+    let base = unsafe { backend_alloc(large, zeroed) };
+    if base.is_null() {
+        return base;
+    }
+    count(tag, Event::Alloc(layout.size()), flush_now);
+    // SAFETY: `base` is a live block of `large`, made just now. The header overwrites zeroes
+    // before the caller's bytes only.
+    let ptr = unsafe { write_header(base, offset, tag, layout.size()) };
+    leak::on_alloc(ptr, layout.size(), tag);
+    ptr
+}
+
+/// # Safety
+///
+/// `layout` has a non-zero size.
+#[inline]
+unsafe fn backend_alloc(layout: Layout, zeroed: bool) -> *mut u8 {
+    // SAFETY: the caller's contract is the backend's.
+    unsafe {
+        if zeroed {
+            BACKEND.alloc_zeroed(layout)
+        } else {
+            BACKEND.alloc(layout)
+        }
+    }
+}
+
+// SAFETY: every block comes from mimalloc, which meets `GlobalAlloc`'s contract. A block in its
+// tag's span is passed through as it is. A block with a header is a bigger mimalloc block whose
+// start is moved forward by an offset that is a multiple of the caller's alignment, and freeing
+// or resizing it moves back by the same offset, computed from the same layout. Which of the two
+// a small block is follows from its address, since only `segments::alloc` gives out addresses in
+// the spans; a build with no spans gives no small block a header. Counting touches only
 // thread-local cells and atomics and never allocates, and does nothing on re-entry.
 unsafe impl GlobalAlloc for EucAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let tag = current_tag();
-        if layout.size() < LARGE_ALLOCATION {
-            // SAFETY: the caller's layout is passed on unchanged; it has a non-zero size.
-            let ptr = unsafe { BACKEND.alloc(layout) };
-            if !ptr.is_null() {
-                count(tag, Event::Alloc(layout.size()), false);
-                leak::on_alloc(ptr, layout.size(), tag);
-            }
-            return ptr;
-        }
-        let Some((large, offset)) = large_layout(layout) else {
-            return std::ptr::null_mut();
-        };
-        // SAFETY: `large` has a non-zero size.
-        let base = unsafe { BACKEND.alloc(large) };
-        if base.is_null() {
-            return base;
-        }
-        count(tag, Event::Alloc(layout.size()), true);
-        // SAFETY: `base` is a live block of `large`, made just now.
-        let ptr = unsafe { write_header(base, offset, tag, layout.size()) };
-        leak::on_alloc(ptr, layout.size(), tag);
-        ptr
+        alloc_tagged(current_tag(), layout, false)
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        let tag = current_tag();
-        if layout.size() < LARGE_ALLOCATION {
-            // SAFETY: as in `alloc`.
-            let ptr = unsafe { BACKEND.alloc_zeroed(layout) };
-            if !ptr.is_null() {
-                count(tag, Event::Alloc(layout.size()), false);
-                leak::on_alloc(ptr, layout.size(), tag);
-            }
-            return ptr;
-        }
-        let Some((large, offset)) = large_layout(layout) else {
-            return std::ptr::null_mut();
-        };
-        // SAFETY: `large` has a non-zero size.
-        let base = unsafe { BACKEND.alloc_zeroed(large) };
-        if base.is_null() {
-            return base;
-        }
-        count(tag, Event::Alloc(layout.size()), true);
-        // SAFETY: as in `alloc`; the header overwrites zeroes before the caller's bytes only.
-        let ptr = unsafe { write_header(base, offset, tag, layout.size()) };
-        leak::on_alloc(ptr, layout.size(), tag);
-        ptr
+        alloc_tagged(current_tag(), layout, true)
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         // Before the free, so a block another thread makes at this address keeps its sample.
         leak::on_free(ptr);
-        if layout.size() < LARGE_ALLOCATION {
-            // SAFETY: the caller passes a block `alloc` made with this layout, unchanged.
-            unsafe { BACKEND.dealloc(ptr, layout) };
-            count(current_tag(), Event::Free(layout.size()), false);
-            return;
+        let small = layout.size() < LARGE_ALLOCATION;
+        if small {
+            if let Some(tag) = segments::tag_of(ptr) {
+                // SAFETY: a block in a span is `segments::alloc`'s, and the caller's to free.
+                unsafe { segments::free(ptr) };
+                count(tag, Event::Free(layout.size()), false);
+                return;
+            }
+            if !segments::BUILT {
+                // SAFETY: the caller passes a block `alloc` made with this layout, unchanged.
+                unsafe { BACKEND.dealloc(ptr, layout) };
+                count(current_tag(), Event::Free(layout.size()), false);
+                return;
+            }
         }
         let Some((large, offset)) = large_layout(layout) else {
-            // A large block was made with this layout, so it is valid. Abort, not panic: a
-            // panic here would unwind out of the allocator and allocate its message.
+            // The block was made with this layout, so it is valid. Abort, not panic: a panic
+            // here would unwind out of the allocator and allocate its message.
             std::process::abort();
         };
-        // SAFETY: `ptr` is a live large block, so its header is in front of it.
+        // SAFETY: `ptr` is a live block with its header in front of it.
         let tag = unsafe { header_tag(ptr) };
-        // SAFETY: `alloc` returned `base + offset` for a block of `large`.
+        // SAFETY: `alloc_with_header` returned `base + offset` for a block of `large`.
         unsafe { BACKEND.dealloc(ptr.sub(offset), large) };
-        count(tag, Event::Free(layout.size()), true);
+        count(tag, Event::Free(layout.size()), !small);
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         let old = layout.size();
-        if old < LARGE_ALLOCATION && new_size < LARGE_ALLOCATION {
+        let (was_small, small) = (old < LARGE_ALLOCATION, new_size < LARGE_ALLOCATION);
+        let span = if was_small {
+            segments::tag_of(ptr)
+        } else {
+            None
+        };
+        // The tag the block keeps. On a build with no spans a small block has none of its own.
+        let tag = match span {
+            Some(tag) => tag,
+            None if segments::BUILT || !(was_small || small) => {
+                // SAFETY: a live block in no span has its header in front.
+                unsafe { header_tag(ptr) }
+            }
+            None => current_tag(),
+        };
+        if was_small && small && (span.is_some() || !segments::BUILT) {
             let sample = leak::begin_move(ptr);
-            // SAFETY: a small block is the backend's own; the caller meets `realloc`'s contract.
-            let moved = unsafe { BACKEND.realloc(ptr, layout, new_size) };
-            if moved.is_null() {
-                leak::end_move(sample, ptr, old);
-            } else {
+            // SAFETY: the block is a span's or the backend's own, as `alloc_tagged` made it; the
+            // caller meets `realloc`'s contract.
+            let moved = unsafe {
+                if span.is_some() {
+                    segments::realloc(tag, ptr, new_size, layout.align())
+                } else {
+                    BACKEND.realloc(ptr, layout, new_size)
+                }
+            };
+            if !moved.is_null() {
                 count(
-                    current_tag(),
+                    tag,
                     Event::Resize {
                         from: old,
                         to: new_size,
@@ -367,10 +420,14 @@ unsafe impl GlobalAlloc for EucAllocator {
                     false,
                 );
                 leak::end_move(sample, moved, new_size);
+                return moved;
             }
-            return moved;
-        }
-        if old >= LARGE_ALLOCATION && new_size >= LARGE_ALLOCATION {
+            leak::end_move(sample, ptr, old);
+            if span.is_none() {
+                return moved;
+            }
+            // The span is full: the block moves out of it, below.
+        } else if span.is_none() && was_small == small {
             let (Some((large, offset)), Some(grown)) = (
                 large_layout(layout),
                 new_size.checked_add(layout.align().max(HEADER)),
@@ -380,8 +437,6 @@ unsafe impl GlobalAlloc for EucAllocator {
             if Layout::from_size_align(grown, large.align()).is_err() {
                 return std::ptr::null_mut();
             }
-            // SAFETY: `ptr` is a live large block with its header in front.
-            let tag = unsafe { header_tag(ptr) };
             let sample = leak::begin_move(ptr);
             // SAFETY: `ptr - offset` is the backend block of `large`, and `grown` rounded up to
             // its alignment does not overflow (checked above). The header moves with the bytes.
@@ -396,19 +451,18 @@ unsafe impl GlobalAlloc for EucAllocator {
                     from: old,
                     to: new_size,
                 },
-                true,
+                !small,
             );
             // SAFETY: `base` is a live block of `grown` bytes aligned to `offset`.
             let moved = unsafe { write_header(base, offset, tag, new_size) };
             leak::end_move(sample, moved, new_size);
             return moved;
         }
-        // Crossing the threshold changes whether there is a header: allocate, copy, free.
+        // Crossing the threshold, or leaving a full span: allocate, copy, free.
         let Ok(new_layout) = Layout::from_size_align(new_size, layout.align()) else {
             return std::ptr::null_mut();
         };
-        // SAFETY: `new_layout` has a non-zero size, as `realloc`'s contract requires.
-        let moved = unsafe { self.alloc(new_layout) };
+        let moved = alloc_tagged(tag, new_layout, false);
         if !moved.is_null() {
             // SAFETY: both blocks are live, distinct, and hold at least the bytes copied.
             unsafe {
@@ -664,6 +718,219 @@ mod tests {
         let after = stats(tag);
         assert_eq!(after.frees, before.frees + 1);
         assert_eq!(after.live_bytes, before.live_bytes);
+    }
+
+    /// MEM-24: the same for blocks with no header, each size and alignment, and for one that is
+    /// resized under another tag, across the threshold and back.
+    #[test]
+    #[cfg_attr(any(miri, euc_web_memory), ignore = "no tagged spans in this build")]
+    fn small_frees_and_resizes_charge_the_allocating_tag_across_threads() {
+        let tag = MemTag(230);
+        let before = stats(tag);
+        let untagged = || stats(MemTag(231)).live_bytes;
+        let other = untagged();
+        let layouts: Vec<Layout> = [1, 8, 24, 100, 1_000, 9_000, 40_000, LARGE_ALLOCATION - 1]
+            .into_iter()
+            .flat_map(|size| {
+                [1, 8, 16, 64, 4_096, 128 * 1024]
+                    .map(|align| Layout::from_size_align(size, align).unwrap())
+            })
+            .filter(|layout| layout.size() != 0)
+            .collect();
+        let made: Vec<(usize, Layout)> = std::thread::scope(|s| {
+            s.spawn(|| {
+                let made = with_tag(tag, || {
+                    layouts
+                        .iter()
+                        // SAFETY: the layouts have a non-zero size.
+                        .map(|l| (unsafe { ALLOCATOR.alloc_zeroed(*l) }, *l))
+                        .map(|(ptr, l)| (ptr.expose_provenance(), l))
+                        .collect()
+                });
+                flush_thread_counters();
+                made
+            })
+            .join()
+            .unwrap()
+        });
+        let bytes: i64 = layouts.iter().map(|l| l.size() as i64).sum();
+        assert_eq!(stats(tag).live_bytes, before.live_bytes + bytes);
+        with_tag(MemTag(231), || {
+            for (n, (address, layout)) in made.into_iter().enumerate() {
+                let mut ptr = std::ptr::with_exposed_provenance_mut::<u8>(address);
+                let mut layout = layout;
+                assert!(
+                    !ptr.is_null() && address % layout.align() == 0,
+                    "{layout:?}"
+                );
+                // SAFETY: `ptr` is live with `layout` throughout, and freed once.
+                unsafe {
+                    assert!((0..layout.size()).all(|i| *ptr.add(i) == 0));
+                    *ptr = n as u8;
+                    for size in [layout.size() * 2, 3 * LARGE_ALLOCATION, 40, 90] {
+                        let held = stats(tag).live_bytes;
+                        ptr = ALLOCATOR.realloc(ptr, layout, size);
+                        assert!(!ptr.is_null());
+                        assert_eq!(ptr.addr() % layout.align(), 0, "{layout:?} to {size}");
+                        assert_eq!(*ptr, n as u8);
+                        assert_eq!(
+                            stats(tag).live_bytes,
+                            held + size as i64 - layout.size() as i64,
+                            "{layout:?} to {size}"
+                        );
+                        layout = Layout::from_size_align(size, layout.align()).unwrap();
+                    }
+                    ALLOCATOR.dealloc(ptr, layout);
+                }
+            }
+        });
+        let after = stats(tag);
+        assert_eq!(after.live_bytes, before.live_bytes);
+        assert_eq!(
+            after.allocations,
+            before.allocations + after.frees - before.frees
+        );
+        assert_eq!(untagged(), other, "nothing was charged to the freeing tag");
+    }
+
+    /// MEM-24: a full span's blocks move out to a header when they grow, new blocks get headers
+    /// without asking the span each time, and the span is used again once it has room.
+    #[cfg(not(any(
+        miri,
+        target_arch = "wasm32",
+        euc_web_memory,
+        euc_exact_tags,
+        not(target_pointer_width = "64")
+    )))]
+    #[test]
+    fn a_full_span_falls_back_to_headers_and_is_used_again() {
+        use crate::segments::tests::{asked, spanned, RETRIED_AFTER};
+
+        let tag = spanned(MemTag(232));
+        let before = stats(tag);
+        let layout = Layout::from_size_align(60_000, 8).unwrap();
+        // SAFETY, for every call below: the layouts have a non-zero size, and each block is live
+        // with the layout it is resized or freed with, once.
+        let alloc = |layout| with_tag(tag, || unsafe { ALLOCATOR.alloc(layout) });
+        let mut held = Vec::new();
+        let first_outside = loop {
+            let ptr = alloc(layout);
+            assert!(!ptr.is_null());
+            if segments::tag_of(ptr).is_none() {
+                break ptr;
+            }
+            held.push(ptr);
+        };
+        assert!(held.len() > 500, "{} blocks filled it", held.len());
+        // SAFETY: a live block in no span has a header.
+        assert_eq!(unsafe { header_tag(first_outside) }, tag);
+
+        // Closed: none of these asks the span.
+        let asks = asked(tag);
+        let small = Layout::from_size_align(200, 8).unwrap();
+        let outside: Vec<_> = (0..1_000).map(|_| alloc(small)).collect();
+        assert!(outside.iter().all(|p| segments::tag_of(*p).is_none()));
+        assert_eq!(asked(tag), asks, "a closed span was asked");
+
+        // A block of the span grows out of it and again, and is freed, all under another tag.
+        let other = stats(MemTag(233)).live_bytes;
+        with_tag(MemTag(233), || {
+            let ptr = held.pop().unwrap();
+            // SAFETY: as above.
+            unsafe {
+                std::slice::from_raw_parts_mut(ptr, 60_000).fill(9);
+                let out = ALLOCATOR.realloc(ptr, layout, 61_000);
+                assert!(!out.is_null());
+                assert_eq!((segments::tag_of(out), header_tag(out)), (None, tag));
+                let layout = Layout::from_size_align(61_000, 8).unwrap();
+                let again = ALLOCATOR.realloc(out, layout, 62_000);
+                assert!(!again.is_null());
+                assert_eq!((segments::tag_of(again), header_tag(again)), (None, tag));
+                assert!((0..60_000).all(|i| *again.add(i) == 9));
+                let live = held.len() * 60_000 + 60_000 + outside.len() * 200 + 62_000;
+                assert_eq!(stats(tag).live_bytes, before.live_bytes + live as i64);
+                ALLOCATOR.dealloc(again, Layout::from_size_align(62_000, 8).unwrap());
+            }
+        });
+        assert_eq!(stats(MemTag(233)).live_bytes, other);
+
+        // SAFETY: as above.
+        unsafe {
+            ALLOCATOR.dealloc(first_outside, layout);
+            for ptr in outside {
+                ALLOCATOR.dealloc(ptr, small);
+            }
+            for ptr in held {
+                ALLOCATOR.dealloc(ptr, layout);
+            }
+        }
+        let back = (0..2 * RETRIED_AFTER).any(|_| {
+            let ptr = alloc(small);
+            let inside = segments::tag_of(ptr) == Some(tag);
+            // SAFETY: as above.
+            unsafe { ALLOCATOR.dealloc(ptr, small) };
+            inside
+        });
+        assert!(back, "the span was never used again");
+        let after = stats(tag);
+        assert_eq!(after.live_bytes, before.live_bytes);
+        assert_eq!(
+            after.allocations - before.allocations,
+            after.frees - before.frees
+        );
+    }
+
+    /// MEM-24: an alignment mimalloc serves from no arena takes a header at once, and leaves the
+    /// tag's span open.
+    #[cfg(not(any(
+        miri,
+        target_arch = "wasm32",
+        euc_web_memory,
+        euc_exact_tags,
+        not(target_pointer_width = "64")
+    )))]
+    #[test]
+    fn a_large_alignment_takes_a_header_and_leaves_the_span_open() {
+        let tag = crate::segments::tests::spanned(MemTag(235));
+        for (align, inside) in [(128 * 1024, None), (8, Some(tag))] {
+            let layout = Layout::from_size_align(64, align).unwrap();
+            // SAFETY: the layout has a non-zero size, and the block is freed once.
+            unsafe {
+                let ptr = with_tag(tag, || ALLOCATOR.alloc(layout));
+                assert_eq!(segments::tag_of(ptr), inside, "alignment {align}");
+                ALLOCATOR.dealloc(ptr, layout);
+            }
+        }
+    }
+
+    /// MEM-24: a zeroed block is zero when its memory held another block before.
+    #[test]
+    fn a_zeroed_block_is_zero_where_another_block_was() {
+        let tag = MemTag(234);
+        // Miri walks each byte.
+        let blocks = if cfg!(miri) { 3 } else { 200 };
+        with_tag(tag, || {
+            for (size, align) in [(8, 8), (40, 8), (1_000, 16), (3_000, 64), (9_000, 4_096)] {
+                let layout = Layout::from_size_align(size, align).unwrap();
+                // SAFETY: the layout has a non-zero size; each block is live and `size` bytes
+                // until it is freed, once.
+                unsafe {
+                    let dirty: Vec<_> = (0..blocks).map(|_| ALLOCATOR.alloc(layout)).collect();
+                    for ptr in dirty {
+                        ptr.write_bytes(0xAB, size);
+                        ALLOCATOR.dealloc(ptr, layout);
+                    }
+                    let clean: Vec<_> = (0..blocks)
+                        .map(|_| ALLOCATOR.alloc_zeroed(layout))
+                        .collect();
+                    for ptr in clean {
+                        let bytes = std::slice::from_raw_parts(ptr, size);
+                        assert!(bytes.iter().all(|b| *b == 0), "{size} bytes");
+                        ALLOCATOR.dealloc(ptr, layout);
+                    }
+                }
+            }
+        });
     }
 
     #[test]

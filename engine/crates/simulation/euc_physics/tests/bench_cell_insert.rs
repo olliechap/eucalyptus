@@ -6,6 +6,7 @@
 
 use std::time::Instant;
 
+use euc_math::{DVec3, WorldPos};
 use euc_physics::*;
 use euc_physics_format::{encode, ConvexHull, CookedShape, HeightField};
 use euc_verify_harness::bench::{exclusive, record, sample_count};
@@ -75,14 +76,19 @@ fn cell(x: f64, z: f64, parts: u32) -> StaticBatchData {
     }
 }
 
+/// The inserts' times, in ms, in a world without a grid at `origin`, its batches prepared for
+/// one at `prepared_at`.
 // A bench measures wall time.
 #[allow(clippy::disallowed_methods)]
-#[test]
-#[ignore = "a benchmark"]
-fn bench_cell_insert() {
-    let _lock = exclusive();
+fn insert_times(origin: WorldPos, prepared_at: WorldPos) -> Vec<f64> {
+    let prepare = |x: f64, z: f64, parts: u32| {
+        let mut data = cell(origin.0.x + x, origin.0.z + z, parts);
+        data.origin[1] = origin.0.y;
+        PreparedStaticBatch::prepare_at(&data, prepared_at).unwrap()
+    };
     let mut w = PhysicsWorld::new(PhysicsWorldDesc {
         deterministic: true,
+        origin,
         ..PhysicsWorldDesc::default()
     })
     .unwrap();
@@ -91,10 +97,9 @@ fn bench_cell_insert() {
             f64::from(i % 20) * 70.0 - 700.0,
             f64::from(i / 20) * 70.0 - 700.0,
         );
-        let b = PreparedStaticBatch::prepare(&cell(x, z, 50), None).unwrap();
-        w.insert_static_batch(&b).unwrap();
+        w.insert_static_batch(&prepare(x, z, 50)).unwrap();
     }
-    let batch = PreparedStaticBatch::prepare(&cell(0.0, 800.0, 4_999), None).unwrap();
+    let batch = prepare(0.0, 800.0, 4_999);
     assert_eq!(batch.parts(), 5_000);
     std::hint::black_box(w.query());
     let once = |w: &mut PhysicsWorld| {
@@ -107,6 +112,33 @@ fn bench_cell_insert() {
         took
     };
     once(&mut w);
-    let samples: Vec<f64> = (0..sample_count()).map(|_| once(&mut w)).collect();
+    (0..sample_count()).map(|_| once(&mut w)).collect()
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_cell_insert() {
+    let _lock = exclusive();
+    let samples = insert_times(WorldPos::ORIGIN, WorldPos::ORIGIN);
     record("euc_physics::bench_cell_insert", "ms", &samples);
+}
+
+/// PHYS-51: the same insert off the default origin, with batches prepared for it and with
+/// batches it has to move, held to the same row by hand: it has no row
+/// of its own, so it is printed and not logged for the perf gate.
+#[test]
+#[ignore = "a measurement"]
+fn cell_insert_off_the_default_origin() {
+    let _lock = exclusive();
+    let origin = WorldPos(DVec3::new(1_500.5, -20.25, 2_000.125));
+    for (prepared_for, prepared_at) in [("this origin", origin), ("(0, 0, 0)", WorldPos::ORIGIN)] {
+        let mut samples = insert_times(origin, prepared_at);
+        samples.sort_by(f64::total_cmp);
+        println!(
+            "bench_cell_insert off the origin, prepared for {prepared_for}: median {:.4} ms over \
+             {} samples",
+            samples[samples.len() / 2],
+            samples.len()
+        );
+    }
 }

@@ -1,0 +1,19 @@
+# cargo test --release -p euc_ecs --test bench -- --ignored --nocapture (medians, base 976cf7bba and this branch interleaved, 4-core container)
+base euc_ecs::bench_archetype_move: median 137.6378 ns over
+base euc_ecs::bench_archetype_move: median 139.3172 ns over
+base euc_ecs::bench_archetype_move: median 144.1014 ns over
+base euc_ecs::bench_despawn_batch: median 6.6366 ms over
+base euc_ecs::bench_despawn_batch: median 6.6438 ms over
+base euc_ecs::bench_despawn_batch: median 6.8898 ms over
+base euc_ecs::bench_despawn_tracked: median 9.4134 ms over
+base euc_ecs::bench_despawn_tracked: median 9.6744 ms over
+base euc_ecs::bench_despawn_tracked: median 9.9473 ms over
+new euc_ecs::bench_archetype_move: median 51.9268 ns over
+new euc_ecs::bench_archetype_move: median 54.0554 ns over
+new euc_ecs::bench_archetype_move: median 54.1610 ns over
+new euc_ecs::bench_despawn_batch: median 3.6632 ms over
+new euc_ecs::bench_despawn_batch: median 3.6842 ms over
+new euc_ecs::bench_despawn_batch: median 3.7849 ms over
+new euc_ecs::bench_despawn_tracked: median 4.9719 ms over
+new euc_ecs::bench_despawn_tracked: median 5.1450 ms over
+new euc_ecs::bench_despawn_tracked: median 5.1732 ms over

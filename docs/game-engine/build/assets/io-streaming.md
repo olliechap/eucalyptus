@@ -1295,7 +1295,7 @@ package in range chunks over HTTP with and without start content.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | IO-17 | review |
+| P5 | M | IO-17 | done |
 
 **Goal.** Filed by the IO-17 design ruling. Today a game names its start content by path
 (`ClientDesc::start_content`). The cook already records a locality per asset; derive the start
@@ -1346,6 +1346,8 @@ whole-package path now waits one frame for the index, so a package whose index n
 is never fetched whole by mistake.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-17.
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1103. The unreported start path on a target without range chunks, named under Built, is accepted. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
 ### IO-34 Locality from world-partition cells
 
@@ -1492,7 +1494,7 @@ either way" is claimed as met.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | IO-03 | review |
+| P5 | S | IO-03 | done |
 
 **Scope.** Filed by the IO-22 ruling (`reviews/io22-plan-ruling.md` C13 i). The signed message
 hashes the header as `to_bytes` re-serialises it, so header bytes past the last field this build
@@ -1534,6 +1536,8 @@ verifies, and that the old message fails at least one test; the docs below.
 - Not covered: a v1 golden (the writer writes only v2); v1 headers share the same layout, so the
   same identity holds. The tables at `4096..data_off` of a file mount are read once at open and
   once again when the signature is checked; that gap predates IO-23 and is noted for IO-25.
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1107. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
 ### IO-24 Pin the expected build and serve content at versioned URLs
 
@@ -1622,6 +1626,11 @@ Follow-ups filed: IO-37, PKG-33, PKG-34.
   client's first `Range` request for the header), which fails the same way on main at
   `ff383f20d`, so the release's GL run and negative cases did not run there. `--smoke
   --no-browser`, dev and `--package`, passed with the pins checked.
+- Fixed after IO-24 (2026-12-21): `check_precompressed` held the client's range request for the
+  package's header to the precompressed copy, but a range is of the file itself (IO-17). It now
+  skips answers with status 206 and still requires every whole file to arrive compressed.
+  `xtask web --smoke --package` passes on WebGPU and WebGL2, with the release's missing-package,
+  ranged and wrong-pin cases.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), threat model and Data formats.
 
@@ -1629,7 +1638,7 @@ Follow-ups filed: IO-37, PKG-33, PKG-34.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | IO-22, IO-23 | review |
+| P5 | M | IO-22, IO-23 | done |
 
 **Scope.** Filed by the IO-22 ruling (C13 iii). Every signed package carries the block hash table, not only `web-client` cooks, so a desktop or console verified mount checks blocks as it
 reads them instead of hashing the whole file at mount (`verify_all`); patch deltas and a
@@ -1682,6 +1691,8 @@ lands first. Patch deltas and DirectStorage use of the leaves are filed as IO-35
   (unchanged) and `verify_install`, and is covered by `a_corrupt_package_is_not_signed`.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Data formats.
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1108. IO-23 is done with it. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
 ### IO-35 Patch deltas use the block leaves
 
@@ -1991,7 +2002,7 @@ protected path and needs its sign-off.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | KERN-37 | review |
+| P5 | S | KERN-37 | done |
 
 **Goal.** Filed by the MEM-23 ruling. Streamed payload bytes are charged to `MemTag::Streaming`
 ("in flight, and resident under the IO residency budget"), not `Untagged`: `DECODE_REQUEST_JOB`
@@ -2014,6 +2025,8 @@ Test: `euc_io/tests/streaming_tag.rs`, its own binary with `EucAllocator` instal
 MEM-23 re-measured (Linux container, dev profile, 2026-12-20; MEM-23's commands, the exact run in its own target directory): **96.7% after 2,000 ticks, 48.4% of live bytes on the wrong tag** (73.6% and 36.8% before IO-38). It is 23.6% at tick 100, 54.9% at 1,000 and 96.7% at 2,000, still rising (mean of the growing series 57.0%); the all-tag totals of the two runs differ by at most 7 KB in 19 MB. At tick 2,000 the normal build has `World` −7.1 MB, `Streaming` +9.4 MB and `Untagged` −2.2 MB. The `World` part is the drift MEM-23 measured, the same 7.1 MB, now against `Streaming` instead of `Untagged`, as the ruling expected (named, not reduced). The other 2.2 MB is a second handoff that was hidden while both its sides were `Untagged`: blocks made under `Streaming` and freed or resized under `Untagged`. It builds up in the first ~100 ticks in doubling steps (about 35, 35, 70, 139 and 278 KB at ticks 4, 5, 6, 8 and 12, measured with a sample every tick), then stays nearly flat (−2.22 MB at tick 100, −2.25 MB at 2,000). It comes from the decode jobs' tag, not the IO threads': with only the IO threads left untagged it is still −2.2 MB (94.7% at worst). Which untagged code frees or grows those blocks is not identified; the doubling looks like a growing buffer. So the figure rises rather than staying the same, and since it is the same mechanism (producer and consumer tags that differ) it changes nothing for MEM-24. In the test's module docs, "decode jobs are `Untagged` until IO-38" and the control (`EUC_MEM23_TICK_TAG=Untagged`) now say that the decode jobs and IO threads charge `Streaming` and that the control is `EUC_MEM23_TICK_TAG=Streaming`; the IO threads flush only when they exit, after the last sample, so `LAG_BYTES` stands (they now count only `Streaming`). That control is no longer near 0: 23.7% at worst, flat from tick 100 (23.2% at 2,000), all of it the 2.2 MB between `Untagged` and `Streaming`, so it still shows that the `World` drift is zero when the tick and the decode share a tag, but not that the whole error is. The memory spec's MEM-23 paragraph said today's engine "decodes under `Untagged`"; that one sentence now says it decodes under `Streaming` since IO-38 and points here (the WP says memory.md is unchanged; this is a status sentence, not a design change), and MEM-23's Built gets one sentence that points here.
 
 Checks (from `engine/`): `cargo test -p euc_io`, `-p euc_memory` and `-p euc_world`; `cargo clippy -p euc_io -p euc_world --all-targets -- -D warnings`; `cargo fmt --all --check`; `xtask check-plan`, `check-settings`, `check-deps`, `check-server`, `check-code-pins`. Not run: the full `xtask ci`, Miri, Windows and macOS.
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1129. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
 ## Module rules for implementers
 

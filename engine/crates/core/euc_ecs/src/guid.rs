@@ -321,6 +321,35 @@ impl World {
         }
     }
 
+    /// Whether the live `entity` may hold a hooked type: false only when it holds none. Its
+    /// table's answer is kept with the table until another type is hooked, so a despawn does
+    /// not look every hooked type up (ECS-45).
+    pub(crate) fn may_hold_hooked(&mut self, entity: Entity) -> bool {
+        // A sparse component is not in the table's signature.
+        if self
+            .sparse_type_ids()
+            .iter()
+            .any(|ty| self.hook_for(*ty).is_some())
+        {
+            return true;
+        }
+        let Some(loc) = self.location[entity.index as usize] else {
+            return true;
+        };
+        let at = loc.archetype as usize;
+        match self.archetypes[at].hooked {
+            Some((hooks, held)) if hooks == self.hooks.len() => held,
+            _ => {
+                let held = self
+                    .hooks
+                    .iter()
+                    .any(|(ty, _)| self.archetypes[at].contains(*ty));
+                self.archetypes[at].hooked = Some((self.hooks.len(), held));
+                held
+            }
+        }
+    }
+
     /// Adds `T`'s hooks to the table, after those registered before. `T` must be immutable,
     /// checked when this is built: an in-place write would skip the hooks, and `insert` and
     /// `remove` look a type up only when it is immutable.

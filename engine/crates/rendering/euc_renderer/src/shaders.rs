@@ -1213,6 +1213,17 @@ const REFL_ROUGHNESS_CORRECTION: u32 = 1u;
 const REFL_FROXEL_LISTS: u32 = 2u;
 const REFL_MIN_DISTANCE: f32 = 1e-3;
 
+// The share of the upper hemisphere in what a GGX lobe of `roughness` sees about a unit
+// reflected direction of height `y`, for a two-colour sky (LGT-56): the hard horizon for a
+// mirror, the cosine lobe's 0.5 + 0.5 y at roughness 1, and within 0.05 of the lobe's integral
+// between them. crate::captures::sky_share is the CPU twin.
+fn refl_sky_share(y: f32, roughness: f32) -> f32 {
+    let r = clamp(roughness, 0.01, 1.0);
+    let a = r * r;
+    let h = clamp(y, -1.0, 1.0);
+    return 0.5 + 0.5 * h / (a + (1.0 - a) * abs(h));
+}
+
 // The froxel of view-space point q (looking down -Z) for a projection of scale
 // (proj[0][0], proj[1][1]) on a render rectangle of `viewport` pixels, on the grid `froxels`
 // and `maths` describe (the block's): lighting's froxel_of at the pixel q projects to.
@@ -2006,6 +2017,13 @@ fn fwd_radiance_from(sh: array<vec4<f32>, 9>, d: vec3<f32>) -> vec3<f32> {
     }
     return fwd_sky_radiance(d);
 }
+// fwd_radiance_from for a reflection: the sky as a lobe of `roughness` sees it (LGT-56).
+fn fwd_reflection_from(sh: array<vec4<f32>, 9>, d: vec3<f32>, roughness: f32) -> vec3<f32> {
+    if (sh[0].w > 0.0) {
+        return fwd_sh_radiance(sh, d);
+    }
+    return mix(fwd_light.sky_down.rgb, fwd_light.sky_up.rgb, refl_sky_share(d.y, roughness));
+}
 fn fwd_ambient_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return fwd_irradiance_from(fwd_probe_sh(p), n);
 }
@@ -2037,8 +2055,8 @@ fn fwd_capture_mask(p: vec3<f32>) -> vec2<u32> {
 
 // Reflected radiance along unit d from p for a surface of `roughness` (LGT-17): the view's
 // reflection captures in order, each adding its share of what the ones before it left, then
-// what remains from the probes `sh` or the sky (fwd_radiance_from). With the lists (LGT-26)
-// only the captures marked in p's froxel. With no capture it is fwd_radiance_from exactly.
+// what remains from the probes `sh` or the sky (fwd_reflection_from). With the lists (LGT-26)
+// only the captures marked in p's froxel. With no capture it is fwd_reflection_from exactly.
 // crate::captures::CaptureBlock::specular_masked is the CPU twin.
 fn fwd_specular_radiance(p: vec3<f32>, d: vec3<f32>, roughness: f32, sh: array<vec4<f32>, 9>) -> vec3<f32> {
     var color = vec3<f32>(0.0);
@@ -2071,7 +2089,7 @@ fn fwd_specular_radiance(p: vec3<f32>, d: vec3<f32>, roughness: f32, sh: array<v
         }
     }
     if (acc < 1.0) {
-        color = color + (1.0 - acc) * fwd_radiance_from(sh, d);
+        color = color + (1.0 - acc) * fwd_reflection_from(sh, d, roughness);
     }
     return color;
 }

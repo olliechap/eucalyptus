@@ -269,18 +269,28 @@ A 2D game's browser build keeps none of them. `xtask check-server` resolves the 
 with `world`, `online` and `net` on, and checks it links no TLS and no async runtime, and the
 pre-merge pipeline compiles that build for wasm32 ("clippy 3d net client wasm32", TRAN-34).
 
+## The analytic sky's light
+
+A 3D game under `AnalyticSky` is lit by the sky's own colours by direction (ENV-31): a surface
+facing a sunset is warmer than one facing away. Before, two flat colours lit everything, so a scene
+made against an older engine looks slightly different. `AnalyticSky { directional_ambient: false, .. }`
+gives the old light back.
+
 ## Screenshots after play
 
 `ClientArgs` gives every game's window these flags (`euc_client::CLIENT_USAGE`):
 
 - `--shot PATH` alone: one settled screenshot, which the game draws (the starters' scenes do), then quit.
 - `--shot PATH --shot-at N`, or `--shot PATH@N`: frame `N` of an offscreen run, counting from 0. Frames step 1/60 s apart, so the same frame shows the same thing every run. Repeat `--shot` with its own `@N` for several shots in one run; the run ends after the last.
+- `--film DIR@FROM-TO/EVERY`: every `EVERY`th frame from `FROM` to `TO`, saved as `DIR/frame_00120.png` and so on (leave out `/EVERY` for each one). The game plays every frame but draws only each picture's and the 8 before it, so a long run is quick without a GPU.
+- `--shot-warm N`: how many frames to draw before each shot or picture; `all` draws every one, which `--shot` does by itself. GPU particles move on only in drawn frames, so film those with `all`.
 - `--record FILE.mrec`: save this run's input when it stops, such as while you play to a state in a window.
 - `--replay FILE.mrec`: feed that recording from frame 0, one sample a frame, so the game reaches the same state without an autopilot of its own.
 
 ```bash
 cargo run -p my_game -- --record menu.mrec
 cargo run -p my_game -- --replay menu.mrec --shot title.png@0 --shot options.png@240
+cargo run -p my_game -- --replay menu.mrec --film out/menu@0-600/30
 ```
 
 A game's `start` and `frame` need nothing for these: the client counts frames, takes the shots and feeds the input. A game that reads the wall clock rather than `Client::time` will not repeat.

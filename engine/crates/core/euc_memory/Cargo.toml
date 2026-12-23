@@ -17,6 +17,7 @@ leak-sampling = []
 # mimalloc is C; a browser build (wasm32) allocates with the standard allocator.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 mimalloc.workspace = true
+libmimalloc-sys.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

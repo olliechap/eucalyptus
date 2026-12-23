@@ -733,6 +733,12 @@ impl World {
                 self.archetype_epoch += 1;
             }
         }
+        // A remembered move may name a table dropped above, or an edge the capture did not have.
+        if dropped > 0 || self.edges != snap.edges {
+            for arch in &mut self.archetypes {
+                arch.forget_moves();
+            }
+        }
         self.edges.clone_from(&snap.edges);
 
         let stamp = self.stamp_now();

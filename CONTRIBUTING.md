@@ -61,14 +61,16 @@ Windows needs the usual Rust linker (Visual Studio's C++ build tools) and
 CMake on `PATH` (the "C++ CMake tools for Windows" component or cmake.org's installer). macOS needs
 the Xcode command line tools and CMake (`brew install cmake`).
 
-`xtask ci` also needs cargo-deny 0.20 or later, the version `engine/deny.toml` is written for:
+`xtask ci` also needs cargo-deny 0.20 or later, the version `engine/deny.toml` is written for, and
+cargo-vet 0.10.5, the version that writes `engine/supply-chain/` (a later one may refuse the store):
 
 ```bash
 cargo install cargo-deny --locked --version 0.20.2
+cargo install cargo-vet --locked --version 0.10.5
 ```
 
-Claude Code cloud sessions get it from `.claude/hooks/session-start.sh`, which downloads the
-prebuilt 0.20.2 when the session starts; it does nothing on a local machine.
+Claude Code cloud sessions get both from `.claude/hooks/session-start.sh`, which downloads the
+prebuilt binaries when the session starts; it does nothing on a local machine.
 
 `cargo run -p xtask -- instr`, the instruction-count report for hot-path benches (VER-16), needs
 valgrind 3.20 or later (`sudo apt-get install valgrind`) and so Linux; `xtask ci` does not run it.
@@ -91,7 +93,7 @@ has no wasm32 target. `xtask web` checks this before it builds and prints the li
 clang under another name works through `CC_wasm32_unknown_unknown` (or `TARGET_CC`).
 
 `xtask ci`'s browser smoke (VER-31) builds the engine's 2D fixture that way and plays it in a
-headless Chromium, so the gate needs all of the above and a Chromium. xtask takes the one named
+headless Chromium, then plays its web release (`--package`, VER-70), so the gate needs all of the above and a Chromium. xtask takes the one named
 by `CHROME`, then Chrome or Chromium on `PATH`, then desktop Chrome in its usual install folder on
 Windows or macOS, then Playwright's (`npx playwright install --with-deps chromium`). It needs no
 GPU (SwiftShader). For the check on real hardware (VER-40), use desktop Chrome: Playwright's
@@ -173,6 +175,26 @@ builds, which is one more reason for `CARGO_INCREMENTAL=0`.
   runs cargo-deny (installed, not skipped) and says so in the pull request. Never merge a conflict
   in `Cargo.lock` by hand: from `engine/`, take `main`'s lock (`git checkout origin/main --
   Cargo.lock`) and run `cargo metadata` to add the branch's changes back. Never hand-edit it.
+- A new third-party version in the lock is recorded in `engine/supply-chain/` in the same change, or
+  `xtask ci` fails. From `engine/`, with the version the lock now has:
+
+  ```bash
+  cargo vet add-exemption <crate> <version> --criteria safe-to-deploy --notes "patch: <reason>"
+  cargo vet prune
+  cargo run -p xtask -- check-supply-chain
+  cargo vet --locked --frozen
+  ```
+
+  Use `safe-to-run` for a crate only dev-dependencies reach. `patch:` is for a later patch of a
+  recorded major and minor version; give the version's publish date in the pull request (at least 7
+  days old, unless it fixes a published advisory). A new major or minor version, any new `0.0.z`, or
+  stronger criteria needs `line: reviews/<file>.md`, and a crate new to the engine needs
+  `new: reviews/<file>.md`: a ruling in that file that contains `<crate> <version>` for each one. An
+  exemption records that nobody audited the version; only a person who did an audit adds one to
+  `audits.toml`. A review file the store names stays in the repository, and a `line:` or `new:`
+  exemption stays while a `patch:` one relies on it: when `cargo vet prune` removes one that is
+  still needed, put it back. Never edit `baseline.txt`. The policy is AGENTS.md's table and
+  `reviews/build48-ruling.md`.
 
 ## Checks
 
@@ -184,16 +206,33 @@ cargo run -p xtask -- ci
 
 It stops at the first failure: the lockfile check (the lock is tracked and is the one Cargo
 resolves), format, clippy with warnings as errors, every test, the `forest_dense` foliage gate
-in release (TERR-34: half a minute once built), the determinism double run, the layer, server, settings, build plan, provenance and budgets checks, and cargo-deny. A missing
-cargo-deny, or one older than 0.20, fails the run. On a machine that cannot have it, or cannot
-reach the advisory database, `cargo run -p xtask -- ci --allow-missing deny` skips that step; the
-report records it as skipped and the last line names it, as in
+in release (TERR-34: half a minute once built), the determinism double run, the layer, server, settings, build plan, provenance and budgets checks, cargo-deny, the supply chain check (every
+third-party version is recorded in `engine/supply-chain/` as the policy allows; it needs no tool) and
+cargo-vet, offline. A missing cargo-deny or cargo-vet, or one older than 0.20 or 0.10.5, fails the run. On a machine that cannot have it, or cannot
+reach the advisory database, `cargo run -p xtask -- ci --allow-missing deny` skips that step
+(`--allow-missing vet` for cargo-vet); the report records it as skipped and the last line names it, as in
 `ci ok (skipped: cargo deny, not installed)`. Say so in the pull request. A run of another
 pipeline (`--pipeline ci/nightly.ron`) names it on the same line, as in `ci ok (pipeline
 ci.nightly)` or `ci ok (pipeline ci.nightly; skipped: ...)`; the default pipeline's line with
 nothing skipped is exactly `ci ok`. On a validation layer older than 1.4.304 the tests run one
 at a time and the line says why, as in `ci ok (tests serial: validation layer 1.3.275 <
 1.4.304)`: nothing is skipped, so the run counts as a pass, but say it in the pull request.
+
+Before a merge, run `cargo run -p xtask -- ci --affected --test-jobs 4` after `git fetch origin main`.
+It runs every step, but the main test step only for the crates the change can reach (BUILD-51), and
+its last line says so, as in `ci ok (tested 18 of 121 crates since origin/main)`.
+`cargo run -p xtask -- affected` lists them. A change reaches the crate it is in, everything built
+on it, the crates whose tests use one of those, and the crates whose sources name the changed file
+or a folder it is in. A change to the toolchain, `engine/.cargo`, `engine/ci/`
+or the files that choose what to check gets every test. The full `cargo run -p xtask -- ci
+--test-jobs 4` runs once a day on `main`: Claude's scheduled task "Daily full check" in the engine's
+project runs it at 18:17 UTC, and adds the commit and the run's last line to
+`daily-full-check/log.md` in the project's files. What it finds broken is fixed or reverted within
+the day.
+
+`--test-jobs <N>` runs N of the main test step's programs at a time instead of one (BUILD-51): the
+same programs and tests, and the line says `test programs at once: N`. Use the number of cores, at
+most 4 on 16 GB of memory.
 
 In a cloud container or on a small disk: export `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 CARGO_PROFILE_TEST_DEBUG=0` and delete `engine/target` before a full run, or the disk fills
