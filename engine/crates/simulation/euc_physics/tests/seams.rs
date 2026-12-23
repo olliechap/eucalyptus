@@ -714,6 +714,66 @@ fn seam_worlds_are_deterministic() {
     deterministic(200, 150, 45);
 }
 
+/// The same with what the crowd lacks: bodies on static hooks of the next region and crates on a
+/// kinematic platform that slides over the seam, on 0 and 2 workers and after a full restore.
+#[test]
+fn hooks_and_platforms_are_deterministic() {
+    let scene = || {
+        let mut w = grid_world(256.0);
+        let platform = add(
+            &mut w,
+            BodyDesc::kinematic(at(0.0, -0.5, Z)),
+            ColliderDesc::new(ShapeRef::cuboid(Vec3::new(85.0, 0.5, 3.0))),
+        );
+        for i in 0..20 {
+            let x = -10.0 + f64::from(i);
+            add(&mut w, BodyDesc::dynamic(at(x, 0.5, Z)), cube(0.45));
+            let z = Z + 10.0 + 2.0 * f64::from(i);
+            let hook = add(&mut w, BodyDesc::fixed(at(-1.0, 20.0, z)), cube(0.2));
+            let bob = add(
+                &mut w,
+                BodyDesc {
+                    linear_velocity: Vec3::new(2.0 + 0.2 * i as f32, 0.0, 0.0),
+                    ..BodyDesc::dynamic(at(-1.0, 15.0, z))
+                },
+                cube(0.3),
+            );
+            let up = Transform {
+                translation: Vec3::new(0.0, 5.0, 0.0),
+                ..Transform::IDENTITY
+            };
+            w.create_joint(&JointDesc {
+                frame_b: up,
+                ..JointDesc::new(hook, Some(bob), JointKind::Spherical)
+            })
+            .unwrap();
+        }
+        (w, platform)
+    };
+    let run = |w: &mut PhysicsWorld, platform, jobs: &JobSystem, ticks: usize| -> Vec<u64> {
+        (0..ticks)
+            .map(|_| {
+                let x = 6.0 * (w.tick() as f64 * 0.02).sin();
+                w.set_kinematic_target(platform, at(x, -0.5, Z), Quat::IDENTITY)
+                    .unwrap();
+                w.step(jobs, DT);
+                w.state_hash()
+            })
+            .collect()
+    };
+    let (mut w, platform) = scene();
+    let reference = run(&mut w, platform, &JobSystem::new(0), 300);
+    assert!(w.stats().transfers > 40, "{:?}", w.stats());
+    let jobs = JobSystem::new(2);
+    let (mut w, platform) = scene();
+    assert!(run(&mut w, platform, &jobs, 100) == reference[..100]);
+    let snap = w.snapshot();
+    for _ in 0..2 {
+        assert!(run(&mut w, platform, &jobs, 200) == reference[100..]);
+        w.restore(&snap).unwrap();
+    }
+}
+
 /// The WP's full size.
 #[test]
 #[ignore = "release: 2,000 bodies for 1,000 ticks, seven runs"]

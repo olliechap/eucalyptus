@@ -121,16 +121,50 @@ struct Side {
     material: PhysicsMaterialId,
 }
 
+/// The pairs in touch, found by either collider.
+#[derive(Clone, Default)]
+struct Touching {
+    pairs: BTreeMap<Pair, [Side; 2]>,
+    /// The same pairs with the higher handle first.
+    turned: BTreeSet<Pair>,
+}
+
+impl Touching {
+    /// Whether the pair is new.
+    fn insert(&mut self, pair: Pair, sides: [Side; 2]) -> bool {
+        let new = self.turned.insert((pair.1, pair.0));
+        if new {
+            self.pairs.insert(pair, sides);
+        }
+        new
+    }
+
+    fn remove(&mut self, pair: Pair) -> Option<[Side; 2]> {
+        self.turned.remove(&(pair.1, pair.0));
+        self.pairs.remove(&pair)
+    }
+
+    fn of(&self, c: ColliderHandle) -> impl Iterator<Item = Pair> + '_ {
+        let ends = (
+            (c, ColliderHandle::new(0, 0)),
+            (c, ColliderHandle::new(u32::MAX, u32::MAX)),
+        );
+        let first = self.pairs.range(ends.0..=ends.1).map(|(p, _)| *p);
+        let second = self.turned.range(ends.0..=ends.1).map(|(b, a)| (*a, *b));
+        first.chain(second)
+    }
+}
+
 /// What a grid world keeps between steps for the seams. A full snapshot copies it.
 #[derive(Clone, Default)]
 pub(super) struct SeamState {
     /// Every pair whose beginning was seen and whose end was not, with its sides.
-    touching: BTreeMap<Pair, [Side; 2]>,
+    touching: Touching,
     /// Pairs to look at after the next step: the end of a contact may have gone unseen, since a
     /// collider moved to another region or was removed.
     check: Vec<Pair>,
-    /// Pairs over the impact threshold in the last step.
-    impacts: BTreeSet<Pair>,
+    /// Pairs over the impact threshold in the last step, sorted.
+    impacts: Vec<Pair>,
     /// Loose static bodies whose copies in other regions may be out of date.
     pub(super) statics: BTreeSet<BodyHandle>,
     /// Regions made since the last step, which have no copies of static bodies yet.
@@ -156,6 +190,10 @@ struct Near {
     radius: f64,
     /// Whether any of it can be outside its region's core this tick.
     crosses: bool,
+    /// Whether it is awake, or a kinematic body on its way.
+    active: bool,
+    /// Its cell on x and z when links are looked for, wider than any two bodies' reach.
+    cell: (i64, i64),
 }
 
 /// Buffers reused from step to step.
@@ -546,20 +584,21 @@ impl Grid {
         Some(body_handle(ghost.raw))
     }
 
-    /// The joints that `pick` chooses, taken out of their regions, by their slots.
+    /// The joints of these bodies that `pick` chooses, taken out of their regions, by their
+    /// slots and in slot order.
     pub(super) fn take_joints(
         &mut self,
+        bodies: impl Iterator<Item = BodyHandle>,
         pick: impl Fn(&JointRoute) -> bool,
     ) -> Vec<(u32, u32, TakenJoint)> {
-        let picked: Vec<(u32, u32, JointRoute)> = self
-            .maps
-            .joints
-            .iter()
-            .filter(|(_, _, j)| pick(j))
-            .collect();
+        let mut picked: Vec<(u32, u32)> =
+            bodies.flat_map(|b| self.maps.joints.of_body(b)).collect();
+        picked.sort_unstable();
+        picked.dedup();
         picked
             .into_iter()
-            .filter_map(|(i, g, j)| {
+            .filter_map(|(i, g)| {
+                let j = self.maps.joints.get(i, g).filter(&pick)?;
                 let w = self.regions.get_mut(&j.region)?;
                 Some((i, g, w.take_joint(j.inner)?))
             })
@@ -584,22 +623,14 @@ impl Grid {
                 .region_mut(region)
                 .put_joint(taken, a, b.flatten())
                 .expect("a region has room for its anchor");
-            if let Some(r) = self.maps.joints.get_mut(i, gn) {
-                r.region = region;
-                r.inner = inner;
-            }
+            self.maps.joints.set_place((i, gn), region, inner);
         }
     }
 
     /// Brings one loose static body's copies in the other regions up to date: one in every
-    /// region whose core plus margin its bounds reach, or where a joint needs it (`pins`, the
-    /// regions of joints to statics, sorted). A joint held by a copy goes to the new one.
-    fn sync_static(
-        &mut self,
-        body: BodyHandle,
-        only: Option<RegionId>,
-        pins: &[(BodyHandle, RegionId)],
-    ) {
+    /// region whose core plus margin its bounds reach, or that has a joint to it. A joint held
+    /// by a copy goes to the new one.
+    fn sync_static(&mut self, body: BodyHandle, only: Option<RegionId>) {
         let route = self.maps.bodies.get(body.index(), body.generation());
         let bounds = route.and_then(|r| {
             let w = self.regions.get(&r.region)?;
@@ -629,13 +660,17 @@ impl Grid {
                     && max.0.z >= lo.0.z - m
                     && min.0.z < hi.0.z + m
             });
-            let pinned = pins.binary_search(&(body, id)).is_ok();
+            let pinned = {
+                let joints = &self.maps.joints;
+                let mut of = joints.of_body(body);
+                of.any(|(i, g)| joints.get(i, g).is_some_and(|j| j.region == id))
+            };
             let copy = route
                 .filter(|r| r.region != id && (reaches || pinned))
                 .and_then(|r| self.copy_of(r, id));
             // Removing the copy would remove its joints.
             let held = if pinned && route.is_some_and(|r| r.region != id) {
-                self.take_joints(|j| j.region == id && (j.a == body || j.b == Some(body)))
+                self.take_joints(std::iter::once(body), |j| j.region == id)
             } else {
                 Vec::new()
             };
@@ -650,29 +685,10 @@ impl Grid {
         }
     }
 
-    /// Each static body a joint holds, with the joint's region, sorted.
-    fn static_pins(&self) -> Vec<(BodyHandle, RegionId)> {
-        let mut pins = Vec::new();
-        for (_, _, j) in self.maps.joints.iter() {
-            for b in [Some(j.a), j.b].into_iter().flatten() {
-                if self.is_static(b) {
-                    pins.push((b, j.region));
-                }
-            }
-        }
-        pins.sort_unstable();
-        pins.dedup();
-        pins
-    }
-
     /// Every change to a loose static body since the last step, and the regions made since.
     fn sync_statics(&mut self) {
-        if self.seams.statics.is_empty() && self.seams.made.is_empty() {
-            return;
-        }
-        let pins = self.static_pins();
         for body in std::mem::take(&mut self.seams.statics) {
-            self.sync_static(body, None, &pins);
+            self.sync_static(body, None);
         }
         let made = std::mem::take(&mut self.seams.made);
         if made.is_empty() {
@@ -691,7 +707,7 @@ impl Grid {
             .collect();
         for id in made {
             for body in &statics {
-                self.sync_static(*body, Some(id), &pins);
+                self.sync_static(*body, Some(id));
             }
         }
     }
@@ -754,6 +770,8 @@ impl Grid {
                     motion,
                     radius,
                     crosses,
+                    active: w.is_active(*inner, meta.kind),
+                    cell: (0, 0),
                 };
                 if kinematic {
                     s.movers.push(n);
@@ -800,7 +818,9 @@ impl Grid {
     }
 
     /// Links between dynamic bodies of different regions that can meet in the coming tick, both
-    /// ways round and sorted. A kinematic body links nothing by touch: its copies are solid. Two bodies each wholly inside its own region's core cannot, so one of
+    /// ways round and sorted. A kinematic body links nothing by touch: its copies are solid.
+    /// Two sleeping bodies are not linked: they were in one region when they last moved together,
+    /// or are apart, and a body that wakes is linked before it moves on. Two bodies each wholly inside its own region's core cannot, so one of
     /// each pair is a crosser.
     fn find_links(&self, s: &mut SeamScratch, matrix: &CollisionMatrix, subset: bool) {
         s.links.clear();
@@ -808,8 +828,16 @@ impl Grid {
         if !s.near.iter().any(|n| n.crosses) {
             return;
         }
-        s.near
-            .sort_unstable_by(|a, b| (a.at.0.x.total_cmp(&b.at.0.x)).then(a.body.cmp(&b.body)));
+        // By cell: two bodies that can meet are in the same cell or in cells side by side.
+        let widest = s.near.iter().filter(|n| n.kind == BodyKind::Dynamic);
+        let cell = widest.map(|n| 2.0 * n.reach).fold(0.01, f64::max);
+        for n in &mut s.near {
+            n.cell = (
+                (n.at.0.x / cell).floor() as i64,
+                (n.at.0.z / cell).floor() as i64,
+            );
+        }
+        s.near.sort_unstable_by_key(|n| (n.cell, n.body));
         s.crossers.extend(
             s.near
                 .iter()
@@ -817,39 +845,40 @@ impl Grid {
                 .filter(|(_, n)| n.crosses)
                 .map(|(i, _)| i as u32),
         );
-        let widest = s.near.iter().map(|n| n.reach).fold(0.0, f64::max);
         let [ours, theirs] = &mut s.boxes;
-        for i in &s.crossers {
-            let a = &s.near[*i as usize];
+        // From the awake ones, so a sleeping pile costs its sort alone.
+        let awake = |n: &Near| n.active && n.kind == BodyKind::Dynamic;
+        for (i, a) in s.near.iter().enumerate().filter(|(_, n)| awake(n)) {
             let mut boxed = false;
-            let from = s
-                .near
-                .partition_point(|n| n.at.0.x < a.at.0.x - a.reach - widest);
-            for (j, b) in s.near.iter().enumerate().skip(from) {
-                if b.at.0.x > a.at.0.x + a.reach + widest {
-                    break;
-                }
-                // Each pair of crossers once.
-                let moving = a.kind == BodyKind::Dynamic && b.kind == BodyKind::Dynamic;
-                if a.route.region == b.route.region
-                    || !moving
-                    || (b.crosses && j < *i as usize)
-                    || a.at.distance(b.at) > a.reach + b.reach
-                {
-                    continue;
-                }
-                if !boxed {
-                    self.boxes(a, subset, ours);
-                    boxed = true;
-                }
-                self.boxes(b, subset, theirs);
-                let meets = |p: &WorldBox, q: &WorldBox| {
-                    (0..3).all(|k| p.lo[k] <= q.hi[k] && q.lo[k] <= p.hi[k])
-                        && (subset || matrix.collides(p.layer, q.layer))
-                };
-                if ours.iter().any(|p| theirs.iter().any(|q| meets(p, q))) {
-                    s.links.push((a.body, b.body));
-                    s.links.push((b.body, a.body));
+            for dx in -1..=1 {
+                let (x, z) = (a.cell.0 + dx, a.cell.1);
+                let from = s.near.partition_point(|n| n.cell < (x, z - 1));
+                for (j, b) in s.near.iter().enumerate().skip(from) {
+                    if b.cell > (x, z + 1) {
+                        break;
+                    }
+                    // Each pair of awake bodies once.
+                    if a.route.region == b.route.region
+                        || b.kind != BodyKind::Dynamic
+                        || !(a.crosses || b.crosses)
+                        || (b.active && j < i)
+                        || a.at.distance(b.at) > a.reach + b.reach
+                    {
+                        continue;
+                    }
+                    if !boxed {
+                        self.boxes(a, subset, ours);
+                        boxed = true;
+                    }
+                    self.boxes(b, subset, theirs);
+                    let meets = |p: &WorldBox, q: &WorldBox| {
+                        (0..3).all(|k| p.lo[k] <= q.hi[k] && q.lo[k] <= p.hi[k])
+                            && (subset || matrix.collides(p.layer, q.layer))
+                    };
+                    if ours.iter().any(|p| theirs.iter().any(|q| meets(p, q))) {
+                        s.links.push((a.body, b.body));
+                        s.links.push((b.body, a.body));
+                    }
                 }
             }
         }
@@ -947,12 +976,19 @@ impl Grid {
             s.epoch = 1;
         }
         for i in 0..s.crossers.len() {
-            let seed = s.near[s.crossers[i] as usize].body;
+            let Near {
+                body: seed, active, ..
+            } = s.near[s.crossers[i] as usize];
+            let first = s.links.partition_point(|l| l.0 < seed);
+            let linked = s.links.get(first).is_some_and(|l| l.0 == seed);
+            // A sleeping body that no awake one can meet stays where it is until it wakes, so
+            // the pile it lies in is not searched every tick.
+            if !active && !linked {
+                continue;
+            }
             let Some((m, _)) = self.member(seed) else {
                 continue;
             };
-            let first = s.links.partition_point(|l| l.0 < seed);
-            let linked = s.links.get(first).is_some_and(|l| l.0 == seed);
             if m.home == m.region && !linked {
                 continue;
             }
@@ -1172,7 +1208,7 @@ impl Grid {
                         .state
                         .bodies
                         .get(raw_body(r.inner))?;
-                    Some((r.region, rb)).filter(|_| has_colliders(rb))
+                    has_colliders(rb).then_some((r.region, rb))
                 })
             else {
                 continue;
@@ -1244,10 +1280,19 @@ impl Grid {
             });
         }
         s.wanted = wanted;
+        let mut stepping = self.regions.iter().filter(|(_, w)| w.stepping);
+        let only = (stepping.next(), stepping.next());
+        let only = match only {
+            (Some((id, _)), None) => Some(*id),
+            _ => None,
+        };
         for n in s.near.iter().filter(|n| n.kind == BodyKind::Dynamic) {
             let Some(route) = self.maps.bodies.get(n.body.index(), n.body.generation()) else {
                 continue;
             };
+            if only == Some(route.region) {
+                continue;
+            }
             let enabled = self.regions[&route.region]
                 .state
                 .bodies
@@ -1428,22 +1473,16 @@ impl Grid {
         in_region(a, b, pair.1) || in_region(b, a, pair.0)
     }
 
-    /// Queues every reported pair of one of these colliders (sorted) for a look after the next
-    /// step.
+    /// Queues every reported pair of one of these colliders for a look after the next step.
     pub(super) fn check_pairs_of(&mut self, colliders: &[ColliderHandle]) {
-        let has = |c: &ColliderHandle| colliders.binary_search(c).is_ok();
-        self.seams.check.extend(
-            self.seams
-                .touching
-                .keys()
-                .filter(|(a, b)| has(a) || has(b))
-                .copied(),
-        );
+        let touching = &self.seams.touching;
+        let pairs = colliders.iter().flat_map(|c| touching.of(*c));
+        self.seams.check.extend(pairs);
     }
 
     /// The pairs `body` is in name `to` where they named `from`.
     pub(super) fn rebind_pairs(&mut self, body: BodyHandle, from: Entity, to: Entity) {
-        for sides in self.seams.touching.values_mut() {
+        for sides in self.seams.touching.pairs.values_mut() {
             for s in sides.iter_mut() {
                 if s.body == body && s.entity == Some(from) {
                     s.entity = Some(to);
@@ -1497,7 +1536,7 @@ impl Grid {
             .filter(|(_, w)| w.stepping)
             .map(|(id, _)| *id)
             .collect();
-        let mut impacts = BTreeSet::new();
+        let mut impacts: Vec<Pair> = Vec::with_capacity(self.seams.impacts.len());
         for id in ids {
             let Some(raw) = self
                 .regions
@@ -1522,11 +1561,8 @@ impl Grid {
                 let (Some(sa), Some(sb)) = (self.side(a), self.side(b)) else {
                     continue;
                 };
-                if let std::collections::btree_map::Entry::Vacant(e) =
-                    self.seams.touching.entry(pair)
-                {
-                    let sides = [sa, sb];
-                    e.insert(sides);
+                let sides = [sa, sb];
+                if self.seams.touching.insert(pair, sides) {
                     report(&sides, true, out);
                 }
             }
@@ -1544,15 +1580,21 @@ impl Grid {
                 // region's own handles are in.
                 let normal = if a < b { m3(f.normal) } else { -m3(f.normal) };
                 let (a, b) = pair_of(a, b);
+                let pair = (a, b);
+                let known = self.seams.impacts.binary_search(&pair).is_ok();
+                if known && only.is_none() {
+                    // Most pairs: a contact that carries a weight, tick after tick.
+                    impacts.push(pair);
+                    continue;
+                }
                 let (Some(sa), Some(sb)) = (self.side(a), self.side(b)) else {
                     continue;
                 };
-                let pair = (a, b);
                 if !listed(&[sa, sb]) {
                     continue;
                 }
-                impacts.insert(pair);
-                if self.seams.impacts.contains(&pair) {
+                impacts.push(pair);
+                if known {
                     continue;
                 }
                 let (Some(e1), Some(e2)) = (sa.entity, sb.entity) else {
@@ -1591,14 +1633,16 @@ impl Grid {
                     .copied(),
             );
         }
+        impacts.sort_unstable();
+        impacts.dedup();
         self.seams.impacts = impacts;
         let mut check = std::mem::take(&mut self.seams.check);
         check.sort_unstable();
         check.dedup();
         for pair in check.drain(..) {
-            if self.seams.touching.contains_key(&pair)
+            if self.seams.touching.pairs.contains_key(&pair)
                 && !self.touches(pair)
-                && let Some(sides) = self.seams.touching.remove(&pair)
+                && let Some(sides) = self.seams.touching.remove(pair)
             {
                 report(&sides, false, out);
             }
@@ -1667,8 +1711,7 @@ impl PhysicsWorld {
         let tick = self.state.tick;
         let desc = &self.desc;
         let g = self.grid.as_deref_mut().expect("grid world");
-        let moved = |b: BodyHandle| moves.binary_search_by_key(&b, |m| m.0).is_ok();
-        let joints = g.take_joints(|j| moved(j.a) || j.b.is_some_and(moved));
+        let joints = g.take_joints(moves.iter().map(|m| m.0), |_| true);
         let mut colliders = Vec::new();
         for (body, to) in moves {
             let Some(route) = g.maps.bodies.get(body.index(), body.generation()) else {
@@ -1704,7 +1747,6 @@ impl PhysicsWorld {
             g.seams.transfers += 1;
         }
         g.put_joints(joints);
-        colliders.sort_unstable();
         g.check_pairs_of(&colliders);
     }
 

@@ -48,12 +48,64 @@ pub(super) struct JointRoute {
     pub(super) b: Option<BodyHandle>,
 }
 
+/// The joints' slots, found by either body too.
+#[derive(Clone, Default)]
+pub(super) struct Joints {
+    slots: Slots<JointRoute>,
+    /// Each joint's slot under each body it holds.
+    by_body: BTreeSet<(BodyHandle, u32, u32)>,
+}
+
+impl Joints {
+    fn insert(&mut self, j: JointRoute) -> (u32, u32) {
+        let (i, g) = self.slots.insert(j);
+        for b in [Some(j.a), j.b].into_iter().flatten() {
+            self.by_body.insert((b, i, g));
+        }
+        (i, g)
+    }
+
+    pub(super) fn remove(&mut self, index: u32, generation: u32) {
+        if let Some(j) = self.slots.remove(index, generation) {
+            for b in [Some(j.a), j.b].into_iter().flatten() {
+                self.by_body.remove(&(b, index, generation));
+            }
+        }
+    }
+
+    pub(super) fn get(&self, index: u32, generation: u32) -> Option<JointRoute> {
+        self.slots.get(index, generation)
+    }
+
+    /// Notes that a joint is in `region` now, as `inner`. Its bodies never change.
+    pub(super) fn set_place(&mut self, slot: (u32, u32), region: RegionId, inner: JointHandle) {
+        if let Some(j) = self.slots.get_mut(slot.0, slot.1) {
+            (j.region, j.inner) = (region, inner);
+        }
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = (u32, u32, JointRoute)> + '_ {
+        self.slots.iter()
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// The slots of the joints that hold `body`, in slot order.
+    pub(super) fn of_body(&self, body: BodyHandle) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.by_body
+            .range((body, 0, 0)..=(body, u32::MAX, u32::MAX))
+            .map(|(_, i, g)| (*i, *g))
+    }
+}
+
 /// The engine-side maps: what a snapshot of a grid world copies beside its regions.
 #[derive(Clone, Default)]
 pub(super) struct GridMaps {
     pub(super) bodies: Slots<BodyRoute>,
     pub(super) colliders: Slots<ColliderRoute>,
-    pub(super) joints: Slots<JointRoute>,
+    pub(super) joints: Joints,
     /// Each region's own handles against the engine's, shared with the queries built from them.
     pub(super) handles: Arc<HandleMaps>,
     entity_bodies: BTreeMap<u64, BodyHandle>,
@@ -505,9 +557,9 @@ impl PhysicsWorld {
         let away: Vec<JointRoute> = g
             .maps
             .joints
-            .iter()
-            .map(|(_, _, j)| j)
-            .filter(|j| (j.a == body || j.b == Some(body)) && j.region != route.region)
+            .of_body(body)
+            .filter_map(|(i, gn)| g.maps.joints.get(i, gn))
+            .filter(|j| j.region != route.region)
             .collect();
         for j in away {
             let w = g.region_mut(j.region);
@@ -533,13 +585,7 @@ impl PhysicsWorld {
             g.maps.collider_descs.remove(&ColliderHandle::new(i, gn));
             Arc::make_mut(&mut g.maps.handles).retire_collider(ColliderHandle::new(i, gn), tick);
         }
-        let joints: Vec<(u32, u32)> = g
-            .maps
-            .joints
-            .iter()
-            .filter(|(_, _, j)| j.a == body || j.b == Some(body))
-            .map(|(i, gn, _)| (i, gn))
-            .collect();
+        let joints: Vec<(u32, u32)> = g.maps.joints.of_body(body).collect();
         for (i, gn) in joints {
             g.maps.joints.remove(i, gn);
         }
@@ -775,11 +821,7 @@ impl PhysicsWorld {
         let route = route_of(&g.maps, body)?;
         g.touch_static(body);
         let fixed = g.is_static(body);
-        let jointed = !fixed
-            && g.maps
-                .joints
-                .iter()
-                .any(|(_, _, j)| j.a == body || j.b == Some(body));
+        let jointed = !fixed && g.maps.joints.of_body(body).next().is_some();
         if jointed || g.grid.within_margin(route.region, position) {
             let w = g.region_mut(route.region);
             w.teleport_body(route.inner, position, rotation)?;
@@ -823,7 +865,7 @@ impl PhysicsWorld {
             }
         }
         let joints = if fixed {
-            g.take_joints(|j| j.a == body || j.b == Some(body))
+            g.take_joints(std::iter::once(body), |_| true)
         } else {
             Vec::new()
         };
