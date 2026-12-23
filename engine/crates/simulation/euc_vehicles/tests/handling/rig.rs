@@ -132,7 +132,7 @@ impl Line {
     }
 }
 
-/// The driver: always the same one, whatever he drives. He looks 0.15 s ahead, turns towards the
+/// The driver: always the same one, whatever he drives. He looks 0.2 s ahead, turns towards the
 /// line, and corrects by how the vehicle turns.
 #[derive(Clone, Copy, Debug, Default)]
 struct Bot {
@@ -335,9 +335,9 @@ impl Rig {
 
     /// The bot's hands: the steer that keeps to a line.
     pub fn follow(&mut self, line: Line) -> f32 {
-        const LOOK_S: f32 = 0.15;
+        const LOOK_S: f32 = 0.21;
         /// How quickly he wants to be back on the line, in rad/s.
-        const HASTE: f32 = 3.0;
+        const HASTE: f32 = 3.5;
         let now = self.now();
         let v = self.velocity();
         let speed = v.x.hypot(v.z).max(1.0);

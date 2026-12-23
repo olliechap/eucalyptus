@@ -90,6 +90,8 @@ pub struct Wheels {
     count: u8,
     states: [WheelState; MAX_WHEELS],
     drivetrain: Drivetrain,
+    /// The yaw rate to the left that the stability assist expects by now.
+    expected_rad_s: f32,
     /// Where the chassis stood in the last step.
     last: Option<WorldTransform>,
 }
@@ -573,11 +575,17 @@ pub fn step_wheels(
     let still = turn.inverse();
     let stability = Stability::new(
         desc,
+        model.turning(),
         on,
-        still.rotate(chassis.linear),
-        still.rotate(chassis.angular),
+        input.steer,
+        (still.rotate(chassis.linear), still.rotate(chassis.angular)),
+        before.expected_rad_s,
+        ctx.dt,
     );
-    input.throttle *= 1.0 - stability.brake;
+    input.throttle *= stability.throttle;
+    if stability.expected_rad_s.is_finite() {
+        wheels.expected_rad_s = stability.expected_rad_s;
+    }
 
     let mut corners: [Corner<'_>; MAX_WHEELS] = Default::default();
     let mut spin = [0.0f32; MAX_WHEELS];
@@ -645,7 +653,7 @@ pub fn step_wheels(
             let brake = match locked {
                 true => 1.0,
                 false if count == 2 && stability.brakes(desc, axle, sideways) => {
-                    input.brake.max(stability.brake)
+                    (input.brake + stability.brake).min(1.0)
                 }
                 false => input.brake,
             };

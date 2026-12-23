@@ -9,7 +9,7 @@ mod rig;
 
 use std::fmt::Write as _;
 
-use drives::{Trace, Vehicle};
+use drives::{Measure, Trace, Vehicle};
 use euc_vehicles::TyreModelKind;
 use rig::{Ground, Setup};
 
@@ -27,21 +27,76 @@ fn show(bound: f32) -> String {
     }
 }
 
+fn row(out: &mut String, vehicle: &str, tyres: TyreModelKind, on: &str, m: &Measure) {
+    let _ = writeln!(
+        out,
+        "{},{vehicle},{},{on},{},{},{:.4},{},{}",
+        if m.holds() { "ok" } else { "MISS" },
+        tyres.key(),
+        m.trace,
+        m.what.replace(',', ";"),
+        m.value,
+        show(m.least),
+        show(m.most),
+    );
+}
+
 fn report(out: &mut String, vehicle: &str, setup: &Setup, trace: &Trace) {
     for m in &trace.measures {
-        let _ = writeln!(
-            out,
-            "{},{vehicle},{},{:?},{},{},{:.4},{},{}",
-            if m.holds() { "ok" } else { "MISS" },
-            setup.tyres.key(),
-            setup.ground,
-            m.trace,
-            m.what.replace(',', ";"),
-            m.value,
-            show(m.least),
-            show(m.most),
-        );
+        row(out, vehicle, setup.tyres, &format!("{:?}", setup.ground), m);
     }
+}
+
+/// Grip, speed and steady hands a little off: what each does to the measures. Those that should
+/// hardly move are compared with the drive as it is meant, in %; the rest must still hold, but for
+/// the design targets, which are for that drive.
+fn small_changes(vehicle: &Vehicle, tyres: TyreModelKind) -> Vec<(String, Measure)> {
+    let meant = Setup::new(tyres, Ground::Slabs);
+    let base = drives::all(vehicle, meant);
+    let mut out = Vec::new();
+    for (name, setup) in [
+        ("grip 0.9", Setup { grip: 0.9, ..meant }),
+        ("grip 1.1", Setup { grip: 1.1, ..meant }),
+        (
+            "speed 0.95",
+            Setup {
+                pace: 0.95,
+                ..meant
+            },
+        ),
+        (
+            "speed 1.05",
+            Setup {
+                pace: 1.05,
+                ..meant
+            },
+        ),
+        (
+            "steering off by 0.01",
+            Setup {
+                noise: 0.01,
+                ..meant
+            },
+        ),
+    ] {
+        for (was, now) in base.iter().zip(drives::all(vehicle, setup)) {
+            for (was, now) in was.measures.iter().zip(now.measures) {
+                let measure = match (was.steady, now.steady) {
+                    (Some(was), Some(is)) => Measure {
+                        what: format!("{}: moved by, %", now.what),
+                        value: 100.0 * (is / was - 1.0),
+                        least: -10.0,
+                        most: 10.0,
+                        ..now
+                    },
+                    _ if now.target => continue,
+                    _ => now,
+                };
+                out.push((name.to_string(), measure));
+            }
+        }
+    }
+    out
 }
 
 /// Writes every trace to the folder `EUC_TRACES` names.
@@ -74,5 +129,16 @@ fn record() {
         }
     }
     println!("{summary}");
+    let mut changes =
+        String::from("result,vehicle,tyre_model,change,trace,measure,value,least,most\n");
+    for vehicle in vehicles() {
+        for tyres in TyreModelKind::ALL {
+            for (change, m) in small_changes(&vehicle, tyres) {
+                row(&mut changes, vehicle.name, tyres, &change, &m);
+            }
+        }
+    }
+    println!("{changes}");
+    std::fs::write(folder.join("small_changes.csv"), changes).unwrap();
     std::fs::write(folder.join("summary.csv"), summary).unwrap();
 }

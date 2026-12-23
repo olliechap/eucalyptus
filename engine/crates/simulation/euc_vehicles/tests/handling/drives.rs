@@ -13,6 +13,11 @@ pub struct Measure {
     pub value: f32,
     pub least: f32,
     pub most: f32,
+    /// What a small change to the drive may move by a tenth: the value, or what is left of it over
+    /// what physics alone makes of the change.
+    pub steady: Option<f32>,
+    /// Its bounds are 5 % either side of a design target, which holds for the drive as it is meant.
+    pub target: bool,
 }
 
 impl Measure {
@@ -116,6 +121,8 @@ impl Trace {
             value,
             least,
             most,
+            steady: None,
+            target: false,
         });
     }
 
@@ -125,6 +132,12 @@ impl Trace {
 
     fn target(&mut self, what: impl Into<String>, value: f32, target: f32) {
         self.within(what, value, 0.95 * target, 1.05 * target);
+        self.measures.last_mut().unwrap().target = true;
+    }
+
+    /// The last measure is one that small changes hardly move, as `value`.
+    fn steady(&mut self, value: f32) {
+        self.measures.last_mut().unwrap().steady = Some(value);
     }
 }
 
@@ -171,12 +184,13 @@ pub fn all(vehicle: &Vehicle, setup: Setup) -> Vec<Trace> {
 }
 
 pub fn launch(vehicle: &Vehicle, setup: Setup) -> Trace {
-    let mut rig = Rig::new(&vehicle.desc, setup, 0.0, 6000.0, 0.0);
+    let mut rig = Rig::new(&vehicle.desc, setup, 0.0, 3800.0, 0.0);
     for _ in 0..60 {
         rig.step(VehicleInput::default());
     }
     let (mut to_100, mut slip) = (f32::NAN, 0.0f32);
-    for tick in 1..=ticks(90.0) {
+    // As long as physics' frame around the origin reaches, 4,096 m.
+    for tick in 1..=ticks(70.0) {
         let mut input = VehicleInput {
             steer: rig.follow(Line::Straight),
             ..VehicleInput::default()
@@ -195,6 +209,7 @@ pub fn launch(vehicle: &Vehicle, setup: Setup) -> Trace {
     let top = rig.now().speed * 3.6;
     let mut trace = Trace::new("launch", rig);
     trace.target("0 to 100 km/h, s", to_100, 7.5);
+    trace.steady(to_100);
     trace.target("top speed, km/h", top, 235.0);
     trace.most("greatest slip after 0.5 s", slip, 0.2);
     trace
@@ -345,6 +360,7 @@ pub fn stop(vehicle: &Vehicle, setup: Setup) -> Trace {
         nominal,
         vehicle.stop_m,
     );
+    trace.steady(distance / ideal);
     trace.most("greatest way sideways, m", aside, 0.3);
     if vehicle.desc.assists.abs {
         trace.most("distance over v^2/(2 mu g)", distance / ideal, 1.05);
@@ -378,6 +394,7 @@ pub fn skid_pad(vehicle: &Vehicle, setup: Setup) -> Trace {
         .fold(0.0, f32::max);
     let mut trace = Trace::new("skid_pad", rig);
     trace.target("greatest acceleration across, g", best, vehicle.skid_pad_g);
+    trace.steady(best / setup.grip);
     trace
 }
 
@@ -433,6 +450,7 @@ pub fn circle(vehicle: &Vehicle, setup: Setup) -> Trace {
         .fold(f32::INFINITY, |a, b| if b.is_nan() { b } else { a.min(b) });
     let mut trace = Trace::new("circle", rig);
     trace.within("understeer gradient, degrees a g", gradient, 1.0, 4.0);
+    trace.steady(gradient);
     trace.within(
         format!("least of it in a tenth up to {} g", vehicle.circle_to_g),
         least,
@@ -445,6 +463,7 @@ pub fn circle(vehicle: &Vehicle, setup: Setup) -> Trace {
         vehicle.roll.0,
         vehicle.roll.1,
     );
+    trace.steady(roll);
     trace
 }
 
@@ -487,10 +506,15 @@ pub fn step_steer(vehicle: &Vehicle, setup: Setup) -> Trace {
     let (rig, from) = steered(vehicle, setup, speed, share, 4.0);
     let after = &rig.samples[from..];
     let settled = mean(&after[after.len() - 30..], |s| s.yaw_rate);
+    // Between the two ticks where it passes it: a tick is a tenth of this.
+    let wanted = 0.9 * settled;
     let at_90 = after
-        .iter()
-        .position(|s| s.yaw_rate >= 0.9 * settled)
-        .map_or(f32::INFINITY, |tick| (tick + 1) as f32 * DT);
+        .windows(2)
+        .position(|pair| pair[1].yaw_rate >= wanted)
+        .map_or(f32::INFINITY, |tick| {
+            let [from, to] = [after[tick].yaw_rate, after[tick + 1].yaw_rate];
+            (tick as f32 + 1.0 + (wanted - from) / (to - from)) * DT
+        });
     let peak = after.iter().map(|s| s.yaw_rate).fold(0.0, f32::max);
     let still = after
         .iter()
@@ -498,7 +522,9 @@ pub fn step_steer(vehicle: &Vehicle, setup: Setup) -> Trace {
         .map_or(0.0, |tick| (tick + 2) as f32 * DT);
     let mut trace = Trace::new("step_steer", rig);
     trace.most("to 90 % of the yaw rate, s", at_90, 0.35);
+    trace.steady(at_90);
     trace.most("overshoot, %", 100.0 * (peak / settled - 1.0), 15.0);
+    trace.steady(peak / settled);
     trace.most("settled after, s", still, 1.0);
     trace
 }
@@ -605,12 +631,13 @@ pub fn sine_with_dwell(vehicle: &Vehicle, setup: Setup) -> Trace {
 pub fn slalom(vehicle: &Vehicle, setup: Setup) -> Trace {
     let speed = vehicle.slalom_at / 3.6 * setup.pace;
     const CONES: usize = 10;
+    /// How much wider the bot aims than he has to be: looking ahead, he cuts every corner.
+    const WIDER_M: f32 = 0.3;
     let (from, spacing) = (speed * 3.0 + 1.5 * vehicle.slalom_m, vehicle.slalom_m);
-    // He aims a hand's breadth wider than he has to.
     let line = Line::Slalom {
         from,
         spacing,
-        wide: vehicle.slalom_wide + 0.1,
+        wide: vehicle.slalom_wide + WIDER_M,
         cones: CONES,
     };
     let way = from + (CONES as f32 + 0.5) * spacing;

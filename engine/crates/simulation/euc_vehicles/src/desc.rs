@@ -679,6 +679,13 @@ pub struct AssistDesc {
     /// away, for each radian past it.
     #[reflect(hint(unit = "1/rad"))]
     pub stability_gain: f32,
+    /// How much faster than its steer asks for the vehicle may turn before ESC brakes the outer
+    /// front wheel.
+    #[reflect(hint(unit = "rad/s"))]
+    pub stability_yaw_rad_s: f32,
+    /// The share of that brake for each radian per second past it.
+    #[reflect(hint(unit = "s/rad"))]
+    pub stability_yaw_gain: f32,
     /// Two-wheelers: how hard the rider-balance controller holds the lean, 0 for none.
     #[reflect(hint(range(min = 0, max = 1)))]
     pub balance: f32,
@@ -693,8 +700,10 @@ impl Default for AssistDesc {
             steering: true,
             countersteer: true,
             target_slip_ratio: 0.12,
-            stability_slip_rad: 0.07,
+            stability_slip_rad: 0.1,
             stability_gain: 8.0,
+            stability_yaw_rad_s: 0.03,
+            stability_yaw_gain: 10.0,
             balance: 1.0,
         }
     }
@@ -1274,6 +1283,14 @@ impl VehicleDesc {
             self.assists.stability_slip_rad,
         )?;
         not_negative("assists.stability_gain", self.assists.stability_gain)?;
+        not_negative(
+            "assists.stability_yaw_rad_s",
+            self.assists.stability_yaw_rad_s,
+        )?;
+        not_negative(
+            "assists.stability_yaw_gain",
+            self.assists.stability_yaw_gain,
+        )?;
         unit("assists.balance", self.assists.balance)
     }
 

@@ -9,6 +9,7 @@ use euc_ecs::Resource;
 use euc_math::Vec3;
 use euc_physics::{Ccd, Collider, MassProps, RigidBody, ShapeRef};
 
+use crate::assists::Turning;
 use crate::desc::ChassisDesc;
 use crate::drivetrain::Driveline;
 use crate::{LookupTyre, MagicFormulaTyre, VehicleDesc, VehicleError};
@@ -42,6 +43,7 @@ pub struct VehicleModel {
     /// Each axle's tyres as a table of the Magic Formula, for Reduced fidelity.
     tables: Arc<[LookupTyre]>,
     driveline: Arc<Driveline>,
+    turning: Turning,
 }
 
 impl VehicleModel {
@@ -83,6 +85,7 @@ impl VehicleModel {
         Ok(Self {
             tables,
             driveline: Arc::new(Driveline::new(&desc)),
+            turning: Turning::new(&desc),
             rigid: rigid_body(&desc.chassis),
             collider: Arc::new(collider),
             desc: Arc::new(desc),
@@ -105,6 +108,10 @@ impl VehicleModel {
 
     pub(crate) fn driveline(&self) -> &Driveline {
         &self.driveline
+    }
+
+    pub(crate) fn turning(&self) -> &Turning {
+        &self.turning
     }
 
     /// The chassis collider a vehicle of this model is given.
