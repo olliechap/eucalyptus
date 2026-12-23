@@ -1,5 +1,8 @@
 # Camera
 
+This page is for 2D and isometric games, and the feel of a 3D shooter's camera
+([below](#3d-follow-a-pawn-first-or-third-person)). For the rest of 3D, see [3D camera](camera-3d.md).
+
 ## Top-down: follow in metres
 
 `euc_gameplay_topdown::FollowCamera2d` follows a target with a dead zone, exponential smoothing

@@ -748,6 +748,34 @@ Person check:
 - How it feels on an Android phone: a short hit, a weak long rumble, and automatic fire. No test
   here has a motor.
 
+### INPUT-24 Look right turns right
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | INPUT-02, INPUT-06 | review |
+
+**Goal.** Found building KERN-53's example. `LookLatch` added a turn to the right to
+`ViewAngles::yaw`, while gameplay (`look_dir`, `MoveIntent::forward`, the camera), aim assist
+(`angles_of`) and `InputFrame`'s readers take yaw as a turn about +Y, which grows to the left. So a 3D
+game wired as documented looked left when the mouse, the gyro or the flick stick went right.
+
+**Change.** `euc_input/src/latch.rs` (`turned_by`), and the convention written on `ViewAngles`
+(`src/frame.rs`). `add_turn` and `GyroLook` still take and give a turn to the right as positive; only
+its sign on the view changes. The frame's format is unchanged.
+
+**Tests.** `right_turns_right` in `latch.rs`; `tests/latch.rs` with the convention's signs; and the
+example's `a_key_walks_the_player_and_the_mouse_turns_the_camera`, which reads the drawn camera.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_input -p euc_gameplay -p euc_settings`; `xtask ci`.
+
+**Review.** A game that turned the yaw's sign round itself, to work round this, must stop. Recorded
+input frames replay as they were: a frame carries the angle, not the motion. A raw `.mrec` replays its
+motion, so its looks turn the other way from when it was made.
+
+**Built.** As above.
+
 ## Module rules for implementers
 
 1. Every input that reaches simulation goes through `InputFrame`, so replays and netcode match.

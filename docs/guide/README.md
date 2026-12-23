@@ -17,6 +17,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | I want to… | Page |
 |---|---|
 | Start a game, run it, test it | [Start a game](start.md) |
+| Start a 3D third-person game: a character, a follow camera, an enemy | [Start a 3D game](start-3d.md) |
 | Draw menus, panels and text at screen resolution over a pixel canvas | [UI](ui.md) |
 | Translate the game's text: plurals, numbers, language switching, the missing-key check | [UI](ui.md#translate-my-games-text) |
 | Make menus readable by screen readers (labels, the audit) | [UI](ui.md#make-menus-readable-by-screen-readers) |
@@ -27,6 +28,10 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Make many characters walk a navmesh, or a horde chase the player | [Crowds and hordes](crowds.md) |
 | Draw hundreds of 3D characters: a lighter mesh by distance | [Hordes](hordes.md) |
 | Follow the player with the camera: top-down, isometric, or 3D with shake, kick and landing dip | [Camera](camera.md) |
+| Follow, aim, shake and cut the camera in 3D; first person | [3D camera](camera-3d.md) |
+| Load a 3D character, animate it, change how it walks, jumps and climbs | [3D characters](characters-3d.md) |
+| Light a 3D scene; sky, fog, exposure, shadows | [3D lighting](lighting-3d.md) |
+| Path an enemy or a crowd round a 3D level | [3D navigation](navigation-3d.md) |
 | Slow motion, a freeze on a big hit, a pause that eases back | [Slow motion and hit stop](time.md) |
 | Have several places or rooms and move between them | [Places and rooms](places.md) |
 | Pick up, carry, equip and use items; roll loot | [Items, inventory and loot](items.md) |
@@ -44,6 +49,10 @@ The [2D starter's `examples/tour.rs`](https://github.com/olliechap/eucalyptus-2d
 is a small game that uses most of these the way the pages describe: a pixel canvas, a `euc_ui`
 pause menu, keys and click-to-walk, the follow camera, a chip sound and headless tests. Every game
 made from the 2D top-down template gets a copy in its own `examples/`.
+
+The 3D pages are written round [`third_person.rs`](../../engine/crates/core/euc_client/examples/third_person.rs),
+a small 3D game in the engine repository: `cargo run --release -p euc_client --example third_person`
+from `engine/`.
 
 ## Three rules
 

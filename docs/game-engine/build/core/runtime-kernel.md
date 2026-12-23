@@ -2976,3 +2976,39 @@ Still open:
 
 - A server that slows its whole match for everyone: clients would follow its ticks, and clock sync
   would have to be told. No game has asked.
+
+### KERN-53 The 3D guide and its example game
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | KERN-16, GAME-29, CHAR-18, NAV-02, INPUT-24 | review |
+
+**Goal.** Filed from game feedback (round 2, entry 15): the guide pages and `docs/what-to-use.md`
+explained 2D and isometric games only. A 3D game's camera, characters, animation, lighting and
+navigation each existed with no page, and nothing in the repository joined them in a client.
+
+**Read first.** `docs/guide/README.md` ("Keeping this guide right"); `euc_client/src/starter.rs`
+(`EmptyScene`); `euc_gameplay/src/frame_plugin.rs` and `present.rs`; `euc_physics/src/tick_interp.rs`;
+`euc_animation/src/fixture.rs`; `euc_nav/src/path.rs`; `euc_nav_build/src/physics.rs`.
+
+**Change.** `euc_client/examples/third_person.rs` (new) and its dev-dependencies (`euc_gameplay`,
+`euc_nav`, `euc_nav_build`); `docs/guide/start-3d.md`, `camera-3d.md`, `characters-3d.md`,
+`lighting-3d.md`, `navigation-3d.md` (new); the guide's index and links; `docs/what-to-use.md`;
+`.claude/skills/make-a-game/SKILL.md`. No engine API is added.
+
+**Tests.** In the example, run by `cargo test`: `the_player_walks_where_the_view_looks_and_the_legs_move`,
+`the_enemy_goes_round_the_wall_and_catches_a_player_who_stands_still`,
+`the_same_input_gives_the_same_yard`, and, on a GPU device,
+`a_key_walks_the_player_and_the_mouse_turns_the_camera`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_client --example third_person`; its `--shot` shows the player, the
+enemy and the yard; `xtask ci`.
+
+**Review.** The pages say only what `main` has. The example holds no game's names, content or assets:
+its bodies are boxes on the engine's test skeleton.
+
+**Built.** As above. The simulation half of the example (`Yard`) links no client type, so its tests
+need no GPU. The level's blocks are one list that collision, the picture and the navmesh are all made
+from. What the pages found missing is in their "Not built yet" lists.
