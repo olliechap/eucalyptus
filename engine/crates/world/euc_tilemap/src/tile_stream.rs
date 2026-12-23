@@ -7,10 +7,16 @@
 //! [`StreamedTileMap::ready`] says every chunk under the area the tick can read is resident.
 //! All bookkeeping is in `BTreeMap`s and integer pixels, so the same calls give the same
 //! results on every machine.
+//!
+//! A map can count its resident bytes in the IO service's residency
+//! ([`StreamedTileMap::charge_to`], TILE-19); it stays the only one that drops its chunks.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
+use euc_asset_db::AssetId;
+use euc_io::{IoPriority, ResidencyManager, StreamCategory};
 use euc_reflect::settings::SettingValue;
 
 use crate::chunked::{ChunkCells, StreamedLayer};
@@ -105,6 +111,54 @@ fn cell_span(lo: i64, hi: i64, base: i64, size: i64, count: u32) -> Option<(u32,
     (a < b).then_some((a as u32, b as u32))
 }
 
+/// A streamed map's entry in an IO service's residency (TILE-19): one pinned asset holding the
+/// map's resident chunk bytes, forgotten when this drops.
+struct Charge {
+    residency: Arc<ResidencyManager>,
+    id: AssetId,
+    bytes: u64,
+}
+
+impl Charge {
+    fn new(residency: Arc<ResidencyManager>, id: AssetId, bytes: u64) -> Self {
+        // The floor holds before the entry is admitted, so nothing on another thread can evict
+        // it between the admit and the pin.
+        residency.set_floor(id, 1);
+        let charge = Self {
+            residency,
+            id,
+            bytes,
+        };
+        charge.write();
+        charge
+    }
+
+    fn set(&mut self, bytes: u64) {
+        if bytes != self.bytes {
+            self.bytes = bytes;
+            self.write();
+        }
+    }
+
+    fn write(&self) {
+        self.residency.admit(
+            self.id,
+            StreamCategory::World,
+            0,
+            self.bytes,
+            IoPriority::Visible,
+        );
+        self.residency.pin(self.id, true);
+    }
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        self.residency.remove(self.id);
+        self.residency.set_floor(self.id, 0);
+    }
+}
+
 /// A [`ChunkedMap`] streamed around the game's views. Read-only: its cells are the cooked
 /// map's.
 pub struct StreamedTileMap {
@@ -124,6 +178,7 @@ pub struct StreamedTileMap {
     visible_missing: usize,
     over_budget: bool,
     done: Vec<(u32, Result<Vec<u8>, String>)>,
+    charge: Option<Charge>,
 }
 
 impl StreamedTileMap {
@@ -158,6 +213,7 @@ impl StreamedTileMap {
             visible_missing: 0,
             over_budget: false,
             done: Vec::new(),
+            charge: None,
         })
     }
 
@@ -193,6 +249,21 @@ impl StreamedTileMap {
             ANIMATE => self.map.asset_mut().map.apply_setting(key, value),
             _ => false,
         }
+    }
+
+    /// Counts this map's resident chunk bytes in `residency` ([`Io::residency`](euc_io::Io::residency)),
+    /// so the IO overlay and `io_residency` show them: one pinned asset `id` in
+    /// [`StreamCategory::World`], brought up to date by each [`update`](Self::update) and
+    /// forgotten when the map drops or is charged elsewhere. Give each streamed map an id of its
+    /// own, such as the map asset's.
+    ///
+    /// Only this map drops its chunks, by its margins and `tile.stream_budget_mb`: the residency
+    /// never evicts them. Its bytes do count against the category's budget, so they can push out
+    /// other world assets that nothing holds.
+    pub fn charge_to(&mut self, residency: &Arc<ResidencyManager>, id: AssetId) {
+        // The old entry goes first: it may be the same id in the same residency.
+        self.charge = None;
+        self.charge = Some(Charge::new(Arc::clone(residency), id, self.resident_bytes));
     }
 
     fn base(&self, layer: LayerRef, origin: (i32, i32)) -> (i64, i64) {
@@ -432,6 +503,9 @@ impl StreamedTileMap {
             }
         }
         self.over_budget = self.resident_bytes > self.budget_bytes;
+        if let Some(charge) = &mut self.charge {
+            charge.set(self.resident_bytes);
+        }
         self.visible_missing = want
             .iter()
             .filter(|&(k, &urgent)| urgent && !self.resident.contains_key(k))

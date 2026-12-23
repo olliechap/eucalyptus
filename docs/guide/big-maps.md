@@ -46,6 +46,19 @@ in flight, failed or missing from a view, and `over_budget` when the views alone
 the budget. `update`'s changes list each failed read once; it is asked for again after it leaves
 the load areas.
 
+To see the map's memory in the IO overlay and `io_residency`, charge it once after making it, with
+an id no other map uses:
+
+```rust
+let id = euc_asset_db::AssetId::from_path("maps/world.tilechunks");
+world_map.charge_to(content.io().residency(), id);
+```
+
+It shows as one pinned `world` asset holding the resident chunks' bytes, until the map drops. The
+map alone still decides which chunks to drop. The bytes count against the world category's budget
+(its 5% share of `io.streaming_pool_mb`), so other streamed world assets may be evicted to make
+room.
+
 ## Collision from the same chunks: hold the tick
 
 Feed `StreamedRegions` from the streamed value layer inside its `load` callback. World cell
@@ -88,4 +101,3 @@ the file is cook output, so change the map's source and cook it again.
 - Editing streamed layers at run time: `StreamedTileMap` is read-only (TILE-17).
 - Tiled `.world` files, LDtk multi-level worlds and layers past the import's 16 M cells
   (TILE-18).
-- Chunk memory is not yet shown in the IO overlay's residency (TILE-19).
