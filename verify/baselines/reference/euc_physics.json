@@ -157,6 +157,32 @@
       "tolerance_pct": 5.0,
       "source_doc": "docs/game-engine/modules/simulation/physics.md#performance-budgets",
       "updated_from": ""
+    },
+    {
+      "bench": "euc_physics::bench_activate_chunks_40",
+      "metric": "Static part swapped for 40 chunks, batch prepared (physics' share of destruction's activation)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00003,
+      "hard_limit": 0.000075,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/simulation/physics.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_physics::bench_let_go_chunks_200",
+      "metric": "200 chunks let go as bodies (physics' share of destruction's explosion)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00035,
+      "hard_limit": 0.0007,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/simulation/physics.md#performance-budgets",
+      "updated_from": ""
     }
   ]
 }

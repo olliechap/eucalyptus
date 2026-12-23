@@ -609,6 +609,9 @@ impl EnginePlugin for NetcodeClientPlugin {
     }
 
     fn build(&self, app: &mut App) {
+        // The client's ticks keep up with the server's, so nothing slows them but clock sync's
+        // nudge (KERN-52).
+        app.time_flow_mut().hold_real_time();
         let host = self.host.clone();
         app.frame_loop_mut().add_phase_callback(
             FramePhase::NetReceive,

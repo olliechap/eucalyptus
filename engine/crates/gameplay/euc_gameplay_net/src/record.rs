@@ -13,6 +13,8 @@
 //! - a push out of a kinematic body that is not a character (a door or platform the server
 //!   moves into the pawn: [`CharacterMovement::pushed_by_mover`], ACHT-11), whose speed is not
 //!   a pawn's. A dynamic prop is not one: players shove props, so its push is the pawn's own;
+//! - a bounce, volume or push that can add to the pawn's speed, until the pawn lands from the
+//!   fall it caused ([`CharacterMovement::moved_by_surroundings`], GAME-67 and GAME-68);
 //! - any other path that marks it with [`mark_discontinuity`]: an authored warp, a possession
 //!   that places the pawn, a launch pad's impulse.
 //!
@@ -172,6 +174,7 @@ pub(crate) fn record_motion(world: &mut World) {
             || prev.is_some_and(|p| p.mode == external)
             || carried
             || m.pushed_by_mover
+            || m.moved_by_surroundings
             || world.get::<MotionDiscontinuity>(pawn).is_some()
             || respawned
             || damaged

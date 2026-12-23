@@ -1,13 +1,15 @@
 //! Static collider batches in a world (PHYS-06b): insert, remove and the query layer.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use rapier3d::parry::shape::SharedShape;
 use rapier3d::prelude as rp;
 
 use super::{combine, v3, GeometryChanged, PhysicsWorld, Published};
-use crate::query::{BatchLayer, QueryTree};
-use crate::static_batch::PreparedStaticBatch;
-use crate::types::{PhysicsError, StaticBatchId};
+use crate::query::{BatchLayer, LeafKey, QueryEntry, QueryTree};
+use crate::static_batch::{BatchCollider, PreparedStaticBatch};
+use crate::types::{ColliderHandle, PhysicsError, StaticBatchId};
 
 /// A batch in a world's state: what a snapshot keeps and a remove takes away.
 #[derive(Clone)]
@@ -16,6 +18,20 @@ pub(crate) struct BatchRecord {
     /// Posed for this world; `None` for a ghost, which has backend colliders only.
     pub tree: Option<Arc<QueryTree>>,
     pub body: rp::RigidBodyHandle,
+    /// The backend's handle of each of the batch's colliders.
+    pub colliders: Vec<rp::ColliderHandle>,
+    /// What has been taken out of it (PHYS-13a).
+    pub taken: Option<Arc<Taken>>,
+}
+
+/// What a world has taken out of a batch.
+#[derive(Clone, Default)]
+pub(crate) struct Taken {
+    /// By backend compound a part has gone from: the children gone from it, a bit each, and
+    /// the pieces that stand for it. A piece is one collider on a fixed body of its own: the
+    /// backend takes every collider of a body that gains or loses one for changed, and wakes
+    /// what touches it.
+    compounds: BTreeMap<u32, (Vec<u64>, Vec<Option<rp::RigidBodyHandle>>)>,
 }
 
 impl PhysicsWorld {
@@ -78,34 +94,20 @@ impl PhysicsWorld {
             )));
         }
         let at = self.local("static batch origin", batch.0.origin)?;
-        let dt = self.desc.tick_dt();
-        let mut colliders = Vec::with_capacity(batch.0.colliders.len());
-        for c in &batch.0.colliders {
-            let mat = self.desc.materials.get(c.material).clone();
-            let builder = rp::ColliderBuilder::new(c.shape.clone())
-                .position(c.pose)
-                .friction(mat.dynamic_friction)
-                .restitution(mat.restitution)
-                .friction_combine_rule(combine(mat.friction_combine))
-                .restitution_combine_rule(combine(mat.restitution_combine))
-                // A fixed body needs no mass, and a density would have the backend sum every
-                // part's mass properties here.
-                .density(0.0)
-                .user_data(u128::from(c.layer.index()))
-                .active_hooks(
-                    rp::ActiveHooks::FILTER_CONTACT_PAIRS
-                        | rp::ActiveHooks::FILTER_INTERSECTION_PAIR,
-                )
-                .contact_force_event_threshold(self.desc.impact_impulse_threshold / dt);
-            colliders.push(builder);
-        }
+        let builders: Vec<rp::ColliderBuilder> = batch
+            .0
+            .colliders
+            .iter()
+            .map(|c| self.batch_collider(c, c.shape.clone()))
+            .collect();
         let st = &mut self.state;
         let body = st
             .bodies
             .insert(rp::RigidBodyBuilder::fixed().translation(v3(at)));
-        for c in colliders {
-            st.colliders.insert_with_parent(c, body, &mut st.bodies);
-        }
+        let colliders = builders
+            .into_iter()
+            .map(|c| st.colliders.insert_with_parent(c, body, &mut st.bodies))
+            .collect();
         let tree = (!ghost).then(|| batch.tree_for(self.desc.origin));
         let (i, g) = self.state.batch_slots.insert(());
         let id = StaticBatchId::new(i, g);
@@ -115,11 +117,13 @@ impl PhysicsWorld {
                 batch: batch.clone(),
                 tree: tree.clone(),
                 body,
+                colliders,
+                taken: None,
             },
         );
         self.change_layer(|layer| {
             if let Some(t) = tree {
-                layer.insert(t);
+                layer.insert(LeafKey::Batch(id), t);
             }
         });
         if !ghost {
@@ -137,9 +141,168 @@ impl PhysicsWorld {
             return Err(PhysicsError::StaleHandle(id.to_bits()));
         };
         self.state.batch_slots.remove(id.index(), id.generation());
+        self.remove_backend_body(rec.body);
+        for (_, pieces) in rec.taken.iter().flat_map(|t| t.compounds.values()) {
+            for piece in pieces.iter().flatten() {
+                self.remove_backend_body(*piece);
+            }
+        }
+        let tree = rec.tree;
+        self.change_layer(|layer| layer.remove(LeafKey::Batch(id)));
+        if report && tree.is_some() {
+            self.batch_geometry(&rec.batch);
+        }
+        Ok(())
+    }
+
+    /// The backend collider for one of a batch's colliders, or for a piece of it (`shape`).
+    fn batch_collider(&self, c: &BatchCollider, shape: SharedShape) -> rp::ColliderBuilder {
+        let mat = self.desc.materials.get(c.material).clone();
+        rp::ColliderBuilder::new(shape)
+            .position(c.pose)
+            .friction(mat.dynamic_friction)
+            .restitution(mat.restitution)
+            .friction_combine_rule(combine(mat.friction_combine))
+            .restitution_combine_rule(combine(mat.restitution_combine))
+            // A fixed body needs no mass, and a density would have the backend sum every
+            // part's mass properties here.
+            .density(0.0)
+            .user_data(u128::from(c.layer.index()))
+            .active_hooks(
+                rp::ActiveHooks::FILTER_CONTACT_PAIRS | rp::ActiveHooks::FILTER_INTERSECTION_PAIR,
+            )
+            .contact_force_event_threshold(self.desc.impact_impulse_threshold / self.desc.tick_dt())
+    }
+
+    /// The batches here that queries see, by their handles' index.
+    pub(super) fn batches_by_index(&self) -> BTreeMap<u32, Vec<StaticBatchId>> {
+        let mut out: BTreeMap<u32, Vec<StaticBatchId>> = BTreeMap::new();
+        for (id, r) in self.state.batches.iter().filter(|(_, r)| r.tree.is_some()) {
+            out.entry(r.batch.body().index()).or_default().push(*id);
+        }
+        out
+    }
+
+    /// The query entry of the batch part `collider` names, if it is still in batch `id`.
+    pub(super) fn batch_part(
+        &self,
+        id: StaticBatchId,
+        collider: ColliderHandle,
+    ) -> Option<(u32, &QueryEntry)> {
+        let rec = self.state.batches.get(&id)?;
+        let part = rec.batch.part_of(collider)?;
+        Some((part, rec.tree.as_ref()?.find(collider)?))
+    }
+
+    /// Takes `parts` (each still there) out of batch `id` (PHYS-13a): out of its backend
+    /// colliders here, and where queries see the batch out of its query tree, into the rewind
+    /// window's cover, with a geometry change for each. The first part to go from a compound
+    /// puts the compound's pieces in its place, and each later one builds its own piece again.
+    pub(super) fn take_batch_parts(&mut self, id: StaticBatchId, parts: &[u32]) {
+        let Some(rec) = self.state.batches.get(&id).cloned() else {
+            return;
+        };
+        let batch = &rec.batch;
+        if cfg!(debug_assertions) && !batch.is_ready_to_cut() {
+            tracing::warn!(
+                "physics cuts a static batch of {} parts on the tick: call \
+                 PreparedStaticBatch::prepare_part_removal while the cell is staged (body {:?})",
+                batch.parts(),
+                batch.body()
+            );
+        }
+        let Some(at) = self.state.bodies.get(rec.body).map(|b| *b.position()) else {
+            return;
+        };
+        let mut taken = rec.taken.as_deref().cloned().unwrap_or_default();
+        // The pieces to build again, by backend compound.
+        let mut touched: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+        for p in parts {
+            let place = batch.0.places[*p as usize];
+            let Some(cut) = &batch.cuts()[place.collider as usize] else {
+                self.remove_backend_collider(rec.colliders[place.collider as usize]);
+                continue;
+            };
+            let children = place.first..place.first + place.count;
+            touched
+                .entry(place.collider)
+                .or_default()
+                .insert(cut.piece_of[place.first as usize]);
+            let (gone, _) = taken
+                .compounds
+                .entry(place.collider)
+                .or_insert_with(|| (vec![0; cut.piece_of.len().div_ceil(64)], Vec::new()));
+            for c in children {
+                gone[c as usize / 64] |= 1 << (c % 64);
+            }
+        }
+        for (n, pieces) in touched {
+            let collider = &batch.0.colliders[n as usize];
+            let (Some(cut), Some(all), Some((gone, here))) = (
+                &batch.cuts()[n as usize],
+                collider.shape.as_compound(),
+                taken.compounds.get_mut(&n),
+            ) else {
+                continue;
+            };
+            if here.is_empty() {
+                self.remove_backend_collider(rec.colliders[n as usize]);
+                *here = vec![None; cut.pieces.len()];
+                for (i, (_, shape)) in cut.pieces.iter().enumerate() {
+                    if !pieces.contains(&(i as u32)) {
+                        here[i] = Some(self.insert_piece(at, collider, shape.clone()));
+                    }
+                }
+            }
+            for i in pieces {
+                if let Some(old) = here[i as usize].take() {
+                    self.remove_backend_body(old);
+                }
+                let left: Vec<_> = (cut.pieces[i as usize].0.iter())
+                    .filter(|c| gone[**c as usize / 64] >> (**c % 64) & 1 == 0)
+                    .map(|c| all.shapes()[*c as usize].clone())
+                    .collect();
+                if !left.is_empty() {
+                    let shape = SharedShape::compound(left);
+                    here[i as usize] = Some(self.insert_piece(at, collider, shape));
+                }
+            }
+        }
+        let mut tree = None;
+        if let Some(old) = &rec.tree {
+            let handles: Vec<ColliderHandle> =
+                parts.iter().map(|p| batch.part_collider(*p)).collect();
+            let entries: Vec<QueryEntry> = handles
+                .iter()
+                .filter_map(|h| old.find(*h).cloned())
+                .collect();
+            self.static_geometry(entries.iter().map(|e| (e.aabb, e.layer)), false);
+            self.keep_covers(entries);
+            let new = Arc::new(old.without(&handles, false));
+            tree = Some(Arc::clone(&new));
+            self.change_layer(|layer| layer.prune(LeafKey::Batch(id), new));
+        }
+        if let Some(r) = self.state.batches.get_mut(&id) {
+            r.taken = Some(Arc::new(taken));
+            r.tree = tree;
+        }
+    }
+
+    fn remove_backend_collider(&mut self, c: rp::ColliderHandle) {
+        let st = &mut self.state;
+        st.colliders.remove(
+            c,
+            &mut st.islands,
+            &mut st.bodies,
+            &mut st.soft_bodies,
+            true,
+        );
+    }
+
+    fn remove_backend_body(&mut self, b: rp::RigidBodyHandle) {
         let st = &mut self.state;
         st.bodies.remove(
-            rec.body,
+            b,
             &mut st.islands,
             &mut st.colliders,
             &mut st.impulse_joints,
@@ -147,16 +310,21 @@ impl PhysicsWorld {
             &mut st.soft_bodies,
             true,
         );
-        let tree = rec.tree;
-        self.change_layer(|layer| {
-            if let Some(t) = &tree {
-                layer.remove_tree(t);
-            }
-        });
-        if report && tree.is_some() {
-            self.batch_geometry(&rec.batch);
-        }
-        Ok(())
+    }
+
+    /// A piece of a compound of a batch whose body is at `at`.
+    fn insert_piece(
+        &mut self,
+        at: rapier3d::math::Pose,
+        c: &BatchCollider,
+        shape: SharedShape,
+    ) -> rp::RigidBodyHandle {
+        let builder = self.batch_collider(c, shape);
+        let st = &mut self.state;
+        let body = st.bodies.insert(rp::RigidBodyBuilder::fixed().pose(at));
+        st.colliders
+            .insert_with_parent(builder, body, &mut st.bodies);
+        body
     }
 
     fn batch_geometry(&mut self, batch: &PreparedStaticBatch) {
@@ -171,7 +339,7 @@ impl PhysicsWorld {
 
     /// Moves the state to a new batch epoch, changing the kept layer in place by `f` when it
     /// is the state's; otherwise the next query builds it again.
-    fn change_layer(&mut self, f: impl FnOnce(&mut BatchLayer)) {
+    pub(super) fn change_layer(&mut self, f: impl FnOnce(&mut BatchLayer)) {
         self.batch_epochs += 1;
         let epoch = self.batch_epochs;
         let was = self.state.batch_epoch;
@@ -197,17 +365,22 @@ impl PhysicsWorld {
         published: &mut Published,
         loose: Arc<QueryTree>,
     ) -> Arc<QueryTree> {
-        if self.state.batches.values().all(|r| r.tree.is_none()) {
+        if self.state.bulk.groups.is_empty()
+            && self.state.batches.values().all(|r| r.tree.is_none())
+        {
             return loose;
         }
         let layer = match &published.batches {
             Some(l) if l.epoch == self.state.batch_epoch => Arc::clone(l),
             _ => {
                 let mut layer = BatchLayer::default();
-                for r in self.state.batches.values() {
+                for (id, r) in &self.state.batches {
                     if let Some(t) = &r.tree {
-                        layer.insert(Arc::clone(t));
+                        layer.insert(LeafKey::Batch(*id), Arc::clone(t));
                     }
+                }
+                for (n, t) in &self.state.bulk.groups {
+                    layer.insert(LeafKey::Group(*n), Arc::clone(t));
                 }
                 layer.epoch = self.state.batch_epoch;
                 let layer = Arc::new(layer);
