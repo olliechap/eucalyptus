@@ -903,6 +903,8 @@ the bound of 20 %; the assist is left as it was.
   never leave the ground. The spring threw the light corner up within one tick, before the damper had
   felt it move. Past three times the corner's weight the force now fits the end of the tick; below that
   nothing changes.
+- **The car over a 10 cm bump** meets the same rule. Its body now rises 5.2 cm and dips 1.9 cm, where it rose 3.6 and
+  dipped 1.1; worked out in fine steps it is 4.3 and 1.3. It was about as far under as it is over now.
 - **The cart's hop over a 3 cm bump is its own.** The step is as high as its whole travel, and it meets it in one
   tick at 20 km/h. Worked out in fine steps a corner rises 6 to 8 cm and stays off the ground for 0.18 to
   0.22 s; the drive shows 6 cm.
