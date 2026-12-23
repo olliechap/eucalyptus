@@ -94,6 +94,7 @@ mod roaming;
 mod run;
 #[cfg(feature = "world")]
 mod scene_spawn;
+mod slow_motion;
 #[cfg(feature = "gameplay-vfx")]
 mod smoke;
 mod starter;
@@ -126,6 +127,7 @@ pub use crowd_frames::{
     CROWD_FRAMES,
 };
 pub use euc_asset_pipeline::{Content, ContentSource};
+pub use euc_platform::page::MouseLook;
 #[cfg(feature = "world")]
 pub use features::{shading_models, WorldFeatures, FEATURES, FEATURES_WORLD_2D};
 pub use features::{Features, FEATURES_2D, NO_WORLD};
@@ -146,6 +148,7 @@ pub use region::region_choice;
 #[cfg(feature = "online")]
 pub use roaming::{ProfileRoaming, RoamingError, RoamingSync, ROAMING_TRIES};
 pub use run::{frame, run, start_game, Game};
+pub use slow_motion::SlowsWithGame;
 
 /// Writes one line for whoever runs the game to read: the browser's console on a page, stdout
 /// natively. The browser smoke reads some of a fixture's lines (RHI-34).

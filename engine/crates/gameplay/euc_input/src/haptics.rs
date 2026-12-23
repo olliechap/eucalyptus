@@ -8,16 +8,23 @@
 //! nothing more), and sending each pad its rumble only when it changes. Authored effects with a
 //! track per motor and adaptive-trigger effects are [`HapticAsset`]s
 //! ([`HapticsPlayer::play_asset`]); each pad gets what its [`HapticCaps`] can play.
+//!
+//! A player on a phone's touch screen feels the same rumble through the phone's own vibration
+//! where the browser allows it (INPUT-23): the mix of the body motors, as time on and off.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use euc_platform::{DeviceId, HapticsCommand, PadTriggerEffect, PlatformError, RawInput, Side};
+use euc_platform::{
+    DeviceId, DeviceKind, HapticsCommand, PadTriggerEffect, PlatformError, PointerKind, RawInput,
+    Side,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::device::DeviceManager;
 use crate::haptic_asset::{HapticAsset, HapticCaps, TriggerEffect};
 use crate::map::PlayerSlot;
+use crate::phone_haptics::{pattern, PhoneState};
 
 /// How an effect's strength rises and falls over its duration: up from nothing over
 /// `attack_ms`, full until `release_ms` before the end, then down to nothing. Both 0 (the
@@ -164,11 +171,30 @@ pub struct HapticHandle(u64);
 /// Where rumble goes. [`RawInput`] is the real one; tests may record instead.
 pub trait HapticsSink {
     fn send(&mut self, device: DeviceId, command: HapticsCommand) -> Result<(), PlatformError>;
+
+    /// Whether the player last used a touch screen, whose phone may vibrate (INPUT-23).
+    fn touch_in_use(&self) -> bool {
+        false
+    }
+
+    /// Vibrates the phone: milliseconds on, off, on and so on, in place of what was playing.
+    /// Empty stops it.
+    fn vibrate(&mut self, pattern_ms: &[u32]) {
+        let _ = pattern_ms;
+    }
 }
 
 impl HapticsSink for RawInput {
     fn send(&mut self, device: DeviceId, command: HapticsCommand) -> Result<(), PlatformError> {
         self.send_haptics(device, command)
+    }
+
+    fn touch_in_use(&self) -> bool {
+        self.pointer_kind() == PointerKind::Touch
+    }
+
+    fn vibrate(&mut self, pattern_ms: &[u32]) {
+        RawInput::vibrate(self, pattern_ms);
     }
 }
 
@@ -241,6 +267,7 @@ pub struct HapticsPlayer {
     vibration: BTreeMap<PlayerSlot, f32>,
     caps: BTreeMap<DeviceId, HapticCaps>,
     sent: BTreeMap<DeviceId, PadState>,
+    phone: PhoneState,
     errors: Vec<String>,
 }
 
@@ -464,7 +491,45 @@ impl HapticsPlayer {
                 }
             }
         }
+        self.update_phone(now_ns, devices, sink);
         self.playing.retain(|p| p.end_ns > now_ns);
+    }
+
+    /// Sends the phone the rumble of the player who touches its screen, when it changes or the
+    /// last pattern ran out before the effects did. A player on a pad or a mouse gets none.
+    fn update_phone(&mut self, now_ns: u64, devices: &DeviceManager, sink: &mut dyn HapticsSink) {
+        let player = devices
+            .player_for(DeviceId::MOUSE)
+            .filter(|&p| sink.touch_in_use() && devices.last_kind(p) != Some(DeviceKind::Gamepad))
+            .filter(|&p| self.vibration(p) > 0.0);
+        let end_ns = player.and_then(|p| self.top(p, now_ns).map(|e| e.end_ns).max());
+        let (Some(player), Some(end_ns)) = (player, end_ns) else {
+            if self.phone.playing.take().is_some() {
+                sink.vibrate(&[]);
+            }
+            return;
+        };
+        // Which effects, and how strong the player has them, as one number.
+        let mix = |hash: u64, value: u64| (hash ^ value).wrapping_mul(0x0000_0100_0000_01b3);
+        let playing = self
+            .top(player, now_ns)
+            .fold(u64::from(self.vibration(player).to_bits()), |hash, p| {
+                mix(hash, p.handle.0)
+            });
+        if self.phone.playing == Some(playing) && now_ns < self.phone.until_ns {
+            return;
+        }
+        let left_ms = u32::try_from((end_ns - now_ns).div_ceil(1_000_000)).unwrap_or(u32::MAX);
+        let (pattern_ms, covered_ms) = pattern(left_ms, |ms| {
+            let at_ns = now_ns + u64::from(ms) * 1_000_000;
+            let [low, high] = self.pad_state(player, at_ns, HapticCaps::default()).body;
+            low.max(high)
+        });
+        self.phone = PhoneState {
+            playing: Some(playing),
+            until_ns: now_ns + u64::from(covered_ms) * 1_000_000,
+        };
+        sink.vibrate(&pattern_ms);
     }
 
     /// Send failures since the last call.
@@ -562,6 +627,83 @@ mod tests {
         haptics.play(player, hit, 1.0, 1, 300 * MS);
         haptics.update(300 * MS, &devices, &mut raw);
         assert!(raw.sent_haptics().is_empty());
+    }
+
+    fn touch(raw: &mut RawInput, devices: &mut DeviceManager) {
+        let event = euc_platform::RawInputEvent {
+            device: DeviceId::MOUSE,
+            t_ns: 1,
+            kind: euc_platform::RawInputKind::Touch {
+                id: 1,
+                phase: euc_platform::TouchPhase::Started,
+                x: 10.0,
+                y: 10.0,
+                primary: false,
+            },
+        };
+        raw.push(event);
+        devices.note(&event);
+    }
+
+    #[test]
+    fn a_player_on_a_touch_screen_feels_it_through_the_phone() {
+        let (mut raw, mut devices, _) = setup();
+        let mut haptics = HapticsPlayer::new();
+        let player = PlayerSlot(0);
+        let hit = HapticEffect::new(1.0, 0.5, 200);
+        // On a mouse: the pad rumbles as it always has, and no phone does.
+        haptics.play(player, hit, 1.0, 1, 0);
+        haptics.update(0, &devices, &mut raw);
+        assert_eq!(raw.sent_haptics().len(), 1);
+        assert!(raw.sent_vibrations().is_empty());
+
+        touch(&mut raw, &mut devices);
+        haptics.update(50 * MS, &devices, &mut raw);
+        assert_eq!(raw.sent_vibrations(), [vec![150]]);
+        // Nothing changed: nothing sent. It ends: the phone stops, once.
+        haptics.update(100 * MS, &devices, &mut raw);
+        assert_eq!(raw.sent_vibrations().len(), 1);
+        haptics.update(250 * MS, &devices, &mut raw);
+        haptics.update(260 * MS, &devices, &mut raw);
+        assert_eq!(raw.sent_vibrations(), [vec![150], vec![]]);
+
+        // Half strength is half the time on; a second effect replaces the pattern, and
+        // stopping everything stops the phone.
+        haptics.set_vibration(player, 0.5);
+        haptics.play(player, HapticEffect::new(1.0, 0.0, 80), 1.0, 1, 300 * MS);
+        haptics.update(300 * MS, &devices, &mut raw);
+        assert_eq!(raw.sent_vibrations()[2], [20, 20, 20]);
+        haptics.play(player, HapticEffect::new(1.0, 0.0, 40), 1.0, 2, 310 * MS);
+        haptics.update(310 * MS, &devices, &mut raw);
+        assert_eq!(raw.sent_vibrations()[3], [20]);
+        haptics.stop_all(player);
+        haptics.update(320 * MS, &devices, &mut raw);
+        assert_eq!(raw.sent_vibrations().len(), 5);
+        assert!(raw.sent_vibrations()[4].is_empty());
+
+        // Off means off, and turning it off stops what plays.
+        haptics.play(player, hit, 1.0, 1, 400 * MS);
+        haptics.update(400 * MS, &devices, &mut raw);
+        haptics.set_vibration(player, 0.0);
+        haptics.update(410 * MS, &devices, &mut raw);
+        assert_eq!(raw.sent_vibrations().len(), 7);
+        assert!(raw.sent_vibrations()[6].is_empty());
+        haptics.play(player, hit, 1.0, 1, 420 * MS);
+        haptics.update(420 * MS, &devices, &mut raw);
+        assert_eq!(raw.sent_vibrations().len(), 7);
+    }
+
+    #[test]
+    fn a_long_weak_rumble_is_sent_again_as_its_pattern_runs_out() {
+        let (mut raw, mut devices, _) = setup();
+        touch(&mut raw, &mut devices);
+        let mut haptics = HapticsPlayer::new();
+        haptics.play(PlayerSlot(0), HapticEffect::new(0.5, 0.0, 5000), 1.0, 0, 0);
+        for frame in 0..320 {
+            haptics.update(frame * 16 * MS, &devices, &mut raw);
+        }
+        let sent = raw.sent_vibrations();
+        assert_eq!(sent.len(), 4, "three patterns and a stop: {sent:?}");
     }
 
     #[test]
