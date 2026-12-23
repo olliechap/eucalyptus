@@ -43,6 +43,8 @@
 - Messages and locales (UI-11, review): MessageFormat 2 messages with CLDR plurals and numbers
   (ICU4X, only in `euc_ui_core`), locale fallback through CLDR parents, a live pseudo-locale,
   `lint_tables` and `xtask loc-check`, and `bench_locale_switch`.
+- Floating numbers (`NumberPops`, `FloatingNumbers`; UI-41, review), `@keyframes` animations with
+  `opacity` that fades what is under it (UI-42, review), `Counter` and `Reel` (UI-43, review).
 - **Missing:** style inheritance, box shadows, `em`
   units, field generation within its budget, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
@@ -1654,7 +1656,7 @@ emoji, hyphenation.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | UI-06, UI-11 | doing |
+| P5 | M | UI-06, UI-11 | review |
 
 **Goal.** A game shows a number at a world point (damage, healing, a score, a pickup) that pops,
 rises and fades. Quick hits on one target add up into one number. Filed from game feedback
@@ -1665,7 +1667,7 @@ rises and fades. Quick hits on one target add up into one number. Filed from gam
 
 **Change.** `euc_ui` (`src/pops.rs`, new; `src/template.rs`'s factory; `src/lib.rs`);
 `euc_ui_core` (`HudData::Pops`, `ScreenPop`; `FloatingNumbers` in the default theme); the
-settings file; `docs/guide/ui.md`.
+settings file; `docs/guide/ui.md`; the module spec's Implementation status and `progress.md`.
 
 **API.**
 
@@ -1684,19 +1686,26 @@ impl NumberPops {
     pub fn show(&mut self, cx: &mut ReactiveCx, view: &ProjectionDesc, reduced_motion: bool,
                 project: impl Fn(WorldPos) -> Option<Projected>);
     pub fn bind(&self, ui: &mut UiTree, cx: &ReactiveCx, node: UiNodeId) -> Result<(), UiError>;
+    pub fn desc(&self) -> &PopDesc; pub fn set_max(&mut self, max: usize);
     pub fn clear(&mut self); pub fn len(&self) -> usize; pub fn is_empty(&self) -> bool;
 }
 pub struct FloatingNumbers; // the widget; property `pops`
+pub struct ScreenPop { pub x: f32, pub y: f32, pub offset: (f32, f32), pub amount: f64,
+                       pub message: Option<LocKey>, pub look: usize, pub color: Option<Color>,
+                       pub size: f32, pub scale: f32, pub alpha: f32, pub occluder: Option<Occluder> }
+impl Strings { pub fn number(&self, value: f64, decimals: u8) -> String; }
 ```
 
 **Steps.**
 
 1. The pool holds at most `max` numbers in storage taken once; a new one past that replaces the
-   oldest. `max` 0 shows none.
+   one longest since its last hit. `max` 0 shows none. `set_max` changes the cap live: lowering it
+   drops the oldest, and storage grows only when it rises.
 2. A hit joins a live number of the same `target` and look `group` whose last hit was under
    `merge_s` ago: the amounts add, the point moves to the new hit, the pop and the life start
    again, and the later look in `looks` wins (so a critical hit keeps its look). The rise goes on
-   from where it was, so the number never jumps down.
+   from where it was and is capped, so the number never jumps down. The sum is kept unrounded, an
+   amount that is not finite is ignored, and a look out of range is look 0.
 3. `target` is the game's own id. The engine reads no damage event and knows no rule.
 4. The text is the look's `message` with the argument `n` (`+{$n :integer}`), or the whole number
    in the locale's digits. No text of the engine's own.
@@ -1704,7 +1713,8 @@ pub struct FloatingNumbers; // the widget; property `pops`
    multiplies the style's `font-size`.
 6. Neighbours drift apart by a fixed pattern from the number's serial, not a random stream.
 7. With reduced motion a number neither pops, rises nor drifts; it holds and fades.
-8. Hidden behind the scene only when `occluded` is set, with UI-06's one-tap test.
+8. Hidden behind the scene only when `occluded` is set, with UI-06's one-tap test at the point
+   before the rise; only on `ScreenLayer::World`, and never on WebGL2.
 
 **Tests.** `quick_hits_on_one_target_add_up`, `a_late_hit_starts_a_new_number`,
 `groups_do_not_mix_and_a_critical_keeps_its_look`, `numbers_pop_rise_and_fade`,
@@ -1717,12 +1727,18 @@ pub struct FloatingNumbers; // the widget; property `pops`
 **Done when.** `cargo test -p euc_ui -p euc_ui_core`, clippy, `check-settings`, `xtask ci`.
 
 **Review.** Nothing names a weapon, damage type or game; an idle pool costs nothing a frame.
+Person check: `floating_numbers.png` (delegated, Decision Maker, 2026-12-23: approved).
+
+**Built.** As the API. Ruling: reviews/ui41-ruling.md. The pop scales the drawn glyphs, so it makes
+none at each size. Found on the way and fixed here: a language switch did not repaint text whose
+style and box were unchanged, so the tree now repaints every node when the strings change.
+Provisional on: UI-11 (review).
 
 ### UI-42 Keyframe animations
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | UI-08 | doing |
+| P5 | M | UI-08 | review |
 
 **Goal.** A style sheet describes an animation in timed steps and an element plays it, so a banner
 can slide in, hold and leave with no game code timing it. Filed from game feedback (entry 21).
@@ -1730,8 +1746,9 @@ can slide in, hold and leave with no game code timing it. Filed from game feedba
 **Read first.** Spec "What to build" item 20; UI-08; `euc_ui_core/src/anim.rs`, `style.rs`,
 `tree.rs` (`advance`, `restyle`, `emit`).
 
-**Change.** `euc_ui_core` (`style.rs`, `anim.rs`, `tree.rs`); `euc_client`
-(`Client::update_ui`); `docs/guide/ui.md`.
+**Change.** `euc_ui_core` (`style.rs`, `anim.rs`, `tree.rs`, `draw.rs`, `widget.rs`); `euc_ui`
+(`agent_surface.rs`, `hud.rs`); `euc_client` (`Client::update_ui`); `docs/guide/ui.md`; the module
+spec's Implementation status and `progress.md`.
 
 **API.**
 
@@ -1745,7 +1762,8 @@ pub struct Animation { pub name: String, pub duration: f32, pub delay: f32, pub 
                        pub iterations: Option<u32>, pub alternate: bool,
                        pub fill_backwards: bool, pub fill_forwards: bool }
 pub struct Style { /* as now */ pub animations: Vec<Animation> }
-pub enum UiAction { /* as now */ AnimationEnded(String) }
+#[non_exhaustive] pub enum UiAction { /* as now */ AnimationEnded(String) }
+impl DrawCmd { pub fn faded(self, k: f32) -> DrawCmd; }
 impl UiTree { pub fn replay(&mut self, node: UiNodeId); pub fn has_advanced(&self) -> bool; }
 ```
 
@@ -1754,25 +1772,30 @@ impl UiTree { pub fn replay(&mut self, node: UiNodeId); pub fn has_advanced(&sel
 1. `@keyframes` takes `from`, `to` and percentages, several to a block, over the properties a
    transition can ease. Any other property is an error with its line. A property left out of 0% or
    100% takes the element's own value there. An unknown name in `animation` plays nothing, as in
-   CSS.
+   CSS. `extend` merges keyframes by name and the later sheet wins; `var()` works in them.
 2. `animation: name duration [easing] [delay] [count | infinite] [alternate] [forwards |
-   backwards | both]`, comma-separated; a later one wins a property. The easing applies between
+   backwards | both]`, words in any order, `linear` by default, comma-separated, `none` for no
+   animation, not inherited; a later one wins a property. The easing applies between
    each pair of keyframes, as in CSS, and a keyframe may set its own with
    `animation-timing-function`.
 3. An animation starts when its name appears on an element's list, on the first style too, and
-   stops when it leaves; other restyles leave it running. `replay` starts them again.
+   stops when it leaves; other restyles leave it running. `replay` starts them again. A hidden
+   element's stop with no report and start again when it shows.
 4. Animations paint over transitions. Layout, hit testing and `UiTree::style` do not see them.
 5. The end of the last count is a `UiCommand` with `AnimationEnded(name)` from the next `update`,
    so a game starts the next step from it. One that is stopped or infinite sends none.
 6. Reduced motion: `transform` is left out and opacity and colours still play in their time, so a
    banner is still seen and still ends; an infinite animation does not play.
 7. `Client::update_ui` calls `advance(dt)` when the game has not since the last update. Until now
-   a game that did not know to call it saw no transition move.
+   a game that did not know to call it saw no transition move. `advance(0.0)` counts as a call.
+8. `opacity` fades everything under the element, not its own paint alone, so a banner takes its
+   text with it. Only drawing changes: layout, hit testing, focus and `UiTree::style` do not.
 
 **Tests.** `keyframes_parse_and_bad_ones_name_their_line`, `a_banner_enters_holds_and_leaves`,
 `counts_alternate_and_infinite`, `fill_modes_before_and_after`, `an_end_is_reported_once`,
 `restyles_leave_a_running_animation_alone_and_replay_restarts`,
-`reduced_motion_keeps_time_and_drops_movement`, `an_idle_tree_repaints_nothing`, the fuzz test over
+`reduced_motion_keeps_time_and_drops_movement`, `an_idle_tree_repaints_nothing`, opacity through
+nested elements, `faded_reaches_every_colour_and_leaves_the_rest`, the fuzz test over
 sheets with `@keyframes`, and `euc_client`'s `update_ui_advances_animations_once`.
 
 **Settings.** None: `ui.reduced_motion` is read already.
@@ -1781,11 +1804,16 @@ sheets with `@keyframes`, and `euc_client`'s `update_ui_advances_animations_once
 
 **Review.** Existing transition tests pass unchanged; no layout runs while an animation plays.
 
+**Built.** As the API. Ruling: reviews/ui41-ruling.md. Two behaviour changes for games: transitions
+now move in a game that never called `advance`, and `opacity` on a parent fades its children.
+Overlapping children show through each other as they fade (not CSS group opacity), and a `Material`
+quad fades only when its graph uses vertex alpha. Springs stay to do.
+
 ### UI-43 A number that counts, and a strip that spins
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | UI-08, UI-11 | doing |
+| P5 | M | UI-08, UI-11, UI-42 | review |
 
 **Goal.** `Counter` counts to its new value. `Reel` spins a strip of items and stops on the one the
 game chose. Filed from game feedback (entry 21).
@@ -1794,7 +1822,7 @@ game chose. Filed from game feedback (entry 21).
 
 **Change.** `euc_ui_core` (`Widget::advance`, the tree's list of moving widgets,
 `HudData::Reel`, `ReelItem`, the default theme); `euc_ui` (`src/moving.rs`, new; the template
-factory); `docs/guide/ui.md`.
+factory); `docs/guide/ui.md`; the module spec's Implementation status and `progress.md`.
 
 **API.**
 
@@ -1806,33 +1834,42 @@ pub struct Counter { pub message: Option<LocKey>, pub decimals: u8, pub seconds:
 // properties: value (Float or Int), jump (Float or Int), seconds (Float), message (Text key)
 pub struct ReelItem { pub label: TextSource, pub image: Option<ImageId>, pub color: Option<Color> }
 pub struct Reel { pub visible: u32, pub vertical: bool, pub seconds: f32, pub turns: u32, /* private */ }
-// properties: items (HudData::Reel), stop (Int), show (Int), seconds (Float), turns (Int)
-impl Reel { pub fn position(&self) -> f64; pub fn stopped_on(&self) -> Option<usize>; }
+// properties: items (HudData::Reel), stop (Int), spin (Int), show (Int), seconds (Float), turns (Int)
+impl Reel { pub fn position(&self) -> f64; pub fn spinning(&self) -> bool; pub fn stopped_on(&self) -> Option<usize>; }
 ```
 
 **Steps.**
 
 1. `UiTree::advance` calls `Widget::advance` only on widgets a property change may have set moving;
-   a still tree does no work and repaints nothing.
+   a still tree only checks a flag on each node and repaints nothing.
 2. A `Counter`'s first value shows at once. A later one counts from the number on screen, also when
-   it changes mid-count. Its box is measured for the wider of both ends, so nothing beside it moves.
+   it changes mid-count. Its box is measured with its widest digit for the wider of both ends and kept while
+   it counts, so nothing beside it moves. `jump` shows a value at once and reports nothing.
    A screen reader reads the end value, never the ones between.
 3. The game picks the item and sets `stop`; the engine draws no lots. The strip runs at least
    `turns` whole times round, slows, and stops with that item in the middle. A `stop` while it spins
-   goes on from where it is. Out of range is ignored.
+   goes on from where it is. Out of range is ignored. A new `spin` number spins again, so the same
+   item can win twice. New items during a spin land it at once when `stop` is still an item. A
+   screen reader reads the item only once it stops.
 4. Each sends `Finished` once when it gets there. `position` counts items passed, for a tick sound.
 5. Reduced motion: both go straight to the end and still send `Finished`.
 
 **Tests.** `a_counter_counts_to_its_new_value_and_reports_once`, `a_counter_changes_course_mid_count`,
 `counting_moves_no_layout`, `a_counter_reads_its_end_value_to_a_screen_reader`,
 `a_reel_stops_on_the_chosen_item_from_anywhere`, `a_reel_clips_and_centres`,
-`reduced_motion_lands_at_once`, `templates_make_counters`, and goldens `counter.png`, `reel.png`.
+`the_same_item_can_win_twice`, `reduced_motion_lands_at_once`, `templates_make_counters`, and goldens `counter.png`, `reel.png`.
 
 **Settings.** None.
 
 **Done when.** `cargo test -p euc_ui -p euc_ui_core`, clippy, `xtask ci`.
 
 **Review.** No random numbers in the engine; no per-frame work for a still widget.
+Person check: `counter.png` and `reel.png` (delegated, Decision Maker, 2026-12-23: approved).
+
+**Built.** As the API. Ruling: reviews/ui41-ruling.md. `UiTree::advance` looks at a
+flag on each node and steps only widgets that were inserted, changed or are moving. The middle of
+a reel is marked by a tick at each edge, so the item it stops on is not crossed out.
+Provisional on: UI-11 (review), UI-42 (review).
 
 ### UI-44 Template parts, repeated lists and conditions
 

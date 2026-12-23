@@ -242,6 +242,9 @@ impl Widget for Counter {
     any_impl!();
 }
 
+/// How much of the strip's depth each middle tick takes.
+const TICK: f32 = 0.12;
+
 /// A strip of items that spins and stops with the item the game chose in the middle: a prize
 /// wheel, a crate, a slot machine's column. The game picks the winner; the engine draws no
 /// lots.
@@ -254,8 +257,8 @@ impl Widget for Counter {
 /// onto its item. New items during a spin end it on its item at once.
 ///
 /// Style: `accent-color` for a tile whose item has no colour, `color` for labels, `gap` between
-/// tiles, `corner-radius` for them, `alert-color` and `stroke-width` for the mark across the
-/// middle (none when 0).
+/// tiles, `corner-radius` for them, `alert-color` and `stroke-width` for the two ticks that mark
+/// the middle (none when 0).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reel {
     /// How many items show at once; an odd number puts whole tiles at both ends.
@@ -440,13 +443,20 @@ impl Widget for Reel {
         }
         let width = cx.style.stroke_width * cx.scale;
         if width > 0.0 {
-            let rect = if self.vertical {
-                Rect::new(area.x, my - width * 0.5, area.w, width)
-            } else {
-                Rect::new(mx - width * 0.5, area.y, width, area.h)
-            };
             let color = cx.style.alert.faded(cx.style.opacity);
-            cx.list.push(DrawCmd::Rect { rect, color });
+            // A short tick at each edge, so the item it stops on is not crossed out.
+            let ticks = if self.vertical {
+                let long = area.w * TICK;
+                let y = my - width * 0.5;
+                [area.x, area.right() - long].map(|x| Rect::new(x, y, long, width))
+            } else {
+                let long = area.h * TICK;
+                let x = mx - width * 0.5;
+                [area.y, area.bottom() - long].map(|y| Rect::new(x, y, width, long))
+            };
+            for rect in ticks {
+                cx.list.push(DrawCmd::Rect { rect, color });
+            }
         }
         cx.list.push(DrawCmd::PopClip);
     }

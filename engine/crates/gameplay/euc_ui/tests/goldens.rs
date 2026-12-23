@@ -427,6 +427,7 @@ fn floating_numbers_match_their_golden() {
 #[test]
 fn counter_matches_its_golden() {
     let (mut ui, screen) = moving_tree(euc_ui::ScreenLayer::Hud);
+    ui.strings_mut().add(euc_ui::StringTable::new("en"));
     ui.add_style_sheet(
         "@keyframes in { from { opacity: 0; transform: translate(-40, 0); } to { opacity: 1; } }
          .banner { animation: in 1s; border-width: 2; border-color: #ffd24a; }

@@ -1536,7 +1536,7 @@ KillFeed { min-width: 160; gap: 6; color: var(--fg); accent-color: var(--muted);
 Objectives { padding: 6 10; gap: 4; color: var(--fg); accent-color: var(--accent); alert-color: var(--alert); font-size: 16; }
 Minimap { width: 160; height: 160; background: var(--panel); border-width: 1; border-color: var(--muted); color: var(--fg); accent-color: var(--focus); font-size: 16; }
 WorldMarkers { position: absolute; left: 0; top: 0; width: 100%; height: 100%; color: var(--fg); accent-color: var(--focus); alert-color: var(--alert); border-color: #00000080; font-size: 13; }
-FloatingNumbers { position: absolute; left: 0; top: 0; width: 100%; height: 100%; color: #ffffff; alert-color: var(--focus); font-size: 20; text-shadow: 0 1 3 #000000c0; text-rendering: geometricPrecision; }
+FloatingNumbers { position: absolute; left: 0; top: 0; width: 100%; height: 100%; color: #ffffff; alert-color: var(--focus); font-size: 20; text-shadow: 0 1 2 #000000c0; text-rendering: geometricPrecision; }
 Counter { color: var(--fg); font-size: 18; }
 Reel { height: 96; min-width: 320; gap: 6; background: var(--panel); corner-radius: 6; stroke-width: 2; accent-color: var(--control); alert-color: var(--focus); color: var(--fg); font-size: 14; }
 .mono { font-family: monospace; }

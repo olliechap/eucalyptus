@@ -39,9 +39,9 @@ use euc_reflect::{Path, PathSeg, TypeKind, Value};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Button, Color, Compass, Counter, List, LocKey, Meter, Panel, ProgressBar, Prompt, PropValue,
-    ReactiveCx, Reel, RingMeter, Signal, Slider, Subtitle, Text, TextSource, Toast, Toggle,
-    UiError, UiNodeId, UiTree, Widget,
+    Button, Color, Compass, Counter, FloatingNumbers, List, LocKey, Meter, Panel, ProgressBar,
+    Prompt, PropValue, ReactiveCx, Reel, RingMeter, Signal, Slider, Subtitle, Text, TextSource,
+    Toast, Toggle, UiError, UiNodeId, UiTree, Widget,
 };
 
 /// The `.mui` format version this build reads and writes.
@@ -623,6 +623,7 @@ impl WidgetFactory {
         });
         factory.register("Counter", || Box::new(Counter::default()));
         factory.register("Reel", || Box::new(Reel::default()));
+        factory.register("FloatingNumbers", || Box::new(FloatingNumbers::default()));
         factory.register("Compass", || Box::new(Compass::new(90.0)));
         factory
     }

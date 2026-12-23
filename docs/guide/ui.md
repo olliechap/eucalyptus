@@ -92,6 +92,82 @@ Points that are easy to miss:
 The crate docs (`euc_ui`'s `lib.rs`) list every widget; `euc_ui::sample_menu` and `sample_hud`
 are two small screens to read.
 
+## Animate a banner, a counter or a prize strip
+
+A style sheet times the steps; the game only says when they start.
+
+```css
+@keyframes banner {
+    from { opacity: 0; transform: translate(-80, 0); }
+    20%, 80% { opacity: 1; transform: none; }
+    to { opacity: 0; }
+}
+.banner { opacity: 0; animation: banner 2s ease-out both; }
+```
+
+- **Start it** by adding the class, showing the element or calling `UiTree::replay(node)`. **The next
+  step** starts from the end: `update_ui` returns a command with
+  `UiAction::AnimationEnded("banner".into())`. Keyframes ease `opacity`, `transform`, `color`,
+  `background`, `border-color` and `accent-color`. For a change between two styles, a
+  `transition` is enough.
+- **An element's own style is its resting place**, since that is what shows before, after and
+  whenever an animation does not play. With `ui.reduced_motion` on, `transform` is left out, colours
+  and opacity keep their time so the sequence still ends, and an `infinite` animation does not play.
+- **`opacity` fades everything under the element.** Children that overlap show through each other
+  as they fade.
+- **`Client::update_ui` moves animations and transitions** by the `dt` you pass, so pass real time,
+  not a slowed or paused game's. To drive them yourself call `ui.advance(dt)` first (`0.0` holds them). A
+  tree you update with `UiTree::update` needs that call every frame.
+
+`Counter` counts to its new value; `Reel` spins and stops on the item you chose:
+
+```rust
+let coins_label = ui.insert(panel, Counter::new(0.0).with_message(LocKey::from_id("hud.coins")))?;
+ui.bind(&cx, coins_label, "value", move |cx| PropValue::Int(i64::from(coins.get(cx))))?;
+
+let items = names.iter().map(|n| ReelItem::new(TextSource::key(n))).collect();
+let reel = ui.insert(menu, Reel::new(items))?;
+// Pick the winner with the game's own random stream, then:
+ui.set_prop(reel, "stop", PropValue::Int(winner));
+ui.set_prop(reel, "spin", PropValue::Int(spin_number)); // a new number each time: the same item can win twice
+```
+
+Both send `UiAction::Finished` when they get there; give out the prize when you pick it, not then.
+`Counter::new(0.0)` counts up from 0 when it is first bound, and `Counter::default()` shows its first
+value at once. `jump` sets a counter without counting, and `show` places a reel without a spin. A bound `stop` can
+start at -1. Play a tick sound when `Reel::position().round()` changes.
+Keep reel labels short: one wider than its tile is cut at both ends.
+
+## Show damage numbers
+
+`NumberPops` pops numbers out of the world. Quick hits on one target add up into one number.
+
+```rust
+// Once. Look 0 is a normal hit and look 1 a critical; add your own (healing, a pickup).
+let numbers = ui.insert(world_screen, FloatingNumbers::default())?; // ScreenLayer::World or Hud
+let mut pops = NumberPops::new(&mut cx, PopDesc::default());
+pops.bind(&mut ui, &cx, numbers)?;
+
+// On a hit: any id for the target, a steady point on it (above its head), the amount, the look.
+pops.add(target_id, head, 34.0, if critical { 1 } else { 0 });
+
+// Each frame, before update_ui.
+pops.follow(target_id, head); // for a target that moves
+pops.tick(dt);
+pops.show(&mut cx, &view, reduced_motion, |p| project(p)); // as for project_markers
+```
+
+- Pass a steady point, not where the shot landed, or a number that adds up jumps about.
+- A `PopLook` has a colour, a size, a `group` (only looks of one group add up, so healing never joins
+  damage) and a message: `+{$n :integer}`, or one without `n`, such as "Blocked". Put the most
+  important look last: when two add up, the later one's look stays.
+- Numbers past `ProjectionDesc::fade_end_m` (50 m unless you set it) are not drawn.
+- `PopDesc::occluded` hides numbers behind the scene, only on `ScreenLayer::World` and not on WebGL2.
+- In your own style for them, keep the `text-shadow` blur to a tenth of the `font-size`; a wider one is
+  cut off square.
+- `ui.numbers.max` caps how many show: `PopDesc::with_settings`, and `NumberPops::set_max` when it
+  changes.
+
 ## Translate my game's text
 
 Player-facing text comes from string tables by id (`TextSource::key("shop.title")`, or
@@ -181,6 +257,7 @@ What the game does:
 
 ## Not built yet
 
+- Repeated rows, conditions and reusable parts in templates (UI-44): build those rows in code.
 - A paper theme: style sheets are the game's (a theme is a style sheet, not an engine change).
 - Right-to-left text and layout, script-aware line breaking and per-locale font chains (UI-32,
   UI-33); the operating system's language when `ui.locale` is empty (UI-36); dates, times and

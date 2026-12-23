@@ -290,6 +290,7 @@ fn templates_make_counters() {
         r#"UiTemplate(root: (widget: "Panel", children: [
             (widget: "Counter", id: Some("coins"), props: {"message": Key("t.coins"), "value": Int(12)}),
             (widget: "Reel", id: Some("reel"), props: {"turns": Int(1)}),
+            (widget: "FloatingNumbers", id: Some("numbers")),
         ]))"#,
     )
     .unwrap();
@@ -305,4 +306,5 @@ fn templates_make_counters() {
     let c = ui.find("#coins")[0];
     assert_eq!(ui.label(c).as_deref(), Some("12 coins"));
     assert_eq!(read(&ui, ui.find("#reel")[0]).turns, 1);
+    assert_eq!(ui.find("#numbers").len(), 1);
 }
