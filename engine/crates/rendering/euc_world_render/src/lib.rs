@@ -8,6 +8,11 @@
 //! a screen-door fade, and the descriptors' impostors draw through geometry's
 //! [`euc_geometry::ImpostorFeature`] as one group per proxy, at the same opacity.
 //!
+//! Material atlases (WPART-42): a proxy the cook baked an atlas for (`hlod_atlas`) is drawn with
+//! its albedo, normal, occlusion, roughness, metallic and emission in place of its materials'
+//! constants. One whose atlas cannot be used is counted and drawn untextured. Shadows are the
+//! mesh's alone.
+//!
 //! Shadows (WPART-31): [`HlodFeature::casters`] casts the proxy meshes into lighting's shadow
 //! maps at the same opacity, and lighting casts the proxies' impostor groups through
 //! `with_impostors`; `world.hlod_shadows` turns both off.
@@ -71,7 +76,7 @@ pub use baked_lighting::{
 pub use feature::{HlodFeature, HlodFeatureCounters, HLOD_DRAW, HLOD_PASS, HLOD_SHADOWS};
 pub use proxies::{
     drawn_opacity, interpolate_opacity, HlodAssets, HlodDrawCounters, HlodProxies, NoHlodAssets,
-    ProxyMesh, ProxySubmesh,
+    ProxyMesh, ProxySubmesh, HLOD_ATLAS_LEVELS,
 };
 pub use statics::{
     static_cell_frame, StaticAssets, StaticCounters, StaticMeshesKind, WorldStatics,
