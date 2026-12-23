@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use euc_reflect::settings::{SettingValue, Values};
@@ -1174,6 +1175,109 @@ fn changed_meta_is_reread() {
     let third = AssetDb::open(&scratch.0, DbSettings::default()).unwrap();
     assert_eq!((third.open_stats().cached, third.open_stats().read), (3, 1));
     assert_eq!(third.get(ids[2]).unwrap().tags, vec!["z".to_string()]);
+}
+
+/// ADB-15: metadata a cook extracted is in the index cache with the hash of the bytes it came
+/// from, and an open has it, searchable, for as long as the source has those bytes.
+#[test]
+fn extracted_metadata_is_cached_until_its_source_changes() {
+    let scratch = Scratch::new("cache_metadata");
+    let root = scratch.0.clone();
+    let rel = |name: &str| format!("t/{name}.png");
+    let names = [
+        "same",
+        "touched",
+        "edited",
+        "retagged",
+        "reimported",
+        "racy",
+    ];
+    let ids: Vec<AssetId> = names.iter().map(|_| AssetId::new_v7()).collect();
+    for (name, id) in names.iter().zip(&ids) {
+        sidecar(&scratch, &rel(name), *id, "a", 100);
+        std::fs::write(root.join(rel(name)), name).unwrap();
+        age(&root.join(rel(name)), 100);
+    }
+    // One whose time is not yet over, so a later write could leave it as it is.
+    let ahead = 10_000_000_000;
+    age(&root.join(rel("racy")), ahead);
+    let metadata = |px: i64| {
+        MetadataMap::from([
+            (metrics::TEXTURE_PX.to_string(), SettingValue::Int(px)),
+            (metrics::WIDTH.to_string(), SettingValue::Float(px as f64)),
+            (metrics::AUDIO_SECONDS.to_string(), SettingValue::Float(0.1)),
+            ("projection".to_string(), SettingValue::Text("a b".into())),
+        ])
+    };
+    let mut db = AssetDb::open(&root, DbSettings::default()).unwrap();
+    for (name, id) in names.iter().zip(&ids) {
+        db.hash_source_file(*id, &root.join(rel(name))).unwrap();
+        db.set_metadata(*id, metadata(2048));
+    }
+    let part = db.upsert_sub_asset(ids[0], "part", types::TEXTURE, "part");
+    db.set_metadata(part, metadata(512));
+    db.save_index();
+    let written = std::fs::read(root.join(CACHE_PATH)).unwrap();
+    db.save_index();
+    assert!(written == std::fs::read(root.join(CACHE_PATH)).unwrap());
+
+    let found = |db: &AssetDb| -> BTreeSet<AssetId> {
+        let hits = db.search_text("2048px", &AssetQuery::default(), 10);
+        hits.iter().map(|hit| hit.id).collect()
+    };
+    let of = |picked: &[usize]| -> BTreeSet<AssetId> { picked.iter().map(|i| ids[*i]).collect() };
+    let again = AssetDb::open_read_only(&root, DbSettings::default()).unwrap();
+    assert_eq!((again.open_stats().cached, again.open_stats().read), (6, 0));
+    assert_eq!(found(&again), of(&[0, 1, 2, 3, 4, 5]));
+    assert_eq!(again.get(ids[0]).unwrap().metadata, metadata(2048));
+
+    age(&root.join(rel("touched")), 200);
+    std::fs::write(root.join(rel("edited")), "EDITED").unwrap();
+    age(&root.join(rel("edited")), 200);
+    std::fs::write(root.join(rel("racy")), "RACY").unwrap();
+    age(&root.join(rel("racy")), ahead);
+    sidecar(&scratch, &rel("retagged"), ids[3], "b", 200);
+    std::fs::write(root.join(rel("retagged")), "retagged").unwrap();
+    age(&root.join(rel("retagged")), 200);
+    let path = root.join(format!("{}.{META_EXTENSION}", rel("reimported")));
+    let mut meta = MetaFile::read(&path).unwrap();
+    meta.importer
+        .settings
+        .insert("max_px".into(), SettingValue::Int(256));
+    meta.write(&path).unwrap();
+    age(&path, 200);
+    // Twice: the first open writes what it settled.
+    for _ in 0..2 {
+        let db = AssetDb::open(&root, DbSettings::default()).unwrap();
+        assert_eq!(found(&db), of(&[0, 1, 3]));
+        assert!(db.get(ids[2]).unwrap().metadata.is_empty());
+        assert_eq!(db.get(ids[3]).unwrap().tags, ["b"]);
+    }
+
+    // In one session too: other bytes drop it, a rename does not, and a refresh saves both.
+    let mut db = AssetDb::open(&root, DbSettings::default()).unwrap();
+    db.set_source_hash(ids[0], ContentHash::of(b"same"));
+    assert_eq!(found(&db), of(&[0, 1, 3]), "the bytes it came from");
+    std::fs::write(root.join(rel("same")), "other").unwrap();
+    for ext in ["", ".meta"] {
+        let at = |name: &str| root.join(format!("{}{ext}", rel(name)));
+        std::fs::rename(at("touched"), at("renamed")).unwrap();
+    }
+    db.refresh_paths(&[rel("same"), rel("renamed"), rel("touched")]);
+    assert_eq!(found(&db), of(&[1, 3]));
+    let again = AssetDb::open_read_only(&root, DbSettings::default()).unwrap();
+    assert_eq!(again.open_stats().read, 0);
+    assert_eq!(found(&again), of(&[1, 3]));
+    db.set_source_hash(ids[1], ContentHash::of(b"new bytes"));
+    assert_eq!(found(&db), of(&[3]));
+
+    // Nobody knows what bytes this came from, so it is not saved.
+    let mut db = AssetDb::open(&root, DbSettings::default()).unwrap();
+    db.set_metadata(ids[4], metadata(2048));
+    assert_eq!(found(&db), of(&[1, 3, 4]));
+    db.save_index();
+    let again = AssetDb::open_read_only(&root, DbSettings::default()).unwrap();
+    assert_eq!(found(&again), of(&[1, 3]));
 }
 
 #[test]

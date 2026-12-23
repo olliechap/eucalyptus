@@ -955,8 +955,8 @@ impl Cooker {
             })
             .collect();
         for (id, path) in plain {
-            if let Ok(bytes) = source_file(&self.content_root, &path).and_then(std::fs::read) {
-                db.set_source_hash(id, ContentHash::of(&bytes));
+            if let Ok(file) = source_file(&self.content_root, &path) {
+                let _ = db.hash_source_file(id, &file);
             }
         }
         Ok(ids.into_iter().flatten().collect())
@@ -980,10 +980,9 @@ impl Cooker {
                 ..ImporterMeta::default()
             },
         )?;
-        let bytes = source_file(&self.content_root, path)
-            .and_then(std::fs::read)
+        source_file(&self.content_root, path)
+            .and_then(|file| db.hash_source_file(id, &file))
             .map_err(|e| AssetError::Cook(format!("{path}: {e}")))?;
-        db.set_source_hash(id, ContentHash::of(&bytes));
         Ok(Some(id))
     }
 
@@ -1026,6 +1025,8 @@ impl Cooker {
             .collect();
         let plain = self.plain_sources(db, &read);
         sources.extend(self.cook_sources(db, &plain, target)?);
+        // What the importers extracted, for the next process that opens the folder (ADB-15).
+        db.save_index();
         // A reference to a file that is not there: a placeholder in development, and a
         // refused packaged cook.
         let mut missing = Vec::new();

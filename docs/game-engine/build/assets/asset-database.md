@@ -5,7 +5,7 @@
 | Module spec | [assets/asset-database.md](../../modules/assets/asset-database.md) |
 | Crates | `euc_asset_db` (L1); `euc_asset_db_index` is specified, not built |
 | Level now | v1 |
-| Next level | v2 at scale (P5): cycle upkeep and 5M graph and registry budgets (ADB-07, review); tokenizer and fuzzy search (ADB-11, review); branch switch (ADB-12, review); whole-database budgets and registry lookup at 5M (ADB-13, ADB-14) |
+| Next level | v2 at scale (P5): cycle upkeep and 5M graph and registry budgets (ADB-07, review); tokenizer and fuzzy search (ADB-11, review); branch switch (ADB-12, review); extracted metadata in the index cache (ADB-15, review); whole-database budgets and registry lookup at 5M (ADB-13, ADB-14) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -36,8 +36,10 @@
   (`fuzzy.rs`, `AssetDb::search_fuzzy`); extracted metadata is searchable; `tests/search.rs` holds
   1,000 labelled queries and `bench_search_text`.
 - ADB-12 (review): `db/refresh.rs` updates an open database from a list of changed paths
-  (`refresh_paths`); both caches are at format 2; `ContentWatch::poll_db` hands a storm to one
+  (`refresh_paths`); `ContentWatch::poll_db` hands a storm to one
   refresh.
+- ADB-15 (review): the index cache (format 3) keeps the metadata a cook extracted with the hash of
+  the bytes it came from; `save_index` writes it after a cook.
 - **Missing:** placeholders by asset id, semantic search, the rest of the agent surface (moves, merges, redirects, closure, licence report, schema). `credits.rs` and
   `eucalyptus-cook provenance credits` write `CREDITS.md` from the database (ADB-04, done).
   Settings: 6 keys, 4 live.
@@ -612,7 +614,8 @@ rebuild target is met; the bench for that row, `bench_rebuild_1m`, does not exis
 
 Still open:
 - Extracted metadata is not saved in the index cache, so only a database a cook has filled finds
-  `2048px` by metadata: `asset_search`, which opens the folder fresh, does not (ADB-15).
+  `2048px` by metadata: `asset_search`, which opens the folder fresh, does not. Fixed by ADB-15
+  (review).
 - A mistake in a word of five letters or fewer, typed alone, can leave too few trigrams to match.
 - The command palette is the studio's; nothing in this repository calls `search_fuzzy` yet.
 - Person check: samples for the `bench_search_text` row on the reference runner (VER-20).
@@ -802,11 +805,79 @@ runtime registry stays within its budget at 5M assets.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | ADB-11, ADB-12 | todo |
+| P5 | S | ADB-11, ADB-12 | review |
 
-**Scope.** Filed by `reviews/p5/batch2-ruling.md` (point 6). Save extracted metadata in the index cache with
-the source hash it came from, drop it when that hash differs, and index it when the database opens.
-Test that `asset_search` finds `2048px` in a fresh process after a cook.
+**Scope.** Filed by `reviews/p5/batch2-ruling.md` (point 6). Save extracted metadata in the index
+cache with the source hash it came from, drop it when that hash differs, and index it when the
+database opens. Test that `asset_search` finds `2048px` in a fresh process after a cook.
+
+**Goal.** What a cook learns about a source (sizes, counts, lengths) is there, and searchable, for
+every process that opens the folder afterwards, for as long as the source has the same bytes.
+
+**Read first.** Module spec: Sources of truth ("Derived data never goes in `.meta`"), Index layout.
+`cache.rs`, `db.rs` (`open_with`, `set_source_hash`, `set_metadata`), `db/refresh.rs`,
+`euc_asset_pipeline`'s `cook.rs` (`register_source`, `cook_sources`, `cook`).
+
+**Change.**
+- `cache.rs`: an index-cache entry also holds the source's metadata, the hash it came from, and
+  the source's size and time while it had that hash. The version goes to 3; an older cache is
+  rebuilt. A source that changed less than 2 s before it was hashed is saved without a stamp, so
+  the next open hashes it.
+- `db.rs`:
+  - An open uses the metadata when the source's stamp matches, or when its hash (from the
+    source-hash cache, else read) does. A sidecar that changed keeps it, unless its id or its
+    importer (name, version or settings) changed.
+  - Recording another source hash drops the metadata extracted from the old bytes.
+  - `hash_source_file` hashes a source and remembers its stamp; `save_index` writes the cache again
+    after a cook, and writes nothing when nothing changed.
+- `db/refresh.rs`: a refresh keeps, drops and saves metadata by the same rules.
+- `euc_asset_pipeline`: `register_source` uses `hash_source_file`; `Cooker::cook` ends with
+  `save_index`; the `asset_search` description names the metadata, and the catalogue follows.
+
+**API.**
+
+```rust
+impl AssetDb {
+    pub fn hash_source_file(&mut self, id: AssetId, file: &Path) -> std::io::Result<ContentHash>;
+    pub fn save_index(&self);
+}
+```
+
+**Tests.**
+- `euc_asset_db`: `extracted_metadata_is_cached_until_its_source_changes` (a touched, an edited, a
+  retagged, a re-imported and a just-written source; in one session, across a rename and a refresh;
+  metadata from unknown bytes is not saved).
+- `euc_asset_pipeline`, `tests/fresh_search.rs`: `asset_search_finds_what_another_process_cooked`,
+  which cooks with the `eucalyptus-cook` binary and searches from the test's process.
+
+**Settings.** none.
+
+**Done when.** `cargo test -p euc_asset_db -p euc_asset_pipeline --features
+euc_asset_pipeline/tools`; `cargo test -p euc_engine_mcp_client --test catalogue`;
+`cargo test -p euc_verify --test doc_freshness --test surface_contract`.
+
+**Review.** No metadata outlives the bytes it came from; a read-only open writes nothing; nothing
+extracted goes into a `.meta`.
+
+**Built (review).** As above.
+
+Provisional on: ADB-11 and ADB-12 (both `review`).
+
+Choices made here, and why:
+- **Metadata goes as soon as the hash changes, in memory too.** Before, a source whose cook failed
+  kept the numbers of its old bytes. The cook sets them again.
+- **Only a whole cook saves.** A hot reload does not, since saving walks every record; its metadata
+  is dropped at the next open and comes back with the next cook.
+- **Every reader has the metadata, not only search.** `asset_get` shows it, and `asset_validate` now
+  checks budget classes on a folder opened fresh.
+
+Still open:
+- A read-only open hashes a source that changed since the last cook, each time, until a database
+  opened for writing saves what it found.
+- Sub-asset records are not in the cache, so a fresh open finds a glTF by its counts and not its
+  parts.
+- A rename made with no database open drops the metadata until the next cook.
+- Metadata that depends on another file (a glTF's `.bin`) is tied to the source's own bytes only.
 
 **Spec.** [Index layout](../../modules/assets/asset-database.md#index-layout); ADB-11.
 

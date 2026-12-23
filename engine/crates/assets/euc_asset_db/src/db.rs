@@ -1,11 +1,12 @@
 //! [`AssetDb`]: records, paths, edges, search and validation over a content folder.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use euc_reflect::settings::{SettingValue, Values};
 
-use crate::cache::{Entry, IndexCache, OpenStats, SourceEntry, SourceHashCache, Stamp};
+use crate::cache::{Entry, Extracted, IndexCache, OpenStats, SourceEntry, SourceHashCache, Stamp};
 use crate::fuzzy::NameIndex;
 use crate::graph::{DependencyGraph, EdgeKind, EdgeMask};
 use crate::id::{AssetId, ContentHash, UserId};
@@ -197,6 +198,8 @@ pub struct AssetDb {
     profiles: Vec<BudgetProfile>,
     /// Source records by their current bytes (ADB-06): every source with a `source_hash`.
     by_hash: BTreeMap<ContentHash, BTreeSet<AssetId>>,
+    /// What is known of each source file's bytes, for saving the metadata extracted from them.
+    sources: BTreeMap<AssetId, KnownSource>,
     /// Opened with [`AssetDb::open_read_only`]: no cache or `.meta` is written.
     read_only: bool,
     rules: Vec<Box<dyn ValidationRule>>,
@@ -205,6 +208,16 @@ pub struct AssetDb {
     /// The source path each of `problems` is about, in the same order.
     problem_paths: Vec<String>,
     open_stats: OpenStats,
+}
+
+/// The bytes a source file had when it was last hashed.
+#[derive(Clone, Copy, Debug)]
+struct KnownSource {
+    hash: ContentHash,
+    /// The file's stamp while it had them, once it can be trusted ([`Stamp::settled`]).
+    stamp: Option<Stamp>,
+    /// The record's metadata was extracted from them.
+    extracted: bool,
 }
 
 impl std::fmt::Debug for AssetDb {
@@ -268,6 +281,8 @@ impl AssetDb {
             ..OpenStats::default()
         };
         let mut duplicates = Vec::new();
+        // The source-hash cache, read only when a source with metadata changed.
+        let hashes = OnceCell::new();
         // Every sidecar's edges go in as one batch, and the cook cycles come from one full
         // pass at the end rather than upkeep per sidecar.
         db.graph.begin_batch();
@@ -282,9 +297,18 @@ impl AssetDb {
             }
             let meta_rel = format!("{rel}.{META_EXTENSION}");
             let mut stamp = Stamp::of(&meta_path);
-            let cached = stamp
-                .and_then(|stamp| cache.take(&meta_rel, stamp))
+            let old = cache
+                .entries
+                .remove(&meta_rel)
                 .and_then(|entry| Some((entry.meta()?, entry)));
+            // A sidecar that changed keeps its source's metadata while its id and importer are
+            // the same.
+            let mut extracted = None;
+            let cached = old.and_then(|(meta, mut entry)| {
+                let from = (meta.id, meta.importer.clone());
+                extracted = entry.extracted.take().map(|extracted| (from, extracted));
+                cache.is_current(&entry, stamp).then_some((meta, entry))
+            });
             let (mut meta, mut entry) = match cached {
                 Some((meta, entry)) => {
                     stats.cached += 1;
@@ -311,11 +335,18 @@ impl AssetDb {
                     stamp = Stamp::of(&meta_path);
                 }
             }
+            let extracted = extracted
+                .filter(|((id, importer), _)| *id == meta.id && *importer == meta.importer)
+                .and_then(|(_, extracted)| {
+                    let metadata = extracted.metadata()?;
+                    Some((metadata, vouch(extracted, content_root, &rel, &hashes)?))
+                });
             let entry = entry.or_else(|| Entry::new(stamp?, &meta));
-            if let Some(entry) = entry.filter(|_| write) {
+            if let Some(mut entry) = entry.filter(|_| write) {
+                entry.extracted = extracted.as_ref().map(|(_, extracted)| extracted.clone());
                 fresh.insert(meta_rel, entry);
             }
-            db.insert_from_meta(&rel, meta);
+            db.insert_from_meta(&rel, meta, extracted);
         }
         db.graph.end_batch_full();
         if write {
@@ -347,9 +378,25 @@ impl AssetDb {
         }
     }
 
-    fn insert_from_meta(&mut self, rel: &str, mut meta: MetaFile) {
+    fn insert_from_meta(
+        &mut self,
+        rel: &str,
+        mut meta: MetaFile,
+        extracted: Option<(MetadataMap, Extracted)>,
+    ) {
         let references = std::mem::take(&mut meta.references);
-        let record = Self::record_from_meta(rel, meta);
+        let mut record = Self::record_from_meta(rel, meta);
+        if let Some((metadata, from)) = extracted {
+            record.metadata = metadata;
+            self.sources.insert(
+                record.id,
+                KnownSource {
+                    hash: from.source_hash,
+                    stamp: from.source,
+                    extracted: true,
+                },
+            );
+        }
         if !references.is_empty() {
             self.declared.insert(record.id, references);
         }
@@ -574,7 +621,38 @@ impl AssetDb {
         self.graph.set_edges(id, &all);
     }
 
+    /// Records the hash of `id`'s source bytes. Metadata extracted from other bytes goes
+    /// (ADB-15).
     pub fn set_source_hash(&mut self, id: AssetId, hash: ContentHash) {
+        self.set_known_source(id, hash, None);
+    }
+
+    /// Reads `file`, the source of `id`, and records the hash of its bytes, as
+    /// [`Self::set_source_hash`] does, and the file's size and time with it, so a later open
+    /// can tell that the source has not changed without reading it.
+    pub fn hash_source_file(&mut self, id: AssetId, file: &Path) -> std::io::Result<ContentHash> {
+        let stamp = Stamp::of(file).and_then(Stamp::settled);
+        let hash = ContentHash::of(&std::fs::read(file)?);
+        self.set_known_source(id, hash, stamp);
+        Ok(hash)
+    }
+
+    fn set_known_source(&mut self, id: AssetId, hash: ContentHash, stamp: Option<Stamp>) {
+        let known = self.sources.get(&id).copied();
+        let same = known.filter(|known| known.hash == hash);
+        if self.records.contains_key(&id) {
+            self.sources.insert(
+                id,
+                KnownSource {
+                    hash,
+                    stamp: stamp.or(same.and_then(|known| known.stamp)),
+                    extracted: same.is_some_and(|known| known.extracted),
+                },
+            );
+        }
+        if same.is_none() && known.is_some_and(|known| known.extracted) {
+            self.drop_metadata(id);
+        }
         if let Some(record) = self.records.get_mut(&id) {
             let old = record.source_hash.replace(hash);
             let source = record.parent.is_none();
@@ -585,6 +663,24 @@ impl AssetDb {
                 self.by_hash.entry(hash).or_default().insert(id);
             }
         }
+    }
+
+    /// Drops extracted metadata that no longer describes its source.
+    fn drop_metadata(&mut self, id: AssetId) {
+        if let Some(known) = self.sources.get_mut(&id) {
+            known.extracted = false;
+        }
+        if let Some(record) = self.records.get_mut(&id) {
+            record.metadata.clear();
+            self.refresh(id);
+            self.changes.push(AssetRecordChanged::MetadataChanged(id));
+        }
+    }
+
+    /// `id`'s metadata as the index cache keeps it, when the bytes it came from are known.
+    fn extracted_for_cache(&self, id: AssetId) -> Option<Extracted> {
+        let known = self.sources.get(&id).filter(|known| known.extracted)?;
+        Extracted::new(known.hash, known.stamp, &self.records.get(&id)?.metadata)
     }
 
     fn clear_source_hash(&mut self, id: AssetId) {
@@ -627,6 +723,7 @@ impl AssetDb {
         for (id, rel) in sources {
             let file = root.join(&rel);
             let stamp = Stamp::of(&file);
+            let settled = stamp.and_then(Stamp::settled);
             let cached = stamp.and_then(|s| cache.get(&rel, s));
             let hash = match cached {
                 Some(hash) => {
@@ -643,7 +740,7 @@ impl AssetDb {
             };
             match hash {
                 Some(hash) => {
-                    self.set_source_hash(id, hash);
+                    self.set_known_source(id, hash, settled);
                     if let Some(stamp) = stamp {
                         fresh.insert(rel, SourceEntry { stamp, hash });
                     }
@@ -694,14 +791,55 @@ impl AssetDb {
             .unwrap_or_default()
     }
 
-    /// Replaces the extracted metadata (triangle counts, sizes, durations).
+    /// Replaces the extracted metadata (triangle counts, sizes, durations). For a source, it
+    /// counts as extracted from the bytes the last [`Self::set_source_hash`] recorded, and
+    /// [`Self::save_index`] saves it with that hash.
     pub fn set_metadata(&mut self, id: AssetId, metadata: MetadataMap) {
+        if let Some(known) = self.sources.get_mut(&id) {
+            known.extracted = true;
+        }
         if let Some(record) = self.records.get_mut(&id)
             && record.metadata != metadata
         {
             record.metadata = metadata;
             self.refresh(id);
             self.changes.push(AssetRecordChanged::MetadataChanged(id));
+        }
+    }
+
+    /// Writes the index cache ([`crate::CACHE_PATH`]) again, with every sidecar as it is now
+    /// and the metadata the pipeline extracted, so the next open has both (ADB-15). A cook
+    /// calls it when it is done. Nothing is written when the cache already says all of it, by
+    /// a read-only database, or without a folder.
+    pub fn save_index(&self) {
+        let Some(root) = self.root.as_deref().filter(|_| !self.read_only) else {
+            return;
+        };
+        let (mut cache, _) = IndexCache::load(root);
+        cache.keep_settled();
+        let mut fresh = BTreeMap::new();
+        for record in self.records.values() {
+            let (Some(rel), Some(_)) = (&record.source_path, &record.importer) else {
+                continue;
+            };
+            let meta_rel = format!("{rel}.{META_EXTENSION}");
+            let path = root.join(&meta_rel);
+            let stamp = Stamp::of(&path);
+            let cached = cache.entries.get(&meta_rel);
+            let entry = match cached.filter(|entry| Some(entry.stamp) == stamp) {
+                Some(entry) => Some(entry.clone()),
+                None => MetaFile::read(&path)
+                    .ok()
+                    .filter(|meta| meta.id == record.id)
+                    .and_then(|meta| Entry::new(stamp?, &meta)),
+            };
+            if let Some(mut entry) = entry {
+                entry.extracted = self.extracted_for_cache(record.id);
+                fresh.insert(meta_rel, entry);
+            }
+        }
+        if fresh != cache.entries {
+            IndexCache::save(root, &fresh);
         }
     }
 
@@ -766,6 +904,7 @@ impl AssetDb {
             if let Some(path) = record.source_path {
                 self.by_path.remove(&path);
             }
+            self.sources.remove(&id);
             self.extracted.remove(&id);
             self.declared.remove(&id);
             self.graph.remove(id);
@@ -1378,6 +1517,7 @@ impl WriteTxn<'_> {
                         if let Some(hash) = db.records.remove(&old_id).and_then(|r| r.source_hash) {
                             db.unindex_hash(hash, old_id);
                         }
+                        db.sources.remove(&old_id);
                         db.text.remove(old_id);
                         db.names.remove(old_id);
                     }
@@ -1418,6 +1558,30 @@ impl WriteTxn<'_> {
             on_save,
         })
     }
+}
+
+/// `extracted` when the source at `rel` still has the bytes it came from, with the file's stamp
+/// brought up to date. A file whose stamp differs is hashed, unless the source-hash cache
+/// knows it.
+fn vouch(
+    mut extracted: Extracted,
+    root: &Path,
+    rel: &str,
+    hashes: &OnceCell<SourceHashCache>,
+) -> Option<Extracted> {
+    let file = root.join(rel);
+    let stamp = Stamp::of(&file)?;
+    if extracted.source == Some(stamp) {
+        return Some(extracted);
+    }
+    let settled = stamp.settled();
+    let hashes = hashes.get_or_init(|| SourceHashCache::load(root));
+    let hash = match hashes.get(rel, stamp) {
+        Some(hash) => hash,
+        None => ContentHash::of(&std::fs::read(file).ok()?),
+    };
+    extracted.source = settled;
+    (hash == extracted.source_hash).then_some(extracted)
 }
 
 fn collect_metas(dir: &Path, out: &mut Vec<PathBuf>, seen: &mut usize) {

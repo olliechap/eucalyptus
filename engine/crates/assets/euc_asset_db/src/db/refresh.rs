@@ -46,8 +46,8 @@ impl AssetDb {
     /// [`AssetDb::refresh_source_hashes`] give, as long as the list is complete, but only the
     /// listed sidecars and sources are read: there is no folder walk, and the cook cycles are
     /// brought up to date in one batch. What the pipeline extracted for an asset (edges,
-    /// metadata, sub-assets, cooked entries) stays until the next cook, and goes with the
-    /// asset. Both caches are written once, by a database opened for writing.
+    /// sub-assets, cooked entries) stays until the next cook, and goes with the asset; its
+    /// metadata goes when its source's bytes or its importer changed. Both caches are written once, by a database opened for writing.
     ///
     /// An id two sidecars claim is settled as an open settles it: the first path in name order
     /// keeps it, and the other gets a fresh one. A database without a folder does nothing.
@@ -198,12 +198,9 @@ impl AssetDb {
                 continue;
             };
             let id = sidecar.meta.id;
-            if let Some(entry) = sidecar
+            let entry = sidecar
                 .stamp
-                .and_then(|stamp| Entry::new(stamp, &sidecar.meta))
-            {
-                index.entries.insert(meta_rel(&rel), entry);
-            }
+                .and_then(|stamp| Entry::new(stamp, &sidecar.meta));
             let was = self.records.contains_key(&id);
             let old_hash = self.records.get(&id).and_then(|record| record.source_hash);
             let mut differs = self.apply_meta(&rel, sidecar.meta);
@@ -211,6 +208,7 @@ impl AssetDb {
             // A source nobody listed keeps its hash while the cache vouches for it.
             let file = root.join(&rel);
             let stamp = Stamp::of(&file);
+            let settled = stamp.and_then(Stamp::settled);
             let cached = match hashes.entries.remove(&rel) {
                 Some(entry) if !listed_sources.contains(&rel) && Some(entry.stamp) == stamp => {
                     Some(entry.hash)
@@ -224,12 +222,18 @@ impl AssetDb {
             });
             match hash {
                 Some(hash) => {
-                    self.set_source_hash(id, hash);
+                    self.set_known_source(id, hash, settled);
                     if let Some(stamp) = stamp {
-                        hashes.entries.insert(rel, SourceEntry { stamp, hash });
+                        hashes
+                            .entries
+                            .insert(rel.clone(), SourceEntry { stamp, hash });
                     }
                 }
                 None => self.clear_source_hash(id),
+            }
+            if let Some(mut entry) = entry {
+                entry.extracted = self.extracted_for_cache(id);
+                index.entries.insert(meta_rel(&rel), entry);
             }
             differs |= old_hash.is_some() && old_hash != hash;
             match (was, differs) {
@@ -267,6 +271,13 @@ impl AssetDb {
             record.validation = old.validation.clone();
             // Settled again above, from every sidecar that claims the id.
             record.validation.retain(|r| r.rule != DUPLICATE_ID_RULE);
+        }
+        // Another importer, or other settings, would extract other metadata.
+        if let Some(known) = self.sources.get_mut(&id).filter(|known| known.extracted)
+            && old.is_some_and(|old| old.importer != record.importer)
+        {
+            known.extracted = false;
+            record.metadata.clear();
         }
         let from = old.and_then(|old| old.source_path.clone());
         let same_record = old == Some(&record);

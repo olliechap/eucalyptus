@@ -10,18 +10,23 @@
 //!
 //! The body is one entry after another, each a path, a stamp and the sidecar as RON text, with
 //! lengths in front, little-endian. A refresh of a few paths ([`crate::AssetDb::refresh_paths`])
-//! carries the other entries over as text, without parsing them (ADB-12).
+//! carries the other entries over as text, without parsing them (ADB-12). An entry also holds
+//! the metadata the last cook extracted from the source, with the hash of the bytes it came
+//! from (ADB-15): an open uses it while the source still has that hash.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use crate::meta::{write_atomic, MetaFile};
+use crate::provenance::now_unix_ms;
+use crate::record::MetadataMap;
+use crate::ContentHash;
 
 /// Where the cache lives, relative to the content root.
 pub const CACHE_PATH: &str = ".eucalyptus/assetdb/index.bin";
 /// The cache format this build reads and writes.
-pub const CACHE_VERSION: u32 = 2;
+pub const CACHE_VERSION: u32 = 3;
 
 const MAGIC: &[u8; 8] = b"EUCADBIX";
 const HEADER: usize = 8 + 4 + 32;
@@ -43,7 +48,16 @@ impl Stamp {
             mtime_ns,
         })
     }
+
+    /// This stamp when the file last changed [`RACY_MS`] or more ago, so that any later write
+    /// moves the time. Ask right after [`Self::of`], before the file is read.
+    pub fn settled(self) -> Option<Self> {
+        (self.mtime_ns / 1_000_000 + RACY_MS < now_unix_ms()).then_some(self)
+    }
 }
+
+/// How coarse a file system's times may be: two writes this close can leave one stamp.
+const RACY_MS: u64 = 2_000;
 
 /// One sidecar in the index cache.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,13 +65,49 @@ pub(crate) struct Entry {
     pub stamp: Stamp,
     /// The parsed sidecar as compact RON.
     meta: String,
+    pub extracted: Option<Extracted>,
+}
+
+/// The metadata a cook extracted from a source.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Extracted {
+    /// The hash of the bytes it came from.
+    pub source_hash: ContentHash,
+    /// The source's stamp while it had that hash; `None` when it was too fresh to trust.
+    pub source: Option<Stamp>,
+    /// The metadata as compact RON.
+    metadata: String,
+}
+
+impl Extracted {
+    /// `None` for no metadata, or for metadata RON cannot write.
+    pub fn new(
+        source_hash: ContentHash,
+        source: Option<Stamp>,
+        metadata: &MetadataMap,
+    ) -> Option<Self> {
+        let text = ron::to_string(metadata).ok()?;
+        (!metadata.is_empty()).then_some(Self {
+            source_hash,
+            source,
+            metadata: text,
+        })
+    }
+
+    pub fn metadata(&self) -> Option<MetadataMap> {
+        ron::from_str(&self.metadata).ok()
+    }
 }
 
 impl Entry {
     /// `None` for a sidecar RON cannot write, which is read again at the next open.
     pub fn new(stamp: Stamp, meta: &MetaFile) -> Option<Self> {
         let meta = ron::to_string(meta).ok()?;
-        Some(Self { stamp, meta })
+        Some(Self {
+            stamp,
+            meta,
+            extracted: None,
+        })
     }
 
     pub fn meta(&self) -> Option<MetaFile> {
@@ -103,14 +153,13 @@ impl IndexCache {
         }
     }
 
-    /// Takes the cached entry at `rel` when `stamp` says its sidecar has not changed since the
+    /// Whether `stamp`, `entry`'s sidecar's now, says the sidecar has not changed since the
     /// cache was written.
-    pub fn take(&mut self, rel: &str, stamp: Stamp) -> Option<Entry> {
-        let entry = self.entries.remove(rel)?;
-        (entry.stamp == stamp && stamp.mtime_ns < self.written_ns).then_some(entry)
+    pub fn is_current(&self, entry: &Entry, stamp: Option<Stamp>) -> bool {
+        Some(entry.stamp) == stamp && entry.stamp.mtime_ns < self.written_ns
     }
 
-    /// Drops the entries [`Self::take`] would not use whatever their stamp, those that changed
+    /// Drops the entries [`Self::is_current`] refuses whatever their stamp, those that changed
     /// in the clock tick the cache was written in or later: written again with a later time,
     /// they would look settled.
     pub fn keep_settled(&mut self) {
@@ -273,15 +322,46 @@ impl Body for Entry {
     fn put(&self, out: &mut Vec<u8>) {
         self.stamp.put(out);
         put_text(out, &self.meta);
+        out.push(self.extracted.is_some().into());
+        if let Some(extracted) = &self.extracted {
+            extracted.put(out);
+        }
     }
 
     fn take(body: &mut &[u8]) -> Option<Self> {
         Some(Self {
             stamp: Stamp::take(body)?,
             meta: take_text(body)?,
+            extracted: match take_array(body)? {
+                [0] => None,
+                [1] => Some(Extracted::take(body)?),
+                _ => return None,
+            },
         })
     }
 }
+
+impl Body for Extracted {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.source_hash.0);
+        // No file has the all-ones time an untrusted stamp is written as.
+        self.source.unwrap_or(UNTRUSTED).put(out);
+        put_text(out, &self.metadata);
+    }
+
+    fn take(body: &mut &[u8]) -> Option<Self> {
+        Some(Self {
+            source_hash: ContentHash(take_array(body)?),
+            source: Some(Stamp::take(body)?).filter(|stamp| *stamp != UNTRUSTED),
+            metadata: take_text(body)?,
+        })
+    }
+}
+
+const UNTRUSTED: Stamp = Stamp {
+    size: u64::MAX,
+    mtime_ns: u64::MAX,
+};
 
 impl Body for SourceEntry {
     fn put(&self, out: &mut Vec<u8>) {
