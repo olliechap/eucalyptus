@@ -226,7 +226,7 @@ P4 has started alongside P3b: 56 of its 212 work packages are at `review` (none 
 
 **P4w (web play)** opened on 2026-11-27 beside P4 and P4m: 26 work packages (PLAT-25 moved in from P4) take games into Chrome in three steps: 2D, then 3D on WebGPU (Ollie's choice, with WebGL2 kept for 2D), then online through a WebTransport gateway, which is a proposal waiting on transport's Open question on browser clients. Its first batch rests on PLAT-24, now done, with its three-browser check carried to VER-23. The plan is [`docs/game-engine/web-play.md`](docs/game-engine/web-play.md). The `2d_top_down` starter's browser build (PLAT-24) drew and walked in headless Chromium on first run; content loading, sound start and the build tooling are the first batch.
 
-Still to start at P4 includes the rest of physics regions (PHYS-06b, PHYS-06c and PHYS-06e, the gate for vehicles), the Vulkan backend's barriers and async compute (RHI-11, after RHI-10a to RHI-10d in review), population and traffic, and the network-flavoured packages shared with P3b. `cargo run -p xtask -- plan --ready --allow-review` lists what can start.
+Still to start at P4 includes the rest of physics regions (PHYS-06b, PHYS-06c and PHYS-06e, the gate for vehicles), the Vulkan backend's barriers, pipelines and the rest (RHI-11a to RHI-12g, after RHI-10a to RHI-10d in review), population and traffic, and the network-flavoured packages shared with P3b. `cargo run -p xtask -- plan --ready --allow-review` lists what can start.
 
 ---
 
