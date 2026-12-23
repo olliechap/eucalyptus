@@ -961,13 +961,26 @@ Choices made here, and why:
 Still open:
 - A `.meta` whose record the database does hold is not read again before a write. An outside edit
   the watcher has not delivered yet, or one made where nothing watches, is still written over by
-  `set_tags`, `append_provenance` and the other changes to that asset.
+  `set_tags`, `append_provenance` and the other changes to that asset: ADB-17.
 - A sidecar edit reaches the database and does not cook its source again, so new importer settings
-  wait for the next cook, as they do after a storm.
+  wait for the next cook, as they do after a storm: ADB-17.
 - An asset that lost its record to a conflict comes back when the `.meta` parses, without its
   sub-assets and cooked entries until the next cook.
 
 **Spec.** [Sources of truth](../../modules/assets/asset-database.md#sources-of-truth); ADB-12.
+
+### ADB-17 Outside sidecar edits are kept and cooked
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ADB-16 | todo |
+
+**Scope.** Filed by `reviews/p5/batch4-ruling.md` (point 2). Before it replaces a `.meta`, a commit
+compares the file with what the record holds. If it differs, the commit takes the edit in and
+applies its change on top, or refuses if the file does not parse. A sidecar edit that changes
+importer settings cooks its source again; the database's own writes do not.
+
+**Spec.** [Sources of truth](../../modules/assets/asset-database.md#sources-of-truth); ADB-16.
 
 ## Module rules for implementers
 
