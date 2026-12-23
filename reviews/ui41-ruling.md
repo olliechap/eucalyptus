@@ -47,3 +47,9 @@ Same day, after looking at each: `counter.png`, `floating_numbers.png` and `reel
 The first `floating_numbers.png` was sent back: the theme's 3 px shadow blur was cut off square
 round each glyph, so it is now 2 px. The reel's middle mark became two short ticks, so it does not
 cross out the item it stops on. Not looked at: a vertical reel, a landed reel, other GPUs, WebGL2.
+
+## Code pin rows
+
+`engine/ci/code-pins/allow.ron` (protected) gains three `call-only` rows, each approved after reading
+the function and its callers: `PopDesc::with_settings`, `NumberPops::show` and `anim.rs`'s `follow`
+call their closure during the call and keep nothing of it.
