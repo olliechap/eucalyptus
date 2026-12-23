@@ -714,7 +714,69 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-05 | todo |
+| P4 | M | VEH-05 | doing |
+
+**Goal.** A driver can use all of a vehicle's grip without fighting it: brakes that do not lock, drive
+that does not spin the wheels, a car that does not swap ends, and air that slows it. How that handles
+is judged on traces against targets written before anything was tuned.
+
+**Design targets, written before the assists were built and before any number was tuned.** They come
+from each vehicle's class and from paper, not from runs. Known when they were written: VEH-05's 7.4 s
+to 100 km/h without air drag, and VEH-03's stops (40.1 m with the brush, 56.7 m locked on the Magic
+Formula). A bound not in this table is the starting bound of `reviews/physics-vehicles-ruling-2.md`,
+"Handling feel", as it stands. A target is met within 5 %, on both tyre models and on both grounds.
+
+| Example car: a 135 kW rear-driven saloon of 1,350 kg | Target | Why |
+|---|---|---|
+| 0 to 100 km/h | 7.5 s | 100 W/kg; road cars of this power and weight take 7 to 8 s |
+| 100 to 0 km/h | 40 m | 0.98 g: tyres of peak 1.0 used well, and the air's help |
+| Skid-pad, 40 m radius | 0.93 g | peak 1.0 less the load transfer's cost, by hand 0.94 |
+| Top speed | 235 km/h | 135 kW against 0.40 v³ of drag and 160 N of rolling resistance, by hand 238 |
+| Understeer gradient, body roll | 2 and 4 degrees a g | the middle of the ruling's ranges |
+
+| Example gravity cart: 45 kg, no engine, rear brakes, no assists | Target or bound | Why |
+|---|---|---|
+| 40 to 0 km/h, full brake | 17 m | 0.37 g is all a rear axle holds as the weight goes forward; it has no ABS, so its full brake must not lock the wheels |
+| Skid-pad, 10 m radius, coasting | 0.95 g | peak 0.9, more at its light wheels' load |
+| Let go on 10 degrees, final speed | 50 km/h | drag 0.33 v² and 2 % rolling resistance, by hand 51 |
+| Step steer, 30 km/h to 0.4 g | the ruling's | |
+| Understeer gradient | the ruling's, 1 to 4 degrees a g | |
+| Body roll | at most 2 degrees a g | 20 cm from the ground and stiff |
+| Half brake in a 0.5 g turn at 30 km/h | yaw rate rises at most 20 %, sideslip under 15 degrees | nothing assists it |
+| Slalom, 9 m at 30 km/h | the ruling's | |
+| Straight, 40 km/h for 60 s down a slope | the ruling's | |
+| 3 cm bump, 0.3 m drop | the ruling's | a tenth and a third of a car's |
+
+| Example motorbike and boat | Target | Judged by |
+|---|---|---|
+| Motorbike 0 to 100, 100 to 0 km/h | 4.0 s, 45 m without lifting a wheel for good | VEH-10: nothing balances it yet |
+| Motorbike steady cornering | 45 degrees of lean, 1.0 g | VEH-10 |
+| Boat top speed, 0 to 40 km/h | 60 km/h, 6 s | VEH-13: nothing floats yet |
+
+**How each trace is measured, also written before.** 60 Hz; assists as the description has them; the
+manoeuvre starts after the vehicle settled. The bot is one fixed driver: it steers at a point ahead of
+it on a line, and holds a speed with the throttle and a light brake.
+
+| Trace | Manoeuvre and measure |
+|---|---|
+| First response | Rolling at 60 km/h, one control steps to 0.5 (steer 0.1). Ticks until the acceleration along the car, or in yaw, has moved by 0.05 (m/s², rad/s²) |
+| 0 to 100, top speed | Full throttle from rest; time; speed after 90 s |
+| Launch | The same run. Greatest slip of a driven wheel from 0.5 s to 100 km/h |
+| 100 to 0 | Full brake. Distance to 0.1 m/s; every wheel's slip from 0.3 s until 10 km/h, below which it stops by locking; greatest way sideways. µ is the tyres' `peak_mu` times the ground's grip |
+| Skid-pad | On the circle the speed rises by 0.25 m/s each second until the bot is 1 m off its line; the greatest acceleration across, averaged over 1 s |
+| Understeer, roll | On a circle of 60 m (cart 10 m) as the speed rises: road-wheel angle, and body roll, against acceleration across. Gradients fitted from 0.1 to 0.4 g; sign checked in every 0.1 g up to 0.8 (cart 0.7) |
+| Step steer | The steer that settles at 0.4 g, found by bisection, put on in one tick. Settled: within 5 % of the last half second's mean of 4 s |
+| Lift-off, braking in a turn | Settled at 0.6 g and 80 km/h, steer held; the throttle closes, or closes with brake 0.4. Rise of the yaw rate over its value before; sideslip at the centre of mass. Recovered: after 1.5 s the yaw rate is no higher than before and sideslip is within 2 degrees of it |
+| Sine with dwell | FMVSS 126's: coasting from 80 km/h, 0.7 Hz with 0.5 s held at the second peak, at 1.5 to 6.5 times the steer for 0.3 g, every amplitude. Yaw rate against its second peak |
+| Slalom | Ten cones; the bot passes each on its side with its middle at least 1.1 m away (cart 0.6) and asks for less than full steer |
+| Straight | Steer 0, 60 s. The yaw rate's swing in the last 10 s is no more than in the first 10 after a second, or under 0.001 rad/s |
+| Bump, drop | At 50 km/h (cart 20). A bob is a swing of the body more than 5 mm above its rest after all wheels are down. Settled: within 5 mm and half a degree |
+| Shifts | Full throttle to 100 km/h, a lift, 0.5 throttle, then braking to a stop |
+| Small changes | Grip ±10 %, speed ±5 %, and steering noise of ±0.01 at every tick. 0 to 100, skid-pad g over the grip, stopping distance over v²/(2 µ g), step steer's 90 % time and its peak over its end value, understeer and roll gradients each move by at most 10 %; the stop and the skid-pad are taken over what physics makes of the change, because v² alone moves by 10.25 %. The rest must still pass |
+| Catch | Assists off, 60 km/h, 0.6 g turn, then full throttle, or a lift. Sideslip passes 10 degrees, and a bot that steers where the car goes brings it under 3 degrees within 3 s |
+
+The two grounds are level slabs and a level height field in cells of 1 m. Ground with tilted seams
+waits for PHYS-57, so every trace for approval is recorded again after it.
 
 **Scope.** ABS, traction control, stability assist, downforce and drag. Gate: braking and skid-pad
 plausibility, and handling feel on traces: the method and bounds in
