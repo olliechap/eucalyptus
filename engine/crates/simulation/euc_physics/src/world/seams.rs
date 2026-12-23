@@ -685,6 +685,15 @@ impl Grid {
         }
     }
 
+    /// Drops every copy of a body in other regions, for one that was static and moves from now on
+    /// (PHYS-13a): the coming step copies it as a moving body where one is wanted.
+    pub(super) fn drop_copies(&mut self, body: BodyHandle) {
+        self.seams.statics.remove(&body);
+        for w in self.regions.values_mut() {
+            w.remove_ghost(body);
+        }
+    }
+
     /// Every change to a loose static body since the last step, and the regions made since.
     fn sync_statics(&mut self) {
         for body in std::mem::take(&mut self.seams.statics) {

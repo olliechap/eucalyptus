@@ -108,13 +108,13 @@ pub(super) struct GridMaps {
     pub(super) joints: Joints,
     /// Each region's own handles against the engine's, shared with the queries built from them.
     pub(super) handles: Arc<HandleMaps>,
-    entity_bodies: BTreeMap<u64, BodyHandle>,
+    pub(super) entity_bodies: BTreeMap<u64, BodyHandle>,
     /// What each body and collider was made from, so a teleport can move it to another region.
-    body_descs: BTreeMap<BodyHandle, BodyDesc>,
-    collider_descs: BTreeMap<ColliderHandle, ColliderDesc>,
+    pub(super) body_descs: BTreeMap<BodyHandle, BodyDesc>,
+    pub(super) collider_descs: BTreeMap<ColliderHandle, ColliderDesc>,
     /// Each static batch's ids in the regions that hold it: its home region first, then the
     /// neighbours it is a ghost in (PHYS-06b).
-    batches: BTreeMap<StaticBatchId, Vec<(RegionId, StaticBatchId)>>,
+    pub(super) batches: BTreeMap<StaticBatchId, Vec<(RegionId, StaticBatchId)>>,
     batch_slots: Slots<()>,
 }
 
@@ -191,7 +191,7 @@ fn push_joints(maps: &GridMaps, out: &mut BodyStates) {
     out.joints = joints;
 }
 
-fn route_of(maps: &GridMaps, body: BodyHandle) -> Result<BodyRoute, PhysicsError> {
+pub(super) fn route_of(maps: &GridMaps, body: BodyHandle) -> Result<BodyRoute, PhysicsError> {
     maps.bodies
         .get(body.index(), body.generation())
         .ok_or(PhysicsError::StaleHandle(body.to_bits()))
@@ -256,7 +256,7 @@ impl Grid {
         &self.grid
     }
 
-    fn region(&self, id: RegionId) -> &PhysicsWorld {
+    pub(super) fn region(&self, id: RegionId) -> &PhysicsWorld {
         self.regions
             .get(&id)
             .expect("a routed handle's region exists")
@@ -549,6 +549,7 @@ impl PhysicsWorld {
 
     pub(super) fn grid_destroy_body(&mut self, body: BodyHandle) -> Result<(), PhysicsError> {
         let tick = self.state.tick;
+        self.forget_bulk(body);
         let g = self.grid.as_deref_mut().expect("grid world");
         let route = route_of(&g.maps, body)?;
         g.check_pairs_of(&g.colliders_of(body));
@@ -814,6 +815,7 @@ impl PhysicsWorld {
         rotation: Quat,
     ) -> Result<(), PhysicsError> {
         finite_pos("position", position)?;
+        self.not_frozen(body)?;
         let rotation = unit_quat("rotation", rotation)?;
         let tick = self.state.tick;
         let desc_world = &self.desc;

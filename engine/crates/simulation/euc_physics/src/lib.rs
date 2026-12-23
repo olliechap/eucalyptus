@@ -111,6 +111,6 @@ pub use types::{
     SurfaceType,
 };
 pub use world::{
-    CollisionEvent, GeometryChanged, PhysicsSnapshot, PhysicsStats, PhysicsWorld, PhysicsWorldDesc,
-    MAX_REWIND_TICKS, SETTING_KEYS,
+    BodyParts, CollisionEvent, GeometryChanged, PhysicsSnapshot, PhysicsStats, PhysicsWorld,
+    PhysicsWorldDesc, MAX_REWIND_TICKS, SETTING_KEYS,
 };

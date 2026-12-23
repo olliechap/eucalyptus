@@ -882,6 +882,77 @@ impl RewindBuffer {
         self.cover_tree = OnceLock::new();
     }
 
+    /// [`Self::remove_cover`] for many colliders at once, each at most once in `entries`: one
+    /// pass over the kept records instead of one for each collider (PHYS-13a).
+    pub(crate) fn remove_covers(&mut self, entries: Vec<QueryEntry>, removed_at: u64) {
+        if entries.len() < 4 {
+            for e in entries {
+                self.remove_cover(e, removed_at);
+            }
+            return;
+        }
+        let mut known: BTreeMap<ColliderHandle, (u64, Option<Changed>)> =
+            entries.iter().map(|e| (e.collider, (0, None))).collect();
+        for c in &self.cover {
+            if let Some(k) = known.get_mut(&c.entry.collider) {
+                k.0 = k.0.max(c.removed_at);
+            }
+        }
+        self.changed.retain(|c| match known.get_mut(&c.collider) {
+            Some(k) => {
+                *k = (k.0.max(c.since), Some(*c));
+                false
+            }
+            None => true,
+        });
+        for entry in entries {
+            let (since, from_change) = known[&entry.collider];
+            if since >= removed_at {
+                continue;
+            }
+            if self.cover.len() + self.changed.len() >= self.max_colliders {
+                self.dropped += 1;
+                self.dropped_statics += 1;
+                self.note_static_drop(removed_at);
+                continue;
+            }
+            self.cover.push(Cover {
+                since,
+                removed_at,
+                entry: Arc::new(entry),
+                from_change,
+            });
+        }
+        self.cover_tree = OnceLock::new();
+    }
+
+    /// [`Self::change_static`] for colliders `body` gets now, whose handles no record can hold
+    /// yet, without looking for one (PHYS-13a).
+    pub(crate) fn new_statics(
+        &mut self,
+        body: BodyHandle,
+        colliders: &[ColliderHandle],
+        since: u64,
+    ) {
+        if since <= self.oldest_tick() {
+            return;
+        }
+        for c in colliders {
+            if self.cover.len() + self.changed.len() >= self.max_colliders {
+                self.dropped += 1;
+                self.dropped_statics += 1;
+                self.note_static_drop(since);
+                continue;
+            }
+            self.changed.push(Changed {
+                collider: *c,
+                body,
+                since,
+                attached: true,
+            });
+        }
+    }
+
     fn note_static_drop(&mut self, tick: u64) {
         self.last_static_drop = Some(self.last_static_drop.map_or(tick, |t| t.max(tick)));
     }

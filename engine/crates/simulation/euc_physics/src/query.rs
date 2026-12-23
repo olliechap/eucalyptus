@@ -5,7 +5,7 @@
 //! first step and never see a half-finished step. Static colliders live in their own tree, which
 //! is rebuilt only when statics change.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
@@ -22,7 +22,7 @@ use crate::capsule_pair;
 use crate::convert::{m3, pose, v3};
 use crate::types::{
     BodyHandle, BodyKind, ColliderHandle, CollisionLayer, LayerMask, PhysicsError,
-    PhysicsMaterialId, ShapeRef,
+    PhysicsMaterialId, ShapeRef, StaticBatchId,
 };
 
 /// A ray in world space. `dir` need not be unit length; it is normalised.
@@ -886,6 +886,16 @@ pub(crate) struct QueryTree {
     /// A rewound view's statics: the live static tree less the colliders changed after the view
     /// time, sorted (PHYS-20).
     masked: Option<(Arc<QueryTree>, Vec<ColliderHandle>)>,
+    /// A plain tree less the entries taken out of it (PHYS-13a), whose hierarchy this tree
+    /// shares in `bvh`; `entries` is empty.
+    pruned: Option<Pruned>,
+}
+
+/// The plain tree a pruned tree shows, and a bit per entry that is gone from it.
+struct Pruned {
+    base: Arc<QueryTree>,
+    gone: Vec<u64>,
+    count: usize,
 }
 
 /// Entries per leaf, for a coarse tree whose leaf bounds several entries (a rewind interval's
@@ -953,7 +963,67 @@ impl QueryTree {
             layered: None,
             rewound: None,
             masked: None,
+            pruned: None,
         }
+    }
+
+    /// The entries the tree's hierarchy names, gone ones included, and what says which are gone.
+    fn stored(&self) -> (&[QueryEntry], Option<&Pruned>) {
+        match &self.pruned {
+            None => (&self.entries, None),
+            Some(p) => (&p.base.entries, Some(p)),
+        }
+    }
+
+    /// Entry `i` of the tree's own hierarchy, unless it is gone.
+    #[inline]
+    fn entry(&self, i: u32) -> Option<&QueryEntry> {
+        match &self.pruned {
+            None => self.entries.get(i as usize),
+            Some(p) => {
+                let gone = p.gone[i as usize / 64] >> (i % 64) & 1 == 1;
+                (!gone).then(|| p.base.entries.get(i as usize)).flatten()
+            }
+        }
+    }
+
+    /// This tree's own live entries, in handle order.
+    pub(crate) fn live(&self) -> impl Iterator<Item = &QueryEntry> + '_ {
+        (0..self.stored().0.len() as u32).filter_map(|i| self.entry(i))
+    }
+
+    /// A plain or pruned tree without `colliders` (PHYS-13a): one bit per entry is copied and
+    /// the hierarchy is shared, so it costs far less than a new tree. With `rebuild`, a tree
+    /// that has lost more than half its entries is built again without them.
+    pub(crate) fn without(self: &Arc<Self>, colliders: &[ColliderHandle], rebuild: bool) -> Self {
+        let (base, mut gone, mut count) = match &self.pruned {
+            None => (self, vec![0; self.entries.len().div_ceil(64)], 0),
+            Some(p) => (&p.base, p.gone.clone(), p.count),
+        };
+        for c in colliders {
+            if let Ok(i) = base.entries.binary_search_by_key(c, |e| e.collider)
+                && gone[i / 64] >> (i % 64) & 1 == 0
+            {
+                gone[i / 64] |= 1 << (i % 64);
+                count += 1;
+            }
+        }
+        let pruned = Self {
+            entries: Vec::new(),
+            bvh: base.bvh.clone(),
+            layered: None,
+            rewound: None,
+            masked: None,
+            pruned: Some(Pruned {
+                base: Arc::clone(base),
+                gone,
+                count,
+            }),
+        };
+        if rebuild && count * 2 > base.entries.len() {
+            return Self::new(pruned.live().cloned().collect());
+        }
+        pruned
     }
 
     /// `base`, a plain tree, without the colliders in `hidden` (sorted).
@@ -964,6 +1034,7 @@ impl QueryTree {
             layered: None,
             rewound: None,
             masked: Some((base, hidden)),
+            pruned: None,
         }
     }
 
@@ -976,6 +1047,7 @@ impl QueryTree {
             layered: Some(Layered { loose, batches }),
             rewound: None,
             masked: None,
+            pruned: None,
         }
     }
 
@@ -1043,7 +1115,7 @@ impl QueryTree {
         self.bvh
             .iter()
             .flat_map(move |bvh| bvh.intersect_aabb(aabb))
-            .filter_map(move |i| self.entries.get(i as usize))
+            .filter_map(move |i| self.entry(i))
     }
 
     fn own_by_ray<'a>(
@@ -1054,7 +1126,7 @@ impl QueryTree {
         self.bvh
             .iter()
             .flat_map(move |bvh| bvh.leaves(move |node| node.cast_ray(ray, max) <= max))
-            .filter_map(move |i| self.entries.get(i as usize))
+            .filter_map(move |i| self.entry(i))
     }
 
     /// A plain or layered tree's entries in `aabb`: its own, then the loose statics', then each
@@ -1092,6 +1164,7 @@ impl QueryTree {
             layered: None,
             rewound: Some(entries),
             masked: None,
+            pruned: None,
         }
     }
 
@@ -1133,7 +1206,7 @@ impl QueryTree {
         let mut own = |t: &'a QueryTree| {
             if let Some(bvh) = &t.bvh {
                 for i in bvh.intersect_aabb(aabb) {
-                    if let Some(e) = t.entries.get(i as usize)
+                    if let Some(e) = t.entry(i)
                         && !Self::hides(hidden, e.collider)
                     {
                         out.push(e);
@@ -1183,22 +1256,24 @@ impl QueryTree {
         if let Some(r) = &self.rewound {
             return r.find(collider);
         }
-        let own = |t: &'_ QueryTree| -> Option<usize> {
-            t.entries
+        fn own(t: &QueryTree, collider: ColliderHandle) -> Option<&QueryEntry> {
+            let i = t
+                .stored()
+                .0
                 .binary_search_by_key(&collider, |e| e.collider)
-                .ok()
-        };
-        if let Some(i) = own(self) {
-            return Some(&self.entries[i]);
+                .ok()?;
+            t.entry(i as u32)
+        }
+        if let Some(e) = own(self, collider) {
+            return Some(e);
         }
         let l = self.layered.as_ref()?;
-        if let Some(i) = own(&l.loose) {
-            return Some(&l.loose.entries[i]);
-        }
         // A batch's parts share their handles' index, so it finds the batch.
-        l.batches
-            .with_index(collider.index())
-            .find_map(|b| own(b).map(|i| &b.entries[i]))
+        own(&l.loose, collider).or_else(|| {
+            l.batches
+                .with_index(collider.index())
+                .find_map(|b| own(b, collider))
+        })
     }
 
     /// The entries a query can see. On a masked tree it does a `find` per hidden collider: for
@@ -1211,7 +1286,8 @@ impl QueryTree {
         match &self.rewound {
             Some(r) => r.len(),
             None => {
-                self.entries.len()
+                let (own, pruned) = self.stored();
+                own.len() - pruned.map_or(0, |p| p.count)
                     + self
                         .layered
                         .as_ref()
@@ -1227,79 +1303,98 @@ struct Layered {
     batches: Arc<BatchLayer>,
 }
 
-/// A world's static batches' trees under one top-level tree over their bounds (PHYS-06b). A
-/// world keeps it between queries and adds or takes away one leaf per batch, so an insert
-/// builds no tree over the other batches or over any batch's parts.
+/// What a leaf of a [`BatchLayer`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum LeafKey {
+    /// A static batch (PHYS-06b).
+    Batch(StaticBatchId),
+    /// Loose static colliders with a tree of their own (PHYS-13a), by the world's number for it.
+    Group(u32),
+}
+
+/// A world's static batches' trees, and its static groups' (PHYS-13a), under one top-level tree
+/// over their bounds (PHYS-06b). A world keeps it between queries and adds or takes away one
+/// leaf per batch, so an insert builds no tree over the other batches or over any batch's parts.
 #[derive(Clone, Default)]
 pub(crate) struct BatchLayer {
     /// By leaf; a removed batch's leaf is reused, last freed first.
     trees: Vec<Option<Arc<QueryTree>>>,
     free: Vec<u32>,
     top: Bvh,
-    /// Each batch's handle index (its parts share it) with its leaf, sorted.
-    by_index: Vec<(u32, u32)>,
+    leaves: BTreeMap<LeafKey, u32>,
+    /// The handle indices in each leaf with the leaf: a batch's one, which its parts share, and
+    /// every collider's of a group.
+    by_index: BTreeSet<(u32, u32)>,
     parts: usize,
     /// The world's batch epoch this layer shows.
     pub epoch: u64,
 }
 
 impl BatchLayer {
-    /// Adds a batch's tree as one leaf and returns the leaf.
-    pub(crate) fn insert(&mut self, tree: Arc<QueryTree>) -> u32 {
+    /// The handle indices to find `tree`'s entries by.
+    fn indices(key: LeafKey, tree: &QueryTree) -> impl Iterator<Item = u32> + '_ {
+        let most = match key {
+            LeafKey::Batch(_) => 1,
+            LeafKey::Group(_) => usize::MAX,
+        };
+        tree.stored()
+            .0
+            .iter()
+            .take(most)
+            .map(|e| e.collider.index())
+    }
+
+    /// Adds a tree as one leaf.
+    pub(crate) fn insert(&mut self, key: LeafKey, tree: Arc<QueryTree>) {
         let aabb = tree
             .bounds()
             .unwrap_or_else(|| Aabb::new(Vector::ZERO, Vector::ZERO));
-        let index = tree.entries.first().map_or(0, |e| e.collider.index());
         self.parts += tree.len();
-        let leaf = match self.free.pop() {
-            Some(l) => {
-                self.trees[l as usize] = Some(tree);
-                l
-            }
-            None => {
-                self.trees.push(Some(tree));
-                (self.trees.len() - 1) as u32
-            }
-        };
+        let leaf = self.free.pop().unwrap_or(self.trees.len() as u32);
+        self.by_index
+            .extend(Self::indices(key, &tree).map(|i| (i, leaf)));
+        if leaf as usize == self.trees.len() {
+            self.trees.push(Some(tree));
+        } else {
+            self.trees[leaf as usize] = Some(tree);
+        }
         self.top.insert(aabb, leaf);
         count_leaves(1);
-        let at = self.by_index.partition_point(|k| *k < (index, leaf));
-        self.by_index.insert(at, (index, leaf));
-        leaf
+        self.leaves.insert(key, leaf);
     }
 
-    /// Takes a batch's leaf away.
-    pub(crate) fn remove(&mut self, leaf: u32) {
+    /// Takes a leaf away.
+    pub(crate) fn remove(&mut self, key: LeafKey) {
+        let Some(leaf) = self.leaves.remove(&key) else {
+            return;
+        };
         let Some(tree) = self.trees.get_mut(leaf as usize).and_then(Option::take) else {
             return;
         };
         self.parts -= tree.len();
         self.top.remove(leaf);
         self.free.push(leaf);
-        self.by_index.retain(|(_, l)| *l != leaf);
+        for i in Self::indices(key, &tree) {
+            self.by_index.remove(&(i, leaf));
+        }
     }
 
-    /// Takes away the leaf that holds `tree`.
-    pub(crate) fn remove_tree(&mut self, tree: &Arc<QueryTree>) {
-        let index = tree.entries.first().map_or(0, |e| e.collider.index());
-        let from = self.by_index.partition_point(|(i, _)| *i < index);
-        let leaf = self.by_index[from..]
-            .iter()
-            .take_while(|(i, _)| *i == index)
-            .map(|(_, l)| *l)
-            .find(|l| {
-                self.trees
-                    .get(*l as usize)
-                    .and_then(Option::as_ref)
-                    .is_some_and(|t| Arc::ptr_eq(t, tree))
-            });
-        if let Some(leaf) = leaf {
-            self.remove(leaf);
+    /// Puts `tree`, the leaf's own tree [`QueryTree::without`] some entries, in the place of the
+    /// leaf's. One built again gets a leaf of its own size.
+    pub(crate) fn prune(&mut self, key: LeafKey, tree: Arc<QueryTree>) {
+        if tree.pruned.is_none() {
+            self.remove(key);
+            self.insert(key, tree);
+        } else if let Some(leaf) = self.leaves.get(&key)
+            && let Some(old) = self.trees.get_mut(*leaf as usize).and_then(Option::as_mut)
+        {
+            self.parts = self.parts + tree.len() - old.len();
+            *old = tree;
         }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.by_index.is_empty()
+        self.leaves.is_empty()
     }
 
     fn parts(&self) -> usize {
@@ -1340,10 +1435,8 @@ impl BatchLayer {
     }
 
     fn with_index(&self, index: u32) -> impl Iterator<Item = &QueryTree> + '_ {
-        let from = self.by_index.partition_point(|(i, _)| *i < index);
-        self.by_index[from..]
-            .iter()
-            .take_while(move |(i, _)| *i == index)
+        self.by_index
+            .range((index, 0)..=(index, u32::MAX))
             .filter_map(move |(_, l)| self.tree(*l))
     }
 }
@@ -1756,7 +1849,7 @@ impl SceneQuery {
                         return TraversalAction::Prune;
                     }
                 }
-                if let Some(e) = node.leaf_data().and_then(|i| tree.entries.get(i as usize)) {
+                if let Some(e) = node.leaf_data().and_then(|i| tree.entry(i)) {
                     consider(e, best);
                 }
                 TraversalAction::Continue

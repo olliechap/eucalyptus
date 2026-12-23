@@ -6,10 +6,13 @@
 //! (PHYS-06a, in `world/grid.rs`).
 
 mod batches;
+mod bulk;
+mod bulk_grid;
 mod drives;
 mod grid;
 mod seams;
 
+pub use bulk::BodyParts;
 pub(crate) use drives::JointDrive;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -357,6 +360,13 @@ struct BodyMeta {
     radius: f32,
 }
 
+/// A collider checked and ready to insert.
+struct ReadyCollider {
+    shape: SharedShape,
+    triangle_materials: Option<Arc<[PhysicsMaterialId]>>,
+    local: Pose,
+}
+
 #[derive(Clone, Debug)]
 struct ColliderMeta {
     body: BodyHandle,
@@ -411,6 +421,8 @@ struct State {
     /// Changes with every batch insert or remove, from a counter outside the state, so a
     /// restore to another set of batches never matches the layer a query keeps.
     batch_epoch: u64,
+    /// Static groups, compounds and frozen bodies (PHYS-13a).
+    bulk: bulk::BulkState,
     /// A region's part of the seams (PHYS-06e); unused without a grid.
     seam: seams::RegionSeam,
 }
@@ -662,6 +674,8 @@ pub struct PhysicsWorld {
     geometry_changes: Vec<GeometryChanged>,
     /// One backend shape per cooked content hash, alive while a collider (or a snapshot) holds it.
     cooked_shapes: BTreeMap<[u8; 32], Weak<dyn rapier3d::parry::shape::Shape>>,
+    /// How many of them there may be before the unused ones are looked for.
+    cooked_sweep: usize,
     /// Outside [`State`], so snapshots, hashes and restores never copy it.
     rewind: Option<RewindBuffer>,
     /// Bodies teleported or restored since the last rewind slot: their next entries do not
@@ -963,6 +977,7 @@ impl PhysicsWorld {
                 batches: BTreeMap::new(),
                 batch_slots: crate::region::Slots::default(),
                 batch_epoch: 0,
+                bulk: bulk::BulkState::default(),
                 seam: seams::RegionSeam::default(),
             },
             rewind: (desc.rewind_ticks > 0).then(|| {
@@ -983,6 +998,7 @@ impl PhysicsWorld {
             events: Vec::new(),
             geometry_changes: Vec::new(),
             cooked_shapes: BTreeMap::new(),
+            cooked_sweep: 32,
             grid: None,
             region_events: None,
             stepping: false,
@@ -1129,27 +1145,7 @@ impl PhysicsWorld {
             .collider_meta
             .iter()
             .filter(|(h, m)| m.body == body && only.is_none_or(|o| o == **h))
-            .filter_map(|(h, m)| {
-                let c = self.state.colliders.get(raw_collider(*h))?;
-                let pose = self.parent_pose(c);
-                Some(QueryEntry {
-                    collider: *h,
-                    body,
-                    kind,
-                    entity: m.entity,
-                    shape: c.shared_shape().clone(),
-                    pose,
-                    aabb: c.shape().compute_aabb(&pose),
-                    layer: m.layer,
-                    sensor: m.sensor,
-                    user_tag: m.user_tag,
-                    material: m.material,
-                    triangle_materials: m.triangle_materials.clone(),
-                    hit_relevant: m.hit_relevant,
-                    character: m.character,
-                    part: NO_PART,
-                })
-            })
+            .filter_map(|(h, m)| self.query_entry(*h, m, kind))
             .collect()
     }
 
@@ -1241,6 +1237,13 @@ impl PhysicsWorld {
         if self.grid.is_some() {
             return self.lent(|w| w.grid_create_body(desc));
         }
+        self.room_for(usize::from(desc.kind == BodyKind::Dynamic))?;
+        self.insert_body(desc)
+    }
+
+    /// [`PhysicsWorld::create_body`] in a world without a grid, without the count of awake
+    /// bodies.
+    fn insert_body(&mut self, desc: &BodyDesc) -> Result<BodyHandle, PhysicsError> {
         let local = self.local("position", desc.position)?;
         let rotation = unit_quat("rotation", desc.rotation)?;
         finite_vec("linear_velocity", desc.linear_velocity)?;
@@ -1254,12 +1257,6 @@ impl PhysicsWorld {
             }
         }
         finite("gravity_scale", desc.gravity_scale)?;
-        if desc.kind == BodyKind::Dynamic {
-            let limit = self.desc.max_active_bodies;
-            if self.active_bodies() >= limit as usize {
-                return Err(PhysicsError::TooManyBodies { limit });
-            }
-        }
         let builder = match desc.kind {
             BodyKind::Dynamic => rp::RigidBodyBuilder::dynamic(),
             BodyKind::Kinematic => rp::RigidBodyBuilder::kinematic_position_based(),
@@ -1323,7 +1320,8 @@ impl PhysicsWorld {
         if let Some(entity) = desc.entity {
             self.state.entity_bodies.insert(entity.to_bits(), handle);
         }
-        self.invalidate(desc.kind == BodyKind::Static);
+        // It has no collider yet, so the statics' tree stands.
+        self.invalidate(false);
         Ok(handle)
     }
 
@@ -1334,6 +1332,7 @@ impl PhysicsWorld {
         }
         let meta = *self.meta(body)?;
         let cover = self.cover_entries(body, None);
+        self.forget_bulk(body);
         let st = &mut self.state;
         let had_static_colliders =
             meta.kind == BodyKind::Static && st.collider_meta.values().any(|c| c.body == body);
@@ -1584,6 +1583,7 @@ impl PhysicsWorld {
         if self.grid.is_some() {
             return self.lent(|w| w.grid_teleport_body(body, position, rotation));
         }
+        self.not_frozen(body)?;
         let kind = self.meta(body)?.kind;
         let local = self.local("position", position)?;
         let rotation = unit_quat("rotation", rotation)?;
@@ -1594,6 +1594,7 @@ impl PhysicsWorld {
         let moved: Vec<ColliderHandle> = cover.iter().map(|e| e.collider).collect();
         self.keep_cover(cover);
         self.keep_changed(body, &moved, false);
+        self.ungroup(body);
         if kind != BodyKind::Static && self.rewind.is_some() {
             self.rewind_jumps.insert(body);
         }
@@ -1616,7 +1617,39 @@ impl PhysicsWorld {
         if self.grid.is_some() {
             return self.lent(|w| w.grid_attach_collider(body, desc));
         }
+        self.ungroup(body);
         let meta = *self.meta(body)?;
+        let ready = self.ready_collider(Some(body), desc)?;
+        let raw = self.insert_ready(body, &meta, desc, ready);
+        let handle = collider_handle(raw);
+        let st = &mut self.state;
+        if let Some(rb) = st.bodies.get_mut(raw_body(body)) {
+            rb.recompute_mass_properties_from_colliders(&st.colliders);
+        }
+        if meta.kind == BodyKind::Static
+            && let Some(c) = self.state.colliders.get(raw)
+        {
+            let aabb = self.parent_aabb(c);
+            self.geometry_changes.push(GeometryChanged {
+                min: self.world_pos(aabb.0),
+                max: self.world_pos(aabb.1),
+                layers: desc.layer.mask(),
+                tick: self.state.tick,
+            });
+        }
+        if meta.kind == BodyKind::Static {
+            self.keep_changed(body, &[handle], true);
+        }
+        self.invalidate(meta.kind == BodyKind::Static);
+        Ok(handle)
+    }
+
+    /// What a collider for `body` is made of, or why it is refused.
+    fn ready_collider(
+        &mut self,
+        body: Option<BodyHandle>,
+        desc: &ColliderDesc,
+    ) -> Result<ReadyCollider, PhysicsError> {
         desc.validate_triangle_materials()?;
         let shape = match &desc.shape {
             ShapeRef::Cooked(cooked) => self.cooked_shape(cooked)?,
@@ -1624,7 +1657,10 @@ impl PhysicsWorld {
         };
         // PHYS-24 and PHYS-29: a hull or triangle over its cap is refused, logged with the same
         // text, naming the entity and the body.
-        let whose = || format!("entity {:?}, body {:?}", desc.entity, body);
+        let whose = || match body {
+            Some(body) => format!("entity {:?}, body {:?}", desc.entity, body),
+            None => format!("entity {:?}, a body to come", desc.entity),
+        };
         if let Err(e) = crate::convert::check_caps(&*shape) {
             let why = format!("{}: {e}", whose());
             tracing::warn!("physics refused a collider: {why}");
@@ -1640,10 +1676,31 @@ impl PhysicsWorld {
             });
         finite_vec("local.translation", desc.local.translation)?;
         let local_rot = unit_quat("local.rotation", desc.local.rotation)?;
+        Ok(ReadyCollider {
+            shape,
+            triangle_materials,
+            local: pose(desc.local.translation, local_rot),
+        })
+    }
+
+    /// Puts a checked collider on `body`, whose metadata is `meta`. The caller recomputes the
+    /// body's mass, publishes, and notes the change of a static one.
+    fn insert_ready(
+        &mut self,
+        body: BodyHandle,
+        meta: &BodyMeta,
+        desc: &ColliderDesc,
+        ready: ReadyCollider,
+    ) -> rp::ColliderHandle {
+        let ReadyCollider {
+            shape,
+            triangle_materials,
+            local,
+        } = ready;
         let mat = self.desc.materials.get(desc.material).clone();
         let dt = self.desc.tick_dt();
         let mut builder = rp::ColliderBuilder::new(shape)
-            .position(pose(desc.local.translation, local_rot))
+            .position(local)
             .friction(mat.dynamic_friction)
             .restitution(mat.restitution)
             .friction_combine_rule(combine(mat.friction_combine))
@@ -1678,26 +1735,16 @@ impl PhysicsWorld {
         let raw = st
             .colliders
             .insert_with_parent(builder, raw_body(body), &mut st.bodies);
-        if let Some(rb) = st.bodies.get_mut(raw_body(body)) {
-            rb.recompute_mass_properties_from_colliders(&st.colliders);
-        }
         let handle = collider_handle(raw);
-        if let Some(c) = st.colliders.get(raw)
-            && let Some(m) = st.body_meta.get_mut(&body)
-        {
-            let local = c
-                .shape()
-                .compute_aabb(&c.position_wrt_parent().copied().unwrap_or_default());
-            m.radius = m
-                .radius
-                .max(local.mins.abs().max(local.maxs.abs()).length());
-        }
+        self.grow_radius(body, raw);
+        let st = &mut self.state;
         if let Some(c) = st.colliders.get(raw)
             && crate::convert::beyond_world_extent(&c.compute_aabb())
         {
             tracing::warn!(
-                "physics: a collider ({}) reaches past {} m from the physics origin, where contacts are not measured (S8)",
-                whose(),
+                "physics: a collider (entity {:?}, body {:?}) reaches past {} m from the physics origin, where contacts are not measured (S8)",
+                desc.entity,
+                body,
                 crate::convert::WORLD_EXTENT_M
             );
         }
@@ -1718,22 +1765,22 @@ impl PhysicsWorld {
                 triangle_materials,
             },
         );
-        if meta.kind == BodyKind::Static
-            && let Some(c) = self.state.colliders.get(raw)
+        raw
+    }
+
+    /// Notes how far a collider new on `body` reaches from the body's origin.
+    fn grow_radius(&mut self, body: BodyHandle, raw: rp::ColliderHandle) {
+        let st = &mut self.state;
+        if let Some(c) = st.colliders.get(raw)
+            && let Some(m) = st.body_meta.get_mut(&body)
         {
-            let aabb = self.parent_aabb(c);
-            self.geometry_changes.push(GeometryChanged {
-                min: self.world_pos(aabb.0),
-                max: self.world_pos(aabb.1),
-                layers: desc.layer.mask(),
-                tick: self.state.tick,
-            });
+            let local = c
+                .shape()
+                .compute_aabb(&c.position_wrt_parent().copied().unwrap_or_default());
+            m.radius = m
+                .radius
+                .max(local.mins.abs().max(local.maxs.abs()).length());
         }
-        if meta.kind == BodyKind::Static {
-            self.keep_changed(body, &[handle], true);
-        }
-        self.invalidate(meta.kind == BodyKind::Static);
-        Ok(handle)
     }
 
     /// The backend shape for a cooked shape: the one already built for its content hash while
@@ -1744,7 +1791,11 @@ impl PhysicsWorld {
             return Ok(SharedShape(shape));
         }
         let shape = crate::cooked::backend_shape(cooked)?;
-        self.cooked_shapes.retain(|_, w| w.strong_count() > 0);
+        // Looking at every shape for each new one would cost the shapes held times the new.
+        if self.cooked_shapes.len() >= self.cooked_sweep {
+            self.cooked_shapes.retain(|_, w| w.strong_count() > 0);
+            self.cooked_sweep = (2 * self.cooked_shapes.len()).max(32);
+        }
         self.cooked_shapes.insert(hash, Arc::downgrade(&shape.0));
         Ok(shape)
     }
@@ -1785,6 +1836,7 @@ impl PhysicsWorld {
             .cloned()
             .ok_or(PhysicsError::StaleHandle(collider.to_bits()))?;
         let kind = self.meta(meta.body).map(|m| m.kind).unwrap_or_default();
+        self.ungroup(meta.body);
         let cover = self.cover_entries(meta.body, Some(collider));
         self.keep_cover(cover);
         let st = &mut self.state;
@@ -2890,36 +2942,46 @@ impl PhysicsWorld {
             let Some(body) = self.state.body_meta.get(&m.body) else {
                 continue;
             };
-            if (body.kind == BodyKind::Static) != statics {
+            if (body.kind == BodyKind::Static) != statics
+                || (statics && self.state.bulk.group_of.contains_key(&m.body))
+            {
                 continue;
             }
             // A held body is in no query until the step after its hold starts (NETC-22).
             if self.is_held(m.body) {
                 continue;
             }
-            let Some(c) = self.state.colliders.get(raw_collider(*h)) else {
-                continue;
-            };
-            let pose = self.parent_pose(c);
-            out.push(QueryEntry {
-                collider: *h,
-                body: m.body,
-                kind: body.kind,
-                entity: m.entity,
-                shape: c.shared_shape().clone(),
-                pose,
-                aabb: c.shape().compute_aabb(&pose),
-                layer: m.layer,
-                sensor: m.sensor,
-                user_tag: m.user_tag,
-                material: m.material,
-                triangle_materials: m.triangle_materials.clone(),
-                hit_relevant: m.hit_relevant,
-                character: m.character,
-                part: NO_PART,
-            });
+            out.extend(self.query_entry(*h, m, body.kind));
         }
         out
+    }
+
+    /// A collider as queries see it, on a body of kind `kind`, at its current pose.
+    fn query_entry(
+        &self,
+        h: ColliderHandle,
+        m: &ColliderMeta,
+        kind: BodyKind,
+    ) -> Option<QueryEntry> {
+        let c = self.state.colliders.get(raw_collider(h))?;
+        let pose = self.parent_pose(c);
+        Some(QueryEntry {
+            collider: h,
+            body: m.body,
+            kind,
+            entity: m.entity,
+            shape: c.shared_shape().clone(),
+            pose,
+            aabb: c.shape().compute_aabb(&pose),
+            layer: m.layer,
+            sensor: m.sensor,
+            user_tag: m.user_tag,
+            material: m.material,
+            triangle_materials: m.triangle_materials.clone(),
+            hit_relevant: m.hit_relevant,
+            character: m.character,
+            part: NO_PART,
+        })
     }
 
     // ------------------------------------------------- snapshots and hashes
@@ -3160,6 +3222,13 @@ impl PhysicsWorld {
                 if distance > limit {
                     return Err(PhysicsError::OutOfRegion { distance, limit });
                 }
+            }
+        }
+        // A static one the restore moves goes back to the tree the restore has rebuilt.
+        for s in states.bodies.iter().filter(|s| s.kind == BodyKind::Static) {
+            let now = self.state.bodies.get(raw_body(s.handle));
+            if now.is_some_and(|rb| *rb.position() != pose(s.translation, s.rotation)) {
+                self.ungroup(s.handle);
             }
         }
         let st = &mut self.state;
