@@ -2669,3 +2669,32 @@ Still open:
   bilinear on the moving wire (0.0129 against 0.0084).
 
 **Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1123. Its bounds are lavapipe measurements; the real GPU run is carried to VER-23. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
+
+### POST-35 A light bloom for phones
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | POST-31, VER-75 | review |
+
+**Goal.** On the Pixel 6 bloom took about 32 of the 95 ms a frame at Phone (VER-75): it runs at the
+output's size, and reads about 15 samples for each of its two million pixels.
+
+**Built.** `r.post.bloom_light`, on at the Phone preset only. The chain starts at a quarter of the
+output on each axis instead of a half, with one level fewer. Its first level is a tent over 8 by 8
+pixels in 16 taps, and the composite reads it with four bilinear samples instead of nine: about 6
+samples a pixel. The widest level is the same; the glow loses its finest one. The flare and the dirt
+read the first level, also a quarter of the output, and divide by the levels it holds.
+
+A first version used the full chain's 13 taps and one composite sample, about 3 samples a pixel. The
+review found that a small highlight's glow then swung by 40% to 180% as it moved by whole pixels. A
+model of the shaders gives at most 21% now, before `intensity` (0.04) scales it.
+
+**Tests.** `light_bloom_spreads_a_bright_pixel` holds its energy and falloff to the bounds of the full
+one; `light_bloom_holds_as_a_highlight_moves`; `light_bloom_leaves_the_flare_as_bright`.
+
+**Ruling (the Decision Maker, 2026-12-24, not Ollie).** Approved to merge with the two fixes above, both made.
+The look is not approved yet. Before `done`: full and light bloom side by side at Phone, a still and a
+slowly moving small highlight, for Ollie or a delegate to judge; if it visibly pulses, fix it or turn
+it off.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md), "Implementation status".

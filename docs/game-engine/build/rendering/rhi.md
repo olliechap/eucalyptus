@@ -3611,6 +3611,36 @@ error, or the upstream issue and a person's recorded decision.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (validation); RHI-40, RHI-41.
 
+### RHI-44 A page waits for its GPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | RHI-34 | review |
+
+**Goal.** A page had no limit on the frames it queued: `end_frame` cannot wait there (RHI-34), and the
+browser's frame callback comes whether or not the GPU keeps up. The 73,728 draws REND-59 removed had
+slowed the page enough to hide it. Without them `xtask web-3d` queued 30 frames of 4 s each and ran
+out of time. It is also the likely cause of VER-75's first two phases on the Pixel 6 falling to 0.7 and
+0.3 frames a second; the next run there tells.
+
+**Built.**
+- `Device::frame_room` says whether fewer than `rhi.max_frames_in_flight` ended frames are unfinished.
+  On a page `end_frame` now remembers each frame's serial instead of forgetting them.
+- `euc_client`'s runner asks it on a page before each frame, and leaves the frame out while there is no
+  room; the next frame callback asks again. After 10 s without room it draws anyway, the longest a
+  native frame waits.
+
+**Tests.** `a_page_has_no_room_while_its_frames_are_unfinished`; `xtask web --smoke` passes on WebGL2
+and WebGPU; `xtask web-3d` settles again, though its picture is still past its golden's limit (REND-59).
+
+**Ruling (the Decision Maker, 2026-12-24, not Ollie).** Approved; the `euc_rhi` change is signed off.
+Before `done`: frames a second with and without the wait on a light WebGL2 page and a light WebGPU
+page, showing no loss, and the Pixel 6 run again.
+
+**Review.** Rendering; a change to `euc_rhi` is a protected path and needs its sign-off.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md) ("Command recording and threading").
+
 ## Module rules for implementers
 
 1. Misuse is a validation error, never a panic.

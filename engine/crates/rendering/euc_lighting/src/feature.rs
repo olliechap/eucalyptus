@@ -110,9 +110,9 @@ use crate::settings::{
     KEYS,
 };
 use crate::shaders::{
-    shading_models_wgsl, AMBIENT_WGSL, CLUSTER_WGSL, COMMON_WGSL, GTAO_WGSL, LIT_STORE_WGSL,
-    LTC_WGSL, PREPARE_WGSL, RESOLVE_WGSL, SHADOW_LOOKUP_WGSL, SPECULAR_AMBIENT_WGSL, SSGI_WGSL,
-    SSR_WGSL, VOLUME_WGSL,
+    lean, shading_models_wgsl, AMBIENT_WGSL, CLUSTER_WGSL, COMMON_WGSL, GTAO_WGSL, LEAN_FLAGS,
+    LIT_STORE_WGSL, LTC_WGSL, PREPARE_WGSL, RESOLVE_WGSL, SHADOW_LOOKUP_WGSL,
+    SPECULAR_AMBIENT_WGSL, SSGI_WGSL, SSR_WGSL, VOLUME_WGSL,
 };
 use crate::shadow::{
     build_caster_draws, build_impostor_draws, cascade_splits, collect_casters, fit_cascades,
@@ -299,6 +299,8 @@ pub struct LightingStats {
     pub cluster_froxels: u32,
     /// Area lights (rectangles, discs, triangles), emissive-mesh parts included.
     pub area_lights: u32,
+    /// Whether the last view was lit by the lean resolve (LGT-61).
+    pub lean_resolve: bool,
     /// Emissive-mesh parts lit this frame.
     pub emitter_parts: u32,
     /// Lightmapped instances the lightmap pass drew, summed over the frame's views (LGT-21).
@@ -398,6 +400,8 @@ struct Shared {
     timer: GpuTimer,
     /// Why the resolve for the scene's current shading models failed to build.
     model_error: Option<String>,
+    /// Lights every view with the whole resolve, for the tests that compare the two.
+    whole_resolve: bool,
     /// Lightmaps and their receivers (LGT-21).
     lightmaps: LightmapStore,
     /// Placed reflection captures (LGT-17).
@@ -521,6 +525,7 @@ impl Default for Shared {
             stats: LightingStats::default(),
             timer: GpuTimer::default(),
             model_error: None,
+            whole_resolve: false,
             sun_occlusion: None,
             sky_sh: None,
             sky_cubemap: None,
@@ -1344,6 +1349,13 @@ impl LightingHandle {
         self.lock().debug = debug;
     }
 
+    /// Lights every view with the whole resolve, never the lean one (LGT-61): the tests hold the
+    /// two to the same picture.
+    #[doc(hidden)]
+    pub fn use_whole_resolve(&self, whole: bool) {
+        self.lock().whole_resolve = whole;
+    }
+
     /// Keeps a copy of each named graph texture of every view after lighting, for
     /// [`Self::read_capture`]. Names such as [`crate::LIT_HDR`] and [`LINEAR_DEPTH`].
     pub fn request_capture(&self, names: &[&str]) {
@@ -1833,7 +1845,8 @@ struct Gpu {
     /// (LGT-26).
     ssr_layout: BindGroupLayout,
     ssr: PipelineHandle,
-    resolve: PipelineHandle,
+    /// The whole resolve, and the lean one ([`lean`]).
+    resolve: [PipelineHandle; 2],
     resolve_tex_layout: BindGroupLayout,
     ltc: [Texture; 2],
     ltc_sampler: Sampler,
@@ -2063,7 +2076,7 @@ pub struct LightingFeature {
     models: (u64, Vec<String>),
     /// A resolve for a newer table, with its shadow layout and resource names, drawn once it is
     /// `Ready`; until then the last one draws (the #908 review's G2).
-    replacing: Option<(u64, PipelineHandle, BindGroupLayout, Vec<String>)>,
+    replacing: Option<(u64, [PipelineHandle; 2], BindGroupLayout, Vec<String>)>,
     /// The reflection captures' cube array and what each slot holds (LGT-17).
     capture_array: Option<CaptureArray>,
     residency: CaptureResidency,
@@ -2559,7 +2572,7 @@ impl LightingFeature {
         shaders: &ShaderLibrary,
         layouts: [BindGroupLayout; 3],
         models: &ShadingModelTable,
-    ) -> Result<(PipelineHandle, BindGroupLayout), RenderError> {
+    ) -> Result<([PipelineHandle; 2], BindGroupLayout), RenderError> {
         let f = ShaderStages::FRAGMENT;
         let depth_array = BindingType::SampledTexture {
             sample: SampleKind::Depth,
@@ -2585,25 +2598,36 @@ impl LightingFeature {
         let shadow_layout = layout(device, "lighting.shadow_maps", &entries)?;
         let model_part = shading_models_wgsl(models);
         let [view, resolve_tex_layout, data_layout] = layouts;
-        let resolve = fullscreen_pipeline_targets(
-            device,
-            shaders,
-            "lighting.resolve",
-            &[
-                AMBIENT_WGSL,
-                CAPTURE_WGSL,
-                SPECULAR_AMBIENT_WGSL,
-                LTC_WGSL,
-                GBUFFER_MODEL_WGSL,
-                &model_part,
-                SHADOW_LOOKUP_WGSL,
-                LIT_STORE_WGSL,
-                RESOLVE_WGSL,
-            ],
-            "fs_resolve",
-            vec![view, resolve_tex_layout, data_layout, shadow_layout],
-            &[Format::Rgba16Float, Format::Rgba16Float],
-        )?;
+        let build = |label: &str, parts: &[&str]| {
+            fullscreen_pipeline_targets(
+                device,
+                shaders,
+                label,
+                parts,
+                "fs_resolve",
+                vec![view, resolve_tex_layout, data_layout, shadow_layout],
+                &[Format::Rgba16Float, Format::Rgba16Float],
+            )
+        };
+        let parts = [
+            AMBIENT_WGSL,
+            CAPTURE_WGSL,
+            SPECULAR_AMBIENT_WGSL,
+            LTC_WGSL,
+            GBUFFER_MODEL_WGSL,
+            &model_part,
+            SHADOW_LOOKUP_WGSL,
+            LIT_STORE_WGSL,
+            RESOLVE_WGSL,
+        ];
+        let lean_parts = parts.map(lean);
+        let resolve = [
+            build("lighting.resolve", &parts)?,
+            build(
+                "lighting.resolve_lean",
+                &lean_parts.each_ref().map(String::as_str),
+            )?,
+        ];
         Ok((resolve, shadow_layout))
     }
 
@@ -3879,13 +3903,13 @@ impl LightingFeature {
         else {
             return;
         };
-        match euc_renderer::deferred::replacement_status(device, &[resolve]) {
+        match euc_renderer::deferred::replacement_status(device, &resolve) {
             (euc_rhi::PipelineStatus::Ready, _) => {
                 if let Some((_, resolve, shadow_layout, names)) = self.replacing.take() {
                     gpu.resolve = resolve;
                     gpu.shadow_layout = shadow_layout;
                     self.gpu = Some(gpu);
-                    euc_renderer::deferred::adopt(&[resolve]);
+                    euc_renderer::deferred::adopt(&resolve);
                     self.models = (generation, names);
                     self.shared.lock().model_error = None;
                 }
@@ -4708,6 +4732,13 @@ impl LightingFeature {
         if capture_count > 0 {
             flags |= 65536;
         }
+        // A view that uses none of the dearer features is lit by the lean resolve (LGT-61). How area
+        // lights are shaded (256) does not matter without one.
+        let lean_view = flags & !(LEAN_FLAGS | 256) == 0
+            && debug.code() == 0
+            && !self.lights.slots().iter().any(GpuLight::is_area)
+            && !self.shared.lock().whole_resolve;
+        self.shared.lock().stats.lean_resolve = lean_view;
         let mut u = Uniform(Vec::with_capacity(UNIFORM_SIZE as usize));
         u.u([
             self.directional.len() as u32,
@@ -5396,7 +5427,7 @@ impl LightingFeature {
                     draw_fullscreen_targets(
                         ctx,
                         &[target, gi_target],
-                        gpu.resolve,
+                        gpu.resolve[usize::from(lean_view)],
                         view_layout,
                         &[
                             (1, gpu.resolve_tex_layout, textures),

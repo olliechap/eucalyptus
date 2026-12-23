@@ -5323,7 +5323,12 @@ VER-75's town now asks for 27 a frame.
 not run that culling.
 
 **Tests.** `passes_ask_only_for_the_draws_the_lists_hold`; `web_phone`'s `tests/town.rs` holds every
-phase under 500 indirect draws; `xtask web-3d` holds the picture in a browser to its golden.
+phase under 500 indirect draws. `xtask web-3d`'s picture is past its golden's limit (mean 0.01) with or
+without this: 0.0163 before it and 0.0186 with it and RHI-44, on Chrome 159 against a golden from
+Chrome 158. The two differ at edges and in shadow noise. With this alone the run timed out (RHI-44).
+
+**Ruling (the Decision Maker, 2026-12-24, not Ollie).** Approved, `RenderGraph::set_draw_counts` and
+`EncoderStats::indirect_draws` signed off; the golden does not change here.
 
 **Spec.** Renderer spec, "Implementation status".
 

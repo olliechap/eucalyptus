@@ -367,7 +367,7 @@ fn passes_ask_only_for_the_draws_the_lists_hold() {
     let shadow =
         View::shadow(ViewId(1), at(0.0, 5.0, 0.0), 4.0, 10.0, 32).looking_at(WorldPos::ORIGIN);
     let views = [main, shadow];
-    let mut asked = |r: &mut Renderer| {
+    let asked = |r: &mut Renderer| {
         r.render(&FrameInput {
             views: &views,
             time: 0.0,

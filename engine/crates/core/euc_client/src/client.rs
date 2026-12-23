@@ -523,6 +523,9 @@ pub struct Client {
     page_watch: Option<page::PageWatch>,
     #[cfg(target_arch = "wasm32")]
     canvas_context_menu: bool,
+    /// When the page last drew a frame, for [`Client::frame_room`].
+    #[cfg(target_arch = "wasm32")]
+    drew_at: u64,
     /// Landscape held while the page is fullscreen, when the game asked for it (PLAT-39).
     #[cfg(target_arch = "wasm32")]
     orientation: page::PageOrientation,
@@ -996,6 +999,8 @@ impl Client {
             page_watch: None,
             #[cfg(target_arch = "wasm32")]
             canvas_context_menu: desc.canvas_context_menu,
+            #[cfg(target_arch = "wasm32")]
+            drew_at: now_ns(),
             #[cfg(target_arch = "wasm32")]
             orientation: page::PageOrientation::page(desc.lock_landscape),
             pacer: pacer(desc.pacing),
@@ -1510,6 +1515,22 @@ impl Client {
             Some(due) => Duration::from_secs_f64((due - seconds(now_ns())).max(0.0)),
             None => Duration::ZERO,
         }
+    }
+
+    /// Whether the page may draw now: the GPU has room for a frame
+    /// ([`Device::frame_room`](euc_rhi::Device::frame_room)), or has had none for 10 seconds, the
+    /// longest a frame waits elsewhere. A browser that never reported finished work would so still
+    /// draw, but only one frame every 10 seconds.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn frame_room(&mut self) -> bool {
+        const LONGEST_WAIT_NS: u64 = 10_000_000_000;
+        let now = now_ns();
+        let room = self.renderer.device().frame_room()
+            || now.saturating_sub(self.drew_at) >= LONGEST_WAIT_NS;
+        if room {
+            self.drew_at = now;
+        }
+        room
     }
 
     /// Ends a frame: mixes the frame's sound when there is no device, charges the GPU staging

@@ -153,6 +153,8 @@ say nothing about the frame budget.
 
 **Done (still shadows kept, LGT-60, review).** With `r.shadow.keep_still` (on at the Phone preset) the shadows of things that stand still are drawn once into a second copy of each shadow array, and a frame draws only the casters that move, over a copy of it; a map in which nothing moves costs nothing. It needs no bake, so it serves maps made while the game runs. Cascades are then fitted round the camera with a margin, so turning does not redraw them.
 
+**Review (a lean resolve, LGT-61, review).** `lighting.resolve_lean` is the resolve's source with SSGI, SDF GI, probes, lightmaps, captures, SSR, contact shadows, area lights and debug views fixed to off, so the shader compiler drops their code. `build` picks it for a view that uses none of them; `LightingStats::lean_resolve` says so. The two give the same picture.
+
 ## Purpose and scope
 
 `euc_lighting` turns the GPU scene, material G-buffer/visibility data and light entities into lit

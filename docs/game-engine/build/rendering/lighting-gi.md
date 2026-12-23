@@ -8051,3 +8051,29 @@ margin, frame count and sun angle as built.
 - The kept arrays double the memory of the shadow maps while the setting is on.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (Shadows).
+
+### LGT-61 A lean resolve for views that use little
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VER-75 | review |
+
+**Goal.** On the Pixel 6 all of lighting took about 51 of the 95 ms a frame at Phone (VER-75). The
+resolve, one of its passes, is one program with every feature in it, and a phone's GPU pays for code a pixel does not run.
+
+**Built.** `lighting.resolve_lean` is the same source with the flags a simple view does not use fixed to
+off, and no area lights or debug views. It keeps the sun, point and spot lights, their shadow maps,
+ambient occlusion, the sun occlusion map, the sky and every shading model. A view whose flags, lights
+and debug view allow it is lit by it, on any device; any other takes the whole resolve.
+`LightingStats::lean_resolve` says which. Every device now compiles two resolves at startup. The gain
+is not measured yet.
+
+**Tests.** `the_lean_resolve_lights_as_the_whole_one_does` holds the two to the same picture;
+`the_lean_resolve_leaves_out_what_it_says`; `web_phone`'s `tests/town.rs` checks that Phone uses it. `xtask web-3d`'s picture is 0.0187 from its golden, as before
+this (REND-59 has the figures).
+
+**Ruling (the Decision Maker, 2026-12-24, not Ollie).** Approved, the source substitution and the choice
+included. Before `done`: the Pixel 6's frame time and startup time, and the picture test with the sky's
+SH and cubemap and the sun occlusion map.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md), "Implementation status".

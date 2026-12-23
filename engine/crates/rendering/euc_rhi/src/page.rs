@@ -351,6 +351,40 @@ mod tests {
         assert_eq!(data.bytes, texels);
     }
 
+    /// RHI-44: a page's device says when the frames it was given are still unfinished, and has room
+    /// again once the GPU caught up.
+    #[test]
+    fn a_page_has_no_room_while_its_frames_are_unfinished() {
+        let Some(device) = page_device(true) else {
+            return;
+        };
+        assert!(device.frame_room(), "nothing is queued");
+        // Frames the GPU cannot have finished: their serial is not reached yet.
+        let ahead = device.submitted_serial() + 2;
+        let queue = |serial| {
+            let mut frames = device.shared.frame_serials.lock().unwrap();
+            frames.push_back(serial);
+        };
+        queue(ahead);
+        assert!(device.frame_room(), "one of two");
+        queue(ahead);
+        assert!(!device.frame_room(), "two of two");
+        device.set_max_frames_in_flight(3);
+        assert!(device.frame_room(), "two of three");
+        device.set_max_frames_in_flight(2);
+        for frame in 1..=2 {
+            device.submit_with("page.frame", |_| {});
+            device.end_frame(frame);
+        }
+        for _ in 0..200 {
+            if device.frame_room() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no room after the GPU finished");
+    }
+
     /// RHI-34 C2: on a page `end_frame` neither waits nor marks work complete; `completed`
     /// moves only through the queue's work-done callbacks, run by a poll.
     #[test]

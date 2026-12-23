@@ -31,6 +31,8 @@ fn every_phase_is_timed_and_kept_shadows_save_draws() {
         let draws = number(line, "indirect_draws");
         assert!((1.0..500.0).contains(&draws), "{draws} indirect draws");
     }
+    // A phone's lighting leaves out the code the town does not use (LGT-61).
+    assert_eq!(number(&results[0], "lean"), 1.0);
     let draws = |i: usize| number(&results[i], "shadow_draws");
     // The first phase starts before the houses have stood still long enough; the last does not.
     assert!(draws(4) < draws(1), "{} against {}", draws(4), draws(1));

@@ -56,7 +56,7 @@ struct PostParams {
 struct ViewFlags {
     // History valid (TAA: bit 1 also when last frame's thin-feature lock is valid, bit 2 when
     // the colour history is the compact `Rg11b10Ufloat`), exposure snap, reactive mask bound,
-    // bloom levels.
+    // bloom levels: those the first level holds, and in bits 8 up those the lens's level holds.
     flags: vec4<u32>,
 };
 
@@ -811,7 +811,28 @@ fn fs_upscale(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 @fragment
 fn fs_down_first(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let out_size = vec2<f32>(textureDimensions(src_tex)) * 0.5;
-    var c = downsample13(pos.xy / max(floor(out_size), vec2<f32>(1.0)));
+    return first_level(downsample13(pos.xy / max(floor(out_size), vec2<f32>(1.0))));
+}
+
+// The light bloom's first level, a quarter of the output on each axis (POST-35): a tent over 8 by 8
+// source pixels, in 16 taps of 2 by 2, so a small highlight's glow holds as it moves.
+@fragment
+fn fs_down_first_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(src_tex));
+    let uv = pos.xy / max(floor(size * 0.25), vec2<f32>(1.0));
+    let at = array<f32, 4>(-3.0, -1.0, 1.0, 3.0);
+    let weight = array<f32, 4>(0.125, 0.375, 0.375, 0.125);
+    var c = vec3<f32>(0.0);
+    for (var y = 0u; y < 4u; y = y + 1u) {
+        for (var x = 0u; x < 4u; x = x + 1u) {
+            c = c + src_at(uv + vec2<f32>(at[x], at[y]) / size) * (weight[x] * weight[y]);
+        }
+    }
+    return first_level(c);
+}
+
+fn first_level(blurred: vec3<f32>) -> vec4<f32> {
+    var c = blurred;
     let threshold = params.bloom.x;
     if (threshold > 0.0) {
         // Soft knee on exposed luminance.
@@ -873,8 +894,23 @@ fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         + src_at(uv + vec2<f32>(0.0, -t.y)) + src_at(uv + vec2<f32>(0.0, t.y))) * 2.0;
     b = b + src_at(uv - t) + src_at(uv + t) + src_at(uv + vec2<f32>(-t.x, t.y))
         + src_at(uv + vec2<f32>(t.x, -t.y));
+    return blend_bloom(scene, b / 16.0);
+}
+
+// Four bilinear samples of the chain a pixel, half a texel out (POST-35).
+@fragment
+fn fs_composite_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let scene = hdr_finite4(textureLoad(scene_tex, vec2<i32>(pos.xy), 0));
+    let uv = pos.xy / u_view.output.xy;
+    let h = 0.5 / vec2<f32>(textureDimensions(src_tex));
+    let b = src_at(uv - h) + src_at(uv + h) + src_at(uv + vec2<f32>(h.x, -h.y))
+        + src_at(uv + vec2<f32>(-h.x, h.y));
+    return blend_bloom(scene, b * 0.25);
+}
+
+fn blend_bloom(scene: vec4<f32>, b: vec3<f32>) -> vec4<f32> {
     // Out of the chain's scale (POST-31).
-    let bloom = b / (16.0 * BLOOM_CHAIN_SCALE * max(f32(view_flags.flags.w), 1.0));
+    let bloom = b / (BLOOM_CHAIN_SCALE * max(f32(view_flags.flags.w & 0xffu), 1.0));
     let intensity = params.bloom.z;
     var c = scene.rgb + bloom * intensity;
     if (params.bloom.x <= 0.0) {
@@ -1325,8 +1361,8 @@ pub const LENS_WGSL: &str = r#"
 
 // The part of the blurred image whose exposed luminance is over the flare threshold.
 fn bright_at(uv: vec2<f32>) -> vec3<f32> {
-    // The chain's second level holds the sum of the levels below it.
-    let levels = max(f32(view_flags.flags.w) - 1.0, 1.0);
+    // The chain's quarter-size level holds the sum of itself and the levels below it.
+    let levels = max(f32(view_flags.flags.w >> 8u), 1.0);
     // Out of the chain's scale (POST-31).
     let s = hdr_finite(textureSampleLevel(bright_tex, lin, uv, 0.0).rgb) / (levels * BLOOM_CHAIN_SCALE);
     let l = dot(s, LUMA) * max(state.exposure, 1e-12);

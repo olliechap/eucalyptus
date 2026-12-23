@@ -356,7 +356,7 @@ impl Town {
         let (w, h) = client.size();
         let stats = world.lighting.stats();
         format!(
-            "{{\"phase\":\"{}\",\"fps\":{:.1},\"frame_ms\":{interval:.2},\"p95_ms\":{p95:.2},\"cpu_ms\":{cpu:.2},\"gpu_ms\":{gpu},\"frames\":{},\"width\":{w},\"height\":{h},\"scale\":{:.2},\"shadow_draws\":{},\"maps_idle\":{},\"steps\":{},\"indirect_draws\":{},\"chosen\":\"{}\"}}",
+            "{{\"phase\":\"{}\",\"fps\":{:.1},\"frame_ms\":{interval:.2},\"p95_ms\":{p95:.2},\"cpu_ms\":{cpu:.2},\"gpu_ms\":{gpu},\"frames\":{},\"width\":{w},\"height\":{h},\"scale\":{:.2},\"shadow_draws\":{},\"maps_idle\":{},\"steps\":{},\"indirect_draws\":{},\"lean\":{},\"chosen\":\"{}\"}}",
             phase.name,
             1000.0 / mean,
             self.run.intervals.len(),
@@ -365,6 +365,7 @@ impl Town {
             stats.shadow_maps_idle,
             client.auto_quality().level(),
             client.renderer.last_report().indirect_draws,
+            u8::from(stats.lean_resolve),
             self.chosen.as_str(),
         )
     }
