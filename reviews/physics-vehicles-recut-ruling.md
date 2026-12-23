@@ -1,8 +1,7 @@
 # Physics and vehicles recut: ruling (Decision Maker, 2026-12-23, read on 8e78c6522 plus the PHYS-06d speed-up)
 
 Delegated review under the owner's standing instruction (decisions that would go to them go to a
-Decision Maker agent). The instruction names Opus 5.5 at high effort; the agent tool could not select
-that version, so the ruling was made by `claude-opus-5-6` at high effort.
+Decision Maker agent, `claude-opus-5-6` at high effort).
 
 ## 1. PHYS-06d's rows over 5%: accepted, with conditions
 

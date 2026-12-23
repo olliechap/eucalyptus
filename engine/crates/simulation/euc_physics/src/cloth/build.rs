@@ -265,3 +265,47 @@ fn tethers(n: usize, stretch: &[Link], anchors: &[u16], max_stretch: f32) -> Vec
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{ClothAttachment, ClothMesh};
+    use super::*;
+
+    /// The solver reads a whole block before it writes any of it, so a particle twice in one
+    /// would lose a correction. Every link and fold that can move is in exactly one lane.
+    #[test]
+    fn no_block_has_a_particle_twice() {
+        let (cols, rows) = (20, 30);
+        let desc = ClothDesc::new(
+            ClothMesh::sheet(1.0, 1.5, cols, rows),
+            (0..cols).map(ClothAttachment::at_rest).collect(),
+        );
+        let built = build(&desc).unwrap();
+        let spare = built.solver.spare();
+        let once = |at: &mut Vec<u16>| {
+            at.retain(|i| *i != spare);
+            let all = at.len();
+            at.sort_unstable();
+            at.dedup();
+            assert_eq!(at.len(), all);
+            all
+        };
+        let (links, folds) = built.solver.blocks();
+        let ends: usize = links
+            .iter()
+            .map(|b| once(&mut b.a.iter().chain(&b.b).copied().collect()))
+            .sum();
+        let corners: usize = folds
+            .iter()
+            .map(|b| once(&mut b.at.iter().flatten().copied().collect()))
+            .sum();
+        // Across, down and one diagonal a square; the held row's 19 edges cannot move.
+        let (c, r) = (cols as usize, rows as usize);
+        let edges = (c - 1) * r + c * (r - 1) + (c - 1) * (r - 1);
+        assert_eq!(ends, 2 * (edges - 19));
+        // Every edge but the border's is a fold.
+        assert_eq!(corners, 4 * (edges - 2 * (c - 1) - 2 * (r - 1)));
+        // Few part-filled blocks: under 5% more than the fewest.
+        assert!(links.len() * LANES * 100 < (edges - 19) * 105 + 800);
+    }
+}

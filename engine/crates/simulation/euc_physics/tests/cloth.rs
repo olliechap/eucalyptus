@@ -133,6 +133,40 @@ fn compliance_makes_cloth_stretchier_and_stiffer_to_fold() {
 }
 
 #[test]
+fn a_creased_rest_shape_keeps_its_crease() {
+    // A quarter cylinder of 0.3 m held by its first two rows, stiff to fold, without gravity: a
+    // gust bends it and it comes back.
+    let mut d = ClothDesc {
+        bend_compliance: 1e-5,
+        gravity: STILL,
+        damping: 3.0,
+        ..sheet(0.45, 10)
+    };
+    for p in &mut d.mesh.positions {
+        let t = -p.y / 0.45;
+        // A parabola: no sine, the same bits everywhere.
+        *p = v(p.x, -0.45 * t * (1.0 - 0.4 * t), 0.3 * t * t);
+    }
+    d.attachments = (0..20).map(ClothAttachment::at_rest).collect();
+    let off = |sim: &ClothSim| {
+        sim.positions()
+            .1
+            .iter()
+            .zip(&d.mesh.positions)
+            .map(|(a, b)| (*a - *b).length())
+            .fold(0.0, f32::max)
+    };
+    let mut sim = ClothSim::new(&d).unwrap();
+    run(&mut sim, 60, STILL, &[]);
+    assert!(off(&sim) < 1e-4, "at rest it stays, {}", off(&sim));
+    run(&mut sim, 20, v(0.0, 0.0, 6.0), &[]);
+    let bent = off(&sim);
+    assert!(bent > 0.02, "{bent}");
+    run(&mut sim, 600, STILL, &[]);
+    assert!(off(&sim) < 0.25 * bent, "{bent} to {}", off(&sim));
+}
+
+#[test]
 fn long_range_attachments_hold_a_cape_in_a_violent_move() {
     let d = sheet(1.0, 20);
     let mut sim = ClothSim::new(&d).unwrap();
@@ -415,8 +449,8 @@ fn a_teleport_carries_the_cloth_as_it_hangs() {
     let mut jumped = ClothSim::new(&d).unwrap();
     run(&mut jumped, 40, v(0.0, 0.0, 6.0), &[]);
     jumped.set_frame(to, turn).unwrap();
-    for i in 0..before.len() {
-        let want = to.offset(v(-before[i].x, before[i].y, -before[i].z));
+    for (i, b) in before.iter().enumerate() {
+        let want = to.offset(v(-b.x, b.y, -b.z));
         assert!(world(&jumped, i).distance(want) < 1e-5);
     }
 

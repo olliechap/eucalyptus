@@ -185,8 +185,8 @@ impl Folds {
                 continue;
             }
             let mut u = [[0.0; 4]; LANES];
-            for i in 0..LANES {
-                u[i] = fold_error(block.at[i].map(|q| p[q as usize]), block.k[i]);
+            for ((u, at), k) in u.iter_mut().zip(&block.at).zip(&block.k) {
+                *u = fold_error(at.map(|q| p[q as usize]), *k);
             }
             let s = errors(&u, &block.rest);
             for i in 0..LANES {
@@ -300,6 +300,17 @@ impl Solver {
             thickness: desc.thickness,
             friction: desc.friction,
         }
+    }
+
+    #[cfg(test)]
+    pub fn blocks(&self) -> (&[LinkBlock], &[FoldBlock]) {
+        (&self.stretch.blocks, &self.bend.blocks)
+    }
+
+    /// The massless particle that empty lanes point at.
+    #[cfg(test)]
+    pub fn spare(&self) -> u16 {
+        (self.p.len() - 1) as u16
     }
 
     pub fn position(&self, i: usize) -> Vec3 {

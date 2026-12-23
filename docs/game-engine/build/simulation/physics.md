@@ -35,10 +35,11 @@
   sleeping bodies take about 0.75 ms; rapier steps every awake body (PHYS-18, done).
 - Region grid with bodies, joints, queries and rewind across edges (PHYS-06a, PHYS-06b, done;
   PHYS-06d, PHYS-06e, review).
+- Cloth: `ClothSim`, XPBD, stepped by the caller after the rigid step (PHYS-12a, review).
 - **Missing:** cell streaming of static colliders (PHYS-06c),
   cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
-  queries, Morton-ordered batch rays, cloth, vehicle and destruction hooks, most of the agent
-  surface. `physics.backend` defaults to `rapier`, the only backend built. Settings: 23 keys, 17 live.
+  queries, Morton-ordered batch rays, soft bodies, vehicle and destruction hooks, most of the agent
+  surface. `physics.backend` defaults to `rapier`, the only backend built. Settings: 24 keys, 20 live.
 
 ## Work packages
 
@@ -1328,13 +1329,107 @@ solver does not wait for it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | — | todo |
+| P5 | L | — | review |
 
-**Scope.** `ClothSim` as the module spec sketches it: the caller supplies wind and colliders and
-takes plain mesh data. Gate: `bench_cloth_40`, determinism, and the cloth gallery golden (a person
-approves it).
+**Goal.** Capes, flags and banners that move with their owner, hang, blow in the wind and stay outside
+the bodies near them, inside the `bench_cloth_40` row, with the same bits on every run. CHAR-11 draws
+them.
+
+**Read first.** [physics.md](../../modules/simulation/physics.md): "Cloth and soft bodies", the
+`ClothSim` sketch under "API sketch", the step pipeline's cloth row, the cloth budget row, PHYS-D3 and
+PHYS-D10. `reviews/physics-vehicles-recut-ruling.md`, 3. `ClothDeformSource` in
+[geometry.md](../../modules/rendering/geometry.md), which reads the result.
+
+**Change.** New files only, `src/cloth.rs` and `src/cloth/` in `euc_physics`, and their exports. Cloth
+shares nothing with the rigid backend and works on either.
+
+**API.** `ClothMesh`, `ClothAttachment`, `ClothDesc`, `ClothSim::{new, step, positions, set_frame,
+set_attachment, teleport, reset, set_quality}`, `ClothCollider`, `ClothShape::{Sphere, Capsule,
+Convex}`, `ClothPlane`, `ClothQuality`, and the limits as constants.
+
+**Steps.**
+1. Build: weld vertices at one position, find edges, folds and masses, and tether each particle to its
+   nearest attachments along the edges. Refuse a mesh, compliance or attachment that is not finite or
+   out of range.
+2. Step: per substep predict, project stretch, folds and tethers with compliance, push out of the
+   colliders, find velocities. Wind once a tick. No allocation, no `unsafe`, no transcendental.
+3. Moving frames: attachments and colliders reach their end-of-tick poses evenly over the substeps; the
+   origin follows the frame; a teleport carries the cloth.
+4. `physics.cloth_quality` scales the substeps.
+5. The gallery, its golden, and `bench_cloth_40`.
+
+**Tests.** In `tests/cloth.rs` unless named:
+- Shape: `a_new_cloth_is_its_mesh_in_authored_order`, `a_hanging_sheet_settles_without_stretching`,
+  `compliance_makes_cloth_stretchier_and_stiffer_to_fold`, `a_creased_rest_shape_keeps_its_crease`,
+  `long_range_attachments_hold_a_cape_in_a_violent_move`, `seam_vertices_at_one_place_move_as_one`.
+- Contact: `cloth_stays_outside_every_shape`, `a_moving_collider_pushes_and_drags_but_does_not_throw`,
+  `friction_carries_a_sheet_on_a_moving_plate`.
+- Air: `wind_lifts_a_flag_and_no_wind_blows_it_apart`,
+  `free_cloth_falls_no_faster_than_the_air_lets_it`.
+- Frames: `attachments_reach_their_targets_and_can_be_moved`,
+  `the_origin_follows_the_frame_and_changes_nothing`, `a_teleport_carries_the_cloth_as_it_hangs`.
+- Refusals: `bad_input_is_an_error_and_moves_nothing`.
+- Settings: `quality_scales_the_authored_substeps`.
+- Determinism: `forty_capes_are_the_same_bits_on_any_number_of_workers` (serial, 0, 1, 3, 13),
+  `a_clone_steps_on_as_the_original_does`, `cloth_gallery_matches_its_golden`.
+- `src/cloth/build.rs`: `no_block_has_a_particle_twice`.
+- `tests/cloth_alloc.rs`: a warm step allocates nothing.
+- `bench_cloth_40` (ignored).
+
+**Settings.** `physics.cloth_quality` becomes live.
+
+**Done when.** The tests pass, `bench_cloth_40` is within its row on the reference machine, and a
+person has approved the gallery.
+
+**Review.** No NaN gets past the boundary; the block packing never puts one particle in two lanes of a
+block; contacts do not add speed; nothing depends on the worker count.
 
 **Spec.** Task slicing step 14.
+
+**Built (review).** `src/cloth.rs` is the API, `src/cloth/build.rs` makes the constraints,
+`src/cloth/solve.rs` steps them and `src/cloth/collide.rs` is contact. Only `lib.rs` and `Cargo.toml`
+changed besides.
+- **Solver.** One projection of each constraint per substep, 8 substeps authored by default. Links and
+  folds are packed eight to a block with no particle twice in a block. The arithmetic is `+ - * /` and
+  square roots, and debug and release builds give the same golden.
+- **Folds.** Bending holds the point where the edge crosses the line between the far corners, a linear
+  sum of the four particles. The usual distance between the far corners was built first and dropped: at
+  the flat pose it has no resistance to first order, and a held 0.3 m sheet drooped 0.245 m with a
+  1e-4 m/N fold against 0.262 m for a limp one.
+- **Contact.** A collider carries its velocity, and each substep sees it on its way to its final pose.
+  A particle pushed out takes the collider's velocity plus what friction leaves of its slide, so it is
+  never thrown.
+- **Budget.** `bench_cloth_40`, release: 40 walking capes of 20 × 30 particles at Medium (4 of 8
+  substeps), 7 colliders and wind each, one job a cape. Eight rounds of 200 ticks with 3 workers and
+  the caller on a shared 4-vCPU host (family 6 model 207 stepping 2, load 1.4 to 2.0): medians 1.00 to
+  1.28 ms. **That host is over the 1.0 ms hard limit and the 0.6 ms target.** One thread takes 3.27 to
+  3.98 ms (`measure_cloth_40_serial`), 82 to 100 µs a cape, so 14 workers should need about 0.3 ms:
+  an estimate, not a measurement. By instruction count about a third of a tick is folds, a fifth
+  stretch and a tenth each tethers and wind; the loops are vectorised for the baseline target
+  (SSE2).
+- **Gallery.** Six scenes: a pleated curtain, a flag in 8 m/s of wind, a cape walking and running, a
+  sheet over a sphere and one over a box. `tests/golden/cloth_gallery.txt` holds the hash of each
+  scene's final bits, its worst edge stretch and its box; `EUC_CLOTH_GALLERY_DUMP=<dir>` writes the
+  meshes as OBJ.
+
+Differences from the sketch:
+- `mesh` is the plain `ClothMesh` (the recut ruling), and `ClothDesc` also has `max_stretch`, density,
+  thickness, friction, damping, drag and gravity.
+- `step` returns a `Result`: the caller's wind and colliders are checked, and an error moves nothing.
+- The frame, attachment and teleport calls are new, since the sketch had no way to move a cape's
+  owner.
+- Shear has no compliance of its own; a triangle's edges resist it.
+
+Limits: no self-collision, so folds of a cloth pass through each other; a collider's turn within a tick
+is not followed, only its move; contact is per vertex, so a shape smaller than a triangle can poke
+through; an edge stretches for a few ticks when contact or a hard start pulls on it (worst in the
+gallery 1.57 times, the running cape). Soft bodies are not in this package.
+
+Still open:
+- Person check: approve the gallery golden, `tests/golden/cloth_gallery.txt`, from the picture
+  `physics-vehicles/cloth-gallery.png` on the project mount or the OBJ dump.
+- Person check: `bench_cloth_40` on the reference machine (14 workers) against 0.6 ms and the 1.0 ms
+  hard limit.
 
 ### PHYS-12b Ragdoll drives
 
