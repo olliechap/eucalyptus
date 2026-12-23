@@ -5009,3 +5009,33 @@ developed on the dev folder. The nightly pipeline does not change, and binaryen 
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the browser smoke);
 [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md), PKG-24.
+
+### VER-75 A page that times 3D on a real phone
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VER-32, LGT-60, SET-20, SET-21 | review |
+
+**Goal.** No one has measured a small 3D scene on a real phone. Make the measurement one tap for the
+person holding the phone.
+
+**Built.**
+- `xtask/fixtures/web_phone`: a generated town of 144 houses with trees, a sun and a lamp, 24 walking
+  boxes and 6 skinned characters. It times five phases: Phone; Phone with every shadow redrawn; Low;
+  Medium; Phone with automatic quality. Each logs one JSON line: frames a second, median and 95th
+  percentile frame time, CPU time, GPU time where the browser has it, drawing size, render scale,
+  shadow draws, and the steps taken.
+- Its page (`page.html`) has a Start button, shows the results as a table and copies them. Hosted as a
+  claude.ai artifact it also saves them.
+- `xtask web-phone` builds it into one folder; `--serve` serves it, `--smoke` plays it once in
+  headless Chromium dressed as a phone and checks every phase, the Phone preset chosen by itself and
+  no validation error.
+
+**Tests.** `web_phone`'s `tests/town.rs`; `xtask`'s `web_phone` tests; `xtask web-phone --smoke`.
+
+**Still open.**
+- Person check: open the page on a real Android phone in Chrome and record its results here.
+- Person check: open the page on a real iPhone in Safari (iOS 26 or newer) and record its results
+  here.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Web budgets).

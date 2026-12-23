@@ -159,7 +159,9 @@ alone). Serve it with `xtask web --manifest-path engine/xtask/fixtures/web_touch
 default stays loopback; anyone on that network can then load the page, and the server answers
 at most 64 connections at once and refuses a request head over 16 KiB). A LAN address is not a
 secure context, so the page has no WebGPU there and runs on WebGL2 only: a WebGPU run on a phone
-needs Android with `adb reverse` (localhost) or an HTTPS host.
+needs Android with `adb reverse` (localhost) or an HTTPS host. The page that times 3D on a phone is
+`xtask web-phone` (VER-75): one folder, a Start button and a table of frame rates at each preset;
+`--smoke` plays it as a phone in headless Chromium.
 
 ## Decisions it touches
 

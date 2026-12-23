@@ -62,6 +62,10 @@ The reference GPU lands in High with half again of headroom (High ends at 8 ms),
 
 **Still to do.** The renderer reading `settings.brightness` in post's SDR output transform (with `apply_brightness`'s curve), and a game drawing the first-launch card. Measuring a desktop card faster than the reference against the Ultra band, tools that rebind and that apply a whole profile in a headless session, and the online-services hand-off of the roaming bytes. The variable-refresh default (a frame cap 3 Hz under the monitor's maximum when it reports VRR) needs VRR detection; there is no refresh-minus-3 choice yet. Adapter memory: the RHI reports none through `wgpu`, so the probe cannot give a known 12 GB card Ultra.
 
+**Done (a Phone preset, SET-20, review).** `Tier::Phone` sits below Low. A setting names its value there with `phone`, else it takes its Low value. A browser on a phone or tablet starts on it, with no timed pass; a saved preset stays.
+
+**Done (automatic quality steps, SET-21, review).** With `settings.auto_quality` (on at Phone) the client takes the steps of a `QualityLadder` one at a time while frames run slow, judged by frame intervals, and gives them back slowly. The engine has a standard list; a game sets its own with `Client::set_quality_ladder`, including steps that are only a name it acts on. The steps are a layer over the player's settings and are never saved.
+
 ## Purpose and scope
 
 `euc_settings` is the player's saved configuration and the rules for applying it. Rendering,
@@ -105,7 +109,7 @@ These are the rules the menu is built to. The decision log records the ones that
 
 **Safe video.** A launch flag `safe-video`, or Shift held through the first pump, loads the primary monitor, windowed 1280×720, the Low preset, VSync on, upscaler off, frame generation off. If the last run never confirmed a swapchain change, the next boot does the same and the title offers the display page.
 
-**Presets.** Low, Medium, High, Ultra, and Custom. A short GPU probe (a few hundred milliseconds of a canned pass) plus dedicated VRAM picks Recommended. A GPU-name table treats a laptop part as a desktop part, so it is not the source. Changing one row sets the label to Custom and leaves the other rows. The probe result is cached on the machine document and rerun when the GPU name changes.
+**Presets.** Phone, Low, Medium, High, Ultra, and Custom. A short GPU probe (a few hundred milliseconds of a canned pass) plus dedicated VRAM picks Recommended. A GPU-name table treats a laptop part as a desktop part, so it is not the source. Changing one row sets the label to Custom and leaves the other rows. The probe result is cached on the machine document and rerun when the GPU name changes.
 
 **Upscaling is one control.** Native, Quality (67% each axis), Balanced (58%), Performance (50%), Ultra Performance (33%). DLSS, FSR, XeSS and in-house TAAU share those names. The default, Automatic, picks the vendor plugin from what the device actually has, with TAAU as the fallback. A player can also pick TAAU or a vendor plugin by name, and the in-house ML upscaler once a person has approved it. Sharpen is one slider. If the upscaler sharpens, post does not sharpen again.
 
@@ -151,7 +155,7 @@ These are the rules the menu is built to. The decision log records the ones that
 
 1. **Documents**: `MachineSettings` and `ProfileSettings`, reflected, versioned, migrated. Save on every committed change. Write to the platform user directory, not beside the executable.
 2. **Cvar bridge**: read `player_scope` on a cvar (`Machine`, `Profile`, or none). None is a dev cvar and is not listed. Apply writes through `CVar::set`. A `restart` cvar shows "takes effect on restart" and keeps the pending value.
-3. **Presets**: a table from Low/Medium/High/Ultra to the scalability cvars each module registered. Custom stores the rows. Recommended is a mark, not a sixth tier.
+3. **Presets**: a table from Phone/Low/Medium/High/Ultra to the scalability cvars each module registered. Custom stores the rows. Recommended is a mark, not another tier.
 4. **Probe**: timed GPU pass plus VRAM. Cache the result with the GPU name.
 5. **Display transaction**: stage swapchain fields, present, countdown 15 s, commit or revert the machine document. Safe video path as above.
 6. **Menu model**: pages Display, Graphics, Audio, Controls, Accessibility, Interface, Gameplay. A page with no rows is hidden. One search box over name and description. Each row has a `LocKey` name, a `LocKey` description, a widget kind, and optional cost tags (`Gpu`, `Cpu`, `Vram`, `Latency`).
@@ -233,7 +237,7 @@ pub struct MachineSettings {
     pub hdr_peak_nits: f32,
     pub paper_white_nits: f32,
     pub brightness: f32,
-    pub preset: QualityPreset,            // Low, Medium, High, Ultra, Custom
+    pub preset: QualityPreset,            // Phone, Low, Medium, High, Ultra, Custom
     pub upscaler: UpscalerChoice,         // Auto, Taau, Fsr, Dlss, Xess, Ml; absent vendors fall back to Taau
     pub upscaler_quality: UpscaleQuality, // Native, Quality, Balanced, Performance, UltraPerformance
     pub sharpen: f32,

@@ -147,6 +147,8 @@ say nothing about the frame budget.
 
 **Gone views (REND-46, done).** The lighting feature's `forget_view` frees a gone view's buffers and shadow maps, froxels, forward and volume records, stage captures and denoiser parameters once the renderer has not drawn it for `VIEW_KEEP_FRAMES` (8) frames. Since REND-50 (done) nothing in lighting keeps a shorter clock of its own, so a view drawn round-robin keeps its state (`a_view_drawn_every_eighth_frame_keeps_its_lighting_state`: no texture or buffer made per cycle), and `tests/gone_views.rs` (`a_view_no_longer_drawn_frees_its_lighting_state`, REND-51, done) holds it to two views then one, three times, on lavapipe.
 
+**Done (still shadows kept, LGT-60, review).** With `r.shadow.keep_still` (on at the Phone preset) the shadows of things that stand still are drawn once into a second copy of each shadow array, and a frame draws only the casters that move, over a copy of it; a map in which nothing moves costs nothing. It needs no bake, so it serves maps made while the game runs. Cascades are then fitted round the camera with a margin, so turning does not redraw them.
+
 ## Purpose and scope
 
 `euc_lighting` turns the GPU scene, material G-buffer/visibility data and light entities into lit

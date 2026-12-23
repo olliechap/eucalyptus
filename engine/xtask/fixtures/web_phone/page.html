@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Phone 3D test</title>
+<meta name="claude:search" content="A speed test for 3D graphics in a phone's browser. Tap Start and a small town with moving figures plays for about a minute and a half at several quality levels; the page then shows the frames a second for each and a button to copy the results.">
+<link rel="icon" href="data:,">
+<style>
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #1c140f; color: #fff6ea; font: 17px/1.5 system-ui, sans-serif; overscroll-behavior: none; }
+#euc-canvas { position: fixed; inset: 0; display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
+#euc-status { position: fixed; left: 16px; bottom: 12px; margin: 0; font-size: 14px; }
+#panel { position: fixed; inset: 0; overflow: auto; padding: 32px 20px; background: #1c140f; }
+#panel > div { max-width: 560px; margin: 0 auto; }
+#panel.running { inset: 0 0 auto 0; padding: 10px 16px; background: #1c140fd9; font-size: 15px; }
+[hidden] { display: none !important; }
+h1 { font-size: 34px; line-height: 1.1; margin: 0 0 12px; }
+p { margin: 0 0 16px; }
+button { font: 600 18px system-ui, sans-serif; min-height: 52px; padding: 0 28px; border: 0; border-radius: 10px; background: #ffb454; color: #241607; }
+button:focus-visible { outline: 3px solid #fff6ea; outline-offset: 3px; }
+table { width: 100%; border-collapse: collapse; margin: 0 0 20px; font-variant-numeric: tabular-nums; font-size: 15px; }
+th, td { text-align: right; padding: 10px 0 10px 10px; border-bottom: 1px solid #5a4636; vertical-align: top; }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.4; color: #d9c6b1; -webkit-user-select: text; user-select: text; }
+</style>
+</head>
+<body>
+<canvas id="euc-canvas" tabindex="0"></canvas>
+<p id="euc-status"></p>
+<div id="panel"><div>
+<div id="before">
+<h1>Phone 3D test</h1>
+<p>This plays a small 3D town for about a minute and a half and times it. Turn low power mode off, keep this page open and leave the phone alone until the results show.</p>
+<button id="start">Start</button>
+</div>
+<div id="during" hidden role="status">Loading...</div>
+<div id="after" hidden>
+<h1 id="headline">Results</h1>
+<p id="saved" role="status">Saving the results...</p>
+<table>
+<thead><tr><th>Quality</th><th>Frames a second</th><th>Slowest 5%</th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+<p><button id="copy">Copy results</button></p>
+<pre id="raw"></pre>
+</div>
+</div></div>
+<script type="module">
+const el = (id) => document.getElementById(id);
+const show = (id) => { for (const part of ["before", "during", "after"]) el(part).hidden = part !== id; };
+const NAMES = {
+  "phone": "Phone",
+  "phone, all shadows redrawn": "Phone, with every shadow redrawn",
+  "low": "Low",
+  "medium": "Medium",
+  "phone, automatic quality": "Phone, with automatic quality",
+};
+const PHASES = Object.keys(NAMES).length;
+const report = { device: navigator.userAgent, screen: `${screen.width}x${screen.height} at ${devicePixelRatio}`, gpu: "", errors: [], phases: [] };
+let begun = 0;
+let finished = false;
+
+function finish(headline) {
+  if (finished) return;
+  finished = true;
+  el("panel").className = "";
+  el("headline").textContent = headline;
+  el("raw").textContent = JSON.stringify(report, null, 1);
+  show("after");
+  // On claude.ai the page keeps the results where the person's own Claude can read them.
+  save().then((where) => { el("saved").textContent = where; });
+}
+
+async function save() {
+  const byHand = "Tap Copy results and paste them into the chat.";
+  try {
+    const db = await window.claude?.use?.("db");
+    if (!db) return byHand;
+    await db.collection("runs").add({ at: new Date().toISOString(), ...report });
+    return "The results are saved. You can close this page.";
+  } catch (err) {
+    console.warn(err);
+    return byHand;
+  }
+}
+
+function result(phase) {
+  report.phases.push(phase);
+  const row = el("rows").insertRow();
+  row.insertCell().textContent = NAMES[phase.phase] ?? phase.phase;
+  row.insertCell().textContent = phase.fps.toFixed(0);
+  row.insertCell().textContent = (1000 / phase.p95_ms).toFixed(0);
+}
+
+function heard(line) {
+  if (line.startsWith("euc: gpu adapter ")) report.gpu = line.slice(17);
+  else if (line.startsWith("euc: phone {")) result(JSON.parse(line.slice(11)));
+  else if (line.startsWith("euc: phone phase ")) {
+    begun += 1;
+    el("during").textContent = `Test ${begun} of ${PHASES}: ${NAMES[line.slice(17)] ?? ""}`;
+  } else if (line === "euc: phone done") {
+    finish(`${report.phases[0].fps.toFixed(0)} frames a second at Phone quality`);
+  }
+}
+
+function failed(what) {
+  report.errors.push(String(what));
+  finish("The test could not run");
+}
+
+for (const level of ["log", "info", "warn", "error"]) {
+  const say = console[level].bind(console);
+  console[level] = (...args) => {
+    say(...args);
+    const line = args.map(String).join(" ");
+    if (level === "error") report.errors.push(line);
+    try { heard(line); } catch (err) { say(err); }
+  };
+}
+addEventListener("error", (e) => failed(e.message));
+addEventListener("unhandledrejection", (e) => failed(e.reason));
+document.addEventListener("gesturestart", (e) => e.preventDefault());
+
+// A tap first: Safari draws a page inside another page at 30 frames a second until it is touched.
+el("start").addEventListener("click", async () => {
+  if (!navigator.gpu) {
+    failed("This browser has no WebGPU. An iPhone needs iOS 26 or newer, and an Android phone a current Chrome.");
+    return;
+  }
+  show("during");
+  el("panel").className = "running";
+  try { report.wake = Boolean(await navigator.wakeLock?.request("screen")); } catch { report.wake = false; }
+  try {
+    const { default: init } = await import("./game.js");
+    await init();
+  } catch (err) {
+    failed(err);
+  }
+});
+el("copy").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(el("raw").textContent);
+    el("copy").textContent = "Copied";
+  } catch {
+    getSelection().selectAllChildren(el("raw"));
+    el("copy").textContent = "Selected: copy it by hand";
+  }
+});
+</script>
+</body>
+</html>
