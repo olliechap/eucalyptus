@@ -363,6 +363,9 @@ pub struct EncoderStats {
     pub render_passes: u32,
     pub compute_passes: u32,
     pub draws: u32,
+    /// Indirect draws asked for, at most: the `max` of each multi-draw. A browser runs each as a
+    /// call of its own, empty or not (REND-59).
+    pub indirect_draws: u32,
     pub dispatches: u32,
     pub copies: u32,
     /// Draws and dispatches skipped because the pipeline was still compiling or failed.
@@ -1389,6 +1392,16 @@ impl CommandEncoder {
         }
     }
 
+    /// [`Self::draw_pass`] for up to `max` indirect draws.
+    fn indirect_pass(&mut self, what: &str, max: u32) -> Option<&mut wgpu::RenderPass<'static>> {
+        self.draw_pass(what)?;
+        self.stats.indirect_draws += max;
+        match &mut self.pass {
+            Pass::Render(pass) => Some(pass),
+            _ => None,
+        }
+    }
+
     // ----- draws -----
 
     pub fn draw(
@@ -1429,7 +1442,7 @@ impl CommandEncoder {
         let Some(raw) = self.indirect_buffer(args) else {
             return;
         };
-        if let Some(pass) = self.draw_pass("draw_indexed_indirect") {
+        if let Some(pass) = self.indirect_pass("draw_indexed_indirect", 1) {
             pass.draw_indexed_indirect(&raw, offset);
         }
     }
@@ -1442,7 +1455,7 @@ impl CommandEncoder {
         if count == 0 {
             return;
         }
-        if let Some(pass) = self.draw_pass("multi_draw_indexed_indirect") {
+        if let Some(pass) = self.indirect_pass("multi_draw_indexed_indirect", count) {
             pass.multi_draw_indexed_indirect(&raw, offset, count);
         }
     }
@@ -1465,7 +1478,7 @@ impl CommandEncoder {
             return;
         }
         if !self.device.caps().multi_draw_indirect_count {
-            if let Some(pass) = self.draw_pass("draw_indexed_indirect_count") {
+            if let Some(pass) = self.indirect_pass("draw_indexed_indirect_count", max) {
                 pass.multi_draw_indexed_indirect(&raw, args_offset, max);
             }
             return;
@@ -1473,7 +1486,7 @@ impl CommandEncoder {
         let Some(count_raw) = self.indirect_buffer(count) else {
             return;
         };
-        if let Some(pass) = self.draw_pass("draw_indexed_indirect_count") {
+        if let Some(pass) = self.indirect_pass("draw_indexed_indirect_count", max) {
             pass.multi_draw_indexed_indirect_count(
                 &raw,
                 args_offset,
@@ -1488,7 +1501,7 @@ impl CommandEncoder {
         let Some(raw) = self.indirect_buffer(args) else {
             return;
         };
-        if let Some(pass) = self.draw_pass("draw_indirect") {
+        if let Some(pass) = self.indirect_pass("draw_indirect", 1) {
             pass.draw_indirect(&raw, offset);
         }
     }

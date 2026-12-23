@@ -118,6 +118,9 @@ pub struct FrameReport {
     pub serial: u64,
     /// Command lists the frame was recorded into: more than one with `r.graph.parallel_record`.
     pub command_lists: usize,
+    /// Indirect draws the frame asked for, at most ([`euc_rhi::EncoderStats::indirect_draws`]).
+    /// A browser pays for each, empty or not (REND-59).
+    pub indirect_draws: u32,
     /// Translucency queue items no pass drew (REND-14): submitted by a feature that builds after
     /// the queue is drawn, or in a view that draws no queue, such as a shadow view.
     pub translucent_late: u64,
@@ -1169,6 +1172,7 @@ impl Renderer {
         report.scene = scene_stats;
         report.serial = 0;
         report.command_lists = 0;
+        report.indirect_draws = 0;
         report.staging = euc_rhi::StagingStats::default();
         report.translucent_late = translucent_late;
         report.counters.clear();
@@ -1274,6 +1278,7 @@ impl Renderer {
         for list in &lists {
             let stats = list.stats();
             report.validation_records += stats.validation_errors;
+            report.indirect_draws += stats.indirect_draws;
             refused += stats.refused;
             if refusal.is_none() {
                 refusal = list.refusal().cloned();

@@ -26,6 +26,10 @@ fn every_phase_is_timed_and_kept_shadows_save_draws() {
         println!("{line}");
         assert!(line.contains(&format!("\"{}\"", phase.name)), "{line}");
         assert!(number(line, "fps") > 0.0 && number(line, "frames") >= 3.0);
+        // A browser runs every indirect draw a pass asks for as a call of its own, empty or not:
+        // asking for all a list had room for was 73,728 a frame (REND-59).
+        let draws = number(line, "indirect_draws");
+        assert!((1.0..500.0).contains(&draws), "{draws} indirect draws");
     }
     let draws = |i: usize| number(&results[i], "shadow_draws");
     // The first phase starts before the houses have stood still long enough; the last does not.

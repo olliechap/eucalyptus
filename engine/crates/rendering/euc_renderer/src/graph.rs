@@ -501,6 +501,8 @@ pub struct RenderGraph {
     /// The declaration order compile sorts, and the passes' infos, kept with the rest.
     decl_order: Vec<usize>,
     infos: Vec<PassInfo>,
+    /// Draws each bin of a list of draw arguments holds, by the arguments' resource id.
+    draw_counts: Vec<(u32, [u32; crate::DRAW_BINS as usize])>,
 }
 
 /// The capacity a name string starts with, so one reused for a longer name rarely grows.
@@ -524,6 +526,7 @@ impl RenderGraph {
             strings: Vec::new(),
             decl_order: Vec::new(),
             infos: Vec::new(),
+            draw_counts: Vec::new(),
         }
     }
 
@@ -550,6 +553,7 @@ impl RenderGraph {
         self.current_view = None;
         self.errors.clear();
         self.decl_order.clear();
+        self.draw_counts.clear();
         self
     }
 
@@ -696,6 +700,22 @@ impl RenderGraph {
             Origin::ImportedBuffer { buffer, access },
         );
         GraphBuffer { id, version: 0 }
+    }
+
+    /// Says how many draws each bin of the draw arguments `args` holds, for lists made on the CPU
+    /// (REND-59). Without the count feature a pass must otherwise ask for every draw the list has
+    /// room for, and a browser pays for each one, empty or not.
+    pub fn set_draw_counts(&mut self, args: GraphBuffer, counts: [u32; crate::DRAW_BINS as usize]) {
+        self.draw_counts.retain(|(id, _)| *id != args.id);
+        self.draw_counts.push((args.id, counts));
+    }
+
+    /// The draws in each bin of `args`, when its maker said ([`Self::set_draw_counts`]).
+    pub fn draw_counts(&self, args: GraphBuffer) -> Option<[u32; crate::DRAW_BINS as usize]> {
+        self.draw_counts
+            .iter()
+            .find(|(id, _)| *id == args.id)
+            .map(|(_, counts)| *counts)
     }
 
     /// A per-view texture pair that persists across frames (TAA, GI, HZB). Read `previous`,
@@ -1603,6 +1623,11 @@ impl PassBuilder<'_> {
 
     pub fn buffer_desc(&self, buffer: GraphBuffer) -> Option<GraphBufferDesc> {
         self.graph.buffer_desc(buffer)
+    }
+
+    /// [`RenderGraph::draw_counts`].
+    pub fn draw_counts(&self, args: GraphBuffer) -> Option<[u32; crate::DRAW_BINS as usize]> {
+        self.graph.draw_counts(args)
     }
 
     pub fn view(&self) -> Option<ViewId> {

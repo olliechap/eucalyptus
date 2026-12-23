@@ -358,6 +358,33 @@ fn instances_of_one_mesh_draw_as_one_instanced_draw() {
     assert_eq!(colours.len(), 5, "{colours:?}");
 }
 
+/// REND-59: a browser runs every indirect draw a pass asks for as a call of its own, empty or not,
+/// so a pass over lists the CPU made asks for the draws they hold, never for all they have room for.
+#[test]
+fn passes_ask_only_for_the_draws_the_lists_hold() {
+    let Some(mut r) = renderer() else { return };
+    let main = camera(at(0.0, 0.0, 4.0), WorldPos::ORIGIN);
+    let shadow =
+        View::shadow(ViewId(1), at(0.0, 5.0, 0.0), 4.0, 10.0, 32).looking_at(WorldPos::ORIGIN);
+    let views = [main, shadow];
+    let mut asked = |r: &mut Renderer| {
+        r.render(&FrameInput {
+            views: &views,
+            time: 0.0,
+        })
+        .unwrap();
+        r.last_report().indirect_draws
+    };
+    assert_eq!(asked(&mut r), 0, "nothing to draw");
+    // Each cube is a mesh of its own, so a draw of its own in the G-buffer and in the shadow map.
+    let first = add_cube(&mut r, MaterialParams::default(), at(-1.0, 0.0, 0.0));
+    assert_eq!(asked(&mut r), 2);
+    add_cube(&mut r, MaterialParams::default(), at(1.0, 0.0, 0.0));
+    assert_eq!(asked(&mut r), 4);
+    r.scene_mut().despawn(first);
+    assert_eq!(asked(&mut r), 2, "a draw that went away is not asked for");
+}
+
 #[test]
 fn shadow_and_main_views_render_in_one_graph() {
     let Some(mut r) = renderer() else { return };
