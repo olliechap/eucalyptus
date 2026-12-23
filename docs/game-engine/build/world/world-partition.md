@@ -45,7 +45,8 @@ which wants a profile before the P4 world. Memory's cell arenas (MEM-06, review)
 cell's data in one is WPART-22. Nav tiles stream as the `nav` payload kind from `euc_nav_world`
 (NAV-07, done). Interiors and portals (WPART-15, review) are in the manifest (version 2), searched per source
 through a `PortalGraph` with door state, and streamed and activated as a diff on their active
-host; their gate, `interior_hop`, is WPART-39. The
+host; their gate, `interior_hop`, is WPART-39. A world file can list
+interiors and portals, and `WorldStatics` draws the meshes inside (WPART-41, review). The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.
@@ -3256,7 +3257,8 @@ Still open:
 - Carried to VER-20: the `euc.world.activate` span through the full `interior_hop` on the
   reference machine (WPART-39).
 - Not built here, filed: portal frusta and HLOD inside (WPART-40); interiors from the world file,
-  drawn by `WorldStatics`, and the `world_portals` and `world_set_portal` tools (WPART-41).
+  drawn by `WorldStatics`, and the `world_portals` and `world_set_portal` tools (WPART-41,
+  review).
   `SpatialQuery` does not carry `interior_at`, `portals` or `portal_openness` until the partition
   implements it (D7); audio's AUD-07 reads `PortalGraph`.
 
@@ -4478,7 +4480,7 @@ what it sees, and exterior cells beyond the portal frustum drop to HLOD while a 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WPART-15, WPART-35 | todo |
+| P5 | M | WPART-15, WPART-35 | review |
 
 **Goal.** A world file can describe rooms and the doors into them; the cook writes them; a client
 streams and draws their meshes; an agent can list and move the doors.
@@ -4559,6 +4561,59 @@ and surface contract tests, and `xtask ci` pass; status `review`.
 - Person check: the world source file's new `interiors`, `portals` and `interior` fields, and `cell`
   becoming optional (module spec, "Human review required": source file format changes).
 - Real-GPU run: carried to VER-23.
+
+**Built.** The ruling is `reviews/p5/wpart41-ruling.md`.
+- *World file* (`world_command.rs`). `interiors`, `portals` and each object's `interior`, as D1 gives
+  them; `cell` is optional and still written without `Some`. What the file alone shows is refused
+  before anything is cooked: a guid listed twice, `cell` and `interior` both or neither, an
+  `impostor` inside, an unknown interior. A pivot outside its interior and a `layer` inside are
+  refused by `build_interior_static_meshes`, by the object's guid. `ManifestBuilder::finish`'s
+  refusals are passed on, without `--out` too when the world has interiors or portals, and now
+  before the cook record or any file is written.
+- *Payloads* (`statics.rs`). `InteriorStaticMesh`, `build_interior_static_meshes`,
+  `InteriorStaticBuild`, `InteriorStaticPayload` and `interior_static_meshes_asset_id`.
+  `StaticMeshError` gains `UnknownInterior`, `PivotOutsideInterior`, `NotTheHost` and
+  `LayerInInterior`. An interior's objects skip the HLOD sources and their materials. With
+  interiors the report has the line D9 gives. `euc_world_cook` now depends on `euc_ecs` without the
+  `tools` feature, for a portal's `EntityGuid`; it already did through `euc_world`.
+- *Drawing* (`euc_world_render/src/statics.rs`). Cells' and interiors' sets are two maps of one
+  type, so staging, spawning and removal are one code; `StaticMeshesKind` implements the four
+  interior hooks, and `interior_static_cell` and `interior_instances` read an interior's set.
+- *Tools*. `world_portals` and `world_set_portal`; `world_setup`'s `rooms`, one in the middle of each of
+  the cells nearest the origin, at most one a cell; `world_run_until` waits for
+  `interior_pop_ins_now` to be 0. That counts interiors a source sees through open portals or
+  stands in, so a run does not wait for a room behind a closed door. `door` is the guid as text,
+  since a JSON number cannot hold 64 bits.
+- Provisional on: WPART-15 (`review`: the version 2 manifest's interior and portal tables,
+  `PortalGraph` and the interior hooks, which this writes and implements).
+
+Tests: `euc_world_cook` `statics` unit test
+`an_interiors_meshes_are_one_payload_in_its_hosts_frame`; `tests/world_command.rs`
+`a_world_files_interiors_and_portals_are_cooked`,
+`a_world_with_rooms_cooks_to_the_same_bytes_in_any_order`, `a_world_without_rooms_keeps_its_manifest`
+(against a `ManifestBuilder` handed the proxies and static meshes directly),
+`rooms_leave_the_hlod_as_it_is` and `a_bad_room_fails_the_command_with_its_name` (each D3 refusal and
+`finish`'s "has no portal"); `tests/agent_surface.rs` `portals_are_listed_opened_and_sealed`,
+`an_opening_takes_no_openness` and `a_generated_worlds_rooms_stream_and_settle`.
+`euc_world_render` `tests/interiors.rs` (lavapipe):
+`a_rooms_meshes_come_and_go_with_it_and_leave_its_host_alone` (life and placement, 100 km from the
+world origin), `a_room_draws_what_the_same_meshes_outside_draw` (HDR frames bit for bit, sunlit; the
+control differs), `a_room_with_another_cells_payload_fails_and_its_host_does_not` and
+`a_world_files_rooms_stream_from_disk_and_the_inner_door_shows_the_far_one` (the command's files,
+read back from disk).
+
+Ran for this WP (debug, lavapipe): the tests of `euc_world_cook` (with `tools` too), `euc_world_render`
+and `euc_world`; `euc_engine_mcp`'s `world`, `io` and `contract` tests, `euc_engine_mcp_client`'s, and
+`euc_verify`'s `surface_contract` and `doc_freshness`; clippy on the changed crates; and the plan,
+settings, dependency, code pin, budget and server checks. No golden moved. The full `xtask ci` has not
+run on it.
+
+**Still open:**
+- Person check: the MWMF v2 interior and portal tables, WPART-15's, which apply here too.
+- Person check: the world source file's `interiors`, `portals` and `interior`, and `cell` becoming
+  optional (module spec, "Human review required").
+- Carried to VER-23: the real-GPU run.
+- WPART-46: baked lighting inside interiors. Its payload kind still refuses interiors.
 
 ### WPART-42 Textured HLOD proxies
 

@@ -943,6 +943,12 @@
             reason: "refused (not_found): a streamed world in session `s1` not found. Call world_setup on the session first.",
         ),
         (
+            tool: "world_portals",
+            example: "The portals of s1",
+            code: "not_found",
+            reason: "refused (not_found): a streamed world in session `s1` not found. Call world_setup on the session first.",
+        ),
+        (
             tool: "world_remove_source",
             example: "Remove the car",
             code: "not_found",
@@ -957,6 +963,12 @@
         (
             tool: "world_set_layer",
             example: "Turn layer 1 on",
+            code: "not_found",
+            reason: "refused (not_found): a streamed world in session `s1` not found. Call world_setup on the session first.",
+        ),
+        (
+            tool: "world_set_portal",
+            example: "Open door 1",
             code: "not_found",
             reason: "refused (not_found): a streamed world in session `s1` not found. Call world_setup on the session first.",
         ),

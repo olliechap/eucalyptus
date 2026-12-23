@@ -20,7 +20,8 @@
 //! Static meshes (REND-31): [`WorldStatics`] puts a streamed world's `static_meshes` payloads
 //! into the GPU scene as compact static instances, one static cell per world cell (and data
 //! layer), and hands the partition's local origin to the renderer
-//! ([`WorldStatics::sync`]).
+//! ([`WorldStatics::sync`]). An active interior's meshes are a set of their own beside its
+//! host's (WPART-41).
 //!
 //! Baked lighting (LGT-37): [`WorldBakedLighting`] streams each cell's baked probe volumes and
 //! lightmaps (the `baked_lighting` and deferred `baked_lighting_key` payloads the cell bake
