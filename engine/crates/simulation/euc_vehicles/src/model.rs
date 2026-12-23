@@ -10,6 +10,7 @@ use euc_math::Vec3;
 use euc_physics::{Ccd, Collider, MassProps, RigidBody, ShapeRef};
 
 use crate::desc::ChassisDesc;
+use crate::drivetrain::Driveline;
 use crate::{LookupTyre, MagicFormulaTyre, VehicleDesc, VehicleError};
 
 fn vec3(v: [f32; 3]) -> Vec3 {
@@ -40,6 +41,7 @@ pub struct VehicleModel {
     collider: Arc<Collider>,
     /// Each axle's tyres as a table of the Magic Formula, for Reduced fidelity.
     tables: Arc<[LookupTyre]>,
+    driveline: Arc<Driveline>,
 }
 
 impl VehicleModel {
@@ -80,6 +82,7 @@ impl VehicleModel {
             .collect();
         Ok(Self {
             tables,
+            driveline: Arc::new(Driveline::new(&desc)),
             rigid: rigid_body(&desc.chassis),
             collider: Arc::new(collider),
             desc: Arc::new(desc),
@@ -98,6 +101,10 @@ impl VehicleModel {
     /// The Magic Formula table of an axle's tyres.
     pub(crate) fn tyre_table(&self, axle: usize) -> &LookupTyre {
         &self.tables[axle]
+    }
+
+    pub(crate) fn driveline(&self) -> &Driveline {
+        &self.driveline
     }
 
     /// The chassis collider a vehicle of this model is given.

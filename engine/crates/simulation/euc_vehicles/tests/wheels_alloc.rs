@@ -1,11 +1,13 @@
-//! Stepping wheels allocates nothing (VEH-03), at both fidelities and with either tyre model. Its
-//! own test binary without libtest's harness, so nothing else allocates while the counter runs.
+//! Stepping wheels and their drivetrain allocates nothing (VEH-03, VEH-05), at both fidelities and
+//! with either tyre model. Its own test binary without libtest's harness, and physics without
+//! workers, so nothing else allocates while the counter runs.
 
 use euc_ecs::{World, WorldDesc};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_memory::CountingAllocator;
 use euc_physics::{
-    Collider, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, QueryFilter, ShapeRef, WorldTransform,
+    Collider, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, QueryFilter, ShapeRef, SimJobs,
+    WorldTransform,
 };
 use euc_vehicles::{
     examples, step_wheels, ChassisKinematics, Fidelity, SurfaceGripTable, TyreModelKind,
@@ -17,6 +19,7 @@ static GLOBAL: CountingAllocator = CountingAllocator::new();
 
 fn main() {
     let mut world = World::new(WorldDesc::default());
+    world.insert_resource(SimJobs::new(0));
     PhysicsPlugin::new(PhysicsWorldDesc::default())
         .install(&mut world)
         .unwrap();
@@ -33,8 +36,9 @@ fn main() {
     let surfaces = SurfaceGripTable::default();
     let physics = world.resource::<PhysicsWorld>().unwrap();
     let query = physics.query();
-    let input = VehicleInput {
-        brake: 0.5,
+    let input = |tick: usize| VehicleInput {
+        throttle: 0.7,
+        brake: if tick % 20 > 14 { 0.5 } else { 0.0 },
         steer: 0.3,
         ..VehicleInput::default()
     };
@@ -56,10 +60,11 @@ fn main() {
                 surfaces: &surfaces,
                 tyres: TyreModelKind::ALL[tick % 2],
                 wetness: 0.5,
+                substeps: 4,
                 dt: 1.0 / 60.0,
             };
             let fidelity = [Fidelity::Full, Fidelity::Reduced][tick / 2 % 2];
-            let forces = step_wheels(&ctx, &model, fidelity, &input, &chassis, &mut wheels);
+            let forces = step_wheels(&ctx, &model, fidelity, &input(tick), &chassis, &mut wheels);
             impulses += forces.impulses().len();
         }
         impulses
@@ -69,6 +74,7 @@ fn main() {
     let impulses = run(200);
     let after = GLOBAL.report().allocations;
     assert_eq!(impulses, 800, "every wheel stood on the ground");
+    assert!(wheels.drivetrain().gear > 0, "the drivetrain ran");
     println!(
         "wheels_alloc: {} allocations in 200 warm steps",
         after - before

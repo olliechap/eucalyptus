@@ -34,16 +34,29 @@ impl VehicleSet {
 }
 
 /// The settings this crate reads.
-pub const SETTING_KEYS: [&str; 1] = ["vehicles.tyre_model"];
+pub const SETTING_KEYS: [&str; 2] = ["vehicles.substeps", "vehicles.tyre_model"];
 
 /// How a world's vehicles are simulated, beside what each model says.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VehicleSettings {
     /// `vehicles.tyre_model` (live).
     pub tyre_model: TyreModelKind,
+    /// `vehicles.substeps` (live): how many the drivetrain and the tyres are solved in at Full
+    /// fidelity, 1 to 16.
+    pub substeps: u32,
     /// How wet the ground is, 0 to 1. Not a setting: gameplay writes it from the weather
     /// (module decision VEH-D6).
     pub wetness: f32,
+}
+
+impl Default for VehicleSettings {
+    fn default() -> Self {
+        Self {
+            tyre_model: TyreModelKind::default(),
+            substeps: 4,
+            wetness: 0.0,
+        }
+    }
 }
 
 impl Resource for VehicleSettings {}
@@ -55,6 +68,9 @@ impl VehicleSettings {
             && let Some(kind) = TyreModelKind::from_key(key)
         {
             self.tyre_model = kind;
+        }
+        if let Some(SettingValue::Int(substeps)) = values.get("vehicles.substeps") {
+            self.substeps = (*substeps).clamp(1, 16) as u32;
         }
     }
 }
@@ -334,6 +350,7 @@ impl SimulateSystem {
                     surfaces,
                     tyres: settings.tyre_model,
                     wetness: settings.wetness,
+                    substeps: settings.substeps,
                     dt: desc.tick_dt(),
                 };
                 work.forces = step_wheels(

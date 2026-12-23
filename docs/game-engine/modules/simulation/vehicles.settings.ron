@@ -68,6 +68,7 @@
             kind: Int(min: 1, max: 16),
             default: 4,
             scope: Game,
+            live: true,
             cost: [Cpu],
             phase: 4,
             spec: "Tick pipeline",

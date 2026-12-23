@@ -175,6 +175,16 @@ fn a_parked_car_stands_on_its_springs() {
     assert!(most < 1e-3, "{most}");
 }
 
+/// The mass that speeding a car up moves, its wheels' spin included, over the chassis' own.
+fn with_wheels(desc: &VehicleDesc) -> f32 {
+    let turning: f32 = desc
+        .axles
+        .iter()
+        .map(|a| a.wheel_count() as f32 * a.wheel.inertia / a.wheel.radius_m.powi(2))
+        .sum();
+    1.0 + turning / desc.chassis.mass_kg
+}
+
 /// A slope of `degrees` that climbs towards −Z, turned about its normal by `heading`.
 fn park_on_slope(degrees: f32, heading: f32, model: AssetId, set: fn(&mut VehicleInput)) -> f32 {
     let mut world = world();
@@ -248,10 +258,10 @@ fn a_released_car_rolls_down_a_slope() {
     let from = speed(&world, car).length();
     run(&mut world, 300);
     let gained = (speed(&world, car).length() - from) / 5.0;
-    // By hand: gravity along the slope less rolling resistance. The wheels have no inertia yet.
-    let expected = G * (angle.sin() - 0.012 * angle.cos());
+    // By hand: gravity along the slope less rolling resistance, which also turns the wheels.
+    let expected = G * (angle.sin() - 0.012 * angle.cos()) / with_wheels(&examples::car().unwrap());
     println!("{gained} m/s2, by hand {expected}");
-    assert!((gained / expected - 1.0).abs() < 0.02);
+    assert!((gained / expected - 1.0).abs() < 0.01);
     assert!(speed(&world, car).z < 0.0, "nose first, downhill");
 }
 
@@ -320,7 +330,8 @@ fn light_braking_is_the_brakes_torque() {
         .iter()
         .map(|a| 2.0 * 0.25 * a.brake_torque_nm)
         .sum();
-    let expected = torque / desc.axles[0].wheel.radius_m / desc.chassis.mass_kg + 0.012 * G;
+    let expected = (torque / desc.axles[0].wheel.radius_m / desc.chassis.mass_kg + 0.012 * G)
+        / with_wheels(&desc);
     println!("{slowed} m/s2, by hand {expected}");
     assert!((slowed / expected - 1.0).abs() < 0.02);
 }
@@ -638,6 +649,7 @@ fn a_restored_vehicle_repeats_its_ticks() {
             input(world, car, |input| {
                 input.steer = if tick < 40 { 0.4 } else { -0.3 };
                 input.brake = if tick % 50 > 30 { 0.7 } else { 0.0 };
+                input.throttle = if tick % 50 < 25 { 1.0 } else { 0.0 };
             });
             run(world, 1);
             out.push((pose(world, car), *world.get::<Wheels>(car).unwrap()));
@@ -652,6 +664,12 @@ fn a_restored_vehicle_repeats_its_ticks() {
         .unwrap();
     *world.get_mut::<Wheels>(car).unwrap() = kept_wheels;
     *world.get_mut::<WorldTransform>(car).unwrap() = kept_pose;
+    let shifted = |run: &[(WorldTransform, Wheels)]| {
+        let mut gears: Vec<i8> = run.iter().map(|(_, w)| w.drivetrain().gear).collect();
+        gears.dedup();
+        gears.len()
+    };
+    assert!(shifted(&first) > 2, "it shifts while it is watched");
     let second = drive(&mut world);
     for (tick, (a, b)) in first.iter().zip(&second).enumerate() {
         assert!(a == b, "tick {tick} differs");
@@ -680,7 +698,10 @@ fn crowd(workers: usize, ticks: usize) -> u64 {
             if (tick + i) % 30 == 0 {
                 input(&mut world, *car, |input| {
                     input.steer = (bits % 200) as f32 / 100.0 - 1.0;
-                    input.brake = (bits >> 16) as f32 / 65536.0;
+                    // Most drive, some brake.
+                    let pedal = (bits >> 16) as f32 / 65536.0;
+                    input.throttle = (1.4 * pedal - 0.4).max(0.0);
+                    input.brake = (0.4 - 1.4 * pedal).max(0.0);
                 });
             }
         }
@@ -717,6 +738,7 @@ fn step_once(
         surfaces: world.resource::<SurfaceGripTable>().unwrap(),
         tyres: TyreModelKind::Brush,
         wetness: 0.0,
+        substeps: 4,
         dt: DT,
     };
     step_wheels(&ctx, model, fidelity, input, chassis, wheels)
@@ -732,7 +754,10 @@ fn a_step_gives_numbers_and_takes_energy() {
     floor(&mut world);
     run(&mut world, 1);
     let mut rng = Rng::stream(0x7665_6833, StreamId(1));
-    let model = VehicleModel::new(examples::car().unwrap()).unwrap();
+    // An open differential: a locking one carries power from one wheel to the other.
+    let mut desc = examples::car().unwrap();
+    desc.differentials.clear();
+    let model = VehicleModel::new(desc).unwrap();
     let mut on_ground = 0;
     for round in 0..10_000 {
         let mut pick =
@@ -830,7 +855,7 @@ fn no_vehicle_gains_energy_on_level_ground() {
                 + 0.5 * (ix * w.x * w.x + iy * w.y * w.y + iz * w.z * w.z)
                 + desc.chassis.mass_kg * G * com
         };
-        // What the springs, the bump stops and the anti-roll bars hold. The wheels
+        // What the springs, the bump stops, the anti-roll bars and the spin hold. The wheels
         // are as the last step found them, before it moved the car.
         let stored = |world: &World| {
             let states = wheels(world, car);
@@ -844,6 +869,11 @@ fn no_vehicle_gains_energy_on_level_ground() {
             for (axle, pair) in desc.axles.iter().zip(states.chunks(2)) {
                 let lean = pair[0].compression_m - pair[1].compression_m;
                 stored += 0.5 * axle.anti_roll_n_per_m * lean * lean;
+            }
+            for (axle, pair) in desc.axles.iter().zip(states.chunks(2)) {
+                for s in pair {
+                    stored += 0.5 * axle.wheel.inertia * s.spin_rad_s * s.spin_rad_s;
+                }
             }
             stored
         };
@@ -963,6 +993,16 @@ fn the_live_settings_are_the_ones_read() {
         let mut settings = VehicleSettings::default();
         settings.apply_settings(&catalogue.resolve(&saved, None));
         assert_eq!(settings.tyre_model, kind);
+        assert_eq!(
+            settings,
+            VehicleSettings {
+                tyre_model: kind,
+                ..VehicleSettings::default()
+            }
+        );
+        saved.set("vehicles.substeps".to_string(), SettingValue::Int(2));
+        settings.apply_settings(&catalogue.resolve(&saved, None));
+        assert_eq!(settings.substeps, 2);
     }
 }
 
@@ -994,10 +1034,15 @@ fn cost_of_a_step() {
                 surfaces: world.resource::<SurfaceGripTable>().unwrap(),
                 tyres,
                 wetness: 0.0,
+                substeps: 4,
                 dt: DT,
             };
             let mut wheels = Wheels::default();
-            let input = VehicleInput::default();
+            // Pulling in gear, with a slipping differential: the dearest step.
+            let input = VehicleInput {
+                throttle: 0.8,
+                ..VehicleInput::default()
+            };
             let name = format!("{tyres:?} {fidelity:?}, 1000 steps");
             euc_verify_harness::bench::measure(&name, || {
                 for _ in 0..1000 {

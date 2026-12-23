@@ -412,12 +412,17 @@ pub struct GearboxDesc {
     /// How long a shift takes; drive torque is cut for that long.
     #[reflect(hint(unit = "s"))]
     pub shift_time_s: f32,
+    /// The most torque the clutch carries, at the engine's side; 0 for half as much again as the
+    /// engine's peak. An electric motor has no clutch.
+    #[reflect(hint(unit = "N m"))]
+    pub clutch_torque_nm: f32,
     /// True when the gearbox shifts by itself.
     pub automatic: bool,
-    /// An automatic shifts up above this engine speed at full throttle.
+    /// An automatic shifts up above this engine speed at full throttle, and earlier with less.
     #[reflect(hint(unit = "rpm"))]
     pub upshift_rpm: f32,
-    /// An automatic shifts down below this engine speed.
+    /// An automatic shifts down below this engine speed. The clutch of any gearbox is fully
+    /// closed from it up, and open at idle.
     #[reflect(hint(unit = "rpm"))]
     pub downshift_rpm: f32,
 }
@@ -429,6 +434,7 @@ impl Default for GearboxDesc {
             reverse_ratio: 3.2,
             final_drive: 3.9,
             shift_time_s: 0.25,
+            clutch_torque_nm: 0.0,
             automatic: true,
             upshift_rpm: 5_800.0,
             downshift_rpm: 2_200.0,
@@ -1131,6 +1137,7 @@ impl VehicleDesc {
             not_negative("gearbox.reverse_ratio", gearbox.reverse_ratio)?;
             positive("gearbox.final_drive", gearbox.final_drive)?;
             not_negative("gearbox.shift_time_s", gearbox.shift_time_s)?;
+            not_negative("gearbox.clutch_torque_nm", gearbox.clutch_torque_nm)?;
             not_negative("gearbox.downshift_rpm", gearbox.downshift_rpm)?;
             if gearbox.automatic && gearbox.upshift_rpm <= gearbox.downshift_rpm {
                 return invalid(format!(

@@ -28,9 +28,11 @@
 
 **Done (tyre models, VEH-04, review).** `BrushTyre` (the default), `MagicFormulaTyre` and `LookupTyre`, a 13 kB table baked from any model and within 0.4 % of it. All three share one normalised slip, so load, surface grip and combined slip follow one friction circle. `TyreParams` gained the pneumatic trail and the Magic Formula's shape. The wheel step calls them (VEH-03).
 
-**Done (wheel contacts and suspension, VEH-03, review).** `step_wheels` is a pure function: it finds what each wheel stands on in the last query snapshot (a ball sweep at Full, one ray at Reduced), works out spring, damper, bump stop and anti-roll forces, bends each tyre's patch and answers with one impulse per wheel, which `vehicles.simulate` applies in entity order after stepping vehicles in parallel. The bend is what holds a parked vehicle: under 0.3 mm of creep in a minute on 20 degrees. `SurfaceGripTable` gives each surface its grip, wet grip and rolling resistance; `VehicleSettings` holds the live `vehicles.tyre_model` and the wetness gameplay supplies. Wheels have no spin yet, so nothing drives a vehicle: it rolls, brakes and steers.
+**Done (wheel contacts and suspension, VEH-03, review).** `step_wheels` is a pure function: it finds what each wheel stands on in the last query snapshot (a ball sweep at Full, one ray at Reduced), works out spring, damper, bump stop and anti-roll forces, bends each tyre's patch and answers with one impulse per wheel, which `vehicles.simulate` applies in entity order after stepping vehicles in parallel. The bend is what holds a parked vehicle: under 0.3 mm of creep in a minute on 20 degrees. `SurfaceGripTable` gives each surface its grip, wet grip and rolling resistance; `VehicleSettings` holds the live `vehicles.tyre_model` and the wetness gameplay supplies.
 
-**Still to do.** Everything that moves a vehicle by itself: drivetrain (VEH-05), assists and aero (VEH-06), telemetry and events (VEH-07), the pure step and net state (VEH-08), fidelity LOD (VEH-09) and the rest of the build spec. Of the `vehicles.*` settings only `vehicles.tyre_model` is read.
+**Done (drivetrain and gearbox, VEH-05, review).** Each wheel spins by its own inertia, solved implicitly in `vehicles.substeps` substeps with its tyre, its brake and the drivetrain. Engine (torque curve, engine braking, idle control, exact limiter) or electric motor, a clutch that takes up from idle, a manual or automatic gearbox with a shift time, and open, limited slip and locked differentials on axles and between them. The engine's speed, the gear and the wheels' spin are in `Wheels`, so a step is still a pure function of its arguments. Balanced to 0.006 N m a substep; a car pulls within 0.5 % of a by-hand figure in each gear.
+
+**Still to do.** Assists and aero (VEH-06), telemetry and events (VEH-07), the pure step and net state (VEH-08), fidelity LOD (VEH-09) and the rest of the build spec. Of the `vehicles.*` settings only `vehicles.tyre_model` and `vehicles.substeps` are read.
 
 ## Purpose and scope
 
@@ -171,9 +173,9 @@ it stands in for the Magic Formula and a brush game's Reduced vehicles ask the b
 ### Drivetrain
 
 The engine, clutch, gearbox, differentials and wheels form a small chain of rotating inertias.
-Each substep solves it implicitly (one tridiagonal-like system per vehicle, ≤ 8 unknowns) with
-the clutch and limited-slip differentials as torque-limited couplings, which stays stable when
-the wheel is airborne (tiny effective inertia) or locked. Automatic gearbox logic uses RPM and
+Each substep solves it implicitly, with the brakes, the clutch and the limited-slip differentials as
+torque-limited couplings whose torques are found one against the others (VEH-05), which stays stable
+when the wheel is airborne (tiny effective inertia) or locked. Automatic gearbox logic uses RPM and
 throttle thresholds with hysteresis and a shift time during which torque is cut.
 
 ### Two-wheelers, boats and aircraft

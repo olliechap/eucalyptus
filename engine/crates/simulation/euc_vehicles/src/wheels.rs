@@ -12,6 +12,11 @@
 //! creeping. A step measures how far the patch really went from the chassis' last pose, which
 //! [`Wheels`] keeps: the velocity at a tick's edge is not the mean over the tick, and under
 //! gravity the difference alone would walk a parked car along its slope.
+//!
+//! **Spin.** Each wheel turns by its own inertia under its tyre, its brake and the drivetrain
+//! ([`crate::Drivetrain`]), in substeps with the contacts and the chassis' motion held. A substep
+//! is implicit: the tyre is taken as a line through its force at the speed the wheel ends with,
+//! so a light wheel on a stiff tyre cannot ring, however short of the slide it is.
 
 use euc_ecs::Component;
 use euc_math::{det, Quat, Vec3, WorldPos};
@@ -22,6 +27,7 @@ use euc_physics::{
 use serde::{Deserialize, Serialize};
 
 use crate::desc::{AxleDesc, SuspensionDesc, TyreParams};
+use crate::drivetrain::{at_rest, Axis, DriveStep, Drivetrain};
 use crate::model::VehicleModel;
 use crate::tyre::{TyreContext, TyreModel};
 use crate::tyre_models::{friction_limit, normalised_slip, FULL_SLIDE};
@@ -39,20 +45,29 @@ const LARGEST_DRIFT_MPS: f32 = 1.0;
 const LEAST_ROLLING_MPS: f32 = 0.1;
 /// The shortest relaxation length used, so that a description's 0 is stiff and not endless.
 const LEAST_RELAXATION_M: f32 = 0.02;
+/// How often a substep takes its tyres' lines anew: at the speed the wheels start with, then at the
+/// speed they came to.
+const TYRE_ROUNDS: usize = 2;
+/// The least slip along the wheel a tyre is asked about, so that its stiffness there is a number.
+const LEAST_SLIP: f32 = 1e-6;
+/// The most substeps a step takes (`vehicles.substeps`).
+const MAX_SUBSTEPS: u32 = 16;
 
-/// One wheel after a step. [`WheelState::deflection_m`] carries over to the next; the rest says
-/// what the step found, for telemetry, effects and drawing the wheel.
+/// One wheel after a step. [`WheelState::deflection_m`] and [`WheelState::spin_rad_s`] carry over
+/// to the next; the rest says what the step found, for telemetry, effects and drawing the wheel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WheelState {
     /// How far the contact patch is bent against the wheel, along and across, in metres.
     pub deflection_m: [f32; 2],
+    /// How fast the wheel turns, positive when it rolls forward.
+    pub spin_rad_s: f32,
     /// How far the suspension is compressed from its rest length.
     pub compression_m: f32,
     /// What presses the wheel on the ground, along the ground's normal.
     pub load_n: f32,
-    /// The tyre's force along the wheel and across it, in newtons.
+    /// The tyre's force along the wheel and across it, in newtons: the mean over the step.
     pub force_n: [f32; 2],
-    /// Slip ratio, and the tangent of the slip angle.
+    /// Slip ratio, and the tangent of the slip angle, at the end of the step.
     pub slip: [f32; 2],
     pub grounded: bool,
     pub surface: SurfaceType,
@@ -62,11 +77,13 @@ pub struct WheelState {
     pub normal: [f32; 3],
 }
 
-/// Every wheel of one vehicle, axle by axle, left before right. The plugin adds it.
+/// Every wheel of one vehicle, axle by axle, left before right, and the drivetrain that turns them:
+/// what a step carries over to the next. The plugin adds it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Wheels {
     count: u8,
     states: [WheelState; MAX_WHEELS],
+    drivetrain: Drivetrain,
     /// Where the chassis stood in the last step.
     last: Option<WorldTransform>,
 }
@@ -77,6 +94,11 @@ impl Wheels {
     /// The wheels the last step had; none before the first.
     pub fn states(&self) -> &[WheelState] {
         &self.states[..usize::from(self.count).min(MAX_WHEELS)]
+    }
+
+    /// The engine and the gearbox after the last step.
+    pub fn drivetrain(&self) -> &Drivetrain {
+        &self.drivetrain
     }
 
     pub fn grounded(&self) -> usize {
@@ -110,6 +132,9 @@ pub struct WheelStepContext<'a> {
     pub tyres: TyreModelKind,
     /// 0 dry to 1 soaked.
     pub wetness: f32,
+    /// `vehicles.substeps`: how many the wheels' spin and the drivetrain are solved in at Full
+    /// fidelity. A Reduced vehicle takes one.
+    pub substeps: u32,
     pub dt: f32,
 }
 
@@ -267,109 +292,208 @@ fn suspension_force(
     (spring + damper).max(0.0)
 }
 
-/// What the tyre does over one tick.
-struct TyreStep<'a> {
+/// One wheel's tyre on the ground for one tick: everything about it that the substeps share.
+struct Patch<'a> {
     model: &'a dyn TyreModel,
     params: &'a TyreParams,
     load_n: f32,
     grip: f32,
+    radius_m: f32,
     /// The patch's speed over the ground along the wheel and to its right.
     along_mps: f32,
     across_mps: f32,
     /// The same as a mean over the last tick.
     went_mps: [f32; 2],
-    /// The most the brakes and the rolling resistance can hold the wheel with, at the ground.
-    hold_n: f32,
+    /// False for a tyre that just touched down, which has not been dragged yet.
+    dragging: bool,
     /// The mass the patch pushes, along and across.
     corner_kg: [f32; 2],
     dt: f32,
+    /// The most the tyre holds, and its stiffness along and across, at this load.
+    limit_n: f32,
+    stiffness: [f32; 2],
+    relaxation_m: f32,
 }
 
-/// The force along and across, and the slip it was asked with. `bend` is the patch's deflection.
-fn tyre_force(step: &TyreStep<'_>, bend: &mut [f32; 2]) -> ([f32; 2], [f32; 2]) {
-    let params = step.params;
-    let speed = step.went_mps[0].abs();
-    let by_load = step.load_n / params.nominal_load_n;
-    let stiffness = [
-        params.longitudinal_stiffness * by_load,
-        params.cornering_stiffness * by_load,
-    ];
-    let limit = friction_limit(params, step.load_n, step.grip);
-    if limit <= 0.0 {
-        *bend = [0.0; 2];
-        return ([0.0; 2], [0.0; 2]);
-    }
-    // The patch as a spring must be one the tick can follow: half the rate at which a mass on it
-    // would jump past its middle in one tick.
-    let stiffest = [0, 1].map(|k| 0.5 * step.corner_kg[k] / (step.dt * step.dt));
-    let relaxation = params
-        .relaxation_length_m
-        .max(LEAST_RELAXATION_M)
-        .max(stiffness[0] / stiffest[0])
-        .max(stiffness[1] / stiffest[1]);
+/// A tyre's answer to its wheel's spin, near one spin.
+#[derive(Clone, Copy, Default)]
+struct TyreLine {
+    /// The force along the wheel is `slope * spin + rest`; `slope` is not negative.
+    slope: f32,
+    rest: f32,
+    across_n: f32,
+}
 
-    // A wheel held still: its patch is dragged along at the wheel's own speed over the ground.
-    let sliding = [-step.went_mps[0], step.went_mps[1]];
-    let settle = 1.0 / (1.0 + speed * step.dt / relaxation);
-    let mut slip = [0.0f32; 2];
-    for k in 0..2 {
-        slip[k] = (bend[k] + sliding[k] * step.dt) * settle / relaxation;
-    }
-    // A patch bends no further than it takes to slide; past that it drags, and the tyre is asked
-    // about the slip it rolls with. Bent further, it would spring back when the wheel stops.
-    let bent = normalised_slip(params, limit, step.load_n, slip);
-    let mut dragged = 1.0;
-    if bent > FULL_SLIDE {
-        slip = slip.map(|s| s * (FULL_SLIDE / bent));
-        let rolling = sliding.map(|v| v / speed.max(LEAST_ROLLING_MPS));
-        dragged = (normalised_slip(params, limit, step.load_n, rolling) / FULL_SLIDE).max(1.0);
-    }
+/// How a tyre is bent.
+struct Bend {
+    /// The slip it is bent by, and the same held to where the patch slides.
+    slip: [f32; 2],
+    held: [f32; 2],
+    /// How far past sliding it is dragged, 1 for not at all.
+    dragged: f32,
+    /// How much of a further slide becomes slip.
+    gain: f32,
+}
 
-    let ask = |slip: [f32; 2]| {
-        let slip = slip.map(|s| s * dragged);
-        let forces = step.model.forces(
+impl<'a> Patch<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        model: &'a dyn TyreModel,
+        axle: &'a AxleDesc,
+        load_n: f32,
+        grip: f32,
+        speed_mps: [f32; 2],
+        went_mps: [f32; 2],
+        dragging: bool,
+        corner_kg: [f32; 2],
+        dt: f32,
+    ) -> Self {
+        let params = &axle.wheel.tyre;
+        let by_load = load_n / params.nominal_load_n;
+        let stiffness = [
+            params.longitudinal_stiffness * by_load,
+            params.cornering_stiffness * by_load,
+        ];
+        // The patch as a spring must be one the tick can follow: half the rate at which a mass on
+        // it would jump past its middle in one tick.
+        let stiffest = corner_kg.map(|kg| 0.5 * kg / (dt * dt));
+        Self {
+            model,
             params,
+            load_n,
+            grip,
+            radius_m: axle.wheel.radius_m,
+            along_mps: speed_mps[0],
+            across_mps: speed_mps[1],
+            went_mps,
+            dragging,
+            corner_kg,
+            dt,
+            limit_n: friction_limit(params, load_n, grip),
+            stiffness,
+            relaxation_m: params
+                .relaxation_length_m
+                .max(LEAST_RELAXATION_M)
+                .max(stiffness[0] / stiffest[0])
+                .max(stiffness[1] / stiffest[1]),
+        }
+    }
+
+    /// The bend after `h` seconds from `bend` with the wheel turning at `spin`.
+    fn bent(&self, bend: [f32; 2], spin: f32, h: f32) -> Bend {
+        let speed = self.went_mps[0].abs();
+        let settle = 1.0 / (1.0 + speed * h / self.relaxation_m);
+        let gain = if self.dragging {
+            h * settle / self.relaxation_m
+        } else {
+            0.0
+        };
+        let sliding = [spin * self.radius_m - self.went_mps[0], self.went_mps[1]];
+        let slip = [0, 1].map(|k| bend[k] * settle / self.relaxation_m + sliding[k] * gain);
+        // A patch bends no further than it takes to slide; past that it drags, and the tyre is
+        // asked about the slip it rolls with. Bent further, it would spring back when the wheel
+        // stops.
+        let size = |slip| normalised_slip(self.params, self.limit_n, self.load_n, slip);
+        let bent = size(slip);
+        let (mut held, mut dragged) = (slip, 1.0);
+        if bent > FULL_SLIDE {
+            held = slip.map(|s| s * (FULL_SLIDE / bent));
+            let rolling = sliding.map(|v| v / speed.max(LEAST_ROLLING_MPS));
+            dragged = (size(rolling) / FULL_SLIDE).max(1.0);
+        }
+        Bend {
+            slip,
+            held,
+            dragged,
+            gain,
+        }
+    }
+
+    /// How the tyre answers around `spin`.
+    fn line(&self, bend: [f32; 2], spin: f32, h: f32) -> TyreLine {
+        if self.limit_n <= 0.0 {
+            return TyreLine::default();
+        }
+        let speed = self.went_mps[0].abs();
+        let mut bent = self.bent(bend, spin, h);
+        // A stiffness is asked about a slip that is not 0; the force is then of the slip there is.
+        let least = LEAST_SLIP.copysign(bent.slip[0]);
+        let slip = if bent.slip[0].abs() < LEAST_SLIP {
+            bent.held[0] = least;
+            least
+        } else {
+            bent.slip[0]
+        };
+        let asked = bent.held.map(|s| s * bent.dragged);
+        let forces = self.model.forces(
+            self.params,
             &TyreContext {
-                load_n: step.load_n,
-                slip_ratio: slip[0],
-                slip_angle: det::atan2(slip[1], 1.0),
-                surface_grip: step.grip,
+                load_n: self.load_n,
+                slip_ratio: asked[0],
+                slip_angle: det::atan2(asked[1], 1.0),
+                surface_grip: self.grip,
                 camber: 0.0,
                 speed_mps: speed,
             },
         );
-        [forces.fx, forces.fy]
-    };
-    let mut force = ask(slip);
-    // Damping for the bend at a standstill, where nothing rolls: critical for the corner's mass.
-    let calm = (1.0 - (speed + step.across_mps.abs()) / STANDSTILL_MPS).max(0.0);
-    let damp = |k: usize, against: f32| {
-        let mass = step.corner_kg[k];
-        let rate = 2.0 * (stiffness[k] / relaxation * mass).sqrt() * calm;
-        rate * against / (1.0 + rate * step.dt / mass)
-    };
-    force[0] -= damp(0, step.along_mps);
-    force[1] -= damp(1, step.across_mps);
-    // The brakes hold the wheel only so hard; past that it turns, with that force at its rim.
-    if force[0].abs() > step.hold_n {
-        let held = step.hold_n.copysign(force[0]);
-        slip[0] = held / stiffness[0];
-        force = [held, ask(slip)[1] - damp(1, step.across_mps)];
+        // Damping for the bend at a standstill, where nothing rolls: critical for the corner's
+        // mass.
+        let rim = spin * self.radius_m;
+        let calm = (1.0 - (speed.max(rim.abs()) + self.across_mps.abs()) / STANDSTILL_MPS).max(0.0);
+        let damp = [0, 1].map(|k| {
+            let mass = self.corner_kg[k];
+            let rate = 2.0 * (self.stiffness[k] / self.relaxation_m * mass).sqrt() * calm;
+            rate / (1.0 + rate * self.dt / mass)
+        });
+        // The force along is in proportion to the slip along, which grows with the spin.
+        let per_slip = (forces.fx / slip).max(0.0);
+        let mut line = TyreLine {
+            slope: self.radius_m * (per_slip * bent.gain + damp[0]),
+            rest: per_slip * (bent.slip[0] - rim * bent.gain) - damp[0] * self.along_mps,
+            across_n: forces.fy - damp[1] * self.across_mps,
+        };
+        let along = line.slope * spin + line.rest;
+        let size = (along * along + line.across_n * line.across_n).sqrt();
+        if size > self.limit_n {
+            let within = self.limit_n / size;
+            line.slope *= within;
+            line.rest *= within;
+            line.across_n *= within;
+        }
+        line
     }
-    let size = (force[0] * force[0] + force[1] * force[1]).sqrt();
-    if size > limit {
-        force = force.map(|f| f * (limit / size));
+
+    /// The force along and across from a line at the spin the wheel came to.
+    fn force(&self, line: &TyreLine, spin: f32) -> [f32; 2] {
+        let force = [line.slope * spin + line.rest, line.across_n];
+        let size = (force[0] * force[0] + force[1] * force[1]).sqrt();
+        if size > self.limit_n {
+            force.map(|f| f * (self.limit_n / size))
+        } else {
+            force
+        }
     }
-    *bend = slip.map(|s| s * relaxation);
-    (force, slip.map(|s| s * dragged))
 }
 
-/// Steps every wheel of one vehicle: contacts, suspension, anti-roll bars and tyres. `wheels` is
-/// the state to continue from and receives the new one. A Kinematic vehicle, or a chassis whose
-/// motion is not a number, has no wheels on the ground.
-///
-/// Until the drivetrain (VEH-05) wheels have no spin of their own: a wheel rolls with the ground
-/// unless its brake holds it, and nothing drives it.
+/// One wheel through a step.
+#[derive(Default)]
+struct Corner<'a> {
+    /// On the ground: its tyre, where it stands, and the directions along and across it there.
+    ground: Option<(Patch<'a>, Contact, [Vec3; 2])>,
+    /// Over a tick, the mean of the tyre's force.
+    force: [f32; 2],
+    bend: [f32; 2],
+    slip: [f32; 2],
+    /// Moment of inertia, and the most its brake and rolling resistance hold it with.
+    inertia: f32,
+    hold_nm: f32,
+}
+
+/// Steps every wheel of one vehicle and what drives them: contacts, suspension, anti-roll bars,
+/// then the drivetrain, the wheels' spin and the tyres in substeps. `wheels` is the state to
+/// continue from and receives the new one; from [`Wheels::default`], the wheels start rolling
+/// with the ground and the engine idles in neutral. A Kinematic vehicle, or a chassis whose motion
+/// is not a number, has no wheels on the ground.
 pub fn step_wheels(
     ctx: &WheelStepContext<'_>,
     model: &VehicleModel,
@@ -380,15 +504,29 @@ pub fn step_wheels(
 ) -> ChassisForces {
     let mut out = ChassisForces::default();
     let desc = model.desc();
-    let before = *wheels;
+    let count = desc.wheel_count();
+    // A first step, or a model reloaded with other wheels.
+    let new = wheels.last.is_none() || usize::from(wheels.count) != count;
+    let before = if new {
+        Wheels {
+            drivetrain: at_rest(model.driveline()),
+            ..Wheels::default()
+        }
+    } else {
+        *wheels
+    };
     *wheels = Wheels {
-        count: desc.wheel_count() as u8,
+        count: count as u8,
+        drivetrain: before.drivetrain,
         last: Some(WorldTransform {
             position: chassis.position,
             rotation: chassis.rotation,
         }),
         ..Wheels::default()
     };
+    for (state, before) in wheels.states.iter_mut().zip(&before.states) {
+        state.spin_rad_s = before.spin_rad_s;
+    }
     let p = chassis.position.0;
     if fidelity == Fidelity::Kinematic
         || !(ctx.dt > 0.0 && ctx.dt.is_finite())
@@ -407,7 +545,7 @@ pub fn step_wheels(
         desc.chassis.com_offset[1],
         desc.chassis.com_offset[2],
     ));
-    let wheel_count = desc.wheel_count().max(1) as f32;
+    let wheel_count = count.max(1) as f32;
     let share_kg = desc.chassis.mass_kg / wheel_count;
     // The mass a push along `along` at `point` alone has to move: the chassis also turns.
     let moved_kg = |point: Vec3, along: Vec3| {
@@ -420,6 +558,8 @@ pub fn step_wheels(
         1.0 / per_kg
     };
 
+    let mut corners: [Corner<'_>; MAX_WHEELS] = Default::default();
+    let mut spin = [0.0f32; MAX_WHEELS];
     let mut first = 0;
     for (axle_index, axle) in desc.axles.iter().enumerate() {
         let count = axle.wheel_count();
@@ -471,7 +611,21 @@ pub fn step_wheels(
         } else {
             0.0
         };
+        let brake = if axle.handbrake && input.handbrake {
+            1.0
+        } else {
+            input.brake
+        };
         for (side, slot) in contacts.into_iter().enumerate().take(count) {
+            let index = first + side;
+            let corner = &mut corners[index];
+            corner.inertia = axle.wheel.inertia;
+            corner.hold_nm = brake * axle.brake_torque_nm;
+            spin[index] = if new {
+                -chassis.linear.dot(turn.rotate(Vec3::Z)) / axle.wheel.radius_m
+            } else {
+                before.states[index].spin_rad_s
+            };
             let Some((contact, speed, load)) = slot else {
                 continue;
             };
@@ -492,64 +646,142 @@ pub fn step_wheels(
                 speed
             };
             let grip = ctx.surfaces.get(contact.surface);
-            let params = &axle.wheel.tyre;
-            let brake = if axle.handbrake && input.handbrake {
-                1.0
-            } else {
-                input.brake
-            };
             // The table is cheaper than the formula it was baked from, and dearer than the brush.
             let tyre: &dyn TyreModel = match (fidelity, ctx.tyres) {
                 (Fidelity::Reduced, TyreModelKind::MagicFormula) => model.tyre_table(axle_index),
                 _ => ctx.tyres.model(),
             };
-            let index = first + side;
-            let mut bend = before.states[index].deflection_m;
-            // A tyre that just touched down has not been dragged yet.
-            let went = if before.states[index].grounded {
-                went
-            } else {
-                Vec3::ZERO
-            };
-            let (force, slip) = tyre_force(
-                &TyreStep {
-                    model: tyre,
-                    params,
-                    load_n: load,
-                    grip: grip.grip_at(ctx.wetness),
-                    along_mps: speed.dot(ahead),
-                    across_mps: speed.dot(right),
-                    went_mps: [went.dot(ahead), went.dot(right)],
-                    hold_n: brake * axle.brake_torque_nm / axle.wheel.radius_m
-                        + params.rolling_resistance * grip.rolling_resistance * load,
-                    // Every wheel leans on the chassis the same way at once.
-                    corner_kg: [ahead, right].map(|to| moved_kg(contact.point, to) / wheel_count),
-                    dt: ctx.dt,
-                },
-                &mut bend,
+            let radius = axle.wheel.radius_m;
+            corner.hold_nm +=
+                axle.wheel.tyre.rolling_resistance * grip.rolling_resistance * load * radius;
+            corner.bend = before.states[index].deflection_m;
+            if new {
+                spin[index] = speed.dot(ahead) / radius;
+            }
+            let patch = Patch::new(
+                tyre,
+                axle,
+                load,
+                grip.grip_at(ctx.wetness),
+                [speed.dot(ahead), speed.dot(right)],
+                [went.dot(ahead), went.dot(right)],
+                before.states[index].grounded,
+                // Every wheel leans on the chassis the same way at once.
+                [ahead, right].map(|to| moved_kg(contact.point, to) / wheel_count),
+                ctx.dt,
             );
-            let impulse = (n * load + ahead * force[0] + right * force[1]) * ctx.dt;
-            // Everything above is finite for a description that validates; an extreme one may
-            // still overflow, and then the wheel does nothing (module invariant 6).
-            if !finite(impulse) || !bend.iter().all(|b| b.is_finite()) {
-                continue;
-            }
-            wheels.states[index] = WheelState {
-                deflection_m: bend,
-                compression_m: contact.compression_m,
-                load_n: load,
-                force_n: force,
-                slip,
-                grounded: true,
-                surface: contact.surface,
-                point: array(contact.point),
-                normal: array(n),
-            };
-            if load > 0.0 {
-                out.push(impulse, chassis.position.offset(contact.point));
-            }
+            corner.ground = Some((patch, contact, [ahead, right]));
         }
         first += count;
     }
+
+    let mut drivetrain = before.drivetrain;
+    let (corners, spin) = (&mut corners[..count], &mut spin[..count]);
+    turn_wheels(ctx, model, fidelity, &input, corners, spin, &mut drivetrain);
+    // Everything here is finite for a description that validates; an extreme one may still
+    // overflow, and then nothing turns and the wheel does nothing (module invariant 6).
+    if drivetrain.engine_rad_s.is_finite() && drivetrain.clutch_nm.is_finite() {
+        wheels.drivetrain = drivetrain;
+    }
+    for ((state, corner), spin) in wheels.states.iter_mut().zip(corners).zip(spin) {
+        if !spin.is_finite() {
+            continue;
+        }
+        state.spin_rad_s = *spin;
+        let Some((patch, contact, [ahead, right])) = &corner.ground else {
+            continue;
+        };
+        let (load, n) = (patch.load_n, contact.normal);
+        let force = corner.force;
+        let impulse = (n * load + *ahead * force[0] + *right * force[1]) * ctx.dt;
+        if !finite(impulse)
+            || !corner
+                .bend
+                .iter()
+                .chain(&corner.slip)
+                .all(|b| b.is_finite())
+        {
+            continue;
+        }
+        *state = WheelState {
+            deflection_m: corner.bend,
+            spin_rad_s: *spin,
+            compression_m: contact.compression_m,
+            load_n: load,
+            force_n: force,
+            slip: corner.slip,
+            grounded: true,
+            surface: contact.surface,
+            point: array(contact.point),
+            normal: array(n),
+        };
+        if load > 0.0 {
+            out.push(impulse, chassis.position.offset(contact.point));
+        }
+    }
     out
+}
+
+/// Runs a step's substeps: the wheels' spin, the drivetrain and the tyres' bend, with the contacts
+/// and the chassis' motion held.
+fn turn_wheels(
+    ctx: &WheelStepContext<'_>,
+    model: &VehicleModel,
+    fidelity: Fidelity,
+    input: &VehicleInput,
+    corners: &mut [Corner<'_>],
+    spin: &mut [f32],
+    drivetrain: &mut Drivetrain,
+) {
+    let substeps = if fidelity == Fidelity::Reduced {
+        1
+    } else {
+        ctx.substeps.clamp(1, MAX_SUBSTEPS)
+    };
+    let (share, h) = (1.0 / substeps as f32, ctx.dt / substeps as f32);
+    let count = corners.len();
+    let mut drive = DriveStep::new(model.driveline(), model.desc(), input, drivetrain, spin);
+    for _ in 0..substeps {
+        let mut lines = [TyreLine::default(); MAX_WHEELS];
+        let mut ends = [0.0f32; MAX_WHEELS];
+        ends[..count].copy_from_slice(spin);
+        for _ in 0..TYRE_ROUNDS {
+            let mut axes = [Axis::default(); MAX_WHEELS];
+            for (index, corner) in corners.iter().enumerate() {
+                let inertia = corner.inertia / h;
+                axes[index] = Axis {
+                    drag: inertia,
+                    push: inertia * spin[index],
+                    hold: corner.hold_nm,
+                };
+                if let Some((patch, ..)) = &corner.ground {
+                    let line = patch.line(corner.bend, ends[index], h);
+                    axes[index].drag += patch.radius_m * line.slope;
+                    axes[index].push -= patch.radius_m * line.rest;
+                    lines[index] = line;
+                }
+            }
+            drive.speeds(drivetrain, &axes[..count], spin, h, &mut ends[..count]);
+        }
+        spin.copy_from_slice(&ends[..count]);
+        drive.advance(drivetrain, spin, h);
+        for (index, corner) in corners.iter_mut().enumerate() {
+            let Some((patch, ..)) = &corner.ground else {
+                continue;
+            };
+            if patch.limit_n <= 0.0 {
+                corner.bend = [0.0; 2];
+                corner.slip = [0.0; 2];
+                continue;
+            }
+            let force = patch.force(&lines[index], spin[index]);
+            let bent = patch.bent(corner.bend, spin[index], h);
+            for (mean, force) in corner.force.iter_mut().zip(force) {
+                *mean += force * share;
+            }
+            corner.bend = bent.held.map(|s| s * patch.relaxation_m);
+            corner.slip = bent.held.map(|s| s * bent.dragged);
+        }
+    }
+    drive.finish(drivetrain);
 }

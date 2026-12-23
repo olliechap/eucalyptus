@@ -499,18 +499,24 @@
           "unit": "s"
         },
         {
+          "doc": "The most torque the clutch carries, at the engine's side; 0 for half as much again as the engine's peak. An electric motor has no clutch.",
+          "name": "clutch_torque_nm",
+          "type": "f32",
+          "unit": "N m"
+        },
+        {
           "doc": "True when the gearbox shifts by itself.",
           "name": "automatic",
           "type": "bool"
         },
         {
-          "doc": "An automatic shifts up above this engine speed at full throttle.",
+          "doc": "An automatic shifts up above this engine speed at full throttle, and earlier with less.",
           "name": "upshift_rpm",
           "type": "f32",
           "unit": "rpm"
         },
         {
-          "doc": "An automatic shifts down below this engine speed.",
+          "doc": "An automatic shifts down below this engine speed. The clutch of any gearbox is fully closed from it up, and open at idle.",
           "name": "downshift_rpm",
           "type": "f32",
           "unit": "rpm"

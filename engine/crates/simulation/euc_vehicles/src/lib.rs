@@ -12,13 +12,17 @@
 //! Each tick [`step_wheels`] finds what every wheel stands on and answers with the impulses of its
 //! suspension and tyre; the [`SurfaceGripTable`] says how each surface grips.
 //!
-//! What drives a vehicle arrives module by module: the drivetrain (VEH-05), telemetry and events
-//! (VEH-07) and the net state (VEH-08) each add their types with the code that fills them.
+//! The same step runs the [`Drivetrain`]: engine, clutch, gearbox and differentials turn the wheels,
+//! whose tyres push the chassis.
+//!
+//! The rest arrives module by module: telemetry and events (VEH-07) and the net state (VEH-08)
+//! each add their types with the code that fills them.
 //!
 //! This is a shared crate: a dedicated server links it. It names no rendering, windowing or
 //! audio crate, and reads no wall clock.
 
 mod desc;
+mod drivetrain;
 mod error;
 mod input;
 mod model;
@@ -40,6 +44,7 @@ pub use desc::{
     MAX_BUOYANCY_POINTS, MAX_CURVE_POINTS, MAX_DAMAGE_COMPONENTS, MAX_SEATS, MAX_WHEELS,
     MAX_WING_SURFACES,
 };
+pub use drivetrain::Drivetrain;
 pub use error::VehicleError;
 pub use input::{AssistMask, GearRequest, VehicleInput};
 pub use model::{VehicleModel, VehicleModels};

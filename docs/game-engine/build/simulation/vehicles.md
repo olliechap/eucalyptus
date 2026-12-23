@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, review); tyre models (VEH-04, review); wheel contacts, suspension and tyre forces (VEH-03, review); nothing drives the wheels |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, review); tyre models (VEH-04, review); wheel contacts, suspension and tyre forces (VEH-03, review); drivetrain and gearbox (VEH-05, review) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -15,13 +15,14 @@ schema export and four neutral example descriptions), `VehicleInput`, `Fidelity`
 trait and `VehicleError` (VEH-01, done), and the `Vehicle` component, the model registry, the
 spawner and `VehiclesPlugin`, which gives each vehicle its chassis body (VEH-02, review), and the
 three tyre models (VEH-04, review), and the wheel step: contacts, suspension, anti-roll bars and tyre
-forces, with a standstill hold (VEH-03, review). A vehicle rolls, brakes, steers and parks; nothing
-drives it. The rest are outlines, to be expanded as they start. Since 2026-12-23
+forces, with a standstill hold (VEH-03, review), and the drivetrain: wheel spin, engine, clutch,
+gearbox and differentials (VEH-05, review). A vehicle drives, brakes, steers and parks. The rest are
+outlines, to be expanded as they start. Since 2026-12-23
 (`reviews/physics-vehicles-recut-ruling.md`, 2) they run on the physics backend there is and no
 longer wait for the in-house solver. That ruling's conditions hold for every package below: nothing
 here mentions the backend or works around it, gates before PHYS-11 are analytic or plausibility
 ranges, and feel goldens recorded before PHYS-11 are marked provisional. Settings: 14 keys,
-`vehicles.tyre_model` live.
+`vehicles.tyre_model` and `vehicles.substeps` live.
 
 ## Work packages
 
@@ -535,12 +536,119 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VEH-03, VEH-04 | todo |
+| P4 | L | VEH-03, VEH-04 | review |
 
-**Scope.** Implicit drivetrain solve, gearbox, differentials. Gate: torque balance, airborne-wheel
-stability.
+**Goal.** A vehicle drives. Its wheels have a spin of their own; an engine or an electric motor turns
+them through a clutch, a gearbox and differentials; and the tyre's force on the ground is what the
+drivetrain put there. It stays stable with a wheel in the air, locked, or spinning on the spot.
 
-**Spec.** Task slicing step 5.
+**Read first.** Module spec: Drivetrain, Tick pipeline (substeps), Tyre model, invariants 1 to 7,
+VEH-D3, Task slicing step 5. VEH-03's `wheels.rs` (the standstill hold and why the last pose is kept)
+and VEH-04's normalised slip. `reviews/physics-vehicles-recut-ruling.md`, 2.
+
+**Change.** `euc_vehicles`: new `src/drivetrain.rs` and `tests/drivetrain.rs`; `src/wheels.rs` (spin,
+substeps, a tyre that answers its wheel's spin), `src/model.rs` (the drivetrain laid out once per
+model), `src/desc.rs` (`GearboxDesc::clutch_torque_nm`) and the checked-in schema, `src/plugin.rs`
+(`vehicles.substeps`). No new dependency and no physics API change.
+
+**API.**
+
+```rust
+pub struct Drivetrain { pub engine_rad_s: f32, pub gear: i8, pub shift_left_s: f32,  // state
+    pub load: f32, pub clutch_nm: f32 }                                             // results
+impl Drivetrain { pub fn engine_rpm(&self) -> f32; }
+impl Wheels { pub fn drivetrain(&self) -> &Drivetrain; }     // stepped with the wheels
+// WheelState gains spin_rad_s; force_n is now the mean over the step.
+// WheelStepContext and VehicleSettings gain substeps: u32. SETTING_KEYS: [&str; 2].
+// GearboxDesc gains clutch_torque_nm: f32, 0 for half as much again as the engine's peak.
+```
+
+**Steps.**
+1. Spin: every wheel turns by its own inertia under its tyre, its brake and its rolling resistance. A
+   first step starts it rolling with the ground.
+2. Substeps, with the contacts and the chassis' motion held: `vehicles.substeps` at Full, one at
+   Reduced. In each, the tyre is a line through its force at the speed the wheel ends with, taken
+   twice, so a light wheel on a stiff tyre is solved implicitly. The impulse is the substeps' mean.
+3. Couplings: brakes, differential locks and the clutch each hold two things to one speed, up to a
+   torque. Each is found exactly with the others held, in at most 8 rounds that start from the last
+   substep's answer.
+4. Differentials: an open one shares by `drive_share` (the centre) or in halves (an axle); its input
+   turns at the mean by the same shares. A limited slip one lets its outputs' torques differ by the
+   preload and `lock_ratio` of the input; a locked one by anything.
+5. Engine: the torque curve by the throttle; engine braking in proportion to speed as the throttle
+   closes; a limiter that takes back exactly what would pass the redline; an idle control, so nothing
+   stalls. An electric motor has no idle and no clutch.
+6. Clutch: open at idle, closing up to `downshift_rpm`, by the faster of the engine and the wheels;
+   the pedal opens a manual's.
+7. Gearbox: a request is for one tick. One that would turn the engine past its redline or backwards is
+   refused. A shift opens the clutch for `shift_time_s` while the box brings the engine to the new
+   gear's speed. An automatic leaves neutral with the throttle, in a gear that suits its speed; shifts
+   up at `upshift_rpm` at full throttle and earlier with less, never into a gear it would shift down
+   from; holds its gear under braking; and shifts down below `downshift_rpm`.
+
+**Tests.** `tests/drivetrain.rs`: `torques_balance_at_the_engine_and_at_every_wheel` (the gate: five
+drivetrains, substep by substep), `acceleration_is_the_engines_torque` (the gate: three gears, by
+hand), `airborne_wheels_are_stable` (the gate: 18 cases with 0.05 kg m² wheels),
+`a_differential_decides_what_an_airborne_wheel_costs`,
+`a_centre_differential_shares_between_the_axles`, `a_car_pulls_away_and_shifts_up`,
+`the_engine_idles_and_keeps_to_its_redline`, `a_shift_cuts_the_drive_for_its_time`,
+`an_automatic_shifts_by_speed_and_throttle_without_hunting`,
+`a_climb_does_not_make_an_automatic_hunt` (9 climbs), `gears_are_asked_for_and_refused`,
+`reverse_drives_backwards`, `a_closed_throttle_brakes_by_the_engine` (by hand),
+`the_clutch_pedal_lets_go`, `an_electric_motor_pulls_from_standstill`,
+`a_cart_has_wheels_and_no_engine`, `the_answer_does_not_hang_on_the_substeps`,
+`no_driver_makes_a_number_run_away` (property: 10,000 seeded steps of 200 drivetrains; also pure),
+`a_closed_throttle_gives_no_energy` (60 cases). `tests/wheels.rs` runs its restore and worker-count
+tests with the throttle and the gears in use, and `tests/wheels_alloc.rs` its 200 warm steps.
+
+**Settings.** `vehicles.substeps` becomes live (`VehicleSettings::apply_settings`).
+
+**Done when.** `cargo test -p euc_vehicles`, `xtask check-settings`, `check-deps`, `check-server`,
+`check-plan` and `cargo run -p xtask -- ci` pass.
+
+**Review.** `Wheels` and the chassis hold all that a step carries over. No number a designer would
+tune is in code: what a description leaves open is derived from it, and `drivetrain.rs` says how.
+
+**Built (review).** As above. Provisional on: VEH-03 (review), VEH-04 (review). Measured, on the
+example car at 60 Hz:
+
+| What | Measured | Against |
+|---|---|---|
+| Torque balance, engine and wheels, a substep | within 0.006 N m | 0, of 200 N m |
+| Pull in 2nd, 3rd and 5th | 2.710, 1.901 and 1.114 m/s² | 2.722, 1.904 and 1.117 by hand |
+| Engine braking in 2nd | 0.660 m/s² | 0.657 by hand |
+| 0 to 100 km/h, no air drag yet | 7.5 s, each gear once | 5 to 9 s, plausible |
+| Speed after 8 s at 0.6 throttle, by substeps, tyre and fidelity | within 0.2 % of 16 substeps | 2 % |
+| Creep in a minute | under 1 mm, as in VEH-03 | 10 mm |
+| One step under power, release, shared cloud machine | Full 8.3 µs, Reduced 2.1 µs; Magic Formula 10.6 and 2.3 µs | 15 and 3 µs hard, 10 and 2 µs target |
+
+Choices and differences from the module spec:
+- **The state is in `Wheels`**, not a component of its own: one step writes both, and prediction
+  has one thing to restore. VEH-08 names it `VehicleSimState`.
+- **The solve is not one matrix.** Torque limits make the couplings switch between holding and
+  slipping, so they are found one by one to the exact answer and then against each other. An axle's
+  lock and the clutch barely interact, so a few rounds settle it (8 at most).
+- **`clutch_torque_nm` joined `GearboxDesc`**, with a default, so descriptions written before still
+  load as RON.
+- **The torque curve is sampled where it is**, not from a 64-entry table: it is a handful of points,
+  read once a substep.
+- **A Reduced vehicle runs the same drivetrain in one substep**, not a lookup of its own. Reduced's
+  target of 2 µs is just missed on this machine; the hard limit is met.
+- **The impulse a tyre gives is a tick's mean**, so the chassis feels the drivetrain at the tick's
+  rate, not the substep's.
+- **VEH-03's by-hand numbers now count the wheels' inertia** (2.9 % of the car's mass), and its energy
+  tests count their spin. One of them now runs with an open differential, because a locking one
+  carries power from one wheel to the other.
+- **`tests/wheels_alloc.rs` runs physics without workers**: their own start-up allocated now and then
+  inside the counted window.
+
+Still open:
+- For VEH-06: nothing limits wheelspin or locking yet, and with no air drag the top speed is the
+  redline in top gear.
+- When a shift cuts the drive, the bend of the driven tyres springs back: 1.7 m/s² for one tick at
+  full throttle in first.
+- For the Decision Maker: `clutch_torque_nm` in the description's schema.
+- Person check: how the shifts, the launch and the engine braking feel (VEH-06, module rule 3).
 
 ### VEH-06 Assists and aero
 
