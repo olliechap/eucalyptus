@@ -507,6 +507,46 @@ mod tests {
         assert_eq!(std::fs::read(meta("two.bin")).unwrap(), b"<<<<<<< ours");
     }
 
+    /// ADB-17: the same for an output the database knows, whose sidecar was edited since.
+    #[test]
+    fn an_edited_sidecar_of_an_output_is_taken_in_or_refused() {
+        let project = Project::new("edited");
+        project.write("a.toy", b"gen/one.bin=1\ngen/two.bin=2");
+        let cooker = project.cooker(Toy::default());
+        let mut db = project.db();
+        cooker.generate_sources(&mut db).unwrap();
+        let meta = |name: &str| project.content().join(format!("gen/{name}.meta"));
+        let theirs = std::fs::read(meta("one.bin")).unwrap();
+
+        // A hand edit of the output, recorded in its sidecar by someone else.
+        let mut edited = MetaFile::read(&meta("one.bin")).unwrap();
+        edited.provenance.push(euc_asset_db::ProvenanceEntry::new(
+            ContentHash::of(b"by hand"),
+            Origin::Human {
+                user: UserId::new("u:alice"),
+                tool: None,
+            },
+            "CC0-1.0",
+        ));
+        project.write("gen/one.bin", b"by hand");
+        edited.write(&meta("one.bin")).unwrap();
+        let report = cooker.generate_sources(&mut db).unwrap();
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+        assert!(report.errors[0].contains("changed by hand"));
+        assert_eq!(project.read("gen/one.bin").unwrap(), b"by hand");
+
+        // A conflict stops the pass before it writes a file it could not record.
+        project.write("gen/one.bin", b"1");
+        std::fs::write(meta("one.bin"), &theirs).unwrap();
+        std::fs::write(meta("two.bin"), b"<<<<<<< ours").unwrap();
+        project.write("a.toy", b"gen/one.bin=11\ngen/two.bin=22");
+        let report = cooker.generate_sources(&mut db).unwrap();
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+        assert!(report.errors[0].contains("`gen/two.bin` has a .meta"));
+        assert_eq!(project.read("gen/two.bin").unwrap(), b"2");
+        assert_eq!(std::fs::read(meta("two.bin")).unwrap(), b"<<<<<<< ours");
+    }
+
     #[test]
     fn only_changed_bytes_are_written_and_each_version_is_recorded_once() {
         let project = Project::new("changed");

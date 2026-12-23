@@ -173,6 +173,11 @@ impl AssetDb {
             }
         }
         stats.removed = gone.len();
+        for rel in problems.keys() {
+            if let Some(id) = before.get(rel).filter(|id| gone.contains(id)) {
+                self.keep_importer(*id);
+            }
+        }
         for id in gone_children.into_iter().chain(gone) {
             self.remove_record(id);
         }
@@ -205,6 +210,9 @@ impl AssetDb {
             let was = self.records.contains_key(&id);
             let old_hash = self.records.get(&id).and_then(|record| record.source_hash);
             let mut differs = self.apply_meta(&rel, sidecar.meta);
+            if before.get(&rel).is_some_and(|old| *old != id) {
+                self.reimports.insert(id);
+            }
 
             // A source nobody listed keeps its hash while the cache vouches for it.
             let file = root.join(&rel);
@@ -259,7 +267,7 @@ impl AssetDb {
 
     /// Puts the sidecar read for `rel` into the index, keeping what the pipeline extracted for
     /// its id. Returns whether the record, its path or its declared references changed.
-    fn apply_meta(&mut self, rel: &str, mut meta: MetaFile) -> bool {
+    pub(super) fn apply_meta(&mut self, rel: &str, mut meta: MetaFile) -> bool {
         let id = meta.id;
         let references = std::mem::take(&mut meta.references);
         let mut record = Self::record_from_meta(rel, meta);
@@ -280,9 +288,13 @@ impl AssetDb {
             known.extracted = false;
             record.metadata.clear();
         }
+        let old_importer = old.and_then(|old| old.importer.clone());
         let from = old.and_then(|old| old.source_path.clone());
         let same_record = old == Some(&record);
         let is_new = old.is_none();
+        if let Some(importer) = &record.importer {
+            self.note_importer(id, old_importer, importer);
+        }
         if !same_record {
             self.records.insert(id, record);
             self.refresh(id);

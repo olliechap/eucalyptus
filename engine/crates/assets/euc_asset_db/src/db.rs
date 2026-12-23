@@ -208,6 +208,10 @@ pub struct AssetDb {
     problems: Vec<String>,
     /// The source path each of `problems` is about, in the same order.
     problem_paths: Vec<String>,
+    /// What [`AssetDb::take_reimports`] gives next.
+    reimports: BTreeSet<AssetId>,
+    /// The importers of records dropped because their sidecar stopped parsing.
+    unparsed: BTreeMap<AssetId, ImporterMeta>,
     open_stats: OpenStats,
 }
 
@@ -906,6 +910,7 @@ impl AssetDb {
                 self.by_path.remove(&path);
             }
             self.sources.remove(&id);
+            self.reimports.remove(&id);
             self.extracted.remove(&id);
             self.declared.remove(&id);
             self.graph.remove(id);
@@ -1157,8 +1162,8 @@ impl AssetDb {
     /// Records who wrote the bytes `produced` of the source at `asset.path`: creates its
     /// record and `.meta` with that provenance entry when it has none, else appends the entry.
     /// Bytes the record already has an entry for add nothing. Returns the id and whether an
-    /// entry was added. A `.meta` the database has not read is taken in first, as
-    /// [`AssetDb::ensure_source`] does. Approval stays a person's action
+    /// entry was added. A `.meta` the database has not read, or that was edited since, is taken
+    /// in first, and refused as [`AssetDb::ensure_source`] does. Approval stays a person's action
     /// ([`WriteTxn::approve`]); this never sets it.
     pub fn record_write(
         &mut self,
@@ -1168,7 +1173,10 @@ impl AssetDb {
         licence: &str,
     ) -> Result<(AssetId, bool), AssetDbError> {
         let entry = ProvenanceEntry::new(produced, origin, licence);
-        self.adopt_sidecar(&asset.path)?;
+        let path = std::slice::from_ref(&asset.path);
+        if let Some(err) = self.adopt_sidecars(path).remove(&asset.path) {
+            return Err(err);
+        }
         let existing = self.by_path.get(&asset.path).copied();
         let mut txn = self.write();
         let id = match existing {
@@ -1230,6 +1238,24 @@ enum Op {
     AppendProvenance(AssetId, ProvenanceEntry),
     Approve(AssetId, ContentHash, UserId),
     Delete(AssetId, DeletePolicy),
+}
+
+impl Op {
+    fn id(&self) -> AssetId {
+        match self {
+            Op::Create(id, _)
+            | Op::Adopt(id, _)
+            | Op::Refuse(id, _)
+            | Op::Move(id, _)
+            | Op::SetTags(id, _)
+            | Op::SetDescription(id, _)
+            | Op::SetBudget(id, _)
+            | Op::SetReferences(id, _)
+            | Op::AppendProvenance(id, _)
+            | Op::Approve(id, _, _)
+            | Op::Delete(id, _) => *id,
+        }
+    }
 }
 
 /// What [`WriteTxn::delete`] does when other assets still reference the asset.
@@ -1323,6 +1349,11 @@ impl WriteTxn<'_> {
     }
 
     /// Checks every op, writes the `.meta` files, then updates the index.
+    ///
+    /// A `.meta` edited outside since the database read it is taken in first and the ops apply
+    /// on top, so the edit is kept (ADB-17). When one cannot be read, or now names another
+    /// asset, nothing is written and the error is [`AssetDbError::SidecarUnread`]. The files
+    /// are compared once, at the start: an edit made while a commit is writing is not seen.
     pub fn commit(self) -> Result<CommitInfo, AssetDbError> {
         let WriteTxn { db, ops } = self;
         // Stage changed records so a failing op leaves the database as it was.
@@ -1349,20 +1380,9 @@ impl WriteTxn<'_> {
                 return Err(err.clone());
             }
         }
+        db.take_edits(&ops.iter().map(Op::id).collect())?;
         for op in ops {
-            let id = match &op {
-                Op::Create(id, _)
-                | Op::Adopt(id, _)
-                | Op::Refuse(id, _)
-                | Op::Move(id, _)
-                | Op::SetTags(id, _)
-                | Op::SetDescription(id, _)
-                | Op::SetBudget(id, _)
-                | Op::SetReferences(id, _)
-                | Op::AppendProvenance(id, _)
-                | Op::Approve(id, _, _)
-                | Op::Delete(id, _) => *id,
-            };
+            let id = op.id();
             if let Op::Create(_, desc) = &op {
                 let existing = db.by_path.get(&desc.path).copied();
                 if existing.is_some_and(|old| db.records[&old].importer.is_some())
@@ -1374,12 +1394,16 @@ impl WriteTxn<'_> {
                     return Err(AssetDbError::PathTaken(String::new()));
                 }
                 taken.insert(desc.path.clone());
+                // As the `.meta` has them, so the record and its file say the same.
+                let mut tags = desc.tags.clone();
+                tags.sort();
+                tags.dedup();
                 let record = AssetRecord {
                     id,
                     type_id: desc.type_id.clone(),
                     name: file_name(&desc.path),
                     source_path: Some(desc.path.clone()),
-                    tags: desc.tags.clone(),
+                    tags,
                     description: desc.description.clone(),
                     budget: desc.budget.clone(),
                     importer: Some(desc.importer.clone()),

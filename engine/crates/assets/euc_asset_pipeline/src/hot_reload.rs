@@ -3,7 +3,8 @@
 //! every source that depends on it (a glTF whose `.bin` changed, say). Each change is
 //! reported with the assets it touched, and the VFS forgets their resolved mounts. A storm of
 //! changes, such as a branch switch, first brings the database up to date in one refresh, and
-//! so do new files that came with their own `.meta` (ADB-12) and changed sidecars (ADB-16).
+//! so do new files that came with their own `.meta` (ADB-12) and changed sidecars (ADB-16). An
+//! outside sidecar edit that changes how a source is imported cooks it again (ADB-17).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -26,7 +27,7 @@ pub enum ChangeKind {
 /// One reloaded change.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AssetChanged {
-    /// Content-relative path of the file that changed.
+    /// Content-relative path of the file that changed: the `.meta` when only that did.
     pub path: String,
     pub kind: ChangeKind,
     /// The changed file's asset, when the database knows it.
@@ -205,6 +206,7 @@ impl ContentWatch {
                 .filter(|path| self.root.join(path).is_file())
                 .map(str::to_string)
                 .chain(there)
+                .filter(|path| db.has_unread_sidecar(path))
                 .collect();
             for (path, why) in db.adopt_sidecars(&sources) {
                 out.unread.insert(path, why.to_string());
@@ -345,44 +347,79 @@ impl HotReload {
                 _ if importer_for(&path).is_some() => cooker.register_source(db, &path)?,
                 _ => db.by_path(&path),
             };
-            if let Some(id) = change.asset {
-                change.dependents = db.graph().reverse_closure(&[id], EdgeMask::ALL);
+            self.recook(cooker, db, vfs, &mut change)?;
+            out.push(change);
+        }
+        // Sources whose sidecar alone now asks for another import, taken in by this poll or by
+        // a write since the last one.
+        for id in db.take_reimports() {
+            let path = db.get(id).and_then(|record| record.source_path.clone());
+            let Some(path) = path.filter(|path| importer_for(path).is_some()) else {
+                continue;
+            };
+            if out.iter().any(|change| change.dependents.contains(&id)) {
+                continue;
             }
-            let sources: Vec<AssetId> = change
-                .dependents
-                .iter()
-                .copied()
-                .filter(|id| {
-                    db.get(*id)
-                        .and_then(|r| r.source_path.as_deref())
-                        .is_some_and(|p| {
-                            importer_for(p).is_some() && cooker.content_root().join(p).is_file()
-                        })
-                })
-                .collect();
-            for id in &sources {
-                if let Some(p) = db.get(*id).and_then(|r| r.source_path.clone()) {
-                    cooker.register_source(db, &p)?;
-                }
-            }
-            for result in cooker.cook_sources(db, &sources, &self.target)? {
-                match &result.error {
-                    Some(e) => change.errors.push(format!("{}: {e}", result.path)),
-                    None => {
-                        change.recooked.push(result.id);
-                        change
-                            .artifacts
-                            .extend(result.artifacts.iter().map(|a| a.id));
-                    }
-                }
-            }
-            if let Some(vfs) = vfs {
-                let mut ids = change.artifacts.clone();
-                ids.extend(&change.dependents);
-                vfs.invalidate(&ids);
-            }
+            let mut change = AssetChanged {
+                path: format!("{path}.{META_EXTENSION}"),
+                kind: ChangeKind::Modified,
+                asset: Some(id),
+                recooked: Vec::new(),
+                artifacts: Vec::new(),
+                dependents: Vec::new(),
+                errors: Vec::new(),
+            };
+            self.recook(cooker, db, vfs, &mut change)?;
             out.push(change);
         }
         Ok(out)
+    }
+
+    /// Cooks what depends on `change`'s asset again, the asset included, and fills in the rest
+    /// of `change`.
+    fn recook(
+        &self,
+        cooker: &Cooker,
+        db: &mut AssetDb,
+        vfs: Option<&Vfs>,
+        change: &mut AssetChanged,
+    ) -> Result<(), AssetError> {
+        if let Some(id) = change.asset {
+            change.dependents = db.graph().reverse_closure(&[id], EdgeMask::ALL);
+        }
+        let sources: Vec<AssetId> = change
+            .dependents
+            .iter()
+            .copied()
+            .filter(|id| {
+                db.get(*id)
+                    .and_then(|r| r.source_path.as_deref())
+                    .is_some_and(|p| {
+                        importer_for(p).is_some() && cooker.content_root().join(p).is_file()
+                    })
+            })
+            .collect();
+        for id in &sources {
+            if let Some(p) = db.get(*id).and_then(|r| r.source_path.clone()) {
+                cooker.register_source(db, &p)?;
+            }
+        }
+        for result in cooker.cook_sources(db, &sources, &self.target)? {
+            match &result.error {
+                Some(e) => change.errors.push(format!("{}: {e}", result.path)),
+                None => {
+                    change.recooked.push(result.id);
+                    change
+                        .artifacts
+                        .extend(result.artifacts.iter().map(|a| a.id));
+                }
+            }
+        }
+        if let Some(vfs) = vfs {
+            let mut ids = change.artifacts.clone();
+            ids.extend(&change.dependents);
+            vfs.invalidate(&ids);
+        }
+        Ok(())
     }
 }

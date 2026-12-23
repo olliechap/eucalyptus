@@ -91,9 +91,10 @@ pub enum AssetDbError {
     /// to a folder outside, or over a link (ADB-10).
     #[error("{path}: {reason}")]
     WriteRefused { path: String, reason: String },
-    /// A write would have replaced a `.meta` the database could not read, and with it the id
-    /// other files know the asset by (ADB-16). `path` is the `.meta`'s content path.
-    #[error("{path} is not in the database and was left as it is: {reason}")]
+    /// A write would have replaced a `.meta` that says something the database does not hold: it
+    /// cannot be read (ADB-16), or it now names another asset (ADB-17). `path` is the `.meta`'s
+    /// content path.
+    #[error("{path} was not written over: {reason}")]
     SidecarUnread { path: String, reason: String },
 }
 

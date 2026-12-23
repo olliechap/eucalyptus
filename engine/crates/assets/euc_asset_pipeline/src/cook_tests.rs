@@ -558,6 +558,98 @@ fn a_small_sidecar_edit_reaches_the_database() {
     assert_eq!(db.by_path("data/a.ron"), Some(a));
 }
 
+/// ADB-17: a sidecar edit that changes how a source is imported cooks it again, also when a
+/// write took the edit in before the poll; other edits and the database's own writes do not. A
+/// cook in the same process uses the edited settings too.
+#[cfg(import)]
+#[test]
+fn a_sidecar_edit_of_import_settings_cooks_the_source_again() {
+    let project = Project::new("sidecar-import");
+    let png = encode_png(4, 4, &[200u8; 64]).unwrap();
+    project.write("maps/a.png", &png);
+    project.write("maps/b.png", &png);
+    let cooker = project.cooker();
+    let mut db = project.db();
+    let target = CookTarget::editor();
+    cooker
+        .cook(&mut db, &target, CookMode::Development, None)
+        .unwrap();
+    let mut hot = HotReload::new(&cooker, target);
+    let meta = project.content().join("maps/a.png.meta");
+    let edit = |change: &dyn Fn(&mut euc_asset_db::MetaFile)| {
+        let mut edited = euc_asset_db::MetaFile::read(&meta).unwrap();
+        change(&mut edited);
+        edited.write(&meta).unwrap();
+    };
+    let set_usage = |usage: &'static str| {
+        edit(&|meta| {
+            meta.importer.settings.insert("usage".into(), text(usage));
+        });
+    };
+    let a = db.by_path("maps/a.png").unwrap();
+    let hash = |db: &AssetDb| db.get(a).unwrap().cooked[0];
+    let tag = |db: &mut AssetDb, tag: &str| {
+        let mut txn = db.write();
+        txn.set_tags(a, &[tag.to_string()]);
+        txn.commit().unwrap();
+    };
+
+    let first = hash(&db);
+    set_usage("data");
+    let changes = hot.poll(&cooker, &mut db, None, Instant::now()).unwrap();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0].path, "maps/a.png.meta");
+    assert_eq!(
+        (changes[0].asset, changes[0].kind),
+        (Some(a), ChangeKind::Modified)
+    );
+    assert_eq!(changes[0].recooked, [a]);
+    assert!(changes[0].errors.is_empty(), "{changes:?}");
+    let second = hash(&db);
+    assert_ne!(first, second);
+
+    // Neither of these changes the import.
+    tag(&mut db, "ours");
+    assert_eq!(
+        hot.poll(&cooker, &mut db, None, Instant::now()).unwrap(),
+        []
+    );
+    edit(&|meta| meta.tags = vec!["theirs".into()]);
+    assert_eq!(
+        hot.poll(&cooker, &mut db, None, Instant::now()).unwrap(),
+        []
+    );
+    assert_eq!(db.get(a).unwrap().tags, ["theirs"]);
+
+    // The write finds the edit before the watcher does, and keeps it.
+    set_usage("linear");
+    tag(&mut db, "ours");
+    let changes = hot.poll(&cooker, &mut db, None, Instant::now()).unwrap();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0].recooked, [a]);
+    // With the source changed too, it is one change and one cook.
+    set_usage("data");
+    project.write("maps/a.png", &encode_png(4, 4, &[90u8; 64]).unwrap());
+    let changes = hot.poll(&cooker, &mut db, None, Instant::now()).unwrap();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0].path, "maps/a.png");
+
+    // No watcher: the next cook reads the edit, and names a sidecar that stopped parsing.
+    set_usage("pixel");
+    let target = CookTarget::editor();
+    let report = cooker
+        .cook(&mut db, &target, CookMode::Development, None)
+        .unwrap();
+    let cooked = CookedTexture::decode(&artifact(&report, "maps/a.png").bytes).unwrap();
+    assert_eq!(cooked.usage, crate::TextureUsage::Pixel);
+    std::fs::write(&meta, b"<<<<<<< ours").unwrap();
+    let report = cooker
+        .cook(&mut db, &target, CookMode::Development, None)
+        .unwrap();
+    assert_eq!(report.unread.len(), 1, "{:?}", report.unread);
+    assert_eq!(std::fs::read(&meta).unwrap(), b"<<<<<<< ours");
+}
+
 /// ADB-16: a cook takes in the sidecars that arrived since its database opened, and names each
 /// one it cannot read, whatever the file's format, without writing over it.
 #[cfg(mesh)]

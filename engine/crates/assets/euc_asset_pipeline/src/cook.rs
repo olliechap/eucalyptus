@@ -952,26 +952,27 @@ impl Cooker {
     /// Gives every importable file under the content folder a record and `.meta`, and
     /// records the hash of its bytes. Files no importer reads that have a `.meta` of their
     /// own (fonts, scripts) get their hash recorded too, so provenance rules see them.
-    /// Every `.meta` that arrived since `db` opened is taken in first, whatever its file's
-    /// format, and one that cannot be read is named and left as it is (ADB-16).
+    /// Every `.meta` that arrived or was edited since `db` read the folder is taken in first,
+    /// whatever its file's format, and one that cannot be read is named and left as it is
+    /// (ADB-16, ADB-17).
     pub fn register_sources(&self, db: &mut AssetDb) -> Result<RegisteredSources, AssetError> {
         let mut paths = Vec::new();
-        let mut unread = Vec::new();
+        let mut sidecars = Vec::new();
         for file in scan_all_files(&self.content_root) {
             let Some(path) = relative(&self.content_root, &file) else {
                 continue;
             };
             match path.strip_suffix(&format!(".{META_EXTENSION}")) {
                 Some(source) => {
-                    if db.has_unread_sidecar(source) && self.content_root.join(source).is_file() {
-                        unread.push(source.to_string());
+                    if self.content_root.join(source).is_file() {
+                        sidecars.push(source.to_string());
                     }
                 }
                 None if AssetFormat::of(&file).is_some() => paths.push(path),
                 None => {}
             }
         }
-        let unread = db.adopt_sidecars(&unread);
+        let unread = db.adopt_sidecars(&sidecars);
         let mut ids = Vec::new();
         for path in paths {
             if !unread.contains_key(&path) {

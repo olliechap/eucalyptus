@@ -961,9 +961,9 @@ Choices made here, and why:
 Still open:
 - A `.meta` whose record the database does hold is not read again before a write. An outside edit
   the watcher has not delivered yet, or one made where nothing watches, is still written over by
-  `set_tags`, `append_provenance` and the other changes to that asset: ADB-17.
+  `set_tags`, `append_provenance` and the other changes to that asset: ADB-17 (review).
 - A sidecar edit reaches the database and does not cook its source again, so new importer settings
-  wait for the next cook, as they do after a storm: ADB-17.
+  wait for the next cook, as they do after a storm: ADB-17 (review).
 - An asset that lost its record to a conflict comes back when the `.meta` parses, without its
   sub-assets and cooked entries until the next cook.
 
@@ -973,12 +973,88 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | ADB-16 | todo |
+| P5 | M | ADB-16 | review |
+
+**Goal.** A person, a merge or another process can edit a `.meta` while a database is open. No write
+loses that edit, and new importer settings show without anyone touching the source.
 
 **Scope.** Filed by `reviews/p5/batch4-ruling.md` (point 2). Before it replaces a `.meta`, a commit
 compares the file with what the record holds. If it differs, the commit takes the edit in and
 applies its change on top, or refuses if the file does not parse. A sidecar edit that changes
 importer settings cooks its source again; the database's own writes do not.
+
+**Read first.** `src/db/adopt.rs`, `WriteTxn::commit` and `record_write` in `src/db.rs`,
+`apply_meta` in `src/db/refresh.rs`; `ContentWatch::poll_db`, `HotReload::poll`,
+`Cooker::register_sources` and `generate::run`; ADB-16's `Built`.
+
+**API.**
+
+```rust
+impl AssetDb {
+    /// Sources whose outside sidecar edits ask for another import, since the last call.
+    pub fn take_reimports(&mut self) -> Vec<AssetId>;
+}
+// adopt_sidecars also takes in the edited sidecars of sources that have a record.
+// AssetDbError::SidecarUnread is also a commit's refusal for a `.meta` that names another asset.
+```
+
+**Change.**
+- `src/db/adopt.rs`: one comparison of a record with its `.meta`. It compares the file with the text
+  the database would write and parses it only when they differ. `sidecar_is_current`,
+  `adopt_sidecars` and `take_edits`, which a commit calls before it stages anything, share it.
+- `WriteTxn::commit` takes in the edits of every asset it changes, moves or deletes, then stages.
+  It refuses with nothing written when one does not parse, is a link, or has another id; in the
+  last case the database takes the new asset in. `record_write` does the same by path first, so it
+  sees the provenance the file has now. A source-list import and source generation get it through
+  `adopt_sidecars`.
+- `apply_meta` notes a record whose importer, version or settings changed, a refresh notes a path
+  whose sidecar names another asset, and `take_reimports` gives both. The importer of a record
+  dropped by a conflict is remembered, so a conflict mended with other settings counts.
+- `HotReload::poll` cooks those sources and what depends on them, unless a change in the same poll
+  did, and reports each under its `.meta`'s path.
+- `Cooker::register_sources` compares every sidecar, so a cook in a process that watches nothing
+  uses the edited settings.
+
+**Tests.** `euc_asset_db`: `a_commit_keeps_what_was_edited_outside`,
+`a_commit_refuses_a_sidecar_it_cannot_apply_to`, `an_edit_is_not_taken_in_through_a_link`,
+`only_outside_importer_edits_ask_for_a_reimport`. `euc_asset_pipeline`:
+`a_sidecar_edit_of_import_settings_cooks_the_source_again`,
+`an_edited_sidecar_of_an_output_is_taken_in_or_refused`.
+
+**Done when.** `cargo test -p euc_asset_db -p euc_asset_pipeline`.
+
+**Review.** Every path that replaces or removes a `.meta` compares it first; a poll that finds only
+the database's own writes cooks nothing; ADB-16's tests are unchanged.
+
+**Built (review).** As above.
+
+Provisional on: ADB-16 (`review`).
+
+Choices made here, and why:
+- **The last writer wins a field, not the file.** `set_tags` replaces tags edited outside, because
+  the caller asked for those tags; everything else in the file stays.
+- **A `.meta` that is gone is written again**, as before: there is no edit to lose.
+- **A changed id refuses the commit.** The caller chose its change for another asset. The next call
+  finds the new one by path.
+- **A refused commit keeps the record**, so the same call works once the file is mended. A refresh,
+  a cook and `record_write` drop the record of a file that does not parse, as ADB-16 decided.
+- **A delete is refused too** when the `.meta` does not parse, since it would remove a file nobody
+  has read.
+- **`create` sorts its tags in the record**, as the file has them. Unsorted ones made the database's
+  own write look like an outside edit.
+
+**Measured.** No bench covers a commit. Once, in release, on the shared 4-core container with other
+builds running: comparing 10,000 sidecars took 90 to 154 ms, about 9 to 15 µs each. One commit of
+10,000 changed assets on a memory file system took 401 to 643 ms, against 323 to 563 ms before. On
+the container's disk the same commit took 0.6 to 24 s with and without the change, so the
+comparison is lost in the noise there.
+
+Still open:
+- A commit compares its files once, at its start. An edit made while it is writing is written over.
+- A source renamed or removed outside with its `.meta` keeps its record until a refresh; a change to
+  it before then writes a `.meta` at the old path, as it did before.
+- A cook leaves the reimports it covered for the next hot reload poll, which cooks them again from
+  the derived-data cache.
 
 **Spec.** [Sources of truth](../../modules/assets/asset-database.md#sources-of-truth); ADB-16.
 
