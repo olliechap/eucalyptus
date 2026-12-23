@@ -283,6 +283,20 @@ impl Extrapolation {
     }
 }
 
+/// How soon a source may be going another way than its motion says, in seconds.
+const TURN_S: f64 = 1.0;
+
+/// How far `source` may be from where it is, whichever way it turns, before its motion shows
+/// it: what it goes in [`TURN_S`] at its speed now, or in its look-ahead if that is shorter. 0
+/// for a source that is not extrapolated (WPART-49).
+pub(crate) fn turn_margin_m(source: &PlannerSource, config: &PlannerConfig) -> f64 {
+    Extrapolation::of(source, config).map_or(0.0, |motion| {
+        let (vx, vz) = motion.velocity;
+        let speed = (vx * vx + vz * vz).sqrt().min(motion.max_speed);
+        speed * motion.horizon_s.min(TURN_S)
+    })
+}
+
 /// The furthest from where it is, in metres, that `source` is predicted to be at any of its
 /// look-ahead samples, with their spread. `samples` is scratch.
 fn furthest_ahead(
@@ -419,6 +433,9 @@ pub struct PlanStats {
     /// Cells within a load radius left to their proxies, because every source in range of them
     /// is in an interior and sees them through no portal (WPART-40).
     pub out_of_sight: u32,
+    /// Cells let go this tick, before they were active, after the tick a source was predicted
+    /// to need them had passed: missed deadlines (WPART-49).
+    pub let_go_late: u32,
 }
 
 /// What one [`StreamingPlanner::plan_interiors`] call did (WPART-15).
@@ -437,6 +454,9 @@ pub struct InteriorPlanStats {
     /// Interiors wanted loaded and wanted active after this tick.
     pub wanted_loaded: u32,
     pub wanted_active: u32,
+    /// Interiors let go this tick, before they were staged, after the tick a source was
+    /// predicted to need them had passed: missed deadlines (WPART-49).
+    pub let_go_late: u32,
 }
 
 /// What the sources make of one interior this tick.
@@ -485,6 +505,13 @@ struct Near {
     in_range: bool,
 }
 
+/// Whether a want let go at `tick`, not judged yet and needed by `needed`, is a miss: only once
+/// that tick has passed. One let go before it, or on it, might still have been met, so it is
+/// not judged (WPART-49).
+fn let_go_late(needed: Option<u64>, tick: u64) -> bool {
+    needed.is_some_and(|needed| tick > needed)
+}
+
 /// The earlier of two ticks, either of which may be missing.
 fn soonest<T: Ord>(a: Option<T>, b: Option<T>) -> Option<T> {
     match (a, b) {
@@ -503,7 +530,7 @@ fn priority_rank(priority: SourcePriority) -> u8 {
 }
 
 /// Distance on the ground plane from `pos` to `bounds`; 0 inside.
-fn ground_distance(pos: WorldPos, bounds: DAabb) -> f64 {
+pub(crate) fn ground_distance(pos: WorldPos, bounds: DAabb) -> f64 {
     let dx = (bounds.min.0.x - pos.0.x)
         .max(pos.0.x - bounds.max.0.x)
         .max(0.0);
@@ -888,7 +915,8 @@ impl StreamingPlanner {
         for id in old.keys() {
             if !self.interior_wanted.contains_key(id) {
                 streamer.set_interior_wanted(*id, None, None);
-                self.interior_needed.remove(id);
+                let needed = self.interior_needed.remove(id);
+                stats.let_go_late += u32::from(let_go_late(needed, tick));
                 stats.released += 1;
             }
         }
@@ -927,6 +955,11 @@ impl StreamingPlanner {
     /// The pinned regions, by pin.
     pub fn pins(&self) -> impl ExactSizeIterator<Item = (RegionPin, DAabb)> + '_ {
         self.pins.iter().map(|(pin, bounds)| (*pin, *bounds))
+    }
+
+    /// The pinned regions, for the HLOD runtime to read their proxies.
+    pub(crate) fn pinned(&self) -> &BTreeMap<RegionPin, DAabb> {
+        &self.pins
     }
 
     pub fn config(&self) -> &PlannerConfig {
@@ -1203,17 +1236,19 @@ impl StreamingPlanner {
         // Release what is not in the target: out of range, or squeezed out by the budget.
         let target = &self.target;
         let mut released = 0;
+        let mut late = 0;
         let needed = &mut self.needed;
         self.wanted.retain(|cell, _| {
             let stay = target.contains(cell);
             if !stay {
                 streamer.set_wanted(*cell, false, None);
-                needed.remove(cell);
+                late += u32::from(let_go_late(needed.remove(cell), tick));
                 released += 1;
             }
             stay
         });
         stats.released = released;
+        stats.let_go_late = late;
 
         // Ask for the target's new cells, soonest needed first, while the bytes in flight
         // allow, and bring forward the due tick of a wanted cell that is needed sooner.

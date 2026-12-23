@@ -403,14 +403,66 @@ fn each_cell_want_is_judged_once_and_a_live_cell_has_no_deadline() {
     // Staying, and stopping and starting, says nothing more of them.
     rig.run(&[walker(0.0, 0.0)], 60);
     assert_eq!(deadlines(&rig), first);
-    // Let go before they are there, and wanted again: judged once, when they come.
+    // Wanted again, and let go before they are there and after they were due: judged once, when
+    // they are let go (WPART-49). The next want is another.
     rig.run(&[], 30);
     assert_eq!(rig.partition.stats().wanted, 0);
-    rig.run(&[walker(0.0, 0.0)], 2);
-    rig.run(&[], 30);
     assert_eq!(deadlines(&rig), first);
-    rig.run(&[walker(0.0, 0.0)], 30);
+    rig.run(&[walker(0.0, 0.0)], 2);
+    assert_eq!(deadlines(&rig), first);
+    rig.run(&[], 30);
     assert_eq!(deadlines(&rig), (0, first.1 * 2));
+    rig.run(&[walker(0.0, 0.0)], 30);
+    assert_eq!(deadlines(&rig), (0, first.1 * 3));
+}
+
+#[test]
+fn a_cell_want_let_go_is_a_miss_only_once_its_deadline_has_passed() {
+    // 200 m and 18 m short of the cells whose loose bounds start at x = 192, 3.6 s away at a
+    // walk, on a disk that takes longer than the whole test.
+    let run = |ticks: u32| {
+        let mut rig = Rig::new(leaf_settings(200.0, 4.0), 16, 1);
+        rig.run(&[walker(-26.0, 0.0)], 30);
+        rig.io.set_latency(10_000, 0);
+        let before = deadlines(&rig);
+        let held = rig.partition.stats().wanted;
+        for i in 0..ticks {
+            rig.step(&[walker(-26.0 + f64::from(i) * 5.0 / 60.0, 5.0)]);
+        }
+        let asked = rig.partition.stats().wanted - held;
+        assert!(asked >= 3, "{asked}");
+        assert_eq!(deadlines(&rig), before);
+        // Gone: every want is let go at once, the live cells' with them.
+        rig.run(&[], 30);
+        let after = deadlines(&rig);
+        assert_eq!(after.0, before.0);
+        after.1 - before.1
+    };
+    // After a third of a second none is due yet: a slower disk than this would do.
+    assert_eq!(run(20), 0);
+    // The source went on and came into range of them: each let go was needed and never came.
+    assert!(run(230) >= 3);
+}
+
+#[test]
+fn the_tick_a_want_is_due_is_not_past_its_deadline() {
+    // In range when it is asked for, so due that same tick: let go on the next, it is late.
+    let mut rig = Rig::new(leaf_settings(200.0, 4.0), 16, 1);
+    rig.io.set_latency(10_000, 0);
+    let wanted = rig.step(&[player(0.0, 10.0)]).wanted;
+    assert_eq!(deadlines(&rig), (0, 0));
+    assert_eq!(rig.step(&[]).deadlines_missed, u64::from(wanted));
+    // One a pin holds was never due.
+    let mut rig = Rig::new(leaf_settings(200.0, 4.0), 16, 1);
+    rig.io.set_latency(10_000, 0);
+    let pin = rig.partition.pin_region(DAabb {
+        min: pos(0.0, 0.0),
+        max: pos(100.0, 100.0),
+    });
+    assert!(rig.run(&[], 5).wanted > 0);
+    rig.partition.unpin(pin);
+    assert_eq!(rig.run(&[], 5).wanted, 0);
+    assert_eq!(deadlines(&rig), (0, 0));
 }
 
 #[test]

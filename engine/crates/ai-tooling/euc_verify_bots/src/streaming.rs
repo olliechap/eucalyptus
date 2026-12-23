@@ -187,9 +187,16 @@ pub struct StreamReport {
     pub pop_in_cell_ticks: u64,
     /// Cell-ticks with neither content nor a proxy on screen.
     pub hole_cell_ticks: u64,
+    /// Proxy-ticks an HLOD proxy in range of a source was not resident, whatever else stood in
+    /// for its region, and the times one came into range so (WPART-49).
+    #[serde(default)]
+    pub late_proxy_ticks: u64,
+    #[serde(default)]
+    pub late_proxy_events: u64,
     /// Cells active, and interiors staged, by the tick a source was predicted to need them
     /// (WPART-48, WPART-47).
     pub deadlines_met: u64,
+    /// Those that were later, and those let go after that tick without being met (WPART-49).
     pub deadlines_missed: u64,
     pub cells_activated: u64,
     pub cells_failed: u64,
@@ -294,6 +301,12 @@ impl StreamReport {
             fail(format!(
                 "{} cell-ticks with a hole, limit {}",
                 self.hole_cell_ticks, limits.max_hole_cell_ticks
+            ));
+        }
+        if self.late_proxy_ticks > limits.max_late_proxy_ticks {
+            fail(format!(
+                "{} proxy-ticks with a proxy in range and not resident ({} times), limit {}",
+                self.late_proxy_ticks, self.late_proxy_events, limits.max_late_proxy_ticks
             ));
         }
         let pop_ins = self.interior_pop_ins_per_10_min();
@@ -428,6 +441,9 @@ impl StreamReport {
 pub struct StreamLimits {
     pub max_pop_ins_per_10_min: f64,
     pub max_hole_cell_ticks: u64,
+    /// The HLOD gap row again, for proxies in range that are not resident (WPART-49).
+    #[serde(default)]
+    pub max_late_proxy_ticks: u64,
     /// The activation slice: no tick spawns more.
     pub max_spawned_in_tick: u32,
     pub max_teleport_wait_ticks: u32,
@@ -459,6 +475,7 @@ impl StreamLimits {
         Self {
             max_pop_ins_per_10_min: 0.0,
             max_hole_cell_ticks: 0,
+            max_late_proxy_ticks: 0,
             max_spawned_in_tick: activate_slice,
             max_teleport_wait_ticks: STREAM_TICK_HZ * 3 / 2,
             max_lap_growth: 0.01,
@@ -1105,6 +1122,8 @@ fn run_case_inner(
             pop_in_events: 0,
             pop_in_cell_ticks: 0,
             hole_cell_ticks: 0,
+            late_proxy_ticks: 0,
+            late_proxy_events: 0,
             deadlines_met: 0,
             deadlines_missed: 0,
             cells_activated: 0,
@@ -1179,6 +1198,8 @@ fn run_case_inner(
     report.pop_in_events = after.pop_in_events - before.pop_in_events;
     report.pop_in_cell_ticks = after.pop_in_cell_ticks - before.pop_in_cell_ticks;
     report.hole_cell_ticks = after.hole_cell_ticks - before.hole_cell_ticks;
+    report.late_proxy_ticks = after.late_proxy_ticks - before.late_proxy_ticks;
+    report.late_proxy_events = after.late_proxy_events - before.late_proxy_events;
     report.deadlines_met = after.deadlines_met - before.deadlines_met;
     report.deadlines_missed = after.deadlines_missed - before.deadlines_missed;
     report.cells_activated = after.cells_activated - before.cells_activated;

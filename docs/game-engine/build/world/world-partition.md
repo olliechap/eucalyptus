@@ -47,7 +47,9 @@ cell's data in one is WPART-22. Nav tiles stream as the `nav` payload kind from 
 through a `PortalGraph` with door state, and streamed and activated as a diff on their active
 host; their gate, `interior_hop` (WPART-39, review), walks 88 doors of a generated street. Each
 want of a cell or an interior is judged once against when a source was predicted to need it, and
-the streaming gates hold the time-to-need row (WPART-47 and WPART-48, review). What a source sees
+the streaming gates hold the time-to-need row (WPART-47 and WPART-48, review). Proxies are read ahead
+of a source and with a pinned region, and one in range and not resident is counted and held to the
+HLOD gap row (WPART-49, review). What a source sees
 through portals decides which rooms are live at a distance and, from deep inside, which exterior
 cells stay in full (WPART-40, review). The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
@@ -4867,12 +4869,109 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | WPART-48 | todo |
+| P5 | S | WPART-48 | review |
 
-**Scope.** Filed by `reviews/p5/batch4-ruling.md` (point 3). Count the proxies in range that are not
-resident, teleports included, and gate them on the HLOD gap row. A want let go after its deadline
-has passed is a miss. A proxy exactly at its radius is found on either side of the source, as
-WPART-48 made it for cells.
+**Goal.** Filed by `reviews/p5/batch4-ruling.md` (point 3). Two misses get a measure: a proxy in range
+that is not resident, teleports included, held to the HLOD gap row (0, hard 0), and a want let go
+after its deadline has passed. A proxy exactly at its radius is found on either side of the source.
+
+**Read first.** `reviews/p5/batch4-ruling.md` (point 3); WPART-48's `Built`; `euc_world`'s
+`hlod_runtime.rs` (`find_in_range`, `load_and_drop`, `select`), `planner.rs` (`lookahead_samples`,
+the release steps of `plan` and `plan_interiors`) and `partition.rs` (`update_with_sources`,
+`is_region_ready`); `euc_verify_bots/src/streaming.rs` (`check`, `StreamLimits`).
+
+**Change.** `euc_world`: `src/hlod_runtime.rs`, `src/planner.rs`, `src/partition.rs`, `src/stats.rs`,
+`tests/late_proxies.rs` (new), `tests/runtime.rs`, `tests/interiors.rs`. `euc_verify_bots`:
+`src/streaming.rs`, `tests/streaming.rs`. Docs: Implementation status here and in verification's
+spec, `progress.md`.
+
+**API.** `HlodCounters::{late_proxy_ticks, late_proxy_events}`, `HlodRuntime::late_proxies()`;
+`PlanStats::let_go_late`, `InteriorPlanStats::let_go_late`; `StreamingStats::{late_proxies_now,
+late_proxy_ticks, late_proxy_events}` and the metric `euc.world.late_proxy`; `StreamReport::{
+late_proxy_ticks, late_proxy_events}`, `StreamLimits::max_late_proxy_ticks` (0 in both columns, and in
+a limits file without it). `HlodRuntime::update` keeps its signature and reads nothing ahead.
+
+**Steps.**
+1. *Late proxies.* Each tick, count every proxy within its level's radius of a source that is not
+   resident, whatever else stands in for its region.
+2. *Abandoned wants.* A want, of a cell or an interior, let go before it was judged is a miss when the
+   tick it was needed by has passed. One let go on that tick or before is not judged.
+3. *The edge.* The proxy search box reaches `EDGE_PAD_M` further; the distance decides.
+4. *Gate.* `check` holds late proxies to the hole row. Abandoned wants are in the cells' and the
+   interiors' deadlines, which it holds already.
+5. Fix what the measures show, where that is small.
+
+**Tests.** `tests/late_proxies.rs`: `a_proxy_exactly_at_its_radius_is_found_on_either_side`,
+`proxies_are_read_ahead_of_a_moving_source_and_round_turns`,
+`a_turn_finds_the_proxies_beside_the_road_there`,
+`a_cut_finds_its_proxies_there_and_none_of_those_between`, `late_proxies_are_counted_and_published`,
+`a_pinned_region_is_ready_with_the_proxies_a_source_in_it_has_in_range`,
+`a_proxy_that_fails_to_load_does_not_hold_a_region_back`,
+`memory_pressure_halts_the_look_ahead_for_proxies`. `tests/runtime.rs`:
+`a_cell_want_let_go_is_a_miss_only_once_its_deadline_has_passed`,
+`the_tick_a_want_is_due_is_not_past_its_deadline`, and the let-go steps of
+`each_cell_want_is_judged_once_and_a_live_cell_has_no_deadline`. `tests/interiors.rs`: the same in
+`each_interior_want_is_judged_once`. `euc_verify_bots/tests/streaming.rs`: every case against the
+limits, and `drive_300_blind` breaks the new one by name.
+
+**Settings.** None. Proxies are read as far ahead as cells are (`world.lookahead_s`,
+`world.lookahead_air_s`).
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook -p euc_verify_bots`; the ignored
+full-length test in release; `cargo run -p xtask -- ci`.
+
+**Review.** The limit is the row's, 0 and 0. Nothing in range is left out of the count.
+
+**Built (review).** As the text. Provisional on: WPART-48 (review). The new count showed a fault:
+the HLOD runtime asked for a proxy only once it was in range, so with a disk that takes any time every
+proxy was late. No hole came of it, because a coarser proxy stood in. Fixed here:
+
+- *Look-ahead.* `WorldPartition` has the runtime read the proxies in range at each of a source's
+  look-ahead samples, as the planner does cells. They are shown, and content is held for them, only
+  once they are in range.
+- *Turns.* It also reads what the source could reach in 1 s at its speed whichever way it went.
+  Without that, 8 proxies in `drive_300` and 5 in `fly_500` were late, each just after one of the
+  routes' instant right-angled turns.
+- *Pins.* A pinned region's proxies, those a source anywhere in it would have in range, are read with
+  its cells and kept while it is pinned. `is_region_ready` waits for them too, for bounds inside a
+  pinned region. A proxy whose read has failed is not waited for.
+- *Pressure.* At Hard and above look-ahead asks for no new proxy, as for cells.
+
+Choices made here:
+
+- *Every proxy in range counts,* also one that live cells or a coarser proxy cover: the ruling asks for
+  the proxies in range, and one that fails to load counts on every tick.
+- *A want let go on its due tick* is not judged: the deadline has not passed.
+- *A cell that fails* never becomes active, so its want is a miss once it is let go late. It is in
+  `cells_failed` as before.
+- *An older test changed.* `each_cell_want_is_judged_once_and_a_live_cell_has_no_deadline` let go of
+  cells that were due at once and expected no judgement; they are misses now.
+
+**Measured.** Full length, release, 4-core cloud container. Proxies late, as times and proxy-ticks:
+
+| Case | Before the fix | After |
+|---|---|---|
+| `drive_300` | 3,512 (35,540) | 0 |
+| `fly_500` | 2,544 (25,788) | 0 |
+| `teleport_random` | 4,815 (48,796) | 0 |
+| `circuit` | 1,207 (12,249) | 0 |
+| `interior_hop` | 0 | 0 |
+
+No want was let go late in any case, before or after, and every deadline is still met: 3,275, 5,232
+and 1,014 cells, and 76 cells and 272 interiors in `interior_hop`. No case has a pop-in or a hole, and
+the longest teleport wait is still 15 ticks. `drive_300` had 3,277 cells before: proxies come sooner,
+so released cells are held for less time. World partition's update costs 6.3% more
+instructions on `bench_partition_update`'s run (callgrind, whole run: 2.948 G to 3.135 G), which holds
+the proxies of two places while a teleport waits; that bench has no baseline row.
+
+Still open:
+- A want past its deadline and not let go when a case ends is not judged. Its cell is a pop-in by then
+  if the source has it in range.
+- Proxy reads carry no due tick, ahead of time or not, so a disk that orders by deadline reads them
+  after the cells.
+- A cinematic's source that waits on `is_region_ready` without a pin (`euc_narrative`) does not wait
+  for proxies.
+- `xtask ci` was not run for this WP.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (Performance budgets); WPART-48.
 

@@ -32,6 +32,8 @@ pub struct StreamingStats {
     pub held: u32,
     pub proxies_resident: u32,
     pub proxies_shown: u32,
+    /// Proxies in range of a source and not resident, this tick (WPART-49).
+    pub late_proxies_now: u32,
     /// Entities cells have spawned and not despawned.
     pub live_entities: u32,
     /// Live cells with an arena, and what their arenas hold: bytes handed out and bytes
@@ -54,8 +56,13 @@ pub struct StreamingStats {
     /// inside its load radius (WPART-48), and interior wants staged by the tick a source was
     /// predicted to reach the activate radius (WPART-47). Each want is judged once.
     pub deadlines_met: u64,
-    /// Wants of cells and of interiors that were later than that tick.
+    /// Wants of cells and of interiors that were later than that tick, or were let go after it
+    /// without being met (WPART-49).
     pub deadlines_missed: u64,
+    /// Proxy-ticks of late proxies: `late_proxies_now` summed over every tick.
+    pub late_proxy_ticks: u64,
+    /// Times a proxy came into range of a source while not resident.
+    pub late_proxy_events: u64,
     pub requests: u64,
     pub read_failures: u64,
     pub timeouts: u64,
@@ -117,7 +124,7 @@ pub const CELL_STATES: [CellState; 7] = [
 
 /// The metrics [`StreamingStats::publish`] writes. Register them once with the engine's
 /// registry.
-pub const WORLD_METRICS: [MetricDesc; 14] = [
+pub const WORLD_METRICS: [MetricDesc; 15] = [
     MetricDesc::gauge("euc.world.cells_active", "count", "Cells that are active."),
     MetricDesc::gauge(
         "euc.world.cells_resident",
@@ -162,7 +169,12 @@ pub const WORLD_METRICS: [MetricDesc; 14] = [
     MetricDesc::counter(
         "euc.world.deadline_miss",
         "count",
-        "Cells active, and interiors staged, after the tick they were needed.",
+        "Cells active, interiors staged, or either let go, after the tick they were needed.",
+    ),
+    MetricDesc::counter(
+        "euc.world.late_proxy",
+        "count",
+        "Proxy-ticks an HLOD proxy in range of a source was not resident.",
     ),
     MetricDesc::counter(
         "euc.world.cells_failed",
@@ -244,6 +256,11 @@ impl StreamingStats {
             "euc.world.deadline_miss",
             self.deadlines_missed,
             previous.deadlines_missed,
+        );
+        count(
+            "euc.world.late_proxy",
+            self.late_proxy_ticks,
+            previous.late_proxy_ticks,
         );
         count(
             "euc.world.cells_failed",

@@ -923,12 +923,20 @@ fn each_interior_want_is_judged_once() {
     rig.at(-10.0, 60);
     assert_eq!(rig.state(SHOP), CellState::Loaded);
     assert_eq!(interior_deadlines(&rig), (3, 0));
-    // Let go before it is staged, a want is not judged.
+    // Let go before it is staged and before it is needed, a want is not judged.
     rig.at(-60.0, 10);
     rig.at(-10.0, 1);
     rig.at(-60.0, 60);
     assert_eq!(rig.state(SHOP), CellState::Unloaded);
     assert_eq!(interior_deadlines(&rig), (3, 0));
+    // Asked for 10 m away, it was needed at once: let go before it is staged, it is a miss
+    // (WPART-49), and so is its host. The back room, 30 m away, is not needed for 15 s.
+    let host = host_deadlines(&rig);
+    rig.at(10.0, 1);
+    rig.at(-60.0, 60);
+    assert_eq!(rig.state(SHOP), CellState::Unloaded);
+    assert_eq!(interior_deadlines(&rig), (3, 1));
+    assert_eq!(host_deadlines(&rig), (host.0, host.1 + 1));
 }
 
 #[test]

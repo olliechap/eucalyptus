@@ -7,7 +7,7 @@ use euc_ecs::World;
 use euc_math::{DAabb, WorldPos};
 use euc_memory::{MemorySystem, PressureLevel, PressureScope};
 
-use crate::hlod_runtime::has_content;
+use crate::hlod_runtime::{has_content, ReadAhead};
 use crate::planner::EDGE_PAD_M;
 use crate::stats::{state_index, CELL_STATES};
 use crate::{
@@ -381,12 +381,22 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         let stats = self
             .planner
             .plan_over_proxies(tick, sources, &resident, &mut self.streamer);
+        // WPART-49: a want let go after its deadline passed is a miss, as one met late is.
+        let interiors = u64::from(self.interior_plan.let_go_late);
+        self.stats.interior_deadlines_missed += interiors;
+        self.stats.deadlines_missed += interiors + u64::from(stats.let_go_late);
         self.stats.pressure = pressure;
         self.stats.cells_shed_on_pressure += u64::from(stats.shed);
         self.stats.prefetch_held_on_pressure += u64::from(stats.prefetch_held);
         // After the plan, so a cell released this tick starts its proxy fading in and is
         // held at once; before the state machine, which asks whether it may let the cell go.
-        self.hlod.update(tick, sources, &self.streamer, io);
+        let read_ahead = ReadAhead {
+            planner: self.planner.config(),
+            pins: self.planner.pinned(),
+            halted: pressure >= PressureLevel::Hard,
+        };
+        self.hlod
+            .update_ahead(tick, sources, read_ahead, &self.streamer, io);
         let hlod = &self.hlod;
         // WPART-30: at Critical a released cell is not held for its proxy's fade. A cell held
         // because its proxy is still loading stays (WPART-33): nothing resident stands in for
@@ -553,6 +563,10 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         stats.held = self.hlod.held().len() as u32;
         stats.proxies_resident = self.hlod.resident_count() as u32;
         stats.proxies_shown = self.hlod.shown().len() as u32;
+        let proxies = self.hlod.counters();
+        stats.late_proxies_now = self.hlod.late_proxies().count() as u32;
+        stats.late_proxy_ticks = proxies.late_proxy_ticks;
+        stats.late_proxy_events = proxies.late_proxy_events;
         stats.live_entities = self.activation.live_entities() as u32;
         let arenas = self.activation.cell_arenas();
         stats.cell_arenas = arenas.len() as u32;
@@ -650,7 +664,8 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
 
     /// Pins a region ([`StreamingPlanner::pin`]): its cells load and stay, whatever the
     /// sources do, until [`Self::unpin`]. For a teleport's landing, a cutscene's set, an
-    /// editor's or a tool's forced load. It loads content, not proxies.
+    /// editor's or a tool's forced load. The HLOD proxies in range of the region are read with it
+    /// and kept (WPART-49), and shown only once a source has them in range.
     pub fn pin_region(&mut self, bounds: DAabb) -> RegionPin {
         self.planner.pin(bounds)
     }
@@ -663,12 +678,30 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
     /// Whether every cell with content that can reach into `bounds` is active, at every level,
     /// and every interior whose bounds touch it (WPART-15): the check before a teleport lands
     /// or a fade lifts. It never blocks. A region with no content is ready.
+    ///
+    /// For bounds inside a pinned region the HLOD proxies in range of that region must be
+    /// resident too, except one whose read has failed (WPART-49). Nothing else reads proxies for a
+    /// place without a source, so without a pin they are not waited for.
     pub fn is_region_ready(&self, bounds: DAabb) -> bool {
         let mut interiors = Vec::new();
         self.portals.interiors_overlapping(bounds, &mut interiors);
         if interiors
             .iter()
             .any(|id| self.streamer.interior_state(*id) != CellState::Active)
+        {
+            return false;
+        }
+        let inside = |outer: &DAabb| {
+            outer.min.0.x <= bounds.min.0.x
+                && outer.min.0.z <= bounds.min.0.z
+                && outer.max.0.x >= bounds.max.0.x
+                && outer.max.0.z >= bounds.max.0.z
+        };
+        if self
+            .planner
+            .pinned()
+            .iter()
+            .any(|(pin, outer)| inside(outer) && !self.hlod.pin_ready(*pin))
         {
             return false;
         }

@@ -67,8 +67,10 @@ fn teleports_are_ready_within_the_fade() {
         report.check(&StreamLimits::target(slice())),
         Vec::<String>::new()
     );
-    // Arriving at a region that is ready is not a pop-in.
+    // Arriving at a region that is ready is not a pop-in, and finds its proxies there
+    // (WPART-49).
     assert_eq!(report.pop_in_events, 0);
+    assert_eq!((report.late_proxy_ticks, report.late_proxy_events), (0, 0));
     // Every content cell came with the pin, before the source: none was needed at a time, and
     // the cells that only carry proxies ask for nothing (WPART-48).
     assert_eq!((report.deadlines_met, report.deadlines_missed), (0, 0));
@@ -298,12 +300,19 @@ fn the_gates_fail_when_streaming_is_made_worse() {
     let report = run(&slow);
     assert!(report.pop_in_events > 20, "{}", report.pop_in_events);
     let broken = report.check(&StreamLimits::hard(slice()));
-    assert_eq!(broken.len(), 2, "{broken:?}");
+    assert_eq!(broken.len(), 3, "{broken:?}");
     assert!(broken[0].starts_with("drive_300_blind: "), "{broken:?}");
+    // The proxies ahead arrive after it too: the HLOD gap row (WPART-49).
+    assert!(report.late_proxy_events > 100, "{report:?}");
+    assert!(
+        broken[1].contains("proxy-ticks with a proxy in range and not resident")
+            && broken[1].ends_with("limit 0"),
+        "{broken:?}"
+    );
     // And after it needed them: the time-to-need row (WPART-48).
     assert_eq!(report.cell_deadlines().0, 0);
     assert!(
-        broken[1].contains("0.00% of cell deadlines met (0 of ") && broken[1].ends_with("98.0%"),
+        broken[2].contains("0.00% of cell deadlines met (0 of ") && broken[2].ends_with("98.0%"),
         "{broken:?}"
     );
     // With all its look-ahead, a disk that takes longer than that is late too.
@@ -417,6 +426,11 @@ fn the_gates_fail_when_streaming_is_made_worse() {
     assert_eq!(
         (target.min_deadline_hit_ratio, hard.min_deadline_hit_ratio),
         (0.995, 0.98)
+    );
+    // A proxy in range and not resident has the hole row (WPART-49).
+    assert_eq!(
+        (target.max_late_proxy_ticks, hard.max_late_proxy_ticks),
+        (0, 0)
     );
     // Interiors have the same two rows (reviews/wpart15-ruling.md D6).
     assert_eq!(
