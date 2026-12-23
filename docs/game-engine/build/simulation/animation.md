@@ -19,12 +19,19 @@
   `state_view` reflects graph state, evaluation opens `euc.animation.*` zones, skeletons and IK
   goals draw as debug lines, and `anim_*` tools drive characters in sessions (ANIM-02, done).
   Far characters evaluate at half or quarter rate and blend between turns, by distance to the
-  viewer or a pin, and `PhaseOnly` crowds advance a clip phase (ANIM-07, done).
+  viewer or a pin, and `PhaseOnly` crowds advance a clip phase (ANIM-07, done). Crowd characters
+  (`CrowdAnim`) get a graph seeked to their phase within the quarter distance and go back to a
+  phase past a band once settled, capped per tick, with a 1,000-pedestrian bench (ANIM-11, review).
+  Motion matching's core: a `MotionDatabase` of foot, hip and trajectory features built from clips
+  at load, an exact search bounded by boxes of rows, a `MotionMatcher` with 10% hysteresis and
+  crossfades, and `anim.motion_match` under `anim.motion_queries_per_tick` (ANIM-10, review).
 - **Missing:** montages and slots, sockets and retargeting, ACL and `.mclip`, cook processors and
-  graph hot reload, `AnimNetState`, motion matching, look-at, hand and full-body IK, physical
+  graph hot reload, `AnimNetState`, motion matching in graphs, inertialised transitions, the
+  `.mmatch` cook, networked matching, its debug view and goals from movement (ANIM-28 to
+  ANIM-33), look-at, hand and full-body IK, physical
   animation, facial weights. FABRIK, warp targets, the mount attachment and rider lean are
   ANIM-09 (review).
-  Settings: 10 keys, 6 live.
+  Settings: 13 keys, 10 live.
 
 ## Work packages
 
@@ -316,21 +323,610 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | XL | ANIM-06 | todo |
+| P5 | L | ANIM-06 | review |
 
-**Scope.** Motion database, query and hysteresis. Gate: query budget; no switch for gains under 10%.
+**Goal.** Motion matching's core, on the CPU and deterministic. A `MotionDatabase` is built at load
+from a skeleton's clips: rows of foot positions and velocities, hip velocity, and the root's past
+and future trajectory, normalised per feature group. An exact search, bounded by boxes of 16 and
+64 rows, returns the row a brute-force reference returns, bit for bit. A `MotionMatcher` searches
+when due, switches only for a 10% gain or when its one-shot clip ends, crossfades, and publishes
+root motion. `anim.motion_match` plays matched characters toward a game's `MotionGoal`. It
+searches for at most `anim.motion_queries_per_tick` Full-rate characters a tick, and that setting
+becomes live. `bench_motion_query` measures the spec's query row on hardware. Ruling:
+`reviews/p5/anim10-ruling.md` (R1 to R15).
 
-**Spec.** Task slicing step 9.
+**Read first.** The ruling. Module spec: What to build 12 and 17; Tick order; "Motion
+matching"; the Public API sketch (`MotionDatabase`); Data formats (`.mmatch`, CVars); Performance
+budgets (Motion query, Motion queries per tick); Known traps; ANIM-D4; Risks and open questions;
+Implementation status (ANIM-11's paragraph for form). Code: `src/clip.rs` (`sample`, `root_delta`,
+`root_delta_span`, `strip_root`), `src/pose.rs` (`blend_toward`, `model_transforms`),
+`src/skeleton.rs` (`find`, `root_motion_joint`), `src/instance.rs` (how a crossfade fades out of
+a frozen pose), `src/lod.rs` (`lod_at`, `AnimLodPin`, `crowd_clip_key`), `src/ecs.rs`
+(`AnimationPlugin::install`, `evaluate_system`'s stats, `palette_system`, `placement_of`),
+`src/tick_pose.rs` (`record_poses`), `src/settings.rs`, `src/error.rs`, `src/fixture.rs`,
+`src/math.rs` (`Fnv`); `tests/lod.rs` (`bench_phase_only`), `tests/crowd.rs` (`SimJobs` runs),
+`tests/socket_alloc.rs` (counting allocator); `euc_verify_harness/src/bench.rs`.
+
+**Change.** `euc_animation` only, plus docs:
+- `src/motion.rs` (new): the constants, `MotionClipId`, `MotionClip`, `MotionWeights`,
+  `MotionDbDesc`, `MotionQuery`, `MatchHit`, `MotionSearchStats`, `MotionDatabase` (features,
+  build, normalisation, boxes, `query`, `query_brute`, `hash`) (R3 to R5).
+- `src/matcher.rs` (new): `MotionMatchConfig`, `MotionSearchNeed`, `MatchDecision`,
+  `MotionMatcher`, `MotionGoal`, `MOTION_MATCH` and the system (R6 to R9).
+- `src/ecs.rs`: `AnimationPlugin::install` adds `anim.motion_match`; `palette_system` takes the
+  skeleton from a `MotionMatcher` when there is no graph; `AnimStats` gains four counters.
+- `src/settings.rs`: `motion_queries_per_tick`. `src/error.rs`: `AnimError::Motion(String)`.
+- `src/fixture.rs`: `biped_locomotion`. `src/lib.rs`: modules, exports, the crate doc.
+- `Cargo.toml`: `[[test]] name = "motion_alloc"`, `harness = false`.
+- Tests: `tests/motion.rs` and `tests/motion_alloc.rs` (new). No existing assertion changes.
+- Settings: `anim.motion_queries_per_tick` gets `live: true`.
+- Docs as Step 9 lists.
+
+No new crate, crate edge, third-party dependency, golden or baseline. `graph.rs`, `instance.rs`,
+`lod.rs`, `crowd.rs`, `net.rs`, `predict.rs`, `tick_pose.rs`, `pose.rs`, `clip.rs` and every
+other crate are not changed.
+
+**API.**
+
+```rust
+// motion.rs
+pub const MOTION_FEATURES: usize = 31;
+pub const MOTION_PAST_S: f32 = 0.2;
+pub const MOTION_FUTURE_S: [f32; 3] = [0.2, 0.5, 1.0];
+pub const MAX_MOTION_ROWS: u32 = 1 << 18;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MotionClipId(pub u16);
+#[derive(Clone, Debug)]
+pub struct MotionClip { pub clip: Arc<AnimClip>, pub looping: bool }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionWeights { pub foot_position: f32, pub foot_velocity: f32, pub hip_velocity: f32,
+    pub past_position: f32, pub past_facing: f32, pub future_position: f32, pub future_facing: f32 }
+impl Default for MotionWeights { /* all 1.0 */ }
+#[derive(Clone, Debug, PartialEq)]
+pub struct MotionDbDesc { pub left_foot: String, pub right_foot: String, pub hips: String,
+                          pub sample_hz: f32, pub weights: MotionWeights }
+impl MotionDbDesc { pub fn new(left_foot: &str, right_foot: &str, hips: &str) -> Self; } // 30 Hz
+/// Raw (unnormalised) features in the character frame, in R3's order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionQuery { pub features: [f32; MOTION_FEATURES] }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MatchHit { pub clip: MotionClipId, pub time_s: f32, pub row: u32, pub cost: f32 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MotionSearchStats { pub rows: u32, pub small_boxes: u32, pub large_boxes: u32 }
+/// Feature database for motion matching. Query is allocation-free.
+#[derive(Debug)]
+pub struct MotionDatabase { /* skeleton, clips, rows (raw and normalised), candidates, boxes */ }
+impl MotionDatabase {
+    pub fn build(skeleton: Arc<Skeleton>, clips: &[MotionClip], desc: &MotionDbDesc)
+        -> Result<Self, AnimError>;
+    pub fn skeleton(&self) -> &Arc<Skeleton>;
+    pub fn clips(&self) -> &[MotionClip];
+    pub fn find_clip(&self, name: &str) -> Option<MotionClipId>;
+    pub fn rows(&self) -> u32;
+    pub fn candidates(&self) -> u32;
+    pub fn is_candidate(&self, row: u32) -> bool;
+    /// The row nearest `time_s` in `clip` (wrapped if looping, clamped if not).
+    pub fn row_at(&self, clip: MotionClipId, time_s: f32) -> Option<u32>;
+    pub fn row_clip_time(&self, row: u32) -> Option<(MotionClipId, f32)>;
+    pub fn features(&self, row: u32) -> Option<[f32; MOTION_FEATURES]>;   // raw
+    pub fn cost(&self, query: &MotionQuery, row: u32) -> f32;
+    pub fn query(&self, query: &MotionQuery) -> Option<MatchHit>;
+    pub fn query_with_stats(&self, query: &MotionQuery, stats: &mut MotionSearchStats)
+        -> Option<MatchHit>;
+    /// The CPU reference: every candidate in row order.
+    pub fn query_brute(&self, query: &MotionQuery) -> Option<MatchHit>;
+    pub fn hash(&self) -> u64;
+    pub fn resident_bytes(&self) -> u64;
+}
+
+// matcher.rs
+pub const MOTION_MATCH: &str = "anim.motion_match";
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionMatchConfig { pub search_interval_s: f32, pub min_gain: f32,
+    pub end_margin_s: f32, pub same_clip_window_s: f32, pub blend_s: f32 }  // 0.1, 0.10, 0.2, 0.2, 0.2
+impl Default for MotionMatchConfig { /* as above */ }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotionSearchNeed { No, Due, Forced }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MatchDecision { NoCandidate, Keep { current_cost: f32 },
+                         Switch { to: MatchHit, gain: f32, forced: bool } }
+/// The desired future trajectory, model frame, at `MOTION_FUTURE_S` (Component).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionGoal { pub positions: [[f32; 2]; 3], pub facings: [[f32; 2]; 3] }
+impl MotionGoal {
+    pub fn new(positions: [[f32; 2]; 3], facings: [[f32; 2]; 3]) -> Self;
+    pub fn steady(velocity: [f32; 2], turn_rate: f32) -> Self;
+}
+/// One matched character (Component).
+#[derive(Clone, Debug)]
+pub struct MotionMatcher { /* database, config, clip, time, since search, fade, scratch poses */ }
+impl MotionMatcher {
+    pub fn new(database: Arc<MotionDatabase>, config: MotionMatchConfig, clip: MotionClipId,
+               time_s: f32) -> Result<Self, AnimError>;
+    pub fn database(&self) -> &Arc<MotionDatabase>;
+    pub fn config(&self) -> &MotionMatchConfig;
+    pub fn current(&self) -> (MotionClipId, f32);
+    /// Incoming weight of a crossfade; 1 when none is running.
+    pub fn fade_weight(&self) -> f32;
+    pub fn need(&self) -> MotionSearchNeed;
+    pub fn query_for(&self, goal: &MotionGoal) -> MotionQuery;
+    pub fn decide(&self, query: &MotionQuery, hit: Option<MatchHit>) -> MatchDecision;
+    pub fn search(&mut self, goal: &MotionGoal) -> MatchDecision;
+    pub fn advance(&mut self, dt: f32, root_motion: bool, out: &mut Pose)
+        -> Result<RootMotionDelta, AnimError>;
+}
+
+// ecs.rs, new AnimStats fields
+pub motion_matched: u32,           // matched characters played this tick
+pub motion_queries: u32,           // full searches this tick (≤ anim.motion_queries_per_tick)
+pub motion_switches: u32,          // searches that switched clip or time
+pub motion_queries_deferred: u32,  // due but over the cap; they wait
+
+// settings.rs, new AnimConfig field
+pub motion_queries_per_tick: u32,  // anim.motion_queries_per_tick, 8, clamped 0..=8
+
+// error.rs
+AnimError::Motion(String)
+
+// fixture.rs
+/// A biped locomotion clip keyed at 30 Hz: the legs as `biped_cycle`; the root's speed goes
+/// linearly from `speed_start` to `speed_end` (m/s) while it turns `turn` radians about +Y,
+/// starting along +Z; position integrated at the key times.
+pub fn biped_locomotion(name: &str, duration: f32, swing: f32, speed_start: f32,
+                        speed_end: f32, turn: f32) -> AnimationIr;
+```
+
+If a name or signature must differ to fit the code (a derive, a `Component` impl, a borrow),
+change the spelling, not the meaning, and say so in the PR.
+
+**Steps.**
+1. **`biped_locomotion`** and the features (R3) for one row. Then
+   `features_follow_the_definition` passes before anything else.
+2. **The database** (R4): rows, candidates, normalisation, refusals, `hash`.
+3. **The search** (R5): `query_brute` first, then the boxes and `query`. Then
+   `the_bounded_search_equals_brute_force` and `the_bounded_search_prunes`.
+4. **The matcher** (R6, R7): need, `query_for`, `decide`, `search`, `advance` with crossfades,
+   frozen poses and root motion.
+5. **`MotionGoal`** (R8).
+6. **The system** (R9): install, the cap and its order, LOD gating, the graph refusal, the
+   stats, the palette fallback.
+7. **The setting** (R10): `AnimConfig`, `SETTING_KEYS`, `apply_from`, `live: true`.
+8. **The bench** (R11). **Checks**: every command under Done when.
+9. **Docs** (R13):
+   - Module spec:
+     - a new Implementation status paragraph, "Built, in review (motion matching core,
+       ANIM-10)", saying what was built in the terms above, with the measured pruning fraction.
+       It records the differences from the spec: no foot-contact flags, one past point, built
+       at load with no `.mmatch` yet, crossfades rather than inertialisation, no graph node,
+       and matched characters not networked.
+     - "Still to do": "Motion matching" becomes "Motion matching in graphs (ANIM-29),
+       inertialised transitions (ANIM-28), the `.mmatch` cook (ANIM-30), networked matching
+       (ANIM-31), its debug view and tool (ANIM-32), goals from gameplay movement (ANIM-33)",
+       plus the R2 items not filed.
+     - "Motion matching" (How it works): one paragraph with the feature list (R3) and the
+       search's exactness (R5).
+
+     Not "Risks and open questions", Design decisions, the budget table or the Definition of
+     done boxes.
+   - Build spec:
+     - this WP's Status and its `Built` paragraph;
+     - "Where the code stands": a motion-matching sentence; "Missing" without "motion
+       matching" but naming ANIM-28 to ANIM-33; "Settings: 13 keys, 10 live";
+     - ANIM-14's Depends on gains ANIM-30;
+     - ANIM-28 to ANIM-33 appended after ANIM-27.
+   - `progress.md`, `docs/what-to-use.md`, as the ruling's list says.
+
+**Tests.** Generated neutral data only: the fixture biped, `biped_locomotion` clips with names
+`walk`, `run`, `turn_l`, `turn_r`, `idle`, `start` and `stop`, and seeded sets for the bench. No
+name or content from any game. "The small set" is:
+- `walk` (1.4 m/s, looping, 1 s);
+- `run` (3.5 m/s, looping, 0.7 s);
+- `turn_l` and `turn_r` (1.4 m/s turning +π/2 and −π/2 over 1 s, looping);
+- `idle` (speed 0, swing 0, looping, 2 s);
+- `start` (0 to 1.4 m/s, one-shot, 1.5 s) and `stop` (1.4 to 0 m/s, one-shot, 1.5 s);
+
+all with the foot joints `foot_l` and `foot_r` and hips `pelvis`, at 30 Hz. The matcher tests
+build it with `tuned()` weights (foot and hip velocity 0.5, future positions 3, future facings 2,
+others 1); the 2-minute set and the bench keep the default weights
+(`reviews/p5/anim10-crossfade-weights-ruling.md`, Q2).
+
+`tests/motion.rs`:
+- `features_follow_the_definition`:
+  - on `walk` with swing 0, every row has: future positions (0, 0.2v), (0, 0.5v) and (0, v);
+    facings (0, 1); past position (0, −0.2v); hip velocity (0, 0, v); each within 1e-3;
+  - on `turn_l`, the future facings are at angles `ω × 0.2`, `ω × 0.5` and `ω × 1.0` within
+    1e-3 rad;
+  - on `idle`, foot velocities are zero within 1e-4;
+  - a planted foot of `walk` with swing reads a speed under 0.1 × v on its planted rows.
+- `one_shot_ends_are_not_candidates`: `start` rows before 0.2 s and after `duration − 1.0` are
+  not candidates; every `walk` row is; `query_brute` never returns a non-candidate over 200
+  seeded queries.
+- `builds_are_bit_identical`: two builds give the same `hash` and the same raw and normalised
+  row bits. A changed clip order or weight changes the hash.
+- `bad_databases_are_refused`, one case each:
+  - no clips;
+  - a clip on `biped_with_arms`;
+  - an unknown joint;
+  - `sample_hz` 9 and 121;
+  - a NaN and a negative weight;
+  - rows past `MAX_MOTION_ROWS` (37 clips of 60 s at 120 Hz, refused before sampling);
+  - one-shots too short for any candidate.
+
+  None panics.
+- `the_bounded_search_equals_brute_force`: 500 seeded queries on the small set and 500 on a
+  2-minute seeded set (rows plus seeded noise, and random goals, including far outside the
+  data): `query` and `query_brute` give the same row and the same cost bits every time.
+- `the_bounded_search_prunes` (R11): the 2-minute set; the mean fraction of candidates fully
+  costed, asserted at 1.3 × measured; printed.
+- `no_switch_for_gains_under_ten_percent` (the outline's gate):
+  - with `decide` on a playing `walk` and a query whose current cost is `c`, hits of cost
+    `0.92c` and `0.905c` keep, and `0.895c` and `0.5c` switch with the gain reported;
+  - a hit in `walk` within 0.2 s of the playing time keeps, at any cost;
+  - a forced need switches at a gain of 1%;
+  - over a 600-tick run following goals that change every 90 ticks, every `Switch` has a gain
+    of at least 0.10 or is forced.
+- `the_matcher_follows_its_goal`: from `idle`, `steady([0, 1.4], 0)` plays `walk` within 60
+  ticks and keeps it for the next 120; `steady([0, 1.4], π/2)` plays `turn_l` within 15 ticks;
+  `steady([0, 0], 0)` ends in `idle` within 90 ticks. If a window fails on the data rather than
+  the code, it may grow up to 2×, and the PR says so.
+- `crossfades_do_not_pop_and_end_on_the_clip`:
+  - on each switch tick and each tick of the fade, no joint turns more in a tick than 1.25 × the
+    larger of the two clips' own largest per-tick turn, plus Δw × that joint's angle between the
+    outgoing and incoming poses at that tick, plus 1e-4 rad. Δw is the tick's change in fade
+    weight (`dt / blend_s`, 1/12 here, less on the tick the fade ends). The outgoing pose is the
+    outgoing clip's sample, or the frozen pose for a fade out of one (whose own turn is 0). Both
+    poses are as the matcher samples them (`strip_root`ed when root motion is on). (Amended by
+    `reviews/p5/anim10-crossfade-weights-ruling.md`: the blend term is what a linear crossfade
+    adds by construction.)
+  - `blend_s` after a switch, the pose equals the incoming clip's `strip_root`ed sample bit for
+    bit;
+  - a switch during a fade fades out of the frozen pose, under the same bound.
+- `root_motion_follows_the_clips`:
+  - on `walk`, 60 ticks of `RootMotionDelta` sum to the clip's `root_delta_span` over 1 s within
+    1e-4 m;
+  - during a fade, each tick's delta is the weight blend of the two clips' deltas;
+  - with `root_motion` off, the deltas are zero and the root joint moves in the pose.
+- `queries_are_capped_and_nobody_starves`: 20 matched characters with goals and no viewer:
+  - `motion_queries` is at most 8 every tick, and `motion_queries_deferred` counts the rest;
+  - every character searches within 3 ticks of becoming due;
+  - with `anim.motion_queries_per_tick` 3 (through `AnimConfig::apply_from`), 3 a tick;
+  - with 0, none, and every character still plays.
+- `only_full_rate_characters_search`: with a viewer, one character at 30 m plays and never
+  searches; one at 30 m pinned `AnimLodPin(Full)` searches; one at 2 m searches.
+- `a_matcher_beside_a_graph_is_refused`: an entity with the walker graph and a `MotionMatcher`
+  evaluates its graph as before, and `errors` counts it with a `last_error` naming the matcher.
+- `matched_characters_are_drawn`: with `PaletteCamera` and an extract run, a matched character
+  gets a `SkinningPalette` equal to `write_palette` of its pose. After two ticks it has a
+  `PreviousPose`.
+- `matched_characters_are_deterministic`: 16 matched characters following seeded goals for
+  1,200 ticks, with `SimJobs` of 0 and 4 workers and `anim.deterministic` on: per-tick hashes of
+  (entity bits, clip, time bits, pose hash, root delta bits) are identical, with at least 40
+  switches in each run.
+- `the_motion_setting_is_read`: default 8; `apply_from` sets it; 9 and −1 clamp to 8 and 0.
+- `bench_motion_query` (ignored, R11).
+
+`tests/motion_alloc.rs` `motion_queries_allocate_nothing` (`harness = false`, the
+`socket_alloc.rs` counting allocator): after the build and a warm-up, 1,000 `query` calls, 1,000
+`search` calls and 600 `advance` calls, with fades, allocate nothing. 600 ticks of the system
+with 16 matched characters allocate what they do with 1.
+
+**Settings.** `anim.motion_queries_per_tick` gets `live: true`. No key is added. The
+`motion_features` choice of `anim.debug_view` stays without an implementation (ANIM-32).
+`cargo run -p xtask -- check-settings` passes.
+
+**Done when.**
+- `cargo test -p euc_animation` (every test, including `motion` and `motion_alloc`)
+- `cargo test -p euc_animation --test motion -- --ignored bench_motion_query` (debug, without
+  `EUC_VERIFY_BENCH_LOG`; prints only)
+- `cargo test -p euc_animation --features tools`
+- `cargo test -p euc_gameplay --test animation` (unchanged; root motion still applies)
+- `cargo run -p xtask -- check-settings`, `check-plan`, `check-server`, `budgets-sync --check`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - every existing `euc_animation` test passes with no expectation changed;
+  - the files of R12 are the only code changed;
+  - no `Cargo.toml` `[dependencies]` changed;
+  - no golden, baseline or budget changed.
+
+**Review.**
+- `query` equals `query_brute` by construction (R5): the bound uses the cost's dimension order,
+  and ties go to the lower row.
+- No `HashMap`, `Instant` or unseeded randomness. Every order is the row or entity order.
+- The current-state half of a query comes from the playing row, and the gate's 10% rule is
+  `decide`'s only switch path besides forced.
+- At most `anim.motion_queries_per_tick` searches a tick, Full-rate only, forced first then
+  longest waiting. A character with a graph is refused, not matched.
+- `anim.evaluate`, graphs, crowds, net and prediction are untouched. `anim.palette` changed
+  only in where it finds the skeleton.
+- Person check: `bench_motion_query` on the reference machine (R11).
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (What to build 12; Motion matching;
+Performance budgets; Task slicing step 9).
+
+**Built (review).** See the module spec's Implementation status ("motion matching core"). All in
+`euc_animation`: `src/motion.rs`, `src/matcher.rs`, the install, the palette's skeleton fallback
+and four `AnimStats` counters in `src/ecs.rs`, `motion_queries_per_tick` in `src/settings.rs`,
+`AnimError::Motion`, `fixture::biped_locomotion`. Measured: the bounded search fully costs a mean
+2.49% of the candidates on the 2-minute set (2,550 candidates; `the_bounded_search_prunes` asserts
+1.3 × that); the 10-minute bench set has 18,150 rows and 12,750 candidates in 6.1 MiB, and a debug
+build answers a query in about 300 µs (a smoke only; the release figure is the person check). A
+crossfade's worst tick is 0.82 of the amended bound, whose largest Δw term is 0.023 rad. Against
+the WP:
+- The small set is weighted (`tuned()`, ruled): with every weight 1 an idle character never
+  starts walking, because the query's current-state half is the playing row's own. With the
+  weights, every goal-following window passes at its written size (walk, `turn_l` and idle are
+  reached on the first tick).
+- The crossfade bound gains the Δw term (ruled). Under the bound as first written the worst tick
+  was 1.069 × it (7 of 1,200 ticks).
+- `walk` and the other moving clips swing their legs at the stride that matches their speed
+  (`swing = v × duration / (0.8 × 2π)`), so the fixture's feet plant. A planted foot is read as
+  "at least two rows of each foot under 0.1 × v, and at least two over v".
+- The refusal of 37 one-minute clips is checked by the error, not by timing it (clippy refuses
+  `Instant` in the crate's tests outside benches).
+- `anim.motion_match` sits between `anim.evaluate` and `anim.mounts`, so a system that a game
+  chains between those two must also order itself after `MOTION_MATCH` in a deterministic
+  world. `tests/ecs.rs`'s `test.after_evaluate` chain gains `MOTION_MATCH`; no assertion
+  changes.
+- Added beyond the API: `MotionDatabase::{clip, sample_hz, weights, normalised, normalise}` and
+  `MotionMatcher::since_search_s`, for the tests and ANIM-32.
 
 ### ANIM-11 Crowd PhaseOnly LOD
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | ANIM-07 | todo |
+| P5 | M | ANIM-07 | review |
 
-**Scope.** PhaseOnly evaluation for crowds, paired with character rendering's animation textures.
+**Goal.** A thousand crowd pedestrians cost a phase each: a crowd character advances one clip's
+phase with no graph, gets a graph from its archetype when it comes within the quarter-rate
+distance (or is pinned), seeked to its phase so its pose does not pop, and goes back to a phase
+past a hysteresis band once its graph is settled. The crowd tick for 1,000 pedestrians is gated at
+0.06 ms by `bench_phase_only`, and a crowd renderer can read each pedestrian's clip key and drawn
+phase without a crate edge. Ruling: `reviews/p5/anim11-ruling.md` (R1 to R10).
 
-**Spec.** Task slicing step 8.
+**Read first.** `reviews/p5/anim11-ruling.md`. Module spec: LOD policy (item 17), "Crowds",
+"Performance budgets" (the two PhaseOnly rows), Invariant 7, ANIM-D5, the Open question on who
+chooses clips (stays open), Implementation status (ANIM-07, ANIM-16, ANIM-18, ANIM-22). Character
+rendering spec: "Crowds", `CrowdInstance`, the animation interface request; CHAR-07 (outline).
+Code: `euc_animation/src/lod.rs`, `src/ecs.rs` (`evaluate_system`, `AnimStats`, the mounts
+system's closure-with-state pattern), `src/instance.rs` (`new`, `NodeRt`, `advance`, `node_phase`,
+`follow`'s direct writes of eased values), `src/graph.rs` (`BoundGraph`, a machine's default state
+and its states' `subtree`), `src/tick_pose.rs`, `src/settings.rs`, `src/fixture.rs` (`walker`,
+`WALKER_GRAPH`), `src/math.rs` (`Fnv`); `tests/lod.rs`, `tests/socket_alloc.rs` (the counting
+allocator model); `euc_verify/src/budgets.rs` (bench names in "How measured").
+
+**Change.** `euc_animation` only, plus docs and the baseline file:
+- `src/crowd.rs` (new): `CrowdAnim` and the crowd step's state (cached query, scratch lists).
+- `src/lod.rs`: `PhaseOnly` (private `clip`, cached key, last step), `crowd_clip_key`.
+- `src/instance.rs`: `seek_node`; crate-private helpers to set a parameter with its eased value
+  and to tell whether the instance is settled (R5).
+- `src/ecs.rs`: `anim.evaluate` becomes a closure owning the crowd step's state (the system name
+  and anchors do not change); the crowd step replaces the `entities_with::<PhaseOnly>()` loop;
+  `AnimStats` gains four counters.
+- `src/settings.rs`: two keys. `src/lib.rs`: exports and crate docs.
+- `tests/crowd.rs` (new), `tests/crowd_alloc.rs` (new, `harness = false` in `Cargo.toml`),
+  `tests/lod.rs` (`bench_phase_only` rewritten).
+- Docs as listed in Steps 8. `verify/baselines/reference/euc_animation.json` through
+  `budgets-sync --write` only.
+No new crate, crate edge or dependency; no change to rendering, population, gameplay or ECS crates.
+
+**API.**
+
+```rust
+// lod.rs
+pub struct PhaseOnly { pub phase: f32, pub rate: f32, /* clip, key, last step: private */ }
+impl PhaseOnly {
+    pub fn new(clip: Arc<AnimClip>, phase: f32, rate: f32) -> Self;      // unchanged
+    pub fn clip(&self) -> &Arc<AnimClip>;
+    pub fn set_clip(&mut self, clip: Arc<AnimClip>, phase: f32);        // cuts; drawn step 0
+    pub fn advance(&mut self, dt: f32);                                 // unchanged
+    pub fn clip_key(&self) -> u64;                                      // crowd_clip_key of the clip
+    pub fn drawn_phase(&self, alpha: f32) -> f32;                       // between ticks, wrapped
+    pub fn sample_pose(&self, skeleton: &Skeleton, out: &mut Pose) -> Result<(), AnimError>;
+}
+/// FNV-1a 64 over `name` (UTF-8), one 0x00 byte, then `skeleton_hash` little-endian.
+pub fn crowd_clip_key(name: &str, skeleton_hash: u64) -> u64;
+pub fn advance_phase_only(crowd: &mut [PhaseOnly], dt: f32);            // unchanged
+
+// crowd.rs
+#[derive(Clone, Debug)]
+pub struct CrowdAnim { /* graph, node index, clip, rate, params: private */ }   // Component
+impl CrowdAnim {
+    /// `node` is a clip or blend-space node the graph evaluates in its default states; the clip
+    /// is on the graph's skeleton.
+    pub fn new(graph: Arc<BoundGraph>, node: &str, clip: Arc<AnimClip>, rate: f32)
+        -> Result<Self, AnimError>;
+    /// A parameter value the graph starts with on promotion (an eased float starts eased to it).
+    pub fn with_param(self, name: &str, value: ParamValue) -> Result<Self, AnimError>;
+    pub fn graph(&self) -> &Arc<BoundGraph>;
+    pub fn node(&self) -> &str;
+    pub fn clip(&self) -> &Arc<AnimClip>;
+    pub fn rate(&self) -> f32;
+    pub fn phase_only(&self, phase: f32) -> PhaseOnly;
+    /// The instance a promotion builds: parameters set, `node` seeked to `phase`.
+    pub fn instance_at(&self, phase: f32) -> AnimGraphInstance;
+}
+
+// instance.rs
+impl AnimGraphInstance {
+    /// Sets a clip or blend-space node's phase (looping: wrapped; else clamped) and marks it
+    /// started, so the next advance continues from it.
+    pub fn seek_node(&mut self, node: &str, phase: f32) -> Result<(), AnimError>;
+}
+
+// ecs.rs, new AnimStats fields
+pub crowd_promoted: u32,             // crowd characters given a graph this tick
+pub crowd_demoted: u32,              // returned to PhaseOnly this tick
+pub crowd_promotions_deferred: u32,  // due but over anim.crowd_promotions_per_tick
+pub crowd_demotions_waiting: u32,    // due but their graph is not settled
+
+// settings.rs, new AnimConfig fields
+pub crowd_demote_margin_m: f32,      // anim.crowd_demote_margin_m, 16
+pub crowd_promotions_per_tick: u32,  // anim.crowd_promotions_per_tick, 8
+```
+
+**Steps.**
+1. `PhaseOnly`: make `clip` private, cache `clip_key`, keep the signed step of the last
+   `advance` for `drawn_phase` (`(phase - step × (1 − alpha)).rem_euclid(1.0)`); `set_clip` resets
+   the step. `sample_pose` samples at `phase × duration` and holds the root as the graph does for an
+   in-place clip (`strip_root` when the skeleton has a root-motion joint).
+2. `seek_node` (R4). Crate-private: set a parameter and its eased value together; `is_settled`
+   (every machine in its default state with no crossfade, no montage on any slot, not driven, not
+   predicted).
+3. `CrowdAnim::new` refuses: an unknown node; a node that is not a clip or blend space; a node not
+   in the subtree of the root's default states (followed through lerps, additive, layered and slot
+   inputs and nested machines' default states); a clip whose skeleton hash differs from the graph's
+   (`SkeletonMismatch`); a non-finite rate. `with_param` refuses an unknown name (`UnknownParam`)
+   or the wrong kind (`ParamKind`). `instance_at` builds `AnimGraphInstance::new`, applies the
+   parameters with their eased values and seeks the node.
+4. The crowd step (R5), first in `anim.evaluate` after `record_poses` and the clock: a cached
+   `QueryState` over the crowd, scratch lists kept in the system's state; decide each character
+   (pin, viewer, distance with the margin); promote up to the cap, nearest first, from the
+   pre-advance phase; demote settled characters past the margin (phase plus owed time; remove the
+   listed components); advance every PhaseOnly that stays; count `lods[3]` and the four new
+   counters. A steady tick allocates nothing per character.
+5. Settings: the two keys in `animation.settings.ron` (`live: true`), `SETTING_KEYS`,
+   `AnimConfig::apply_from` (margin clamped 0..=200, cap 1..=256).
+6. Budget table (R7): the two "How measured" cells; `cargo run -p xtask -- budgets-sync --write`;
+   rewrite `bench_phase_only` (R7's world, 1,000 characters, one `run_schedule` a sample; print the
+   empty-world run beside it).
+7. Tests below.
+8. Docs: module spec Implementation status (a "Built (crowd PhaseOnly at scale, ANIM-11)"
+   paragraph), Still to do (drop "Crowd PhaseOnly at scale ..."), the Crowds section (promotion
+   gives a graph at the rate the LOD policy gives, R3; the band, the cap, the settled rule, the
+   accessors), Data formats (the two cvars and the `clip_key` formula), the Integration row for
+   character rendering (`PhaseOnly::clip_key` and `drawn_phase`, read in extract by the client's
+   glue, no crate edge), the two budget rows; this build spec's "Where the code stands" and its
+   settings count (12 keys, 9 live); ANIM-14's Scope names `bench_phase_only_2k`; the new outline
+   ANIM-27; one sentence in CHAR-07's Scope (character-rendering build spec): "Reads each crowd
+   entity's `PhaseOnly::clip_key` (mapped to its atlas row at cook) and `PhaseOnly::drawn_phase`
+   through the client's extract glue; no edge to `euc_animation` (ANIM-11)."; `progress.md` row 27
+   (Animation): "crowd PhaseOnly promotion to a seeked graph and back, with a 1,000-pedestrian
+   bench (ANIM-11, review)". Do not edit the Open question, its lean or ANIM-D5.
+
+**Tests.** `tests/crowd.rs` uses the fixture walker as the archetype: `CrowdAnim::new(walker
+graph, "moves", walk clip, 1.0).with_param("speed", Float(1.4))`, with the walk clip built as
+`tests/lod.rs`'s `walk_clip()` (same biped, same skeleton hash), a viewer at the origin, default
+settings (promote at ≤ 80 m, demote past 96 m, cap 8), 60 Hz. "Twin" is a `PhaseOnly` without
+`CrowdAnim` at 1,000 m with the same clip, phase and rate. Pose comparison is `tests/lod.rs`'s
+`close` (translation and `|dot| − 1` each under the tolerance).
+- `a_crowd_character_gets_a_graph_inside_the_quarter_distance`: at 120 m, 30 ticks with no
+  instance and `lods[3] == 1`; moved to 79 m, the next tick it has an `AnimGraphInstance` and an
+  `AnimLodState` at Quarter, no `PhaseOnly`, and `crowd_promoted == 1`; one at 5 m is promoted at
+  Full (no `AnimLodState`).
+- `promotion_seeks_the_phase_without_a_pop`: start phases 0.0, 0.37 and 0.99 (the wrap). Full
+  case (5 m): on the promotion tick and each of the 60 after, the pose is `close` to the twin's
+  `sample_pose` within 1e-4, and `node_phase("moves")` equals the twin's phase within 1e-5. Quarter
+  case (60 m): on the promotion tick the pose is `close` to the twin's within 1e-4; over the 16
+  ticks after, no joint turns more in one tick than 1.25 × the twin's largest per-tick joint turn
+  over the same ticks, plus 1e-4 rad.
+- `demotion_waits_past_the_margin_and_keeps_the_phase`: promoted at 60 m; at 90 m, 120 ticks with
+  no demotion; at 97 m, the next tick it has a `PhaseOnly` whose phase is the twin's within 1e-4
+  (wrap-aware), and no `AnimGraphInstance`, `Pose`, `AnimLodState`, `PreviousPose`,
+  `SkinningPalette`, `AnimNotifies` or `RootMotionDelta`; `CrowdAnim` stays.
+- `no_flips_inside_the_band`: its distance swings between 70 and 95 m (period 2 s) for 600 ticks:
+  1 promotion and 0 demotions in total.
+- `demotion_waits_for_the_default_state`: promoted, then `still` set true for 30 ticks, then moved
+  to 200 m: still a graph for 60 ticks with `crowd_demotions_waiting == 1` each tick; `still` set
+  false: demoted no sooner than 12 ticks (the 0.2 s crossfade) and within 24.
+- `promotions_are_capped_and_nearest_first`: 40 characters at 41 to 80 m, 1 m apart, on spread
+  directions, the viewer inserted on tick 1: ticks 1 to 5 promote exactly the 8 nearest left each
+  tick (41 to 48 m first), `crowd_promotions_deferred` 32, 24, 16, 8, 0; with
+  `anim.crowd_promotions_per_tick` = 3 through `AnimConfig::apply_from`, 3 a tick.
+- `pins_and_the_missing_viewer_decide_for_crowds`: no viewer: a crowd character at 2 m stays
+  PhaseOnly for 60 ticks; one pinned `Full` at 300 m is promoted and evaluates at Full. With a
+  viewer: pinned `PhaseOnly` at 2 m stays PhaseOnly; a promoted one given `AnimLodPin(PhaseOnly)`
+  is demoted on its next tick.
+- `phase_only_crowds_never_build_a_graph` (Invariant 7): 1,000 characters at 100 to 299 m for 600
+  ticks: no entity has an `AnimGraphInstance`, `evaluated == 0`, `crowd_promoted == 0` and
+  `lods[3] == 1000` on every tick.
+- `crowds_are_deterministic_across_worker_counts`: 256 characters on a 16 × 16 grid 8 m apart, the
+  viewer crossing it at 6 m/s for 1,200 ticks; `SimJobs` of 0, 1, 2 and 4 workers with
+  `anim.deterministic` off, and once on: per tick, a hash over every crowd entity in entity order
+  of (entity bits, promoted or not, phase bits or pose bits) is identical in all five runs, and
+  each run has at least 50 promotions and 50 demotions.
+- `crowd_anim_checks_what_it_names`: unknown node; a `Machine` node; a node only in a non-default
+  state (a two-state graph written in the test); a clip of another skeleton (`SkeletonMismatch`);
+  an unknown parameter (`UnknownParam`); a bool given to a float (`ParamKind`). Each refused.
+- `seek_node_sets_a_phase_and_refuses_other_nodes`: on a walker instance, `seek_node("moves",
+  1.3)` gives `node_phase` 0.3, and one evaluation of `dt` later 0.3 + `dt` / the space's length
+  within 1e-6; `seek_node("main", 0.5)` is refused and changes nothing.
+- `drawn_phase_runs_between_ticks_and_wraps`: phase 0.95, a step of 0.1: after `advance`,
+  `drawn_phase(0.0) == 0.95`, `drawn_phase(0.5) == 0.0` and `drawn_phase(1.0) == 0.05`, each within
+  1e-6; a negative rate wraps the other way; after `set_clip`, `drawn_phase(a) == phase` for any
+  `a`.
+- `clip_key_is_the_documented_hash`: `clip_key()` equals an FNV-1a 64 computed in the test over
+  the name, a 0x00 byte and the skeleton hash's little-endian bytes, and `crowd_clip_key` of the
+  same.
+- `crowd_settings_are_read`: defaults 16 m and 8; `apply_from` with both keys sets them, and
+  out-of-range values clamp.
+- `tests/crowd_alloc.rs` `crowd_ticks_allocate_nothing_per_character` (`harness = false`, the
+  `socket_alloc.rs` counting allocator): after 60 warm-up ticks, the allocations of each of 600
+  steady `run_schedule` ticks with 1,000 PhaseOnly crowd characters (no promotion or demotion)
+  equal those with 1.
+- `tests/lod.rs`: the existing four tests pass unchanged; `bench_phase_only` rewritten as R7.
+
+**Settings.** Add to `animation.settings.ron`, both `live: true`:
+`anim.crowd_demote_margin_m` (name "Crowd demotion margin", help "A crowd character with a graph
+goes back to a clip phase only this far past the quarter-rate distance, so it does not switch back
+and forth at the edge.", section "LOD", `Int(min: 0, max: 200)`, default 16, unit "m", scope Game,
+cost [Cpu], phase 5, spec "Crowds") and `anim.crowd_promotions_per_tick` (name "Crowd promotions
+per tick", help "Most crowd characters given a graph in one tick, nearest first. The rest wait for
+a later tick.", section "Budgets", `Int(min: 1, max: 256)`, default 8, unit "characters", scope
+Game, cost [Cpu], phase 5, spec "Crowds").
+
+**Done when.**
+- `cargo test -p euc_animation`
+- `cargo test --release -p euc_animation --test lod -- --ignored --test-threads=1 bench_phase_only`
+  with `EUC_VERIFY_BENCH_LOG` set, its median under 0.06 ms; then the perf gate's judgement for
+  this crate (`cargo run -p euc_verify --bin euc-verify -- run --trigger nightly --only gate.perf
+  --changed-file engine/crates/simulation/euc_animation/src/crowd.rs`), both logged in the PR.
+- `cargo run -p xtask -- budgets-sync --check`, `cargo run -p xtask -- check-settings`,
+  `cargo run -p xtask -- check-plan`, `cargo run -p xtask -- check-server`
+- `cargo run -p xtask -- ci`
+- A reviewer can check: no `AnimGraphInstance` is built for a character that is not promoted
+  (`CrowdAnim` holds an `Arc<BoundGraph>` only); the crowd step runs in entity order with sorted
+  promotion candidates; the only baseline change is R7's two rows.
+
+**Review.**
+- The crowd step allocates nothing per character in a steady tick, and the alloc test compares
+  1,000 against 1, not against zero.
+- Promotion goes through the ordinary graph path on its tick (no `dt = 0` special case); the seek
+  is from the pre-advance phase.
+- Demotion is refused while the graph is not settled, and the components R5 lists are removed.
+- No viewer: nothing promoted or demoted by distance; pins still work.
+- The budget rows, the baseline file and the bench agree: `bench_phase_only` is the P5 row at
+  1,000 characters through the system; `bench_phase_only_2k` is the P7 row and has no bench yet.
+- `clip_key`'s formula is documented in the module spec and matches the test's hand computation.
+- No clip-choosing logic, no edit to the Open question, its lean or ANIM-D5; nothing in
+  `euc_char_render`, `euc_population` or `euc_client`.
+
+**Built.** As above, by the ruling. Results: `tests/crowd.rs` (14 tests) and
+`tests/crowd_alloc.rs` pass; the whole crate's tests pass; clippy is clean. `bench_phase_only`
+in release in the build container: median 0.011 ms for a tick of 1,000 crowd characters through
+the system (target 0.03 ms, limit 0.06 ms); the same tick with no crowd, 0.0007 ms, so the row
+measures the crowd, not the scheduler. `budgets-sync --write` changed exactly the two rows of R7
+(`bench_phase_only` now the P5 row, `bench_phase_only_2k` added for P7, no samples). Choices
+inside the ruling:
+- The crowd step reads and advances phases in one query pass (`PhaseOnly`, transform and pin
+  together) instead of one entity lookup per component, which took the first version's 0.052 ms
+  to 0.011 ms. Phases advance in query order (each is independent); promotions and demotions
+  still run in sorted order (demotions by entity, promotions nearest first).
+- A demoted character's phase is advanced on its demotion tick too (it takes the node's phase
+  plus the time owed, then this tick's advance), so it matches a full-rate twin on that tick, as
+  the demotion test requires.
+- `demotion_waits_for_the_default_state`'s lower bound is 9 ticks, not 12: at 200 m the graph runs
+  at Quarter, and its first turn after `still` clears carries up to 3 ticks of time from before.
+
+Still open:
+- `gate.perf` was not judged by `euc-verify run --trigger nightly --only gate.perf`: that runs
+  every ignored bench in the workspace, which did not fit beside the stream's CI run; the bench's
+  own median (0.011 ms against the 0.06 ms hard limit) is logged above.
+- Person check (delegated, Decision Maker, at review): the `verify/baselines/reference/euc_animation.json`
+  diff (R7).
+- The eucalyptus MCP server did not connect, so the task board was not updated.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (Crowds, LOD policy, Performance
+budgets; Task slicing step 8).
 
 ### ANIM-12 Physical blend and facial weights
 
@@ -358,9 +954,10 @@ package's or the game's.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P7 | L | ANIM-10, ANIM-11 | todo |
+| P7 | L | ANIM-10, ANIM-11, ANIM-30 | todo |
 
-**Scope.** Learned motion-matching projection, 2,000 PhaseOnly pedestrians, a 128 Hz server row.
+**Scope.** Learned motion-matching projection, 2,000 PhaseOnly pedestrians
+(`bench_phase_only_2k`, the P7 budget row), a 128 Hz server row.
 
 **Spec.** Evolution path v3.
 
@@ -953,6 +1550,131 @@ Still open:
 - Under loss, the ticks between a server change and the correction keep their first prediction in the owner's history (netcode corrects from the newest server state); only their record differs, the present is corrected.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A2, #925 (`acf1285b`): merged tree = the approved head ab7c234f; the wire read at merge (`p4m-pr925-review.md` §2 to §5); Still open accepted as recorded; record `reviews/done-sweep/ANIM-26.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
+
+### ANIM-27 Crowd clip crossfades
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ANIM-11 | todo |
+
+**Scope.** `PhaseOnly::set_clip` cuts from one clip to the next, so a pedestrian that stops to
+idle or starts to walk pops on screen. Give the crowd form a crossfade without a graph: the
+outgoing clip, its phase and a weight easing to 0 over a time, advanced in the crowd step, with
+`drawn_phase` and `clip_key` for both, and a demotion that starts no fade. Character rendering's
+`CrowdInstance` must carry the second clip and the weight (a CHAR change to file with it). Who
+changes a crowd character's clip (population by activity, or a tiny graph) is the spec's Open
+question and is not decided here. Filed by `reviews/p5/anim11-ruling.md` (R2).
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (Crowds; Open question on PhaseOnly
+clips).
+
+### ANIM-28 Inertialised motion-matching transitions
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ANIM-10 | todo |
+
+**Scope.** Filed by `reviews/p5/anim10-ruling.md` (R2). A matcher's switch keeps one clip
+sampled: at the switch it records, per joint, the offset between the pose drawn and the incoming
+clip and the offset's velocity, and decays both to zero with a critically damped spring over a
+half-life. No outgoing clip is sampled during the transition. `MotionMatchConfig` gains the
+half-life; crossfades stay as an option. Gate: no joint turns more in a tick than ANIM-10's
+crossfade bound, and a transition costs one clip sample a tick.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (Motion matching).
+
+### ANIM-29 Motion matching in graphs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | ANIM-10 | todo |
+
+**Scope.** Filed by `reviews/p5/anim10-ruling.md` (R2). A `MotionMatch` graph node that plays
+what a matcher picks inside a state, so motion matching replaces the locomotion sample before
+evaluate commits (Tick order), under the graph's crossfades, layers, montages, foot IK, sockets
+and mounts. Covers:
+- the `.magraph` format and its version, the cook's checks, the content hash and hot reload;
+- `seek_node` and the settled rule;
+- `bind_net` refusing the node until ANIM-31;
+- matched characters at Half and Quarter rates;
+- notifies from matched clips.
+
+Gate: a graph with the node and the same goals picks the same clips and times as ANIM-10's
+matcher; the matcher's 8-a-tick cap counts graph and component matches together.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (Tick order; Motion matching;
+What to build 12).
+
+### ANIM-30 The motion database cook
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ANIM-10 | todo |
+
+**Scope.** Filed by `reviews/p5/anim10-ruling.md` (R2). The spec's `.mmatch`:
+- feature rows quantised to `i16` per dimension over the normalisation;
+- the clip table by `crowd_clip_key`;
+- room for the learned projection (`f16`, ANIM-14);
+- a reader that refuses and never panics.
+
+A cook step builds it from a clip list and a skeleton, and a game loads it instead of building
+at start. The format is ruled when this is expanded. Gate: two cooks give the same bytes; a cooked
+database answers 1,000 seeded queries with the same rows as the load-time build, or within a
+stated quantisation bound; the reader survives the fuzz rule.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (Data formats; Integration points,
+asset pipeline).
+
+### ANIM-31 Networked and predicted motion matching
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | ANIM-29, ANIM-08 | todo |
+
+**Scope.** Filed by `reviews/p5/anim10-ruling.md` (R2). The spec's mitigation for "Motion matching
+vs prediction":
+- the owning client and the server search on the same feature row with the same cap and order;
+- the chosen clip and time travel in the net state;
+- a correction restores the matcher and re-simulates;
+- remote clients follow clip and time and never search.
+
+The net state's layout is Human review required. Gate: a predicted matched pawn re-simulates bit
+for bit under loss, and its cost stays within `AnimNetState`'s budget row.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (Prediction and replication; Risks:
+motion matching vs prediction).
+
+### ANIM-32 Motion-matching debug view and tool
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ANIM-10 | todo |
+
+**Scope.** Filed by `reviews/p5/anim10-ruling.md` (R2).
+- `anim.debug_view`'s `motion_features` choice, made live: the goal's and the playing row's
+  trajectories and foot features as `DebugDraw` lines.
+- The `anim.query_motion` tool (`{database, query}` → `{clip, time_s, cost}`) in the `anim_*`
+  surface behind `tools`.
+
+Gate: the lines for a fixture character match its features; the tool returns `query`'s hit.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (What to build 21; Agent surface).
+
+### ANIM-33 Motion goals from gameplay movement
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ANIM-10 | todo |
+
+**Scope.** Filed by `reviews/p5/anim10-ruling.md` (R2). Gameplay writes a matched pawn's
+`MotionGoal` from its movement model: the desired velocity and facing, predicted forward with a
+spring, in the model frame, before `anim.evaluate`, so a pawn is matched with no game code. The
+crate (gameplay's movement or a bridge) is chosen when this is expanded. Gate: a pawn walking a
+seeded path with a fixture database stays within a stated distance of its capsule's trajectory,
+and its clips follow its speed changes.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (Motion matching; Integration
+points, gameplay-framework).
 
 ## Module rules for implementers
 

@@ -82,11 +82,18 @@ fn state_path(asset: &BrainAsset, leaf: u16) -> String {
     })
 }
 
-/// The tree the brain's state runs, or its only tree.
+/// The tree the brain's state runs (a utility state's current option's tree), or its only tree.
 fn running_tree(asset: &BrainAsset, runtime: &BrainRuntime) -> Option<u16> {
     match (&asset.machine, runtime.leaf) {
         (None, _) => (!asset.trees.is_empty()).then_some(0),
-        (Some(m), Some(leaf)) => m.running_tree(leaf).map(|(_, t)| t),
+        (Some(m), Some(leaf)) => match m.running_host(leaf)? {
+            (_, crate::StateHost::Tree(t)) => Some(t),
+            (_, crate::StateHost::Utility(u)) => {
+                let set = asset.utility.get(usize::from(u))?;
+                let c = usize::from(runtime.utility.get(usize::from(u))?.current?);
+                (c < set.len()).then(|| set.option_tree(c))
+            }
+        },
         (Some(_), None) => None,
     }
 }

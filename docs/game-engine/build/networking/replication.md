@@ -2793,7 +2793,7 @@ stays at 0.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REPL-24, NETC-12 | review |
+| P4 | S | REPL-24, NETC-12 | done |
 
 **Goal.** Predicted fields (marked by NETC-12's `predicted` attribute) go lossless to their
 owner, so a corrected client carries no quantisation error and prediction tolerances can drop
@@ -2865,6 +2865,8 @@ everyone else; the wire digests are re-pinned on purpose.
   `tests/deltas.rs` (old values in comments), the bandwidth goldens, the replay golden and fuzz
   seeds, the duel capture golden in `euc_netcode`, the gameplay registry's schema hashes, and the
   anti-cheat scenes' end positions, which leave the 2^-10 m grid.
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1025, reviewed and approved there. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
 ### REPL-26 Hide with the parent (`NetRelevancyParent`)
 

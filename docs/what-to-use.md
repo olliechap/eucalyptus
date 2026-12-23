@@ -73,6 +73,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Depth-tested boxes, roofs, spheres, capsules, cylinders and sprites on the CPU | `euc_iso::IsoFrame` with `Draw` and `Prim`; `draw_parallel` over the job pool |
 | Shading ramps, dither, sun shadows, edges, ambient occlusion | `euc_iso::Ramp`, `Palette`, `IsoFrame::shade`, `shadows`, `edges`, `ambient_occlusion` |
 | Edges that darken or warm an object's own colour, never on the ground | `EdgeStyle::tinted()` with `outline_tint`, `behind_tint`, `rim_toward`, `rim_mix`; `skip_ground`, `with_ground_slope(proj)` |
+| Hundreds of animated background people in a 3D world | `euc_char_render`'s `CrowdCharacter` and `Crowds` (atlas from `euc_client::bake_crowd_atlas`, frames from `euc_client::install_crowd_frames`) with `euc_animation::CrowdAnim` (CHAR-07) |
+| A 3D character whose locomotion is picked from a large set of clips (motion matching) | `euc_animation`'s `MotionDatabase`, `MotionMatcher` and `MotionGoal`, played by `anim.motion_match` (ANIM-10) |
 | Figures posed from bones, with keyed clips and notifies on a frame | `euc_iso::Rig`, `FigureClip`, `ClipPlayer` (`advance` returns the clip's `FigureNotify` ids) |
 | Baked static scenery per chunk | `euc_iso::ChunkCache` (`update`, `compose`) |
 | Fog of war drawn over an iso frame | `euc_iso::draw_explore_mask` |
@@ -109,6 +111,9 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Planks, tile courses and bark in ramp shading | `Ramp::with_grain` and `Grain`; `IsoFrame::shade_with` for a game's own offset |
 | Falling through to ground when the layer under is hidden too | `IsoFrame::with_ground_layer`, `ChunkCache::with_ground_layer` |
 | The same frame on the GPU | `euc_iso::IsoGpu` and `GpuChunkCache`; switch when the CPU frame no longer fits the budget |
+| A character's expressions and other shapes from a glTF file | Nothing to convert: they import by name (APIPE-56); `euc_client::morph_targets_from_ir` for the GPU, `MorphTargets::index_of("smile")` for a shape's index |
+| Surfaces lit by a painted sky's own colours, warm toward a sunset | Nothing: `AnalyticSky::directional_ambient` is on by default (ENV-31) |
+| Hundreds of animated 3D characters on screen | `euc_char_render::Characters::set_mesh_lods` (a lighter mesh by distance, capped near the camera); [Hordes](guide/hordes.md) |
 
 ## Sound
 
@@ -166,6 +171,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | A fixed tick | `euc_kernel::TickClock` |
 | Split work over the job pool | `JobSystem::parallel_for`, `parallel_chunks_mut` (one slice), `parallel_rows` (several per-pixel buffers in step) |
 | Screenshots after playing for a while, replayed input | `--shot PATH@N`, `--replay FILE`, `--record FILE` (KERN-20) |
+| Pictures of an animation or a whole scripted run | `--film DIR@FROM-TO/EVERY` (KERN-51), instead of a flag of your own |
 
 ## Building for the web
 

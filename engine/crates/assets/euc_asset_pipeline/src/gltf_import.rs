@@ -12,14 +12,18 @@ use gltf::mesh::{Mode, Semantic};
 
 use crate::ir::{
     AlphaMode, AnimChannelIr, AnimPath, AnimationIr, Interpolation, JointIr, MaterialIr, MeshIr,
-    NodeIr, SceneIr, SceneTexture, SkeletonIr, Submesh, TextureIr, TextureRef, TextureSource,
-    TextureUsage, Transform,
+    MorphTargetIr, NodeIr, SceneIr, SceneTexture, SkeletonIr, Submesh, TextureIr, TextureRef,
+    TextureSource, TextureUsage, Transform,
 };
 use crate::raster::ImageBudget;
 use crate::{mesh, AssetError};
 
 /// Largest accessor without a buffer view (all zeros, or sparse only), in bytes.
 const MAX_VIEWLESS_BYTES: usize = 64 << 20;
+/// Most bytes a scene's morph targets take as imported (24 a vertex and target): a face rig of
+/// 100,000 vertices and 256 targets fits. Targets may share one accessor, or have none of their
+/// own bytes, so a small file could otherwise ask for any amount.
+const MAX_MORPH_BYTES: usize = 1 << 30;
 
 fn err(message: impl Into<String>) -> AssetError {
     AssetError::Gltf(message.into())
@@ -208,6 +212,7 @@ pub fn import_gltf_scene_within(
     scene.references.extend(textures.external_paths);
 
     // Meshes.
+    let mut morph_bytes = 0usize;
     for gmesh in doc.meshes() {
         let name = gmesh
             .name()
@@ -223,7 +228,7 @@ pub fn import_gltf_scene_within(
         let mut any_skin = false;
         let mut parts = Vec::new();
         for primitive in gmesh.primitives() {
-            match read_primitive(&reader, &primitive)? {
+            match read_primitive(&reader, &primitive, &mut morph_bytes)? {
                 Some(part) => {
                     any_uv0 |= !part.uv0.is_empty();
                     any_uv1 |= !part.uv1.is_empty();
@@ -237,6 +242,8 @@ pub fn import_gltf_scene_within(
                 )),
             }
         }
+        out.morph_targets = empty_morph_targets(&gmesh, &parts, &mut scene.warnings);
+        add_morph_vertices(&mut out.morph_targets, &parts);
         for (part, material) in parts {
             append_part(
                 &mut out, part, material, any_uv0, any_uv1, any_color, any_skin,
@@ -489,6 +496,86 @@ pub(crate) fn build_skeleton(
     (skeleton, remap)
 }
 
+/// The mesh's morph targets with no vertices yet: as many as its primitive with the most has,
+/// named by `extras.targetNames` (on the mesh, where Blender and most tools write it, or on a
+/// primitive), else `target<i>`.
+fn empty_morph_targets(
+    gmesh: &gltf::Mesh<'_>,
+    parts: &[(Part, Option<u32>)],
+    warnings: &mut Vec<String>,
+) -> Vec<MorphTargetIr> {
+    let count = parts.iter().map(|(p, _)| p.morphs.len()).max().unwrap_or(0);
+    if count == 0 {
+        return Vec::new();
+    }
+    let mesh_name = gmesh.name().unwrap_or("mesh");
+    if parts.iter().any(|(p, _)| p.morphs.len() != count) {
+        warnings.push(format!(
+            "{mesh_name}: its primitives have different numbers of morph targets; a missing one \
+             moves nothing"
+        ));
+    }
+    if gmesh.weights().is_some_and(|w| w.iter().any(|w| *w != 0.0)) {
+        warnings.push(format!(
+            "{mesh_name}: its default morph weights are not imported; every target starts at 0"
+        ));
+    }
+    let names = target_names(gmesh.extras())
+        .or_else(|| gmesh.primitives().find_map(|p| target_names(p.extras())))
+        .unwrap_or_default();
+    (0..count)
+        .map(|i| MorphTargetIr {
+            name: names
+                .get(i)
+                .cloned()
+                .flatten()
+                .unwrap_or_else(|| format!("target{i}")),
+            ..MorphTargetIr::default()
+        })
+        .collect()
+}
+
+/// `targetNames` of an `extras` object; `None` when it has none. An entry that is not a
+/// non-empty string is `None`, so the names after it keep their places.
+fn target_names(extras: &gltf::json::Extras) -> Option<Vec<Option<String>>> {
+    let value: serde_json::Value = serde_json::from_str(extras.as_ref()?.get()).ok()?;
+    let names = value.get("targetNames")?.as_array()?;
+    Some(
+        names
+            .iter()
+            .map(|n| n.as_str().filter(|n| !n.is_empty()).map(str::to_string))
+            .collect(),
+    )
+}
+
+/// Appends every part's offsets to the mesh's targets, in the order [`append_part`] appends the
+/// vertices. A part without a target gets zeros; a target has normal offsets when any part does.
+fn add_morph_vertices(targets: &mut [MorphTargetIr], parts: &[(Part, Option<u32>)]) {
+    for (i, target) in targets.iter_mut().enumerate() {
+        let of = |part: &Part| part.morphs.get(i).map(|m| m.normals.len()).unwrap_or(0);
+        let any_normals = parts.iter().any(|(part, _)| of(part) > 0);
+        for (part, _) in parts {
+            let n = part.positions.len();
+            let add = |out: &mut Vec<[f32; 3]>, from: Option<&Vec<[f32; 3]>>| match from {
+                Some(from) if !from.is_empty() => out.extend(from),
+                _ => out.extend(std::iter::repeat_n([0.0; 3], n)),
+            };
+            let morph = part.morphs.get(i);
+            add(&mut target.deltas, morph.map(|m| &m.positions));
+            if any_normals {
+                add(&mut target.normal_deltas, morph.map(|m| &m.normals));
+            }
+        }
+    }
+}
+
+/// One morph target of a primitive: offsets per vertex, each empty when the file gives none.
+#[derive(Default)]
+pub(crate) struct PartMorph {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+}
+
 /// One primitive's vertex streams, triangulated.
 pub(crate) struct Part {
     pub positions: Vec<[f32; 3]>,
@@ -499,12 +586,14 @@ pub(crate) struct Part {
     pub colors: Vec<[f32; 4]>,
     pub joints: Vec<[u16; 4]>,
     pub weights: Vec<[f32; 4]>,
+    pub morphs: Vec<PartMorph>,
     pub indices: Vec<u32>,
 }
 
 fn read_primitive(
     reader: &Accessors<'_>,
     primitive: &gltf::Primitive<'_>,
+    morph_bytes: &mut usize,
 ) -> Result<Option<Part>, AssetError> {
     let positions = match primitive.get(&Semantic::Positions) {
         Some(a) => reader.vec3(&a)?,
@@ -527,6 +616,7 @@ fn read_primitive(
         colors: Vec::new(),
         joints: Vec::new(),
         weights: Vec::new(),
+        morphs: Vec::new(),
         indices: Vec::new(),
     };
     if let Some(a) = primitive.get(&Semantic::Normals) {
@@ -568,6 +658,25 @@ fn read_primitive(
             }
         }
     }
+    // Every target is counted before any is read.
+    *morph_bytes = n
+        .checked_mul(24)
+        .and_then(|bytes| bytes.checked_mul(primitive.morph_targets().count()))
+        .and_then(|bytes| morph_bytes.checked_add(bytes))
+        .filter(|total| *total <= MAX_MORPH_BYTES)
+        .ok_or_else(|| err("the scene's morph targets are too large"))?;
+    for target in primitive.morph_targets() {
+        let mut morph = PartMorph::default();
+        if let Some(a) = target.positions() {
+            morph.positions = reader.vec3(&a)?;
+            check(morph.positions.len(), "a morph target's POSITION")?;
+        }
+        if let Some(a) = target.normals() {
+            morph.normals = reader.vec3(&a)?;
+            check(morph.normals.len(), "a morph target's NORMAL")?;
+        }
+        part.morphs.push(morph);
+    }
     let raw: Vec<u32> = match primitive.indices() {
         Some(a) => reader.indices(&a)?,
         None => (0..n as u32).collect(),
@@ -594,6 +703,10 @@ fn read_primitive(
         mesh::push_copies(&mut part.colors, &copies);
         mesh::push_copies(&mut part.joints, &copies);
         mesh::push_copies(&mut part.weights, &copies);
+        for morph in &mut part.morphs {
+            mesh::push_copies(&mut morph.positions, &copies);
+            mesh::push_copies(&mut morph.normals, &copies);
+        }
         part.tangents =
             mesh::generate_tangents(&part.positions, &part.normals, &part.uv0, &part.indices);
     }
@@ -1412,5 +1525,163 @@ pub(crate) mod tests {
             br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"../x.bin","byteLength":4}]}"#;
         let e = import_gltf_scene("a/b.gltf", external, &mut |_| Ok(vec![0; 4])).unwrap_err();
         assert!(e.to_string().contains("escapes"), "{e}");
+    }
+
+    /// A face of two primitives with the targets "smile" and "blink". The first primitive's UVs
+    /// are mirrored across its shared edge, so its vertices split; "blink" is a sparse accessor
+    /// on it with no buffer view, and on the second primitive "smile" has no POSITION and
+    /// "blink" no NORMAL. `extras` goes on the mesh, `weights` are its default weights.
+    fn face_glb(extras: &str, weights: &str) -> Vec<u8> {
+        let mut bin = Bin::default();
+        let quad = bin.f32s(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0]);
+        // Triangle 1 2 3 folds back over triangle 0 1 2 in UV space.
+        let uvs = bin.f32s(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        let two = bin.view(&[0, 0, 1, 0, 2, 0, 1, 0, 3, 0, 2, 0]);
+        let smile = bin.f32s(&[0.0, 0.1, 0.0, 0.0, 0.2, 0.0, 0.0, 0.3, 0.0, 0.0, 0.4, 0.0]);
+        let smile_n = bin.f32s(&[
+            0.0, 0.0, -0.1, 0.0, 0.0, -0.2, 0.0, 0.0, -0.3, 0.0, 0.0, -0.4,
+        ]);
+        let blink_at = bin.view(&[2, 0]);
+        let blink_v = bin.f32s(&[0.0, 0.0, 0.5]);
+        let tri = bin.f32s(&[5.0, 0.0, 0.0, 6.0, 0.0, 0.0, 5.0, 1.0, 0.0]);
+        let tri_blink = bin.f32s(&[0.0, 0.0, 0.7, 0.0, 0.0, 0.8, 0.0, 0.0, 0.9]);
+        let times = bin.f32s(&[0.0, 1.0]);
+        let track = bin.f32s(&[0.0, 1.0, 1.0, 0.0]);
+        let json = format!(
+            r#"{{
+  "asset": {{"version": "2.0"}},
+  "nodes": [{{"name": "face", "mesh": 0}}],
+  "meshes": [{{"name": "face"{weights}{extras}, "primitives": [
+    {{"attributes": {{"POSITION": 0, "TEXCOORD_0": 1}}, "indices": 2,
+      "targets": [{{"POSITION": 3, "NORMAL": 4}}, {{"POSITION": 5}}]}},
+    {{"attributes": {{"POSITION": 6}}, "targets": [{{}}, {{"POSITION": 7}}]}}]}}],
+  "animations": [{{"name": "talk",
+    "channels": [{{"sampler": 0, "target": {{"node": 0, "path": "weights"}}}}],
+    "samplers": [{{"input": 8, "output": 9}}]}}],
+  "accessors": [
+    {{"bufferView": {quad}, "componentType": 5126, "count": 4, "type": "VEC3"}},
+    {{"bufferView": {uvs}, "componentType": 5126, "count": 4, "type": "VEC2"}},
+    {{"bufferView": {two}, "componentType": 5123, "count": 6, "type": "SCALAR"}},
+    {{"bufferView": {smile}, "componentType": 5126, "count": 4, "type": "VEC3"}},
+    {{"bufferView": {smile_n}, "componentType": 5126, "count": 4, "type": "VEC3"}},
+    {{"componentType": 5126, "count": 4, "type": "VEC3", "sparse": {{"count": 1,
+      "indices": {{"bufferView": {blink_at}, "componentType": 5123}},
+      "values": {{"bufferView": {blink_v}}}}}}},
+    {{"bufferView": {tri}, "componentType": 5126, "count": 3, "type": "VEC3"}},
+    {{"bufferView": {tri_blink}, "componentType": 5126, "count": 3, "type": "VEC3"}},
+    {{"bufferView": {times}, "componentType": 5126, "count": 2, "type": "SCALAR"}},
+    {{"bufferView": {track}, "componentType": 5126, "count": 4, "type": "SCALAR"}}
+  ],
+  "bufferViews": [{views}],
+  "buffers": [{{"byteLength": {len}}}]
+}}"#,
+            views = bin.views.join(","),
+            len = bin.bytes.len(),
+        );
+        make_glb(json.as_bytes(), &bin.bytes)
+    }
+
+    fn import(glb: &[u8]) -> Result<SceneIr, AssetError> {
+        import_gltf_scene("chars/face.glb", glb, &mut |_| Ok(Vec::new()))
+    }
+
+    /// APIPE-56: every target comes in with its name and one offset a vertex, each still on its
+    /// vertex after the UV split and across primitives, and cooks as an FBX's does.
+    #[test]
+    fn morph_targets_are_imported() {
+        let names = r#", "extras": {"targetNames": ["smile", "blink"]}"#;
+        let scene = import(&face_glb(names, "")).unwrap();
+        assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
+        let mesh = &scene.meshes[0];
+        assert!(mesh.vertex_count() > 7, "the mirrored seam splits");
+        let [smile, blink] = &mesh.morph_targets[..] else {
+            panic!("{:?}", mesh.morph_targets)
+        };
+        assert_eq!((&*smile.name, &*blink.name), ("smile", "blink"));
+        assert_eq!(smile.normal_deltas.len(), mesh.vertex_count());
+        assert!(blink.normal_deltas.is_empty(), "no primitive gives any");
+        for (v, p) in mesh.positions.iter().enumerate() {
+            let (up, out) = if p[0] < 2.0 {
+                let corner = p[0] + 2.0 * p[1];
+                (0.1 * (corner + 1.0), if corner == 2.0 { 0.5 } else { 0.0 })
+            } else {
+                (0.0, 0.7 + 0.1 * (p[0] - 5.0) + 0.2 * p[1])
+            };
+            let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|c| (a[c] - b[c]).abs() < 1e-6);
+            assert!(near(smile.deltas[v], [0.0, up, 0.0]), "{v} at {p:?}");
+            assert!(
+                near(smile.normal_deltas[v], [0.0, 0.0, -up]),
+                "{v} at {p:?}"
+            );
+            assert!(near(blink.deltas[v], [0.0, 0.0, out]), "{v} at {p:?}");
+        }
+        // The weight track drives the targets in the same order.
+        let track = &scene.animations[0].channels[0];
+        assert_eq!((track.path, track.components), (AnimPath::Weights, 2));
+        assert_eq!(track.sample(0.0), [0.0, 1.0]);
+        // The scene, and the mesh once cooked, keep them.
+        assert_eq!(SceneIr::decode(&scene.encode()).unwrap(), scene);
+        let (optimised, _) = mesh::optimize_mesh(mesh).unwrap();
+        let cooked = mesh::encode_cooked_mesh(&optimised).unwrap();
+        let back = mesh::decode_cooked_mesh(&cooked).unwrap();
+        assert_eq!(back.morph_targets[1].name, "blink");
+        let most = |t: &MorphTargetIr| t.deltas.iter().map(|d| d[2]).fold(0.0f32, f32::max);
+        assert!((most(&back.morph_targets[1]) - 0.9).abs() < 1e-3);
+    }
+
+    #[test]
+    fn unnamed_targets_are_numbered_and_default_weights_are_reported() {
+        let names = |extras: &str| -> Vec<String> {
+            let scene = import(&face_glb(extras, "")).unwrap();
+            let targets = &scene.meshes[0].morph_targets;
+            targets.iter().map(|t| t.name.clone()).collect()
+        };
+        assert_eq!(names(""), ["target0", "target1"]);
+        // A name that is not a string keeps its place; extras of another tool are ignored.
+        let odd = r#", "extras": {"targetNames": [7, "blink", "extra"]}"#;
+        assert_eq!(names(odd), ["target0", "blink"]);
+        assert_eq!(names(r#", "extras": {"targetNames": 3}"#), names(""));
+        assert_eq!(names(r#", "extras": "a note""#), names(""));
+
+        let scene = import(&face_glb("", r#", "weights": [0.0, 0.5]"#)).unwrap();
+        assert!(
+            scene
+                .warnings
+                .iter()
+                .any(|w| w.contains("default morph weights")),
+            "{:?}",
+            scene.warnings
+        );
+        let scene = import(&face_glb("", r#", "weights": [0.0, 0.0]"#)).unwrap();
+        assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
+    }
+
+    /// Targets that share an accessor with no bytes of its own cost a file nothing, so what they
+    /// would take is counted before it is read.
+    #[test]
+    fn hostile_morph_targets_are_refused() {
+        // One zero index, then one zero offset: enough for a sparse accessor of any length.
+        let sparse = r#""sparse": {"count": 1, "indices": {"bufferView": 0, "componentType": 5123},
+"values": {"bufferView": 1}}"#;
+        let file = |count: u32, target_count: u32, targets: usize| {
+            format!(
+                r#"{{"asset": {{"version": "2.0"}},
+"buffers": [{{"uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAA==", "byteLength": 16}}],
+"bufferViews": [{{"buffer": 0, "byteLength": 2}}, {{"buffer": 0, "byteOffset": 4, "byteLength": 12}}],
+"meshes": [{{"primitives": [{{"attributes": {{"POSITION": 0}}, "targets": [{}]}}]}}],
+"accessors": [{{"componentType": 5126, "count": {count}, "type": "VEC3", {sparse}}},
+              {{"componentType": 5126, "count": {target_count}, "type": "VEC3", {sparse}}}]}}"#,
+                vec![r#"{"POSITION": 1}"#; targets].join(",")
+            )
+        };
+        let import = |json: String| import(json.as_bytes());
+        import(file(3, 3, 2)).unwrap();
+        let e = import(file(3, 4, 1)).unwrap_err().to_string();
+        assert!(e.contains("morph target"), "{e}");
+        let past_the_end = file(3, 3, 1).replace(r#"[{"POSITION": 1}]"#, r#"[{"POSITION": 9}]"#);
+        assert!(import(past_the_end).is_err());
+        // 500,000 vertices times 100 targets is 1.2 GB.
+        let e = import(file(500_000, 500_000, 100)).unwrap_err().to_string();
+        assert!(e.contains("too large"), "{e}");
     }
 }

@@ -38,6 +38,7 @@ fn ending() -> Sequence {
     let hero = key("hero");
     Sequence {
         version: SEQUENCE_VERSION,
+        overrides: vec![],
         name: "ending".into(),
         length_s: 10.0,
         shots: vec![
@@ -407,6 +408,7 @@ fn random_sequence(rng: &mut Rng) -> Sequence {
     checkpoints.dedup();
     Sequence {
         version: SEQUENCE_VERSION,
+        overrides: vec![],
         name: "random".into(),
         length_s,
         shots: vec![shot(0.0, [0.0, 0.0, 5.0], true)],

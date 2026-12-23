@@ -17,6 +17,7 @@ use euc_rhi::{
 
 use crate::copy::image_copy;
 use crate::device::Device;
+use crate::readback::StagedWrite;
 use crate::resources::BufferInfo;
 use crate::staging::StagingRing;
 
@@ -54,19 +55,21 @@ impl Device {
 
     /// Queues an upload that lands before the next submit. Short writes are padded to 4 bytes
     /// when the buffer has room. A `DeviceUpload` buffer the CPU can write is written in place
-    /// when nothing in flight uses it; otherwise the bytes go through the staging ring.
+    /// when nothing in flight uses it; otherwise the bytes go through the staging ring. If the
+    /// submit that carries them is refused, on whichever thread, they are lost: that submit gives
+    /// the error, the validation log says uploads were dropped, and a later read of the buffer
+    /// gives its old bytes.
     pub fn write_buffer(&self, buffer: Buffer, offset: u64, data: &[u8]) -> Result<(), RhiError> {
         self.alive()?;
         if data.is_empty() {
             return Ok(());
         }
-        let info = self.checked_write(buffer, offset, data.len() as u64)?;
+        let (info, _write) = self.checked_write(buffer, offset, data.len() as u64)?;
         if self.write_direct(buffer, &info, offset, data) {
             return Ok(());
         }
         self.shared.staging.upload_buffer::<fn(&mut [u8])>(
-            info.raw,
-            buffer.raw(),
+            (info.raw, buffer.raw(), info.readback),
             offset,
             data.len() as u64,
             Some(data),
@@ -87,7 +90,7 @@ impl Device {
         if size == 0 {
             return Ok(());
         }
-        let info = self.checked_write(buffer, offset, size)?;
+        let (info, _write) = self.checked_write(buffer, offset, size)?;
         if info.direct.is_some() {
             // The fill runs into scratch first, as the ring's do, so a fill that panics writes
             // nothing anywhere.
@@ -102,8 +105,7 @@ impl Device {
                 Ok(())
             } else {
                 self.shared.staging.upload_buffer::<fn(&mut [u8])>(
-                    info.raw,
-                    buffer.raw(),
+                    (info.raw, buffer.raw(), info.readback),
                     offset,
                     size,
                     Some(&scratch[..len]),
@@ -113,14 +115,25 @@ impl Device {
             return_scratch(scratch);
             return result;
         }
-        self.shared
-            .staging
-            .upload_buffer(info.raw, buffer.raw(), offset, size, None, Some(fill))
+        self.shared.staging.upload_buffer(
+            (info.raw, buffer.raw(), info.readback),
+            offset,
+            size,
+            None,
+            Some(fill),
+        )
     }
 
     /// `euc_rhi`'s checks on a write: a live buffer, a 4-byte aligned offset, and the write
-    /// (padded to 4) inside the buffer.
-    fn checked_write(&self, buffer: Buffer, offset: u64, len: u64) -> Result<BufferInfo, RhiError> {
+    /// (padded to 4) inside the buffer, which is not read in place. A write into readback memory
+    /// is registered until the caller has queued its copy and drops what this returns, so no read
+    /// in place starts between the two (RHI-38).
+    fn checked_write(
+        &self,
+        buffer: Buffer,
+        offset: u64,
+        len: u64,
+    ) -> Result<(BufferInfo, Option<StagedWrite<'_>>), RhiError> {
         let info = self
             .buffer_info(buffer)
             .ok_or(RhiError::InvalidHandle(buffer.raw()))?;
@@ -139,7 +152,12 @@ impl Device {
                 info.size
             )));
         }
-        Ok(info)
+        let write = if info.readback {
+            Some(self.shared.readback.begin_staged_write(buffer.raw())?)
+        } else {
+            None
+        };
+        Ok((info, write))
     }
 
     /// Writes `data` (padded with zeros to 4 bytes) straight into a `DeviceUpload` buffer's
@@ -156,7 +174,9 @@ impl Device {
         let _submits = shared.timeline.lock_submitted();
         let last_use = self.buffer_info(buffer).map_or(u64::MAX, |b| b.last_use);
         if last_use > completed.max(shared.timeline.completed_cached())
-            || shared.staging.is_pending_dst(buffer.raw())
+            || shared.staging.is_pending_dst(buffer.into())
+            // The submit that lost the device may have started, and noted no uses.
+            || shared.timeline.lost_error().is_some()
         {
             return false;
         }
@@ -170,7 +190,7 @@ impl Device {
         // flush (host writes before `vkQueueSubmit2` are visible to it).
         let dst =
             unsafe { std::slice::from_raw_parts_mut(base.as_ptr().add(offset as usize), padded) };
-        dst[..data.len()].copy_from_slice(data);
+        crate::staging::copy_in(dst, data);
         dst[data.len()..].fill(0);
         shared.staging.count_direct_write();
         true
@@ -262,9 +282,11 @@ impl Device {
             .texture_info(texture)
             .ok_or(RhiError::InvalidHandle(texture.raw()))?;
         let (bw, bh, block) = desc.format.block_size();
-        let row = bytes_per_row.unwrap_or(region.extent[0].div_ceil(bw) * block);
+        let row = bytes_per_row.unwrap_or(region.extent[0].div_ceil(bw).saturating_mul(block));
         let rows = region.extent[1].div_ceil(bh);
-        let needed = u64::from(row) * u64::from(rows) * u64::from(region.extent[2].max(1));
+        // Saturating: a size past `u64` is more than any `data` holds.
+        let needed =
+            (u64::from(row) * u64::from(rows)).saturating_mul(u64::from(region.extent[2].max(1)));
         if (data.len() as u64) < needed {
             return Err(validation(format!(
                 "write_texture into {} needs {needed} bytes, got {}",

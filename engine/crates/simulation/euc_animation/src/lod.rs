@@ -11,14 +11,16 @@
 //! evaluated ticks and cover the whole time since the last one.
 //!
 //! [`PhaseOnly`] is the crowd form: a clip, a phase and a rate on an entity with no graph,
-//! advanced in place each tick. Characters with a graph never go below Quarter.
+//! advanced in place each tick. Characters with a graph never go below Quarter. A crowd character
+//! with a [`crate::CrowdAnim`] moves between the two forms by distance (ANIM-11, `crowd.rs`).
 
 use std::sync::Arc;
 
 use euc_ecs::{Component, Entity, Resource};
 use euc_math::WorldPos;
 
-use crate::{AnimClip, Pose};
+use crate::math::Fnv;
+use crate::{AnimClip, AnimError, Pose, Skeleton};
 
 /// How often a character's graph runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -150,10 +152,16 @@ impl AnimLodState {
 }
 
 /// A crowd character's animation without a graph: one looping clip's phase (0..1) and its
-/// playback rate. Character rendering samples the clip at the phase.
+/// playback rate. Character rendering samples the clip at the phase: a crowd renderer reads
+/// [`Self::clip_key`] and [`Self::drawn_phase`] from the entity in extract, with no crate edge to
+/// animation (ANIM-11). The clip is private so its cached key cannot go stale.
 #[derive(Clone, Debug)]
 pub struct PhaseOnly {
-    pub clip: Arc<AnimClip>,
+    clip: Arc<AnimClip>,
+    key: u64,
+    /// The signed phase step of the last [`Self::advance`], before wrapping; 0 after
+    /// [`Self::new`] or [`Self::set_clip`].
+    step: f32,
     pub phase: f32,
     pub rate: f32,
 }
@@ -162,17 +170,73 @@ impl Component for PhaseOnly {}
 
 impl PhaseOnly {
     pub fn new(clip: Arc<AnimClip>, phase: f32, rate: f32) -> Self {
-        Self { clip, phase, rate }
+        let key = crowd_clip_key(&clip.name, clip.skeleton);
+        Self {
+            clip,
+            key,
+            step: 0.0,
+            phase,
+            rate,
+        }
+    }
+
+    /// The clip it plays.
+    pub fn clip(&self) -> &Arc<AnimClip> {
+        &self.clip
+    }
+
+    /// Plays another clip from `phase`, cutting (no crossfade, ANIM-27). The drawn step is 0
+    /// until the next advance.
+    pub fn set_clip(&mut self, clip: Arc<AnimClip>, phase: f32) {
+        self.key = crowd_clip_key(&clip.name, clip.skeleton);
+        self.clip = clip;
+        self.phase = phase;
+        self.step = 0.0;
     }
 
     /// Advances the phase by `dt` seconds of playback, wrapping.
     pub fn advance(&mut self, dt: f32) {
         let duration = self.clip.duration_s.max(1e-6);
-        self.phase = (self.phase + dt * self.rate / duration).rem_euclid(1.0);
+        self.step = dt * self.rate / duration;
+        self.phase = (self.phase + self.step).rem_euclid(1.0);
+    }
+
+    /// [`crowd_clip_key`] of the clip: what a crowd renderer's cook maps to its atlas row.
+    pub fn clip_key(&self) -> u64 {
+        self.key
+    }
+
+    /// The phase between the last tick (`alpha` 0) and this one (`alpha` 1), the way the clip
+    /// played, wrapped to 0..1: what a frame between ticks draws (ANIM-16's rule for poses).
+    pub fn drawn_phase(&self, alpha: f32) -> f32 {
+        let alpha = alpha.clamp(0.0, 1.0);
+        (self.phase - self.step * (1.0 - alpha)).rem_euclid(1.0)
+    }
+
+    /// The CPU reference of what an animation texture draws: the clip at `phase × duration`,
+    /// with the root held as a graph holds an in-place clip's root.
+    pub fn sample_pose(&self, skeleton: &Skeleton, out: &mut Pose) -> Result<(), AnimError> {
+        let t = self.phase * self.clip.duration_s;
+        self.clip.sample(skeleton, t, out)?;
+        self.clip.strip_root(skeleton, t, out);
+        Ok(())
     }
 }
 
-/// Advances every crowd phase by `dt`; `anim.evaluate` runs it each tick.
+/// The key a crowd renderer finds a clip's animation-texture rows by: FNV-1a 64 (offset
+/// `0xcbf29ce484222325`, prime `0x100000001b3`) over `name` in UTF-8, one `0x00` byte, then
+/// `skeleton_hash` as 8 little-endian bytes. A render cook computes it from the `.mclip` header
+/// without linking animation.
+pub fn crowd_clip_key(name: &str, skeleton_hash: u64) -> u64 {
+    let mut h = Fnv::new();
+    h.bytes(name.as_bytes());
+    h.bytes(&[0]);
+    h.bytes(&skeleton_hash.to_le_bytes());
+    h.0
+}
+
+/// Advances every crowd phase by `dt`. A game with its own crowd store may use it;
+/// `anim.evaluate` advances crowd entities itself.
 pub fn advance_phase_only(crowd: &mut [PhaseOnly], dt: f32) {
     for c in crowd {
         c.advance(dt);

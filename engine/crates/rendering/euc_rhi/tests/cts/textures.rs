@@ -95,6 +95,10 @@ needs! {
     fn write_texture_honours_bytes_per_row() {
         let Some(device) = device() else { return };
         let texture = texture(&device, 8, 8, Format::R8Unorm);
+        // New texels are not zero on every backend.
+        device
+            .write_texture(texture, &TextureRegion::full(8, 8), &[0; 64], None)
+            .unwrap();
         let region = TextureRegion {
             mip: 0,
             origin: [2, 1, 0],
@@ -538,6 +542,10 @@ needs! {
     fn bad_uploads_are_errors() {
         let Some(device) = device() else { return };
         let texture = texture(&device, 4, 4, Format::Rgba8Unorm);
+        // New texels are not zero on every backend.
+        device
+            .write_texture(texture, &TextureRegion::full(4, 4), &[0; 64], None)
+            .unwrap();
         let outside = TextureRegion {
             mip: 0,
             origin: [2, 2, 0],
@@ -600,12 +608,16 @@ fn texture_memory_follows_size_bytes() {
 }
 
 needs! {
-    memory, staging, readback, commands;
+    memory, staging, readback, copies;
     #[test]
     fn copy_texture_moves_a_region_and_ignores_the_dst_extent() {
         let Some(device) = device() else { return };
         let src = texture(&device, 4, 4, Format::R32Uint);
         let dst = texture(&device, 4, 4, Format::R32Uint);
+        // New texels are not zero on every backend.
+        device
+            .write_texture(dst, &TextureRegion::full(4, 4), &[0; 64], None)
+            .unwrap();
         let values: Vec<u32> = (0..16).collect();
         device
             .write_texture(src, &TextureRegion::full(4, 4), &u32_bytes(&values), None)
@@ -640,7 +652,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands;
+    memory, staging, readback, copies;
     #[test]
     fn copy_texture_between_mips() {
         let Some(device) = device() else { return };
@@ -671,7 +683,7 @@ needs! {
 }
 
 needs! {
-    memory, commands;
+    memory, copies;
     #[test]
     fn copy_texture_across_formats_is_reported() {
         let Some(device) = device() else { return };
@@ -693,7 +705,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands;
+    memory, staging, readback, copies;
     #[test]
     fn buffer_to_texture_and_back_with_256_byte_rows() {
         let Some(device) = device() else { return };
@@ -734,11 +746,15 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands;
+    memory, staging, readback, copies;
     #[test]
     fn buffer_texture_copies_need_256_byte_rows() {
         let Some(device) = device() else { return };
         let texture = texture(&device, 4, 4, Format::Rgba8Unorm);
+        // New texels are not zero on every backend.
+        device
+            .write_texture(texture, &TextureRegion::full(4, 4), &[0; 64], None)
+            .unwrap();
         let src = init(&device, RW, &[5; 1024]);
         let errors = errors_during(&device, || {
             submit(&device, |encoder| {
@@ -844,3 +860,24 @@ fn multisampled_textures_are_created() {
     let texture = device.create_texture(&desc).unwrap();
     assert_eq!(device.texture_desc(texture).unwrap().samples, 4);
 }
+
+needs!(readback;
+#[test]
+fn reading_a_multisampled_texture_is_refused() {
+    let Some(device) = device() else { return };
+    let mut desc = TextureDesc::d2(
+        "cts.msaa",
+        8,
+        8,
+        Format::Rgba8Unorm,
+        TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC,
+    );
+    desc.samples = 4;
+    let texture = device.create_texture(&desc).unwrap();
+    assert!(matches!(
+        device.read_texture(texture, 0, 0),
+        Err(RhiError::Validation(_))
+    ));
+    assert!(device.take_validation_errors().is_empty());
+}
+);
