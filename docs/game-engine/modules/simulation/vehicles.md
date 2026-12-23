@@ -28,7 +28,7 @@
 
 **Done (tyre models, VEH-04, review).** `BrushTyre` (the default), `MagicFormulaTyre` and `LookupTyre`, a 13 kB table baked from any model and within 0.4 % of it. All three share one normalised slip, so load, surface grip and combined slip follow one friction circle. `TyreParams` gained the pneumatic trail and the Magic Formula's shape. The wheel step calls them (VEH-03).
 
-**Done (wheel contacts and suspension, VEH-03, review).** `step_wheels` is a pure function: it finds what each wheel stands on in the last query snapshot (a ball sweep at Full, one ray at Reduced), works out spring, damper, bump stop and anti-roll forces, bends each tyre's patch and answers with one impulse per wheel, which `vehicles.simulate` applies in entity order after stepping vehicles in parallel. The bend is what holds a parked vehicle: under 0.3 mm of creep in a minute on 20 degrees. A rolling wheel's side force is its tyre model's within 1 % of its load, free or braked, from 1 to 40 m/s. A dynamic body under a wheel still counts as fixed ground (VEH-16). `SurfaceGripTable` gives each surface its grip, wet grip and rolling resistance; `VehicleSettings` holds the live `vehicles.tyre_model` and the wetness gameplay supplies.
+**Done (wheel contacts and suspension, VEH-03, review).** `step_wheels` is a pure function: it finds what each wheel stands on in the last query snapshot (a ball sweep at Full, one ray at Reduced, both exact on ground of any size: PHYS-55), works out spring, damper, bump stop and anti-roll forces, bends each tyre's patch and answers with one impulse per wheel, which `vehicles.simulate` applies in entity order after stepping vehicles in parallel. The bend is what holds a parked vehicle: under 1 mm of creep in a minute on 20 degrees, on a slope 20 m or 200 m across. A rolling wheel's side force is its tyre model's within 1 % of its load, free or braked, from 1 to 40 m/s. A dynamic body under a wheel still counts as fixed ground (VEH-16). `SurfaceGripTable` gives each surface its grip, wet grip and rolling resistance; `VehicleSettings` holds the live `vehicles.tyre_model` and the wetness gameplay supplies.
 
 **Done (drivetrain and gearbox, VEH-05, review).** Each wheel spins by its own inertia, solved implicitly in `vehicles.substeps` substeps with its tyre, its brake and the drivetrain. Engine (torque curve, engine braking, idle control, exact limiter) or electric motor, a clutch that takes up from idle, a manual or automatic gearbox with a shift time over whose first quarter the clutch opens, and open, limited slip and locked differentials on axles and between them. The engine's speed, the gear and the wheels' spin are in `Wheels`, so a step is still a pure function of its arguments. Balanced to 0.006 N m a substep; a car pulls within 0.5 % of a by-hand figure in each gear.
 
@@ -205,7 +205,9 @@ throttle thresholds with hysteresis and a shift time during which torque is cut.
 | Kinematic | Traffic 400 m+ and off-screen | None (analytic) | None | 10 Hz | ≤ 0.3 µs |
 
 Measured (VEH-05, release, shared cloud machine): Full 8.5 µs with the brush and 9.8 µs with the Magic
-Formula, Reduced 2.0 and 2.1 µs a step. The brush costs half of what its table would, so a brush game's
+Formula, Reduced 2.0 and 2.1 µs a step. With PHYS-55's exact queries, against the ones before on the same
+busy machine: Full 7.2 against 11.9 µs on boxes and 13.8 against 65.8 µs on a height field; Reduced 2.3
+against 2.2 µs on boxes and 2.6 against 2.4 µs on a height field. The brush costs half of what its table would, so a brush game's
 Reduced vehicles ask it directly.
 
 Promotion from Kinematic to Reduced/Full computes a consistent state (velocity, wheel spin from

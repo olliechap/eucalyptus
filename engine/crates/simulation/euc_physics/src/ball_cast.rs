@@ -23,7 +23,7 @@ use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::shape::{ConvexPolyhedron, Shape, Triangle, TypedShape};
 
-use crate::local_frame::rotate;
+use crate::local_frame::{normalised, rotate, rotate_by};
 
 mod ray;
 pub(crate) use ray::{cast_ray, RayCast};
@@ -93,9 +93,10 @@ impl Ray {
 
     /// The same ray in a frame at `pose` within this one.
     fn in_frame(&self, pose: &Pose) -> Ray {
+        let turn = normalised(pose.rotation);
         Ray {
-            o: rotate(pose.rotation, sub(self.o, d(pose.translation)), true),
-            v: rotate(pose.rotation, self.v, true),
+            o: rotate_by(turn, sub(self.o, d(pose.translation)), true),
+            v: rotate_by(turn, self.v, true),
             ..*self
         }
     }

@@ -390,7 +390,7 @@ pub const SETTING_KEYS: [&str; 1];       // VehicleError gains InvalidSurfaces(S
 
 **Tests.** `tests/wheels.rs`, on a stepped world: `a_parked_car_stands_on_its_springs`,
 `a_parked_car_does_not_creep_on_a_slope` (the gate: under 1 cm in a minute on 20 degrees at four
-headings; the handbrake alone on 10; the cart on 15), `a_released_car_rolls_down_a_slope`,
+headings, on slopes 20 m and 200 m across; the handbrake alone on 10; the cart on 15), `a_released_car_rolls_down_a_slope`,
 `brakes_stop_a_car_within_what_its_tyres_hold` (and it then stands still),
 `light_braking_is_the_brakes_torque`, `a_bump_is_ridden_over` (the gate: 10 cm at 5, 20 and 42 m/s),
 `a_kerb_does_not_trip_a_wheel`, `a_car_at_80_mps_does_not_pass_through_a_pole` (the ruling's gate:
@@ -426,9 +426,9 @@ example car at 60 Hz, all again after the review's findings and with VEH-05's sp
 
 | What | Measured | Against |
 |---|---|---|
-| Side force of a rolling wheel, 4,760 cases | within 0.7 % of the load at Full, 0.2 % at Reduced | the tyre model; 1 % allowed |
+| Side force of a rolling wheel, 9,520 wheels | within 0.17 % of the load at Full, 0.21 % at Reduced, over a seam every 5 m | the tyre model; 1 % allowed |
 | Load of a parked car | 13,243.56 N | 13,243.50 N of weight |
-| Creep in a minute, 20 degrees | at most 0.25 mm | 10 mm |
+| Creep in a minute, 20 degrees | at most 0.80 mm, on 20 m and on 200 m | 10 mm |
 | Rolling down 10 degrees | 1.5427 m/s² | 1.5429 by hand |
 | A quarter brake | 3.3780 m/s² | 3.3765 by hand |
 | Full brake from 100 km/h, brush | 40.1 m, 0.98 g | peak friction 1.0 |
@@ -436,6 +436,7 @@ example car at 60 Hz, all again after the review's findings and with VEH-05's sp
 | 10 cm bump at 150 km/h | rises 0.45 m, 13 degrees off level, settles | stays upright |
 | 80 m/s into a 10 cm pole, 15 runs | at most 5 mm of the pole inside the chassis' box | 20 mm |
 | One step under power, release, shared cloud machine | Full 8.5 µs, Reduced 2.0 µs | 15 µs for a whole vehicle |
+| The same with PHYS-55's queries, median of 8 or 12 paired runs on a busier machine: before → now | slabs: Full 11.9 → 7.2 µs, Reduced 2.2 → 2.3 µs; height field: 65.8 → 13.8, 2.4 → 2.6; mesh: 64.6 → 14.4, 3.3 → 3.1 | 15 and 3 µs |
 
 **Wheels take a dynamic body for fixed ground.** On one they feel none of its velocity, and they put
 no impulse on it: a car on a moving truck's bed is dragged as if the bed stood still, and a plank under
@@ -450,9 +451,8 @@ holds a parked car also acted on a wheel rolling steadily below 2 m/s, for up to
 1 m/s. It now acts on how fast the patch bends, which is 0 for one that rolls steadily.
 
 Test conditions, and why:
-- The slopes are 20 m boxes and the level ground 100 m slabs: wheel sweeps on larger boxes lose
-  precision until PHYS-55. The cornering test stays on one slab, because a sweep over the seam of two
-  is a few millimetres off for one tick.
+- The slopes are boxes of 20 m and, since PHYS-55, 200 m across, with the same creep on both. The
+  cornering test crosses a seam between slabs every 5 m.
 - The cornering test leaves out 80 of its 9,600 wheels, whose brake asks for within 5 % of the most the tyre holds
   at that angle: they take seconds to settle, and a newton decides whether they lock.
 - A Reduced car need not feel the bump at 150 km/h: it moves 0.7 m between rays.
@@ -468,7 +468,7 @@ Choices and differences from the module spec:
   (`reviews/vehicles-cloth-ruling.md`, 2); it amends the table in
   `reviews/physics-vehicles-recut-ruling.md`, which named VEH-02 alone.
 - **A ball, not a cylinder**, for the sweep (the spec allows either). A cylinder's normal on flat
-  ground was off by up to 3 degrees, the ball's by about 0.1.
+  ground was off by up to 3 degrees, the ball's by about 0.1. Since PHYS-55 the ball is exact.
 - **The last pose is in `Wheels`.** A body's velocity at a tick's edge is not its mean over the tick:
   at rest it still holds part of a tick's gravity. Read as slip, that walked a parked car 1.25 m a
   minute along a 20 degree slope. VEH-08 carries the pose and the bends in its net state, or derives
@@ -486,8 +486,13 @@ Still open:
   next one too, so it takes one tick of gravity without its wheels. Nothing holds a body but
   prediction, whose loop does not run the wheels yet; telling the two steps apart needs an accessor in
   physics for "held out of the step that follows" (the review's finding 6).
-- For PHYS-55: sweeps and rays against one very large box lose precision (about 5 mm on a tilted box
-  200 m across, enough to make the light cart hop; some sweeps against an 8 km box missed).
+- A fast chassis catches on a seam of a tilted road (found by PHYS-55, not caused by it). A fast body's
+  speculative contacts reach 0.5 m (`physics.ccd_swept_speed_mps` × a tick), and the box of the example
+  car, 0.28 m above two slabs laid end to end on 6 degrees, meets the end of the next slab and falls from
+  37 to between 13 and 31 m/s in one tick; from 60 starts a centimetre apart it caught 12 or more with
+  the old wheel sweeps and with the new. None caught on level slabs, nor with the reach at 0.33 m. It is
+  physics' to fix, and needs a package before VEH-06's traces are read on a road of slabs.
+  `tests/drivetrain.rs::canary_a_fast_chassis_catches_on_a_tilted_seam` pins it.
 - For VEH-16: wheels on dynamic bodies.
 - The review asked for a fresh reviewer on finding 1's fix before this is `done`.
 - For VEH-09: a parked vehicle never sleeps, because its wheels push it every tick.
@@ -642,7 +647,7 @@ hand), `airborne_wheels_are_stable` (the gate: 18 cases with 0.05 kg m² wheels)
 `a_centre_differential_shares_between_the_axles`, `a_car_pulls_away_and_shifts_up`,
 `the_engine_idles_and_keeps_to_its_redline`, `a_shift_cuts_the_drive_for_its_time`, `a_shift_does_not_jerk_the_car_back`,
 `an_automatic_shifts_by_speed_and_throttle_without_hunting`,
-`a_climb_does_not_make_an_automatic_hunt` (9 climbs), `gears_are_asked_for_and_refused`, `a_gear_asked_for_during_a_shift_comes_after_it`,
+`a_climb_does_not_make_an_automatic_hunt` (9 climbs, on one slab 2.4 km long since PHYS-55), `gears_are_asked_for_and_refused`, `a_gear_asked_for_during_a_shift_comes_after_it`,
 `reverse_drives_backwards`, `a_closed_throttle_brakes_by_the_engine` (by hand),
 `the_clutch_pedal_lets_go`, `an_electric_motor_pulls_from_standstill`,
 `a_cart_has_wheels_and_no_engine`, `the_answer_does_not_hang_on_the_substeps`,
@@ -669,7 +674,7 @@ example car at 60 Hz:
 | Most a shift at full throttle slows the car | 0.40 m/s², for a tick | 0.11 of it is rolling resistance |
 | 0 to 100 km/h, no air drag yet | 7.4 s, each gear once | 5 to 9 s, plausible |
 | Speed after 8 s at 0.6 throttle, by substeps, tyre and fidelity | within 0.2 % of 16 substeps | 2 % |
-| Creep in a minute | at most 0.25 mm, as in VEH-03 | 10 mm |
+| Creep in a minute | at most 0.80 mm, as in VEH-03 | 10 mm |
 | One step under power, release, shared cloud machine | Full 8.5 µs, Reduced 2.0 µs; Magic Formula 9.8 and 2.1 µs | 15 and 3 µs hard, 10 and 2 µs target |
 
 Choices and differences from the module spec:
@@ -716,7 +721,8 @@ plausibility, and handling feel on traces: the method and bounds in
 **Spec.** Task slicing step 6.
 
 Still open:
-- The handling-feel check waits for PHYS-55 (`reviews/vehicles-cloth-ruling.md`, 6).
+- The handling-feel check waits for PHYS-55 (`reviews/vehicles-cloth-ruling.md`, 6), which is in review. On a
+  sloping road of slabs it also meets the seam fault under VEH-03's "Still open".
 - Person check: VEH-01: read the example descriptions' numbers before a game copies them; they are plausible, not tuned, and nothing has driven them (handling feel is a person's call, module rule 3).
 
 ### VEH-07 Telemetry and events

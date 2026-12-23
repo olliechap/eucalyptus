@@ -1126,8 +1126,57 @@ fn the_live_settings_are_the_ones_read() {
 #[ignore = "a measurement, run in release"]
 fn cost_of_a_step() {
     let _alone = euc_verify_harness::bench::exclusive();
+    for ground in ["slabs", "height field", "mesh"] {
+        cost_on(ground);
+    }
+}
+
+/// On slabs, or on 200 m of flat terrain in cells of half a metre.
+fn cost_on(ground: &str) {
     let mut world = world();
-    floor(&mut world);
+    let cells = 400u32;
+    let scale = Vec3::new(200.0, 1.0, 200.0);
+    let shape = match ground {
+        "slabs" => None,
+        "mesh" => {
+            let row = cells + 1;
+            let corner = |i: u32| 0.5 * i as f32 - 100.0;
+            let at = |z: u32, x: u32| z * row + x;
+            Some(ShapeRef::TriMesh {
+                vertices: (0..row * row)
+                    .map(|i| Vec3::new(corner(i % row), 0.0, corner(i / row)))
+                    .collect(),
+                indices: (0..cells * cells)
+                    .flat_map(|i| {
+                        let (z, x) = (i / cells, i % cells);
+                        [
+                            [at(z, x), at(z + 1, x), at(z + 1, x + 1)],
+                            [at(z, x), at(z + 1, x + 1), at(z, x + 1)],
+                        ]
+                    })
+                    .collect(),
+            })
+        }
+        _ => Some(ShapeRef::HeightField {
+            rows: cells + 1,
+            cols: cells + 1,
+            heights: vec![0.0; ((cells + 1) * (cells + 1)) as usize],
+            scale,
+        }),
+    };
+    match shape {
+        None => {
+            floor(&mut world);
+        }
+        Some(shape) => {
+            let entity = world.spawn();
+            // Off the cells' corners.
+            world
+                .insert(entity, WorldTransform::at(at(0.13, 0.0, 0.21)))
+                .unwrap();
+            world.insert(entity, Collider::new(shape)).unwrap();
+        }
+    }
     run(&mut world, 1);
     let model = VehicleModel::new(examples::car().unwrap()).unwrap();
     let physics = world.resource::<PhysicsWorld>().unwrap();
@@ -1157,7 +1206,7 @@ fn cost_of_a_step() {
                 throttle: 0.8,
                 ..VehicleInput::default()
             };
-            let name = format!("{tyres:?} {fidelity:?}, 1000 steps");
+            let name = format!("{ground}: {tyres:?} {fidelity:?}, 1000 steps");
             euc_verify_harness::bench::measure(&name, || {
                 for _ in 0..1000 {
                     std::hint::black_box(step_wheels(
@@ -1170,6 +1219,7 @@ fn cost_of_a_step() {
                     ));
                 }
             });
+            assert_eq!(wheels.grounded(), 4, "{name}");
         }
     }
 }

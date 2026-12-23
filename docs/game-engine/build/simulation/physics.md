@@ -3772,19 +3772,89 @@ row at 20,000 bodies, and `bench_region_queries` must not get slower.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-27 | todo |
+| P4 | M | PHYS-27 | review |
 
 **Goal.** Filed by `reviews/vehicles-cloth-ruling.md`, ruling 6. A vehicle's wheel sweeps and rays are
 parry's, which lose precision with the size of the shape: 5 mm on a 200 m tilted box, missed sweeps on
-an 8 km one, and PHYS-27 measured 1.5 cm and up to 31° on 200 m walls, meshes included.
+an 8 km one, and PHYS-27 measured 1.5 cm and up to 31° on 200 m walls, meshes included. A game asks
+for an exact ball or ray by name, and the wheels do.
 
-**Scope.** Ball sweeps and rays against large boxes, hulls, meshes and height fields through PHYS-27's
-exact ball cast. Opt-in for a query, or shown not to change what cameras get today.
+**Read first.** PHYS-27; `ball_cast.rs`; `query.rs` (`raycast`, `sweep_local`) and
+`query_regions.rs`; `tests/entry_points.rs`; `euc_vehicles`' `wheels.rs` (`contact`).
 
-**Tests.** The rows PHYS-27 measured, for scene queries; `euc_vehicles`' slope tests on a 200 m box.
+**Change.** `euc_physics`: new `src/ball_cast/ray.rs`; `ball_cast.rs`, `query.rs`, `query_regions.rs`,
+`faults.rs`; `tests/entry_points.rs`, `region_queries.rs`, `region_alloc.rs`. `euc_vehicles`:
+`src/wheels.rs`; `tests/wheels.rs`, `cornering.rs`, `drivetrain.rs`.
 
-**Done when.** The tests above, before the P4 gate. VEH-06's handling-feel check waits for it; no
-other vehicle package does, and none works around it.
+**API.**
+
+```rust
+impl SceneQuery {
+    pub fn sweep_ball(&self, radius: f32, from: WorldPos, dir: Vec3, dist: f32,
+                      filter: &QueryFilter) -> Option<SweepHit>;
+    pub fn raycast_exact(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit>;
+}
+```
+
+**Steps.**
+1. `sweep_ball` is `sweep_projectile`'s ball for a direction and a length; `sweep_projectile` calls it.
+2. A ray is not a ball of radius 0, because rounding would open the seam of two triangles. A triangle
+   is met by the signs of its edges, which its neighbour computes to the same bits negated; a sign
+   within rounding of 0 counts for both. A box and a hull are clipped by their planes; a ball, a
+   capsule and a round form are their core with the ball sweep's radius.
+3. Opt-in: `sweep`, `raycast` and all that use them (cameras, characters, netcode) are untouched.
+4. A mesh or height field is walked only where the query passes its box, so a long query costs nothing
+   beyond it.
+5. The wheels use the two.
+
+**Tests.** `tests/entry_points.rs`: `a_query_ball_and_ray_are_exact_on_a_large_surface` (the rows
+PHYS-27 measured, with wheels' radii added: 0.1 mm and 0.1°, none missed),
+`a_ball_and_a_ray_find_a_tilted_slab_of_any_size` (200 m and 8 km),
+`plain_sweeps_and_rays_do_not_take_the_exact_path`, `an_exact_ray_reports_what_a_ray_reports` (seven
+shapes, 14,000 rays: the same distance, normal, feature, material and body as `raycast` on shapes 2 m
+across; filters, bad input, a length of `f32::MAX`). `ball_cast::ray::tests`: a box, a hull and a
+compound agree; `no_ray_slips_between_triangles` (6,084 rays at the vertices and edges of an uneven mesh).
+`region_queries.rs` compares 5,000 exact rays across four regions with one region's, and
+`region_alloc.rs` counts both at 0 allocations when warm. `euc_vehicles`: the slope tests on a 20 m and
+a 200 m box, and `a_rolling_wheel_corners_as_its_tyre_says` over a seam every 5 m.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles`, `xtask check-plan`, `check-deps`,
+`check-server` and `cargo run -p xtask -- ci` pass, before the P4 gate. VEH-06's handling-feel check
+waits for it.
+
+**Review.** Nothing that did not ask for it takes the exact path. No allocation; only
+`+ − × ÷ sqrt` and conversions. `src/narrow/` is untouched.
+
+**Built (review).** As above. Measured on the rows of PHYS-27, worst of all cases:
+
+| Query | Short of the face | Past it | Normal | Missed |
+|---|---|---|---|---|
+| `sweep_ball`, balls of 2 to 50 cm | 1e-7 m | 2.3e-6 m | 0.02° | 0 of 2,370 |
+| `sweep`, the same | 3.4 cm | 5.1 cm | 62° | 15 of 2,370 |
+| `raycast_exact` | 1e-7 m | 2.2e-6 m | 0.02° | 0 of 474 |
+| `raycast` | 2e-7 m | 2.7e-6 m | 0.03° | 78 of 474, all on the height field |
+
+- On a tilted box 200 m across both are within 4.3e-6 m; on one 8 km across within 1.6e-4 m, which is
+  `f32` coordinates 4 km out.
+- parry's `raycast` is already precise on a large box, hull and mesh. What it does wrong is slip through a
+  height field on the line between two cells: the rows' rays run along such a line, and on the two turned
+  fields nearly all fall through. A ray that crosses cells elsewhere is found (3,600 of 3,600). That is
+  `raycast`'s own fault and is not changed here.
+- A wheel's cost is in VEH-03's table. A projectile batch is not slower for the shared code
+  (`bench_projectile_sweeps`: the same 1,578 hits).
+- `sweep_projectile`'s hits are as they were: the walk of a mesh starts where the ball meets its box, and
+  the first touch and its triangle do not depend on where a piece begins.
+- The `test-faults` token `phys27` puts parry back under both, for the paired rows.
+
+Limits: a cylinder, a cone or a compound with one is met as `sweep` and `raycast` meet it. Both queries
+take `f32` coordinates from the world's or the region's origin, as every query does.
+
+Still open:
+- A chassis can catch on a seam of a tilted road, which is a fault of contacts and not of queries: see
+  VEH-03's "Still open".
+- `raycast` can fall through a height field between two cells (above); it needs a package of its own.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries); PHYS-27.
 
