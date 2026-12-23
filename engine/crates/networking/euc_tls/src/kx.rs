@@ -16,11 +16,18 @@
 //! the handshake at `Finished`.
 //!
 //! It is offered for TLS 1.3 only. Randomness comes from ring's `SystemRandom`, the source the
-//! rest of the provider uses; `ml-kem` takes no RNG of its own. The seed, the encapsulation
-//! randomness and the ML-KEM shared key are wiped here; the decapsulation key wipes itself on
-//! drop; the combined secret lives only in rustls's `SharedSecret`, which wipes itself. Public keys
-//! and ciphertexts are not secret. Nothing here panics on a peer's bytes: every length is checked
-//! before the bytes are split or converted.
+//! rest of the provider uses; `ml-kem` takes no RNG of its own.
+//!
+//! Wiping secrets is best effort. This module draws the seed and the encapsulation randomness into
+//! the buffers `ml-kem` takes, and wipes those and the ML-KEM shared key after use; the
+//! decapsulation key wipes itself on drop, and so does rustls's `SharedSecret`, which holds the
+//! combined secret. Copies made as values move (`from_seed` takes the seed by value, and the
+//! decapsulation key is moved into its box) and `ml-kem`'s own intermediates are not wiped, so
+//! parts of a secret can stay in freed stack memory until it is reused. Public keys and ciphertexts
+//! are not secret.
+//!
+//! Nothing here panics on a peer's bytes: every length is checked before the bytes are split or
+//! converted.
 
 use ml_kem::kem::{Decapsulate, KeyExport};
 use ml_kem::{ml_kem_768, DecapsulationKey768, EncapsulationKey768, Seed, B32};
@@ -55,12 +62,11 @@ fn invalid_share() -> Error {
     Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare)
 }
 
-fn random<const N: usize>() -> Result<[u8; N], Error> {
-    let mut bytes = [0u8; N];
+/// Fills the caller's buffer in place, so no copy of the bytes is left behind here.
+fn fill_random(bytes: &mut [u8]) -> Result<(), Error> {
     SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| Error::FailedToGetRandomBytes)?;
-    Ok(bytes)
+        .fill(bytes)
+        .map_err(|_| Error::FailedToGetRandomBytes)
 }
 
 /// `ml_kem (32) ‖ x25519 (32)`, built in place and moved into a `SharedSecret`, which wipes
@@ -80,8 +86,9 @@ impl SupportedKxGroup for X25519MlKem768 {
     /// (FIPS 203 KeyGen from `d ‖ z`).
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
         let classical = x25519().start()?;
-        let mut seed = random::<64>()?;
-        let decap = DecapsulationKey768::from_seed(Seed::from(seed));
+        let mut seed = Seed::default();
+        fill_random(&mut seed)?;
+        let decap = DecapsulationKey768::from_seed(seed);
         seed.zeroize();
         let mut pub_key = Vec::with_capacity(CLIENT_SHARE_LEN);
         pub_key.extend_from_slice(&decap.encapsulation_key().to_bytes());
@@ -109,9 +116,9 @@ impl SupportedKxGroup for X25519MlKem768 {
         // `encapsulate_deterministic` (the reason for `hazmat`) is what the crate's own
         // `encapsulate_with_rng` does inside, but a failed RNG returns an error here instead of
         // panicking.
-        let mut m = random::<32>()?;
-        let (ciphertext, mut shared) =
-            EncapsulationKey768::encapsulate_deterministic(&ek, &B32::from(m));
+        let mut m = B32::default();
+        fill_random(&mut m)?;
+        let (ciphertext, mut shared) = EncapsulationKey768::encapsulate_deterministic(&ek, &m);
         m.zeroize();
         let mut pub_key = Vec::with_capacity(SERVER_SHARE_LEN);
         pub_key.extend_from_slice(&ciphertext);
