@@ -2252,6 +2252,9 @@ Still open:
 - Person check: TRAN-43: on the dedicated-server reference VM, under a container runtime that leaves containers at systemd's soft open-file limit of 1,024 (containerd 2, or Docker 25 or later, with no `LimitNOFILE` override), run the gateway image `up.sh` packs (`euc_online_svc/cluster/.out/images/webtransport-gw-server-linux-x86_64.oci`) with the arguments `fleet.yaml.in` gives it, a leaf from `euc-local-certs webtransport`, the default `net.gateway.max_ports` (1,024) and no `--ulimit`: its start line reads `open files: soft 1024 before, 1088 after, hard <hard>, need 1088, raised`. Then with `--ulimit nofile=1024:1024`: it refuses to start, naming the soft limit, the hard limit (1024) and the need (1088). Record the runtime and its version. `tests/open_files.rs` proves both in process; kind's runtime gave a soft limit of 20,000, so the cluster run never raised it. (`reviews/p4w-pr1065-review.md`, "Person or hardware checks"; `reviews/done-sweep/sweep6-ruling.md` row 1)
 - Person check: TERR-18, GEOM-30: on reference hardware, from `engine/`, run `cargo test --release -p euc_terrain_render --test foliage -- --ignored --exact bench_forest_dense --nocapture` and record `euc_terrain::bench_forest_dense` (the GPU time of `geometry.cull`, `geometry.cull_late`, `renderer.gbuffer`, `renderer.gbuffer_late` and `geometry.impostors` at 2560 × 1440 from the middle of `forest_dense` along its diagonal) against the "Persistent foliage culling + draw, dense forest" row (≤ 1.5 ms, hard limit 2.5 ms) and set its baseline in `verify/baselines/reference/euc_terrain.json`; the bench prints "not measured" on a software rasteriser or without timestamps. Then run `forest_dense_whole_world` the same way and record its `drawn:` line and the adapter. The time includes GEOM-30's one visible-list append and its second atomic per kept instance. A miss files a TERR or GEOM WP. (`reviews/done-sweep/batch41-ruling-a.md` Q3b; `reviews/terr34-scope-ruling.md` C11; `reviews/p4w-pr1067-review.md`, "Person and hardware checks"; `reviews/done-sweep/sweep7-ruling.md` rows 3 and 4)
 - Person check: ECS-30: on the reference machine, run `cargo test --release -p euc_ecs --test bench -- --ignored --nocapture` and record `bench_iter_simple` (hard limit 0.6 ms; 9.0 ms on a 4-core container, where a plain slice loop doing the same work takes 1.39 ms) and `bench_par_iter_simple` (0.12 ms; 2.8 ms there) against the ECS spec's iteration rows, with a plain slice loop's time on the same machine beside each. Carried by `reviews/done-sweep/sweep9-ruling.md` row 6.
+- Person check: ECS-45: in the same run, record `bench_despawn_batch` (hard limit 4 ms; 3.7 to 4.0 ms on a 4-core container) and `bench_despawn_tracked` (4 ms; 5.0 to 5.4 ms there). If the tracked row misses 4 ms, file a batched-despawn WP. Carried by `reviews/p4-followups-ruling.md` point 1.
+- Person check: ECS-13: on the reference machine, run `cargo test --release -p euc_ecs --test bench -- --ignored --nocapture --test-threads=1 relation` and record `bench_relation_link` (150 ns target, 300 ns hard limit; 160 ns on a 4-core container) and `bench_relation_cascade_despawn` (3 ms target, 6 ms hard limit; 8.6 ms there, over the limit). If the cascade misses 6 ms, file a WP. Carried by `reviews/done-sweep/sweep10.md`.
+- Person check: WTHR-09: on the reference machine, run `cargo test --release -p euc_weather --test bench -- --ignored --nocapture --test-threads=1 bench_wetness` and record it against its row (0.15 ms target, 0.30 ms hard limit; 0.196 to 0.234 ms on a 4-core container). Over the target goes to a person; over the hard limit files a WP. Carried by `reviews/done-sweep/sweep10.md`.
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -2478,6 +2481,7 @@ Still open:
 - Person check: TRAN-42, TRAN-43: in desktop Chrome on a real network path (not loopback), join a dedicated server's session through `euc-webtransport-gw` at the default `net.mtu_floor` (1,200): the page logs `euc: net open max_datagram=` at 1,200 or more, the session connects and syncs, and the gateway's stats line shows `refused_datagram_size=0`. Then, if a VPN or an IPv6 path limited to 1,280 bytes is at hand, the same join over it: record whether the session opens, or is refused at open with the gateway's log line naming both sizes and counted in `refused_datagram_size`. Record the Chrome version, the OS and each path. A refusal on an ordinary path files a TRAN WP; the 1,280 case is the #1057 review's F1, which TRAN-45 builds. Fold it into the P4w web soak when one runs. (`reviews/p4w-pr1057-review.md`, "Needs hardware or a person"; `reviews/done-sweep/sweep4-ruling.md` row 6) TRAN-43: the same join through the gateway beside an Agones-allocated server, on a cluster reached over a real network (not the local kind cluster on the same host), the page opening the allocation's `web_gateway` as `cargo run -p xtask -- web-net --cluster` does: the session connects, the fixture admits it relayed from `127.0.0.13` with `relay_untrusted`, `relay_malformed` and `relay_peer_changed` at 0, and the gateway's stats line shows `refused_datagram_size=0`, `datagrams_dropped=0` and `datagrams_shed=0`; record the cluster, its container runtime and the page's `max_datagram`. A deployed gateway's URL needs a host name a web-PKI certificate covers, which waits on the online-services spec's Open question on how a deployment names its gateways (a person's decision); until then the 13-day leaf pinned by hash, as on the local cluster, serves. (`reviews/p4w-pr1065-review.md`, "Person or hardware checks"; `reviews/done-sweep/sweep6-ruling.md` row 1)
 - Person check: VER-49, GEOM-30: on a machine with a display and a real GPU, open the 3D web fixture's page (`cargo run -p xtask -- web --manifest-path engine/xtask/fixtures/web_3d/Cargo.toml --out target/web-3d --serve 8080`) in desktop Chrome: the sunlit surfaces and the shadows look right at the preset the page picks; record the adapter, the preset (the page's `euc: first frame quality` line) and the Chrome version. (`reviews/p4w-pr1062-review.md`, "Hardware and person checks") GEOM-30: the same page on the same GPU draws through the cull's per-view lists sized by draws, on WebGPU's path without indirect count (each bin's draws issued, the unused ones empty): no object is missing or doubled against the native frame, and the console shows no WebGPU validation error; one files a GEOM WP. (`reviews/p4w-pr1067-review.md`, "Person and hardware checks"; `reviews/done-sweep/sweep7-ruling.md` row 3)
 - Person check: PKG-32: on Windows, from `engine/`, run `cargo test -p euc_package --lib apply::` natively (the applicator's tests, `a_swap_whose_first_rename_failed_is_not_finished` among them); and once a launcher uses the applicator, apply an update while another process holds a file of the install open, so the first rename fails: the launcher must not report the update installed, the install must still run the old build, and after the file is closed the next apply must swap without downloading again. A failure files a PKG WP. (sweep8-ruling.md row 16)
+- Person check: POST-34: on a machine with a real GPU, run `EUC_REQUIRE_GPU=1 cargo test -p euc_post --test gpu -- taau_quality_at_33_percent upscalers_compared_on_the_quality_scenes --nocapture`; the adapter line must name the hardware GPU and both tests pass. Their bounds are lavapipe measurements plus about 30%; loosening one needs a person. Carried by `reviews/done-sweep/sweep10.md`.
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 
@@ -4595,7 +4599,7 @@ no-browser smoke, and a second run (with `--page` on a page beside it) rebuilt i
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | review |
+| P4m | XS | — | done |
 
 **Goal.** Filed by the #1033 gate (`reviews/p4m-pr1053-review.md` C2). When a test binary dies on a
 signal, cargo prints only the binary (`process didn't exit successfully: … (signal: 11,
@@ -4664,6 +4668,8 @@ existing crash tests (43 in `tests/crash.rs`) pass unchanged.
 
 Still open, carried to VER-68: the lines do not say which thread faulted, the hook's read-then-set
 install can race `CrashHook`'s, and Windows writes nothing.
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1091. What the lines do not yet say is VER-68. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
 ### VER-60 A touch page for the phone checks
 
@@ -4963,7 +4969,7 @@ macOS and Windows; the install test passes; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | VER-30 | todo |
+| P4 | XS | VER-30 | review |
 
 **Scope.** Filed by the delegated review that ran main `40dede62e`'s full ci for Done sweep 9
 (`reviews/done-sweep/sweep9-ruling.md`; `ci-logs/dm/main-40dede62-full-ci.log`, failure 1).
@@ -4980,3 +4986,31 @@ jobs), without weakening the determinism check.
 `cargo run -p xtask -- ci` passes.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the determinism checker).
+
+**Built (review).** The test's two painters meet each tick: each waits until the other has started,
+so they are inside their bodies at once and must be on two threads, whichever threads those are. A
+painter left alone for 60 s fails the test. It checks every tick's pair, where it asked for one
+system of 400 off the caller's thread. The job count reads `submitted`, since a scoped job is
+counted `completed` after its scope may have returned. The determinism comparison is unchanged.
+Test only; the checker did not change. 1,000 of 1,000 runs passed with eight busy loops on 4 cores.
+
+**Ruling.** `reviews/p4-followups-ruling.md`, point 5 (Decision Maker, 2026-12-21): accepted.
+
+### VER-70 The gate plays the packaged web release
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | XS | VER-31, PKG-24 | review |
+
+**Goal.** `xtask web --smoke --package` failed on main (reproduced at `976cf7b`, recorded at
+`ff383f20d` in IO-24) because no pipeline step ran it. The fault was in the smoke's own check, not
+in the release, and PR #1130 fixed it. The gate now plays the release.
+
+**Scope.** A pre-merge step, `browser smoke package`, after `browser smoke`, which stays: games are
+developed on the dev folder. The nightly pipeline does not change, and binaryen is not required.
+
+**Done when.** The step passes in `xtask ci`; with #1130's fix reverted it fails while
+`browser smoke` passes; `cargo test -p euc_build -p xtask` passes.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the browser smoke);
+[packaging-deployment.md](../../modules/build-ops/packaging-deployment.md), PKG-24.

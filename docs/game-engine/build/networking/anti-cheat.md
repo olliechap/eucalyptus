@@ -23,7 +23,7 @@
   four messages, `AntiCheatServerPlugin` (the validators, the monitor, the notice and the kick)
   and the client's `IntegrityClientPlugin`.
 - **Missing:** detection, the agent surface, the case log on disk, the accepted manifests from
-  packaging (PKG-13). Settings: 25 keys, 20 live (the five visibility keys are not).
+  packaging (PKG-13). Settings: 30 keys, 21 live.
 
 ## Work packages
 
@@ -701,7 +701,7 @@ such as a pawn walking into a standing one at an angle.
     after `sync_out` in the same tick, which a comment in the code now says.
   - The mirror is on the codec's 2^-10 m grid inside ±1024 m. When REPL-25 gives owners exact
     values, or a large world leaves that range, the record moves to the step's exact pose.
-    REPL-25's scope says so. *(REPL-25, review: the mirror holds the step's exact pose now.)*
+    REPL-25's scope says so. *(REPL-25, done: the mirror holds the step's exact pose now.)*
   - The same order puts every server pawn's body, and the rewind slot, a tick behind (two for a
     turning pawn's hit zones on alternate ticks). Making `sync_out` skip kinematic poses turned
     the hit-registration mutation `ignoring_the_press_loses_the_head` green. So it is filed as
@@ -1478,7 +1478,7 @@ euc_gameplay_weapons -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NETC-33 | todo |
+| P4 | S | NETC-33 | review |
 
 **Scope.** Filed by the delegated review that marked NETC-33 (`reviews/done-sweep/sweep9-ruling.md`
 row 3). The server clamps a frame's recovered taps to ⌈run/2⌉ of the ticks it synthesised and
@@ -1494,6 +1494,35 @@ ticks raises none; the soak row is logged; `cargo run -p xtask -- ci` passes.
 **Spec.** [anti-cheat.md](../../modules/networking/anti-cheat.md);
 [prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md)
 (tap counts).
+
+**Built (review).** `InputValidator` reads the growth of netcode's `tap_overflow` each tick. A tick
+with any growth is one strike, however many presses it claims, and an `Info` event with the new code
+`TAP_OVERFLOW` (15; 10 to 14 are the aim-assist audit's). `anticheat.tap_strikes` strikes (new:
+default 3, 1 to 60, live) inside `anticheat.strike_window_s` go to `Review`; it never restricts. One
+strike can be honest: a client hitch puts its presses in one frame, and that frame's own tick can be
+the one that ran synthesised.
+
+The soak row is the simulated input-path soak in `euc_anticheat/tests/soak.rs`, not VER-05's net
+soak, whose schema marks no taps: netcode's real history, sender, clock controller and server buffer
+with the real `AntiCheatServer`, 40,000 ticks a run (`ci-logs/acht24/soak.log`).
+
+| Player | `good_wifi` shape (1 seed) | 1% loss in bursts (4 seeds) |
+|---|---|---|
+| 5.5 and 10 taps a second | 0 lost, 0 findings | 0 lost, 0 findings |
+| 15 taps a second | 0 lost, 0 findings | 1 of 9,820 lost on one seed, 0 findings |
+| three two-press hitches a second | not run | 0 to 2 `Info`, 0 `Review` |
+
+The one lost press fell in a run of 19 synthesised ticks: netcode drops recovered presses that still
+wait after 16 ticks as stale, by NETC-33's design. The test allows one lost press at 15 a second
+when a run passes 16 ticks, and none otherwise. A client that forges its counts goes to `Review`
+within a second (`forged_tap_counts_go_to_review`).
+
+**Ruling.** `reviews/p4-followups-ruling.md`, point 3 (Decision Maker, 2026-12-21): the severity, the default, the setting, the
+soak and the 15-a-second bound accepted.
+
+**Tests.** `tests/validators.rs`: `repeated_tap_overflow_goes_to_review`; `tests/soak.rs`: three;
+`tests/server_loop.rs`: the setting is live.
+
 ## Module rules for implementers
 
 1. The server validates; the client is never trusted.

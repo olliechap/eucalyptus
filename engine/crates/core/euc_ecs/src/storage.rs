@@ -67,31 +67,40 @@ impl<T> TypedCol<T> {
     // its components are inserted one by one, does not allocate and zero a block each time.
 
     fn push(&mut self, value: T) {
-        let at = self.len / self.cap;
+        // As in `get`: a constant, not `self.cap`, so the division is a multiply (ECS-45).
+        let cap = const { chunk_capacity::<T>() };
+        let at = self.len / cap;
         if at == self.chunks.len() {
-            self.chunks.push(Chunk::with_capacity(self.cap));
+            self.chunks.push(Chunk::with_capacity(cap));
         }
         self.chunks[at].push(value);
         self.len += 1;
     }
 
+    #[inline]
     fn pop(&mut self) -> T {
-        let at = (self.len - 1) / self.cap;
+        let at = (self.len - 1) / const { chunk_capacity::<T>() };
         let value = self.chunks[at].pop().expect("value");
         self.len -= 1;
         if self.chunks[at].is_empty() {
-            // The chunk just emptied is the spare now; a spare after it goes.
-            self.chunks.truncate(at + 1);
+            self.keep_one_spare(at);
         }
         value
     }
 
+    /// The chunk at `at`, just emptied, is the spare now; a spare after it goes.
+    #[cold]
+    #[inline(never)]
+    fn keep_one_spare(&mut self, at: usize) {
+        self.chunks.truncate(at + 1);
+    }
+
+    #[inline]
     fn swap_remove(&mut self, index: usize) -> T {
-        let last = self.len - 1;
-        if index == last {
-            return self.pop();
-        }
         let last_val = self.pop();
+        if index == self.len {
+            return last_val;
+        }
         std::mem::replace(self.get_mut(index), last_val)
     }
 }
@@ -137,8 +146,9 @@ impl<T: Clone> TypedCol<T> {
 pub(crate) trait Column: Any + Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
-    fn push_erased(&mut self, value: Box<dyn Any + Send + Sync>);
-    fn swap_remove_erased(&mut self, index: usize) -> Box<dyn Any + Send + Sync>;
+    /// Moves row `index` to the end of `to`, a column of the same type, without boxing it, and
+    /// moves the last row into its place (ECS-45).
+    fn move_row(&mut self, index: usize, to: &mut dyn Column);
     /// Drops row `index` in place, moving the last row into it, without boxing it (ECS-30).
     fn swap_remove_drop(&mut self, index: usize);
     /// Drops every row from `len` on, without boxing them.
@@ -158,17 +168,15 @@ impl<T: Send + Sync + 'static> Column for TypedCol<T> {
         self
     }
 
-    fn push_erased(&mut self, value: Box<dyn Any + Send + Sync>) {
-        match value.downcast::<T>() {
-            Ok(value) => self.push(*value),
-            Err(_) => panic!("ecs column type mismatch"),
-        }
+    fn move_row(&mut self, index: usize, to: &mut dyn Column) {
+        let to = to
+            .as_any_mut()
+            .downcast_mut::<TypedCol<T>>()
+            .expect("ecs column type mismatch");
+        to.push(self.swap_remove(index));
     }
 
-    fn swap_remove_erased(&mut self, index: usize) -> Box<dyn Any + Send + Sync> {
-        Box::new(self.swap_remove(index))
-    }
-
+    #[inline]
     fn swap_remove_drop(&mut self, index: usize) {
         drop(self.swap_remove(index));
     }
@@ -193,15 +201,6 @@ impl<T: Send + Sync + 'static> Column for TypedCol<T> {
     }
 }
 
-pub(crate) struct Part {
-    pub ty: TypeId,
-    pub value: Box<dyn Any + Send + Sync>,
-    /// The tick the value last changed.
-    pub stamp: u32,
-    /// The tick the component was added to the entity.
-    pub added: u32,
-}
-
 /// One table column with its per-row ticks. Changed ticks are atomics so a query can mark a row
 /// changed while its filters read the same column's ticks.
 pub(crate) struct Slot {
@@ -211,10 +210,55 @@ pub(crate) struct Slot {
     pub added: Vec<u32>,
 }
 
+impl Slot {
+    #[inline]
+    fn drop_row(&mut self, row: usize) {
+        self.column.swap_remove_drop(row);
+        // As `swap_remove`, without its panic paths or the old ticks.
+        if let Some(last) = self.changed.pop()
+            && let Some(tick) = self.changed.get_mut(row)
+        {
+            *tick = last;
+        }
+        if let Some(last) = self.added.pop()
+            && let Some(tick) = self.added.get_mut(row)
+        {
+            *tick = last;
+        }
+    }
+
+    /// Moves `row`, with its ticks, to the end of `to`, a column of the same type.
+    fn move_row(&mut self, row: usize, to: &mut Slot) {
+        debug_assert_eq!(
+            self.ty, to.ty,
+            "tables keep their columns in signature order"
+        );
+        self.column.move_row(row, &mut *to.column);
+        to.changed.push(self.changed.swap_remove(row));
+        to.added.push(self.added.swap_remove(row));
+    }
+}
+
+fn known_move(moves: &[(TypeId, u32)], ty: TypeId) -> Option<usize> {
+    moves
+        .iter()
+        .find(|(moved, _)| *moved == ty)
+        .map(|(_, to)| *to as usize)
+}
+
 pub(crate) struct Archetype {
     pub signature: Vec<TypeId>,
     pub entities: Vec<Entity>,
+    /// One per type of `signature`, in its order.
     slots: Vec<Slot>,
+    /// Where a row goes when a component is added or removed, by the component's type: filled
+    /// by the first such move, so later ones neither build nor look up a signature (ECS-45).
+    /// Dropped by [`Self::forget_moves`] when a restore changes the world's tables or edges.
+    added_to: Vec<(TypeId, u32)>,
+    removed_to: Vec<(TypeId, u32)>,
+    /// Whether the signature holds a hooked type, and how many hooks the world had when that
+    /// was worked out (ECS-45). The hook table only grows.
+    pub hooked: Option<(usize, bool)>,
 }
 
 impl Archetype {
@@ -223,6 +267,9 @@ impl Archetype {
             signature: Vec::new(),
             entities: Vec::new(),
             slots: Vec::new(),
+            added_to: Vec::new(),
+            removed_to: Vec::new(),
+            hooked: None,
         }
     }
 
@@ -231,6 +278,9 @@ impl Archetype {
             signature,
             entities: Vec::new(),
             slots: Vec::new(),
+            added_to: Vec::new(),
+            removed_to: Vec::new(),
+            hooked: None,
         }
     }
 
@@ -287,51 +337,106 @@ impl Archetype {
         (&mut self.entities, &mut self.slots)
     }
 
-    pub(crate) fn push_parts(&mut self, entity: Entity, parts: Vec<Part>) -> u32 {
-        let row = self.entities.len() as u32;
+    /// Adds a row for `entity` to the table without columns.
+    pub(crate) fn push_bare(&mut self, entity: Entity) -> u32 {
+        debug_assert!(self.slots.is_empty(), "a row needs its columns' values");
         self.entities.push(entity);
-        for part in parts {
-            let slot = self.slot_mut(part.ty).expect("column");
-            slot.column.push_erased(part.value);
-            slot.changed.push(AtomicU32::new(part.stamp));
-            slot.added.push(part.added);
-        }
-        row
+        (self.entities.len() - 1) as u32
     }
 
-    /// [`Self::take_row`] for a row nobody keeps (a despawn): its values are dropped in their
-    /// columns, so nothing is boxed or allocated (ECS-30). Returns the entity moved into `row`.
+    /// The table a row goes to when `ty` is added, if a move has gone there before.
+    pub(crate) fn added_to(&self, ty: TypeId) -> Option<usize> {
+        known_move(&self.added_to, ty)
+    }
+
+    /// The table a row goes to when `ty` is removed, if a move has gone there before.
+    pub(crate) fn removed_to(&self, ty: TypeId) -> Option<usize> {
+        known_move(&self.removed_to, ty)
+    }
+
+    pub(crate) fn note_added_to(&mut self, ty: TypeId, to: usize) {
+        self.added_to.push((ty, to as u32));
+    }
+
+    pub(crate) fn note_removed_to(&mut self, ty: TypeId, to: usize) {
+        self.removed_to.push((ty, to as u32));
+    }
+
+    pub(crate) fn forget_moves(&mut self) {
+        self.added_to.clear();
+        self.removed_to.clear();
+    }
+
+    /// Moves `row` to the end of `to`, whose signature is this one's plus `T`, with `value` as
+    /// its `T`, added and changed at `stamp`; the other columns keep their ticks. Nothing is
+    /// boxed (ECS-45). Returns the entity moved into `row` and the new row.
+    pub(crate) fn move_row_adding<T: Send + Sync + 'static>(
+        &mut self,
+        row: usize,
+        to: &mut Archetype,
+        value: T,
+        stamp: u32,
+    ) -> (Option<Entity>, u32) {
+        let (swapped, new_row) = self.move_entity(row, to);
+        let added = TypeId::of::<T>();
+        let mut from = self.slots.iter_mut();
+        let mut value = Some(value);
+        for slot in &mut to.slots {
+            if slot.ty == added {
+                let column = slot.column.as_any_mut().downcast_mut::<TypedCol<T>>();
+                let value = value.take().expect("one column per type");
+                column.expect("ecs column type mismatch").push(value);
+                slot.changed.push(AtomicU32::new(stamp));
+                slot.added.push(stamp);
+            } else {
+                from.next().expect("column").move_row(row, slot);
+            }
+        }
+        (swapped, new_row)
+    }
+
+    /// Moves `row` to the end of `to`, whose signature is this one's less `T` (ECS-45). Returns
+    /// the entity moved into `row`, the new row and the removed value: the caller drops it once
+    /// the entities' locations are right, because its `Drop` may panic.
+    pub(crate) fn move_row_removing<T: 'static>(
+        &mut self,
+        row: usize,
+        to: &mut Archetype,
+    ) -> (Option<Entity>, u32, T) {
+        let removed = TypeId::of::<T>();
+        let mut value = None;
+        let (swapped, new_row) = self.move_entity(row, to);
+        let mut into = to.slots.iter_mut();
+        for slot in &mut self.slots {
+            if slot.ty == removed {
+                let column = slot.column.as_any_mut().downcast_mut::<TypedCol<T>>();
+                value = Some(column.expect("ecs column type mismatch").swap_remove(row));
+                slot.changed.swap_remove(row);
+                slot.added.swap_remove(row);
+            } else {
+                slot.move_row(row, into.next().expect("column"));
+            }
+        }
+        (swapped, new_row, value.expect("column"))
+    }
+
+    fn move_entity(&mut self, row: usize, to: &mut Archetype) -> (Option<Entity>, u32) {
+        to.entities.push(self.entities.swap_remove(row));
+        // Whatever is in `row` now came from the end.
+        (
+            self.entities.get(row).copied(),
+            (to.entities.len() - 1) as u32,
+        )
+    }
+
+    /// Drops `row` (a despawn): its values are dropped in their columns, so nothing is boxed or
+    /// allocated (ECS-30). Returns the entity moved into `row`.
     pub(crate) fn drop_row(&mut self, row: usize) -> Option<Entity> {
-        let last = self.entities.len() - 1;
-        let swapped = (row != last).then(|| self.entities[last]);
         self.entities.swap_remove(row);
         for slot in &mut self.slots {
-            slot.column.swap_remove_drop(row);
-            slot.changed.swap_remove(row);
-            slot.added.swap_remove(row);
+            slot.drop_row(row);
         }
-        swapped
-    }
-
-    pub(crate) fn take_row(&mut self, row: usize) -> (Option<Entity>, Vec<Part>) {
-        let last = self.entities.len() - 1;
-        let swapped = if row != last {
-            Some(self.entities[last])
-        } else {
-            None
-        };
-        self.entities.swap_remove(row);
-        // One more for the component an insert adds, so its push does not reallocate (ECS-30).
-        let mut parts = Vec::with_capacity(self.slots.len() + 1);
-        for slot in &mut self.slots {
-            parts.push(Part {
-                ty: slot.ty,
-                value: slot.column.swap_remove_erased(row),
-                stamp: slot.changed.swap_remove(row).into_inner(),
-                added: slot.added.swap_remove(row),
-            });
-        }
-        (swapped, parts)
+        self.entities.get(row).copied()
     }
 
     fn typed<T: 'static>(&self) -> Option<&TypedCol<T>> {
@@ -513,7 +618,11 @@ impl SparseSet {
         let dense = self.dense.len() as u32;
         self.sparse[entity_index_usize] = dense;
         self.dense.push(entity_index);
-        self.column.push_erased(Box::new(value));
+        self.column
+            .as_any_mut()
+            .downcast_mut::<TypedCol<T>>()
+            .expect("ecs column type mismatch")
+            .push(value);
         self.changed.push(AtomicU32::new(stamp));
         self.added.push(stamp);
     }
@@ -523,7 +632,7 @@ impl SparseSet {
             return;
         };
         let last = self.dense.len() - 1;
-        let _ = self.column.swap_remove_erased(slot);
+        self.column.swap_remove_drop(slot);
         self.changed.swap_remove(slot);
         self.added.swap_remove(slot);
         if slot != last {

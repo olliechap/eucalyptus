@@ -44,6 +44,8 @@ pub struct AntiCheatSettings {
     pub stick_count: u32,
     /// `anticheat.ahead_count`, 1 to 600.
     pub ahead_count: u32,
+    /// `anticheat.tap_strikes`, 1 to 60.
+    pub tap_strikes: u32,
     /// `anticheat.flood_allowance`, 0 to 10000.
     pub flood_allowance: u32,
     /// `anticheat.max_synth_ratio`, 0.01 to 1.
@@ -81,6 +83,7 @@ impl Default for AntiCheatSettings {
             stick_slack: 0.02,
             stick_count: 10,
             ahead_count: 10,
+            tap_strikes: 3,
             flood_allowance: 32,
             max_synth_ratio: 0.25,
             synth_window_s: 10.0,
@@ -160,6 +163,9 @@ impl AntiCheatSettings {
         if let Some(v) = num("anticheat.ahead_count", 1.0, 600.0) {
             out.ahead_count = v as u32;
         }
+        if let Some(v) = num("anticheat.tap_strikes", 1.0, 60.0) {
+            out.tap_strikes = v as u32;
+        }
         if let Some(v) = num("anticheat.flood_allowance", 0.0, 10000.0) {
             out.flood_allowance = v as u32;
         }
@@ -192,6 +198,7 @@ impl AntiCheatSettings {
             stick_slack: self.stick_slack,
             stick_count: self.stick_count,
             ahead_count: self.ahead_count,
+            tap_strikes: self.tap_strikes,
             flood_allowance: self.flood_allowance,
             max_synth_ratio: self.max_synth_ratio,
             synth_window_s: self.synth_window_s,

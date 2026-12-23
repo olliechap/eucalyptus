@@ -1533,6 +1533,41 @@ the baked one.
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Data formats;
 Performance budgets).
 
+### CHAR-36 A lighter mesh for each level of detail
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-05 | review |
+
+**Goal.** A character mesh can name a lighter mesh for the near and the crowd LOD, on the same
+skeleton, so a far character stops costing its full mesh. Ruling: `reviews/char36-ruling.md`.
+CHAR-25 to CHAR-35 are taken by the crowd packages that follow CHAR-07.
+
+**Tests.** `euc_char_render/tests/mesh_lods.rs`:
+`a_character_draws_a_lighter_mesh_at_each_lod`, `a_horde_skins_only_the_meshes_it_draws`,
+`morph_weights_follow_a_character_through_its_lods` and `lods_that_do_not_fit_are_refused`. In
+`lod.rs`: `a_horde_at_the_camera_overflows_to_the_crowd` and
+`a_character_on_an_edge_does_not_flicker`. Geometry's
+`a_released_instance_holds_no_vertices_and_morphs_are_shared`.
+
+**Done when.** `cargo test -p euc_char_render -p euc_geometry`; `cargo run -p xtask -- ci`.
+
+**Built.** `Characters::set_mesh_lods`, `mesh_lods` and `drawn_mesh`, `CharacterLods`,
+`CharacterLodMesh`, `CharacterLodChain::near_cap` (`r.char.near_cap`, live, default 56) and
+`LOD_HYSTERESIS`. Geometry's `Skinning` gained `set_source`, `release`, `add_released`,
+`set_shared_morphs` and `still_morphs`.
+- `bench_horde` on a software driver (lavapipe), 200 bodies of 14,000, 5,000 or 1,800 triangles, 127
+  in view: skinned vertices fall from 889,508 to 204,408, and the median frame from 296 ms to 55 ms
+  (201 to 52 ms in an earlier run). A GPU is not measured.
+
+**Still open:**
+- A character only a shadow map sees competes for hero and near places by distance with those a
+  camera sees, as heroes did before. Ranking the camera's first would swap meshes as it turns.
+- The competitive limit of 16 characters at LOD0 and LOD1 is CHAR-12's.
+- Every LOD is skinned in its own pose. Bodies that share baked animation are CHAR-07.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), LOD selection.
+
 ## Module rules for implementers
 
 1. Characters go through the standard material and lighting paths; no private lighting.

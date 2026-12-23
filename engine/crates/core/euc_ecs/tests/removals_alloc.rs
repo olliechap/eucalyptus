@@ -1,7 +1,7 @@
 //! Recording removals adds no allocation (ECS-19): the same remove and despawn workload, including
 //! overflow of a 64-record ring, makes as many allocations in a world that tracks every component as
-//! in one that tracks none, and reading the records allocates nothing. The remove and despawn paths
-//! allocate on their own today (signature clones, row parts), so the test compares the two worlds
+//! in one that tracks none, and reading the records allocates nothing. The workload allocates on its
+//! own (its entity list, a parent's `Children`), so the test compares the two worlds
 //! rather than asking for zero.
 
 use euc_ecs::{ChildOf, Component, Entity, World, WorldDesc};

@@ -1,11 +1,14 @@
 //! The command-line flags any game's window takes.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::client::{ClientDesc, FrameShot};
+use crate::client::{ClientDesc, FrameShot, FILM_WARM};
 
 /// What `--help` says about the flags [`ClientArgs::take`] reads.
-pub const CLIENT_USAGE: &str = "[--size WxH] [--silent] [--shot PATH[@FRAME]]... [--shot-at FRAME] [--shot-scale S] [--replay FILE.mrec] [--record FILE.mrec]";
+pub const CLIENT_USAGE: &str = "[--size WxH] [--silent] [--shot PATH[@FRAME]]... [--shot-at FRAME] [--shot-scale S] [--shot-warm N|all] [--film DIR@FROM-TO[/EVERY]] [--replay FILE.mrec] [--record FILE.mrec]";
+
+/// The most pictures one `--film` may take, so a mistyped range does not fill a disk.
+const MAX_FILM: u64 = 10_000;
 
 /// The window's flags:
 ///
@@ -21,6 +24,14 @@ pub const CLIENT_USAGE: &str = "[--size WxH] [--silent] [--shot PATH[@FRAME]]...
 /// - `--shot-scale S` draws an offscreen client's world at render scale `S` (0.33 to 1) instead
 ///   of the full resolution it uses by default, as a slow GPU's player would see it. The
 ///   active upscaler's own limits still apply, so a scale it cannot reach is clamped to them.
+/// - `--film DIR@FROM-TO/EVERY` saves every `EVERY`th frame from `FROM` to `TO` (each one
+///   without `/EVERY`) as `DIR/frame_00120.png` and so on, as that many `--shot`s would. The
+///   game plays the frames between without drawing them, apart from the few before each
+///   picture that let it settle, so a long scripted run is quick to check without a GPU
+///   (KERN-51).
+/// - `--shot-warm N` sets how many frames are drawn before each shot or film picture (8 for a
+///   film); `all` draws every frame, as `--shot` alone does. Effects that live only on the GPU,
+///   such as its particles, move on only in frames that are drawn.
 /// - `--replay FILE` feeds a recorded input session (`.mrec`) into the game from frame 0, one
 ///   recorded sample a frame, so it reaches the state a player left before a shot.
 /// - `--record FILE` saves this run's input as one, when the game stops.
@@ -34,6 +45,8 @@ pub struct ClientArgs {
     pub shots: Vec<FrameShot>,
     /// `--shot-scale`: the render scale of an offscreen client, in place of 1.
     pub shot_scale: Option<f32>,
+    /// `--shot-warm`, or a film's own: the frames drawn before each shot, or every frame.
+    pub shot_warm: Option<u32>,
     pub replay: Option<PathBuf>,
     pub record: Option<PathBuf>,
 }
@@ -45,6 +58,8 @@ impl ClientArgs {
         let mut rest = Vec::new();
         let mut shots: Vec<(PathBuf, Option<u64>)> = Vec::new();
         let mut shot_at = None;
+        let mut film = Vec::new();
+        let mut warm = None;
         let mut it = args.into_iter();
         while let Some(arg) = it.next() {
             let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -53,6 +68,8 @@ impl ClientArgs {
                 "--shot" => shots.push(parse_shot(&value("--shot")?)?),
                 "--shot-at" => shot_at = Some(parse_frame(&value("--shot-at")?)?),
                 "--shot-scale" => out.shot_scale = Some(parse_scale(&value("--shot-scale")?)?),
+                "--shot-warm" => warm = Some(parse_warm(&value("--shot-warm")?)?),
+                "--film" => film.extend(parse_film(&value("--film")?)?),
                 "--size" => out.size = Some(parse_size(&value("--size")?)?),
                 "--replay" => out.replay = Some(PathBuf::from(value("--replay")?)),
                 "--record" => out.record = Some(PathBuf::from(value("--record")?)),
@@ -62,10 +79,13 @@ impl ClientArgs {
         let bare = shots.iter().filter(|(_, frame)| frame.is_none()).count();
         match (shot_at, bare, shots.len()) {
             // The game's own settled shot, as before frame shots.
-            (None, 1, 1) => out.shot = shots.pop().map(|(path, _)| path),
+            (None, 1, 1) if film.is_empty() => out.shot = shots.pop().map(|(path, _)| path),
             (None, 0, _) => {}
             (None, _, _) => {
-                return Err("several --shot flags need a frame each: --shot PATH@FRAME".into());
+                return Err(
+                    "several shots, or a shot beside a film, need a frame each: --shot PATH@FRAME"
+                        .into(),
+                );
             }
             (Some(_), 0, _) => {
                 return Err("--shot-at needs a --shot PATH without its own @FRAME".into());
@@ -75,6 +95,9 @@ impl ClientArgs {
                 return Err("--shot-at gives one frame; give the others PATH@FRAME".into());
             }
         }
+        if warm.is_some() && shots.is_empty() && film.is_empty() {
+            return Err("--shot-warm needs a --shot PATH@FRAME or a --film".into());
+        }
         if out.shot.is_none() {
             out.shots = shots
                 .into_iter()
@@ -83,6 +106,8 @@ impl ClientArgs {
                     frame: frame.or(shot_at).unwrap_or(0),
                 })
                 .collect();
+            out.shot_warm = warm.unwrap_or((!film.is_empty()).then_some(FILM_WARM));
+            out.shots.append(&mut film);
             out.shots.sort_by_key(|shot| shot.frame);
             if let Some(pair) = out.shots.windows(2).find(|w| w[0].frame == w[1].frame) {
                 return Err(format!("two shots at frame {}", pair[0].frame));
@@ -106,6 +131,7 @@ impl ClientArgs {
             desc.display = false;
         }
         desc.shots = self.shots.clone();
+        desc.shot_warm = self.shot_warm;
         if let Some(scale) = self.shot_scale {
             desc.shot_scale = Some(scale);
         }
@@ -127,6 +153,47 @@ fn parse_shot(text: &str) -> Result<(PathBuf, Option<u64>), String> {
         return Ok((PathBuf::from(path), Some(parse_frame(frame)?)));
     }
     Ok((PathBuf::from(text), None))
+}
+
+/// `all` as `None`, or a number of frames.
+fn parse_warm(text: &str) -> Result<Option<u32>, String> {
+    if text == "all" {
+        return Ok(None);
+    }
+    let warm = text
+        .parse()
+        .map_err(|e| format!("--shot-warm is a number of frames or \"all\", not {text:?}: {e}"))?;
+    Ok(Some(warm))
+}
+
+/// `DIR@FROM-TO` or `DIR@FROM-TO/EVERY` as the shots of a film. The range follows the last `@`,
+/// so a folder may have one of its own.
+fn parse_film(text: &str) -> Result<Vec<FrameShot>, String> {
+    let bad = || format!("--film is DIR@FROM-TO or DIR@FROM-TO/EVERY, not {text:?}");
+    let (dir, range) = text.rsplit_once('@').ok_or_else(bad)?;
+    let (range, every) = range.split_once('/').unwrap_or((range, "1"));
+    let (from, to) = range.split_once('-').ok_or_else(bad)?;
+    let number = |text: &str| text.parse::<u64>().map_err(|_| bad());
+    let (from, to, every) = (number(from)?, number(to)?, number(every)?);
+    if dir.is_empty() || every == 0 {
+        return Err(bad());
+    }
+    if from > to {
+        return Err(format!("--film {text}: frame {from} is after {to}"));
+    }
+    let count = ((to - from) / every).saturating_add(1);
+    if count > MAX_FILM {
+        return Err(format!(
+            "--film {text}: {count} pictures, over the {MAX_FILM} a film may have"
+        ));
+    }
+    Ok((0..count)
+        .map(|i| from + i * every)
+        .map(|frame| FrameShot {
+            path: Path::new(dir).join(format!("frame_{frame:05}.png")),
+            frame,
+        })
+        .collect())
 }
 
 fn parse_scale(text: &str) -> Result<f32, String> {
@@ -245,6 +312,59 @@ mod tests {
             &["--shot", "a.png", "--shot-at", "-1"],
             &["--shot", "@4"],
             &["--replay"],
+        ] {
+            assert!(ClientArgs::take(strings(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_film_is_a_run_of_shots() {
+        let at = |path: &str, frame| FrameShot {
+            path: PathBuf::from(path),
+            frame,
+        };
+        let (args, rest) = ClientArgs::take(strings(&["--film", "out@60-125/30", "--x"])).unwrap();
+        let film = [
+            at("out/frame_00060.png", 60),
+            at("out/frame_00090.png", 90),
+            at("out/frame_00120.png", 120),
+        ];
+        assert_eq!((&args.shots[..], rest), (&film[..], strings(&["--x"])));
+        assert_eq!(args.shot_warm, Some(FILM_WARM));
+        let mut desc = ClientDesc::new("Lift Shaft", "lift-shaft");
+        assert_eq!(desc.shot_warm, None);
+        args.apply(&mut desc);
+        assert!(desc.offscreen && !desc.display);
+        assert_eq!((desc.shots, desc.shot_warm), (film.to_vec(), Some(8)));
+        // Every frame without a step, beside a shot of its own, and a folder with an @.
+        let (args, _) =
+            ClientArgs::take(strings(&["--shot", "a.png@3", "--film", "me@home@4-5"])).unwrap();
+        assert_eq!(
+            args.shots,
+            [
+                at("a.png", 3),
+                at("me@home/frame_00004.png", 4),
+                at("me@home/frame_00005.png", 5)
+            ]
+        );
+        // --shot-warm overrides a film's, and gives shots one.
+        let warm = |args: &[&str]| ClientArgs::take(strings(args)).unwrap().0.shot_warm;
+        assert_eq!(warm(&["--shot-warm", "2", "--film", "o@1-9"]), Some(2));
+        assert_eq!(warm(&["--film", "o@1-9", "--shot-warm", "all"]), None);
+        assert_eq!(warm(&["--shot", "a.png@9", "--shot-warm", "0"]), Some(0));
+        assert_eq!(warm(&["--shot", "a.png@9"]), None);
+        for bad in [
+            &["--film", "out"][..],
+            &["--film", "out@5"],
+            &["--film", "@1-2"],
+            &["--film", "out@9-2"],
+            &["--film", "out@1-9/0"],
+            &["--film", "out@0-18446744073709551615"],
+            &["--film", "out@1-9", "--shot", "a.png"],
+            &["--film", "out@1-9", "--shot", "a.png@4"],
+            &["--shot-warm", "some"],
+            &["--shot-warm", "4"],
+            &["--shot", "a.png", "--shot-warm", "4"],
         ] {
             assert!(ClientArgs::take(strings(bad)).is_err(), "{bad:?}");
         }

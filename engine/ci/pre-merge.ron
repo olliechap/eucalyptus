@@ -165,6 +165,12 @@
         // Chromium, wasm32 target, clang or wasm-bindgen-cli fails it unless
         // `--allow-missing chromium`, and the last line then names the skip.
         (name: "browser smoke", step: Xtask(["web", "--smoke"])),
+        // The same fixture as a web release (`web --package`): hashed names, the page's pins on them
+        // and precompressed files, which "browser smoke" does not play (VER-70). About 40 s warm.
+        // It needs what "browser smoke" needs, and `--allow-missing chromium` skips it the same
+        // way. binaryen's `wasm-opt` runs only where 110 or newer is installed, so a pass without
+        // it does not cover its output. The 15-minute limit covers a cold build of the packager.
+        (name: "browser smoke package", step: Xtask(["web", "--smoke", "--package"]), timeout_min: Some(15)),
         // A browser client joins a dedicated server through the WebTransport gateway, all on
         // loopback in headless Chromium: it connects, syncs its clock, holds 10 s and quits; the
         // server sees one relayed connection and no relay faults, and the gateway drops nothing
@@ -183,5 +189,11 @@
         // `--allow-missing wasm-test`, and the last line then names the skip (BUILD-33).
         (name: "wasm tests", step: Xtask(["wasm-test"])),
         (name: "cargo deny", step: Cargo(["deny", "check", "advisories", "licenses", "sources", "bans"]), requires: Some("deny")),
+        // Every third-party crate version is in the vet store in a form the policy allows
+        // (BUILD-48). It needs no cargo-vet, so --allow-missing vet does not skip it.
+        // Approved: reviews/build48-ruling.md, qa-lead (delegated, 2026-12-21)
+        (name: "supply chain check", step: Xtask(["check-supply-chain"])),
+        // Approved: reviews/build48-ruling.md, qa-lead (delegated, 2026-12-21)
+        (name: "cargo vet", step: Cargo(["vet", "--locked", "--frozen"]), requires: Some("vet")),
     ],
 )

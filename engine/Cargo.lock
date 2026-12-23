@@ -826,6 +826,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "cty"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b365fabc795046672053e29c954733ec3b05e4be654ab130fe8f1f94d7051f35"
+
+[[package]]
 name = "cursor-icon"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1891,6 +1897,7 @@ dependencies = [
  "euc_memory",
  "euc_verify_harness",
  "libc",
+ "libmimalloc-sys",
  "mimalloc",
  "wasm-bindgen-test",
  "windows-sys 0.61.2",
@@ -1924,6 +1931,7 @@ dependencies = [
 name = "euc_nav"
 version = "0.1.0"
 dependencies = [
+ "euc_kernel",
  "euc_math",
  "euc_memory",
  "euc_reflect",
@@ -4072,6 +4080,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
 dependencies = [
  "cc",
+ "cty",
 ]
 
 [[package]]

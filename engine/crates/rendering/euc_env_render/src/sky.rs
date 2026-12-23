@@ -4,6 +4,7 @@
 
 use euc_math::Vec3;
 
+use crate::capture::SkySh;
 use crate::{sky_rgb, HeightFog};
 
 /// Half-float textures hold at most 65504, so the sun disc is clamped below that.
@@ -180,8 +181,16 @@ pub struct AnalyticSky {
     /// lighting's ambient (and [`sky_ambient`]) uses this brightness instead, with the same
     /// shape. `None`, the default, lights the scene with the drawn sky. An art control: a sky
     /// that must read as a saturated blue through the tonemapper would tint every shadow if it
-    /// lit them too. In [`SkyBrightness::Lighting`] lighting owns the ambient and this is unused.
+    /// lit them too. Its light keeps the sky's directions unless
+    /// [`AnalyticSky::directional_ambient`] is off. In [`SkyBrightness::Lighting`] lighting owns the ambient and this is unused.
     pub ambient: Option<SkyBrightness>,
+    /// Light the scene with the sky's own colours by direction, as the default: with
+    /// [`crate::EnvironmentFeature::with_lighting`] the feature gives lighting the sky's
+    /// gradient as spherical harmonics ([`sky_light_sh`]) beside its two hemisphere colours, so
+    /// a sunset warms the sides that face it. Off lights it with the two colours alone, the
+    /// same all the way round, for a flatter look. Translucent surfaces, and what SDF GI's rays
+    /// find when they miss, are lit with the two colours either way.
+    pub directional_ambient: bool,
     /// Share of the daytime brightness left at night, in [`SkyBrightness::Sun`].
     pub night_floor: f32,
     /// Strength of the glow around the sun.
@@ -199,6 +208,7 @@ impl Default for AnalyticSky {
         Self {
             brightness: SkyBrightness::default(),
             ambient: None,
+            directional_ambient: true,
             night_floor: 0.002,
             glow: 2.0,
             ground_albedo: 0.25,
@@ -351,6 +361,33 @@ pub fn sky_ambient(sky: &AnalyticSky, sun: &Sun) -> ([f32; 3], [f32; 3]) {
     };
     let scale = sky_scale(&no_disc, sun);
     hemisphere_averages(|d| sky_radiance_scaled(&no_disc, sun, &scale, d))
+}
+
+/// The sky's light by direction, without the sun disc: the radiance [`sky_ambient`] averages,
+/// projected onto L2 spherical harmonics (ENV-31), so a surface takes the gradient, the glow and
+/// the sun-side colours from where they are. It holds the horizon band too, which the pair's
+/// rays stay clear of, so under a bright horizon it lights a little more than the pair does.
+pub fn sky_light_sh(sky: &AnalyticSky, sun: &Sun) -> SkySh {
+    let no_disc = AnalyticSky {
+        brightness: sky.ambient.unwrap_or(sky.brightness),
+        ambient: None,
+        sun_disc: false,
+        ..*sky
+    };
+    let scale = sky_scale(&no_disc, sun);
+    // Rings of equal area, so every direction weighs the same: 16 by 32, 6 degrees apart at the
+    // horizon, where the colours change fastest.
+    let (rings, segments) = (16, 32);
+    let directions = (0..rings * segments).map(|i| {
+        let y = 1.0 - (2 * (i / segments) + 1) as f32 / rings as f32;
+        let across = (1.0 - y * y).sqrt();
+        let phi = ((i % segments) as f32 + 0.5) / segments as f32 * std::f32::consts::TAU;
+        Vec3::new(across * phi.cos(), y, across * phi.sin())
+    });
+    SkySh::project(directions.map(|d| {
+        let radiance = sky_radiance_scaled(&no_disc, sun, &scale, d);
+        (d, non_negative3(radiance))
+    }))
 }
 
 /// Cosine-weighted averages of `f` over the upper and lower hemispheres, on 128 rays each in
@@ -879,6 +916,95 @@ mod tests {
                 .iter()
                 .all(|v| v.is_finite() && *v >= 0.0));
         }
+    }
+
+    /// ENV-31: the harmonics light every direction as the sky itself does, within L2's error.
+    #[test]
+    fn the_sky_lights_by_direction_as_it_is_drawn() {
+        let sunset = AnalyticSky {
+            gradient: Some(SkyGradient {
+                zenith: [0.15, 0.2, 0.45],
+                horizon: [0.5, 0.35, 0.5],
+                horizon_sun: [1.6, 0.6, 0.2],
+                ..SkyGradient::default()
+            }),
+            ..AnalyticSky::default()
+        };
+        let low = Sun {
+            to_sun: Vec3::new(1.0, 0.08, 0.0),
+            ..Sun::default()
+        };
+        let own_ambient = AnalyticSky {
+            ambient: Some(SkyBrightness::Hemispheres {
+                upper: [300.0, 320.0, 360.0],
+                lower: [60.0, 50.0, 40.0],
+            }),
+            ..sunset
+        };
+        for (name, sky, sun) in [
+            ("day", AnalyticSky::default(), Sun::default()),
+            ("sunset", sunset, low),
+            ("own ambient", own_ambient, low),
+        ] {
+            let sh = sky_light_sh(&sky, &sun);
+            // The sky's irradiance integrated over 20,000 directions.
+            let lit = AnalyticSky {
+                brightness: sky.ambient.unwrap_or(sky.brightness),
+                sun_disc: false,
+                ..sky
+            };
+            let scale = sky_scale(&lit, &sun);
+            let n = 20_000;
+            let sky_at: Vec<(Vec3, [f32; 3])> = (0..n)
+                .map(|i| {
+                    let y = 1.0 - (2 * i + 1) as f32 / n as f32;
+                    let phi = i as f32 * 2.399_963_1;
+                    let across = (1.0 - y * y).sqrt();
+                    let d = Vec3::new(across * phi.cos(), y, across * phi.sin());
+                    (d, sky_radiance_scaled(&lit, &sun, &scale, d))
+                })
+                .collect();
+            // L2's error is a share of the brightest side's light, wherever it falls.
+            let brightest = [Vec3::X, Vec3::Y].map(|n| sh.irradiance(n));
+            for normal in [
+                Vec3::Y,
+                -Vec3::Y,
+                Vec3::X,
+                -Vec3::X,
+                Vec3::Z,
+                Vec3::new(0.6, 0.8, 0.0),
+                Vec3::new(-0.5, 0.5, 0.7),
+                Vec3::new(0.7, -0.6, 0.2),
+            ] {
+                let normal = normal.normalize_or_zero();
+                let mut want = [0.0f32; 3];
+                for (d, l) in &sky_at {
+                    let w = d.dot(normal).max(0.0) * 4.0 * std::f32::consts::PI / n as f32;
+                    (0..3).for_each(|c| want[c] += l[c] * w);
+                }
+                let got = sh.irradiance(normal);
+                for c in 0..3 {
+                    let bright = brightest[0][c].max(brightest[1][c]);
+                    assert!(
+                        (got[c] - want[c]).abs() < 0.06 * bright,
+                        "{name} {normal:?}: {got:?} {want:?}"
+                    );
+                }
+            }
+        }
+        // A sunset warms the side that faces it.
+        let sh = sky_light_sh(&sunset, &low);
+        let warmth = |n: Vec3| sh.irradiance(n)[0] / sh.irradiance(n)[2];
+        assert!(warmth(Vec3::X) > 1.3 * warmth(-Vec3::X));
+        // Broken values give finite light.
+        let broken = AnalyticSky {
+            brightness: SkyBrightness::Sun {
+                nits_per_lux: f32::NAN,
+            },
+            ..sunset
+        };
+        let sh = sky_light_sh(&broken, &low);
+        assert!(sh.coefficients.iter().flatten().all(|v| v.is_finite()));
     }
 
     #[test]

@@ -58,7 +58,7 @@ use std::sync::Arc;
 use euc_memory::MemTag;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use storage::{Archetype, Column, Part, SparseSet, TypedCol};
+use storage::{Archetype, Column, SparseSet, TypedCol};
 use thiserror::Error;
 
 static NEXT_WORLD: AtomicU32 = AtomicU32::new(1);
@@ -1250,7 +1250,7 @@ impl World {
                 generation: 1,
             }
         };
-        let row = self.archetypes[0].push_parts(entity, Vec::new());
+        let row = self.archetypes[0].push_bare(entity);
         self.location[entity.index as usize] = Some(Location { archetype: 0, row });
         entity
     }
@@ -1270,12 +1270,18 @@ impl World {
 
     fn despawn_cascade(&mut self, entity: Entity) -> Result<(), EcsError> {
         self.ensure_alive(entity)?;
-        let kids = self
-            .get::<Children>(entity)
-            .map(|children| children.0.clone())
-            .unwrap_or_default();
-        // While the entity is alive and still holds its components, so a hook can read them.
-        self.run_remove_hooks(entity);
+        // `Children` is a hooked type, so an entity that holds none has no kids (ECS-45).
+        let kids = if self.may_hold_hooked(entity) {
+            let kids = self
+                .get::<Children>(entity)
+                .map(|children| children.0.clone())
+                .unwrap_or_default();
+            // While the entity is alive and still holds its components, so a hook can read them.
+            self.run_remove_hooks(entity);
+            kids
+        } else {
+            Vec::new()
+        };
         // After the hooks, before the entity is marked dead and before the cascade (ECS-19).
         if self.removals.is_some() {
             self.record_despawn(entity);
@@ -1404,29 +1410,15 @@ impl World {
         }
         let loc = self.loc(entity).expect("location");
         let old = loc.archetype as usize;
-        let mut signature = self.archetypes[old].signature.clone();
-        if let Ok(pos) = signature.binary_search(&ty) {
-            signature.remove(pos);
-        }
-        let (swapped, parts) = self.archetypes[old].take_row(loc.row as usize);
-        if let Some(swapped) = swapped {
-            self.location[swapped.index as usize] = Some(Location {
-                archetype: loc.archetype,
-                row: loc.row,
-            });
-        }
-        let parts = parts.into_iter().filter(|part| part.ty != ty).collect();
-        let new_id = if signature.is_empty() {
-            0
-        } else {
-            self.ensure_existing(signature)
+        let new_id = match self.archetypes[old].removed_to(ty) {
+            Some(id) => id,
+            None => self.first_move_without(old, ty),
         };
-        self.note_edge(loc.archetype, new_id as u32);
-        let row = self.archetypes[new_id].push_parts(entity, parts);
-        self.location[entity.index as usize] = Some(Location {
-            archetype: new_id as u32,
-            row,
-        });
+        let (from, to) = self.two_tables(old, new_id);
+        let (swapped, row, value) = from.move_row_removing::<T>(loc.row as usize, to);
+        self.moved_row(entity, loc, swapped, new_id, row);
+        // Last: a panic in its `Drop` then leaves every table and location whole.
+        drop(value);
         Ok(())
     }
 
@@ -3156,32 +3148,76 @@ impl World {
         }
         let loc = self.loc(entity).expect("location");
         let old = loc.archetype as usize;
+        let new_id = match self.archetypes[old].added_to(ty) {
+            Some(id) => id,
+            None => self.first_move_with::<T>(old),
+        };
+        let now = self.stamp_now();
+        let (from, to) = self.two_tables(old, new_id);
+        let (swapped, row) = from.move_row_adding(loc.row as usize, to, value, now);
+        self.moved_row(entity, loc, swapped, new_id, row);
+        Ok(())
+    }
+
+    /// The table for `old`'s components and `T`, built if it is new and remembered in `old`.
+    #[cold]
+    #[inline(never)]
+    fn first_move_with<T: Component>(&mut self, old: usize) -> usize {
+        let ty = TypeId::of::<T>();
         let mut signature = self.archetypes[old].signature.clone();
         if let Err(pos) = signature.binary_search(&ty) {
             signature.insert(pos, ty);
         }
-        let (swapped, mut parts) = self.archetypes[old].take_row(loc.row as usize);
-        if let Some(swapped) = swapped {
-            self.location[swapped.index as usize] = Some(Location {
-                archetype: loc.archetype,
-                row: loc.row,
-            });
-        }
-        let now = self.stamp_now();
-        parts.push(Part {
-            ty,
-            value: Box::new(value),
-            stamp: now,
-            added: now,
-        });
         let new_id = self.ensure_with::<T>(signature);
-        self.note_edge(loc.archetype, new_id as u32);
-        let row = self.archetypes[new_id].push_parts(entity, parts);
+        self.note_edge(old as u32, new_id as u32);
+        self.archetypes[old].note_added_to(ty, new_id);
+        new_id
+    }
+
+    /// The table for `old`'s components less `ty`, built if it is new and remembered in `old`.
+    #[cold]
+    #[inline(never)]
+    fn first_move_without(&mut self, old: usize, ty: TypeId) -> usize {
+        let mut signature = self.archetypes[old].signature.clone();
+        if let Ok(pos) = signature.binary_search(&ty) {
+            signature.remove(pos);
+        }
+        let new_id = if signature.is_empty() {
+            0
+        } else {
+            self.ensure_existing(signature)
+        };
+        self.note_edge(old as u32, new_id as u32);
+        self.archetypes[old].note_removed_to(ty, new_id);
+        new_id
+    }
+
+    /// Two different tables, both writable.
+    fn two_tables(&mut self, from: usize, to: usize) -> (&mut Archetype, &mut Archetype) {
+        let [from, to] = self
+            .archetypes
+            .get_disjoint_mut([from, to])
+            .expect("a move changes the table");
+        (from, to)
+    }
+
+    /// Records that `entity` moved from `old` to row `row` of table `new_id`, and `swapped`
+    /// into the place it left.
+    fn moved_row(
+        &mut self,
+        entity: Entity,
+        old: Location,
+        swapped: Option<Entity>,
+        new_id: usize,
+        row: u32,
+    ) {
+        if let Some(swapped) = swapped {
+            self.location[swapped.index as usize] = Some(old);
+        }
         self.location[entity.index as usize] = Some(Location {
             archetype: new_id as u32,
             row,
         });
-        Ok(())
     }
 
     fn ensure_with<T: Component>(&mut self, signature: Vec<TypeId>) -> usize {
@@ -3470,7 +3506,7 @@ impl World {
                 index: index as u32,
                 generation: self.generations[index],
             };
-            let row = self.archetypes[0].push_parts(entity, Vec::new());
+            let row = self.archetypes[0].push_bare(entity);
             self.location[index] = Some(Location { archetype: 0, row });
         }
         Ok(())
