@@ -57,7 +57,7 @@ let material = materials.add_instance(client.renderer.scene_mut(), paint).map_er
 `mesh_data_from_ir` is `euc_client`'s and `PbrMaterialData` is `euc_materials`'s. Upload the mesh once and
 share it between everyone who wears it.
 
-**A skinned character does not show its colour texture yet (CHAR-23).** It draws in its material's plain
+**A skinned character does not show its colour texture yet (CHAR-39).** It draws in its material's plain
 colour, roughness and metalness, so a model painted by a texture comes out white. Until then, give the
 material a colour of its own, or split the model into parts with a plain colour each
 (`Characters::spawn_parts`). Textures on scenery work.
@@ -115,5 +115,5 @@ Set your own with `AnimGraphInstance::set_float` and `set_bool`. A `BlendSpace1D
   `Characters::spawn_parts`, and the game then poses and moves it itself.
 - A skeleton from a file that holds only animation: `Skeleton::from_scene` needs a skin, so keep the
   clips in the character's file.
-- Colour, roughness and normal textures on characters from their material (CHAR-23), hair (CHAR-10), cloth shading (CHAR-11),
+- Colour, roughness and normal textures on characters from their material (CHAR-39, CHAR-23), hair (CHAR-10), cloth shading (CHAR-11),
   motion matching (ANIM-10), and animation textures for very large crowds (CHAR-07).

@@ -125,7 +125,7 @@ Start from [Start a 3D game](guide/start-3d.md) and its example,
 | Smooth drawing between fixed ticks | `euc_physics::TickRecorder`, `euc_gameplay::PresentationRecorder` and `FramePresenter`, `publish_tick_alpha` (guide: [the frame](guide/start-3d.md#the-frame)) |
 | A first level out of boxes, ladders and checkpoints | `euc_gameplay::harness::GreyboxBuilder` (colliders; draw them yourself) |
 | A model file's scenery, with its materials | `Client::spawn_scene` (skinned meshes are left out, and named in `skipped`) |
-| An animated character from a model file | `Skeleton::from_scene`, `AnimClip::from_ir`, `Characters::add_mesh`, then `SkinnedCharacter`, `AnimGraphInstance` and `ModelFacing` on the pawn, with `install_character_poses`; plain material colours only, no textures yet (CHAR-23) |
+| An animated character from a model file | `Skeleton::from_scene`, `AnimClip::from_ir`, `Characters::add_mesh`, then `SkinnedCharacter`, `AnimGraphInstance` and `ModelFacing` on the pawn, with `install_character_poses`; plain material colours only, no textures yet (CHAR-39) |
 | Idle, walk and run blended by speed, jumps, one-shot moves | An `AnimGraph` (`.magraph`); gameplay sets `speed`, `falling` and the rest; `play_montage` |
 | Feet on slopes, heads that turn, things held in a hand | `FootIk`, `LookAt`, `SocketFollower` |
 | The sun and lamps | `client.features.world()?.lighting.set_light` with a `LightDesc`, in lux and lumens (guide: [3D lighting](guide/lighting-3d.md)) |

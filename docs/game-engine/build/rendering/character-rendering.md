@@ -1095,7 +1095,9 @@ is invisible in the image. The part coverage CHAR-20 holds on the character
 The material's base colour, metallic-roughness and emissive textures are read the same way (added by
 KERN-53). Today `fs_character` takes only the scene entry's factors, so a model painted by a texture
 draws in its plain base colour, usually white; found by drawing an imported, textured glTF character
-while writing [the 3D characters guide](../../../guide/characters-3d.md), which says so until this lands.
+while writing [the 3D characters guide](../../../guide/characters-3d.md), which says so until characters read them.
+CHAR-39 (maps held by each character part) and CHAR-40 (the same for crowds) build these textures
+first, without waiting for MAT-08; both become shims here once materials hold their textures under MAT-08.
 
 **Tests.** `character_normal_mapped.png` holds with the map read from the material, and `character_parts.png` holds with the coverage read from the material. A skinned glTF mesh with a base colour texture draws the texture's colours.
 
