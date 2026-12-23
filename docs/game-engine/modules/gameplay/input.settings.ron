@@ -39,6 +39,21 @@
             live: true,
         ),
         (
+            // Chosen here (PLAT-43): the pad's default look speed.
+            key: "input.mouse.edge_look_speed",
+            name: "Edge look speed",
+            help: "How fast the view turns with the mouse at the edge of the screen, when a browser will not let the game capture the mouse. 0 turns it off.",
+            section: "Mouse",
+            kind: Int(min: 0, max: 720),
+            default: 180,
+            unit: "°/s",
+            scope: Game,
+            player: Profile,
+            phase: 5,
+            live: true,
+            spec: "Public API sketch",
+        ),
+        (
             // player-settings.md "Practice" names aim ratios but gives no default or range; 1.0
             // within 0.1 to 4 is the chosen default and range.
             key: "input.mouse.aim_ratio",
@@ -253,7 +268,7 @@
             // player-settings.md says 0 is off but gives no default; 100% is the chosen default.
             key: "input.haptics.vibration",
             name: "Vibration",
-            help: "Strength of controller rumble. 0% turns it off.",
+            help: "Strength of controller rumble, and of a phone's vibration when you play on its touch screen in a browser that allows it. 0% turns it off.",
             section: "Haptics",
             kind: Int(min: 0, max: 100),
             default: 100,

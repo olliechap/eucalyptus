@@ -22,11 +22,11 @@ use euc_memory::{FrameOwner, MemorySystem};
 use euc_platform::a11y::ScreenReaderBridge;
 #[cfg(target_arch = "wasm32")]
 use euc_platform::page::{self, PageRequests};
-use euc_platform::page::{PageEvent, PagePause};
+use euc_platform::page::{MouseLook, PageEvent, PagePause};
 use euc_platform::{
     canvas_drawing_size, known_dir, monitors, now_ns, window_attributes, window_drawing_size,
-    DisplaySettings, KnownDir, MonitorInfo, RawInputEvent, RawInputKind, Side, WindowDesc,
-    WindowMode,
+    DeviceId, DisplaySettings, KnownDir, MonitorInfo, PointerKind, RawInputEvent, RawInputKind,
+    Side, WindowDesc, WindowMode,
 };
 use euc_reflect::settings::{SettingValue, Tier};
 use euc_renderer::{
@@ -475,6 +475,13 @@ pub struct Client {
     gpu_since: u64,
     offscreen: bool,
     captured: bool,
+    /// The window system refused to capture the cursor (PLAT-43); a page's refusals are in
+    /// `page`.
+    grab_refused: bool,
+    /// Whether the window shows the cursor.
+    cursor_shown: bool,
+    /// Where the mouse is over the drawing, in its pixels; `None` once it left.
+    cursor: Option<[f32; 2]>,
     /// In a browser, the fullscreen and pointer lock the game wants, which the page grants only
     /// during a player's gesture (PLAT-26).
     #[cfg(target_arch = "wasm32")]
@@ -938,6 +945,9 @@ impl Client {
             gpu_since: 0,
             offscreen: desc.offscreen,
             captured: false,
+            grab_refused: false,
+            cursor_shown: true,
+            cursor: None,
             #[cfg(target_arch = "wasm32")]
             page: PageRequests::default(),
             page_pause: PagePause::new(desc.pause_when_hidden),
@@ -1116,6 +1126,7 @@ impl Client {
             self.page.observe_fullscreen(now);
             self.orientation.observe(now);
         }
+        self.edge_look(dt);
         self.game_dt = self.time_flow.advance(f64::from(dt)) as f32;
         self.time += self.game_dt;
         self.real_time += dt;
@@ -1200,6 +1211,9 @@ impl Client {
             let unfitted = window_drawing_size(&parts.window, u32::MAX);
             let (w, h) = self.size();
             [*x, *y] = cursor_on_drawing([*x, *y], unfitted, [w, h]);
+        }
+        if let RawInputKind::MousePosition { x, y } = event.kind {
+            self.cursor = Some([x, y]);
         }
         if !self.overlay.key_event(&event) {
             self.input.push(event);
@@ -1699,7 +1713,9 @@ impl Client {
     /// it, or lets it go. Raw mouse motion reaches input only while it is captured. Offscreen
     /// clients never capture it. In a browser this is the page's pointer lock, which the browser
     /// grants only during a player's gesture and lets go when the player presses Esc: a lock it
-    /// refused or let go is asked for again at the next click or key press.
+    /// refused or let go is asked for again at the next click or key press. Where the mouse
+    /// cannot be captured at all, it stays visible and turns the view near the screen's edges;
+    /// [`Client::mouse_look`] says which (PLAT-43).
     pub fn capture_cursor(&mut self, capture: bool) {
         let grab = capture && !self.offscreen;
         if grab == self.captured {
@@ -1709,7 +1725,6 @@ impl Client {
             return;
         };
         self.captured = grab;
-        self.input.raw.set_mouse_captured(grab);
         let window = &parts.window;
         #[cfg(target_arch = "wasm32")]
         {
@@ -1718,13 +1733,96 @@ impl Client {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if grab {
-            let _ = window
-                .set_cursor_grab(CursorGrabMode::Locked)
-                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+            self.grab_refused = !grab_cursor(window);
         } else {
             let _ = window.set_cursor_grab(CursorGrabMode::None);
         }
-        window.set_cursor_visible(!grab);
+        // The raw input thread reads the mouse only while it is really the game's.
+        self.input
+            .raw
+            .set_mouse_captured(grab && !self.grab_refused);
+        self.show_cursor();
+    }
+
+    /// Asks again for a capture the window system refused, as the player clicks.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn retry_capture(&mut self) {
+        let Some(parts) = &self.window else {
+            return;
+        };
+        if self.captured && self.grab_refused && grab_cursor(&parts.window) {
+            self.grab_refused = false;
+            self.input.raw.set_mouse_captured(true);
+            self.show_cursor();
+        }
+    }
+
+    /// How the mouse turns the view now (PLAT-43): captured, waiting for a click the browser
+    /// needs first (show "click to play"), or free where it cannot be captured, when it turns
+    /// the view near the screen's edges at `input.mouse.edge_look_speed`.
+    pub fn mouse_look(&self) -> MouseLook {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(parts) = &self.window {
+            return self.page.mouse_look(page::pointer_locked(&parts.window));
+        }
+        match (self.captured, self.grab_refused) {
+            (false, _) => MouseLook::Off,
+            (true, false) => MouseLook::Captured,
+            (true, true) => MouseLook::Free,
+        }
+    }
+
+    /// Shows the cursor unless the mouse is captured, so a player can see a free one.
+    fn show_cursor(&mut self) {
+        let show = self.mouse_look() != MouseLook::Captured;
+        if show != self.cursor_shown
+            && let Some(parts) = &self.window
+        {
+            parts.window.set_cursor_visible(show);
+            self.cursor_shown = show;
+        }
+    }
+
+    /// The mouse left the window.
+    pub(crate) fn cursor_left(&mut self) {
+        self.cursor = None;
+    }
+
+    /// Turns the view for a free mouse near an edge, as the mouse motion that would turn it as
+    /// far in `dt` seconds: the game's look actions, the late latch and a recording see no
+    /// difference from a captured mouse.
+    fn edge_look(&mut self, dt: f32) {
+        #[cfg(target_arch = "wasm32")]
+        if page::take_lock_refused() {
+            self.page.lock_refused();
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(parts) = &self.window {
+            let locked = page::pointer_locked(&parts.window);
+            self.page.observe_pointer_lock(locked);
+        }
+        self.show_cursor();
+        let focused = self.window.as_ref().is_some_and(|p| p.window.has_focus());
+        if self.mouse_look() != MouseLook::Free
+            || !focused
+            || self.input.replaying()
+            || self.input.pointer_kind() != PointerKind::Mouse
+        {
+            return;
+        }
+        let Some(cursor) = self.cursor else {
+            return;
+        };
+        let (w, h) = self.size();
+        let runtime = &self.input.runtime;
+        let turn = runtime.edge_look().turn(cursor, [w as f32, h as f32]);
+        if let Some(kind) = edge_motion(turn, dt, runtime.mouse().degrees_per_count()) {
+            self.input.push(RawInputEvent {
+                device: DeviceId::MOUSE,
+                t_ns: now_ns(),
+                kind,
+            });
+        }
     }
 
     /// Whether the cursor is captured. In a browser, only while the page holds the pointer
@@ -1734,7 +1832,7 @@ impl Client {
         if let Some(window) = self.window() {
             return self.captured && page::pointer_locked(window);
         }
-        self.captured
+        self.captured && !self.grab_refused
     }
 
     /// Borderless fullscreen, or back to the window, leaving the player's display rows as they
@@ -1770,6 +1868,10 @@ impl Client {
             return;
         };
         let window = &parts.window;
+        // An answer to an earlier ask is not this click's.
+        if page::take_lock_refused() {
+            self.page.lock_refused();
+        }
         let ask = self
             .page
             .gesture(page::is_fullscreen(window), page::pointer_locked(window));
@@ -2549,6 +2651,25 @@ fn seconds(ns: u64) -> f64 {
     ns as f64 * 1e-9
 }
 
+/// Locks the cursor to the window, or confines it where it cannot lock. False when the window
+/// system does neither.
+#[cfg(not(target_arch = "wasm32"))]
+fn grab_cursor(window: &winit::window::Window) -> bool {
+    window
+        .set_cursor_grab(CursorGrabMode::Locked)
+        .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined))
+        .is_ok()
+}
+
+/// The mouse motion that turns the view by `turn` degrees a second (right and down) for `dt`
+/// seconds, for a mouse that turns it `degrees_per_count` (PLAT-43). `None` when it does not
+/// turn.
+fn edge_motion(turn: [f32; 2], dt: f32, degrees_per_count: f64) -> Option<RawInputKind> {
+    let [dx, dy] = turn.map(|deg_s| (f64::from(deg_s * dt) / degrees_per_count) as f32);
+    (dx.is_finite() && dy.is_finite() && (dx != 0.0 || dy != 0.0))
+        .then_some(RawInputKind::MouseMove { dx, dy })
+}
+
 /// A cursor position in the window's pixels before the drawing size is fitted (`inner`), in
 /// the pixels of the size frames draw at (`drawing`): the same unless it was fitted to the GPU.
 fn cursor_on_drawing(at: [f32; 2], inner: [u32; 2], drawing: [u32; 2]) -> [f32; 2] {
@@ -2628,6 +2749,50 @@ fn power_line(event: &euc_platform::PowerEvent) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edge_turns_the_view_as_far_at_any_frame_rate_and_sensitivity() {
+        use euc_input::{ActionMap, InputRuntime, LookLatch, MouseSensitivity, PlayerSlot};
+        let turned = |fps: u32, cm_per_360: f64| {
+            let mouse = MouseSensitivity {
+                cm_per_360,
+                ..MouseSensitivity::default()
+            };
+            let look = || {
+                let mut runtime = InputRuntime::new(ActionMap::new(&[]));
+                let latch = LookLatch::new(PlayerSlot(0), mouse.radians_per_count());
+                runtime.look = Some(latch);
+                runtime
+            };
+            let mut runtime = look();
+            runtime.recorder.start(0, 0);
+            let step = 1_000_000_000 / u64::from(fps);
+            for frame in 1..=u64::from(fps) {
+                let t_ns = frame * step;
+                let kind = edge_motion([90.0, 0.0], 1.0 / fps as f32, mouse.degrees_per_count());
+                let event = RawInputEvent {
+                    device: DeviceId::MOUSE,
+                    t_ns,
+                    kind: kind.unwrap(),
+                };
+                runtime.feed(&[], &[event], t_ns);
+            }
+            let yaw = runtime.look.as_mut().unwrap().cut().yaw;
+            // A recording of it turns a second runtime the same.
+            let recording = runtime.recorder.stop().unwrap();
+            let mut again = look();
+            again.replay(&recording);
+            assert_eq!(again.look.as_mut().unwrap().cut().yaw, yaw);
+            yaw.to_degrees().abs()
+        };
+        for (fps, cm) in [(30, 28.0), (240, 28.0), (60, 5.0), (60, 120.0)] {
+            let yaw = turned(fps, cm);
+            assert!((yaw - 90.0).abs() < 0.05, "{fps} fps, {cm} cm: {yaw}");
+        }
+        assert_eq!(edge_motion([0.0, 0.0], 0.1, 0.04), None);
+        assert_eq!(edge_motion([90.0, 0.0], 0.0, 0.04), None);
+        assert_eq!(edge_motion([90.0, 0.0], 0.1, 0.0), None);
+    }
 
     #[test]
     fn hidden_pauses_audio_and_the_clock() {

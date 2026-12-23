@@ -1,0 +1,62 @@
+# Slow motion and hit stop
+
+A game runs its world slower, stops it for a moment on a big hit, or pauses it with an ease, through
+one value: `client.time_flow` (`euc_kernel::TimeFlow`). The simulation still steps in whole fixed
+ticks, only fewer of them, so replays and determinism are unchanged and the picture stays smooth
+between ticks.
+
+## Step the world on game time
+
+`Client::begin_frame` returns real seconds. Give the tick clock `client.game_dt()` instead:
+
+```rust
+let dt = client.begin_frame();                       // real: cameras, input
+client.input.sample(menu_open);
+let due = self.clock.advance(f64::from(client.game_dt())); // the world
+self.app.step_ticks(client.play_ticks(due));
+let out = client.update_ui(&mut ui, &mut cx, client.ui_dt()); // the interface
+```
+
+`client.time`, which effects and shaders draw at, runs on game time already. With nothing slowed,
+`game_dt` and `begin_frame` give the same number.
+
+## Slow it
+
+| Need | Use |
+|---|---|
+| A moment of slow motion | `client.time_flow.slow_motion(SlowMotion { speed: 0.3, ease_in_s: 0.1, hold_s: 0.6, ease_out_s: 0.4 })` |
+| A short freeze as a big hit lands | `client.time_flow.freeze(0.06)`. Hits at once do not add up, and slow motion waits and goes on after it |
+| Slow for as long as something lasts (a weapon wheel, an aim ability) | `set_speed(0.2, 0.15)` as it starts and `set_speed(1.0, 0.3)` as it ends |
+| Pause with an ease | `set_speed(0.0, 0.0)`, then `set_speed(1.0, 0.5)` |
+| Whether it is slowed now, for a screen tint | `altered()`, `speed()`, `frozen()` |
+| Back to normal at once (a new level, a respawn) | `reset()` |
+
+Every length is in real seconds, and the game time that passes is the same at any frame rate.
+A game whose world is stepped by `App::step_frames` uses the app's own flow the same way:
+`app.time_flow_mut()`, or `PhaseContext::request_time` from a phase callback.
+
+A freeze of 0.03 to 0.1 seconds reads as weight; longer reads as a stutter. Pair it with a shake or
+a rumble, which both run on real time and so play through it.
+
+## Choose what else slows
+
+By default only the world does: menus still move and music plays on. `client.slows_with_game` picks
+the rest:
+
+```rust
+client.slows_with_game = SlowsWithGame {
+    ui: false,                                        // true: ui_dt() is game time
+    sound_buses: vec!["sfx".into(), "ambience".into()], // slower and lower, as a tape is
+};
+```
+
+A bus slows with every bus under it. Leave `music`, `ui` and `voice` off the list unless you want
+them to drop in pitch. Sounds follow slow motion and not a freeze, so the hit is heard whole. To slow
+one bus yourself, call `AudioEngine::set_bus_speed`.
+
+## Online games
+
+A networked client's ticks follow the server's, so nothing a client asks for slows its world:
+`euc_netcode`'s client plugin holds its app's flow at real time (`hold_real_time`), and calls on it do
+nothing. For a kill cam's feel online, slow only what is drawn or heard: an animation's own rate, a
+bus's speed, the camera.

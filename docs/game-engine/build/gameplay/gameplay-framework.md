@@ -3226,7 +3226,7 @@ activation's target, with the reach, filter and miss behaviour as data.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GAME-12, GAME-28, GAME-30 | doing |
+| P5 | M | GAME-12, GAME-28, GAME-30 | review |
 
 **Goal.** Filed from game feedback (round 2, entry 27). A `CameraRig` can smooth steps, dip on a
 landing, kick when a gun fires, widen with speed and reframe for a tall screen. Each is an option,
@@ -3263,3 +3263,12 @@ kick and the widening.
 **Done when.** `cargo test -p euc_gameplay_camera -p euc_gameplay`; `xtask ci`.
 
 **Review.** Cosmetic only: nothing authoritative reads any of it.
+
+**Built (review).** As specified, with the kick's trigger on the existing `ShakeTriggers` (`kick_on`)
+rather than a second resource. A rig following something that is not a pawn reads its body's velocity,
+so speed widens the view of a vehicle too; it has no feet, so it neither smooths steps nor dips. A
+rise further than `StepSmoothing::max_step_m` in one frame is followed at once.
+
+Person check:
+
+- The defaults of `CameraFeel::shooter()` in a real game, on a monitor and on a phone held upright.

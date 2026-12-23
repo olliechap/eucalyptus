@@ -712,7 +712,7 @@ views now derive `Default` for `..Default::default()`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | INPUT-07, PLAT-37 | doing |
+| P5 | S | INPUT-07, PLAT-37 | review |
 
 **Goal.** Filed from game feedback (round 2, entry 28). The rumble a game already plays through
 `HapticsPlayer` also buzzes a phone in a browser that allows it.
@@ -739,6 +739,14 @@ vibration; the page call on a stand-in `navigator` in node, one without `vibrate
 **Done when.** `cargo test -p euc_platform -p euc_input`; `xtask wasm-test`; `xtask ci`.
 
 **Review.** Pads get exactly the commands they got before.
+
+**Built (review).** As specified. A pattern is cut to what Chromium plays (99 entries, 10 s) and sent
+again as it runs out. `sent_vibrations` keeps the last 64.
+
+Person check:
+
+- How it feels on an Android phone: a short hit, a weak long rumble, and automatic fire. No test
+  here has a motor.
 
 ## Module rules for implementers
 

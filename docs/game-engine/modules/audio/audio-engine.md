@@ -70,6 +70,8 @@ Chip songs play through the existing media path rather than a synth voice on the
 **Built (pausing the output, PLAT-38, done).** `AudioEngine::set_output_paused(paused)` pauses or plays the output device (cpal's `pause` and `play`; in a browser the audio context is suspended and resumed), so every voice holds where it is; an engine without a device does nothing. The browser client pauses it while its page is hidden.
 
 
+**Built (a bus's speed, KERN-52, review).** `AudioEngine::set_bus_speed(bus, speed)` (0.0625 to 4) plays every voice on a bus, and on the buses under it, slower and lower or faster and higher, multiplied down the tree; a virtual voice keeps the same slowed time. The game client sets it on the buses a game lists in `SlowsWithGame::sound_buses`.
+
 ## Purpose and scope
 
 `euc_audio` is the complete runtime audio system: a real-time mixer on its own thread, an

@@ -22,7 +22,8 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Make menus readable by screen readers (labels, the audit) | [UI](ui.md#make-menus-readable-by-screen-readers) |
 | Read keys, pads, the mouse, clicks and touch | [Input](input.md) |
 | Walk a character, collide, walk to a clicked point | [Movement](movement.md) |
-| Follow the player with the camera, top-down or isometric | [Camera](camera.md) |
+| Follow the player with the camera: top-down, isometric, or 3D with shake, kick and landing dip | [Camera](camera.md) |
+| Slow motion, a freeze on a big hit, a pause that eases back | [Slow motion and hit stop](time.md) |
 | Have several places or rooms and move between them | [Places and rooms](places.md) |
 | Pick up, carry, equip and use items; roll loot | [Items, inventory and loot](items.md) |
 | Give a character abilities with costs, cooldowns and timed steps | [Abilities](abilities.md) |

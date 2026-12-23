@@ -64,6 +64,10 @@
 
 **Still to do.** The `input_rebind`, `input_replay` and `input_latency_stats` tools, saving a recording as an `.mrec` asset, and drawing the overlay over a viewport. Writing frames into an `Events<InputFrame>` and onto entities from a kernel phase, look feeding the frame's view angles, `HapticAsset` through the asset database, adaptive triggers in a platform backend (PLAT-12; trigger motors run on SDL since PLAT-10). Accessibility: stick swap and one-handed layouts (INPUT-21) and copilot (INPUT-22). Late latch for gamepad look and for gyro samples still in the ring, a person check of pad motion on real pads (PLAT-10), and per-event latency stats (`input_latency_stats`, `input.latency_markers`).
 
+**Built (rumble on a phone, INPUT-23, review).** `HapticsPlayer::update` also drives a phone's vibration for the player whose last pointer was a finger and whose last device is not a pad: the mix of the two body motors becomes a pattern of milliseconds on and off (40 ms slots, strength as the share a slot is on, at most the 99 entries and 10 s a browser plays), scaled by `input.haptics.vibration`. It is sent through `HapticsSink::vibrate` when the effects playing or the setting change, and again when a cut pattern runs out; an ended or stopped effect sends an empty one. Pads get exactly what they got.
+
+**Built (a free mouse's edge look, PLAT-43, review).** `EdgeLook::turn` gives the degrees a second a free cursor turns the view: 0 in the middle half, rising to `input.mouse.edge_look_speed` at the edge. The client pushes it as `MouseMove` counts at the player's sensitivity, so `Control::MouseDelta`, the late latch and recordings take it as mouse motion.
+
 ## Purpose and scope
 
 `euc_input` turns raw device events from [platform](../core/platform.md) into the game-level

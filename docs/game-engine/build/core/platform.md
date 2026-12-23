@@ -2539,7 +2539,7 @@ since `navigator.clipboard.readText` asks the player each time.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PLAT-26, INPUT-04 | doing |
+| P5 | M | PLAT-26, INPUT-04 | review |
 
 **Goal.** Filed from game feedback (round 2, entry 29). When a browser refuses the pointer lock (a
 game inside another site's page, most often), the player looks around with a free mouse that turns
@@ -2571,3 +2571,12 @@ the page's bookkeeping in node, with and without a promise; replays of an edge l
 **Done when.** `cargo test -p euc_platform -p euc_input -p euc_client`; `xtask wasm-test`; `xtask ci`.
 
 **Review.** A captured mouse behaves as before.
+
+**Built (review).** As specified. A refused lock is heard once however many ways the browser says it,
+and a browser without `requestPointerLock` no longer throws out of the click. The free cursor turns
+nothing once it leaves the canvas, since the page then no longer knows where it is.
+
+Person check:
+
+- A game in another site's iframe without `allow="pointer-lock"`, in Chrome, Firefox and Safari: the
+  first click turns the mouse free, and the default edge speed is comfortable.

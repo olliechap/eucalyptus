@@ -2894,7 +2894,7 @@ still holds; the loom models pass.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | NETC-13, AUD-13 | doing |
+| P5 | M | NETC-13, AUD-13 | review |
 
 **Goal.** Filed from game feedback (round 2, entry 22). A game sets how fast its world runs, with an
 ease in and out, and stops it for a moment on a big hit, choosing whether the interface and any of
@@ -2942,3 +2942,14 @@ leaves other buses alone, a virtual voice included.
 **Done when.** `cargo test -p euc_kernel -p euc_audio -p euc_client -p euc_netcode`; `xtask ci`.
 
 **Review.** With nothing asked, tick counts, alpha and `Client::time` are bit-for-bit what they were.
+
+**Built (review).** As specified. `TimeFlow` also has `apply` (a `TimeRequest`) and `altered`; speeds
+are bounded to 0 to 4 and a freeze to 1 s. `App::step_frames` advances the clock by the flow and
+leaves `FrameTime::dt` real. The client's flow is its own (`Client::time_flow`), since a windowed game
+steps its own clock with `game_dt()`; its sounds follow slow motion and not a freeze, so the hit that
+froze the game is heard whole.
+
+Still open:
+
+- A server that slows its whole match for everyone: clients would follow its ticks, and clock sync
+  would have to be told. No game has asked.

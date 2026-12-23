@@ -120,6 +120,7 @@ pub use content::{
     CONTENT_DIGESTS_META, KNOWN_CONTENT_FEATURES,
 };
 pub use euc_asset_pipeline::{Content, ContentSource};
+pub use euc_platform::page::MouseLook;
 #[cfg(feature = "world")]
 pub use features::{shading_models, WorldFeatures, FEATURES, FEATURES_WORLD_2D};
 pub use features::{Features, FEATURES_2D, NO_WORLD};
