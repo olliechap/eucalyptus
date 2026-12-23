@@ -178,7 +178,7 @@ they need; the renderer schedules, allocates, synchronises and submits.
 9. **Origin rebasing**: on `OriginShift` events from [world-partition](../world/world-partition.md), rebase all GPU-scene transforms with one compute pass; per-frame camera-relative translation for everything else. World-partition's `OriginPolicy` picks the render origin; the renderer never rebases on its own. As built (REND-10, REND-34): the renderer takes the origin as a `WorldPos` through `Renderer::set_origin` (the layer map gives it no edge to `euc_world`), static instances are rebased by rewriting their cells' entries (shaders decode them in place), instances in the full layout are written again from `f64`, and with no owner set the renderer keeps the origin near the main camera itself.
 10. **View system (`View`)**: view descriptions (projection, jitter, viewport, render target, feature mask, quality tier, priority); views for main camera, split-screen, editor viewports, shadow cascades/VSM pages, probes, captures; per-view visibility results.
 11. **Frame context (`FrameContext`)**: per-frame data handed to features (frame index, time, views, quality, GPU scene handles, transient allocators, debug flags).
-12. **Render feature API (`RenderFeature`)**: trait with `extract`, `prepare`, `build_passes` phases and named insertion points (`PreDepth`, `VisibilityBuffer`, `MaterialResolve`, `Lighting`, `Translucency`, `PostOpaque`, `Post`, `Ui`, `Debug`).
+12. **Render feature API (`RenderFeature`)**: trait with `extract`, `prepare`, `build_passes` phases and named insertion points (`PreDepth`, `VisibilityBuffer`, `MaterialResolve`, `PostGeometry`, `Lighting`, `Translucency`, `PostOpaque`, `Post`, `Ui`, `Debug`).
 13. **Pipeline skeleton**: depth prepass optional, visibility buffer pass (written by [geometry](geometry.md)), material classification and tile binning, deferred material resolve into thin G-buffer, lighting composition, forward+ translucency, post chain hand-off, UI composite, present.
 14. **Material tile binning**: compute pass that classifies screen tiles by material ID from the visibility buffer and builds indirect draw lists per material pipeline, consumed by [materials-shaders](materials-shaders.md)' resolve shaders.
 15. **Virtual texturing (`VirtualTexture`, `euc_renderer_vt`)**: sparse virtual textures for terrain and large unique textures; feedback pass at 1/16 resolution; page request prioritisation; physical page cache atlas (BC-compressed) with LRU; indirection textures; streaming via `IoRequest`. A VT is either cooked (pages streamed from tiles) or runtime-produced: another crate registers a `VtPageProducer` that composes missing pages on the GPU (terrain first). A stamp queue carries persistent marks from [vfx](vfx.md) to producers that store them.
@@ -487,8 +487,9 @@ pub trait RenderFeature: Send + Sync + 'static {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
 pub enum InsertionPoint {
-    PreDepth, VisibilityBuffer, MaterialClassify, MaterialResolve, Lighting,
-    Translucency, PostOpaque, Post, Overlay, Ui, Debug, Present,
+    PreDepth, VisibilityBuffer, MaterialClassify, MaterialResolve,
+    PostGeometry, // the opaque G-buffer is whole and no water is over it: read only
+    Lighting, Translucency, PostOpaque, Post, Overlay, Ui, Debug, Present,
 }
 
 // ---------- Render graph ----------

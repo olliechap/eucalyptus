@@ -3415,9 +3415,6 @@ Still open:
   reviews/p5/rendering-batch-signoffs.md 2 and 3.) The new edge in `engine/layers.ron`, `("euc_env_render", "euc_env_water")`, and the web
   storage targets once `web-storage --update` adds `env.ocean_copy` and `env.ocean`.
 - Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23.) The sea on a real GPU. Water shading time is VER-20's.
-- Culling's pyramid holds the sea, so what lies under it can vanish: mesh instances with
-  `geo.two_pass_occlusion` off, and at any setting impostors culled on the GPU, instances past their
-  impostor distance, and `visbuffer` meshlets (GEOM-33).
 - Particles collided with the sea only when the environment was built before VFX, until VFX-29 (review).
 
 ### ENV-08 Rivers, drawn

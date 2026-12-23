@@ -560,9 +560,9 @@ fn forgotten_views_free_the_sea() {
     assert_eq!(device.labelled_bytes("env.ocean"), 0);
 }
 
-/// The sea's depth is in the G-buffer that builds the next frame's occlusion pyramid, so what
-/// lies under it is culled against the surface first; culling's second pass, on by default,
-/// brings it back. (With `geo.two_pass_occlusion` off the bed stays culled.)
+/// The sea writes the G-buffer's depth after the next frame's occlusion pyramid is built from it
+/// (GEOM-33), so what lies under it is not culled against the surface. `under_water.rs` holds
+/// that with `geo.two_pass_occlusion` off too, and for impostors and meshlets.
 #[test]
 fn the_bed_is_not_culled_by_the_sea_over_it() {
     let Some(mut rig) = Rig::with(vec![Box::new(CullingFeature::default())]) else {

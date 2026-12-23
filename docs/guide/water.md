@@ -188,9 +188,9 @@ many boats on a server multiply the cost.
 - **Rivers** are answered and can be moved, but not drawn (ENV-08).
 - **Not mirrored yet:** banks, trees, boats and windows (ENV-39). There is no foam, underwater fog or
   caustics.
-- **Under the surface.** Glass and particles do not show through it. With `CullingFeature`, keep
-  `geo.two_pass_occlusion` on, and do not put impostors or meshlets under water: they can vanish
-  (GEOM-33).
+- **Under the surface.** Glass and particles do not show through it. Meshes, impostors and meshlets do,
+  and water never culls them. That also holds for murky water, so what lies deep under it still costs its
+  drawing.
 - **What lies beneath is taken from the picture.** The bed close to your feet is often below the
   picture's edge, and there its depth is a guess, so the water can be too dark or too clear. Near the
   edge what lies under the water is drawn stretched, up to about three times, so a rock or a shadow there

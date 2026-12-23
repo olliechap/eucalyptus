@@ -1782,6 +1782,8 @@ dependencies = [
  "euc_ecs",
  "euc_env_water",
  "euc_geometry",
+ "euc_geometry_build",
+ "euc_geometry_format",
  "euc_lighting",
  "euc_materials",
  "euc_math",
