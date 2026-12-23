@@ -554,7 +554,7 @@ impl StreamedTileMap {
         }
         match self.tile_streamed.get(usize::from(layer)) {
             Some(Some(streamed)) => self
-                .stream_cell(streamed, c, r, tile_of)
+                .stream_cell(streamed, c, r, ChunkCells::tile)
                 .map_or(CellRead::NotResident, CellRead::Cell),
             _ => tiles
                 .get(col, row)
@@ -575,7 +575,7 @@ impl StreamedTileMap {
         }
         match self.map.streamed_layer(LayerRef::Value(layer)) {
             Some(streamed) => self
-                .stream_cell(streamed, c, r, value_of)
+                .stream_cell(streamed, c, r, ChunkCells::value)
                 .map_or(CellRead::NotResident, CellRead::Cell),
             None => values
                 .get(col, row)
@@ -681,7 +681,7 @@ impl StreamedTileMap {
             chunk,
             outside,
             |col, row| match streamed {
-                Some(s) => self.stream_cell(s, col, row, value_of),
+                Some(s) => self.stream_cell(s, col, row, ChunkCells::value),
                 None => values.get(col as i32, row as i32),
             },
         )
@@ -712,7 +712,7 @@ impl StreamedTileMap {
             outside,
             |col, row| {
                 let tile = match &streamed {
-                    Some(s) => self.stream_cell(s, col, row, tile_of)?,
+                    Some(s) => self.stream_cell(s, col, row, ChunkCells::tile)?,
                     None => tiles.get(col as i32, row as i32)?,
                 };
                 Some(value(set.flags(tile)))
@@ -730,19 +730,5 @@ impl StreamedTileMap {
             visible_missing: self.visible_missing,
             over_budget: self.over_budget,
         }
-    }
-}
-
-fn tile_of(cells: &ChunkCells, i: usize) -> TileId {
-    match cells {
-        ChunkCells::Tiles { tiles, .. } => tiles.get(i).copied().unwrap_or(EMPTY_TILE),
-        _ => EMPTY_TILE,
-    }
-}
-
-fn value_of(cells: &ChunkCells, i: usize) -> u8 {
-    match cells {
-        ChunkCells::Values(values) => values.get(i).copied().unwrap_or(0),
-        _ => 0,
     }
 }

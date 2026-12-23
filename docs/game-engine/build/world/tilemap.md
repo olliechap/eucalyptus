@@ -1237,13 +1237,82 @@ a region holds stays the game's.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | TILE-05, TILE-04 | todo |
+| P5 | S | TILE-05, TILE-04 | review |
 
 **Scope.** Filed by `reviews/tile05-ruling.md` point 12. `tilemap_info` and `tilemap_read` (and
 `tilemap_list` and `tilemap_validate`) read `.tilechunks` maps: info from the meta and tables,
 reads from the chunks under the rectangle. Paint stays on `.tilemap.ron`.
 
 **Spec.** Agent surface; TILE-05.
+
+**Goal.** An agent lists, describes, reads and validates a streamed map as it does a whole one,
+and a map larger than memory is never read whole to answer.
+
+**Read first.** `reviews/tile05-ruling.md` points 3 and 12; the tilemap spec's Agent surface;
+`euc_tilemap/src/agent_surface.rs` (TILE-04, and TILE-13's `read_map`), `src/chunked.rs`
+(`prefix_len`, `decode`, `chunk_range`, `data_end`, `decode_chunk`).
+
+**Change.** `euc_tilemap/src/agent_surface.rs` and `src/agent_surface_tests.rs`;
+`src/chunked.rs` (`ChunkCells` reads its own cells, private to the crate) and `src/tile_stream.rs`
+(uses those); `euc_engine_mcp_client/catalogue.json`, regenerated; the module spec,
+`progress.md` and `docs/guide/big-maps.md`.
+
+**API.** No Rust API but `agent_surface::CHUNKED_MAP_SUFFIX: &str = ".tilechunks"`. The five
+tools keep their names, arguments and version 1; a `.tilechunks` path is new input, and the
+results of a `.tilemap.ron` map do not change. For a `.tilechunks` map:
+- `tilemap_list` adds `streamed_layers`, how many layers stream.
+- `tilemap_info` adds `chunk_cells`, and on each streamed layer
+  `streamed: {chunks: [across, down], stored_chunks, bytes}`. A streamed tile layer has no
+  `filled_cells`: counting them would read every chunk.
+- `tilemap_read` returns what the same rectangle of the whole map returns.
+- `tilemap_validate` also checks every chunk's cells.
+- `tilemap_paint` refuses it (`InvalidInput`).
+
+**Steps.**
+1. Split TILE-13's open (regular file, no link followed, no FIFO waited on, length from the
+   handle) from `read_map`, and open both kinds of map with it.
+2. Open a chunked map in the format's two reads: the header, then `prefix_len` bytes, refused
+   before allocation when the file is shorter; then refuse a file that ends before `data_end`.
+   The 64 MiB file limit stays for `.tilemap.ron` only: a chunked file is read in parts, each
+   bounded by the format, and may be larger.
+3. Read cells from the chunks under the rectangle, on the handle the tables came from.
+4. Validate one chunk at a time, so memory does not grow with the map.
+
+**Tests.** In `src/agent_surface_tests.rs`:
+- `chunked_maps_are_listed_described_and_validated`: the list and info equal the whole map's but
+  for the fields above, and the streamed bytes add up to the file's chunk data.
+- `chunked_reads_equal_reads_of_the_whole_map`: seeded rectangles over every layer (streamed,
+  flipped, small, parallax, value) of one map saved both ways.
+- `a_chunked_read_reads_only_the_chunks_under_it`: a bad tile in one chunk fails only the reads
+  over it and the validation.
+- `a_chunked_map_is_not_painted`: refused, the file byte for byte as it was.
+- `damaged_chunked_maps_are_refused_by_every_reading_tool`: empty, short, wrong magic, newer
+  version, a meta length past the file, a missing last byte.
+- `a_fifo_chunked_map_is_refused_without_blocking` (unix).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_tilemap --features tools`; `cargo test -p euc_engine_mcp --test
+contract`; `cargo test -p euc_engine_mcp_client`; `cargo run -p xtask -- ci`.
+
+**Review.** No tool holds a chunked map whole; nothing is allocated from a length the file has
+not backed; the checks and the reads are on one handle; `.tilemap.ron` results are unchanged.
+
+**Built (review).** As above.
+
+Provisional on: TILE-05 (`review`). TILE-04 is `done`.
+
+Choices made here, and why:
+- **`filled_cells` is left out of a streamed layer, not estimated.** The scope says info comes
+  from the meta and tables, which know only which chunks hold cells; `stored_chunks` says that.
+- **A chunked file has no size limit of its own.** Its parts are bounded: the meta (64 MiB), the
+  tables (about 48 MiB), and the chunks under a read's 4,096 cells (under 4 MiB) or, validating,
+  one chunk (at most 192 KiB) at a time.
+- **Painting says what to do instead:** paint the `.tilemap.ron` source and cook it again.
+
+Still open:
+- The full `cargo run -p xtask -- ci` was not run by the implementer: the batch's merge thread
+  runs it (`reviews/p5/parallel-batching-ruling.md`, Q1).
 
 ### TILE-17 Edits to streamed layers at run time
 

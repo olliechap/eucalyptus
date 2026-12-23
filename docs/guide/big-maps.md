@@ -77,10 +77,15 @@ regions.update(&mut collision, player.pos, |load| {
 - `tile(layer, col, row)` and `value(layer, col, row)` read one cell: `Cell`, `NotResident` or
   `Outside`. Drawing may use them freely; the simulation only under the hold.
 
+## Look at it with the agent tools
+
+`tilemap_list`, `tilemap_info`, `tilemap_read` and `tilemap_validate` take `.tilechunks` maps, and
+read only the parts they need, so they work on a map larger than memory. `tilemap_paint` does not:
+the file is cook output, so change the map's source and cook it again.
+
 ## Not built yet
 
 - Editing streamed layers at run time: `StreamedTileMap` is read-only (TILE-17).
-- The `tilemap_*` agent tools read `.tilemap.ron` maps only (TILE-16).
 - Tiled `.world` files, LDtk multi-level worlds and layers past the import's 16 M cells
   (TILE-18).
 - Chunk memory is not yet shown in the IO overlay's residency (TILE-19).

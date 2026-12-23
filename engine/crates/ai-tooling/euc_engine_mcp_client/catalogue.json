@@ -15246,7 +15246,7 @@
     },
     {
       "name": "tilemap",
-      "summary": "The project's cooked 2D maps (.tilemap.ron): list them, read tile sets, layers and cells, paint tile and value layers, and validate.",
+      "summary": "The project's cooked 2D maps (.tilemap.ron, and .tilechunks for streamed maps): list them, read tile sets, layers and cells, paint .tilemap.ron tile and value layers, and validate.",
       "tools": [
         {
           "examples": [
@@ -15261,7 +15261,7 @@
             "additionalProperties": false,
             "properties": {
               "map": {
-                "description": "A map's path from the project root, ending in .tilemap.ron.",
+                "description": "A map's path from the project root, ending in .tilemap.ron or .tilechunks.",
                 "minLength": 1,
                 "type": "string"
               }
@@ -15274,6 +15274,9 @@
           "name": "tilemap_info",
           "output": {
             "properties": {
+              "chunk_cells": {
+                "type": "integer"
+              },
               "height": {
                 "type": "integer"
               },
@@ -15318,7 +15321,7 @@
             "type": "object"
           },
           "permission": "asset.read",
-          "summary": "A map's grid, its tile sets (index, name, image, tile count, tile size), its tile layers (size, draw order, tile set, offset, parallax, hidden, filled cells), value layers, object layers and property names.",
+          "summary": "A map's grid, its tile sets (index, name, image, tile count, tile size), its tile layers (size, draw order, tile set, offset, parallax, hidden, filled cells), value layers, object layers and property names. Of a .tilechunks map, read from its meta and tables: `chunk_cells`, and on each streamed layer `streamed` (chunks across and down, how many hold cells, their bytes) in place of the filled cells.",
           "title": "Describe a map",
           "version": 1
         },
@@ -15359,7 +15362,7 @@
             "type": "object"
           },
           "permission": "asset.read",
-          "summary": "Every .tilemap.ron file under content/, with its size in cells, tile size and layer counts, or why it does not load.",
+          "summary": "Every .tilemap.ron and .tilechunks file under content/, with its size in cells, tile size and layer counts (and, for .tilechunks, how many layers stream), or why it does not load.",
           "title": "List maps",
           "version": 1
         },
@@ -15494,7 +15497,7 @@
                 "type": "string"
               },
               "map": {
-                "description": "A map's path from the project root, ending in .tilemap.ron.",
+                "description": "A map's path from the project root, ending in .tilemap.ron. A .tilechunks map is cook output and is not painted.",
                 "minLength": 1,
                 "type": "string"
               }
@@ -15557,6 +15560,17 @@
           "examples": [
             {
               "args": {
+                "col": 512,
+                "height": 32,
+                "layer": "ground",
+                "map": "content/maps/world.tilechunks",
+                "row": 256,
+                "width": 32
+              },
+              "title": "Part of a streamed map"
+            },
+            {
+              "args": {
                 "col": 0,
                 "height": 16,
                 "layer": "ground",
@@ -15584,7 +15598,7 @@
                 "type": "string"
               },
               "map": {
-                "description": "A map's path from the project root, ending in .tilemap.ron.",
+                "description": "A map's path from the project root, ending in .tilemap.ron or .tilechunks.",
                 "minLength": 1,
                 "type": "string"
               },
@@ -15650,7 +15664,7 @@
             "type": "object"
           },
           "permission": "asset.read",
-          "summary": "A rectangle of a tile or value layer, row by row from its top-left cell: tile ids (null for empty) and, when any is flipped, their flips; or values. At most 4096 cells; the whole layer when no rectangle is given and it fits.",
+          "summary": "A rectangle of a tile or value layer, row by row from its top-left cell: tile ids (null for empty) and, when any is flipped, their flips; or values. At most 4096 cells; the whole layer when no rectangle is given and it fits. Of a .tilechunks map, only the chunks under the rectangle are read.",
           "title": "Read a layer's cells",
           "version": 1
         },
@@ -15667,7 +15681,7 @@
             "additionalProperties": false,
             "properties": {
               "map": {
-                "description": "A map's path from the project root, ending in .tilemap.ron.",
+                "description": "A map's path from the project root, ending in .tilemap.ron or .tilechunks.",
                 "minLength": 1,
                 "type": "string"
               }
@@ -15697,7 +15711,7 @@
             "type": "object"
           },
           "permission": "asset.read",
-          "summary": "Loads a map and checks every tile set, layer and object as the game would: ok, or the first problem.",
+          "summary": "Loads a map and checks every tile set, layer and object as the game would, and every chunk of a .tilechunks map: ok, or the first problem.",
           "title": "Validate a map",
           "version": 1
         }
