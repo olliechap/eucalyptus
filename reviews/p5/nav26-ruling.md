@@ -32,3 +32,6 @@ at a chosen height, steer round walls and other flyers, and swoop on request.
 10. **Left open** as in the work package. Swapping a whole volume is in scope.
 11. **Gates** as in its tests. The bench has no hard budget row until the reference runner has
     samples.
+12. **Code-pin rows** (a second ruling, 2026-12-23). `fn each_agent` and `FlightVolume::neighbours`
+    are `call-only` in `engine/ci/code-pins/allow.ron`: both only call the closure they are given, and
+    nothing keeps it after they return.
