@@ -17,7 +17,7 @@ use serde_json::json;
 use crate::command::PassMark;
 use crate::pipeline::PipelineHandle;
 use crate::queue::LostSnapshot;
-use crate::readback::Wakers;
+use crate::readback_core::Wakers;
 use crate::validation::RhiValidationError;
 
 /// Whether the device is lost, and why. Made before the `wgpu` device's lost callback is

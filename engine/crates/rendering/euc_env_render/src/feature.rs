@@ -7,7 +7,8 @@
 //! fog and lit surfaces agree; otherwise from [`EnvironmentHandle::set_sun`]. The sky's
 //! brightness follows [`AnalyticSky::brightness`]: the sun's illuminance, two given hemisphere
 //! radiances, or lighting's sky light. With a [`LightingHandle`] the feature hands lighting the
-//! sky's two-hemisphere ambient, except when the sky follows lighting's own sky light.
+//! sky's two-hemisphere ambient, except when the sky follows lighting's own sky light, and with
+//! [`AnalyticSky::directional_ambient`] the sky's own colours by direction over it.
 //!
 //! It reads `r.env.fog_far_m` (fog stops accumulating there), `r.env.competitive_max_extinction`
 //! (the density cap under [`EnvironmentHandle::set_competitive`]) and the fog views of
@@ -86,8 +87,8 @@ use crate::ocean::OceanLook;
 use crate::ocean_gpu::Ocean;
 use crate::settings::{self, CloudMode, EnvDebugView, EnvSettings};
 use crate::sky::{
-    sky_ambient, sky_scale, AnalyticSky, DistanceFog, FogReference, FogSettings, SkyBrightness,
-    Sun, SUN_DISC_MAX_NITS,
+    sky_ambient, sky_light_sh, sky_scale, AnalyticSky, DistanceFog, FogReference, FogSettings,
+    SkyBrightness, Sun, SUN_DISC_MAX_NITS,
 };
 
 /// Bytes of the `EnvParams` uniform: ten `vec4<f32>`.
@@ -1052,6 +1053,10 @@ struct FrameFog {
     smoke: bool,
 }
 
+/// The upper and lower hemisphere colours fed to lighting, and the sky's harmonics when it
+/// lights by direction.
+type FedLight = (([f32; 3], [f32; 3]), Option<ShL2>);
+
 /// The sky and height fog on the GPU: the analytic sky, or the physically based atmosphere
 /// with [`EnvironmentHandle::set_atmosphere`]. Keep its [`EnvironmentHandle`] to change them.
 pub struct EnvironmentFeature {
@@ -1059,6 +1064,10 @@ pub struct EnvironmentFeature {
     shared: EnvironmentHandle,
     lighting: Option<LightingHandle>,
     fed: Option<(AnalyticSky, Sun)>,
+    /// The hemisphere colours and the harmonics of the analytic sky last fed.
+    fed_light: Option<FedLight>,
+    /// The sky harmonics this feature gave lighting: only these are its own to replace.
+    sh_given: Option<ShL2>,
     views: HashMap<ViewId, Buffer>,
     active: bool,
     wind: Option<WindTexture>,
@@ -1149,6 +1158,8 @@ impl EnvironmentFeature {
             shared: EnvironmentHandle::default(),
             lighting: None,
             fed: None,
+            fed_light: None,
+            sh_given: None,
             views: HashMap::new(),
             active: false,
             wind: None,
@@ -1263,9 +1274,11 @@ impl EnvironmentFeature {
                     upper_hemisphere_color: upper,
                     lower_hemisphere_color: lower,
                 });
-                lighting.set_sky_sh(Some(ShL2 {
+                let sh = ShL2 {
                     coeffs: sh.coefficients,
-                }));
+                };
+                lighting.set_sky_sh(Some(sh));
+                self.sh_given = Some(sh);
                 // The analytic sky feeds lighting again when it comes back.
                 self.fed = None;
             }
@@ -1273,7 +1286,7 @@ impl EnvironmentFeature {
         // The cubemap, once whole, goes to lighting with the capture.
         let cube = {
             let s = self.shared.lock();
-            if s.sky_capture {
+            if s.sky_capture && s.atmosphere.is_some() {
                 drop(s);
                 self.shared.sky_cubemap()
             } else {
@@ -1296,6 +1309,43 @@ impl EnvironmentFeature {
                 Some(Ok(readback)) => self.capture_readback = Some(readback),
                 _ => self.shared.lock().capture_need = true,
             }
+        }
+    }
+
+    /// Keeps lighting's sky harmonics and cubemap in step with the analytic sky (ENV-31).
+    /// `analytic` is whether the sky drawn this frame lights by direction, `None` when no
+    /// analytic sky draws. Lighting has this feature's harmonics only while it is lit by the
+    /// hemisphere colours fed with them: a sky light of the game's own (a `SkyLight` component,
+    /// or a later `set_sky`) would be hidden by them. Harmonics or a cubemap a game set itself
+    /// are left alone.
+    fn feed_directional_sky(&mut self, analytic: Option<bool>) {
+        let Some(lighting) = &self.lighting else {
+            return;
+        };
+        let fed = self
+            .fed_light
+            .filter(|(pair, _)| lighting.sky_radiance() == Some(*pair));
+        let now = lighting.sky_sh();
+        let want = match analytic {
+            Some(on) => {
+                // A captured atmosphere's cubemap shows a sky that is no longer drawn.
+                if self.cube_given.is_some() {
+                    if lighting.sky_cubemap() == self.cube_given {
+                        lighting.set_sky_cubemap(None);
+                    }
+                    self.cube_given = None;
+                }
+                // An atmosphere that comes back is captured again, whether or not its sun moved.
+                self.shared.lock().capture_need = true;
+                fed.filter(|_| on).and_then(|(_, sh)| sh)
+            }
+            // Lighting keeps the last sky's light, unless the game has given it another.
+            None if fed.is_none() && now == self.fed_light.and_then(|(_, sh)| sh) => None,
+            None => return,
+        };
+        if now != want && (now.is_none() || now == self.sh_given) {
+            lighting.set_sky_sh(want);
+            self.sh_given = want;
         }
     }
 
@@ -3765,8 +3815,15 @@ impl RenderFeature for EnvironmentFeature {
                 upper_hemisphere_color: upper,
                 lower_hemisphere_color: lower,
             });
+            let sh = sky.directional_ambient.then(|| ShL2 {
+                coeffs: sky_light_sh(&sky, &sun).coefficients,
+            });
+            self.fed_light = Some(((upper, lower), sh));
             self.fed = Some((sky, sun));
         }
+        self.feed_directional_sky(
+            (sky_on && !in_atmosphere).then_some(sky.directional_ambient && !follows_lighting),
+        );
         Ok(())
     }
 

@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 #[cfg(feature = "world")]
-use euc_char_render::{CharacterFeature, Characters};
+use euc_char_render::{CharacterFeature, Characters, Crowds};
 #[cfg(feature = "world")]
 use euc_env_render::{EnvironmentFeature, EnvironmentHandle};
 #[cfg(feature = "world")]
@@ -86,6 +86,9 @@ pub const FEATURES_WORLD_2D: [&str; 8] = [
 pub struct WorldFeatures {
     /// Skinned characters, drawn into the G-buffer (`euc_char_render`).
     pub characters: Characters,
+    /// Crowd bodies drawn from animation textures, in the same feature (`euc_char_render`,
+    /// CHAR-07).
+    pub crowds: Crowds,
     /// The material runtime, with the standard opaque, masked and translucent materials (`euc_materials`).
     pub materials: SharedRuntime,
     /// Lights, shadows and GI (`euc_lighting`).
@@ -216,6 +219,7 @@ impl WorldFeatures {
         // Skinned characters draw into the G-buffer after the deferred feature clears it.
         let character_feature = CharacterFeature::new();
         let characters = character_feature.characters();
+        let crowds = character_feature.crowds();
         // Characters cast into lighting's own shadow maps (CHAR-21).
         let character_casters = character_feature.casters();
         renderer
@@ -270,6 +274,7 @@ impl WorldFeatures {
         renderer.add_feature(Box::new(post_feature)).map_err(err)?;
         Ok(Self {
             characters,
+            crowds,
             materials: runtime,
             lighting,
             environment,

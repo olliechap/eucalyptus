@@ -748,6 +748,17 @@ pub fn check_texture_upload(desc: &TextureDesc, region: &TextureRegion) -> Resul
             "{label} is multisampled; uploads cannot write it"
         )));
     }
+    check_texture_region(desc, region, "upload into")
+}
+
+/// The checks of every copy to or from `region` of a `desc` texture (`what` says which): the
+/// mip, the region inside it, and whole blocks except at the mip's edge.
+pub fn check_texture_region(
+    desc: &TextureDesc,
+    region: &TextureRegion,
+    what: &str,
+) -> Result<(), RhiError> {
+    let label = &desc.label;
     if region.mip >= u32::from(desc.mip_levels.max(1)) {
         return Err(validation(format!("{label} has no mip {}", region.mip)));
     }
@@ -762,13 +773,16 @@ pub fn check_texture_upload(desc: &TextureDesc, region: &TextureRegion) -> Resul
     let [w, h, d] = region.extent;
     let d = d.max(1);
     if w == 0 || h == 0 {
-        return Err(validation(format!("upload into {label} has a zero extent")));
+        return Err(validation(format!("{what} {label} has a zero extent")));
     }
     // Compressed mips are copied in whole blocks: a 2×2 BC mip takes a 4×4 copy.
     let (pw, ph) = (mw.div_ceil(bw) * bw, mh.div_ceil(bh) * bh);
-    if x + w > pw || y + h > ph || z + d > md {
+    // Checked: an origin or extent near `u32::MAX` is refused, not wrapped past the test.
+    let outside =
+        |origin: u32, len: u32, edge: u32| origin.checked_add(len).is_none_or(|end| end > edge);
+    if outside(x, w, pw) || outside(y, h, ph) || outside(z, d, md) {
         return Err(validation(format!(
-            "upload of {w}x{h}x{d} at ({x}, {y}, {z}) overruns mip {} of {label} ({mw}x{mh}x{md})",
+            "{what} {label} of {w}x{h}x{d} at ({x}, {y}, {z}) overruns mip {} ({mw}x{mh}x{md})",
             region.mip
         )));
     }
@@ -777,7 +791,7 @@ pub fn check_texture_upload(desc: &TextureDesc, region: &TextureRegion) -> Resul
     };
     if !whole(x, w, bw, mw) || !whole(y, h, bh, mh) {
         return Err(validation(format!(
-            "upload into {label} is not whole {bw}x{bh} blocks"
+            "{what} {label} is not whole {bw}x{bh} blocks"
         )));
     }
     Ok(())
