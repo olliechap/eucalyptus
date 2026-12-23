@@ -1088,11 +1088,13 @@ fn keygen(args: &Args) -> Result<(), String> {
         KeyKind::Dev
     };
     let project = match args.path("engine") {
-        Some(path) => Some(path),
-        None => find_engine().ok(),
-    }
-    .and_then(|engine| engine.canonicalize().ok())
-    .and_then(|engine| engine.parent().map(Path::to_path_buf));
+        Some(engine) => engine
+            .canonicalize()
+            .map_err(|err| format!("--engine {}: {err}", engine.display()))?
+            .parent()
+            .map(Path::to_path_buf),
+        None => project_here(),
+    };
     let key = SigningKey::generate(kind).map_err(|err| err.to_string())?;
     key.save(&out, project.as_deref())
         .map_err(|err| err.to_string())?;
@@ -1108,9 +1110,7 @@ fn keygen(args: &Args) -> Result<(), String> {
 /// `content-key`: the `EUC_CONTENT_KEY` value for a key file (IO-37). Never a secret.
 fn content_key(args: &Args) -> Result<(), String> {
     args.check_known(&["key", "project"])?;
-    let project = args
-        .path("project")
-        .or_else(|| find_engine().ok()?.parent().map(Path::to_path_buf));
+    let project = args.path("project").or_else(project_here);
     let key = PathBuf::from(args.require("key")?);
     let value = euc_package::content_key::value_of_key_file(&key, project.as_deref())
         .map_err(|err| err.to_string())?;
@@ -1133,6 +1133,20 @@ fn sign_content(args: &Args) -> Result<(), String> {
         println!("signed {} with key {id}", package.display());
     }
     Ok(())
+}
+
+/// The project a secret key must lie outside, when the command line names none: the repository of
+/// the engine above here, or, in a game's own repository, which has no engine in it, the nearest
+/// folder with `.git`.
+fn project_here() -> Option<PathBuf> {
+    if let Ok(engine) = find_engine() {
+        return engine.canonicalize().ok()?.parent().map(Path::to_path_buf);
+    }
+    let here = std::env::current_dir().ok()?;
+    let mut above = here.ancestors();
+    above
+        .find(|dir| dir.join(".git").exists())
+        .map(Path::to_path_buf)
 }
 
 /// The engine workspace: the nearest folder above here with `Cargo.toml` and `xtask/`.
