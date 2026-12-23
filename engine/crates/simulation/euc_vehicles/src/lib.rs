@@ -77,7 +77,7 @@ pub enum Fidelity {
     /// Every module, shape-cast wheels, every tick. Player vehicles and nearby AI.
     #[default]
     Full,
-    /// Ray wheels, lookup drivetrain and tyres, every second tick.
+    /// Ray wheels and one substep, with a table in place of the Magic Formula.
     Reduced,
     /// Follows a caller-supplied path with no physics body.
     Kinematic,

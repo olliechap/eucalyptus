@@ -17,7 +17,9 @@ spawner and `VehiclesPlugin`, which gives each vehicle its chassis body (VEH-02,
 three tyre models (VEH-04, review), and the wheel step: contacts, suspension, anti-roll bars and tyre
 forces, with a standstill hold (VEH-03, review), and the drivetrain: wheel spin, engine, clutch,
 gearbox and differentials (VEH-05, review), and telemetry with impact events (VEH-07, review). A
-vehicle drives, brakes, steers and parks, and tells audio and effects about it. The rest are outlines, to be expanded as they start. Since 2026-12-23
+vehicle drives, brakes, steers and parks, and tells audio and effects about it. The review of VEH-02 to
+VEH-04 (`reviews/vehicles-cloth-ruling.md`) is carried out. The rest are outlines, to be expanded as they
+start. Since 2026-12-23
 (`reviews/physics-vehicles-recut-ruling.md`, 2) they run on the physics backend there is and no
 longer wait for the in-house solver. That ruling's conditions hold for every package below: nothing
 here mentions the backend or works around it, gates before PHYS-11 are analytic or plausibility
@@ -214,6 +216,9 @@ spec's sketch and choices made here:
 Still open:
 - Person check (delegated, Decision Maker, 2026-11-20): baseline rows match the module spec budget table, met
   (`reviews/done-sweep/batch5-ruling-b.md` B6).
+- Ruled (`reviews/vehicles-cloth-ruling.md`, 1): the chassis frame has −Z forward since VEH-02, and
+  this package stays `done`. A description has no version, so one written before loads silently with
+  front and back swapped: negate its Z values.
 - Carried to VEH-06 (delegated review, Decision Maker, 2026-11-20): read the example descriptions' numbers before a game copies them; they are
   plausible, not tuned, and nothing has driven them (handling feel is a person's call, module
   rule 3).
@@ -275,8 +280,9 @@ pub const CHASSIS: &str = "vehicles.chassis";  pub const SIMULATE: &str = "vehic
 2. `VehicleModel`: a validated description, the `RigidBody` it means (explicit mass, centre of mass
    and inertia, `Ccd::Swept`, no damping of its own) and its collider, worked out once.
 3. `vehicles.chassis`, before `physics.pose_colliders`: a vehicle whose `RigidBody` is not its
-   model's, or whose `Collider` has another shape, gets the model's; a Kinematic one loses both. So
-   a vehicle from a snapshot or an editor is completed, a reloaded model reaches its vehicles, and
+   model's, or whose `Collider` has another shape, gets the model's; a Kinematic one loses both. What
+   a game set on the collider (tag, layer, material) stays through both: only the shape, with its
+   offset and triangle materials, is the model's. So a vehicle from a snapshot or an editor is completed, a reloaded model reaches its vehicles, and
    a fidelity change makes or removes the body.
 4. `vehicles.simulate`, between `physics.sync_in` and `physics.step`: a body made this tick starts
    at the vehicle's `Velocity`. VEH-03 adds the wheel forces here.
@@ -287,6 +293,8 @@ pub const CHASSIS: &str = "vehicles.chassis";  pub const SIMULATE: &str = "vehic
 `a_bad_spawn_is_refused_and_leaves_nothing`, `models_refuse_what_cannot_be_simulated`,
 `a_bare_vehicle_component_is_completed`, `fidelity_decides_whether_there_is_a_body`,
 `reloading_a_model_keeps_its_vehicles_moving`, `a_games_collider_settings_are_kept`,
+`a_games_collider_settings_outlive_the_shape_and_the_body` (a reloaded shape, a time as Kinematic, a
+snapshot taken then),
 `a_system_can_spawn_with_commands`, `the_plugin_needs_physics_and_runs_around_its_sync` (order, and
 no ambiguity in the tick), `a_vehicle_survives_a_world_snapshot`. `tests/desc.rs`:
 `examples_face_the_engines_forward`.
@@ -311,11 +319,12 @@ description's. Nothing names the physics backend.
 - `VehicleTelemetry` and `VehicleNetState` are not attached: VEH-07 and VEH-08 add them.
 - In a networked client the world is stepped by prediction, not by `physics.step`
   (`StepMode::External`); running `vehicles.simulate` inside that loop is VEH-08's.
+- **A Kinematic vehicle keeps the collider it had as a component of its own**, private to the crate
+  and in snapshots, so that the game's settings come back with the body (the review's finding 3). A
+  reloaded model's new material or layer therefore does not reach vehicles that already have a
+  collider; only its shape does.
 
-Still open:
-- For the Decision Maker: the chassis frame's change of forward from +Z to −Z in the VEH-01 schema's
-  meaning (no field, name or number format changes; a description written before it has its Z
-  values negated).
+The chassis frame was accepted (`reviews/vehicles-cloth-ruling.md`, 1; recorded under VEH-01).
 
 ### VEH-03 Wheel contacts and suspension
 
@@ -385,15 +394,21 @@ headings; the handbrake alone on 10; the cart on 15), `a_released_car_rolls_down
 `brakes_stop_a_car_within_what_its_tyres_hold` (and it then stands still),
 `light_braking_is_the_brakes_torque`, `a_bump_is_ridden_over` (the gate: 10 cm at 5, 20 and 42 m/s),
 `a_kerb_does_not_trip_a_wheel`, `a_car_at_80_mps_does_not_pass_through_a_pole` (the ruling's gate:
-10 cm pole, three offsets by five distances), `steering_right_turns_right` (against the turn's
+10 cm pole, three offsets by five distances; at most 2 cm of the pole inside the chassis' own box, and
+at every offset the pole stops the car or throws it aside), `steering_right_turns_right` (against the turn's
 geometry), `an_anti_roll_bar_reduces_lean`, `surfaces_change_the_grip`,
 `grip_tables_refuse_what_cannot_be_used`, `scraping_a_wall_does_not_lift_the_car`,
 `a_parked_car_rides_a_moving_platform`, `a_restored_vehicle_repeats_its_ticks`,
 `the_worker_count_does_not_change_the_ticks` (0, 1 and 4 workers, 60 cars),
-`a_step_gives_numbers_and_takes_energy` (property: 10,000 seeded motions),
+`a_step_gives_numbers_and_takes_energy` (property: 10,000 seeded motions, each carried over 4 or 12
+ticks with the wheels it left, so that they roll, slide and drag; no tyre gives back more than it took,
+its wheel's spin counted),
 `no_vehicle_gains_energy_on_level_ground` (24 seeded throws),
 `a_step_refuses_motion_that_is_not_a_number`, `the_wheels_come_and_go_with_the_body`,
-`the_live_settings_are_the_ones_read`. `tests/wheels_alloc.rs`: 200 warm steps allocate nothing.
+`the_live_settings_are_the_ones_read`. `tests/cornering.rs`:
+`a_rolling_wheel_corners_as_its_tyre_says` (steady side force within 1 % of the load of what the tyre
+model gives; free, braked at 10, 25 and 40 % and locked; ten speeds from 1 to 40 m/s, six slip angles
+from 0.5 to 12 degrees, both tyre models, Full and Reduced). `tests/wheels_alloc.rs`: 200 warm steps allocate nothing.
 `cost_of_a_step` is ignored and only prints.
 
 **Settings.** `vehicles.tyre_model` becomes live (`VehicleSettings::apply_settings`). Wetness is not
@@ -406,24 +421,52 @@ a setting: gameplay writes it (VEH-D6).
 backend. No coefficient a designer would tune is in code: the constants in `wheels.rs` say where the
 step's own approximations hold.
 
-**Built (review).** As above. Provisional on: VEH-02 (review), VEH-04 (review). Measured, on the
-example car at 60 Hz:
+**Built (review).** As above. Provisional on: VEH-02 (review), VEH-04 (review). Measured on the
+example car at 60 Hz, all again after the review's findings and with VEH-05's spinning wheels:
 
 | What | Measured | Against |
 |---|---|---|
-| Load of a parked car | 13,243.47 N | 13,243.50 N of weight |
-| Creep in a minute, 20 degrees | at most 0.27 mm | 10 mm |
-| Rolling down 10 degrees | 1.5873 m/s² | 1.5876 by hand |
-| A quarter brake | 3.4740 m/s² | 3.4742 by hand |
-| Full brake from 100 km/h, brush | 40.0 m, 0.98 g | peak friction 1.0 |
-| The same, Magic Formula, wheels locked | 57.1 m, 0.69 g | past its peak |
-| 10 cm bump at 150 km/h | rises 0.41 m, 18 degrees off level, settles | stays upright |
-| 80 m/s into a 10 cm pole | the pole never got inside the chassis in 15 runs | no tunnelling, nothing to file |
-| One step, release, shared cloud machine | Full 7.1 µs, Reduced 2.2 µs | 15 µs for a whole vehicle |
+| Side force of a rolling wheel, 4,760 cases | within 0.7 % of the load at Full, 0.2 % at Reduced | the tyre model; 1 % allowed |
+| Load of a parked car | 13,243.56 N | 13,243.50 N of weight |
+| Creep in a minute, 20 degrees | at most 0.25 mm | 10 mm |
+| Rolling down 10 degrees | 1.5427 m/s² | 1.5429 by hand |
+| A quarter brake | 3.3780 m/s² | 3.3765 by hand |
+| Full brake from 100 km/h, brush | 40.1 m, 0.98 g | peak friction 1.0 |
+| The same, Magic Formula, wheels locked | 56.7 m, 0.69 g | past its peak |
+| 10 cm bump at 150 km/h | rises 0.45 m, 13 degrees off level, settles | stays upright |
+| 80 m/s into a 10 cm pole, 15 runs | at most 5 mm of the pole inside the chassis' box | 20 mm |
+| One step under power, release, shared cloud machine | Full 8.5 µs, Reduced 2.0 µs | 15 µs for a whole vehicle |
+
+**Wheels take a dynamic body for fixed ground.** On one they feel none of its velocity, and they put
+no impulse on it: a car on a moving truck's bed is dragged as if the bed stood still, and a plank under
+a wheel carries no weight. Static and kinematic ground is right. VEH-16 builds the rest, before the P4
+gate (the review's finding 2).
+
+**The review's finding 1.** Until VEH-05 a rolling wheel's bend was held to full slide as if the wheel
+were locked, and then let go only along the wheel, so it cornered up to 4 times too hard:
+`a_rolling_wheel_corners_as_its_tyre_says` fails on `ee23c6cf1` in 3,062 of the cases, by up to 65 % of
+the load. VEH-05's spin removed the cause. The test found a smaller fault still there: the damping that
+holds a parked car also acted on a wheel rolling steadily below 2 m/s, for up to 8 % of the load at
+1 m/s. It now acts on how fast the patch bends, which is 0 for one that rolls steadily.
+
+Test conditions, and why:
+- The slopes are 20 m boxes and the level ground 100 m slabs: wheel sweeps on larger boxes lose
+  precision until PHYS-55. The cornering test stays on one slab, because a sweep over the seam of two
+  is a few millimetres off for one tick.
+- The cornering test leaves out 40 wheels whose brake asks for within 5 % of the most the tyre holds
+  at that angle: they take seconds to settle, and a newton decides whether they lock.
+- A Reduced car need not feel the bump at 150 km/h: it moves 0.7 m between rays.
+- A braked car may rock up to 0.1 m after it stops (measured: 0.08 m), as its nose comes up; then it is
+  still.
+- The bump may throw a car up to 0.6 m and 21 degrees: it must land, stay upright and settle.
+- A thrown car may regain 0.5 % of its energy and 150 J: four bent tyres hold about that and give it
+  back.
+- The pole may be 2 cm inside the box, seen from above, for what a contact is allowed to sink in.
 
 Choices and differences from the module spec:
-- **VEH-04 is a dependency too**: the wheel step asks its tyre models, and the ruling's row named
-  VEH-02 alone.
+- **VEH-04 is a dependency too**: the wheel step asks its tyre models. Accepted
+  (`reviews/vehicles-cloth-ruling.md`, 2); it amends the table in
+  `reviews/physics-vehicles-recut-ruling.md`, which named VEH-02 alone.
 - **A ball, not a cylinder**, for the sweep (the spec allows either). A cylinder's normal on flat
   ground was off by up to 3 degrees, the ball's by about 0.1.
 - **The last pose is in `Wheels`.** A body's velocity at a tick's edge is not its mean over the tick:
@@ -431,7 +474,7 @@ Choices and differences from the module spec:
   minute along a 20 degree slope. VEH-08 carries the pose and the bends in its net state, or derives
   them.
 - **A Reduced vehicle asks the Magic Formula's table when the game uses the Magic Formula, and the
-  brush itself otherwise** (VEH-04's finding).
+  brush itself otherwise** (VEH-04's finding; accepted, ruling 5).
 - **`SurfaceGrip` has no `roughness` and `deform`**: nothing reads them. They come with the code that
   does (effects, deforming ground).
 - **A Reduced wheel can step over a short bump**: at 150 km/h it moves 0.7 m between rays.
@@ -439,10 +482,14 @@ Choices and differences from the module spec:
   out as the middles of the wheels.
 
 Still open:
-- For the Decision Maker: the added dependency on VEH-04, and VEH-02's frame change.
-- For physics: sweeps and rays against one very large box lose precision (about 5 mm on a tilted box
-  200 m across, enough to make the light cart hop; some sweeps against an 8 km box missed). The
-  slope tests use a 20 m box, the level ones 100 m slabs.
+- For VEH-08: a body that netcode holds out of one step (`PhysicsWorld::is_held`) is passed over in the
+  next one too, so it takes one tick of gravity without its wheels. Nothing holds a body but
+  prediction, whose loop does not run the wheels yet; telling the two steps apart needs an accessor in
+  physics for "held out of the step that follows" (the review's finding 6).
+- For PHYS-55: sweeps and rays against one very large box lose precision (about 5 mm on a tilted box
+  200 m across, enough to make the light cart hop; some sweeps against an 8 km box missed).
+- For VEH-16: wheels on dynamic bodies.
+- The review asked for a fresh reviewer on finding 1's fix before this is `done`.
 - For VEH-09: a parked vehicle never sleeps, because its wheels push it every tick.
 - Person check: handling feel, once a vehicle drives (VEH-06). The numbers above are analytic or
   plausibility gates; the suite is run again on both backends at PHYS-11.
@@ -515,8 +562,10 @@ first code to read it is the wheel step (VEH-03).
 four tyres, both models and three loads. It takes 13 kB per tyre. One call in a
 release build on the shared 4-core cloud machine: brush 20 ns, table 42 ns, Magic Formula 95 ns.
 Choices and differences from the module spec:
-- **Two fields joined `TyreParams`**, both with defaults, so descriptions written before still load:
-  the trail that `mz` needs, and the Magic Formula's shape, which invariant 7 keeps out of code.
+- **Two fields joined `TyreParams`**: the trail that `mz` needs, and the Magic Formula's shape, which
+  invariant 7 keeps out of code (accepted, `reviews/vehicles-cloth-ruling.md`, 3). Both have defaults,
+  so a RON description written before still loads. A cooked one does not: `from_binary` refuses it, and
+  it is cooked again from its RON.
 - **The spec's "2D tables" are over the slip's size and direction**, not over slip ratio and slip
   angle: a grid over the two slips was off by 12 % of the friction limit near a locked wheel, where
   the force's direction turns inside one cell.
@@ -555,7 +604,7 @@ model), `src/desc.rs` (`GearboxDesc::clutch_torque_nm`) and the checked-in schem
 
 ```rust
 pub struct Drivetrain { pub engine_rad_s: f32, pub gear: i8, pub shift_left_s: f32,  // state
-    pub load: f32, pub clutch_nm: f32 }                                             // results
+    pub letting_go_nm: f32, pub load: f32, pub clutch_nm: f32 }                     // the last two: results
 impl Drivetrain { pub fn engine_rpm(&self) -> f32; }
 impl Wheels { pub fn drivetrain(&self) -> &Drivetrain; }     // stepped with the wheels
 // WheelState gains spin_rad_s; force_n is now the mean over the step.
@@ -581,8 +630,8 @@ impl Wheels { pub fn drivetrain(&self) -> &Drivetrain; }     // stepped with the
 6. Clutch: open at idle, closing up to `downshift_rpm`, by the faster of the engine and the wheels;
    the pedal opens a manual's.
 7. Gearbox: a request is for one tick. One that would turn the engine past its redline or backwards is
-   refused. A shift opens the clutch for `shift_time_s` while the box brings the engine to the new
-   gear's speed. An automatic leaves neutral with the throttle, in a gear that suits its speed; shifts
+   refused. A shift opens the clutch, over its first quarter, for `shift_time_s` while the box brings
+   the engine to the new gear's speed. An automatic leaves neutral with the throttle, in a gear that suits its speed; shifts
    up at `upshift_rpm` at full throttle and earlier with less, never into a gear it would shift down
    from; holds its gear under braking; and shifts down below `downshift_rpm`.
 
@@ -591,7 +640,7 @@ drivetrains, substep by substep), `acceleration_is_the_engines_torque` (the gate
 hand), `airborne_wheels_are_stable` (the gate: 18 cases with 0.05 kg m² wheels),
 `a_differential_decides_what_an_airborne_wheel_costs`,
 `a_centre_differential_shares_between_the_axles`, `a_car_pulls_away_and_shifts_up`,
-`the_engine_idles_and_keeps_to_its_redline`, `a_shift_cuts_the_drive_for_its_time`,
+`the_engine_idles_and_keeps_to_its_redline`, `a_shift_cuts_the_drive_for_its_time`, `a_shift_does_not_jerk_the_car_back`,
 `an_automatic_shifts_by_speed_and_throttle_without_hunting`,
 `a_climb_does_not_make_an_automatic_hunt` (9 climbs), `gears_are_asked_for_and_refused`,
 `reverse_drives_backwards`, `a_closed_throttle_brakes_by_the_engine` (by hand),
@@ -617,10 +666,11 @@ example car at 60 Hz:
 | Torque balance, engine and wheels, a substep | within 0.006 N m | 0, of 200 N m |
 | Pull in 2nd, 3rd and 5th | 2.710, 1.901 and 1.114 m/s² | 2.722, 1.904 and 1.117 by hand |
 | Engine braking in 2nd | 0.660 m/s² | 0.657 by hand |
-| 0 to 100 km/h, no air drag yet | 7.5 s, each gear once | 5 to 9 s, plausible |
+| Most a shift at full throttle slows the car | 0.40 m/s², for a tick | 0.11 of it is rolling resistance |
+| 0 to 100 km/h, no air drag yet | 7.4 s, each gear once | 5 to 9 s, plausible |
 | Speed after 8 s at 0.6 throttle, by substeps, tyre and fidelity | within 0.2 % of 16 substeps | 2 % |
-| Creep in a minute | under 1 mm, as in VEH-03 | 10 mm |
-| One step under power, release, shared cloud machine | Full 8.3 µs, Reduced 2.1 µs; Magic Formula 10.6 and 2.3 µs | 15 and 3 µs hard, 10 and 2 µs target |
+| Creep in a minute | at most 0.25 mm, as in VEH-03 | 10 mm |
+| One step under power, release, shared cloud machine | Full 8.5 µs, Reduced 2.0 µs; Magic Formula 9.8 and 2.1 µs | 15 and 3 µs hard, 10 and 2 µs target |
 
 Choices and differences from the module spec:
 - **The state is in `Wheels`**, not a component of its own: one step writes both, and prediction
@@ -629,11 +679,16 @@ Choices and differences from the module spec:
   slipping, so they are found one by one to the exact answer and then against each other. An axle's
   lock and the clutch barely interact, so a few rounds settle it (8 at most).
 - **`clutch_torque_nm` joined `GearboxDesc`**, with a default, so descriptions written before still
-  load as RON.
+  load as RON; cooked ones are cooked again.
 - **The torque curve is sampled where it is**, not from a 64-entry table: it is a handful of points,
   read once a substep.
+- **A shift's clutch opens over a quarter of the shift**, not at once: the torque it carried falls evenly
+  to nothing (`letting_go_nm`, one more number of state for VEH-08). Opened at once, the bend of the
+  driven tyres sprang back and slowed the car by 1.7 m/s² for a tick. Shifting up, the engine is losing its speed for
+  the next gear meanwhile, which holds several times that work.
 - **A Reduced vehicle runs the same drivetrain in one substep**, not a lookup of its own. Reduced's
-  target of 2 µs is just missed on this machine; the hard limit is met.
+  target of 2 µs is just reached with the brush and just missed with the Magic Formula on this machine;
+  the hard limit is met.
 - **The impulse a tyre gives is a tick's mean**, so the chassis feels the drivetrain at the tick's
   rate, not the substep's.
 - **VEH-03's by-hand numbers now count the wheels' inertia** (2.9 % of the car's mass), and its energy
@@ -645,8 +700,6 @@ Choices and differences from the module spec:
 Still open:
 - For VEH-06: nothing limits wheelspin or locking yet, and with no air drag the top speed is the
   redline in top gear.
-- When a shift cuts the drive, the bend of the driven tyres springs back: 1.7 m/s² for one tick at
-  full throttle in first.
 - For the Decision Maker: `clutch_torque_nm` in the description's schema.
 - Person check: how the shifts, the launch and the engine braking feel (VEH-06, module rule 3).
 
@@ -662,6 +715,7 @@ plausibility.
 **Spec.** Task slicing step 6.
 
 Still open:
+- The handling-feel check waits for PHYS-55 (`reviews/vehicles-cloth-ruling.md`, 6).
 - Person check: VEH-01: read the example descriptions' numbers before a game copies them; they are plausible, not tuned, and nothing has driven them (handling feel is a person's call, module rule 3).
 
 ### VEH-07 Telemetry and events
@@ -719,7 +773,7 @@ pair), `two_cars_that_collide_tell_one_impact_each`,
 **Review.** Nothing in the simulation reads telemetry. No threshold for a sound or an effect is in
 this crate.
 
-**Built (review).** As above. Provisional on: VEH-05 (review). Measured: a car at 10 m/s into a wall
+**Built (review).** As above. Provisional on: VEH-05 (review). Measured, again after the review of VEH-03: a car at 10 m/s into a wall
 tells one impact of 13,698 N s, against 13,500 of momentum. Differences from the module spec:
 - **The gate's consumer is a stand-in in the test**, not the engine's audio and VFX crates: they may
   not be linked from here (no crate edge), and the bridge is a game's. Nothing was heard or seen.
@@ -744,6 +798,11 @@ Still open:
 
 **Scope.** A pure `step_vehicle` and compact net state for prediction (8-client soak at 30 Hz). Gate:
 re-simulation and round-trip drift tests. Report the step's own cost apart from the physics share.
+
+**Carried here** (`reviews/vehicles-cloth-ruling.md`, finding 6): a vehicle whose body is held out of its
+first step (NETC-22) must have its wheels in the step after. `vehicles.simulate` passes a body over while
+`PhysicsWorld::is_held` says so, which lasts one step too long; ask physics for the bodies held out of
+the step that follows, and test that a held vehicle's second step is a normal one's first.
 
 **Spec.** Task slicing step 8.
 
@@ -820,6 +879,31 @@ articulation, tyre temperature and wear, slipstream.
 **Scope.** Fixed-wing aircraft, 800 active vehicles, learned residual models, trailers, shard handoff.
 
 **Spec.** Evolution path v3.
+
+### VEH-16 Wheels on dynamic bodies
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | VEH-03 | todo |
+
+**Scope.** Filed by `reviews/vehicles-cloth-ruling.md`, finding 2. A wheel on a dynamic body feels how
+fast that body moves where it touches, and pushes on it as hard as the body pushes back: a car drives on
+a moving truck's bed and stands on a raft, and a plank tips under a wheel. Today such a body is ground
+that stands still and weighs without end.
+
+It probably needs the velocity of dynamic bodies in the physics query snapshot (`SceneQuery::body_move`
+answers for kinematic bodies alone), so that `step_wheels` still reads nothing but its arguments; that
+is a physics change, reviewed as one. `ChassisForces` then also says which body each impulse has its
+opposite on, applied in entity order. A light body under a heavy car must not be thrown: the pair's
+mass, not the chassis' alone, bounds what a tick can move.
+
+**Tests.** A car carried at a steady speed on a dynamic platform does not slide; momentum of car and
+platform is kept over a launch and a stop; a light plank under a wheel gains no energy; worker counts
+and a restore repeat the ticks.
+
+**Done when.** The tests above, before the P4 gate.
+
+**Spec.** Tick pipeline; VEH-D1.
 
 ## Module rules for implementers
 

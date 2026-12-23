@@ -24,7 +24,7 @@
         (
             key: "vehicles.reduced_lod_distance_m",
             name: "Reduced fidelity distance",
-            help: "AI vehicles within this distance use ray wheels and a lookup drivetrain at 30 Hz. Beyond it they follow their traffic path with no physics.",
+            help: "AI vehicles within this distance use ray wheels and a simpler step at 30 Hz. Beyond it they follow their traffic path with no physics.",
             section: "Fidelity LOD",
             kind: Int(min: 10, max: 2000),
             default: 400,
