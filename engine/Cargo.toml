@@ -442,7 +442,7 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 # `self-signed` stays off, so certificates come from euc_tls. Lock floors held in Cargo.lock:
 # quinn-proto 0.11.19, quinn-udp 0.5.16, url 2.5.9.
 wtransport = { version = "0.7.2", default-features = false, features = ["ring", "quinn"] }
-gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
+gltf = { version = "1.4", default-features = false, features = ["extras", "names", "utils"] }
 exr = { version = "1.74", default-features = false }
 ufbx = "0.11"
 meshopt = "0.6"
