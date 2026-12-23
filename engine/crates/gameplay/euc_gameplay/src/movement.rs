@@ -160,10 +160,11 @@ pub struct CharacterMovement {
     /// carry. A dynamic prop's push is the pawn's own motion.
     #[serde(skip)]
     pub pushed_by_mover: bool,
-    /// Something besides the pawn's own movement had a part in its speed on the last step: a
-    /// surface, a [`MovementVolume`](crate::MovementVolume) or a
-    /// [`MovementPush`](crate::MovementPush), or the flight one of them threw it into. A report,
-    /// which the server's motion record reads as a discontinuity; saves leave it out.
+    /// Something besides the pawn's own movement could have added to its speed on the last step:
+    /// a bounce, a [`MovementVolume`](crate::MovementVolume) or a
+    /// [`MovementPush`](crate::MovementPush), or the fall one of them threw it into. Ground and
+    /// volumes that only hold it back do not count. A report, which the server's motion record
+    /// reads as a discontinuity; saves leave it out.
     #[serde(skip)]
     pub moved_by_surroundings: bool,
 }
@@ -388,8 +389,8 @@ pub fn step_movement(
     } else {
         Felt::NOTHING
     };
-    let flying_on = m.moved_by_surroundings && !m.grounded;
-    m.moved_by_surroundings = felt != Felt::NOTHING || flying_on;
+    let flying_on = m.moved_by_surroundings && m.mode == MovementMode::Falling;
+    m.moved_by_surroundings = felt.adds_speed() || flying_on;
     let s = &Step { pawn: s, felt };
     if felt.jump <= 0.0 {
         m.jump_buffer_left = 0.0;

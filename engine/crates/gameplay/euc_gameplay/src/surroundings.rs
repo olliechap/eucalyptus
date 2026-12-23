@@ -166,7 +166,9 @@ pub struct MovementVolume {
     /// sink speed, `9.81 × gravity / drag`, and it settles a floating pawn at the surface.
     pub drag: f32,
     /// A launch, m/s: the pawn leaves at least this fast this way, whatever it was doing. A
-    /// bounce pad is `(0, 12, 0)`. It is not scaled by depth.
+    /// bounce pad is `(0, 12, 0)`. It is not scaled by depth. Give a sideways launch some up: on
+    /// the ground the feet brake it within centimetres, and in the air the pawn's air control
+    /// slows it.
     #[serde(with = "serde_math::vec3")]
     pub launch: Vec3,
     /// How far below the top of the volume the feet must be for everything but `launch` to act
@@ -211,8 +213,13 @@ impl MovementVolume {
 /// [`MovementVolume`] does; an impulse that arrives in another mode is dropped.
 ///
 /// On a networked pawn the server's push is the truth. Its impulse reaches the owner as a
-/// correction, and a client ignores an impulse set on its own copy. A client that sets the same
-/// `flow` as the server (a wind both work out from the tick) predicts it.
+/// correction, and a client ignores an impulse set on its own copy.
+///
+/// A `flow` that never changes predicts as it is when both sides set it. One that changes with
+/// the tick or the place has to be set again for each tick prediction re-simulates, as this
+/// component keeps no history: set it on both sides from a prediction system added
+/// (`Prediction::add_system`) before `GameplayNetPlugin::register`, from the context's tick and
+/// the pawn's `NetPawn`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MovementPush {
@@ -221,7 +228,8 @@ pub struct MovementPush {
     #[serde(with = "serde_math::vec3")]
     pub flow: Vec3,
     /// Added to the velocity once, m/s, world space, then set back to zero: a blast, a
-    /// knockback. Up is thrown off the ground.
+    /// knockback. Any up throws the pawn off the ground; a level one on the ground is braked by
+    /// the feet within centimetres, so give a knockback some up.
     #[serde(with = "serde_math::vec3")]
     pub impulse: Vec3,
 }
@@ -398,6 +406,16 @@ impl Felt {
             }
             self.launch += v.launch;
         }
+    }
+
+    /// Whether any of it can move the pawn faster than its own movement would.
+    pub(crate) fn adds_speed(&self) -> bool {
+        self.flow != Vec3::ZERO
+            || self.launch != Vec3::ZERO
+            || self.impulse != Vec3::ZERO
+            || self.speed > 1.0
+            || self.jump > 1.0
+            || self.gravity < 0.0
     }
 
     /// `rate`, within what the ground lets the feet do.

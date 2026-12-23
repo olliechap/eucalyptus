@@ -952,6 +952,62 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A2, #925 (`acf1285b`): merged tree = the approved head ab7c234f; the wire read at merge (`p4m-pr925-review.md` §2 to §5); Still open accepted as recorded; record `reviews/done-sweep/ANIM-26.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
+### ANIM-35 Arms, spine and head that aim at a target
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ANIM-04, ANIM-19 | review |
+
+**Goal.** Gameplay sets a target and the character aims at it: each arm on its own target, sharing
+the turn with the spine, within limits, rising and lowering smoothly. Asked for by a game's
+feedback (entry 23): `AimOffset` needs nine authored poses and serves one direction, and nothing
+drove it, `LookAt` or `HandIk` from gameplay.
+
+**Read first.** ANIM-04 and ANIM-19 above; `euc_animation/src/ik.rs`, `aim.rs`, `sockets.rs`; the
+LOD section of `ecs.rs`.
+
+**Change.** `euc_animation/src/aim_layers.rs` (new), `ecs.rs`, `lib.rs`.
+
+**API.** `AimLayers` (a component) with `ArmAim`, `AimSpine`, `HeadLook` and a `HandIk` hold;
+`AimTarget { None, Point, Direction, Entity }`; `ArmLimits`; `AimGrip { barrel, top, muzzle }`;
+`ArmAim::weight`, `on_target` and `error`; the system `anim.aim`; `AnimStats::aim_errors`.
+
+**Steps.** 1. Each arm's held direction, limits and easing. 2. The spine's share. 3. The arm solve,
+with the muzzle's line through the target. 4. Head and off hand. 5. The system, after
+`anim.mounts` and before `anim.sockets`. 6. The animation's own joints put back before the next
+evaluate.
+
+**Tests.** `euc_animation/tests/aim.rs`: an arm's line runs through targets all over its reach; two
+arms hold two targets; the spine takes its share and no more; an arm stops at its limits or lowers
+past them; rising, swinging and lowering never jump; a body that turns leaves the aim where it was;
+the head looks and returns; the off hand holds the aimed weapon; bad rigs are refused; the system
+follows an entity and a weapon on a socket follows the hand, the same for 1 and 4 workers; a
+reduced LOD rate never blends the aim into the animation.
+
+**Settings.** None: the values belong to a character.
+
+**Done when.** The tests above pass; `cargo run -p xtask -- ci`.
+
+**Review.** The arm placed from proportions, not a pose; the restore before evaluate.
+
+**Built (review).** As in the API. Choices:
+- **No aiming pose or clip is needed.** The arm is placed from the skeleton's proportions, so any
+  rig with an upper arm, a forearm and a hand works, and the arm holds still while the legs run.
+- **The direction is held in the world**, so a body that turns under the arm does not drag it.
+- **The animation's joints are put back before the next `anim.evaluate`**, because the LOD blend
+  starts from the world's `Pose`.
+- **Opposite targets.** The spine follows the mean of the raised arms, so two arms aiming to
+  opposite sides leave it facing ahead.
+
+Still open:
+- `AimOffset` is still the game's to apply, and there is no aim offset graph node.
+- Targets are not replicated. A game sets them on each side, from the remote pawn's look or its own
+  replicated target.
+- An arm does not avoid the body or a wall.
+- Person check (goes to the Decision Maker): how an aiming character looks in motion on a skinned
+  rig: raising and lowering, a swing between targets, both arms on opposite targets, the outward
+  limit, straight up and down, and walking while aiming. The WP is not `done` before it passes.
+
 ## Module rules for implementers
 
 1. `evaluate` is pure and allocation-free; hashes match across worker counts.

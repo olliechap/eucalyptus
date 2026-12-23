@@ -205,6 +205,64 @@ fn an_arm_stops_at_its_limits_or_lowers_past_them() {
 }
 
 #[test]
+fn a_spine_that_gives_less_lets_the_arm_go_sooner() {
+    let skeleton = skeleton();
+    let weight = |share: f32, degrees: f32| {
+        let mut layers = layers(&skeleton);
+        layers.spine.as_mut().unwrap().share = share;
+        let a = degrees.to_radians();
+        layers.arm_mut(0).unwrap().target = AimTarget::Direction(Vec3::new(-a.sin(), 0.0, a.cos()));
+        hold(&mut layers, &skeleton, 60);
+        layers.arms()[0].weight()
+    };
+    // The arm alone turns 110 degrees; a spine that takes half adds its 50.
+    assert_eq!(weight(0.0, 120.0), 1.0);
+    assert_eq!(weight(0.0, 130.0), 0.0);
+    assert_eq!(weight(0.5, 150.0), 1.0);
+    assert_eq!(weight(1.0, 150.0), 1.0);
+    // Straight behind is past them both.
+    assert_eq!(weight(0.5, 179.0), 0.0);
+}
+
+#[test]
+fn numbers_out_of_range_never_panic() {
+    let skeleton = skeleton();
+    for bad in [-1.0, f32::NAN, f32::INFINITY] {
+        let mut layers = layers(&skeleton);
+        layers.arm_mut(0).unwrap().target = AimTarget::Point(wp(-3.0, 3.0, 3.0));
+        let spine = layers.spine.as_mut().unwrap();
+        (spine.max_yaw, spine.max_pitch) = (bad, bad);
+        let pose = hold(&mut layers, &skeleton, 30);
+        assert!(pose.rotation.iter().all(|r| r.w.is_finite()), "{bad}");
+        layers.spine.as_mut().unwrap().share = bad;
+        layers.arm_mut(0).unwrap().limits.outward = bad;
+        let mut pose = Pose::rest(&skeleton);
+        let _ = layers.step(
+            &mut pose,
+            &skeleton,
+            Placement::default(),
+            |_| None,
+            1.0 / 60.0,
+        );
+    }
+    // A forearm a tenth of a millimetre long is an error.
+    let mut short = skeleton.clone();
+    let hand = usize::from(short.find("hand_r").unwrap());
+    short.bind_local[hand].translation = Vec3::new(-1e-4, 0.0, 0.0);
+    let mut layers = layers(&short);
+    layers.arm_mut(0).unwrap().target = AimTarget::Point(wp(-3.0, 3.0, 3.0));
+    let mut pose = Pose::rest(&short);
+    let step = layers.step(
+        &mut pose,
+        &short,
+        Placement::default(),
+        |_| None,
+        1.0 / 60.0,
+    );
+    assert!(step.is_err());
+}
+
+#[test]
 fn an_arm_rises_swings_and_lowers_without_a_jump() {
     let skeleton = skeleton();
     let mut layers = layers(&skeleton);

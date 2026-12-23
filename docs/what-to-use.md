@@ -35,6 +35,9 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | "Who is in this arc in front of me" (melee, cones) | `euc_tilemap::Sector`, `overlap_arc`, `CollisionWorld::overlap_arc_visible`; `overlap_circle` for a radius |
 | "The first body this ray passes within r of, before a wall" (bullets, pellets) | `CollisionWorld::raycast_bodies` over a `Body` slice |
 | NPC sight cone, hearing and reaction delay | `euc_gameplay_topdown::Perception`, `SoundEvent`, `heard_by` |
+| 3D ground that is slippery, slow or bouncy | `euc_gameplay::SurfaceMovement`, by physics `SurfaceType` (GAME-67) |
+| Rivers, wind, bounce pads, low gravity, knockback on a 3D pawn | `euc_gameplay::MovementVolume` on a sensor, `MovementPush` on the pawn (GAME-68) |
+| A 3D character's arms, spine and head aimed at a target | `euc_animation::AimLayers` (ANIM-35) |
 | A camera that follows with a dead zone | `euc_gameplay_topdown::FollowCamera2d` (any units, so projected pixels work too) |
 | Several places (outdoor areas, rooms) kept apart, with a fade between them | `euc_gameplay_topdown::Places<P>` (`go`, `take_exit`, `tick` gives the `PlaceChange` at the midpoint, `fade()` for a canvas grade or dither dissolve) and `ExitZone`; one `CollisionWorld` and `ChunkCache` per place, not one world cleared on each move |
 | Putting the player in a place with no transition (a loaded save, waking up, a test), a teleport within one place, a fade-in alone, or calling a move off | `Places::set_active`, `Places::hop` or `go_to(id, secs, Arrival)` (a `PlaceChange` with `from == to`), `Places::fade_in`, `Places::cancel` (GAME-59), not `go(id, 0.0)` then `tick(0.0)` or a jump of your own |

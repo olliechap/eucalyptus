@@ -159,7 +159,7 @@ impl ArmAim {
             raise_s: 0.15,
             lower_s: 0.25,
             turn_speed: 15.0,
-            release: Some(20f32.to_radians()),
+            release: Some(15f32.to_radians()),
             chain,
             rest: chain.map(|j| global(&rest, skeleton, j).rotation),
             right: false,
@@ -221,6 +221,13 @@ impl AimSpine {
             max_pitch: 25f32.to_radians(),
             joints: list,
         })
+    }
+}
+
+impl AimSpine {
+    /// The most it turns to the side and up or down; a limit that is no limit turns nothing.
+    fn most(&self) -> [f32; 2] {
+        [self.max_yaw, self.max_pitch].map(|v| v.max(0.0))
     }
 }
 
@@ -356,7 +363,7 @@ impl AimLayers {
         let spine_max = self
             .spine
             .as_ref()
-            .map_or([0.0; 2], |s| [s.max_yaw, s.max_pitch]);
+            .map_or(([0.0; 2], 0.0), |s| (s.most(), s.share.clamp(0.0, 1.0)));
         // 1. Where each arm points this tick, seen from its animated shoulder.
         let (mut turn, mut total) = ([0.0f32; 2], 0.0f32);
         for arm in &mut self.arms {
@@ -379,8 +386,9 @@ impl AimLayers {
         //    the spine rises with it.
         if let (Some(spine), true) = (&self.spine, total > 0.0) {
             let share = spine.share.clamp(0.0, 1.0) / total.max(1.0);
-            let yaw = (turn[0] * share).clamp(-spine.max_yaw, spine.max_yaw);
-            let pitch = (turn[1] * share).clamp(-spine.max_pitch, spine.max_pitch);
+            let most = spine.most();
+            let yaw = (turn[0] * share).clamp(-most[0], most[0]);
+            let pitch = (turn[1] * share).clamp(-most[1], most[1]);
             for &(j, part) in &spine.joints {
                 let turn = frame.turn(yaw * part, pitch * part);
                 let rotation = turn * global(pose, skeleton, j).rotation;
@@ -440,16 +448,24 @@ impl ArmAim {
 
     /// Raises or lowers the arm, and turns its held direction toward `to` (model space, from
     /// the shoulder).
-    fn advance(&mut self, frame: &Frame, to: Option<Vec3>, spine_max: [f32; 2], dt: f32) {
+    fn advance(
+        &mut self,
+        frame: &Frame,
+        to: Option<Vec3>,
+        (most, share): ([f32; 2], f32),
+        dt: f32,
+    ) {
+        // What the arm reaches with the spine's help. A spine that turns a share of the whole
+        // leaves the rest to the arm, so it helps by that share and no more than its own limit.
+        let help = |limit: f32, most: f32| (limit + most).min(limit / (1.0 - share));
         let [right, left, up, down] = self.range();
+        let (right, left) = (help(right, most[0]), help(left, most[0]));
+        let (up, down) = (help(up, most[1]), help(down, most[1]));
         let clamp = |a: [f32; 2]| {
             let pi = std::f32::consts::PI;
             [
-                a[0].clamp(
-                    -(left + spine_max[0]).min(pi),
-                    (right + spine_max[0]).min(pi),
-                ),
-                a[1].clamp(-(down + spine_max[1]), up + spine_max[1]),
+                a[0].clamp(-left.min(pi), right.min(pi)),
+                a[1].clamp(-down, up),
             ]
         };
         if let Some(t) = to {
@@ -511,8 +527,10 @@ impl ArmAim {
         let at = [upper, fore, hand].map(|j| global(pose, skeleton, j).translation);
         let [shoulder, elbow, wrist] = at;
         let lengths = [(elbow - shoulder).length(), (wrist - elbow).length()];
-        if lengths[0] < 1e-6 || lengths[1] < 1e-6 {
-            return Err(AnimError::Ik("arm has a zero-length bone".into()));
+        if lengths[0] < 1e-3 || lengths[1] < 1e-3 {
+            return Err(AnimError::Ik(
+                "an arm bone is shorter than a millimetre".into(),
+            ));
         }
         // The direction the arm holds, within its reach of the chest where the spine left it.
         let held = (aimed - shoulder).normalize_or_zero();
@@ -754,7 +772,7 @@ fn hand_rotation(barrel: Vec3, top: Vec3, line: Vec3, up: Vec3) -> Quat {
 fn ramp(at: f32, up: bool, up_s: f32, down_s: f32, dt: f32) -> f32 {
     let (to, over) = if up { (1.0f32, up_s) } else { (0.0f32, down_s) };
     if over.is_finite() && over > 0.0 {
-        let step = dt / over;
+        let step = (dt / over).max(0.0);
         at + (to - at).clamp(-step, step)
     } else {
         to

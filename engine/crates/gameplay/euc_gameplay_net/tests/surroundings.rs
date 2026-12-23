@@ -5,12 +5,12 @@
 mod common;
 
 use common::*;
-use euc_ecs::{Entity, World};
+use euc_ecs::{Entity, With, World};
 use euc_gameplay::harness::wp;
 use euc_gameplay::{MovementPush, MovementVolume, SurfaceMovement, SurfaceResponse};
-use euc_gameplay_net::{NetMode, NetPawn};
+use euc_gameplay_net::{NetMode, NetPawn, NetSide};
 use euc_math::{Vec3, WorldPos};
-use euc_netcode::{PredictedComponent, ServerMotion};
+use euc_netcode::{Predicted, PredictedComponent, Prediction, ServerMotion};
 use euc_physics::{Collider, ShapeRef, SurfaceType, WorldTransform};
 use euc_replication::ReplicationRegistry;
 
@@ -169,4 +169,54 @@ fn a_server_impulse_reaches_the_owner_and_a_clients_own_does_nothing() {
     for (tick, (cp, _, _), (sp, _, _)) in scene.shared_ticks(0).iter().rev().take(30) {
         assert!(NetPawn::matches(cp, sp), "tick {tick}: {cp:?} {sp:?}");
     }
+}
+
+/// A wind that swings with the tick and grows along the lane, set for every tick simulated.
+fn wind(p: &mut Prediction, _: NetSide) {
+    p.add_system("test.wind", |world, cx| {
+        let pawns: Vec<Entity> = world
+            .query_filtered::<Entity, (With<Predicted>, With<NetPawn>)>()
+            .iter(world)
+            .collect();
+        for e in pawns {
+            let along = world.get::<NetPawn>(e).unwrap().feet().0.x as f32;
+            let mut push = world.get::<MovementPush>(e).copied().unwrap_or_default();
+            // The impulse stays: it is the server's to set.
+            let gust = euc_math::det::sin(cx.tick as f32 * 0.2);
+            push.flow = Vec3::new(0.0, 0.0, gust * (1.0 + 0.1 * along));
+            world.insert(e, push).unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_wind_set_for_each_tick_is_predicted_through_a_rollback() {
+    let mut scene = Scene::with(
+        1,
+        CLEAN,
+        false,
+        Setup {
+            script: walk,
+            before_predict: Some(wind),
+            ..Setup::pawn()
+        },
+    );
+    scene.connect_and_own();
+    scene.frames(60);
+    assert_eq!(scene.rollbacks(0), 0, "the wind itself is predicted");
+    let p = scene.pawns[0];
+    {
+        let mut w = scene.server_world.lock().unwrap();
+        let mut push = *w.get::<MovementPush>(p).unwrap();
+        push.impulse = Vec3::new(0.0, 4.0, 0.0);
+        w.insert(p, push).unwrap();
+    }
+    scene.frames(60);
+    // One for the impulse, and the ticks it re-simulated had the wind they first had.
+    assert_eq!(scene.rollbacks(0), 1);
+    let shared = scene.shared_ticks(0);
+    for (tick, (cp, _, _), (sp, _, _)) in shared.iter().rev().take(40) {
+        assert!(NetPawn::matches(cp, sp), "tick {tick}: {cp:?} {sp:?}");
+    }
+    assert!(shared.iter().any(|(_, _, s)| s.0.vz.abs() > 0.8), "no wind");
 }

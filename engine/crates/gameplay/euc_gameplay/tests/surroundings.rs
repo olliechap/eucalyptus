@@ -535,3 +535,61 @@ fn numbers_movement_cannot_use_are_refused() {
     run(&mut h, 60, fwd());
     assert!((v(&h).x - 4.0).abs() < 1e-3);
 }
+
+#[test]
+fn only_what_can_add_speed_is_reported() {
+    // Ice and mud hold a pawn back: its motion stays its own.
+    for surface in [ICE, MUD] {
+        let mut h = floor(Some(surface));
+        for _ in 0..60 {
+            h.step(fwd());
+            assert!(!h.movement().unwrap().moved_by_surroundings);
+        }
+    }
+    let mut h = floor(None);
+    everywhere(
+        &mut h,
+        MovementVolume {
+            speed: 0.5,
+            drag: 1.0,
+            gravity: 0.5,
+            ..MovementVolume::default()
+        },
+    );
+    run(&mut h, 30, fwd());
+    assert!(!h.movement().unwrap().moved_by_surroundings);
+    let mut h = floor(None);
+    everywhere(
+        &mut h,
+        MovementVolume {
+            speed: 1.5,
+            ..MovementVolume::default()
+        },
+    );
+    run(&mut h, 30, fwd());
+    assert!(h.movement().unwrap().moved_by_surroundings);
+}
+
+#[test]
+fn a_throw_onto_a_ladder_ends_there() {
+    let (mut h, _) =
+        TraversalHarness::on_course(0, MovementParams::default(), |c| c.ladder).unwrap();
+    run(&mut h, 5, idle());
+    let push = MovementPush {
+        impulse: Vec3::new(0.0, 3.0, 0.0),
+        ..MovementPush::default()
+    };
+    h.world.insert(h.pawn, push).unwrap();
+    h.step(fwd());
+    assert!(h.movement().unwrap().moved_by_surroundings);
+    for _ in 0..300 {
+        h.step(fwd());
+        if h.movement().unwrap().mode == MovementMode::Ladder {
+            break;
+        }
+    }
+    h.step(idle());
+    let m = h.movement().unwrap();
+    assert_eq!(m.mode, MovementMode::Ladder);
+    assert!(!m.moved_by_surroundings);
+}
