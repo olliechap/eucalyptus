@@ -1,11 +1,14 @@
 //! The plugin: components, resources and the vehicles' place in the `Tick` schedule.
 
-use euc_ecs::{Entity, QueryState, Resource, ScheduleLabel, SystemDesc, SystemSet, World};
+use euc_ecs::{
+    Component, Entity, QueryState, Resource, ScheduleLabel, SystemDesc, SystemSet, World,
+};
 use euc_physics::{
     BodyHandle, Collider, CollisionLayer, PhysicsWorld, QueryFilter, RigidBody, SimJobs, Velocity,
     WorldTransform, PHYSICS_ACCESS, POSE_COLLIDERS, STEP, SYNC_IN, SYNC_OUT, TRANSFORM_ACCESS,
 };
 use euc_reflect::settings::{Resolved, SettingValue};
+use serde::{Deserialize, Serialize};
 
 use crate::telemetry::{TelemetrySystem, VehicleTelemetry};
 use crate::wheels::{step_wheels, ChassisForces, ChassisKinematics, WheelStepContext, Wheels};
@@ -16,8 +19,9 @@ use crate::{
 
 /// Gives each vehicle the body its model and fidelity call for, before
 /// `physics.pose_colliders` and so before `physics.sync_in`. The
-/// `RigidBody` of a vehicle is this system's; of its `Collider` only the shape is, so a game may
-/// set the rest.
+/// `RigidBody` of a vehicle is this system's; of its `Collider` only the shape is, with the offset
+/// and the triangle materials that belong to it, so a game may set the rest. What it set stays
+/// through a reloaded shape and through a time as Kinematic, without a body.
 pub const CHASSIS: &str = "vehicles.chassis";
 /// Steps every vehicle's wheels and applies their impulses to the chassis bodies, between
 /// `physics.sync_in` and `physics.step`.
@@ -106,6 +110,7 @@ impl VehiclesPlugin {
         world.register_reflect::<Vehicle>();
         world.register_reflect::<VehicleInput>();
         world.register_reflected::<Wheels>("euc_vehicles::Wheels");
+        world.register_reflected::<KeptCollider>("euc_vehicles::KeptCollider");
         // Read out of the rest, so it adds nothing to a state's hash.
         world.register_reflected_cosmetic::<VehicleTelemetry>("euc_vehicles::VehicleTelemetry");
 
@@ -166,6 +171,28 @@ fn take_started(world: &mut World) -> Vec<(Entity, Velocity)> {
 fn put_started(world: &mut World, started: Vec<(Entity, Velocity)>) {
     if let Some(new) = world.resource_mut::<NewBodies>() {
         new.0 = started;
+    }
+}
+
+/// The collider a vehicle had when it became Kinematic, for the settings a game gave it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct KeptCollider(Collider);
+
+impl Component for KeptCollider {}
+
+/// A vehicle's collider for its model's shape: what the game set on the one it has, or had,
+/// round that shape.
+fn chassis_collider(model: &VehicleModel, had: Option<Collider>) -> Collider {
+    let own = model.collider();
+    match had {
+        Some(had) if had.shape == own.shape => had,
+        Some(had) => Collider {
+            shape: own.shape.clone(),
+            local: own.local,
+            triangle_materials: own.triangle_materials.clone(),
+            ..had
+        },
+        None => own.clone(),
     }
 }
 
@@ -236,7 +263,10 @@ impl ChassisSystem {
         for (entity, change) in self.changes.drain(..) {
             if matches!(change, Change::NoBody) {
                 let _ = world.remove::<RigidBody>(entity);
-                let _ = world.remove::<Collider>(entity);
+                if let Some(collider) = world.get::<Collider>(entity).cloned() {
+                    let _ = world.insert(entity, KeptCollider(collider));
+                    let _ = world.remove::<Collider>(entity);
+                }
                 let _ = world.remove::<Wheels>(entity);
                 continue;
             }
@@ -251,7 +281,12 @@ impl ChassisSystem {
             let _ = match change {
                 Change::Body => world.insert(entity, *model.rigid_body()),
                 Change::Wheels => world.insert(entity, Wheels::default()),
-                _ => world.insert(entity, model.collider().clone()),
+                _ => {
+                    let kept = world.get::<KeptCollider>(entity).map(|kept| &kept.0);
+                    let had = world.get::<Collider>(entity).or(kept).cloned();
+                    let _ = world.remove::<KeptCollider>(entity);
+                    world.insert(entity, chassis_collider(&model, had))
+                }
             };
         }
         // Physics writes the velocity back only where there is a component for it.

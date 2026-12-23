@@ -4,8 +4,8 @@ use euc_asset_db::AssetId;
 use euc_ecs::{Entity, ScheduleLabel, SpawnCommands, World, WorldDesc};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_physics::{
-    BodyKind, Collider, CollisionLayer, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, RigidBody,
-    ShapeRef, Velocity, WorldTransform, STEP, SYNC_IN,
+    BodyKind, Collider, CollisionLayer, PhysicsMaterialId, PhysicsPlugin, PhysicsWorld,
+    PhysicsWorldDesc, RigidBody, ShapeRef, Velocity, WorldTransform, STEP, SYNC_IN,
 };
 use euc_vehicles::{
     chassis_body, examples, spawn_vehicle, spawn_vehicle_with, Fidelity, Vehicle, VehicleDesc,
@@ -334,6 +334,59 @@ fn a_games_collider_settings_are_kept() {
     world.run_schedule();
     assert_eq!(world.get::<Collider>(car).unwrap().user_tag, 5);
     assert_eq!(chassis_body(&world, car), Ok(body), "the same body");
+}
+
+/// The review's finding 3: neither a reloaded shape nor a time without a body loses them.
+#[test]
+fn a_games_collider_settings_outlive_the_shape_and_the_body() {
+    let mut world = world();
+    let car = spawn_vehicle(&mut world, &VehicleSpawn::at(CAR, WorldPos::ORIGIN)).unwrap();
+    world.run_schedule();
+    let set = |collider: &mut Collider| {
+        collider.user_tag = 5;
+        collider.layer = CollisionLayer::new(3).unwrap();
+        collider.material = PhysicsMaterialId(2);
+        collider.hit_relevant = true;
+    };
+    set(world.get_mut::<Collider>(car).unwrap());
+    let expect = |world: &World, half: [f32; 3]| {
+        let half_extents = Vec3::new(half[0], half[1], half[2]);
+        let mut expected = Collider::new(ShapeRef::Box { half_extents });
+        set(&mut expected);
+        assert_eq!(world.get::<Collider>(car), Some(&expected));
+        assert!(chassis_body(world, car).is_ok());
+    };
+    let reload = |world: &mut World, half: [f32; 3]| {
+        let mut desc = examples::car().unwrap();
+        desc.chassis.half_extents_m = half;
+        let model = VehicleModel::new(desc).unwrap();
+        world
+            .resource_mut::<VehicleModels>()
+            .unwrap()
+            .insert(CAR, model);
+    };
+    let fidelity = |world: &mut World, to: Fidelity| {
+        world.get_mut::<Vehicle>(car).unwrap().fidelity = to;
+        world.run_schedule();
+    };
+
+    reload(&mut world, [1.0, 0.7, 2.5]);
+    world.run_schedule();
+    expect(&world, [1.0, 0.7, 2.5]);
+
+    // Without a body, and through a snapshot taken then.
+    fidelity(&mut world, Fidelity::Kinematic);
+    assert!(world.get::<Collider>(car).is_none());
+    let kept = world.snapshot_ron().unwrap();
+    world.restore_ron(&kept).unwrap();
+    fidelity(&mut world, Fidelity::Full);
+    expect(&world, [1.0, 0.7, 2.5]);
+
+    // Reloaded while it had none.
+    fidelity(&mut world, Fidelity::Kinematic);
+    reload(&mut world, [0.8, 0.6, 2.0]);
+    fidelity(&mut world, Fidelity::Reduced);
+    expect(&world, [0.8, 0.6, 2.0]);
 }
 
 #[test]
