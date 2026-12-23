@@ -6,11 +6,15 @@
 //! as frame input.
 //!
 //! [`ScreenReaderBridge`] (feature `window`) mirrors the tree to the OS through AccessKit with the
-//! `accessibility` feature, on Windows (UI Automation) and macOS (NSAccessibility). Elsewhere, and
-//! without the feature, it is the same type and does nothing, so callers carry no `cfg`. Linux
-//! waits on UI-28 (AccessKit's Unix adapter needs an async runtime) and the browser on UI-29.
-//! [`to_accesskit`] and [`request_from_accesskit`] build on every target with the feature, so
-//! Linux tests check them.
+//! `accessibility` feature, on Windows (UI Automation), macOS (NSAccessibility) and Linux (AT-SPI
+//! over D-Bus, UI-28). Elsewhere, and without the feature, it is the same type and does nothing,
+//! so callers carry no `cfg`. The browser waits on UI-29. [`to_accesskit`] and
+//! [`request_from_accesskit`] build on every target with the feature.
+//!
+//! On Linux the adapter runs AccessKit's own D-Bus threads (`async-io`), which sleep while no
+//! screen reader is in use. They are the one exception to "no async runtime in a client"
+//! (reviews/ui28-ruling.md), so nothing else may use them. With no session bus the adapter stops
+//! by itself and the bridge stays inactive.
 
 /// A node's identity in the accessibility tree. It holds for the node's life; a reused slot gets
 /// a new one (the UI's node generation is the high half, its slot the low half).
@@ -126,6 +130,9 @@ pub struct AccessibilityNode {
     /// A modal screen: a dialog that keeps focus until it closes.
     pub modal: bool,
     pub live: A11yLive,
+    /// The node's text is already heard (a subtitle), so menu narration leaves it out (UI-31).
+    /// Screen readers are not affected.
+    pub spoken: bool,
     pub bounds: A11yRect,
     pub actions: A11yActions,
     pub children: Vec<A11yNodeId>,
@@ -207,10 +214,9 @@ mod accesskit_glue {
 
     fn node(n: &AccessibilityNode, update: &A11yUpdate, title: &str) -> Node {
         let mut out = Node::new(role(n));
-        if n.role == A11yRole::Text {
-            // AccessKit names a `Role::Label` node from its value and ignores its label.
-            out.set_value(n.label.as_str());
-        } else if !n.label.is_empty() {
+        // AccessKit names static text (`Role::Label`) by its value and ignores its label.
+        let text = n.role == A11yRole::Text && !n.label.is_empty();
+        if !n.label.is_empty() && !text {
             out.set_label(n.label.as_str());
         } else if n.id == update.root && !title.is_empty() {
             out.set_label(title);
@@ -218,8 +224,11 @@ mod accesskit_glue {
         if n.id == update.root && !update.language.is_empty() {
             out.set_language(update.language.as_str());
         }
-        if let Some(value) = &n.value {
-            out.set_value(value.as_str());
+        match &n.value {
+            Some(value) if text => out.set_value(format!("{} {value}", n.label)),
+            Some(value) => out.set_value(value.as_str()),
+            None if text => out.set_value(n.label.as_str()),
+            None => {}
         }
         if let Some(r) = n.range {
             out.set_numeric_value(r.value);
@@ -342,17 +351,18 @@ mod bridge {
     }
 
     /// Mirrors the UI's accessibility tree to the OS's screen readers, and queues their requests
-    /// for the UI. Windows and macOS with the `accessibility` feature; elsewhere it does nothing
-    /// (`is_active` stays false).
+    /// for the UI. Windows, macOS and Linux with the `accessibility` feature; elsewhere it does
+    /// nothing (`is_active` stays false).
     ///
     /// AccessKit needs the bridge made before the window is first shown: open the window with
-    /// `with_visible(false)`, make the bridge, then show it.
+    /// `with_visible(false)`, make the bridge, then show it. Make one for the window's life: on
+    /// Linux AccessKit does not free an adapter that is dropped (AccessKit#877).
     pub struct ScreenReaderBridge {
         shared: Arc<Shared>,
         title: String,
         #[cfg(all(
             feature = "accessibility",
-            any(target_os = "windows", target_os = "macos")
+            any(target_os = "windows", target_os = "macos", target_os = "linux")
         ))]
         adapter: Option<accesskit_winit::Adapter>,
     }
@@ -373,12 +383,16 @@ mod bridge {
     }
 
     impl ScreenReaderBridge {
-        /// Whether this build reaches a screen reader: Windows and macOS with the
+        /// Whether this build reaches a screen reader: Windows, macOS and Linux with the
         /// `accessibility` feature. Elsewhere [`ScreenReaderBridge::new`] makes a bridge that
         /// does nothing.
         pub const SUPPORTED: bool = cfg!(all(
             feature = "accessibility",
-            any(target_os = "windows", target_os = "macos")
+            any(
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "linux"
+            )
         ));
 
         /// A bridge to `window`'s screen readers, named `title`. The window must not have been
@@ -387,7 +401,7 @@ mod bridge {
             let shared = Arc::new(Shared::default());
             #[cfg(all(
                 feature = "accessibility",
-                any(target_os = "windows", target_os = "macos")
+                any(target_os = "windows", target_os = "macos", target_os = "linux")
             ))]
             let adapter = Some(accesskit_winit::Adapter::with_direct_handlers(
                 event_loop,
@@ -398,7 +412,7 @@ mod bridge {
             ));
             #[cfg(not(all(
                 feature = "accessibility",
-                any(target_os = "windows", target_os = "macos")
+                any(target_os = "windows", target_os = "macos", target_os = "linux")
             )))]
             let _ = (event_loop, window);
             Self {
@@ -406,7 +420,7 @@ mod bridge {
                 title: title.to_string(),
                 #[cfg(all(
                     feature = "accessibility",
-                    any(target_os = "windows", target_os = "macos")
+                    any(target_os = "windows", target_os = "macos", target_os = "linux")
                 ))]
                 adapter,
             }
@@ -419,7 +433,7 @@ mod bridge {
                 title: String::new(),
                 #[cfg(all(
                     feature = "accessibility",
-                    any(target_os = "windows", target_os = "macos")
+                    any(target_os = "windows", target_os = "macos", target_os = "linux")
                 ))]
                 adapter: None,
             }
@@ -430,14 +444,14 @@ mod bridge {
         pub fn window_event(&mut self, window: &Window, event: &WindowEvent) {
             #[cfg(all(
                 feature = "accessibility",
-                any(target_os = "windows", target_os = "macos")
+                any(target_os = "windows", target_os = "macos", target_os = "linux")
             ))]
             if let Some(adapter) = &mut self.adapter {
                 adapter.process_event(window, event);
             }
             #[cfg(not(all(
                 feature = "accessibility",
-                any(target_os = "windows", target_os = "macos")
+                any(target_os = "windows", target_os = "macos", target_os = "linux")
             )))]
             let _ = (window, event);
         }
@@ -457,7 +471,7 @@ mod bridge {
         pub fn update(&mut self, update: A11yUpdate) {
             #[cfg(all(
                 feature = "accessibility",
-                any(target_os = "windows", target_os = "macos")
+                any(target_os = "windows", target_os = "macos", target_os = "linux")
             ))]
             if let Some(adapter) = &mut self.adapter {
                 let title = &self.title;
@@ -465,7 +479,7 @@ mod bridge {
             }
             #[cfg(not(all(
                 feature = "accessibility",
-                any(target_os = "windows", target_os = "macos")
+                any(target_os = "windows", target_os = "macos", target_os = "linux")
             )))]
             let _ = update;
         }
@@ -482,7 +496,7 @@ mod bridge {
     /// flags and queue requests; the UI applies them on its next frame.
     #[cfg(all(
         feature = "accessibility",
-        any(target_os = "windows", target_os = "macos")
+        any(target_os = "windows", target_os = "macos", target_os = "linux")
     ))]
     mod handlers {
         use std::sync::atomic::Ordering;

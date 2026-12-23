@@ -228,6 +228,8 @@ fn main() -> ExitCode {
         "WEB_SMOKE_2D_CONTENT",
         concat!(env!("CARGO_MANIFEST_DIR"), "/content"),
     ));
+    // The smoke builds this with its own key and signs the package with it (IO-37).
+    desc.content_key = euc_client::content_key!();
     // A package in range chunks is read over HTTP once the cells are in; the smoke's
     // `?start-content=none` page fetches the cook's start set first instead, or the whole
     // package when the cook named none (IO-17, IO-20).

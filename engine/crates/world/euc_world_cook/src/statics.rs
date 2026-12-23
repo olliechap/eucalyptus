@@ -7,17 +7,21 @@
 //! the client's cell frame holds every mesh; an object outside them is an error, never moved.
 //! The bytes depend on the objects and never on the order they arrive in: a payload lists its
 //! meshes by guid, and the payloads come in manifest order.
+//!
+//! Interiors (WPART-41): [`build_interior_static_meshes`] cooks the meshes inside a world's
+//! interiors into one payload an interior, whose header names the interior's host cell, since the
+//! client places them in the host's frame.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use euc_asset_db::AssetId;
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_world::{
-    CellId, DataLayerId, GridDesc, PayloadRecord, StaticMesh, StaticMeshes, WorldError,
+    CellId, DataLayerId, GridDesc, InteriorId, PayloadRecord, StaticMesh, StaticMeshes, WorldError,
     STATIC_MESHES_KIND,
 };
 
-use crate::ManifestBuilder;
+use crate::{InteriorDesc, ManifestBuilder};
 
 /// One static mesh object of a world, as the world cook reads it.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -83,6 +87,19 @@ pub enum StaticMeshError {
     DuplicateGuid(u64),
     #[error("object {guid}: {source}")]
     Mesh { guid: u64, source: WorldError },
+    #[error("object {guid}: interior {} is not in the world's interiors", .interior.0)]
+    UnknownInterior { guid: u64, interior: InteriorId },
+    #[error("object {guid}: its pivot is outside the bounds of its interior {}", .interior.0)]
+    PivotOutsideInterior { guid: u64, interior: InteriorId },
+    #[error("object {guid}: cell {cell} is not {host}, the host of its interior {}", .interior.0)]
+    NotTheHost {
+        guid: u64,
+        interior: InteriorId,
+        cell: CellId,
+        host: CellId,
+    },
+    #[error("object {0}: it is in an interior and a data layer; interiors are base content")]
+    LayerInInterior(u64),
 }
 
 /// The asset id of a cell's `static_meshes` payload: a sub-asset of `world`,
@@ -116,40 +133,189 @@ pub fn build_static_meshes(
         if !cell.loose_bounds(grid).contains_point(object.position) {
             return Err(StaticMeshError::PivotOutsideCell { guid, cell });
         }
-        // A mesh no payload may hold (a zero id or scale, a rotation off unit length) is
-        // refused here, by its guid.
-        StaticMeshes {
-            cell,
-            meshes: vec![object.static_mesh()],
-        }
-        .encode()
-        .map_err(|source| StaticMeshError::Mesh { guid, source })?;
+        check_mesh(object)?;
         sets.entry((cell.morton_key(), cell, object.layer))
             .or_default()
             .push(object);
     }
     let mut payloads = Vec::with_capacity(sets.len());
-    for ((_, cell, layer), mut set) in sets {
-        set.sort_by_key(|object| object.guid);
-        let meshes = set.iter().map(|o| o.static_mesh()).collect::<Vec<_>>();
-        let count = meshes.len();
-        // Every mesh passed alone above, so only the count can fail here.
-        let bytes =
-            StaticMeshes { cell, meshes }
-                .encode()
-                .map_err(|source| StaticMeshError::Mesh {
-                    guid: set[0].guid,
-                    source,
-                })?;
+    for ((_, cell, layer), set) in sets {
+        let meshes = set.len();
         payloads.push(StaticMeshPayload {
             cell,
             layer,
             asset: static_meshes_asset_id(world, cell, layer),
-            bytes,
-            meshes: count,
+            bytes: encode_set(cell, set)?,
+            meshes,
         });
     }
     Ok(StaticMeshBuild { payloads })
+}
+
+/// Refuses a mesh no payload may hold (a zero id or scale, a rotation off unit length), by its
+/// guid.
+fn check_mesh(object: &StaticMeshObject) -> Result<(), StaticMeshError> {
+    StaticMeshes {
+        cell: object.cell,
+        meshes: vec![object.static_mesh()],
+    }
+    .encode()
+    .map(|_| ())
+    .map_err(|source| StaticMeshError::Mesh {
+        guid: object.guid,
+        source,
+    })
+}
+
+/// The payload of a set of objects that each passed [`check_mesh`], in guid order.
+fn encode_set(cell: CellId, mut set: Vec<&StaticMeshObject>) -> Result<Vec<u8>, StaticMeshError> {
+    set.sort_by_key(|object| object.guid);
+    let meshes = set.iter().map(|o| o.static_mesh()).collect::<Vec<_>>();
+    // Every mesh passed alone, so only the count can fail here.
+    StaticMeshes { cell, meshes }
+        .encode()
+        .map_err(|source| StaticMeshError::Mesh {
+            guid: set[0].guid,
+            source,
+        })
+}
+
+/// The manifest's record of a `static_meshes` payload.
+fn payload_record(asset: AssetId, layer: Option<DataLayerId>, bytes: &[u8]) -> PayloadRecord {
+    let len = bytes.len() as u32;
+    PayloadRecord {
+        kind: STATIC_MESHES_KIND,
+        layer,
+        asset,
+        level: 0,
+        stored_bytes: len,
+        raw_bytes: len,
+    }
+}
+
+/// The meshes and materials an encoded payload names.
+fn payload_needs(bytes: &[u8]) -> BTreeSet<AssetId> {
+    StaticMeshes::decode(bytes)
+        .map(|decoded| {
+            decoded
+                .meshes
+                .iter()
+                .flat_map(|m| [m.mesh, m.material])
+                .filter(|asset| *asset != AssetId::NONE)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One static mesh object inside an interior (WPART-41).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct InteriorStaticMesh {
+    pub interior: InteriorId,
+    /// The object. Its cell is the interior's host and it is in no data layer.
+    pub mesh: StaticMeshObject,
+}
+
+/// One interior's cooked `static_meshes` payload.
+#[derive(Clone, PartialEq, Debug)]
+pub struct InteriorStaticPayload {
+    pub interior: InteriorId,
+    /// The interior's host cell, which the payload's header names.
+    pub host: CellId,
+    /// A sub-asset of the world: [`interior_static_meshes_asset_id`].
+    pub asset: AssetId,
+    /// The encoded [`StaticMeshes`].
+    pub bytes: Vec<u8>,
+    pub meshes: usize,
+}
+
+/// Result of [`build_interior_static_meshes`].
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct InteriorStaticBuild {
+    /// One payload per interior with meshes, ascending by interior.
+    pub payloads: Vec<InteriorStaticPayload>,
+}
+
+/// The asset id of an interior's `static_meshes` payload: the sub-asset
+/// `static_meshes/interior/<id>` of `world`.
+pub fn interior_static_meshes_asset_id(world: AssetId, interior: InteriorId) -> AssetId {
+    AssetId::derive(world, &format!("static_meshes/interior/{}", interior.0))
+}
+
+/// Cooks the `static_meshes` payloads of the interiors of the world `world` on `grid`: one for
+/// each interior with meshes, listing them by guid. An interior without any has no payload.
+///
+/// Host cells come from [`GridDesc::assign`], and each object's [`StaticMeshObject::cell`] must
+/// be its interior's host. Its pivot must be inside the interior's bounds. The interiors
+/// themselves are checked by [`ManifestBuilder::finish`], not here.
+pub fn build_interior_static_meshes(
+    grid: &GridDesc,
+    world: AssetId,
+    interiors: &[InteriorDesc],
+    objects: &[InteriorStaticMesh],
+) -> Result<InteriorStaticBuild, StaticMeshError> {
+    // The first of an id, as the world cook looks it up; `finish` refuses two that differ.
+    let bounds: BTreeMap<InteriorId, _> =
+        interiors.iter().rev().map(|i| (i.id, i.bounds)).collect();
+    let mut seen = BTreeSet::new();
+    let mut sets: BTreeMap<InteriorId, (CellId, Vec<&StaticMeshObject>)> = BTreeMap::new();
+    for InteriorStaticMesh { interior, mesh } in objects {
+        let (interior, guid, cell) = (*interior, mesh.guid, mesh.cell);
+        if !seen.insert(guid) {
+            return Err(StaticMeshError::DuplicateGuid(guid));
+        }
+        let Some(&bounds) = bounds.get(&interior) else {
+            return Err(StaticMeshError::UnknownInterior { guid, interior });
+        };
+        if mesh.layer.is_some() {
+            return Err(StaticMeshError::LayerInInterior(guid));
+        }
+        if !bounds.contains_point(mesh.position) {
+            return Err(StaticMeshError::PivotOutsideInterior { guid, interior });
+        }
+        let host = grid.assign(bounds).cell;
+        if cell != host {
+            return Err(StaticMeshError::NotTheHost {
+                guid,
+                interior,
+                cell,
+                host,
+            });
+        }
+        check_mesh(mesh)?;
+        sets.entry(interior)
+            .or_insert_with(|| (host, Vec::new()))
+            .1
+            .push(mesh);
+    }
+    let mut payloads = Vec::with_capacity(sets.len());
+    for (interior, (host, set)) in sets {
+        let meshes = set.len();
+        payloads.push(InteriorStaticPayload {
+            interior,
+            host,
+            asset: interior_static_meshes_asset_id(world, interior),
+            bytes: encode_set(host, set)?,
+            meshes,
+        });
+    }
+    Ok(InteriorStaticBuild { payloads })
+}
+
+impl InteriorStaticBuild {
+    /// Lists every payload in the world manifest as its interior's `static_meshes` payload, and
+    /// the meshes and materials it names as the interior's dependencies. The interiors are
+    /// added apart, with [`ManifestBuilder::add_interior`].
+    pub fn add_to_manifest(&self, builder: &mut ManifestBuilder) {
+        for payload in &self.payloads {
+            builder.add_interior_payload(
+                payload.interior,
+                payload_record(payload.asset, None, &payload.bytes),
+            );
+            for asset in payload_needs(&payload.bytes) {
+                builder.add_interior_dependency(payload.interior, asset);
+            }
+        }
+    }
 }
 
 impl StaticMeshBuild {
@@ -158,30 +324,13 @@ impl StaticMeshBuild {
     /// layer's meshes are not: the cell would hold them while the layer is off.
     pub fn add_to_manifest(&self, manifest: &mut ManifestBuilder) {
         for payload in &self.payloads {
-            let len = payload.bytes.len() as u32;
             manifest.add_payload(
                 payload.cell,
-                PayloadRecord {
-                    kind: STATIC_MESHES_KIND,
-                    layer: payload.layer,
-                    asset: payload.asset,
-                    level: 0,
-                    stored_bytes: len,
-                    raw_bytes: len,
-                },
+                payload_record(payload.asset, payload.layer, &payload.bytes),
             );
         }
         for payload in self.payloads.iter().filter(|p| p.layer.is_none()) {
-            let Ok(decoded) = StaticMeshes::decode(&payload.bytes) else {
-                continue;
-            };
-            let needs: BTreeSet<AssetId> = decoded
-                .meshes
-                .iter()
-                .flat_map(|m| [m.mesh, m.material])
-                .filter(|asset| *asset != AssetId::NONE)
-                .collect();
-            for asset in needs {
+            for asset in payload_needs(&payload.bytes) {
                 manifest.add_dependency(payload.cell, asset);
             }
         }
@@ -273,5 +422,94 @@ mod tests {
             matches!(err, StaticMeshError::Mesh { guid: 7, .. }),
             "{err}"
         );
+    }
+
+    #[test]
+    fn an_interiors_meshes_are_one_payload_in_its_hosts_frame() {
+        use euc_math::DAabb;
+
+        let grid = GridDesc::default();
+        let world = AssetId(0xE0);
+        let host = CellId::new(0, 512, 512, 0).unwrap();
+        let room = |id: u32, x: f64| InteriorDesc {
+            id: InteriorId(id),
+            bounds: DAabb {
+                min: WorldPos(DVec3::new(x, 0.0, 5.0)),
+                max: WorldPos(DVec3::new(x + 10.0, 4.0, 15.0)),
+            },
+        };
+        let interiors = [room(2, 40.0), room(1, 10.0), room(3, 60.0)];
+        let inside = |interior: u32, guid: u64, x: f64| InteriorStaticMesh {
+            interior: InteriorId(interior),
+            mesh: object(guid, host, x, None),
+        };
+        let objects = [inside(2, 7, 41.0), inside(1, 9, 11.0), inside(1, 3, 12.0)];
+        let build = build_interior_static_meshes(&grid, world, &interiors, &objects).unwrap();
+        // The third room has no meshes, so no payload.
+        let sets: Vec<_> = build
+            .payloads
+            .iter()
+            .map(|p| (p.interior.0, p.host, p.meshes))
+            .collect();
+        assert_eq!(sets, [(1, host, 2), (2, host, 1)]);
+        assert_eq!(
+            build.payloads[0].asset,
+            AssetId::derive(world, "static_meshes/interior/1")
+        );
+        let first = StaticMeshes::decode(&build.payloads[0].bytes).unwrap();
+        assert_eq!(first.cell, host);
+        assert_eq!(
+            first.meshes[0].position, objects[2].mesh.position,
+            "by guid"
+        );
+        let mut other = (interiors, objects);
+        other.0.reverse();
+        other.1.reverse();
+        assert_eq!(
+            build_interior_static_meshes(&grid, world, &other.0, &other.1).unwrap(),
+            build
+        );
+
+        let refuse = |objects: &[InteriorStaticMesh]| {
+            build_interior_static_meshes(&grid, world, &interiors, objects).unwrap_err()
+        };
+        assert_eq!(
+            refuse(&[inside(1, 5, 11.0), inside(2, 5, 41.0)]),
+            StaticMeshError::DuplicateGuid(5)
+        );
+        assert_eq!(
+            refuse(&[inside(9, 5, 11.0)]),
+            StaticMeshError::UnknownInterior {
+                guid: 5,
+                interior: InteriorId(9)
+            }
+        );
+        assert_eq!(
+            refuse(&[inside(1, 5, 20.5)]),
+            StaticMeshError::PivotOutsideInterior {
+                guid: 5,
+                interior: InteriorId(1)
+            }
+        );
+        let mut layered = inside(1, 5, 11.0);
+        layered.mesh.layer = Some(DataLayerId(3));
+        assert_eq!(refuse(&[layered]), StaticMeshError::LayerInInterior(5));
+        let mut elsewhere = inside(1, 5, 11.0);
+        elsewhere.mesh.cell = CellId::new(0, 513, 512, 0).unwrap();
+        assert_eq!(
+            refuse(&[elsewhere]),
+            StaticMeshError::NotTheHost {
+                guid: 5,
+                interior: InteriorId(1),
+                cell: elsewhere.mesh.cell,
+                host
+            }
+        );
+        let mut zero = inside(1, 5, 11.0);
+        zero.mesh.scale = Vec3::new(0.0, 1.0, 1.0);
+        assert!(matches!(
+            refuse(&[zero]),
+            StaticMeshError::Mesh { guid: 5, .. }
+        ));
     }
 }

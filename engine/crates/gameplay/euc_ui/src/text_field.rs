@@ -210,6 +210,8 @@ impl Widget for TextField {
         let area = cx.content;
         let size = cx.style.font_size * cx.scale;
         let color = cx.style.color;
+        // The marks; text takes the opacity as it is drawn.
+        let mark = color.faded(cx.style.opacity);
         let shown = self.shown();
         if shown.is_empty()
             && let Some(placeholder) = &self.placeholder
@@ -235,7 +237,7 @@ impl Widget for TextField {
             cx.list.rounded(
                 Rect::new(area.x + x0, top, x1 - x0, line_h),
                 0.0,
-                accent.with_alpha(0.35),
+                accent.with_alpha(0.35 * cx.style.opacity),
                 0.0,
                 Color::TRANSPARENT,
             );
@@ -253,7 +255,7 @@ impl Widget for TextField {
             cx.list.rounded(
                 Rect::new(area.x + before, top + line_h - thick, w, thick),
                 0.0,
-                color,
+                mark,
                 0.0,
                 Color::TRANSPARENT,
             );
@@ -262,14 +264,14 @@ impl Widget for TextField {
                 let at = (0..=at).rev().find(|i| p.is_char_boundary(*i)).unwrap_or(0);
                 let x = before + x_at(cx, &p[..at]);
                 let caret = Rect::new(area.x + x, top, thick, line_h);
-                cx.list.rounded(caret, 0.0, color, 0.0, Color::TRANSPARENT);
+                cx.list.rounded(caret, 0.0, mark, 0.0, Color::TRANSPARENT);
             }
             return;
         }
         if cx.states.focus {
             let thick = (cx.scale).max(1.0);
             let caret = Rect::new(area.x + before, top, thick, line_h);
-            cx.list.rounded(caret, 0.0, color, 0.0, Color::TRANSPARENT);
+            cx.list.rounded(caret, 0.0, mark, 0.0, Color::TRANSPARENT);
         }
     }
 

@@ -1119,3 +1119,42 @@ fn a_meshlet_instance_in_the_band_writes_records_with_its_share() {
     assert_eq!(rig.stats().impostors, 1);
     assert_eq!(device.take_validation_errors(), Vec::new());
 }
+
+/// REND-59: culling's id raster drops the pixels the G-buffer raster does, and what shows
+/// through the hole is drawn, not occluded by the wall.
+#[test]
+fn a_view_fade_takes_the_same_pixels_from_culled_records_and_the_raster() {
+    use euc_renderer::{SightFade, ViewFade, FLAG_NEAR_FADE, FLAG_SIGHT_FADE};
+    let Some(device) = gpu_driven() else {
+        return;
+    };
+    let fade = ViewFade::near(1.0, 2.5).with_sight(SightFade::to(at(0.0, 0.0, -4.0)));
+    let view = View::perspective(ViewId(0), at(0.0, 0.0, 3.0), 1.2, SIZE, SIZE)
+        .looking_at(at(0.0, 0.0, 0.0))
+        .with_fade(fade);
+    let mut ids = Vec::new();
+    for pipeline in [PipelineKind::Deferred, PipelineKind::VisBuffer] {
+        let mut rig = Rig::new(&device, pipeline, CullingFeature::new());
+        let cube = rig.cube(0.5);
+        let mut wall = InstanceDesc::new(cube, at(0.0, 0.0, 1.0));
+        wall.scale = euc_math::Vec3::new(20.0, 8.0, 0.1);
+        wall.flags = FLAG_NEAR_FADE | FLAG_SIGHT_FADE;
+        let scene = rig.r.scene_mut();
+        let wall = scene.spawn(wall).unwrap();
+        let hidden = scene
+            .spawn(InstanceDesc::new(cube, at(0.0, 0.0, -4.0)))
+            .unwrap();
+        // The second frame tests occlusion against the first one's depth.
+        rig.frame(&view);
+        rig.frame(&view);
+        let frame = rig.capture.read(&device, ViewId(0)).ids();
+        let count = |id| {
+            let slot = rig.r.scene().slot(id).unwrap() + 1;
+            frame.iter().filter(|&&i| i & 0x0fff_ffff == slot).count()
+        };
+        assert!(count(wall) > 500 && count(hidden) > 50, "{pipeline:?}");
+        ids.push(frame);
+    }
+    assert_eq!(ids[0], ids[1]);
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}

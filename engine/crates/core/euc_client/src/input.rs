@@ -247,12 +247,17 @@ impl Input {
             .map_or(DeviceFamily::KeyboardMouse, DeviceFamily::of_kind)
     }
 
-    /// The label of an action's control for the device family in use, such as `Space` or `A`.
+    /// The label of an action's control for the device family in use, such as `Space` or `A`:
+    /// the control the player reaches it with under a stick swap or a one-handed layout
+    /// (INPUT-21), such as `LeftShoulder + DPadUp`.
     pub fn label(&self, action: InputAction) -> String {
         let controls = self.runtime.map.bindings_for(PLAYER, action.id);
-        match euc_ui::control_label(&controls, self.family()) {
-            euc_ui::TextSource::Raw(s) => s,
-            euc_ui::TextSource::Loc(..) => String::new(),
-        }
+        let family = self.family();
+        controls
+            .iter()
+            .find(|c| c.family() == family)
+            .or_else(|| controls.first())
+            .map(|c| self.runtime.map.reached_by(PLAYER, c).label())
+            .unwrap_or_default()
     }
 }

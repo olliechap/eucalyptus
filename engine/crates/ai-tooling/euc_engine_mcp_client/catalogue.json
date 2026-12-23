@@ -4932,6 +4932,9 @@
                     },
                     "priority": {
                       "type": "integer"
+                    },
+                    "verified": {
+                      "type": "boolean"
                     }
                   },
                   "type": "object"
@@ -4945,9 +4948,9 @@
             "type": "object"
           },
           "permission": "world.read",
-          "summary": "The IO service's mounts, highest priority first: id, name, priority and kind (package, loose, memory, mod or custom).",
+          "summary": "The IO service's mounts, highest priority first: id, name, priority, kind (package, loose, memory, mod or custom) and whether it is a verified signed package.",
           "title": "Mount stack",
-          "version": 1
+          "version": 2
         },
         {
           "examples": [
@@ -15317,7 +15320,7 @@
     },
     {
       "name": "tilemap",
-      "summary": "The project's cooked 2D maps (.tilemap.ron): list them, read tile sets, layers and cells, paint tile and value layers, and validate.",
+      "summary": "The project's cooked 2D maps (.tilemap.ron, and .tilechunks for streamed maps): list them, read tile sets, layers and cells, paint .tilemap.ron tile and value layers, and validate.",
       "tools": [
         {
           "examples": [
@@ -15332,7 +15335,7 @@
             "additionalProperties": false,
             "properties": {
               "map": {
-                "description": "A map's path from the project root, ending in .tilemap.ron.",
+                "description": "A map's path from the project root, ending in .tilemap.ron or .tilechunks.",
                 "minLength": 1,
                 "type": "string"
               }
@@ -15345,6 +15348,9 @@
           "name": "tilemap_info",
           "output": {
             "properties": {
+              "chunk_cells": {
+                "type": "integer"
+              },
               "height": {
                 "type": "integer"
               },
@@ -15389,7 +15395,7 @@
             "type": "object"
           },
           "permission": "asset.read",
-          "summary": "A map's grid, its tile sets (index, name, image, tile count, tile size), its tile layers (size, draw order, tile set, offset, parallax, hidden, filled cells), value layers, object layers and property names.",
+          "summary": "A map's grid, its tile sets (index, name, image, tile count, tile size), its tile layers (size, draw order, tile set, offset, parallax, hidden, filled cells), value layers, object layers and property names. Of a .tilechunks map, read from its meta and tables: `chunk_cells`, and on each streamed layer `streamed` (chunks across and down, how many hold cells, their bytes) in place of the filled cells.",
           "title": "Describe a map",
           "version": 1
         },
@@ -15430,7 +15436,7 @@
             "type": "object"
           },
           "permission": "asset.read",
-          "summary": "Every .tilemap.ron file under content/, with its size in cells, tile size and layer counts, or why it does not load.",
+          "summary": "Every .tilemap.ron and .tilechunks file under content/, with its size in cells, tile size and layer counts (and, for .tilechunks, how many layers stream), or why it does not load.",
           "title": "List maps",
           "version": 1
         },
@@ -15565,7 +15571,7 @@
                 "type": "string"
               },
               "map": {
-                "description": "A map's path from the project root, ending in .tilemap.ron.",
+                "description": "A map's path from the project root, ending in .tilemap.ron. A .tilechunks map is cook output and is not painted.",
                 "minLength": 1,
                 "type": "string"
               }
@@ -15628,6 +15634,17 @@
           "examples": [
             {
               "args": {
+                "col": 512,
+                "height": 32,
+                "layer": "ground",
+                "map": "content/maps/world.tilechunks",
+                "row": 256,
+                "width": 32
+              },
+              "title": "Part of a streamed map"
+            },
+            {
+              "args": {
                 "col": 0,
                 "height": 16,
                 "layer": "ground",
@@ -15655,7 +15672,7 @@
                 "type": "string"
               },
               "map": {
-                "description": "A map's path from the project root, ending in .tilemap.ron.",
+                "description": "A map's path from the project root, ending in .tilemap.ron or .tilechunks.",
                 "minLength": 1,
                 "type": "string"
               },
@@ -15721,7 +15738,7 @@
             "type": "object"
           },
           "permission": "asset.read",
-          "summary": "A rectangle of a tile or value layer, row by row from its top-left cell: tile ids (null for empty) and, when any is flipped, their flips; or values. At most 4096 cells; the whole layer when no rectangle is given and it fits.",
+          "summary": "A rectangle of a tile or value layer, row by row from its top-left cell: tile ids (null for empty) and, when any is flipped, their flips; or values. At most 4096 cells; the whole layer when no rectangle is given and it fits. Of a .tilechunks map, only the chunks under the rectangle are read.",
           "title": "Read a layer's cells",
           "version": 1
         },
@@ -15738,7 +15755,7 @@
             "additionalProperties": false,
             "properties": {
               "map": {
-                "description": "A map's path from the project root, ending in .tilemap.ron.",
+                "description": "A map's path from the project root, ending in .tilemap.ron or .tilechunks.",
                 "minLength": 1,
                 "type": "string"
               }
@@ -15768,7 +15785,7 @@
             "type": "object"
           },
           "permission": "asset.read",
-          "summary": "Loads a map and checks every tile set, layer and object as the game would: ok, or the first problem.",
+          "summary": "Loads a map and checks every tile set, layer and object as the game would, and every chunk of a .tilechunks map: ok, or the first problem.",
           "title": "Validate a map",
           "version": 1
         }
@@ -15776,7 +15793,7 @@
     },
     {
       "name": "ui",
-      "summary": "The engine's sample menu and HUD: dump the widget tree, focus a node, press menu keys through the player's input path, read text, audit what a screen reader reads.",
+      "summary": "The engine's sample menu and HUD: dump the widget tree, focus a node, press menu keys through the player's input path, read text, switch language, audit what a screen reader reads and what a language would show wrong.",
       "tools": [
         {
           "examples": [
@@ -15982,6 +15999,115 @@
         {
           "examples": [
             {
+              "args": {
+                "locale": "en"
+              },
+              "title": "Audit the English text"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "locale": {
+                "description": "A BCP-47 tag, such as `fr` or `pt-BR`.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "ui_loc_audit",
+          "output": {
+            "properties": {
+              "issues": {
+                "items": {
+                  "properties": {
+                    "chars": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "key": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "kind": {
+                      "enum": [
+                        "missing_key",
+                        "overflow",
+                        "missing_glyphs"
+                      ],
+                      "type": "string"
+                    },
+                    "need": {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    "node": {
+                      "type": "integer"
+                    },
+                    "room": {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "key",
+                    "kind",
+                    "node",
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "keys": {
+                "type": "integer"
+              },
+              "locale": {
+                "type": "string"
+              },
+              "locales": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "screen": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "issues",
+              "keys",
+              "locale",
+              "locales",
+              "screen"
+            ],
+            "type": "object"
+          },
+          "permission": "world.read",
+          "summary": "Lays the open screen out in a language and lists what a player of it would see wrong: a string its tables lack, so the source language's text or the id shows (missing_key), a text bigger than its box, with both sizes in pixels (overflow), and characters no font has (missing_glyphs). The screen stays in the language it was in. Without a locale it audits the current one. `locales` lists the tables the screen has; a language with no table reads its parent's (fr-CA reads fr).",
+          "title": "Audit the text in a language",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
               "args": {},
               "title": "No arguments"
             }
@@ -16168,6 +16294,54 @@
           "permission": "world.write",
           "summary": "Presses and releases a menu key through the menu input context and the UI input bridge, as a player's keyboard does: up, down, left, right, accept (Enter) or back (Escape). Returns the commands the UI sent the game and the focus after.",
           "title": "Press a menu key",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "locale": "en"
+              },
+              "title": "Switch to English"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "locale": {
+                "description": "A BCP-47 tag, such as `fr` or `pt-BR`.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "locale"
+            ],
+            "type": "object"
+          },
+          "name": "ui_set_locale",
+          "output": {
+            "properties": {
+              "locale": {
+                "type": "string"
+              },
+              "ms": {
+                "type": "number"
+              },
+              "screen": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "locale",
+              "ms",
+              "screen"
+            ],
+            "type": "object"
+          },
+          "permission": "world.write",
+          "summary": "Switches the open screen's language, as the ui.locale setting does in a game, and runs a frame. Returns the language's normalised tag and `ms`, the time from the switch to the painted frame. It lasts until another switch or ui_open.",
+          "title": "Switch the language",
           "version": 1
         },
         {
@@ -16830,7 +17004,7 @@
     },
     {
       "name": "world",
-      "summary": "A session's streamed world: generate one, place and drive streaming sources, pin regions, switch data layers, and read cells, streaming stats, the state timeline and pop-ins.",
+      "summary": "A session's streamed world: generate one, place and drive streaming sources, pin regions, switch data layers, open and seal portals, and read cells, portals, streaming stats, the state timeline and pop-ins.",
       "tools": [
         {
           "examples": [
@@ -17163,6 +17337,45 @@
           "examples": [
             {
               "args": {
+                "session": "s1"
+              },
+              "title": "The portals of s1"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "interior": {
+                "description": "Only the portals that join this interior, on either side.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "limit": {
+                "description": "Default 100.",
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "world_portals",
+          "permission": "world.read",
+          "summary": "Lists the world's portals, ascending by id: the doors and openings that join interiors to the exterior and to each other. Each has its id, the interior it belongs to (`from`), the one on the other side (`to`; null for the exterior), its kind (Door or Opening), its door entity's guid as text (null without one), its centre, how open it is (0 closed to 1; an Opening is always 1), whether it is sealed, the host cell of `from` and that interior's streaming state. `total` counts every match when `truncated` says the list was cut.",
+          "title": "List the portals of interiors",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
                 "name": "car",
                 "session": "s1"
               },
@@ -17229,7 +17442,7 @@
           },
           "name": "world_run_until",
           "permission": "session.manage",
-          "summary": "Steps the session's fixed ticks, at least one, until every driven source has arrived, every cell the partition tracks is active with none popping in and every data layer switch has reached its cells, and, when a pin is given, its region is ready. Everything in the session's world steps with it, exactly as session_step would. Returns the ticks run, whether it got there, the totals during the run (pop-ins, holes, deadlines, cells and entities in and out) and the stats now. One call runs at most 10,000 ticks; when reached is false, call again.",
+          "summary": "Steps the session's fixed ticks, at least one, until every driven source has arrived, every cell the partition tracks is active with none popping in, every interior a source sees or stands in is active and every data layer switch has reached its cells, and, when a pin is given, its region is ready. Everything in the session's world steps with it, exactly as session_step would. Returns the ticks run, whether it got there, the totals during the run (pop-ins, holes, deadlines, cells and entities in and out) and the stats now. One call runs at most 10,000 ticks; when reached is false, call again.",
           "title": "Run until streaming settles",
           "version": 1
         },
@@ -17275,6 +17488,51 @@
           "permission": "world.write",
           "summary": "Sets a data layer to Inactive, Loaded or Active. Cells follow over the next ticks: new cells load with it, and active cells gain or lose only that layer's entities.",
           "title": "Set a data layer's state",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "openness": 1,
+                "portal": 1,
+                "session": "s1"
+              },
+              "title": "Open door 1"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "openness": {
+                "description": "0 closed, 1 fully open. A Door only.",
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              "portal": {
+                "description": "The portal's id, as world_portals lists it.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sealed": {
+                "type": "boolean"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "portal"
+            ],
+            "type": "object"
+          },
+          "name": "world_set_portal",
+          "permission": "world.write",
+          "summary": "Sets how open a door is, whether a portal is sealed, or both; give at least one. An interior behind open portals becomes active from further away, and streaming never looks through a sealed one. An Opening is always open: it takes sealed only. Interiors follow over the next ticks (world_run_until, session_step). Returns the portal as world_portals lists it.",
+          "title": "Open, close or seal a portal",
           "version": 1
         },
         {
@@ -17353,6 +17611,12 @@
                   "server"
                 ]
               },
+              "rooms": {
+                "description": "Interiors: this many rooms, numbered from 1, each in the middle of a leaf cell of its own (nearest the origin first) with one static mesh and one closed door to the exterior, which world_portals lists. At most one a cell. Default 0.",
+                "maximum": 64,
+                "minimum": 0,
+                "type": "integer"
+              },
               "seed": {
                 "description": "Seed for the disk's jitter. Default 0.",
                 "minimum": 0,
@@ -17414,6 +17678,9 @@
               },
               "role": {
                 "type": "string"
+              },
+              "rooms": {
+                "type": "integer"
               },
               "session": {
                 "type": "string"

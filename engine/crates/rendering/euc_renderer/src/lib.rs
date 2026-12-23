@@ -18,6 +18,7 @@ pub mod deferred;
 pub mod feature;
 pub mod forward_light;
 pub mod graph;
+mod join;
 pub mod math;
 pub mod media;
 pub mod mesh;
@@ -29,12 +30,15 @@ mod scene_readback;
 pub mod settings;
 pub mod shaders;
 pub mod shading_model;
+mod shapes;
 pub mod static_instance;
+pub mod surface_weather;
 #[cfg(feature = "test-scene")]
 pub mod test_scene;
 pub mod texture;
 pub mod translucency;
 pub mod view;
+mod view_fade;
 pub mod vis;
 pub mod visbuffer;
 
@@ -93,6 +97,7 @@ pub use graph::{
     GraphTextureDesc, HistoryTexture, InsertionPoint, PassBuilder, PassContext, PassExecutor,
     PassKind, PassTimer, PendingPassTimings, RenderGraph, ResourcePool, TextureRead, TextureWrite,
 };
+pub use join::{JoinedInstance, JoinedMesh, MeshJoiner};
 pub use math::{Mat4, Mat4Ext};
 pub use media::{
     media_fixed, media_from_fixed, media_layout_entries, MediaGrid, MediaWrites, MEDIA_FIXED_PER_M,
@@ -120,6 +125,9 @@ pub use static_instance::{
     NotCompact, StaticInstance, MAX_STATIC_CELLS, STATIC_CELL_STRIDE, STATIC_FLAG_MASK,
     STATIC_INSTANCE_BYTES,
 };
+pub use surface_weather::{
+    env_snow, env_wetness, SurfacePixel, SurfaceWeather, SURFACE_WEATHER_WGSL,
+};
 pub use texture::{gpu_format, upload_cooked_texture, UploadedTexture};
 pub use translucency::{
     queue_order, queue_order_into, queue_spans, queue_spans_into, translucent_layout_desc,
@@ -127,6 +135,10 @@ pub use translucency::{
     TranslucentQueue, TranslucentRecorder, TranslucentSetup, TranslucentSource, TRANSLUCENT_QUEUE,
 };
 pub use view::{scaled_size, Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
+pub use view_fade::{
+    NearFade, SightFade, ViewFade, ViewFadeUniforms, FLAG_NEAR_FADE, FLAG_SIGHT_FADE,
+    MAX_SIGHT_TARGETS,
+};
 pub use vis::{
     MaterialBin, VertexSource, VisCluster, MATERIAL_BINS, MATERIAL_TILES, VIS_CLUSTERS, VIS_IDS,
 };

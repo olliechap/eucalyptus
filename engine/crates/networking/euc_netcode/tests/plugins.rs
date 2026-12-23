@@ -4354,3 +4354,14 @@ fn netcode_refuses_physics_on_a_pool_outside_the_apps_job_mode() {
     assert!(refused.contains("JobMode::Deterministic"), "{refused}");
     assert!(!added);
 }
+
+/// KERN-52: a client's ticks keep the server's time, whatever its game asks for.
+#[test]
+fn a_client_never_slows_its_own_clock() {
+    let mut scene = Scene::new(0.0, [None, None], true);
+    let flow = scene.clients[0].app.time_flow_mut();
+    assert!(flow.held());
+    flow.set_speed(0.25, 0.0);
+    flow.freeze(0.5);
+    assert_eq!(flow.advance(0.1), 0.1);
+}

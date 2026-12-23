@@ -27,15 +27,18 @@ use euc_rhi::{
 };
 
 use crate::compile::{
-    CompiledGraph, FS_CARD, FS_DECAL, FS_FORWARD, FS_GBUFFER, FS_PARTICLE, FS_POST, FS_RESOLVE,
-    FS_SHADOW, FS_UI, VS_CARD, VS_DECAL, VS_POST, VS_SKINNED, VS_STATIC, VS_TILE, VS_UI,
+    CompiledGraph, FS_CARD, FS_DECAL, FS_FORWARD, FS_GBUFFER, FS_PARTICLE, FS_PARTICLE_LIT,
+    FS_POST, FS_RESOLVE, FS_SHADOW, FS_UI, VS_CARD, VS_DECAL, VS_POST, VS_SKINNED, VS_STATIC,
+    VS_TILE, VS_UI,
 };
 use crate::decal::decal_layout_desc;
 use crate::foliage::{foliage_module, FoliagePass, FoliageStage, FS_FOLIAGE, FS_FOLIAGE_DEPTH};
 use crate::graph::MaterialDomain;
 use crate::material::{DecalChannels, ParticleLighting};
 use crate::params::ParameterLayout;
-use crate::particle::{particle_module, ParticleInputs, ParticleVertexStage};
+use crate::particle::{
+    particle_module, ParticleInputs, ParticleVertexStage, PARTICLE_PIXEL_SUFFIX,
+};
 use crate::post::{post_frame_layout_desc, post_inputs_layout_desc, POST_FORMAT};
 use crate::pso::{PipelineSpec, PsoRecord};
 use crate::terrain::{terrain_module, TerrainStage};
@@ -327,6 +330,10 @@ fn mat_surface(in: MatVsOut, front: bool) -> SurfaceContext {
 fn mat_pixel(in: MatVsOut, front: bool) -> MatPixel {
     // A fading instance's mesh leaves the impostor's pixels (GEOM-25).
     if (mesh_faded_out(in.clip.xy, in.ids.y >> 8u)) {
+        discard;
+    }
+    // Close to the camera, or in the way of what it follows (REND-59).
+    if (view_fades() && view_faded_out(in.clip, instance_flags(in.ids.x))) {
         discard;
     }
     var px: MatPixel;
@@ -793,10 +800,35 @@ struct ParticleVarying {
 };
 "#;
 
+/// What a stage's pixel part returns (`ParticlePixelVarying`, VFX-17): `ParticleVarying`'s
+/// fields at the same locations, then the tangent frame. Only the module of a
+/// `ParticleLighting::LitPerPixel` material has it.
+pub const PARTICLE_PIXEL_VARYING_WGSL: &str = r#"
+// ParticleVarying's fields, then the tangent frame of a material lit at each pixel.
+struct ParticlePixelVarying {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) world: vec3<f32>,
+    // Not read: the fragment lights the pixel.
+    @location(3) lighting: vec3<f32>,
+    // x: soft_m, y: age (s), z: random [0, 1), w: frame blend [0, 1].
+    @location(4) @interpolate(flat) misc: vec4<f32>,
+    @location(5) normal: vec3<f32>,
+    @location(6) uv1: vec2<f32>,
+    @location(7) @interpolate(flat) frame_size: vec2<f32>,
+    // xyz: the world direction uv.x increases in. w: the sign that makes cross(normal, xyz) * w
+    // point where uv.y decreases (mat_perturb_normal's convention).
+    @location(8) tangent: vec4<f32>,
+};
+"#;
+
 /// The particle domain (MAT-07): `fs_material_particle`, which shades a stage's
 /// [`PARTICLE_VARYING_WGSL`] and returns premultiplied colour. Lighting and blend are bits of
 /// the parameter block's header, not permutations. It never calls the forward lighting: a lit
 /// stage entry lights each vertex (VFX-07), so an unlit pipeline binds the depth-only group 2.
+/// `compile`'s `particle_pixel_entry` is this entry lit at the pixel (VFX-17); keep the two the
+/// same.
 pub const PARTICLE_TEMPLATE_WGSL: &str = r#"
 // u_mat.header.y bit 1.
 const PARTICLE_LIT: u32 = 2u;
@@ -1946,18 +1978,62 @@ pub fn particle_pipeline(
     lighting: ParticleLighting,
     scene: &SceneLayouts,
 ) -> PsoRecord {
-    let inputs = ParticleInputs::of(lighting, stage);
-    let vertex = ParticleInputs::entry(lighting, stage);
+    particle_record(
+        format!("materials.{label}.particle.{}", stage.name),
+        compiled,
+        stage,
+        ParticleInputs::entry(lighting, stage),
+        FS_PARTICLE,
+        ParticleInputs::of(lighting, stage),
+        scene,
+    )
+}
+
+/// The per-pixel lit pipeline of a `ParticleLighting::LitPerPixel` module drawn with one stage
+/// (VFX-17), labelled `materials.<label>.particle.<stage>_pixel`: the stage's pixel entry and
+/// [`FS_PARTICLE_LIT`] of the same module, with the lit group 2. `None` when the module was
+/// compiled for another lighting or the stage has no pixel part: the material then has only its
+/// [`particle_pipeline`], as it does on every stage for `vfx.tier` Low.
+pub fn particle_pixel_pipeline(
+    label: &str,
+    compiled: &CompiledGraph,
+    stage: &ParticleVertexStage,
+    scene: &SceneLayouts,
+) -> Option<PsoRecord> {
+    let pixel = stage.pixel.as_ref().filter(|_| compiled.pixel_lit)?;
+    Some(particle_record(
+        format!(
+            "materials.{label}.particle.{}{PARTICLE_PIXEL_SUFFIX}",
+            stage.name
+        ),
+        compiled,
+        stage,
+        &pixel.entry,
+        FS_PARTICLE_LIT,
+        ParticleInputs::ForwardLit,
+        scene,
+    ))
+}
+
+fn particle_record(
+    label: String,
+    compiled: &CompiledGraph,
+    stage: &ParticleVertexStage,
+    vertex: &str,
+    fragment: &str,
+    inputs: ParticleInputs,
+    scene: &SceneLayouts,
+) -> PsoRecord {
     let (_, hash) = particle_module(compiled, stage);
     let shader = |entry: &str| ShaderStageRef {
         bytecode: hash,
         entry: entry.to_string(),
     };
     PsoRecord::new(
-        format!("materials.{label}.particle.{}", stage.name),
+        label,
         PipelineSpec::Graphics {
             vertex: shader(vertex),
-            fragment: Some(shader(FS_PARTICLE)),
+            fragment: Some(shader(fragment)),
             vertex_buffers: stage.vertex_buffers.clone(),
             raster: RasterState {
                 topology: stage.topology,
@@ -2205,6 +2281,7 @@ mod tests {
             entry: "vs_unit".into(),
             lit_entry: lit_entry.map(Into::into),
             volume_entries: None,
+            pixel: None,
             layout: BindGroupLayoutDesc::new("unit", Vec::new()),
             topology: euc_rhi::PrimitiveTopology::TriangleList,
             vertex_buffers: Vec::new(),
@@ -2293,6 +2370,59 @@ mod tests {
             ParticleInputs::of(ParticleOptions::default().lighting, &lit),
             ParticleInputs::Depth
         );
+    }
+
+    #[test]
+    fn pixel_pipelines_pick_entries_and_group_2() {
+        use crate::particle::ParticlePixelStage;
+        let graph = standard_particle_material().graph;
+        let compile = |particle_lighting| {
+            graph
+                .compile(&CompileOptions {
+                    particle_lighting,
+                    ..CompileOptions::default()
+                })
+                .unwrap()
+        };
+        let compiled = compile(ParticleLighting::LitPerPixel);
+        let scene = SceneLayouts::default();
+        let lit = stage(Some("vs_lit"));
+        let mut full = lit.clone();
+        full.pixel = Some(ParticlePixelStage {
+            wgsl: "// its pixel part\n".into(),
+            entry: "vs_pixel".into(),
+        });
+        full.check().unwrap();
+
+        let record = particle_pixel_pipeline("m", &compiled, &full, &scene).unwrap();
+        assert_eq!(record.label, "materials.m.particle.unit_pixel");
+        let (entry, group) = parts(&record);
+        assert_eq!(entry, "vs_pixel");
+        assert_eq!(*group, particle_lit_inputs_layout_desc());
+        // The per-vertex pipeline is the lit one, and the two share all but their entries.
+        let vertex =
+            particle_pipeline("m", &compiled, &full, ParticleLighting::LitPerPixel, &scene);
+        assert_eq!(parts(&vertex).0, "vs_lit");
+        assert_eq!(*parts(&vertex).1, particle_lit_inputs_layout_desc());
+        let fragment = |r: &PsoRecord| match &r.spec {
+            PipelineSpec::Graphics { fragment, .. } => fragment.clone().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(fragment(&vertex).entry, FS_PARTICLE);
+        assert_eq!(fragment(&record).entry, FS_PARTICLE_LIT);
+        assert_eq!(fragment(&vertex).bytecode, fragment(&record).bytecode);
+
+        // The pixel part goes into a per-pixel module only.
+        let (text, _) = particle_module(&compiled, &full);
+        assert!(text.ends_with("// particle stage unit_pixel\n// its pixel part\n"));
+        let plain = compile(ParticleLighting::Lit);
+        assert_eq!(
+            particle_module(&plain, &full),
+            particle_module(&plain, &lit)
+        );
+        // None without the pixel part, and none for another lighting.
+        assert!(particle_pixel_pipeline("m", &compiled, &lit, &scene).is_none());
+        assert!(particle_pixel_pipeline("m", &plain, &full, &scene).is_none());
     }
 
     #[test]

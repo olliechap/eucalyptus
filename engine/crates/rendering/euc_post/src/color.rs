@@ -563,6 +563,55 @@ pub fn bake_lut(grade: &ColorGrade, size: u32) -> Lut3d {
     Lut3d { size: n, data }
 }
 
+/// Fewer colours than the display has (POST-35): each channel of the finished picture is held to
+/// evenly spaced shades of the encoded (sRGB) signal, with a 4 by 4 ordered dither between them.
+/// It runs last, after the grade, the colour-vision filter and the grain, and before the UI,
+/// which keeps every colour. With the `nearest` upscaler the dither follows render pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColorLimit {
+    /// Shades per channel, black and white included: 32 for 15-bit colour, 16 for 12-bit, 6 for
+    /// a 216-colour cube. Under 2 is off (`r.post.color_levels`).
+    pub levels: u32,
+    /// How much of the step between two shades the dither covers: 0 bands, 1 hides the bands
+    /// with the strongest pattern (`r.post.color_dither`).
+    pub dither: f32,
+}
+
+impl Default for ColorLimit {
+    fn default() -> Self {
+        Self {
+            levels: 0,
+            dither: 0.5,
+        }
+    }
+}
+
+impl ColorLimit {
+    /// Steps from a channel's darkest shade to its brightest; 0 when off.
+    pub fn steps(&self) -> f32 {
+        self.levels.saturating_sub(1) as f32
+    }
+
+    /// The limited colour of a linear display colour (0 to 1) at a pixel, as the tonemap pass
+    /// makes it. Black and white never change.
+    pub fn apply(&self, color: [f32; 3], x: u32, y: u32) -> [f32; 3] {
+        let steps = self.steps();
+        if steps <= 0.0 {
+            return color;
+        }
+        let shift = 0.5 + (dither_threshold(x, y) - 0.5) * self.dither.clamp(0.0, 1.0);
+        color.map(|c| srgb_decode((srgb_encode(c) * steps + shift).floor() / steps))
+    }
+}
+
+/// The 4 by 4 ordered (Bayer) dither's threshold at a pixel: each sixteenth's middle once.
+pub fn dither_threshold(x: u32, y: u32) -> f32 {
+    let (qx, qy) = (x & 3, y & 3);
+    let d = qx ^ qy;
+    let m = ((d & 1) << 3) | ((qy & 1) << 2) | (d & 2) | (qy >> 1);
+    (m as f32 + 0.5) / 16.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -864,5 +913,43 @@ mod tests {
         ] {
             assert!(CubeLut::parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_colour_limit_keeps_black_white_and_the_mean() {
+        let mut seen: Vec<u32> = (0..16)
+            .map(|i| (dither_threshold(i % 4, i / 4) * 32.0) as u32)
+            .collect();
+        seen.sort_unstable();
+        assert_eq!(seen, (0..16).map(|i| 2 * i + 1).collect::<Vec<u32>>());
+        // Neighbours are far apart, as an ordered dither's are.
+        assert!((dither_threshold(0, 0) - dither_threshold(1, 0)).abs() >= 0.5);
+
+        let limit = ColorLimit {
+            levels: 8,
+            dither: 1.0,
+        };
+        let mean = |v: f32| -> f32 {
+            let c = srgb_decode(v);
+            let shades = (0..16).map(|i| srgb_encode(limit.apply([c; 3], i % 4, i / 4)[0]));
+            shades.sum::<f32>() / 16.0
+        };
+        assert_eq!(limit.apply([0.0; 3], 1, 2), [0.0; 3]);
+        for i in 0..16 {
+            let white = limit.apply([1.0; 3], i % 4, i / 4)[0];
+            assert!((white - 1.0).abs() < 1e-5, "{white}");
+        }
+        for v in [0.1, 0.33, 0.5, 0.77, 0.9] {
+            assert!((mean(v) - v).abs() < 0.01, "{v}: {}", mean(v));
+        }
+        // Without a dither every pixel takes the nearest shade; off changes nothing.
+        let bands = ColorLimit {
+            dither: 0.0,
+            ..limit
+        };
+        let c = [0.2, 0.5, 0.9];
+        assert_eq!(bands.apply(c, 0, 0), bands.apply(c, 1, 0));
+        assert_eq!(ColorLimit::default().apply(c, 3, 1), c);
+        assert_eq!(ColorLimit { levels: 1, ..limit }.apply(c, 3, 1), c);
     }
 }

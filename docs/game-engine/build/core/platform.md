@@ -2534,3 +2534,51 @@ since `navigator.clipboard.readText` asks the player each time.
 `ClipboardSync` as the paste shortcut's text.
 
 **Tests.** In node with a stand-in `paste` event (as PLAT-38's page tests).
+
+### PLAT-43 Mouse look when the mouse cannot be captured
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PLAT-26, INPUT-04 | review |
+
+**Goal.** Filed from game feedback (round 2, entry 29). When a browser refuses the pointer lock (a
+game inside another site's page, most often), the player looks around with a free mouse that turns
+the view near the screen's edge, and the game knows, so it can show "click to play".
+
+**Read first.** `euc_platform/src/page.rs` (`PageRequests`, `set_pointer_lock`);
+`euc_client/src/client.rs` (`capture_cursor`, `cursor_captured`, `page_gesture`);
+`euc_input/src/mouse.rs`.
+
+**Change.** `euc_platform` (`page.rs`), `euc_input` (`src/edge_look.rs`), `euc_client` (`Client`,
+`run.rs`), `input.settings.ron`, `docs/guide/input.md`.
+
+**API.**
+
+```rust
+pub enum MouseLook { Off, Captured, NeedsClick, Free }
+impl Client { pub fn mouse_look(&self) -> MouseLook; }
+pub struct EdgeLook { pub edge: f32, pub deg_per_s: f32 }
+impl EdgeLook { pub fn turn(&self, cursor: [f32; 2], size: [f32; 2]) -> [f32; 2]; }
+```
+
+**Tests.** A refusal before any click is `NeedsClick`, one during a click is `Free`; a lock granted
+later is `Captured` again; refusals in the 2 s after Esc stay `NeedsClick`; the turn is 0 in the
+middle, full at the edge and the same whatever the frame rate or the sensitivity; the refusal reaches
+the page's bookkeeping in node, with and without a promise; replays of an edge look match.
+
+**Settings.** `input.mouse.edge_look_speed` (degrees a second; 0 is off).
+
+**Done when.** `cargo test -p euc_platform -p euc_input -p euc_client`; `xtask wasm-test`; `xtask ci`.
+
+**Review.** A captured mouse behaves as before.
+
+**Built (review).** As specified. A refused lock is heard once however many ways the browser says it,
+and a browser without `requestPointerLock` no longer throws out of the click. The free cursor turns
+nothing once it leaves the canvas, since the page then no longer knows where it is, and nothing for
+a player whose last device is a pad. The Decision Maker approved this behaviour, the 2 s wait and the
+setting's range and default.
+
+Person check:
+
+- A game in another site's iframe without `allow="pointer-lock"`, in Chrome, Firefox and Safari: the
+  first click turns the mouse free, and the default edge speed is comfortable.

@@ -20,6 +20,7 @@ fn node(id: u64, role: A11yRole, label: &str, children: &[u64]) -> Accessibility
         disabled: false,
         modal: false,
         live: A11yLive::Off,
+        spoken: false,
         bounds: A11yRect {
             x: 10.0,
             y: 20.0,
@@ -141,10 +142,14 @@ fn updates_build_a_valid_accesskit_tree() {
     let dialog = find(&tree, 6).unwrap();
     assert_eq!(dialog.role(), Role::Dialog);
     assert!(dialog.is_modal());
+    let toast = find(&tree, 7).unwrap();
+    assert_eq!(toast.data().live(), Some(accesskit::Live::Polite));
     assert_eq!(
-        find(&tree, 7).unwrap().data().live(),
-        Some(accesskit::Live::Polite)
+        toast.data().value(),
+        Some("Saved"),
+        "AccessKit names static text by its value"
     );
+    assert!(toast.label_comes_from_value());
 }
 
 /// What the platform adapters read and announce for a text node is its value: AccessKit's

@@ -7,7 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
-use euc_ui_core::{lint_tables, LocIssue, LocIssueKind, LocSeverity, StringTable};
+use euc_loc_tools::{read_strings, ReadError};
+use euc_ui_core::{lint_tables, LocIssue, LocSeverity, StringTable};
 
 pub const USAGE: &str =
     "cargo run -p xtask -- loc-check --strings <dir> [--rust <dir>]... [--source <locale>]";
@@ -63,66 +64,28 @@ impl Report {
     }
 }
 
-/// Every `.ron` file under `dir`, sorted.
-fn ron_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let read = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut entries: Vec<PathBuf> = read.filter_map(|e| e.ok().map(|e| e.path())).collect();
-    entries.sort();
-    for path in entries {
-        if path.is_dir() {
-            ron_files(&path, out)?;
-        } else if path.extension().is_some_and(|e| e == "ron") {
-            out.push(path);
-        }
+/// The ids the code under each of `dirs` names (REFL-06's scan), in key order.
+pub fn code_ids(dirs: &[PathBuf]) -> Result<Vec<String>, String> {
+    let mut scan = euc_knowledge::loc_ids::LocIdScan::new();
+    for dir in dirs {
+        scan.scan_rust(dir, dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    Ok(())
-}
-
-/// One locale folder as one table. A file that is not a RON map of ids, or ids that collide,
-/// is an error issue naming the file; entries that are not valid messages are kept for the lint.
-fn read_locale(
-    dir: &Path,
-    locale: &str,
-    issues: &mut Vec<LocIssue>,
-) -> Result<StringTable, String> {
-    let mut table = StringTable::new(locale);
-    let mut files = Vec::new();
-    ron_files(dir, &mut files)?;
-    for file in files {
-        let text =
-            std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-        if let Err(err) = table.read_ron_lenient(&text) {
-            let kind = LocIssueKind::Syntax(err.to_string());
-            issues.push(LocIssue {
-                locale: locale.to_string(),
-                id: file.display().to_string(),
-                severity: kind.severity(),
-                kind,
-            });
-        }
-    }
-    Ok(table)
+    Ok(scan.keys.iter().map(|(_, site)| site.id.clone()).collect())
 }
 
 /// Runs the lint.
 pub fn run(args: &Args) -> Result<Report, String> {
-    let read = std::fs::read_dir(&args.strings)
-        .map_err(|e| format!("loc-check: {}: {e}", args.strings.display()))?;
-    let mut folders: Vec<PathBuf> = read
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_dir())
-        .collect();
-    folders.sort();
+    let folders = read_strings(&args.strings).map_err(|e| match e {
+        ReadError::Root { .. } => format!("loc-check: {e}"),
+        ReadError::Inside { .. } => e.to_string(),
+    })?;
     let mut issues = Vec::new();
     let mut source = None;
     let mut others = Vec::new();
     for folder in &folders {
-        let locale = folder
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let table = read_locale(folder, &locale, &mut issues)?;
-        if locale == args.source {
+        let table = folder.table(&mut issues);
+        if folder.locale == args.source {
             source = Some(table);
         } else {
             others.push(table);
@@ -135,12 +98,7 @@ pub fn run(args: &Args) -> Result<Report, String> {
             args.strings.display()
         )
     })?;
-    let mut scan = euc_knowledge::loc_ids::LocIdScan::new();
-    for dir in &args.rust {
-        scan.scan_rust(dir, dir)
-            .map_err(|e| format!("loc-check: {}: {e}", dir.display()))?;
-    }
-    let code: Vec<String> = scan.keys.iter().map(|(_, site)| site.id.clone()).collect();
+    let code = code_ids(&args.rust).map_err(|e| format!("loc-check: {e}"))?;
     let code: Vec<&str> = code.iter().map(String::as_str).collect();
     let refs: Vec<&StringTable> = others.iter().collect();
     issues.extend(lint_tables(&source, &refs, &code));
@@ -183,6 +141,7 @@ pub fn check_fixtures(root: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use euc_ui_core::LocIssueKind;
 
     fn workspace() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
