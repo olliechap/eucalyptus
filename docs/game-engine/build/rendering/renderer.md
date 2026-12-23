@@ -1734,7 +1734,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | RHI-11 | todo |
+| P4 | L | RHI-11b | todo |
 
 **Scope.** The graph assigns compute passes to the async queue on native backends with cross-queue
 barriers. Gate: GPU time at least 8% lower on the benchmark.

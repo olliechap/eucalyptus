@@ -867,7 +867,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | TERR-05, REND-04, REND-44 | review |
+| P4 | L | TERR-05, REND-04, REND-44 | done |
 
 **Goal.** Terrain shading reads its blended layers from runtime virtual textures instead of
 blending up to eight layers per pixel every frame. Terrain is a producer on the renderer's
@@ -1005,6 +1005,8 @@ frame is 35%, at a step of the area. The test takes about 90 s in a debug build.
 stays unread: a person decides whether to retire it or read it as terrain's share of the
 renderer's atlas. Persistent marks (TERR-38). The far terrain past the area blends per pixel;
 a clipmap of coarser textures past it is not planned yet.
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1088. `terrain.vt_compose` on reference hardware is REND-43; whether `terrain.vt_cache_size` is retired stays a person's choice. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
 ### TERR-38 Persistent marks in the terrain virtual texture
 

@@ -1952,6 +1952,24 @@ pub mod twin {
             None => sky_radiance(light, d),
         }
     }
+
+    /// `fwd_reflection_from`: [`radiance_from`] for a surface of `roughness`, the sky as its
+    /// lobe sees it ([`crate::captures::sky_share`]).
+    pub fn reflection_from(
+        light: &ForwardLight,
+        probe: Option<&[[f32; 3]; 9]>,
+        d: Vec3,
+        roughness: f32,
+    ) -> [f32; 3] {
+        match probe {
+            Some(sh) => sh_radiance(sh, d),
+            None => mix(
+                light.sky_down,
+                light.sky_up,
+                crate::captures::sky_share(d.y, roughness),
+            ),
+        }
+    }
 }
 
 #[cfg(test)]

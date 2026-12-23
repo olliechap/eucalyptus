@@ -45,6 +45,7 @@ mod pso_disk;
 mod query;
 mod queue;
 mod readback;
+pub mod readback_core;
 mod resources;
 pub mod settings;
 

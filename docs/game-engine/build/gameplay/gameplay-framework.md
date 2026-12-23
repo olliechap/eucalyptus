@@ -631,7 +631,7 @@ effects to the server's confirmation or rejection, and a rejected shot rolls bac
     `NetWeaponSeed` (OwnerOnly), `NetWeapon` (OwnerOnly, predicted: reloading and ticks left, ammo,
     shot_seq, burst_left, the last actions, spray_index and `fired` exact; cooldown as its bits;
     recoil pitch and yaw at 14 bits, bloom 0..15° at 12 bits, tolerance 0.01°). Stored on the
-    codec grid like the pawn's (interim until REPL-25; REPL-25, review, removed it). Recoil uses `-64..=64 - 2^-7` rather than the
+    codec grid like the pawn's (interim until REPL-25; REPL-25, done, removed it). Recoil uses `-64..=64 - 2^-7` rather than the
     ruling's ±45°, so zero is on the grid: `RecoilState::recover` resets the spray only at exactly
     zero, and ±45 would never reach it. A recoil or bloom outside its range keeps its exact value.
     `Weapon.owner` is derived from the binding on a client and from `NetWeaponOf` on the server.
@@ -3373,3 +3373,56 @@ left is predicted state. The flow a pawn is carried by kept apart from its own v
 animation parameters and footsteps read, so a pawn standing in a river does not walk.
 
 **Spec.** Gameplay-framework Movement.
+
+### GAME-70 Shooter feel on the follow camera
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-12, GAME-28, GAME-30 | review |
+
+**Goal.** Filed from game feedback (round 2, entry 27). A `CameraRig` can smooth steps, dip on a
+landing, kick when a gun fires, widen with speed and reframe for a tall screen. Each is an option,
+off until a game turns it on.
+
+**Read first.** `euc_gameplay_camera/src/lib.rs` and `shake.rs`; `euc_gameplay/src/plugin.rs`
+(`frame_rig`, `follow_pose`); `euc_gameplay/src/shake.rs`.
+
+**Change.** `euc_gameplay_camera` (`src/feel.rs`, `CameraRig`), `euc_gameplay` (the followed pawn's
+motion, `ShakeTriggers::kick_on`, `ViewAspect`), `docs/guide/camera.md`.
+
+**API.**
+
+```rust
+pub struct CameraFeel { pub steps: Option<StepSmoothing>, pub landing: Option<LandingDip>,
+    pub kick: Option<KickFeel>, pub speed_fov: Option<SpeedFov>, pub tall_screen: Option<TallScreen> }
+pub struct CameraMotion { pub feet_y: f64, pub velocity: Vec3, pub grounded: bool }
+pub struct Kick { pub pitch_deg: f32, pub yaw_deg: f32, pub back_m: f32 }
+pub struct CameraFrame { pub dt: f32, pub shake: ShakeOffset, pub motion: Option<CameraMotion>,
+    pub aspect: Option<f32>, pub motion_scale: f32 }
+impl CameraRig { pub fn kick(&mut self, kick: Kick);
+    pub fn update_frame(&mut self, query: &SceneQuery, filter: &QueryFilter, pose: &CameraPose,
+        frame: &CameraFrame) -> CameraView; }
+```
+
+**Tests.** A default rig's view is bit-for-bit what it was; each effect alone; the same path at 30
+and 240 frames a second; no effect moves the rig's yaw and pitch or `PawnInput`; the camera stays out
+of walls; reduced motion stops the dip, the kick and the widening; a cut drops them all; a frame
+allocates nothing.
+
+**Settings.** None new: `gameplay.camera.shake_scale` and `ui.reduced_motion` scale the dip, the
+kick and the widening.
+
+**Done when.** `cargo test -p euc_gameplay_camera -p euc_gameplay`; `xtask ci`.
+
+**Review.** Cosmetic only: nothing authoritative reads any of it.
+
+**Built (review).** As specified, with the kick's trigger on the existing `ShakeTriggers` (`kick_on`)
+rather than a second resource. A rig following something that is not a pawn reads its body's velocity,
+so speed widens the view of a vehicle too; it has no feet, so it neither smooths steps nor dips. A
+rise further than `StepSmoothing::max_step_m` in one frame is followed at once. The Decision Maker
+approved `CameraFeel::shooter()`'s defaults as a starting point, and the code pin rows: `ShakeTriggers::on`
+and `kick_on` are world-owned, which corrects the class `on` had.
+
+Person check:
+
+- The defaults of `CameraFeel::shooter()` in a real game, on a monitor and on a phone held upright.

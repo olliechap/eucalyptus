@@ -14,6 +14,26 @@ use euc_rhi_vulkan::{CommandEncoder, Device, Instance};
 /// How long a test waits for the GPU before it calls it a failure.
 pub const WAIT: Duration = Duration::from_secs(60);
 
+/// Rounds of poll and wait for idle a readback gets to land, as `euc_rhi`'s suite bounds its own.
+pub const READBACK_ROUNDS: usize = 8;
+
+/// Polls `try_take` until it gives a value, waiting for idle between tries, at most
+/// [`READBACK_ROUNDS`] times; panics naming `what` and the bound if it never does.
+pub fn until_landed<T>(device: &Device, what: &str, mut try_take: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..READBACK_ROUNDS {
+        device.poll();
+        if let Some(value) = try_take() {
+            return value;
+        }
+        device.wait_idle().unwrap();
+    }
+    device.poll();
+    if let Some(value) = try_take() {
+        return value;
+    }
+    panic!("{what} did not land after {READBACK_ROUNDS} waits for idle")
+}
+
 /// A device on the best Vulkan adapter, with the validation layer on when it is installed, or
 /// `None` when the machine has none (the test then passes), unless `EUC_REQUIRE_GPU=1`.
 pub fn device() -> Option<Device> {
@@ -131,6 +151,28 @@ pub fn buffer(device: &Device, size: u64, usage: BufferUsage) -> Buffer {
     device
         .create_buffer(&BufferDesc::new("cts.buffer", size, usage))
         .unwrap()
+}
+
+pub fn u32_bytes(values: &[u32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+pub fn u16_bytes(values: &[u16]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+pub fn words(bytes: &[u8]) -> Vec<u32> {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b))
+        .collect()
+}
+
+/// `count` words of `buffer` from its start.
+pub fn read_words(device: &Device, buffer: Buffer, count: u64) -> Vec<u32> {
+    words(&device.read_buffer(buffer, 0, count * 4).unwrap())
 }
 
 /// A render target the CPU can read back.

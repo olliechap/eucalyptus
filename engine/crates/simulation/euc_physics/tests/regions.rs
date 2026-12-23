@@ -273,16 +273,18 @@ fn bodies_go_to_the_region_holding_them() {
         (stats.regions, stats.dynamic, stats.beyond_margin),
         (9, 9, 0)
     );
-    // A joint across regions waits for PHYS-06e.
+    // A joint brings its second body into the first's region (PHYS-06e).
     let bodies = world.bodies();
-    assert!(matches!(
-        world.create_joint(&JointDesc::new(
+    let home = world.body_region(bodies[0]);
+    assert_ne!(home, world.body_region(bodies[1]));
+    world
+        .create_joint(&JointDesc::new(
             bodies[0],
             Some(bodies[1]),
-            JointKind::Fixed
-        )),
-        Err(PhysicsError::InvalidValue(_))
-    ));
+            JointKind::Distance { max: 5_000.0 },
+        ))
+        .unwrap();
+    assert_eq!(world.body_region(bodies[1]), home);
 }
 
 /// 16 regions, 150 km out: a floor and a stack of `per_region` boxes and balls per region, and
