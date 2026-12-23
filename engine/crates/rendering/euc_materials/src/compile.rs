@@ -3602,12 +3602,14 @@ mod tests {
     /// tables packed into one binding, a re-cook of those modules): REND-41's were Surface Raster
     /// 15298358762972360387, Surface Resolve 10938302932059688570, Masked Raster
     /// 2566757039906239923 and Translucent Raster 5635519547997234740.
+    /// LGT-56 changed the translucent one, on purpose, with every module that reads the forward
+    /// light (the sky's reflection spreads by roughness): it was 1954117857619770797.
     /// REND-59 changed them again with every module (the view block gained the view's fades).
     const VT_HASHES_REND_41: [&str; 4] = [
         "Surface Raster ContentHash(1049280237084125091)",
         "Surface Resolve ContentHash(12463159673448771617)",
         "Masked Raster ContentHash(8408352058468937519)",
-        "Translucent Raster ContentHash(1204848989523561484)",
+        "Translucent Raster ContentHash(2523297120004044851)",
     ];
 
     /// Recorded on `main` at `f99f2c5`, before REND-39 (`standard_modules_hash_as_before_virtual_textures`).
@@ -3615,16 +3617,21 @@ mod tests {
     /// packed into one binding, so those pipelines are cooked again); the other seven are as
     /// recorded. They were opaque Raster 11155015131173919928, opaque Resolve
     /// 9307924111206687338, masked 4089439615912746946, translucent 9833956307634045834 and
-    /// decal 5541705431166228560. REND-59 changed all twelve, on purpose: every module holds the
-    /// view block, which gained the near and sight fades.
+    /// decal 5541705431166228560.
+    /// LGT-56 changed the three that read the forward light, on purpose (the sky's reflection
+    /// spreads by roughness, so those pipelines are cooked again): they were translucent
+    /// 12730114573874445175, particle 3947866247421288849 and particle_flipbook
+    /// 2142105916575439894.
+    /// REND-59 changed all twelve, on purpose: every module holds the view block, which gained
+    /// the near and sight fades.
     const STANDARD_HASHES_BEFORE_VT: [&str; 12] = [
         "standard.opaque Raster ContentHash(917527848646472088)",
         "standard.opaque Resolve ContentHash(17497664129784187041)",
         "standard.masked Raster ContentHash(3649093703447984174)",
-        "standard.translucent Raster ContentHash(709891389619102082)",
+        "standard.translucent Raster ContentHash(7977376752783035253)",
         "standard.decal Raster ContentHash(4806611152146054979)",
-        "standard.particle Raster ContentHash(12598375364717092221)",
-        "standard.particle_flipbook Raster ContentHash(1543089367008713890)",
+        "standard.particle Raster ContentHash(2062787065705106344)",
+        "standard.particle_flipbook Raster ContentHash(16068763429235149729)",
         "standard.post Raster ContentHash(2682341116832959494)",
         "standard.ui Raster ContentHash(15894349340635507603)",
         "standard.volume Raster ContentHash(10043503575386178335)",

@@ -237,7 +237,7 @@ changed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | RHI-12 | todo |
+| P4 | L | RHI-12e | todo |
 
 **Scope.** Parameters and textures through the bindless heap, ending one bind group per instance.
 

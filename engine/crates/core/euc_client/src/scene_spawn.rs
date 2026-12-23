@@ -21,6 +21,7 @@ use euc_asset_pipeline::ir::{
     AlphaMode, MaterialIr, MeshIr, Pixels, SceneIr, TextureIr, TextureRef, TextureSource,
     TextureUsage, Transform as IrTransform,
 };
+use euc_char_render::{MorphTarget, MorphTargets};
 use euc_lighting::{
     capture_cards_flat, CardMaterial, GiInstance, GiMeshDesc, GiMeshGpu, GiMeshId, GiMeshPart,
     LightingHandle, MeshCards, MeshSdf,
@@ -355,6 +356,25 @@ pub fn mesh_data_from_ir(mesh: &MeshIr) -> MeshData {
             .submeshes
             .iter()
             .map(|s| s.first_index..s.first_index + s.index_count)
+            .collect(),
+    }
+}
+
+/// A scene mesh's morph targets (blend shapes) as the renderer's, in the same order, for
+/// `Characters::set_mesh_morphs` on the character mesh made from the same [`MeshIr`]
+/// ([`mesh_data_from_ir`]). Empty for a mesh without any, which `set_mesh_morphs` takes too. An
+/// animation's weight track (`AnimClip::sample_morph_weights`) is in this order as well;
+/// [`MorphTargets::index_of`] finds a target by name.
+pub fn morph_targets_from_ir(mesh: &MeshIr) -> MorphTargets {
+    MorphTargets {
+        targets: mesh
+            .morph_targets
+            .iter()
+            .map(|t| MorphTarget {
+                name: t.name.clone(),
+                positions: t.deltas.clone(),
+                normals: t.normal_deltas.clone(),
+            })
             .collect(),
     }
 }
@@ -819,6 +839,29 @@ impl Client {
 mod tests {
     use super::*;
     use euc_math::DVec3;
+
+    #[test]
+    fn morph_targets_keep_their_order_and_names() {
+        use euc_asset_pipeline::MorphTargetIr;
+        let target = |name: &str, y: f32, normals: usize| MorphTargetIr {
+            name: name.into(),
+            deltas: vec![[0.0, y, 0.0]; 3],
+            normal_deltas: vec![[0.0, 0.0, y]; normals],
+        };
+        let mesh = MeshIr {
+            positions: vec![[0.0; 3]; 3],
+            morph_targets: vec![target("smile", 0.1, 3), target("blink", 0.2, 0)],
+            ..MeshIr::default()
+        };
+        let morphs = morph_targets_from_ir(&mesh);
+        morphs.check(3).unwrap();
+        assert_eq!(morphs.index_of("blink"), Some(1));
+        assert_eq!(morphs.index_of("frown"), None);
+        assert_eq!(morphs.targets[0].normals.len(), 3);
+        assert_eq!(morphs.targets[1].positions[2], [0.0, 0.2, 0.0]);
+        assert!(morphs.targets[1].normals.is_empty());
+        assert!(morph_targets_from_ir(&MeshIr::default()).targets.is_empty());
+    }
 
     #[test]
     fn a_node_is_placed_under_the_scenes_root() {

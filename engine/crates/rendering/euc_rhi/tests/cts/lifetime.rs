@@ -89,7 +89,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands;
+    memory, staging, readback, copies;
     #[test]
     fn a_texture_destroyed_after_its_draw_still_draws() {
         let Some(device) = device() else { return };
@@ -128,7 +128,7 @@ needs! {
 }
 
 needs! {
-    memory, commands;
+    memory, copies;
     #[test]
     fn collect_garbage_frees_what_was_pending() {
         let Some(device) = device() else { return };
@@ -279,7 +279,7 @@ fn reused_slots_get_new_generations() {
 }
 
 needs! {
-    memory, staging, readback, commands;
+    memory, staging, readback, copies;
     #[test]
     fn a_stale_handle_never_reaches_the_new_resource() {
         let Some(device) = device() else { return };
