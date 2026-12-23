@@ -85,10 +85,11 @@ impl CrowdBake {
     }
 
     /// Adds a clip, as a [`PhaseOnly`] entity plays; `root_held` keeps its root where it starts,
-    /// for a clip whose motion the entity's movement gives. A clip already in it is left out.
+    /// for a clip whose motion the entity's movement gives. The same `Arc` already in it is left out:
+    /// a clip is known by its `Arc`, since imported clips may share a name.
     #[must_use]
     pub fn clip(mut self, clip: Arc<AnimClip>, root_held: bool) -> Self {
-        let has = |(c, held): &(Arc<AnimClip>, bool)| c.name == clip.name && *held == root_held;
+        let has = |(c, held): &(Arc<AnimClip>, bool)| Arc::ptr_eq(c, &clip) && *held == root_held;
         if !self.clips.iter().any(has) {
             self.clips.push((clip, root_held));
         }
@@ -151,13 +152,14 @@ impl CrowdBake {
 struct Baked {
     skeleton: u64,
     facing: f32,
-    /// By clip name, its index in the set with its root moving and with it held.
-    clips: BTreeMap<String, [Option<u16>; 2]>,
+    /// The set's clips in order, and whether each one's root is held.
+    clips: Vec<(Arc<AnimClip>, bool)>,
 }
 
 impl Baked {
-    fn index(&self, clip: &AnimClip, root_held: bool) -> Option<u16> {
-        self.clips.get(&clip.name)?[usize::from(root_held)]
+    fn index(&self, clip: &Arc<AnimClip>, root_held: bool) -> Option<u16> {
+        let is = |(c, held): &(Arc<AnimClip>, bool)| Arc::ptr_eq(c, clip) && *held == root_held;
+        self.clips.iter().position(is).map(|i| i as u16)
     }
 }
 
@@ -191,14 +193,10 @@ impl Crowds {
         bake: &CrowdBake,
     ) -> Result<CrowdAnimationId, CharacterError> {
         let id = self.characters.add_crowd_animation(device, bake.bake()?)?;
-        let mut clips: BTreeMap<String, [Option<u16>; 2]> = BTreeMap::new();
-        for (i, (clip, root_held)) in bake.clips.iter().enumerate() {
-            clips.entry(clip.name.clone()).or_default()[usize::from(*root_held)] = Some(i as u16);
-        }
         let baked = Baked {
             skeleton: bake.skeleton.hash,
             facing: bake.facing,
-            clips,
+            clips: bake.clips.clone(),
         };
         self.sets.insert(id, baked);
         Ok(id)
@@ -233,17 +231,17 @@ pub struct CrowdScratch {
     /// By entity bits.
     tracks: BTreeMap<u64, (Entity, Track)>,
     playing: Vec<PlayingClip>,
+    mixed: Vec<Part>,
+    playbacks: Vec<(Entity, CrowdPlayback)>,
     frame: u64,
 }
 
 /// Merges `playing` into the set's clips, the heaviest phase winning for a clip played twice.
-/// Clips the set lacks are left out. Sorted by clip.
-fn parts(playing: &[PlayingClip], graph: &BoundGraph, set: &Baked, out: &mut Vec<Part>) {
+/// Clips the set lacks are left out.
+fn parts(playing: &mut [PlayingClip], graph: &BoundGraph, set: &Baked, out: &mut Vec<Part>) {
     out.clear();
-
-    let mut sorted: Vec<&PlayingClip> = playing.iter().collect();
-    sorted.sort_by(|a, b| a.clip.cmp(&b.clip).then(b.weight.total_cmp(&a.weight)));
-    for p in sorted {
+    playing.sort_unstable_by(|a, b| a.clip.cmp(&b.clip).then(b.weight.total_cmp(&a.weight)));
+    for p in playing.iter() {
         let clip = graph.clips().get(usize::from(p.clip));
         let Some(clip) = clip.and_then(|c| set.index(c, p.root_held)) else {
             continue;
@@ -264,37 +262,41 @@ fn parts(playing: &[PlayingClip], graph: &BoundGraph, set: &Baked, out: &mut Vec
 /// `u` of the way from the evaluation before the latest to the latest, `missed` evaluations
 /// apart: each clip's phase runs forward, round its end when it loops, and the two heaviest
 /// clips are played.
-fn between(before: &[Part], latest: &[Part], missed: u32, u: f32) -> Option<CrowdPlayback> {
+fn between(
+    before: &[Part],
+    latest: &[Part],
+    missed: u32,
+    u: f32,
+    mixed: &mut Vec<Part>,
+) -> Option<CrowdPlayback> {
     let u = u.clamp(0.0, 1.0);
     // Of a longer step, only its last evaluation is left to draw.
     let u = 1.0 - (1.0 - u) / missed.max(1) as f32;
-    let mut mixed: Vec<Part> = latest
-        .iter()
-        .map(|l| {
-            let Some(b) = before.iter().find(|b| b.clip == l.clip) else {
-                return Part {
-                    weight: l.weight * u,
-                    ..*l
-                };
-            };
-            let step = if l.looping {
-                (l.phase - b.phase).rem_euclid(1.0)
-            } else {
-                // One that went back started again.
-                (l.phase - b.phase).max(0.0)
-            };
-            let phase = l.phase - step * (1.0 - u);
-            Part {
-                phase: if l.looping && phase < 0.0 {
-                    phase + 1.0
-                } else {
-                    phase
-                },
-                weight: b.weight + (l.weight - b.weight) * u,
+    mixed.clear();
+    mixed.extend(latest.iter().map(|l| {
+        let Some(b) = before.iter().find(|b| b.clip == l.clip) else {
+            return Part {
+                weight: l.weight * u,
                 ..*l
-            }
-        })
-        .collect();
+            };
+        };
+        let step = if l.looping {
+            (l.phase - b.phase).rem_euclid(1.0)
+        } else {
+            // One that went back started again.
+            (l.phase - b.phase).max(0.0)
+        };
+        let phase = l.phase - step * (1.0 - u);
+        Part {
+            phase: if l.looping && phase < 0.0 {
+                phase + 1.0
+            } else {
+                phase
+            },
+            weight: b.weight + (l.weight - b.weight) * u,
+            ..*l
+        }
+    }));
     let gone = before
         .iter()
         .filter(|b| !latest.iter().any(|l| l.clip == b.clip));
@@ -302,7 +304,7 @@ fn between(before: &[Part], latest: &[Part], missed: u32, u: f32) -> Option<Crow
         weight: b.weight * (1.0 - u),
         ..*b
     }));
-    mixed.sort_by(|a, b| b.weight.total_cmp(&a.weight).then(a.clip.cmp(&b.clip)));
+    mixed.sort_unstable_by(|a, b| b.weight.total_cmp(&a.weight).then(a.clip.cmp(&b.clip)));
     let first = mixed.first()?;
     let playback = CrowdPlayback::new(first.clip, first.phase);
     Some(match mixed.get(1) {
@@ -332,7 +334,7 @@ pub fn write_crowd_playbacks(world: &mut World, scratch: &mut CrowdScratch) -> u
         let set = crowds.sets.get(&id)?;
         (facing.map_or(0.0, |f| f.0) == set.facing).then_some((id, set))
     };
-    let mut playbacks: Vec<(Entity, CrowdPlayback)> = Vec::new();
+    scratch.playbacks.clear();
     let mut graphs = QueryState::<
         (
             Entity,
@@ -362,7 +364,7 @@ pub fn write_crowd_playbacks(world: &mut World, scratch: &mut CrowdScratch) -> u
         if fresh || track.evaluation != evaluation {
             instance.playing(&mut scratch.playing);
             std::mem::swap(&mut track.before, &mut track.latest);
-            parts(&scratch.playing, graph, set, &mut track.latest);
+            parts(&mut scratch.playing, graph, set, &mut track.latest);
             track.missed = evaluation.wrapping_sub(track.evaluation);
             if fresh {
                 track.before.clone_from(&track.latest);
@@ -372,10 +374,16 @@ pub fn write_crowd_playbacks(world: &mut World, scratch: &mut CrowdScratch) -> u
             track.evaluation = evaluation;
         }
         let u = lod.map_or(alpha, |l| (l.since as f32 + alpha) / l.lod.period() as f32);
-        let playback = between(&track.before, &track.latest, track.missed, u);
+        let playback = between(
+            &track.before,
+            &track.latest,
+            track.missed,
+            u,
+            &mut scratch.mixed,
+        );
         if let Some(playback) = playback {
             track.frame = frame;
-            playbacks.push((entity, playback));
+            scratch.playbacks.push((entity, playback));
         }
     }
     let dt = world
@@ -406,10 +414,12 @@ pub fn write_crowd_playbacks(world: &mut World, scratch: &mut CrowdScratch) -> u
             .or_insert_with(|| (entity, Track::default()))
             .1;
         (track.set, track.frame) = (Some(id), frame);
-        playbacks.push((entity, CrowdPlayback::new(index, phase)));
+        scratch
+            .playbacks
+            .push((entity, CrowdPlayback::new(index, phase)));
     }
-    let written = playbacks.len() as u32;
-    for (entity, playback) in playbacks {
+    let written = scratch.playbacks.len() as u32;
+    for (entity, playback) in scratch.playbacks.drain(..) {
         match world.get_mut::<CrowdPlayback>(entity) {
             Some(p) => *p = playback,
             None => {
@@ -461,6 +471,10 @@ mod tests {
         }
     }
 
+    fn mix(before: &[Part], latest: &[Part], missed: u32, u: f32) -> Option<CrowdPlayback> {
+        between(before, latest, missed, u, &mut Vec::new())
+    }
+
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-5
     }
@@ -468,17 +482,17 @@ mod tests {
     #[test]
     fn a_looping_phase_runs_round_its_end() {
         let (before, latest) = ([part(3, 0.9, 1.0, true)], [part(3, 0.1, 1.0, true)]);
-        let at = |u| between(&before, &latest, 1, u).unwrap();
+        let at = |u| mix(&before, &latest, 1, u).unwrap();
         assert!(close(at(0.0).phase, 0.9));
         assert!(close(at(0.25).phase, 0.95));
         assert!(close(at(0.75).phase, 0.05));
         assert!(close(at(1.0).phase, 0.1));
         // Two evaluations in one frame: it draws the last of them.
-        let at = |u| between(&before, &latest, 2, u).unwrap();
+        let at = |u| mix(&before, &latest, 2, u).unwrap();
         assert!(close(at(0.5).phase, 0.05));
         // One that does not loop starts again at once.
         let once = [part(3, 0.1, 1.0, false)];
-        assert!(close(between(&before, &once, 1, 0.5).unwrap().phase, 0.1));
+        assert!(close(mix(&before, &once, 1, 0.5).unwrap().phase, 0.1));
     }
 
     #[test]
@@ -489,16 +503,16 @@ mod tests {
             part(1, 0.6, 0.3, true),
             part(2, 0.6, 0.2, true),
         ];
-        let p = between(&before, &latest, 1, 1.0).unwrap();
+        let p = mix(&before, &latest, 1, 1.0).unwrap();
         assert_eq!((p.clip, p.blend_clip), (0, 1));
         assert!(close(p.blend, 0.3 / 0.8), "{p:?}");
         // The clip coming in starts from nothing.
-        let p = between(&before, &latest, 1, 0.0).unwrap();
+        let p = mix(&before, &latest, 1, 0.0).unwrap();
         assert_eq!((p.clip, p.blend), (0, 0.0));
         // One that has gone fades out.
-        let p = between(&latest, &before, 1, 0.5).unwrap();
+        let p = mix(&latest, &before, 1, 0.5).unwrap();
         assert_eq!((p.clip, p.blend_clip), (0, 1));
         assert!(close(p.blend, 0.15 / 0.9), "{p:?}");
-        assert_eq!(between(&[], &[], 1, 0.5), None);
+        assert_eq!(mix(&[], &[], 1, 0.5), None);
     }
 }

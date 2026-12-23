@@ -86,7 +86,7 @@ impl Default for CharacterLodChain {
         Self {
             distances_m: [8.0, 25.0, 80.0],
             hero_cap: 8,
-            near_cap: 64,
+            near_cap: 56,
         }
     }
 }

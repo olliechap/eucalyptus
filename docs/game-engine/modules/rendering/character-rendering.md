@@ -30,7 +30,7 @@
 
 **Done (no motion across a snap, REND-28, done).** The ECS path reads `euc_physics::drawn_snaps` with the drawn pose; when the count changed since the last extract, the character is moved with `Characters::teleport` (new: `GpuScene::teleport`, which also makes the previous joint palette the current one) after its pose is set, so a teleport or respawn draws with no motion vectors for the body or its joints on the frame that shows it (`a_snapped_character_has_no_motion_on_its_first_frame`).
 
-**Done (LOD chain and unseen skinning skip, CHAR-05, done).** `CharacterLodChain` holds the LOD distances and the hero cap (`r.char.lod_distances_m` and `r.char.hero_cap`, both live) and classifies a character by the LOD selection table: its `CharacterTier` (`Active`, `Reduced`, `Minimal` or `Player`, set with `Characters::set_tier`; characters start `Active`) against its screen-size distance, the camera distance scaled by the main view's field of view against `REFERENCE_FOV_Y_DEG` (60°), so a zoomed view picks a nearer column (`screen_distance`). `assign` drops the table's hero picks over the cap to the near LOD, keeping players first and then the nearest. Every frame, before the skinning pass, the feature checks each character's posed sphere against every view's frustum (a shadow view counts only for a shadow caster) and leaves the ones no view sees out of `geo.skin` (geometry's `Skinning::set_skipped`); a view draws only characters skinned that frame (`Skinning::skinned`), and a character that comes back is skinned with its current pose and last palette, so its motion vectors hold. `Characters::lod` reports the picked LOD, `CharacterStats` counts `unseen` characters and the seen ones at each LOD, and the feature adds an `unseen` counter. The `lod` debug view tints by LOD (green, yellow, orange, red), a frame behind the pick. Every LOD still draws the character's own mesh: near meshes, animation-texture crowds and impostors are still to do, and ECS characters have no tier field yet, so they are `Active`. Tests: `lod_table_classifies_by_screen_size`, `lod_distances_parse_and_refuse_bad_lists` and `unseen_character_not_skinned` (counter, shadow-only caster still skinned, a character posed while unseen comes back with that pose).
+**Done (LOD chain and unseen skinning skip, CHAR-05, done).** `CharacterLodChain` holds the LOD distances and the hero cap (`r.char.lod_distances_m` and `r.char.hero_cap`, both live) and classifies a character by the LOD selection table: its `CharacterTier` (`Active`, `Reduced`, `Minimal` or `Player`, set with `Characters::set_tier`; characters start `Active`) against its screen-size distance, the camera distance scaled by the main view's field of view against `REFERENCE_FOV_Y_DEG` (60°), so a zoomed view picks a nearer column (`screen_distance`). `assign` drops the table's hero picks over the cap to the near LOD, keeping players first and then the nearest. Every frame, before the skinning pass, the feature checks each character's posed sphere against every view's frustum (a shadow view counts only for a shadow caster) and leaves the ones no view sees out of `geo.skin` (geometry's `Skinning::set_skipped`); a view draws only characters skinned that frame (`Skinning::skinned`), and a character that comes back is skinned with its current pose and last palette, so its motion vectors hold. `Characters::lod` reports the picked LOD, `CharacterStats` counts `unseen` characters and the seen ones at each LOD, and the feature adds an `unseen` counter. The `lod` debug view tints by LOD (green, yellow, orange, red), a frame behind the pick. Lighter meshes and the crowd LOD came with CHAR-25 and CHAR-07, below. Tests: `lod_table_classifies_by_screen_size`, `lod_distances_parse_and_refuse_bad_lists` and `unseen_character_not_skinned` (counter, shadow-only caster still skinned, a character posed while unseen comes back with that pose).
 
 **Done (blendshapes, CHAR-04, done).** `Characters::set_mesh_morphs` gives a character mesh its morph targets (`MorphTargets`, re-exported from geometry: per target a name and a position and optional normal delta per vertex, as the cook's `MorphTargetIr` holds them), for its characters now and later, each at weight 0. `Characters::set_morph_weights` sets a character's weights, one a target in order (the rest go to 0), and an ECS character takes them from a `CharacterMorphWeights` component; whatever runs animation copies `AnimClip::sample_morph_weights` into it, as with `CharacterPose`. Geometry's skinning pass applies them (GEOM-04's pass; see geometry's spec). A mesh without morph targets costs nothing: its job reads no morph data. Tests: `zero_weights_match_bind_pose` (a morphed character at weight 0 is bit-identical to a plain one, also once weights return to 0), `blendshape_weight_round_trip` (GPU output against the CPU oracle `morph_point` then `skin_point`, last frame's weights in `previous`, bounds holding every vertex, bad weights and deltas refused) and `full_weight_draws_like_the_baked_mesh` (at weight 1 the frame matches a mesh with the deltas baked in, within 2 of 255 a channel). This is the frame comparison standing in for the golden the build spec names; no image is committed. Deltas are stored dense (six floats a vertex and target) and per character; sparse deltas shared by every character of a mesh, and wrinkle maps, are still to do.
 
@@ -46,7 +46,11 @@
 
 **Done (animated poses in the draw, CHAR-18, done).** `CharacterPose` is written from animation by the game client, since this crate does not link `euc_animation` (CHAR-D5): `euc_client::install_character_poses` adds the `Extract` system `client.character_poses` after `anim.palette`. For every entity with a `SkinnedCharacter`, a `Pose`, an `AnimGraphInstance` and a `SkinningPalette` it writes the rows of the pose animation draws this frame (`euc_animation::drawn_pose`, between the last two tick poses at `TickAlpha`, ANIM-16) in model space: the palette at `model_placement_of` (the origin turned by `ModelFacing`) relative to the origin. That is the one place the space changes: the feature draws the instance at `drawn_transform` with the entity's scale, so `instance × rows` is `PaletteCamera + SkinningPalette::current` up to rounding. The rows are composed from the drawn pose rather than converted back from the camera-relative palette, so they are the tick's pose bit for bit at alpha 1 and keep their precision far from the origin. A snap needs nothing new: the drawn pose is the current one and the feature teleports the instance after posing it (REND-28). Characters animation does not drive, and a game's own `CharacterPose`, are not touched. Tests (`euc_client/tests/character_poses.rs`): `alpha_one_rows_are_the_ticks_pose_bit_for_bit` (and the same pixels as rows copied by hand), `a_half_frame_sits_between_its_tick_poses` (rows, skinned vertices and instance), `the_rows_draw_where_the_palette_says`, `a_snap_has_no_motion`, `characters_animation_does_not_drive_are_untouched` and `installs_once`.
 
-**Still to do.** The hero screen-space subsurface blur (CHAR-09) and skin transmission, occlusion culling of characters, per-LOD meshes (the near mesh, animation-texture crowds and impostors), `CrowdRenderBatch` with animation textures, hair, sparse shared blendshape deltas and wrinkle maps, cloth rendering, the `r.char.*` settings other than `r.char.debug_view`, `r.char.lod_distances_m` and `r.char.hero_cap` (each waits for the LOD, strand or subsurface work it controls), and the `char.*` surface.
+**Built, in review (a lighter mesh per LOD, CHAR-25).** `Characters::set_mesh_lods(mesh, CharacterLods { near, crowd, animation })` gives a mesh's characters a lighter mesh at the near and the crowd LOD, on the same skeleton; a missing one is the next finer. A `CharacterLodMesh` may list, for each of its submeshes, the part of the character's own mesh it stands for, so a LOD can drop or merge parts and keep their materials, coverage and profiles. The character keeps its instance, pose, tint, fade and profiles through every LOD, a swap is no motion, and morph weights reach a LOD's targets by name. A character of a mesh with LODs holds room in `geo.skinned` only for the mesh it is drawn from (geometry's `Skinning::set_source`, `release` and `add_released`), and characters of one mesh share its morph deltas. `r.char.near_cap` (live, 56) bounds a horde around the camera, which the distances alone do not. A character takes a finer LOD only `LOD_HYSTERESIS` (10%) inside its edge, so by default it returns at 7.3, 22.7 and 72.7 m. `CharacterTier` is a component. Tests: `a_character_draws_a_lighter_mesh_at_each_lod`, `morph_weights_follow_a_character_through_its_lods` and `lods_that_do_not_fit_are_refused` (`tests/crowd.rs`), and the two overflow and flicker tests in `lod.rs`.
+
+**Built, in review (crowds with shared baked animation, CHAR-07).** At the crowd LOD a character that has a `CrowdPlayback` (a clip and phase, and a second clip blended over it) is skinned in the vertex shader from `CrowdClips`: joint palettes baked once for a skeleton, in one `Rgba32Float` texture (`Characters::add_crowd_animation`). It has no palette of its own, no compute skinning and no room in `geo.skinned`, and bodies that share a mesh part, its maps and a clip set are one instanced draw a view and a shadow map. Phases fall between baked frames, motion vectors come from last frame's playback, and cut, translucent and shadow-casting parts draw as for skinned characters. `Characters::needs_pose` says when a game may leave the pose out. A body coming near keeps its crowd body for the one frame that asks for its pose. `r.char.animtex` (live) off draws the crowd mesh through the skinning pass instead. These cases do too: no playback, `euc_client::KeepOwnPose`, and a non-zero weight on a morph target the crowd mesh also has, which the vertex shader would not show (so leave facial targets out of a crowd mesh, or a blink moves the body between the two paths). `euc_client::install_crowds` joins it to animation: `Crowds::add` bakes a graph's clips when the game loads (`CrowdBake`), and `client.crowd_playbacks` writes each character's playback from what its graph plays (`AnimGraphInstance::playing`) or from its `PhaseOnly`, smooth between evaluations at every `AnimLod`; `client.character_poses` skips bodies that show no pose. A crowd body does not show partial-body layers, additive nodes, a third clip, inverse kinematics or a pose a game writes itself. Tests: `tests/crowd.rs` (`a_crowd_body_draws_as_the_skinned_character_it_stands_for` compares albedo, normals, lit, motion and shadow pictures with the skinning pass), `a_crowd_casts_in_the_cascade_as_skinned_characters_do`, and `euc_client/tests/crowds.rs`. The offline cook of baked clips is CHAR-26; the budget on real hardware is not measured yet.
+
+**Still to do.** The hero screen-space subsurface blur (CHAR-09) and skin transmission, occlusion culling of characters, impostors (CHAR-08; until then `CharacterLod::Impostor` draws as the crowd LOD), the offline cook of baked clips (CHAR-26), morph targets in the crowd vertex shader, appearance variants by seed, hair, sparse shared blendshape deltas and wrinkle maps, cloth rendering, the `r.char.*` settings other than `r.char.debug_view`, `r.char.lod_distances_m`, `r.char.hero_cap`, `r.char.near_cap` and `r.char.animtex` (each waits for the LOD, strand or subsurface work it controls), and the `char.*` surface.
 
 **Part materials (CHAR-19, done).** `Characters::spawn_parts` and `set_part_materials` give a character one material per submesh of its mesh (REND-37): the mesh is skinned once and each part draws from the skinned vertices with its own material; the skin, eye, teeth and normal-map profiles apply to the first part. Since CHAR-22 a character's later parts are parts of its instance's GPU-scene model (REND-38's `GpuScene::spawn_part`): they share its transform, previous transform, overrides (tints, emission, the debug view's colours) and joint palette, so `set_transform` and `teleport` are one scene call and one uploaded transform whatever the part count, and a snap is no motion for every part. Every part draws through the opaque path whatever its material's domain, so translucent and alpha-cut part materials draw opaque until CHAR-20.
 
@@ -123,6 +127,7 @@ Reduced                LOD1      LOD2        LOD2           LOD3
 Minimal                LOD3      LOD3        LOD3           LOD3
 Player (any mode)      LOD0      LOD0        LOD1           LOD2
 * LOD0 cap: 8 characters (1 in competitive). Overflow drops to LOD1.
+  LOD0 and LOD1 together: 64. Overflow drops to LOD2, farthest first, players last.
 ```
 
 P5 (v2) budgets inside that table, for 1,000 active pedestrians: about 32 LOD0/LOD1 on the GPU
@@ -201,7 +206,7 @@ batches grow from a frame arena.
 
 ## Public API sketch
 
-Signatures only. Canonical names: `HairAsset`, `SkinProfile`, `CrowdRenderBatch`, `CharacterLodChain`.
+Signatures only. Canonical names: `HairAsset`, `SkinProfile`, `CrowdClips`, `CharacterLodChain`.
 
 ```rust
 use euc_materials::{MaterialInstance, ShadingModel, ShadingModelId};
@@ -231,7 +236,7 @@ pub struct HairAsset {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
-pub enum CharacterLod { Hero, Near, AnimTexture, Impostor }
+pub enum CharacterLod { Hero, Near, Crowd, Impostor }
 
 #[derive(Clone, Debug, Reflect)]
 pub struct CharacterLodChain {
@@ -240,27 +245,29 @@ pub struct CharacterLodChain {
     pub hair: Option<AssetRef<HairAsset>>,
     pub skin: AssetRef<SkinProfile>,
     pub impostor: AssetId,
-    /// Camera distance in metres where the *next* LOD begins: [Near, AnimTexture, Impostor].
+    /// Camera distance in metres where the *next* LOD begins: [Near, Crowd, Impostor].
     pub distances_m: [f32; 3],
     pub max_strands: u32,
 }
 
-/// One draw of many people who share a mesh and a bone-texture atlas.
-#[derive(Clone, Debug)]
-pub struct CrowdRenderBatch {
-    pub mesh: AssetId,
-    pub anim_texture: AssetId,
-    pub material: MaterialId,
-    pub instances: Vec<CrowdInstance>,     // built into a GPU buffer; CPU vec is frame-arena
+/// What a mesh's characters draw below the hero LOD (CHAR-25, CHAR-07).
+pub struct CharacterLods {
+    pub near: Option<CharacterLodMesh>,
+    pub crowd: Option<CharacterLodMesh>,
+    pub animation: Option<CrowdAnimationId>,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct CrowdInstance {
-    pub entity: Entity,
+/// Clips baked to joint palettes for one skeleton, shared by every body that plays them.
+pub struct CrowdClips { /* joints, clips, rows */ }
+
+/// What one body plays: the feature batches bodies itself, so there is no public batch type.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CrowdPlayback {
     pub clip: u16,
     pub phase: f32,                        // 0..1, from animation
-    pub seed: u64,
-    pub palette: u16,
+    pub blend_clip: u16,
+    pub blend_phase: f32,
+    pub blend: f32,
 }
 
 /// Registered at startup. Ids must fit in the 4-bit G-buffer field (materials-shaders).
@@ -271,7 +278,6 @@ impl RenderFeature for CharacterFeature { /* extract, prepare, build_passes */ }
 
 impl CharacterFeature {
     pub fn classify(&self, q: &CharacterQuery) -> CharacterLod;
-    pub fn batches(&self) -> &[CrowdRenderBatch];
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -304,7 +310,7 @@ does not link `euc_animation`. `CharacterQuery` is the extract view: entity, wor
   At most 256 variants per archetype.
 - **Wrinkle set**: four `Texture2D` masks plus a `u8` region per blendshape channel.
 - **CVars owned**: `r.char.lod_distances_m` ([8, 25, 80]), `r.char.hero_cap` (8; 1 when
-  `r.char.competitive` is set), `r.char.lod2_cap` (200 at P5, 400 at P7), `r.char.sss` (true; forced
+  `r.char.competitive` is set), `r.char.near_cap` (56), `r.char.lod2_cap` (200 at P5, 400 at P7), `r.char.sss` (true; forced
   false in competitive), `r.char.strands` (true; false in competitive), `r.char.max_segments`
   (2_000_000), `r.char.animtex` (true).
 
@@ -433,7 +439,7 @@ Tasks 6–7 also need population's tier enum. Do not give agents unrelated modul
 ### Invariants to put in prompts
 
 1. Pose and simulation do not live here. No graph evaluator, no XPBD.
-2. LOD2/LOD3 must not create a `SkinnedMesh`.
+2. LOD2/LOD3 must not enter the skinning pass, except a body with no playback, with `KeepOwnPose`, with a body-shape morph its crowd mesh has, or with `r.char.animtex` off.
 3. No per-frame heap allocation in extract or batch build.
 4. `#![forbid(unsafe_code)]`.
 5. Shading-model ids stay in 0..=15.

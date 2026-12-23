@@ -688,7 +688,7 @@ impl Skinning {
 
     /// Gives back `instance`'s room in [`SKINNED`] and leaves it out of the pass until
     /// [`Self::set_source`], for one drawn some other way (a crowd body skinned from baked
-    /// clips). Its palette and bounds stay.
+    /// clips). Its palette, bounds and morph targets stay.
     pub fn release(&self, instance: InstanceId) {
         let mut guard = self.lock();
         let state = &mut *guard;

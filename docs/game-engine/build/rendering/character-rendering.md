@@ -26,7 +26,7 @@
   `set_teeth`, the iris with parallax made in `char.gbuffer`, lighting's `eye_direct` and
   `teeth_direct`.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
-  skipping unseen skinning, `CharacterLodChain`, crowds, hair, cloth, the `r.char.*`
+  impostors, hair, cloth, the `r.char.*`
   settings other than the debug view, the `char.*` surface. Settings: 9 keys, none live:
   `r.char.debug_view` is read, but it is a `Session` setting, and those are not live until they
   arrive with Play.
@@ -197,12 +197,40 @@ GPU pass against the oracle), and the three contract tests.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | CHAR-05 | todo |
+| P5 | L | CHAR-05, CHAR-25 | review |
 
-**Scope.** `CrowdRenderBatch` with baked animation textures (cook and vertex shader). Gate: 200
-instances inside the hard limit.
+**Scope.** Characters at the crowd LOD are skinned in the vertex shader from animation textures
+baked when the game loads, batched by mesh part and clip set, with the hand-over to and from their
+own pose. The offline cook is CHAR-26. Gate: 200 instances inside the hard limit.
 
 **Spec.** Task slicing step 6.
+
+**Built.** `euc_char_render`: `src/crowd.rs` (`CrowdClips`, `CrowdPlayback`, the vertex stages and
+their CPU twin), `Characters::add_crowd_animation`, `set_crowd_playback`, `needs_pose`,
+`entity_needs_pose` and `drawn_from`, one instanced draw a batch and view, and `MapCasters`
+batches for lighting's shadow maps. `euc_animation`: `AnimGraphInstance::playing` and
+`evaluations`, `BoundGraph::clips` and `clip_roots`, all read-only. `euc_client`: `src/crowds.rs`
+(`install_crowds`, `Crowds`, `CrowdBake`, `KeepOwnPose`, the `Extract` system
+`client.crowd_playbacks`). `r.char.animtex` is live.
+- The design points are ruled in `reviews/char07-char25-ruling.md`.
+- `bench_horde` on a software driver (lavapipe), 200 bodies of 14,000, 5,000 or 1,800 triangles, 127
+  in view, median frame: 201 ms with the hero mesh at every distance, 52 ms with a mesh per LOD, 53 ms
+  with the 71 bodies past the near cap also baked. So on this driver the lighter meshes are the
+  whole gain and baked clips are level at best (an earlier run at a near cap of 64 had them behind,
+  62 against 49 ms). They cut skinned vertices from 204,408 to 140,224, and save palette uploads,
+  poses and draws; a GPU is not measured.
+- Tests: `euc_char_render/tests/crowd.rs` and `map_shadows.rs`, `euc_client/tests/crowds.rs`,
+  `euc_animation/tests/playing.rs`, and the unit tests in both `crowd.rs` and `crowds.rs`.
+
+**Still open:**
+- Person check: run `bench_crowd_p5` on a hardware GPU with `r.char.animtex` on (hard limit
+  0.40 ms), then compare whole-frame GPU time with it on and off, with shadow cascades on. Compute
+  skinning runs once for every view; a baked body is skinned again in each view and shadow map. If
+  the whole frame is slower baked, the setting's default goes back for a ruling.
+- Until CHAR-08 nothing caps the number of crowd bodies, those past 80 m and the `Minimal` tier
+  included, and `r.char.lod2_cap` is not live.
+- The character feature's classification and batching still allocate per frame, as they did before.
+- The crowd vertex shader applies no morph targets.
 
 ### CHAR-08 Impostors for far characters
 
@@ -1118,6 +1146,53 @@ and is closed as met by REND-48 if the recount shows nothing is left.
 VER-42's allow-list.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md).
+
+### CHAR-25 A lighter mesh for each level of detail
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-05 | review |
+
+**Goal.** A character mesh can name a lighter mesh for the near and the crowd LOD, on the same
+skeleton, so a far character stops costing its full mesh. Filed with CHAR-07's ruling
+(`reviews/char07-char25-ruling.md`).
+
+**Tests.** `a_character_draws_a_lighter_mesh_at_each_lod`,
+`morph_weights_follow_a_character_through_its_lods`, `lods_that_do_not_fit_are_refused`,
+`a_horde_is_one_draw_and_holds_no_skinned_vertices`, `a_horde_at_the_camera_overflows_to_the_crowd`,
+`a_character_on_an_edge_does_not_flicker`, and geometry's
+`a_released_instance_holds_no_vertices_and_morphs_are_shared`.
+
+**Done when.** `cargo test -p euc_char_render -p euc_geometry`; `cargo run -p xtask -- ci`.
+
+**Built.** `Characters::set_mesh_lods` with `CharacterLods` and `CharacterLodMesh`,
+`CharacterLodChain::near_cap` (`r.char.near_cap`, live, default 56), `LOD_HYSTERESIS`, and
+`CharacterTier` as a component. Geometry's `Skinning` gained `set_source`, `release`,
+`add_released`, `set_shared_morphs` and `still_morphs`; the GPU scene `still_skin`.
+
+**Still open:**
+- A character only a shadow map sees competes for hero and near places by distance with those a
+  camera sees, as heroes did before. Ranking the camera's first would swap meshes as it turns.
+- The competitive limit of 16 characters at LOD0 and LOD1 is CHAR-12's.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), LOD selection.
+
+### CHAR-26 Cook baked crowd clips (`.manimtex`)
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-07 | todo |
+
+**Scope.** A cook step that bakes a skeleton's crowd clips offline, where CHAR-07 bakes them when
+the game loads: the versioned `.manimtex` header with a skeleton check, identical bytes for
+identical input, the packed-half format, and the resident budget (32 MB, hard limit 48 MB)
+reported. Clip sets can be removed too (`Characters::add_crowd_animation` keeps each until the
+feature is destroyed), so a game that loads sets by level does not grow.
+
+**Tests.** The cooked set's palettes against `CrowdBake`'s; the same bytes from two cooks; a file of
+another skeleton refused.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), Data formats and schemas.
 
 ## Module rules for implementers
 

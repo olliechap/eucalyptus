@@ -3135,7 +3135,8 @@ impl RenderFeature for CharacterFeature {
         }
         // Where the playback records start, now that every draw is known.
         let records = visible.len() as u32;
-        for (draw, words) in self.draws.iter().zip(visible.chunks_exact_mut(DRAW_WORDS)) {
+        let (draw_words, _) = visible.as_chunks_mut::<DRAW_WORDS>();
+        for (draw, words) in self.draws.iter().zip(draw_words) {
             if draw.crowd.is_some() {
                 words[DRAW_WORDS - 1] += records;
             }

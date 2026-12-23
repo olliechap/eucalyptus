@@ -130,12 +130,17 @@ struct Rig {
 
 impl Rig {
     fn new() -> Option<Self> {
+        Self::timed().map(|(rig, _)| rig)
+    }
+
+    fn timed() -> Option<(Self, euc_char_render::PassTimings)> {
         let device = Device::headless_for_test()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let feature = CharacterFeature::new();
         let characters = feature.characters();
+        let timings = feature.timings();
         r.add_feature(Box::new(feature)).expect("feature");
-        Some(Self { r, characters })
+        Some((Self { r, characters }, timings))
     }
 
     fn mesh(&mut self, data: &MeshData) -> CharacterMeshId {
@@ -560,9 +565,9 @@ fn a_horde_is_one_draw_and_holds_no_skinned_vertices() {
         rig.frame(&[camera(40.0)]);
     }
     let stats = rig.characters.stats();
-    assert_eq!(stats.lods, [8, 64, 328, 0]);
-    assert_eq!(stats.crowd, 328);
-    assert_eq!(stats.skinned_vertices, (8 * 501 + 64 * 65) * 4);
+    assert_eq!(stats.lods, [8, 56, 336, 0]);
+    assert_eq!(stats.crowd, 336);
+    assert_eq!(stats.skinned_vertices, (8 * 501 + 56 * 65) * 4);
 
     // Half of them leave; the camera sees a few of the rest.
     for id in ids.iter().step_by(2) {
@@ -757,6 +762,7 @@ fn lods_that_do_not_fit_are_refused() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_horde() {
+    let _alone = euc_verify_harness::bench::exclusive();
     for (name, lods, baked) in [
         ("hero mesh everywhere", false, false),
         ("a mesh per LOD", true, false),
@@ -816,4 +822,76 @@ fn bench_horde() {
             rig.characters.stats()
         );
     }
+}
+
+/// GPU milliseconds of the G-buffer pass over 200 bodies of 1,800 triangles at the crowd LOD,
+/// all in view, a frame each.
+fn crowd_p5(rig: &mut Rig, timings: &euc_char_render::PassTimings, frames: usize) -> Vec<f64> {
+    let mesh = rig.mesh(&figure(226, false, false));
+    rig.bake(mesh, None);
+    rig.characters.set_lod_chain(all_crowd());
+    let red = rig.material(RED);
+    let ids: Vec<CharacterId> = (0..200)
+        .map(|k| {
+            let place = at(f64::from(k % 20) - 9.5, 0.0, -f64::from(k / 20));
+            let desc = CharacterDesc::new(mesh, red, place);
+            rig.characters.spawn(rig.r.scene_mut(), desc).unwrap()
+        })
+        .collect();
+    let device = rig.r.device().clone();
+    let mut samples = Vec::new();
+    for frame in 0..frames + 8 {
+        for (k, id) in ids.iter().enumerate() {
+            // Two clips, as in a crossfade: the dearest body there is.
+            let play = CrowdPlayback::new(0, frame as f32 * 0.02 + k as f32 * 0.137);
+            let play = play.blended(1, 0.0, 0.3);
+            rig.characters.set_crowd_playback(*id, Some(play)).unwrap();
+        }
+        rig.frame(&[camera(25.0)]);
+        let pass = timings.read(&device).into_iter();
+        let ms = pass.filter(|(p, _)| *p == "char.gbuffer").map(|(_, ms)| ms);
+        if frame >= 8 {
+            samples.extend(ms);
+        }
+    }
+    assert_eq!(rig.characters.stats().crowd, 200);
+    assert_eq!(rig.characters.drawn(ViewId(0)), 200);
+    samples
+}
+
+/// The `bench_crowd_p5` budget row: 200 baked bodies' GPU time in one view. A software
+/// rasteriser, or an adapter with no timestamps, records nothing.
+#[test]
+#[ignore = "a benchmark: run it with --release -- --ignored"]
+fn bench_crowd_p5() {
+    let name = "euc_char_render::bench_crowd_p5";
+    let _alone = euc_verify_harness::bench::exclusive();
+    let Some((mut rig, timings)) = Rig::timed() else {
+        println!("{name}: not measured: no GPU adapter");
+        return;
+    };
+    let device = rig.r.device().clone();
+    if device.info().is_software() || device.caps().timestamp_period_ns <= 0.0 {
+        println!(
+            "{name}: not measured: {} is a software rasteriser or has no timestamps",
+            device.info().name
+        );
+        return;
+    }
+    let samples = crowd_p5(
+        &mut rig,
+        &timings,
+        euc_verify_harness::bench::sample_count(),
+    );
+    euc_verify_harness::bench::record(name, "ms", &samples);
+}
+
+/// What the benchmark draws works on any adapter; only its budget row needs a real GPU.
+#[test]
+fn the_p5_crowd_draws_headless() {
+    let Some((mut rig, timings)) = Rig::timed() else {
+        return;
+    };
+    let samples = crowd_p5(&mut rig, &timings, 2);
+    assert!(samples.iter().all(|ms| ms.is_finite() && *ms >= 0.0));
 }

@@ -307,6 +307,11 @@ fn a_phase_only_character_needs_no_pose() {
     s.draw(40.0);
     assert!(s.characters.drawn_from(id).unwrap().1);
     assert_eq!(s.playback(stranger), Some(own), "a game's own is left");
+    // A clip of the same name that was not baked is not mistaken for the one that was.
+    let twin = Arc::new((*walk).clone());
+    s.world.insert(e, PhaseOnly::new(twin, 0.5, 1.0)).unwrap();
+    s.extract(1.0);
+    assert_eq!(s.playback(e), None);
 }
 
 /// The bake holds a root-motion clip's root, turns the model and refuses a clip of another rig.
@@ -334,6 +339,16 @@ fn a_bake_holds_roots_and_turns_the_model() {
     let end = turned.palette(&CrowdPlayback::new(0, 1.0)).unwrap()[0];
     let start = turned.palette(&CrowdPlayback::new(0, 0.0)).unwrap()[0];
     assert!((end[11] - start[11] + 2.0).abs() < 1e-4);
+    // Another clip that was exported under the same name is another clip.
+    let mut dash = AnimClip::from_ir(&biped_cycle("dash", 0.5, 0.6, 5.0), &skeleton).unwrap();
+    dash.name = "run".into();
+    let both = CrowdBake::new(Arc::clone(&skeleton), 0.0)
+        .clip(Arc::clone(&run), false)
+        .clip(Arc::new(dash), false)
+        .bake()
+        .unwrap();
+    let end_z = |clip: u16| both.palette(&CrowdPlayback::new(clip, 1.0)).unwrap()[0][11];
+    assert!((end_z(1) - end_z(0) - 3.0).abs() < 1e-4);
     assert!(bake.clone().at_hz(0.0).bake().is_err());
     let mut other = (*skeleton).clone();
     other.hash ^= 1;
