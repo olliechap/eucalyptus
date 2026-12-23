@@ -45,7 +45,7 @@ A client opens content in two places only: `client.rs` (888) and `web.rs` (631).
 
 1. **Low, fixed.** In a game's own repository, with no engine above and no `--project`, `keygen` and `content-key` had no project to compare with, so they wrote and read a secret key inside it. The nearest folder with `.git` is now the project. Test: `a_games_repository_keeps_its_secret_keys_out`.
 2. **Low, fixed under PKG-07.** The inside-project check these commands share passed a path through a link, a missing folder and `..`, and passed every key when `--project` did not exist. `keygen --engine` with a missing folder did the same and is fixed here.
-3. **Low, not fixed.** A keyed web pack is accepted when some `.mpak` is present but not `content.mpak`; the game then refuses to start. It fails closed, and the ruling asks for any `.mpak`.
+3. **Low, not fixed.** A keyed desktop pack is accepted when some `.mpak` is present but not `content.mpak`; the game then refuses to start. It fails closed, and the ruling asks for any `.mpak`.
 4. **Low, not fixed, older than IO-37.** A mod's mount does not pass on `asset_levels`, so a mod's asset with several levels loads only its first.
 5. **Note, ruled.** Packing without `--shipping` allows a game with no key. A `.mreg` beside a package is matched by build id, not signed (IO-40).
 
