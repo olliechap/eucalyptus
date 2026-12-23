@@ -153,6 +153,9 @@ pub(crate) struct Timeline {
     /// The next submit fails as a lost device's would, since no driver here loses one.
     #[cfg(test)]
     lose_next_submit: AtomicBool,
+    /// The next submit is refused before the driver sees it, as one out of host memory is.
+    #[cfg(test)]
+    pub(crate) refuse_next_submit: AtomicBool,
 }
 
 impl Timeline {
@@ -167,6 +170,8 @@ impl Timeline {
             max_difference,
             #[cfg(test)]
             lose_next_submit: AtomicBool::new(false),
+            #[cfg(test)]
+            refuse_next_submit: AtomicBool::new(false),
         }
     }
 
@@ -279,6 +284,8 @@ impl Shared {
         {
             self.errors
                 .report(ValidationKind::Backend, format!("device lost: {reason}"));
+            // Reads awaited as futures now give `DeviceLost`.
+            self.readback.wakers.wake_all();
         }
         self.timeline
             .lost_error()
@@ -834,6 +841,8 @@ impl Queue {
                 );
             });
         }
+        // Declared before the lock is taken, so dropped after it.
+        let mut skipped: Vec<CommandList> = Vec::new();
         let mut submitted = shared
             .timeline
             .submitted
@@ -856,6 +865,19 @@ impl Queue {
                     "submit of a command list that uses {gone}, destroyed since it was recorded"
                 ),
             );
+        }
+        // A list recorded before an in-place read of a buffer it writes is refused, alone: the read
+        // relies on every submit after its claim leaving the buffer be. Kept until the submit lock
+        // is let go, as dropping a list wakes its reads.
+        for list in lists.extract_if(.., |list| {
+            shared.readback.any_read_in_place(&list.host_writes)
+        }) {
+            shared.errors.report(
+                ValidationKind::EncoderState,
+                "command list writes a buffer with an in-place read outstanding; it was not \
+                 submitted",
+            );
+            skipped.push(list);
         }
         let limit = shared.timeline.max_difference;
         for (fence, value) in waits {
@@ -936,8 +958,12 @@ impl Queue {
         shared.make_room(queue, *submitted)?;
         let serial = *submitted + 1;
         // The staging ring's pending uploads ride the first submit on a queue of the graphics
-        // family, recorded first in its batch (RHI-10c); its open chunks close with it.
-        let closing = if shared.on_graphics_family(index) {
+        // family, recorded first in its batch (RHI-10c); its open chunks close with it. The
+        // readback ring's pending reads follow them (RHI-10d), and are taken first: an upload
+        // queued before a read is then in this submit if the read is.
+        let carries = shared.on_graphics_family(index);
+        let reads = shared.readback.before_submit(carries);
+        let closing = if carries {
             shared.staging.before_submit()
         } else {
             None
@@ -949,6 +975,9 @@ impl Queue {
         if let Some(closing) = &closing {
             closing.wait_for_fills();
         }
+        let mut read_list = reads
+            .as_ref()
+            .map(|reads| crate::copy::record_reads(&self.device, self.kind, &reads.pending));
         let mut wait_pairs: Vec<(vk::Semaphore, u64)> = waits
             .iter()
             .map(|(fence, value)| (fence.inner.semaphore, *value))
@@ -961,7 +990,16 @@ impl Queue {
             .unwrap_or_else(PoisonError::into_inner);
         // Waits on other queues' semaphores, noted on them once the submit is made.
         let mut queue_waits: Vec<(usize, u64)> = Vec::new();
-        if let Some((at, upload_serial)) = uploads_at
+        if reads.is_some() {
+            // A read sees all work submitted before it, on any queue.
+            for (at, other) in shared.timeline.queues.iter().enumerate() {
+                if at != index
+                    && let Some(&newest) = other.state().pending.back()
+                {
+                    queue_waits.push((at, newest));
+                }
+            }
+        } else if let Some((at, upload_serial)) = uploads_at
             && at != index
             && upload_serial > shared.timeline.completed_cached()
         {
@@ -986,6 +1024,7 @@ impl Queue {
             .collect();
         let buffer_infos: Vec<vk::CommandBufferSubmitInfo> = uploads
             .iter()
+            .chain(read_list.iter())
             .chain(lists.iter())
             .filter_map(CommandList::raw)
             .map(|buffer| vk::CommandBufferSubmitInfo::default().command_buffer(buffer))
@@ -1008,35 +1047,51 @@ impl Queue {
             shared.assert_in_range(&wait_infos);
             shared.assert_in_range(&signal_infos);
         }
-        let result = {
+        let submit_now = || {
             let raw_queue = queue.raw.lock().unwrap_or_else(PoisonError::into_inner);
             // SAFETY: the queue is externally synchronised by its lock
-            // (VUID-vkQueueSubmit2-queue-parameter's host sync rule); every command buffer is
-            // in the executable state (ended by `finish`), was allocated from a pool of this
-            // queue's family (checked above) and is submitted once (the list gives it up
-            // below) and uses no buffer or texture destroyed before this submit (checked above;
-            // one destroyed later waits for its serial); each signalled value is above the
-            // semaphore's current value and lands after every value pending on it
-            // (VUID-VkSubmitInfo2-semaphore-03882): a queue's serials rise under the submit
-            // lock, and a fence is signalled once here, above every promised value, with the
-            // newest of them known landed, or signalled earlier on this same queue (whose signals
-            // land in submission order), or waited for by this batch; each wait is on a value a submit
-            // already made signals (a fence's promised value, or the serial of the submit that
-            // carried the newest uploads), so no wait precedes its signal. The staging ring's
-            // pending list, first in the batch, was just recorded from a pool of this queue's
-            // family, and every chunk it reads was closed with no fill still writing it. No
-            // value is more than `maxTimelineSemaphoreValueDifference` from its semaphore's
+            // (VUID-vkQueueSubmit2-queue-parameter's host sync rule). Every command buffer is in
+            // the executable state (ended by `finish`), was allocated from a pool of this queue's
+            // family (checked above), is submitted once (the list gives it up below) and uses no
+            // buffer or texture destroyed before this submit (checked above; one destroyed later
+            // waits for its serial). The staging ring's pending list, then the readback ring's,
+            // come first in the batch: both were just recorded from pools of this queue's family,
+            // and every chunk the uploads read was closed with no fill still writing it.
+            //
+            // Each signalled value is above the semaphore's current value and lands after every
+            // value pending on it (VUID-VkSubmitInfo2-semaphore-03882): a queue's serials rise
+            // under the submit lock, and a fence is signalled once here, above every promised
+            // value, with the newest of them known landed, or signalled earlier on this same queue
+            // (whose signals land in submission order), or waited for by this batch. Each wait is
+            // on a value a submit already made signals (a fence's promised value, the serial of
+            // the submit that carried the newest uploads, or another queue's newest), so no wait
+            // precedes its signal.
+            //
+            // No value is more than `maxTimelineSemaphoreValueDifference` from its semaphore's
             // current value or from a wait or signal outstanding on it
             // (VUID-VkSubmitInfo2-semaphore-03883 for signals, -03884 for waits): fence values
             // were checked above under the submit lock, which every submit needs, and a current
             // value only rises towards the newest signalled one, which the checks count;
-            // `make_room` kept this queue's semaphore near enough to `serial`; and the wait for
-            // uploads was moved up to within the difference of its queue's newest signal.
+            // `make_room` kept this queue's semaphore near enough to `serial`; and a wait on
+            // another queue is on its newest signal, or was moved up to within the difference of
+            // it.
             unsafe {
                 shared
                     .raw
                     .queue_submit2(*raw_queue, &[submit], vk::Fence::null())
             }
+        };
+        #[cfg(not(test))]
+        let result = submit_now();
+        #[cfg(test)]
+        let result = if shared
+            .timeline
+            .refuse_next_submit
+            .swap(false, Ordering::Relaxed)
+        {
+            Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)
+        } else {
+            submit_now()
         };
         #[cfg(test)]
         let result = if shared.timeline.lose_next_submit.load(Ordering::Relaxed) {
@@ -1051,7 +1106,11 @@ impl Queue {
                 // would have taken, which a lost device never completes, and go with the device.
                 // Lost before the submit lock is let go, so no other submit takes that serial.
                 let lost = shared.lose("vkQueueSubmit2");
-                for list in lists.iter_mut().chain(uploads.as_mut()) {
+                for list in lists
+                    .iter_mut()
+                    .chain(uploads.as_mut())
+                    .chain(read_list.as_mut())
+                {
                     list.retire(serial);
                 }
                 if closing.is_some() {
@@ -1063,7 +1122,13 @@ impl Queue {
             // pending uploads are dropped (and said so).
             if closing.is_some() {
                 shared.staging.after_submit(*submitted);
+            }
+            if closing.is_some() || reads.is_some() {
                 shared.resources.pending_carried(*submitted);
+            }
+            match &reads {
+                Some(reads) => shared.readback.reads_dropped(*submitted, reads),
+                None => shared.readback.after_submit(*submitted, std::iter::empty()),
             }
             if uploads.is_some() {
                 shared.errors.report(
@@ -1074,9 +1139,23 @@ impl Queue {
             return refuse(ValidationKind::Backend, format!("vkQueueSubmit2: {err}"));
         }
         *submitted = serial;
+        if closing.is_some() || reads.is_some() {
+            shared.resources.pending_carried(serial);
+        }
+        shared
+            .readback
+            .after_submit(serial, lists.iter_mut().map(|list| &mut list.reads));
+        if let Some(reads) = &reads
+            && read_list.as_ref().is_none_or(|list| list.raw().is_none())
+        {
+            // No command buffer could be had for the copies (the log says why).
+            shared.readback.reads_dropped(serial, reads);
+        }
+        if let Some(list) = &mut read_list {
+            list.retire(serial);
+        }
         if let Some(closing) = &closing {
             shared.staging.after_submit(serial);
-            shared.resources.pending_carried(serial);
             self.device.note_buffer_uses(&closing.buffers, serial);
         }
         if let Some(list) = &mut uploads {
@@ -1137,6 +1216,36 @@ mod tests {
     use crate::instance::Instance;
 
     const WAIT: Duration = Duration::from_secs(60);
+
+    /// A read sees work submitted before it on any queue, so its submit waits for each other
+    /// queue's newest. One Vulkan queue runs them all here, so the wait itself is looked at.
+    #[test]
+    fn a_read_waits_for_every_other_queue() {
+        let Some(device) = device(1 << 31) else {
+            return;
+        };
+        let desc = BufferDesc::new("unit", 16, BufferUsage::COPY_SRC | BufferUsage::COPY_DST);
+        let buffer = device.create_buffer_init(&desc, &[1; 16]).unwrap();
+        device.wait_idle().unwrap();
+        let mut newest = Vec::new();
+        for kind in [QueueKind::AsyncCompute, QueueKind::Copy] {
+            let mut encoder = device.encoder(kind);
+            encoder.update_buffer(buffer, 0, &[2; 16]);
+            newest.push(
+                device
+                    .queue(kind)
+                    .submit(vec![encoder.finish()], &[], &[])
+                    .unwrap(),
+            );
+        }
+        let read = device.read_buffer_async(buffer, 0, 16).unwrap();
+        for (at, serial) in [1, 2].into_iter().zip(newest) {
+            let state = device.shared.timeline.queues[at].state();
+            assert_eq!(state.waits.0.back(), Some(&(serial, read.serial())));
+        }
+        assert_eq!(read.wait(&device).unwrap(), [2; 16]);
+        assert!(device.take_validation_errors().is_empty());
+    }
 
     /// A device whose driver allows timeline values `limit` apart, with each queue kind
     /// on a timeline of its own whatever the adapter has: three timelines over one Vulkan queue.

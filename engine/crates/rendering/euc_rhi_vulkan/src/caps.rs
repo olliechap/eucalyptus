@@ -172,6 +172,8 @@ pub(crate) struct Adapter {
     pub max_timeline_difference: u64,
     /// `maxMemoryAllocationCount`: how many `vkAllocateMemory` allocations may be alive.
     pub max_allocations: u32,
+    /// `nonCoherentAtomSize`: the unit mapped memory that is not coherent is invalidated in.
+    pub non_coherent_atom: u64,
 }
 
 impl Adapter {
@@ -403,6 +405,7 @@ pub(crate) fn query(
         heaps,
         max_timeline_difference: p12.max_timeline_semaphore_value_difference,
         max_allocations: limits.max_memory_allocation_count,
+        non_coherent_atom: limits.non_coherent_atom_size,
     })
 }
 

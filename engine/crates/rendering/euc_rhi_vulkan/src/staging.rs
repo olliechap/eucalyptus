@@ -33,12 +33,12 @@ use euc_rhi::staging_core::{
     TexelLayout, WriterGuard,
 };
 use euc_rhi::{
-    HeapClass, MemoryLocation, RawHandle, RhiError, RhiValidationError, StagingBacking,
-    StagingEvent, StagingSlice, StagingStats, StagingTextureSlice, ValidationKind,
+    MemoryLocation, RawHandle, RhiError, RhiValidationError, StagingBacking, StagingEvent,
+    StagingSlice, StagingStats, StagingTextureSlice, ValidationKind,
 };
 
 use crate::device::Shared;
-use crate::memory::{Dedication, MappedPtr, MemAlloc, Owner, Tiling};
+use crate::mapped::MappedBuffer;
 
 fn validation(message: impl Into<String>) -> RhiError {
     RhiError::Validation(RhiValidationError::new(
@@ -49,10 +49,7 @@ fn validation(message: impl Into<String>) -> RhiError {
 
 /// One chunk: a `TRANSFER_SRC` buffer over upload memory, mapped for its whole life.
 pub(crate) struct Chunk {
-    pub buffer: vk::Buffer,
-    alloc: Mutex<Option<MemAlloc>>,
-    base: MappedPtr,
-    size: u64,
+    memory: MappedBuffer,
     /// Fills in progress; a submit waits for 0 before the GPU may read the chunk.
     writers: AtomicU32,
 }
@@ -66,6 +63,8 @@ pub(crate) enum Pending {
         dst: vk::Buffer,
         dst_offset: u64,
         size: u64,
+        /// `dst` is in readback memory, which the CPU reads in place.
+        host: bool,
     },
     Image {
         src: vk::Buffer,
@@ -244,11 +243,11 @@ impl StagingRing {
     // ----- device path -----
 
     /// Stages `data` (or `fill`'s `size` bytes) for `dst` at `dst_offset`, copied by the pending
-    /// list in the next graphics-family submit. The caller checked the destination.
+    /// list in the next graphics-family submit. The caller checked the destination; `host` says it
+    /// is in readback memory.
     pub(crate) fn upload_buffer<F: FnOnce(&mut [u8])>(
         &self,
-        dst: vk::Buffer,
-        handle: RawHandle,
+        (dst, handle, host): (vk::Buffer, RawHandle, bool),
         dst_offset: u64,
         size: u64,
         upload: Option<&[u8]>,
@@ -279,6 +278,7 @@ impl StagingRing {
                     dst,
                     dst_offset,
                     size: copy,
+                    host,
                 });
                 if inner.pending_dsts.insert(handle) {
                     inner.pending_buffers.push(handle);
@@ -405,8 +405,18 @@ impl StagingRing {
                 .alloc(bytes, align, kind)
                 .map_err(AllocError::into_rhi)?;
             if let Some((_, size)) = placement.created {
-                match create_chunk(&shared, size) {
-                    Ok(chunk) => {
+                let made = MappedBuffer::create(
+                    &shared,
+                    size,
+                    vk::BufferUsageFlags::TRANSFER_SRC,
+                    MemoryLocation::Upload,
+                );
+                match made {
+                    Ok(memory) => {
+                        let chunk = Chunk {
+                            memory,
+                            writers: AtomicU32::new(0),
+                        };
                         let at = placement.chunk as usize;
                         if inner.chunks.len() <= at {
                             inner.chunks.resize(at + 1, None);
@@ -422,7 +432,7 @@ impl StagingRing {
             let Some(chunk) = inner.chunks[placement.chunk as usize].clone() else {
                 return Err(RhiError::Device("staging chunk missing".into()));
             };
-            record(&shared, &mut inner, chunk.buffer, placement.offset);
+            record(&shared, &mut inner, chunk.memory.buffer, placement.offset);
             chunk.writers.fetch_add(1, Ordering::AcqRel);
             let slice = staging_core::slice(
                 placement.chunk,
@@ -436,7 +446,7 @@ impl StagingRing {
         let _writer = WriterGuard(&chunk.writers);
         let offset = slice.offset();
         let padded = round_up(bytes, 4);
-        debug_assert!(offset + padded <= chunk.size);
+        debug_assert!(offset + padded <= chunk.memory.range.size);
         // SAFETY: the chunk's memory is mapped for the chunk's life (memory.rs maps host-visible
         // memory once, and `vkFreeMemory` runs only when the chunk is destroyed: at retire, once
         // its serial completed and with no writer, or at trim, when it is free). The range
@@ -446,7 +456,7 @@ impl StagingRing {
         // is host-coherent (memory.rs picks only coherent types for it), so no flush is needed.
         let dst = unsafe {
             std::slice::from_raw_parts_mut(
-                chunk.base.as_ptr().add(offset as usize),
+                chunk.memory.range.base.as_ptr().add(offset as usize),
                 padded as usize,
             )
         };
@@ -464,7 +474,11 @@ impl StagingRing {
         if !inner.core.valid(chunk, generation) {
             return None;
         }
-        inner.chunks.get(chunk as usize)?.as_ref().map(|c| c.buffer)
+        inner
+            .chunks
+            .get(chunk as usize)?
+            .as_ref()
+            .map(|c| c.memory.buffer)
     }
 
     /// True when the pending list writes `handle`.
@@ -548,7 +562,7 @@ impl StagingRing {
                 // SAFETY: the core destroys a chunk only once the serial of the last submit that
                 // read it has completed, or when no submit ever read it (free, or just made), so
                 // nothing pending uses the buffer or its memory.
-                unsafe { destroy_chunk(shared, &chunk) };
+                unsafe { chunk.memory.destroy(shared) };
             }
         }
     }
@@ -564,7 +578,7 @@ impl StagingRing {
         inner.pending_buffers.clear();
         for chunk in inner.chunks.drain(..).flatten() {
             // SAFETY: the caller's contract.
-            unsafe { destroy_chunk(shared, &chunk) };
+            unsafe { chunk.memory.destroy(shared) };
         }
     }
 
@@ -575,16 +589,7 @@ impl StagingRing {
             .chunks
             .iter()
             .flatten()
-            .map(|c| {
-                let mapped = c
-                    .alloc
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .as_ref()
-                    .and_then(|a| a.mapped)
-                    == Some(c.base);
-                (c.buffer, mapped)
-            })
+            .map(|c| (c.memory.buffer, c.memory.still_mapped()))
             .collect()
     }
 }
@@ -633,86 +638,6 @@ fn write_upload<F: FnOnce(&mut [u8])>(dst: &mut [u8], upload: Upload<'_, F>, byt
         }
     }
     dst[bytes..].fill(0);
-}
-
-/// A chunk of `size` bytes: a transfer-source buffer in upload memory, mapped.
-fn create_chunk(shared: &Shared, size: u64) -> Result<Chunk, RhiError> {
-    let info = vk::BufferCreateInfo::default()
-        .size(size)
-        .usage(vk::BufferUsageFlags::TRANSFER_SRC)
-        .sharing_mode(vk::SharingMode::EXCLUSIVE);
-    // SAFETY: the size is above 0 (a chunk is at least 64 KiB) and the usage is not empty.
-    let buffer = unsafe { shared.raw.create_buffer(&info, None) }
-        .map_err(|err| RhiError::Device(format!("vkCreateBuffer: {err}")))?;
-    // SAFETY: `buffer` is a live buffer of this device.
-    let req = unsafe { shared.raw.get_buffer_memory_requirements(buffer) };
-    let alloc = shared
-        .memory
-        .allocate(
-            &shared.raw,
-            &req,
-            MemoryLocation::Upload,
-            Tiling::Linear,
-            Dedication::Shared,
-            Owner::Buffer(buffer),
-        )
-        .and_then(|alloc| match alloc.mapped {
-            Some(base) => Ok((alloc, base)),
-            None => {
-                // SAFETY: nothing was bound to the memory.
-                unsafe { shared.memory.free(&shared.raw, alloc) };
-                Err(RhiError::OutOfMemory {
-                    heap: HeapClass::Upload,
-                    bytes: size,
-                })
-            }
-        });
-    let (alloc, base) = match alloc {
-        Ok(made) => made,
-        Err(err) => {
-            // SAFETY: the buffer was never bound or used.
-            unsafe { shared.raw.destroy_buffer(buffer, None) };
-            return Err(err);
-        }
-    };
-    // SAFETY: the buffer has no memory yet; the allocator returned a range of a type its
-    // requirements allow, at its required alignment and inside the memory
-    // (VUID-vkBindBufferMemory-memoryOffset-01036, -size-01037, -memory-01035).
-    if let Err(err) = unsafe {
-        shared
-            .raw
-            .bind_buffer_memory(buffer, alloc.memory, alloc.offset)
-    } {
-        // SAFETY: the buffer was never used; nothing is bound to the memory.
-        unsafe {
-            shared.raw.destroy_buffer(buffer, None);
-            shared.memory.free(&shared.raw, alloc);
-        }
-        return Err(RhiError::Device(format!("vkBindBufferMemory: {err}")));
-    }
-    Ok(Chunk {
-        buffer,
-        alloc: Mutex::new(Some(alloc)),
-        base,
-        size,
-        writers: AtomicU32::new(0),
-    })
-}
-
-/// # Safety
-/// No submit that has not completed reads the chunk.
-unsafe fn destroy_chunk(shared: &Shared, chunk: &Chunk) {
-    // SAFETY: the caller's contract (VUID-vkDestroyBuffer-buffer-00922).
-    unsafe { shared.raw.destroy_buffer(chunk.buffer, None) };
-    if let Some(alloc) = chunk
-        .alloc
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-    {
-        // SAFETY: its only resource was just destroyed, after its last use completed.
-        unsafe { shared.memory.free(&shared.raw, alloc) };
-    }
 }
 
 #[cfg(test)]

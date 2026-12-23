@@ -20,7 +20,7 @@ use euc_rhi::{
 
 use crate::device::Device;
 use crate::memory::{
-    Dedication, MappedPtr, MemAlloc, MemoryStats, Owner, Tiling, DEDICATED_TARGET_BYTES,
+    Dedication, HostRange, MappedPtr, MemAlloc, MemoryStats, Owner, Tiling, DEDICATED_TARGET_BYTES,
 };
 use crate::pool::Pool;
 
@@ -68,6 +68,8 @@ pub(crate) struct BufferInfo {
     /// The host address of the buffer's first byte, for a `DeviceUpload` buffer in mapped,
     /// coherent memory (ReBAR or unified memory): written in place (RHI-10c).
     pub direct: Option<MappedPtr>,
+    /// The buffer is in readback memory: the CPU reads it in place (RHI-10d).
+    pub readback: bool,
     pub last_use: u64,
 }
 
@@ -93,8 +95,8 @@ struct Tables {
     textures_created: u64,
 }
 
-/// The serial of a retired entry that waits for the staging ring's pending list, until the submit
-/// that carries the list gives it its own ([`Resources::pending_carried`]).
+/// The serial of a retired entry that waits for the staging or readback ring's pending list, until
+/// the submit that carries the lists gives it its own ([`Resources::pending_carried`]).
 const WITH_PENDING: u64 = u64::MAX;
 
 #[derive(Clone, Copy, Debug)]
@@ -166,6 +168,16 @@ impl Resources {
         let mut retired = self.retired.lock().unwrap_or_else(PoisonError::into_inner);
         for (at, _) in retired.iter_mut().filter(|(at, _)| *at == WITH_PENDING) {
             *at = serial;
+        }
+    }
+
+    /// Where the CPU sees a live, mapped buffer's bytes, with its pin.
+    pub(crate) fn host_range(&self, buffer: Buffer) -> Option<(HostRange, Pin)> {
+        let tables = self.read();
+        let entry = tables.buffers.get(buffer.raw())?;
+        match &entry.memory {
+            Binding::Owned(alloc) => Some((alloc.host_range()?, entry.pin.clone())),
+            Binding::Placed => None,
         }
     }
 
@@ -1055,6 +1067,7 @@ impl Device {
             size: entry.desc.size,
             usage: entry.desc.usage,
             direct,
+            readback: entry.desc.memory == MemoryLocation::Readback,
             last_use: entry.last_use.load(Ordering::Acquire),
         })
     }
@@ -1083,7 +1096,7 @@ impl Device {
 
     /// Resource counts and bytes, as `euc_rhi` counts them: a buffer's size and a texture's
     /// [`TextureDesc::size_bytes`], whatever the driver rounded them to; the staging ring's
-    /// chunks alive and in flight (RHI-10c). Readback is RHI-10d's, and 0 here.
+    /// chunks alive and in flight (RHI-10c), and the readback ring's (RHI-10d).
     pub fn memory_report(&self) -> RhiMemoryReport {
         let pending = self
             .shared
@@ -1093,10 +1106,13 @@ impl Device {
             .unwrap_or_else(PoisonError::into_inner)
             .len();
         let staging = self.shared.staging.stats();
+        let readback = self.shared.readback.stats();
         let tables = self.tables();
         RhiMemoryReport {
             staging_bytes: staging.pooled_bytes + staging.dedicated_bytes,
             staging_in_flight_bytes: staging.in_flight_bytes,
+            readback_bytes: readback.pooled_bytes + readback.dedicated_bytes,
+            readback_in_flight_bytes: readback.in_flight_bytes,
             buffers: tables.buffers.live() as u32,
             buffer_bytes: tables.buffers.iter().map(|e| e.desc.size).sum(),
             textures: tables.textures.iter().count() as u32,
@@ -1138,9 +1154,12 @@ impl Device {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let pending = match item {
-            // A copy or layout move in the staging ring's pending list still writes it: it waits
-            // for the submit that carries the list, which is the next one on the graphics family.
-            Retired::Buffer(h) | Retired::Texture(h) => self.shared.staging.is_pending_dst(h),
+            // A copy or layout move in the staging ring's pending list still writes it, or one in
+            // the readback ring's still reads it: it waits for the submit that carries the lists,
+            // which is the next one on the graphics family.
+            Retired::Buffer(h) | Retired::Texture(h) => {
+                self.shared.staging.is_pending_dst(h) || self.shared.readback.is_pending_src(h)
+            }
             // Its memory outlives whatever was placed in it, so it waits as long as any resource
             // destroyed before it.
             Retired::Heap(_) => retired.iter().any(|(at, _)| *at == WITH_PENDING),

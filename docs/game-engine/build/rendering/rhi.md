@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [rendering/rhi.md](../../modules/rendering/rhi.md) |
-| Crates | `euc_rhi` (L2, over `wgpu`); `euc_rhi_vulkan` (L2, over `ash`: instance, device, queues and fences, RHI-10a; memory, RHI-10b; staging, ReBAR writes and copies, RHI-10c); `euc_rhi_d3d12`, `euc_rhi_metal` are specified, not built |
+| Crates | `euc_rhi` (L2, over `wgpu`); `euc_rhi_vulkan` (L2, over `ash`: instance, device, queues and fences, RHI-10a; memory, RHI-10b; staging, ReBAR writes and copies, RHI-10c; readback, RHI-10d); `euc_rhi_d3d12`, `euc_rhi_metal` are specified, not built |
 | Level now | v1 on `wgpu` |
 | Next level | v1 complete (M1), low-latency present and PSO cache for the 3D slice (P3a), native backends (P4 to P5) |
 | Checked against | `main` at `7ae8947` |
@@ -52,7 +52,11 @@
   `wgpu` ring; `DeviceUpload` buffers written in place where the memory is ReBAR or unified and
   nothing in flight uses them; the copy commands with `euc_rhi`'s checks; the CTS's staging file
   runs on it (91 tests on lavapipe).
-- **Missing:** the Vulkan backend's readback and passes (RHI-10d on), D3D12 and
+- Vulkan readback (RHI-10d, review): the readback ring on chunks of readback memory mapped once
+  for their life, sharing `euc_rhi::readback_core` with the `wgpu` ring; in-stream, device-path and
+  in-place reads, texture reads, and texture-to-texture and texture-to-buffer copies; the CTS's
+  buffer, texture, lifetime and readback files run on it (182 tests on lavapipe).
+- **Missing:** the Vulkan backend's barriers and passes (RHI-11 on), D3D12 and
   Metal, issued split barriers, bindless heap, separate compute
   and copy queues, GPU breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is applied (RHI-01).
   Settings: 11 keys, 4 live.
@@ -927,7 +931,10 @@ Still open:
 - Person check: every new `unsafe` block in `euc_rhi_vulkan` (`memory.rs`, `resources.rs`,
   `command.rs`, `caps.rs`), each with its `SAFETY` comment; the crate's allowance is unchanged.
   The same read did not sign off `memory.rs` and `resources.rs`; its findings are fixed (next
-  item) and the re-read is outstanding. It did not cover `command.rs` and `caps.rs`.
+  item). The re-read of `0984c6a`
+  signed them off, `command.rs` and `caps.rs` included (architect, delegated: Decision Maker, Opus 5.5;
+  `reviews/rhi37-rhi10b-rhi10c-reread.md`), on condition that the full `xtask ci` passes at the
+  merged head with the Khronos layer clean.
 - Fixed after that read, each with a test that fails without the fix: a list naming a buffer or
   texture destroyed since it was recorded is refused at submit (`InvalidHandle`, nothing
   submitted), and a list keeps the memory of what it names until it is dropped (H1); a heap, and
@@ -1071,7 +1078,7 @@ Choices:
   its `device_on(WriteThrough)` gives `None`.
 Still open:
 - Texture upload contents are checked by the validation layer only: the CTS's texture upload
-  tests read back, and join in RHI-10d. Buffer copies and uploads are checked byte for byte by
+  tests read back, and joined in RHI-10d. Buffer copies and uploads are checked byte for byte by
   the unit tests, which read lavapipe's host-visible device memory directly.
 - Ownership of exclusive resources between queue families (uploads are on the graphics family)
   and image layouts beyond `GENERAL` (RHI-11).
@@ -1082,7 +1089,10 @@ Still open:
   `MappedPtr`'s `Send`/`Sync`, `staging.rs`, `uploads.rs`, `copy.rs`, `command.rs`), each with
   its `SAFETY` comment; the crate's allowance is unchanged. Read (architect, delegated: Decision
   Maker, Opus 5.5; `reviews/rhi37-rhi10b-rhi10c-safety-ruling.md`) and not signed off; its findings
-  are fixed (next item) and the re-read is outstanding. It did not cover `command.rs`.
+  are fixed (next item). The re-read of `0984c6a`
+  signed them off, `command.rs` included (architect, delegated: Decision Maker, Opus 5.5;
+  `reviews/rhi37-rhi10b-rhi10c-reread.md`), on condition that the full `xtask ci` passes at the
+  merged head with the Khronos layer clean.
 - Fixed after that read: RHI-10b's H1; texture regions whose origin plus size overflows are
   refused in `euc_rhi::staging_core`, for both backends (M3); a list for a queue of another
   family than graphics logs `Unsupported` and skips texture copies until RHI-11 (M4). Threaded
@@ -1111,7 +1121,7 @@ here should note their placed resources for the aliasing check, as `euc_rhi`'s d
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | RHI-10c | todo |
+| P4 | M | RHI-10c | review |
 
 **Goal.** Copies to the CPU on the Vulkan backend through the readback ring's contract (RHI-22,
 RHI-26, RHI-27): pooled chunks in host-visible cached memory, persistently mapped, with `Readback`
@@ -1160,6 +1170,56 @@ copies ends with one; a read's copy follows the same rule. Turning on the `readb
 in the six staging tests wrapped in `needs!(staging, readback; ...)` and the texture upload tests
 that read back, which check texture upload contents for the first time on Vulkan. Buffers keep a
 last-use serial (`note_buffer_uses`); a read of a buffer should note it too.
+
+**Built (review).** As above, with the changes the choices below name. `euc_rhi` gains a public
+`readback_core` module (the ring's chunk model, `ReadbackCore`, its wakers, `check_buffer_read` and
+`TextureRead`, moved out of the `wgpu` glue with their unit tests). `euc_rhi_vulkan` gains
+`src/readback.rs` (the ring, in-place reads, `Readback`, `TextureReadback` and the `Device` read
+calls), `src/mapped.rs` (a buffer mapped for its life, now a staging chunk's too),
+`CommandEncoder::{read_buffer, copy_texture, copy_texture_to_buffer}` and the submit's reads in
+`queue.rs`. On lavapipe with the Khronos layer (1.3.275) on and clean: the Vulkan CTS target runs
+182 tests (91 before), the unit tests 65, `tests/vulkan.rs` 21; `euc_rhi`'s CTS 473 and its unit
+tests 98. Twenty-four deliberate breakages of the new code each fail a test.
+Provisional on: RHI-10c, RHI-10b, RHI-10a (all review).
+Choices:
+- **One chunk model for both backends**, as RHI-10c did for staging: `ReadbackCore` and the wakers
+  moved from `euc_rhi/src/readback.rs` with their tests, and both rings drive them. On Vulkan the
+  mapping steps are immediate: a chunk is always mapped, "mapped" means its serial completed and
+  its bytes were invalidated, and "unmapped" is bookkeeping.
+- **A device-path read's copy waits in a pending list** that the next submit on the graphics family
+  records after the pending uploads and before the caller's lists. That submit waits for the newest
+  work of every other queue, so a read sees everything submitted before the call on any queue.
+- **In-place reads copy nothing.** They wait for the work submitted so far and read the buffer's own
+  memory. A claim pins the memory, so a buffer destroyed before the read is taken still gives its
+  bytes. A command that writes a claimed buffer is logged and skipped, and a list recorded earlier
+  that writes one is skipped at submit, alone (RHI-27's and RHI-38's rules).
+- **Writes into readback memory end in a barrier to the host** (`HOST` stage, `HOST_READ`), which a
+  completed timeline wait does not imply. Only lists that write such memory pay for it.
+- **Invalidation is of whole atoms** (`nonCoherentAtomSize`), clamped to the end of a dedicated
+  allocation, and happens when the read lands, once a chunk however many reads share it.
+- **A refused submit fails its reads** with `RhiError::Readback` instead of leaving them pending; a
+  lost device fails every read with `DeviceLost` and wakes its waker.
+- **A read of a multisampled texture is refused** on both backends with a validation
+  error (`TextureRead::new`), before anything reaches the driver.
+- **The CTS gets a `copies` area** for tests that need the copy commands and no passes, so those run
+  on Vulkan now; the four texture tests that relied on `wgpu` clearing new textures write zeros
+  first, since Vulkan does not clear.
+Still open:
+- `TimestampReadback` and the two CTS tests that read timestamps: the Vulkan backend has no
+  timestamp pools or passes until RHI-11 and RHI-12. The shared core carries the rule already.
+- `copy_texture` and `copy_texture_to_buffer` in a list for a queue outside the graphics family
+  are skipped as RHI-10c's texture copies are, until RHI-11 moves ownership.
+- Real non-coherent memory: lavapipe has only coherent types. A test pretends otherwise, so the
+  Khronos layer checks the ranges, but nothing here shows stale bytes when the call is missing.
+- Carried to VER-23: the CTS on a discrete GPU with dedicated compute and transfer families and the
+  layer installed, for the cross-queue wait before a read, the host barrier and the cached
+  readback memory.
+- Person check: a read never sees bytes from before its copy completed
+  (`an_in_place_read_lands_only_after_the_work_before_it`,
+  `a_pending_read_runs_before_the_lists_of_the_submit_that_carries_it`,
+  `reads_from_many_threads_each_see_their_own_writes`).
+- Person check: every `unsafe` block in `readback.rs`, `mapped.rs`, `memory.rs`'s invalidate and
+  the new copies in `copy.rs` and `queue.rs`, and the public `euc_rhi::readback_core` module.
 
 ### RHI-11 Vulkan backend: barriers and async compute
 
@@ -2358,8 +2418,10 @@ Choices:
 Still open:
 - Person check: an architect read of the checks and `SAFETY` text (`euc_rhi*` is protected). Read
   (architect, delegated: Decision Maker, Opus 5.5; `reviews/rhi37-rhi10b-rhi10c-safety-ruling.md`): accepted
-  for `review` once C1 and C2 were met. They are, with C3 and C4; the re-read of those changes is
-  outstanding.
+  for `review` once C1 and C2 were met. They are, with C3 and C4. The re-read of `0984c6a`
+  signed them off (architect, delegated: Decision Maker, Opus 5.5;
+  `reviews/rhi37-rhi10b-rhi10c-reread.md`), on condition that the full `xtask ci` passes at the
+  merged head with the Khronos layer clean.
 
 ### RHI-38 A staged write and an in-place read of one buffer exclude each other
 

@@ -19,6 +19,7 @@ use crate::pipeline::PipelineCache;
 use crate::query::{TimestampEntry, TimestampPool};
 use crate::queue::{Fence, InPlace, Queue, QueueKind, Timeline};
 use crate::readback::{self, ReadbackRing, ReadbackStats, RingSlice};
+use crate::readback_core::{self, TextureRead};
 use crate::staging::{self, StagingDesc, StagingRing};
 use crate::types::{
     AddressMode, BufferDesc, BufferUsage, FilterMode, Format, FormatClass, MemoryLocation,
@@ -751,7 +752,7 @@ pub struct Readback {
     skip: usize,
     serial: u64,
     /// For a read recorded in a command list (RHI-26): its list's serial once submitted,
-    /// [`readback::READ_UNSUBMITTED`] before, [`readback::READ_ABANDONED`] if it never will be.
+    /// [`readback_core::READ_UNSUBMITTED`] before, [`readback_core::READ_ABANDONED`] if it never will be.
     in_stream: Option<Arc<AtomicU64>>,
     done: bool,
     /// Its waker's key, while it has one.
@@ -859,7 +860,7 @@ impl Readback {
         match &self.in_stream {
             None => self.serial,
             Some(cell) => match cell.load(Ordering::Acquire) {
-                readback::READ_ABANDONED => 0,
+                readback_core::READ_ABANDONED => 0,
                 serial => serial,
             },
         }
@@ -868,7 +869,7 @@ impl Readback {
     fn abandoned(&self) -> bool {
         self.in_stream
             .as_ref()
-            .is_some_and(|cell| cell.load(Ordering::Acquire) == readback::READ_ABANDONED)
+            .is_some_and(|cell| cell.load(Ordering::Acquire) == readback_core::READ_ABANDONED)
     }
 
     /// Blocks until the bytes are ready. A read recorded in a command list that has not been
@@ -887,7 +888,7 @@ impl Readback {
         }
         let serial = self.serial();
         if self.in_stream.is_some() {
-            if serial == readback::READ_UNSUBMITTED {
+            if serial == readback_core::READ_UNSUBMITTED {
                 return Err(validation(
                     "wait on a read whose command list has not been submitted".to_string(),
                 ));
@@ -935,7 +936,7 @@ impl std::future::Future for Readback {
                 *this.key.get_or_insert_with(|| this.loss.wakers.key()),
                 slice.chunk,
             ),
-            ReadSource::InPlace { key, .. } => (*this.key.insert(*key), readback::IN_PLACE),
+            ReadSource::InPlace { key, .. } => (*this.key.insert(*key), readback_core::IN_PLACE),
         };
         // Registered before the check, so a callback between the two still wakes it.
         this.loss.wakers.register(key, chunk, cx.waker());
@@ -950,12 +951,7 @@ impl std::future::Future for Readback {
 /// [`Readback`] of its padded rows, which it packs tightly when taken.
 pub struct TextureReadback {
     readback: Readback,
-    width: u32,
-    height: u32,
-    format: Format,
-    /// Bytes per row in the copy, and in the texels.
-    padded: u32,
-    unpadded: u32,
+    read: TextureRead,
 }
 
 impl TextureReadback {
@@ -963,7 +959,7 @@ impl TextureReadback {
     /// `Some`. Once the device is lost, a read not yet taken gives `Err(RhiError::DeviceLost)`.
     pub fn try_take(&mut self) -> Option<Result<TextureData, RhiError>> {
         let mapped = self.readback.try_take()?;
-        Some(mapped.map(|mapped| self.pack(&mapped)))
+        Some(mapped.map(|mapped| self.read.pack(&mapped)))
     }
 
     /// The timeline serial the copy was submitted with.
@@ -973,27 +969,8 @@ impl TextureReadback {
 
     /// Blocks until the texels are ready; a page refuses, as [`Readback::wait`] does.
     pub fn wait(self, device: &Device) -> Result<TextureData, RhiError> {
-        let Self {
-            readback,
-            width,
-            height,
-            format,
-            padded,
-            unpadded,
-        } = self;
-        let mapped = readback.wait(device)?;
-        Ok(pack_rows(&mapped, width, height, format, padded, unpadded))
-    }
-
-    fn pack(&self, mapped: &[u8]) -> TextureData {
-        pack_rows(
-            mapped,
-            self.width,
-            self.height,
-            self.format,
-            self.padded,
-            self.unpadded,
-        )
+        let mapped = self.readback.wait(device)?;
+        Ok(self.read.pack(&mapped))
     }
 }
 
@@ -1007,29 +984,7 @@ impl std::future::Future for TextureReadback {
         let this = self.get_mut();
         std::pin::Pin::new(&mut this.readback)
             .poll(cx)
-            .map(|result| result.map(|mapped| this.pack(&mapped)))
-    }
-}
-
-/// A texture copy's rows, `padded` bytes apart, packed to `unpadded` bytes each.
-fn pack_rows(
-    mapped: &[u8],
-    width: u32,
-    height: u32,
-    format: Format,
-    padded: u32,
-    unpadded: u32,
-) -> TextureData {
-    let mut bytes = Vec::with_capacity((unpadded * height) as usize);
-    for row in 0..height {
-        let start = (row * padded) as usize;
-        bytes.extend_from_slice(&mapped[start..start + unpadded as usize]);
-    }
-    TextureData {
-        width,
-        height,
-        format,
-        bytes,
+            .map(|result| result.map(|mapped| this.read.pack(&mapped)))
     }
 }
 
@@ -2750,17 +2705,7 @@ impl Device {
         size: u64,
     ) -> Result<Readback, RhiError> {
         refuse_inside_fill()?;
-        // Checked (RHI-27): a range whose end overflows is refused, never wrapped past the test.
-        if !offset.is_multiple_of(4)
-            || !size.is_multiple_of(4)
-            || size == 0
-            || offset.checked_add(size).is_none_or(|end| end > raw.size())
-        {
-            return Err(validation(format!(
-                "readback of {size} bytes at {offset} from a {}-byte buffer (4-byte aligned)",
-                raw.size()
-            )));
-        }
+        readback_core::check_buffer_read(offset, size, raw.size())?;
         if raw.usage().contains(wgpu::BufferUsages::MAP_READ) {
             // One in-place read of a buffer at a time (RHI-27): a second's map would fail, and
             // dropping it would unmap the buffer under the first. Checked and claimed in one
@@ -2961,34 +2906,8 @@ impl Device {
                 .ok_or(RhiError::InvalidHandle(texture.raw()))?;
             (entry.raw.clone(), entry.desc.clone())
         };
-        if !desc.usage.contains(TextureUsage::COPY_SRC) {
-            return Err(validation(format!(
-                "{} cannot be read back without COPY_SRC",
-                desc.label
-            )));
-        }
-        if desc.format == Format::Depth24PlusStencil8 {
-            return Err(RhiError::Unsupported("reading back Depth24PlusStencil8"));
-        }
-        if desc.format.is_compressed() {
-            return Err(RhiError::Unsupported("reading back compressed textures"));
-        }
-        if mip >= u32::from(desc.mip_levels.max(1)) {
-            return Err(validation(format!("{} has no mip {mip}", desc.label)));
-        }
-        let layers = match desc.dimension {
-            TextureDimension::D3 => (desc.extent[2] >> mip).max(1),
-            _ => u32::from(desc.array_layers.max(1)),
-        };
-        if layer >= layers {
-            return Err(validation(format!("{} has no layer {layer}", desc.label)));
-        }
-        let [width, height] = desc.mip_extent(mip);
-        let texel = desc.format.block_bytes();
-        let unpadded = width * texel;
-        let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let size = u64::from(padded) * u64::from(height);
+        let read = TextureRead::new(&desc, mip, layer)?;
+        let size = read.size();
         let aspect = if desc.format.is_depth() {
             wgpu::TextureAspect::DepthOnly
         } else {
@@ -3010,13 +2929,13 @@ impl Device {
                     buffer: dst,
                     layout: wgpu::TexelCopyBufferLayout {
                         offset: at,
-                        bytes_per_row: Some(padded),
-                        rows_per_image: Some(height),
+                        bytes_per_row: Some(read.padded),
+                        rows_per_image: Some(read.height),
                     },
                 },
                 wgpu::Extent3d {
-                    width,
-                    height,
+                    width: read.width,
+                    height: read.height,
                     depth_or_array_layers: 1,
                 },
             );
@@ -3024,11 +2943,7 @@ impl Device {
         let serial = self.scoped(|| self.shared.timeline.submit_raw(Vec::new()))?;
         Ok(TextureReadback {
             readback: self.ring_readback(slice, size, serial),
-            width,
-            height,
-            format: desc.format,
-            padded,
-            unpadded,
+            read,
         })
     }
 

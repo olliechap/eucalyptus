@@ -17,6 +17,7 @@ use euc_rhi::{
 
 use crate::copy::image_copy;
 use crate::device::Device;
+use crate::readback::StagedWrite;
 use crate::resources::BufferInfo;
 use crate::staging::StagingRing;
 
@@ -60,13 +61,12 @@ impl Device {
         if data.is_empty() {
             return Ok(());
         }
-        let info = self.checked_write(buffer, offset, data.len() as u64)?;
+        let (info, _write) = self.checked_write(buffer, offset, data.len() as u64)?;
         if self.write_direct(buffer, &info, offset, data) {
             return Ok(());
         }
         self.shared.staging.upload_buffer::<fn(&mut [u8])>(
-            info.raw,
-            buffer.raw(),
+            (info.raw, buffer.raw(), info.readback),
             offset,
             data.len() as u64,
             Some(data),
@@ -87,7 +87,7 @@ impl Device {
         if size == 0 {
             return Ok(());
         }
-        let info = self.checked_write(buffer, offset, size)?;
+        let (info, _write) = self.checked_write(buffer, offset, size)?;
         if info.direct.is_some() {
             // The fill runs into scratch first, as the ring's do, so a fill that panics writes
             // nothing anywhere.
@@ -102,8 +102,7 @@ impl Device {
                 Ok(())
             } else {
                 self.shared.staging.upload_buffer::<fn(&mut [u8])>(
-                    info.raw,
-                    buffer.raw(),
+                    (info.raw, buffer.raw(), info.readback),
                     offset,
                     size,
                     Some(&scratch[..len]),
@@ -113,14 +112,25 @@ impl Device {
             return_scratch(scratch);
             return result;
         }
-        self.shared
-            .staging
-            .upload_buffer(info.raw, buffer.raw(), offset, size, None, Some(fill))
+        self.shared.staging.upload_buffer(
+            (info.raw, buffer.raw(), info.readback),
+            offset,
+            size,
+            None,
+            Some(fill),
+        )
     }
 
     /// `euc_rhi`'s checks on a write: a live buffer, a 4-byte aligned offset, and the write
-    /// (padded to 4) inside the buffer.
-    fn checked_write(&self, buffer: Buffer, offset: u64, len: u64) -> Result<BufferInfo, RhiError> {
+    /// (padded to 4) inside the buffer, which is not read in place. A write into readback memory
+    /// is registered until the caller has queued its copy and drops what this returns, so no read
+    /// in place starts between the two (RHI-38).
+    fn checked_write(
+        &self,
+        buffer: Buffer,
+        offset: u64,
+        len: u64,
+    ) -> Result<(BufferInfo, Option<StagedWrite<'_>>), RhiError> {
         let info = self
             .buffer_info(buffer)
             .ok_or(RhiError::InvalidHandle(buffer.raw()))?;
@@ -139,7 +149,12 @@ impl Device {
                 info.size
             )));
         }
-        Ok(info)
+        let write = if info.readback {
+            Some(self.shared.readback.begin_staged_write(buffer.raw())?)
+        } else {
+            None
+        };
+        Ok((info, write))
     }
 
     /// Writes `data` (padded with zeros to 4 bytes) straight into a `DeviceUpload` buffer's

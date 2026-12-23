@@ -12,10 +12,9 @@
 //! conformance suite's instance, device and queue files run against this backend unchanged
 //! (`tests/cts`). RHI-10b adds memory (TLSF blocks, buffers, textures, placed resources); RHI-10c
 //! the upload staging ring over persistently mapped upload memory ([`StagingRing`]), in-place
-//! writes of `DeviceUpload` buffers where the adapter has ReBAR, and the copy commands. Readback
-//! (RHI-10d), barriers and async compute (RHI-11), and bindless, pipelines and the swapchain
-//! (RHI-12) come later; until `euc_rhi::Device`
-//! forwards to a native backend, nothing in the engine uses this crate, and `wgpu` stays the
+//! writes of `DeviceUpload` buffers where the adapter has ReBAR, and the copy commands; RHI-10d
+//! the readback ring ([`Readback`]) and in-place reads. Barriers and async compute (RHI-11), and
+//! bindless, pipelines and the swapchain (RHI-12) come later; until `euc_rhi::Device` forwards to a native backend, nothing in the engine uses this crate, and `wgpu` stays the
 //! backend every game runs on.
 //!
 //! The device needs Vulkan 1.3 with timeline semaphores, `synchronization2` and dynamic
@@ -28,9 +27,11 @@ mod copy;
 mod device;
 mod instance;
 mod log;
+mod mapped;
 mod memory;
 mod pool;
 mod queue;
+mod readback;
 mod resources;
 mod staging;
 mod tlsf;
@@ -42,6 +43,7 @@ pub use device::{Device, MemoryHeap};
 pub use instance::{Instance, VALIDATION_LAYER};
 pub use memory::MemoryStats;
 pub use queue::{Fence, Queue};
+pub use readback::{Readback, TextureReadback};
 pub use staging::StagingRing;
 
 /// Every Vulkan adapter on the machine with its caps, for a settings page's GPU probe; empty

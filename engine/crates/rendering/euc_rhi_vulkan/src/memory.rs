@@ -98,6 +98,19 @@ impl MappedPtr {
     }
 }
 
+/// Where the CPU sees a resource's bytes: its host address, and its place in the mapped memory,
+/// for the invalidate that non-coherent memory needs before a read (RHI-10d).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HostRange {
+    pub base: MappedPtr,
+    pub size: u64,
+    memory: vk::DeviceMemory,
+    offset: u64,
+    type_index: u32,
+    /// The memory is the resource's alone and ends with it.
+    dedicated: bool,
+}
+
 /// A resource's memory.
 #[derive(Debug)]
 pub(crate) struct MemAlloc {
@@ -122,6 +135,18 @@ enum Source {
 }
 
 impl MemAlloc {
+    /// Its bytes as the CPU sees them, when the memory is mapped.
+    pub(crate) fn host_range(&self) -> Option<HostRange> {
+        self.mapped.map(|base| HostRange {
+            base,
+            size: self.size,
+            memory: self.memory,
+            offset: self.offset,
+            type_index: self.type_index,
+            dedicated: self.dedicated(),
+        })
+    }
+
     pub(crate) fn dedicated(&self) -> bool {
         matches!(self.source, Source::Dedicated)
     }
@@ -180,6 +205,13 @@ pub(crate) struct Allocator {
     /// `vkMapMemory` calls made: one per host-visible block or dedicated allocation, never one
     /// per use (RHI-10c).
     maps: AtomicU64,
+    /// `nonCoherentAtomSize`: what an invalidate's range is rounded out to.
+    atom: u64,
+    /// `vkInvalidateMappedMemoryRanges` calls made.
+    invalidates: AtomicU64,
+    /// Treats every memory type as non-coherent, which no readback memory here is.
+    #[cfg(test)]
+    pub(crate) pretend_non_coherent: std::sync::atomic::AtomicBool,
 }
 
 fn list_index(type_index: u32, tiling: Tiling) -> usize {
@@ -203,8 +235,13 @@ fn out_of_memory(location: MemoryLocation, bytes: u64) -> RhiError {
 
 impl Allocator {
     /// The allocator over an adapter's memory, which allows `max_allocations`
-    /// (`maxMemoryAllocationCount`) allocations at once.
-    pub(crate) fn new(props: &vk::PhysicalDeviceMemoryProperties, max_allocations: u32) -> Self {
+    /// (`maxMemoryAllocationCount`) allocations at once and invalidates mapped memory in units of
+    /// `atom` (`nonCoherentAtomSize`).
+    pub(crate) fn new(
+        props: &vk::PhysicalDeviceMemoryProperties,
+        max_allocations: u32,
+        atom: u64,
+    ) -> Self {
         let types = props.memory_types_as_slice().to_vec();
         let heaps = props.memory_heaps_as_slice().to_vec();
         Self {
@@ -218,6 +255,10 @@ impl Allocator {
             allocations: AtomicU32::new(0),
             max_allocations,
             maps: AtomicU64::new(0),
+            atom: atom.max(1),
+            invalidates: AtomicU64::new(0),
+            #[cfg(test)]
+            pretend_non_coherent: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -230,6 +271,47 @@ impl Allocator {
         self.flags(type_index).contains(
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
         )
+    }
+
+    /// Makes what the GPU wrote to `len` bytes at `at` of `range` visible to the CPU: nothing in
+    /// coherent memory, an invalidate elsewhere. The writes must have completed, with a barrier to
+    /// the host after them.
+    ///
+    /// # Safety
+    /// The range's memory is alive.
+    pub(crate) unsafe fn invalidate(
+        &self,
+        raw: &ash::Device,
+        range: &HostRange,
+        at: u64,
+        len: u64,
+    ) -> Result<(), vk::Result> {
+        let coherent = self.host_coherent(range.type_index);
+        #[cfg(test)]
+        let coherent = coherent && !self.pretend_non_coherent.load(Ordering::Relaxed);
+        if coherent {
+            return Ok(());
+        }
+        // A range in a block starts and ends on 256 bytes, the most an atom may be, and blocks are
+        // whole atoms, so rounding out reaches no other resource; a dedicated allocation may end
+        // inside an atom, where the range ends with it.
+        let start = (range.offset + at) / self.atom * self.atom;
+        let end = (range.offset + at + len).next_multiple_of(self.atom);
+        let end = if range.dedicated {
+            end.min(range.size)
+        } else {
+            end
+        };
+        let mapped = vk::MappedMemoryRange::default()
+            .memory(range.memory)
+            .offset(start)
+            .size(end - start);
+        // SAFETY: the memory is alive (the caller's contract) and mapped whole for its life
+        // (VUID-VkMappedMemoryRange-memory-00684); the range lies inside it, starts on an atom
+        // and ends on one or at the memory's end (-offset-00687, -size-01390).
+        unsafe { raw.invalidate_mapped_memory_ranges(&[mapped]) }?;
+        self.invalidates.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 
     fn heap_of(&self, type_index: u32) -> usize {
@@ -614,6 +696,12 @@ impl Allocator {
         self.maps.load(Ordering::Relaxed)
     }
 
+    /// `vkInvalidateMappedMemoryRanges` calls made so far, for the tests.
+    #[cfg(test)]
+    pub(crate) fn invalidate_count(&self) -> u64 {
+        self.invalidates.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn stats(&self) -> MemoryStats {
         let lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
         let mut stats = MemoryStats {
@@ -717,7 +805,7 @@ mod tests {
                 },
             };
         }
-        Allocator::new(&props, 4096)
+        Allocator::new(&props, 4096, 64)
     }
 
     use vk::MemoryPropertyFlags as F;
