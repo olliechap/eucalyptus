@@ -604,11 +604,12 @@ builds running:
 | Building the 1M-record database | 15.3 s | 29 s |
 
 Peak resident memory about 3.6 GB. Building costs about twice as long, for the extra tokens and the
-name index; it is inside the 60 s rebuild target, which also reads the `.meta` files.
+name index. That time leaves out reading the `.meta` files, so it does not show that the 60 s full
+rebuild target is met; the bench for that row, `bench_rebuild_1m`, does not exist yet (ADB-13).
 
 Still open:
 - Extracted metadata is not saved in the index cache, so only a database a cook has filled finds
-  `2048px` by metadata: `asset_search`, which opens the folder fresh, does not.
+  `2048px` by metadata: `asset_search`, which opens the folder fresh, does not (ADB-15).
 - A mistake in a word of five letters or fewer, typed alone, can leave too few trigrams to match.
 - The command palette is the studio's; nothing in this repository calls `search_fuzzy` yet.
 - Person check: samples for the `bench_search_text` row on the reference runner (VER-20).
@@ -660,6 +661,8 @@ has a bench at 5M assets, on a record store that does not hold 20M records in me
   transaction, rebuild, and index bytes per asset.
 - Decide whether records stay in memory or move to the specified `euc_asset_db_index` store. A
   new crate and dependency need a licence check against `deny.toml` and a ruling.
+- Build time and peak memory with the text index and the fuzzy name index together (ADB-11 measured
+  29 s and about 3.6 GB at 1M records), and whether the name index is built on first use instead.
 - Dense node indices per session for graph walks.
 - `bench_cell_closure` to its 15 ms target, through dense node indices (ADB-07 measured 17 to
   19.4 ms).
@@ -701,6 +704,18 @@ runtime registry stays within its budget at 5M assets.
 **Spec.** [Runtime registry](../../modules/assets/asset-database.md#runtime-registry); Data formats
 (`.mreg`); [Performance budgets](../../modules/assets/asset-database.md#performance-budgets);
 [Evolution path](../../modules/assets/asset-database.md#evolution-path) v2.
+
+### ADB-15 Extracted metadata in the index cache
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ADB-11, ADB-12 | todo |
+
+**Scope.** Filed by `reviews/p5/batch2-ruling.md` (point 6). Save extracted metadata in the index cache with
+the source hash it came from, drop it when that hash differs, and index it when the database opens.
+Test that `asset_search` finds `2048px` in a fresh process after a cook.
+
+**Spec.** [Index layout](../../modules/assets/asset-database.md#index-layout); ADB-11.
 
 ## Module rules for implementers
 
