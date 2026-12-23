@@ -96,6 +96,7 @@ plus one wording fix for 6. Filed: nothing new; 2 adds to SCRIPT-34 and SCRIPT-3
    Any other change to a protected path, `engine/ci/pre-merge.ron`, `verify/baselines` or `verify/gates`
    goes to a person. Ollie can reverse this. SCRIPT-07's person checks stay due before `done`.
 
+   (The crate list below is replaced by `reviews/p5-held-batch-crates-ruling.md`, 2026-12-23.)
    **New crates**, approved unaudited (BUILD-48 addendum), for `new:` and `line:` notes if PR 1135 lands
    first. I read names, versions and licence fields, not their code. The split is by name, not by tree.
    - UI-28: accesskit_atspi_common 0.21.2, accesskit_unix 0.24.2, async-broadcast 0.7.2, async-channel 2.5.0,

@@ -9,6 +9,8 @@
 targets = []
 
 [advisories]
+# cargo-deny 0.22 narrows its default to direct dependencies; `all` keeps every version the same.
+unmaintained = "all"
 # Unmaintained-crate advisories already in the tree. Each entry names the crate that pulls it in, what
 # replacing it would take, its approver and a review-by date (cargo-deny has no expiry field). Remove
 # an entry when that crate drops the dependency; cargo-deny's `advisory-not-detected` warning says so.
@@ -18,6 +20,10 @@ ignore = [
     # releases. exr is used only by euc_asset_pipeline's EXR importer. Replacing it means a
     # `[patch]` fork of pulp onto `pastey`, or another EXR decoder.
     { id = "RUSTSEC-2024-0436", reason = "paste via pulp <- exr <- euc_asset_pipeline; build-time proc macro, no fix upstream (delegated review 2026-11-06; review by 2027-05-06)" },
+    # The D-Bus crates below were merged into zbus 6 (2026-10-16) and get no more releases of their own.
+    { id = "RUSTSEC-2026-0370", reason = "zvariant via zbus 5 <- accesskit_unix; no upgrade until AccessKit moves to zbus 6 (AccessKit#881) (delegated review 2026-12-23, reviews/p5-held-batch-crates-ruling.md; review by 2027-03-23)" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names, as RUSTSEC-2026-0370" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, as RUSTSEC-2026-0370" },
 ]
 
 [licenses]
