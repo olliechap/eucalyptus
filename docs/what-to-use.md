@@ -1,8 +1,8 @@
 # What to use for X
 
 A short map from what a game needs to what the engine already has, for game makers (and the
-agents working for them). It covers 2D games first, since that is where most questions have come
-from. Each row names the crate and the type or function; the crate docs and module specs say more.
+agents working for them). The 2D rows come first, and the 3D ones are under
+[3D games](#3d-games). Each row names the crate and the type or function; the crate docs and module specs say more.
 The [game developer guide](guide/README.md) walks through each task with an example.
 If what you need is not here, check the crate table in [`engine/README.md`](../engine/README.md)
 before writing it yourself, and record a real gap in your game's `docs/engine-improvements.md`.
@@ -109,6 +109,33 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Planks, tile courses and bark in ramp shading | `Ramp::with_grain` and `Grain`; `IsoFrame::shade_with` for a game's own offset |
 | Falling through to ground when the layer under is hidden too | `IsoFrame::with_ground_layer`, `ChunkCache::with_ground_layer` |
 | The same frame on the GPU | `euc_iso::IsoGpu` and `GpuChunkCache`; switch when the CPU frame no longer fits the budget |
+
+## 3D games
+
+Start from [Start a 3D game](guide/start-3d.md) and its example,
+`engine/crates/core/euc_client/examples/third_person.rs`.
+
+| Need | Use |
+|---|---|
+| A character that walks, sprints, crouches, slides, jumps, vaults and climbs | `euc_gameplay::spawn_player` and `MovementParams`, steered by a `ControllerInput` each tick (guide: [3D characters](guide/characters-3d.md)) |
+| Bound keys and sticks turned into what the character does | `euc_gameplay::intent_from_actions` with `IntentBindings` |
+| Mouse look that reaches the screen in one frame | `euc_input::LookLatch` in `client.input.runtime.look`; `add_turn` for stick look |
+| A third-person or first-person camera that stays out of walls | `CameraRig` on the controller, `AimRig` on the pawn, drawn from `CameraView` (guide: [3D camera](guide/camera-3d.md)) |
+| Camera shake, cuts, blends between cameras | `CameraRig::start_shake`, `CameraRig::cut`, `ViewCandidate` and `ViewArbiter` |
+| Smooth drawing between fixed ticks | `euc_physics::TickRecorder`, `euc_gameplay::PresentationRecorder` and `FramePresenter`, `publish_tick_alpha` (guide: [the frame](guide/start-3d.md#the-frame)) |
+| A first level out of boxes, ladders and checkpoints | `euc_gameplay::harness::GreyboxBuilder` (colliders; draw them yourself) |
+| A model file's scenery, with its materials | `Client::spawn_scene` (skinned meshes are left out, and named in `skipped`) |
+| An animated character from a model file | `Skeleton::from_scene`, `AnimClip::from_ir`, `Characters::add_mesh`, then `SkinnedCharacter`, `AnimGraphInstance` and `ModelFacing` on the pawn, with `install_character_poses`; plain material colours only, no textures yet (CHAR-23) |
+| Idle, walk and run blended by speed, jumps, one-shot moves | An `AnimGraph` (`.magraph`); gameplay sets `speed`, `falling` and the rest; `play_montage` |
+| Feet on slopes, heads that turn, things held in a hand | `FootIk`, `LookAt`, `SocketFollower` |
+| The sun and lamps | `client.features.world()?.lighting.set_light` with a `LightDesc`, in lux and lumens (guide: [3D lighting](guide/lighting-3d.md)) |
+| Sky, fog, clouds, exposure, bloom, grading | `WorldFeatures::environment` and `post` |
+| Paths round a 3D level | `euc_nav_build::bake_level` from a `PhysicsSource`, then `NavMesh::find_path` and `PathCorridor` (guide: [3D navigation](guide/navigation-3d.md)) |
+| Many agents that keep out of each other's way | `euc_nav::Crowd` with `PathRequests`; the game steers each pawn by its agent |
+| Moving things that block paths | `euc_nav_build::TileCache` obstacles |
+| Enemies that see, hear, decide and take cover | `euc_behavior` brains, run on pawns by `euc_gameplay::BotsPlugin` |
+| Sending a player back to a checkpoint | `Checkpoint` on a sensor collider, `RespawnRequest` on the pawn |
+| Health, damage, effects, pickups and doors | `euc_gameplay::CombatPlugin` with `AttributeSet`, `DamageTaker`, `Interactor`, `Interactable`; guns in `euc_gameplay_weapons` |
 
 ## Sound
 

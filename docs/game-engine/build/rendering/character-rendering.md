@@ -1092,7 +1092,12 @@ is invisible in the image. The part coverage CHAR-20 holds on the character
 (`set_part_coverage`: the alpha-cut texture and cutoff) is read from the material too, so
 `set_part_coverage` becomes a shim (added by the CHAR-20 done ruling, `reviews/done-sweep/batch31-ruling.md` F2).
 
-**Tests.** `character_normal_mapped.png` holds with the map read from the material, and `character_parts.png` holds with the coverage read from the material.
+The material's base colour, metallic-roughness and emissive textures are read the same way (added by
+KERN-53). Today `fs_character` takes only the scene entry's factors, so a model painted by a texture
+draws in its plain base colour, usually white; found by drawing an imported, textured glTF character
+while writing [the 3D characters guide](../../../guide/characters-3d.md), which says so until this lands.
+
+**Tests.** `character_normal_mapped.png` holds with the map read from the material, and `character_parts.png` holds with the coverage read from the material. A skinned glTF mesh with a base colour texture draws the texture's colours.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), CHAR-16.
 

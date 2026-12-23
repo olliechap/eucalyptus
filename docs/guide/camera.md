@@ -1,5 +1,7 @@
 # Camera
 
+This page is for 2D and isometric games. For 3D, see [3D camera](camera-3d.md).
+
 ## Top-down: follow in metres
 
 `euc_gameplay_topdown::FollowCamera2d` follows a target with a dead zone, exponential smoothing

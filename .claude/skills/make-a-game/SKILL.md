@@ -1,6 +1,6 @@
 ---
 name: make-a-game
-description: Use when building or changing a game on the Eucalyptus engine (a game repository that depends on euc_* crates), before writing any UI, input, camera, movement, places, items or loot, abilities, streamed-map, shading, audio, web build or frame-check code, and when writing engine feedback.
+description: Use when building or changing a game on the Eucalyptus engine (a game repository that depends on euc_* crates), before writing any UI, input, camera, movement, 3D character, animation, lighting, pathfinding, places, items or loot, abilities, streamed-map, shading, audio, web build or frame-check code, and when writing engine feedback.
 ---
 
 # Making a game on Eucalyptus
@@ -18,6 +18,11 @@ covered, `docs/what-to-use.md`, the crate table in `engine/README.md`, and the c
 Read them at the game's pinned revision, not at `main`: the game has what its pin has.
 `git show <rev>:docs/guide/<page>.md` in an engine checkout, or the files in cargo's checkout
 of the engine (`~/.cargo/git/checkouts/eucalyptus-*/<short rev>/`), or the GitHub tree at `<rev>`.
+
+For a 3D game, start with `start-3d.md` and copy from its example,
+`engine/crates/core/euc_client/examples/third_person.rs`; `camera-3d.md`, `characters-3d.md`,
+`lighting-3d.md` and `navigation-3d.md` go further. `camera.md` and `movement.md` are for 2D and
+isometric games only.
 
 ## 2. Check before you write
 
