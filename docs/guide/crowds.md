@@ -75,6 +75,26 @@ game's call today; the engine does not change it for you. Known steps: a promoti
 drops the fade, a third clip during a fade drops the oldest, and a demotion starts on its clip
 without a fade.
 
+## Textures on a modelled character
+
+A skinned character does not read its material's textures yet (CHAR-23). Give each part its maps
+yourself. For each submesh `i` of the skinned `MeshIr` (part `i` of `spawn_parts`), with its
+`MaterialIr`:
+
+1. Register the material as now (`pbr_from_ir`).
+2. Upload `base_color_texture` and `emissive_texture` as sRGB and `metallic_roughness_texture`
+   as linear (`upload_cooked_texture`, or the device for raw RGBA8). Keep each `Texture`.
+3. Call `Characters::set_part_maps(id, i, Some(PartMaps { base_color, metallic_roughness,
+   emissive }))`. Any map can be `None`.
+4. For `AlphaMode::Mask(c)` or `Blend`, also pass the base-colour texture as the part's coverage:
+   `set_part_coverage(id, i, Some(PartCoverage::cut(tex, c)))` or `PartCoverage::opacity(tex)`.
+   Coverage reads only alpha, so one texture serves both.
+5. Pass the normal texture to `set_normal_map` as now.
+
+The maps multiply the material's factors as glTF does: colour times the base colour, G times
+roughness, B times metallic, emissive times the emissive factor. Only the first UV set is read;
+occlusion maps and texture transforms are not. Crowd people get the same maps in CHAR-40.
+
 ## Not built yet
 
 Crowd impostors'

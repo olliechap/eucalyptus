@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/character-rendering.md](../../modules/rendering/character-rendering.md) |
 | Crates | `euc_char_render` (L3) |
-| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26); crowd switch fade (CHAR-31); crowd parts (CHAR-32); alpha-cut crowd parts (CHAR-35); skin on crowd bodies (CHAR-33); blob shadows (CHAR-37); crowd map shadows setting (CHAR-38) |
+| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26); crowd switch fade (CHAR-31); crowd parts (CHAR-32); alpha-cut crowd parts (CHAR-35); skin on crowd bodies (CHAR-33); blob shadows (CHAR-37); crowd map shadows setting (CHAR-38); part colour maps (CHAR-39) |
 | Next level | v1 for the 3D slice's cast (P3a), skin, hair and crowds (P5), 150-participant LOD (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -63,6 +63,9 @@
   map.
 - Crowd map shadows setting (CHAR-38, review): `r.char.crowd_cast_shadows` off drops crowd bodies
   and impostors out of every shadow view and map.
+- Part colour maps (CHAR-39, review): `Characters::set_part_maps` gives a part base-colour,
+  metal-rough and emissive textures, read with glTF's semantics in `char.gbuffer` and
+  `char.translucent` (group 3, bindings 4 to 6); crowd parts follow in CHAR-40.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
   skipping unseen skinning, `CharacterLodChain`, variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, cloth, the `r.char.*`
   settings other than the debug view, the `char.*` surface. Settings: 15 keys, 9 live
@@ -1716,7 +1719,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-16, MAT-08 | todo |
+| P5 | M | CHAR-16, MAT-08, CHAR-39, CHAR-40 | todo |
 
 **Scope (as outlined).** Filed by the CHAR-16 done ruling (`reviews/done-sweep/batch27-ruling-A.md` P11). CHAR-16 holds a character's
 normal map on the character (`set_normal_map`), since `euc_char_render` has no edge to
@@ -1725,9 +1728,9 @@ characters and the renderer's own skinned bin read the material's normal map, an
 `set_normal_map` becomes a shim. The unpacking and frame already match materials', so the switch
 is invisible in the image. The part coverage CHAR-20 holds on the character
 (`set_part_coverage`: the alpha-cut texture and cutoff) is read from the material too, so
-`set_part_coverage` becomes a shim (added by the CHAR-20 done ruling, `reviews/done-sweep/batch31-ruling.md` F2). The crowd's part coverage (CHAR-35: `Crowds::set_part_coverage`, held per crowd mesh part) is read from each outfit's part material too, which also gives a coverage per outfit (`reviews/p5/char35-expansion-ruling.md` R15).
+`set_part_coverage` becomes a shim (added by the CHAR-20 done ruling, `reviews/done-sweep/batch31-ruling.md` F2). `Characters::set_part_maps` (CHAR-39) and `Crowds::set_part_maps` (CHAR-40) become shims, the maps read from the part's (and each outfit's) material (`reviews/p5/char23-colour-ruling.md` R3). The crowd's part coverage (CHAR-35: `Crowds::set_part_coverage`, held per crowd mesh part) is read from each outfit's part material too, which also gives a coverage per outfit (`reviews/p5/char35-expansion-ruling.md` R15).
 
-**Tests.** `character_normal_mapped.png` holds with the map read from the material, and `character_parts.png` holds with the coverage read from the material.
+**Tests.** `character_normal_mapped.png` holds with the map read from the material, and `character_parts.png` holds with the coverage read from the material. `character_color_mapped.png` holds with the maps read from the material.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), CHAR-16.
 
@@ -4691,6 +4694,81 @@ low tier or the web profile should turn it off with blobs on.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Settings;
 Implementation status).
+
+### CHAR-39 Colour, metal-rough and emissive maps on character parts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-16, CHAR-20 | review |
+
+**Goal.** A character's part draws its base-colour, metallic-roughness and emissive textures as
+the standard PBR material does, so a textured glTF character looks textured. A frame with no
+maps draws bit for bit what it drew before. Filed from the "Write guides for 3D games" report
+that a skinned character ignores its colour texture; ruling `reviews/p5/char23-colour-ruling.md`
+(delegated, Decision Maker, 2026-12-23): build it now rather than wait for MAT-08.
+
+**Scope.** `PartMaps { base_color, metallic_roughness, emissive }` (`src/part_maps.rs`), held per
+part as coverage is: `Characters::set_part_maps(id, part, Option<PartMaps>)` (refusing an unknown
+character, then a part past its mesh's parts) and `part_maps`; `Some(PartMaps::default())` is
+`None`; the textures are the game's. glTF semantics, `euc_materials`' standard maps: the colour
+texel multiplies the base colour and tint, G multiplies the roughness and B the metallic, and the
+emissive texel multiplies the material's emissive, with the instance's emission added after.
+Colour and emissive are uploaded sRGB and metal-rough linear. Colour alpha is not read (coverage
+owns opacity). The three maps are sampled before any branch in `fs_character` and
+`fs_char_translucent` with the normal map's sampler and applied right after `gbuffer_out`, each
+only when its presence bit (bits 1, 2 and 3 of draw word 7) is set. Group 3 of `char.normal_map`
+and `char.crowd_cut` gains bindings 4, 5 and 6; crowd draws and map casters bind the white
+stand-in there. `DRAW_WORDS` stays 9. Out of scope: occlusion maps, a second UV set,
+`KHR_texture_transform`, per-part normal maps, an ECS component, crowd parts (CHAR-40).
+⚠ PSO change: every pipeline on either layout is re-cooked; no vertex format, material hash or
+setting change.
+
+**Tests.** Unit: the `apply_part_maps` twin (factor × texel, G and B, emissive with the instance
+emission added, no map leaving the input), the presence bits beside the two-channel bit, and the
+WGSL and layout bindings 4 to 6. GPU (`tests/part_maps.rs`): a two-colour checker's albedo against
+the twin; a metal-rough and an emissive map moving their G-buffer channels to the twin; a map on
+part 1 leaving part 0's bytes alone; clearing to `None` (and to an empty set) returning the plain
+frame's bytes; white maps drawing the plain bytes; a translucent part's colour map; the
+refusals; and the `character_color_mapped.png` golden. `character_normal_mapped.png`,
+`character_parts.png` and every crowd test pass unchanged.
+
+**Done when.** The tests pass on lavapipe and under `EUC_RHI_WEB_PROFILE`, with the full gate.
+Person check (delegated, the Decision Maker at review): approving `character_color_mapped.png`
+into `goldens`. Carried to VER-20: the three extra samples on every character pixel, against the
+character fragment budget, as CHAR-16's was.
+
+**Built.** As scoped. `group3_entries` builds group 3 for every bind site (the G-buffer, depth
+cut, translucent, crowd and map-caster draws). Measured on lavapipe: the checker's two colours
+within 0.012 (linear) of the twin over more than 60% of the square, the rest its filtered seams;
+roughness, metallic and emissive within 2e-3 of the twin; unmapped parts, cleared maps and white
+maps byte-identical to the plain frame.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Parts;
+Implementation status).
+
+### CHAR-40 Colour, metal-rough and emissive maps on crowd parts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-39, CHAR-35 | todo |
+
+**Goal.** A crowd mesh's parts draw CHAR-39's maps, so a textured crowd looks as its promoted
+characters do. Ruling `reviews/p5/char23-colour-ruling.md` (CHAR-40).
+
+**Scope.** `Crowds::set_part_maps(mesh, part, Option<PartMaps>)` and `part_maps`, held per crowd
+mesh part as CHAR-35's coverage is. Every outfit of the part shares the maps; the outfit's
+material factor and the look's tint multiply them. A promoted pedestrian's character takes the
+mesh's maps on its matching parts while it wears the look (`look_parts`), so promotion does not
+change its colours. A crowd part with maps binds them in group 3, with its presence bits in a
+16-byte per-part uniform record like CHAR-35's cutoff record (`.y`), drawn through the
+record-reading vertex stage in the G-buffer only; shadow and depth draws of uncut parts keep
+their pipelines. Parts without maps draw exactly as before. The impostor bake already takes
+`BakeMaterial::base_color_texture`; the crowd guide page says to pass the same texels there.
+
+**Tests.** One textured crowd part against the CPU twin; promotion keeping the colours; no-map
+frames bit-exact; every existing crowd test and golden unchanged.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds).
 
 ## Module rules for implementers
 

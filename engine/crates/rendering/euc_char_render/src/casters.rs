@@ -42,6 +42,7 @@ use euc_rhi::{
 
 use crate::crowd::{CutDraw, CROWD_WORDS, MAX_CROWD_PARTS};
 use crate::feature::DEFORMED;
+use crate::part_maps::group3_entries;
 
 /// Frustum planes, `ax + by + cz + d >= 0` inside.
 pub(crate) type Planes = [[f32; 4]; 6];
@@ -459,15 +460,17 @@ fn record_characters(p: MapPipelines, part: &CharacterPart, pass: &mut MapCaster
         }
         // Group 3 of the cut: the coverage (the normal map is not read by the cut).
         if let Some(coverage) = d.cut.filter(|t| bound != Some(*t)) {
-            pass.ctx.bind_sequential(
+            pass.ctx.bind(
                 3,
                 "char.map_coverage",
                 p.normal_layout,
-                [
-                    BindingResource::Texture(p.flat_normal),
-                    BindingResource::Sampler(p.normal_sampler),
-                    BindingResource::Texture(coverage),
-                ],
+                group3_entries(
+                    p.flat_normal,
+                    p.normal_sampler,
+                    coverage,
+                    None,
+                    [p.white; 3],
+                ),
             );
             bound = Some(coverage);
         }
@@ -574,6 +577,9 @@ fn record_crowd_cuts(p: MapPipelines, part: &CrowdPart, pass: &mut MapCasterPass
                     offset: u64::from(cut.cut.offset),
                     size: Some(16),
                 },
+                BindingResource::Texture(p.white),
+                BindingResource::Texture(p.white),
+                BindingResource::Texture(p.white),
             ],
         );
         pass.ctx.encoder.draw_indexed(

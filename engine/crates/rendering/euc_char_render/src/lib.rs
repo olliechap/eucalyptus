@@ -66,6 +66,7 @@ mod feature;
 mod lod;
 mod lut;
 pub mod normal_map;
+pub mod part_maps;
 pub mod parts;
 mod sample;
 pub mod skin;
@@ -113,6 +114,7 @@ pub use lod::{
     screen_distance, CharacterLod, CharacterLodChain, CharacterTier, REFERENCE_FOV_Y_DEG,
 };
 pub use normal_map::{perturb_normal, unpack_normal, CharacterNormalMap};
+pub use part_maps::{apply_part_maps, PartMaps, PartSurface, PartTexels};
 pub use parts::{part_domain, part_opacity, PartCoverage, PartDomain};
 pub use sample::{middle_ring_ratio, twist_arm_mesh, twist_pose, ARM_LENGTH, ARM_RADIUS};
 pub use skin::{

@@ -150,6 +150,7 @@ fn fs_char_translucent(in: CharTlOut, @builtin(front_facing) front: bool) -> @lo
     let duv2 = dpdy(in.uv);
     let map_texel = textureSample(char_normal_tex, char_normal_sampler, in.uv).rgb;
     let coverage = textureSample(char_coverage_tex, char_normal_sampler, in.uv).a;
+    let part_texels = char_part_texels(in.uv);
     let slot = in.slot;
     let material = materials[instance_material(slot)];
     let tint = instance_tint(slot);
@@ -168,6 +169,18 @@ fn fs_char_translucent(in: CharTlOut, @builtin(front_facing) front: bool) -> @lo
     s.emissive = material.emissive.rgb + instance_emission(slot);
     s.roughness = material.params.x;
     s.metallic = material.params.y;
+    // The part's maps (CHAR-39), each only when its bit is set; the colour's alpha is not read.
+    let bits = in.normal_map.y;
+    if ((bits & PART_MAP_COLOR_BIT) != 0u) {
+        s.base_color = s.base_color * part_texels.color;
+    }
+    if ((bits & PART_MAP_MR_BIT) != 0u) {
+        s.roughness = s.roughness * part_texels.mr.g;
+        s.metallic = s.metallic * part_texels.mr.b;
+    }
+    if ((bits & PART_MAP_EMISSIVE_BIT) != 0u) {
+        s.emissive = material.emissive.rgb * part_texels.emissive + instance_emission(slot);
+    }
     s.normal = n;
     s.view_dir = tl_view_dir(in.world);
     s.position = in.world;

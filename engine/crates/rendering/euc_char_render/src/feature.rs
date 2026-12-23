@@ -91,6 +91,7 @@ use crate::eye::{EyeProfile, EYE_MODEL_ID, EYE_SURFACE_WGSL, IRIS_DEPTH_MAX_MM};
 use crate::lod::{screen_distance, CharacterLod, CharacterLodChain, CharacterTier};
 use crate::lut::{valid_path, LutJobs, DEFAULT_SLOT};
 use crate::normal_map::{CharacterNormalMap, NORMAL_MAP_WGSL};
+use crate::part_maps::{group3_entries, part_map_layout_entries, part_maps_wgsl, PartMaps};
 use crate::parts::{part_domain, PartCoverage, PartDomain, COVERAGE_WGSL, TRANSLUCENT_PART_WGSL};
 use crate::skin::{
     skin_param, vertex_curvature, SKIN_CURVATURE_MAX_INV_M, SKIN_LUT, SKIN_LUT_FAMILIES,
@@ -214,6 +215,8 @@ fn fs_character(in: CharOut, @builtin(front_facing) front: bool) -> GBufferOut {
     // The normal map is sampled before any branch too: its mip comes from the UV derivatives.
     let map_texel = textureSample(char_normal_tex, char_normal_sampler, in.uv).rgb;
     let coverage = textureSample(char_coverage_tex, char_normal_sampler, in.uv).a;
+    // The part's colour, metal-rough and emissive maps (CHAR-39), before any branch too.
+    let part_texels = char_part_texels(in.uv);
     let map_strength = bitcast<f32>(in.normal_map.x);
     if (in.fade > 0.0 && fade_noise(in.clip.xy) < in.fade) {
         discard;
@@ -234,6 +237,8 @@ fn fs_character(in: CharOut, @builtin(front_facing) front: bool) -> GBufferOut {
         normal = char_perturb_normal(normalize(in.normal), in.tangent, tn, dp1, dp2, duv1, duv2);
     }
     var out = gbuffer_out(VsOut(in.clip, normal, in.uv, in.cur_clip, in.prev_clip, in.ids), front);
+    // A part without maps keeps the exact texel: each map applies only when its bit is set.
+    out = char_part_maps_gbuffer(out, part_texels, in.normal_map.y, in.ids.x);
     let id = in.word & 15u;
     if (id != 0u) {
         out.emissive.a = gb_model_word(id, (in.word >> 4u) & 127u);
@@ -436,6 +441,8 @@ struct State {
     parts: BTreeMap<u32, Vec<InstanceId>>,
     /// Each part's coverage ([`Characters::set_part_coverage`]), by character and part index.
     coverage: BTreeMap<(u32, u32), PartCoverage>,
+    /// Each part's colour, metal-rough and emissive maps ([`Characters::set_part_maps`]).
+    part_maps: BTreeMap<(u32, u32), PartMaps>,
 }
 
 /// An ECS character's blob (CHAR-37): its `CharacterBlobShadow`, else its crowd mesh's, so a
@@ -786,6 +793,37 @@ impl Characters {
             None => state.coverage.remove(&(id.0, part)),
         };
         Ok(())
+    }
+
+    /// Gives part `part` (0 is the character's own) its colour, metal-rough and emissive maps
+    /// (CHAR-39): each texel multiplies its factor of the part's material as `euc_materials`'
+    /// standard material's maps do. `None`, or an empty [`PartMaps`], removes them. Refuses an
+    /// unknown character and a part past its mesh's parts.
+    pub fn set_part_maps(
+        &self,
+        id: CharacterId,
+        part: u32,
+        maps: Option<PartMaps>,
+    ) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        let entry = state
+            .characters
+            .get(&id.0)
+            .ok_or(CharacterError::UnknownCharacter(id))?;
+        let count = state.meshes[entry.mesh.0 as usize].parts.len();
+        if part as usize >= count {
+            return Err(CharacterError::UnknownPart { part, parts: count });
+        }
+        match maps.filter(|m| !m.is_empty()) {
+            Some(m) => state.part_maps.insert((id.0, part), m),
+            None => state.part_maps.remove(&(id.0, part)),
+        };
+        Ok(())
+    }
+
+    /// Part `part`'s maps, from [`Self::set_part_maps`].
+    pub fn part_maps(&self, id: CharacterId, part: u32) -> Option<PartMaps> {
+        self.lock().part_maps.get(&(id.0, part)).copied()
     }
 
     /// Part `part`'s coverage, from [`Self::set_part_coverage`].
@@ -1195,6 +1233,14 @@ fn drop_coverage(state: &mut State, id: u32) {
     for key in keys {
         state.coverage.remove(&key);
     }
+    let keys: Vec<(u32, u32)> = state
+        .part_maps
+        .range((id, 0)..=(id, u32::MAX))
+        .map(|(k, _)| *k)
+        .collect();
+    for key in keys {
+        state.part_maps.remove(&key);
+    }
 }
 
 /// Marks which characters some view sees and picks every character's LOD. `maps` are lighting's
@@ -1293,14 +1339,20 @@ struct Draw {
     two_sided: bool,
     /// The scene instance whose material it draws with: the queue's tie-break.
     instance: InstanceId,
+    /// Its colour, metal-rough and emissive maps (CHAR-39).
+    part_maps: PartMaps,
 }
 
+/// A draw's group 3 textures: the normal map, the coverage and the three part maps.
+type Group3 = (Texture, Texture, [Texture; 3]);
+
 impl Draw {
-    /// Its group 3 maps: the normal map and the coverage, or the flat stand-ins.
-    fn maps(&self, flat_normal: Texture, white: Texture) -> (Texture, Texture) {
+    /// Its group 3 maps: the normal map, the coverage and the part maps, or the stand-ins.
+    fn maps(&self, flat_normal: Texture, white: Texture) -> Group3 {
         (
             self.normal_map.unwrap_or(flat_normal),
             self.coverage.unwrap_or(white),
+            self.part_maps.bound(white),
         )
     }
 }
@@ -2229,7 +2281,7 @@ impl TranslucentParts {
             let Some(&(k, draw)) = self.draws.get(payload as usize) else {
                 continue;
             };
-            let (map, coverage) = draw.maps(self.flat_normal, self.white);
+            let (map, coverage, part_maps) = draw.maps(self.flat_normal, self.white);
             let passes: &[PipelineHandle] = if draw.two_sided {
                 &self.pipelines
             } else {
@@ -2255,15 +2307,11 @@ impl TranslucentParts {
                     .chain(light.iter().cloned())
                     .chain(fog.iter().cloned()),
                 );
-                ctx.bind_sequential(
+                ctx.bind(
                     3,
                     "char.normal_map",
                     self.normal_layout,
-                    [
-                        BindingResource::Texture(map),
-                        BindingResource::Sampler(self.normal_sampler),
-                        BindingResource::Texture(coverage),
-                    ],
+                    group3_entries(map, self.normal_sampler, coverage, None, part_maps),
                 );
                 ctx.encoder.set_vertex_buffer(0, self.output, 0);
                 ctx.encoder
@@ -2527,7 +2575,7 @@ impl CharacterFeature {
                 let mut current: Option<PipelineHandle> = None;
                 // Group 3 (the G-buffer pipeline's and the cut shadow's): each draw's normal
                 // map and coverage, bound when they change.
-                let mut bound: Option<(Texture, Texture)> = None;
+                let mut bound: Option<Group3> = None;
                 for (k, draw) in &draws {
                     // In a shadow view an alpha-cut part needs the cut's fragments; every other
                     // draw keeps the depth-only pipeline.
@@ -2563,15 +2611,11 @@ impl CharacterFeature {
                     let maps = draw.maps(flat_normal, white);
                     let needs_maps = !shadow || wanted == depth_cut;
                     if needs_maps && bound != Some(maps) {
-                        ctx.bind_sequential(
+                        ctx.bind(
                             3,
                             "char.normal_map",
                             normal_layout,
-                            [
-                                BindingResource::Texture(maps.0),
-                                BindingResource::Sampler(normal_sampler),
-                                BindingResource::Texture(maps.1),
-                            ],
+                            group3_entries(maps.0, normal_sampler, maps.1, None, maps.2),
                         );
                         bound = Some(maps);
                     }
@@ -2681,15 +2725,11 @@ impl CharacterFeature {
                     );
                     ctx.encoder.set_bind_group(1, scene_group);
                     // Crowd bodies have no normal map or coverage: the flat stand-ins.
-                    ctx.bind_sequential(
+                    ctx.bind(
                         3,
                         "char.normal_map",
                         normal_layout,
-                        [
-                            BindingResource::Texture(flat_normal),
-                            BindingResource::Sampler(normal_sampler),
-                            BindingResource::Texture(white),
-                        ],
+                        group3_entries(flat_normal, normal_sampler, white, None, [white; 3]),
                     );
                     ctx.encoder.set_vertex_buffer(0, vertices, 0);
                     ctx.encoder.set_index_buffer(indices, 0, IndexFormat::U32);
@@ -2726,19 +2766,24 @@ impl CharacterFeature {
                                             offset: u64::from(cut.offset),
                                             size: Some(16),
                                         },
+                                        BindingResource::Texture(white),
+                                        BindingResource::Texture(white),
+                                        BindingResource::Texture(white),
                                     ],
                                 );
                             }
                             None if bound.0 => {
-                                ctx.bind_sequential(
+                                ctx.bind(
                                     3,
                                     "char.normal_map",
                                     normal_layout,
-                                    [
-                                        BindingResource::Texture(flat_normal),
-                                        BindingResource::Sampler(normal_sampler),
-                                        BindingResource::Texture(white),
-                                    ],
+                                    group3_entries(
+                                        flat_normal,
+                                        normal_sampler,
+                                        white,
+                                        None,
+                                        [white; 3],
+                                    ),
                                 );
                             }
                             None => {}
@@ -2877,6 +2922,9 @@ impl CharacterFeature {
                                             offset: u64::from(cut.offset),
                                             size: Some(16),
                                         },
+                                        BindingResource::Texture(white),
+                                        BindingResource::Texture(white),
+                                        BindingResource::Texture(white),
                                     ],
                                 );
                             }
@@ -2991,7 +3039,10 @@ impl RenderFeature for CharacterFeature {
                     BindingType::Sampler(SamplerKind::Filtering),
                 ),
                 BindGroupLayoutEntry::new(2, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D),
-            ],
+            ]
+            .into_iter()
+            .chain(part_map_layout_entries())
+            .collect(),
         ))?;
         let translucent_layout = device.create_bind_group_layout(&translucent_layout_desc())?;
         let normal_sampler = device.create_sampler(&SamplerDesc {
@@ -3022,7 +3073,8 @@ impl RenderFeature for CharacterFeature {
         )?;
         let scene_layout = ctx.scene.layout();
         let draw_source = format!(
-            "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{GBUFFER_MODEL_WGSL}{NORMAL_MAP_WGSL}{COVERAGE_WGSL}{}{EYE_SURFACE_WGSL}",
+            "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{GBUFFER_MODEL_WGSL}{NORMAL_MAP_WGSL}{COVERAGE_WGSL}{}{}{EYE_SURFACE_WGSL}",
+            part_maps_wgsl(),
             draw_wgsl()
         );
         let make = |label: &str, fragment: bool| {
@@ -3080,7 +3132,8 @@ impl RenderFeature for CharacterFeature {
         // translucent pipelines take it: one premultiplied `Rgba16Float` target, depth tested
         // without writes, group 2 the translucent layout.
         let translucent_source = format!(
-            "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{FORWARD_LIGHT_WGSL}{FORWARD_FOG_WGSL}{TRANSLUCENT_WGSL}{NORMAL_MAP_WGSL}{COVERAGE_WGSL}{}",
+            "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{FORWARD_LIGHT_WGSL}{FORWARD_FOG_WGSL}{TRANSLUCENT_WGSL}{NORMAL_MAP_WGSL}{COVERAGE_WGSL}{}{}",
+            part_maps_wgsl(),
             TRANSLUCENT_PART_WGSL.replace("{DRAW_WORDS}", &DRAW_WORDS.to_string())
         );
         let make_translucent = |label: &str, cull: CullMode| {
@@ -3189,7 +3242,10 @@ impl RenderFeature for CharacterFeature {
                 ),
                 BindGroupLayoutEntry::new(2, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D),
                 BindGroupLayoutEntry::new(3, ShaderStages::VERTEX, BindingType::UniformBuffer),
-            ],
+            ]
+            .into_iter()
+            .chain(part_map_layout_entries())
+            .collect(),
         ))?;
         let crowd_cut_source = format!("{draw_source}{}", crowd_cut_wgsl());
         let crowd_cut = {
@@ -3604,6 +3660,11 @@ impl RenderFeature for CharacterFeature {
                     .map_or(0, |m| scene.uploaded_material_flags(m));
                 let coverage = state.coverage.get(&(*id, k as u32)).copied();
                 let domain = part_domain(flags, coverage);
+                let part_maps = state
+                    .part_maps
+                    .get(&(*id, k as u32))
+                    .copied()
+                    .unwrap_or_default();
                 let cutoff = match (domain, coverage) {
                     (PartDomain::AlphaCut, Some(c)) => c.cutoff,
                     _ => 0.0,
@@ -3615,7 +3676,7 @@ impl RenderFeature for CharacterFeature {
                 visible.extend(eye[0].to_le_bytes());
                 visible.extend(eye[1].to_le_bytes());
                 visible.extend(words[0].to_le_bytes());
-                visible.extend(words[1].to_le_bytes());
+                visible.extend((words[1] | part_maps.draw_bits()).to_le_bytes());
                 visible.extend(cutoff.to_bits().to_le_bytes());
                 self.draws.push(Draw {
                     first_index,
@@ -3632,6 +3693,7 @@ impl RenderFeature for CharacterFeature {
                     coverage: coverage.and_then(|c| c.texture),
                     two_sided: flags & MATERIAL_FLAG_TWO_SIDED != 0,
                     instance,
+                    part_maps,
                 });
             }
             drawn_characters += 1;
