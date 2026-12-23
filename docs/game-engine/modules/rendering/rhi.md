@@ -262,8 +262,9 @@ Render submit (one job, critical priority)
 - **Timeline fences** (`Fence`, a u64 counter per fence) for all CPU↔GPU and queue↔queue sync. A
   frame typically uses one fence per queue; async compute waits on graphics values and vice versa.
 - **Barriers are explicit** and supplied by the render graph. The RHI never infers transitions on
-  native backends; on `wgpu` (which tracks state itself) our barrier calls are validated and then
-  dropped. This keeps both paths behaviourally identical under the validation layer.
+  native backends, except for copies: on Vulkan a copy the caller readied no barrier for moves its
+  image and orders itself, since uploads outside a render graph rely on it (RHI-11a). On `wgpu`
+  (which tracks state itself) our barrier calls are validated and then dropped. This keeps both paths behaviourally identical under the validation layer.
 - Barrier model: `{stage_before, access_before, layout_before} → {stage_after, access_after,
   layout_after}` per subresource range, plus `Global` and `Aliasing` barriers. Split barriers let
   the render graph begin a transition early and end it just before use.

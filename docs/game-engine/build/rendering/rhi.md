@@ -1349,7 +1349,7 @@ needs one. The staging ring's first layout moves (`Pending::Init`) are gone: a n
 the first submit that uses it, as any other. `InstanceDesc::api_validation` turns on the layer's
 synchronisation checks too, so every test that asks for the layer has them. On lavapipe with layer
 1.3.275 and those checks on, clean: the Vulkan CTS target runs 203 tests (182 before), the unit tests
-91, `tests/vulkan.rs` 21; `euc_rhi`'s CTS 473 and its unit tests 98. Fourteen deliberate breakages of
+96, `tests/vulkan.rs` 21; `euc_rhi`'s CTS 473 and its unit tests 98. Nineteen deliberate breakages of
 the new code each fail a test.
 Provisional on: RHI-10d, RHI-10c, RHI-10b, RHI-10a (all review).
 Choices:
@@ -1384,13 +1384,36 @@ Choices:
   only stages the queue has.
 - **Barriers in one call are one command unless one follows from another**, as Vulkan does not order
   the barriers of one command.
+- **A list that used events ends with a barrier that only orders**, no accesses. The next list to use
+  them starts after this one has finished, so the reset is done; the layer counts it only once a
+  barrier follows.
+- **An aliasing barrier ends every open split first**, whichever texture it is on: its move must not
+  land on the memory's new owner.
 Still open:
+- Person check: every new `unsafe` block, and the mapping table row by row. Read (architect,
+  delegated: Decision Maker, Opus 5.6; `reviews/rhi11a-safety-ruling.md`): every row is right, the
+  Choices are accepted, and N2 of `reviews/rhi10d-reread.md` is closed. Three findings blocked it (T1
+  a copy from an array into a volume counted one slice, T2 a flat texture's depth counted as layers,
+  T3 an event reset with nothing ordering it); they are fixed as the ruling words them, each with its
+  test, T4's text is in, and T5 and T7 are fixed too. By the ruling that signs it off with no further
+  read, on condition that the full `xtask ci` passes at the merged head with the Khronos layer clean.
+- **RHI-11b (T4):** two queues of the graphics family. Two lists that only read an image, in different
+  states and with no fence between them, can race on its layout, because `queue_waits` waits only for
+  submits that carried uploads or reads. The engine must not run on this backend before RHI-11b.
+- **The layer's false hazard (T6).** With layer 1.3.275 a list that copies from an image, moves it with
+  a whole barrier and then with a split one can get `SYNC-HAZARD-WRITE-AFTER-READ` at
+  `vkCmdWaitEvents2`. The same scopes as whole barriers are clean over 150 random runs, and the reader
+  found no fault in the code. Do not widen a barrier to silence it. A newer layer has not been asked:
+  agents may not install one (the Decision Maker's ruling in PR 1156). RHI-12a decides, before engine
+  tests record split barriers here, how they stay clean.
 - **Before RHI-12g:** the engine imports textures that keep their contents from frame to frame as
-  `Undefined` (`euc_lighting/src/feature.rs`: the surface cache's radiance and the shadow maps are
-  the ones to look at first). On this backend that discards them. Each such import must name the
+  `Undefined`: `euc_lighting/src/feature.rs` (the surface cache's radiance, the shadow maps),
+  `euc_env_render/src/feature.rs` (fog and clouds) and `euc_renderer/src/renderer.rs` (the output)
+  are the ones to look at first. On this backend that discards them. Each such import must name the
   state the texture is in, or the backend must be told to keep it.
-- RHI-12a and RHI-12b: a pass must move what it uses as a copy does (`Tracking::image`), clear
-  `Copies::ready`, and order the copies before it where the caller has not.
+- RHI-12a and RHI-12b: what a pass must do for the tracking is in their steps.
+- No test covers a waiting read of a destroyed texture; a waiting write is covered, and the code is
+  shared.
 - A texture barrier on a queue outside the graphics family is reported (`Unsupported`) and is a full
   memory barrier, and `queue_transfer` changes nothing, until RHI-11b.
 - The module spec's budget of 30 ns a barrier (`bench_barriers`) is not measured on this backend.
@@ -1419,7 +1442,9 @@ submit lock per queue where serials allow it.
    `BarrierMismatch` unless its contents are discarded.
 2. Release and acquire pairs. A transfer names the submit that released, and the acquiring submit
    waits for it.
-3. `queue_waits` narrowed: a carrier waits only for the newest use of what it copies, by queue.
+3. `queue_waits` narrowed: a carrier waits only for the newest use of what it copies, by queue. And
+   widened: a submit that uses an image waits for the newest submit on another queue that used it,
+   reads included, since either may move its layout (RHI-11a's T4).
 4. Texture copies on compute and copy families, within `minImageTransferGranularity`.
 5. RHI-37's rule for a fence signalled from two queues kept; its text says what waits lift it.
 6. Decide whether submits on different queues may run at once, or record why the one lock stays.
@@ -1464,6 +1489,11 @@ allowed); what `PipelineCache` can share moves to a core in `euc_rhi`, as the tw
 4. Compute passes, `dispatch` and `dispatch_indirect`. Every buffer and texture a group names is
    noted as used by the list, so `write_direct` never writes under a dispatch and a list naming a
    destroyed one is refused.
+5. RHI-11a's tracking (`reviews/rhi11a-safety-ruling.md`, T8). A pass moves the images it uses as a
+   copy does, clears `Copies::ready`, and clears `ready_to_read` and `ready_to_write` for what it
+   uses; a copy after a pass that wrote the same bytes waits for shader writes, not only copies. A
+   sampled view takes its layout from `layout`, so one of an image with `STORAGE` usage is bound in
+   `GENERAL`.
 
 **Tests.** The CTS's `binding.rs`, `views_samplers.rs`, `pipelines.rs` and `release.rs` as far as they
 need no render pass; an in-place write after a dispatch that reads the buffer; a group destroyed while
@@ -1493,7 +1523,9 @@ the CTS's `raster.rs`, `commands.rs`, `formats.rs`, `sprites.rs`, `labels.rs`.
 indirect and count draws, and the command calls left over (markers, viewport and scissor).
 
 **Steps.**
-1. Attachments with load, store and resolve; their states come from RHI-11a's tracking.
+1. Attachments with load, store and resolve; their states come from RHI-11a's tracking. The render
+   graph records no barrier between two passes that write one target, which `wgpu` orders itself, so
+   the graph or this backend must. No store on a read-only depth target: it counts as a write.
 2. Fixed-function state from `PipelineDesc`, viewport and scissor dynamic, clip space as `wgpu`'s.
 3. Draws, each skipped and counted while its pipeline is `Pending`.
 4. Markers and object names through `VK_EXT_debug_utils` (RHI-10a's open item).

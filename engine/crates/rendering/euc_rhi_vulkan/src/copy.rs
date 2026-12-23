@@ -239,11 +239,12 @@ fn image_side<'a>(
     }
 }
 
-/// The extent a texture copy writes: slices of a volume land in as many layers of an array.
+/// The extent a texture copy writes in each layer: as deep as the copy in a volume, whether from
+/// slices or from an array's layers; into an array, one slice a layer.
 fn copied_into(copy: &vk::ImageCopy) -> vk::Extent3D {
-    let slices = copy.dst_subresource.layer_count == copy.src_subresource.layer_count;
+    let one_layer = copy.dst_subresource.layer_count == 1;
     vk::Extent3D {
-        depth: if slices { copy.extent.depth } else { 1 },
+        depth: if one_layer { copy.extent.depth } else { 1 },
         ..copy.extent
     }
 }

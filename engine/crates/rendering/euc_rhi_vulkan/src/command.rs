@@ -40,13 +40,19 @@ impl PoolEntry {
     pub(crate) fn event(&mut self, raw: &ash::Device) -> Option<vk::Event> {
         if self.events_used == self.events.len() {
             let info = vk::EventCreateInfo::default().flags(vk::EventCreateFlags::DEVICE_ONLY);
-            // SAFETY: a live device with `synchronization2` on; events need no feature off the portability subset, which this
-            // backend does not turn on (VUID-vkCreateEvent-events-04468).
+            // SAFETY: a live device with `synchronization2` on; events need no feature off the
+            // portability subset, which this backend does not turn on
+            // (VUID-vkCreateEvent-events-04468).
             let event = unsafe { raw.create_event(&info, None) }.ok()?;
             self.events.push(event);
         }
         self.events_used += 1;
         Some(self.events[self.events_used - 1])
+    }
+
+    /// Whether the buffer names any event.
+    pub(crate) fn used_events(&self) -> bool {
+        self.events_used > 0
     }
 
     /// # Safety

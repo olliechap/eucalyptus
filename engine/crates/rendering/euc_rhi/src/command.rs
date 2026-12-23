@@ -272,7 +272,9 @@ access_flags! {
 /// The layout-like state of a texture subresource.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextureState {
-    /// Contents are undefined; any state may follow.
+    /// Contents are undefined; any state may follow. As the `before` of a barrier it lets a native
+    /// backend discard them, and Vulkan does; `wgpu` keeps them, so code that wants them kept must
+    /// name the state the texture is in.
     Undefined,
     ColorTarget,
     DepthWrite,

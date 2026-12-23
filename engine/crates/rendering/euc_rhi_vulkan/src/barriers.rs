@@ -28,7 +28,7 @@ use euc_rhi::{
 };
 use vk::{AccessFlags2 as Access, ImageLayout as Layout, PipelineStageFlags2 as Stage};
 
-use crate::command::{CommandEncoder, CommandList};
+use crate::command::{CommandEncoder, CommandList, PoolEntry};
 use crate::copy::whole_image;
 use crate::device::Device;
 
@@ -270,12 +270,15 @@ impl ImageStates {
     pub(crate) fn new(image: vk::Image, desc: &TextureDesc) -> Arc<Self> {
         let whole = whole_image(desc);
         let count = (whole.level_count * whole.layer_count) as usize;
+        let volume = desc.dimension == TextureDimension::D3;
+        // Only a volume has slices: a depth in another texture's description means nothing.
+        let slices = if volume { desc.extent[2].max(1) } else { 1 };
         Arc::new(Self {
             image,
             usage: desc.usage,
             whole,
-            counted_layers: u32::from(desc.array_layers.max(1)) * desc.extent[2].max(1),
-            volume: desc.dimension == TextureDimension::D3,
+            counted_layers: u32::from(desc.array_layers.max(1)) * slices,
+            volume,
             rest: Mutex::new(vec![TextureState::Undefined; count]),
         })
     }
@@ -899,8 +902,11 @@ impl CommandEncoder {
             self.tracking.splits.retain(|s| !same(s));
         }
         // To `Undefined` there is nothing to wait for or move to: the next barrier says what comes.
+        // Nor is there over no mips or no layers: an event set and waited for with an empty
+        // dependency would be reset by a command nothing orders after the wait.
         let usable = self.may_use_textures("a texture barrier");
-        if !usable || after == TextureState::Undefined {
+        let empty = area.mips.is_empty() || area.layers.is_empty();
+        if !usable || empty || after == TextureState::Undefined {
             if !usable {
                 self.full_barrier();
             }
@@ -1009,16 +1015,14 @@ impl CommandEncoder {
                 }
             }
         }
+        // The memory may be another texture's whose split is still open: its move comes first, not
+        // over the new owner's bytes.
+        self.settle_splits(None);
         if let Placed::Texture(texture) = after
             && let Some(states) = self.device.texture_states(texture)
         {
             self.tracking.states.retain(|(t, _), _| *t != texture);
             if self.on_graphics_family() {
-                let all = Area {
-                    mips: 0..states.whole.level_count,
-                    layers: 0..states.whole.layer_count,
-                };
-                self.settle_splits(Some((states.image, &all)));
                 self.tracking.discard(&states);
             }
         }
@@ -1036,7 +1040,7 @@ impl CommandEncoder {
             .map_or_else(|| format!("{texture:?}"), |desc| desc.label)
     }
 
-    // ----- splits -----
+    // ----- splits, recorded -----
 
     fn split_open(&self, image: vk::Image, area: &Area) -> bool {
         self.tracking.splits.iter().any(|s| {
@@ -1075,8 +1079,9 @@ impl CommandEncoder {
         // SAFETY: the buffer is recording and only this encoder has it, outside a render pass
         // (VUID-vkCmdSetEvent2-renderpass), on the graphics family, which has every stage named
         // (VUID-vkCmdSetEvent2-srcStageMask-03827, -dstStageMask-03828; no texture state names
-        // `HOST`). The event is this device's, unsignalled (new, or reset by the last buffer that set it)
-        // and used once in this buffer. The image barriers are as `issue` says.
+        // `HOST`). The event is this device's, unsignalled (new, or reset by the last buffer that
+        // set it) and used once in this buffer. The image barriers are as `issue` says, and there
+        // is at least one (`texture_barrier` returns early over an empty range).
         unsafe { raw.cmd_set_event2(entry.buffer, event, &dependency) };
         #[cfg(test)]
         self.tracking.issued.push(Issued::Set(moves.to_vec()));
@@ -1105,7 +1110,8 @@ impl CommandEncoder {
         // SAFETY: as `set_event`: the event was set earlier in this same buffer with a dependency
         // equal to this one, built from the same moves (VUID-vkCmdWaitEvents2-pEvents-10788), and
         // nothing touched the subresources in between (`settle_splits` runs before any use). The
-        // reset runs once the stages the wait holds back have, so after the wait
+        // reset runs once the stages the wait holds back have (there is a move, so there are
+        // stages), so after the wait
         // (VUID-vkCmdResetEvent2-event-03832), and leaves the event unsignalled for the next buffer
         // of the pool, which is recorded only when this one has finished. None of the stages is
         // `HOST` (-stageMask-03830).
@@ -1285,6 +1291,15 @@ impl CommandEncoder {
         self.tracking.splits.clear();
         if self.tracking.copies.open() || self.host_read {
             self.everything_after(Scope::copy_writes());
+        }
+        // The next list to use this list's events starts after it has finished, but the layer
+        // counts a reset as done only once a barrier follows it.
+        if self.entry.as_ref().is_some_and(PoolEntry::used_events) {
+            let all = Scope::new(Stage::ALL_COMMANDS, Access::NONE);
+            self.issue(Batch {
+                global: Some((all, all)),
+                ..Batch::default()
+            });
         }
     }
 }
@@ -2012,6 +2027,137 @@ mod tests {
         no_errors(&device);
     }
 
+    /// The move of a split still open comes before another resource takes the memory over.
+    #[test]
+    fn an_aliasing_barrier_ends_every_open_split_first() {
+        use TextureState as T;
+        let Some(device) = device() else { return };
+        let usage = COPIES | TextureUsage::SAMPLED;
+        let mut desc = TextureDesc::d2("placed", 4, 4, Format::R32Uint, usage);
+        let size = device.texture_placement(&desc).unwrap().size;
+        let heap = device.create_transient_heap(size).unwrap();
+        let first = device.place_texture(heap, 0, &desc).unwrap();
+        desc.label = "over".into();
+        let second = device.place_texture(heap, 0, &desc).unwrap();
+        let activate = |after: Texture| Barrier::Aliasing {
+            before: None,
+            after: after.into(),
+        };
+        let source = rows(&device, 3);
+        let mut e = device.encoder(QueueKind::Graphics);
+        e.barriers(&[activate(first)]);
+        e.copy_buffer_to_texture(source, &ROWS, first, &whole());
+        e.barriers(&[split(first, T::CopyDst, T::ShaderRead, SplitPhase::Begin)]);
+        let set = e.tracking.issued.len();
+        assert!(matches!(e.tracking.issued[set - 1], Issued::Set(_)));
+        e.barriers(&[activate(second)]);
+        assert!(matches!(
+            e.tracking.issued[set..],
+            [Issued::Wait(_), Issued::Barrier(_)]
+        ));
+        e.copy_buffer_to_texture(source, &ROWS, second, &whole());
+        let recorded = e.tracking.issued.len();
+        e.barriers(&[split(first, T::CopyDst, T::ShaderRead, SplitPhase::End)]);
+        assert_eq!(e.tracking.issued.len(), recorded, "the end adds nothing");
+        submit(&device, vec![e.finish()]);
+        device.wait_idle().unwrap();
+        // The late end is the caller's mistake, and logged.
+        let errors = device.take_validation_errors();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].kind, ValidationKind::Aliasing);
+    }
+
+    /// A list may end with a split's wait and nothing after it; the next to use the event is as
+    /// clean.
+    #[test]
+    fn lists_that_end_with_a_split_reuse_their_events() {
+        use TextureState as T;
+        let Some(device) = device() else { return };
+        let target = texture(&device, Format::R32Uint, COPIES | TextureUsage::SAMPLED);
+        for (before, after) in [(T::CopyDst, T::ShaderRead), (T::ShaderRead, T::CopyDst)].repeat(4)
+        {
+            let mut e = device.encoder(QueueKind::Graphics);
+            e.barriers(&[split(target, before, after, SplitPhase::Begin)]);
+            e.barriers(&[split(target, before, after, SplitPhase::End)]);
+            submit(&device, vec![e.finish()]);
+            device.wait_idle().unwrap();
+            device.collect_garbage();
+            no_errors(&device);
+        }
+    }
+
+    /// Over no mips or no layers there is nothing to move, so nothing is recorded: no event either.
+    #[test]
+    fn a_barrier_over_an_empty_range_records_nothing() {
+        use TextureState as T;
+        let Some(device) = device() else { return };
+        let target = texture(&device, Format::R32Uint, COPIES | TextureUsage::SAMPLED);
+        let no_mips = SubresourceRange {
+            mip_count: Some(0),
+            ..SubresourceRange::ALL
+        };
+        let no_layers = SubresourceRange {
+            layer_count: Some(0),
+            ..SubresourceRange::ALL
+        };
+        for range in [no_mips, no_layers].repeat(2) {
+            for phases in [
+                &[SplitPhase::Full][..],
+                &[SplitPhase::Begin, SplitPhase::End],
+            ] {
+                let mut e = device.encoder(QueueKind::Graphics);
+                for &split in phases {
+                    e.barriers(&[Barrier::Texture {
+                        texture: target,
+                        range,
+                        before: T::CopyDst,
+                        after: T::ShaderRead,
+                        queue_transfer: None,
+                        split,
+                    }]);
+                }
+                assert!(e.tracking.issued.is_empty(), "{:?}", e.tracking.issued);
+                submit(&device, vec![e.finish()]);
+            }
+            device.wait_idle().unwrap();
+            device.collect_garbage();
+            no_errors(&device);
+            assert_eq!(resting(&device, target), [T::Undefined]);
+        }
+    }
+
+    /// A 2D texture has no slices, whatever depth its description gives.
+    #[test]
+    fn a_flat_textures_depth_adds_no_layers() {
+        let Some(device) = device() else { return };
+        let desc = TextureDesc {
+            extent: [4, 4, 5],
+            mip_levels: 3,
+            ..TextureDesc::d2("flat", 4, 4, Format::R32Uint, COPIES)
+        };
+        let target = device.create_texture(&desc).unwrap();
+        for layers in [3, 5] {
+            let mut e = device.encoder(QueueKind::Graphics);
+            e.barriers(&[Barrier::Texture {
+                texture: target,
+                range: SubresourceRange {
+                    layer_count: Some(layers),
+                    ..SubresourceRange::ALL
+                },
+                before: TextureState::Undefined,
+                after: TextureState::CopyDst,
+                queue_transfer: None,
+                split: SplitPhase::Full,
+            }]);
+            assert!(e.tracking.issued.is_empty(), "{:?}", e.tracking.issued);
+            submit(&device, vec![e.finish()]);
+            let errors = device.take_validation_errors();
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_eq!(errors[0].kind, ValidationKind::BarrierMismatch);
+            assert_eq!(resting(&device, target), [TextureState::Undefined; 3]);
+        }
+    }
+
     #[test]
     fn a_use_between_the_halves_waits_and_the_end_adds_nothing() {
         let Some(device) = device() else { return };
@@ -2171,6 +2317,47 @@ mod tests {
         submit(&device, vec![e.finish()]);
         device.wait_idle().unwrap();
         no_errors(&device);
+    }
+
+    /// An array's layers land in as many slices of a volume, and each slice counts as written.
+    #[test]
+    fn a_copy_into_one_slice_waits_for_the_array_copied_into_them_all() {
+        let Some(device) = device() else { return };
+        let mut desc = TextureDesc::d2("array", 4, 4, Format::R32Uint, COPIES);
+        desc.array_layers = 4;
+        let array = device.create_texture(&desc).unwrap();
+        (desc.array_layers, desc.extent) = (1, [4, 4, 4]);
+        desc.dimension = TextureDimension::D3;
+        let volume = device.create_texture(&desc).unwrap();
+        let all = TextureRegion {
+            extent: [4, 4, 4],
+            ..whole()
+        };
+        // Zeroes in every layer, so what lands last shows.
+        for z in 0..4 {
+            let layer = TextureRegion {
+                origin: [0, 0, z],
+                ..whole()
+            };
+            device.write_texture(array, &layer, &[0; 64], None).unwrap();
+        }
+        for z in [0, 2] {
+            let source = rows(&device, 7);
+            let slice = TextureRegion {
+                origin: [0, 0, z],
+                ..whole()
+            };
+            let mut e = device.encoder(QueueKind::Graphics);
+            e.copy_texture(array, &all, volume, &all);
+            e.copy_buffer_to_texture(source, &ROWS, volume, &slice);
+            let barriers = &e.tracking.issued;
+            assert_eq!(barriers.len(), 2, "slice {z}: {barriers:?}");
+            let out = buffer(&device, 1024);
+            e.copy_texture_to_buffer(volume, &slice, out, &ROWS);
+            submit(&device, vec![e.finish()]);
+            assert_eq!(device.read_buffer(out, 0, 16).unwrap(), [7; 16]);
+            no_errors(&device);
+        }
     }
 
     #[test]

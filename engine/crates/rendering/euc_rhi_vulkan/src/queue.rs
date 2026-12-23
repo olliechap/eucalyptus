@@ -1094,7 +1094,10 @@ impl Queue {
             // layout moves, recorded just now likewise, runs before each list that needs its
             // images in other states, so each image is in the layout every barrier and copy names
             // when it runs (VUID-VkImageMemoryBarrier2-oldLayout-01197,
-            // VUID-vkCmdCopyImage-srcImageLayout-00128 and the rules like it).
+            // VUID-vkCmdCopyImage-srcImageLayout-00128 and the rules like it). That holds for
+            // lists on one queue, or on queues of the graphics family the caller ordered with a
+            // fence: states follow the order of submits, and `queue_waits` does not yet order two
+            // queues whose lists only read one image but in different states (RHI-11b).
             //
             // Each signalled value is above the semaphore's current value and lands after every
             // value pending on it (VUID-VkSubmitInfo2-semaphore-03882): a queue's serials rise
