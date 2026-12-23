@@ -9,7 +9,7 @@
 //! (CHAR-04). A compressed clip keeps them too, decoded to linear keys at its frame rate.
 
 use euc_asset_pipeline::anim::QuantChannel;
-use euc_asset_pipeline::ir::{AnimPath, AnimationIr, Interpolation};
+use euc_asset_pipeline::ir::{AnimPath, AnimationIr, Interpolation, SceneIr};
 use euc_asset_pipeline::{compress_clip, AnimSettings, CompressedClip};
 use euc_ecs::Component;
 use euc_math::{Quat, Transform, Vec3};
@@ -248,6 +248,31 @@ impl AnimClip {
             tracks: Tracks::Keyed(tracks),
             morphs,
         })
+    }
+
+    /// The clip called `name` of any scene, for `skeleton`, whichever file that came from: its
+    /// tracks are matched to the joints by name ([`Skeleton::matched_to`], ANIM-27). This is
+    /// how a file of only animations plays on a character from another file. Tracks of nodes
+    /// the skeleton has no joint for are counted in [`AnimClip::skipped_tracks`]. Refuses a
+    /// clip none of whose tracks finds a joint. The rigs should share their rest pose: this
+    /// does not retarget ([`AnimClip::retarget`] does).
+    pub fn from_scene(scene: &SceneIr, name: &str, skeleton: &Skeleton) -> Result<Self, AnimError> {
+        let Some(ir) = scene.animations.iter().find(|a| a.name == name) else {
+            let names: Vec<&str> = scene.animations.iter().map(|a| a.name.as_str()).collect();
+            return Err(AnimError::Clip(format!(
+                "scene {} has no clip {name}; it has: {}",
+                scene.name,
+                names.join(", ")
+            )));
+        };
+        let clip = Self::from_ir(ir, &skeleton.matched_to(scene)?)?;
+        if clip.track_count() == 0 && clip.skipped_tracks > 0 {
+            return Err(AnimError::Clip(format!(
+                "{name}: moves no joint of skeleton {}",
+                skeleton.name
+            )));
+        }
+        Ok(clip)
     }
 
     /// Maps the pipeline's compressed clip (cooked `MANI` bytes, decoded) onto `skeleton`.

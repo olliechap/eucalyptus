@@ -91,6 +91,8 @@ mod region;
 mod roaming;
 mod run;
 #[cfg(feature = "world")]
+mod scene_rig;
+#[cfg(feature = "world")]
 mod scene_spawn;
 #[cfg(feature = "gameplay-vfx")]
 mod smoke;
