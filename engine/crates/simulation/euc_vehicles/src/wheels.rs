@@ -275,9 +275,31 @@ pub(crate) fn spring_force(suspension: &SuspensionDesc, compression_m: f32) -> f
     suspension.spring_n_per_m * x * rising + suspension.bump_stop_n_per_m * past
 }
 
+/// How fast the spring's force rises there.
+fn spring_rate(suspension: &SuspensionDesc, compression_m: f32) -> f32 {
+    let x = compression_m.max(0.0);
+    let stop = if x > suspension.travel_m {
+        suspension.bump_stop_n_per_m
+    } else {
+        0.0
+    };
+    let rising = 1.0 + suspension.progression * x / suspension.travel_m;
+    suspension.spring_n_per_m * rising + stop
+}
+
+/// A spring that carries more than this many times the corner's own weight is stopping a fall. No
+/// vehicle leans on a wheel that hard for long.
+const FALL_LOADS: f32 = 3.0;
+const STANDARD_GRAVITY: f32 = 9.81;
+
 /// The suspension's force: spring and damper. `corner_kg` is the mass the wheel moves. A damper
 /// can stop the wheel within a tick but never throw it back, and a spring can return what the tick
 /// could move, so that no stiffness in a description blows the step up.
+///
+/// A stiff spring that stops a fall throws the corner up again within a tick or two, before a
+/// damper that goes by the speed at the start of a tick has felt it move. Past [`FALL_LOADS`] the
+/// force is therefore the one that fits the place and the speed the tick ends with: the damper then
+/// takes its share, and a light, stiff cart lands instead of bouncing.
 fn suspension_force(
     suspension: &SuspensionDesc,
     compression_m: f32,
@@ -293,7 +315,16 @@ fn suspension_force(
         suspension.rebound_damping
     };
     let damper = rate * closing_mps / (1.0 + rate * dt / corner_kg);
-    (spring + damper).max(0.0)
+    let force = spring + damper;
+    let held = FALL_LOADS * STANDARD_GRAVITY * corner_kg;
+    let beyond = spring - held;
+    if beyond.is_nan() || beyond <= 0.0 {
+        return force.max(0.0);
+    }
+    let stiff = rate + spring_rate(suspension, compression_m) * dt;
+    let landed = held + (beyond + stiff * closing_mps) / (1.0 + stiff * dt / corner_kg);
+    let falling = (beyond / held).min(1.0);
+    (force + (landed - force) * falling).max(0.0)
 }
 
 /// One wheel's tyre on the ground for one tick: everything about it that the substeps share.

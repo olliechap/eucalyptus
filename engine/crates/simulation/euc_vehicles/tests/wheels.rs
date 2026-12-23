@@ -5,8 +5,8 @@ use euc_ecs::{Entity, World, WorldDesc};
 use euc_math::{DVec3, Quat, Rng, StreamId, Vec3, WorldPos};
 use euc_physics::{
     BodyHandle, Collider, MaterialTable, PhysicsMaterial, PhysicsMaterialId, PhysicsPlugin,
-    PhysicsWorld, PhysicsWorldDesc, QueryFilter, RigidBody, ShapeRef, SimJobs, SurfaceType,
-    Velocity, WorldTransform,
+    PhysicsWorld, PhysicsWorldDesc, QueryFilter, Ray, RigidBody, SceneQuery, ShapeRef, SimJobs,
+    SurfaceType, Velocity, WorldTransform,
 };
 use euc_reflect::settings::{Catalogue, ModuleSettings, SettingValue, Values};
 use euc_vehicles::{
@@ -417,6 +417,43 @@ fn a_bump_is_ridden_over() {
             assert!(after < before && after > before * 0.6);
             assert_eq!(world.get::<Wheels>(car).unwrap().grounded(), 4);
         }
+    }
+}
+
+/// A corner of the cart swings seven times a second, so a tick is long for it. Dropped from 0.3 m its
+/// dampers must still take the fall: worked out in steps of a microsecond, its wheels do not leave
+/// the ground again at all.
+#[test]
+fn a_light_stiff_cart_lands_instead_of_bouncing() {
+    for drop in [0.1, 0.2, 0.3, 0.5] {
+        let mut highest = 0.0f64;
+        // From heights a part of a tick's fall apart.
+        for part in 0..8 {
+            let mut world = world();
+            floor(&mut world);
+            let desc = examples::gravity_cart().unwrap();
+            let y = ride_height(&desc) + drop + 0.005 * f64::from(part);
+            let cart = spawn(
+                &mut world,
+                CART,
+                at(0.0, y, 0.0),
+                Quat::IDENTITY,
+                Vec3::ZERO,
+            );
+            let mut landed = false;
+            for _ in 0..120 {
+                run(&mut world, 1);
+                landed |= world.get::<Wheels>(cart).unwrap().grounded() == 4;
+                let rising = speed(&world, cart).y > 0.0;
+                if landed && rising {
+                    let up = pose(&world, cart).position.0.y - ride_height(&desc);
+                    highest = highest.max(up);
+                }
+            }
+            assert_eq!(world.get::<Wheels>(cart).unwrap().grounded(), 4);
+        }
+        println!("dropped {drop} m, its wheels come {highest} m off the ground");
+        assert!(highest < 0.15 * drop, "dropped {drop}, up {highest}");
     }
 }
 
@@ -1216,6 +1253,7 @@ fn cost_on(ground: &str) {
     let model = VehicleModel::new(examples::car().unwrap()).unwrap();
     let physics = world.resource::<PhysicsWorld>().unwrap();
     let query = physics.query();
+    rays_alone(ground, &query, model.desc());
     let chassis = ChassisKinematics {
         position: at(0.0, ride_height(&examples::car().unwrap()) - 0.08, 0.0),
         rotation: Quat::IDENTITY,
@@ -1224,7 +1262,11 @@ fn cost_on(ground: &str) {
         body: None,
     };
     for tyres in TyreModelKind::ALL {
-        for fidelity in [Fidelity::Full, Fidelity::Reduced] {
+        for (fidelity, assists) in [
+            (Fidelity::Full, AssistMask::ALL),
+            (Fidelity::Reduced, AssistMask::ALL),
+            (Fidelity::Reduced, AssistMask::NONE),
+        ] {
             let ctx = WheelStepContext {
                 query: &query,
                 filter: QueryFilter::default(),
@@ -1233,7 +1275,7 @@ fn cost_on(ground: &str) {
                 tyres,
                 wetness: 0.0,
                 substeps: 4,
-                assists: AssistMask::ALL,
+                assists,
                 dt: DT,
             };
             // Pulling in gear with a slipping differential, on the brakes with ABS at work, and
@@ -1252,7 +1294,8 @@ fn cost_on(ground: &str) {
                 };
                 let mut chassis = chassis;
                 chassis.linear.x = across;
-                let name = format!("{ground}: {tyres:?} {fidelity:?} {drive}, 1000 steps");
+                let bare = if assists.abs { "" } else { " without assists" };
+                let name = format!("{ground}: {tyres:?} {fidelity:?} {drive}{bare}, 1000 steps");
                 euc_verify_harness::bench::measure(&name, || {
                     for _ in 0..1000 {
                         std::hint::black_box(step_wheels(
@@ -1269,4 +1312,31 @@ fn cost_on(ground: &str) {
             }
         }
     }
+}
+
+/// What the four rays of a Reduced step cost by themselves.
+fn rays_alone(ground: &str, query: &SceneQuery, desc: &VehicleDesc) {
+    let (y, reach) = (ride_height(desc) - 0.08, {
+        let wheel = &desc.axles[0].wheel;
+        wheel.suspension.rest_length_m + 2.0 * wheel.radius_m
+    });
+    let rays: Vec<Ray> = desc
+        .axles
+        .iter()
+        .flat_map(|axle| [-1.0, 1.0].map(|side| (side * axle.half_track_m, axle)))
+        .map(|(x, axle)| {
+            let up = y + f64::from(axle.position[1] + axle.wheel.radius_m);
+            let from = at(f64::from(x), up, f64::from(axle.position[2]));
+            Ray::new(from, -Vec3::Y, reach)
+        })
+        .collect();
+    let name = format!("{ground}: the four rays alone, 1000 times");
+    euc_verify_harness::bench::measure(&name, || {
+        for _ in 0..1000 {
+            for ray in &rays {
+                let hit = query.raycast_exact(std::hint::black_box(ray), &QueryFilter::default());
+                assert!(std::hint::black_box(hit).is_some());
+            }
+        }
+    });
 }
