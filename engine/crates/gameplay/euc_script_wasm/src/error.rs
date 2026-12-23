@@ -140,7 +140,8 @@ pub(crate) fn cut(text: &str, max: usize) -> &str {
     &text[..end]
 }
 
-/// A name a guest's bytes chose, short enough for a message.
+/// A name a guest's bytes chose, fit for a message: short, and with no control character, which
+/// could start a line of its own in a log or drive a terminal.
 pub(crate) fn short(name: &str) -> String {
-    cut(name, 200).to_string()
+    cut(name, 200).replace(char::is_control, "\u{fffd}")
 }

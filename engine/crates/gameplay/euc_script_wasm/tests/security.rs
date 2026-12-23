@@ -476,6 +476,35 @@ fn a_group_of_types_is_refused_before_its_count_is_believed() {
 }
 
 #[test]
+fn a_refusal_repeats_little_of_what_the_module_says() {
+    let long = "n".repeat(90_000);
+    let twice = assemble(&format!(
+        r#"(module (func $f) (export "{long}" (func $f)) (export "{long}" (func $f)))"#
+    ));
+    let mut systems = manifest("test");
+    systems.systems = vec![long.clone(), long.clone()];
+    let field = format!(r#"(id: "a", {}: 1)"#, &long[..40_000]);
+    for err in [
+        refused(&twice, &manifest("test"), &everything()),
+        refused(&guest("good"), &systems, &everything()),
+        euc_script_wasm::ModManifest::from_ron(&field).unwrap_err(),
+    ] {
+        assert!(
+            err.to_string().len() < 400,
+            "{} bytes",
+            err.to_string().len()
+        );
+    }
+    // A name cannot start a line of its own in a log, or drive a terminal.
+    let err = refused(
+        &importing("euc:game/x\\1b[2J\\nERROR forged", "y\\n"),
+        &manifest("test"),
+        &everything(),
+    );
+    assert!(!err.to_string().chars().any(char::is_control), "{err:?}");
+}
+
+#[test]
 fn made_up_entities_are_harmless() {
     // Never spawned; a stale generation of a live index; the bystander, which has no lamp.
     for entity in ["4294967396", "8589934592", "-1", "4294967298"] {

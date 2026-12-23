@@ -131,7 +131,7 @@ pub(crate) fn load<C: Any>(
 }
 
 fn invalid(err: wasmi::Error) -> WasmError {
-    WasmError::Invalid(err.to_string())
+    WasmError::Invalid(short(&err.to_string()))
 }
 
 /// The validator runs before the interpreter's own: it is stricter, and `wasmi` 2.0.6 panics on
@@ -144,7 +144,7 @@ fn check_bytes(bytes: &[u8]) -> Result<(), WasmError> {
     Validator::new_with_features(FEATURES)
         .validate_all(bytes)
         .map(drop)
-        .map_err(|err| WasmError::Invalid(err.to_string()))
+        .map_err(|err| WasmError::Invalid(short(&err.to_string())))
 }
 
 /// Refuses a count larger than the bytes behind it. The validator makes room for as many items as

@@ -6,6 +6,7 @@ use euc_script::wit::{CapabilityGroup, WIT_PACKAGE};
 use euc_script::ApiVersion;
 use serde::{Deserialize, Serialize};
 
+use crate::error::short;
 use crate::WasmError;
 
 /// The largest manifest the host reads, in bytes.
@@ -62,7 +63,7 @@ impl ModManifest {
             )));
         }
         let manifest: Self =
-            ron::from_str(text).map_err(|err| WasmError::Manifest(err.to_string()))?;
+            ron::from_str(text).map_err(|err| WasmError::Manifest(short(&err.to_string())))?;
         manifest.check()?;
         Ok(manifest)
     }
@@ -93,7 +94,7 @@ impl ModManifest {
         }
         let mut seen = BTreeSet::new();
         if let Some(twice) = self.systems.iter().find(|system| !seen.insert(*system)) {
-            return bad(format!("system `{twice}` is listed twice"));
+            return bad(format!("system `{}` is listed twice", short(twice)));
         }
         if self.memory_mb == Some(0) {
             return bad("memory_mb is 0".into());
@@ -104,7 +105,7 @@ impl ModManifest {
         parse_api(&self.api).ok_or_else(|| {
             WasmError::Manifest(format!(
                 "api `{}` is not `{WIT_PACKAGE}@MAJOR.MINOR`",
-                crate::error::short(&self.api)
+                short(&self.api)
             ))
         })
     }
