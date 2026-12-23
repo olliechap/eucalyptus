@@ -200,6 +200,11 @@ impl Ref {
         core - self.radius
     }
 
+    /// Whether every face of it is flat: a box, a triangle or a hull.
+    fn is_flat(&self) -> bool {
+        matches!(self.kind, Kind::Box(_) | Kind::Mesh(..))
+    }
+
     pub fn placed(&self, p: Vec3) -> V {
         turn(self.q, v(f64::from(p.x), f64::from(p.y), f64::from(p.z))) + self.at
     }
@@ -341,13 +346,24 @@ pub(super) fn judge(a: &Ref, b: &Ref, c: &Contact) -> Judged {
         out.too_wide = (gap - held).max(0.0);
         out.too_narrow = (-gap - least_push(a, b).0.max(0.0)).max(0.0);
     }
+    // Between two flat-sided shapes a point is on both surfaces, so it is no more inside than out.
+    // A round one's outline is a polygon inside it, and its points with it.
+    let flat = a.is_flat() && b.is_flat();
+    let off = |s: &Ref, p: V| {
+        let out = s.outside(p);
+        if flat {
+            out.abs()
+        } else {
+            out
+        }
+    };
     for p in c.points() {
         let (x, y) = (a.placed(p.on_a), b.placed(p.on_b));
         let apart = y - x;
         out.off = out
             .off
-            .max(a.outside(x))
-            .max(b.outside(y))
+            .max(off(a, x))
+            .max(off(b, y))
             .max((apart - n * f64::from(p.gap)).len());
     }
     out

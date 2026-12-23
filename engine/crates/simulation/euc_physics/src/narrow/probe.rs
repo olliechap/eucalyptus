@@ -90,8 +90,9 @@ fn places(count: usize) -> Vec<(Placement, Placement)> {
 pub type Run<'a> = &'a mut dyn FnMut() -> usize;
 
 /// Calls `each` for every pair of kinds with their names and two runs of contacts, one of shapes
-/// resting on each other and one of shapes lying any way round. A run does `count` contacts.
-pub fn every_pair(count: usize, each: &mut dyn FnMut(&str, &str, [Run<'_>; 2])) {
+/// resting on each other and one of shapes lying any way round. A run does `count` contacts. Returns
+/// how many overlap searches ended with a push not proven the least, and the widest any was off.
+pub fn every_pair(count: usize, each: &mut dyn FnMut(&str, &str, [Run<'_>; 2])) -> (u64, f64) {
     let (small, large) = (prism(4), prism(20));
     let shapes = shapes(&small, &large);
     let places = places(3 * count);
@@ -121,4 +122,6 @@ pub fn every_pair(count: usize, each: &mut dyn FnMut(&str, &str, [Run<'_>; 2])) 
             );
         }
     }
+    let (one, two) = (one.unproven(), two.unproven());
+    (one.count + two.count, one.worst.max(two.worst))
 }

@@ -943,6 +943,53 @@ impl Fnv {
     }
 }
 
+/// `p` from a world's `origin`, or why it is out of the world's range.
+fn local_from(origin: WorldPos, name: &str, p: WorldPos) -> Result<Vec3, PhysicsError> {
+    finite_pos(name, p)?;
+    let distance = p.distance(origin);
+    let limit = f64::from(WorldPos::MAX_LOCAL_RANGE);
+    if distance > limit {
+        return Err(PhysicsError::OutOfRegion { distance, limit });
+    }
+    Ok(p.relative_to(origin))
+}
+
+/// Everything a body's description can be refused for in a world whose origin is `origin`, with
+/// nothing changed. Gives the body's pose from there.
+fn check_body(desc: &BodyDesc, origin: WorldPos) -> Result<Pose, PhysicsError> {
+    let local = local_from(origin, "position", desc.position)?;
+    let rotation = unit_quat("rotation", desc.rotation)?;
+    finite_vec("linear_velocity", desc.linear_velocity)?;
+    finite_vec("angular_velocity", desc.angular_velocity)?;
+    for (name, v) in [
+        ("linear_damping", desc.linear_damping),
+        ("angular_damping", desc.angular_damping),
+    ] {
+        if finite(name, v)? < 0.0 {
+            return Err(PhysicsError::InvalidValue(format!("{name} is {v}")));
+        }
+    }
+    finite("gravity_scale", desc.gravity_scale)?;
+    if let MassProps::Explicit {
+        mass,
+        center_of_mass,
+        inertia,
+    } = desc.mass
+    {
+        if !(mass.is_finite() && mass > 0.0) {
+            return Err(PhysicsError::InvalidValue(format!("mass is {mass}")));
+        }
+        finite_vec("center_of_mass", center_of_mass)?;
+        finite_vec("inertia", inertia)?;
+        if inertia.x < 0.0 || inertia.y < 0.0 || inertia.z < 0.0 {
+            return Err(PhysicsError::InvalidValue(format!(
+                "inertia is {inertia:?}"
+            )));
+        }
+    }
+    Ok(pose(local, rotation))
+}
+
 impl PhysicsWorld {
     pub fn new(desc: PhysicsWorldDesc) -> Result<Self, PhysicsError> {
         desc.validate()?;
@@ -1193,13 +1240,7 @@ impl PhysicsWorld {
     }
 
     fn local(&self, name: &str, p: WorldPos) -> Result<Vec3, PhysicsError> {
-        finite_pos(name, p)?;
-        let distance = p.distance(self.desc.origin);
-        let limit = f64::from(WorldPos::MAX_LOCAL_RANGE);
-        if distance > limit {
-            return Err(PhysicsError::OutOfRegion { distance, limit });
-        }
-        Ok(p.relative_to(self.desc.origin))
+        local_from(self.desc.origin, name, p)
     }
 
     fn world_pos(&self, v: Vector) -> WorldPos {
@@ -1244,26 +1285,19 @@ impl PhysicsWorld {
     /// [`PhysicsWorld::create_body`] in a world without a grid, without the count of awake
     /// bodies.
     fn insert_body(&mut self, desc: &BodyDesc) -> Result<BodyHandle, PhysicsError> {
-        let local = self.local("position", desc.position)?;
-        let rotation = unit_quat("rotation", desc.rotation)?;
-        finite_vec("linear_velocity", desc.linear_velocity)?;
-        finite_vec("angular_velocity", desc.angular_velocity)?;
-        for (name, v) in [
-            ("linear_damping", desc.linear_damping),
-            ("angular_damping", desc.angular_damping),
-        ] {
-            if finite(name, v)? < 0.0 {
-                return Err(PhysicsError::InvalidValue(format!("{name} is {v}")));
-            }
-        }
-        finite("gravity_scale", desc.gravity_scale)?;
+        let at = check_body(desc, self.desc.origin)?;
+        Ok(self.place_body(desc, at))
+    }
+
+    /// Makes the body of a description that [`check_body`] has passed for this world's origin.
+    fn place_body(&mut self, desc: &BodyDesc, at: Pose) -> BodyHandle {
         let builder = match desc.kind {
             BodyKind::Dynamic => rp::RigidBodyBuilder::dynamic(),
             BodyKind::Kinematic => rp::RigidBodyBuilder::kinematic_position_based(),
             BodyKind::Static => rp::RigidBodyBuilder::fixed(),
         };
         let mut builder = builder
-            .pose(pose(local, rotation))
+            .pose(at)
             .linvel(v3(desc.linear_velocity))
             .angvel(v3(desc.angular_velocity))
             .linear_damping(desc.linear_damping)
@@ -1282,16 +1316,6 @@ impl PhysicsWorld {
             inertia,
         } = desc.mass
         {
-            if !(mass.is_finite() && mass > 0.0) {
-                return Err(PhysicsError::InvalidValue(format!("mass is {mass}")));
-            }
-            finite_vec("center_of_mass", center_of_mass)?;
-            finite_vec("inertia", inertia)?;
-            if inertia.x < 0.0 || inertia.y < 0.0 || inertia.z < 0.0 {
-                return Err(PhysicsError::InvalidValue(format!(
-                    "inertia is {inertia:?}"
-                )));
-            }
             builder = builder.additional_mass_properties(rp::MassProperties::new(
                 v3(center_of_mass),
                 mass,
@@ -1322,7 +1346,7 @@ impl PhysicsWorld {
         }
         // It has no collider yet, so the statics' tree stands.
         self.invalidate(false);
-        Ok(handle)
+        handle
     }
 
     /// Removes a body with its colliders and joints.

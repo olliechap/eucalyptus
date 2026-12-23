@@ -97,6 +97,11 @@ impl Scratch {
             points: Vec::with_capacity(Self::MAX_POINTS),
         }
     }
+
+    /// The overlap searches since this was made whose push is not proven the least, to tolerance.
+    pub fn unproven(&self) -> epa::Unproven {
+        self.polytope.unproven
+    }
 }
 
 /// Where `a` and `b` touch, with the points no more than `prediction` metres apart, or `None` when the
@@ -194,7 +199,7 @@ fn closest(
         gjk::Gap::Beyond => None,
         gjk::Gap::Apart(c) => Some(c),
         gjk::Gap::Touching if axes => push.or_else(|| sat::least_push(a, b)),
-        gjk::Gap::Touching => Some(epa::least_push(a, b, polytope).0),
+        gjk::Gap::Touching => Some(epa::least_push(a, b, polytope)),
     }
 }
 

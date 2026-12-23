@@ -31,9 +31,20 @@ struct Facet {
     off: f64,
 }
 
+/// Searches that ended before the bounds met: at the step limit, on a surface that rounding left
+/// open, or on one with no volume. The push they gave parts the cores, but a smaller one may do.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Unproven {
+    pub count: u64,
+    /// The widest a search's bounds were apart (metres).
+    pub worst: f64,
+}
+
 /// The growing polytope, kept between calls so a warm search allocates nothing.
 #[derive(Default)]
 pub(crate) struct Polytope {
+    /// Counted since the scratch was made.
+    pub unproven: Unproven,
     corners: Vec<Corner>,
     facets: Vec<Facet>,
     /// The facets a step removes, and the edges round them.
@@ -48,6 +59,7 @@ const MAX_CORNERS: usize = MAX_STEPS + 4;
 impl Polytope {
     pub fn new() -> Polytope {
         Polytope {
+            unproven: Unproven::default(),
             corners: Vec::with_capacity(MAX_CORNERS),
             facets: Vec::with_capacity(2 * MAX_CORNERS),
             patch: Vec::with_capacity(2 * MAX_CORNERS),
@@ -209,8 +221,9 @@ impl Polytope {
     }
 }
 
-/// The least push that parts the cores and how far it can be from the least (metres).
-pub(crate) fn least_push(a: &Solid<'_>, b: &Solid<'_>, scratch: &mut Polytope) -> (Closest, f64) {
+/// The least push that parts the cores. One that may be over the least by more than the tolerance is
+/// counted in `scratch.unproven`.
+pub(crate) fn least_push(a: &Solid<'_>, b: &Solid<'_>, scratch: &mut Polytope) -> Closest {
     let scale = a.reach() + b.reach() + b.at.at.len();
     let rounding = 4.0 * f64::EPSILON * scale;
     let tolerance = TOLERANCE.max(64.0 * rounding);
@@ -259,18 +272,24 @@ pub(crate) fn least_push(a: &Solid<'_>, b: &Solid<'_>, scratch: &mut Polytope) -
     }
 
     let (normal, push) = best;
+    // A seed is kept when it is within one tolerance of the push the search ended on, and that one is
+    // within another of the lower bound.
+    let error = push - lower;
+    if error > 2.0 * tolerance {
+        scratch.unproven.count += 1;
+        scratch.unproven.worst = scratch.unproven.worst.max(error);
+    }
     // On a surface with no volume the search never ran, and the clip says where.
     let pair = scratch.touching(normal * push).map(|(on_a, on_b)| {
         let middle = (on_a + on_b) * 0.5;
         let half = normal * (push * 0.5);
         [middle + half, middle - half]
     });
-    let closest = Closest {
+    Closest {
         normal,
         gap: -push,
         pair,
-    };
-    (closest, (push - lower).max(0.0))
+    }
 }
 
 /// The flat faces a pair is likeliest to part along, and two cylinders' closest sides.

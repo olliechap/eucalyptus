@@ -13,8 +13,10 @@
 //! for all the bodies a call freezes or creates. A chunk that goes leaves its tree by one bit. A
 //! single call on such a body (`attach_collider`, say) puts it among the loose statics.
 //!
-//! **Frozen bodies** are static to the engine and to the backend. A static costs a step nothing,
-//! where a kinematic body keeps its region stepping and is copied into the regions around it.
+//! **Frozen bodies** are static to the engine and to the backend, where a kinematic body keeps its
+//! region stepping and is copied into the regions around it. One frozen while asleep costs a step
+//! nothing. One frozen while awake stays on the backend's list of awake bodies until it is let go
+//! or removed: about 0.26 µs a step, against 1.6 µs for one that moves. PHYS-13b removes that.
 
 use super::*;
 use crate::query::LeafKey;
@@ -134,24 +136,28 @@ impl PhysicsWorld {
                 Replaced::Part(..) => None,
             };
             let ready = self.ready_all(body, children)?;
-            plan.push((what, *children, ready));
+            // The new body of a part's compound: a part may be past the range that its batch's
+            // origin is within.
+            let own = match self.compound_desc(&what) {
+                Some(desc) if !children.is_empty() => {
+                    let at = check_body(&desc, self.desc.origin)?;
+                    Some((desc, at))
+                }
+                _ => None,
+            };
+            plan.push((what, own, *children, ready));
         }
         let mut out = Vec::with_capacity(plan.len());
         let mut parts: BTreeMap<StaticBatchId, Vec<u32>> = BTreeMap::new();
-        for (what, children, ready) in plan {
-            let desc = self.compound_desc(&what);
-            let made = match (what, desc) {
-                (Replaced::Part(batch, part), Some(desc)) => {
-                    parts.entry(batch).or_default().push(part);
-                    if children.is_empty() {
-                        Vec::new()
-                    } else {
-                        let body = self
-                            .insert_body(&desc)
-                            .expect("a part's own pose is in range");
-                        self.state.bulk.owned.insert(body);
-                        self.put_children(body, children, ready)
-                    }
+        for (what, own, children, ready) in plan {
+            if let Replaced::Part(batch, part) = what {
+                parts.entry(batch).or_default().push(part);
+            }
+            let made = match (what, own) {
+                (Replaced::Part(..), Some((desc, at))) => {
+                    let body = self.place_body(&desc, at);
+                    self.state.bulk.owned.insert(body);
+                    self.put_children(body, children, ready)
                 }
                 (Replaced::Loose(body, old), _) => self.swap_loose(body, old, children, ready),
                 (Replaced::Part(..), None) => Vec::new(),
@@ -485,22 +491,18 @@ impl PhysicsWorld {
         descs.iter().map(|d| self.ready_collider(body, d)).collect()
     }
 
-    /// Makes empty bodies, all or none.
+    /// Makes empty bodies, all or none: every description is checked before the first is made, so
+    /// a refusal leaves each entity the body it has.
     pub(super) fn insert_bodies<'a>(
         &mut self,
         descs: impl Iterator<Item = &'a BodyDesc>,
     ) -> Result<Vec<BodyHandle>, PhysicsError> {
-        let mut made = Vec::new();
+        let mut checked = Vec::new();
         for d in descs {
-            match self.insert_body(d) {
-                Ok(b) => made.push(b),
-                Err(e) => {
-                    self.remove_bodies(&made);
-                    return Err(e);
-                }
-            }
+            checked.push((d, check_body(d, self.desc.origin)?));
         }
-        Ok(made)
+        let made = checked.into_iter().map(|(d, at)| self.place_body(d, at));
+        Ok(made.collect())
     }
 
     /// Puts checked colliders on new bodies. The static ones of a call share one group.

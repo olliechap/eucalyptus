@@ -17,8 +17,8 @@ struct Swap<'a> {
     what: Replaced,
     /// The static batch, by the engine's handle.
     batch: Option<StaticBatchId>,
-    /// The compound's own body and its region, for a batch's part.
-    to: Option<(RegionId, BodyDesc)>,
+    /// The compound's own body, its region and its pose there, for a batch's part.
+    to: Option<(RegionId, BodyDesc, Pose)>,
     children: &'a [ColliderDesc],
     ready: Vec<ReadyCollider>,
 }
@@ -158,14 +158,20 @@ impl PhysicsWorld {
         self.grid.as_deref_mut().expect("grid world")
     }
 
-    /// The region that holds `at`, made if it is not in use.
-    fn region_for(&mut self, at: WorldPos) -> Result<(RegionId, &mut PhysicsWorld), PhysicsError> {
-        finite_pos("position", at)?;
+    /// Checks a body to come: the region that holds its position, and its pose there.
+    fn grid_check_body(&mut self, desc: &BodyDesc) -> Result<(RegionId, Pose), PhysicsError> {
+        finite_pos("position", desc.position)?;
+        let grid = &self.g_mut().grid;
+        let id = grid.region_of(desc.position);
+        Ok((id, check_body(desc, grid.origin(id))?))
+    }
+
+    /// A region's world, made if it is not in use.
+    fn region_for(&mut self, id: RegionId) -> &mut PhysicsWorld {
         let tick = self.state.tick;
         let desc = &self.desc;
         let g = self.grid.as_deref_mut().expect("grid world");
-        let id = g.grid.region_of(at);
-        Ok((id, g.ensure_region(desc, id, tick)))
+        g.ensure_region(desc, id, tick)
     }
 
     pub(super) fn grid_replace_statics(
@@ -208,9 +214,10 @@ impl PhysicsWorld {
                 (Replaced::Part(id, _), Some(desc)) => {
                     swap.batch = engine.get(&(from, id)).copied();
                     if !children.is_empty() {
-                        let (region, w) = self.region_for(desc.position)?;
-                        swap.ready = w.ready_all(None, children)?;
-                        swap.to = Some((region, desc));
+                        // A part may be past the range of the region its batch is in.
+                        let (region, at) = self.grid_check_body(&desc)?;
+                        swap.ready = self.region_for(region).ready_all(None, children)?;
+                        swap.to = Some((region, desc, at));
                     }
                 }
                 (Replaced::Loose(body, _), _) => swap.ready = w.ready_all(Some(body), children)?,
@@ -252,11 +259,9 @@ impl PhysicsWorld {
                     }
                     match to {
                         None => Vec::new(),
-                        Some((region, desc)) => {
+                        Some((region, desc, at)) => {
                             let w = g.region_mut(region);
-                            let inner = w
-                                .insert_body(&desc)
-                                .expect("a part's own pose is in its region's range");
+                            let inner = w.place_body(&desc, at);
                             let made = w.put_children(inner, children, swap.ready);
                             let body = g.adopt_body(region, inner, &desc);
                             owned.push(body);
@@ -316,7 +321,7 @@ impl PhysicsWorld {
         (all.map(|((o, l), d)| (o, l, d)).collect(), bodies)
     }
 
-    /// Removes the bodies made for compounds that have no chunk left.
+    /// Removes the bodies made for compounds that have no chunk left, with their joints.
     fn grid_drop_emptied(&mut self, bodies: BTreeSet<BodyHandle>) {
         let bare: Vec<BodyHandle> = bodies
             .into_iter()
@@ -328,7 +333,7 @@ impl PhysicsWorld {
                         .is_some_and(|(w, inner)| w.is_bare(inner))
             })
             .collect();
-        self.grid_remove_bodies(&bare);
+        self.grid_let_go(&bare);
     }
 
     pub(super) fn grid_detach(
@@ -391,38 +396,34 @@ impl PhysicsWorld {
         Ok(())
     }
 
-    /// Makes empty bodies, all or none, each in the region that holds its position.
+    /// Makes empty bodies, all or none, each in the region that holds its position: every
+    /// description is checked before the first is made.
     fn grid_insert_bodies<'a>(
         &mut self,
         descs: impl Iterator<Item = &'a BodyDesc>,
     ) -> Result<Vec<BodyHandle>, PhysicsError> {
-        let mut made = Vec::new();
+        let mut checked = Vec::new();
         for d in descs {
-            let inner = self
-                .region_for(d.position)
-                .and_then(|(id, w)| Ok((id, w.insert_body(d)?)));
-            match inner {
-                Ok((id, inner)) => made.push(self.g_mut().adopt_body(id, inner, d)),
-                Err(e) => {
-                    self.grid_remove_bodies(&made);
-                    return Err(e);
-                }
-            }
+            checked.push((d, self.grid_check_body(d)?));
         }
-        Ok(made)
+        let made = checked.into_iter().map(|(d, (id, at))| {
+            let inner = self.region_for(id).place_body(d, at);
+            self.g_mut().adopt_body(id, inner, d)
+        });
+        Ok(made.collect())
     }
 
     pub(super) fn grid_create_bodies(
         &mut self,
         bodies: &[(BodyDesc, &[ColliderDesc])],
     ) -> Result<Vec<BodyParts>, PhysicsError> {
+        let mut regions = Vec::with_capacity(bodies.len());
+        for (desc, _) in bodies {
+            regions.push(self.grid_check_body(desc)?.0);
+        }
         let mut ready = Vec::with_capacity(bodies.len());
-        for (desc, colliders) in bodies {
-            ready.push(
-                self.region_for(desc.position)?
-                    .1
-                    .ready_all(None, colliders)?,
-            );
+        for ((_, colliders), region) in bodies.iter().zip(regions) {
+            ready.push(self.region_for(region).ready_all(None, colliders)?);
         }
         let made = self.grid_insert_bodies(bodies.iter().map(|b| &b.0))?;
         let g = self.g_mut();
@@ -466,14 +467,22 @@ impl PhysicsWorld {
         for b in bodies {
             route_of(&g.maps, *b)?;
         }
+        self.grid_let_go(bodies);
+        Ok(())
+    }
+
+    /// Removes bodies that are known to exist, with their joints. A joint may be held in another
+    /// region than its body is in, so a body with one goes by itself.
+    fn grid_let_go(&mut self, bodies: &[BodyHandle]) {
+        let g = self.g_mut();
         let (jointed, free): (Vec<BodyHandle>, Vec<BodyHandle>) = bodies
             .iter()
             .partition(|b| g.maps.joints.of_body(**b).next().is_some());
         self.grid_remove_bodies(&free);
         for b in jointed {
-            self.grid_destroy_body(b)?;
+            let gone = self.grid_destroy_body(b);
+            debug_assert!(gone.is_ok(), "{b:?}: {gone:?}");
         }
-        Ok(())
     }
 
     /// Removes bodies that are known to exist and have no joints.

@@ -557,6 +557,122 @@ fn a_refused_call_changes_nothing() {
     }
 }
 
+/// A joint to a compound goes with the compound's last chunk, in whatever region holds it.
+#[test]
+fn a_compounds_joints_go_with_its_last_chunk() {
+    let jobs = JobSystem::new(0);
+    for (side, let_go) in [(1.5, false), (1.5, true), (-1.5, false), (-1.5, true)] {
+        for mut w in worlds() {
+            // The compound's own region is the one past the edge.
+            let cell = batch(
+                &w,
+                at(0.0, 0.0, 0.0),
+                vec![part([2.0, 1.0, 0.2], [0.5, 1.0, 0.0], 0)],
+            );
+            w.insert_static_batch(&cell).unwrap();
+            let chunks = w
+                .replace_static_with_compound(cell.part_collider(0), &bricks(8))
+                .unwrap();
+            let compound = w.collider_body(chunks[0]).unwrap();
+            let hung = ball(&mut w, at(side, 3.0, 0.0));
+            if w.region_grid().is_some() {
+                let same = w.body_region(hung) == w.body_region(compound);
+                assert_eq!(same, side > 0.0);
+            }
+            let joint = w
+                .create_joint(&JointDesc::new(compound, Some(hung), JointKind::Fixed))
+                .unwrap();
+            run(&mut w, &jobs, 2);
+            assert!(w.contains_joint(joint));
+            w.remove_children(&chunks[1..]).unwrap();
+            assert!(w.contains_joint(joint), "a chunk is left");
+            if let_go {
+                w.detach_children(&chunks[..1], &BodyDesc::dynamic(at(9.0, 1.0, 0.0)))
+                    .unwrap();
+            } else {
+                w.remove_children(&chunks[..1]).unwrap();
+            }
+            assert!(!w.contains_body(compound));
+            assert!(!w.contains_joint(joint), "the joint outlives its body");
+            assert_eq!(w.stats().joints, 0);
+            // What hung on it falls, from its own region.
+            let y = w.body_pose(hung).unwrap().0 .0.y;
+            run(&mut w, &jobs, 30);
+            assert!(w.body_pose(hung).unwrap().0 .0.y < y - 0.5);
+        }
+    }
+}
+
+/// A list refused for a later body leaves the entities of the earlier ones with the bodies they
+/// have, and takes no handle.
+#[test]
+fn a_refusal_leaves_an_entity_its_body() {
+    for mut w in worlds() {
+        let e = Entity::from_bits(1 << 32 | 3).unwrap();
+        let ground = floor(&mut w);
+        let ground_c = w.colliders_of(ground)[0];
+        let named = BodyDesc {
+            entity: Some(e),
+            ..BodyDesc::dynamic(at(0.0, 5.0, 0.0))
+        };
+        let owner = w.create_body(&named).unwrap();
+        let bad = BodyDesc {
+            linear_damping: -1.0,
+            ..BodyDesc::dynamic(at(1.0, 5.0, 0.0))
+        };
+        let far = BodyDesc::dynamic(at(1.0, 9_000.0, 0.0));
+        let small = [ColliderDesc::new(block(0.1, 0.1, 0.1))];
+        for last in [bad, far] {
+            let made = w.create_bodies(&[(named.clone(), &small[..]), (last.clone(), &small[..])]);
+            assert!(made.is_err());
+            assert_eq!(w.body_of(e), Some(owner));
+            // Two groups, so the first body would be made before the second is looked at.
+            let other = w.attach_collider(ground, &small[0]).unwrap();
+            let made = w.detach_groups(&[(&[ground_c], named.clone()), (&[other], last)]);
+            assert!(made.is_err());
+            assert_eq!(w.body_of(e), Some(owner));
+        }
+        // The next body takes the slot after the owner's, never used before.
+        let next = w
+            .create_body(&BodyDesc::dynamic(at(2.0, 5.0, 0.0)))
+            .unwrap();
+        assert_eq!(next.index(), owner.index() + 1);
+        assert_eq!(next.generation(), owner.generation());
+    }
+}
+
+/// A batch's part may lie past the range of the world that holds the batch: its compound, which
+/// has a body of its own there, is refused before anything changes.
+#[test]
+fn a_part_past_the_range_is_refused_whole() {
+    for mut w in worlds() {
+        let cell = batch(
+            &w,
+            at(0.0, 0.0, 0.0),
+            vec![
+                part([1.0, 1.0, 0.2], [0.0, 1.0, 0.0], 0),
+                part([1.0, 1.0, 0.2], [0.0, 4_200.0, 0.0], 0),
+            ],
+        );
+        w.insert_static_batch(&cell).unwrap();
+        w.take_geometry_changes();
+        let (hash, there) = (w.state_hash(), seen(&w));
+        let two = bricks(2);
+        let swaps = [0, 1].map(|i| (cell.part_collider(i), &two[..]));
+        assert!(matches!(
+            w.replace_statics_with_compounds(&swaps),
+            Err(PhysicsError::OutOfRegion { .. })
+        ));
+        assert_eq!((w.state_hash(), seen(&w)), (hash, there));
+        assert!(w.bodies().is_empty() && w.take_geometry_changes().is_empty());
+        // Taking it away needs no body.
+        w.replace_static_with_compound(cell.part_collider(1), &[])
+            .unwrap();
+        w.replace_static_with_compound(cell.part_collider(0), &two)
+            .unwrap();
+    }
+}
+
 #[test]
 fn a_rewound_view_sees_the_wall_that_stood() {
     let jobs = JobSystem::new(0);
@@ -962,12 +1078,19 @@ fn a_break_builds_no_tree_over_the_other_statics() {
 
 /// Random calls, bulk and single, on one world: queries see exactly the colliders there are, a
 /// world restored from a snapshot answers the same, and it goes on the same bit for bit on any
-/// worker count.
+/// worker count, in its bodies and in what queries find and how far off.
 #[test]
 fn any_order_of_calls_replays_and_leaves_queries_right() {
-    let bits = |w: &mut PhysicsWorld, jobs: &JobSystem, seed: u64| -> Vec<u64> {
+    // The bodies' hash, which holds nothing of the static batch or of the query trees, every
+    // collider a query finds, and the bits of how far the probes reach.
+    type Turn = (u64, BTreeSet<ColliderHandle>, Vec<Option<u32>>);
+    let turn_bits = |w: &PhysicsWorld| -> Turn {
+        let reached = probes(w).into_iter().map(|d| d.map(f32::to_bits));
+        (w.state_hash(), seen(w), reached.collect())
+    };
+    let bits = |w: &mut PhysicsWorld, jobs: &JobSystem, seed: u64| -> Vec<Turn> {
         let mut rng = Rng::stream(seed, StreamId(0));
-        let mut hashes = Vec::new();
+        let mut turns = Vec::new();
         floor(w);
         let posts = (0..150)
             .map(|i| {
@@ -1076,11 +1199,11 @@ fn any_order_of_calls_replays_and_leaves_queries_right() {
                 assert_eq!(seen(&other), there);
                 *w = other;
             }
-            hashes.push(w.state_hash());
+            turns.push(turn_bits(w));
         }
         run(w, jobs, 30);
-        hashes.push(w.state_hash());
-        hashes
+        turns.push(turn_bits(w));
+        turns
     };
     for seed in 0..6 {
         let mut first = [const { Vec::new() }; 2];
@@ -1091,7 +1214,12 @@ fn any_order_of_calls_replays_and_leaves_queries_right() {
                 if workers == 0 {
                     *first = got;
                 } else {
-                    assert_eq!(*first, got, "seed {seed}, {workers} workers");
+                    assert_eq!(first.len(), got.len());
+                    let differs = first.iter().zip(&got).position(|(a, b)| a != b);
+                    assert_eq!(
+                        differs, None,
+                        "seed {seed}, {workers} workers: the first turn"
+                    );
                 }
             }
         }
@@ -1260,6 +1388,58 @@ fn a_later_break_wakes_only_what_is_near() {
         assert_eq!(w.is_sleeping(far), Some(true));
         run(&mut w, &jobs, 30);
         assert!(w.body_pose(near).unwrap().0 .0.y < -0.5);
+    }
+}
+
+/// Counts the warnings logged on a thread.
+struct Warnings(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl tracing::Subscriber for Warnings {
+    fn enabled(&self, m: &tracing::Metadata<'_>) -> bool {
+        *m.level() == tracing::Level::WARN
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// A development build says once when a batch that nothing prepared is cut on the tick.
+#[test]
+fn an_unprepared_first_cut_is_logged_in_development() {
+    let logged = |f: &mut dyn FnMut()| {
+        let count = std::sync::Arc::default();
+        tracing::subscriber::with_default(Warnings(std::sync::Arc::clone(&count)), f);
+        count.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    for prepared in [false, true] {
+        for mut w in worlds() {
+            // Over the edge, so on a grid two regions hold it.
+            let tile = |x: f32| part([0.5, 0.25, 0.5], [x, 0.0, 0.0], 0);
+            let cell = batch(
+                &w,
+                at(0.0, 0.0, 0.0),
+                (-4..4).map(|x| tile(x as f32)).collect(),
+            );
+            if prepared {
+                cell.prepare_part_removal();
+            }
+            w.insert_static_batch(&cell).unwrap();
+            let mut cut = |i: u32| {
+                logged(&mut || {
+                    w.replace_static_with_compound(cell.part_collider(i), &[])
+                        .unwrap();
+                })
+            };
+            assert_eq!(cut(0), usize::from(cfg!(debug_assertions) && !prepared));
+            assert_eq!(cut(1), 0);
+        }
     }
 }
 

@@ -1344,7 +1344,10 @@ No parry or rapier type in it.
   `every_pair_a_kilometre_out_matches_the_reference`,
   `every_flat_or_cooked_pair_a_kilometre_out_matches_the_reference`,
   `a_shape_deep_inside_another_is_pushed_all_the_way_out`. `EUC_NARROW_CASES` sets the cases a
-  pair (100 by default).
+  pair (100 by default). Where the kernel finds no contact the deep test has the reference find the two
+  apart, and it asks for a least count of overlaps. Points between two flat-sided shapes are held to
+  their surfaces from both sides. Every overlap search must end proven, but for a cylinder nested in a
+  cylinder or a capsule.
 - `parry.rs`: `where_parry_disagrees_the_reference_sides_with_the_kernel`.
 - `closed_forms.rs`: `level_capsules_part_sideways` (PHYS-22),
   `a_capsules_skin_over_an_edge_or_corner_is_pushed_straight_off_it` (PHYS-24, 30, 31),
@@ -1367,7 +1370,9 @@ No parry or rapier type in it.
 
 **Settings.** None. The prediction distance is the caller's.
 
-**Done when.** The tests pass. The gap is held to 1e-6 m and the points to 1e-5 m, the queries' own bar.
+**Done when.** The tests pass. The gap is held to 1e-6 m and the points to 1e-5 m, the queries' own bar;
+a cylinder nested deep in a cylinder or a capsule to 1e-5 m and 1e-3 m, and no other pair
+(`reviews/destruction-kernel-ruling.md`, C2).
 
 **Review.** A solver-side algorithm, so a person's review (the spec's "Human review required"). That no
 bar hides a wrong normal; that the reference is independent; that ids do not flicker at rest.
@@ -1429,14 +1434,19 @@ bar hides a wrong normal; that the reference is independent; that ids do not fli
 Limits: a cylinder's end is clipped as a 16-sided outline, so its points span up to 2% of the radius
 less than the real one, though each is on it, and which four are kept may change as it rocks. A
 capsule or cylinder nested in a cylinder on nearly the same axis has the same way out all round, so the
-search stops at its 128 steps: over 5,000 a pair the push was at most 3.3e-6 m over the least and a
-point up to 4.5e-4 m inside its shape. EPA starts afresh every call; keeping last tick's normal is PHYS-09c's to add.
+search stops at its 128 steps: over 5,000 a pair the push was at most 3.3e-6 m over the least for a
+capsule and 8.3e-6 m for two cylinders, and a point up to 5.1e-4 m inside its shape. EPA starts afresh
+every call; keeping last tick's normal is PHYS-09c's to add.
 
-Still open:
-- Person check: solver and narrow-phase algorithms need a person's review (the spec's "Human review
-  required").
-- `Hull::new` takes a hull's triangles, which cooked hulls have. A `ShapeRef::ConvexHull` of bare points
-  gets its hull from parry today; PHYS-09c has to choose who builds it.
+**The algorithms review** (`reviews/destruction-kernel-ruling.md`, C) is the one the module spec asks a
+person for, delegated. Findings 1 to 4 are carried out, and finding 5 is PHYS-09c's:
+- An overlap search that ends before its bounds meet is counted, with the widest they were apart
+  (`Scratch::unproven`); `narrow_alloc` prints it. No arithmetic changed, and the golden bits are the same.
+- The release matrix run again, 5,000 cases a pair, every bar held. 490,000 contacts near touching: the
+  gap within 4.6e-7 m, a point within 6.2e-6 m, no search unproven. 245,000 deep cases, 235,994 of them
+  overlaps and the rest shown apart by the reference: outside the nested round pairs the push is within
+  4.9e-7 m, a point within 2e-7 m, and no search is unproven. The nested ones have 1,043 unproven of
+  15,000, their bounds up to 2.8e-3 m apart, though the push itself is within 8.3e-6 m of the reference's.
 
 **Spec.** Task slicing step 11.
 
@@ -1462,6 +1472,21 @@ across ticks.
 manifolds, behind an internal switch for tests and A/B runs. `physics.backend` keeps `rapier` as its
 only live value until PHYS-10 and PHYS-11 land. Any dead-code allowance PHYS-09a needed goes.
 
+**Ruled** (`reviews/destruction-kernel-ruling.md`, C):
+- **Hulls.** `euc_physics` builds `narrow::Hull` once, at registration, shared by content hash: a cooked
+  hull from its stored triangles, bare points from the hull the backend already built. A hull it refuses
+  is refused at registration. PHYS-11 names a replacement for the backend's hull builder before the
+  backend goes.
+- **Warm start.** Last tick's normal is one extra seed direction for EPA, kept in the manifold and in full
+  snapshots. A full restore gives the same bits, and a warm answer is within 1e-6 m of a cold one but for
+  nested round pairs. Points are matched by position when ids differ, and points already held are
+  preferred.
+
+**Finding 5 of that review.** Equal boxes stacked corner on corner can swap point ids on 1e-8 m of
+jitter. Matching by position must carry their impulses through it; a test stacks them so.
+
+**Also.** Count what `Scratch::unproven` counts in the step's diagnostics.
+
 **Spec.** Task slicing step 11.
 
 ### PHYS-10 TGS solver
@@ -1485,7 +1510,7 @@ stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deter
 | P4 | L | PHYS-10 | todo |
 
 **Scope.** Speculative and swept CCD in the in-house solver; D6 joints for ragdolls, props and off-road
-vehicles. Run the whole vehicle suite on both backends and record its feel goldens again; the default
+vehicles. Name what builds hulls from bare points once the backend goes (PHYS-09c). Run the whole vehicle suite on both backends and record its feel goldens again; the default
 backend changes only when a person approves the feel (`reviews/physics-vehicles-recut-ruling.md`, 2).
 
 **Spec.** Task slicing step 13.
@@ -1765,13 +1790,18 @@ through the scene, except where a name says otherwise.
 - Chunks: `chunks_let_go_keep_their_place_and_weight`, `pieces_fly_over_a_region_edge`,
   `a_piece_of_one_region_rests_on_a_compound_of_the_other` (grid only).
 - Bodies: `many_at_once_is_the_same_as_one_by_one`, `slots_come_back_to_the_pool`,
-  `destroying_joined_bodies_takes_their_joints`, `freezing_goes_by_count_and_holds_weight`.
+  `destroying_joined_bodies_takes_their_joints`, `freezing_goes_by_count_and_holds_weight`,
+  `a_compounds_joints_go_with_its_last_chunk` (the joint in the compound's region and in the other).
 - Rewind: `a_rewound_view_sees_the_wall_that_stood`, `a_rewound_view_sees_a_crate_through_its_freeze`.
-- Refusals: `a_refused_call_changes_nothing`.
-- Cost by count: `a_break_builds_no_tree_over_the_other_statics`.
+- Refusals: `a_refused_call_changes_nothing`, `a_refusal_leaves_an_entity_its_body`,
+  `a_part_past_the_range_is_refused_whole`.
+- Cost by count: `a_break_builds_no_tree_over_the_other_statics`,
+  `an_unprepared_first_cut_is_logged_in_development`.
 - Determinism: `any_order_of_calls_replays_and_leaves_queries_right` (six seeds, 0, 1 and 3 workers, a
-  restore half way), `a_restore_brings_a_broken_batch_back`.
-- `bench_destruction_bulk`, printed and not logged for the perf gate: it has no row.
+  restore half way; the bodies' hash, what queries find and how far probes reach, every turn),
+  `a_restore_brings_a_broken_batch_back`.
+- `bench_destruction_bulk` logs `bench_activate_chunks_40` and `bench_let_go_chunks_200`, the two rows
+  of physics' own (`reviews/destruction-kernel-ruling.md`, B). The rest is printed only.
 
 **Settings.** None. Counts are the caller's (`destruction.max_active_debris`).
 
@@ -1794,11 +1824,15 @@ whole; nothing depends on the time a step took.
 - **Frozen is static**, not kinematic as destruction.md had it: a frozen body holds weight, rests in the
   static query tree and costs a step nothing once it has slept. Frozen while awake it stays on the
   backend's active list until it is let go or removed: about 0.26 us a step each, against 1.6 us awake.
+  PHYS-13b removes that.
   It cannot be teleported. Joined, held, kinematic and static bodies are refused.
 - **The pool is the backend's slots.** Bodies removed give their slots to the next ones made; no dormant
   bodies are kept.
 - **A static compound has no mass** (`mass` reads 0); its chunks weigh what their materials say once let go.
 - A body-state snapshot from before a freeze does not bring that body back; a full snapshot does.
+- **Refused while planning.** Every body's description is checked before the first is made. A batch's
+  part past the 4,096 m range of the world that would hold its compound is `OutOfRegion`.
+- **An unprepared first cut warns** in the log of a development build, once a batch.
 
 Medians of 15 on a shared 4-core cloud container, one job worker, to the end of the next `query()`; the
 edge column has the region edge through the middle. `cargo test --release -p euc_physics --test
@@ -1816,14 +1850,28 @@ bench_destruction_bulk -- --ignored --nocapture`.
 | 1,000 bodies frozen | 0.97 ms | 1.23 ms | |
 | A step with 1,000 awake, asleep, frozen | 1.56, 0.010, 0.008 ms | 2.72, 0.180, 0.008 ms | |
 
+- **Short of physics' rows** (`reviews/destruction-kernel-ruling.md`, B, ruling 3), each judged on the
+  reference machine at the worse of one region and an edge, and carried to VER-20. Both are missed here,
+  on the edge, by the table above and by the logged medians of a run beside other builds:
+
+  | Row | Target | Hard limit | Table | Logged |
+  |---|---|---|---|---|
+  | `bench_activate_chunks_40`, a later cut | 0.03 ms | 0.075 ms | 0.111 ms | 0.089 ms |
+  | `bench_activate_chunks_40`, the cell's first | 0.03 ms | 0.075 ms | 0.327 ms | 0.258 ms |
+  | `bench_let_go_chunks_200` | 0.35 ms | 0.70 ms | 0.89 ms | 0.749 ms |
+
+  The bench logs the slower of the first cut and a later one. The first gets no looser row: PHYS-56. In
+  one region a later cut is inside the hard limit (0.048 to 0.061 ms) and so are the 200 chunks (0.52 to
+  0.59 ms). An unprepared cut has no row.
 - **Short of DEST's rows.** They are the whole module's, on the console baseline, and this is physics
   alone on that container, so they decide nothing yet. A 40-chunk activation misses the 0.04 ms target in
   one region and the 0.1 ms hard limit on a region edge; a cell's first misses the hard limit in both,
   even prepared. 200 chunks are at the target in one region and near the hard limit on an edge (worst
   1.04 ms). 500 damaged props swapped as a cell streams in miss the hard limit 6 to 11 times over: about
-  1.6 us a chunk, much of it the backend's own insert. DEST-04 should instead put the chunks of props
-  already damaged into the cell's batch as parts while it is staged off the thread, which costs one
-  insert and no swap (0.04 ms for 5,000 parts, PHYS-06b).
+  1.6 us a chunk, much of it the backend's own insert. They go through batch staging instead, off the
+  thread: the chunks of props already damaged are parts of the cell's batch, which costs one insert and
+  no swap (0.04 ms for 5,000 parts, PHYS-06b). Accepted (ruling 2); its conditions are in DEST-04 and
+  DEST-08, and those on frozen debris (ruling 1) in DEST-07.
 - `bench_cell_insert` still reads 0.024 ms against its 0.2 ms row.
 
 Not here: debris LOD and `bench_debris_20k` (PHYS-13b). Nothing calls this yet (DEST-04).
@@ -1834,7 +1882,8 @@ Not here: debris LOD and `bench_debris_20k` (PHYS-13b). Nothing calls this yet (
 |---|---|---|---|
 | P5 | M | PHYS-13a, PHYS-10, PHYS-53 | todo |
 
-**Scope.** `bench_debris_20k` and debris LOD on the in-house solver. A step-time trigger for the
+**Scope.** A body frozen while awake leaves the solver's active list at once (it costs about 0.26 us a
+step until then, PHYS-13a). `bench_debris_20k` and debris LOD on the in-house solver. A step-time trigger for the
 LOD is client-only and cosmetic; authoritative freezing uses counts.
 
 **Spec.** Evolution path v2.
@@ -3738,6 +3787,22 @@ exact ball cast. Opt-in for a query, or shown not to change what cameras get tod
 other vehicle package does, and none works around it.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries); PHYS-27.
+
+### PHYS-56 A destructible batch is staged in pieces
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PHYS-13a | todo |
+
+**Scope.** Filed by `reviews/destruction-kernel-ruling.md`, B, ruling 3. The first part taken from a
+batch replaces its whole backend compound with PHYS-13a's pieces on the tick: 0.13 ms in one region and
+0.33 ms on a region edge for 5,000 parts, even prepared, against `bench_activate_chunks_40`'s 0.03 ms
+target and 0.075 ms hard limit, which the first cut is held to as well. A batch marked destructible when it
+is prepared goes in as its pieces from the start, so its first cut costs what a later one does, and wakes
+only what is near the part. What the pieces add to the batch's insert is held to `bench_cell_insert`'s
+row, and a batch not marked stays bit for bit as it is. Before DEST-04's gate.
+
+**Spec.** PHYS-13a; [physics.md](../../modules/simulation/physics.md) (Performance budgets).
 
 ### PHYS-38 Hull vertex budget below six
 

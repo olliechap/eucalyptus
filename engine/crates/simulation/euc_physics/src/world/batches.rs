@@ -203,6 +203,14 @@ impl PhysicsWorld {
             return;
         };
         let batch = &rec.batch;
+        if cfg!(debug_assertions) && !batch.is_ready_to_cut() {
+            tracing::warn!(
+                "physics cuts a static batch of {} parts on the tick: call \
+                 PreparedStaticBatch::prepare_part_removal while the cell is staged (body {:?})",
+                batch.parts(),
+                batch.body()
+            );
+        }
         let Some(at) = self.state.bodies.get(rec.body).map(|b| *b.position()) else {
             return;
         };

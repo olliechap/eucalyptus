@@ -18,7 +18,7 @@ const COUNT: usize = 100;
 fn main() {
     let bench = std::env::var("EUC_NARROW_BENCH").is_ok();
     let (mut pairs, mut touched) = (0, 0);
-    every_pair(COUNT, &mut |a, b, runs| {
+    let (unproven, apart) = every_pair(COUNT, &mut |a, b, runs| {
         let mut medians = [0.0; 2];
         for (run, median) in runs.into_iter().zip(&mut medians) {
             let before = GLOBAL.report().allocations;
@@ -37,6 +37,7 @@ fn main() {
     });
     assert!(pairs == 49 && touched > 5000, "{pairs} {touched}");
     println!("narrow_alloc: {touched} contacts of {pairs} pairs of shapes allocated nothing");
+    println!("narrow_alloc: {unproven} pushes not proven the least, the widest by {apart:.1e} m");
 }
 
 /// The median over 21 rounds of a contact's mean time.

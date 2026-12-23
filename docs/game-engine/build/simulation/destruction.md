@@ -184,10 +184,19 @@ robustness test, goldens.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | DEST-02, PHYS-13a, GEOM-11 | todo |
+| P5 | L | DEST-02, PHYS-13a, PHYS-56, GEOM-11 | todo |
 
 **Scope.** `DestructibleComponent`, activation, compound swap, the render sink. Gate: activation
 bench; dormant objects cost nothing.
+
+**Props already damaged** go through batch staging, off the thread, not through a swap as the cell
+streams in (`reviews/destruction-kernel-ruling.md`, B, ruling 2):
+- Their chunks are parts of the cell's batch, named by `user_tag`.
+- Staging calls `PreparedStaticBatch::prepare_part_removal`. A first cut nothing prepared has no budget
+  row and warns in development builds.
+- Damage that arrives between staging and insert is a few swaps after the insert.
+- A later break swaps the chunk's part for one child, then detaches it.
+- Collider handles are never compared between peers.
 
 **Spec.** Task slicing step 5.
 
@@ -219,6 +228,11 @@ bench; dormant objects cost nothing.
 
 **Scope.** Debris pooling with physics debris LOD. Gate: explosion bench; soak.
 
+**Frozen debris is static** (`reviews/destruction-kernel-ruling.md`, B, ruling 1), so the manager:
+- never freezes what rests on a mover or a vehicle;
+- unfreezes or removes frozen debris inside a `GeometryChanged` box;
+- prefers sleeping bodies, and spreads large counts over ticks.
+
 **Spec.** Task slicing step 8.
 
 ### DEST-08 Events and persistence
@@ -228,6 +242,11 @@ bench; dormant objects cost nothing.
 | P5 | M | DEST-05, WPART-13 | todo |
 
 **Scope.** `GeometryChanged` for navigation, persistence through world partition's dirty state.
+
+**Restored damage** reaches physics as DEST-04 has it (`reviews/destruction-kernel-ruling.md`, B,
+ruling 2): what a cell's saved state says is broken is staged off the thread as parts of its batch, named
+by `user_tag`, and damage newer than the staged copy is a few swaps at insert. The state names chunks by
+`user_tag`, never by collider handle, which peers do not share.
 
 **Spec.** Task slicing step 9.
 

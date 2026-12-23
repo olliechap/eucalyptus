@@ -390,10 +390,15 @@ impl PreparedStaticBatch {
     /// Makes ready for parts to be taken out of the batch in a world (PHYS-13a), on any thread:
     /// a cell's staging step calls it for a batch with destructible parts. Without it the first
     /// [`crate::PhysicsWorld::replace_static_with_compound`] on a part does the same work, in
-    /// proportion to the batch's parts. It takes about as much memory again as the batch's
+    /// proportion to the batch's parts, and says so in the log of a development build. It takes about as much memory again as the batch's
     /// backend compounds.
     pub fn prepare_part_removal(&self) {
         self.cuts();
+    }
+
+    /// Whether [`Self::prepare_part_removal`], or a part taken out, has done that work.
+    pub(crate) fn is_ready_to_cut(&self) -> bool {
+        self.0.cuts.get().is_some()
     }
 
     /// Each backend compound in pieces. The same batch gives the same pieces on any thread.

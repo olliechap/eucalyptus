@@ -1,6 +1,8 @@
 //! PHYS-13a's costs: what an activation, an explosion, a cell of damaged props and a debris cap
-//! ask of physics, each timed to the end of the next `query()`. They have no rows of their own,
-//! so they are printed and not logged for the perf gate. Run in release with
+//! ask of physics, each timed to the end of the next `query()`. Two have rows (physics.md), physics'
+//! share of destruction's: a 40-chunk activation in a prepared batch, a cell's first cut or a later
+//! one, and 200 chunks let go. Each is logged at the worse of one region and a region edge, with the
+//! slowest of its cases. The rest is printed and not logged for the perf gate. Run in release with
 //! `--ignored --nocapture`.
 // A bench measures wall time.
 #![allow(clippy::disallowed_methods)]
@@ -10,9 +12,22 @@ use std::time::Instant;
 use euc_kernel::JobSystem;
 use euc_math::{DVec3, Transform, Vec3, WorldPos};
 use euc_physics::*;
-use euc_verify_harness::bench::{exclusive, sample_count};
+use euc_verify_harness::bench::{exclusive, record, sample_count};
 
 const DT: f64 = 1.0 / 60.0;
+
+fn median(samples: &[f64]) -> f64 {
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted[sorted.len() / 2]
+}
+
+/// Keeps the slower set, by its median.
+fn keep_slower(worst: &mut Vec<f64>, samples: &[f64]) {
+    if worst.is_empty() || median(samples) > median(worst) {
+        *worst = samples.to_vec();
+    }
+}
 
 fn report(what: &str, mut samples: Vec<f64>) {
     samples.sort_by(f64::total_cmp);
@@ -101,6 +116,7 @@ fn bench_destruction_bulk() {
     let jobs = JobSystem::new(0);
     let n = sample_count();
     let children = chunks();
+    let (mut activate, mut let_go) = (Vec::new(), Vec::new());
     for (place, mut w) in worlds() {
         for ahead in [false, true] {
             let mut first = Vec::new();
@@ -117,6 +133,9 @@ fn bench_destruction_bulk() {
                     std::hint::black_box(w.query());
                 }));
                 w = worlds().into_iter().find(|p| p.0 == place).unwrap().1;
+            }
+            if ahead {
+                keep_slower(&mut activate, &first);
             }
             let how = if ahead { ", prepared" } else { "" };
             report(
@@ -144,6 +163,7 @@ fn bench_destruction_bulk() {
             &format!("a 40-chunk activation, later, no query, {place}"),
             alone,
         );
+        keep_slower(&mut activate, &later);
         report(&format!("a 40-chunk activation, later, {place}"), later);
 
         // 200 chunks of five walls, one body each.
@@ -175,8 +195,11 @@ fn bench_destruction_bulk() {
             let bodies: Vec<BodyHandle> = pieces.iter().map(|p| p.body).collect();
             w.destroy_bodies(&bodies).unwrap();
         }
+        keep_slower(&mut let_go, &boom);
         report(&format!("200 chunks let go as 200 bodies, {place}"), boom);
     }
+    record("euc_physics::bench_activate_chunks_40", "ms", &activate);
+    record("euc_physics::bench_let_go_chunks_200", "ms", &let_go);
 
     // 500 damaged props as a cell streams in: a wall each, swapped for 8 chunks.
     for (place, _) in worlds() {
