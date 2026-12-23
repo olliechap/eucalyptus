@@ -844,6 +844,9 @@ mod tests {
         let (width, height, rgba) = client.capture().unwrap();
         assert_eq!((width, height), (320, 180));
         let first = &rgba[..4];
-        assert!(rgba.chunks_exact(4).any(|p| p != first), "a flat picture");
+        assert!(
+            rgba.as_chunks::<4>().0.iter().any(|p| p != first),
+            "a flat picture"
+        );
     }
 }
