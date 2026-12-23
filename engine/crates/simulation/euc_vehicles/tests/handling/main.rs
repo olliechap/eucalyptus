@@ -13,7 +13,8 @@ use drives::{Measure, Trace, Vehicle};
 use euc_vehicles::TyreModelKind;
 use rig::{Ground, Setup};
 
-const GROUNDS: [Ground; 2] = [Ground::Slabs, Ground::Terrain];
+const LEVEL: [Ground; 2] = [Ground::Slabs, Ground::Terrain];
+const ROUGH: [Ground; 2] = [Ground::Rolling, Ground::Seams];
 
 fn vehicles() -> [Vehicle; 2] {
     [drives::car(), drives::cart()]
@@ -79,9 +80,13 @@ fn small_changes(vehicle: &Vehicle, tyres: TyreModelKind) -> Vec<(String, Measur
             },
         ),
     ] {
-        for (was, now) in base.iter().zip(drives::all(vehicle, setup)) {
-            for (was, now) in was.measures.iter().zip(now.measures) {
-                let measure = match (was.steady, now.steady) {
+        for now in drives::all(vehicle, setup) {
+            for now in now.measures {
+                let was = base
+                    .iter()
+                    .flat_map(|trace| &trace.measures)
+                    .find(|was| (was.trace, &was.what) == (now.trace, &now.what));
+                let measure = match (was.and_then(|was| was.steady), now.steady) {
                     (Some(was), Some(is)) => Measure {
                         what: format!("{}: moved by, %", now.what),
                         value: 100.0 * (is / was - 1.0),
@@ -102,20 +107,21 @@ fn small_changes(vehicle: &Vehicle, tyres: TyreModelKind) -> Vec<(String, Measur
 /// What the example vehicles miss, in the build spec's words: VEH-06, "Built". A drive that no
 /// longer misses is taken off here; one that starts to is a regression.
 fn missed(vehicle: &Vehicle, tyres: TyreModelKind) -> &'static [(&'static str, &'static str)] {
-    const LIFT: (&str, &str) = ("lift_in_turn", "yaw rate 1.5 s later, % of before");
-    match (vehicle.name, tyres) {
-        ("car", TyreModelKind::Brush) => &[LIFT],
-        ("car", TyreModelKind::MagicFormula) => {
-            &[LIFT, ("circle", "understeer gradient on target")]
-        }
-        _ => &[],
-    }
+    // The corrected checks of the review have not been run yet.
+    let _ = (vehicle, tyres);
+    &[]
 }
 
 fn handles(vehicle: &Vehicle, tyres: TyreModelKind) {
     let known = missed(vehicle, tyres);
     let mut missed = Vec::new();
-    for trace in drives::all(vehicle, Setup::new(tyres, Ground::Slabs)) {
+    let level = Setup::new(tyres, Ground::Slabs);
+    let mut traces = drives::all(vehicle, level);
+    traces.extend(drives::once(vehicle, level));
+    for ground in ROUGH {
+        traces.extend(drives::rough(vehicle, Setup::new(tyres, ground)));
+    }
+    for trace in traces {
         for m in trace.measures {
             if !m.holds() {
                 missed.push((m.trace, m.what, m.value));
@@ -158,9 +164,16 @@ fn record() {
         String::from("result,vehicle,tyre_model,ground,trace,measure,value,least,most\n");
     for vehicle in vehicles() {
         for tyres in TyreModelKind::ALL {
-            for ground in GROUNDS {
+            for ground in LEVEL.into_iter().chain(ROUGH) {
                 let setup = Setup::new(tyres, ground);
-                for trace in drives::all(&vehicle, setup) {
+                let traces = if ROUGH.contains(&ground) {
+                    drives::rough(&vehicle, setup)
+                } else {
+                    let mut traces = drives::all(&vehicle, setup);
+                    traces.extend(drives::once(&vehicle, setup));
+                    traces
+                };
+                for trace in traces {
                     report(&mut summary, vehicle.name, &setup, &trace);
                     let name = format!(
                         "{}-{}-{}-{}.csv",

@@ -775,8 +775,26 @@ it on a line, and holds a speed with the throttle and a light brake.
 | Small changes | Grip ±10 %, speed ±5 %, and steering noise of ±0.01 at every tick. 0 to 100, skid-pad g over the grip, stopping distance over v²/(2 µ g), step steer's 90 % time and its peak over its end value, understeer and roll gradients each move by at most 10 %; the stop and the skid-pad are taken over what physics makes of the change, because v² alone moves by 10.25 %. The rest must still pass |
 | Catch | Assists off, 60 km/h, 0.6 g turn, then full throttle, or a lift. Sideslip passes 10 degrees, and a bot that steers where the car goes brings it under 3 degrees within 3 s |
 
-The two grounds are level slabs and a level height field in cells of 1 m. Ground with tilted seams
-waits for PHYS-57, so every trace for approval is recorded again after it.
+The two level grounds are slabs and a height field in cells of 1 m.
+
+**Checks corrected and drives added after the review** (`reviews/seams-handling-ruling.md`, B and C),
+written and committed before any of them was run. Where a row here differs from the one above, this one holds;
+a miss from here on is the vehicle's.
+
+| Trace | Now |
+|---|---|
+| Lift-off, braking in a turn: recovered | 1.5 s after: the yaw rate is at most 105 % of before; its best line from 1 to 1.5 s does not rise; speed times yaw rate is no higher than before; sideslip is within 2 degrees |
+| Understeer | The target binds on the brush, the default tyre; the range of 1 to 4 on both |
+| Stop, cart | It has no ABS, so its brakes' torque stops it and not the grip: small changes compare distance over v² |
+| Slalom, small changes to the car | It needs 0.95 g at 60 km/h and the car holds 0.96. Grip ±10 % is driven at 60 km/h times the root of the grip, and speed ±5 % round 57 km/h; every bound holds. The same changes at 60 km/h itself may fail, but gently: sideslip under 8 degrees, and within 0.5 m of the axis 3 s after the last cone |
+| Slalom of 20 cones | At 57 km/h (cart 30). The slalom's bounds, and the greatest distance from the axis near each of the last three cones is within 10 % of the mean at cones 3 to 5; their steer is recorded. A 21st cone stands after them and is not measured, because the way back to the axis swings wider whatever the vehicle |
+| Power slide | Entered at 0.6 g times the grip. With 10 % more grip, second gear lacks the force: the first of full throttle, a lift and a handbrake of 0.5 s that passes 10 degrees counts. Caught in 3 s, as before |
+| Straight, steering noise | The bot holds the line: drift under 0.5 m, and the RMS yaw rate of the last 30 s is at most 1.25 times that of the first 30 |
+| Step steer and lift-off, steering noise | The mean drive of 16 seeds, tick by tick, meets the usual bounds; every seed reaches 90 % of the mean's settled yaw rate in 0.35 s |
+| Sine with dwell at 6.5 times | By itself: yaw rate left, sideslip (recorded), and FMVSS 126's way sideways, at least 1.83 m 1.07 s after the steer starts |
+| Rolling ground | A height field with waves 0.2 m high, 50 m long along the way and 33 m across it |
+| Tilted seams | Slabs of 10 m end to end over hills of 6 m: slopes of 0, 2, 4, 6, 6, 6, 6, 4, 2, 0 degrees and down again. Between two of one slope is a tilted seam; at the others the road bends by 2 degrees |
+| Drives on those two | 20 s straight at the step steer's speed with the bot (drift under 0.5 m, sideslip under the turn's bound, no more than 0.5 m/s lost in a tick); the slalom at 57 km/h (cart 30); lift-off and braking in a turn with the steer found on level ground (rise at most 20 % and the sideslip bound: what the ground does after that is not the vehicle's); the stop (0.3 m sideways, slip at most 0.25, and on rolling ground 1.10 times v²/(2 µ g)) |
 
 **Read first.** Module spec: What to build items 7 and 8, invariants 1 to 7, Performance budget, Task
 slicing step 6. `reviews/physics-vehicles-ruling-2.md`, "Handling feel". VEH-05's implicit solve

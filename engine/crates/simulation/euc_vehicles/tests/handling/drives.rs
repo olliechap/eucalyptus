@@ -1,9 +1,12 @@
 //! The manoeuvres, and what is measured of each. How is written in the build spec under VEH-06,
 //! "How each trace is measured", which came before any of them was run.
 
-use euc_vehicles::{examples, AssistMask, VehicleDesc, VehicleInput};
+use euc_vehicles::{examples, AssistMask, TyreModelKind, VehicleDesc, VehicleInput};
 
-use crate::rig::{Line, Rig, Sample, Setup, DT, G};
+use crate::rig::{mean_drive, Ground, Line, Rig, Sample, Setup, DT, G};
+
+/// How many drives with noisy hands are taken as one.
+const SEEDS: u64 = 16;
 
 /// One number of a trace, and between what it has to be.
 #[derive(Clone, Debug)]
@@ -45,6 +48,9 @@ pub struct Vehicle {
     slalom_at: f32,
     slalom_m: f32,
     slalom_wide: f32,
+    /// Where the slalom needs all the grip there is: the speed small changes are made round, and the
+    /// long one is driven at.
+    slalom_eased: Option<f32>,
     bump_at: f32,
     bump_m: f32,
     drop_m: f32,
@@ -71,6 +77,7 @@ pub fn car() -> Vehicle {
         slalom_at: 60.0,
         slalom_m: 18.0,
         slalom_wide: 1.1,
+        slalom_eased: Some(57.0),
         bump_at: 50.0,
         bump_m: 0.1,
         drop_m: 1.0,
@@ -96,6 +103,7 @@ pub fn cart() -> Vehicle {
         slalom_at: 30.0,
         slalom_m: 9.0,
         slalom_wide: 0.6,
+        slalom_eased: None,
         bump_at: 20.0,
         bump_m: 0.03,
         drop_m: 0.3,
@@ -160,7 +168,18 @@ fn steer(steer: f32) -> VehicleInput {
     }
 }
 
-/// Every trace of one vehicle.
+/// The same drive with [`SEEDS`] different noises, or once if the hands are steady: the first of
+/// them, and the ticks of them all.
+fn seeds(setup: Setup, drive: impl Fn(Setup) -> Rig) -> (Rig, Vec<Vec<Sample>>) {
+    let count = if setup.noise > 0.0 { SEEDS } else { 1 };
+    let mut rigs = (1..=count).map(|seed| drive(Setup { seed, ..setup }));
+    let first = rigs.next().unwrap();
+    let mut all = vec![first.samples.clone()];
+    all.extend(rigs.map(|rig| rig.samples));
+    (first, all)
+}
+
+/// Every trace of one vehicle that small changes are made to.
 pub fn all(vehicle: &Vehicle, setup: Setup) -> Vec<Trace> {
     let mut out = Vec::new();
     let driven = vehicle.desc.engine.is_some();
@@ -171,7 +190,7 @@ pub fn all(vehicle: &Vehicle, setup: Setup) -> Vec<Trace> {
         out.push(response(vehicle, setup));
         out.push(turn(vehicle, setup, "lift_in_turn", 0.0));
         out.push(turn(vehicle, setup, "brake_in_turn", vehicle.turn_brake));
-        out.push(catch(vehicle, setup, "power_slide", 1.0));
+        out.push(power_slide(vehicle, setup));
     } else {
         out.push(let_go(vehicle, setup));
         out.push(turn(vehicle, setup, "brake_in_turn", vehicle.turn_brake));
@@ -180,10 +199,19 @@ pub fn all(vehicle: &Vehicle, setup: Setup) -> Vec<Trace> {
     out.push(skid_pad(vehicle, setup));
     out.push(circle(vehicle, setup));
     out.push(step_steer(vehicle, setup));
-    out.push(slalom(vehicle, setup));
+    out.extend(slaloms(vehicle, setup));
     out.push(straight(vehicle, setup));
     out.push(bump(vehicle, setup));
     out.push(drop(vehicle, setup));
+    out
+}
+
+/// The drives that are run as they are meant only.
+pub fn once(vehicle: &Vehicle, setup: Setup) -> Vec<Trace> {
+    let mut out = vec![long_slalom(vehicle, setup)];
+    if vehicle.desc.engine.is_some() {
+        out.push(hardest_dwell(vehicle, setup));
+    }
     out
 }
 
@@ -359,12 +387,25 @@ pub fn stop(vehicle: &Vehicle, setup: Setup) -> Trace {
     let mut trace = Trace::new("stop", rig);
     // Of the speed there was, which the bot holds to within a few parts in a thousand.
     let nominal = distance * (from / start.speed).powi(2);
+    if matches!(setup.ground, Ground::Rolling | Ground::Seams) {
+        trace.most("greatest way sideways, m", aside, 0.3);
+        trace.most("greatest slip of a braked wheel", most, 0.25);
+        if setup.ground == Ground::Rolling && vehicle.desc.assists.abs {
+            trace.most("distance over v^2/(2 mu g)", distance / ideal, 1.1);
+        }
+        return trace;
+    }
     trace.target(
         format!("{} to 0 km/h, m", vehicle.stop_from),
         nominal,
         vehicle.stop_m,
     );
-    trace.steady(distance / ideal);
+    // Without ABS the brakes' torque stops it, whatever the ground holds.
+    trace.steady(if vehicle.desc.assists.abs {
+        distance / ideal
+    } else {
+        nominal / (setup.pace * setup.pace)
+    });
     trace.most("greatest way sideways, m", aside, 0.3);
     if vehicle.desc.assists.abs {
         trace.most("distance over v^2/(2 mu g)", distance / ideal, 1.05);
@@ -469,7 +510,10 @@ pub fn circle(vehicle: &Vehicle, setup: Setup) -> Trace {
     );
     trace.steady(roll);
     if let Some((understeer, rolls)) = vehicle.circle_targets {
-        trace.target("understeer gradient on target", gradient, understeer);
+        // One description cannot meet it on both tyres: it is for the default one.
+        if setup.tyres == TyreModelKind::Brush {
+            trace.target("understeer gradient on target", gradient, understeer);
+        }
         trace.target("body roll on target", roll, rolls);
     }
     trace
@@ -508,21 +552,31 @@ fn steer_for(vehicle: &Vehicle, setup: Setup, speed: f32, g: f32) -> f32 {
     0.5 * (low + high)
 }
 
-pub fn step_steer(vehicle: &Vehicle, setup: Setup) -> Trace {
-    let speed = vehicle.step_at / 3.6 * setup.pace;
-    let share = steer_for(vehicle, setup, speed, 0.4);
-    let (rig, from) = steered(vehicle, setup, speed, share, 4.0);
-    let after = &rig.samples[from..];
-    let settled = mean(&after[after.len() - 30..], |s| s.yaw_rate);
-    // Between the two ticks where it passes it: a tick is a tenth of this.
-    let wanted = 0.9 * settled;
-    let at_90 = after
+/// When a yaw rate is first at `wanted`, between the two ticks where it passes it: a tick is a
+/// tenth of what is measured.
+fn passes(after: &[Sample], wanted: f32) -> f32 {
+    after
         .windows(2)
         .position(|pair| pair[1].yaw_rate >= wanted)
         .map_or(f32::INFINITY, |tick| {
             let [from, to] = [after[tick].yaw_rate, after[tick + 1].yaw_rate];
             (tick as f32 + 1.0 + (wanted - from) / (to - from)) * DT
-        });
+        })
+}
+
+pub fn step_steer(vehicle: &Vehicle, setup: Setup) -> Trace {
+    let speed = vehicle.step_at / 3.6 * setup.pace;
+    let share = steer_for(vehicle, setup, speed, 0.4);
+    let (rig, drives) = seeds(setup, |setup| steered(vehicle, setup, speed, share, 4.0).0);
+    let mean_of = mean_drive(&drives);
+    let from = mean_of.len() - ticks(4.0);
+    let after = &mean_of[from..];
+    let settled = mean(&after[after.len() - 30..], |s| s.yaw_rate);
+    let at_90 = passes(after, 0.9 * settled);
+    let latest = drives
+        .iter()
+        .map(|drive| passes(&drive[from..], 0.9 * settled))
+        .fold(0.0, f32::max);
     let peak = after.iter().map(|s| s.yaw_rate).fold(0.0, f32::max);
     let still = after
         .iter()
@@ -534,27 +588,60 @@ pub fn step_steer(vehicle: &Vehicle, setup: Setup) -> Trace {
     trace.most("overshoot, %", 100.0 * (peak / settled - 1.0), 15.0);
     trace.steady(peak / settled);
     trace.most("settled after, s", still, 1.0);
+    if drives.len() > 1 {
+        trace.most("the latest of all seeds to 90 %, s", latest, 0.35);
+    }
     trace
 }
 
 /// The throttle closes in a steady turn, with a brake or without.
 pub fn turn(vehicle: &Vehicle, setup: Setup, name: &'static str, brake: f32) -> Trace {
+    const AFTER_S: f32 = 3.0;
     let speed = vehicle.step_at / 3.6 * setup.pace;
-    let share = steer_for(vehicle, setup, speed, vehicle.turn_g);
-    let (mut rig, _) = steered(vehicle, setup, speed, share, 4.0);
-    let end = &rig.samples[rig.samples.len() - 30..];
+    let level = match setup.ground {
+        Ground::Rolling | Ground::Seams => Ground::Slabs,
+        level => level,
+    };
+    let share = steer_for(
+        vehicle,
+        Setup {
+            ground: level,
+            ..setup
+        },
+        speed,
+        vehicle.turn_g,
+    );
+    let drive = |setup| {
+        let (mut rig, _) = steered(vehicle, setup, speed, share, 4.0);
+        for _ in 0..ticks(AFTER_S) {
+            let mut input = steer(share);
+            // Down to a walk, and then the brake is let go.
+            input.brake = if rig.now().speed > 2.0 { brake } else { 0.0 };
+            rig.step(input);
+        }
+        rig
+    };
+    let (rig, samples) = if brake > 0.0 {
+        let rig = drive(setup);
+        let samples = rig.samples.clone();
+        (rig, samples)
+    } else {
+        let (rig, drives) = seeds(setup, drive);
+        (rig, mean_drive(&drives))
+    };
+    let (before, after) = samples.split_at(samples.len() - ticks(AFTER_S));
+    let end = &before[before.len() - 30..];
     let (turning, sliding) = (mean(end, |s| s.yaw_rate), mean(end, |s| s.sideslip));
-    let from = rig.samples.len();
-    for _ in 0..ticks(3.0) {
-        let mut input = steer(share);
-        // Down to a walk, and then the brake is let go.
-        input.brake = if rig.now().speed > 2.0 { brake } else { 0.0 };
-        rig.step(input);
-    }
-    let after = &rig.samples[from..];
+    let across = mean(end, |s| s.speed * s.yaw_rate);
     let peak = after.iter().map(|s| s.yaw_rate).fold(0.0, f32::max);
     let slide = after.iter().map(|s| s.sideslip.abs()).fold(0.0, f32::max);
-    let then = after[ticks(1.5)];
+    let then = after[ticks(1.5) - 1];
+    // Over half a second, so that one tick does not count.
+    let late: Vec<(f32, f32)> = after[ticks(1.0) - 1..ticks(1.5)]
+        .iter()
+        .map(|s| (s.t, 100.0 * s.yaw_rate / turning))
+        .collect();
+    let rising = slope(&late);
     let mut trace = Trace::new(name, rig);
     trace.most(
         "rise of the yaw rate, %",
@@ -566,9 +653,22 @@ pub fn turn(vehicle: &Vehicle, setup: Setup, name: &'static str, brake: f32) -> 
         slide.to_degrees(),
         vehicle.turn_sideslip,
     );
+    if setup.ground != level {
+        return trace;
+    }
     trace.most(
         "yaw rate 1.5 s later, % of before",
         100.0 * then.yaw_rate / turning,
+        105.0,
+    );
+    trace.most(
+        "it rises from 1 to 1.5 s, % of before a second",
+        rising,
+        0.0,
+    );
+    trace.most(
+        "acceleration across 1.5 s later, % of before",
+        100.0 * then.speed * then.yaw_rate / across,
         100.0,
     );
     trace.most(
@@ -579,45 +679,56 @@ pub fn turn(vehicle: &Vehicle, setup: Setup, name: &'static str, brake: f32) -> 
     trace
 }
 
+const DWELL_S: f32 = 0.5;
+const DWELL_PERIOD_S: f32 = 1.0 / 0.7;
+
+/// FMVSS 126's manoeuvre at one amplitude, and the tick it starts at.
+fn dwell(vehicle: &Vehicle, setup: Setup, speed: f32, size: f32) -> (Rig, usize) {
+    let mut rig = Rig::new(&vehicle.desc, setup, speed, 200.0, 0.0);
+    rig.cruise(Line::Straight, speed, 2.0);
+    let from = rig.samples.len();
+    for tick in 0..ticks(DWELL_PERIOD_S + DWELL_S + 2.5) {
+        let t = tick as f32 * DT;
+        let phase = if t < 0.75 * DWELL_PERIOD_S {
+            t
+        } else {
+            (t - DWELL_S).max(0.75 * DWELL_PERIOD_S)
+        };
+        let turned = if phase < DWELL_PERIOD_S {
+            (std::f32::consts::TAU * phase / DWELL_PERIOD_S).sin()
+        } else {
+            0.0
+        };
+        rig.step(steer(size * turned));
+    }
+    (rig, from)
+}
+
+/// The yaw rate left 1 and 1.75 s after the steer is back, in % of its second peak.
+fn dwell_left(after: &[Sample]) -> [f32; 2] {
+    // The second peak is after the steer reversed.
+    let half_way = ticks(0.5 * DWELL_PERIOD_S);
+    let peak = after[half_way..]
+        .iter()
+        .map(|s| -s.yaw_rate)
+        .fold(0.0, f32::max);
+    let end = ticks(DWELL_PERIOD_S + DWELL_S);
+    [1.0, 1.75].map(|after_s| 100.0 * -after[end + ticks(after_s)].yaw_rate / peak)
+}
+
 /// FMVSS 126's manoeuvre at every amplitude; the trace is the one that swung longest.
 pub fn sine_with_dwell(vehicle: &Vehicle, setup: Setup) -> Trace {
     let speed = 80.0 / 3.6 * setup.pace;
     let unit = steer_for(vehicle, setup, speed, 0.3);
-    let (period, dwell) = (1.0 / 0.7, 0.5);
     let mut worst: Option<(f32, f32, f32, Rig)> = None;
     let mut upright = 1.0f32;
     for half in 3..=13 {
-        let size = unit * 0.5 * half as f32;
-        let mut rig = Rig::new(&vehicle.desc, setup, speed, 200.0, 0.0);
-        rig.cruise(Line::Straight, speed, 2.0);
-        let from = rig.samples.len();
-        for tick in 0..ticks(period + dwell + 2.5) {
-            let t = tick as f32 * DT;
-            let phase = if t < 0.75 * period {
-                t
-            } else {
-                (t - dwell).max(0.75 * period)
-            };
-            let turned = if phase < period {
-                (std::f32::consts::TAU * phase / period).sin()
-            } else {
-                0.0
-            };
-            rig.step(steer(size * turned));
-        }
+        let (rig, from) = dwell(vehicle, setup, speed, unit * 0.5 * half as f32);
         let after = &rig.samples[from..];
         for s in after {
             upright = upright.min(s.roll.cos());
         }
-        // The second peak is after the steer reversed.
-        let half_way = ticks(0.5 * period);
-        let peak = after[half_way..]
-            .iter()
-            .map(|s| -s.yaw_rate)
-            .fold(0.0, f32::max);
-        let end = ticks(period + dwell);
-        let left = |after_s: f32| 100.0 * -after[end + ticks(after_s)].yaw_rate / peak;
-        let (one, two) = (left(1.0), left(1.75));
+        let [one, two] = dwell_left(after);
         if worst.as_ref().is_none_or(|w| one > w.0) {
             worst = Some((one, two, 0.5 * half as f32, rig));
         } else if let Some(w) = &mut worst {
@@ -636,37 +747,130 @@ pub fn sine_with_dwell(vehicle: &Vehicle, setup: Setup) -> Trace {
     trace
 }
 
-pub fn slalom(vehicle: &Vehicle, setup: Setup) -> Trace {
-    let speed = vehicle.slalom_at / 3.6 * setup.pace;
-    const CONES: usize = 10;
+/// The largest amplitude by itself, and what it does to the car's way.
+pub fn hardest_dwell(vehicle: &Vehicle, setup: Setup) -> Trace {
+    let speed = 80.0 / 3.6 * setup.pace;
+    let unit = steer_for(vehicle, setup, speed, 0.3);
+    let (rig, from) = dwell(vehicle, setup, speed, 6.5 * unit);
+    let after = &rig.samples[from..];
+    let [one, two] = dwell_left(after);
+    let slide = after.iter().map(|s| s.sideslip.abs()).fold(0.0, f32::max);
+    // FMVSS 126, S5.2.3: 1.07 s after the steer starts.
+    let aside = after[ticks(1.07) - 1].right_m - after[0].right_m;
+    let mut trace = Trace::new("dwell_6_5", rig);
+    trace.most("yaw rate left after 1 s, %", one, 35.0);
+    trace.most("yaw rate left after 1.75 s, %", two, 20.0);
+    trace.most(
+        "greatest sideslip, degrees",
+        slide.to_degrees(),
+        f32::INFINITY,
+    );
+    trace.within("sideways after 1.07 s, m", aside, 1.83, f32::INFINITY);
+    trace
+}
+
+/// What a slalom is judged by.
+#[derive(Clone, Copy, PartialEq)]
+enum Judged {
+    /// Every cone passed.
+    Passes,
+    /// As the first, and by its swings, which must not grow over a row of cones this long.
+    Steady,
+    /// Too fast for the grip there is: how it goes wrong.
+    Gently,
+}
+
+/// The slalom as it is meant. Of a small change, one at a speed the changed grip still allows,
+/// which must hold, and one at the speed it is meant at, which may only fail gently.
+fn slaloms(vehicle: &Vehicle, setup: Setup) -> Vec<Trace> {
+    let meant = vehicle.slalom_at * setup.pace;
+    let changed = setup.grip != 1.0 || setup.pace != 1.0;
+    let passes = |at| slalom(vehicle, setup, "slalom", at, Judged::Passes);
+    match vehicle.slalom_eased {
+        Some(eased) if changed => {
+            let at = if setup.grip != 1.0 {
+                meant * setup.grip.sqrt()
+            } else {
+                eased * setup.pace
+            };
+            let gently = slalom(vehicle, setup, "slalom_unscaled", meant, Judged::Gently);
+            vec![passes(at), gently]
+        }
+        _ => vec![passes(meant)],
+    }
+}
+
+/// Twenty cones at a speed the car has some grip left at.
+pub fn long_slalom(vehicle: &Vehicle, setup: Setup) -> Trace {
+    let at = vehicle.slalom_eased.unwrap_or(vehicle.slalom_at);
+    slalom(vehicle, setup, "slalom_20", at, Judged::Steady)
+}
+
+/// `at` is in km/h.
+fn slalom(vehicle: &Vehicle, setup: Setup, name: &'static str, at: f32, judged: Judged) -> Trace {
+    let speed = at / 3.6;
+    let cones = if judged == Judged::Steady { 20 } else { 10 };
+    // After a long row stands one more that is not measured: the way back to the axis swings wider
+    // whatever the vehicle, and here it would pass for growth.
+    let more = usize::from(judged == Judged::Steady);
     /// How much wider the bot aims than he has to be: looking ahead, he cuts every corner.
     const WIDER_M: f32 = 0.3;
+    /// How long after the last cone the vehicle is watched.
+    const AFTER_S: f32 = 3.0;
     let (from, spacing) = (speed * 3.0 + 1.5 * vehicle.slalom_m, vehicle.slalom_m);
     let line = Line::Slalom {
         from,
         spacing,
         wide: vehicle.slalom_wide + WIDER_M,
-        cones: CONES,
+        cones: cones + more,
     };
-    let way = from + (CONES as f32 + 0.5) * spacing;
-    let mut rig = Rig::new(&vehicle.desc, setup, speed, way, 0.0);
-    while rig.now().ahead_m < way && rig.samples.len() < ticks(60.0) {
+    let last = from + (cones + more - 1) as f32 * spacing;
+    let mut rig = Rig::new(&vehicle.desc, setup, speed, last + AFTER_S * speed, 0.0);
+    while rig.now().ahead_m < last && rig.samples.len() < ticks(60.0) {
         rig.cruise(line, speed, DT * 1.5);
     }
+    for _ in 0..ticks(AFTER_S) {
+        rig.cruise(line, speed, DT * 1.5);
+    }
+    let samples = &rig.samples;
     let mut closest = f32::INFINITY;
-    for cone in 0..CONES {
+    for cone in 0..cones {
         let ahead = from + cone as f32 * spacing;
         let side = if cone % 2 == 0 { 1.0 } else { -1.0 };
-        let past = rig.samples.iter().find(|s| s.ahead_m >= ahead);
+        let past = samples.iter().find(|s| s.ahead_m >= ahead);
         closest = closest.min(past.map_or(f32::NEG_INFINITY, |s| s.right_m * side));
     }
-    let most = rig
-        .samples
-        .iter()
-        .map(|s| s.steer.abs())
-        .fold(0.0, f32::max);
-    let slowest = rig.samples.iter().map(|s| s.speed).fold(speed, f32::min);
-    let mut trace = Trace::new("slalom", rig);
+    // The widest near each cone, of the way and of the steer.
+    let near = |cone: usize, of: fn(&Sample) -> f32| {
+        let ahead = from + cone as f32 * spacing;
+        samples
+            .iter()
+            .filter(|s| (s.ahead_m - ahead).abs() < 0.5 * spacing)
+            .map(|s| of(s).abs())
+            .fold(0.0, f32::max)
+    };
+    // The last three against the third to the fifth: the one furthest off, in %.
+    let grown = |of: fn(&Sample) -> f32| {
+        let early = (2..5).map(|cone| near(cone, of)).sum::<f32>() / 3.0;
+        (cones - 3..cones)
+            .map(|cone| 100.0 * (near(cone, of) / early - 1.0))
+            .fold(0.0f32, |a, b| if b.abs() > a.abs() { b } else { a })
+    };
+    let (wider, harder) = (grown(|s| s.right_m), grown(|s| s.steer));
+    let greatest = |of: fn(&Sample) -> f32| samples.iter().map(of).fold(0.0, f32::max);
+    let (most, slide) = (
+        greatest(|s| s.steer.abs()),
+        greatest(|s| s.sideslip.abs()).to_degrees(),
+    );
+    let off = rig.now().right_m.abs();
+    let slowest = samples.iter().map(|s| s.speed).fold(speed, f32::min);
+    let mut trace = Trace::new(name, rig);
+    if judged == Judged::Gently {
+        trace.most("greatest sideslip, degrees", slide, 8.0);
+        trace.most("off the axis 3 s after the last cone, m", off, 0.5);
+        trace.most("nearest pass of a cone, m", closest, f32::INFINITY);
+        return trace;
+    }
     trace.within(
         "nearest pass of a cone, m",
         closest,
@@ -680,7 +884,53 @@ pub fn slalom(vehicle: &Vehicle, setup: Setup) -> Trace {
         95.0,
         101.0,
     );
+    if judged == Judged::Steady {
+        trace.within(
+            "last swings against the third to fifth, %",
+            wider,
+            -10.0,
+            10.0,
+        );
+        trace.most("their steer against the same, %", harder, f32::INFINITY);
+    }
     trace
+}
+
+/// Rolling ground and a road of tilted slabs: the drives an uneven ground can upset, and what it
+/// must not do to them.
+pub fn rough(vehicle: &Vehicle, setup: Setup) -> Vec<Trace> {
+    let speed = vehicle.step_at / 3.6;
+    let mut rig = Rig::new(&vehicle.desc, setup, speed, 22.0 * speed, 0.0);
+    rig.cruise(Line::Straight, speed, 20.0);
+    let greatest = |of: fn(&Sample) -> f32| rig.samples.iter().map(of).fold(0.0, f32::max);
+    let (aside, slide) = (
+        greatest(|s| s.right_m.abs()),
+        greatest(|s| s.sideslip.abs()),
+    );
+    let lost = rig
+        .samples
+        .windows(2)
+        .map(|pair| pair[0].speed - pair[1].speed)
+        .fold(0.0, f32::max);
+    let mut over = Trace::new("over", rig);
+    over.most("greatest drift, m", aside, 0.5);
+    over.most(
+        "greatest sideslip, degrees",
+        slide.to_degrees(),
+        vehicle.turn_sideslip,
+    );
+    over.most("greatest speed lost in a tick, m/s", lost, 0.5);
+    let at = vehicle.slalom_eased.unwrap_or(vehicle.slalom_at);
+    let mut out = vec![
+        over,
+        slalom(vehicle, setup, "slalom", at, Judged::Passes),
+        turn(vehicle, setup, "brake_in_turn", vehicle.turn_brake),
+        stop(vehicle, setup),
+    ];
+    if vehicle.desc.engine.is_some() {
+        out.push(turn(vehicle, setup, "lift_in_turn", 0.0));
+    }
+    out
 }
 
 pub fn straight(vehicle: &Vehicle, setup: Setup) -> Trace {
@@ -691,8 +941,14 @@ pub fn straight(vehicle: &Vehicle, setup: Setup) -> Trace {
         (40.0 / 3.6 * setup.pace, slope_for(vehicle, 40.0 / 3.6))
     };
     let mut rig = Rig::new(&vehicle.desc, setup, speed, 64.0 * speed, slope);
+    // Hands that shake are on the wheel: then the bot keeps to the line.
+    let steered = setup.noise > 0.0;
     for _ in 0..ticks(60.0) {
-        let mut input = steer(0.0);
+        let mut input = steer(if steered {
+            rig.follow(Line::Straight)
+        } else {
+            0.0
+        });
         if driven {
             rig.hold(&mut input, speed);
         }
@@ -707,10 +963,17 @@ pub fn straight(vehicle: &Vehicle, setup: Setup) -> Trace {
         let of = |f: fn(f32, f32) -> f32, from| part.iter().map(|s| s.yaw_rate).fold(from, f);
         of(f32::max, f32::NEG_INFINITY) - of(f32::min, f32::INFINITY)
     };
+    let shake = |part: &[Sample]| mean(part, |s| s.yaw_rate * s.yaw_rate).sqrt();
+    let (early, late) = rig.samples.split_at(ticks(30.0));
+    let grown = shake(late) / shake(early);
     let first = swing(&rig.samples[60..660]);
     let last = swing(&rig.samples[rig.samples.len() - 600..]);
     let mut trace = Trace::new("straight", rig);
     trace.most("greatest drift, m", aside, 0.5);
+    if steered {
+        trace.most("RMS yaw rate, last 30 s over the first", grown, 1.25);
+        return trace;
+    }
     trace.most(
         "yaw rate's swing in the last 10 s, rad/s",
         last,
@@ -803,11 +1066,51 @@ pub fn drop(vehicle: &Vehicle, setup: Setup) -> Trace {
     trace
 }
 
-/// Assists off: can the driver make it slide, and catch it?
-pub fn catch(vehicle: &Vehicle, setup: Setup, name: &'static str, throttle: f32) -> Trace {
+/// What a driver starts a slide with.
+#[derive(Clone, Copy, Debug)]
+enum Upset {
+    Throttle,
+    Lift,
+    /// Pulled for half a second.
+    Handbrake,
+}
+
+/// Assists off: can the driver make it slide, and catch it? Where the ground holds more than the
+/// second gear can break loose, he may lift, or pull the handbrake.
+pub fn power_slide(vehicle: &Vehicle, setup: Setup) -> Trace {
+    let ways: &[Upset] = if setup.grip > 1.0 {
+        &[Upset::Throttle, Upset::Lift, Upset::Handbrake]
+    } else {
+        &[Upset::Throttle]
+    };
+    let mut best: Option<(f32, f32, Upset, Rig)> = None;
+    for &way in ways {
+        let (most, caught, rig) = catch(vehicle, setup, way);
+        if best.as_ref().is_none_or(|best| most > best.0) {
+            best = Some((most, caught, way, rig));
+        }
+        if most > 10.0 {
+            break;
+        }
+    }
+    let (most, caught, way, rig) = best.unwrap();
+    let mut trace = Trace::new("power_slide", rig);
+    let way = format!("{way:?}").to_lowercase();
+    trace.within(
+        format!("sideslip reached by {way}, degrees"),
+        most,
+        10.0,
+        90.0,
+    );
+    trace.most("caught to under 3 degrees after, s", caught, 3.0);
+    trace
+}
+
+/// The greatest sideslip in degrees, how long it took to catch, and the drive.
+fn catch(vehicle: &Vehicle, setup: Setup, way: Upset) -> (f32, f32, Rig) {
     let mut rig = Rig::new(&vehicle.desc, setup, 60.0 / 3.6, 200.0, 0.0);
     let speed = 60.0 / 3.6 * setup.pace;
-    let line = Line::Circle(speed * speed / (0.6 * G));
+    let line = Line::Circle(speed * speed / (0.6 * G * setup.grip));
     let bare = |mut input: VehicleInput| {
         input.assists_override = Some(AssistMask::NONE);
         input
@@ -820,9 +1123,13 @@ pub fn catch(vehicle: &Vehicle, setup: Setup, name: &'static str, throttle: f32)
     let held = mean(&rig.samples[rig.samples.len() - 30..], |s| s.steer);
     let sliding = |s: Sample| s.sideslip.abs().to_degrees();
     let mut most = 0.0f32;
-    for _ in 0..ticks(4.0) {
+    for tick in 0..ticks(4.0) {
         let mut input = steer(held);
-        input.throttle = throttle;
+        match way {
+            Upset::Throttle => input.throttle = 1.0,
+            Upset::Lift => {}
+            Upset::Handbrake => input.handbrake = tick < ticks(0.5),
+        }
         most = most.max(sliding(rig.step(bare(input))));
         if most > 10.0 {
             break;
@@ -845,8 +1152,5 @@ pub fn catch(vehicle: &Vehicle, setup: Setup, name: &'static str, throttle: f32)
             .rposition(|s| sliding(*s) > 3.0)
             .map_or(0.0, |tick| (tick + 1) as f32 * DT);
     }
-    let mut trace = Trace::new(name, rig);
-    trace.within("sideslip reached, degrees", most, 10.0, 90.0);
-    trace.most("caught to under 3 degrees after, s", caught, 3.0);
-    trace
+    (most, caught, rig)
 }
