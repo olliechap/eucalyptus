@@ -107,7 +107,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Planks, tile courses and bark in ramp shading | `Ramp::with_grain` and `Grain`; `IsoFrame::shade_with` for a game's own offset |
 | Falling through to ground when the layer under is hidden too | `IsoFrame::with_ground_layer`, `ChunkCache::with_ground_layer` |
 | The same frame on the GPU | `euc_iso::IsoGpu` and `GpuChunkCache`; switch when the CPU frame no longer fits the budget |
-| Hundreds of animated 3D characters on screen | `euc_char_render::Characters::set_mesh_lods` (a lighter mesh by distance) and `euc_client::install_crowds` (far ones play shared baked clips); [Hordes](guide/hordes.md) |
+| Hundreds of animated 3D characters on screen | `euc_char_render::Characters::set_mesh_lods` (a lighter mesh by distance, capped near the camera); [Hordes](guide/hordes.md) |
 
 ## Sound
 

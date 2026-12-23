@@ -18,18 +18,13 @@
 //! - The draws read [`crate::DEFORMED`], which `geo.skin` writes earlier in the frame (perhaps on
 //!   async compute), so they name it in [`MapCasterDraws::reads`] and lighting's map passes
 //!   declare the read.
-//! - Crowd bodies (CHAR-07) cast in batches: `cast` appends each map's list of kept draws to
-//!   lighting's buffer, and one instanced draw a batch reads its span with `char.crowd_map_depth`
-//!   or `char.crowd_map_depth_cut`.
 //! - `cast` also keeps each view's map planes, and the next frame's unseen-skinning check counts
 //!   a casting character in one of them as seen, so a character out of every view but in a
 //!   cascade is skinned and casts (one frame after it enters the map).
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use euc_geometry::{
-    pad_to, sphere_in_planes, CasterMaps, MapCasterDraws, MapCasterPass, MapCasters,
-};
+use euc_geometry::{sphere_in_planes, CasterMaps, MapCasterDraws, MapCasterPass, MapCasters};
 use euc_math::{Vec3, WorldPos};
 use euc_rhi::{
     BindGroupLayout, BindingResource, Buffer, IndexFormat, PipelineHandle, Sampler, Texture,
@@ -51,47 +46,6 @@ pub(crate) struct MapPipelines {
     pub normal_layout: BindGroupLayout,
     pub normal_sampler: Sampler,
     pub flat_normal: Texture,
-    pub crowd: CrowdMapPipelines,
-}
-
-/// The same for crowd bodies, skinned in the vertex shader (CHAR-07).
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct CrowdMapPipelines {
-    pub depth: PipelineHandle,
-    pub depth_cut: PipelineHandle,
-    /// The visible list, the curvatures and the list of draws `cast` appended.
-    pub visible_layout: BindGroupLayout,
-    /// The maps, and the baked clips.
-    pub maps_layout: BindGroupLayout,
-}
-
-/// One crowd body's part that casts.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct CrowdCaster {
-    /// Its index in the visible list.
-    pub index: u32,
-    pub sphere: Option<(Vec3, f32)>,
-    pub owner: u64,
-}
-
-/// Crowd parts one instanced draw covers.
-#[derive(Clone, Debug)]
-pub(crate) struct CrowdMapBatch {
-    pub first_index: u32,
-    pub index_count: u32,
-    pub base_vertex: i32,
-    pub clips: Texture,
-    pub cut: bool,
-    pub coverage: Texture,
-    pub casters: Vec<CrowdCaster>,
-}
-
-/// The crowd's casters this frame.
-#[derive(Clone, Debug)]
-pub(crate) struct CrowdMapFrame {
-    pub batches: Vec<CrowdMapBatch>,
-    /// The mesh pool's skinned vertices.
-    pub vertices: Buffer,
 }
 
 /// One part draw that casts.
@@ -119,11 +73,9 @@ pub(crate) struct MapFrame {
     /// The character's visible list and every mesh's curvature: group 2.
     pub visible: Buffer,
     pub curvature: Buffer,
-    /// The skinned vertices ([`DEFORMED`]), once anything was skinned, and the scene's index
-    /// buffer.
-    pub vertices: Option<Buffer>,
+    /// The skinned vertices ([`DEFORMED`]) and the scene's index buffer.
+    pub vertices: Buffer,
     pub indices: Buffer,
-    pub crowd: CrowdMapFrame,
 }
 
 /// State shared between the feature and its hook.
@@ -166,7 +118,7 @@ pub(crate) fn lock(shared: &Mutex<MapShared>) -> MutexGuard<'_, MapShared> {
 pub(crate) struct CharacterCasters(pub Arc<Mutex<MapShared>>);
 
 impl MapCasters for CharacterCasters {
-    fn cast(&self, maps: &CasterMaps<'_>, data: &mut Vec<u8>) -> Option<Arc<dyn MapCasterDraws>> {
+    fn cast(&self, maps: &CasterMaps<'_>, _data: &mut Vec<u8>) -> Option<Arc<dyn MapCasterDraws>> {
         let mut shared = lock(&self.0);
         // The maps, for the next frame's skinning check, whatever this frame draws.
         if shared.planes_frame != Some(maps.frame) {
@@ -178,10 +130,7 @@ impl MapCasters for CharacterCasters {
         let pipelines = shared.pipelines?;
         let frame = shared.frame.as_ref().filter(|f| f.frame == maps.frame)?;
         let per_map = cull(&frame.draws, maps.planes);
-        let crowd = cull_crowd(&frame.crowd.batches, maps.planes, data);
-        // A character is skinned or a crowd body, never both.
-        let casters = per_map.iter().map(|m| casters_in(m)).sum::<u32>()
-            + crowd.iter().map(|m| m.casters).sum::<u32>();
+        let casters = per_map.iter().map(|m| casters_in(m)).sum::<u32>();
         (casters > 0).then(|| {
             Arc::new(CharacterMapDraws {
                 pipelines,
@@ -190,8 +139,6 @@ impl MapCasters for CharacterCasters {
                 vertices: frame.vertices,
                 indices: frame.indices,
                 maps: per_map,
-                crowd,
-                pool: frame.crowd.vertices,
                 casters,
             }) as Arc<dyn MapCasterDraws>
         })
@@ -210,68 +157,6 @@ pub(crate) fn cull(draws: &[MapDraw], planes: &[Planes]) -> Vec<Vec<MapDraw>> {
                 .collect();
             kept.sort_by_key(|d| (d.cut.is_some(), d.cut, d.index));
             kept
-        })
-        .collect()
-}
-
-/// One map's instanced crowd draws.
-#[derive(Clone, Debug, Default)]
-struct CrowdMap {
-    draws: Vec<CrowdMapDraw>,
-    /// Bodies in them, each counted once.
-    casters: u32,
-}
-
-/// A batch's bodies in one map: a span of the list appended to lighting's buffer.
-#[derive(Clone, Copy, Debug)]
-struct CrowdMapDraw {
-    first_index: u32,
-    index_count: u32,
-    base_vertex: i32,
-    clips: Texture,
-    cut: bool,
-    coverage: Texture,
-    first: u32,
-    count: u32,
-}
-
-/// Culls each batch against each map and appends the draws kept to `data`, as `u32`s.
-fn cull_crowd(batches: &[CrowdMapBatch], planes: &[Planes], data: &mut Vec<u8>) -> Vec<CrowdMap> {
-    if batches.is_empty() {
-        return Vec::new();
-    }
-    let mut next = pad_to(data, 4);
-    planes
-        .iter()
-        .map(|p| {
-            let mut map = CrowdMap::default();
-            let mut owners = Vec::new();
-            for b in batches {
-                let first = next;
-                for c in &b.casters {
-                    if c.sphere.is_none_or(|(c, r)| sphere_in_map(p, c, r)) {
-                        data.extend(c.index.to_le_bytes());
-                        owners.push(c.owner);
-                        next += 1;
-                    }
-                }
-                if next > first {
-                    map.draws.push(CrowdMapDraw {
-                        first_index: b.first_index,
-                        index_count: b.index_count,
-                        base_vertex: b.base_vertex,
-                        clips: b.clips,
-                        cut: b.cut,
-                        coverage: b.coverage,
-                        first,
-                        count: next - first,
-                    });
-                }
-            }
-            owners.sort_unstable();
-            owners.dedup();
-            map.casters = owners.len() as u32;
-            map
         })
         .collect()
 }
@@ -295,12 +180,9 @@ struct CharacterMapDraws {
     pipelines: MapPipelines,
     visible: Buffer,
     curvature: Buffer,
-    vertices: Option<Buffer>,
+    vertices: Buffer,
     indices: Buffer,
     maps: Vec<Vec<MapDraw>>,
-    crowd: Vec<CrowdMap>,
-    /// The vertices crowd bodies draw.
-    pool: Buffer,
     casters: u32,
 }
 
@@ -314,73 +196,7 @@ impl MapCasterDraws for CharacterMapDraws {
     }
 
     fn record(&self, pass: &mut MapCasterPass<'_, '_>) {
-        self.record_skinned(pass);
-        self.record_crowd(pass);
-    }
-}
-
-impl CharacterMapDraws {
-    /// One instanced draw a crowd batch.
-    fn record_crowd(&self, pass: &mut MapCasterPass<'_, '_>) {
-        let Some(map) = self.crowd.get(pass.map) else {
-            return;
-        };
-        let p = self.pipelines;
-        let mut current: Option<PipelineHandle> = None;
-        for d in &map.draws {
-            let wanted = if d.cut {
-                p.crowd.depth_cut
-            } else {
-                p.crowd.depth
-            };
-            if current != Some(wanted) {
-                pass.ctx.encoder.set_pipeline(wanted);
-                if current.is_none() {
-                    pass.bind_view(0);
-                    pass.ctx.encoder.set_bind_group(1, pass.scene);
-                    pass.ctx.bind_sequential(
-                        2,
-                        "char.crowd_map_visible",
-                        p.crowd.visible_layout,
-                        [
-                            BindingResource::buffer(self.visible),
-                            BindingResource::buffer(self.curvature),
-                            BindingResource::buffer(pass.data),
-                        ],
-                    );
-                    pass.ctx.encoder.set_vertex_buffer(0, self.pool, 0);
-                    pass.ctx
-                        .encoder
-                        .set_index_buffer(self.indices, 0, IndexFormat::U32);
-                }
-                current = Some(wanted);
-            }
-            pass.ctx.bind_sequential(
-                3,
-                "char.crowd_map_maps",
-                p.crowd.maps_layout,
-                [
-                    BindingResource::Texture(p.flat_normal),
-                    BindingResource::Sampler(p.normal_sampler),
-                    BindingResource::Texture(d.coverage),
-                    BindingResource::Texture(d.clips),
-                ],
-            );
-            pass.ctx.encoder.draw_indexed(
-                d.index_count,
-                d.count,
-                d.first_index,
-                d.base_vertex,
-                d.first,
-            );
-        }
-    }
-
-    fn record_skinned(&self, pass: &mut MapCasterPass<'_, '_>) {
-        let (Some(draws), Some(vertices)) = (
-            self.maps.get(pass.map).filter(|d| !d.is_empty()),
-            self.vertices,
-        ) else {
+        let Some(draws) = self.maps.get(pass.map).filter(|d| !d.is_empty()) else {
             return;
         };
         let p = self.pipelines;
@@ -406,7 +222,7 @@ impl CharacterMapDraws {
                             BindingResource::buffer(self.curvature),
                         ],
                     );
-                    pass.ctx.encoder.set_vertex_buffer(0, vertices, 0);
+                    pass.ctx.encoder.set_vertex_buffer(0, self.vertices, 0);
                     pass.ctx
                         .encoder
                         .set_index_buffer(self.indices, 0, IndexFormat::U32);

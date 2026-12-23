@@ -137,20 +137,6 @@ impl MontageState {
     }
 }
 
-/// A clip in the pose an instance last evaluated ([`AnimGraphInstance::playing`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PlayingClip {
-    /// Its index in [`BoundGraph::clips`].
-    pub clip: u16,
-    /// Normalised time, 0..=1.
-    pub phase: f32,
-    /// Its share of the whole body's pose; the shares of one call sum to 1.
-    pub weight: f32,
-    pub looping: bool,
-    /// Its root is held, and its motion went to gameplay.
-    pub root_held: bool,
-}
-
 /// What [`AnimGraphInstance::hot_reload`] could not carry over to the edited graph.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HotReloadReport {
@@ -992,107 +978,6 @@ impl AnimGraphInstance {
         self.scratch = scratch;
         self.last = last;
         result
-    }
-
-    /// How many times the logic has advanced, wrapping: a change means new phases.
-    pub fn evaluations(&self) -> u32 {
-        self.tick
-    }
-
-    /// Writes the clips the last evaluated pose is blended from into `out`, for a renderer that
-    /// plays baked clips instead of the pose. It says what the whole body plays:
-    ///
-    /// - a masked layer or montage counts for the least it takes of any joint, so one that
-    ///   leaves a joint alone (an upper-body reload) counts for nothing;
-    /// - an additive node counts as its base;
-    /// - a fade from a frozen pose counts as what it fades to, and so does the fade after a
-    ///   [`Self::restore`].
-    pub fn playing(&self, out: &mut Vec<PlayingClip>) {
-        out.clear();
-        self.playing_at(self.graph.root, 1.0, out);
-    }
-
-    fn playing_at(&self, node: u16, share: f32, out: &mut Vec<PlayingClip>) {
-        if share <= 0.0 {
-            return;
-        }
-        let graph = &*self.graph;
-        let whole = |mask: &[f32]| mask.iter().copied().fold(1.0, f32::min).max(0.0);
-        let clip_at = |node: u16, phase: f32, weight: f32| match &graph.nodes[node as usize] {
-            BNode::Clip {
-                clip,
-                root_motion,
-                looping,
-                ..
-            } => Some(PlayingClip {
-                clip: *clip,
-                phase,
-                weight,
-                looping: *looping,
-                root_held: *root_motion && self.root_motion_enabled,
-            }),
-            _ => None,
-        };
-        let phase = self.nodes[node as usize].phase;
-        match &graph.nodes[node as usize] {
-            BNode::Clip { .. } => out.extend(clip_at(node, phase, share)),
-            b @ (BNode::Blend1D { .. } | BNode::Blend2D { .. }) => {
-                let mut w = [0.0; MAX_BLEND_POINTS];
-                let (n, _) = self.blend_weights(b, &mut w);
-                for (i, w) in w.iter().enumerate().take(n).filter(|(_, w)| **w > 0.0) {
-                    let member = match b {
-                        BNode::Blend1D { points, .. } => points[i].1,
-                        BNode::Blend2D { points, .. } => points[i].1,
-                        _ => continue,
-                    };
-                    out.extend(clip_at(member, phase, share * w));
-                }
-            }
-            BNode::Lerp { a, b, weight } => {
-                let alpha = self.weight(*weight).clamp(0.0, 1.0);
-                self.playing_at(*a, share * (1.0 - alpha), out);
-                self.playing_at(*b, share * alpha, out);
-            }
-            BNode::Additive { base, .. } => self.playing_at(*base, share, out),
-            BNode::Layered {
-                base,
-                layer,
-                weight,
-                mask,
-            } => {
-                let alpha = (self.weight(*weight) * whole(mask)).clamp(0.0, 1.0);
-                self.playing_at(*base, share * (1.0 - alpha), out);
-                self.playing_at(*layer, share * alpha, out);
-            }
-            BNode::Machine(m) => {
-                let rt = &self.machines[*m as usize];
-                let states = &graph.machines[*m as usize].states;
-                let alpha = rt.previous.map_or(1.0, |_| rt.alpha());
-                self.playing_at(states[rt.current as usize].node, share * alpha, out);
-                if let Some(p) = rt.previous {
-                    self.playing_at(states[p as usize].node, share * (1.0 - alpha), out);
-                }
-            }
-            BNode::Slot { slot, input, mask } => {
-                let mut alpha = 0.0;
-                if let Some(st) = self.montages[*slot as usize] {
-                    let m = &graph.montages[st.montage as usize];
-                    let fade_in = if st.from_frozen { 1.0 } else { st.blend_in(m) };
-                    alpha = (fade_in * st.blend_out() * whole(mask)).clamp(0.0, 1.0);
-                    if alpha > 0.0 {
-                        let duration = graph.clips[m.clip as usize].duration_s.max(1e-6);
-                        out.push(PlayingClip {
-                            clip: m.clip,
-                            phase: (st.time_s / duration).clamp(0.0, 1.0),
-                            weight: share * alpha,
-                            looping: false,
-                            root_held: m.root_motion && self.root_motion_enabled,
-                        });
-                    }
-                }
-                self.playing_at(*input, share * (1.0 - alpha), out);
-            }
-        }
     }
 
     /// [`Self::pose`] for a drawn tick of an instance whose logic steps elsewhere

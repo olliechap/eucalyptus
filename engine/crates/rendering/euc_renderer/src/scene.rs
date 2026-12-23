@@ -1201,16 +1201,7 @@ impl GpuScene {
         self.set_transform(id, position, rotation, scale)?;
         let instance = self.full_mut(self.slot_or_err(id)?);
         instance.previous = instance.current;
-        self.still_skin(id)
-    }
-
-    /// Makes a skinned instance's previous joint palette its current one, so the pose
-    /// [`set_skin`](Self::set_skin) gave it this frame is no motion for its joints: for a
-    /// character whose palette was not kept up while it was drawn another way. Its transform's
-    /// motion stays. Does nothing for an instance without a palette.
-    pub fn still_skin(&mut self, id: InstanceId) -> Result<(), RenderError> {
-        let slot = self.slot_or_err(id)?;
-        if let Some((offset, n)) = self.full_at(slot).and_then(|i| i.skin) {
+        if let Some((offset, n)) = instance.skin {
             let range = offset as usize..(offset + n) as usize;
             self.prev_palette[range.clone()].copy_from_slice(&self.palette[range]);
             self.palette_dirty = true;

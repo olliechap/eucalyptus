@@ -59,7 +59,7 @@ impl PartCoverage {
 }
 
 /// How a part draws ([`part_domain`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PartDomain {
     /// The G-buffer and shadow draws.
     #[default]
@@ -118,9 +118,16 @@ struct CharTlOut {
     @location(6) @interpolate(flat) normal_map: vec2<u32>,
 };
 
-// Draw `draw`'s vertex, skinned in model space.
-fn char_tl_out(draw: u32, position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, tangent: vec4<f32>) -> CharTlOut {
-    let base = {DRAW_WORDS}u * draw;
+@vertex
+fn vs_char_translucent(
+    @builtin(instance_index) instance: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) previous: vec3<f32>,
+    @location(4) tangent: vec4<f32>,
+) -> CharTlOut {
+    let base = {DRAW_WORDS}u * instance;
     let slot = visible[base] & SLOT_MASK;
     let world = instance_point(slot, position);
     var out: CharTlOut;
@@ -133,18 +140,6 @@ fn char_tl_out(draw: u32, position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>,
     out.tangent = instance_tangent(slot, tangent);
     out.normal_map = vec2<u32>(visible[base + 6u], visible[base + 7u]);
     return out;
-}
-
-@vertex
-fn vs_char_translucent(
-    @builtin(instance_index) instance: u32,
-    @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) previous: vec3<f32>,
-    @location(4) tangent: vec4<f32>,
-) -> CharTlOut {
-    return char_tl_out(instance, position, normal, uv, tangent);
 }
 
 @fragment

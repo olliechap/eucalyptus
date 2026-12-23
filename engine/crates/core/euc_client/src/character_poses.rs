@@ -23,11 +23,9 @@
 use euc_animation::{
     drawn_pose, model_placement_of, AnimGraphInstance, Pose, SkinningPalette, PALETTE,
 };
-use euc_char_render::{CharacterPose, CrowdPlayback, SkinnedCharacter};
+use euc_char_render::{CharacterPose, SkinnedCharacter};
 use euc_ecs::{Entity, IntoSystem, QueryState, ScheduleLabel, With, World};
 use euc_math::WorldPos;
-
-use crate::Crowds;
 
 /// The `Extract` system that writes animated characters' [`CharacterPose`]s, after
 /// `anim.palette`.
@@ -45,9 +43,8 @@ pub struct CharacterPoseScratch {
 /// Writes the [`CharacterPose`] of every entity with a [`SkinnedCharacter`], a [`Pose`], an
 /// [`AnimGraphInstance`] and a [`SkinningPalette`] (animation draws it: ANIM-16 keeps its
 /// previous pose) from the pose drawn this frame, in model space (module docs). Other
-/// characters, and a `CharacterPose` a game writes for them, are left alone, and so are crowd
-/// bodies drawn from baked clips ([`crate::install_crowds`]), which show no pose. Returns how
-/// many it wrote.
+/// characters, and a `CharacterPose` a game writes for them, are left alone. Returns how many
+/// it wrote.
 pub fn write_character_poses(world: &mut World, scratch: &mut CharacterPoseScratch) -> u32 {
     scratch.entities.clear();
     scratch.entities.extend(
@@ -64,14 +61,7 @@ pub fn write_character_poses(world: &mut World, scratch: &mut CharacterPoseScrat
     );
     scratch.entities.sort_by_key(|e| e.to_bits());
     let mut written = 0;
-    let crowds = world.resource::<Crowds>().map(|c| c.characters().clone());
     for &entity in &scratch.entities {
-        if let Some(characters) = &crowds
-            && world.get::<CrowdPlayback>(entity).is_some()
-            && !characters.entity_needs_pose(entity)
-        {
-            continue;
-        }
         let Some(skeleton) = world
             .get::<AnimGraphInstance>(entity)
             .map(|i| std::sync::Arc::clone(&i.graph().skeleton))

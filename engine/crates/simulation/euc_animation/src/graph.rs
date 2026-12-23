@@ -800,29 +800,6 @@ pub struct BoundGraph {
 }
 
 impl BoundGraph {
-    /// Every clip the graph's nodes and montages play, by the index [`crate::PlayingClip`] gives.
-    pub fn clips(&self) -> &[std::sync::Arc<AnimClip>] {
-        &self.clips
-    }
-
-    /// Whether anything in the graph plays clip `clip` with its root held, its motion going to
-    /// gameplay, and whether anything plays it with its root moving.
-    pub fn clip_roots(&self, clip: u16) -> (bool, bool) {
-        let nodes = self.nodes.iter().filter_map(|n| match n {
-            BNode::Clip {
-                clip, root_motion, ..
-            } => Some((*clip, *root_motion)),
-            _ => None,
-        });
-        let montages = self.montages.iter().map(|m| (m.clip, m.root_motion));
-        nodes
-            .chain(montages)
-            .filter(|(c, _)| *c == clip)
-            .fold((false, false), |(held, moving), (_, root_motion)| {
-                (held || root_motion, moving || !root_motion)
-            })
-    }
-
     pub fn param_index(&self, name: &str) -> Option<u16> {
         self.params
             .iter()

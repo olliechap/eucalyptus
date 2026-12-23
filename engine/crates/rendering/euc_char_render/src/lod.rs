@@ -24,10 +24,9 @@ pub enum CharacterLod {
     /// The full hero mesh, at most [`CharacterLodChain::hero_cap`] of them.
     #[default]
     Hero,
-    /// The near mesh, in the character's own pose.
+    /// The near mesh.
     Near,
-    /// The crowd mesh, skinned in the vertex shader from baked clips ([`crate::CrowdClips`])
-    /// when it has them, else in the character's own pose.
+    /// The crowd mesh.
     Crowd,
     /// An impostor quad.
     Impostor,
@@ -63,8 +62,6 @@ pub enum CharacterTier {
     /// A player, in any mode.
     Player,
 }
-
-impl euc_ecs::Component for CharacterTier {}
 
 /// LOD distances and caps: `r.char.lod_distances_m`, `r.char.hero_cap` and `r.char.near_cap`.
 #[derive(Clone, Copy, Debug, PartialEq)]

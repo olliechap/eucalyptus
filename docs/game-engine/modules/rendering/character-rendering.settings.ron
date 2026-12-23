@@ -38,7 +38,7 @@
         (
             key: "r.char.near_cap",
             name: "Near character limit",
-            help: "Most characters drawn at the near LOD, skinned in their own pose. The rest of those near drop to the crowd LOD, farthest first, players last.",
+            help: "Most characters drawn at the near LOD. The rest of those near drop to the crowd LOD, farthest first, players last.",
             section: "Level of detail",
             kind: Int(min: 0, max: 1000),
             default: 56,
@@ -59,7 +59,6 @@
             scope: Game,
             cost: [Gpu],
             phase: 5,
-            live: true,
             spec: "Data formats and schemas",
         ),
         (

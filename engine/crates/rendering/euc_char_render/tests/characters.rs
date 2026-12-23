@@ -259,8 +259,7 @@ fn a_skinned_character_renders_where_its_joint_puts_it() {
             ("characters", 1),
             ("skinned_vertices", 24),
             ("drawn", 2),
-            ("unseen", 0),
-            ("crowd", 0)
+            ("unseen", 0)
         ]
     );
     let depth = r.capture(ViewId(1)).unwrap().to_f32().unwrap();
@@ -368,8 +367,7 @@ fn each_view_draws_only_the_characters_in_its_frustum() {
             ("characters", 1),
             ("skinned_vertices", 28),
             ("drawn", 1),
-            ("unseen", 1),
-            ("crowd", 0)
+            ("unseen", 1)
         ]
     );
 

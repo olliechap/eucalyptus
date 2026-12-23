@@ -26,7 +26,6 @@ world = [
     "dep:euc_env_render",
     "dep:euc_lighting",
     "dep:euc_materials",
-    "dep:euc_physics",
     "dep:euc_post",
     "euc_settings/post",
     "dep:euc_vfx",
@@ -96,8 +95,6 @@ euc_online = { workspace = true, optional = true }
 euc_package = { workspace = true }
 # SDL3 gamepads (PLAT-10). `gamepads-gilrs` links gilrs on macOS only, until PLAT-13 (PLAT-11).
 euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs"] }
-# The frame's tick alpha, which baked crowd bodies are drawn between ticks by (CHAR-07).
-euc_physics = { workspace = true, optional = true }
 euc_post = { workspace = true, optional = true }
 euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
@@ -171,10 +168,6 @@ required-features = ["mono-font"]
 
 [[test]]
 name = "character_poses"
-required-features = ["world"]
-
-[[test]]
-name = "crowds"
 required-features = ["world"]
 
 [[test]]
