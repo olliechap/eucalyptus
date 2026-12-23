@@ -19,10 +19,12 @@ const AIM: InputAction = InputAction::button("play.aim");
 const FIRE: InputAction = InputAction::button("play.fire");
 const PREV: InputAction = InputAction::button("play.prev");
 const NEXT: InputAction = InputAction::button("play.next");
+const MAP: InputAction = InputAction::button("play.map");
+const PAUSE: InputAction = InputAction::button("play.pause");
 
 fn actions() -> Vec<InputAction> {
     vec![
-        MOVE, LOOK, STRAFE, SPRINT, MELEE, JUMP, DROP, AIM, FIRE, PREV, NEXT,
+        MOVE, LOOK, STRAFE, SPRINT, MELEE, JUMP, DROP, AIM, FIRE, PREV, NEXT, MAP, PAUSE,
     ]
 }
 
@@ -51,6 +53,8 @@ fn play() -> InputContext {
         (FIRE, Control::PadTrigger(Side::Right)),
         (PREV, pad(PadButton::LeftShoulder)),
         (NEXT, pad(PadButton::RightShoulder)),
+        (MAP, pad(PadButton::Select)),
+        (PAUSE, pad(PadButton::Start)),
     ] {
         context = context.bind(Binding::new(action.id, control, Trigger::Down));
     }
@@ -149,6 +153,7 @@ fn the_one_handed_layer_applies_only_while_shift_is_held() {
             [
                 (B::DPadDown, "play.drop", "play.jump"),
                 (B::LeftStick, "play.sprint", "play.melee"),
+                (B::Select, "play.map", "play.pause"),
             ],
         ),
         (
@@ -159,6 +164,7 @@ fn the_one_handed_layer_applies_only_while_shift_is_held() {
             [
                 (B::South, "play.jump", "play.drop"),
                 (B::RightStick, "play.melee", "play.sprint"),
+                (B::Start, "play.pause", "play.map"),
             ],
         ),
     ] {
@@ -351,6 +357,11 @@ fn glyphs_follow_the_remap() {
     assert_eq!(label(&left, FIRE), "LeftShoulder + Left Trigger");
     assert_eq!(label(&left, PREV), "LeftShoulder");
     assert_eq!(label(&left, NEXT), "Hold LeftShoulder");
+    assert_eq!(label(&left, PAUSE), "LeftShoulder + Select");
+    assert_eq!(label(&left, MAP), "Select");
+    let right = map_with(false, Some(Hand::Right));
+    assert_eq!(label(&right, MAP), "RightShoulder + Start");
+    assert_eq!(label(&right, PAUSE), "Start");
     let jump = &glyphs.glyphs(&left, P0, JUMP.id)[0];
     assert_eq!(jump.label, "LeftShoulder + DPadDown");
     assert_eq!(jump.image, None, "one image cannot say a chord");
@@ -474,7 +485,7 @@ fn raw_replay_under_a_remap_is_bit_identical_and_frames_carry_the_result() {
             digests.push(live.map.digest());
         }
         let frames = live.assemble_frames(0, 0, 20_000_000_000);
-        assert_eq!(schema.buttons().len(), 8);
+        assert_eq!(schema.buttons().len(), 10);
         assert!(!frames[0].1.edges.is_empty());
         let recording = live.recorder.stop().unwrap();
         let bytes = recording.encode();

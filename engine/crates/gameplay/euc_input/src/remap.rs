@@ -101,8 +101,8 @@ impl ControlRemap {
     }
 
     /// Reaches the other half of the pad with one hand: with that hand's shoulder button held,
-    /// its stick, stick click, trigger, and D-pad or face buttons read as the other side's, and
-    /// the shoulder held alone reads as the other shoulder.
+    /// its stick, stick click, trigger, D-pad or face buttons, and Select or Start read as the
+    /// other side's, and the shoulder held alone reads as the other shoulder.
     pub fn one_handed(hand: Hand) -> Self {
         use PadButton as B;
         let (near, far) = match hand {
@@ -116,6 +116,7 @@ impl ControlRemap {
             (B::DPadRight, B::East),
             (B::LeftStick, B::RightStick),
             (B::LeftShoulder, B::RightShoulder),
+            (B::Select, B::Start),
         ];
         let mut pairs = vec![
             ControlPair::new(Control::PadStick(near), Control::PadStick(far)),

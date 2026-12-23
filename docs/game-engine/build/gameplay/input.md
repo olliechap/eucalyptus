@@ -402,7 +402,7 @@ Deviations from the ruling: the `InputAction` literals in `euc_gameplay/tests/fr
 |---|---|---|---|
 | P6 | L | INPUT-05 | todo |
 
-**Scope.** Split-screen players, late latch everywhere, aim-assist audit at 150 participants.
+**Scope.** Split-screen players, late latch everywhere, aim-assist audit at 150 participants. A waiting copilot row (INPUT-22) takes a free pad before join-on-press does.
 
 **Spec.** Evolution path v2.
 
@@ -724,7 +724,7 @@ pub const STICK_SWAP_KEY: &str; pub const ONE_HANDED_KEY: &str; pub const SHIFT_
 **Steps.**
 1. `ControlRemap` as RON, checked on use: a pair joins two buttons or keys of one device family, two sticks, two stick axes or two triggers; no control is remapped twice; the shift is a button or key.
 2. A button or trigger keeps the control it read as when it went down until it is let go, so neither the shift nor a change of remap makes a press the player did not make (ruling, point 20). A stick follows the shift at once. Two physical controls that read as one: it is down while either is, and an axis or stick takes the one pushed further.
-3. The shift alone: released within 0.25 s with nothing else pressed or pushed since, it is its own press and release at the times they were made. Held alone past that, with nothing else in use, it reads as its own pair in the layer (LB as RB) from the instant the 0.25 s ran out, at any sample rate.
+3. The shift alone: released within 0.25 s with nothing else pressed or pushed since, it is its own press and release at the times they were made. Held alone past that, with nothing else in use, it reads as its own pair in the layer (LB as RB) from the instant the 0.25 s ran out, at any sample rate. Under the shift, Select reads as Start for the left hand and Start as Select for the right, so neither needs the other hand (point 2 of `reviews/p5/batch1-questions-ruling.md`, which extends point 18).
 4. The player's own remap wins over the rows. With both rows on, the swap applies to what the one-handed layout gives.
 5. Rebinding captures the control the remap reads the pressed one as; prompts show the physical control that reaches the bound one, through the layer first; the flick stick turns by the right stick as bindings read it.
 
@@ -754,7 +754,7 @@ Decisions made here, for the reviewer:
 - Question: is holding the shift alone past 0.25 s the wanted way to reach the other shoulder button? The other reading, no way to reach it with one hand, drops a pair the ruling lists.
 - Question: Start and Select are not in the ruling's layer, so a left hand reaches Start (and a right hand Select) only across the pad.
 - The Controls page lists the bound control, not the physical one, under a remap (`euc_settings::controls`); a capture there still binds the control just used.
-- Person check: stick swap and both one-handed layouts on a real pad (the 0.25 s tap, looking with the shift held, reaching the other shoulder), and the wording of the two rows.
+- Person check: stick swap and both one-handed layouts on a real pad (the 0.25 s tap, looking with the shift held, reaching the other shoulder and Start or Select, and whether hesitating over 0.25 s on the shift before the first other input presses the other shoulder too often), and the wording of the two rows.
 
 ### INPUT-22 Copilot: two devices, one player
 
