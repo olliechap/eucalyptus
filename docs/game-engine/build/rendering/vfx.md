@@ -21,6 +21,8 @@
 - Sprites draw through the particle material domain in per-view runs back to front by emitter,
   lit per vertex from the renderer's forward lighting when their material is Lit, with flipbooks
   that blend frames (VFX-07, done).
+- Sprites whose material is `LitPerPixel` are lit at each pixel along the material's normal, on every
+  tier but Low (VFX-17, in review).
 - The graph model and a compiler that fuses each effect into one kernel (VFX-03, VFX-04),
   entity attachment with ECS events and `Emitter`s (VFX-05), LOD for running effects (VFX-10)
   and pooled impact decals (VFX-08), all in review.
@@ -882,7 +884,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VFX-07 | todo |
+| P5 | M | VFX-07 | review |
 
 **Goal.** A few large particles (a fireball, hero smoke) are lit at each pixel with a normal map, so
 a light close to one shows as a spot rather than a wash, and a flipbook's relief turns with the light.
@@ -955,6 +957,67 @@ stay under the existing label parser, and `<stage>_pixel` is refused as a stage'
 - Person check, carried to VER-20: the fragment cost on the reference machine. `bench_explosion_hero`
   with its fireball set to `LitPerPixel` stays within the spec's row (target 2.0 ms, hard limit 2.5 ms).
   Nothing on lavapipe says anything about this, and the hand-in must not suggest it does.
+
+**Built.** As the Steps above, to `reviews/p5/vfx17-ruling.md` (D1 to D10). A material whose
+`lighting` is `LitPerPixel` compiles with `ParticlePixelVarying` and a second fragment entry,
+`fs_material_particle_lit`, in the same module; every other module keeps its text, and
+`standard_modules_hash_as_before_virtual_textures` passes unedited. The sprite stage's pixel part
+(`euc_vfx::sprite`, `vs_vfx_sprite_pixel`) adds the tangent, which follows increasing `u`; the
+fragment lights the pixel along the graph's normal in that frame with `fwd_direct(..).diffuse` plus
+the ambient irradiance over π, at `fwd_pixel_of(in.world)`, before any branch. Both pipelines are
+built with the material. `MaterialRuntime::particle_draw(material, stage, allow_per_pixel)` picks
+one, and `VfxFeature` allows per pixel on every `vfx.tier` but Low. `pixel_lit_runs` counts those runs;
+`lit_runs` still counts every lit one.
+
+On lavapipe, as shares of the tolerance (1 would fail; `tests/pixel_lit.rs`, no golden):
+- A light 0.25 m in front of a 2 m sprite: all 4,356 covered pixels match the per-pixel twin, worst
+  0.08. At the centre the frame's red is 2.55, and the per-vertex twin's is 0.14.
+- At half the target size all 1,156 match, worst 0.08. At 100 km the frame matches the origin's, worst 0.00.
+- A normal tilted to +X or +Y, upright and turned 90 degrees, lit from either side: all 4,356 match in
+  each of the eight frames, worst 0.07; the twin without the map fails at 2,780 to 4,314 of them. Each frame
+  is brighter than the unmapped sprite with the lamp on the side it leans to and darker on the other.
+  A flat map is within 0.03 of an unconnected pin.
+- A flipbook of two opposite tilts matches at blends 0, 0.5 and 1 (2,916 pixels each, worst 0.07). At
+  0.5 no pixel differs from its mirror image; at 0 and 1 all do.
+- Twelve overlapping sprites under the lit goldens' lights: 438 pixels, 184 under two or more, worst
+  0.15.
+- Low is bit-identical to the same graph as `Lit`, and Low to Medium, High, Ultra and back compiles
+  nothing. Occluding smoke paint is bit-identical on all four tiers. Ribbons, beams and meshes are
+  bit-identical to `Lit`.
+
+A cook of the standard library with the default VFX materials and all four stages, written before the
+change and after it, is the same file byte for byte. The full `xtask ci` has not run; the merging
+thread runs it. What ran: `cargo test -p euc_materials -p euc_vfx`, both again with `--features tools`,
+clippy with `-D warnings` on the changed crates and their direct users, `cargo fmt`, and the
+`check-plan`, `check-settings`, `check-deps`, `check-code-pins` and `budgets-sync --check` tasks.
+- Provisional on: nothing. VFX-07 is done. PR 1138 re-pins the particle module hashes; this WP edits
+  none of them.
+- **The sprite stage has no rotation, stretch or `u` flip**, which D5 and the Handedness test name: its
+  quads are upright and face the camera, and only mesh particles turn or stretch. The tangent comes from
+  the quad's own `u` and `v` directions (`vfx_quad_tangent`), so it will follow them if they are added.
+  The 90 degree case in `euc_vfx` rolls the camera, which turns the quad in the world. The rotated and
+  `u`-flipped quads are drawn by a test stage in `euc_materials` (`a_tilted_normal_follows_the_quads_u_and_v`).
+- **Corner normals cancel at a quad's centre when `normal_bend` is 1.** There the fragment uses the
+  direction to the viewer, as the unbent normal does.
+- **While a material's own pipeline compiles, its fallback is lit per vertex**: the fallback module is
+  the standard one, which must stay as it was (D2, D10).
+- **`<stage>_pixel` is refused as a name for every stage**, with a pixel part or without.
+
+Still open:
+- `MaterialGraph::validate` takes a graph alone, which has no lighting mode, so it warns that a
+  `LitPerPixel` material's `normal` is not read. Compiling, the runtime and the cook know the mode and do
+  not warn.
+- Pixel entries for ribbons, beams and meshes, and volume lighting at the pixel (VFX-28).
+- No shipped effect or standard material uses the mode (D10), and no guide page lists particle lighting.
+
+Person checks:
+- Carried to VER-23: run `tests/pixel_lit.rs` and the `euc_vfx` and `euc_materials` suites on real GPU
+  hardware; they ran on lavapipe only. No golden is added.
+- Carried to VER-20: the fragment cost on the reference machine, `bench_explosion_hero` with its
+  fireball set to `LitPerPixel`, against the spec's row (target 2.0 ms, hard limit 2.5 ms). It is not
+  measured.
+- `ParticleLighting::LitPerPixel`, `ParticleVertexStage::pixel` and `particle_draw`'s new argument are
+  outside the VFX crates; confirm them with the materials owner.
 
 ### VFX-18 Spawn parameters
 
