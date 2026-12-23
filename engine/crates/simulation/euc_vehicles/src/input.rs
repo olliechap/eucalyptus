@@ -5,7 +5,8 @@ use euc_ecs::Component;
 use euc_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 
-/// A gear change asked for this tick.
+/// A gear change asked for this tick. One asked for during a shift waits for its end; of several
+/// the last counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[reflect(path = "euc_vehicles::GearRequest")]
 pub enum GearRequest {

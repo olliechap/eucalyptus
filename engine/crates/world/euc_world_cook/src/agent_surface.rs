@@ -9,8 +9,8 @@
 //! with `session` (IO-13). Either way a
 //! `world.stream` system in the world's schedule runs the partition once a tick, so the
 //! session's own stepping streams it. The other tools then read the partition and steer it:
-//! place and drive streaming sources, pin regions, switch data layers, and read the cells,
-//! the stats, the timeline and the pop-ins.
+//! place and drive streaming sources, pin regions, switch data layers, open, close and seal the
+//! portals of interiors (WPART-41), and read the cells, the stats, the timeline and the pop-ins.
 //!
 //! The surface lives in the cook crate because generating a world needs the cook's writers,
 //! and `euc_world` cannot depend on them.
@@ -24,17 +24,21 @@ use euc_agent_surface::{
 };
 use euc_asset_db::AssetId;
 use euc_ecs::{Component, Entity, Resource, World};
-use euc_math::{DAabb, DVec3, Vec3, WorldPos};
+use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
 use euc_reflect::Reflect;
 use euc_world::{
     payload_kind_hash, CellId, CellIo, CellState, DataLayerId, DataLayerKind, DebugCell,
-    DebugLookahead, GridDesc, LayerState, ManifestLayer, MotionModel, PartitionRole,
-    PartitionSettings, PayloadRecord, RegionPin, ScriptedIo, SourcePriority, StreamingSource,
-    StreamingStats, WorldManifest, WorldPartition, CELL_STATES, ENTITIES_KIND,
+    DebugLookahead, GridDesc, InteriorId, LayerState, ManifestLayer, MotionModel, PartitionRole,
+    PartitionSettings, PayloadRecord, PortalId, PortalKind, PortalRecord, RegionPin, ScriptedIo,
+    SourcePriority, StreamingSource, StreamingStats, WorldManifest, WorldPartition, CELL_STATES,
+    ENTITIES_KIND,
 };
 use serde_json::{json, Map, Value};
 
-use crate::{EntityPayloadBuilder, ManifestBuilder};
+use crate::{
+    build_interior_static_meshes, EntityPayloadBuilder, InteriorDesc, InteriorStaticMesh,
+    ManifestBuilder, PortalDesc, StaticMeshObject,
+};
 
 /// The invariants of this namespace (module spec, "Invariants to put in every prompt").
 pub const WORLD_INVARIANTS: [&str; 7] = [
@@ -60,7 +64,11 @@ impl Component for GeneratedProp {}
 /// The data layer a generated world has when asked for one.
 pub const GENERATED_LAYER: DataLayerId = DataLayerId(1);
 
+/// The asset id a generated world's rooms are sub-assets of.
+const GENERATED_WORLD: AssetId = AssetId(0x6765_6e65_7261_7465_645f_776f_726c_6400);
+
 const MAX_PATH_POINTS: usize = 256;
+const MAX_ROOMS: u64 = 64;
 const MAX_LIST: u64 = 1_000;
 
 enum SessionIo {
@@ -431,11 +439,13 @@ fn asset_of(cell: CellId, layer: bool) -> AssetId {
 type Payloads = Vec<(AssetId, Vec<u8>)>;
 
 /// A generated world: `side` by `side` leaf cells around the origin, `per_cell` entities in
-/// each, and `per_layer` more in each cell's [`GENERATED_LAYER`] payload when not 0.
+/// each, and `per_layer` more in each cell's [`GENERATED_LAYER`] payload when not 0. The
+/// `rooms` cells nearest the origin have a room each ([`add_rooms`]).
 fn generate(
     side: u32,
     per_cell: u32,
     per_layer: u32,
+    rooms: u32,
 ) -> Result<(WorldManifest, Payloads), ToolError> {
     let grid = GridDesc::default();
     let kind = payload_kind_hash(ENTITIES_KIND);
@@ -491,9 +501,78 @@ fn generate(
             builder.include_height(cell, 0.0, 8.0);
         }
     }
+    add_rooms(&grid, side, rooms, &mut builder, &mut payloads)
+        .map_err(|err| failed("rooms", &err))?;
     let bytes = builder.finish().map_err(|err| failed("manifest", &err))?;
     let manifest = WorldManifest::open(bytes).map_err(|err| failed("manifest", &err))?;
     Ok((manifest, payloads))
+}
+
+/// Adds `rooms` interiors (WPART-41), numbered from 1, to a generated world: each 8 by 6 m in
+/// the middle of a leaf cell of its own, nearest the origin first, with a closed door of the
+/// same number to the exterior in its low z wall and one static mesh.
+fn add_rooms(
+    grid: &GridDesc,
+    side: u32,
+    rooms: u32,
+    builder: &mut ManifestBuilder,
+    payloads: &mut Payloads,
+) -> Result<(), crate::StaticMeshError> {
+    if rooms == 0 {
+        return Ok(());
+    }
+    let half = i64::from(side / 2);
+    let mut spots: Vec<(i64, i64)> = (-half..half)
+        .flat_map(|z| (-half..half).map(move |x| (x, z)))
+        .collect();
+    // Twice the distance from the origin to the cell's centre, squared.
+    let from_origin = |v: i64| (2 * v + 1) * (2 * v + 1);
+    spots.sort_by_key(|&(x, z)| (from_origin(x) + from_origin(z), z, x));
+    let at = |x: f64, y: f64, z: f64| WorldPos(DVec3::new(x, y, z));
+    let mut interiors = Vec::new();
+    let mut objects = Vec::new();
+    for (id, (x, z)) in (1..=rooms).zip(spots) {
+        let cx = (x as f64 + 0.5) * grid.leaf_size_m;
+        let cz = (z as f64 + 0.5) * grid.leaf_size_m;
+        let desc = InteriorDesc {
+            id: InteriorId(id),
+            bounds: DAabb {
+                min: at(cx - 4.0, 0.0, cz - 3.0),
+                max: at(cx + 4.0, 3.0, cz + 3.0),
+            },
+        };
+        builder.add_interior(desc);
+        builder.add_portal(PortalDesc {
+            id: PortalId(id),
+            from: desc.id,
+            to: None,
+            kind: PortalKind::Door,
+            flags: 0,
+            door: None,
+            centre: at(cx, 1.1, cz - 3.0),
+            normal: [0.0, 0.0, -1.0],
+            half_extents: [0.5, 1.1],
+        });
+        objects.push(InteriorStaticMesh {
+            interior: desc.id,
+            mesh: StaticMeshObject {
+                guid: u64::from(id),
+                cell: grid.assign(desc.bounds).cell,
+                layer: None,
+                mesh: AssetId::derive(GENERATED_WORLD, "mesh"),
+                material: AssetId::NONE,
+                position: at(cx, 0.0, cz),
+                rotation: Quat::IDENTITY,
+                scale: Vec3::ONE,
+                flags: 0,
+            },
+        });
+        interiors.push(desc);
+    }
+    let build = build_interior_static_meshes(grid, GENERATED_WORLD, &interiors, &objects)?;
+    build.add_to_manifest(builder);
+    payloads.extend(build.payloads.into_iter().map(|p| (p.asset, p.bytes)));
+    Ok(())
 }
 
 /// The disk a generated world reads from: the scripted one, which answers after a set number
@@ -551,6 +630,13 @@ fn setup(session: &mut dyn SessionMut, args: Args<'_>) -> Result<Value, ToolErro
     }
     let per_cell = integer_in(args, "entities_per_cell", 4, 0..=64)? as u32;
     let per_layer = integer_in(args, "layer_entities_per_cell", 0, 0..=16)? as u32;
+    let rooms = integer_in(args, "rooms", 0, 0..=MAX_ROOMS)? as u32;
+    if rooms > side * side {
+        return Err(ToolError::invalid(
+            "/rooms",
+            format!("expected at most one a cell: {}", side * side),
+        ));
+    }
     let role = match args.str("role").unwrap_or("client") {
         "client" => PartitionRole::Client,
         "server" => PartitionRole::Server,
@@ -576,14 +662,14 @@ fn setup(session: &mut dyn SessionMut, args: Args<'_>) -> Result<Value, ToolErro
             }
         };
     }
-    let (manifest, payloads) = generate(side, per_cell, per_layer)?;
+    let (manifest, payloads) = generate(side, per_cell, per_layer, rooms)?;
     let (io, service) = disk(args, payloads)?;
     let partition = WorldPartition::with_settings(manifest, &settings)
         .map_err(|err| ToolError::failed(format!("the partition did not open: {err}")))?;
     world.register_reflect::<GeneratedProp>();
     let grid = *partition.manifest().grid();
     let half = f64::from(side / 2) * grid.leaf_size_m;
-    let out = json!({
+    let mut out = json!({
         "session": id,
         "cells": partition.manifest().cell_count(),
         "entities": u64::from(side) * u64::from(side) * u64::from(per_cell),
@@ -596,6 +682,9 @@ fn setup(session: &mut dyn SessionMut, args: Args<'_>) -> Result<Value, ToolErro
         "layers": layers_json(&partition),
         "disk": if service.is_some() { "io" } else { "scripted" },
     });
+    if rooms > 0 {
+        out["rooms"] = json!(rooms);
+    }
     install(world, partition, io, rate);
     if let Some(service) = service {
         // The io_* tools read the service this session streams through.
@@ -760,6 +849,99 @@ fn set_layer(inner: &mut Inner, args: Args<'_>) -> Result<Value, ToolError> {
         .set_layer_state(id, state, tick)
         .map_err(|err| ToolError::invalid("/layer", err.to_string()))?;
     Ok(json!({ "layer": id.0, "state": format!("{state:?}") }))
+}
+
+fn portal_json(portal: &PortalRecord, partition: &WorldPartition) -> Value {
+    let graph = partition.portal_graph();
+    json!({
+        "id": portal.id.0,
+        "from": portal.from.0,
+        "to": portal.to.map(|to| to.0),
+        "kind": format!("{:?}", portal.kind),
+        // As text: a guid is 64 bits, more than a JSON number holds.
+        "door": portal.door.map(|door| door.0.to_string()),
+        "centre": pos_json(portal.centre),
+        "openness": graph.portal_openness(portal.id),
+        "sealed": graph.portal_sealed(portal.id),
+        "host": graph.host(portal.from).map(cell_text),
+        "interior_state": format!("{:?}", partition.interior_state(portal.from)),
+    })
+}
+
+fn portals(inner: &Inner, args: Args<'_>) -> Result<Value, ToolError> {
+    let partition = &inner.partition;
+    let limit = integer_in(args, "limit", 100, 1..=MAX_LIST)? as usize;
+    let interior = match args.get("interior") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+                .map(InteriorId)
+                .filter(|id| partition.portal_graph().host(*id).is_some())
+                .ok_or_else(|| {
+                    ToolError::not_found(
+                        "that interior",
+                        "world_portals without `interior` lists every portal and what it joins.",
+                    )
+                })?,
+        ),
+    };
+    let matching: Vec<PortalRecord> = partition
+        .manifest()
+        .portals()
+        .filter(|p| interior.is_none_or(|id| p.from == id || p.to == Some(id)))
+        .collect();
+    let listed: Vec<Value> = matching
+        .iter()
+        .take(limit)
+        .map(|portal| portal_json(portal, partition))
+        .collect();
+    Ok(json!({
+        "portals": listed,
+        "total": matching.len(),
+        "truncated": matching.len() > limit,
+    }))
+}
+
+fn set_portal(inner: &mut Inner, args: Args<'_>) -> Result<Value, ToolError> {
+    let id = args.required_u64("portal")?;
+    let found = u32::try_from(id)
+        .ok()
+        .and_then(|id| inner.partition.portal_graph().portal(PortalId(id)).copied());
+    let Some(portal) = found else {
+        return Err(ToolError::not_found(
+            format!("portal {id}"),
+            "world_portals lists the world's portals.",
+        ));
+    };
+    let openness = number_in(args, "openness", 0.0..=1.0)?;
+    let sealed = match args.get("sealed") {
+        None => None,
+        Some(Value::Bool(sealed)) => Some(*sealed),
+        Some(_) => return Err(ToolError::invalid("/sealed", "expected true or false")),
+    };
+    if openness.is_none() && sealed.is_none() {
+        return Err(ToolError::invalid(
+            "/openness",
+            "expected openness, sealed or both",
+        ));
+    }
+    if openness.is_some() && portal.kind == PortalKind::Opening {
+        return Err(ToolError::invalid(
+            "/openness",
+            format!("portal {id} is an Opening, which is always open; seal it instead"),
+        ));
+    }
+    if let Some(openness) = openness {
+        inner
+            .partition
+            .set_portal_openness(portal.id, openness as f32);
+    }
+    if let Some(sealed) = sealed {
+        inner.partition.set_portal_sealed(portal.id, sealed);
+    }
+    Ok(portal_json(&portal, &inner.partition))
 }
 
 fn motion_json(motion: MotionModel) -> Value {
@@ -1013,8 +1195,8 @@ fn pin_bounds(inner: &Inner, pin: RegionPin) -> Option<DAabb> {
         .map(|(_, bounds)| bounds)
 }
 
-/// Steps the session until the driven sources have arrived, every tracked cell is active
-/// and, when a pin is given, its region is ready.
+/// Steps the session until the driven sources have arrived, every tracked cell is active, every
+/// interior a source sees or stands in is active and, when a pin is given, its region is ready.
 fn run_until(session: &mut dyn SessionMut, args: Args<'_>) -> Result<Value, ToolError> {
     let shared = partition_of(session)?;
     let max = integer_in(args, "max_ticks", MAX_STEP, 1..=MAX_STEP)?;
@@ -1040,7 +1222,8 @@ fn run_until(session: &mut dyn SessionMut, args: Args<'_>) -> Result<Value, Tool
         let inner = shared.lock();
         let stats = inner.partition.stats();
         let settled = stats.cells.iter().sum::<u32>() == stats.cells_in(CellState::Active)
-            && stats.pop_ins_now == 0;
+            && stats.pop_ins_now == 0
+            && stats.interior_pop_ins_now == 0;
         reached = inner.drives.is_empty()
             && settled
             && inner.partition.layers_settled()
@@ -1092,7 +1275,7 @@ impl AgentSurface for WorldSurface {
     }
 
     fn summary(&self) -> &'static str {
-        "A session's streamed world: generate one, place and drive streaming sources, pin regions, switch data layers, and read cells, streaming stats, the state timeline and pop-ins."
+        "A session's streamed world: generate one, place and drive streaming sources, pin regions, switch data layers, open and seal portals, and read cells, portals, streaming stats, the state timeline and pop-ins."
     }
 
     fn tools(&self) -> Vec<ToolDesc> {
@@ -1104,7 +1287,7 @@ impl AgentSurface for WorldSurface {
                 "Generates a world in a session and streams it: a square of 128 m leaf cells centred on the origin, each with a few entities, read from a scripted disk that answers after a set number of ticks, or with disk io from a real IO service that the io_* tools then read. A system then runs world partition on every tick the session steps. Nothing loads until a source is placed (world_drive_source) or a region is pinned (world_load_region). Call it once per session before the other world_* tools. Returns the world's bounds and the settings in use.",
                 Permission::WorldWrite,
             )
-            .output(serde_json::json!({"type": "object", "properties": {"bounds": {"type": "object", "properties": {"max": {"type": "array", "items": {"type": "number"}}, "min": {"type": "array", "items": {"type": "number"}}}}, "cells": {"type": "integer"}, "disk": {"type": "string"}, "entities": {"type": "integer"}, "layers": {"type": "array"}, "leaf_size_m": {"type": "number"}, "load_radius_m": {"type": "number"}, "lookahead_s": {"type": "number"}, "max_resident_cells": {"type": "integer"}, "role": {"type": "string"}, "session": {"type": "string"}}, "required": ["bounds", "cells", "disk", "entities", "layers", "leaf_size_m", "load_radius_m", "lookahead_s", "max_resident_cells", "role", "session"]}))
+            .output(serde_json::json!({"type": "object", "properties": {"bounds": {"type": "object", "properties": {"max": {"type": "array", "items": {"type": "number"}}, "min": {"type": "array", "items": {"type": "number"}}}}, "cells": {"type": "integer"}, "disk": {"type": "string"}, "entities": {"type": "integer"}, "layers": {"type": "array"}, "leaf_size_m": {"type": "number"}, "load_radius_m": {"type": "number"}, "lookahead_s": {"type": "number"}, "max_resident_cells": {"type": "integer"}, "role": {"type": "string"}, "rooms": {"type": "integer"}, "session": {"type": "string"}}, "required": ["bounds", "cells", "disk", "entities", "layers", "leaf_size_m", "load_radius_m", "lookahead_s", "max_resident_cells", "role", "session"]}))
             .example("A 2 km square on a slow disk", json!({ "session": "s1", "cells_per_side": 16, "read_latency_ticks": 20 }))
             .input(object(
                 json!({
@@ -1112,6 +1295,7 @@ impl AgentSurface for WorldSurface {
                     "cells_per_side": { "type": "integer", "minimum": 2, "maximum": 64, "description": "Leaf cells along each side; even. Default 16 (2,048 m)." },
                     "entities_per_cell": { "type": "integer", "minimum": 0, "maximum": 64, "description": "Default 4." },
                     "layer_entities_per_cell": { "type": "integer", "minimum": 0, "maximum": 16, "description": "When not 0, the world has data layer 1 with this many more entities in every cell. Default 0." },
+                    "rooms": { "type": "integer", "minimum": 0, "maximum": MAX_ROOMS, "description": "Interiors: this many rooms, numbered from 1, each in the middle of a leaf cell of its own (nearest the origin first) with one static mesh and one closed door to the exterior, which world_portals lists. At most one a cell. Default 0." },
                     "disk": { "enum": ["scripted", "io"], "description": "scripted (the default): a disk that answers after read_latency_ticks, the same every run. io: a real IO service over memory, reading on its own threads, which the io_* tools then read with this session." },
                     "read_latency_ticks": { "type": "integer", "minimum": 0, "maximum": 600, "description": "Ticks a read takes on the scripted disk. Default 2." },
                     "read_jitter_ticks": { "type": "integer", "minimum": 0, "maximum": 600, "description": "Up to this many more ticks per read, from the seed. Default 0." },
@@ -1207,6 +1391,37 @@ impl AgentSurface for WorldSurface {
                 &["session", "layer", "state"],
             )),
             ToolDesc::new(
+                "world_portals",
+                "List the portals of interiors",
+                "Lists the world's portals, ascending by id: the doors and openings that join interiors to the exterior and to each other. Each has its id, the interior it belongs to (`from`), the one on the other side (`to`; null for the exterior), its kind (Door or Opening), its door entity's guid as text (null without one), its centre, how open it is (0 closed to 1; an Opening is always 1), whether it is sealed, the host cell of `from` and that interior's streaming state. `total` counts every match when `truncated` says the list was cut.",
+                Permission::WorldRead,
+            )
+            .example("The portals of s1", json!({ "session": "s1" }))
+            .input(object(
+                json!({
+                    "session": session_arg(),
+                    "interior": { "type": "integer", "minimum": 0, "description": "Only the portals that join this interior, on either side." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIST, "description": "Default 100." }
+                }),
+                &["session"],
+            )),
+            ToolDesc::new(
+                "world_set_portal",
+                "Open, close or seal a portal",
+                "Sets how open a door is, whether a portal is sealed, or both; give at least one. An interior behind open portals becomes active from further away, and streaming never looks through a sealed one. An Opening is always open: it takes sealed only. Interiors follow over the next ticks (world_run_until, session_step). Returns the portal as world_portals lists it.",
+                Permission::WorldWrite,
+            )
+            .example("Open door 1", json!({ "session": "s1", "portal": 1, "openness": 1 }))
+            .input(object(
+                json!({
+                    "session": session_arg(),
+                    "portal": { "type": "integer", "minimum": 0, "description": "The portal's id, as world_portals lists it." },
+                    "openness": { "type": "number", "minimum": 0, "maximum": 1, "description": "0 closed, 1 fully open. A Door only." },
+                    "sealed": { "type": "boolean" }
+                }),
+                &["session", "portal"],
+            )),
+            ToolDesc::new(
                 "world_sources",
                 "List the streaming sources",
                 "Lists every streaming source in the session's world: its name when world_drive_source made it, position, velocity, priority, motion model, whether it is being driven, and where the planner expects it over its look-ahead time.",
@@ -1280,7 +1495,7 @@ impl AgentSurface for WorldSurface {
             ToolDesc::new(
                 "world_run_until",
                 "Run until streaming settles",
-                "Steps the session's fixed ticks, at least one, until every driven source has arrived, every cell the partition tracks is active with none popping in and every data layer switch has reached its cells, and, when a pin is given, its region is ready. Everything in the session's world steps with it, exactly as session_step would. Returns the ticks run, whether it got there, the totals during the run (pop-ins, holes, deadlines, cells and entities in and out) and the stats now. One call runs at most 10,000 ticks; when reached is false, call again.",
+                "Steps the session's fixed ticks, at least one, until every driven source has arrived, every cell the partition tracks is active with none popping in, every interior a source sees or stands in is active and every data layer switch has reached its cells, and, when a pin is given, its region is ready. Everything in the session's world steps with it, exactly as session_step would. Returns the ticks run, whether it got there, the totals during the run (pop-ins, holes, deadlines, cells and entities in and out) and the stats now. One call runs at most 10,000 ticks; when reached is false, call again.",
                 Permission::SessionManage,
             )
             .example("Run the drive to its end", json!({ "session": "s1" }))
@@ -1317,6 +1532,8 @@ impl AgentSurface for WorldSurface {
                     "world_load_region" => load_region(inner, args),
                     "world_unpin" => unpin(inner, args),
                     "world_set_layer" => set_layer(inner, args),
+                    "world_portals" => portals(inner, args),
+                    "world_set_portal" => set_portal(inner, args),
                     "world_sources" => Ok(sources(inner, world)),
                     "world_drive_source" => drive_source(inner, world, args),
                     "world_remove_source" => remove_source(inner, world, args),

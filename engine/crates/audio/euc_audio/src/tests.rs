@@ -1092,3 +1092,88 @@ fn an_echo_is_clamped_regrown_and_refused_when_not_finite() {
     assert!(left[240].abs() < 1e-6, "{}", left[240]);
     assert!((left[960] - 1.0).abs() < 1e-5, "{}", left[960]);
 }
+
+/// A ramp of `n` mono frames, so a voice's output says where it is in its media.
+fn ramp(audio: &mut AudioEngine, n: usize) -> crate::MediaId {
+    let samples: Vec<f32> = (0..n).map(|i| i as f32 / n as f32).collect();
+    audio.load_media("ramp", &samples, 1, 48_000).unwrap()
+}
+
+#[test]
+fn a_slowed_bus_plays_its_voices_slower_and_leaves_the_others() {
+    let mut audio = headless();
+    let id = ramp(&mut audio, 48_000);
+    let world = audio.add_bus(None, 0.0).unwrap();
+    let steps = audio.add_bus(Some(world), 0.0).unwrap();
+    let music = audio.add_bus(None, 0.0).unwrap();
+    // The last frame of a tenth of a second on a bus: how far its voice got, in media frames.
+    let mut far = |bus: BusId, speed: f32| {
+        audio.set_bus_speed(world, speed).unwrap();
+        let voice = audio.play_media(id, bus, 1.0, false).unwrap();
+        audio.update();
+        let out = audio.mix(4_800);
+        audio.stop(voice, 0);
+        audio.mix(480);
+        out[out.len() - 2] * 48_000.0
+    };
+    assert!((far(steps, 1.0) - 4_800.0).abs() < 20.0);
+    assert!((far(steps, 0.5) - 2_400.0).abs() < 20.0, "under the bus");
+    assert!((far(world, 0.25) - 1_200.0).abs() < 20.0);
+    assert!((far(music, 0.25) - 4_800.0).abs() < 20.0, "another bus");
+    // Out of range and not a number are made safe.
+    audio.set_bus_speed(world, 0.001).unwrap();
+    assert_eq!(
+        audio.buses()[world.0 as usize].speed,
+        *crate::BUS_SPEED_RANGE.start()
+    );
+    audio.set_bus_speed(world, f32::NAN).unwrap();
+    assert_eq!(audio.buses()[world.0 as usize].speed, 1.0);
+    assert!(audio.set_bus_speed(BusId(999), 1.0).is_err());
+}
+
+#[test]
+fn a_bus_at_speed_zero_is_silent_and_goes_on_from_where_it_was() {
+    let mut audio = headless();
+    let id = ramp(&mut audio, 48_000);
+    let bus = audio.add_bus(None, 0.0).unwrap();
+    let voice = audio.play_media(id, bus, 1.0, false).unwrap();
+    audio.update();
+    audio.mix(4_800);
+    audio.set_bus_speed(bus, 0.0).unwrap();
+    audio.update();
+    // Longer than the sound: it neither drones nor runs out.
+    for _ in 0..12 {
+        audio.mix(4_800);
+        audio.update();
+    }
+    let held = audio.mix(480);
+    assert!(held.iter().all(|s| s.abs() < 1e-4), "silent while held");
+    assert!(audio.is_playing(voice));
+    audio.set_bus_speed(bus, 1.0).unwrap();
+    audio.update();
+    let out = audio.mix(4_800);
+    let at = out[out.len() - 2] * 48_000.0;
+    // Exact but for the 10 ms fade out as it was held, and the last update's 10 ms before it went
+    // on, which counts at the new speed.
+    assert!(
+        (9_600.0..=10_600.0).contains(&at),
+        "went on from there: {at}"
+    );
+}
+
+#[test]
+fn a_slowed_virtual_voice_keeps_slow_time() {
+    let mut audio = headless();
+    let id = ramp(&mut audio, 4_800);
+    let bus = audio.add_bus(None, 0.0).unwrap();
+    // Silent, so it stays virtual; a tenth of a second long, so two at half speed.
+    let voice = audio.play_media(id, bus, 0.0, false).unwrap();
+    audio.set_bus_speed(bus, 0.5).unwrap();
+    audio.update();
+    audio.mix(7_200);
+    audio.update();
+    assert!(audio.is_playing(voice));
+    audio.mix(4_800);
+    audio.update();
+    assert!(!audio.is_playing(voice));
+}

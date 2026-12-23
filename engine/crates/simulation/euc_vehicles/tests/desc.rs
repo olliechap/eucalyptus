@@ -138,8 +138,8 @@ fn schema_has_no_dangling_types() {
     register_types(&mut registry);
     assert_eq!(registry.len(), SCHEMA_TYPES);
     let known = [
-        "f32", "bool", "u8", "i32", "String", "AssetId", "Vec", "Option", "[", "]", "<", ">", ";",
-        " ", "3",
+        "f32", "bool", "u8", "u32", "i32", "String", "AssetId", "Vec", "Option", "[", "]", "<",
+        ">", ";", " ", "3",
     ];
     for info in registry.iter() {
         assert!(
@@ -206,6 +206,25 @@ fn examples_parse_and_validate() {
     let boat = examples::boat().unwrap();
     assert_eq!(boat.hull.as_ref().unwrap().buoyancy_points.len(), 8);
     assert!(boat.axles.is_empty());
+}
+
+/// The front of every example is −Z, the engine's forward (VEH-02).
+#[test]
+fn examples_face_the_engines_forward() {
+    for desc in [
+        examples::car(),
+        examples::motorbike(),
+        examples::gravity_cart(),
+    ] {
+        let desc = desc.unwrap();
+        assert!(desc.axles[0].position[2] < 0.0, "{}", desc.name);
+        assert!(desc.axles[1].position[2] > 0.0, "{}", desc.name);
+        assert!(desc.axles[0].max_steer_rad > 0.0, "{}", desc.name);
+        // The camera looks from behind.
+        assert!(desc.seats[0].camera_offset[2] > 0.0, "{}", desc.name);
+    }
+    let boat = examples::boat().unwrap();
+    assert!(boat.hull.unwrap().propeller_position[2] > 0.0);
 }
 
 #[test]
@@ -373,6 +392,9 @@ fn validate_names_the_field_it_refuses() {
         }),
         ("hunt between gears", |d| {
             d.gearbox.as_mut().unwrap().upshift_rpm = 1000.0
+        }),
+        ("gearbox.shift_gap", |d| {
+            d.gearbox.as_mut().unwrap().shift_gap = 1.0
         }),
         ("names axle 5", |d| {
             d.differentials[0].location = DiffLocation::Axle(5)

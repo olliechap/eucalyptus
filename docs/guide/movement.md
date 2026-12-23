@@ -1,5 +1,8 @@
 # Movement
 
+This page is for 2D and isometric games. For 3D, see [3D characters](characters-3d.md) and
+[3D navigation](navigation-3d.md).
+
 Movement on the ground plane is `euc_gameplay_topdown` over `euc_tilemap`'s collision, in world
 metres with x right and y down, stepped on the fixed tick. This is true for isometric games too:
 the ground is still a plane, and only the drawing is projected.
