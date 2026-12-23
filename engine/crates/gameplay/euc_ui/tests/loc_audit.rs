@@ -253,8 +253,10 @@ fn a_locale_switch_measures_text_again() {
 
 #[test]
 fn a_scale_change_measures_text_again() {
-    let (mut ui, panel) = screen(&[("a", "Play")], &[]);
-    let a = add(&mut ui, panel, "a", Text::new(TextSource::key("a")));
+    let (mut ui, _) = screen(&[("a", "Play")], &[]);
+    // Straight on the screen, whose size in pixels stays, so only the text's own size changes.
+    let (_, root) = ui.push_screen(ScreenLayer::Menu);
+    let a = add(&mut ui, root, "a", Text::new(TextSource::key("a")));
     frame(&mut ui);
     let small = ui.layout_rect(a).unwrap();
     ui.set_viewport(640.0, 480.0, 2.0);
