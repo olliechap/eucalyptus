@@ -114,19 +114,27 @@ pub enum ResumeFrom {
 
 /// A run's options text (VER-47): with `--affected`, its base as given and the commit it resolved
 /// to when the run started (VER-53), so a resume after the ref moved is refused; then the tools
-/// the run may go without, sorted.
-pub fn ci_options(affected_base: Option<(&str, &str)>, allow_missing: &[String]) -> String {
+/// the run may go without, sorted; then `--test-jobs`, when given (BUILD-51).
+pub fn ci_options(
+    affected_base: Option<(&str, &str)>,
+    allow_missing: &[String],
+    test_jobs: Option<usize>,
+) -> String {
     let mut allowed = allow_missing.to_vec();
     allowed.sort();
     allowed.dedup();
-    match affected_base {
+    let mut options = match affected_base {
         Some((base, commit)) => format!(
             "--affected --base {base} at {}; allow missing: {}",
             commit.trim(),
             allowed.join(",")
         ),
         None => format!("allow missing: {}", allowed.join(",")),
+    };
+    if let Some(jobs) = test_jobs {
+        options.push_str(&format!("; test jobs: {jobs}"));
     }
+    options
 }
 
 /// The `--affected` base an options text records, and the commit it resolved to.
@@ -398,7 +406,7 @@ mod tests {
     /// commits; the same base resumes; a run without `--affected` is as before.
     #[test]
     fn a_resume_whose_affected_base_moved_is_refused() {
-        let at = |commit| ci_options(Some(("origin/main", commit)), &["deny".to_string()]);
+        let at = |commit| ci_options(Some(("origin/main", commit)), &["deny".to_string()], None);
         let mut record = recorded(&["lockfile", "format"]);
         record.options = at("1111aaaa\n");
         assert_eq!(
@@ -427,7 +435,7 @@ mod tests {
         .unwrap();
         assert_eq!(runs(&plan), [false, false, true, true, true]);
         // Another base is other options, as before.
-        let other = ci_options(Some(("HEAD~1", "1111aaaa")), &["deny".to_string()]);
+        let other = ci_options(Some(("HEAD~1", "1111aaaa")), &["deny".to_string()], None);
         let error = resume_plan(
             &pipeline(),
             &record,
@@ -439,8 +447,13 @@ mod tests {
         assert!(error.contains("options"), "{error}");
         // Without --affected nothing is resolved.
         assert_eq!(
-            ci_options(None, &["deny".into(), "deny".into()]),
+            ci_options(None, &["deny".into(), "deny".into()], None),
             "allow missing: deny"
+        );
+        // BUILD-51: a run with several test programs at once is not resumed as one without.
+        assert_eq!(
+            ci_options(None, &["deny".into()], Some(4)),
+            "allow missing: deny; test jobs: 4"
         );
     }
 

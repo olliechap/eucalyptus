@@ -4,9 +4,9 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes), `euc_procgen_bake` (tool side, the bake) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, done), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, done) and no `powi` (PROC-19, done), highways and spline masks (PROC-09, done) with one height per anchor (PROC-24, done) and end stretches checked against avoid (PROC-26, review), the bake with provenance and overrides (PROC-10, done), bake writers into terrain (PROC-21, done), source inputs, field deltas and lock regions (PROC-23, done), the P4 reference world `pg_valley_1km` with goldens (PROC-11, done) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, done), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, done) and no `powi` (PROC-19, done), highways and spline masks (PROC-09, done) with one height per anchor (PROC-24, done) and end stretches checked against avoid (PROC-26, review), the bake with provenance and overrides (PROC-10, done), bake writers into terrain (PROC-21, done), source inputs, field deltas and lock regions (PROC-23, done), the P4 reference world `pg_valley_1km` with goldens (PROC-11, done), the city layout with blocks, lots, zoning and junctions over given roads (PROC-13, review) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
-| Checked against | `main` at `7ae8947` |
+| Checked against | `main` at `49a8789a` |
 
 ## Where the code stands
 
@@ -19,8 +19,11 @@ its memory cache for offline runs (`ProcDdc`, PROC-04).
 The node library has its first batch, noise and masks (`euc_procgen::nodes`), and the tiling gate is
 a public function (`euc_procgen::gate`). Climate and biome nodes are in `nodes::climate`, scatter
 nodes in `nodes::scatter`, with point sets and placements in `points.rs`; spline sets are in
-`splines.rs` and the anchor and spline-mask nodes in `nodes::roads`.
-`euc_procgen_nodes_offline` holds thermal and hydraulic erosion, the CPU reference, hydrology and highway routing. `euc_procgen_bake` holds the bake (`Baker`, `BakeSpec`), the baked formats, the manifest and the overrides. `euc_procgen_bake::reference` loads, bakes and cooks the P4 reference world from `engine/content/world/reference/`. The graph editor UI is a graph-tools concern
+`splines.rs` and the anchor and spline-mask nodes in `nodes::roads`. `euc_procgen::geom2d` is the exact
+2D geometry on a millimetre lattice (predicates, polygons, line cuts, hull and OBB, segment noding,
+the planar graph), written to move out unchanged; `euc_procgen::city` holds the `CityLayout` pin value
+(districts, road graph, blocks, lots, junctions), with its proc DDC tag (PROC-13).
+`euc_procgen_nodes_offline` holds thermal and hydraulic erosion, the CPU reference, hydrology, highway routing and the city layout node `city.layout@1` (`city.rs`). `euc_procgen_bake` holds the bake (`Baker`, `BakeSpec`), the baked formats, the manifest and the overrides. `euc_procgen_bake::reference` loads, bakes and cooks the P4 reference world from `engine/content/world/reference/`. The graph editor UI is a graph-tools concern
 (`euc_editor_graph` already exists and has domains); this module owns the graph runtime, the node
 library and the bake. WPs from PROC-12 on (PROC-18 to PROC-24 aside) are outlines until the session that builds each expands
 it. Settings: 6 keys, `procgen.tile_size_m` live.
@@ -1204,7 +1207,7 @@ spline data, which this WP does not change. Choices made here, for a person to c
 
 Still open:
 - PROC-20: generated splines into `SplineRoad`s, and the crate edge for it.
-- Arterials and streets (tensor fields, module spec step 5f) are PROC-13's city layout.
+- Arterials and streets (tensor fields, module spec step 5f) are PROC-27; PROC-13 builds the city layout over given roads.
 - Rivers as splines from `terrain.hydrology@1` are not built.
 
 Still open:
@@ -1734,11 +1737,91 @@ clippy and the layer check are clean. The module spec's Agent surface gains an a
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | PROC-11 | todo |
+| P5 | L | PROC-11 | review |
 
-**Scope.** Tensor-field streets, then DCEL blocks, lots and zoning. Gate: lot property tests.
+**Goal.** A cook-only node turns a set of roads and a list of districts into a city layout: the
+road network as an exact planar graph, its blocks, the lots that tile each block, every lot's
+zoning, and the junctions, all with ids that survive edits elsewhere.
 
-**Spec.** Task slicing steps 5f and 8.
+**Read first.** The module spec's task slicing step 8 and Road networks; `reviews/p5/proc13-ruling.md`
+(scope, arithmetic, ids, gates); terrain's road curve and junction rules (`euc_terrain` `SplineRoad`,
+`euc_terrain_cook` `RoadCurve` and `find_junctions`).
+
+**Change.** `euc_procgen` (new modules `geom2d` and `city`; `PinData::CityLayout`, `NodeInputs::city`,
+`OutputElementId::keyed`, a proc DDC tag, the gate's comparison), `euc_procgen_nodes_offline` (new
+`city.rs` and `tests/city.rs`), `euc_procgen_bake` (the agent surface reports and finds layouts;
+`tests/city.rs`). No new crate, dependency, layer edge or setting. Tensor-field streets are PROC-27,
+the bake's `.proccity` file PROC-28.
+
+**API.**
+- `euc_procgen::geom2d`: `P2 { x, z }` (i64 mm), `orient`, `twice_area` (i128), `Polygon` (`contains`
+  with the boundary inside, `is_simple`, `centroid`, `area_m2`), `cut_ring`, `convex_hull`, `obb`,
+  `node_segments`, `PlanarGraph` (half-edges with origin, next, prev and face; faces with holes; face 0
+  unbounded).
+- `euc_procgen::city`: `CityLayout { districts, road_graph, edges, blocks, lots, junctions }` with
+  `to_bits`, `from_bits`, `same_bits`, `content_hash`, `byte_size`, `lots_of`, `bounds`; `District`,
+  `Zoning`, `LandUse`, `Block`, `BlockKind`, `Lot`, `Junction`, `JunctionKind`.
+- Node `city.layout@1` (category `city`, global, cook-only): input `roads` (`SplineSet`), output
+  `layout` (`CityLayout`); parameters `districts`, `sidewalk_m`, `min_lot_m2`, `max_lot_m2`,
+  `min_frontage_m`, `split_jitter`, `curve_step_m`, `max_height_gap_m` as the ruling lists them.
+
+**Steps.**
+1. `geom2d`: exact predicates on mm, rounded intersections, line cuts, hull and OBB, grid-bucketed
+   noding (64 m cells, at most 8 passes), the planar graph and its checks.
+2. `CityLayout` and its pin, DDC tag and gate comparison.
+3. The node: road splines sampled along terrain's centripetal Catmull-Rom curve, each road put in a
+   canonical direction, ends snapped onto roads within half their width, noded (the wider road wins
+   an overlap, then the lower index); crossings whose heights differ by more than `max_height_gap_m`
+   are `Overpass` vertices.
+4. Faces become blocks: inset by half the road width plus `sidewalk_m` (mitred, bevelled past 4×),
+   district by centroid, then `Outside`, `Small`, `Park`, `Irregular` (a face with a hole) or
+   `Subdivided` by recursive OBB cuts; `Unbuildable` with a reason when the inset is not simple.
+5. Ids: junctions from the vertex, blocks from the anchor half-edge, lots from the block and split
+   path, all through `OutputElementId::keyed`; jitter from `hash_rng` keyed by geometry.
+6. The agent surface: `procgen_result` counts and the first 64 lots; `procgen_explain` finds a lot,
+   block or junction.
+
+**Tests.**
+- `geom2d` unit tests: orientation and rounding, point in polygon on edges and vertices, a cut that
+  tiles a non-convex polygon exactly, the OBB of a rotated rectangle, the simple check, eight lines
+  through one point noded to one vertex, a collinear overlap merged, the faces of a 3 × 3 grid.
+- `euc_procgen_nodes_offline/tests/city.rs`: the lot gate over 16 generated cities (rotated grids
+  with a dead end, rings and spokes, jittered grids, industrial or park quarters, arcs, a ring road
+  inside a block, highways crossing at a height gap) with every per-lot, per-block, planar-graph and
+  junction rule of the ruling's item 6; the same layout with every road reversed; stable ids under
+  edits to one district and to one block's streets, and under a reseed; the same bits through the
+  evaluator on 0 and 7 workers and two tile sizes; bad districts refused; the ignored release bench
+  `bench_city_layout`.
+- `euc_procgen_bake/tests/city.rs`: the layout's road vertices against terrain's road curves, and
+  its junctions against terrain's junction discs, both ways.
+- The proc DDC round trip with a layout; the agent surface reports a layout and finds its lots.
+
+**Settings.** None: every value is a node parameter.
+
+**Done when.** The tests above pass, clippy and the layer check are clean, and
+`cargo run -p xtask -- ci` passes.
+
+**Review.** No `HashMap` or `HashSet` iteration and no unordered reductions; every predicate and area
+is exact integer arithmetic; randomness only from `hash_rng` keyed by geometry; no id from order or
+seed; recursion bounded (depth 32).
+
+**Built.** As above, by the Decision Maker's ruling `reviews/p5/proc13-ruling.md` (delegated,
+2026-12-18), which split the original scope (streets PROC-27, bake PROC-28, reference city PROC-29,
+straight skeleton PROC-30, authored layouts PROC-31). Results: the gate makes 10,962 lots in 16
+cities, 8 of them oversize (0.07 %), and 5 of 2,055 blocks that should be built are `Unbuildable`
+(0.24 %, each with a reason); it runs in 1.2 s in release and 13 s in debug. Terrain agreement: the
+worst road vertex is 0.6 mm from terrain's curve, and 37 layout junctions match 37 terrain junctions.
+`bench_city_layout` (2 km × 2 km, 100 m jittered grid, four districts, two highways) has a median of
+179 ms in release against the 5 s limit. Two choices inside the ruling: an inset that vanishes makes
+the block `Small` (it has no buildable area) rather than `Unbuildable`; only an inset that crosses
+itself is `Unbuildable`.
+
+Still open:
+- Frontage lengths are sums of `f64` square roots (a construction, not a predicate); the comparison
+  against `min_frontage_m` is therefore not exact at the millimetre.
+- Rivers and rail are not block barriers; interchanges beyond `Overpass` vertices, roundabouts and
+  junction templates are not built.
+- The eucalyptus MCP server did not connect, so the task board was not updated.
 
 ### PROC-14 Shape grammars and style kits
 
@@ -3127,6 +3210,66 @@ Still open:
 networks, step 1), PROC-09.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-b.md` B1, #830 (`0781b3b6`) read on main, with no new read as B1 allows now that PROC-24 and PROC-11 are marked (this PR); the re-blessed golden approved, batch40-ruling-b Q1. Neither its crates nor the golden changed on main after 356e91b5. Record `reviews/done-sweep/PROC-26.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; main 6964c53d differs only in docs) and `ci-logs/sweep2/extra-b40.log`. Every dependency is `done`.
+
+### PROC-27 Tensor-field streets
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | PROC-13 | todo |
+
+**Scope.** `city.streets@1` in the offline crate, global, cook-only: optional highways and `avoid`
+inputs; districts in `city.layout@1`'s format, each with a basis (grid with angle, or radial with
+centre) and spacings. A tensor field from the district bases blended by distance plus the highways'
+directions; major and minor streamlines at `arterial_spacing_m` (400) and `local_spacing_m` (100),
+clipped to the district and to `avoid`, ends extended onto a road within a snap distance, short dead
+ends dropped, noded through PROC-13's planar graph. Output `Road` splines tagged `arterial` and
+`local`. Gate: streets inside their district and off `avoid`; no crossing without a vertex; no short
+dead end; same-family spacing held; two runs identical; one district's change leaves the others'
+streets unchanged; `city.layout@1` over the result passes PROC-13's lot checks. Ruling:
+`reviews/p5/proc13-ruling.md` item 9.
+
+### PROC-28 City layouts in the bake
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PROC-13 | todo |
+
+**Scope.** A bake output for `CityLayout` pins as a versioned binary `.proccity` file (magic,
+version, mm integers, ids) with manifest entries and `Origin::Procedural` provenance; overrides on
+lots and blocks keyed by id (delete, lock; move refused), reported as orphans when gone; a reader API
+cook-side consumers (NAV-09's sidewalk cook, population's districts) copy from without a crate edge
+to procgen. Ruling: `reviews/p5/proc13-ruling.md` item 9.
+
+### PROC-29 P5 reference city `pg_city_2km`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PROC-27, PROC-28 | todo |
+
+**Scope.** Engine test content naming no game: terrain, highways, streets and layout over 2 km²,
+baked with road styles for `arterial` and `local`, written into terrain, cooked and streamed with
+golden hashes like PROC-11. Ruling: `reviews/p5/proc13-ruling.md` item 9.
+
+### PROC-30 Straight-skeleton subdivision
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | PROC-13 | todo |
+
+**Scope.** A robust straight skeleton in `geom2d` on the mm lattice (no GPL-derived code), a lot
+subdivision mode using it for deep and irregular blocks, and the skeleton as the inset for
+non-convex blocks; usable by PROC-14 for hip roofs. Ruling: `reviews/p5/proc13-ruling.md` item 9.
+
+### PROC-31 Districts and roads from authored layouts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PROC-13 | todo |
+
+**Scope.** `PinData::Polygons`; districts from a zoning raster with a RON legend or a GeoJSON layout
+source, and road centrelines from the same source as a `SplineSet` (module spec What to build items
+8 and 9), feeding `city.layout@1` and `city.streets@1` in place of the `districts` parameter. Ruling:
+`reviews/p5/proc13-ruling.md` item 9.
 
 ## Module rules for implementers
 

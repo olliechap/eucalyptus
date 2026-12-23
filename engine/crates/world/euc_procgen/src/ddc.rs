@@ -157,6 +157,7 @@ const TAG_MASK: u8 = 3;
 const TAG_POINTS: u8 = 4;
 const TAG_PLACEMENTS: u8 = 5;
 const TAG_SPLINES: u8 = 6;
+const TAG_CITY: u8 = 7;
 
 fn put_rect(out: &mut Vec<u8>, rect: GridRect) {
     out.extend(rect.x.to_le_bytes());
@@ -250,6 +251,12 @@ fn encode_raw(outputs: &NodeOutputs) -> Result<Vec<u8>, ProcError> {
                 for spline in set.splines() {
                     spline.write_bits(&mut out);
                 }
+            }
+            PinData::CityLayout(city) => {
+                out.push(TAG_CITY);
+                let bits = city.to_bits();
+                out.extend((bits.len() as u64).to_le_bytes());
+                out.extend(bits);
             }
         }
     }
@@ -445,6 +452,11 @@ fn decode_raw(raw: &[u8]) -> Result<NodeOutputs, ProcError> {
                 }
                 PinData::SplineSet(Arc::new(SplineSet::new(rect, resolution_m, splines)?))
             }
+            TAG_CITY => {
+                let len = r.u64()?;
+                let len = usize::try_from(len).map_err(|_| bad("a city layout too long"))?;
+                PinData::CityLayout(Arc::new(crate::city::CityLayout::from_bits(r.take(len)?)?))
+            }
             _ => return Err(bad("unknown value kind")),
         };
         outputs.set(&name, data);
@@ -578,6 +590,84 @@ mod tests {
             .with("points", PinData::PointSet(Arc::new(points)))
             .with("placements", PinData::Placements(Arc::new(placements)))
             .with("splines", PinData::SplineSet(Arc::new(splines)))
+            .with("city", PinData::CityLayout(Arc::new(sample_city())))
+    }
+
+    /// A small layout with one of each part, so every field is written.
+    fn sample_city() -> crate::city::CityLayout {
+        use crate::city::*;
+        use crate::geom2d::{node_segments, PlanarGraph, Polygon, Seg, P2};
+        let sq = [
+            P2::new(0, 0),
+            P2::new(100_000, 0),
+            P2::new(100_000, 80_000),
+            P2::new(0, 80_000),
+        ];
+        let segs: Vec<Seg> = (0..4)
+            .map(|i| Seg {
+                a: sq[i],
+                b: sq[(i + 1) % 4],
+                label: 0,
+            })
+            .collect();
+        let (noded, _) = node_segments(&segs, |a, _| a).expect("noded");
+        let zoning = Zoning {
+            use_: LandUse::Commercial,
+            density: 0.75,
+            floors: (2, 9),
+            era: "1920s".into(),
+            style: "brick/ü".into(),
+            profile: "shops".into(),
+        };
+        CityLayout {
+            districts: vec![District {
+                name: "old town".into(),
+                polygon: Polygon::new(sq.to_vec()).expect("square"),
+                zoning: zoning.clone(),
+                min_lot_m2: 300.0,
+                max_lot_m2: 2000.0,
+                min_frontage_m: 8.0,
+            }],
+            road_graph: PlanarGraph::build(&noded),
+            edges: vec![RoadEdge {
+                road: OutputElementId(9),
+                width_m: 7.5,
+            }],
+            blocks: vec![Block {
+                id: OutputElementId(21),
+                face: 1,
+                polygon: vec![
+                    P2::new(5_000, 5_000),
+                    P2::new(95_000, 5_000),
+                    P2::new(50_000, 75_000),
+                ],
+                frontage: vec![true, false, true],
+                kind: BlockKind::Unbuildable("a reason".into()),
+                district: Some(0),
+                lots: (0, 1),
+            }],
+            lots: vec![Lot {
+                id: OutputElementId(22),
+                block: 0,
+                polygon: vec![
+                    P2::new(5_000, 5_000),
+                    P2::new(95_000, 5_000),
+                    P2::new(50_000, 75_000),
+                ],
+                frontage: vec![true, false, false],
+                frontage_m: 90.0,
+                district: 0,
+                zoning,
+                oversize: true,
+                seed: u64::MAX,
+            }],
+            junctions: vec![Junction {
+                id: OutputElementId(23),
+                vertex: 2,
+                kind: JunctionKind::NWay(6),
+                roads: vec![OutputElementId(9), OutputElementId(10)],
+            }],
+        }
     }
 
     fn same(a: &NodeOutputs, b: &NodeOutputs) -> bool {
@@ -590,6 +680,7 @@ mod tests {
                 (PinData::PointSet(x), PinData::PointSet(y)) => x.same_bits(y),
                 (PinData::Placements(x), PinData::Placements(y)) => x.same_bits(y),
                 (PinData::SplineSet(x), PinData::SplineSet(y)) => x.same_bits(y),
+                (PinData::CityLayout(x), PinData::CityLayout(y)) => x.same_bits(y),
                 (x, y) => x == y,
             })
     }

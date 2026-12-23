@@ -2,15 +2,20 @@
 //!
 //! It lives here behind the `tools` feature (GAME-25); `euc_engine_mcp` registers it.
 //!
-//! Assets live under `content/`: movement params end in `.move.ron` and scenarios in
-//! `.scenario.ron` (`crate::scenario`). A scenario runs in a world of its own on the fixed
+//! Assets live under `content/`: movement params end in `.move.ron`, scenarios in
+//! `.scenario.ron` (`crate::scenario`), items in `.item.ron`, inventory layouts in
+//! `.inventory.ron` and loot tables in `.loot.ron` (GAME-17). A scenario runs in a world of its own on the fixed
 //! tick, so it never touches an open session.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use crate::scenario::{MOVE_PARAMS_EXTENSION, SCENARIO_EXTENSION};
-use crate::{run_scenario, validate_gameplay_assets, MovementParams, Scenario};
+use crate::scenario::{is_tag_table, EFFECT_EXTENSION, MOVE_PARAMS_EXTENSION, SCENARIO_EXTENSION};
+use crate::{
+    run_scenario, simulate_loot, validate_gameplay_assets, ItemCatalog, ItemDef, LootTableDef,
+    LootTables, MovementParams, Scenario, ABILITY_EXTENSION, INVENTORY_LAYOUT_EXTENSION,
+    ITEM_EXTENSION, LOOT_EXTENSION,
+};
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
@@ -24,8 +29,55 @@ const MAX_DEPTH: usize = 16;
 /// of RON (GAME-50).
 pub const MAX_GAMEPLAY_ASSET_BYTES: u64 = 1 << 20;
 
+/// The most rolls `gameplay_simulate_loot` makes in one call.
+pub const MAX_SIMULATED_ROLLS: u64 = 100_000;
+
 fn is_gameplay_asset(name: &str) -> bool {
-    name.ends_with(MOVE_PARAMS_EXTENSION) || name.ends_with(SCENARIO_EXTENSION)
+    [
+        MOVE_PARAMS_EXTENSION,
+        SCENARIO_EXTENSION,
+        ITEM_EXTENSION,
+        INVENTORY_LAYOUT_EXTENSION,
+        LOOT_EXTENSION,
+        EFFECT_EXTENSION,
+        ABILITY_EXTENSION,
+    ]
+    .iter()
+    .any(|ext| name.ends_with(ext))
+        || is_tag_table(name)
+}
+
+/// The kind name `gameplay_validate_assets` filters by.
+/// Every asset kind `gameplay_validate_assets` checks.
+const ALL_KINDS: [&str; 8] = [
+    "movement",
+    "scenario",
+    "item",
+    "inventory",
+    "loot",
+    "effect",
+    "ability",
+    "tags",
+];
+
+fn kind_of(path: &str) -> &'static str {
+    if path.ends_with(MOVE_PARAMS_EXTENSION) {
+        "movement"
+    } else if path.ends_with(SCENARIO_EXTENSION) {
+        "scenario"
+    } else if path.ends_with(ITEM_EXTENSION) {
+        "item"
+    } else if path.ends_with(INVENTORY_LAYOUT_EXTENSION) {
+        "inventory"
+    } else if path.ends_with(EFFECT_EXTENSION) {
+        "effect"
+    } else if path.ends_with(ABILITY_EXTENSION) {
+        "ability"
+    } else if is_tag_table(path) {
+        "tags"
+    } else {
+        "loot"
+    }
 }
 
 /// Gameplay tools over the project at `root`.
@@ -88,7 +140,7 @@ impl GameplaySurface {
             return Err(ToolError::invalid(
                 pointer,
                 format!(
-                    "a gameplay asset ends in `{MOVE_PARAMS_EXTENSION}` or `{SCENARIO_EXTENSION}`"
+                    "a gameplay asset ends in `{MOVE_PARAMS_EXTENSION}`, `{SCENARIO_EXTENSION}`, `{ITEM_EXTENSION}`, `{INVENTORY_LAYOUT_EXTENSION}` or `{LOOT_EXTENSION}`"
                 ),
             ));
         }
@@ -149,15 +201,21 @@ impl GameplaySurface {
                 .iter()
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect(),
-            _ => vec!["movement".into(), "scenario".into()],
+            _ => ALL_KINDS.map(String::from).to_vec(),
         };
+        // Items and abilities are cross-checked against the abilities, effects and tags.
+        let mut kinds = kinds;
+        if kinds.iter().any(|k| k == "item" || k == "ability") {
+            for k in ["ability", "effect", "tags"] {
+                if !kinds.iter().any(|have| have == k) {
+                    kinds.push(k.to_string());
+                }
+            }
+        }
         let paths: Vec<String> = self
             .assets()
             .into_iter()
-            .filter(|p| {
-                (p.ends_with(MOVE_PARAMS_EXTENSION) && kinds.iter().any(|k| k == "movement"))
-                    || (p.ends_with(SCENARIO_EXTENSION) && kinds.iter().any(|k| k == "scenario"))
-            })
+            .filter(|p| kinds.iter().any(|k| k == kind_of(p)))
             .collect();
         let (findings, checked) = validate_gameplay_assets(&paths, |p| {
             self.read(p, "/asset_kinds").map_err(|e| e.to_string())
@@ -169,6 +227,53 @@ impl GameplaySurface {
                 .iter()
                 .map(|f| json!({ "path": f.path, "message": f.message }))
                 .collect::<Vec<_>>(),
+        }))
+    }
+
+    /// `gameplay_simulate_loot`: the project's items and loot tables, one table rolled many
+    /// times from a seed, as a histogram of items.
+    fn simulate(&self, args: Args<'_>) -> Result<Value, ToolError> {
+        let table = args
+            .str("table")
+            .ok_or_else(|| ToolError::invalid("/table", "name the loot table to roll"))?;
+        let rolls = args.u64("rolls").unwrap_or(10_000);
+        if rolls == 0 || rolls > MAX_SIMULATED_ROLLS {
+            return Err(ToolError::invalid(
+                "/rolls",
+                format!("roll 1 to {MAX_SIMULATED_ROLLS} times"),
+            ));
+        }
+        let seed = args.u64("seed").unwrap_or(0);
+        let mut items = Vec::new();
+        let mut loot = Vec::new();
+        for path in self.assets() {
+            if path.ends_with(ITEM_EXTENSION) {
+                items.push(
+                    ItemDef::from_ron(&self.read(&path, "/table")?)
+                        .map_err(|e| ToolError::failed(format!("{path}: {e}")))?,
+                );
+            } else if path.ends_with(LOOT_EXTENSION) {
+                loot.push(
+                    LootTableDef::from_ron(&self.read(&path, "/table")?)
+                        .map_err(|e| ToolError::failed(format!("{path}: {e}")))?,
+                );
+            }
+        }
+        let catalog = ItemCatalog::new(items).map_err(|e| ToolError::failed(e.to_string()))?;
+        let tables =
+            LootTables::new(loot, &catalog).map_err(|e| ToolError::failed(e.to_string()))?;
+        let index = tables.table(table).ok_or_else(|| {
+            ToolError::not_found(
+                format!("loot table `{table}`"),
+                "Call gameplay_validate_assets to list the .loot.ron files under content/.",
+            )
+        })?;
+        let histogram = simulate_loot(&tables, &catalog, index, rolls as u32, seed);
+        Ok(json!({
+            "table": table,
+            "rolls": rolls,
+            "seed": seed,
+            "items": histogram,
         }))
     }
 
@@ -215,7 +320,7 @@ impl AgentSurface for GameplaySurface {
     }
 
     fn summary(&self) -> &'static str {
-        "Check the project's movement params and scenario assets, and run a movement scenario headless on the standard traversal course."
+        "Check the project's gameplay assets (movement params, scenarios, items, inventory layouts and loot tables), run a movement scenario headless on the standard traversal course, and roll a loot table many times."
     }
 
     fn tools(&self) -> Vec<ToolDesc> {
@@ -223,7 +328,7 @@ impl AgentSurface for GameplaySurface {
             ToolDesc::new(
                 "gameplay_validate_assets",
                 "Validate gameplay assets",
-                "Parses and checks every movement params file (.move.ron) and scenario file (.scenario.ron) under content/, and returns a finding for each that is broken: an out-of-range number, an unknown movement mode, a scenario that checks nothing.",
+                "Parses and checks every movement params file (.move.ron), scenario file (.scenario.ron), item (.item.ron), inventory layout (.inventory.ron), loot table (.loot.ron), effect (.effect.ron), ability (.ability.ron) and tag table (tags.ron) under content/, and returns a finding for each that is broken: an out-of-range number, an unknown movement mode, a scenario that checks nothing, a bad item id, a loot entry with no weight, an ability whose cost or cooldown effect is missing or of the wrong kind, an item whose use_ability no ability file defines.",
                 Permission::AssetRead,
             )
             .output(serde_json::json!({"type": "object", "properties": {"checked": {"type": "integer"}, "findings": {"type": "array"}, "ok": {"type": "boolean"}}, "required": ["checked", "findings", "ok"]}))
@@ -232,11 +337,32 @@ impl AgentSurface for GameplaySurface {
                 "properties": {
                     "asset_kinds": {
                         "type": "array",
-                        "items": { "enum": ["movement", "scenario"] },
+                        "items": { "enum": ALL_KINDS },
                         "uniqueItems": true,
-                        "description": "Which kinds to check. Default: both."
+                        "description": "Which kinds to check. Default: all."
                     }
                 },
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "gameplay_simulate_loot",
+                "Simulate a loot table",
+                "Reads the items (.item.ron) and loot tables (.loot.ron) under content/, rolls one table many times from a seed with the streams the game uses, and returns how many of each item the rolls gave. The same seed gives the same counts.",
+                Permission::AssetRead,
+            )
+            .output(serde_json::json!({"type": "object", "properties": {"items": {"type": "object"}, "rolls": {"type": "integer"}, "seed": {"type": "integer"}, "table": {"type": "string"}}, "required": ["items", "rolls", "seed", "table"]}))
+            .example(
+                "Roll a table 1,000 times from seed 7",
+                json!({ "table": "chest_common", "rolls": 1000, "seed": 7 }),
+            )
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "table": { "type": "string", "minLength": 1, "description": "The loot table's id." },
+                    "rolls": { "type": "integer", "minimum": 1, "maximum": MAX_SIMULATED_ROLLS, "description": "How many times to roll it. Default 10,000." },
+                    "seed": { "type": "integer", "minimum": 0, "description": "The world seed the rolls draw from. Default 0." }
+                },
+                "required": ["table"],
                 "additionalProperties": false
             })),
             ToolDesc::new(
@@ -272,6 +398,7 @@ impl AgentSurface for GameplaySurface {
         match tool {
             "gameplay_validate_assets" => self.validate(args).map(ToolOutput::new),
             "gameplay_run_scenario" => self.run(args).map(ToolOutput::new),
+            "gameplay_simulate_loot" => self.simulate(args).map(ToolOutput::new),
             _ => Err(ToolError::failed(format!("`{tool}` has no handler"))),
         }
     }
@@ -358,6 +485,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!(movement["checked"], 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn simulate_loot_rolls_the_projects_table_the_same_way_twice() {
+        let root = project("loot");
+        fs::create_dir_all(root.join("content/items")).unwrap();
+        fs::write(
+            root.join("content/items/bolt.item.ron"),
+            r#"(id: "bolt", name: 1, max_stack: 5)"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("content/items/chest.loot.ron"),
+            r#"(id: "chest", rolls: (1, 1), entries: [(weight: 1, kind: Item(id: "bolt", min: 2, max: 2)), (weight: 1, kind: Nothing)])"#,
+        )
+        .unwrap();
+        let mut reg = registry(&root, Grants::only([Permission::AssetRead]));
+        let args = json!({ "table": "chest", "rolls": 1000, "seed": 4 });
+        let once = call(&mut reg, "gameplay_simulate_loot", args.clone()).unwrap();
+        assert_eq!(
+            once,
+            call(&mut reg, "gameplay_simulate_loot", args).unwrap()
+        );
+        let bolts = once["items"]["bolt"].as_u64().unwrap();
+        assert!(
+            bolts.is_multiple_of(2) && (800..1200).contains(&bolts),
+            "{once}"
+        );
+        let valid = call(&mut reg, "gameplay_validate_assets", json!({})).unwrap();
+        assert_eq!(valid["checked"], 4);
+        assert!(call(
+            &mut reg,
+            "gameplay_simulate_loot",
+            json!({ "table": "none" })
+        )
+        .is_err());
+        assert!(call(
+            &mut reg,
+            "gameplay_simulate_loot",
+            json!({ "table": "chest", "rolls": MAX_SIMULATED_ROLLS + 1 })
+        )
+        .is_err());
         let _ = fs::remove_dir_all(&root);
     }
 
