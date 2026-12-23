@@ -15,7 +15,7 @@
 | Group | world |
 | Layer | L3 World and systems |
 | Crate(s) | `euc_terrain` (runtime), `euc_terrain_cook` (tile, virtual-texture and scatter bake processors, feature `tools`), `euc_terrain_render` (client: the render features) |
-| Depends on | [core/*](../core/ecs.md), [assets/*](../assets/asset-pipeline.md), [world-partition](world-partition.md), [renderer](../rendering/renderer.md) (render features, via traits), [geometry](../rendering/geometry.md) (foliage instancing and culling), [materials-shaders](../rendering/materials-shaders.md) (terrain domain), [physics](../simulation/physics.md) (heightfield colliders); the three rendering crates only with the `client` feature |
+| Depends on | [core/*](../core/ecs.md), [assets/*](../assets/asset-pipeline.md), [world-partition](world-partition.md), [renderer](../rendering/renderer.md) (render features, via traits), [geometry](../rendering/geometry.md) (foliage instancing and culling), [materials-shaders](../rendering/materials-shaders.md) (terrain domain), [physics](../simulation/physics.md) (heightfield colliders), [time-weather](time-weather.md) (`euc_terrain_cook` only: the `ShelterMask` it writes); the three rendering crates only with the `client` feature |
 | Used by | [procedural-generation](procedural-generation.md), [environment](../rendering/environment.md) (cook: heightfield; `euc_env_water` reads `Terrain` as the bed under water and `SplineRoad` rivers, ENV-02), world-editor (studio). Via data, no crate edge: [navigation](../game-ai/navigation.md) and [population](../game-ai/population.md) read our cooked data; [vehicles](../simulation/vehicles.md) and [audio-engine](../audio/audio-engine.md) (`euc_audio_world`) get surface types from physics materials; [vfx](../rendering/vfx.md) stamps persistent marks into our virtual texture |
 | Phase first needed | P4 (v1), v2 by P6, v3 by P7 |
 | Status | Design |
@@ -224,6 +224,17 @@ second cook, or a clean checkout behind a shared cache, cooks nothing and reads 
 Sources come from a `TerrainSources`: the document's `SourceSet` or a `SourceDir` that reads a
 folder a cell at a time. `TerrainDocument::recook_cached` is `recook` through the cache. The
 bytes are the in-memory cooks'.
+
+The shelter mask cook (TERR-39, review): `TerrainCooker::with_shelter` also cooks each leaf cell's
+`"shelter"` payload (`euc.terrain.shelter`), a `euc_weather::ShelterMask` in time and weather's `SHLT`
+layout. Exposure is taken straight down at 16 points a metre: 0 under a mesh more than 2 m above
+the ground, and thinned by each tree crown over it (`ShelterCanopy`, a type's crown size and
+cover). Puddle capacity falls with the ground's steepest slope, to nothing at 10% or at 2% on a
+road, where the ground is the road's own profile so its camber sheds and its gutters pool; hollows
+hold more and humps less. A `ShelterLayer` (a destruction state) gives a whole mask of its own for
+the cells it changes. The bytes depend on neither the order of the inputs nor the thread count.
+The caller gives the meshes and lists the payloads: `eucalyptus-cook world`, `TerrainDocument` and
+the agent tools do not use it yet.
 
 Erosion (TERR-25, done): `BrushOp::Erode` erodes a stroke's footprint once, and
 `TerrainEdit::Erode` (`ErodeRegion`) a rectangle; each is thermal (`Erosion::Thermal`, talus
@@ -794,7 +805,7 @@ CVars owned:
 | [physics](../simulation/physics.md) | `HeightfieldDesc`, `Collider` (capsule, convex), `PhysicsMaterial` (with its `SurfaceType`) | Tiles converted to `HeightfieldDesc` on cell activation; tree and rock colliders as static batches |
 | [navigation](../game-ai/navigation.md) | — | No crate edge: cooked tiles, area flags and road lane metadata for `LaneGraph`, read as asset data |
 | [procedural-generation](procedural-generation.md) | — (procgen depends on us) | `TerrainSource` (read view of source or cooked tiles), `TerrainSourceWriter` (cook-time writes of heights, weights and holes per cell region, with provenance; separate from `TerrainEditor`), `ScatterRule` evaluation API, `SplineRoad` creation |
-| [time-weather](time-weather.md) | — (no crate edge) | `ShelterMask` cell blob in time-weather's `SHLT` layout, from our cook |
+| [time-weather](time-weather.md) | `ShelterMask` and its `SHLT` encoding, read by the cook alone (`euc_terrain_cook` to `euc_weather`; TERR-39) | `ShelterMask` cell blob in time-weather's `SHLT` layout, from our cook |
 | [environment](../rendering/environment.md) | Global wind texture (`wind_volume` render-graph resource and the `env_wind()` shader function, through materials and the render graph; no crate edge back) | Heightfield for its shore cook (puddle capacity is time-weather's `ShelterMask`); river splines and bed heights for `WaterBody`; `accepts_wetness`/`accepts_snow` per layer |
 | [vehicles](../simulation/vehicles.md), [audio-engine](../audio/audio-engine.md) (`euc_audio_world`), [vfx](../rendering/vfx.md) | — | Via data, no crate edge: they read `SurfaceType` from the physics materials on our colliders (`ImpactTable` keys) |
 | [vfx](../rendering/vfx.md) (persistent marks) | Mark stamps written into our VT through the renderer's `VirtualTexture` (no crate edge) | Per-cell storage of the stamps, recomposed into VT pages and kept across cell reloads |
@@ -807,7 +818,7 @@ CVars owned:
 
 - `euc_env_render` (accepted by environment, its What to build 16): upload `WindField` (from
   time-weather) to a global wind texture bound per frame, so foliage shaders read wind without
-  `euc_terrain` depending on time-weather. Terrain and time-weather are L3 peers with no listed edge.
+  `euc_terrain` depending on time-weather. The only edge between the two is the cook's, `euc_terrain_cook` to `euc_weather` (TERR-39).
 - `euc_env_render`: snow and wetness accumulation from `SurfaceWetness` is applied in the terrain
   material domain by environment rendering's global parameters; terrain only exposes
   `accepts_wetness`/`accepts_snow` per layer.

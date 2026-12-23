@@ -41,7 +41,8 @@
   `LayerSignals` latch, and `WorldPartitionPlugin` evaluates the layers against it.
 - Shelter from data layers (WTHR-16, review): a layer's mask replaces the cell's while the layer
   is active, by priority, then id.
-- **Missing:** the `SHLT` cook (TERR-39), replication (WTHR-06).
+- The `SHLT` cook is terrain's (TERR-39, review).
+- **Missing:** replication (WTHR-06).
   Settings: 15 keys, 11 live (there are no wind settings).
 
 P4's WPs are expanded one at a time as they are built; the rest are outlines.
@@ -1139,7 +1140,7 @@ are not the reference runner's numbers (VER-20).
 - `bench_wetness` is over its 0.15 ms target on the container (under the 0.30 ms hard limit);
   the reference run decides the row (VER-20). The texel fill is the cost; a further step would
   fill a row in exposure runs or in four-lane batches.
-- Nothing cooks `SHLT` yet (TERR-39): until then P5 roofs stay wet. Shelter from data layers is
+- `SHLT` is cooked by TERR-39 (review). Shelter from data layers is
   WTHR-16 (review), which replaced `ignored_layer_payloads`. Seasons and the data-layer signals
   are WTHR-15. Late-joiner wetness, classes included, is WTHR-06's.
 - `xtask ci` (hours long) was not run for this WP. The commands under "Done when" but `ci`
@@ -1565,7 +1566,7 @@ other tests are unchanged.
 - `ShelterKind::staged` counts masks that wait for their cell or layer, not cells.
 
 **Still open.**
-- Nothing cooks `SHLT` yet, base or layer (TERR-39).
+- `SHLT` is cooked by TERR-39 (review), base and layer.
 - `xtask ci` was not run for this WP.
 
 **Spec.** [time-weather.md](../../modules/world/time-weather.md) ("Surface wetness, puddles and
