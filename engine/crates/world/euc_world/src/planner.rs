@@ -283,6 +283,22 @@ impl Extrapolation {
     }
 }
 
+/// The furthest from where it is, in metres, that `source` is predicted to be at any of its
+/// look-ahead samples, with their spread. `samples` is scratch.
+fn furthest_ahead(
+    source: &PlannerSource,
+    config: &PlannerConfig,
+    cell_size_m: f64,
+    samples: &mut Vec<LookaheadSample>,
+) -> f64 {
+    lookahead_samples(source, config, cell_size_m, samples);
+    let from = source.position.0;
+    samples.iter().fold(0.0, |far, sample| {
+        let (dx, dz) = (sample.position.0.x - from.x, sample.position.0.z - from.z);
+        far.max((dx * dx + dz * dz).sqrt() + f64::from(sample.spread_m))
+    })
+}
+
 /// Added to the box a radius is searched in, so that a cell whose loose bounds touch the radius
 /// exactly is found on every side: a cell owns its lower edges and not its upper ones, so the
 /// box alone would find it on one side only (WPART-48).
@@ -549,6 +565,8 @@ pub struct StreamingPlanner {
     interiors_occupied: BTreeSet<InteriorId>,
     seen: BTreeMap<InteriorId, InteriorSeen>,
     reaches: Vec<Reach>,
+    /// The same for a fast indoor source's search for its way out. Scratch.
+    far_reaches: Vec<Reach>,
     search: SearchScratch,
     overlapping: Vec<InteriorId>,
 }
@@ -578,6 +596,7 @@ impl StreamingPlanner {
             interiors_occupied: BTreeSet::new(),
             seen: BTreeMap::new(),
             reaches: Vec::new(),
+            far_reaches: Vec::new(),
             search: SearchScratch::default(),
             overlapping: Vec::new(),
         }
@@ -687,6 +706,7 @@ impl StreamingPlanner {
         let limit = st * margin;
         let tick_hz = f64::from(self.config.tick_hz.max(1));
         let mut reaches = std::mem::take(&mut self.reaches);
+        let mut far_reaches = std::mem::take(&mut self.far_reaches);
         let margin_m = config.view_margin_m.max(0.0);
         for (index, source) in sources.iter().enumerate() {
             let found = graph.search(source.position, limit, &mut self.search, &mut reaches);
@@ -701,18 +721,31 @@ impl StreamingPlanner {
             };
             let ticks_to = |metres: f64| (metres.max(0.0) / speed * tick_hz).floor() as u32;
             if found.indoors && self.proxies {
+                // A way out the source could be at within its look-ahead is as near as one within
+                // the stream radius: at 300 km/h that radius is half a second.
+                let cell_m = streamer.manifest().grid().cell_size_m(0);
+                let ahead = furthest_ahead(source, &self.config, cell_m, &mut self.samples);
+                let near = st.max(ahead);
+                let way_out = if near > st {
+                    let pos = source.position;
+                    let far = graph.search(pos, near * margin, &mut self.search, &mut far_reaches);
+                    stats.portals_examined += far.examined;
+                    far.way_out
+                } else {
+                    found.way_out
+                };
                 let mut look = |margin_m: f64| {
                     let sight = graph.look(source.position, margin_m, Look::Out);
                     stats.portals_examined += sight.examined;
                     sight.outside
                 };
                 let indoors = Indoors {
-                    reach: match found.way_out {
-                        Some(d) if d <= st => WayOut::Near,
+                    reach: match way_out {
+                        Some(d) if d <= near => WayOut::Near,
                         Some(_) => WayOut::Margin,
                         None => WayOut::Far,
                     },
-                    out_in: found.way_out.map(ticks_to),
+                    out_in: way_out.map(ticks_to),
                     sight_in: ticks_to(margin_m),
                     plain: look(0.0),
                     wide: look(margin_m),
@@ -772,6 +805,7 @@ impl StreamingPlanner {
             }
         }
         self.reaches = reaches;
+        self.far_reaches = far_reaches;
         // Pinned regions bring their interiors (a teleport into a building).
         let mut overlapping = std::mem::take(&mut self.overlapping);
         for bounds in self.pins.values() {

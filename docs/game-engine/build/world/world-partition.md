@@ -4548,8 +4548,8 @@ tells the planner which proxies are resident.
    through open portals, not for an open path alone. Within the activate radius plus the view
    margin an open path is enough, so a room round a corner is live before the source is near.
    Once live it stays while the path is open, as before.
-3. *Exterior.* For an indoor source: within the stream radius of a way out by path, everything is
-   wanted, as outside. Past that, to the keep margin, nothing new is asked for. Further in, a cell
+3. *Exterior.* For an indoor source: within the stream radius of a way out by path, or within what
+   the source is predicted to go in its look-ahead, everything is wanted, as outside. Past that, to the keep margin, nothing new is asked for. Further in, a cell
    is wanted when it is in sight through unsealed portals, open or closed; one in sight from twice
    the margin is kept; the rest goes to its proxy.
 4. *Proxies.* A cell goes only with everything below its nearest resident proxy, and never what is
@@ -4568,6 +4568,8 @@ through one and two portals that must never be left out. `src/portal.rs`:
 hall in a 2 km city, checking invariant 2 on every tick:
 `deep_inside_what_the_gate_does_not_show_drops_to_its_proxies`,
 `walking_out_finds_the_exterior_back_in_time` (and a slow disk does not),
+`a_fast_way_out_finds_the_exterior_back_in_time` (300 km/h at the gate, a 0.6 s disk),
+`a_fast_source_drops_nothing_unless_there_is_no_way_out`,
 `a_sealed_gate_shows_nothing_and_a_closed_one_what_it_would`,
 `nothing_drops_without_a_proxy_to_stand_for_it`,
 `a_source_outside_keeps_what_one_inside_would_drop`, `pacing_inside_moves_no_cell_in_or_out`,
@@ -4584,7 +4586,9 @@ or without proxies plans as before.
 **Built (review).** As the text. Provisional on: WPART-15 and WPART-48 (review); WPART-09 is done.
 Choices made here:
 
-- *Only deep inside.* Nothing drops within 40 m of a way out by path, so a shop's visitor keeps the
+- *Only deep inside.* Nothing drops within 40 m of a way out by path, nor within what the source
+  could go in its look-ahead (`reviews/p5/batch4-ruling.md` point 4: at 300 km/h, 40 m is half a
+  second), so a shop's visitor keeps the
   whole street and only large interiors free memory. Dropping it sooner would bring 384 m of cells
   back in the time a player takes to reach the door.
 - *Closed doors show the exterior.* A door may open on any tick, so what is behind it is kept.
@@ -4852,10 +4856,25 @@ No case has a pop-in or a hole. Look-ahead off, or a read as long as the look-ah
 300 km/h breaks the hard limit.
 
 Still open:
+- A want let go before its cell is active is not judged, late or not, and a late proxy has no
+  measure of its own: WPART-49.
 - `teleport_random` has no deadline to judge; what a teleport waits is its own row.
 - `xtask ci` was not run for this WP.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (Performance budgets, Testing); WPART-47.
+
+### WPART-49 Late proxies and abandoned wants
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | WPART-48 | todo |
+
+**Scope.** Filed by `reviews/p5/batch4-ruling.md` (point 3). Count the proxies in range that are not
+resident, teleports included, and gate them on the HLOD gap row. A want let go after its deadline
+has passed is a miss. A proxy exactly at its radius is found on either side of the source, as
+WPART-48 made it for cells.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (Performance budgets); WPART-48.
 
 ## Module rules for implementers
 

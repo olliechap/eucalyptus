@@ -3,10 +3,10 @@
 //! From inside, only what the ways out show of the exterior is in sight. The rest drops to its
 //! HLOD proxies, by these rules:
 //!
-//! - Near a way out (its path no longer than the interior stream radius) the source needs what
-//!   it would need outside: as an interior is read before the source is at its door, so is the
-//!   exterior. Up to the keep margin past that, what is wanted stays and nothing more is asked
-//!   for.
+//! - Near a way out (its path no longer than the interior stream radius, or than the source could
+//!   go within its look-ahead) the source needs what it would need outside: as an interior is
+//!   read before the source is at its door, so is the exterior. Up to the keep margin past that,
+//!   what is wanted stays and nothing more is asked for.
 //! - Further in, a cell is needed when it is in sight through the portals, open or closed: a
 //!   closed door may open at any time. Only a sealed one shows nothing.
 //! - A cell goes only when a proxy that stands for it is resident, and with everything else that
@@ -26,7 +26,7 @@ use crate::{CellId, GridDesc};
 pub(crate) struct Indoors {
     pub(crate) reach: WayOut,
     /// Ticks until the source could be out of the nearest way out it can take, at its speed;
-    /// none when there is none within the keep radius.
+    /// none when there is none within the keep margin of what is near.
     pub(crate) out_in: Option<u32>,
     /// Ticks until what is only in the wider sight could be in plain sight.
     pub(crate) sight_in: u32,
@@ -41,7 +41,7 @@ pub(crate) struct Indoors {
 /// How far the nearest way out is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum WayOut {
-    /// Within the stream radius.
+    /// Within the stream radius, or what the source could go within its look-ahead.
     Near,
     /// Past it, within the keep margin.
     Margin,

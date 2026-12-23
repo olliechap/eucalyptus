@@ -216,7 +216,7 @@ fn player(x: f64, speed: f64) -> PlannerSource {
     PlannerSource {
         velocity_m_s: Vec3::new(speed as f32, 0.0, 0.0),
         motion: MotionModel::Ground {
-            max_speed_mps: 80.0,
+            max_speed_mps: 90.0,
         },
         ..PlannerSource::new(pos(x, 30.0), SourcePriority::Player)
     }
@@ -306,6 +306,63 @@ fn walking_out_finds_the_exterior_back_in_time() {
         pop_ins > 0 && missed > 0,
         "{pop_ins} pop-ins, {missed} missed"
     );
+}
+
+/// 300 km/h, in metres a second.
+const FAST: f64 = 300.0 / 3.6;
+
+#[test]
+fn a_fast_way_out_finds_the_exterior_back_in_time() {
+    // A launch from the far end that is at 300 km/h when it is at the gate, 160 m on. The stream
+    // radius alone would leave half a second, and the disk takes 0.6 s.
+    let mut rig = Rig::new(2, PartitionRole::Client);
+    rig.stand(200.0, 120);
+    assert!(rig.live().len() * 3 < rig.in_range(pos(200.0, 30.0)).len() * 2);
+    rig.io.set_latency(36, 0);
+    rig.partition.set_portal_openness(GATE, 1.0);
+    let before = rig.partition.stats();
+    let launch = FAST * FAST / (2.0 * (200.0 - GATE_X));
+    let (mut x, mut speed) = (200.0, 0.0);
+    while x > -60.0 {
+        let gain = if speed < FAST { launch } else { 0.0 };
+        rig.step(&[PlannerSource {
+            acceleration_m_s2: Vec3::new(-gain as f32, 0.0, 0.0),
+            ..player(x, -speed)
+        }]);
+        speed = (speed + gain / 60.0).min(FAST);
+        x -= speed / 60.0;
+    }
+    let after = rig.partition.stats();
+    assert_eq!(after.pop_in_events, before.pop_in_events);
+    assert_eq!(after.deadlines_missed, before.deadlines_missed);
+    assert!(after.deadlines_met >= before.deadlines_met + 15);
+    let live = rig.live();
+    let there = rig.in_range(pos(x, 30.0));
+    assert!(there.iter().all(|cell| live.contains(cell)));
+}
+
+#[test]
+fn a_fast_source_drops_nothing_unless_there_is_no_way_out() {
+    // Further in than the stream radius all the way, and always within 4 s of the gate.
+    let dropped = |sealed: bool, speed: f64| {
+        let mut rig = Rig::new(2, PartitionRole::Client);
+        rig.partition.set_portal_sealed(GATE, sealed);
+        rig.stand(50.0, 60);
+        let mut dropped = 0;
+        for (from, to) in [(100.0, 215.0), (215.0, 100.0)] {
+            rig.walk(from, to, speed);
+            let planner = rig.partition.planner();
+            let range = rig.in_range(pos(to, 30.0));
+            dropped += range
+                .iter()
+                .filter(|c| planner.is_out_of_sight(**c))
+                .count();
+        }
+        dropped
+    };
+    assert_eq!(dropped(false, FAST), 0);
+    assert!(dropped(false, 5.0) > 0);
+    assert!(dropped(true, FAST) > 0);
 }
 
 #[test]
