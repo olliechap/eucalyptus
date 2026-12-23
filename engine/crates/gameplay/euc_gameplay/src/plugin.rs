@@ -29,9 +29,9 @@ use crate::present::CameraPresentation;
 use crate::{
     eye_of, pawn_capsule, shoulder_pose, step_movement, ActiveGameMode, AimRig, AimStance,
     CharacterMovement, Checkpoint, CheckpointReached, ControllerInput, ExternalStep, FreeRoam,
-    GameplayError, MovementMode, MovementParams, Pawn, PawnEye, PawnInput, PawnStep, Persistent,
-    PlayerController, RespawnPoint, RespawnRequest, RespawnRules, Respawned, RootMotion, Saves,
-    SetSprintMeter, SprintStamina,
+    GameplayError, MoveEnvironment, MovementMode, MovementParams, MovementPush, Pawn, PawnEye,
+    PawnInput, PawnStep, Persistent, PlayerController, RespawnPoint, RespawnRequest, RespawnRules,
+    Respawned, RootMotion, Saves, SetSprintMeter, SprintStamina,
 };
 
 pub const CONTROLLERS: &str = "gameplay.controllers";
@@ -76,6 +76,8 @@ impl GameplayPlugin {
         }
         world.register_reflected::<CharacterMovement>("euc_gameplay::CharacterMovement");
         world.register_reflected::<MovementParams>("euc_gameplay::MovementParams");
+        world.register_reflected::<crate::MovementVolume>("euc_gameplay::MovementVolume");
+        world.register_reflected::<MovementPush>("euc_gameplay::MovementPush");
         world.register_reflected::<PlayerController>("euc_gameplay::PlayerController");
         world.register_reflected::<ControllerInput>("euc_gameplay::ControllerInput");
         world.register_reflected::<Pawn>("euc_gameplay::Pawn");
@@ -285,6 +287,7 @@ struct Job {
     feet: WorldPos,
     input: PawnInput,
     root: Vec3,
+    push: MovementPush,
     body: Option<BodyHandle>,
     sprint: Option<SprintStamina>,
 }
@@ -298,7 +301,7 @@ struct Done {
     params: MovementParams,
 }
 
-fn run_job(query: &SceneQuery, dt: f32, job: Job) -> Done {
+fn run_job(query: &SceneQuery, env: &MoveEnvironment, dt: f32, job: Job) -> Done {
     let mut filter = QueryFilter::default();
     if let Some(body) = job.body {
         filter = filter.exclude_body(body);
@@ -308,6 +311,8 @@ fn run_job(query: &SceneQuery, dt: f32, job: Job) -> Done {
         params: &job.params,
         filter,
         dt,
+        env,
+        push: job.push,
     };
     let mut movement = job.movement;
     let was = movement.crouched;
@@ -369,6 +374,7 @@ fn movement(world: &mut World) {
     };
     let query = physics.query();
     let dt = physics.desc().tick_dt();
+    let env = MoveEnvironment::gather(world);
     let jobs: Vec<Job> = sorted(world.entities_with::<CharacterMovement>())
         .into_iter()
         .filter(|&entity| stepped_by_movement(world, entity))
@@ -385,6 +391,10 @@ fn movement(world: &mut World) {
                 root: world
                     .get::<RootMotion>(entity)
                     .map_or(Vec3::ZERO, |r| r.displacement),
+                push: world
+                    .get::<MovementPush>(entity)
+                    .copied()
+                    .unwrap_or_default(),
                 body: physics.body_of(entity),
                 sprint: world.get::<SprintStamina>(entity).copied(),
             })
@@ -397,7 +407,7 @@ fn movement(world: &mut World) {
     let done = pool.for_each_chunk(jobs, 4, true, move |chunk| {
         chunk
             .into_iter()
-            .map(|job| run_job(&query, dt, job))
+            .map(|job| run_job(&query, &env, dt, job))
             .collect()
     });
     for mut d in done {
@@ -422,6 +432,9 @@ fn movement(world: &mut World) {
         }
         if let Some(r) = world.get_mut::<RootMotion>(d.entity) {
             *r = RootMotion::default();
+        }
+        if let Some(push) = world.get_mut::<MovementPush>(d.entity) {
+            push.impulse = Vec3::ZERO;
         }
     }
 }

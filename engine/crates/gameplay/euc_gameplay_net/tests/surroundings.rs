@@ -1,0 +1,172 @@
+//! Surfaces, volumes and pushes on a predicted pawn (GAME-67, GAME-68): a server and an owner
+//! that hold the same level mispredict nothing, a server's impulse reaches the owner as a
+//! correction, and the motion record does not read any of it as the pawn's own speed.
+
+mod common;
+
+use common::*;
+use euc_ecs::{Entity, World};
+use euc_gameplay::harness::wp;
+use euc_gameplay::{MovementPush, MovementVolume, SurfaceMovement, SurfaceResponse};
+use euc_gameplay_net::{NetMode, NetPawn};
+use euc_math::{Vec3, WorldPos};
+use euc_netcode::{PredictedComponent, ServerMotion};
+use euc_physics::{Collider, ShapeRef, SurfaceType, WorldTransform};
+use euc_replication::ReplicationRegistry;
+
+fn volume(world: &mut World, min: WorldPos, max: WorldPos, volume: MovementVolume) {
+    let half = max.relative_to(min) * 0.5;
+    let e = world.spawn();
+    world
+        .insert(e, WorldTransform::at(min.offset(half)))
+        .unwrap();
+    world
+        .insert(e, Collider::sensor(ShapeRef::cuboid(half)))
+        .unwrap();
+    world.insert(e, volume).unwrap();
+}
+
+/// Lane C (z 12, x from 0) with every floor slippery and springy, a river across it and a pad.
+fn level(world: &mut World) {
+    let mut surfaces = SurfaceMovement::new();
+    let slick = SurfaceResponse {
+        grip: Some(12.0),
+        bounce: 0.6,
+        ..SurfaceResponse::default()
+    };
+    surfaces.set(SurfaceType(0), slick).unwrap();
+    world.insert_resource(surfaces);
+    volume(
+        world,
+        wp(1.0, -0.5, -20.0),
+        wp(4.0, 1.0, 30.0),
+        MovementVolume {
+            flow: Vec3::new(0.0, 0.0, -1.5),
+            speed: 0.6,
+            full_depth_m: 1.2,
+            ..MovementVolume::default()
+        },
+    );
+    volume(
+        world,
+        wp(6.0, 0.0, -20.0),
+        wp(7.0, 0.2, 30.0),
+        MovementVolume {
+            launch: Vec3::new(0.0, 7.0, 0.0),
+            ..MovementVolume::default()
+        },
+    );
+}
+
+fn server_level(world: &mut World, _: &ReplicationRegistry, _: &[Entity]) {
+    level(world);
+}
+
+fn walk(t: u64) -> &'static [&'static str] {
+    match t {
+        0..200 => &["move_forward"],
+        _ => &[],
+    }
+}
+
+fn idle(_: u64) -> &'static [&'static str] {
+    &[]
+}
+
+#[test]
+fn an_owner_predicts_ice_rivers_pads_and_bounces() {
+    let mut scene = Scene::with(
+        1,
+        CLEAN,
+        false,
+        Setup {
+            script: walk,
+            server: server_level,
+            client: level,
+            ..Setup::pawn()
+        },
+    );
+    scene.connect_and_own();
+    let start = script_start(&scene);
+    scene.frames(400);
+    assert_eq!(scene.rollbacks(0), 0, "a clean link mispredicts nothing");
+    let shared = scene.shared_ticks(0);
+    assert!(shared.len() >= 300, "{} shared ticks", shared.len());
+    for (tick, (cp, cm, _), (sp, sm, _)) in &shared {
+        assert!(NetPawn::matches(cp, sp), "tick {tick}: {cp:?} {sp:?}");
+        assert_eq!(cm, sm, "tick {tick}");
+    }
+    // The script met all of it: carried downstream, thrown up, and thrown back up on landing.
+    let server: Vec<NetPawn> = shared
+        .iter()
+        .filter(|(tick, ..)| *tick >= start)
+        .map(|(_, _, s)| s.0)
+        .collect();
+    assert!(server.iter().any(|p| p.vz < -0.8), "no river");
+    assert!(server.iter().any(|p| p.vy > 6.5), "no launch");
+    let bounced = server
+        .windows(2)
+        .any(|w| w[0].vy < -4.0 && w[1].vy > 3.0 && w[1].mode == NetMode::Falling);
+    assert!(bounced, "no bounce");
+}
+
+#[test]
+fn a_server_impulse_reaches_the_owner_and_a_clients_own_does_nothing() {
+    let mut scene = Scene::with(
+        1,
+        CLEAN,
+        false,
+        Setup {
+            script: idle,
+            ..Setup::pawn()
+        },
+    );
+    scene.connect_and_own();
+    scene.frames(60);
+    let push = MovementPush {
+        impulse: Vec3::new(0.0, 5.0, 0.0),
+        ..MovementPush::default()
+    };
+    let own = scene.own_pawn(0).unwrap();
+    let up = |scene: &Scene| {
+        let w = scene.clients[0].world.lock().unwrap();
+        w.get::<NetPawn>(own).unwrap().y
+    };
+    let rest = up(&scene);
+    scene.clients[0]
+        .world
+        .lock()
+        .unwrap()
+        .insert(own, push)
+        .unwrap();
+    scene.frames(20);
+    assert_eq!(scene.rollbacks(0), 0);
+    assert_eq!(up(&scene), rest);
+
+    let p = scene.pawns[0];
+    let stamp = |scene: &Scene| {
+        let w = scene.server_world.lock().unwrap();
+        w.get::<ServerMotion>(p).unwrap().discontinuity_tick
+    };
+    let before = stamp(&scene);
+    scene.server_world.lock().unwrap().insert(p, push).unwrap();
+    let mut top = rest;
+    for _ in 0..40 {
+        scene.frame();
+        top = top.max(up(&scene));
+    }
+    // 5²/2g is 1.27 m.
+    assert!((1.1..1.4).contains(&(top - rest)), "{top} from {rest}");
+    assert!(scene.rollbacks(0) >= 1);
+    // Stamped for the whole flight, not only the tick of the impulse.
+    let flying = stamp(&scene);
+    assert!(flying > before.map(|t| t + 20), "{before:?} {flying:?}");
+    // Landed: the pawn's motion is its own again.
+    scene.frames(60);
+    let landed = stamp(&scene);
+    scene.frames(10);
+    assert_eq!(stamp(&scene), landed);
+    for (tick, (cp, _, _), (sp, _, _)) in scene.shared_ticks(0).iter().rev().take(30) {
+        assert!(NetPawn::matches(cp, sp), "tick {tick}: {cp:?} {sp:?}");
+    }
+}

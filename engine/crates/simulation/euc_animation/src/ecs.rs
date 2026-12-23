@@ -18,6 +18,8 @@
 //! ([`AnimGraphInstance::pose_drawn`]), and writes no [`RootMotionDelta`] or notifies for it.
 //! Steps 2 and 3, the previous pose and `anim.sockets` run for it as for any other.
 //!
+//! `anim.mounts`, `anim.aim` ([`crate::AimLayers`]) and `anim.sockets` follow it in that order.
+//!
 //! Each step is a profiler zone on the simulation job pool: [`SPAN_EVALUATE`],
 //! [`SPAN_FOOT_PROBES`] and [`SPAN_IK`].
 //!
@@ -112,6 +114,9 @@ pub struct AnimStats {
     /// Riders `anim.mounts` could not seat or lean this tick (they keep their last transform;
     /// [`crate::RiderSeat`]).
     pub mount_errors: u32,
+    /// Characters `anim.aim` could not aim this tick (they keep their animated pose;
+    /// [`crate::AimLayers`]).
+    pub aim_errors: u32,
 }
 
 impl Resource for AnimStats {}
@@ -156,6 +161,19 @@ impl AnimationPlugin {
             {
                 let mut mounts = crate::mount::Mounts::default();
                 move |world: &mut World| mounts.run(world)
+            },
+        );
+        world.add_system_between(
+            crate::mount::MOUNTS,
+            crate::socket::SOCKETS,
+            SystemDesc {
+                name: crate::aim_layers::AIM,
+                reads: &[PHYSICS_ACCESS, TRANSFORM_ACCESS],
+                writes: &[ANIM_ACCESS],
+            },
+            {
+                let mut aims = crate::aim_layers::Aims::default();
+                move |world: &mut World| aims.run(world)
             },
         );
         world.add_system_after(
@@ -251,6 +269,7 @@ fn evaluate_system(world: &mut World) {
     // Before anything writes this tick's pose: the last tick's becomes the previous one, for
     // drawn characters only (ANIM-16).
     record_poses(world);
+    crate::aim_layers::restore_animated(world);
     let config = world.resource::<AnimConfig>().copied().unwrap_or_default();
     let dt = world
         .resource::<PhysicsWorld>()
