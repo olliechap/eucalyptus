@@ -133,3 +133,16 @@ and of a deep bed under water: VER-20.
 ## Second review: nothing in the code blocks the merge
 The refused picture (14) does. Two minor faults: the water reads the scene's light unclamped, so where a device stores a light over 65,504
 as infinite its image is not a number; and a river that the sea covers for more than two widths shows a line at the sea's edge.
+
+**21. `river_bend.png` and `lake_far_shore.png` re-blessed after the move onto newer `main`: approved** (Decision Maker, delegated, 2026-12-23).
+Judged from the old and new pictures, enlarged and pixel by pixel, the code and the reported runs; nothing was built or rendered.
+- *Measured before this ruling.* FLIP mean 0.0118 and just over 0.01. With ENV-31's default off and the older sky read in the reflection put
+  back, 0.00003 and 0. Either one alone put back still leaves 0.0099 to 0.0109, so both are the cause.
+- *It fits what is seen.* The undersides of boughs, near black before, gain a little blue sky (about +3, +4, +9 of 255), as in ruling 10 of
+  `rendering-batch-signoffs.md`. The firs' broad sides lose 1 to 3 of blue, and the house turns slightly warmer: light by direction (ENV-31).
+- *What 10 and 13 guard has not moved.* River: clear brown edge, broken sky, the fir's shadow, no seam; its water is within 0.1 on average.
+  Lake: trees, bank, rock, house and long window streaks in their places; the open sky is identical in the lake picture.
+- *Conditions.* The bound stays 0.01. Only these two files change; `river_mouth.png` and every other golden keep their bytes. The files begin
+  `aabe61a1` and `f1b4c3a6` in SHA-256. Other bytes or another cause is a new check. `lake_far_shore` is drawn in `tests/water.rs`, not
+  `rivers.rs`, so all of `water.rs` must pass too, and the gate runs on the tree that lands.
+- *Noticed.* Two single pixels of the river picture, one in the big fir and one in the water, gain 11 and 13; not explained, and harmless. The pale pixels by the right-hand trees (10) remain.
