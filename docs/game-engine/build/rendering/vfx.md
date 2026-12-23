@@ -1010,13 +1010,14 @@ Still open:
 - Pixel entries for ribbons, beams and meshes, and volume lighting at the pixel (VFX-28).
 - No shipped effect or standard material uses the mode (D10), and no guide page lists particle lighting.
 
-Person checks:
-- Carried to VER-23: run `tests/pixel_lit.rs` and the `euc_vfx` and `euc_materials` suites on real GPU
+Person check:
+- (Delegated, Decision Maker, 2026-12-23: carried to VER-23.) Run `tests/pixel_lit.rs` and the `euc_vfx` and `euc_materials` suites on real GPU
   hardware; they ran on lavapipe only. No golden is added.
-- Carried to VER-20: the fragment cost on the reference machine, `bench_explosion_hero` with its
+- (Delegated, Decision Maker, 2026-12-23: carried to VER-20.) The fragment cost on the reference machine, `bench_explosion_hero` with its
   fireball set to `LitPerPixel`, against the spec's row (target 2.0 ms, hard limit 2.5 ms). It is not
   measured.
-- `ParticleLighting::LitPerPixel`, `ParticleVertexStage::pixel` and `particle_draw`'s new argument are
+- (Delegated, Decision Maker, 2026-12-23: met,
+  reviews/p5/rendering-batch-signoffs.md 5.) `ParticleLighting::LitPerPixel`, `ParticleVertexStage::pixel` and `particle_draw`'s new argument are
   outside the VFX crates; confirm them with the materials owner.
 
 ### VFX-18 Spawn parameters
@@ -1936,6 +1937,18 @@ Person checks:
 the ribbon, beam and mesh stages, and lighting-volume modes evaluated at the pixel.
 
 **Spec.** [vfx.md](../../modules/rendering/vfx.md); VFX-17 and VFX-27 above.
+
+### VFX-29 Particles meet the sea in any feature order
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | XS | ENV-07 | todo |
+
+**Scope.** Filed by `reviews/p5/rendering-batch-signoffs.md` 7. `VfxFeature::uses` also declares
+`UseKind::Read` of `GBUFFER_DEPTH` and `GBUFFER_NORMAL` at `InsertionPoint::Lighting`. Gates: with the
+environment and VFX added in either order, a falling particle with depth collision rests on a calm sea and
+not on the bed 5 m below; the client's features still order without a contradiction; no golden moves.
+**Spec.** [vfx.md](../../modules/rendering/vfx.md), What to build 16.
 
 ## Module rules for implementers
 

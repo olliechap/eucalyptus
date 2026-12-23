@@ -3385,7 +3385,7 @@ from a list of waves, so the accessor's test evaluates what it returned. Choices
   the far sea mirrored the ground half of the cubemap, a brown band under the horizon.
 - The refracted look is one read of the scene. Where to look comes from up to three tries at the bed's
   plane in the depth copy: from the straight depth alone, a shelving bed showed a hard line where the
-  look was rejected.
+  look was rejected. A fainter line remains where a shelving bed is seen low (ENV-36).
 - `the_shader_sea_is_the_queried_sea` and `a_blending_sea_agrees_too` are unit tests in `ocean_gpu.rs`,
   not `tests/ocean.rs`: the WGSL and its uniform are private. `the_bed_is_not_culled_by_the_sea_over_it`
   is an extra test.
@@ -3408,13 +3408,17 @@ Ran: every test of `euc_env_water`, `euc_env_render`, `euc_env_render_cook`, `eu
 a real GPU.
 
 Still open:
-- Person check: approve `ocean_noon.png`, `ocean_sunset.png` and `ocean_shore.png`.
-- Person check: the new edge in `engine/layers.ron`, `("euc_env_render", "euc_env_water")`, and the web
+- Person check: (Delegated, Decision Maker, 2026-12-23: met,
+  reviews/p5/rendering-batch-signoffs.md 1.) Approve `ocean_noon.png`, `ocean_sunset.png` and `ocean_shore.png`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met,
+  reviews/p5/rendering-batch-signoffs.md 2 and 3.) The new edge in `engine/layers.ron`, `("euc_env_render", "euc_env_water")`, and the web
   storage targets once `web-storage --update` adds `env.ocean_copy` and `env.ocean`.
-- Person check: the sea on a real GPU (carried to VER-23). Water shading time is VER-20's.
-- With `geo.two_pass_occlusion` off, culling hides what lies under the sea for good: its occlusion
-  pyramid is built from the depth the sea is in. A 1.5 m box 6 m down drew no pixel in eight frames.
-  The setting is on by default; a fix is `euc_geometry`'s.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23.) The sea on a real GPU. Water shading time is VER-20's.
+- Culling's pyramid holds the sea, so what lies under it can vanish: mesh instances with
+  `geo.two_pass_occlusion` off, and at any setting impostors culled on the GPU, instances past their
+  impostor distance, and `visbuffer` meshlets (GEOM-33).
+- Particles collide with the sea only when the environment builds before VFX, as `euc_client` adds
+  them (VFX-29).
 
 ### ENV-08 Rivers and lakes
 
@@ -3543,8 +3547,9 @@ changed crates; `cargo fmt --all`; `check-plan`, `check-settings`, `check-deps`,
 nor has anything on a real GPU.
 
 Still open:
-- Person check: approve `city_rain.png`, `city_snow.png` and `wetness_debug.png`.
-- Person check: a wet city at night on a real GPU (carried to VER-23). Pass time is VER-20's.
+- Person check: (Approved by Ollie, 2026-12-23: met.) Approve `city_rain.png`, `city_snow.png` and `wetness_debug.png`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23.) A wet city at night on a
+  real GPU. Pass time is VER-20's.
 - Until ENV-35, translucent and forward surfaces and shading models other than standard stay dry.
 - Until TERR-39 cooks `SHLT`, covered floors are as wet as the open; with a mask, a roof's top is as
   dry as the ground under it until ENV-34.
@@ -3920,6 +3925,19 @@ tops), each a Person check.
 translucent and forward surfaces through `SURFACE_WEATHER_WGSL`; snow height. The flag channel in the
 G-buffer is a renderer decision to take first, not here.
 **Spec.** What to build 12; [terrain-foliage.md](../../modules/world/terrain-foliage.md) Interface requests.
+
+### ENV-36 No line where a shelving bed is seen low
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ENV-07 | todo |
+
+**Scope.** Filed by `reviews/p5/rendering-batch-signoffs.md` 8a. In `ocean_through`'s tries, a plane is no
+longer refused for being further than its own bed pixel; the check that the bed is seen where the plane puts
+it stays. Gates: a calm sea over a bed falling 1 in 8 to 14 m, seen from 9 m up, has a water path within 10%
+of the exact one at every pixel from 20 to 150 m; ENV-07's other tests pass unedited. Re-blesses
+`ocean_shore.png` only, a new check.
+**Spec.** [environment.md](../../modules/rendering/environment.md), "Water".
 
 ## Module rules for implementers
 

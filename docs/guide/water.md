@@ -37,8 +37,10 @@ the fog and the sky treat it as a surface.
   and scatters, for red, green and blue, and how rough the surface is below the smallest wave. The
   default is clear sea water; raise the absorption and the scattering for a murky one.
 - **The bed.** Put ground under the shallows. Where nothing is behind the water it is bottomless.
-- **What to avoid.** Glass and particles under the surface do not show through it. If you turn
-  `geo.two_pass_occlusion` off, things under the sea can vanish.
+- **What to avoid.** Glass and particles under the surface do not show through it. With
+  `CullingFeature`, keep `geo.two_pass_occlusion` on, and do not put impostors or meshlets under the
+  sea: they can vanish (GEOM-33). Add the environment before VFX, or particles fall through the
+  surface.
 
 There is no underwater fog, foam, or reflection of ships and shores yet.
 

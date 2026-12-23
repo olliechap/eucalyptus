@@ -3252,8 +3252,9 @@ bytes.
 
 Still open:
 - WPART-39: the generated city with at least 50 doors and the `interior_hop` gate.
-- Person check: the MWMF v2 interior and portal tables (module "Human review required";
-  delegated to review by the ruling).
+- Person check: (Delegated, Decision Maker, 2026-12-23: met,
+  reviews/p5/rendering-batch-signoffs.md 4.) The MWMF v2 interior and portal tables
+  (module "Human review required").
 - Carried to VER-20: the `euc.world.activate` span through the full `interior_hop` on the
   reference machine (WPART-39).
 - Not built here, filed: portal frusta and HLOD inside (WPART-40); interiors from the world file,
@@ -4608,9 +4609,12 @@ and `euc_world`; `euc_engine_mcp`'s `world`, `io` and `contract` tests, `euc_eng
 settings, dependency, code pin, budget and server checks. No golden moved. The full `xtask ci` has not
 run on it.
 
-**Still open:**
-- Person check: the MWMF v2 interior and portal tables, WPART-15's, which apply here too.
-- Person check: the world source file's `interiors`, `portals` and `interior`, and `cell` becoming
+Still open:
+- Person check: (Delegated, Decision Maker, 2026-12-23: met,
+  reviews/p5/rendering-batch-signoffs.md 4.) The MWMF v2 interior and portal tables,
+  WPART-15's, which apply here too.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met,
+  reviews/p5/rendering-batch-signoffs.md 4.) The world source file's `interiors`, `portals` and `interior`, and `cell` becoming
   optional (module spec, "Human review required").
 - Carried to VER-23: the real-GPU run.
 - WPART-46: baked lighting inside interiors. Its payload kind still refuses interiors.
@@ -4700,9 +4704,10 @@ are constant, and it is the G-buffer test that shows an atlas is drawn, not the 
 The tests of `euc_world_render` and `euc_world_cook`, clippy on both and the plan, settings,
 dependency, code pin and budget checks ran for this WP. The full `xtask ci` has not run on it.
 
-**Still open:**
-- Goldens looked at, delegated: `reviews/p5/wpart42-ruling.md` D4.
-- Person check: a moving camera over distant atlas proxies, for shimmer (carried to VER-23).
+Still open:
+- Goldens looked at, delegated: `reviews/p5/wpart42-ruling.md` D4. Approved by Ollie, 2026-12-23.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23.) A moving camera over
+  distant atlas proxies, for shimmer.
 - Carried to VER-23: the real-GPU run and resident bytes on real content.
 - WPART-45: the fallback for charts that do not fit, the atlases that bake empty, and the default.
 

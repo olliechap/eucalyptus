@@ -514,7 +514,9 @@ fn on_enter_vehicle(mut cmds: Commands, q: Query<(Entity, &VehicleDesc), Added<D
   grid: GridDesc, cell_count u32, layer_count u16}`, then a sorted array of
   `CellRecord {id: CellId, bounds, layers_mask: u64, payload_offsets: [(kind_hash u64, PackageEntry)], bytes u32, hlod: Option<AssetId>, flags}`.
   Sorted by Morton order of (x, y) within each level so range queries are contiguous. Memory-mapped
-  via `euc_io`; ≈ 64 B per cell, so 1M cells ≈ 64 MB (counted in budget below).
+  via `euc_io`; ≈ 64 B per cell, so 1M cells ≈ 64 MB (counted in budget below). Version 2 adds
+  `interior_count` and `portal_count` (u32 each) to the header, then after the dependencies an
+  interior table (80 B each) and a portal table (72 B each), both ascending by id (WPART-15).
 - **Cell entity payload**: per cell and layer, archetype-grouped columns in `euc_reflect` fast
   binary encoding (same layout family as ECS `WorldSnapshot`), positions stored as `f32` offsets
   from the cell centre and widened to `WorldPos` on activation; zstd per payload, packed into
