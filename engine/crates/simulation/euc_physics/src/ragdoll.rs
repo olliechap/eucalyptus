@@ -7,10 +7,17 @@
 //! skeleton and a profile, and turns the bodies back into a pose. Whether a ragdoll is
 //! cosmetic or authoritative is the game's choice (which world it spawns in and what reads it);
 //! the builder does not decide.
+//!
+//! A ragdoll can be driven toward a pose (PHYS-12b):
+//! [`PhysicsWorld::set_ragdoll_drive_targets`] gives each joint a spring toward a rotation, and
+//! [`PhysicsWorld::ragdoll_local_pose`] reads the pose back in the same space, which is what
+//! animation blends out of.
 
 use euc_ecs::Entity;
 use euc_math::{Quat, Transform, Vec3, WorldPos};
 
+use crate::types::unit_quat;
+use crate::world::JointDrive;
 use crate::{
     BodyDesc, BodyHandle, ColliderDesc, CollisionLayer, JointDesc, JointHandle, JointKind,
     MassProps, PhysicsError, PhysicsMaterialId, PhysicsWorld, ShapeRef,
@@ -18,6 +25,29 @@ use crate::{
 
 /// Most bones a ragdoll may have.
 pub const MAX_RAGDOLL_BONES: usize = 64;
+
+/// The stiffest a ragdoll's drive may be, in hertz.
+pub const MAX_RAGDOLL_DRIVE_HZ: f32 = 120.0;
+
+/// How a ragdoll's joints follow their targets at full strength: a damped spring on each joint,
+/// scaled to the inertia of what hangs from it, so one drive suits fingers and thighs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RagdollDrive {
+    /// The spring's frequency. Higher follows a moving pose more closely and sags less under
+    /// load; lower gives way more when something hits the ragdoll.
+    pub frequency_hz: f32,
+    /// 1 stops at the target without swinging past it.
+    pub damping_ratio: f32,
+}
+
+impl Default for RagdollDrive {
+    fn default() -> Self {
+        Self {
+            frequency_hz: 12.0,
+            damping_ratio: 1.0,
+        }
+    }
+}
 
 /// The angle limits of a bone's joint to its parent, in radians, about the bone's twist axis
 /// (`twist`) and the two axes across it.
@@ -61,6 +91,18 @@ pub struct RagdollBone {
     pub limits: RagdollLimits,
 }
 
+impl RagdollBone {
+    /// A solid cylinder's moment across its axis, used about all three axes: no worse than the
+    /// true capsule and stable whichever way the capsule points in the body.
+    fn moment(&self) -> f32 {
+        let (r, h) = (
+            self.radius,
+            (self.to - self.from).length() + 2.0 * self.radius,
+        );
+        self.mass * (3.0 * r * r + h * h) / 12.0
+    }
+}
+
 /// A ragdoll's bones, collision layer and material.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RagdollDesc {
@@ -69,6 +111,8 @@ pub struct RagdollDesc {
     pub material: PhysicsMaterialId,
     pub linear_damping: f32,
     pub angular_damping: f32,
+    /// Used once [`PhysicsWorld::set_ragdoll_drive_targets`] is called.
+    pub drive: RagdollDrive,
     /// Reported in events and query hits for every body.
     pub entity: Option<Entity>,
 }
@@ -81,12 +125,14 @@ impl RagdollDesc {
             material: PhysicsMaterialId::DEFAULT,
             linear_damping: 0.05,
             angular_damping: 0.5,
+            drive: RagdollDrive::default(),
             entity: None,
         }
     }
 
-    /// Refuses no bones or too many, parents that do not come first, and non-finite or
-    /// non-positive sizes and masses.
+    /// Refuses no bones or too many, parents that do not come first, non-finite or non-positive
+    /// sizes and masses, and a drive above [`MAX_RAGDOLL_DRIVE_HZ`] or with a damping ratio
+    /// outside 0 to 10.
     pub fn validate(&self) -> Result<(), PhysicsError> {
         let bad = |msg: String| Err(PhysicsError::InvalidJoint(format!("ragdoll: {msg}")));
         if self.bones.is_empty() || self.bones.len() > MAX_RAGDOLL_BONES {
@@ -94,6 +140,12 @@ impl RagdollDesc {
                 "has {} bones; a ragdoll has 1 to {MAX_RAGDOLL_BONES}",
                 self.bones.len()
             ));
+        }
+        let d = self.drive;
+        if !(d.frequency_hz > 0.0 && d.frequency_hz <= MAX_RAGDOLL_DRIVE_HZ)
+            || !(0.0..=10.0).contains(&d.damping_ratio)
+        {
+            return bad(format!("the drive is {d:?}"));
         }
         for (i, b) in self.bones.iter().enumerate() {
             if b.parent.is_some_and(|p| p >= i) {
@@ -123,6 +175,22 @@ impl RagdollDesc {
 pub struct Ragdoll {
     pub bodies: Vec<BodyHandle>,
     pub joints: Vec<JointHandle>,
+    /// Each bone's parent, as in the description.
+    pub parents: Vec<Option<usize>>,
+    pub drive: RagdollDrive,
+    /// What each joint's spring turns, in kg·m²: the inertia about the joint, at rest, of the
+    /// bones on its lighter side.
+    pub joint_inertias: Vec<f32>,
+}
+
+/// A ragdoll's pose in the space its drive targets are given in.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RagdollPose {
+    /// The first bone's world position.
+    pub position: WorldPos,
+    /// The first bone's world rotation, then each other bone's rotation in its parent bone's
+    /// space.
+    pub rotations: Vec<Quat>,
 }
 
 /// `a` then `b` applied first: `a * b`.
@@ -166,6 +234,25 @@ fn y_to(dir: Vec3) -> Quat {
     qmul(x_to(dir), z90)
 }
 
+/// [`Ragdoll::joint_inertias`] for a valid description.
+fn joint_inertias(desc: &RagdollDesc) -> Vec<f32> {
+    let bones = &desc.bones;
+    (1..bones.len())
+        .map(|joint| {
+            let anchor = bones[joint].rest.translation;
+            let mut hangs = [false; MAX_RAGDOLL_BONES];
+            let mut sides = [0.0f32; 2];
+            for (i, b) in bones.iter().enumerate() {
+                hangs[i] = i == joint || b.parent.is_some_and(|p| hangs[p]);
+                let centre = b.rest.translation + b.rest.rotation.rotate((b.from + b.to) * 0.5);
+                let arm = centre - anchor;
+                sides[usize::from(hangs[i])] += b.moment() + b.mass * arm.dot(arm);
+            }
+            sides[0].min(sides[1])
+        })
+        .collect()
+}
+
 impl PhysicsWorld {
     /// Spawns a ragdoll with each bone at `poses[i]` (world position and rotation of the bone)
     /// moving at `velocities[i]` (the linear velocity of the bone's origin, and the angular
@@ -189,6 +276,9 @@ impl PhysicsWorld {
         let mut ragdoll = Ragdoll {
             bodies: Vec::with_capacity(n),
             joints: Vec::with_capacity(n.saturating_sub(1)),
+            parents: desc.bones.iter().map(|b| b.parent).collect(),
+            drive: desc.drive,
+            joint_inertias: joint_inertias(desc),
         };
         let result = self.build_ragdoll(desc, poses, velocities, &mut ragdoll);
         if let Err(e) = result {
@@ -214,10 +304,8 @@ impl PhysicsWorld {
             let axis = bone.to - bone.from;
             let length = axis.length();
             let centre = (bone.from + bone.to) * 0.5;
-            let (r, h) = (bone.radius, length + 2.0 * bone.radius);
-            // A solid cylinder's moment across its axis, used about all three axes: no worse
-            // than the true capsule and stable whichever way the capsule points in the body.
-            let across = bone.mass * (3.0 * r * r + h * h) / 12.0;
+            let r = bone.radius;
+            let across = bone.moment();
             let body = self.create_body(&BodyDesc {
                 rotation,
                 // The velocity given is the bone's origin's; the body moves its centre of mass.
@@ -297,6 +385,100 @@ impl PhysicsWorld {
     /// Every bone's world position and rotation, in the description's order.
     pub fn ragdoll_pose(&self, ragdoll: &Ragdoll) -> Option<Vec<(WorldPos, Quat)>> {
         ragdoll.bodies.iter().map(|b| self.body_pose(*b)).collect()
+    }
+
+    /// Turns the ragdoll's joints toward a pose with springs: `targets[i]` is bone `i`'s rotation
+    /// in its parent bone's space, one per bone in the description's order. The first bone has no
+    /// joint, so its target is ignored: nothing here holds the ragdoll up or moves it about.
+    ///
+    /// `strength`, from 0 to 1, scales the springs of [`RagdollDesc::drive`] and their damping
+    /// together, so a weaker drive sags and lags more but swings no more. At 0 the joints go
+    /// limp, as when spawned. The targets hold until the next call. A pose that moves is given
+    /// every tick; the ragdoll follows it about `damping_ratio / (π · frequency_hz)` seconds
+    /// behind at full strength. A target outside a joint's limits is
+    /// moved to them.
+    ///
+    /// Bodies wake only when a target or the strength changes, so a ragdoll held in one pose
+    /// still falls asleep. A full snapshot keeps the drive. A body-state snapshot does not: give
+    /// the targets again for each re-simulated tick, as with any input. Nothing changes on an
+    /// error.
+    pub fn set_ragdoll_drive_targets(
+        &mut self,
+        ragdoll: &Ragdoll,
+        targets: &[Quat],
+        strength: f32,
+    ) -> Result<(), PhysicsError> {
+        let n = ragdoll.bodies.len();
+        if targets.len() != n {
+            return Err(PhysicsError::InvalidValue(format!(
+                "{} drive targets for {n} ragdoll bones",
+                targets.len()
+            )));
+        }
+        if !(0.0..=1.0).contains(&strength) {
+            return Err(PhysicsError::InvalidValue(format!(
+                "ragdoll drive strength is {strength}"
+            )));
+        }
+        for q in targets {
+            unit_quat("ragdoll drive target", *q)?;
+        }
+        for j in &ragdoll.joints {
+            if !self.contains_joint(*j) {
+                return Err(PhysicsError::StaleHandle(j.to_bits()));
+            }
+        }
+        let omega = std::f32::consts::TAU * ragdoll.drive.frequency_hz;
+        let stiffness = strength * omega * omega;
+        let damping = 2.0 * ragdoll.drive.damping_ratio * strength.sqrt() * omega;
+        let mut changed = false;
+        for ((joint, target), inertia) in ragdoll
+            .joints
+            .iter()
+            .zip(targets.iter().skip(1))
+            .zip(&ragdoll.joint_inertias)
+        {
+            let drive = (stiffness > 0.0).then_some(JointDrive {
+                target: unit_quat("ragdoll drive target", *target)?,
+                stiffness: stiffness * inertia,
+                damping: damping * inertia,
+            });
+            changed |= self.set_joint_drive(*joint, drive)?;
+        }
+        if changed {
+            for b in &ragdoll.bodies {
+                self.wake_up(*b)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The ragdoll's pose in the space of its drive targets, into `out`, reusing its buffer:
+    /// what animation blends out of, and as targets, the drive that holds the ragdoll as it is.
+    /// On an error `out` is not a pose.
+    pub fn ragdoll_local_pose(
+        &self,
+        ragdoll: &Ragdoll,
+        out: &mut RagdollPose,
+    ) -> Result<(), PhysicsError> {
+        out.rotations.clear();
+        for (i, b) in ragdoll.bodies.iter().enumerate() {
+            let (position, rotation) = self
+                .body_pose(*b)
+                .ok_or(PhysicsError::StaleHandle(b.to_bits()))?;
+            if i == 0 {
+                out.position = position;
+            }
+            out.rotations.push(rotation);
+        }
+        // Children come after their parents, so going backwards every parent is still in world
+        // space when it is read.
+        for (i, parent) in ragdoll.parents.iter().enumerate().rev() {
+            if let Some(p) = parent {
+                out.rotations[i] = qmul(out.rotations[*p].inverse(), out.rotations[i]);
+            }
+        }
+        Ok(())
     }
 
     /// Whether every body of the ragdoll is asleep.

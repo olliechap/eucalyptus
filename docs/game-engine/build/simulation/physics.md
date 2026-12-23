@@ -36,6 +36,7 @@
 - Region grid with bodies, joints, queries and rewind across edges (PHYS-06a, PHYS-06b, done;
   PHYS-06d, PHYS-06e, review).
 - Cloth: `ClothSim`, XPBD, stepped by the caller after the rigid step (PHYS-12a, review).
+- Ragdoll drives and a local pose to blend out of, on any world (PHYS-12b, review).
 - **Missing:** cell streaming of static colliders (PHYS-06c),
   cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, soft bodies, vehicle and destruction hooks, most of the agent
@@ -1505,13 +1506,86 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-05 | todo |
+| P5 | M | PHYS-05 | review |
 
-**Scope.** `set_ragdoll_drive_targets` and blend-out poses on the current backend. Gate:
-pose-tracking tolerances, not goldens, and determinism. If the backend's motors are not
-deterministic, this folds into PHYS-12c.
+**Goal.** A ragdoll that follows an animated pose with a chosen strength, goes limp, comes back, and can
+be read out in the same space, so ANIM-12 can blend both ways. On the current backend, with or without a
+region grid.
 
-**Spec.** Task slicing step 9; Still to do in the Implementation status.
+**Read first.** [physics.md](../../modules/simulation/physics.md): "Ragdolls" under "API sketch", feature
+17 and the animation row of the integration table. `reviews/physics-vehicles-recut-ruling.md`, 3. PHYS-05
+and PHYS-06e here. "Physical animation" in [animation.md](../../modules/simulation/animation.md), the
+caller.
+
+**Change.** `src/ragdoll.rs`; a new `src/world/drives.rs` for the backend's side; exports.
+
+**API.** `RagdollDrive { frequency_hz, damping_ratio }` as `RagdollDesc::drive`; `RagdollPose { position,
+rotations }`; `PhysicsWorld::set_ragdoll_drive_targets(&Ragdoll, &[Quat], strength)` and
+`ragdoll_local_pose(&Ragdoll, &mut RagdollPose)`; `Ragdoll` keeps its `parents`, `drive` and
+`joint_inertias`; `MAX_RAGDOLL_DRIVE_HZ`.
+
+**Steps.**
+1. Turn a target (a bone's rotation in its parent bone's space) into the backend's three angular motors,
+   inside the joint's limits.
+2. Scale each spring to what the joint carries, so the frequency and damping ratio mean what they say.
+3. Wake the bodies only on a change. Refuse bad targets, counts, strengths and stale handles, changing
+   nothing.
+4. Read the pose back as local rotations.
+5. Route each joint to its region. Check that a drive crosses an edge with its joint.
+6. Check determinism before anything else is kept: if the motors fail it, stop and fold into PHYS-12c.
+
+**Tests.** In `tests/ragdoll_drive.rs`. A tolerance is the angle of the worst joint from its target.
+- Tracking: `a_driven_ragdoll_holds_a_pose_against_gravity` (0.05 rad from 0.5 s on),
+  `a_driven_ragdoll_follows_a_moving_pose` (0.25 rad at one swing a second),
+  `strength_sets_how_far_a_ragdoll_sags_and_zero_is_limp`, `drives_add_no_momentum`,
+  `a_target_outside_the_limits_rests_at_them` (0.03 rad at rest, 0.25 rad past on the way).
+- Blending out: `a_limp_ragdoll_is_driven_back_to_an_animated_pose_without_a_jump` (0.06 rad at the end,
+  no joint over 0.2 rad in a tick), `a_ragdolls_own_pose_as_targets_holds_it`.
+- Sleep: `a_held_pose_sleeps_and_a_new_one_wakes_it`, with and without a grid.
+- Refusals: `bad_drives_are_refused_and_change_nothing`.
+- Determinism: `driven_ragdolls_replay_bit_for_bit` (six in a heap, 0, 1 and 3 workers, and after a
+  restore, with and without a grid over a seam), `a_full_snapshot_restores_the_drive`,
+  `resimulation_from_a_body_state_replays_when_given_its_targets_again`.
+- Regions: `a_driven_ragdoll_follows_its_pose_over_a_seam`, `a_ragdoll_hung_on_a_seam_holds_its_pose`,
+  `targets_given_once_cross_a_seam_with_the_ragdoll`.
+
+**Settings.** None. The drive is content, in the ragdoll's description.
+
+**Done when.** The tests pass, and debug and release builds print the same hashes from
+`driven_ragdolls_replay_bit_for_bit`.
+
+**Review.** A refusal changes nothing; an unchanged target wakes nothing; no motor state lives outside the
+backend's joint; the target is reached exactly, not one axis at a time.
+
+**Spec.** Task slicing step 9; [animation.md](../../modules/simulation/animation.md) task slicing step 10.
+
+**Built (review).** Provisional on: PHYS-06e (review), for a ragdoll in a grid world.
+- **The motors are deterministic**, so this does not fold into PHYS-12c. The heap gives the same bits with
+  every worker count, after a restore, and in debug and release builds, with a grid and without. Nothing
+  here compares platforms.
+- **Exact targets.** The backend measures each axis as twice the arcsine of that component of the relative
+  rotation. The target is given in that measure, so the three springs rest together at the target. In
+  free flight the worst joint ends 4e-6 rad from it.
+- **Scaled springs.** The backend can scale a motor to the two bodies it joins, but not to what hangs from
+  them. Built that way first, a 12 Hz, critically damped thigh swung past and was still 0.10 rad off after
+  0.5 s. Each spring now has the inertia about its joint of the lighter side of the ragdoll at rest, found
+  at spawn, and the same check reads 0.022 rad.
+- **Limits.** A target outside a joint's limits moves to them. Springs toward the raw target took a thigh
+  0.54 rad past its limit; now 0.17 rad for a few ticks and 0.02 rad at rest. What is left is the
+  backend's: its limits give at speed with 4 substeps, driven or not (0.43 rad for an undriven kick,
+  0.11 rad with 16).
+- **Measured at the default 12 Hz.** 0.022 rad holding a pose under gravity, 0.12 rad behind a pose
+  swinging at up to 5.7 rad/s, joints open by at most 1.2 mm. Coming back from limp over half a second:
+  0.72 rad to 0.013 rad, at most 0.08 rad in a tick.
+- **Regions.** A drive lives in the backend's joint, so PHYS-06e's transfer carries it and `seams.rs`
+  needed no change. Thrown over a seam at 20 m/s, a ragdoll tracks as in one region to 1e-5 rad and stays
+  within 0.07 mm of its path.
+- **Snapshots.** A full snapshot keeps the drive. A body-state snapshot does not; the caller gives the
+  targets again each tick. With its own bones not colliding, a ragdoll then replays bit for bit.
+
+Not here: nothing drives the first bone, so balance and moving the ragdoll about are the caller's. A pose
+snapped by about 0.6 rad at full strength can swing up to 0.2 rad past before it settles, in about
+0.3 s; raise the strength over some ticks instead. Blending into a `Pose` is ANIM-12.
 
 ### PHYS-12c Ragdolls on the in-house solver
 

@@ -75,7 +75,10 @@ pub use query::{
     BodyMove, ColliderInfo, ColliderTriangle, OverlapHit, PointHit, Projectile, QueryFilter, Ray,
     RayHit, SceneQuery, SweepHit, SweepShape, NO_PART,
 };
-pub use ragdoll::{Ragdoll, RagdollBone, RagdollDesc, RagdollLimits, MAX_RAGDOLL_BONES};
+pub use ragdoll::{
+    Ragdoll, RagdollBone, RagdollDesc, RagdollDrive, RagdollLimits, RagdollPose, MAX_RAGDOLL_BONES,
+    MAX_RAGDOLL_DRIVE_HZ,
+};
 pub use region::{RegionGrid, RegionId, SEAM_MARGIN_M};
 pub use rewind::{RewindBuffer, RewindStats, RewoundView};
 pub use snapshot::{

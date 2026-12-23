@@ -6,8 +6,11 @@
 //! (PHYS-06a, in `world/grid.rs`).
 
 mod batches;
+mod drives;
 mod grid;
 mod seams;
+
+pub(crate) use drives::JointDrive;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
