@@ -169,8 +169,9 @@ A person re-reads these; the plan does not edit them.
 - **`deny.toml`'s `webpki-root-certs` exception** (`reviews/p3b-crates-tran04-decision.md`) rests
   on the engine shipping no web build. BUILD-31 keeps TLS out of browser builds so it stays true
   in effect. Re-read by a person: it stands (Ollie, 2026-12-01, project chat cmsg_01LTfZgig7JEGHXLqUk7Vi14SF8CxuE35X4QVLfzrPD36S, taking the recommendation).
-- **`check-server`'s wasm32 exemption** (BUILD-18) narrows when a web build ships; BUILD-31 runs
-  the async-runtime check on wasm32. A person answered that `wasm-bindgen-futures` does not count
+- **`check-server`'s wasm32 exemption** has narrowed, since a web build ships: BUILD-31 runs the
+  async-runtime check on the browser client's wasm32 builds, and BUILD-18 (review) on every
+  shared, server and client crate. A person answered that `wasm-bindgen-futures` does not count
   as an async runtime, since it only drives the page's own microtask queue (Ollie, 2026-12-01, project chat cmsg_01LTfZgig7JEGHXLqUk7Vi14SF8CxuE35X4QVLfzrPD36S, taking the recommendation).
 - **`transport.md`'s Open question on browser clients** and **`online-services.md`'s on region
   ping from a web build**: answered by the online step, which Ollie accepted on 2026-12-01.
