@@ -21,6 +21,17 @@ mod global;
 mod leak;
 mod pool;
 mod profile;
+// Tagged spans for small blocks (MEM-24), or a stub that has none.
+#[cfg_attr(
+    any(
+        miri,
+        target_arch = "wasm32",
+        euc_web_memory,
+        not(target_pointer_width = "64")
+    ),
+    path = "segments_stub.rs"
+)]
+mod segments;
 mod tags;
 mod r#virtual;
 
@@ -35,8 +46,8 @@ pub use cells::{
     WEB_CELL_ARENA_RESERVE_SETTING,
 };
 pub use global::{
-    current_tag, flush_thread_counters, tag_stats, with_tag, AllocReport, CountingAllocator,
-    EucAllocator, TagStats, LARGE_ALLOCATION,
+    current_tag, flush_thread_counters, tag_stats, tagged_spans, with_tag, AllocReport,
+    CountingAllocator, EucAllocator, TagStats, LARGE_ALLOCATION,
 };
 pub use leak::{LeakSite, LeakStats, LeakTracker, LEAK_CAPACITY, LEAK_LIMIT, MAX_FRAMES};
 pub use pool::{Pool, PoolHandle};

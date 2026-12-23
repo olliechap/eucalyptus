@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/character-rendering.md](../../modules/rendering/character-rendering.md) |
 | Crates | `euc_char_render` (L3) |
-| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26); crowd switch fade (CHAR-31) |
+| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26); crowd switch fade (CHAR-31); a lighter mesh per LOD (CHAR-36) |
 | Next level | v1 for the 3D slice's cast (P3a), skin, hair and crowds (P5), 150-participant LOD (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -46,11 +46,13 @@
 - Crowd switch fade (CHAR-31, review): a crowd member the cap turns or whose tier makes it an
   impostor dissolves over `r.char.crowd_switch_frames` frames with CHAR-28's screen door, and an
   incoming body waits as its impostor so the cap stays hard.
+- A lighter mesh per LOD (CHAR-36, review): `Characters::set_mesh_lods` gives a mesh's
+  characters a lighter near and crowd mesh on the same skeleton, with `r.char.near_cap`.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
   skipping unseen skinning, `CharacterLodChain`, crowd meshes with parts
   (CHAR-32), skin on crowd bodies (CHAR-33), variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, cloth, the `r.char.*`
-  settings other than the debug view, the `char.*` surface. Settings: 12 keys, 6 live
-  (`r.char.lod_distances_m`, `r.char.hero_cap`, `r.char.lod2_cap`, `r.char.crowd_fade_pct`,
+  settings other than the debug view, the `char.*` surface. Settings: 13 keys, 7 live
+  (`r.char.lod_distances_m`, `r.char.hero_cap`, `r.char.near_cap`, `r.char.lod2_cap`, `r.char.crowd_fade_pct`,
   `r.char.lod2_cap_margin_pct`, `r.char.crowd_switch_frames`): `r.char.debug_view` is read, but it is a
   `Session` setting, and those are not live until they arrive with Play.
 
@@ -3517,6 +3519,41 @@ load.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (What to build
 16; Data formats: the variant table).
+
+### CHAR-36 A lighter mesh for each level of detail
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-05 | review |
+
+**Goal.** A character mesh can name a lighter mesh for the near and the crowd LOD, on the same
+skeleton, so a far character stops costing its full mesh. Ruling: `reviews/char36-ruling.md`.
+CHAR-25 to CHAR-35 are taken by the crowd packages that follow CHAR-07.
+
+**Tests.** `euc_char_render/tests/mesh_lods.rs`:
+`a_character_draws_a_lighter_mesh_at_each_lod`, `a_horde_skins_only_the_meshes_it_draws`,
+`morph_weights_follow_a_character_through_its_lods` and `lods_that_do_not_fit_are_refused`. In
+`lod.rs`: `a_horde_at_the_camera_overflows_to_the_crowd` and
+`a_character_on_an_edge_does_not_flicker`. Geometry's
+`a_released_instance_holds_no_vertices_and_morphs_are_shared`.
+
+**Done when.** `cargo test -p euc_char_render -p euc_geometry`; `cargo run -p xtask -- ci`.
+
+**Built.** `Characters::set_mesh_lods`, `mesh_lods` and `drawn_mesh`, `CharacterLods`,
+`CharacterLodMesh`, `CharacterLodChain::near_cap` (`r.char.near_cap`, live, default 56) and
+`LOD_HYSTERESIS`. Geometry's `Skinning` gained `set_source`, `release`, `add_released`,
+`set_shared_morphs` and `still_morphs`.
+- `bench_horde` on a software driver (lavapipe), 200 bodies of 14,000, 5,000 or 1,800 triangles, 127
+  in view: skinned vertices fall from 889,508 to 204,408, and the median frame from 296 ms to 55 ms
+  (201 to 52 ms in an earlier run). A GPU is not measured.
+
+**Still open:**
+- A character only a shadow map sees competes for hero and near places by distance with those a
+  camera sees, as heroes did before. Ranking the camera's first would swap meshes as it turns.
+- The competitive limit of 16 characters at LOD0 and LOD1 is CHAR-12's.
+- Every LOD is skinned in its own pose. Bodies that share baked animation are CHAR-07.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), LOD selection.
 
 ## Module rules for implementers
 

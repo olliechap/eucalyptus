@@ -16,6 +16,8 @@
   plus its frame state), tagged budgets (`MemTag`, `MemoryBudget`,
   `BudgetReport`, `TagReport`) that work before `MemorySystem::init`, `PressureLevel`, and
   `CountingAllocator`, an opt-in `GlobalAlloc` this crate does not install, and `AlignedBlock` (MEM-02).
+- `src/segments.rs`: a span of address space per tag for small blocks, over exclusive mimalloc
+  arenas, so a free charges the tag that made the block (MEM-24, review).
 - `src/virtual.rs`: `VirtualRange` (reserve once, commit as it grows, charged to a tag) and
   `FrameArena::virtual_backed` (MEM-03); `VirtualRange::decommit_to` gives pages back from the
   top, `Arena::virtual_backed` bumps through a tagged range as frame arenas do, `Arena::trim`
@@ -1436,7 +1438,7 @@ no samples. No settings. Person checks as MEM-07.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | MEM-01 | review |
+| P5 | S | MEM-01 | done |
 
 A block under 64 KiB is charged at its free to the freeing thread's tag; the spec moves to v2
 segments only past 5%. `--cfg euc_exact_tags` makes `LARGE_ALLOCATION` 0, so every block carries the
@@ -1464,11 +1466,13 @@ and the control, the same pair with the tick `Untagged`:
 
 Choices the WP did not make: (1) the runs are made comparable by waiting for each read when it is asked for (`SettledIo` around `IoBridge`) and handing it over at the streamer's next poll, so which cells load on which tick does not depend on thread timing, at the cost of reads that never overlap a tick; (2) the IO threads never flush their counters, so the totals are compared within what two such threads can hold back (`LAG_BYTES`, 256 KiB), not to the byte; (3) the figure is the worst sample on the WP's measure, with half of it (bytes on the wrong tag) beside it, as the MEM-23 ruling, point 4, says; (4) the tick runs under `World` by default, the tag world partition's spec charges, with `EUC_MEM23_TICK_TAG` to run it under another fixed tag (the control runs it `Untagged`), as the MEM-23 ruling, point 1, says. Clippy under the exact cfg passes: `RUSTFLAGS="--cfg euc_exact_tags" cargo clippy -p euc_memory --all-targets -- -D warnings` and the same for `-p euc_world --test small_object_tags` (2026-12-20); no ci step runs it, since the cfg is for a manual measurement. `xtask miri`: `euc_memory`'s library tests pass under Miri (96 passed, 6 ignored); the run was stopped at its 40-minute cap partway through `euc_kernel`'s scope tests, which this change does not touch, so the `euc_ecs` and `euc_web_memory` steps did not run; the merge runs `xtask ci`, Miri included, to completion. Not yet run: `xtask ci`, Windows and macOS. Since IO-38 the decode jobs and IO threads charge `Streaming`, not `Untagged`, so the test's control is `EUC_MEM23_TICK_TAG=Streaming`; IO-38's Built has the pair and the control measured after that change.
 
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1127. The figure is over the 5% trigger, so MEM-24 was built (review). Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
+
 ### MEM-24 Per-tag small-object segments, unforked
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | MEM-23 | todo |
+| P5 | L | MEM-23 | review |
 
 Exact small-block tags without a header (MEMORY-D3) on mimalloc as it is. `libmimalloc-sys`'s
 `extended` feature (0.1.49) adds `cty`, new to the lock file, MIT OR Apache-2.0, which `deny.toml`
@@ -1482,6 +1486,61 @@ Then `free_charges_allocating_tag_across_threads` for small blocks, the property
 sign-off; Windows and macOS runs. **Measure.** MEM-23's `small_object_tag_error_under_a_streaming_workload`,
 this backend against `--cfg euc_exact_tags`, is at most 1% at every sample on MEM-23's measure; the
 figure goes in Built.
+
+**Built (review).** Provisional on: MEM-23 (`done`; its open person checks carry over). A tag's
+small blocks (under 64 KiB) come from its own 1 GiB span of one 256 GiB stretch of address space
+(`src/segments.rs`), reserved at the first small allocation and committed by mimalloc as it fills.
+A span is an exclusive mimalloc v3 arena with one heap, made at the tag's first small allocation. A
+free or a resize takes the tag from the address, on any thread and under any tag, so invariant 1
+now holds for small blocks. A block keeps its tag when it is resized, across the 64 KiB threshold too.
+
+- **When a span cannot serve a block it carries a 16-byte header**, as large blocks do, so its tag
+  is still exact: a host that refuses the address space, a tag past the first 128 (mimalloc holds
+  160 arenas and its default heap needs some), a full span, an alignment past 64 KiB, and a thread
+  that allocates while another is making the span. Nothing waits.
+- **A full span is closed**, and tried once in 4,096 of its tag's allocations: asking a full arena
+  makes mimalloc walk every page the thread holds, which cost up to 105 µs an allocation in the
+  review's case and costs 111 ns now.
+- **Differs from the text above:** one heap a tag, not one a thread a tag, since v3's heaps are
+  usable from any thread and keep their own per-thread parts; and no `busy` guard, since making a
+  heap calls only C code that never calls Rust's allocator (`small_tags.rs` checks it on the totals).
+- **No spans** in a browser, on 32-bit and under Miri: a small block's free or resize there charges
+  the thread's current tag, as before.
+- New public `tagged_spans()`: how many tags have a span. `libmimalloc-sys` is a direct dependency
+  (`arena`, `extended`); `cty` 0.2.2 (MIT OR Apache-2.0) is new to the lock file.
+
+The four "tests first" passed: `a_full_exclusive_arena_never_falls_back_to_the_os`,
+`a_finished_threads_pages_stay_in_their_tags_span`, and, with `EucAllocator` installed,
+`every_block_is_charged_once_to_the_tag_that_made_it` (heap making and the totals, and the model of
+four churning threads).
+
+**Measured** (Linux container, 4 cores, 2026-12-21). MEM-23's figure is **0.12% at worst** over its 20
+samples with the tick under `World` and 0.10% under `Streaming`, against 96.7% before and a 1%
+limit (`ci-logs/mem24/mem23-measure.log`). What is left is what the IO threads have not flushed. That
+workload's peak memory went from 235 to 243 MiB and its time from 8.4 to 8.5 s.
+
+| Row (release medians) | Before | After | Target | Limit | |
+|---|---|---|---|---|---|
+| `bench_global_small` | 8.6 ns | 12.8 ns | 12 ns | 20 ns | inside the limit |
+| `bench_tag_overhead` | 94 to 102% | 182 to 188% | 5% | 10% | **fails**, as before |
+| `bench_global_mt` | 28 to 30 ns | 35 ns | 25 ns | 50 ns | inside the limit |
+
+The benches (`tests/bench_global.rs`, `ci-logs/mem24/bench-global.log`) print and have no baseline.
+They miss a worse case the review timed: a tag that changes on every allocation costs 27 to 29 ns a
+pair (9.5 ns before), past the 20 ns limit, because mimalloc caches one heap a thread. MEM-27.
+
+**Ruling.** `reviews/mem24-ruling.md` (Decision Maker, 2026-12-21): accepted for `review` with its
+edits, made here, and the protected-area sign-off given for Linux.
+
+**Other tests.** `global.rs`: `small_frees_and_resizes_charge_the_allocating_tag_across_threads`,
+`a_full_span_falls_back_to_headers_and_is_used_again`,
+`a_large_alignment_takes_a_header_and_leaves_the_span_open` and
+`a_zeroed_block_is_zero_where_another_block_was`; `tests/many_tags.rs`: 190 tags, 128 spans.
+
+Still open:
+
+- Person check: `cargo test -p euc_memory` on Windows and on macOS. This code has been neither built
+  nor run there, and `eucalyptus-mcp` installs `EucAllocator`, so it runs on developers' machines.
 
 ### MEM-25 Per-tag segments in a mimalloc fork
 
@@ -1503,6 +1562,26 @@ Each console's `sys` backend (reserve, commit, decommit, release, page size, lar
 mimalloc patches live in the private repository. Once one exists, this repository gets only a public
 hook, `pub unsafe trait PageProvider` and `install_page_provider(&'static dyn PageProvider)` (before
 the first reserve), tested with a heap-backed provider. No console SDK names or headers ever go here.
+
+### MEM-27 Cheaper tagged small allocations
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | MEM-24 | todo |
+
+**Scope.** Filed by the MEM-24 ruling (`reviews/mem24-ruling.md`, point 3). A small allocation and its
+free cost 12.8 ns with tagged spans (8.6 before), and 27 to 29 ns when the tag changes on every
+allocation, because mimalloc caches one heap a thread and looks any other up. Add a bench whose tag
+changes on every allocation to `tests/bench_global.rs`, avoid that lookup, and trim the two `count`
+calls a pair makes.
+
+**Done when.** On the reference machine the new bench is at most 20 ns and `bench_global_small` at
+most 12 ns; MEM-23's figure is still at most 1%; `cargo run -p xtask -- ci` passes.
+
+Person check: whether `bench_tag_overhead`'s 5% and 10% can stand beside the 12 ns row, since 10% of
+a 4 ns backend pair is less than thread-local counting costs.
+
+**Spec.** [memory.md](../../modules/core/memory.md) (Tagging; Performance budgets).
 
 ## Module rules for implementers
 

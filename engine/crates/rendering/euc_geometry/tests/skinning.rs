@@ -6,8 +6,8 @@
 use std::sync::{Arc, Mutex};
 
 use euc_geometry::{
-    skin_normal_dq, skin_point_dq, skin_tangent, skin_tangent_dq, SkinSource, SkinWeights,
-    Skinning, SkinningFeature, SkinningMethod, SKIN_PASS,
+    skin_normal_dq, skin_point_dq, skin_tangent, skin_tangent_dq, MorphTarget, MorphTargets,
+    SkinSource, SkinWeights, Skinning, SkinningFeature, SkinningMethod, SKIN_PASS,
 };
 use euc_math::{DVec3, Quat, Transform, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
@@ -477,5 +477,52 @@ fn a_crowd_skins_in_one_dispatch_and_bounds_follow_the_pose() {
     }
     frame(&mut s.r);
     assert_eq!(s.skinning.stats().instances, 32);
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+/// An instance drawn another way gives its skinned vertices back and takes them again, and
+/// instances of one mesh share its morph deltas.
+#[test]
+fn a_released_instance_holds_no_vertices_and_morphs_are_shared() {
+    let Some(mut s) = setup(None) else {
+        return;
+    };
+    let device = s.r.device().clone();
+    let source = s.skinning.source(s.instance).unwrap();
+    let place = InstanceDesc::new(s.geometry, at(0.5, -1.0, -6.0));
+    let second = s.r.scene_mut().spawn(place).unwrap();
+    s.skinning.add_released(second, source);
+    frame(&mut s.r);
+    assert_eq!(s.skinning.stats().instances, 1);
+    assert!(s.skinning.read(&device, second).is_err());
+
+    s.skinning.set_source(second, source);
+    let targets = Arc::new(MorphTargets {
+        targets: vec![MorphTarget {
+            name: "wide".into(),
+            positions: vec![[1.0, 0.0, 0.0]; source.vertex_count as usize],
+            normals: Vec::new(),
+        }],
+    });
+    for instance in [s.instance, second] {
+        s.skinning.set_shared_morphs(instance, &targets).unwrap();
+    }
+    s.skinning.set_morph_weights(second, &[0.5]).unwrap();
+    frame(&mut s.r);
+    let stats = s.skinning.stats();
+    assert_eq!((stats.instances, stats.morph_sets), (2, 1));
+    let first_x = |i| s.skinning.read(&device, i).unwrap()[0].position[0];
+    assert!((first_x(second) - first_x(s.instance)).abs() > 0.4);
+
+    // A released instance keeps its targets; removing the last user frees the deltas.
+    s.skinning.remove(s.instance);
+    s.skinning.release(second);
+    frame(&mut s.r);
+    let stats = s.skinning.stats();
+    assert_eq!((stats.instances, stats.morph_sets), (0, 1));
+    s.skinning.remove(second);
+    frame(&mut s.r);
+    let stats = s.skinning.stats();
+    assert_eq!((stats.instances, stats.morph_sets), (0, 0));
     assert_eq!(device.take_validation_errors(), Vec::new());
 }

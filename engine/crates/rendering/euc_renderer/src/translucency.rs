@@ -400,7 +400,8 @@ pub mod twin {
     use super::{ForwardLight, OPTION_BLEND_SHIFT, OPTION_LIT, OPTION_PRESERVE_SPECULAR};
     use crate::forward_light::twin::{add, direct, mix, mul, scale};
     pub use crate::forward_light::twin::{
-        brdf, env_brdf, irradiance_from, radiance_from, sky_irradiance, sky_radiance, ForwardInputs,
+        brdf, env_brdf, irradiance_from, radiance_from, reflection_from, sky_irradiance,
+        sky_radiance, ForwardInputs,
     };
 
     /// A translucent surface at one pixel.
@@ -469,7 +470,7 @@ pub mod twin {
             );
             // reflect(-v, n)
             let r = n * (2.0 * n.dot(v)) - v;
-            let fallback = radiance_from(light, probe, r);
+            let fallback = reflection_from(light, probe, r, roughness);
             specular = add(specular, mul(reflection(r, roughness, fallback), env));
             reflectance = ((env[0] + env[1] + env[2]) / 3.0).clamp(0.0, 1.0);
         }

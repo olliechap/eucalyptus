@@ -257,8 +257,6 @@
         (file: "crates/core/euc_ecs/src/storage.rs", item: "Archetype::for_each", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/core/euc_ecs/src/storage.rs", item: "Archetype::write_each", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/core/euc_ecs/src/storage.rs", item: "SparseSet::assign", class: "call-only", reason: "called during the call; nothing kept"),
-        (file: "crates/core/euc_ecs/src/storage.rs", item: "Column::push_erased", class: "world-owned", reason: "the world's own storage, systems, events and registries, dropped with it"),
-        (file: "crates/core/euc_ecs/src/storage.rs", item: "Part.value", class: "world-owned", reason: "the world's own storage, systems, events and registries, dropped with it"),
         (file: "crates/core/euc_ecs/src/storage.rs", item: "Slot.column", class: "world-owned", reason: "the world's own storage, systems, events and registries, dropped with it"),
         (file: "crates/core/euc_ecs/src/storage.rs", item: "SparseSet.column", class: "world-owned", reason: "the world's own storage, systems, events and registries, dropped with it"),
         (file: "crates/core/euc_ecs/src/storage.rs", item: "SparseSet::new", class: "world-owned", reason: "the world's own storage, systems, events and registries, dropped with it"),

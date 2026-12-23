@@ -1,0 +1,20 @@
+# cargo test -p euc_anticheat --test soak -- --nocapture
+ACHT-24 bursty 1%, a tap every 11 ticks, seed 1: 40000 ticks, 200 synthesised (longest run 13), 0 of 3571 taps lost, 15 recovered, 0 overflowed, 0 events
+ACHT-24 bursty 1%, a tap every 11 ticks, seed 2: 40000 ticks, 199 synthesised (longest run 15), 0 of 3571 taps lost, 20 recovered, 0 overflowed, 0 events
+ACHT-24 bursty 1%, a tap every 11 ticks, seed 3: 40000 ticks, 278 synthesised (longest run 26), 0 of 3571 taps lost, 19 recovered, 0 overflowed, 0 events
+ACHT-24 bursty 1%, a tap every 11 ticks, seed 4: 40000 ticks, 247 synthesised (longest run 19), 0 of 3571 taps lost, 25 recovered, 0 overflowed, 0 events
+ACHT-24 bursty 1%, a tap every 4 ticks, seed 1: 40000 ticks, 200 synthesised (longest run 13), 0 of 9820 taps lost, 46 recovered, 0 overflowed, 0 events
+ACHT-24 bursty 1%, a tap every 4 ticks, seed 2: 40000 ticks, 199 synthesised (longest run 15), 0 of 9820 taps lost, 49 recovered, 0 overflowed, 0 events
+ACHT-24 bursty 1%, a tap every 4 ticks, seed 3: 40000 ticks, 278 synthesised (longest run 26), 0 of 9820 taps lost, 67 recovered, 0 overflowed, 0 events
+ACHT-24 bursty 1%, a tap every 4 ticks, seed 4: 40000 ticks, 247 synthesised (longest run 19), 1 of 9820 taps lost, 64 recovered, 0 overflowed, 0 events
+ACHT-24 bursty 1%, a tap every 6 ticks, seed 1: 40000 ticks, 200 synthesised (longest run 13), 0 of 6547 taps lost, 33 recovered, 0 overflowed, 0 events
+ACHT-24 bursty 1%, a tap every 6 ticks, seed 2: 40000 ticks, 199 synthesised (longest run 15), 0 of 6547 taps lost, 33 recovered, 0 overflowed, 0 events
+ACHT-24 bursty 1%, a tap every 6 ticks, seed 3: 40000 ticks, 278 synthesised (longest run 26), 0 of 6547 taps lost, 35 recovered, 0 overflowed, 0 events
+ACHT-24 bursty 1%, a tap every 6 ticks, seed 4: 40000 ticks, 247 synthesised (longest run 19), 0 of 6547 taps lost, 45 recovered, 0 overflowed, 0 events
+ACHT-24 good_wifi, a tap every 11 ticks, seed 1: 40000 ticks, 5 synthesised (longest run 3), 0 of 3571 taps lost, 0 recovered, 0 overflowed, 0 events
+ACHT-24 good_wifi, a tap every 4 ticks, seed 1: 40000 ticks, 5 synthesised (longest run 3), 0 of 9820 taps lost, 1 recovered, 0 overflowed, 0 events
+ACHT-24 good_wifi, a tap every 6 ticks, seed 1: 40000 ticks, 5 synthesised (longest run 3), 0 of 6547 taps lost, 0 recovered, 0 overflowed, 0 events
+ACHT-24 hitching, bursty 1%, seed 1: 0 overflowed, 0 Info, 0 Review
+ACHT-24 hitching, bursty 1%, seed 2: 1 overflowed, 1 Info, 0 Review
+ACHT-24 hitching, bursty 1%, seed 3: 2 overflowed, 2 Info, 0 Review
+ACHT-24 hitching, bursty 1%, seed 4: 2 overflowed, 2 Info, 0 Review

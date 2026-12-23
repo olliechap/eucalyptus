@@ -1121,6 +1121,70 @@ fn the_sky_sh_lights_surfaces_by_direction() {
     assert_eq!(again.hdr, flat.hdr);
 }
 
+/// LGT-56: a two-colour sky in a metal wall seen straight on, so the reflected direction crosses
+/// the horizon half way down it. A mirror shows the hard horizon; a rough wall blends the halves
+/// as `sky_share` has it, with no step at the horizon.
+#[test]
+fn rough_surfaces_blend_the_sky_halves() {
+    let Some(mut s) = Scene::new() else { return };
+    let mut settings = s.lighting.settings();
+    settings.reflections = ReflectionMethod::Probes;
+    s.lighting.set_settings(settings);
+    let view = camera(at(0.0, 0.0, 2.0), at(0.0, 0.0, 0.0));
+    let mut walls = Vec::new();
+    for (i, roughness) in [0.05f32, 0.5, 1.0].into_iter().enumerate() {
+        let scene = s.r.scene_mut();
+        let material = scene.add_material(MaterialParams {
+            base_color: [1.0; 4],
+            roughness,
+            metallic: 1.0,
+            ..MaterialParams::default()
+        });
+        let mut desc = InstanceDesc::new(s.cube, at(20.0 * i as f64, 0.0, -0.5));
+        desc.scale = Vec3::new(10.0, 10.0, 1.0);
+        desc.material = material;
+        scene.spawn(desc).expect("instance");
+        let mut view = view.clone();
+        view.position = at(20.0 * i as f64, 0.0, 2.0);
+        walls.push((roughness, view));
+    }
+    let column = |s: &mut Scene, view: &View, (up, down): (f32, f32)| -> Vec<f32> {
+        s.lighting.set_sky(SkyLight {
+            intensity_scale: 1.0,
+            upper_hemisphere_color: [up; 3],
+            lower_hemisphere_color: [down; 3],
+        });
+        let frame = s.render(view, 1);
+        (0..SIZE)
+            .map(|y| luminance(frame.hdr(SIZE / 2, y)))
+            .collect()
+    };
+    for (roughness, view) in walls {
+        // Over the same wall under an even sky, so its reflectance divides out.
+        let even = column(&mut s, &view, (100.0, 100.0));
+        let split = column(&mut s, &view, (100.0, 0.0));
+        let share: Vec<f32> = split.iter().zip(&even).map(|(a, b)| a / b).collect();
+        for (y, got) in share.iter().enumerate() {
+            // The wall faces the eye, so the reflected ray keeps its slope up or down.
+            let up = (0.5 - (y as f32 + 0.5) / SIZE as f32) * 2.0 * (0.5f32).tan();
+            let across = (0.5 / SIZE as f32) * 2.0 * (0.5f32).tan();
+            let height = up / (1.0 + up * up + across * across).sqrt();
+            let want = euc_renderer::captures::sky_share(height, roughness);
+            assert!(
+                (got - want).abs() < 0.02,
+                "{roughness} row {y}: {got} {want}"
+            );
+        }
+        let step = share.windows(2).map(|w| w[0] - w[1]).fold(0.0f32, f32::max);
+        eprintln!("roughness {roughness}: largest step between rows {step}");
+        if roughness < 0.1 {
+            assert!(step > 0.5, "a mirror keeps the horizon: {step}");
+        } else {
+            assert!(step < 0.05, "{roughness}: {step}");
+        }
+    }
+}
+
 /// The cube's texel convention (Vulkan and D3D, as wgpu samples): the direction through
 /// `(u, v)` of `face` (+X, −X, +Y, −Y, +Z, −Z).
 fn cube_direction(face: u32, u: f32, v: f32) -> Vec3 {

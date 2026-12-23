@@ -7949,3 +7949,60 @@ and the ruling recorded here; `cargo test -p euc_lighting --test sdf_gi_gates` o
 **Review.** Rendering: a reblessed golden is the qa-lead's, as for LGT-46.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (SDF GI); LGT-51.
+
+### LGT-56 Sky reflections spread by roughness
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | LGT-14, ENV-14 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine. A matte surface showed a hard line where its reflected direction crossed the horizon,
+because the fallback sky reflection picked one hemisphere or the other.
+
+**Scope.** The sky term of the resolve, the forward pass and translucents, with CPU twins. Reflections
+from probes, captures and SSR are unchanged.
+
+**Tests.** `rough_surfaces_blend_the_sky_halves`, `specular_bands_follow_the_lobe`,
+`the_sky_share_follows_the_lobe`.
+
+**Done when.** `cargo test -p euc_lighting -p euc_renderer`; `cargo run -p xtask -- ci`.
+
+**Review.** A mirror still reflects one half. Every pipeline that includes the capture WGSL changes its
+shader hash, so cooked PSOs are cooked again.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md); LGT-14, ENV-14.
+
+**Built (review).** As scoped. The band factors are fitted to the GGX lobe and checked against a numeric
+integral of it. The module hash pins of translucent and lit particle materials moved with it.
+Ruling: `reviews/engine-feedback-ruling.md`.
+
+### LGT-57 Contact shadows draw no dots around thin shapes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | LGT-04 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine. Contact shadows drew dotted lines around thin clothing on characters under a low sun.
+
+**Scope.** The march in the resolve. No new setting; the length and step settings keep their keys and
+defaults.
+
+**Tests.** `contact_shadows_draw_no_dots_around_thin_sheets` (it fails on the old march, 17.4 and 6.4
+of added speckle against a bound of 4); `contact_shadows_match_the_reference` and
+`contact_shadows_leave_open_ground_lit_under_jitter` keep their bounds.
+
+**Done when.** `cargo test -p euc_lighting --test screen_space`; `cargo run -p xtask -- ci`.
+
+**Review.** The trade: a caster thinner than a step loses some of its contact shadow (the FLIP figures
+in the spec), and a hit in a ray's first half step darkens by a half to three quarters at most,
+since the samples before the start do not count. A hit takes four more depth reads, and the march
+goes on past a partial hit, where it used to stop at the first: at worst about five reads a step.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (contact shadows); LGT-04.
+
+**Built (review).** As scoped. Measured with a coarse shadow map too (256): speckle falls by 30 to 45%
+there, and the lone dots go; what is left is the edge of a contact shadow the map misses.
+Ruling: `reviews/engine-feedback-ruling.md`.
+
+Still open:
+- Person check: the cost of `lighting.resolve` on a real GPU, with VER-20's run; lavapipe's time says little about it.
