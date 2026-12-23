@@ -250,3 +250,18 @@ fn a_locale_switch_measures_text_again() {
     frame(&mut ui);
     assert_eq!(ui.layout_rect(a), Some(en));
 }
+
+#[test]
+fn a_scale_change_measures_text_again() {
+    let (mut ui, panel) = screen(&[("a", "Play")], &[]);
+    let a = add(&mut ui, panel, "a", Text::new(TextSource::key("a")));
+    frame(&mut ui);
+    let small = ui.layout_rect(a).unwrap();
+    ui.set_viewport(640.0, 480.0, 2.0);
+    frame(&mut ui);
+    let big = ui.layout_rect(a).unwrap();
+    assert!(big.h >= small.h * 1.8, "{small:?} {big:?}");
+    ui.set_viewport(640.0, 480.0, 1.0);
+    frame(&mut ui);
+    assert_eq!(ui.layout_rect(a), Some(small));
+}

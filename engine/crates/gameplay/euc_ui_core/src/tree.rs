@@ -319,6 +319,7 @@ impl UiTree {
 
     /// Resizes the viewport or changes the scale. Everything is laid out again.
     pub fn set_viewport(&mut self, width: f32, height: f32, scale: f32) {
+        let old_scale = self.desc.scale;
         self.desc = UiRootDesc {
             width: width.max(0.0),
             height: height.max(0.0),
@@ -329,6 +330,11 @@ impl UiTree {
             },
         };
         self.restyle_all();
+        // Text is measured in pixels, which a style in units does not show. A game may call this
+        // every frame, so only a new scale measures again.
+        if self.desc.scale != old_scale {
+            self.remeasure_all();
+        }
     }
 
     pub fn text_system(&mut self) -> &mut TextSystem {
@@ -1339,7 +1345,8 @@ impl UiTree {
         self.layout_dirty = true;
     }
 
-    /// Measures every leaf again at the next layout: the text changed under unchanged styles.
+    /// Measures every leaf again at the next layout: its text or the scale changed under unchanged
+    /// styles.
     fn remeasure_all(&mut self) {
         for n in &self.nodes {
             if n.alive && !n.widget.is_container() {
