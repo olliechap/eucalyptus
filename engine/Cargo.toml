@@ -289,6 +289,15 @@ mimalloc = { version = "0.1", default-features = false }
 libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["arena", "extended"] }
 # Virtual memory on Windows for euc_memory (MIT OR Apache-2.0).
 windows-sys = "0.61"
+# The system voices of menu narration (UI-31, reviews/ui31-ruling.md), only through euc_platform's
+# `speech` feature: SAPI on Windows (MIT OR Apache-2.0), AVSpeechSynthesizer on macOS (`objc2` MIT;
+# the framework crates Zlib OR Apache-2.0 OR MIT). Each is the line already in the lock through
+# wgpu, cpal and arboard, so there is one copy; a newer `windows` line would be a second.
+windows = { version = "0.62", default-features = false }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std"] }
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std"] }
 # Every winit default but one: `wayland-csd-adwaita-notitle` draws Wayland decorations without a
 # title, so ab_glyph and the unmaintained ttf-parser (RUSTSEC-2026-0192) and its embedded OFL font
 # are not linked. A game or the studio that wants titled decorations turns `wayland-csd-adwaita`

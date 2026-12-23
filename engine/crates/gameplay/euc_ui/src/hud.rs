@@ -686,6 +686,10 @@ impl Widget for Subtitle {
     fn live(&self) -> A11yLive {
         A11yLive::Polite
     }
+    /// The line is being spoken already, so menu narration never reads it (UI-31).
+    fn spoken(&self) -> bool {
+        true
+    }
     any_impl!();
 }
 

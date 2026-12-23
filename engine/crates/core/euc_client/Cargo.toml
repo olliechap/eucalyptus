@@ -94,7 +94,8 @@ euc_online = { workspace = true, optional = true }
 # materials' pipelines), a peer at L5 (runtime-kernel spec, "Game client").
 euc_package = { workspace = true }
 # SDL3 gamepads (PLAT-10). `gamepads-gilrs` links gilrs on macOS only, until PLAT-13 (PLAT-11).
-euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs"] }
+# `speech` is menu narration's system voice, in a browser too (UI-31).
+euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs", "speech"] }
 euc_post = { workspace = true, optional = true }
 euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
@@ -113,7 +114,7 @@ winit = { workspace = true }
 # Screen readers (UI-12): AccessKit's bridge on Windows and macOS, for every native game. The
 # browser has no AccessKit backend; its bridge is UI-29.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs", "accessibility"] }
+euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs", "speech", "accessibility"] }
 
 # The browser build (wasm32): the page's canvas, console and loading line, the fetch of the
 # game's content package (IO-16), and the task that awaits the GPU device there (RHI-33).

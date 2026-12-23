@@ -667,6 +667,27 @@ impl Strings {
         text
     }
 
+    /// Formats a string the engine carries English for (menu narration's phrases, UI-31): the
+    /// tables' text when they serve the key, as [`Self::format`] does, else `english`, without
+    /// the pseudo-locale. A key that no table has is not reported missing; one that some table
+    /// has and the current locale and the fallback lack is.
+    pub(crate) fn format_or(
+        &self,
+        key: LocKey,
+        english: &Message,
+        args: &[(&str, LocArg)],
+    ) -> String {
+        if self.find(key).is_some() {
+            return self.format(key, args);
+        }
+        if self.tables.values().any(|t| t.entries.contains_key(&key)) {
+            self.missing.borrow_mut().insert(key);
+        }
+        let mut text = String::new();
+        english.format_into(&self.cldr, args, false, &mut text);
+        text
+    }
+
     /// The source id of a key in any table, or its hash in hex when no table knows it.
     pub(crate) fn id_text(&self, key: LocKey) -> String {
         self.tables

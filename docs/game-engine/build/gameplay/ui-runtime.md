@@ -47,6 +47,8 @@
   `ui_set_locale` tools (UI-35, review).
 - The system's language when `ui.locale` is empty: `euc_platform::preferred_locales` matched
   against the loaded tables by `match_locale` (UI-36, review).
+- Menu narration: `MenuNarrator` in `euc_ui_core`, the speech hook and system voices in
+  `euc_platform::speech`, and `ui.narration` live (UI-31, review).
 - **Missing:** style inheritance, box shadows, `em`
   units, field generation within its budget, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
@@ -1538,11 +1540,68 @@ row); UI-10, UI-19.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | UI-12 | todo |
+| P5 | L | UI-12, UI-36 | review |
 
-**Scope.** `ui.narration` made live: a text-to-speech hook fed by focus and live-region changes from `A11yTracker`, for players without a screen reader.
+**Scope.** Menus read aloud for players without a screen reader: the narrator (what to say), the
+speech hook, a system voice on Windows, macOS, Linux and in the browser, three live settings, the
+client wiring, and tests with no audio and no OS voice.
 
-**Spec.** reviews/ui12-ruling.md point 15; the `ui.narration` setting.
+**Ruling.** reviews/ui31-ruling.md; its API names, tests and must-nots are binding.
+
+**Spec.** That ruling; [ui-runtime.md](../../modules/gameplay/ui-runtime.md) "Accessibility";
+[platform.md](../../modules/core/platform.md) Implementation status.
+
+**Settings.** `ui.narration` live; `ui.narration_rate` and `ui.narration_volume` new. The three and
+`ui.screen_reader` are on the Accessibility page (`Page::of`).
+
+**Done when.**
+- `cargo test -p euc_ui_core -p euc_ui -p euc_settings`
+- `cargo test -p euc_platform --features speech,accessibility`
+- `cargo test -p euc_client narration`
+- `cargo check -p euc_platform --no-default-features --features speech` for
+  `x86_64-pc-windows-msvc` and `aarch64-apple-darwin`, and clippy with `-D warnings` for
+  `wasm32-unknown-unknown`
+- `cargo run -p xtask -- check-server`, `check-settings`, `loc-keys`, then `ci` with cargo-deny run
+- the `Cargo.lock` diff adds no package
+
+**Review.** `// SAFETY:` on every block; no text reaches SSIP or SAPI unescaped; nothing built with
+narration off; the `windows` version unchanged; no `cfg` in `euc_client` or `euc_ui`.
+
+**Built (review).** As the ruling says. Provisional on: UI-12 and UI-36 (review).
+- `euc_platform::speech`: `mod.rs` (the hook, `screen_reader_running`, each voice's rate and volume
+  mapping, SAPI's escaping), `worker.rs` (the `euc-speech` thread), `ssip.rs`, `windows.rs`,
+  `macos.rs`, `web.rs`. `[workspace.dependencies]` gains `windows` and four `objc2` crates at the
+  lines already in the lock, which gains no package.
+- `euc_ui_core::narration`: `MenuNarrator`, `NARRATION_STRINGS` (12), `add_narration_strings`.
+  `Widget::spoken` and `AccessibilityNode::spoken`, true for `Subtitle`.
+- `euc_ui`: `UiDriver::narrate`, the three setting keys. `euc_client`: `src/narration.rs` holds the
+  narrator, the voice and the switch behind `Client`; `Client::set_speech`; the `a11y_menu` example
+  takes `--narrate`, `--rate` and `--volume`.
+- Where the ruling left room: a phrase some other language's table has, but not the current one or
+  the source table, is spoken in English and reported missing; a live region inside a modal that
+  just opened is read with the modal's text, once; `SPEAK` that the server refuses never sends the
+  text, which it would read as commands; a reply is cut off at 64 lines.
+- The ruling's title for the sample menu needs a named screen. `sample_menu` names none (UI-12's
+  tests pin that), so the example and the test name it. A non-modal menu with nothing focused says
+  nothing until the player moves, as the ruling's point 7 reads.
+
+**Tests.** `euc_ui_core/tests/narration.rs` (the ruling's eleven); `euc_ui`:
+`narration_strings_are_valid_messages`, `the_sample_menu_narrates`; `euc_platform`: the four plain
+ones, `ssip_*` against a fake server, and the worker's queue and shutdown; `euc_client`:
+`narration_setting_reaches_the_voice`, `narration_off_builds_no_tree`,
+`a_running_screen_reader_silences_narration`, `narration_makes_no_system_voice_offscreen`,
+`narration_follows_the_settings_and_the_ui`; `euc_settings`:
+`the_new_rows_show_on_their_pages_with_their_scope`.
+
+**Still open:**
+- Person check: on Windows, `cargo run -p euc_client --example a11y_menu --no-default-features --
+  --narrate`: the menu's title, focus moves, the toggle and the slider are heard; `--rate` and
+  `--volume` change it; fast movement never lags behind; with NVDA running, narration is silent.
+- Person check: the same on macOS, with VoiceOver as the screen reader.
+- Person check: the same on a Linux desktop with speech-dispatcher, and no hang where it is not
+  installed.
+- Person check: the same in Chrome after the first click.
+- Person check: the wording of the twelve phrases (`NARRATION_STRINGS`).
 
 ### UI-32 BiDi, scripts and line breaking
 

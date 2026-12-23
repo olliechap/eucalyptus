@@ -193,6 +193,46 @@ What the game does:
 - **One tree.** The screen reader mirrors the one `UiTree` passed to `Client::update_ui`. A game
   that draws a second screen-space tree of its own is not read.
 
+## Read menus aloud
+
+For a player who sees the screen badly and uses no screen reader, the engine can read menus aloud
+with the system's own voice. Players turn it on with `ui.narration` (off by default); its speed
+and volume are `ui.narration_rate` and `ui.narration_volume`. All three are on the settings
+screen's Accessibility page. If the game lists its settings rows itself
+(`PlayerSettingsDesc::rows`), add the three keys, or players cannot turn it on.
+
+`Client::update_ui` does the rest: it says a screen's name as it opens, each control as focus
+reaches it ("Play, button", "Volume, slider, 4"), a value as it changes, and toasts. A modal's text
+is read before its first button. Subtitles are left out, because the line is already spoken. To
+use a voice of the game's own, or a console's, implement `euc_platform::speech::SpeechBackend` and
+pass it to `client.set_speech`.
+
+What the game does:
+
+- **Name each screen.** Narration says the name of the screen that holds the focus:
+  `ui.set_a11y_label(screen, Some(TextSource::key("menu.options.title")))`, on the node
+  `push_screen` gave. A title drawn as `Text` in a menu is not read by itself.
+- **Focus the first control when a menu opens.** A menu with nothing focused says nothing until the
+  player moves; a modal is read as it opens either way.
+- **Name what has no text,** as for screen readers above. The audit finds the icon-only controls.
+- **Translate the phrases.** `euc_ui::NARRATION_STRINGS` lists the twelve `narration.*` ids with
+  their English. Put them in the game's `strings/en/`, so translators get them with the rest; for a
+  table built in code, `euc_ui::add_narration_strings(&mut table)` adds them. Until a language has
+  them, its players hear the English phrase in that language's voice.
+- **Test it.** `UiDriver::narrate()` returns what a player would hear since the last call.
+
+What to tell players:
+
+- Use narration or a screen reader, not both. With NVDA, JAWS or VoiceOver running, narration says
+  nothing. Windows does not report Narrator, so both would speak.
+- On Linux it needs speech-dispatcher, which most desktops install. Without it the game logs one
+  line and goes on in silence.
+- On Windows some languages have only newer voices that SAPI, which the engine uses, does not
+  list. Their text is read by the default voice.
+- A browser speaks only after the player's first click or key press. Some of Chrome's voices send
+  the text to a server; the engine picks a voice on the player's machine when there is one for the
+  language.
+
 ## Not built yet
 
 - A paper theme: style sheets are the game's (a theme is a style sheet, not an engine change).

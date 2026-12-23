@@ -20,6 +20,7 @@ fn node(id: u64, role: A11yRole, label: &str, children: &[u64]) -> Accessibility
         disabled: false,
         modal: false,
         live: A11yLive::Off,
+        spoken: false,
         bounds: A11yRect {
             x: 10.0,
             y: 20.0,

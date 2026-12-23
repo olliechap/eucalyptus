@@ -22,6 +22,7 @@ use euc_platform::a11y::ScreenReaderBridge;
 #[cfg(target_arch = "wasm32")]
 use euc_platform::page::{self, PageRequests};
 use euc_platform::page::{PageEvent, PagePause};
+use euc_platform::speech::Speech;
 use euc_platform::{
     canvas_drawing_size, known_dir, monitors, now_ns, window_attributes, window_drawing_size,
     DisplaySettings, KnownDir, MonitorInfo, RawInputEvent, RawInputKind, Side, WindowDesc,
@@ -50,6 +51,7 @@ use crate::audio::Audio;
 use crate::features::{check_pipeline, Features};
 use crate::input::FIXED_STEP_NS;
 use crate::input::{Input, InputDesc, PLAYER};
+use crate::narration::Narration;
 use crate::overlay::Overlay;
 use crate::play::WindowPlay;
 use crate::telemetry::{forward_settings, open_telemetry, telemetry_settings};
@@ -548,6 +550,8 @@ pub struct Client {
     a11y: A11yTracker,
     /// The bridge's requests, taken each UI frame.
     a11y_requests: Vec<euc_ui::A11yRequest>,
+    /// Menu narration (UI-31): silent, with no voice, until `ui.narration` is on.
+    narration: Narration,
 }
 
 /// A listener [`Client::on_settings_applied`] keeps: it reads the player's settings by key.
@@ -978,6 +982,7 @@ impl Client {
             screen_reader: ScreenReaderBridge::inactive(),
             a11y: A11yTracker::new(),
             a11y_requests: Vec::new(),
+            narration: Narration::new(!desc.offscreen),
             frames: 0,
             frame_shots: desc.offscreen && !desc.shots.is_empty(),
             shots: desc.shots,
@@ -1250,6 +1255,7 @@ impl Client {
         {
             self.screen_reader.update(update);
         }
+        self.narration.update(ui);
         self.features.ui.submit(ui);
         out
     }
@@ -1259,6 +1265,18 @@ impl Client {
         if let Some(parts) = &self.window {
             self.screen_reader.window_event(&parts.window, event);
         }
+    }
+
+    /// Speaks menu narration through `speech` in place of the system's voice (UI-31): a console's
+    /// voice, or the game's own. It is used while `ui.narration` is on, offscreen too.
+    pub fn set_speech(&mut self, speech: Speech) {
+        let settings = &self.settings;
+        self.narration.set_speech(speech, &|k| settings.value(k));
+    }
+
+    /// Stops what narration is saying: the window lost focus.
+    pub(crate) fn stop_narration(&mut self) {
+        self.narration.stop();
     }
 
     /// The machine's power and thermal state (PLAT-07). Inject a state through
@@ -1440,7 +1458,8 @@ impl Client {
     /// features read, from the module settings files and the player's saved values; the
     /// swapchain's present mode (`rhi.present_mode`), low-latency pacing (`rhi.low_latency`) and the
     /// frame cap (`kernel.pacing`, `kernel.pacing_hz`); the
-    /// mixer's volumes; and input's dead zones, look and rumble strength. A game reads the rest
+    /// mixer's volumes; menu narration and its voice (`ui.narration*`); and input's dead zones, look
+    /// and rumble strength. A game reads the rest
     /// (UI scale, subtitles) from [`Client::settings`] when it needs them.
     pub fn apply_settings(&mut self) {
         let tier = self.settings.quality();
@@ -1498,6 +1517,7 @@ impl Client {
             .runtime
             .map
             .set_touch_tap_secs(euc_input::touch_tap_secs(|k| settings.value(k)));
+        self.narration.apply(&|k| settings.value(k));
         for listener in &mut self.settings_listeners {
             listener(&|k| settings.value(k));
         }

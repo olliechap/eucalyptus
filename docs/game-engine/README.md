@@ -450,6 +450,7 @@ CPU prepares frame N+1 while the GPU renders frame N, but input is sampled as la
 | GPU submit | `euc_renderer` (via kernel) | Optional dedicated submission thread |
 | Network IO (server) | `euc_transport` | Batched datagrams through platform `NetSubmit` (PLAT-D8) |
 | Crash watchdog | `euc_platform` | Hang detection from the main thread's heartbeat (`Watchdog`, PLAT-03) |
+| Speech | `euc_platform` | Only while menu narration is on, on Windows and Linux; blocked otherwise (UI-31) |
 
 ### 8.3 Worlds
 

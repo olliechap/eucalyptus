@@ -52,7 +52,8 @@ checks (guide page `ui.md`, "Translate my game's text"); never write UI text as 
 
 For each UI screen, a test asserts `euc_ui::a11y_audit(&ui.accessibility_tree())` is empty, so
 icon-only buttons, meters and meaningful images carry a screen-reader name (guide page `ui.md`,
-"Make menus readable by screen readers").
+"Make menus readable by screen readers"), and give each screen a name, which menu narration says
+as it opens ("Read menus aloud").
 
 For the browser, use `xtask web` (guide page `web.md`): `--smoke`, or `--smoke --no-browser`
 where there is no Chromium. If the game keeps a page of its own, check it with `--page <file>`

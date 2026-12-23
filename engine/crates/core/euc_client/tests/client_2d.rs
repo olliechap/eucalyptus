@@ -584,3 +584,46 @@ fn a_client_with_a_key_refuses_unsigned_content() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `ui.narration` through the client's own path (UI-31): a settings commit reaches the voice, and
+/// `update_ui` speaks the tree the game shows.
+#[test]
+fn narration_follows_the_settings_and_the_ui() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use euc_platform::speech::{Speech, SpeechBackend, SpeechParams, Utterance};
+    use euc_reflect::settings::SettingValue;
+    use euc_ui::{ReactiveCx, ScreenLayer, TextSource, UiRootDesc, UiTree};
+
+    struct Recorder(Rc<RefCell<Vec<String>>>);
+    impl SpeechBackend for Recorder {
+        fn speak(&mut self, utterance: &Utterance) {
+            self.0.borrow_mut().push(utterance.text.clone());
+        }
+        fn stop(&mut self) {}
+        fn set_params(&mut self, params: SpeechParams) {
+            self.0
+                .borrow_mut()
+                .push(format!("rate {}", params.rate_percent));
+        }
+    }
+
+    let said = Rc::new(RefCell::new(Vec::new()));
+    let mut client = Client::headless_for_test(desc().two_d()).unwrap();
+    client.set_speech(Speech::with_backend(Box::new(Recorder(Rc::clone(&said)))));
+    let mut ui = UiTree::new(UiRootDesc::default());
+    let mut cx = ReactiveCx::new();
+    let (_, screen) = ui.push_screen(ScreenLayer::Modal);
+    ui.set_a11y_label(screen, Some(TextSource::Raw("Paused".into())));
+    client.update_ui(&mut ui, &mut cx, 0.016);
+    assert!(said.borrow().is_empty(), "off by default");
+    let store = &mut client.settings.store;
+    store
+        .set("ui.narration_rate", SettingValue::Int(200))
+        .unwrap();
+    store.set("ui.narration", SettingValue::Bool(true)).unwrap();
+    client.apply_settings();
+    client.update_ui(&mut ui, &mut cx, 0.016);
+    assert_eq!(*said.borrow(), ["rate 200", "Paused"]);
+}

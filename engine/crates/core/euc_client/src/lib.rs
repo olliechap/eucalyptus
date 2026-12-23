@@ -75,6 +75,7 @@ mod frame_check;
 mod input;
 #[cfg(feature = "online")]
 mod lobby;
+mod narration;
 #[cfg(feature = "net")]
 mod net;
 #[cfg(all(feature = "net", target_arch = "wasm32"))]

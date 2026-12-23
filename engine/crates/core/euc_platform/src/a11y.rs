@@ -126,6 +126,9 @@ pub struct AccessibilityNode {
     /// A modal screen: a dialog that keeps focus until it closes.
     pub modal: bool,
     pub live: A11yLive,
+    /// The node's text is already heard (a subtitle), so menu narration leaves it out (UI-31).
+    /// Screen readers are not affected.
+    pub spoken: bool,
     pub bounds: A11yRect,
     pub actions: A11yActions,
     pub children: Vec<A11yNodeId>,
