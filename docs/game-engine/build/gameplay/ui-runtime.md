@@ -1650,6 +1650,202 @@ emoji, hyphenation.
 
 **Spec.** Text; Evolution path.
 
+### UI-41 Numbers that pop out of the world
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-06, UI-11 | doing |
+
+**Goal.** A game shows a number at a world point (damage, healing, a score, a pickup) that pops,
+rises and fades. Quick hits on one target add up into one number. Filed from game feedback
+(entry 20).
+
+**Read first.** Spec "World-space UI"; UI-06; `euc_ui/src/mission.rs` (`HitMarkerFeed`,
+`project_markers_measured`, `WorldMarkers`); `euc_ui_core/src/hud_data.rs`.
+
+**Change.** `euc_ui` (`src/pops.rs`, new; `src/template.rs`'s factory; `src/lib.rs`);
+`euc_ui_core` (`HudData::Pops`, `ScreenPop`; `FloatingNumbers` in the default theme); the
+settings file; `docs/guide/ui.md`.
+
+**API.**
+
+```rust
+pub struct PopLook { pub color: Option<Color>, pub size: f32, pub group: u8, pub message: Option<LocKey> }
+pub struct PopDesc { pub looks: Vec<PopLook>, pub life_s: f32, pub fade_s: f32, pub pop_s: f32,
+                     pub pop_scale: f32, pub rise: f32, pub spread: f32, pub merge_s: f32,
+                     pub max: usize, pub occluded: bool }
+impl PopDesc { pub const NUMBERS_MAX: &'static str = "ui.numbers.max"; pub fn with_settings(self, get) -> Self; }
+pub struct NumberPops { /* a fixed pool */ }
+impl NumberPops {
+    pub fn new(cx: &mut ReactiveCx, desc: PopDesc) -> Self;
+    pub fn add(&mut self, target: u64, pos: WorldPos, amount: f64, look: usize);
+    pub fn follow(&mut self, target: u64, pos: WorldPos);
+    pub fn tick(&mut self, dt: f32);
+    pub fn show(&mut self, cx: &mut ReactiveCx, view: &ProjectionDesc, reduced_motion: bool,
+                project: impl Fn(WorldPos) -> Option<Projected>);
+    pub fn bind(&self, ui: &mut UiTree, cx: &ReactiveCx, node: UiNodeId) -> Result<(), UiError>;
+    pub fn clear(&mut self); pub fn len(&self) -> usize; pub fn is_empty(&self) -> bool;
+}
+pub struct FloatingNumbers; // the widget; property `pops`
+```
+
+**Steps.**
+
+1. The pool holds at most `max` numbers in storage taken once; a new one past that replaces the
+   oldest. `max` 0 shows none.
+2. A hit joins a live number of the same `target` and look `group` whose last hit was under
+   `merge_s` ago: the amounts add, the point moves to the new hit, the pop and the life start
+   again, and the later look in `looks` wins (so a critical hit keeps its look). The rise goes on
+   from where it was, so the number never jumps down.
+3. `target` is the game's own id. The engine reads no damage event and knows no rule.
+4. The text is the look's `message` with the argument `n` (`+{$n :integer}`), or the whole number
+   in the locale's digits. No text of the engine's own.
+5. Colours: the look's, or the style's `color` for look 0 and `alert-color` for the rest. `size`
+   multiplies the style's `font-size`.
+6. Neighbours drift apart by a fixed pattern from the number's serial, not a random stream.
+7. With reduced motion a number neither pops, rises nor drifts; it holds and fades.
+8. Hidden behind the scene only when `occluded` is set, with UI-06's one-tap test.
+
+**Tests.** `quick_hits_on_one_target_add_up`, `a_late_hit_starts_a_new_number`,
+`groups_do_not_mix_and_a_critical_keeps_its_look`, `numbers_pop_rise_and_fade`,
+`a_merged_number_never_jumps_down`, `the_pool_replaces_the_oldest_and_never_grows`,
+`numbers_behind_the_camera_or_out_of_range_are_not_drawn`, `reduced_motion_holds_and_fades`,
+`numbers_use_the_locale_and_a_message`, and a golden, `floating_numbers.png`.
+
+**Settings.** `ui.numbers.max` (Int 0 to 256, default 64, live).
+
+**Done when.** `cargo test -p euc_ui -p euc_ui_core`, clippy, `check-settings`, `xtask ci`.
+
+**Review.** Nothing names a weapon, damage type or game; an idle pool costs nothing a frame.
+
+### UI-42 Keyframe animations
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-08 | doing |
+
+**Goal.** A style sheet describes an animation in timed steps and an element plays it, so a banner
+can slide in, hold and leave with no game code timing it. Filed from game feedback (entry 21).
+
+**Read first.** Spec "What to build" item 20; UI-08; `euc_ui_core/src/anim.rs`, `style.rs`,
+`tree.rs` (`advance`, `restyle`, `emit`).
+
+**Change.** `euc_ui_core` (`style.rs`, `anim.rs`, `tree.rs`); `euc_client`
+(`Client::update_ui`); `docs/guide/ui.md`.
+
+**API.**
+
+```text
+@keyframes banner { from { opacity: 0; transform: translate(-80, 0); } 20%, 80% { opacity: 1; transform: none; } to { opacity: 0; } }
+.banner { animation: banner 2s ease-out 100ms 1 both; }
+```
+
+```rust
+pub struct Animation { pub name: String, pub duration: f32, pub delay: f32, pub easing: Easing,
+                       pub iterations: Option<u32>, pub alternate: bool,
+                       pub fill_backwards: bool, pub fill_forwards: bool }
+pub struct Style { /* as now */ pub animations: Vec<Animation> }
+pub enum UiAction { /* as now */ AnimationEnded(String) }
+impl UiTree { pub fn replay(&mut self, node: UiNodeId); pub fn has_advanced(&self) -> bool; }
+```
+
+**Steps.**
+
+1. `@keyframes` takes `from`, `to` and percentages, several to a block, over the properties a
+   transition can ease. Any other property is an error with its line. A property left out of 0% or
+   100% takes the element's own value there. An unknown name in `animation` plays nothing, as in
+   CSS.
+2. `animation: name duration [easing] [delay] [count | infinite] [alternate] [forwards |
+   backwards | both]`, comma-separated; a later one wins a property. The easing applies between
+   each pair of keyframes, as in CSS, and a keyframe may set its own with
+   `animation-timing-function`.
+3. An animation starts when its name appears on an element's list, on the first style too, and
+   stops when it leaves; other restyles leave it running. `replay` starts them again.
+4. Animations paint over transitions. Layout, hit testing and `UiTree::style` do not see them.
+5. The end of the last count is a `UiCommand` with `AnimationEnded(name)` from the next `update`,
+   so a game starts the next step from it. One that is stopped or infinite sends none.
+6. Reduced motion: `transform` is left out and opacity and colours still play in their time, so a
+   banner is still seen and still ends; an infinite animation does not play.
+7. `Client::update_ui` calls `advance(dt)` when the game has not since the last update. Until now
+   a game that did not know to call it saw no transition move.
+
+**Tests.** `keyframes_parse_and_bad_ones_name_their_line`, `a_banner_enters_holds_and_leaves`,
+`counts_alternate_and_infinite`, `fill_modes_before_and_after`, `an_end_is_reported_once`,
+`restyles_leave_a_running_animation_alone_and_replay_restarts`,
+`reduced_motion_keeps_time_and_drops_movement`, `an_idle_tree_repaints_nothing`, the fuzz test over
+sheets with `@keyframes`, and `euc_client`'s `update_ui_advances_animations_once`.
+
+**Settings.** None: `ui.reduced_motion` is read already.
+
+**Done when.** `cargo test -p euc_ui -p euc_ui_core -p euc_client`, clippy, `xtask ci`.
+
+**Review.** Existing transition tests pass unchanged; no layout runs while an animation plays.
+
+### UI-43 A number that counts, and a strip that spins
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-08, UI-11 | doing |
+
+**Goal.** `Counter` counts to its new value. `Reel` spins a strip of items and stops on the one the
+game chose. Filed from game feedback (entry 21).
+
+**Read first.** UI-42; `euc_ui_core/src/widget.rs`; `euc_ui/src/widgets.rs`, `hud.rs` (`Meter`).
+
+**Change.** `euc_ui_core` (`Widget::advance`, the tree's list of moving widgets,
+`HudData::Reel`, `ReelItem`, the default theme); `euc_ui` (`src/moving.rs`, new; the template
+factory); `docs/guide/ui.md`.
+
+**API.**
+
+```rust
+pub enum Motion { Still, Moving, Ended }
+pub trait Widget { /* as now */ fn advance(&mut self, dt: f32, reduced_motion: bool) -> Motion { Motion::Still } }
+pub enum UiAction { /* as now */ Finished }
+pub struct Counter { pub message: Option<LocKey>, pub decimals: u8, pub seconds: f32, pub easing: Easing, /* private */ }
+// properties: value (Float or Int), jump (Float or Int), seconds (Float), message (Text key)
+pub struct ReelItem { pub label: TextSource, pub image: Option<ImageId>, pub color: Option<Color> }
+pub struct Reel { pub visible: u32, pub vertical: bool, pub seconds: f32, pub turns: u32, /* private */ }
+// properties: items (HudData::Reel), stop (Int), show (Int), seconds (Float), turns (Int)
+impl Reel { pub fn position(&self) -> f64; pub fn stopped_on(&self) -> Option<usize>; }
+```
+
+**Steps.**
+
+1. `UiTree::advance` calls `Widget::advance` only on widgets a property change may have set moving;
+   a still tree does no work and repaints nothing.
+2. A `Counter`'s first value shows at once. A later one counts from the number on screen, also when
+   it changes mid-count. Its box is measured for the wider of both ends, so nothing beside it moves.
+   A screen reader reads the end value, never the ones between.
+3. The game picks the item and sets `stop`; the engine draws no lots. The strip runs at least
+   `turns` whole times round, slows, and stops with that item in the middle. A `stop` while it spins
+   goes on from where it is. Out of range is ignored.
+4. Each sends `Finished` once when it gets there. `position` counts items passed, for a tick sound.
+5. Reduced motion: both go straight to the end and still send `Finished`.
+
+**Tests.** `a_counter_counts_to_its_new_value_and_reports_once`, `a_counter_changes_course_mid_count`,
+`counting_moves_no_layout`, `a_counter_reads_its_end_value_to_a_screen_reader`,
+`a_reel_stops_on_the_chosen_item_from_anywhere`, `a_reel_clips_and_centres`,
+`reduced_motion_lands_at_once`, `templates_make_counters`, and goldens `counter.png`, `reel.png`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_ui -p euc_ui_core`, clippy, `xtask ci`.
+
+**Review.** No random numbers in the engine; no per-frame work for a still widget.
+
+### UI-44 Template parts, repeated lists and conditions
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | UI-07 | todo |
+
+**Scope.** Split from the module spec's "Still to do" when UI-42 was filed: reusable template
+components with props and slots, `ForEach` with keys over a bound list, and `If`. A game builds
+repeated rows in code until then.
+
+**Spec.** What to build item 21; Reactivity model (keyed lists); the `.mui` format.
+
 ## Module rules for implementers
 
 1. The CPU `Canvas` stays the reference; GPU output matches it within the stated tolerance.
