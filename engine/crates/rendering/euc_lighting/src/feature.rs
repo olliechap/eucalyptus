@@ -6,6 +6,9 @@
 //! PreDepth         lighting.clusters        compute: point, spot and area lights into froxels
 //! VisibilityBuffer lighting.shadow_cascades sun cascades, one depth layer each
 //!                  lighting.shadow_local    spot maps and point cube faces
+//!                                           With `r.shadow.keep_still`, each after its
+//!                                           `*_still` pass (the maps' still casters, when
+//!                                           they changed) and `*_copy` (LGT-60)
 //! Lighting         lighting.prepare         linear depth from the G-buffer depth
 //!                  lighting.gtao            AO, then the denoiser into `lighting.ao`
 //!                  lighting.ssgi            screen-space GI, then the denoiser
@@ -27,6 +30,7 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_ecs::World;
@@ -114,6 +118,7 @@ use crate::shadow::{
     group_casters, pick_shadowed, point_shadow, split_near, spot_shadow, switch_groups, Caster,
     ImpostorRuns, ShadowMap,
 };
+use crate::shadow_keep::{keep_cascades, map_key, split_still, KeptCascade, KeptMap, MapPlan};
 use crate::surface_cache::{
     CacheLighting, GiInstance, GiMeshDesc, GiMeshId, ResidentCard, SurfaceCache,
     SurfaceCacheSettings, SurfaceCacheStats,
@@ -303,6 +308,13 @@ pub struct LightingStats {
     /// Shadow casters left out of masked lights' maps under `r.shadow.method = baked`, summed
     /// over every shadow map.
     pub shadow_baked_out: u32,
+    /// Shadow maps under `r.shadow.keep_still` (LGT-60), summed over the views: those whose
+    /// kept still casters were used as they were,
+    pub shadow_maps_kept: u32,
+    /// those whose still casters were drawn again,
+    pub shadow_maps_redrawn: u32,
+    /// and of the kept ones, those nothing moved in, which were not touched at all.
+    pub shadow_maps_idle: u32,
     /// Lights whose static shadows pixels without a lightmap take from the probes' shadow
     /// channels (LGT-23), the most in any view.
     pub probe_shadow_lights: u32,
@@ -1588,6 +1600,11 @@ struct ViewState {
     slot_map: Option<Grown>,
     cascades: Option<ShadowArray>,
     local: Option<ShadowArray>,
+    /// The cascades' and the local maps' kept still casters (LGT-60).
+    keep_cascades: KeptMaps,
+    keep_local: KeptMaps,
+    /// What the kept cascades were fitted to.
+    fits: Vec<KeptCascade>,
     /// The lightmap pass's receivers (LGT-21).
     lightmap_receivers: Option<(Buffer, u64)>,
     /// The resolve's lightmap mask channels (LGT-21).
@@ -1628,6 +1645,9 @@ impl ViewState {
             slot_map: None,
             cascades: None,
             local: None,
+            keep_cascades: KeptMaps::default(),
+            keep_local: KeptMaps::default(),
+            fits: Vec::new(),
             lightmap_receivers: None,
             lightmap_channels: None,
         })
@@ -1665,11 +1685,82 @@ impl ViewState {
         if let Some((b, _)) = self.lightmap_receivers {
             device.destroy_buffer(b);
         }
-        for a in [self.cascades, self.local].into_iter().flatten() {
+        for a in [
+            self.cascades,
+            self.local,
+            self.keep_cascades.array,
+            self.keep_local.array,
+        ]
+        .into_iter()
+        .flatten()
+        {
             device.destroy_texture_view(a.view);
             device.destroy_texture(a.texture);
         }
     }
+}
+
+/// A shadow array's kept layers: one per map, holding its still casters alone (LGT-60).
+#[derive(Default)]
+struct KeptMaps {
+    array: Option<ShadowArray>,
+    /// The array the maps themselves are in, as of the last frame.
+    live: Option<Texture>,
+    maps: Vec<KeptMap>,
+    /// The last frame planned passes, and whether they ran: a frame that failed before it was
+    /// recorded drew none of what `maps` say it did.
+    planned: bool,
+    recorded: Arc<AtomicBool>,
+}
+
+impl KeptMaps {
+    /// Readies the kept array for `count` maps of `live`. What was kept is forgotten when either
+    /// array is new or the last frame's passes never ran.
+    fn ready(
+        &mut self,
+        device: &Device,
+        label: &str,
+        live: &ShadowArray,
+        count: usize,
+    ) -> Result<ShadowArray, RenderError> {
+        let before = self.array.map(|a| a.texture);
+        let array = shadow_array(device, &mut self.array, label, live.res, live.layers)?;
+        let ran = self.recorded.swap(false, Ordering::Relaxed) || !self.planned;
+        if before != Some(array.texture) || self.live != Some(live.texture) || !ran {
+            self.maps.clear();
+        }
+        self.live = Some(live.texture);
+        self.planned = false;
+        self.maps.resize(count, KeptMap::default());
+        Ok(array)
+    }
+
+    /// Frees the kept array, when the setting is off.
+    fn drop_array(&mut self, device: &Device) {
+        if let Some(a) = std::mem::take(self).array {
+            device.destroy_texture_view(a.view);
+            device.destroy_texture(a.texture);
+        }
+    }
+}
+
+/// One shadow array's frame: its maps and, with `r.shadow.keep_still`, their kept layers.
+struct ShadowFrame {
+    array: ShadowArray,
+    /// What is drawn into the maps; no layers when nothing is.
+    job: ShadowJob,
+    keep: Option<KeptFrame>,
+}
+
+struct KeptFrame {
+    array: ShadowArray,
+    /// Still casters drawn into the kept layers; no layers when none changed.
+    job: ShadowJob,
+    /// Layers copied from the kept array to the maps.
+    copies: Vec<u32>,
+    /// Neither array held anything before this frame.
+    fresh: bool,
+    recorded: Arc<AtomicBool>,
 }
 
 fn shadow_array(
@@ -1693,7 +1784,11 @@ fn shadow_array(
             res,
             Format::Depth32Float,
             // Copied out by captures (LGT-19's tests and tools).
-            TextureUsage::DEPTH_STENCIL | TextureUsage::SAMPLED | TextureUsage::COPY_SRC,
+            // COPY_DST takes the kept still casters (LGT-60).
+            TextureUsage::DEPTH_STENCIL
+                | TextureUsage::SAMPLED
+                | TextureUsage::COPY_SRC
+                | TextureUsage::COPY_DST,
         )
         .with_layers(layers.max(1) as u16),
     )?;
@@ -1773,11 +1868,21 @@ struct ShadowDraw {
     first_instance: u32,
 }
 
+/// One layer of a shadow array to draw.
+struct ShadowLayer {
+    layer: u32,
+    /// Its view uniform slot, which is the map's index.
+    slot: u32,
+    /// Draw over what the layer holds (its kept still casters, LGT-60) rather than clear it.
+    over: bool,
+    draws: Vec<ShadowDraw>,
+    runs: ImpostorRuns,
+}
+
 /// What a shadow pass records.
 struct ShadowJob {
     texture: Texture,
-    /// Per layer: its view uniform slot, mesh draws and impostor runs.
-    layers: Vec<(u32, u32, Vec<ShadowDraw>, ImpostorRuns)>,
+    layers: Vec<ShadowLayer>,
     /// Geometry's impostor pipeline and the buffer of the runs' draw entries (LGT-19).
     impostors: Option<(ImpostorCasterKit, Buffer)>,
     /// Other features' casters and the buffer they read (WPART-31).
@@ -1809,22 +1914,34 @@ impl ShadowJob {
     fn record(&self, ctx: &mut euc_renderer::PassContext<'_>) {
         let stamps = self.timer.pass(ctx.pass_name());
         let last = self.layers.len().saturating_sub(1);
-        for (i, (layer, slot, draws, runs)) in self.layers.iter().enumerate() {
+        for (
+            i,
+            ShadowLayer {
+                layer,
+                slot,
+                over,
+                draws,
+                runs,
+            },
+        ) in self.layers.iter().enumerate()
+        {
             let timestamps = stamps.map(|s| PassTimestamps {
                 begin: if i == 0 { s.begin } else { None },
                 end: if i == last { s.end } else { None },
             });
+            let target = ViewRef::Mip {
+                texture: self.texture,
+                mip: 0,
+                layer: *layer,
+            };
             ctx.encoder.begin_render_pass(&RenderPassDesc {
                 label: ctx.pass_name().into(),
                 color: Vec::new(),
-                depth: Some(DepthAttachment::clear(
-                    ViewRef::Mip {
-                        texture: self.texture,
-                        mip: 0,
-                        layer: *layer,
-                    },
-                    0.0,
-                )),
+                depth: Some(if *over {
+                    DepthAttachment::load(target)
+                } else {
+                    DepthAttachment::clear(target, 0.0)
+                }),
                 timestamps,
             });
             let view_entry = BindingResource::Buffer {
@@ -3393,6 +3510,9 @@ impl RenderFeature for LightingFeature {
             ("shadows.impostors", s.shadow_impostors as u64),
             ("shadows.fading", s.shadow_fading as u64),
             ("shadows.feature_casters", s.shadow_feature_casters as u64),
+            ("shadows.maps_kept", s.shadow_maps_kept as u64),
+            ("shadows.maps_redrawn", s.shadow_maps_redrawn as u64),
+            ("shadows.maps_idle", s.shadow_maps_idle as u64),
             ("froxels", s.froxels as u64),
             ("lights.area", s.area_lights as u64),
             ("lights.emitter_parts", s.emitter_parts as u64),
@@ -3935,6 +4055,15 @@ impl LightingFeature {
             storage,
         )?;
 
+        // Capture views change place from frame to frame, so only cameras keep their maps.
+        let keep_still =
+            settings.keep_still && matches!(view.kind, ViewKind::Main | ViewKind::Editor);
+        if !keep_still {
+            state.keep_cascades.drop_array(device);
+            state.keep_local.drop_array(device);
+            state.fits.clear();
+        }
+
         // Sun cascades.
         let main_near = match view.projection {
             Projection::Perspective { near, .. } | Projection::Orthographic { near, .. } => near,
@@ -3952,15 +4081,29 @@ impl LightingFeature {
             let distance = settings.shadow_distance_m.max(main_near * 2.0);
             if count > 0 {
                 splits = cascade_splits(split_near(main_near, distance), distance, count);
-                cascades = fit_cascades(
-                    view,
-                    origin,
-                    sun.direction,
-                    &splits,
-                    main_near,
-                    cascade_res,
-                    PULLBACK_M,
-                );
+                cascades = if keep_still {
+                    keep_cascades(
+                        &mut state.fits,
+                        view,
+                        origin,
+                        sun.direction,
+                        &splits,
+                        main_near,
+                        cascade_res,
+                        PULLBACK_M,
+                        &settings.keep,
+                    )
+                } else {
+                    fit_cascades(
+                        view,
+                        origin,
+                        sun.direction,
+                        &splits,
+                        main_near,
+                        cascade_res,
+                        PULLBACK_M,
+                    )
+                };
             }
         }
 
@@ -3969,7 +4112,7 @@ impl LightingFeature {
         let planes = view_proj.frustum_planes();
         let eye = view.position.relative_to(origin);
         let local_res = settings.local_resolution.clamp(16, 4096);
-        let picked = pick_shadowed(
+        let mut picked = pick_shadowed(
             self.shadow_candidates.iter().map(|(slot, d)| {
                 (
                     (*slot, *d),
@@ -3983,6 +4126,10 @@ impl LightingFeature {
             eye,
             settings.max_local_lights,
         );
+        if keep_still {
+            // By slot, not by score, so a light keeps its layers while the same ones are picked.
+            picked.sort_by_key(|(slot, d)| (matches!(d.kind, LightKind::Spot { .. }), *slot));
+        }
         let mut local: Vec<(ShadowMap, [f32; 4], [f32; 4])> = Vec::new();
         // The light slot of each local map, for the baked casters each leaves out (LGT-21).
         let mut local_lights: Vec<u32> = Vec::new();
@@ -4030,8 +4177,9 @@ impl LightingFeature {
         let mut shadow_fading = 0u32;
         let mut shadow_feature_casters = 0u32;
         let mut shadow_baked_out = 0u32;
-        let mut cascade_job = None;
-        let mut local_job = None;
+        let (mut maps_kept, mut maps_redrawn, mut maps_idle) = (0u32, 0u32, 0u32);
+        let mut cascade_job: Option<ShadowFrame> = None;
+        let mut local_job: Option<ShadowFrame> = None;
         if !all_maps.is_empty() {
             let mut view_bytes = Vec::with_capacity(all_maps.len() * VIEW_SLOT as usize);
             for map in &all_maps {
@@ -4068,33 +4216,188 @@ impl LightingFeature {
                 }
                 _ => Default::default(),
             };
-            let (switched, impostor_casters) =
-                switch_groups(group_casters(&self.casters, &materials), &switch, eye);
+            // Other features' casters (WPART-31): each culls against the maps and appends
+            // what it reads to one buffer.
+            let mut feature_data = Vec::new();
+            let feature_maps = CasterMaps {
+                frame: ctx.frame,
+                origin,
+                eye,
+                perspective: matches!(view.projection, Projection::Perspective { .. }),
+                planes: &plane_sets,
+            };
+            let hooked: Vec<Arc<dyn MapCasterDraws>> = self
+                .map_casters
+                .iter()
+                .filter_map(|c| c.cast(&feature_maps, &mut feature_data))
+                .collect();
+            shadow_feature_casters = hooked.iter().map(|h| h.casters()).sum();
+            let casters_job: Option<(Vec<Arc<dyn MapCasterDraws>>, Buffer)> = if hooked.is_empty() {
+                None
+            } else {
+                let (buffer, _) = grow(
+                    device,
+                    &mut state.feature_casters,
+                    "lighting.shadow_feature_casters",
+                    feature_data.len() as u64,
+                    BufferUsage::STORAGE | BufferUsage::COPY_DST,
+                )?;
+                if !feature_data.is_empty() {
+                    device.write_buffer(buffer, 0, &feature_data)?;
+                }
+                Some((hooked, buffer))
+            };
+            // Whether another feature draws in a map.
+            let hooks_cast = |map: usize| {
+                casters_job
+                    .iter()
+                    .any(|(hooks, _)| hooks.iter().any(|h| h.casts_in(map)))
+            };
+            // The maps' arrays, and which maps draw what (LGT-60). With nothing kept every map
+            // draws every caster.
+            let cascade_array = (!cascades.is_empty())
+                .then(|| {
+                    shadow_array(
+                        device,
+                        &mut state.cascades,
+                        "lighting.shadow_cascades",
+                        cascade_res,
+                        // Two at least, so its default view is a 2D array for forward passes.
+                        cascades.len().max(2) as u32,
+                    )
+                })
+                .transpose()?;
+            let local_array = (!local.is_empty())
+                .then(|| {
+                    shadow_array(
+                        device,
+                        &mut state.local,
+                        "lighting.shadow_local",
+                        local_res,
+                        local.len() as u32,
+                    )
+                })
+                .transpose()?;
             // Each map's light: `None` for a cascade, the light's slot for a local map.
             let map_lights: Vec<Option<u32>> = (0..cascades.len())
                 .map(|_| None)
                 .chain(local_lights.iter().map(|l| Some(*l)))
                 .collect();
             let lightmaps = &self.lightmap_frame;
-            let build = |list: &[Caster], args: &mut Vec<u8>, visible: &mut Vec<u8>| {
-                caster_draws(list, &plane_sets, &map_lights, lightmaps, args, visible)
-            };
-            let mut groups = Vec::new();
-            for (group, (list, fading)) in switched.into_iter().enumerate() {
-                if group > 0 && list.is_empty() {
-                    continue;
-                }
-                let (draws, out) = build(&list, &mut args, &mut visible);
-                shadow_baked_out += out;
-                groups.push((group, false, draws));
-                if !fading.is_empty() {
-                    let (draws, out) = build(&fading, &mut args, &mut visible);
-                    shadow_baked_out += out;
-                    groups.push((group, true, draws));
+            let mut plans = vec![MapPlan::Whole; all_maps.len()];
+            // Each array's kept one, and whether it is new.
+            let mut kept_arrays: [Option<(ShadowArray, bool)>; 2] = [None; 2];
+            let (mut still, mut moving) = (Vec::new(), Vec::new());
+            if keep_still {
+                (still, moving) = split_still(
+                    &self.casters,
+                    ctx.scene,
+                    &masked,
+                    settings.keep.after_frames,
+                );
+                let holds = |c: &Caster, map: usize| {
+                    crate::shadow::sphere_in_frustum(&plane_sets[map], c.center, c.radius)
+                        && (lightmaps.baked.is_empty() || lightmaps.casts(c.slot, map_lights[map]))
+                };
+                let arrays = [
+                    (
+                        cascade_array,
+                        &mut state.keep_cascades,
+                        "lighting.shadow_cascades_still",
+                        0..cascades.len(),
+                    ),
+                    (
+                        local_array,
+                        &mut state.keep_local,
+                        "lighting.shadow_local_still",
+                        cascades.len()..all_maps.len(),
+                    ),
+                ];
+                for (k, (live, keep, label, range)) in arrays.into_iter().enumerate() {
+                    let Some(live) = live else { continue };
+                    let array = keep.ready(device, label, &live, range.len())?;
+                    let fresh = keep.maps.iter().all(|m| *m == KeptMap::default());
+                    kept_arrays[k] = Some((array, fresh));
+                    for (state, map) in keep.maps.iter_mut().zip(range) {
+                        let key = map_key(
+                            all_maps[map],
+                            still
+                                .iter()
+                                .filter(|s| holds(&s.caster, map))
+                                .map(|s| s.hash),
+                        );
+                        let moves = moving.iter().any(|c| holds(c, map)) || hooks_cast(map);
+                        plans[map] = state.plan(key, moves);
+                        if let MapPlan::Kept { redraw, copy } = plans[map] {
+                            maps_redrawn += u32::from(redraw);
+                            maps_kept += u32::from(!redraw);
+                            maps_idle += u32::from(!redraw && !copy && !moves);
+                        }
+                    }
                 }
             }
+            // The planes of the maps `plan` picks; any other map's hold nothing.
+            let planes_of = |pick: &dyn Fn(&MapPlan) -> bool| -> Vec<[[f32; 4]; 6]> {
+                const NOTHING: [f32; 4] = [0.0, 0.0, 0.0, f32::NEG_INFINITY];
+                plane_sets
+                    .iter()
+                    .zip(&plans)
+                    .map(|(planes, plan)| if pick(plan) { *planes } else { [NOTHING; 6] })
+                    .collect()
+            };
+            let whole = |p: &MapPlan| *p == MapPlan::Whole;
+            let redrawn = |p: &MapPlan| matches!(p, MapPlan::Kept { redraw: true, .. });
+            // The casters drawn, each list into its maps: everything into the maps drawn whole,
+            // what moves into the kept ones, and what is still into the kept layers, always as
+            // meshes, since a layer outlives the camera distance an impostor was picked at.
+            let mut sets: Vec<(Vec<Caster>, bool, Vec<[[f32; 4]; 6]>)> = Vec::new();
+            if plans.iter().any(whole) {
+                sets.push((self.casters.clone(), false, planes_of(&whole)));
+            }
+            if !moving.is_empty() && !plans.iter().all(whole) {
+                sets.push((moving, false, planes_of(&|p| !whole(p))));
+            }
+            if plans.iter().any(redrawn) {
+                let still = still.iter().map(|s| s.caster).collect();
+                sets.push((still, true, planes_of(&redrawn)));
+            }
+            // `(into the kept layers, material group, cross-fading, draws per map)`.
+            let mut groups = Vec::new();
             let mut entries = Vec::new();
-            let runs = build_impostor_draws(&impostor_casters, &plane_sets, &mut entries);
+            let mut runs: Vec<ImpostorRuns> = vec![Vec::new(); all_maps.len()];
+            for (casters, still, planes) in sets {
+                let grouped = group_casters(&casters, &materials);
+                let (switched, impostor_casters) = if still {
+                    switch_groups(grouped, &Default::default(), eye)
+                } else {
+                    switch_groups(grouped, &switch, eye)
+                };
+                let mut build = |list: &[Caster]| {
+                    let (draws, out) = caster_draws(
+                        list,
+                        &planes,
+                        &map_lights,
+                        lightmaps,
+                        &mut args,
+                        &mut visible,
+                    );
+                    shadow_baked_out += out;
+                    draws
+                };
+                for (group, (list, fading)) in switched.into_iter().enumerate() {
+                    if group > 0 && list.is_empty() {
+                        continue;
+                    }
+                    groups.push((still, group, false, build(&list)));
+                    if !fading.is_empty() {
+                        groups.push((still, group, true, build(&fading)));
+                    }
+                }
+                let set_runs = build_impostor_draws(&impostor_casters, &planes, &mut entries);
+                for (all, set) in runs.iter_mut().zip(set_runs) {
+                    all.extend(set);
+                }
+            }
             shadow_impostors = (entries.len() / 4) as u32;
             let kit = self
                 .impostors
@@ -4114,37 +4417,6 @@ impl LightingFeature {
                 }
                 _ => None,
             };
-            // Other features' casters (WPART-31): each culls against the maps and appends
-            // what it reads to one buffer.
-            let mut feature_data = Vec::new();
-            let feature_maps = CasterMaps {
-                frame: ctx.frame,
-                origin,
-                eye,
-                perspective: matches!(view.projection, Projection::Perspective { .. }),
-                planes: &plane_sets,
-            };
-            let hooked: Vec<Arc<dyn MapCasterDraws>> = self
-                .map_casters
-                .iter()
-                .filter_map(|c| c.cast(&feature_maps, &mut feature_data))
-                .collect();
-            shadow_feature_casters = hooked.iter().map(|h| h.casters()).sum();
-            let casters_job = if hooked.is_empty() {
-                None
-            } else {
-                let (buffer, _) = grow(
-                    device,
-                    &mut state.feature_casters,
-                    "lighting.shadow_feature_casters",
-                    feature_data.len() as u64,
-                    BufferUsage::STORAGE | BufferUsage::COPY_DST,
-                )?;
-                if !feature_data.is_empty() {
-                    device.write_buffer(buffer, 0, &feature_data)?;
-                }
-                Some((hooked, buffer))
-            };
             if visible.is_empty() {
                 visible.extend(0u32.to_le_bytes());
             }
@@ -4158,36 +4430,38 @@ impl LightingFeature {
             device.write_buffer(visible_buffer, 0, &visible)?;
             let word =
                 |i: usize| u32::from_le_bytes([args[i], args[i + 1], args[i + 2], args[i + 3]]);
-            let draws: Vec<Vec<ShadowDraw>> = (0..all_maps.len())
-                .map(|map| {
-                    let mut out = Vec::new();
-                    for (group, fading, per_map) in &groups {
-                        for (bin, (offset, count)) in per_map[map].iter().enumerate() {
-                            for k in 0..*count as usize {
-                                let base = *offset as usize + k * 20;
-                                out.push(ShadowDraw {
-                                    group: *group,
-                                    skinned: bin == 1,
-                                    fading: *fading,
-                                    index_count: word(base),
-                                    instances: word(base + 4),
-                                    first_index: word(base + 8),
-                                    base_vertex: word(base + 12) as i32,
-                                    first_instance: word(base + 16),
-                                });
-                            }
+            let draws_of = |into_kept: bool, map: usize| -> Vec<ShadowDraw> {
+                let mut out = Vec::new();
+                for (_, group, fading, per_map) in groups.iter().filter(|g| g.0 == into_kept) {
+                    for (bin, (offset, count)) in per_map[map].iter().enumerate() {
+                        for k in 0..*count as usize {
+                            let base = *offset as usize + k * 20;
+                            out.push(ShadowDraw {
+                                group: *group,
+                                skinned: bin == 1,
+                                fading: *fading,
+                                index_count: word(base),
+                                instances: word(base + 4),
+                                first_index: word(base + 8),
+                                base_vertex: word(base + 12) as i32,
+                                first_instance: word(base + 16),
+                            });
                         }
                     }
-                    out
-                })
-                .collect();
-            shadow_draws = draws.iter().map(|d| d.len() as u32).sum();
+                }
+                out
+            };
+            shadow_draws = groups
+                .iter()
+                .flat_map(|g| g.3.iter().flatten())
+                .map(|(_, count)| *count)
+                .sum();
             // Instances over every map: the second word of each draw.
             let instances = |fading_only: bool| -> u32 {
                 groups
                     .iter()
-                    .filter(|g| g.1 || !fading_only)
-                    .flat_map(|g| g.2.iter().flatten())
+                    .filter(|g| g.2 || !fading_only)
+                    .flat_map(|g| g.3.iter().flatten())
                     .map(|(offset, count)| {
                         (0..*count as usize)
                             .map(|k| word(*offset as usize + k * 20 + 4))
@@ -4197,56 +4471,88 @@ impl LightingFeature {
             };
             shadow_meshes = instances(false);
             shadow_fading = instances(true);
-            let template =
-                |texture: Texture, layers: Vec<(u32, u32, Vec<ShadowDraw>, ImpostorRuns)>| {
-                    ShadowJob {
-                        texture,
-                        layers,
-                        impostors: impostor_job.clone(),
-                        casters: casters_job.clone(),
-                        views: views_buffer,
-                        visible: visible_buffer,
-                        pipelines: gpu.scene,
-                        masked: masked.clone(),
-                        scene_group: ctx.scene_group,
-                        vertices: [
-                            ctx.scene.meshes().static_vertices(),
-                            ctx.scene.meshes().skinned_vertices(),
-                        ],
-                        indices: ctx.scene.meshes().indices(),
-                        timer: self.timer.clone(),
+            let template = |texture: Texture, layers: Vec<ShadowLayer>, still: bool| ShadowJob {
+                texture,
+                layers,
+                impostors: impostor_job.clone().filter(|_| !still),
+                casters: casters_job.clone().filter(|_| !still),
+                views: views_buffer,
+                visible: visible_buffer,
+                pipelines: gpu.scene,
+                masked: masked.clone(),
+                scene_group: ctx.scene_group,
+                vertices: [
+                    ctx.scene.meshes().static_vertices(),
+                    ctx.scene.meshes().skinned_vertices(),
+                ],
+                indices: ctx.scene.meshes().indices(),
+                timer: self.timer.clone(),
+            };
+            // One array's frame: `count` maps from map `base`.
+            let frame = |array: ShadowArray,
+                         kept: Option<(ShadowArray, bool)>,
+                         keep: &mut KeptMaps,
+                         base: usize,
+                         count: usize| {
+                let (mut layers, mut still, mut copies) = (Vec::new(), Vec::new(), Vec::new());
+                for i in 0..count {
+                    let map = base + i;
+                    let layer = |over, draws, runs| ShadowLayer {
+                        layer: i as u32,
+                        slot: map as u32,
+                        over,
+                        draws,
+                        runs,
+                    };
+                    let (draws, runs) = (draws_of(false, map), runs[map].clone());
+                    match plans[map] {
+                        MapPlan::Whole => layers.push(layer(false, draws, runs)),
+                        MapPlan::Kept { redraw, copy } => {
+                            if redraw {
+                                still.push(layer(false, draws_of(true, map), Vec::new()));
+                            }
+                            if copy {
+                                copies.push(i as u32);
+                            }
+                            if !draws.is_empty() || !runs.is_empty() || hooks_cast(map) {
+                                layers.push(layer(true, draws, runs));
+                            }
+                        }
                     }
-                };
-            if !cascades.is_empty() {
-                let array = shadow_array(
-                    device,
-                    &mut state.cascades,
-                    "lighting.shadow_cascades",
-                    cascade_res,
-                    // Two at least, so its default view is a 2D array for forward passes.
-                    cascades.len().max(2) as u32,
-                )?;
-                let layers = (0..cascades.len())
-                    .map(|i| (i as u32, i as u32, draws[i].clone(), runs[i].clone()))
-                    .collect();
-                cascade_job = Some((array, template(array.texture, layers)));
+                }
+                let keep = kept.map(|(kept, fresh)| {
+                    keep.planned = !(layers.is_empty() && still.is_empty() && copies.is_empty());
+                    KeptFrame {
+                        array: kept,
+                        job: template(kept.texture, still, true),
+                        copies,
+                        fresh,
+                        recorded: keep.recorded.clone(),
+                    }
+                });
+                ShadowFrame {
+                    array,
+                    job: template(array.texture, layers, false),
+                    keep,
+                }
+            };
+            if let Some(array) = cascade_array {
+                cascade_job = Some(frame(
+                    array,
+                    kept_arrays[0],
+                    &mut state.keep_cascades,
+                    0,
+                    cascades.len(),
+                ));
             }
-            if !local.is_empty() {
-                let array = shadow_array(
-                    device,
-                    &mut state.local,
-                    "lighting.shadow_local",
-                    local_res,
-                    local.len() as u32,
-                )?;
-                let base = cascades.len();
-                let layers = (0..local.len())
-                    .map(|i| {
-                        let at = base + i;
-                        (i as u32, at as u32, draws[at].clone(), runs[at].clone())
-                    })
-                    .collect();
-                local_job = Some((array, template(array.texture, layers)));
+            if let Some(array) = local_array {
+                local_job = Some(frame(
+                    array,
+                    kept_arrays[1],
+                    &mut state.keep_local,
+                    cascades.len(),
+                    local.len(),
+                ));
             }
         }
 
@@ -4607,6 +4913,9 @@ impl LightingFeature {
             s.stats.shadow_fading += shadow_fading;
             s.stats.shadow_feature_casters += shadow_feature_casters;
             s.stats.shadow_baked_out += shadow_baked_out;
+            s.stats.shadow_maps_kept += maps_kept;
+            s.stats.shadow_maps_redrawn += maps_redrawn;
+            s.stats.shadow_maps_idle += maps_idle;
             s.stats.lightmap_receivers += lightmap_drawn.unwrap_or(0) as u32;
             if probe_shadow {
                 s.stats.probe_shadow_lights = s
@@ -4714,30 +5023,13 @@ impl LightingFeature {
         );
 
         // 2. Shadow maps.
-        for (name, pass_name, job) in [
+        for (name, pass_name, frame) in [
             (CASCADE_SHADOWS, "lighting.shadow_cascades", cascade_job),
             (LOCAL_SHADOWS, "lighting.shadow_local", local_job),
         ] {
-            let Some((array, job)) = job else { continue };
-            graph.import_texture(name, array.texture, TextureState::Undefined);
-            graph.add_pass(
-                pass_name,
-                InsertionPoint::VisibilityBuffer,
-                PassKind::Raster,
-                move |pass| {
-                    if let Some(t) = pass.texture(name) {
-                        pass.write_texture(t, TextureWrite::DepthTarget);
-                    }
-                    // Graph buffers other features' casters draw from, such as the skinned
-                    // vertices characters cast with (CHAR-21): read after their writer.
-                    for read in job.feature_reads() {
-                        if let Some(b) = pass.buffer(read) {
-                            pass.read_buffer(b, BufferRead::Vertex);
-                        }
-                    }
-                    Box::new(move |ctx| job.record(ctx))
-                },
-            );
+            if let Some(frame) = frame {
+                add_shadow_passes(graph, name, pass_name, frame);
+            }
         }
         let cascade_view = state.cascades.filter(|_| !cascades.is_empty());
         let local_view = state.local.filter(|_| !local.is_empty());
@@ -5378,6 +5670,119 @@ impl LightingFeature {
         }
         Ok(())
     }
+}
+
+/// One shadow array's passes: the still casters that changed into the kept layers, those layers
+/// into the maps (LGT-60), then the maps' own draws. Nothing is kept without
+/// `r.shadow.keep_still`: one pass draws every map from a clear.
+fn add_shadow_passes(
+    graph: &mut RenderGraph,
+    name: &'static str,
+    pass_name: &'static str,
+    frame: ShadowFrame,
+) {
+    let ShadowFrame { array, job, keep } = frame;
+    let mut recorded = None;
+    let mut over = false;
+    match keep {
+        None => {
+            graph.import_texture(name, array.texture, TextureState::Undefined);
+        }
+        Some(keep) => {
+            let state = |held| {
+                if keep.fresh {
+                    TextureState::Undefined
+                } else {
+                    held
+                }
+            };
+            // Both arrays outlive the frame, in the states the next one finds them in.
+            let live = graph.import_texture(name, array.texture, state(TextureState::ShaderRead));
+            graph.export_texture(live, TextureState::ShaderRead);
+            let still_name = format!("{name}_still");
+            let still = graph.import_texture(
+                &still_name,
+                keep.array.texture,
+                state(TextureState::CopySrc),
+            );
+            graph.export_texture(still, TextureState::CopySrc);
+            let load = if keep.fresh {
+                LoadOp::Clear(0.0)
+            } else {
+                LoadOp::Load
+            };
+            over = !keep.fresh || !keep.copies.is_empty();
+            if !keep.job.layers.is_empty() {
+                let (job, recorded) = (keep.job, keep.recorded.clone());
+                graph.add_pass(
+                    &format!("{pass_name}_still"),
+                    InsertionPoint::VisibilityBuffer,
+                    PassKind::Raster,
+                    move |pass| {
+                        pass.depth_target(still, load, StoreOp::Store);
+                        Box::new(move |ctx| {
+                            recorded.store(true, Ordering::Relaxed);
+                            job.record(ctx);
+                        })
+                    },
+                );
+            }
+            if !keep.copies.is_empty() {
+                let (copies, recorded) = (keep.copies, keep.recorded.clone());
+                let (from, to, res) = (keep.array.texture, array.texture, array.res);
+                graph.add_pass(
+                    &format!("{pass_name}_copy"),
+                    InsertionPoint::VisibilityBuffer,
+                    PassKind::Copy,
+                    move |pass| {
+                        let still = pass.latest(still);
+                        pass.read_texture(still, TextureRead::Copy);
+                        pass.write_texture(live, TextureWrite::Copy);
+                        Box::new(move |ctx| {
+                            recorded.store(true, Ordering::Relaxed);
+                            for layer in &copies {
+                                let mut region = TextureRegion::full(res, res);
+                                region.origin[2] = *layer;
+                                ctx.encoder.copy_texture(from, &region, to, &region);
+                            }
+                        })
+                    },
+                );
+            }
+            recorded = Some(keep.recorded);
+        }
+    }
+    if job.layers.is_empty() {
+        return;
+    }
+    graph.add_pass(
+        pass_name,
+        InsertionPoint::VisibilityBuffer,
+        PassKind::Raster,
+        move |pass| {
+            if let Some(t) = pass.texture(name) {
+                if over {
+                    let t = pass.latest(t);
+                    pass.depth_target(t, LoadOp::Load, StoreOp::Store);
+                } else {
+                    pass.write_texture(t, TextureWrite::DepthTarget);
+                }
+            }
+            // Graph buffers other features' casters draw from, such as the skinned vertices
+            // characters cast with (CHAR-21): read after their writer.
+            for read in job.feature_reads() {
+                if let Some(b) = pass.buffer(read) {
+                    pass.read_buffer(b, BufferRead::Vertex);
+                }
+            }
+            Box::new(move |ctx| {
+                if let Some(recorded) = &recorded {
+                    recorded.store(true, Ordering::Relaxed);
+                }
+                job.record(ctx);
+            })
+        },
+    );
 }
 
 /// Declares `name` as the pass's cleared colour target.

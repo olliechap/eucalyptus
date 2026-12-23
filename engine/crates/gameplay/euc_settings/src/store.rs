@@ -393,9 +393,13 @@ impl SettingsStore {
     /// The value a row has with nothing of the player's saved: the game's, else the default.
     fn base_value(&self, key: &str) -> Option<SettingValue> {
         self.game.get(key).cloned().or_else(|| {
-            self.catalogue
-                .setting(key)
-                .map(|setting| setting.default.clone())
+            let setting = self.catalogue.setting(key)?;
+            // Only Phone gives an untiered row a value of its own.
+            let phone = setting.phone.is_some() && self.resolved().tier == Some(Tier::Phone);
+            Some(match phone {
+                true => setting.at_tier(Tier::Phone).clone(),
+                false => setting.default.clone(),
+            })
         })
     }
 

@@ -57,6 +57,7 @@ fn gpu(name: &str, vram_mb: u64) -> AdapterFacts {
         vram_mb,
         caps: AdapterCaps::default(),
         handheld: false,
+        phone: false,
         pass_us: None,
     }
 }
@@ -626,6 +627,7 @@ fn a_preset_set_before_the_ranking_lands_survives_it() {
         vram_mb: 12_288,
         caps: Default::default(),
         handheld: false,
+        phone: false,
         pass_us: Some(2_000),
     };
     let mut store = SettingsStore::new(catalogue());

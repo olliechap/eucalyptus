@@ -52,6 +52,17 @@ pub(crate) async fn adapter_line(info: &euc_rhi::AdapterInfo) -> String {
     }
 }
 
+/// Whether the page runs on a phone or tablet ([`euc_settings::is_phone`]).
+pub(crate) fn on_phone() -> bool {
+    web_sys::window().is_some_and(|window| {
+        let navigator = window.navigator();
+        let touch = navigator.max_touch_points().max(0) as u32;
+        navigator
+            .user_agent()
+            .is_ok_and(|agent| euc_settings::is_phone(&agent, touch))
+    })
+}
+
 /// The vendor, architecture and description of the adapter `navigator.gpu` gives, when it
 /// gives one with any of them.
 async fn browser_adapter() -> Option<String> {

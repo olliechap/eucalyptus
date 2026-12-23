@@ -182,3 +182,42 @@ fn competitive_rules_still_pin_the_cloud_row() {
     s.store.clear_locks();
     assert_eq!(s.store.get("r.env.cloud_mode"), Some(text("volumetric")));
 }
+
+#[test]
+fn a_phone_gets_its_own_values_in_rows_the_game_shows_and_rows_it_does_not() {
+    const SCALE: &str = "r.post.scale";
+    let hidden = PlayerSettingsDesc::rows(&[QUALITY_PRESET_KEY]);
+    let mut s = PlayerSettings::open(hidden, None).0;
+    assert_eq!(s.value(SCALE), None, "its owner keeps its default");
+    s.store.apply_preset(Tier::Phone).unwrap();
+    assert_eq!(s.value(SCALE), Some(SettingValue::Float(0.5)));
+    assert_eq!(s.value("r.gi.ao"), Some(text("off")));
+    assert_eq!(
+        s.value("r.shadow.keep_still"),
+        Some(SettingValue::Bool(true))
+    );
+    // A row with no phone value stays its owner's, which runs at Low.
+    assert_eq!(s.value("r.env.cloud_mode"), None);
+    assert_eq!(renderer_tier(s.quality()), renderer_tier(Tier::Low));
+
+    // The desktop's default is a choice of its own on a phone, and the phone's is not saved.
+    let rows = [QUALITY_PRESET_KEY, SCALE];
+    let mut s = PlayerSettings::open(PlayerSettingsDesc::rows(&rows), None).0;
+    s.store.apply_preset(Tier::Phone).unwrap();
+    s.store.set(SCALE, SettingValue::Float(0.67)).unwrap();
+    assert_eq!(s.value(SCALE), Some(SettingValue::Float(0.67)));
+    s.store.set(SCALE, SettingValue::Float(0.5)).unwrap();
+    s.store.apply_preset(Tier::High).unwrap();
+    assert_eq!(s.value(SCALE), Some(SettingValue::Float(0.67)));
+}
+
+#[test]
+fn a_first_launch_on_a_phone_starts_on_phone() {
+    let mut s = open();
+    let facts = AdapterFacts {
+        phone: true,
+        ..AdapterFacts::default()
+    };
+    assert_eq!(s.first_launch(Some(&facts)).unwrap(), Some(Tier::Phone));
+    assert_eq!(s.quality(), Tier::Phone);
+}

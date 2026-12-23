@@ -522,6 +522,58 @@ fn a_settings_listener_hears_every_apply() {
         .all(|(master, music)| *master && music.is_none()));
 }
 
+/// SET-21: slow frames take the game's steps in order, each one's settings reach the renderer and
+/// the game's listeners, and a new preset starts again.
+#[test]
+fn slow_frames_take_the_games_quality_steps() {
+    use euc_settings::{FrameTime, QualityLadder, QualityStep, Tier};
+    const DISTANCE: &str = "r.shadow.distance_m";
+    let mut client = Client::headless_for_test(desc()).unwrap();
+    client.settings.store.apply_preset(Tier::Phone).unwrap();
+    client
+        .set_quality_ladder(QualityLadder::new([
+            QualityStep::new("smaller crowd"),
+            QualityStep::new("near shadows").times(DISTANCE, 0.5),
+        ]))
+        .unwrap();
+    let shadows = |client: &Client| {
+        let world = client.features.world.as_ref().unwrap();
+        world.lighting.settings().shadow_distance_m
+    };
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let log = std::sync::Arc::clone(&heard);
+    client.on_settings_applied(move |get| *log.lock().unwrap() = get(DISTANCE));
+    assert_eq!(shadows(&client), 40.0);
+    let slow = |client: &mut Client, seconds: u32| {
+        for _ in 0..seconds * 30 {
+            client.record_frame_time(FrameTime {
+                interval_s: 1.0 / 30.0,
+                target_s: 1.0 / 60.0,
+                resolution_at_floor: false,
+            });
+        }
+    };
+    slow(&mut client, 4);
+    assert!(client.auto_quality().is_on("smaller crowd"));
+    assert_eq!((client.auto_quality().level(), shadows(&client)), (1, 40.0));
+    slow(&mut client, 3);
+    assert_eq!((client.auto_quality().level(), shadows(&client)), (2, 20.0));
+    assert_eq!(
+        *heard.lock().unwrap(),
+        Some(euc_reflect::settings::SettingValue::Int(20))
+    );
+    // A step no setting can take is refused, and the steps stay.
+    let bad = QualityLadder::new([QualityStep::new("x").off("r.nothing")]);
+    assert!(client.set_quality_ladder(bad).is_err());
+    assert_eq!(client.auto_quality().level(), 2);
+    client.settings.store.apply_preset(Tier::High).unwrap();
+    client.apply_settings();
+    assert_eq!(
+        (client.auto_quality().level(), shadows(&client)),
+        (0, 150.0)
+    );
+}
+
 /// A capture started on the client takes a row of its metrics each frame and writes its folder
 /// when stopped (DIAG-07).
 #[test]

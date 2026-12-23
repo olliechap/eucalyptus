@@ -36,8 +36,9 @@ use euc_rhi::{
     LatencyReport, RhiSettings, StagingTelemetry, Swapchain, SwapchainDesc,
 };
 use euc_settings::{
-    device_facts, renderer_tier, start_device_facts, FrameCap, Page, PendingFacts, PlayerSettings,
-    PlayerSettingsDesc, RebindProgress, ScreenCommand, ScreenEffect, ScreenState,
+    device_facts, renderer_tier, start_device_facts, AutoQuality, FrameCap, FrameTime, Page,
+    PendingFacts, PlayerSettings, PlayerSettingsDesc, QualityLadder, RebindProgress, ScreenCommand,
+    ScreenEffect, ScreenState,
 };
 use euc_telemetry::TelemetryClient;
 use euc_ui::{A11yTracker, ReactiveCx, UiFrameOutput, UiTree, SCREEN_READER_KEY};
@@ -329,6 +330,20 @@ struct PageRecovery {
     slot: RecoverySlot,
 }
 
+/// The facts for a page on a phone or tablet (SET-20), which starts on the Phone preset without a
+/// timed pass. `None` anywhere else.
+fn page_phone_facts(device: &Device) -> Option<euc_settings::AdapterFacts> {
+    #[cfg(target_arch = "wasm32")]
+    if crate::web::on_phone() {
+        return Some(euc_settings::AdapterFacts {
+            phone: true,
+            ..euc_settings::facts_from_info(device.info())
+        });
+    }
+    let _ = device;
+    None
+}
+
 /// A client's window and the player's settings, before its GPU device: [`Client::open`]'s first
 /// half, which a page finishes once its device has arrived (RHI-33).
 pub(crate) struct OpenWindow {
@@ -361,7 +376,7 @@ impl OpenWindow {
         } = self;
         let mut gpu_facts = None;
         if first_launch {
-            let facts = device_facts(&device);
+            let facts = page_phone_facts(&device).or_else(|| device_facts(&device));
             // Without facts there is no recommended preset; say why, never silently (#907 C2).
             // A page cannot wait for the timed pass, so it times it over the next frames and
             // records the preset when the timestamps land (SET-14, `Client::begin_frame`).
@@ -535,6 +550,14 @@ pub struct Client {
     frame_error: Option<String>,
     /// Called at the end of each [`Client::apply_settings`] (GAME-52).
     settings_listeners: Vec<SettingsListener>,
+    /// Automatic quality (SET-21).
+    auto_quality: AutoQuality,
+    /// Seconds a frame should take, `None` while automatic quality is off.
+    auto_target_s: Option<f32>,
+    /// [`PlayerSettings::quality_edits`] when automatic quality last started from the preset.
+    auto_edits: u64,
+    /// When the last frame began, in ns.
+    frame_began: Option<u64>,
     /// The window's screen readers (UI-12): inactive offscreen, headless, with
     /// `ui.screen_reader` off, and where the platform has no bridge.
     screen_reader: ScreenReaderBridge,
@@ -963,6 +986,10 @@ impl Client {
             unready_said: false,
             frame_error: None,
             settings_listeners: Vec::new(),
+            auto_quality: AutoQuality::default(),
+            auto_target_s: None,
+            auto_edits: 0,
+            frame_began: None,
             screen_reader: ScreenReaderBridge::inactive(),
             a11y: A11yTracker::new(),
             a11y_requests: Vec::new(),
@@ -1070,6 +1097,7 @@ impl Client {
         for event in &self.power_events {
             report!("{}: {}", self.program, power_line(event));
         }
+        self.auto_quality_frame(now);
         // While a hidden page is paused the clock holds (PLAT-38).
         let mut dt = self
             .page_pause
@@ -1432,13 +1460,27 @@ impl Client {
     /// (UI scale, subtitles) from [`Client::settings`] when it needs them.
     pub fn apply_settings(&mut self) {
         let tier = self.settings.quality();
+        // A quality the player changed starts automatic quality again from it.
+        let edits = self.settings.quality_edits();
+        let values = self.settings.values();
+        let auto = AutoQuality::wanted(&values);
+        self.auto_target_s =
+            auto.then(|| AutoQuality::target_s(&values, self.settings.refresh_hz(&self.monitors)));
+        if !auto || self.auto_edits != edits {
+            self.auto_quality.reset();
+            self.auto_edits = edits;
+        }
         if self.quality != Some(tier) {
             self.renderer.set_quality(renderer_tier(tier));
             self.quality = Some(tier);
         }
-        let settings = &self.settings;
-        self.renderer.apply_settings(&|k| settings.value(k));
-        let rhi = RhiSettings::from_lookup(&|k| settings.value(k));
+        if auto {
+            self.auto_quality.refresh(&values);
+        }
+        let (settings, auto) = (&self.settings, &self.auto_quality);
+        let value = |k: &str| auto.value(&values, k);
+        self.renderer.apply_settings(&value);
+        let rhi = RhiSettings::from_lookup(&value);
         let present_mode = rhi.present_mode;
         self.low_latency.set_enabled(rhi.low_latency_on());
         if let Some(parts) = &mut self.window
@@ -1448,7 +1490,7 @@ impl Client {
             let _ = parts.swapchain.set_present_mode(present_mode);
         }
         // The frame cap rows, when the game shows them; otherwise the pacing it set in code.
-        if settings.value(euc_kernel::PACING_KEY).is_some() {
+        if value(euc_kernel::PACING_KEY).is_some() {
             let pacing = match settings.frame_cap() {
                 FrameCap::Unlimited => Pacing::Unlimited,
                 cap @ FrameCap::Cap { .. } => Pacing::FrameCap(
@@ -1466,29 +1508,99 @@ impl Client {
         if let Some(audio) = &mut self.audio {
             audio
                 .engine
-                .set_mix_settings(MixSettings::from_settings(|k| settings.value(k)));
+                .set_mix_settings(MixSettings::from_settings(value));
         }
         self.telemetry
             .apply_settings(telemetry_settings(&self.settings));
         if let Err(e) = self.settings.apply_input(&mut self.input.runtime) {
             report!("{}: settings: {e}", self.program);
         }
-        let settings = &self.settings;
+        let (values, auto) = (self.settings.values(), &self.auto_quality);
+        let value = |k: &str| auto.value(&values, k);
         // Whether on-screen touch controls take fingers (INPUT-19).
         self.input
             .runtime
             .map
-            .set_touch_controls(euc_input::TouchControls::from_settings(|k| {
-                settings.value(k)
-            }));
+            .set_touch_controls(euc_input::TouchControls::from_settings(value));
         // How quick a still touch on a stick is a tap (INPUT-20).
         self.input
             .runtime
             .map
-            .set_touch_tap_secs(euc_input::touch_tap_secs(|k| settings.value(k)));
+            .set_touch_tap_secs(euc_input::touch_tap_secs(value));
         for listener in &mut self.settings_listeners {
-            listener(&|k| settings.value(k));
+            listener(&value);
         }
+    }
+
+    /// Gives automatic quality (`settings.auto_quality`, SET-21) this game's own steps in place
+    /// of [`QualityLadder::standard`], starting from the first again. An `Err` names every step
+    /// that asks for something no setting can do, and leaves the steps as they were.
+    pub fn set_quality_ladder(&mut self, ladder: QualityLadder) -> Result<(), String> {
+        let problems = ladder.problems(self.settings.store.catalogue());
+        if !problems.is_empty() {
+            return Err(problems.join("; "));
+        }
+        self.auto_quality = AutoQuality::new(ladder);
+        self.apply_settings();
+        Ok(())
+    }
+
+    /// The steps automatic quality has taken. A game with steps of its own asks
+    /// [`AutoQuality::is_on`] each frame, or in a [`Client::on_settings_applied`] listener, which
+    /// every step calls.
+    pub fn auto_quality(&self) -> &AutoQuality {
+        &self.auto_quality
+    }
+
+    /// Counts the frame that begins at `now` (ns) for automatic quality, and applies the settings
+    /// again when it took or gave back a step. A hidden page and a replay do not count: their
+    /// frames say nothing of the game's speed.
+    fn auto_quality_frame(&mut self, now: u64) {
+        let last = self.frame_began.replace(now);
+        let stepped = self.frame_shots || self.input.replay_dt().is_some();
+        let (Some(target_s), Some(last)) = (self.auto_target_s, last) else {
+            return;
+        };
+        if stepped || self.page_pause.hidden() {
+            self.auto_quality.interrupted();
+            return;
+        }
+        #[cfg(feature = "world")]
+        let resolution_at_floor = self
+            .features
+            .world
+            .as_ref()
+            .is_some_and(|w| w.post.drs_at_floor());
+        #[cfg(not(feature = "world"))]
+        let resolution_at_floor = false;
+        self.record_frame_time(FrameTime {
+            interval_s: seconds(now.saturating_sub(last)) as f32,
+            target_s,
+            resolution_at_floor,
+        });
+    }
+
+    /// Judges one frame's time for automatic quality. The client does this each frame; a test or
+    /// a benchmark may feed times of its own.
+    pub fn record_frame_time(&mut self, frame: FrameTime) {
+        let Some(level) = self.auto_quality.frame(frame) else {
+            return;
+        };
+        let taken = self.auto_quality.taken();
+        report!(
+            "{}: automatic quality: step {level} of {}{}{}",
+            self.program,
+            self.auto_quality.ladder().steps.len(),
+            taken
+                .last()
+                .map_or(String::new(), |s| format!(" ({})", s.name)),
+            if self.auto_quality.resting() {
+                ", the steps did not make frames faster"
+            } else {
+                ""
+            }
+        );
+        self.apply_settings();
     }
 
     /// The page's quality at its first whole frame (VER-52): the preset in effect and, with the

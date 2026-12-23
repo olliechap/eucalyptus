@@ -1,0 +1,597 @@
+//! Automatic quality (SET-21): when frames run slow the engine takes quality away one step at a
+//! time, and gives it back slowly once they recover.
+//!
+//! The steps are a [`QualityLadder`]: an ordered list, first step first, that a game fills in or
+//! takes from [`QualityLadder::standard`]. A step lowers settings ([`StepChange`]), or carries
+//! only a name for the game to act on (a smaller crowd, fewer enemies on screen), or both.
+//!
+//! [`AutoQuality`] decides from frame intervals, which every platform has, where dynamic
+//! resolution (POST-05) needs GPU timestamps that phone browsers often lack. Where both run,
+//! resolution answers within frames and the steps over seconds, so a step is taken only for what
+//! resolution could not fix. It reads no clock: the same intervals always give the same steps.
+//!
+//! - **Down:** two seconds in a row with a quarter of their frames late.
+//! - **Up:** ten good seconds in a row, one step. A step up that has to be taken back doubles
+//!   that wait, to two minutes at most, so quality does not swing.
+//! - **Hitches** (one long frame, a hidden page) are not counted.
+//! - **When no step helps** (a browser held to 30 frames a second in a power-saving mode, or a
+//!   game bound by its CPU) the quality is given back, and it tries again minutes later.
+
+use euc_reflect::settings::{Catalogue, Kind, Setting, SettingValue};
+
+use crate::{FrameCap, PlayerValues};
+
+/// `settings.auto_quality`: automatic quality on or off.
+pub const AUTO_QUALITY_KEY: &str = "settings.auto_quality";
+/// `settings.auto_quality_fps`: the frames a second it holds.
+pub const AUTO_QUALITY_FPS_KEY: &str = "settings.auto_quality_fps";
+
+/// Seconds of frames judged together.
+const WINDOW_S: f32 = 1.0;
+/// Frames a window needs at least, so a very slow game is judged on more than a few.
+const WINDOW_FRAMES: u32 = 8;
+/// A frame is late past this many times its target: one missed refresh is twice, and a timer's
+/// jitter is a few percent.
+const LATE: f32 = 1.25;
+/// The share of late frames that makes a window slow, and the most a good one has.
+const SLOW_SHARE: f32 = 0.25;
+const GOOD_SHARE: f32 = 0.05;
+/// Slow windows in a row before a step down.
+const SLOW_WINDOWS: u32 = 2;
+/// Good windows before a step up: at first, and at most after steps up that did not hold.
+const GOOD_WINDOWS: u32 = 10;
+const MAX_GOOD_WINDOWS: u32 = 120;
+/// Windows a step up must last to count as held.
+const HELD_WINDOWS: u32 = 60;
+/// A lone interval past this is a hitch, not the game's speed.
+const HITCH_S: f32 = 0.25;
+/// The bottom step must bring the interval under this share of what it was, or the steps did
+/// not help.
+const HELPED: f32 = 0.9;
+/// Windows before trying again after the steps did not help: at first, and at most.
+const REST_WINDOWS: u32 = 300;
+const MAX_REST_WINDOWS: u32 = 1200;
+
+/// What a step does to one setting. Changes stack: a step works on what the steps before it
+/// left. A result outside the setting's range is pulled into it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StepChange {
+    /// This value, whatever it was. Use it for a toggle's off or a choice's cheapest option: on
+    /// a preset already below the value it would raise quality.
+    Set(SettingValue),
+    /// The number, or this where it is larger.
+    AtMost(f64),
+    /// The number times this.
+    Times(f64),
+}
+
+/// One step of a [`QualityLadder`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct QualityStep {
+    /// What the game asks for by ([`AutoQuality::is_on`]) and reports print.
+    pub name: String,
+    /// Setting keys and what happens to them.
+    pub changes: Vec<(String, StepChange)>,
+}
+
+impl QualityStep {
+    /// A step with no setting changes, for the game to act on by its name.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            changes: Vec::new(),
+        }
+    }
+
+    fn with(mut self, key: &str, change: StepChange) -> Self {
+        self.changes.push((key.into(), change));
+        self
+    }
+
+    /// Also sets `key` to `value` ([`StepChange::Set`]).
+    pub fn set(self, key: &str, value: SettingValue) -> Self {
+        self.with(key, StepChange::Set(value))
+    }
+
+    /// Also turns the toggle `key` off.
+    pub fn off(self, key: &str) -> Self {
+        self.set(key, SettingValue::Bool(false))
+    }
+
+    /// Also holds `key` to `most` ([`StepChange::AtMost`]).
+    pub fn at_most(self, key: &str, most: f64) -> Self {
+        self.with(key, StepChange::AtMost(most))
+    }
+
+    /// Also multiplies `key` by `by` ([`StepChange::Times`]).
+    pub fn times(self, key: &str, by: f64) -> Self {
+        self.with(key, StepChange::Times(by))
+    }
+}
+
+/// The ordered steps automatic quality takes, the first one first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct QualityLadder {
+    pub steps: Vec<QualityStep>,
+}
+
+impl QualityLadder {
+    pub fn new(steps: impl IntoIterator<Item = QualityStep>) -> Self {
+        Self {
+            steps: steps.into_iter().collect(),
+        }
+    }
+
+    /// The engine's own steps, for any 3D game: what is missed least goes first. A game puts its
+    /// own steps before, between or after them. Steps that change nothing at the preset in force
+    /// are passed over, so one list serves every preset.
+    pub fn standard() -> Self {
+        let text = |v: &str| SettingValue::Text(v.into());
+        Self::new([
+            QualityStep::new("fine effects")
+                .off("r.shadow.contact")
+                .off("r.post.dof")
+                .off("r.post.mblur")
+                .set("r.gi.reflections", text("probes")),
+            QualityStep::new("ambient occlusion").set("r.gi.ao", text("off")),
+            QualityStep::new("shadow distance")
+                .times("r.shadow.distance_m", 0.6)
+                .at_most("r.shadow.max_local_lights", 1.0),
+            QualityStep::new("resolution")
+                .times("r.post.scale", 0.85)
+                .times("r.post.drs_min_scale", 0.85)
+                .times("r.post.drs_max_scale", 0.85),
+            QualityStep::new("scenery distance")
+                .times("foliage.groundcover_distance_m", 0.6)
+                .times("foliage.impostor_distance_m", 0.7)
+                .times("geo.error_threshold_px", 1.5),
+            QualityStep::new("sky and glow")
+                .set("r.env.cloud_mode", text("flat"))
+                .off("r.post.bloom"),
+            QualityStep::new("lamp shadows")
+                .at_most("r.shadow.max_local_lights", 0.0)
+                .times("r.shadow.distance_m", 0.6),
+            QualityStep::new("lowest resolution")
+                .times("r.post.scale", 0.8)
+                .times("r.post.drs_min_scale", 0.8)
+                .times("r.post.drs_max_scale", 0.8),
+        ])
+    }
+
+    /// What is wrong with the steps against `catalogue`: an empty or repeated name, a setting
+    /// that does not exist, is not read yet or needs a restart, and a change its kind refuses.
+    pub fn problems(&self, catalogue: &Catalogue) -> Vec<String> {
+        let mut problems = Vec::new();
+        for (i, step) in self.steps.iter().enumerate() {
+            let name = &step.name;
+            if name.trim().is_empty() {
+                problems.push(format!("step {} has no name", i + 1));
+            } else if self.steps[..i].iter().any(|s| s.name == *name) {
+                problems.push(format!("{name}: two steps have this name"));
+            }
+            for (key, change) in &step.changes {
+                let mut bad = |why: String| problems.push(format!("{name}: {key} {why}"));
+                let Some(setting) = catalogue.setting(key) else {
+                    bad("is not a setting".into());
+                    continue;
+                };
+                if key == crate::QUALITY_PRESET_KEY || key.starts_with(AUTO_QUALITY_KEY) {
+                    bad("is what automatic quality works from".into());
+                } else if !setting.live {
+                    bad("is not read by the engine yet".into());
+                } else if setting.restart {
+                    bad("needs a restart to change".into());
+                }
+                match change {
+                    StepChange::Set(value) => {
+                        if let Err(why) = setting.kind.accept(value) {
+                            bad(format!("cannot be set: {why}"));
+                        }
+                    }
+                    StepChange::AtMost(n) | StepChange::Times(n) => {
+                        if setting.default.as_f64().is_none() {
+                            bad("is not a number".into());
+                        } else if !n.is_finite() || *n < 0.0 {
+                            bad(format!("cannot change by {n}"));
+                        }
+                    }
+                }
+            }
+        }
+        problems
+    }
+}
+
+/// One frame, as [`AutoQuality::frame`] judges it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameTime {
+    /// Seconds since the frame before it began.
+    pub interval_s: f32,
+    /// Seconds a frame should take ([`AutoQuality::target_s`]).
+    pub target_s: f32,
+    /// Dynamic resolution is at its lowest scale, so there is no room to step up into.
+    pub resolution_at_floor: bool,
+}
+
+/// The state of automatic quality for one client.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoQuality {
+    ladder: QualityLadder,
+    /// Whether each step changes anything at the preset in force ([`AutoQuality::refresh`]).
+    counts: Vec<bool>,
+    /// Steps taken: the first `level` of the ladder.
+    level: usize,
+    window: Window,
+    /// Skip the next window: a step's own cost (a pipeline built, an array made again).
+    settling: bool,
+    slow_run: u32,
+    good_run: u32,
+    /// Good windows the next step up waits for.
+    wait: u32,
+    /// Windows since the last step up, while it has not yet held.
+    risen: Option<u32>,
+    /// The mean interval when the first step was taken.
+    before: Option<f32>,
+    /// Windows left before trying again, and the next rest's length.
+    resting: u32,
+    rest: u32,
+    last_was_long: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Window {
+    frames: u32,
+    late: u32,
+    seconds: f32,
+}
+
+impl Default for AutoQuality {
+    fn default() -> Self {
+        Self::new(QualityLadder::standard())
+    }
+}
+
+impl AutoQuality {
+    pub fn new(ladder: QualityLadder) -> Self {
+        Self {
+            counts: vec![true; ladder.steps.len()],
+            ladder,
+            level: 0,
+            window: Window::default(),
+            settling: true,
+            slow_run: 0,
+            good_run: 0,
+            wait: GOOD_WINDOWS,
+            risen: None,
+            before: None,
+            resting: 0,
+            rest: REST_WINDOWS,
+            last_was_long: false,
+        }
+    }
+
+    pub fn ladder(&self) -> &QualityLadder {
+        &self.ladder
+    }
+
+    /// How many of the ladder's steps are taken. 0 is the preset as it is.
+    pub fn level(&self) -> usize {
+        self.level
+    }
+
+    /// The steps taken, the first one first.
+    pub fn taken(&self) -> &[QualityStep] {
+        &self.ladder.steps[..self.level]
+    }
+
+    /// Whether the step called `name` is taken.
+    pub fn is_on(&self, name: &str) -> bool {
+        self.taken().iter().any(|step| step.name == name)
+    }
+
+    /// Whether it has given up for now, because the steps did not make frames faster.
+    pub fn resting(&self) -> bool {
+        self.resting > 0
+    }
+
+    /// Gives every step back and starts again: the preset changed, or it was turned off.
+    pub fn reset(&mut self) {
+        *self = Self {
+            counts: std::mem::take(&mut self.counts),
+            ..Self::new(std::mem::take(&mut self.ladder))
+        };
+    }
+
+    /// Drops the frames gathered so far, after a pause in which none were drawn.
+    pub fn interrupted(&mut self) {
+        self.window = Window::default();
+        self.last_was_long = false;
+        self.settling = true;
+    }
+
+    /// Whether the settings turn automatic quality on.
+    pub fn wanted(values: &PlayerValues) -> bool {
+        let on = values.in_force(AUTO_QUALITY_KEY);
+        on.and_then(|v| v.as_bool()).unwrap_or(false)
+    }
+
+    /// The seconds a frame should take: `settings.auto_quality_fps`, or the player's frame cap
+    /// or the display where that is slower.
+    pub fn target_s(values: &PlayerValues, display_hz: Option<f64>) -> f32 {
+        let fps = values.in_force(AUTO_QUALITY_FPS_KEY);
+        let fps = fps.and_then(|v| v.as_f64()).unwrap_or(60.0);
+        let cap = FrameCap::from_lookup(&|k| values.get(k)).cap_hz(display_hz);
+        [cap, display_hz]
+            .into_iter()
+            .flatten()
+            .filter(|hz| *hz > 1.0)
+            .fold(fps, f64::min)
+            .recip() as f32
+    }
+
+    /// The value of `key` under the steps taken: [`PlayerValues::get`] with the changes on top.
+    pub fn value(&self, values: &PlayerValues, key: &str) -> Option<SettingValue> {
+        self.value_at(values, key, self.level)
+    }
+
+    fn value_at(&self, values: &PlayerValues, key: &str, level: usize) -> Option<SettingValue> {
+        let mut value = values.get(key);
+        for step in &self.ladder.steps[..level] {
+            for (_, change) in step.changes.iter().filter(|(k, _)| k == key) {
+                // A row the game does not show reads as unset; its value is the preset's.
+                let from = value.take().or_else(|| values.in_force(key));
+                value = from.map(|from| changed(values.setting(key), from, change));
+            }
+        }
+        value
+    }
+
+    /// Finds the steps that change something under `values`. Call it when they change.
+    pub fn refresh(&mut self, values: &PlayerValues) {
+        self.counts = (0..self.ladder.steps.len())
+            .map(|i| {
+                let changes = &self.ladder.steps[i].changes;
+                let shown = |key: &str, level| {
+                    let value = self.value_at(values, key, level);
+                    value.or_else(|| values.in_force(key))
+                };
+                changes.is_empty()
+                    || changes
+                        .iter()
+                        .any(|(key, _)| shown(key, i) != shown(key, i + 1))
+            })
+            .collect();
+    }
+
+    /// Counts one frame. Returns the level when it changed; the client then applies its
+    /// settings again.
+    pub fn frame(&mut self, frame: FrameTime) -> Option<usize> {
+        let FrameTime {
+            interval_s,
+            target_s,
+            ..
+        } = frame;
+        if !(interval_s.is_finite() && interval_s > 0.0 && target_s > 0.0) {
+            return None;
+        }
+        let long = interval_s > HITCH_S.max(target_s * 4.0);
+        if long && !std::mem::replace(&mut self.last_was_long, long) {
+            return None;
+        }
+        self.last_was_long = long;
+        self.window.frames += 1;
+        self.window.seconds += interval_s;
+        if interval_s > target_s * LATE {
+            self.window.late += 1;
+        }
+        if self.window.seconds < WINDOW_S || self.window.frames < WINDOW_FRAMES {
+            return None;
+        }
+        let window = std::mem::take(&mut self.window);
+        if std::mem::take(&mut self.settling) {
+            return None;
+        }
+        let was = self.level;
+        self.judge(window, frame.resolution_at_floor);
+        if self.level == was {
+            return None;
+        }
+        (self.slow_run, self.good_run, self.settling) = (0, 0, true);
+        Some(self.level)
+    }
+
+    fn judge(&mut self, window: Window, resolution_at_floor: bool) {
+        if self.resting > 0 {
+            self.resting -= 1;
+            return;
+        }
+        if let Some(windows) = &mut self.risen {
+            *windows += 1;
+            if *windows >= HELD_WINDOWS {
+                (self.risen, self.wait) = (None, GOOD_WINDOWS);
+            }
+        }
+        let late = window.late as f32 / window.frames as f32;
+        let mean = window.seconds / window.frames as f32;
+        if late >= SLOW_SHARE {
+            self.good_run = 0;
+            self.slow_run += 1;
+            if self.slow_run >= SLOW_WINDOWS {
+                self.step_down(mean);
+            }
+        } else if late <= GOOD_SHARE && !resolution_at_floor {
+            self.slow_run = 0;
+            self.good_run += 1;
+            if self.good_run >= self.wait && self.level > 0 {
+                let counts = |i: &usize| self.counts[*i];
+                self.level = (0..self.level).rev().find(counts).unwrap_or(0);
+                // Steps below it that change nothing go with it.
+                self.level = (0..self.level).rev().find(counts).map_or(0, |i| i + 1);
+                self.risen = Some(0);
+                if self.level == 0 {
+                    self.before = None;
+                }
+            }
+        } else {
+            (self.slow_run, self.good_run) = (0, 0);
+        }
+    }
+
+    fn step_down(&mut self, mean: f32) {
+        if self.risen.take().is_some() {
+            self.wait = (self.wait * 2).min(MAX_GOOD_WINDOWS);
+        }
+        let before = *self.before.get_or_insert(mean);
+        let steps = self.ladder.steps.len();
+        if let Some(next) = (self.level..steps).find(|i| self.counts[*i]) {
+            self.level = next + 1;
+        } else if self.level > 0 && mean > before * HELPED {
+            self.level = 0;
+            self.before = None;
+            self.resting = self.rest;
+            self.rest = (self.rest * 2).min(MAX_REST_WINDOWS);
+        }
+    }
+}
+
+/// `value` after `change`, within the setting's kind; unchanged where the kind refuses it.
+fn changed(setting: Option<&Setting>, value: SettingValue, change: &StepChange) -> SettingValue {
+    let Some(setting) = setting else {
+        return value;
+    };
+    let number = |f: &dyn Fn(f64) -> f64| {
+        let to = f(value.as_f64()?);
+        Some(match &setting.kind {
+            Kind::Int { min, max } => {
+                SettingValue::Int((to.round() as i64).clamp(*min, (*max).max(*min)))
+            }
+            Kind::Float { min, max } => SettingValue::Float(to.clamp(*min, max.max(*min))),
+            _ => return None,
+        })
+    };
+    match change {
+        StepChange::Set(to) => setting.kind.accept(to).ok(),
+        StepChange::AtMost(most) => number(&|v| v.min(*most)),
+        StepChange::Times(by) => number(&|v| v * by),
+    }
+    .unwrap_or(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FAST: f32 = 1.0 / 60.0;
+    const SLOW: f32 = 1.0 / 30.0;
+
+    fn governor(steps: usize) -> AutoQuality {
+        AutoQuality::new(QualityLadder::new(
+            (0..steps).map(|i| QualityStep::new(format!("step {i}"))),
+        ))
+    }
+
+    /// Runs `seconds` of frames whose interval `at` gives for the level, and returns every level
+    /// it moved to with the second it did.
+    fn run(q: &mut AutoQuality, seconds: f32, at: impl Fn(usize) -> f32) -> Vec<(u32, usize)> {
+        let (mut t, mut moves) = (0.0, Vec::new());
+        while t < seconds {
+            let interval_s = at(q.level());
+            t += interval_s;
+            let level = q.frame(FrameTime {
+                interval_s,
+                target_s: FAST,
+                resolution_at_floor: false,
+            });
+            moves.extend(level.map(|l| (t.round() as u32, l)));
+        }
+        moves
+    }
+
+    #[test]
+    fn slow_frames_step_down_until_they_are_fast() {
+        let mut q = governor(5);
+        // Two steps are enough.
+        let cost = |level| if level < 2 { SLOW } else { FAST };
+        let moves = run(&mut q, 12.0, cost);
+        assert_eq!(moves.iter().map(|m| m.1).collect::<Vec<_>>(), [1, 2]);
+        assert!(moves[1].0 <= 7, "{moves:?}");
+        assert!(q.is_on("step 1") && !q.is_on("step 2"));
+    }
+
+    #[test]
+    fn recovery_steps_up_slowly_and_waits_longer_each_time_it_was_wrong() {
+        let mut q = governor(5);
+        run(&mut q, 8.0, |_| SLOW);
+        let level = q.level();
+        assert!(level >= 2);
+        let moves = run(&mut q, 60.0, |_| FAST);
+        assert_eq!(moves.last().unwrap().1, 0, "{moves:?}");
+        assert!(moves[0].0 >= 10, "{moves:?}");
+
+        // Fast only at step 1 and beyond: each try at 0 is taken back, and tried less often.
+        let mut q = governor(5);
+        let moves = run(&mut q, 600.0, |level| if level == 0 { SLOW } else { FAST });
+        let tries: Vec<u32> = moves.iter().filter(|m| m.1 == 0).map(|m| m.0).collect();
+        assert!((3..=8).contains(&tries.len()), "{tries:?}");
+        let gaps: Vec<u32> = tries.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(gaps.windows(2).all(|g| g[1] >= g[0]), "{gaps:?}");
+    }
+
+    #[test]
+    fn a_held_frame_rate_gets_its_quality_back() {
+        // A browser at 30 whatever the game draws.
+        let mut q = governor(3);
+        let moves = run(&mut q, 60.0, |_| SLOW);
+        assert_eq!(
+            moves.iter().map(|m| m.1).collect::<Vec<_>>(),
+            [1, 2, 3, 0],
+            "{moves:?}"
+        );
+        assert!(q.resting());
+        assert!(run(&mut q, 200.0, |_| SLOW).is_empty());
+        // Steps that did help are kept, though the target was never met.
+        let mut q = governor(3);
+        run(&mut q, 60.0, |level| 1.0 / (20.0 + 5.0 * level as f32));
+        assert_eq!((q.level(), q.resting()), (3, false));
+    }
+
+    #[test]
+    fn hitches_and_pauses_are_not_slowness_but_a_crawl_is() {
+        let mut q = governor(3);
+        for i in 0..2000 {
+            let hitch = i % 50 == 0;
+            let frame = FrameTime {
+                interval_s: if hitch { 0.4 } else { FAST },
+                target_s: FAST,
+                resolution_at_floor: false,
+            };
+            assert_eq!(q.frame(frame), None);
+        }
+        assert!(!run(&mut q, 30.0, |_| 0.5).is_empty());
+    }
+
+    #[test]
+    fn no_step_up_while_resolution_has_no_room() {
+        let mut q = governor(2);
+        run(&mut q, 4.0, |_| SLOW);
+        let level = q.level();
+        for _ in 0..3000 {
+            q.frame(FrameTime {
+                interval_s: FAST,
+                target_s: FAST,
+                resolution_at_floor: true,
+            });
+        }
+        assert_eq!(q.level(), level);
+    }
+
+    #[test]
+    fn steps_that_change_nothing_are_passed_over() {
+        let mut q = governor(4);
+        q.counts = vec![false, true, false, true];
+        let moves = run(&mut q, 9.0, |level| if level < 4 { SLOW } else { FAST });
+        assert_eq!(moves.iter().map(|m| m.1).collect::<Vec<_>>(), [2, 4]);
+        let moves = run(&mut q, 60.0, |_| FAST);
+        assert_eq!(moves.iter().map(|m| m.1).collect::<Vec<_>>(), [2, 0]);
+    }
+}

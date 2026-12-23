@@ -382,6 +382,13 @@ impl PostHandle {
     }
 
     /// Dynamic resolution's recent scales and GPU times.
+    /// Whether dynamic resolution is held at its lowest scale by GPU times
+    /// ([`DynamicResolution::at_floor`]).
+    pub fn drs_at_floor(&self) -> bool {
+        let s = self.lock();
+        s.drs_steers() && s.drs.at_floor()
+    }
+
     pub fn drs_report(&self) -> DrsReport {
         self.lock().drs.report()
     }

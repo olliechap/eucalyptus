@@ -73,6 +73,13 @@ impl MapCasterPass<'_, '_> {
 pub trait MapCasterDraws: Send + Sync {
     /// Casters drawn, summed over every map.
     fn casters(&self) -> u32;
+    /// Whether anything draws in map `map` (an index into [`CasterMaps::planes`]). A map whose
+    /// still casters are kept (LGT-60) and that no moving caster touches is not drawn at all, so
+    /// a hook that knows its maps should say. True by default.
+    fn casts_in(&self, map: usize) -> bool {
+        let _ = map;
+        true
+    }
     /// Records map `pass.map`'s draws.
     fn record(&self, pass: &mut MapCasterPass<'_, '_>);
     /// Render graph buffers the draws read as vertices, such as [`crate::SKINNED`], which a

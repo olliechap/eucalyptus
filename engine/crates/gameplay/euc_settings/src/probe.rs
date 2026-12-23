@@ -37,6 +37,8 @@ pub struct AdapterFacts {
     pub caps: AdapterCaps,
     /// A handheld PC. It only lowers Recommended.
     pub handheld: bool,
+    /// A phone or tablet, as the browser tells it ([`is_phone`]). It is recommended Phone.
+    pub phone: bool,
     /// The canned timed pass at 1920×1080, in microseconds, when it ran. Software adapters
     /// and machines with no device skip it.
     pub pass_us: Option<u32>,
@@ -74,8 +76,13 @@ pub fn timed_tier(pass_us: u32) -> Tier {
 /// A hardware adapter with `vram_mb` 0 has unknown memory (the RHI on `wgpu` reports none).
 /// Then the timed pass decides, up to High for a discrete part and Medium for any other, since
 /// Ultra needs 12 GB known. With no pass either, a discrete part gets Medium and any other Low.
-/// A handheld is capped at Medium.
+/// A handheld is capped at Medium. A phone or tablet gets Phone whatever its GPU: few of their
+/// browsers give timestamps, and the timed pass is a burst that says nothing of the heat a few
+/// minutes of play bring.
 pub fn recommend(facts: &AdapterFacts) -> Tier {
+    if facts.phone {
+        return Tier::Phone;
+    }
     let discrete = facts.kind == AdapterKind::Discrete;
     let tier = match (memory_tier(facts), facts.pass_us) {
         (Some(by_memory), Some(us)) => by_memory.min(timed_tier(us)),
@@ -90,6 +97,16 @@ pub fn recommend(facts: &AdapterFacts) -> Tier {
     } else {
         tier
     }
+}
+
+/// Whether a browser runs on a phone or tablet, from `navigator.userAgent` and
+/// `navigator.maxTouchPoints`. An iPad asks for desktop pages as a Mac does; no Mac has a touch
+/// screen. A Windows laptop with one is not a tablet here: its GPU is a PC's.
+pub fn is_phone(user_agent: &str, touch_points: u32) -> bool {
+    ["Android", "iPhone", "iPad", "iPod", "Mobi"]
+        .iter()
+        .any(|name| user_agent.contains(name))
+        || (user_agent.contains("Macintosh") && touch_points > 1)
 }
 
 /// The preset memory, kind and caps allow, or `None` for a hardware adapter whose memory is
@@ -141,8 +158,27 @@ mod tests {
                 bindless: true,
             },
             handheld: false,
+            phone: false,
             pass_us: None,
         }
+    }
+
+    #[test]
+    fn a_phone_gets_the_phone_preset_and_a_touch_laptop_does_not() {
+        let phone = |ua, touch| {
+            recommend(&AdapterFacts {
+                phone: is_phone(ua, touch),
+                pass_us: Some(900),
+                ..facts(AdapterKind::Integrated, 8192, false)
+            }) == Tier::Phone
+        };
+        let android = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36";
+        let iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1";
+        let mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+        let windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+        assert!(phone(android, 5) && phone(iphone, 5));
+        assert!(phone(mac, 5), "an iPad");
+        assert!(!phone(mac, 0) && !phone(windows, 10));
     }
 
     #[test]
