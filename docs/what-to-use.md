@@ -37,6 +37,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | NPC sight cone, hearing and reaction delay | `euc_gameplay_topdown::Perception`, `SoundEvent`, `heard_by` |
 | 3D ground that is slippery, slow or bouncy | `euc_gameplay::SurfaceMovement`, by physics `SurfaceType` (GAME-67) |
 | Rivers, wind, bounce pads, low gravity, knockback on a 3D pawn | `euc_gameplay::MovementVolume` on a sensor, `MovementPush` on the pawn (GAME-68) |
+| Swimming, diving and breath on a 3D pawn | `MovementVolume { swim: true, .. }` or `MovementPush::water`, and `Breath` (GAME-69) |
 | A 3D character's arms, spine and head aimed at a target | `euc_animation::AimLayers` (ANIM-35) |
 | A camera that follows with a dead zone | `euc_gameplay_topdown::FollowCamera2d` (any units, so projected pixels work too) |
 | A 3D camera behind the shoulder or in the eyes, with shake, kick, landing dip, smoothed steps and a wider view at speed | `euc_gameplay::camera::CameraRig` with `CameraParams::feel`; `ShakeTriggers::on` and `kick_on` (guide: [Camera](guide/camera.md)) |

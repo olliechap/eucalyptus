@@ -8,11 +8,12 @@ mod common;
 use std::sync::Arc;
 
 use common::*;
-use euc_animation::{AnimGraphInstance, RootMotionDelta};
+use euc_animation::{AnimGraphInstance, ParamValue, RootMotionDelta};
 use euc_ecs::{Entity, World};
-use euc_gameplay::RootMotion;
+use euc_gameplay::{CharacterMovement, MovementVolume, RootMotion};
 use euc_gameplay_net::{NetAnim, NetAnimLibrary};
 use euc_math::Vec3;
+use euc_physics::{Collider, ShapeRef, WorldTransform};
 use euc_replication::ReplicationRegistry;
 
 fn server(world: &mut World, _reg: &ReplicationRegistry, pawns: &[Entity]) {
@@ -241,4 +242,65 @@ fn the_server_evaluates_after_the_tick_moves() {
         sync_out < evaluate && step < params && params < evaluate,
         "sync_out {sync_out}, server step {step}, params {params}, evaluate {evaluate}"
     );
+}
+
+/// GAME-71: a pawn a river carries stands still to its graph, wherever that graph runs.
+#[test]
+fn a_carried_pawn_does_not_walk_on_the_spot() {
+    fn river(world: &mut World) {
+        let e = world.spawn();
+        let at = euc_math::WorldPos(euc_math::DVec3::new(0.0, 2.0, 10.0));
+        world.insert(e, WorldTransform::at(at)).unwrap();
+        let everywhere = ShapeRef::cuboid(Vec3::new(40.0, 5.0, 40.0));
+        world.insert(e, Collider::sensor(everywhere)).unwrap();
+        world
+            .insert(
+                e,
+                MovementVolume {
+                    flow: Vec3::new(1.0, 0.0, 0.0),
+                    ..MovementVolume::default()
+                },
+            )
+            .unwrap();
+    }
+    fn river_server(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
+        server(world, reg, pawns);
+        river(world);
+    }
+    fn river_client(world: &mut World) {
+        client(world);
+        river(world);
+    }
+    let mut scene = Scene::with(
+        2,
+        CLEAN,
+        false,
+        Setup {
+            server: river_server,
+            client: river_client,
+            script: |_| &[],
+            ..setup()
+        },
+    );
+    scene.connect_and_own();
+    scene.frames(120);
+    let mut worlds = vec![Arc::clone(&scene.server_world)];
+    worlds.extend(scene.clients.iter().map(|c| Arc::clone(&c.world)));
+    for world in worlds {
+        let mut w = world.lock().unwrap();
+        let pawns: Vec<Entity> = w
+            .query_filtered::<Entity, euc_ecs::With<AnimGraphInstance>>()
+            .iter(&w)
+            .collect();
+        assert_eq!(pawns.len(), 2);
+        for e in pawns {
+            let v = w.get::<CharacterMovement>(e).unwrap().velocity;
+            assert!((v.x - 1.0).abs() < 0.02, "{v:?}");
+            let speed = w.get::<AnimGraphInstance>(e).unwrap().param("speed");
+            assert!(
+                matches!(speed, Some(ParamValue::Float(s)) if s.abs() < 0.05),
+                "{speed:?}"
+            );
+        }
+    }
 }

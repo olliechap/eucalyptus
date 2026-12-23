@@ -23,7 +23,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Make menus readable by screen readers (labels, the audit) | [UI](ui.md#make-menus-readable-by-screen-readers) |
 | Read keys, pads, the mouse, clicks and touch | [Input](input.md) |
 | Walk a character, collide, walk to a clicked point | [Movement](movement.md) |
-| Make 3D ground slippery or slow; rivers, wind, bounce pads, knockback | [Surfaces and pushes](surfaces.md) |
+| Make 3D ground slippery or slow; rivers, wind, bounce pads, knockback; swimming and diving | [Surfaces and pushes](surfaces.md) |
 | Aim a character's arms, spine and head at a target | [Aiming](aiming.md) |
 | Make many characters walk a navmesh, or a horde chase the player | [Crowds and hordes](crowds.md) |
 | Draw hundreds of 3D characters: a lighter mesh by distance | [Hordes](hordes.md) |

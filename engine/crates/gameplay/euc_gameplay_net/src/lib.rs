@@ -106,8 +106,8 @@ pub use anim::{
 pub use anim_lod::{ANIM_LOD_FOCUS, ANIM_LOD_PIN};
 pub use interest::{NetViewKind, PUBLISH_INTEREST};
 pub use mirror::{
-    load_movement, NetAimStance, NetMode, NetMovementParams, NetPawn, NetPawnMotion, NetPawnRig,
-    NetShoulder, NetSprint, NetSprintParams,
+    load_movement, NetAimStance, NetCarried, NetMode, NetMovementParams, NetPawn, NetPawnMotion,
+    NetPawnRig, NetShoulder, NetSprint, NetSprintParams,
 };
 pub use outcome::{PendingOutcomes, MAX_PENDING_PER_CLIENT};
 pub use plugin::{

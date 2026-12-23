@@ -1,5 +1,6 @@
 //! Surfaces (GAME-67), and volumes and pushes (GAME-68), through the full ECS pipeline.
 
+use euc_audio_types::GameplayLoudness;
 use euc_ecs::{Entity, ExecutorMode, World, WorldDesc};
 use euc_gameplay::harness::{wp, TraversalHarness, FACE_PLUS_X};
 use euc_gameplay::*;
@@ -467,6 +468,8 @@ fn a_steady_push_carries_until_it_is_cleared() {
             MovementPush {
                 flow: bad,
                 impulse: bad,
+                carry_s: f32::NAN,
+                water: Some(f64::NAN),
             },
         )
         .unwrap();
@@ -592,4 +595,314 @@ fn a_throw_onto_a_ladder_ends_there() {
     let m = h.movement().unwrap();
     assert_eq!(m.mode, MovementMode::Ladder);
     assert!(!m.moved_by_surroundings);
+}
+
+fn push(h: &mut TraversalHarness, push: MovementPush) {
+    h.world.insert(h.pawn, push).unwrap();
+}
+
+#[test]
+fn a_level_throw_carries_and_then_lets_go() {
+    let thrown = |carry_s: f32| {
+        let mut h = floor(None);
+        push(
+            &mut h,
+            MovementPush {
+                impulse: Vec3::new(6.0, 0.0, 0.0),
+                carry_s,
+                ..MovementPush::default()
+            },
+        );
+        let from = h.position();
+        run(&mut h, 60, idle());
+        assert_eq!(v(&h), Vec3::ZERO);
+        assert!(!h.movement().unwrap().moved_by_surroundings);
+        h.position().relative_to(from).x
+    };
+    // 0.4 s from 6 m/s at 6 m/s² is 1.92 m, then the feet stop it.
+    let carried = thrown(MovementPush::default().carry_s);
+    assert!((1.8..2.2).contains(&carried), "{carried}");
+    assert!(thrown(0.0) < 0.3);
+    // Steering in the throw is as weak, on the ground and in the air.
+    let mut h = floor(None);
+    push(
+        &mut h,
+        MovementPush {
+            impulse: Vec3::new(-6.0, 4.0, 0.0),
+            ..MovementPush::default()
+        },
+    );
+    run(&mut h, 20, fwd());
+    assert!(v(&h).x < -3.9, "{:?}", v(&h));
+}
+
+#[test]
+fn a_carried_pawn_stands_still_to_itself() {
+    let mut h = floor(None);
+    everywhere(
+        &mut h,
+        MovementVolume {
+            flow: Vec3::new(0.0, 0.0, 2.0),
+            ..MovementVolume::default()
+        },
+    );
+    run(&mut h, 60, idle());
+    let m = h.movement().unwrap();
+    assert!((m.velocity.z - 2.0).abs() < 1e-3);
+    assert!(m.own_velocity().length() < 1e-3);
+    run(&mut h, 60, fwd());
+    assert!((h.movement().unwrap().own_velocity().length() - 4.0).abs() < 1e-3);
+}
+
+/// Water `depth` deep over the whole floor.
+fn pool(depth: f64) -> TraversalHarness {
+    let mut h = floor(None);
+    let water = MovementVolume {
+        swim: true,
+        ..MovementVolume::default()
+    };
+    volume(
+        &mut h,
+        wp(-50.0, -1.0, -50.0),
+        wp(50.0, depth, 50.0),
+        0.0,
+        water,
+    );
+    h
+}
+
+fn mode(h: &TraversalHarness) -> MovementMode {
+    h.movement().unwrap().mode
+}
+
+#[test]
+fn deep_water_is_swum_and_shallow_water_waded() {
+    let mut h = pool(1.0);
+    run(&mut h, 60, fwd());
+    assert_eq!(mode(&h), MovementMode::Walking);
+    let mut h = pool(4.0);
+    run(&mut h, 180, idle());
+    assert_eq!(mode(&h), MovementMode::Swimming);
+    // It floats with three quarters of its 1.8 m under.
+    assert!((h.position().0.y - (4.0 - 1.35)).abs() < 0.02);
+    assert!(v(&h).length() < 0.01, "{:?}", v(&h));
+    run(&mut h, 60, fwd());
+    assert!((v(&h).x - 2.0).abs() < 1e-3);
+    run(&mut h, 60, fwd().with_sprint());
+    assert!((v(&h).x - 3.0).abs() < 1e-3);
+    assert!((h.position().0.y - 2.65).abs() < 0.02);
+}
+
+#[test]
+fn a_diver_goes_where_it_looks_and_comes_up() {
+    let mut h = pool(8.0);
+    run(&mut h, 300, idle());
+    run(&mut h, 60, idle().with_crouch());
+    assert_eq!(mode(&h), MovementMode::Diving);
+    let down = h.position().0.y;
+    assert!(down < 6.65 - 1.5, "{down}");
+    // With no input it stays there.
+    run(&mut h, 30, idle());
+    let y = h.position().0.y;
+    run(&mut h, 60, idle());
+    assert_eq!(mode(&h), MovementMode::Diving);
+    assert!((h.position().0.y - y).abs() < 1e-3);
+    // Forward and down.
+    let look = MoveIntent {
+        look_pitch: -0.5,
+        ..fwd()
+    };
+    run(&mut h, 60, look);
+    let d = v(&h);
+    assert!((d.y / d.x + 0.5f32.tan()).abs() < 0.01, "{d:?}");
+    assert!((d.length() - 2.0).abs() < 0.01);
+    // Jump rises to the surface and no further.
+    let mut top = f64::MIN;
+    for _ in 0..400 {
+        top = top.max(h.step(idle().with_jump()).position.0.y);
+    }
+    assert_eq!(mode(&h), MovementMode::Swimming);
+    assert!((top - 6.65).abs() < 0.06, "{top}");
+}
+
+#[test]
+fn a_fall_into_water_slows_and_comes_back_up() {
+    let mut h = pool(8.0);
+    let pawn = h.pawn;
+    h.world.get_mut::<WorldTransform>(pawn).unwrap().position = wp(0.0, 14.0, 0.0);
+    h.world.get_mut::<CharacterMovement>(pawn).unwrap().mode = MovementMode::Falling;
+    let mut low = f64::MAX;
+    for _ in 0..600 {
+        low = low.min(h.step(idle()).position.0.y);
+    }
+    // Past where it floats, well short of the bottom.
+    assert!((2.0..5.5).contains(&low), "{low}");
+    assert_eq!(mode(&h), MovementMode::Swimming);
+    assert!((h.position().0.y - 6.65).abs() < 0.02);
+}
+
+#[test]
+fn a_swimmer_climbs_out_onto_a_dock_and_wades_up_a_beach() {
+    // A dock a hand's breadth thick, its top 0.3 m above water 3 m deep.
+    let mut h = pool(3.0);
+    block(
+        &mut h,
+        wp(8.0, 3.2, 0.0),
+        Vec3::new(3.0, 0.1, 3.0),
+        PhysicsMaterialId::default(),
+    );
+    run(&mut h, 120, idle());
+    while h.position().0.x < 4.2 {
+        h.step(fwd());
+    }
+    h.step(fwd().with_jump());
+    assert_eq!(mode(&h), MovementMode::Mantling);
+    run(&mut h, 90, idle());
+    assert_eq!(mode(&h), MovementMode::Walking);
+    assert!((h.position().0.y - 3.3).abs() < 0.05);
+
+    // Steps up out of the water: it stands as soon as the water is shallow, without a fall.
+    let mut h = pool(2.0);
+    // As high as a walker climbs.
+    for i in 0..13 {
+        let top = 0.15 * f64::from(i + 1);
+        block(
+            &mut h,
+            wp(3.0 + f64::from(i) * 0.6 + 10.0, top - 1.0, 0.0),
+            Vec3::new(10.0, 1.0, 5.0),
+            PhysicsMaterialId::default(),
+        );
+    }
+    let mut seen = Vec::new();
+    while h.position().0.x < 12.0 && seen.len() < 20 {
+        let m = h.step(fwd()).mode;
+        if seen.last() != Some(&m) {
+            seen.push(m);
+        }
+    }
+    assert_eq!(seen.last(), Some(&MovementMode::Walking), "{seen:?}");
+    let swam = seen
+        .iter()
+        .rposition(|m| *m == MovementMode::Swimming)
+        .unwrap();
+    assert!(!seen[swam..].contains(&MovementMode::Falling), "{seen:?}");
+    assert!(h.position().0.y > 1.9, "{seen:?} {:?}", h.position());
+}
+
+#[test]
+fn a_current_carries_a_swimmer_and_a_sea_needs_no_volume() {
+    let mut h = floor(None);
+    let sea = |water| MovementPush {
+        flow: Vec3::new(0.0, 0.0, 1.0),
+        water,
+        ..MovementPush::default()
+    };
+    push(&mut h, sea(Some(5.0)));
+    run(&mut h, 300, idle());
+    assert_eq!(mode(&h), MovementMode::Swimming);
+    assert!((v(&h) - Vec3::new(0.0, 0.0, 1.0)).length() < 0.01);
+    // A swell lifts it.
+    push(&mut h, sea(Some(5.5)));
+    run(&mut h, 60, idle());
+    assert!((h.position().0.y - (5.5 - 1.35)).abs() < 0.03);
+    // The water goes: it falls.
+    push(&mut h, sea(None));
+    h.step(idle());
+    assert_eq!(mode(&h), MovementMode::Falling);
+}
+
+#[test]
+fn breath_runs_out_under_water_and_comes_back() {
+    let mut h = pool(8.0);
+    h.world.insert(h.pawn, Breath::full(2.0)).unwrap();
+    run(&mut h, 300, idle());
+    let left = |h: &TraversalHarness| h.world.get::<Breath>(h.pawn).unwrap().left_s;
+    assert_eq!(left(&h), 2.0);
+    run(&mut h, 90, idle().with_crouch());
+    assert!((0.3..1.2).contains(&left(&h)), "{}", left(&h));
+    run(&mut h, 90, idle());
+    assert!(h.world.get::<Breath>(h.pawn).unwrap().is_out());
+    run(&mut h, 300, idle().with_jump());
+    assert_eq!(left(&h), 2.0);
+}
+
+fn footsteps(h: &mut TraversalHarness, ticks: u32, intent: MoveIntent) -> usize {
+    let mut heard = 0;
+    for _ in 0..ticks {
+        h.step(intent);
+        heard += h.world.read_events::<GameplayLoudness>().len();
+    }
+    heard
+}
+
+#[test]
+fn a_pawn_a_flow_holds_against_a_wall_is_still_and_silent() {
+    let mut h = floor(None);
+    block(
+        &mut h,
+        wp(4.0, 1.0, 0.0),
+        Vec3::new(1.0, 2.0, 5.0),
+        PhysicsMaterialId::default(),
+    );
+    everywhere(
+        &mut h,
+        MovementVolume {
+            flow: Vec3::new(3.0, 0.0, 0.0),
+            ..MovementVolume::default()
+        },
+    );
+    let radius = |h: &TraversalHarness| {
+        movement_noise_radius(h.movement().unwrap(), &MovementParams::default())
+    };
+    // Carried, then held.
+    assert_eq!(footsteps(&mut h, 20, idle()), 0);
+    assert!(v(&h).x > 2.9);
+    assert_eq!(radius(&h), 0.0);
+    assert_eq!(footsteps(&mut h, 200, idle()), 0);
+    assert!(v(&h).length() < 1e-3);
+    assert!(h.movement().unwrap().own_velocity().length() < 1e-3);
+    assert_eq!(radius(&h), 0.0);
+    // Walking against the flow it is heard, however slowly it gets on.
+    assert!(footsteps(&mut h, 60, MoveIntent::forward_at(-FACE_PLUS_X)) > 0);
+    assert!(radius(&h) > 0.0);
+}
+
+#[test]
+fn a_throw_straight_up_leaves_air_control_as_it_was() {
+    let mut h = floor(None);
+    push(
+        &mut h,
+        MovementPush {
+            impulse: Vec3::new(0.0, 8.0, 0.0),
+            ..MovementPush::default()
+        },
+    );
+    h.step(idle());
+    assert_eq!(h.movement().unwrap().thrown_left, 0.0);
+}
+
+#[test]
+fn a_ladder_under_water_uses_up_breath() {
+    let (mut h, _) =
+        TraversalHarness::on_course(0, MovementParams::default(), |c| c.ladder).unwrap();
+    for _ in 0..600 {
+        h.step(fwd());
+        if h.movement().unwrap().mode == MovementMode::Ladder {
+            break;
+        }
+    }
+    assert_eq!(h.movement().unwrap().mode, MovementMode::Ladder);
+    let feet = h.position().0.y;
+    push(
+        &mut h,
+        MovementPush {
+            water: Some(feet + 5.0),
+            ..MovementPush::default()
+        },
+    );
+    h.world.insert(h.pawn, Breath::full(10.0)).unwrap();
+    run(&mut h, 60, idle());
+    assert_eq!(h.movement().unwrap().mode, MovementMode::Ladder);
+    let left = h.world.get::<Breath>(h.pawn).unwrap().left_s;
+    assert!((8.9..9.1).contains(&left), "{left}");
 }
