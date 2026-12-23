@@ -43,6 +43,8 @@
 - Messages and locales (UI-11, review): MessageFormat 2 messages with CLDR plurals and numbers
   (ICU4X, only in `euc_ui_core`), locale fallback through CLDR parents, a live pseudo-locale,
   `lint_tables` and `xtask loc-check`, and `bench_locale_switch`.
+- The localisation audit of the open screens (`UiTree::loc_audit`) and the `ui_loc_audit` and
+  `ui_set_locale` tools (UI-35, review).
 - **Missing:** style inheritance, box shadows, `em`
   units, field generation within its budget, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
@@ -1607,13 +1609,97 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | UI-11 | todo |
+| P5 | M | UI-11 | review |
 
-**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md). `ui_loc_audit {locale}` (missing
-keys, text overflowing its box, missing glyphs) and `ui_set_locale {locale}` returning ms, in
-`euc_ui`'s `tools` feature.
+**Goal.** An agent, or a game's own test, can ask what a player of one language would see wrong on
+the open screens (strings the language lacks, text bigger than its box, characters no font has),
+and an agent can switch the open sample screen's language and read how long it took. Filed by
+UI-11's ruling (reviews/ui11-ruling.md); reviews/p5/parallel-batching-ruling.md settles that the
+audit reads the open screen, not every table.
 
-**Spec.** Agent surface.
+**Read first.** Spec Agent surface, Localisation pipeline and UI-D7; `euc_ui/src/agent_surface.rs`
+and `driver.rs`; `euc_ui_core/src/loc/mod.rs`, `text.rs`, `widget.rs` (`MeasureCx`, `PaintCx`) and
+`tree/a11y.rs`; `docs/agents.md`.
+
+**Change.** `euc_ui_core`: new `src/tree/loc_audit.rs`; `loc/mod.rs`, `text.rs`, `widget.rs`,
+`tree.rs`, `lib.rs`. `euc_ui`: `src/agent_surface.rs`, `src/lib.rs`, new `tests/loc_audit.rs`.
+`euc_engine_mcp_client/catalogue.json` (regenerated).
+
+**API.**
+
+```rust
+impl UiTree {
+    /// `None` audits the current locale. The tree is left as it was.
+    pub fn loc_audit(&mut self, locale: Option<&str>) -> Result<LocAudit, UiError>;
+}
+pub struct LocAudit { pub locale: String, pub keys: usize, pub issues: Vec<LocAuditIssue> }
+pub struct LocAuditIssue {
+    pub node: UiNodeId, pub key: Option<String>, pub text: String, pub kind: LocAuditKind,
+}
+pub enum LocAuditKind {
+    MissingKey, Overflow { need: Size, room: Size }, MissingGlyphs(Vec<char>),
+}
+```
+
+Tools, in `UiSurface`: `ui_loc_audit {locale?}` (`world.read`) returns `{screen, locale, locales,
+keys, issues}`, each issue `{node, id, key, text, kind}` with `need` and `room` for `overflow` and
+`chars` for `missing_glyphs`; `ui_set_locale {locale}` (`world.write`) returns `{screen, locale,
+ms}`.
+
+**Steps.**
+1. While an audit runs, `Strings::format` records each string and whether the locale has it, and
+   `PaintCx::text_px`, which every widget's text goes through, records the text, its box and its
+   laid-out size and draws nothing. So one walk sees all the text a widget shows, with no list of
+   widgets to keep.
+2. `loc_audit` lays the visible screens out in the locale, measures and paints each node against
+   those records, then puts the locale, layout, layout cache, missing-key and missing-character
+   sets back. A locale none of whose CLDR chain is loaded is `UiError::UnknownLocale` and changes
+   nothing.
+3. `ui_loc_audit` runs it on the open sample screen; `ui_set_locale` times `set_locale` and one
+   driven frame. An unknown locale is `not_found`, naming the loaded ones.
+4. Regenerate the catalogue; update `docs/agents.md` and the guide.
+
+**Tests.** `euc_ui/tests/loc_audit.rs`: `audit_reports_keys_a_locale_lacks` (a choice's hidden
+option, a screen-reader name and a key in no table included; a `display: none` node left out),
+`audit_reports_text_bigger_than_its_box` (a button, a slider's label over its track, wrapped text
+in a fixed height; not text that grows its box or a text field; the pseudo-locale finds a tight
+label), `audit_reports_characters_no_font_has`, `audit_leaves_the_tree_as_it_was`,
+`a_locale_switch_measures_text_again`. `agent_surface::tests`: `ui_loc_audit_reads_the_open_screen`,
+`ui_loc_audit_reads_the_sample_hud`, `ui_set_locale_switches_the_open_screen`, and
+`readers_cannot_press_or_focus` also checks the two permissions.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_ui_core -p euc_ui --features euc_ui/tools`
+- `cargo test -p euc_settings -p euc_client`, and `cargo test -p euc_engine_mcp_client -p euc_engine_mcp
+  --lib --test contract --test catalogue --test parity --test stdio`
+- `cargo run -p xtask -- check-plan`, `check-deps`, `check-server`, `check-settings`
+
+**Review.** An audit changes nothing a game can see; no cost outside an audit but one test of an
+`Option` per painted text and per formatted string; nothing of `tools` in a shipped build.
+
+**Built (review).** As expanded above. Provisional on: UI-11 (review).
+- **A fix it needed.** Since UI-11, a locale switch relabelled widgets but laid them out at the old
+  text's size, because taffy keeps a leaf's measured size until the leaf is marked. `UiTree::update`
+  now measures every leaf again when the strings change (`remeasure_all`), so a switched screen is
+  the size the audit judged. `a_locale_switch_measures_text_again` fails without it.
+  Measuring costs time: `bench_locale_switch`'s cold switch in a release build went from 1.1 to
+  1.4 ms without the fix to 10 to 13 ms with it, and a warm one from 0.5 to 0.6 ms to 3.2 to
+  4.1 ms (two runs each, back to back, on a container shared with other builds), against the
+  100 ms target.
+- **Overflow** means: wrapped text taller than the box its widget gives it, or a one-line text wider
+  than that box, or (a slider's or choice's label) a widget narrower than it asks for, so its label
+  runs into the control beside it. One pixel is allowed for layout's rounding. A child that sticks
+  out of its parent or off the screen is not checked.
+- **`locale` is optional** in `ui_loc_audit` (the current one), since the sample HUD has no tables.
+  A text the locale lacks is checked at the size of the text that stands in for it.
+- A missing argument (drawn as `{$name}`) is not an audit issue; `Strings::take_missing` reports it.
+
+**Still open:**
+- The server's sample menu has only its English table, so on the shipped tools `ui_loc_audit` and
+  `ui_set_locale` take `en` and its regions (`en-GB`); a game's own tables wait for sessions with a
+  UI, as the rest of the surface does, and a game calls `UiTree::loc_audit` in its tests today.
 
 ### UI-36 The operating system's language
 

@@ -426,6 +426,29 @@ pub struct Strings {
     revision: u64,
     cldr: Cldr,
     fallback_cldr: Cldr,
+    /// Every string formatted while an audit runs (UI-35). While it is set, `missing` is left
+    /// alone, so an audit never adds to what the game reads with `take_missing`.
+    uses: RefCell<Option<Vec<LocUse>>>,
+}
+
+/// One string formatted while [`crate::UiTree::loc_audit`] runs.
+#[derive(Clone, Debug)]
+pub(crate) struct LocUse {
+    pub key: LocKey,
+    pub text: String,
+    /// The locale and its CLDR parents lack the key.
+    pub missing: bool,
+    /// No table has the key, so `text` is the `⟦id⟧` stand-in.
+    pub undefined: bool,
+}
+
+/// The locale an audit left, to put back.
+pub(crate) struct SavedLocale {
+    current: String,
+    chain: Vec<String>,
+    /// Set when the audit changed locale.
+    cldr: Option<Cldr>,
+    revision: u64,
 }
 
 /// The `ui.locale` setting: the text language. Empty follows the operating system.
@@ -569,13 +592,11 @@ impl Strings {
     /// an argument (drawn as `{$name}`), are drawn and recorded too.
     pub fn format(&self, key: LocKey, args: &[(&str, LocArg)]) -> String {
         let Some((table, from_fallback)) = self.find(key) else {
-            self.missing.borrow_mut().insert(key);
-            let id = self
-                .tables
-                .values()
-                .find_map(|t| t.id_of(key).map(String::from))
-                .unwrap_or_else(|| format!("{:016x}", key.0));
-            return format!("\u{27e6}{id}\u{27e7}");
+            let text = format!("\u{27e6}{}\u{27e7}", self.id_text(key));
+            if !self.record_use(key, &text, true, true) {
+                self.missing.borrow_mut().insert(key);
+            }
+            return text;
         };
         let Some(message) = table.message(key) else {
             return String::new();
@@ -588,15 +609,82 @@ impl Strings {
         let accent = self.pseudo == PseudoLoc::Expanded;
         let mut text = String::new();
         let complete = message.format_into(data, args, accent, &mut text);
-        if from_fallback || !complete {
-            self.missing.borrow_mut().insert(key);
-        }
-        match self.pseudo {
+        let text = match self.pseudo {
             PseudoLoc::Off => text,
             PseudoLoc::Expanded => {
                 let pad = (text.chars().count() * 2).div_ceil(5);
                 format!("[{text}{}]", "~".repeat(pad))
             }
+        };
+        if !self.record_use(key, &text, from_fallback, false) && (from_fallback || !complete) {
+            self.missing.borrow_mut().insert(key);
+        }
+        text
+    }
+
+    /// The source id of a key in any table, or its hash in hex when no table knows it.
+    pub(crate) fn id_text(&self, key: LocKey) -> String {
+        self.tables
+            .values()
+            .find_map(|t| t.id_of(key).map(String::from))
+            .unwrap_or_else(|| format!("{:016x}", key.0))
+    }
+
+    /// Records a formatted string for the audit that is running; `false` when none is.
+    fn record_use(&self, key: LocKey, text: &str, missing: bool, undefined: bool) -> bool {
+        let mut uses = self.uses.borrow_mut();
+        let Some(uses) = uses.as_mut() else {
+            return false;
+        };
+        uses.push(LocUse {
+            key,
+            text: text.to_string(),
+            missing,
+            undefined,
+        });
+        true
+    }
+
+    /// Starts an audit in `locale` (the current one for `None`): strings are recorded instead
+    /// of reported missing until [`Self::end_audit`] puts the locale back. An error changes
+    /// nothing.
+    pub(crate) fn begin_audit(&mut self, locale: Option<&str>) -> Result<SavedLocale, UiError> {
+        let mut saved = SavedLocale {
+            current: self.current.clone(),
+            chain: self.chain.clone(),
+            cldr: None,
+            revision: self.revision,
+        };
+        if let Some(locale) = locale {
+            let cldr = std::mem::take(&mut self.cldr);
+            let switched = self.set_locale(locale);
+            if self.revision == saved.revision {
+                self.cldr = cldr;
+                switched?;
+            } else {
+                saved.cldr = Some(cldr);
+            }
+        }
+        *self.uses.borrow_mut() = Some(Vec::new());
+        Ok(saved)
+    }
+
+    /// The strings formatted since the last call.
+    pub(crate) fn take_uses(&self) -> Vec<LocUse> {
+        self.uses
+            .borrow_mut()
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn end_audit(&mut self, saved: SavedLocale) {
+        *self.uses.borrow_mut() = None;
+        self.current = saved.current;
+        self.chain = saved.chain;
+        self.revision = saved.revision;
+        if let Some(cldr) = saved.cldr {
+            self.cldr = cldr;
         }
     }
 

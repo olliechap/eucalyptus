@@ -53,8 +53,8 @@ pub use text::{
     FIELD_RANGE,
 };
 pub use tree::{
-    nav_score, ScreenId, ScreenLayer, UiAction, UiCommand, UiFrameInput, UiFrameOutput, UiNodeId,
-    UiRootDesc, UiStats, UiTree,
+    nav_score, LocAudit, LocAuditIssue, LocAuditKind, ScreenId, ScreenLayer, UiAction, UiCommand,
+    UiFrameInput, UiFrameOutput, UiNodeId, UiRootDesc, UiStats, UiTree,
 };
 pub use widget::{
     A11yRole, AccessibilityNode, EditKey, EventResult, List, MeasureCx, PaintCx, Panel, PropValue,

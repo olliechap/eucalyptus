@@ -15719,7 +15719,7 @@
     },
     {
       "name": "ui",
-      "summary": "The engine's sample menu and HUD: dump the widget tree, focus a node, press menu keys through the player's input path, read text, audit what a screen reader reads.",
+      "summary": "The engine's sample menu and HUD: dump the widget tree, focus a node, press menu keys through the player's input path, read text, switch language, audit what a screen reader reads and what a language would show wrong.",
       "tools": [
         {
           "examples": [
@@ -15925,6 +15925,115 @@
         {
           "examples": [
             {
+              "args": {
+                "locale": "en"
+              },
+              "title": "Audit the English text"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "locale": {
+                "description": "A BCP-47 tag, such as `fr` or `pt-BR`.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "ui_loc_audit",
+          "output": {
+            "properties": {
+              "issues": {
+                "items": {
+                  "properties": {
+                    "chars": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "key": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "kind": {
+                      "enum": [
+                        "missing_key",
+                        "overflow",
+                        "missing_glyphs"
+                      ],
+                      "type": "string"
+                    },
+                    "need": {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    "node": {
+                      "type": "integer"
+                    },
+                    "room": {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "key",
+                    "kind",
+                    "node",
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "keys": {
+                "type": "integer"
+              },
+              "locale": {
+                "type": "string"
+              },
+              "locales": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "screen": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "issues",
+              "keys",
+              "locale",
+              "locales",
+              "screen"
+            ],
+            "type": "object"
+          },
+          "permission": "world.read",
+          "summary": "Lays the open screen out in a language and lists what a player of it would see wrong: a string its tables lack, so the source language's text or the id shows (missing_key), a text bigger than its box, with both sizes in pixels (overflow), and characters no font has (missing_glyphs). The screen stays in the language it was in. Without a locale it audits the current one. `locales` lists the tables the screen has; a language with no table reads its parent's (fr-CA reads fr).",
+          "title": "Audit the text in a language",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
               "args": {},
               "title": "No arguments"
             }
@@ -16111,6 +16220,54 @@
           "permission": "world.write",
           "summary": "Presses and releases a menu key through the menu input context and the UI input bridge, as a player's keyboard does: up, down, left, right, accept (Enter) or back (Escape). Returns the commands the UI sent the game and the focus after.",
           "title": "Press a menu key",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "locale": "en"
+              },
+              "title": "Switch to English"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "locale": {
+                "description": "A BCP-47 tag, such as `fr` or `pt-BR`.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "locale"
+            ],
+            "type": "object"
+          },
+          "name": "ui_set_locale",
+          "output": {
+            "properties": {
+              "locale": {
+                "type": "string"
+              },
+              "ms": {
+                "type": "number"
+              },
+              "screen": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "locale",
+              "ms",
+              "screen"
+            ],
+            "type": "object"
+          },
+          "permission": "world.write",
+          "summary": "Switches the open screen's language, as the ui.locale setting does in a game, and runs a frame. Returns the language's normalised tag and `ms`, the time from the switch to the painted frame. It lasts until another switch or ui_open.",
+          "title": "Switch the language",
           "version": 1
         },
         {

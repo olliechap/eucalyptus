@@ -287,6 +287,9 @@ impl PaintCx<'_> {
     ) -> f32 {
         let max = Some(area.w.max(1.0));
         let layout = self.layout(text, size, if wrap { max } else { None }, align);
+        if self.text.probe_text(text, area, &layout, wrap) {
+            return layout.width;
+        }
         let color = color.with_alpha(color.a * self.style.opacity);
         let top = if wrap {
             area.y

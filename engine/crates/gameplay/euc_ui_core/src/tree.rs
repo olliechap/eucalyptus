@@ -31,6 +31,9 @@ use euc_platform::a11y::A11yRequest;
 
 // The accessibility tree of a `UiTree` and the requests that come back from it (UI-12).
 mod a11y;
+mod loc_audit;
+
+pub use loc_audit::{LocAudit, LocAuditIssue, LocAuditKind};
 
 /// A node in a [`UiTree`]. Stale ids (of removed nodes) are ignored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -1133,6 +1136,7 @@ impl UiTree {
             self.strings_revision = self.strings.revision();
             self.a11y_revision += 1;
             self.restyle_all();
+            self.remeasure_all();
         }
         // Layout first so input sees this frame's rects.
         self.restyle();
@@ -1330,6 +1334,16 @@ impl UiTree {
         for n in &mut self.nodes {
             if n.alive {
                 n.style_dirty = true;
+            }
+        }
+        self.layout_dirty = true;
+    }
+
+    /// Measures every leaf again at the next layout: the text changed under unchanged styles.
+    fn remeasure_all(&mut self) {
+        for n in &self.nodes {
+            if n.alive && !n.widget.is_container() {
+                let _ = self.layout.mark_dirty(n.taffy);
             }
         }
         self.layout_dirty = true;

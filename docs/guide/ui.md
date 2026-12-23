@@ -146,6 +146,14 @@ uses that the source does not, and bad folder names as errors (exit 1), and stal
 categories left to `*` and text over `max_chars` as warnings. `euc_ui::lint_tables` is the same
 check as a function.
 
+**Check the screens in a test.** `ui.loc_audit(Some("fr"))` lists what a French player would see
+wrong on the open screens: strings the tables lack, texts bigger than the box their widget gives
+them (with both sizes in pixels), and characters no font has. It leaves the tree as it was, so
+one test can go through every language the game ships and assert `issues` is empty for each
+screen. `ui.loc_audit(None)` with the pseudo-locale on finds tight labels before there is a
+translation. An agent runs the same audit on the engine's sample screens with the `ui_loc_audit`
+tool.
+
 **Fonts.** The engine's font (Ubuntu Light) covers Latin, Greek and Cyrillic: six of the ten
 languages the engine tests (en, fr, de, es, pt-BR and ru). Japanese, Korean, Chinese and
 Arabic need a font the game ships: Noto (OFL-1.1) is the recommendation. Noto CJK is roughly 5 to
