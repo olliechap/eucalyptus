@@ -728,9 +728,11 @@ running, 100,000 assets (200,000 files), two runs of the built one:
 | `bench_branch_switch` (10,000 paths) | 2,227 ms | 825 ms, then 1,043 ms | 3 s / 10 s |
 
 Still open:
-- A poll at or below the threshold is handled one change at a time, as before, and does not read
-  sidecars. A small `git pull` that adds a source with its own `.meta` then gets a fresh id written
-  over that `.meta` by `ensure_source`. That predates this WP.
+- A poll at or below the threshold is handled one change at a time, as before. Files that came with
+  their own `.meta` and have no record go through one refresh first, at any poll size, so a small
+  `git pull` keeps its ids; a `.meta` that does not parse is reported for its file and left alone
+  (follow-up, `reviews/p5/batch3-ruling.md` point 7). Other sidecar edits still wait for a storm, and
+  the other callers of `ensure_source` can still write over an unread `.meta` (ADB-16).
 - A storm still re-cooks its sources one change at a time in `HotReload`.
 - A database opened read-only that gave a copied id a fresh one in memory keeps it when the first
   holder goes; a new open gives the id back.
@@ -880,6 +882,18 @@ Still open:
 - Metadata that depends on another file (a glTF's `.bin`) is tied to the source's own bytes only.
 
 **Spec.** [Index layout](../../modules/assets/asset-database.md#index-layout); ADB-11.
+
+### ADB-16 Never write over an unread sidecar
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ADB-12 | todo |
+
+**Scope.** Filed by `reviews/p5/batch3-ruling.md` (point 7). `ensure_source`, `record_write` and
+`WriteTxn::create` adopt an existing `.meta` that has no record, or refuse with its path if it does
+not parse. A cook names every such file. Sidecar edits below the storm threshold reach the database.
+
+**Spec.** [Sources of truth](../../modules/assets/asset-database.md#sources-of-truth); ADB-12.
 
 ## Module rules for implementers
 

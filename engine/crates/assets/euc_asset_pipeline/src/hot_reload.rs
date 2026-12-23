@@ -2,14 +2,16 @@
 //! `cook.hot_reload_debounce_ms`. A changed source is registered again and re-cooked, with
 //! every source that depends on it (a glTF whose `.bin` changed, say). Each change is
 //! reported with the assets it touched, and the VFS forgets their resolved mounts. A storm of
-//! changes, such as a branch switch, first brings the database up to date in one refresh
-//! (ADB-12).
+//! changes, such as a branch switch, first brings the database up to date in one refresh, and
+//! so do new files that came with their own `.meta` (ADB-12).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use euc_asset_db::{AssetDb, AssetId, ContentHash, EdgeMask, RefreshStats, META_EXTENSION};
+use euc_asset_db::{
+    meta_path_for, AssetDb, AssetId, ContentHash, EdgeMask, MetaFile, RefreshStats, META_EXTENSION,
+};
 use euc_io::Vfs;
 
 use crate::cook::{importer_for, CookTarget, Cooker};
@@ -60,10 +62,13 @@ struct FileState {
 pub struct WatchPoll {
     /// As [`ContentWatch::poll`] gives them.
     pub changes: Vec<(String, ChangeKind)>,
-    /// What the database refresh did, when the poll was a storm.
+    /// What the database refresh did, when there was one ([`ContentWatch::poll_db`]).
     pub refresh: Option<RefreshStats>,
     /// The assets of the removed files, by path, from before a refresh took them out.
     pub removed: BTreeMap<String, AssetId>,
+    /// Files whose `.meta` could not be read, so they have no record, by path, with why.
+    /// Registering one would write a new id over that `.meta`.
+    pub unread: BTreeMap<String, String>,
 }
 
 /// Polls a folder for changed files. A change is reported once the file has stayed the same
@@ -151,11 +156,15 @@ impl ContentWatch {
         sources
     }
 
-    /// [`Self::poll`], and when it finds more changes than `db`'s
-    /// `assetdb.watch_storm_paths`, sidecars and files still settling included, `db` is brought
-    /// up to date with those that settled in one [`AssetDb::refresh_paths`]. The rest of the
-    /// storm goes the same way, until a poll finds nothing still settling. In a smaller poll the caller handles each change,
-    /// and sidecar changes wait for the next storm.
+    /// [`Self::poll`], and brings `db` up to date where the caller cannot, in one
+    /// [`AssetDb::refresh_paths`].
+    ///
+    /// When there are more changes than `db`'s `assetdb.watch_storm_paths`, sidecars and files
+    /// still settling included, every change that settled goes to it, and so does the rest of
+    /// the storm, until a poll finds nothing still settling. In a smaller poll only the files
+    /// that came with a `.meta` and have no record go, so that they keep the ids they came
+    /// with. The caller handles each other change, and other sidecar changes wait for the next
+    /// storm.
     pub fn poll_db(&mut self, db: &mut AssetDb, now: Instant) -> WatchPoll {
         let waiting = self.sidecars.len();
         let changes = self.poll(now);
@@ -165,7 +174,16 @@ impl ContentWatch {
             changes,
             ..WatchPoll::default()
         };
-        if self.storm && found > 0 {
+        let paths: Vec<String> = if self.storm && found > 0 {
+            let changed = out.changes.iter().map(|(path, _)| path.clone());
+            std::mem::take(&mut self.sidecars)
+                .into_iter()
+                .chain(changed)
+                .collect()
+        } else {
+            self.without_record(db, &out.changes)
+        };
+        if !paths.is_empty() {
             for (path, kind) in &out.changes {
                 if *kind == ChangeKind::Removed
                     && let Some(id) = db.by_path(path)
@@ -173,12 +191,31 @@ impl ContentWatch {
                     out.removed.insert(path.clone(), id);
                 }
             }
-            let mut paths: Vec<String> = std::mem::take(&mut self.sidecars).into_iter().collect();
-            paths.extend(out.changes.iter().map(|(path, _)| path.clone()));
             out.refresh = Some(db.refresh_paths(&paths));
+            for path in self.without_record(db, &out.changes) {
+                let meta = meta_path_for(&self.root.join(&path));
+                let why = match MetaFile::read(&meta) {
+                    Ok(_) => format!("{path}.{META_EXTENSION} was not taken into the database"),
+                    Err(err) => err.to_string(),
+                };
+                out.unread.insert(path, why);
+            }
         }
         self.storm &= !self.pending.is_empty();
         out
+    }
+
+    /// The changed files that are there with a `.meta` and have no record in `db`.
+    fn without_record(&self, db: &AssetDb, changes: &[(String, ChangeKind)]) -> Vec<String> {
+        changes
+            .iter()
+            .filter(|(path, kind)| {
+                *kind != ChangeKind::Removed
+                    && db.by_path(path).is_none()
+                    && meta_path_for(&self.root.join(path)).is_file()
+            })
+            .map(|(path, _)| path.clone())
+            .collect()
     }
 
     /// Every change that has been still for the debounce time, sorted by path.
@@ -280,7 +317,7 @@ impl HotReload {
                 recooked: Vec::new(),
                 artifacts: Vec::new(),
                 dependents: Vec::new(),
-                errors: Vec::new(),
+                errors: polled.unread.get(&path).cloned().into_iter().collect(),
             };
             change.asset = match kind {
                 ChangeKind::Removed => polled
@@ -288,6 +325,7 @@ impl HotReload {
                     .get(&path)
                     .copied()
                     .or_else(|| db.by_path(&path)),
+                _ if polled.unread.contains_key(&path) => None,
                 _ if importer_for(&path).is_some() => cooker.register_source(db, &path)?,
                 _ => db.by_path(&path),
             };

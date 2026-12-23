@@ -47,7 +47,8 @@ impl AssetDb {
     /// listed sidecars and sources are read: there is no folder walk, and the cook cycles are
     /// brought up to date in one batch. What the pipeline extracted for an asset (edges,
     /// sub-assets, cooked entries) stays until the next cook, and goes with the asset; its
-    /// metadata goes when its source's bytes or its importer changed. Both caches are written once, by a database opened for writing.
+    /// metadata goes when its source's bytes or its importer changed. Both caches are written
+    /// once, by a database opened for writing.
     ///
     /// An id two sidecars claim is settled as an open settles it: the first path in name order
     /// keeps it, and the other gets a fresh one. A database without a folder does nothing.
