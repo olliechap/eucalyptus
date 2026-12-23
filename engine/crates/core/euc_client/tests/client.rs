@@ -605,7 +605,7 @@ fn hidden_rows_come_back_after_phone_and_after_a_step() {
         let world = client.features.world.as_ref().unwrap();
         world.lighting.settings().cascades
     };
-    let mut run = |client: &mut Client, fps: u32, seconds: u32| {
+    let run = |client: &mut Client, fps: u32, seconds: u32| {
         for _ in 0..seconds * fps {
             client.record_frame_time(FrameTime {
                 interval_s: 1.0 / fps as f32,

@@ -4350,7 +4350,8 @@ impl LightingFeature {
             // The casters drawn, each list into its maps: everything into the maps drawn whole,
             // what moves into the kept ones, and what is still into the kept layers, always as
             // meshes, since a layer outlives the camera distance an impostor was picked at.
-            let mut sets: Vec<(Vec<Caster>, bool, Vec<[[f32; 4]; 6]>)> = Vec::new();
+            type CasterSet = (Vec<Caster>, bool, Vec<[[f32; 4]; 6]>);
+            let mut sets: Vec<CasterSet> = Vec::new();
             if plans.iter().any(whole) {
                 sets.push((self.casters.clone(), false, planes_of(&whole)));
             }

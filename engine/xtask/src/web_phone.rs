@@ -155,7 +155,7 @@ pub fn smoke(dir: &Path, shot: &Path) -> Result<(), String> {
     )?;
     evaluate(
         &mut page,
-        "new Promise((ok) => { const go = () => { const b = document.getElementById('start'); b ? ok(b.click()) : setTimeout(go, 100); }; go(); })",
+        "new Promise((ok) => { const go = () => { const b = document.getElementById('start'); b && document.readyState === 'complete' ? ok(b.click()) : setTimeout(go, 100); }; go(); })",
     )?;
     let started = Instant::now();
     let mut told = 0;

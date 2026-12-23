@@ -303,7 +303,7 @@ impl Town {
         let scene = client.renderer.scene_mut();
         let place = |i: usize, time: f32| {
             let lane = (i % 5) as f32 - 2.0;
-            let way = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let way = if i.is_multiple_of(2) { 1.0 } else { -1.0 };
             let along = (share(i as u32, 9) * 48.0 + time * 1.4).rem_euclid(48.0) - 24.0;
             (lane * BLOCK_M + 0.6 * way, along * way)
         };

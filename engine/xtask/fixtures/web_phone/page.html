@@ -108,7 +108,7 @@ function heard(line) {
 }
 
 function failed(what) {
-  report.errors.push(String(what));
+  console.error(String(what));
   if (finished) return;
   el("why").textContent = String(what);
   el("why").hidden = false;
