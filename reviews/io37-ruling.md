@@ -70,7 +70,7 @@ With a key, `Content` mounts only a package that is signed with that key and car
 
 - The pin and the signature are both required when both exist. The pin comes first, so an older release signed with the right key still says `WrongPackage`.
 - `io.*` settings cannot weaken any of this.
-- The `.mreg` beside a native package stays unsigned. It holds no content bytes, its build id must match, and the signed manifest covers it. Closing that is IO-39.
+- The `.mreg` beside a native package stays unsigned. It holds no content bytes, its build id must match, and the signed manifest covers it. Closing that is IO-40.
 - Dedicated servers and tools do not use `ClientDesc` and do not change.
 
 ### 5. Errors
@@ -279,7 +279,7 @@ The PR records the fixture's wasm size before and after: signature checking beco
 
 IO-38 is the highest IO number on main and on every branch in this checkout. Check again when filing.
 
-- **IO-39 The registry beside a package is checked with it.** P6, S, depends on IO-37. A `.mreg` beside a package can redirect one asset id to another and is trusted by its build id alone. Bind it to the signed package (its digest in a signed asset, or a signature of its own), and refuse a mismatch when the build carries a key.
+- **IO-40 The registry beside a package is checked with it.** P6, S, depends on IO-37. A `.mreg` beside a package can redirect one asset id to another and is trusted by its build id alone. Bind it to the signed package (its digest in a signed asset, or a signature of its own), and refuse a mismatch when the build carries a key.
 
 ## For Ollie
 

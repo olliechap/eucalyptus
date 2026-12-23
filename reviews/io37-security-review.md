@@ -47,7 +47,7 @@ A client opens content in two places only: `client.rs` (888) and `web.rs` (631).
 2. **Low, fixed under PKG-07.** The inside-project check these commands share passed a path through a link, a missing folder and `..`, and passed every key when `--project` did not exist. `keygen --engine` with a missing folder did the same and is fixed here.
 3. **Low, not fixed.** A keyed web pack is accepted when some `.mpak` is present but not `content.mpak`; the game then refuses to start. It fails closed, and the ruling asks for any `.mpak`.
 4. **Low, not fixed, older than IO-37.** A mod's mount does not pass on `asset_levels`, so a mod's asset with several levels loads only its first.
-5. **Note, ruled.** Packing without `--shipping` allows a game with no key. A `.mreg` beside a package is matched by build id, not signed (IO-39).
+5. **Note, ruled.** Packing without `--shipping` allows a game with no key. A `.mreg` beside a package is matched by build id, not signed (IO-40).
 
 ## Not checked
 

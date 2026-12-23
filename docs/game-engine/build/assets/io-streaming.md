@@ -1751,11 +1751,11 @@ stack; `euc_io` `lib.rs` and `signing.rs`; `Content::open_on`; `euc_client` `web
   release smoke passes with it.
 - The ruling's seven mutants each fail a test; the one in `ranged_package` fails the browser smoke.
 
-Follow-up filed: IO-39.
+Follow-up filed: IO-40.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), threat model and VFS mount stack.
 
-### IO-39 The registry beside a package is checked with it
+### IO-40 The registry beside a package is checked with it
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|

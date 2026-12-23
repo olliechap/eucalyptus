@@ -218,7 +218,7 @@ impl Content {
     /// anything past a ranged package's tables is fetched; a ranged package's pin comes before
     /// it (IO-24). Every read then checks its blocks against their signed leaves: no setting
     /// (`io.verify_blocks`) turns that off. The registry beside a package file is matched by
-    /// build id alone (IO-39).
+    /// build id alone (IO-40).
     pub fn open_trusted(
         source: ContentSource,
         settings: &IoSettings,
