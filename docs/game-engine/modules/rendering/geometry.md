@@ -28,6 +28,8 @@
 
 **Built, in review (skinned instances that change mesh, CHAR-36).** `Skinning::set_source` swaps an instance's mesh with no motion, `release` and `add_released` keep one drawn another way without room in `geo.skinned`, and `set_shared_morphs` uploads a mesh's morph deltas once for every instance that uses them (`SkinningStats::morph_sets`).
 
+**Built, in review (vertices given instead of skinned, CHAR-11).** `Skinning::set_deformed(instance, first, vertices)` gives a run of an instance's vertices for the next prepared frame only, in model space. That frame writes them into `geo.skinned` with one upload and splits the instance's job around them, so the pass skins the rest and no shader changed; the frame after skins them all again unless they are given again. A run outside the mesh or a value that is not finite is refused, and `set_source`, `release` and `remove` drop what was given. `Skinning::set_extra_bounds` adds a sphere to the instance's bounds until changed. `SkinningStats::deformed` counts the vertices written. `Skinning::prepared(frame)` says whether the pass has already been prepared for a frame, when vertices given would wait for the next.
+
 **Done (morph targets in the skinning pass, CHAR-04, done).** `Skinning::set_morphs` gives an instance `MorphTargets` (checked by `MorphTargets::check`: a delta per vertex, finite values, at most `MAX_MORPH_TARGETS` = 256) and `set_morph_weights` its weights. The pass adds each target's position and normal deltas times its weight in bind space, then skins the result; `previous` uses last frame's weights through last frame's palette, so motion vectors follow a face that changes expression. Only targets with a weight this frame or last are read (a per-frame list of 16-byte entries; `SkinningStats::morph_targets` counts them), and an instance without morph targets reads none. Deltas live in one storage buffer, six floats a vertex and target, allocated per instance. The posed bounding sphere grows by how far the weighted deltas reach. CPU oracle: `morph_point`.
 
 **Done (meshlet culling into the visibility buffer, GEOM-02, done).** `euc_geometry::meshlet`. A geometry registered with the shared `Meshlets` handle draws its finest LOD by meshlets: runs of at most 128 consecutive triangles of its index range, each with a bounding sphere and a normal cone (`MeshletBounds`). `build_meshlets` makes them greedily in index order (at most 124 triangles and 64 vertices); `order_by_meshlets` rewrites a mesh's indices from given triangle groups, such as the asset pipeline's cooked meshlets (APIPE-07), and computes their bounds. With `CullingFeature::with_meshlets`, each main view runs `geometry.meshlet_cull` at `PreDepth`: one invocation per meshlet of every static instance with meshlets tests the frustum (sphere radius times the largest axis scale), the normal cone (perspective views only, not for two-sided materials or non-uniform scale; the axis follows `affine_normal`, so mirrors flip it) and the previous frame's HZB (the culling pass's shared test), and writes a `VisCluster` record for each survivor into one of three regions of `vis.clusters` (one-sided, mirrored, two-sided) with an indirect draw each (`geometry.vis.draws`, shared with the instance cull since GEOM-13). `geometry.vis_raster` then draws those records at `VisibilityBuffer` into `vis.ids` (`R32Uint`, the REND-06 id layout), depth-tested against the G-buffer's depth. It needs `indirect_first_instance`; without it nothing is culled or drawn by meshlet. `MeshletReader` reads back per-view `MeshletStats` (tested, frustum, cone, occlusion, visible) and records. `meshlet_test` is the CPU twin of the GPU test without the HZB. Meshes without meshlets, and skinned meshes, keep the instance path; under `deferred` meshlet instances still draw there too, into the G-buffer, and under `visbuffer` they write no instance records (GEOM-13). Materials an id raster does not draw (`id_raster_draws`) are not tested. Tests: `meshlet_cull_matches_cpu_twin` (24 instances with uniform, mirrored and stretched scales, two-sided materials and a mesh without meshlets, over 12 seeded views: the GPU keeps exactly the meshlets the twin keeps, away from a millimetre margin, in the right groups), `shared_scene_vis_ids_name_the_drawn_instances` (on the shared test scene, every interior pixel's visibility id names the instance the G-buffer drew there, and none where the G-buffer drew no meshlet instance) and `last_frames_hzb_culls_hidden_meshlets`.
@@ -136,7 +138,7 @@ for the farthest LOD.
 15. **Software rasteriser**: compute shader writing 64-bit `(depth << 32 | instance_cluster_triangle_id)` with 64-bit atomics into the visibility buffer; scanline for medium triangles, per-pixel for tiny.
 16. **Hardware path**: mesh/task shaders where `DeviceCaps.mesh_shaders`; else compute index-compaction + `draw_indexed_indirect_count`.
 17. **Masked and WPO geometry**: separate cluster bins with a material-evaluated alpha test or vertex offset; bounds inflated by declared max WPO displacement.
-18. **Skinning path**: compute skinning (linear blend + dual-quaternion option) and blendshapes into per-frame deformed position buffers; simulated cloth fills the same buffers through the `ClothDeformSource` trait defined here (an origin plus origin-relative positions and normals, in authored vertex order); dynamic cluster bounds recomputed per frame; skinned meshes use clusters but a reduced LOD DAG (8 levels max).
+18. **Skinning path**: compute skinning (linear blend + dual-quaternion option) and blendshapes into per-frame deformed position buffers; simulated cloth fills the same buffers through `Skinning::set_deformed` (finished vertices in model space, in authored vertex order, for one frame); dynamic cluster bounds recomputed per frame; skinned meshes use clusters but a reduced LOD DAG (8 levels max).
 19. **Imposters**: the engine's only imposter baker. Cook-time octahedral imposter atlases (12×12 views by default, set per asset; albedo/normal/depth) for props, trees, foliage types and buildings, including the far HLOD levels world-partition asks for; runtime blend from cluster LOD to imposter at a per-asset distance.
 20. **Shadow and multi-view culling**: same culling pipeline run for shadow views and VSM pages with per-view HZB and coarse LOD bias.
 21. **Fractured mesh swap** (implements [destruction](../simulation/destruction.md)'s `FractureRenderSink` under `client`): on destruction events, swap a building's intact `ClusterMesh` for its pre-fractured chunks without hitches (pages prefetched when damage starts).
@@ -252,9 +254,9 @@ animation (Pose, per tick) -> extract skinning matrices -> GPU skinning compute 
 - Blendshapes are sparse deltas per cluster (only affected vertices), applied before skinning.
 - [character-rendering](character-rendering.md) uses this path for hero characters and selects
   animation-texture/imposter paths for crowds.
-- Simulated cloth skips GPU skinning: a registered `ClothDeformSource` hands geometry an origin plus
-  origin-relative positions and normals each frame. Geometry moves them to the render origin,
-  uploads them into the deformed position buffer and refits cluster bounds as for skinning.
+- Simulated cloth skips GPU skinning: its owner gives geometry a run of finished vertices in model
+  space each frame (`Skinning::set_deformed`). Geometry uploads them into the deformed vertex buffer,
+  skins the rest of the instance, and holds the owner's sphere in the instance's bounds.
 
 ### Imposters
 
@@ -410,18 +412,13 @@ pub struct SkinnedMesh {
 }
 
 // ---------- Cloth deformation ----------
-/// Fills a skinned instance's deformed position buffer from simulated cloth instead of GPU
-/// skinning. Implemented by character-rendering from physics `ClothSim::positions()`.
-pub trait ClothDeformSource: Send + Sync + 'static {
-    /// Called in extract. `None` means "skin this instance normally this frame".
-    fn deform(&self, instance: RenderInstance) -> Option<ClothDeform<'_>>;
-}
-
-/// Authored vertex order. Positions are relative to `origin`; normals are rebuilt by the source.
-pub struct ClothDeform<'a> { pub origin: WorldPos, pub positions: &'a [Vec3], pub normals: &'a [Vec3] }
-
-impl GeometryFeature {
-    pub fn set_cloth_source(&mut self, source: Box<dyn ClothDeformSource>);
+impl Skinning {
+    /// In the next prepared frame, vertices `first..` of `instance` are these, in model space, and
+    /// the pass skips them. Character-rendering calls it with a garment's vertices.
+    pub fn set_deformed(&self, instance: InstanceId, first: u32, vertices: &[SkinnedVertex])
+        -> Result<(), RenderError>;
+    /// A model-space sphere `bounds` also holds, until changed.
+    pub fn set_extra_bounds(&self, instance: InstanceId, sphere: Option<(Vec3, f32)>);
 }
 
 // ---------- Destruction hook ----------
@@ -503,7 +500,7 @@ pub enum GeometryBuildError {
 | [world-partition](../world/world-partition.md) | Loaded `CellId` list, `PrefetchHint`s, `HlodSet` meshes | Per-cell instance culling; HLOD meshes render as `ClusterMesh`; imposters for far HLOD levels |
 | [materials-shaders](materials-shaders.md) | Masked/WPO material evaluation hooks (shader functions called from cull/raster) | Visibility-buffer ids and cluster records in the renderer's contract (renderer, Data formats). The mesh pool's attribute fetch is the renderer's `VIS_FETCH_WGSL`. |
 | [lighting-gi](lighting-gi.md) | VSM page requests as views | Shadow-view culling + raster, fallback meshes for BLAS |
-| [character-rendering](character-rendering.md) | Its `ClothDeformSource` implementation (positions and rebuilt normals) | Skinning path, `SkinnedMesh`, the `ClothDeformSource` trait, deformed buffers, cluster pipeline for hero characters |
+| [character-rendering](character-rendering.md) | A garment's vertices each frame (positions, rebuilt normals and tangents) | Skinning path, `SkinnedMesh`, `Skinning::set_deformed`, deformed buffers, cluster pipeline for hero characters |
 | [animation](../simulation/animation.md) | `SkinningPalette` written in extract | — |
 | [destruction](../simulation/destruction.md) | `FractureRenderSink` trait, `FractureAsset` chunk ranges, `DamageEvent` (page prefetch) | `FractureRenderSink` implementation under `client` |
 | [terrain-foliage](../world/terrain-foliage.md) | Foliage instance batches | Instanced cluster rendering; imposter baking and rendering for foliage types (terrain bakes none itself) |
@@ -514,7 +511,7 @@ pub enum GeometryBuildError {
 
 - **Peer edge (README §7.1)**: geometry → destruction (this crate implements destruction's
   `FractureRenderSink`); destruction should list geometry in Used by. Owned names here:
-  `MeshRenderer` and `SkinnedMesh` components, the `ClothDeformSource` trait and `GeometryRegistry`.
+  `MeshRenderer` and `SkinnedMesh` components and `GeometryRegistry`.
 - **Materials**: needs a `MaterialDomain`-level flag for "requires per-pixel alpha test" and
   "has WPO with max displacement", readable by geometry from a renderer-side material table
   keyed by `MaterialId` (geometry cannot depend on `euc_materials`). Resolved inside this batch:

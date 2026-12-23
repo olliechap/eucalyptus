@@ -96,6 +96,10 @@ use crate::CharacterError;
 use crate::SkinProfile;
 use euc_geometry::PassTimings;
 
+// Garments (CHAR-11): a child module, so it reads the state below.
+#[path = "cloth.rs"]
+pub(crate) mod cloth;
+
 /// The deformed vertex buffer's graph name: geometry's skinned buffer.
 pub const DEFORMED: &str = euc_geometry::SKINNED;
 /// Bytes per deformed vertex: position, normal, uv, previous position, padding, tangent.
@@ -474,6 +478,8 @@ struct State {
     coverage: BTreeMap<(u32, u32), PartCoverage>,
     /// Morph weights as set, one a target of the character's own mesh, by character.
     morph_weights: BTreeMap<u32, Vec<f32>>,
+    /// Simulated garments (CHAR-11).
+    cloth: cloth::ClothStore,
 }
 
 impl State {
@@ -557,7 +563,8 @@ pub struct Characters(Arc<Mutex<State>>);
 
 impl Characters {
     /// Characters skinned by `skinning`'s pass, so a [`euc_geometry::SkinningFeature`] and
-    /// this crate's feature can share one dispatch.
+    /// this crate's feature can share one dispatch. Add the [`CharacterFeature`] to the renderer
+    /// first: when the other feature prepares the pass before it, garments are skinned.
     pub fn with_skinning(skinning: Skinning) -> Self {
         Self(Arc::new(Mutex::new(State {
             skinning,
@@ -1082,6 +1089,7 @@ impl Characters {
             .ok_or(CharacterError::UnknownCharacter(id))?;
         // Every part shares the instance's transforms and palette (CHAR-22).
         scene.teleport(instance, position, rotation, scale)?;
+        self.lock().cloth.still(id.0);
         Ok(())
     }
 
@@ -3029,6 +3037,7 @@ impl RenderFeature for CharacterFeature {
             .collect();
         crowds.sort_by_key(|c| c.entity);
         out.insert(CharacterExtract { characters, crowds });
+        cloth::extract(&mut self.shared.lock(), world);
     }
 
     fn update_scene(&mut self, scene: &mut GpuScene, render_world: &RenderWorld) {
@@ -3045,6 +3054,7 @@ impl RenderFeature for CharacterFeature {
         self.apply_crowd_debug_view(scene);
         let shared = self.shared.clone();
         let mut state = shared.lock();
+        cloth::sync_ecs(&mut state, &self.ecs);
         // A character whose own instance was despawned behind the handle's back takes its
         // part instances with it.
         let orphaned: Vec<u32> = state
@@ -3104,6 +3114,7 @@ impl RenderFeature for CharacterFeature {
         state.drawn.clear();
         let unseen = classify(&mut state, &skinning, scene, ctx.views, &maps);
         place_all(&mut state)?;
+        cloth::draw(&mut state, ctx.frame);
         let mut lods = [0u32; 4];
         let mut visible = Vec::new();
         self.draws.clear();

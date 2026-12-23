@@ -1550,6 +1550,7 @@ dependencies = [
  "euc_geometry_format",
  "euc_lighting",
  "euc_math",
+ "euc_memory",
  "euc_physics",
  "euc_reflect",
  "euc_renderer",

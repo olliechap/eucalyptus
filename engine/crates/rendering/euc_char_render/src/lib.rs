@@ -4,7 +4,8 @@
 //! the pre-integrated skin shading model characters with a profile draw with ([`skin`],
 //! CHAR-02), and the eye and teeth shading models ([`eye`], [`teeth`], CHAR-03); all three are
 //! in [`shading_models`]. Geometry's CPU skinning ([`skin_point`], [`skin_normal`]) is re-exported
-//! as the test oracle. Characters and costumes are not authored here.
+//! as the test oracle. A character's cape or skirt can be simulated cloth ([`CharacterCloth`],
+//! CHAR-11). Characters and costumes are not authored here.
 //!
 //! The joint palette is the GPU scene's: [`Characters::set_pose`] takes a plain slice of joint
 //! matrices (model space, already multiplied by the inverse bind matrices), so this crate does
@@ -85,6 +86,7 @@ pub use eye::{
     eye_shading_model, iris_mask, EyeProfile, CORNEA_IOR, EYE_F0, EYE_IRIS_NORM, EYE_MODEL_ID,
     EYE_PARAM_BITS, EYE_WGSL, IRIS_DEPTH_MAX_MM,
 };
+pub use feature::cloth::{CharacterCloth, CharacterClothDesc, ClothPart, ClothPose, ClothStats};
 pub use feature::{
     CharacterDebugView, CharacterDesc, CharacterFeature, CharacterId, CharacterLodMesh,
     CharacterLods, CharacterMeshId, CharacterStats, Characters, SkinFamilyConflict, SkinnedVertex,
@@ -135,6 +137,8 @@ pub enum CharacterError {
     InvalidLods(String),
     #[error("a part coverage's cutoff must be finite and in 0..=1")]
     InvalidCoverage,
+    #[error("a simulated garment: {0}")]
+    InvalidCloth(String),
     #[error("part {part} of a mesh with {parts} parts")]
     UnknownPart { part: u32, parts: usize },
     #[error("unknown crowd mesh {0:?}")]
