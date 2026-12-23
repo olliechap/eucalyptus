@@ -1,6 +1,6 @@
 //! MEM-23: how far `EucAllocator`'s small-block tags drift from the truth under a streaming
-//! workload. A block under `LARGE_ALLOCATION` has no header, so its free charges the freeing
-//! thread's tag; built with `--cfg euc_exact_tags`, `LARGE_ALLOCATION` is 1, the smallest size a
+//! workload. A block under `LARGE_ALLOCATION` has no header, and since MEM-24 its address gives its
+//! tag (before, its free charged the freeing thread's); built with `--cfg euc_exact_tags`, `LARGE_ALLOCATION` is 1, the smallest size a
 //! `GlobalAlloc` call can ask for, and every block carries its tag. The same workload runs in two processes, one of each build; each writes the
 //! live bytes of every fixed tag at fixed frames, and the run that finds the other's file prints
 //! the figure: the sum over tags of |normal − exact| ÷ the total live, at each fixed frame.

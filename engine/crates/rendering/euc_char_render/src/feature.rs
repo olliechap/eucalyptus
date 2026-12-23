@@ -377,6 +377,38 @@ struct MeshEntry {
     method: Option<SkinningMethod>,
     /// Each vertex's bind-pose curvature in 1/m, for skin ([`vertex_curvature`]).
     curvature: Arc<Vec<f32>>,
+    /// What its characters draw at the coarser LODs ([`Characters::set_mesh_lods`]).
+    lods: Option<Arc<CharacterLods>>,
+}
+
+/// A lighter mesh for a character's coarser LODs. It is skinned by the same skeleton: its joint
+/// numbers mean the same joints as the character's own mesh's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CharacterLodMesh {
+    pub mesh: CharacterMeshId,
+    /// For each of its submeshes, the part of the character's own mesh whose material, coverage
+    /// and profiles it draws with. Empty when they are in the same order, which a mesh with
+    /// fewer submeshes (its last parts dropped) may be.
+    pub parts: Vec<u32>,
+}
+
+impl From<CharacterMeshId> for CharacterLodMesh {
+    fn from(mesh: CharacterMeshId) -> Self {
+        Self {
+            mesh,
+            parts: Vec::new(),
+        }
+    }
+}
+
+/// What a mesh's characters draw at the LODs below hero ([`Characters::set_mesh_lods`]). A
+/// missing mesh is the next finer one, so either may be left out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CharacterLods {
+    /// At [`CharacterLod::Near`].
+    pub near: Option<CharacterLodMesh>,
+    /// At [`CharacterLod::Crowd`], and at [`CharacterLod::Impostor`].
+    pub crowd: Option<CharacterLodMesh>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -401,6 +433,11 @@ struct CharacterEntry {
     normal_map: Option<CharacterNormalMap>,
     /// Its soft round shadow (CHAR-37).
     blob: Option<BlobShadow>,
+    /// What the last frame picked at [`Self::lod`]; `None` before its first.
+    last_lod: Option<CharacterLod>,
+    /// Index of the mesh it is drawn from; `None` until a frame that sees it picks a LOD, when
+    /// its mesh has more than one to pick from.
+    drawn: Option<usize>,
 }
 
 /// A skin family whose live characters disagree on the mean free path
@@ -443,6 +480,8 @@ struct State {
     coverage: BTreeMap<(u32, u32), PartCoverage>,
     /// Each part's colour, metal-rough and emissive maps ([`Characters::set_part_maps`]).
     part_maps: BTreeMap<(u32, u32), PartMaps>,
+    /// Morph weights as set, one a target of the character's own mesh, by character.
+    morph_weights: BTreeMap<u32, Vec<f32>>,
 }
 
 /// An ECS character's blob (CHAR-37): its `CharacterBlobShadow`, else its crowd mesh's, so a
@@ -450,6 +489,80 @@ struct State {
 fn ecs_blob(crowds: &Crowds, x: &ExtractedCharacter) -> Option<BlobShadow> {
     x.blob
         .or_else(|| x.crowd_mesh.and_then(|mesh| crowds.blob_shadow(mesh)))
+}
+
+impl State {
+    fn mesh_at(&self, id: CharacterMeshId) -> Result<&MeshEntry, CharacterError> {
+        self.meshes
+            .get(id.0 as usize)
+            .ok_or(CharacterError::UnknownMesh(id))
+    }
+
+    /// The mesh a character of mesh `own` draws at `lod`: its LOD's, else the next finer one.
+    fn lod_mesh(&self, own: usize, lod: CharacterLod) -> usize {
+        let Some(l) = &self.meshes[own].lods else {
+            return own;
+        };
+        let near = l.near.as_ref();
+        let mesh = match lod {
+            CharacterLod::Hero => None,
+            CharacterLod::Near => near,
+            CharacterLod::Crowd | CharacterLod::Impostor => l.crowd.as_ref().or(near),
+        };
+        mesh.map_or(own, |m| m.mesh.0 as usize)
+    }
+
+    /// The part of mesh `own` that submesh `part` of `drawn`, one of its LODs, stands for.
+    fn own_part(&self, own: usize, drawn: usize, part: usize) -> u32 {
+        if own == drawn {
+            return part as u32;
+        }
+        self.meshes[own]
+            .lods
+            .iter()
+            .flat_map(|l| [&l.near, &l.crowd])
+            .flatten()
+            .find(|m| m.mesh.0 as usize == drawn)
+            .and_then(|m| m.parts.get(part).copied())
+            .unwrap_or(part as u32)
+    }
+
+    /// Character `id`'s weights for the targets of `mesh`, one of the LODs of its mesh `own`,
+    /// matched by name. Empty for a mesh without targets.
+    fn mapped_weights(&self, id: u32, own: usize, mesh: usize) -> Vec<f32> {
+        let (Some(weights), Some(to)) = (
+            self.morph_weights.get(&id),
+            self.meshes[mesh].morphs.as_ref(),
+        ) else {
+            return Vec::new();
+        };
+        if own == mesh {
+            return weights.clone();
+        }
+        let Some(from) = &self.meshes[own].morphs else {
+            return Vec::new();
+        };
+        to.targets
+            .iter()
+            .map(|t| {
+                let k = from.targets.iter().position(|f| f.name == t.name);
+                k.and_then(|k| weights.get(k)).copied().unwrap_or(0.0)
+            })
+            .collect()
+    }
+
+    /// Points the skinning pass at `mesh`, which `entry` is drawn from now on.
+    fn place(&self, id: u32, entry: &CharacterEntry, mesh: usize) -> Result<(), RenderError> {
+        let drawn = &self.meshes[mesh];
+        self.skinning.set_source(entry.instance, drawn.source);
+        if let Some(morphs) = &drawn.morphs {
+            self.skinning.set_shared_morphs(entry.instance, morphs)?;
+            let weights = self.mapped_weights(id, entry.mesh.0 as usize, mesh);
+            self.skinning.set_morph_weights(entry.instance, &weights)?;
+            self.skinning.still_morphs(entry.instance);
+        }
+        Ok(())
+    }
 }
 
 /// A `CrowdClipFade`'s fade for a member of `mesh`, its key found as the frame's is (ANIM-27).
@@ -535,6 +648,7 @@ impl Characters {
                 &mesh.normals,
                 &mesh.indices,
             )),
+            lods: None,
         });
         state.curvature_dirty = true;
         Ok(CharacterMeshId(state.meshes.len() as u32 - 1))
@@ -555,10 +669,26 @@ impl Characters {
             .ok_or(CharacterError::UnknownMesh(mesh))?;
         targets.check(entry.source.vertex_count)?;
         entry.morphs = (!targets.targets.is_empty()).then(|| Arc::new(targets));
-        let morphs = entry.morphs.clone().unwrap_or_default();
-        let state = &*state;
-        for c in state.characters.values().filter(|c| c.mesh == mesh) {
-            state.skinning.set_morphs(c.instance, &morphs)?;
+        let morphs = entry.morphs.clone();
+        let state = &mut *state;
+        for (id, _) in state.characters.iter().filter(|(_, c)| c.mesh == mesh) {
+            match &morphs {
+                Some(m) => state.morph_weights.insert(*id, vec![0.0; m.targets.len()]),
+                None => state.morph_weights.remove(id),
+            };
+        }
+        let at = mesh.0 as usize;
+        let shared = morphs.unwrap_or_default();
+        let drawing = |c: &CharacterEntry| match c.drawn {
+            Some(drawn) => drawn == at,
+            None => c.mesh == mesh,
+        };
+        for (id, c) in state.characters.iter().filter(|(_, c)| drawing(c)) {
+            state.skinning.set_shared_morphs(c.instance, &shared)?;
+            if c.mesh != mesh && !shared.targets.is_empty() {
+                let weights = state.mapped_weights(*id, c.mesh.0 as usize, at);
+                state.skinning.set_morph_weights(c.instance, &weights)?;
+            }
         }
         Ok(())
     }
@@ -571,20 +701,110 @@ impl Characters {
         id: CharacterId,
         weights: &[f32],
     ) -> Result<(), CharacterError> {
-        let state = self.lock();
-        let entry = state
+        let mut state = self.lock();
+        let entry = *state
             .characters
             .get(&id.0)
             .ok_or(CharacterError::UnknownCharacter(id))?;
-        state.skinning.set_morph_weights(entry.instance, weights)?;
+        let Some(own) = state.morph_weights.get_mut(&id.0) else {
+            return Err(
+                RenderError::BadMesh("the character's mesh has no morph targets".into()).into(),
+            );
+        };
+        if weights.len() > own.len() || weights.iter().any(|w| !w.is_finite()) {
+            return Err(RenderError::BadMesh(format!(
+                "{} morph weights for {} targets, or one not finite",
+                weights.len(),
+                own.len()
+            ))
+            .into());
+        }
+        own.fill(0.0);
+        own[..weights.len()].copy_from_slice(weights);
+        // The mesh it is drawn from has targets of its own, by the same names. One not placed
+        // yet takes them when a frame places it.
+        if let Some(drawn) = entry.drawn
+            && state.meshes[drawn].morphs.is_some()
+        {
+            let mapped = state.mapped_weights(id.0, entry.mesh.0 as usize, drawn);
+            state.skinning.set_morph_weights(entry.instance, &mapped)?;
+        }
         Ok(())
     }
 
     /// A character's morph weights; `None` when its mesh has no morph targets.
     pub fn morph_weights(&self, id: CharacterId) -> Option<Vec<f32>> {
+        self.lock().morph_weights.get(&id.0).cloned()
+    }
+
+    /// Gives `mesh`'s characters, now and later, a lighter mesh on the same skeleton for each LOD
+    /// below hero ([`CharacterLodChain`] picks the LOD). The character keeps its instance,
+    /// materials, tint, fade, pose and profiles through every LOD, and the change is no motion.
+    /// Morph weights reach the targets of a LOD's mesh that have the same names.
+    /// `CharacterLods::default()` goes back to one mesh.
+    ///
+    /// Call it before the characters spawn: one of a mesh with LODs takes room in the skinned
+    /// vertex buffer only for the mesh it is drawn from.
+    ///
+    /// Refuses an unknown mesh, `mesh` as its own LOD, and a parts list that does not fit the
+    /// LOD's submeshes or names a part `mesh` lacks.
+    pub fn set_mesh_lods(
+        &self,
+        mesh: CharacterMeshId,
+        lods: CharacterLods,
+    ) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        let own_parts = state.mesh_at(mesh)?.parts.len();
+        let bad = |why: String| Err(CharacterError::InvalidLods(why));
+        for lod in [&lods.near, &lods.crowd].into_iter().flatten() {
+            let parts = state.mesh_at(lod.mesh)?.parts.len();
+            if lod.mesh == mesh {
+                return bad("a mesh is not its own LOD; leave it out".into());
+            }
+            let fits = if lod.parts.is_empty() {
+                parts <= own_parts
+            } else {
+                lod.parts.len() == parts && lod.parts.iter().all(|p| (*p as usize) < own_parts)
+            };
+            if !fits {
+                return bad(format!(
+                    "mesh {} has {parts} submeshes and a list of {} parts for a character of \
+                     {own_parts}",
+                    lod.mesh.0,
+                    lod.parts.len()
+                ));
+            }
+        }
+        // One mesh drawn at two LODs has one parts list.
+        if let (Some(near), Some(crowd)) = (&lods.near, &lods.crowd)
+            && near.mesh == crowd.mesh
+            && near.parts != crowd.parts
+        {
+            return bad("one mesh is given two parts lists".into());
+        }
+        let any = lods != CharacterLods::default();
+        let state = &mut *state;
+        state.meshes[mesh.0 as usize].lods = any.then(|| Arc::new(lods));
+        // The next frame places them again.
+        for c in state.characters.values_mut().filter(|c| c.mesh == mesh) {
+            c.drawn = None;
+            state.skinning.release(c.instance);
+        }
+        Ok(())
+    }
+
+    /// What `mesh`'s characters draw at the coarser LODs, from [`Self::set_mesh_lods`].
+    pub fn mesh_lods(&self, mesh: CharacterMeshId) -> Option<CharacterLods> {
         let state = self.lock();
-        let entry = state.characters.get(&id.0)?;
-        state.skinning.morph_weights(entry.instance)
+        let lods = state.meshes.get(mesh.0 as usize)?.lods.as_ref()?;
+        Some((**lods).clone())
+    }
+
+    /// The mesh the last prepared frame drew the character from. `None` before a frame has seen
+    /// it, when its mesh has LODs.
+    pub fn drawn_mesh(&self, id: CharacterId) -> Option<CharacterMeshId> {
+        let drawn = self.lock().characters.get(&id.0)?.drawn?;
+        Some(CharacterMeshId(drawn as u32))
     }
 
     /// Skins every character of `mesh`, now and later, with `method`: dual quaternions for a
@@ -646,14 +866,34 @@ impl Characters {
             material: desc.material,
             flags,
         })?;
-        scene.set_skin(instance, &vec![Mat4::IDENTITY; mesh.source.joints as usize])?;
-        state.skinning.add(instance, mesh.source);
+        // Joints for whichever of its LODs names the most.
+        let joints = mesh
+            .lods
+            .iter()
+            .flat_map(|l| [&l.near, &l.crowd])
+            .flatten()
+            .map(|m| state.meshes[m.mesh.0 as usize].source.joints)
+            .fold(mesh.source.joints, u32::max);
+        scene.set_skin(instance, &vec![Mat4::IDENTITY; joints as usize])?;
+        // One with LODs takes its room when the next frame has picked one, so a horde that
+        // spawns far away never holds room for its hero mesh.
+        let drawn = if mesh.lods.is_some() {
+            state.skinning.add_released(instance, mesh.source);
+            None
+        } else {
+            state.skinning.add(instance, mesh.source);
+            Some(desc.mesh.0 as usize)
+        };
         state.skinning.set_instance_method(instance, mesh.method);
-        if let Some(morphs) = &mesh.morphs {
-            state.skinning.set_morphs(instance, morphs)?;
+        if let (Some(morphs), Some(_)) = (&mesh.morphs, drawn) {
+            state.skinning.set_shared_morphs(instance, morphs)?;
         }
         let id = state.next_id;
         state.next_id += 1;
+        if let Some(morphs) = &mesh.morphs {
+            let zeros = vec![0.0; morphs.targets.len()];
+            state.morph_weights.insert(id, zeros);
+        }
         state.characters.insert(
             id,
             CharacterEntry {
@@ -669,6 +909,8 @@ impl Characters {
                 teeth: None,
                 normal_map: None,
                 blob: None,
+                last_lod: None,
+                drawn,
             },
         );
         Ok(CharacterId(id))
@@ -684,6 +926,7 @@ impl Characters {
         for part in state.parts.remove(&id.0).unwrap_or_default() {
             scene.despawn(part);
         }
+        state.morph_weights.remove(&id.0);
         drop_coverage(&mut state, id.0);
     }
 
@@ -1159,7 +1402,8 @@ impl Characters {
         self.lock().characters.get(&id.0).map(|e| e.lod)
     }
 
-    /// The LOD distances and hero cap, from `r.char.lod_distances_m` and `r.char.hero_cap`.
+    /// The LOD distances and caps, from `r.char.lod_distances_m`, `r.char.hero_cap` and
+    /// `r.char.near_cap`.
     pub fn lod_chain(&self) -> CharacterLodChain {
         self.lock().chain
     }
@@ -1285,17 +1529,40 @@ fn classify(
             _ => 0.0,
         };
         if entry.seen {
-            seen.push((entry.tier, distance));
+            seen.push((entry.tier, distance, entry.last_lod));
         } else {
             unseen += 1;
-            entry.lod = state.chain.classify(entry.tier, distance);
+            entry.lod = state
+                .chain
+                .classify_from(entry.tier, distance, entry.last_lod);
         }
     }
-    let lods = state.chain.assign(&seen);
+    let lods = state.chain.assign_from(&seen);
     for (entry, lod) in state.characters.values_mut().filter(|e| e.seen).zip(lods) {
         entry.lod = lod;
     }
+    for entry in state.characters.values_mut() {
+        entry.last_lod = Some(entry.lod);
+    }
     unseen
+}
+
+/// Points every character a view sees at the mesh its LOD draws ([`Characters::set_mesh_lods`]).
+fn place_all(state: &mut State) -> Result<(), RenderError> {
+    let mut changes = Vec::new();
+    for (id, entry) in state.characters.iter().filter(|(_, e)| e.seen) {
+        let want = state.lod_mesh(entry.mesh.0 as usize, entry.lod);
+        if entry.drawn != Some(want) {
+            state.place(*id, entry, want)?;
+            changes.push((*id, want));
+        }
+    }
+    for (id, want) in changes {
+        if let Some(entry) = state.characters.get_mut(&id) {
+            entry.drawn = Some(want);
+        }
+    }
+    Ok(())
 }
 
 /// True unless the sphere is wholly outside one of the planes. A sphere that is not finite,
@@ -1489,8 +1756,7 @@ impl Default for BlobFrame {
 pub enum CharacterDebugView {
     #[default]
     Off,
-    /// By LOD: green hero, yellow near, orange crowd, red impostor. Every LOD draws the
-    /// character's own mesh for now.
+    /// By LOD: green hero, yellow near, orange crowd, red impostor (drawn as crowd for now).
     Lod,
     /// By skin profile: one colour per family, decoded from the model word the character
     /// wrote; grey for characters without skin.
@@ -1553,6 +1819,7 @@ const KEYS: &[&str] = &[
     "r.char.blob_shadows",
     "r.char.blob_shadow_distance_m",
     "r.char.crowd_cast_shadows",
+    "r.char.near_cap",
     "geo.skinning_method",
 ];
 
@@ -3595,10 +3862,12 @@ impl RenderFeature for CharacterFeature {
             }
             // `update_scene` despawned its part instances.
             state.parts.remove(&id);
+            state.morph_weights.remove(&id);
             drop_coverage(&mut state, id);
         }
         state.drawn.clear();
         let unseen = classify(&mut state, &skinning, scene, ctx.views, &maps);
+        place_all(&mut state)?;
         let mut lods = [0u32; 4];
         let mut visible = Vec::new();
         self.draws.clear();
@@ -3618,13 +3887,15 @@ impl RenderFeature for CharacterFeature {
                 continue;
             }
             lods[entry.lod.index() as usize] += 1;
-            let (Some(slot), Some(mesh), Some(first)) = (
+            let own = entry.mesh.0 as usize;
+            let (Some(slot), Some(drawn), Some(first)) = (
                 scene.slot(entry.instance),
-                state.meshes.get(entry.mesh.0 as usize),
+                entry.drawn,
                 skinning.first_vertex(entry.instance),
             ) else {
                 continue;
             };
+            let mesh = &state.meshes[drawn];
             let (word, eye) = match (entry.skin, entry.eye, entry.teeth) {
                 (Some(profile), _, _) => {
                     any_skin = true;
@@ -3638,13 +3909,15 @@ impl RenderFeature for CharacterFeature {
                 (None, None, None) => (0, [0; 2]),
             };
             let word = word | if profile_debug { PROFILE_DEBUG_BIT } else { 0 };
-            let delta = offsets[entry.mesh.0 as usize] as i32 - first as i32;
+            let delta = offsets[drawn] as i32 - first as i32;
             let normal_map = entry.normal_map.filter(|m| m.strength > 0.0);
             let extra = state.parts.get(id).map_or(&[][..], Vec::as_slice);
             // One draw per part, all from the one skinned copy: the first part with the
             // character's instance and profiles, later ones with their part instance's
             // material and the standard model (a part without one, the first's material).
-            for (k, &(first_index, index_count)) in mesh.parts.iter().enumerate() {
+            for (at, &(first_index, index_count)) in mesh.parts.iter().enumerate() {
+                // The character's own part a LOD's submesh stands for.
+                let k = state.own_part(own, drawn, at) as usize;
                 let part = if k == 0 {
                     None
                 } else {
@@ -3920,6 +4193,10 @@ impl RenderFeature for CharacterFeature {
             }
             ("r.char.blob_shadow_distance_m", SettingValue::Int(m)) if (10..=500).contains(m) => {
                 self.blob.distance_m = *m as u32;
+                true
+            }
+            ("r.char.near_cap", SettingValue::Int(cap)) if (0..=1000).contains(cap) => {
+                self.shared.lock().chain.near_cap = *cap as u32;
                 true
             }
             (key, value) => self.shared.skinning().apply_setting(key, value),

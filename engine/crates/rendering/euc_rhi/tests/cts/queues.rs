@@ -216,7 +216,7 @@ fn waiting_on_an_unpromised_value_is_an_error_not_a_hang() {
 }
 
 needs! {
-    memory, staging, readback, commands;
+    memory, staging, readback, copies;
     #[test]
     fn a_wait_on_a_promised_value_orders_queues() {
         let Some(device) = device() else { return };

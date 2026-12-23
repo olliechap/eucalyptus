@@ -1395,7 +1395,7 @@ given back, every body is back, and the panic reaches the caller.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | ECS-12a, ECS-17 | review |
+| P5 | L | ECS-12a, ECS-17 | done |
 
 **Scope.** Typed relations with maintained reverse indices, wildcard queries over relation targets,
 and cascading despawn rules per relation.
@@ -1526,6 +1526,8 @@ table and the one cascade. Order is by `NAME` and entity index only. An unhooked
 insert costs what it did. No new `unsafe`, crates or settings.
 
 **Spec.** [What to build](../../modules/core/ecs.md#what-to-build) item 13, [Evolution path](../../modules/core/ecs.md#evolution-path) v3.
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1113. On a container `bench_relation_cascade_despawn` is over its 6 ms hard limit (12.1 ms when built; 8.6 ms at `5221c13d9`, after ECS-45) and `bench_relation_link` over its 150 ns target (188, now 160 ns; hard limit 300); both reference runs are carried to VER-20. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
 ### ECS-14 v3: GPU-mirrored columns and shard handoff
 
@@ -3035,7 +3037,7 @@ a game uses one kind per role, or an intermediate entity.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-30 | todo |
+| P4 | M | ECS-30 | review |
 
 **Scope.** Filed by the delegated review that marked ECS-30 (`reviews/done-sweep/sweep9-ruling.md`
 row 6). After ECS-30, `bench_despawn_batch` is 10.3 ms and `bench_despawn_tracked` 13.6 ms against
@@ -3049,6 +3051,45 @@ is profiled with the remaining cost named and brought to a person; `cargo run -p
 passes.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (Performance budgets).
+
+**Built (review).** An archetype move takes each value from its column straight to the other
+table's (`Column::move_row`), where it was boxed once a column, and each table remembers the table a
+move with or without one type leads to (forgotten when a whole-world restore drops tables or
+edges). The two tables are borrowed at once with `get_disjoint_mut`; no `unsafe`. A despawn skips the
+hook walk when its table holds no hooked type, an answer kept a table and worked out again when a
+type is hooked. The removal log is a ring of three arrays, 18 bytes a record where it was 24, and
+writes a despawn's records in one call; its memory is written when tracking starts (about 1.2 MB at
+the default capacity, about 19 MB at the largest), not faulted in on a tick. `remove` drops the
+removed value last, so a panic in its `Drop` leaves every other row whole.
+
+| Row (release, 4-core container, medians) | Before | After | Limit |
+|---|---|---|---|
+| `bench_archetype_move` | 138 to 144 ns | 52 to 54 ns | 120 ns |
+| `bench_despawn_batch` | 6.6 to 6.9 ms | 3.7 to 3.8 ms | 4 ms |
+| `bench_despawn_tracked` | 9.4 to 9.9 ms | **5.0 to 5.2 ms** | 4 ms |
+
+Both binaries ran in turn, three times (`ci-logs/ecs45/bench.log`). `bench_despawn_batch` is at its
+limit on this machine, not inside it: another run gave 4.00 ms. `bench_despawn_tracked` is past its
+limit. Its remaining cost: about 37 ns an entity is the despawn itself, mostly its five columns'
+swap-removes (a virtual call each, 45 to 65 instructions), and about 13 ns is writing its five
+records. `bench_spawn_batch` (ECS-41's row) fell from about 95 to 32 ms as a side effect.
+
+**Ruling.** `reviews/p4-followups-ruling.md`, points 1 and 2 (Decision Maker, 2026-12-21): accepted with the tracked row past
+its limit and no limit changed; going further is a batched despawn API, filed only if the reference
+machine misses 4 ms too.
+
+**Tests.** `tests.rs`: `an_archetype_move_keeps_values_and_ticks_and_drops_only_what_is_removed`,
+`a_restore_forgets_moves_into_the_tables_it_drops`,
+`a_type_hooked_later_still_runs_its_hooks_on_despawn` and
+`a_panic_dropping_a_removed_value_leaves_every_row_whole` (it and the restore test fail without
+their fixes); `removals.rs`: `the_ring_matches_a_queue`.
+
+Still open:
+
+- Person check: ECS-45: run `bench_despawn_batch` and `bench_despawn_tracked` on the reference
+  machine (carried to VER-20).
+- `World::despawn` drops values in the middle of its row removal, so a component whose `Drop` panics
+  leaves the row half removed. It was so before this WP.
 
 ## Module rules for implementers
 
