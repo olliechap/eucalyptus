@@ -7,7 +7,9 @@
 //! the origin lies on the boundary or a rounding outside it.
 //!
 //! Something deep inside a cylinder and near its axis has almost the same way out all round, and there the
-//! steps run out first, spent evenly on every way. As many again then go to the best way alone.
+//! steps run out first, spent evenly on every way. Each way tried is then followed down the cylinder's side,
+//! and as many steps again go to one way after another, the best first, each until nothing near it can be
+//! better than what was found.
 
 use super::analytic::{on_triangle, Closest};
 use super::sat::push_along;
@@ -15,11 +17,13 @@ use super::shape::{Core, Solid};
 use super::vec::V;
 
 const MAX_STEPS: usize = 128;
-/// Steps more, near the best direction so far, for a search that used those up.
+/// Steps more, near the best directions so far in turn, for a search that used those up.
 const LAST_STEPS: usize = 128;
-/// The least cosine between a face and that direction for the face to be near it: a tenth of a radian,
+/// The least cosine between a face and such a direction for the face to be near it: a tenth of a radian,
 /// which is over twice as far apart as the first steps leave the directions round a cylinder.
 const NEAR_BEST: f64 = 0.995;
+/// Ways out through a cylinder's side tried from each way.
+const SIDE_TURNS: usize = 6;
 /// The bounds this close, in metres, end the search.
 const TOLERANCE: f64 = 1e-9;
 
@@ -58,6 +62,8 @@ pub(crate) struct Polytope {
     /// The facets a step removes, and the edges round them.
     patch: Vec<u32>,
     horizon: Vec<[u32; 2]>,
+    /// The directions the first steps looked along, each with its push.
+    tried: Vec<(V, f64)>,
 }
 
 /// Room for every search: a step adds a corner, and a closed surface of `n` corners has `2n - 4`
@@ -72,6 +78,7 @@ impl Polytope {
             facets: Vec::with_capacity(2 * MAX_CORNERS),
             patch: Vec::with_capacity(2 * MAX_CORNERS),
             horizon: Vec::with_capacity(6 * MAX_CORNERS),
+            tried: Vec::with_capacity(MAX_STEPS),
         }
     }
 
@@ -210,6 +217,30 @@ impl Polytope {
         best
     }
 
+    /// The nearest facet near the way `near`, or near the next best one tried when every facet there is
+    /// at `most` or further, so that no push there is less. `None` when that holds near every way tried.
+    fn nearest_open(&mut self, near: &mut V, most: f64) -> Option<usize> {
+        loop {
+            let i = self.nearest(|f| f.normal.dot(*near) > NEAR_BEST);
+            if i.is_some_and(|i| self.facets[i].off < most) {
+                return i;
+            }
+            *near = self.next_way(*near)?;
+        }
+    }
+
+    /// Takes the ways near `done` off those tried, and then the best that is left, which it gives.
+    fn next_way(&mut self, done: V) -> Option<V> {
+        self.tried.retain(|t| t.0.dot(done) <= NEAR_BEST);
+        let mut best = 0;
+        for (i, t) in self.tried.iter().enumerate() {
+            if t.1 < self.tried[best].1 {
+                best = i;
+            }
+        }
+        (best < self.tried.len()).then(|| self.tried.swap_remove(best).0)
+    }
+
     /// The point of each core that makes up the surface's point nearest `p`: where the two would last
     /// touch as they part.
     fn touching(&self, p: V) -> Option<(V, V)> {
@@ -258,10 +289,28 @@ pub(crate) fn least_push(a: &Solid<'_>, b: &Solid<'_>, scratch: &mut Polytope) -
     let mut lower = f64::NEG_INFINITY;
     scratch.corners.clear();
     scratch.facets.clear();
+    scratch.tried.clear();
     if scratch.start(&corner, rounding) {
+        // The way near which the last steps look.
+        let mut near = V::ZERO;
         for step in 0..MAX_STEPS + LAST_STEPS {
             let anywhere = step < MAX_STEPS;
-            let Some(i) = scratch.nearest(|f| anywhere || f.normal.dot(best.0) > NEAR_BEST) else {
+            if step == MAX_STEPS {
+                // The steps ran out.
+                for t in &mut scratch.tried {
+                    *t = down_the_side(a, b, *t, tolerance);
+                    if t.1 < best.1 - tolerance {
+                        best = *t;
+                    }
+                }
+                near = best.0;
+            }
+            let next = if anywhere {
+                scratch.nearest(|_| true)
+            } else {
+                scratch.nearest_open(&mut near, best.1 - tolerance)
+            };
+            let Some(i) = next else {
                 break;
             };
             let f = scratch.facets[i];
@@ -274,9 +323,24 @@ pub(crate) fn least_push(a: &Solid<'_>, b: &Solid<'_>, scratch: &mut Polytope) -
             // A seed keeps its place unless it is beaten by more than rounding.
             if push < best.1 - tolerance {
                 best = (f.normal, push);
+                near = f.normal;
             }
-            if best.1 - lower <= tolerance || push - f.off <= tolerance {
+            if best.1 - lower <= tolerance {
                 break;
+            }
+            if push - f.off <= tolerance {
+                if anywhere {
+                    break;
+                }
+                // The least there is near this way.
+                let Some(way) = scratch.next_way(near) else {
+                    break;
+                };
+                near = way;
+                continue;
+            }
+            if anywhere {
+                scratch.tried.push((f.normal, push));
             }
             if !scratch.grow(i, c, rounding) {
                 break;
@@ -303,6 +367,44 @@ pub(crate) fn least_push(a: &Solid<'_>, b: &Solid<'_>, scratch: &mut Polytope) -
         gap: -push,
         pair,
     }
+}
+
+/// A way tried, or the shortest way out through a cylinder's side near it. While one point of the other
+/// core stays the last to leave, that way is straight from the axis through the point, unless another
+/// point is last to leave there: then it is where the two leave together. With the point near the axis
+/// the push hardly differs all round, and facets would take many steps to follow it down.
+fn down_the_side(a: &Solid<'_>, b: &Solid<'_>, way: (V, f64), tolerance: f64) -> (V, f64) {
+    let mut best = way;
+    for (round, other, out) in [(a, b, 1.0), (b, a, -1.0)] {
+        if !matches!(round.core, Core::Cylinder { .. }) {
+            continue;
+        }
+        let axis = round.at.cols[1];
+        let last = |n: V| other.support(n * -out);
+        let through = |point: V| {
+            let from = point - round.at.at;
+            ((from - axis * from.dot(axis)) * out).unit()
+        };
+        let mut point = last(best.0);
+        let mut next = through(point);
+        for _ in 0..SIDE_TURNS {
+            let Some(n) = next else {
+                break;
+            };
+            let (push, there) = (push_along(a, b, n), last(n));
+            if push < best.1 - tolerance {
+                best = (n, push);
+                next = through(there);
+                point = there;
+            } else if (there - point).len() > 0.0 {
+                let both = (there - point).cross(axis).unit();
+                next = both.map(|t| if t.dot(best.0 + n) < 0.0 { -t } else { t });
+            } else {
+                break;
+            }
+        }
+    }
+    best
 }
 
 /// The flat faces a pair is likeliest to part along, and two cylinders' closest sides.
