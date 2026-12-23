@@ -138,10 +138,10 @@ fn main() {
         .map(|[x, z]| Ray::new(c(30.0 + x, -10.0, z), -Vec3::Y, 20.0))
         .collect();
     let slipped = {
-        let was = euc_physics::faults::set_cell_lines_off(true);
+        let was = euc_physics::faults::set_exact_field_rays_off(true);
         let through = |r: &&Ray| q.raycast(r, &filter).is_none();
         let n = corners.iter().filter(through).count();
-        euc_physics::faults::set_cell_lines_off(was);
+        euc_physics::faults::set_exact_field_rays_off(was);
         n
     };
     assert!(slipped > 0, "the terrain's lines are asked again");

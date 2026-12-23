@@ -42,7 +42,8 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// query. `phys24` turns it off too, since the closed form is on the core path.
 ///
 /// PHYS-27's `phys27` sweeps a projectile's ball with parry's shape cast again, and what PHYS-55
-/// gave the same precision: `SceneQuery::sweep_ball`, and `raycast_exact` with parry's ray cast.
+/// gave the same precision: `SceneQuery::sweep_ball`, and `raycast_exact` with parry's ray cast
+/// but at a height field (PHYS-58).
 ///
 /// PHYS-35's `phys35` gives the mover's advance and start pass every candidate part again, in
 /// collider-then-part order, with none left out by its reach bound.
@@ -53,7 +54,7 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// one-line envelope test, the reach bound's shared swept box, the part state's face lines kept
 /// once) stay: they move no output and no count.
 ///
-/// PHYS-58's `phys58` leaves a ray that parry finds no height field for as a miss.
+/// PHYS-58's `phys58` casts parry's ray at height fields again, but for `raycast_exact`.
 ///
 /// PHYS-57's `phys57` keeps the speculative contacts that a body's motion does not reach.
 fn before(change: &str) -> bool {
@@ -88,7 +89,7 @@ thread_local! {
     static REACH_CULL_OFF: Cell<bool> = Cell::new(before("phys35"));
     static PHYS39_OFF: Cell<bool> = Cell::new(before("phys39"));
     static EXACT_BALL_OFF: Cell<bool> = Cell::new(before("phys27"));
-    static CELL_LINES_OFF: Cell<bool> = Cell::new(before("phys58"));
+    static EXACT_FIELD_RAYS_OFF: Cell<bool> = Cell::new(before("phys58"));
     static UNREACHED_KEPT: Cell<bool> = Cell::new(before("phys57"));
     static HULLSHIFT_OFF: Cell<bool> =
         Cell::new(before("phys24") || before("clip") || before("rebase") || before("hullshift"));
@@ -185,7 +186,8 @@ pub(crate) fn phys39_off() -> bool {
 
 /// Restores projectile sweeps before PHYS-27 on this thread (`true`), or turns it back off: a
 /// projectile's ball is swept with parry's shape cast, which stops short of a large surface, and
-/// so are `SceneQuery::sweep_ball`'s; `raycast_exact` casts parry's ray.
+/// so are `SceneQuery::sweep_ball`'s; `raycast_exact` casts parry's ray, but at a height field
+/// (PHYS-58).
 /// Only for the pins and the rows that show what PHYS-27 moved.
 pub fn set_exact_ball_off(off: bool) -> bool {
     EXACT_BALL_OFF.with(|c| c.replace(off))
@@ -195,14 +197,15 @@ pub(crate) fn exact_ball_off() -> bool {
     EXACT_BALL_OFF.with(Cell::get)
 }
 
-/// Leaves a ray that parry finds no height field for as a miss on this thread (`true`), as before
-/// PHYS-58, or turns that back off. Only for the rows that show what PHYS-58 moved and its cost.
-pub fn set_cell_lines_off(off: bool) -> bool {
-    CELL_LINES_OFF.with(|c| c.replace(off))
+/// Casts parry's ray at height fields on this thread (`true`), as before PHYS-58, or turns that
+/// back off. `raycast_exact` stays exact. Only for the rows that show what PHYS-58 moved and its
+/// cost.
+pub fn set_exact_field_rays_off(off: bool) -> bool {
+    EXACT_FIELD_RAYS_OFF.with(|c| c.replace(off))
 }
 
-pub(crate) fn cell_lines_off() -> bool {
-    CELL_LINES_OFF.with(Cell::get)
+pub(crate) fn exact_field_rays_off() -> bool {
+    EXACT_FIELD_RAYS_OFF.with(Cell::get)
 }
 
 /// Keeps the speculative contacts that a body's motion does not reach on this thread (`true`), as

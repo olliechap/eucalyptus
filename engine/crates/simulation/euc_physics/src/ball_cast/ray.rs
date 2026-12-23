@@ -79,6 +79,9 @@ pub(crate) fn cast_ray(
     pose: &Pose,
     shape: &dyn Shape,
 ) -> RayCast {
+    if let Some(field) = shape.as_heightfield() {
+        return found(cast_field_ray(start, dir, len, pose, field));
+    }
     let Some(v) = unit(d(dir)) else {
         return RayCast::Miss;
     };
@@ -97,10 +100,12 @@ pub(crate) fn cast_ray(
     }
 }
 
-/// The ray against a height field that parry's ray missed, as [`cast_ray`] but for a start on the
-/// field itself: a ray that leaves its top from within `f32`'s rounding of it, as one bounced off
-/// it does, does not meet it there. Whether parry says so is chance, and a miss it gave stays one.
-pub(crate) fn cast_ray_again(
+/// [`cast_ray`] against a height field, which every ray that meets one takes (PHYS-58).
+///
+/// A ray that starts on the field's top and leaves it, as one bounced off it does, is not stopped
+/// there: rounding may have put the start just under the surface, and then the triangle it starts
+/// on is passed over ([`height_field_ray`]).
+pub(crate) fn cast_field_ray(
     start: Vector,
     dir: Vector,
     len: f32,
@@ -113,7 +118,7 @@ pub(crate) fn cast_ray_again(
         len: f64::from(len),
         r: 0.0,
     };
-    // Some eight times what is lost in bringing the start into the field's frame.
+    // Some eight times what is lost in bringing the start into the field's frame: 2 mm at 2 km.
     let far = start.abs().max(pose.translation.abs()).max_element();
     let on_it = 1e-6 * (f64::from(far) + 1.0);
     let hit = height_field_ray(&world.in_frame(pose), field, on_it)?;
@@ -272,8 +277,8 @@ fn hull_ray(ray: &Ray, poly: &ConvexPolyhedron) -> Option<RayTouch> {
 /// what [`triangle_ray`] closes seams by. `map_elements_in_local_aabb` works a cell's far side out
 /// from its near one, and so leaves a gap of `f32` rounding before the next cell.
 ///
-/// A triangle met from below by a ray that starts no more than `on_it` under its plane is passed
-/// over; none is with a negative one.
+/// A triangle met from below by a ray that starts on the field, no more than `on_it` under that
+/// triangle's plane, is passed over; none is with a negative `on_it`.
 fn height_field_ray(ray: &Ray, h: &HeightField, on_it: f64) -> Option<RayTouch> {
     let (start, end) = near(ray, h.root_aabb())?;
     let (heights, scale) = (h.heights(), h.scale());
@@ -299,6 +304,7 @@ fn height_field_ray(ray: &Ray, h: &HeightField, on_it: f64) -> Option<RayTouch> 
     let (first, last) = span(along, start, end)?;
     let (o, v, slack) = axes[along];
     let mut best: Option<RayTouch> = None;
+
     for step in 0..=last - first {
         let c = if v < 0.0 { last - step } else { first + step };
         let (mut from, mut to) = (start, end);
@@ -330,13 +336,44 @@ fn height_field_ray(ray: &Ray, h: &HeightField, on_it: f64) -> Option<RayTouch> 
                 let Some(t) = tri.and_then(|tri| triangle_ray(ray, &tri, id)) else {
                     continue;
                 };
-                if t.feature == 0 || -dot(t.n, ray.v) * t.t > on_it {
+                let leaves =
+                    t.feature != 0 && -dot(t.n, ray.v) * t.t <= on_it && on_field(h, ray.o, on_it);
+                if !leaves {
                     keep(&mut best, t);
                 }
             }
         }
     }
     best
+}
+
+/// Whether `p` lies within `reach` of the plane of a triangle in a cell it is over, `reach` past
+/// the cell's sides included. Out of line, and asked anew each time, since anything it leaves in
+/// the walk's loop makes every ray cost three times as much.
+#[cold]
+#[inline(never)]
+fn on_field(h: &HeightField, p: D3, reach: f64) -> bool {
+    let (scale, cells) = (h.scale(), [h.ncols(), h.nrows()]);
+    let span = |k: usize, extent: f32| {
+        let (n, extent) = (cells[k] as f64, f64::from(extent));
+        let at = |x: f64| (x / extent + 0.5) * n;
+        let slack = reach + 1e-6 * extent;
+        let (lo, hi) = (at(p[2 * k] - slack).floor(), at(p[2 * k] + slack).floor());
+        (lo <= n - 1.0 && hi >= 0.0).then(|| lo.max(0.0) as usize..=hi.min(n - 1.0) as usize)
+    };
+    let (Some(columns), Some(rows)) = (span(0, scale.x), span(1, scale.z)) else {
+        return false;
+    };
+    rows.into_iter().any(|i| {
+        columns.clone().any(|j| {
+            let (left, right) = h.triangles_at(i, j);
+            [left, right].into_iter().flatten().any(|t| {
+                let a = d(t.a);
+                unit(cross(sub(d(t.b), a), sub(d(t.c), a)))
+                    .is_some_and(|n| dot(n, sub(p, a)).abs() <= reach)
+            })
+        })
+    })
 }
 
 /// The ray against a two-sided triangle, edges included.

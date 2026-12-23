@@ -4194,10 +4194,11 @@ Limits:
 |---|---|---|---|
 | P4 | S | PHYS-55 | review |
 
-**Goal.** Filed by `reviews/exact-sweeps-midphase-ruling.md`, A, ruling 2. The backend's ray slips through a
-height field between two cells or triangles (PHYS-55 measured it). Hitscan, lag compensation, line of
-sight, cover and movement use these rays: every one of them meets the field there, and what a ray hits
-today it still hits, to the bit. Before the P4 gate.
+**Goal.** Filed by `reviews/exact-sweeps-midphase-ruling.md`, A, ruling 2, and changed by
+`reviews/height-field-rays-epa-ruling.md`, B. The backend's ray slips through a height field between two
+cells or triangles (PHYS-55 measured it). Hitscan, lag compensation, line of sight, cover and movement use
+these rays: every one of them meets the field there, by the exact ray in place of the backend's. Before
+the P4 gate.
 
 **Read first.** PHYS-55; `query.rs` (`ray_hit`, `cast_ray`), `rewind.rs` (`by_ray`), `query_regions.rs`,
 `ball_cast.rs` (`pieces`) and `ball_cast/ray.rs`.
@@ -4205,35 +4206,44 @@ today it still hits, to the bit. Before the P4 gate.
 **Change.** `euc_physics`: `src/ball_cast/ray.rs`, `ball_cast.rs`, `query.rs`, `faults.rs`;
 `tests/region_alloc.rs`; new `tests/height_field_rays.rs`.
 
-**API.** None. The `test-faults` token `phys58` and `faults::set_cell_lines_off` leave the backend's miss a
-miss, for the paired rows.
+**API.** None. The `test-faults` token `phys58` and `faults::set_exact_field_rays_off` bring the backend's ray
+back, for the paired rows; `raycast_exact` stays exact.
 
 **Steps.**
-1. When the backend finds no hit on a height field, ask the exact ray. Every road goes through
-   `ray_hit`: `raycast`, `raycast_all`, the batches, a projectile without a radius, rewound views, static
+1. On a height field the exact ray replaces the backend's in `ray_hit`, for every ray. Every road goes
+   through it: `raycast`, `raycast_all`, the batches, a projectile without a radius, rewound views, static
    batches and regions.
 2. The exact ray walks a field's cells itself, wide enough to take the cells on both sides of a line,
    and leaves out those it passes above or below by their four heights. It asks the triangles whose
    corners neighbours share to the bit.
-3. A ray that leaves the field's top from a start on it is not stopped there by step 1.
+3. A ray that starts on the field's top and leaves it is not stopped where it starts, in any ray,
+   `raycast_exact` included: a triangle met from below is passed over when the start is within a millionth of
+   its largest coordinate (2 mm at 2 km) of the field, and no more under that triangle's plane.
+   `RayHit::position` on a height field is worked out in `f64`, so a ray cast on from it does start there.
 
 **Tests.** `tests/height_field_rays.rs`: `a_ray_at_a_line_between_cells_meets_the_field` (58,668 rays, up, down
-and slanted, at the corners, sides and diagonals of six unturned fields: none missed by `raycast`,
-`raycast_all`, `batch_raycast`, `raycast_exact` or a projectile, and each hit of the backend's the same bits),
-`every_kind_of_world_closes_the_lines` (a rewound view of a field that stands and of one since taken away,
-the corner of four regions, a static batch), `what_a_ray_hit_before_it_hits_still` (30,000 rays anywhere,
-and 4,000 among other shapes), `a_ricochet_is_not_stopped_where_it_starts`,
-`a_ray_at_the_border_of_two_tiles_meets_one`, and the ignored `bench_height_field_rays`.
+and slanted, at the corners, sides and diagonals of six unturned fields: none missed, the same bits from
+`raycast`, `raycast_all`, `batch_raycast` and `raycast_exact`, and a projectile there too; the backend's hits held
+to the bar below, the exceptions listed), `every_kind_of_world_closes_the_lines` (a rewound view of a field that
+stands and of one since taken away, the corner of four regions, a static batch),
+`what_a_ray_hit_before_it_hits_still` (72,000 rays anywhere at the six fields, turned and not, and 4,000 among
+other shapes, whose bits stay), `a_ricochet_is_not_stopped_where_it_starts` (65,538 on eight fields, turned, 2 km
+out, from up to 600 m away and in a world of regions),
+`a_start_on_the_field_is_one_within_two_millimetres_at_two_kilometres`,
+`a_ray_at_the_border_of_two_tiles_meets_one` (level and sloped tiles, rays down and slanted, eight places out to
+2 km), and the ignored `bench_height_field_rays`.
 `ball_cast::ray::tests::a_height_field_by_cells_equals_every_triangle` (9,000 rays, fields with holes, cells of
 7 mm to 80 m). `region_alloc.rs` counts it at 0 allocations when warm.
 
 **Settings.** None.
 
-**Done when.** `cargo test -p euc_physics -p euc_vehicles`, `xtask check-plan`, `check-deps`, `check-server` and
-`cargo run -p xtask -- ci` pass, before the P4 gate.
+**Done when.** Against the backend's hits: within 1e-4 m along the ray on clear hits (17 degrees or more off the
+surface; nearer to it, 1e-4 m off the plane), from the same side, with the same `feature` and material,
+every exception listed. A 100 m ray over terrain that hits nothing costs at most 5 µs.
+`cargo test -p euc_physics -p euc_vehicles`, the movement, behaviour and netcode tests, `xtask check-plan`,
+`check-deps`, `check-server` and `cargo run -p xtask -- ci` pass, before the P4 gate.
 
-**Review.** That nothing the backend hits changes; that the walk's slack covers the `f32` corners; the rule for a
-start on the field.
+**Review.** That the walk's slack covers the `f32` corners; the rule for a start on the field.
 
 **Built (review).** As above. Provisional on: PHYS-55 (review).
 
@@ -4241,38 +4251,53 @@ start on the field.
   power of two. None is missed now.
 - **`raycast_exact` missed some too, which PHYS-55 did not see.** Its rows and tests had fields whose corners
   come out the same from either cell. parry's `map_elements_in_local_aabb` works a cell's far side out from its
-  near one, so on most other fields a gap of `f32` rounding was left before the next: 581, 1,226 and 380 of
-  some 11,700 rays on three of the six fields and 1 of 420 on a fourth, and a Reduced vehicle's wheels use this ray. The walk in step 2
+  near one, so on most other fields a gap of `f32` rounding was left before the next. The walk in step 2
   closes it. `sweep_ball` still asks parry for the triangles: a ball is wider than the gap.
-- A ray that starts on the field is chance with the backend: of shots bounced off a field, about half are stopped at
-  0 m. Asking the exact ray for the rest raised it from 51 to 86 % on level ground, so a triangle met
-  from below by a ray that starts within 1e-6 of its coordinates' size under it is passed over. It is as it was now
-  (1,935 of 4,000 before and after; at most 2 more on any field).
+- **What moved.** Of the 53,066 rays at lines that the backend hit, three are another hit now: one it let
+  through a line and stopped 0.11 mm on by the inside of the hill, one it stopped 0.2 mm early on the triangle
+  beside, on a field of 1 km, and one it let through a slope and stopped 10.6 m on by the next. Of 15,904 hits
+  anywhere, clear ones are within 1e-4 m but for four on that field, turned, 1.1e-4 to 1.5e-4 m apart, 230 to
+  290 m along the ray, where parry's `f32` is that coarse. No ray lost its hit. **No golden moved** in
+  `euc_physics` or any crate below, so none was recorded again.
+- **A start on the field.** parry stops about half of the ricochets at 0 m (30,298 of 65,538); none is now, by any
+  ray. One meets the slope beside its own within 1 mm, from above, which is right.
 
-Cost, release, a shared cloud machine at load 4, medians, a ray over 256 m of hills in cells of 1 m, before and after
-in turn in one process:
+Cost, release, a shared cloud machine at load 2.5, medians, a ray over 256 m of hills in cells of 1 m, by the backend's
+ray and by the exact one in turn in one process:
 
-| Ray | Before | Now | `raycast_exact`, before → now |
+| Ray | Backend's | Now | |
 |---|---|---|---|
-| 100 m, down into the hills, 87 % hit | 1.95 µs | 2.04 µs (× 1.04) | 2.2 → 1.2 µs |
-| 100 m, level between them, 65 % hit | 3.70 µs | 4.57 µs (× 1.24) | 3.1 → 1.9 µs |
-| 100 m, level just over them, 3 % hit | 5.97 µs | 8.65 µs (× 1.45) | 4.5 → 2.8 µs |
-| 20 m, up from the ground, 9 % hit | 0.29 µs | 0.48 µs (× 1.65) | 0.57 → 0.26 µs |
-| 20 m, straight down, all hit | 0.17 µs | 0.17 µs | 0.59 → 0.21 µs |
+| 100 m, down into the hills, 87 % hit | 1.92 µs | 1.18 µs | × 0.61 |
+| 100 m, level between them, 65 % hit | 3.66 µs | 1.89 µs | × 0.52 |
+| 100 m, level just over them, 3 % hit | 5.91 µs | 2.79 µs | × 0.47 |
+| 100 m, over them, none hit (at most 5 µs) | 5.72 µs | 2.72 µs | × 0.48 |
+| 20 m, up from the ground, 8 % hit | 0.28 µs | 0.26 µs | × 0.94 |
+| 20 m, straight down, all hit | 0.18 µs | 0.22 µs | × 1.27 |
 
-The older ray rows have no height field. 14 paired runs of two binaries: `bench_region_rays_10k` × 0.99 to 1.00,
-`bench_region_projectiles_2k` × 1.01, `bench_rewind_rays` × 0.96, serial × 1.03, `bench_rewind_rays_16` × 1.01;
-`bench_region_rewind_rays_500` × 1.04 to 1.09 (0.27 → 0.29 ms in one region). Counted by callgrind that last row
-runs 2.7 % more instructions, nearly all in the rewound tree's iterator, which this does not touch and the
-compiler now inlines elsewhere; `ray_hit` itself is 0.2 % of it. A Reduced vehicle on a height field: 2.59 → 2.45 µs
-with the brush.
+The older ray rows have no height field. Ten paired runs against the binaries before this change:
+`bench_region_rays_10k` × 0.98 to 0.99, `bench_region_projectiles_2k` × 1.01 to 1.03, `bench_rewind_rays` × 1.04,
+serial × 0.96, `bench_rewind_rays_16` × 0.97, `bench_region_rewind_rays_500` × 0.97 to 1.02.
 
-Falls short:
-- A ray that passes over terrain and hits nothing costs up to 1.65 times what it did, and a 100 m one just over hills
-  is past the 5 µs hard limit of a single `raycast` (whose row is a city), as it was before at 6 µs. The exact
-  ray alone takes less than half as long; asking it first would be faster than today, but would move today's hits.
-- A slanted ray that slips through one slope and is stopped by the next keeps that later hit, since the backend
-  did hit: 1 of the 19,556 slanted rays. Keeping today's hits to the bit rules out the fix.
+Limits:
+- **Between two tiles**, each a collider of its own, `f32` puts the two sides of a border up to a rounding
+  apart, and a ray at that gap slips through. Of 32,000 rays a row aimed at the border to the bit, and as many
+  within 5 mm of it, over eight places out to 2 km:
+
+  | Tiles | Slope | At the border | Within 5 mm |
+  |---|---|---|---|
+  | 64 m, at whole metres | level | 34 (0.1 %) | 0 |
+  | 64 m, at whole metres | 0.35 | 0 | 0 |
+  | 64 m, anywhere | level | 535 (1.7 %) | 0 |
+  | 64 m, anywhere | 0.35 | 499 (1.6 %) | 0 |
+  | 73.3 m, 50 cells | level | 9,674 (30 %) | 94 (0.3 %) |
+  | 73.3 m, 50 cells | 0.35 | 8,880 (28 %) | 93 (0.3 %) |
+
+  Only slanted rays slip at level tiles at whole metres, and none at sloped ones: the likely cause is the
+  query tree, which tests a box without height in `f32`. Tiles whose size and place `f32` holds exactly are the way
+  to have none.
+- A ray up from less than the 2 mm at 2 km under the surface passes through it, and whether a ray down from the
+  surface itself meets it is unspecified; `raycast`'s API doc says both.
+- Straight down over a short way costs 0.05 µs more than the backend's.
 - A cylinder, a cone and a mesh are met as before; no slip was found on a mesh (PHYS-55's rows).
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries); PHYS-55.

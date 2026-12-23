@@ -26,7 +26,7 @@ use rapier3d::parry::shape::{ConvexPolyhedron, HeightField, Shape, Triangle, Typ
 use crate::local_frame::{normalised, rotate, rotate_by};
 
 mod ray;
-pub(crate) use ray::{cast_ray, cast_ray_again, RayCast, RayTouch};
+pub(crate) use ray::{cast_field_ray, cast_ray, RayCast, RayTouch};
 
 type D3 = [f64; 3];
 

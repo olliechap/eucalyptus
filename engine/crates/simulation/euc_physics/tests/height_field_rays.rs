@@ -1,11 +1,11 @@
-//! PHYS-58: a ray meets a height field on the lines between its cells and triangles too, where
-//! parry's slips through, on every road a ray takes: one ray, all hits, a batch, a projectile
-//! without a radius, a rewound view, a static batch and a world of regions. What parry hits keeps
-//! its bits. `bench_height_field_rays` is what it costs.
+//! PHYS-58: every ray meets a height field by the exact ray, on the lines between its cells and
+//! triangles too, where parry's slips through: one ray, all hits, a batch, a projectile without a
+//! radius, a rewound view, a static batch and a world of regions. What parry hits is met within
+//! 1e-4 m of it, from the same side. `bench_height_field_rays` is what it costs.
 
 use euc_kernel::{JobSystem, TickTime};
-use euc_math::{DVec3, Vec3, WorldPos};
-use euc_physics::faults::set_cell_lines_off;
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_physics::faults::set_exact_field_rays_off;
 use euc_physics::*;
 use euc_verify_harness::bench::{exclusive, record, sample_count};
 
@@ -115,9 +115,13 @@ impl Field {
     }
 
     fn put(&self, world: &mut PhysicsWorld) -> BodyHandle {
-        let body = world
-            .create_body(&BodyDesc::fixed(WorldPos(self.middle)))
-            .unwrap();
+        self.put_turned(world, Quat::IDENTITY)
+    }
+
+    fn put_turned(&self, world: &mut PhysicsWorld, rotation: Quat) -> BodyHandle {
+        let mut desc = BodyDesc::fixed(WorldPos(self.middle));
+        desc.rotation = rotation;
+        let body = world.create_body(&desc).unwrap();
         world.attach_collider(body, &self.collider()).unwrap();
         body
     }
@@ -149,11 +153,11 @@ fn world() -> PhysicsWorld {
     world_with(0, None)
 }
 
-/// With what parry misses left as a miss.
+/// With parry's ray.
 fn before<T>(ask: impl FnOnce() -> T) -> T {
-    let was = set_cell_lines_off(true);
+    let was = set_exact_field_rays_off(true);
     let out = ask();
-    set_cell_lines_off(was);
+    set_exact_field_rays_off(was);
     out
 }
 
@@ -191,11 +195,42 @@ fn bits(hit: &RayHit) -> ([u64; 3], [u32; 4], u64, u32, u32) {
     )
 }
 
+/// How far apart, in metres along the ray, parry's hit and the exact one may be on a clear hit.
+const BAR: f64 = 1e-4;
+/// The least cosine between a ray and the normal for its hit to be clear: a ray 17 degrees or more
+/// off the surface. Nearer to it the same error off the plane is a longer way along the ray, so
+/// there the bar holds for the distance off the plane.
+const CLEAR: f64 = 0.3;
+
+/// parry's hit on a field and the exact one are one hit: from the same side, with the same feature
+/// and names, and as far. `Err` says what differs. The second is how far apart they are.
+fn same_hit(dir: Vec3, old: &RayHit, now: &RayHit) -> (Result<(), String>, f64) {
+    let dir = dir.normalize_or_zero();
+    let (a, b) = (dir.dot(old.normal), dir.dot(now.normal));
+    let off = f64::from(old.distance - now.distance).abs();
+    let steep = f64::from(b.abs());
+    let names = |h: &RayHit| {
+        (
+            h.collider, h.body, h.entity, h.material, h.feature, h.user_tag,
+        )
+    };
+    let same = if a * b < 0.0 {
+        Err("another side")
+    } else if names(old) != names(now) || old.part != now.part {
+        Err("another name")
+    } else if off * steep > BAR || (steep >= CLEAR && off > BAR) {
+        Err("another distance")
+    } else {
+        Ok(())
+    };
+    (same.map_err(|e| format!("{e}: {old:?} {now:?}")), off)
+}
+
 #[test]
 fn a_ray_at_a_line_between_cells_meets_the_field() {
     let jobs = JobSystem::new(2);
     let filter = QueryFilter::default();
-    let mut slipped = 0;
+    let (mut slipped, mut apart) = (0, Vec::new());
     for (kind, field) in fields().iter().enumerate() {
         let mut w = world();
         field.put(&mut w);
@@ -205,27 +240,22 @@ fn a_ray_at_a_line_between_cells_meets_the_field() {
         let plain: Vec<Ray> = rays.iter().map(|r| r.0).collect();
         let mut batch = vec![None; plain.len()];
         q.batch_raycast(&jobs, &plain, &filter, &mut batch);
-        let (mut missed, mut later, mut all) = (0, 0, Vec::new());
+        let (mut missed, mut all) = (0, Vec::new());
         for ((ray, upright), batched) in rays.iter().zip(&batch) {
             let Some(hit) = q.raycast(ray, &filter) else {
                 panic!("field {kind}: {ray:?} went through");
             };
             let exact = q.raycast_exact(ray, &filter).unwrap();
+            assert_eq!(bits(&exact), bits(&hit), "field {kind}");
+            assert_eq!((hit.user_tag, hit.part), (7, NO_PART));
             match before(|| q.raycast(ray, &filter)) {
-                // What parry hits is what it hit before.
-                Some(old) => assert_eq!(bits(&old), bits(&hit), "field {kind}"),
-                None => {
-                    missed += 1;
-                    assert_eq!(bits(&exact), bits(&hit), "field {kind}");
-                    assert_eq!((hit.user_tag, hit.part), (7, NO_PART));
+                Some(old) => {
+                    if same_hit(ray.dir, &old, &hit).0.is_err() {
+                        assert!(!upright, "field {kind}: {old:?} {hit:?}");
+                        apart.push((kind, old.feature, old.distance - hit.distance));
+                    }
                 }
-            }
-            // parry can slip through the first slope a slanted ray meets and hit the next.
-            let off = f64::from(hit.distance - exact.distance).abs();
-            if *upright {
-                assert!(off < 2e-3, "field {kind}: {hit:?} {exact:?}");
-            } else {
-                later += u32::from(off > 1e-2);
+                None => missed += 1,
             }
             assert_eq!(batched.as_ref().map(bits), Some(bits(&hit)));
             q.raycast_all(ray, &filter, &mut all);
@@ -241,13 +271,19 @@ fn a_ray_at_a_line_between_cells_meets_the_field() {
             );
             assert!(shot.is_some_and(|s| (s.distance - hit.distance).abs() < 2e-3));
         }
-        println!(
-            "field {kind}: {} rays, parry misses {missed}, and hits a later slope {later}",
-            rays.len()
-        );
+        println!("field {kind}: {} rays, parry misses {missed}", rays.len());
         slipped += missed;
     }
     assert!(slipped > 1000, "{slipped}");
+    // Every hit of parry's that is not the exact one: through the line and into the hill, stopped
+    // by its inside; on the triangle beside, 0.2 mm early on a field of 1 km; and through the first
+    // slope, stopped 10.6 m on by the next.
+    println!("apart: {apart:?}");
+    let listed = [(2, 1, 1.07e-4), (4, 0, -2.02e-4), (4, 0, 10.65)];
+    assert_eq!(apart.len(), listed.len());
+    for (is, was) in apart.iter().zip(listed) {
+        assert!((is.0, is.1) == (was.0, was.1) && (is.2 - was.2).abs() < 0.02 * was.2.abs());
+    }
 }
 
 /// The same through a rewound view (the field live, and taken away since), a static batch and a
@@ -335,58 +371,55 @@ fn every_kind_of_world_closes_the_lines() {
     assert!(slipped > 50);
 }
 
-/// Rays anywhere, past the field, along it, from on it and under it, among other shapes: a hit
-/// before is the same hit now, and a new one is the exact ray's.
+/// Rays anywhere, past the field, along it and under it, turned and not: parry's hit and the exact
+/// one are the same hit.
 #[test]
 fn what_a_ray_hit_before_it_hits_still() {
     let filter = QueryFilter::default();
     let mut rnd = Lcg(3);
-    let (mut same, mut new, mut none) = (0, 0, 0);
-    for field in fields().iter().take(5) {
-        let mut w = world();
-        field.put(&mut w);
-        let q = w.query();
-        let half = f64::from(field.extent.x) * 0.6;
-        for k in 0..6000 {
-            let mut p = |up: f64| {
-                let v = [half * rnd.sym(), up * rnd.sym(), half * rnd.sym()];
-                at(field.middle, v)
-            };
-            let (from, to) = (p(20.0), p(20.0));
-            let mut ray = Ray::new(from, to.relative_to(from), 0.5 * half as f32);
-            if k % 4 == 0 {
-                // On from where another met the field, as a ricochet goes.
-                if let Some(hit) = q.raycast(&ray, &filter) {
-                    let dir = ray.dir.normalize_or_zero();
-                    ray.origin = hit.position;
-                    ray.dir = dir - hit.normal * (2.0 * dir.dot(hit.normal));
-                }
-            }
-            let (old, now) = (
-                before(|| q.raycast(&ray, &filter)),
-                q.raycast(&ray, &filter),
-            );
-            match (old, now) {
-                (Some(old), Some(now)) => {
-                    same += 1;
-                    assert_eq!(bits(&old), bits(&now));
-                }
-                (None, Some(now)) => {
-                    new += 1;
-                    let exact = q.raycast_exact(&ray, &filter).unwrap();
-                    // One that starts on the field and leaves it is not stopped where it starts.
-                    if exact.feature == 0 || exact.distance > 1e-3 {
-                        assert_eq!(bits(&exact), bits(&now));
+    let tilt = Quat::from_axis_angle(Vec3::new(0.3, 0.8, -0.2).normalize_or_zero(), 0.7);
+    let (mut same, mut new, mut none, mut wide) = (0, 0, 0, 0);
+    for (kind, field) in fields().iter().enumerate() {
+        for turn in [Quat::IDENTITY, tilt] {
+            let mut w = world();
+            field.put_turned(&mut w, turn);
+            let q = w.query();
+            let half = f64::from(field.extent.x) * 0.6;
+            let up = half.min(20.0);
+            let (mut clear, mut grazing) = (0f64, 0f64);
+            for _ in 0..6000 {
+                let mut p = || [half * rnd.sym(), up * rnd.sym(), half * rnd.sym()];
+                let (from, to) = (at(field.middle, p()), at(field.middle, p()));
+                let ray = Ray::new(from, to.relative_to(from), 0.5 * half as f32);
+                let old = before(|| q.raycast(&ray, &filter));
+                match (old, q.raycast(&ray, &filter)) {
+                    (Some(old), Some(now)) => {
+                        same += 1;
+                        let (one, off) = same_hit(ray.dir, &old, &now);
+                        if let Err(why) = one {
+                            // The exceptions: across a field of 1 km the `f32` parry works in is
+                            // coarser than the bar.
+                            println!("field {kind}: {off:.2e} m, {why}");
+                            assert!(kind == 4 && off < 2.0 * BAR, "field {kind}: {why}");
+                            wide += 1;
+                        }
+                        let steep = ray.dir.normalize_or_zero().dot(now.normal).abs();
+                        if f64::from(steep) < CLEAR {
+                            grazing = grazing.max(off);
+                        } else {
+                            clear = clear.max(off);
+                        }
                     }
-                    assert!(now.feature == 0 || now.distance > 1e-6);
+                    (None, Some(_)) => new += 1,
+                    (Some(old), None) => panic!("field {kind}: {old:?} is gone"),
+                    (None, None) => none += 1,
                 }
-                (Some(old), None) => panic!("{old:?} is gone"),
-                (None, None) => none += 1,
             }
+            println!("field {kind}: clear hits within {clear:.1e} m, grazing {grazing:.1e} m");
         }
     }
-    println!("{same} the same, {new} new, {none} meet nothing");
-    assert!(same > 3000 && none > 3000);
+    println!("{same} the same but for {wide} past the bar, {new} new, {none} meet nothing");
+    assert!(same > 10_000 && none > 10_000 && new < 10);
 
     // With no height field in the way nothing asks the exact ray.
     let mut w = world();
@@ -423,61 +456,196 @@ fn what_a_ray_hit_before_it_hits_still() {
     }
 }
 
-/// A shot that ricochets, cast on from where it met the field: closing the lines stops no more of
-/// them where they start than parry did, which is about half on level ground.
+/// A shot that ricochets, cast on from where it met the field, is not stopped where it starts, on
+/// any road: on turned fields, 2 km out, after a long way to the field, and in a world of regions.
+/// parry stops about half of them.
 #[test]
 fn a_ricochet_is_not_stopped_where_it_starts() {
+    let jobs = JobSystem::new(0);
     let filter = QueryFilter::default();
     let mut rnd = Lcg(9);
-    for (kind, field) in fields().iter().enumerate().take(5) {
-        let mut w = world();
+    let far = Field::new(101, 81, [200.0, 173.0], 6.0, [1990.0, -80.0, -1870.0]);
+    let level = Field::new(65, 65, [64.0, 64.0], 0.0, [-2000.3, 0.7, 1999.1]);
+    let tilt = Quat::from_axis_angle(Vec3::new(0.3, 0.8, -0.2).normalize_or_zero(), 0.4);
+    let (mut shots, mut old, mut near) = (0, 0, 0);
+    for (kind, field) in fields().iter().chain([&far, &level]).enumerate() {
+        for (turn, regions) in [(Quat::IDENTITY, false), (tilt, false), (tilt, true)] {
+            let grid = RegionGrid::new(WorldPos::ORIGIN, 2048.0).unwrap();
+            let mut w = world_with(0, regions.then_some(grid));
+            field.put_turned(&mut w, turn);
+            let q = w.query();
+            let half = f64::from(field.extent.x) * 0.5;
+            let (mut here, mut stopped) = (0, 0);
+            let mut all = Vec::new();
+            for k in 0..3000 {
+                // Every third comes from up to 600 m away.
+                let away = if k % 3 == 0 { 600.0 } else { 2.0 * half };
+                let mut p = |r: f64, y: f64| {
+                    let v = [r * rnd.sym(), y, r * rnd.sym()];
+                    at(field.middle, v)
+                };
+                let (from, to) = (p(away, 0.7 * away), p(0.9 * half, 0.0));
+                let dir = to.relative_to(from).normalize_or_zero();
+                let hit = q.raycast(&Ray::new(from, dir, 3000.0), &filter);
+                let Some(hit) = hit.filter(|h| h.feature == 0) else {
+                    continue;
+                };
+                let off = dir - hit.normal * (2.0 * dir.dot(hit.normal));
+                let on = Ray::new(hit.position, off, 5.0);
+                here += 1;
+                let theirs = before(|| q.raycast(&on, &filter));
+                stopped += u32::from(theirs.is_some_and(|h| h.distance < 1e-3));
+                let next = q.raycast(&on, &filter);
+                if let Some(h) = &next {
+                    // Off the top it can only meet the top of another triangle.
+                    assert_eq!(h.feature, 0, "field {kind}: {hit:?} then {h:?}");
+                    let turned = h.normal.dot(hit.normal);
+                    assert!(turned < 1.0 - 1e-6, "field {kind}: {hit:?} then {h:?}");
+                    near += u32::from(h.distance < 1e-3);
+                }
+                let next = next.as_ref().map(bits);
+                let exact = q.raycast_exact(&on, &filter);
+                assert_eq!(exact.as_ref().map(bits), next);
+                q.raycast_all(&on, &filter, &mut all);
+                assert_eq!(all.first().map(bits), next);
+                let mut batch = [None];
+                q.batch_raycast(&jobs, &[on], &filter, &mut batch);
+                assert_eq!(batch[0].as_ref().map(bits), next);
+                let shot = Projectile {
+                    from: on.origin,
+                    velocity: off * 5.0,
+                    dt: 1.0,
+                    radius: 0.0,
+                };
+                let shot = q.sweep_projectile(&shot, &filter);
+                assert!(shot.is_none_or(
+                    |s| s.normal.dot(off) < 0.0 && s.normal.dot(hit.normal) < 1.0 - 1e-6
+                ));
+            }
+            println!("field {kind}: {here} ricochets, parry stops {stopped}");
+            assert!(here > 500, "{here}");
+            shots += here;
+            old += stopped;
+        }
+    }
+    println!("{shots} ricochets, parry stops {old}; {near} meet a slope beside theirs within 1 mm");
+    assert!(old > 1000);
+}
+
+/// How far the rule for a start on the field reaches: 2 mm at 2 km, no more, from the top only, and
+/// only for a start on the field, not one in the plane of a triangle elsewhere.
+#[test]
+fn a_start_on_the_field_is_one_within_two_millimetres_at_two_kilometres() {
+    let filter = QueryFilter::default();
+    let grid = RegionGrid::new(WorldPos::ORIGIN, 2048.0).unwrap();
+    // In a world of regions the coordinates are the region's: 976 m here.
+    for (regions, reach) in [(None, 2.0e-3), (Some(grid), 0.98e-3)] {
+        let mut w = world_with(0, regions);
+        let field = Field::new(33, 33, [32.0, 32.0], 0.0, [2000.0, 0.0, 0.0]);
         field.put(&mut w);
         let q = w.query();
-        let half = f64::from(field.extent.x) * 0.5;
-        let (mut shots, mut old, mut now) = (0, 0, 0);
-        for _ in 0..4000 {
-            let mut p = |y: f64| at(field.middle, [half * rnd.sym(), y, half * rnd.sym()]);
-            let (from, to) = (p(45.0), p(-10.0));
-            let dir = to.relative_to(from).normalize_or_zero();
-            let Some(hit) = q.raycast(&Ray::new(from, dir, 4.0 * half as f32), &filter) else {
-                continue;
-            };
-            let off = dir - hit.normal * (2.0 * dir.dot(hit.normal));
-            let on = Ray::new(hit.position, off, 5.0);
-            let stopped = |h: Option<RayHit>| u32::from(h.is_some_and(|h| h.distance < 1e-3));
-            shots += 1;
-            old += stopped(before(|| q.raycast(&on, &filter)));
-            now += stopped(q.raycast(&on, &filter));
-        }
-        println!("field {kind}: {shots} ricochets, {old} stopped before, {now} now");
-        assert!(shots > 500 && now <= old + shots / 200);
+        let met = |x: f64, y: f64, dir: Vec3| {
+            let ray = Ray::new(at(field.middle, [x, y, 0.3]), dir, 200.0);
+            let hit = q.raycast(&ray, &filter);
+            let exact = q.raycast_exact(&ray, &filter);
+            assert_eq!(exact.as_ref().map(bits), hit.as_ref().map(bits));
+            hit.map(|h| h.feature)
+        };
+        // Up from just under it, and from further under it.
+        assert_eq!(met(0.3, -0.95 * reach, Vec3::Y), None);
+        assert_eq!(met(0.3, -1.05 * reach, Vec3::Y), Some(1));
+        assert_eq!(met(0.3, -100.0, Vec3::Y), Some(1));
+        // Down from just over it.
+        assert_eq!(met(0.3, 1e-4, -Vec3::Y), Some(0));
+        // From beside it, less than that under its plane, and up through it.
+        let up = Vec3::new(1.0, 2.5e-5, 0.0);
+        assert_eq!(met(-30.0, -0.5e-3, up), Some(1));
     }
 }
 
-/// Two tiles that share a border: a ray down at it meets one of them.
+/// Two tiles that share a border, each a collider of its own, on level ground and on slopes, at
+/// eight places out to 2 km: rays down and at a slant, at the border to the bit and within 5 mm of
+/// it. Each tile is met right up to its side, but `f32` puts the two sides of a border up to a
+/// rounding apart, and a ray at that gap slips through. Sloped tiles of 64 m at whole metres
+/// have none.
 #[test]
 fn a_ray_at_the_border_of_two_tiles_meets_one() {
     let filter = QueryFilter::default();
-    for (n, extent) in [(65u32, 64.0f32), (51, 73.3)] {
-        let mut w = world();
-        for x in [0.0, 1.0] {
-            let middle = [100.0 + x * f64::from(extent), 0.0, 40.0];
-            Field::new(n, n, [extent, extent], 0.0, middle).put(&mut w);
-        }
-        let q = w.query();
-        let border = 100.0 + 0.5 * f64::from(extent);
-        for i in 1..n - 1 {
-            let z = 40.0 + f64::from((-0.5 + (1.0 / (n as f32 - 1.0)) * i as f32) * extent);
-            let from = WorldPos(DVec3::new(border, 5.0, z));
-            let ray = Ray::new(from, -Vec3::Y, 9.0);
-            assert!(q.raycast(&ray, &filter).is_some(), "{extent} m, {z}");
+    let places = [
+        [0.0, 0.0],
+        [100.0, 40.0],
+        [-310.7, 77.7],
+        [512.0, -512.0],
+        [1000.1, 900.3],
+        [-1234.5, 987.25],
+        [1024.0, 1536.0],
+        [-1999.9, -1777.7],
+    ];
+    for (n, extent, whole) in [(65u32, 64.0f32, true), (65, 64.0, false), (51, 73.3, false)] {
+        for slope in [0.0, 0.35] {
+            let (mut rays, mut slips) = ([0u32; 2], [0u32; 2]);
+            let mut rnd = Lcg(11);
+            let step = f64::from(extent);
+            let height = |x: f64, z: f64| slope * (x + 0.6 * z);
+            for (place, across_x) in places.iter().flat_map(|p| [(p, true), (p, false)]) {
+                let place = place.map(|c: f64| if whole { c.round() } else { c });
+                let turn = |along: f64, over: f64| {
+                    if across_x {
+                        [over, along]
+                    } else {
+                        [along, over]
+                    }
+                };
+                let mut w = world();
+                let middle = DVec3::new(place[0], 3.0, place[1]);
+                for k in [0.0, 1.0] {
+                    let [x, z] = turn(0.0, k * step);
+                    let mut tile = Field::new(n, n, [extent, extent], 0.0, [0.0; 3]);
+                    for i in 0..n {
+                        for j in 0..n {
+                            // Both tiles give the corners they share the same heights.
+                            let c = |k: u32| (f64::from(k) / f64::from(n - 1) - 0.5) * step;
+                            tile.heights[(i * n + j) as usize] = height(c(j) + x, c(i) + z) as f32;
+                        }
+                    }
+                    tile.middle = DVec3::new(middle.x + x, middle.y, middle.z + z);
+                    tile.put(&mut w);
+                }
+                let q = w.query();
+                for k in 0..4000 {
+                    let beside = k % 2;
+                    let over = 0.5 * step + 5e-3 * f64::from(beside) * rnd.sym();
+                    let [x, z] = turn(0.49 * step * rnd.sym(), over);
+                    let lean = if k % 4 < 2 { 0.0 } else { 8.0 };
+                    let aim = [x, height(x, z), z];
+                    let from = [x + lean * rnd.sym(), aim[1] + 9.0, z + lean * rnd.sym()];
+                    let (from, to) = (at(middle, from), at(middle, aim));
+                    let ray = Ray::new(from, to.relative_to(from), 40.0);
+                    rays[beside as usize] += 1;
+                    slips[beside as usize] += u32::from(q.raycast(&ray, &filter).is_none());
+                }
+            }
+            println!(
+                "tiles of {extent} m, whole {whole}, slope {slope}: {} of {} slip at the border, \
+                 {} of {} within 5 mm",
+                slips[0], rays[0], slips[1], rays[1]
+            );
+            // As measured, with some room: a limit, not a goal.
+            let most = match (whole, extent > 70.0) {
+                (true, _) if slope > 0.0 => [0, 0],
+                // A level tile's box has no height, and the tree asks it in `f32`.
+                (true, _) => [50, 0],
+                (false, false) => [700, 0],
+                (false, true) => [11_000, 120],
+            };
+            assert!(slips[0] <= most[0] && slips[1] <= most[1], "{slips:?}");
         }
     }
 }
 
 /// `cargo test --release -p euc_physics --test height_field_rays -- --ignored --nocapture`: 500
-/// rays over 256 m of hills in cells of 1 m, with parry's misses left as misses and closed, turn
-/// about in each round. Prints the medians and the median of the rounds' ratios.
+/// rays over 256 m of hills in cells of 1 m, by parry's ray and by the exact one, turn about in
+/// each round. Prints the medians and the median of the rounds' ratios.
 #[test]
 #[ignore = "a benchmark"]
 fn bench_height_field_rays() {
@@ -545,6 +713,14 @@ fn bench_height_field_rays() {
     row("100 m, level just over them", &mut |rnd| {
         let dir = Vec3::new(rnd.sym() as f32, 0.0, rnd.sym() as f32);
         Ray::new(spot(rnd, 6.99), dir, 100.0)
+    });
+    // Within the field's box all the way, or as far as the box goes.
+    row("100 m, over the hills, meeting nothing", &mut |rnd| loop {
+        let dir = Vec3::new(rnd.sym() as f32, 0.0, rnd.sym() as f32);
+        let ray = Ray::new(spot(rnd, 6.5), dir, 100.0);
+        if q.raycast(&ray, &filter).is_none() {
+            return ray;
+        }
     });
     row("20 m, up from the ground", &mut |rnd| {
         let dir = Vec3::new(rnd.sym() as f32, 0.6, rnd.sym() as f32);

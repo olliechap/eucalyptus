@@ -11,16 +11,16 @@ use std::sync::{Arc, LazyLock};
 
 use euc_ecs::Entity;
 use euc_kernel::JobSystem;
-use euc_math::{Quat, Vec3, WorldPos};
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy, TraversalAction};
 use rapier3d::parry::query::{
     self as pq, Ray as PRay, RayCast as _, ShapeCastOptions, ShapeCastStatus,
 };
-use rapier3d::parry::shape::{Capsule, FeatureId, Shape, ShapeType, SharedShape};
+use rapier3d::parry::shape::{Capsule, FeatureId, Shape, SharedShape};
 
-use crate::ball_cast::{cast_ray, cast_ray_again, RayCast, RayTouch};
+use crate::ball_cast::{cast_field_ray, cast_ray, RayCast, RayTouch};
 use crate::capsule_pair;
 use crate::convert::{m3, pose, v3};
 use crate::types::{
@@ -252,12 +252,12 @@ fn capsule_pairs() -> bool {
     }
 }
 
-/// Whether a ray that parry finds no height field for is asked of the exact ray (PHYS-58). Off
-/// only under the `test-faults` switch that shows what parry misses.
-fn closes_height_fields() -> bool {
+/// Whether every ray meets a height field by the exact ray, not parry's (PHYS-58). Off only under
+/// the `test-faults` switch that shows what parry finds.
+fn exact_field_rays() -> bool {
     #[cfg(feature = "test-faults")]
     {
-        !crate::faults::cell_lines_off()
+        !crate::faults::exact_field_rays_off()
     }
     #[cfg(not(feature = "test-faults"))]
     {
@@ -1785,7 +1785,27 @@ impl SceneQuery {
             RayCast::Miss => return None,
             RayCast::Unsupported => return self.ray_hit(e, ray, max),
         };
-        Some(self.exact_hit(e, ray, max, &hit))
+        Some(if e.shape.as_heightfield().is_some() {
+            self.field_hit(e, ray, max, &hit)
+        } else {
+            self.exact_hit(e, ray, max, &hit)
+        })
+    }
+
+    /// [`Self::exact_hit`] with its point in `f64`: a distance's `f32` rounding would put it off the
+    /// field after a long ray, and a ray cast on from there would not start on the field (PHYS-58).
+    fn field_hit(&self, e: &QueryEntry, ray: &PRay, max: f32, hit: &RayTouch) -> RayHit {
+        let v = DVec3::new(ray.dir.x.into(), ray.dir.y.into(), ray.dir.z.into());
+        let along = hit.t / v.length();
+        let from = self.world(ray.origin).0;
+        RayHit {
+            position: WorldPos(DVec3::new(
+                from.x + v.x * along,
+                from.y + v.y * along,
+                from.z + v.z * along,
+            )),
+            ..self.exact_hit(e, ray, max, hit)
+        }
     }
 
     fn exact_hit(&self, e: &QueryEntry, ray: &PRay, max: f32, hit: &RayTouch) -> RayHit {
@@ -1809,27 +1829,14 @@ impl SceneQuery {
         }
     }
 
-    /// A ray that parry finds no height field for, which slips between two cells or triangles, asked
-    /// of the exact ray.
-    #[inline(never)]
-    fn between_cells(&self, e: &QueryEntry, ray: &PRay, max: f32) -> Option<RayHit> {
-        let field = e
-            .shape
-            .as_heightfield()
-            .filter(|_| closes_height_fields())?;
-        let hit = cast_ray_again(ray.origin, ray.dir, max, &e.pose, field)?;
-        Some(self.exact_hit(e, ray, max, &hit))
-    }
-
-    /// parry's ray, and where that misses a height field the exact one (PHYS-58). What parry hits is
-    /// untouched.
+    /// parry's ray, but for a height field, which every ray meets by the exact one (PHYS-58):
+    /// parry's slips between two cells or triangles.
     fn ray_hit(&self, e: &QueryEntry, ray: &PRay, max: f32) -> Option<RayHit> {
-        let Some(hit) = e.shape.cast_ray_and_get_normal(&e.pose, ray, max, true) else {
-            return match e.shape.shape_type() {
-                ShapeType::HeightField => self.between_cells(e, ray, max),
-                _ => None,
-            };
-        };
+        if let Some(field) = e.shape.as_heightfield().filter(|_| exact_field_rays()) {
+            let hit = cast_field_ray(ray.origin, ray.dir, max, &e.pose, field)?;
+            return Some(self.field_hit(e, ray, max, &hit));
+        }
+        let hit = e.shape.cast_ray_and_get_normal(&e.pose, ray, max, true)?;
         // A mesh reports the triangle it hit; other shapes their face, edge or vertex.
         let (feature, material) = if e.shape.as_trimesh().is_some() {
             (hit.subshape, e.material_of(hit.subshape))
@@ -1854,8 +1861,14 @@ impl SceneQuery {
         })
     }
 
-    /// The closest hit along the ray. Ties go to the lower collider handle. On a height field a ray
-    /// meets the lines between cells and triangles too (PHYS-58).
+    /// The closest hit along the ray. Ties go to the lower collider handle.
+    ///
+    /// A height field is met in closed form in `f64`, the lines between its cells and triangles
+    /// included (PHYS-58). A ray that starts on its top, such as at the [`RayHit::position`] of
+    /// another, and leaves it is not stopped where it starts. "On its top" reaches a millionth of
+    /// the start's largest coordinate, 2 mm at 2 km from the origin (of the region, in a world with
+    /// regions): a ray up from that little under the surface passes through it too. Whether a ray
+    /// down from the surface itself meets it at 0 m or not at all is unspecified: start it above.
     pub fn raycast(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit> {
         self.cast_ray(ray, filter, false)
     }
@@ -1865,7 +1878,7 @@ impl SceneQuery {
     /// loses precision with the shape's size. A cylinder or cone is met as `raycast` meets it. Ties
     /// go to the lower collider handle. Allocates nothing. Costs more than `raycast` on a mesh, more
     /// so the longer the ray's way over it; it is for short rays that carry something, such as a
-    /// wheel's.
+    /// wheel's. A height field is met as `raycast` meets it, a start on it included.
     pub fn raycast_exact(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit> {
         self.cast_ray(ray, filter, true)
     }
