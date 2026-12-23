@@ -151,6 +151,9 @@ fn fs_char_translucent(in: CharTlOut, @builtin(front_facing) front: bool) -> @lo
     let map_texel = textureSample(char_normal_tex, char_normal_sampler, in.uv).rgb;
     let coverage = textureSample(char_coverage_tex, char_normal_sampler, in.uv).a;
     let slot = in.slot;
+    if (view_fades() && view_faded_out(in.clip, instance_flags(slot))) {
+        discard;
+    }
     let material = materials[instance_material(slot)];
     let tint = instance_tint(slot);
     var n = normalize(in.normal);

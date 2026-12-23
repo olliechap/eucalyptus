@@ -10,6 +10,7 @@ use euc_rhi::{Format, Texture};
 
 use crate::graph::GraphTextureDesc;
 use crate::math::{look_rotation, Mat4, Mat4Ext};
+use crate::view_fade::{ViewFade, ViewFadeUniforms};
 
 /// Identifies a view across frames; history textures and previous matrices key on it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -80,6 +81,9 @@ pub struct View {
     /// free of it. A feature sets it each frame through [`crate::RenderFeature::jitter`].
     pub jitter: [f32; 2],
     pub target: ViewTarget,
+    /// How the view fades the instances that opted in with [`crate::FLAG_NEAR_FADE`] and
+    /// [`crate::FLAG_SIGHT_FADE`]. The default fades nothing.
+    pub fade: ViewFade,
 }
 
 impl View {
@@ -109,6 +113,7 @@ impl View {
             alloc_height: height.max(1),
             jitter: [0.0; 2],
             target: ViewTarget::Offscreen,
+            fade: ViewFade::default(),
         }
     }
 
@@ -133,6 +138,7 @@ impl View {
             alloc_height: size.max(1),
             jitter: [0.0; 2],
             target: ViewTarget::Offscreen,
+            fade: ViewFade::default(),
         }
     }
 
@@ -145,6 +151,11 @@ impl View {
 
     pub fn with_kind(mut self, kind: ViewKind) -> Self {
         self.kind = kind;
+        self
+    }
+
+    pub fn with_fade(mut self, fade: ViewFade) -> Self {
+        self.fade = fade;
         self
     }
 
@@ -244,7 +255,7 @@ fn viewport_of([w, h]: [u32; 2]) -> [f32; 4] {
     ]
 }
 
-/// The per-view uniform block every pass can bind at group 0. 544 bytes, std140-compatible.
+/// The per-view uniform block every pass can bind at group 0. 640 bytes, std140-compatible.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewUniforms {
     pub view_proj: Mat4,
@@ -277,11 +288,13 @@ pub struct ViewUniforms {
     /// render-size history: a previous UV `p` is texel `p * prev_viewport.xy`. Equal to
     /// `viewport` on a view's first frame and whenever the size did not change.
     pub prev_viewport: [f32; 4],
+    /// The view's [`View::fade`] (REND-59). A shadow view's is off, so shadows stay whole.
+    pub fade: ViewFadeUniforms,
 }
 
 impl ViewUniforms {
     /// Size of the uniform block in bytes.
-    pub const SIZE: u64 = 544;
+    pub const SIZE: u64 = 640;
 
     /// Uniforms for `view` this frame.
     ///
@@ -343,6 +356,11 @@ impl ViewUniforms {
                 ]
             },
             prev_viewport: viewport_of([view.width, view.height]),
+            fade: if view.kind == ViewKind::Shadow {
+                ViewFadeUniforms::default()
+            } else {
+                view.fade.uniforms(origin)
+            },
         }
     }
 
@@ -384,7 +402,9 @@ impl ViewUniforms {
                 out.extend(f.to_le_bytes());
             }
         }
-        for v in [self.output, self.alloc, self.prev_viewport] {
+        let sizes = [self.output, self.alloc, self.prev_viewport];
+        let fade = [self.fade.fade, self.fade.sight];
+        for v in sizes.iter().chain(&fade).chain(&self.fade.targets) {
             for f in v {
                 out.extend(f.to_le_bytes());
             }
@@ -402,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn uniforms_are_544_bytes_and_camera_relative() {
+    fn uniforms_are_640_bytes_and_camera_relative() {
         let far = at(1.0e7, 0.0, 1.0e7);
         let view =
             View::perspective(ViewId(3), far, 1.0, 64, 32).looking_at(at(1.0e7, 0.0, 1.0e7 - 10.0));
@@ -443,7 +463,7 @@ mod tests {
         let bytes = uniforms.to_bytes();
         assert_eq!(bytes.len() as u64, ViewUniforms::SIZE);
         let lane = |i: usize| f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
-        // The last two vec4s, after the 512 bytes the block had before.
+        // After the 512 bytes the block had before.
         assert_eq!(
             (128..136).map(lane).collect::<Vec<_>>(),
             [64.0, 48.0, 0.5, 0.5, 48.0, 36.0, 1.0 / 48.0, 1.0 / 36.0]

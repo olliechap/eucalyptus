@@ -16,8 +16,11 @@
 //!     --manifest-path <game>/Cargo.toml [--product <name>] [--content-licences <file>]
 //!     [--licence-texts <dir>] [--no-wasm-opt]
 //! euc-package symbolicate --symbols <store dir> --report <report.json>
+//! euc-package cert check|report ... (`euc-package/cert.rs`)
 //! euc-package verify <archive.zip> --trust <key.pub>... [--dev]
 //! euc-package keygen --out <file> [--release]
+//! euc-package content-key --key <secret key or .pub> [--project <dir>]
+//! euc-package sign-content --key <file> --project <dir> <package.mpak>...
 //! euc-package notices --game <crate> --out <dir> [--platform ..] [--arch ..] [--features ..]
 //!     [--content <dir>] [--content-licences <file>] [--licence-texts <dir>]
 //! ```
@@ -36,6 +39,9 @@
 //! The signing key is a file outside the repo, given by `--key` or `EUC_PACKAGE_KEY`. Code
 //! signing and store upload run only when their tools are configured in the environment; the
 //! packer says what it skipped.
+
+#[path = "euc-package/cert.rs"]
+mod cert;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -63,7 +69,10 @@ Usage: euc-package package --game <crate> --out <dir> --key <file> [options]
                            --manifest-path <game>/Cargo.toml [options]
        euc-package verify <archive.zip> --trust <key.pub>... [--dev]
        euc-package keygen --out <file> [--release]
+       euc-package content-key --key <secret key or .pub> [--project <dir>]
+       euc-package sign-content --key <file> --project <dir> <package.mpak>...
        euc-package notices --game <crate> --out <dir> [options]
+       euc-package cert check|report [options] (euc-package cert help)
 
 package options:
   --platform linux|windows|macos   target OS (default: this machine's)
@@ -119,6 +128,14 @@ package --target web (a static host's folder from `xtask web`'s; no signing key)
   --licence-texts <dir>            licence text overrides, as above
   --no-wasm-opt                    do not run binaryen's wasm-opt -Oz even when installed
   package.web_max_wasm_mb is the largest wasm the release may have
+  A wasm built with a content key (xtask web --key) ships only packages signed with it
+
+content-key (the content key a game's build carries, IO-37):
+  prints the EUC_CONTENT_KEY value that builds a game trusting --key; package --game sets it
+  by itself, so this is for a binary built elsewhere and passed with --binary
+
+sign-content (signs a browser build's packages in place; package signs a desktop pack's):
+  --project <dir>                  the game's repository; the key must lie outside it
 
 symbolicate (a crash report's frames, with function names from the symbol store):
   --symbols <dir>                  the symbol store
@@ -139,10 +156,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if command == "cert" {
+        return cert::run(&parsed);
+    }
     let result = match command.as_str() {
         "package" => package(&parsed),
         "verify" => verify(&parsed),
         "keygen" => keygen(&parsed),
+        "content-key" => content_key(&parsed),
+        "sign-content" => sign_content(&parsed),
         "notices" => notices_only(&parsed),
         "symbolicate" => symbolicate(&parsed),
         "help" | "--help" | "-h" => {
@@ -435,7 +457,7 @@ fn package(args: &Args) -> Result<(), String> {
 
     let binary = match args.path("binary") {
         Some(path) => path,
-        None => build_release(args, &game)?,
+        None => build_release(args, &game, &key.public_key())?,
     };
     println!(
         "notices: reading cargo metadata for {}",
@@ -505,6 +527,16 @@ fn package(args: &Args) -> Result<(), String> {
         },
         key.public_key().key_id()
     );
+
+    if !manifest.mpaks.is_empty() {
+        match &packed.content_key {
+            Some(id) => println!("content signature: checked by the game with key {id}"),
+            None => println!(
+                "content signature: not checked (the game carries no content key: it takes one \
+                 with `desc.content_key = euc_client::content_key!();`)"
+            ),
+        }
+    }
 
     let trusted = [key.public_key()];
     let policy = if shipping {
@@ -888,8 +920,9 @@ fn symbolicate(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
-/// Builds the game's binary in release for the target and returns its path.
-fn build_release(args: &Args, game: &Game) -> Result<PathBuf, String> {
+/// Builds the game's binary in release for the target and returns its path. It carries `key` as
+/// its content key when `--content` holds a package, which the pack signs with it (IO-37).
+fn build_release(args: &Args, game: &Game, key: &PublicKey) -> Result<PathBuf, String> {
     check_ship_features(game)?;
     if !game.has_bin {
         return Err(format!(
@@ -917,10 +950,16 @@ fn build_release(args: &Args, game: &Game) -> Result<PathBuf, String> {
         "build: cargo {} (profile {RELEASE_PROFILE})",
         plan.args.join(" ")
     );
-    let status = std::process::Command::new(cargo())
+    let content_key =
+        euc_package::content_key::pack_content_key(args.path("content").as_deref(), key)
+            .map_err(|err| err.to_string())?;
+    let mut build = std::process::Command::new(cargo());
+    build
         .current_dir(&game.engine)
         .args(&plan.args)
-        .envs(plan.env.iter().map(|(k, v)| (k, v)))
+        .envs(plan.env.iter().map(|(k, v)| (k, v)));
+    euc_package::content_key::set_content_key(&mut build, content_key.as_deref());
+    let status = build
         .status()
         .map_err(|err| format!("cargo build: {err}"))?;
     if !status.success() {
@@ -1049,11 +1088,13 @@ fn keygen(args: &Args) -> Result<(), String> {
         KeyKind::Dev
     };
     let project = match args.path("engine") {
-        Some(path) => Some(path),
-        None => find_engine().ok(),
-    }
-    .and_then(|engine| engine.canonicalize().ok())
-    .and_then(|engine| engine.parent().map(Path::to_path_buf));
+        Some(engine) => engine
+            .canonicalize()
+            .map_err(|err| format!("--engine {}: {err}", engine.display()))?
+            .parent()
+            .map(Path::to_path_buf),
+        None => project_here(),
+    };
     let key = SigningKey::generate(kind).map_err(|err| err.to_string())?;
     key.save(&out, project.as_deref())
         .map_err(|err| err.to_string())?;
@@ -1064,6 +1105,48 @@ fn keygen(args: &Args) -> Result<(), String> {
         key.public_key().key_id()
     );
     Ok(())
+}
+
+/// `content-key`: the `EUC_CONTENT_KEY` value for a key file (IO-37). Never a secret.
+fn content_key(args: &Args) -> Result<(), String> {
+    args.check_known(&["key", "project"])?;
+    let project = args.path("project").or_else(project_here);
+    let key = PathBuf::from(args.require("key")?);
+    let value = euc_package::content_key::value_of_key_file(&key, project.as_deref())
+        .map_err(|err| err.to_string())?;
+    println!("{value}");
+    Ok(())
+}
+
+/// `sign-content`: signs packages in place, for a browser build's site (IO-37).
+fn sign_content(args: &Args) -> Result<(), String> {
+    args.check_known(&["key", "project"])?;
+    if args.positional.is_empty() {
+        return Err("sign-content takes the packages to sign".into());
+    }
+    let key = PathBuf::from(args.require("key")?);
+    let project = PathBuf::from(args.require("project")?);
+    let packages: Vec<PathBuf> = args.positional.iter().map(PathBuf::from).collect();
+    let id = euc_package::content_key::sign_content(&key, &project, &packages)
+        .map_err(|err| err.to_string())?;
+    for package in &packages {
+        println!("signed {} with key {id}", package.display());
+    }
+    Ok(())
+}
+
+/// The project a secret key must lie outside, when the command line names none: the repository of
+/// the engine above here, or, in a game's own repository, which has no engine in it, the nearest
+/// folder with `.git`.
+fn project_here() -> Option<PathBuf> {
+    if let Ok(engine) = find_engine() {
+        return engine.canonicalize().ok()?.parent().map(Path::to_path_buf);
+    }
+    let here = std::env::current_dir().ok()?;
+    let mut above = here.ancestors();
+    above
+        .find(|dir| dir.join(".git").exists())
+        .map(Path::to_path_buf)
 }
 
 /// The engine workspace: the nearest folder above here with `Cargo.toml` and `xtask/`.

@@ -14,9 +14,15 @@
 //! (entities spawned, cells activated); the milliseconds belong to a run on reference
 //! hardware.
 //!
-//! The cases in this module ([`drive_300`], [`fly_500`], [`teleport_random`], [`circuit`]) are
+//! The cases in this module ([`drive_300`], [`fly_500`], [`teleport_random`], [`circuit`],
+//! [`interior_hop`]) are
 //! the bots world partition's spec names, on a generated world. The P4 game's own world takes
 //! the same routes once it exists.
+//!
+//! [`interior_hop`] is the gate for interiors and portals (WPART-39): a walker goes in and out
+//! of the buildings along a street of the same generated city ([`StreamWorld::interior_city`]),
+//! opening each door as it comes to it. An interior it can see or stands in that is not live is
+//! an interior pop-in or an interior hole; both have the limits of a cell's.
 //!
 //! [`run_case_timed`] also returns a [`StreamTiming`]: the wall time of each counted tick's
 //! partition update, which the nightly `gate.streaming_full` logs beside the target and hard
@@ -28,15 +34,20 @@ use std::fmt;
 use std::time::Instant;
 
 use euc_asset_db::AssetId;
-use euc_ecs::{Component, Entity, World, WorldDesc};
+use euc_ecs::{Component, Entity, EntityGuid, World, WorldDesc};
 use euc_math::{DAabb, DVec3, Vec3, WorldPos};
 use euc_reflect::Reflect;
 use euc_world::{
-    payload_kind_hash, CellId, CellState, GridDesc, HlodDesc, MotionModel, PartitionRole,
-    PartitionSettings, PayloadRecord, ScriptedIo, SourcePriority, StreamingSource, StreamingStats,
-    WorldManifest, WorldPartition, ENTITIES_KIND, HLOD_DESC_KIND, HLOD_MESH_KIND,
+    payload_kind_hash, CellId, CellState, GridDesc, HlodDesc, InstanceTransform, InteriorConfig,
+    InteriorId, MotionModel, PartitionRole, PartitionSettings, PayloadRecord, PortalId, PortalKind,
+    PortalRecord, ScriptedIo, SourcePriority, StreamingSource, StreamingStats, WorldManifest,
+    WorldPartition, ENTITIES_KIND, HLOD_DESC_KIND, HLOD_MESH_KIND, INSTANCES_KIND, LEVEL_KIND,
+    PORTAL_STARTS_OPEN,
 };
-use euc_world_cook::{EntityPayloadBuilder, ManifestBuilder};
+use euc_world_cook::{
+    EntityPayloadBuilder, InstanceDesc, InstanceListBuilder, InteriorDesc, LevelBuilder,
+    ManifestBuilder,
+};
 use serde::{Deserialize, Serialize};
 
 /// Ticks per second of every streaming case.
@@ -66,6 +77,17 @@ pub struct StreamWorld {
     pub read_latency_ticks: u32,
     pub read_jitter_ticks: u32,
     pub seed: u64,
+    /// Rooms in the buildings along the city's street: every second building has a back room
+    /// behind its front one, so 3 rooms are 2 buildings. 0: no street.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub interiors: u32,
+    /// Entities of the one cooked level every room is an instance of.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub interior_entities: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 impl StreamWorld {
@@ -79,6 +101,21 @@ impl StreamWorld {
             read_latency_ticks: 6,
             read_jitter_ticks: 6,
             seed: 0x57_52_45_41_4D,
+            interiors: 0,
+            interior_entities: 0,
+        }
+    }
+
+    /// 2 km of the same city with a street of 64 buildings, a street door each, and a back
+    /// room behind an inner door in every second one: 96 rooms, each an instance of one cooked
+    /// level of 600 entities. One street door in four starts open and one in eight is an
+    /// opening with no door.
+    pub fn interior_city() -> Self {
+        Self {
+            half_cells: 8,
+            interiors: 96,
+            interior_entities: 600,
+            ..Self::city()
         }
     }
 
@@ -107,6 +144,15 @@ pub enum StreamRoute {
         seed: u64,
         dwell_ticks: u32,
     },
+    /// Walks the street of a world with interiors ([`StreamWorld::interiors`]) and visits the
+    /// buildings behind its first `doors` street doors: opens each closed door once within
+    /// `open_within_m` of it, goes in, crosses to the back room if there is one, comes out
+    /// again, and closes each door once 2 m past it on the way out.
+    InteriorHop {
+        doors: u32,
+        speed_mps: f64,
+        open_within_m: f64,
+    },
 }
 
 /// One streaming scenario.
@@ -125,6 +171,9 @@ pub struct StreamCase {
     pub max_ticks: u32,
     /// Seconds of look-ahead; `None` keeps the engine's default.
     pub lookahead_s: Option<f32>,
+    /// The interior stream and activate radii in metres; `None` keeps the engine's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interior_radii_m: Option<(f32, f32)>,
 }
 
 /// What a case measured. Counters cover the route only, after the warm-up.
@@ -160,7 +209,23 @@ pub struct StreamReport {
     /// Entities and tracked cells left after the source is removed and the world drains.
     pub leaked_entities: u32,
     pub leaked_cells: u32,
-    /// A hash of every state transition in order: two runs of a case must agree.
+    /// Doors (openings are not doors) an `InteriorHop` went in through, each counted once.
+    #[serde(default)]
+    pub doors_passed: u32,
+    /// Times an interior a source sees through open doors within the activate radius, or
+    /// stands in, was not active.
+    #[serde(default)]
+    pub interior_pop_in_events: u64,
+    #[serde(default)]
+    pub interior_pop_in_ticks: u64,
+    /// Interior-ticks a source stood in an interior that was not active.
+    #[serde(default)]
+    pub interior_hole_ticks: u64,
+    /// Interiors not back to unloaded after the source is removed and the world drains.
+    #[serde(default)]
+    pub interiors_leaked: u32,
+    /// A hash of every state transition in order, the cells' and the interiors': two runs of a
+    /// case must agree.
     pub timeline_hash: u64,
     /// A hash of the HLOD proxies drawn on every tick, each with its opacity, in order.
     pub proxies_hash: u64,
@@ -169,11 +234,20 @@ pub struct StreamReport {
 impl StreamReport {
     /// Pop-in events scaled to ten minutes of the run.
     pub fn pop_ins_per_10_min(&self) -> f64 {
+        self.per_10_min(self.pop_in_events)
+    }
+
+    /// Interior pop-in events scaled to ten minutes of the run.
+    pub fn interior_pop_ins_per_10_min(&self) -> f64 {
+        self.per_10_min(self.interior_pop_in_events)
+    }
+
+    fn per_10_min(&self, events: u64) -> f64 {
         if self.ticks == 0 {
             return 0.0;
         }
         let ten_minutes = f64::from(STREAM_TICK_HZ) * 600.0;
-        self.pop_in_events as f64 * ten_minutes / f64::from(self.ticks)
+        events as f64 * ten_minutes / f64::from(self.ticks)
     }
 
     /// Every limit the report breaks, as a sentence each. Empty when it passes.
@@ -191,6 +265,19 @@ impl StreamReport {
             fail(format!(
                 "{} cell-ticks with a hole, limit {}",
                 self.hole_cell_ticks, limits.max_hole_cell_ticks
+            ));
+        }
+        let pop_ins = self.interior_pop_ins_per_10_min();
+        if pop_ins > limits.max_interior_pop_ins_per_10_min {
+            fail(format!(
+                "{pop_ins:.1} interior pop-ins per 10 min, limit {}",
+                limits.max_interior_pop_ins_per_10_min
+            ));
+        }
+        if self.interior_hole_ticks > limits.max_interior_hole_ticks {
+            fail(format!(
+                "{} interior-ticks with an interior hole, limit {}",
+                self.interior_hole_ticks, limits.max_interior_hole_ticks
             ));
         }
         if self.max_spawned_in_tick > limits.max_spawned_in_tick {
@@ -218,6 +305,12 @@ impl StreamReport {
             fail(format!(
                 "{} entities and {} cells left after the source was removed",
                 self.leaked_entities, self.leaked_cells
+            ));
+        }
+        if self.interiors_leaked > 0 {
+            fail(format!(
+                "{} interiors left after the source was removed",
+                self.interiors_leaked
             ));
         }
         // Growth: after the first lap, no lap ends with more than the limit above it.
@@ -289,11 +382,17 @@ pub struct StreamLimits {
     pub max_teleport_wait_ticks: u32,
     /// Share a lap's end may exceed the first lap's by.
     pub max_lap_growth: f64,
+    /// The pop-in row again, for interiors (`reviews/wpart15-ruling.md` D6).
+    #[serde(default)]
+    pub max_interior_pop_ins_per_10_min: f64,
+    /// The hole row again, for interiors.
+    #[serde(default)]
+    pub max_interior_hole_ticks: u64,
 }
 
 impl StreamLimits {
-    /// World partition's Target column: no pop-in, no hole, a teleport ready in 1.5 s, no
-    /// growth past 1% after warm-up. `activate_slice` is `world.activate_slice_entities`.
+    /// World partition's Target column: no pop-in and no hole, of cells or interiors, a
+    /// teleport ready in 1.5 s, no growth past 1% after warm-up. `activate_slice` is `world.activate_slice_entities`.
     pub fn target(activate_slice: u32) -> Self {
         Self {
             max_pop_ins_per_10_min: 0.0,
@@ -301,14 +400,18 @@ impl StreamLimits {
             max_spawned_in_tick: activate_slice,
             max_teleport_wait_ticks: STREAM_TICK_HZ * 3 / 2,
             max_lap_growth: 0.01,
+            max_interior_pop_ins_per_10_min: 0.0,
+            max_interior_hole_ticks: 0,
         }
     }
 
-    /// The Hard limit column: 3 pop-ins per 10 minutes, a teleport ready in 3 s.
+    /// The Hard limit column: 3 pop-ins per 10 minutes, of cells and of interiors, a teleport
+    /// ready in 3 s.
     pub fn hard(activate_slice: u32) -> Self {
         Self {
             max_pop_ins_per_10_min: 3.0,
             max_teleport_wait_ticks: STREAM_TICK_HZ * 3,
+            max_interior_pop_ins_per_10_min: 3.0,
             ..Self::target(activate_slice)
         }
     }
@@ -335,6 +438,206 @@ fn record(kind: u64, asset: AssetId, bytes: usize) -> PayloadRecord {
         stored_bytes: bytes as u32,
         raw_bytes: bytes as u32,
     }
+}
+
+/// The street runs east along the middle of the row of cells north of the world's origin.
+const STREET_Z_M: f64 = 64.0;
+/// From the street's middle to a building's front wall.
+const STREET_HALF_WIDTH_M: f64 = 6.0;
+/// Between the middles of neighbouring buildings on one side of the street: 4 a cell a side,
+/// so no room crosses a cell's edge.
+const BUILDING_PITCH_M: f64 = 32.0;
+const BUILDINGS_PER_CELL: u32 = 8;
+const ROOM_WIDTH_M: f64 = 20.0;
+const ROOM_HEIGHT_M: f64 = 4.0;
+const FRONT_DEPTH_M: f64 = 12.0;
+const BACK_DEPTH_M: f64 = 8.0;
+/// The inner door is this far east of the street door.
+const INNER_DOOR_OFFSET_M: f64 = 5.0;
+/// Height of the walker and of every door's centre above the floor.
+const WALK_Y_M: f64 = 1.0;
+/// A door is closed once the walker is this far past it.
+const CLOSE_PAST_M: f64 = 2.0;
+/// The cooked level every room is an instance of. No cell's asset has this bit.
+const ROOM_LEVEL_ASSET: AssetId = AssetId(1 << 121);
+
+/// A door or opening of a generated building.
+#[derive(Clone, Copy, Debug)]
+struct Doorway {
+    id: PortalId,
+    kind: PortalKind,
+    starts_open: bool,
+    centre: DVec3,
+}
+
+/// One building of the street: a front room, and for every second one a back room.
+#[derive(Clone, Debug)]
+struct Building {
+    front: InteriorId,
+    street_door: Doorway,
+    /// The back room and the inner door between it and the front one.
+    back: Option<(InteriorId, Doorway)>,
+    /// North (1) or south (-1) of the street.
+    side: f64,
+}
+
+impl Building {
+    /// A room's bounds, from `from_m` to `to_m` behind the front wall.
+    fn room(&self, from_m: f64, to_m: f64) -> DAabb {
+        let (x, wall) = (self.street_door.centre.x, self.street_door.centre.z);
+        let (a, b) = (wall + self.side * from_m, wall + self.side * to_m);
+        DAabb {
+            min: WorldPos(DVec3::new(x - ROOM_WIDTH_M * 0.5, 0.0, a.min(b))),
+            max: WorldPos(DVec3::new(x + ROOM_WIDTH_M * 0.5, ROOM_HEIGHT_M, a.max(b))),
+        }
+    }
+
+    /// The point `depth_m` behind the front wall, `east_m` east of the street door.
+    fn inside(&self, east_m: f64, depth_m: f64) -> DVec3 {
+        let door = self.street_door.centre;
+        DVec3::new(door.x + east_m, WALK_Y_M, door.z + self.side * depth_m)
+    }
+}
+
+/// The street's buildings in the order the walker visits them, west to east, crossing the
+/// street within each facing pair. Empty for a world without interiors.
+fn buildings(world: &StreamWorld) -> Result<Vec<Building>, String> {
+    let capacity = world.half_cells * 2 * BUILDINGS_PER_CELL;
+    let mut out = Vec::new();
+    // Rooms are numbered from 1 in building order, and a doorway has its room's number.
+    let mut rooms = 0;
+    while rooms < world.interiors {
+        let at = out.len() as u32;
+        if at == capacity {
+            return Err(format!(
+                "{} interiors do not fit the {capacity} buildings of the city's street",
+                world.interiors
+            ));
+        }
+        // North, south, south, north, so each side has back rooms.
+        let side = if (at ^ (at >> 1)) & 1 == 0 { 1.0 } else { -1.0 };
+        let door = DVec3::new(
+            (f64::from(at / 2) + 0.5) * BUILDING_PITCH_M,
+            WALK_Y_M,
+            STREET_Z_M + side * STREET_HALF_WIDTH_M,
+        );
+        rooms += 1;
+        let mut building = Building {
+            front: InteriorId(rooms),
+            street_door: Doorway {
+                id: PortalId(rooms),
+                kind: if at % 8 == 5 {
+                    PortalKind::Opening
+                } else {
+                    PortalKind::Door
+                },
+                // One with a back room and one without, of every eight.
+                starts_open: matches!(at % 8, 2 | 7),
+                centre: door,
+            },
+            back: None,
+            side,
+        };
+        if at % 2 == 1 && rooms < world.interiors {
+            rooms += 1;
+            let inner = Doorway {
+                id: PortalId(rooms),
+                kind: PortalKind::Door,
+                starts_open: false,
+                centre: building.inside(INNER_DOOR_OFFSET_M, FRONT_DEPTH_M),
+            };
+            building.back = Some((InteriorId(rooms), inner));
+        }
+        out.push(building);
+    }
+    // The street is centred on the origin, a whole number of cells long.
+    let cells = (out.len() as u32).div_ceil(BUILDINGS_PER_CELL);
+    let west = -f64::from(cells / 2) * GridDesc::default().leaf_size_m;
+    for building in &mut out {
+        building.street_door.centre.x += west;
+        if let Some((_, inner)) = &mut building.back {
+            inner.centre.x += west;
+        }
+    }
+    Ok(out)
+}
+
+/// Adds the street's rooms and doorways to the manifest and their payloads to the disk.
+fn add_street(
+    world: &StreamWorld,
+    builder: &mut ManifestBuilder,
+    io: &mut ScriptedIo,
+) -> Result<(), String> {
+    let buildings = buildings(world)?;
+    if buildings.is_empty() {
+        return Ok(());
+    }
+    let mut level = LevelBuilder::new();
+    for i in 0..world.interior_entities {
+        level.entities.add_value(
+            u64::from(i + 1),
+            StreamProp::type_info().path,
+            &StreamProp { serial: i as i32 }.to_value(),
+        );
+    }
+    let level = level.finish().map_err(|err| err.to_string())?;
+    let mut room = |id: InteriorId, bounds: DAabb| -> Result<(), String> {
+        builder.add_interior(InteriorDesc { id, bounds });
+        let mut floor = bounds.center();
+        floor.0.y = bounds.min.0.y;
+        let mut list = InstanceListBuilder::new();
+        list.add(InstanceDesc {
+            // Bit 62 keeps it apart from the cells' entities.
+            guid: (1 << 62) | u64::from(id.0),
+            level: ROOM_LEVEL_ASSET,
+            transform: InstanceTransform::at(floor),
+            overrides: Vec::new(),
+        });
+        let list = list.finish().map_err(|err| err.to_string())?;
+        let asset = AssetId((1 << 120) | u128::from(id.0));
+        for (kind, asset, bytes) in [
+            (INSTANCES_KIND, asset, list),
+            (LEVEL_KIND, ROOM_LEVEL_ASSET, level.clone()),
+        ] {
+            builder.add_interior_payload(id, record(payload_kind_hash(kind), asset, bytes.len()));
+            io.insert(asset, 0, bytes);
+        }
+        Ok(())
+    };
+    let mut portals = Vec::new();
+    let mut doorway = |door: &Doorway, from: InteriorId, to: Option<InteriorId>, side: f64| {
+        portals.push(PortalRecord {
+            id: door.id,
+            from,
+            to,
+            kind: door.kind,
+            flags: if door.starts_open {
+                PORTAL_STARTS_OPEN
+            } else {
+                0
+            },
+            door: (door.kind == PortalKind::Door)
+                .then_some(EntityGuid((1 << 61) | u64::from(door.id.0))),
+            centre: WorldPos(door.centre),
+            normal: [0.0, 0.0, side as f32],
+            half_extents: [0.6, WALK_Y_M as f32],
+        });
+    };
+    for building in &buildings {
+        room(building.front, building.room(0.0, FRONT_DEPTH_M))?;
+        doorway(&building.street_door, building.front, None, -building.side);
+        if let Some((back, inner)) = &building.back {
+            room(
+                *back,
+                building.room(FRONT_DEPTH_M, FRONT_DEPTH_M + BACK_DEPTH_M),
+            )?;
+            doorway(inner, *back, Some(building.front), -building.side);
+        }
+    }
+    for portal in portals {
+        builder.add_portal(portal);
+    }
+    Ok(())
 }
 
 /// Builds `world`: its manifest, and a scripted disk that holds every payload.
@@ -406,6 +709,7 @@ pub fn generate(world: &StreamWorld) -> Result<(WorldManifest, ScriptedIo), Stri
             }
         }
     }
+    add_street(world, &mut builder, &mut io)?;
     let bytes = builder.finish().map_err(|err| err.to_string())?;
     let manifest = WorldManifest::open(bytes).map_err(|err| err.to_string())?;
     Ok((manifest, io))
@@ -549,6 +853,8 @@ struct Run {
     report: StreamReport,
     last: StreamingStats,
     timing: StreamTiming,
+    /// Every interior of the world with its state after the last tick.
+    interiors: Vec<(InteriorId, CellState)>,
     /// Runs each counted tick's partition update ([`run_case_metered`]).
     meter: Option<StreamMeter>,
 }
@@ -597,6 +903,17 @@ impl Run {
             fnv(&mut self.hash, transition.cell.to_bits());
             fnv(&mut self.hash, transition.to as u64);
             self.seen += 1;
+        }
+        for (id, was) in &mut self.interiors {
+            let now = self.partition.interior_state(*id);
+            if now != *was {
+                *was = now;
+                fnv(&mut self.hash, self.tick);
+                // No cell id has this bit.
+                fnv(&mut self.hash, (1 << 63) | u64::from(id.0));
+                fnv(&mut self.hash, now as u64);
+                self.seen += 1;
+            }
         }
         if self.counted && self.settle > 0 {
             self.settle -= 1;
@@ -663,6 +980,30 @@ fn run_case_inner(
         settings.planner.lookahead_s = seconds;
         settings.planner.air_lookahead_s = seconds * 2.0;
     }
+    if let Some((stream, activate)) = case.interior_radii_m {
+        if !(activate >= 0.0 && activate <= stream && stream.is_finite()) {
+            return Err(format!(
+                "interior radii of {stream} and {activate} m: the activate radius must be from 0 \
+                 to the stream radius"
+            ));
+        }
+        settings.interiors = InteriorConfig {
+            stream_radius_m: f64::from(stream),
+            activate_radius_m: f64::from(activate),
+        };
+    }
+    let walk = match &case.route {
+        StreamRoute::InteriorHop {
+            doors,
+            speed_mps,
+            open_within_m,
+        } => Some(Walk::new(&case.world, *doors, *speed_mps, *open_within_m)?),
+        _ => None,
+    };
+    let interiors = manifest
+        .interiors()
+        .map(|record| (record.id, CellState::Unloaded))
+        .collect();
     let partition =
         WorldPartition::with_settings(manifest, &settings).map_err(|err| err.to_string())?;
     let mut world = World::new(WorldDesc::default());
@@ -672,13 +1013,14 @@ fn run_case_inner(
             .first()
             .copied()
             .ok_or_else(|| "a path needs at least one point".to_string())?,
-        StreamRoute::Teleports { .. } => [0.0, 0.0, 0.0],
+        StreamRoute::Teleports { .. } | StreamRoute::InteriorHop { .. } => [0.0, 0.0, 0.0],
     };
+    let start = walk.as_ref().map_or(point(start), |walk| walk.pos);
     let source = world.spawn();
     world
         .insert(
             source,
-            StreamingSource::new(WorldPos(point(start)), SourcePriority::Player),
+            StreamingSource::new(WorldPos(start), SourcePriority::Player),
         )
         .map_err(|err| err.to_string())?;
     let mut run = Run {
@@ -715,6 +1057,11 @@ fn run_case_inner(
             teleports_unready: 0,
             leaked_entities: 0,
             leaked_cells: 0,
+            doors_passed: 0,
+            interior_pop_in_events: 0,
+            interior_pop_in_ticks: 0,
+            interior_hole_ticks: 0,
+            interiors_leaked: 0,
             timeline_hash: 0,
             proxies_hash: 0xCBF2_9CE4_8422_2325,
         },
@@ -723,6 +1070,7 @@ fn run_case_inner(
             name: case.name.clone(),
             ..StreamTiming::default()
         },
+        interiors,
         meter,
     };
     for _ in 0..case.warm_up_ticks {
@@ -751,6 +1099,11 @@ fn run_case_inner(
                 case.max_ticks,
             );
         }
+        StreamRoute::InteriorHop { .. } => {
+            if let Some(walk) = walk {
+                walk.play(&mut run, case.max_ticks);
+            }
+        }
     }
     run.counted = false;
     let after = run.partition.stats();
@@ -765,6 +1118,9 @@ fn run_case_inner(
     report.cells_failed = after.cells_failed - before.cells_failed;
     report.read_failures = after.read_failures - before.read_failures;
     report.origin_shifts = after.origin_shifts - before.origin_shifts;
+    report.interior_pop_in_events = after.interior_pop_in_events - before.interior_pop_in_events;
+    report.interior_pop_in_ticks = after.interior_pop_in_ticks - before.interior_pop_in_ticks;
+    report.interior_hole_ticks = after.interior_hole_ticks - before.interior_hole_ticks;
     // Drain: with the source gone, everything must go.
     run.world
         .despawn(run.source)
@@ -773,12 +1129,14 @@ fn run_case_inner(
         run.tick += 1;
         run.io.set_tick(run.tick);
         run.partition.update(run.tick, &mut run.world, &mut run.io);
-        if run.partition.stats().cells.iter().sum::<u32>() == 0 {
+        let stats = run.partition.stats();
+        if stats.cells.iter().chain(&stats.interiors).sum::<u32>() == 0 {
             break;
         }
     }
     let drained = run.partition.stats();
     run.report.leaked_cells = drained.cells.iter().sum();
+    run.report.interiors_leaked = drained.interiors.iter().sum();
     run.report.leaked_entities = run.world.alive_count() as u32;
     run.report.timeline_hash = run.hash ^ run.seen as u64;
     Ok((run.report, run.timing))
@@ -897,6 +1255,159 @@ fn teleport(
     }
 }
 
+/// One straight leg of a walk.
+#[derive(Clone, Copy, Debug)]
+struct Leg {
+    to: DVec3,
+    /// The doorway the leg ends in, and whether the walker goes in through it or out.
+    through: Option<(Doorway, bool)>,
+}
+
+/// An [`StreamRoute::InteriorHop`] being walked.
+#[derive(Clone, Debug)]
+struct Walk {
+    pos: DVec3,
+    legs: Vec<Leg>,
+    next: usize,
+    speed_mps: f64,
+    open_within_m: f64,
+    /// The door last gone out through, until it is closed.
+    behind: Option<Doorway>,
+}
+
+impl Walk {
+    fn new(
+        world: &StreamWorld,
+        doors: u32,
+        speed_mps: f64,
+        open_within_m: f64,
+    ) -> Result<Self, String> {
+        if !(speed_mps.is_finite() && speed_mps > 0.0) {
+            return Err("a walk needs a speed above 0".to_string());
+        }
+        if !(open_within_m.is_finite() && open_within_m >= 0.0) {
+            return Err("a walk opens doors within 0 m or more of them".to_string());
+        }
+        let buildings = buildings(world)?;
+        if doors == 0 || doors as usize > buildings.len() {
+            return Err(format!(
+                "a walk of {doors} street doors on a street with {}",
+                buildings.len()
+            ));
+        }
+        let mut legs = Vec::new();
+        let on = |to: DVec3| Leg { to, through: None };
+        let through = |door: Doorway, entering: bool| Leg {
+            to: door.centre,
+            through: Some((door, entering)),
+        };
+        let street = |x: f64| DVec3::new(x, WALK_Y_M, STREET_Z_M);
+        for building in &buildings[..doors as usize] {
+            let door = building.street_door;
+            legs.push(on(street(door.centre.x)));
+            legs.push(through(door, true));
+            if let Some((_, inner)) = building.back {
+                legs.push(through(inner, true));
+                legs.push(on(
+                    building.inside(INNER_DOOR_OFFSET_M, FRONT_DEPTH_M + BACK_DEPTH_M * 0.5)
+                ));
+                legs.push(through(inner, false));
+            } else {
+                legs.push(on(building.inside(0.0, FRONT_DEPTH_M * 0.5)));
+            }
+            legs.push(through(door, false));
+            legs.push(on(street(door.centre.x)));
+        }
+        Ok(Self {
+            // The west end of the street, half a pitch before the first door.
+            pos: street(buildings[0].street_door.centre.x - BUILDING_PITCH_M * 0.5),
+            legs,
+            next: 0,
+            speed_mps,
+            open_within_m,
+            behind: None,
+        })
+    }
+
+    fn play(mut self, run: &mut Run, max_ticks: u32) {
+        let dt = 1.0 / f64::from(STREAM_TICK_HZ);
+        run.source().motion = MotionModel::Ground {
+            max_speed_mps: self.speed_mps as f32,
+        };
+        while self.next < self.legs.len() && run.report.ticks < max_ticks {
+            let start = self.pos;
+            self.advance(run, self.speed_mps * dt);
+            self.doors(run);
+            let source = run.source();
+            source.position = WorldPos(self.pos);
+            source.velocity_m_s = Vec3::new(
+                ((self.pos.x - start.x) / dt) as f32,
+                ((self.pos.y - start.y) / dt) as f32,
+                ((self.pos.z - start.z) / dt) as f32,
+            );
+            run.step();
+        }
+        run.place(self.pos);
+    }
+
+    /// Walks `left` metres of the legs, noting the doorways gone through.
+    fn advance(&mut self, run: &mut Run, mut left: f64) {
+        while let Some(&leg) = self.legs.get(self.next) {
+            let distance = WorldPos(self.pos).distance(WorldPos(leg.to));
+            if distance > left {
+                let k = left / distance;
+                let (a, b) = (self.pos, leg.to);
+                self.pos = DVec3::new(
+                    a.x + (b.x - a.x) * k,
+                    a.y + (b.y - a.y) * k,
+                    a.z + (b.z - a.z) * k,
+                );
+                return;
+            }
+            self.pos = leg.to;
+            left -= distance;
+            self.next += 1;
+            let Some((door, entering)) = leg.through else {
+                continue;
+            };
+            // Nobody walks through a closed door, however late it was to open.
+            set_open(run, &door, true);
+            if !entering {
+                if let Some(old) = self.behind.replace(door) {
+                    set_open(run, &old, false);
+                }
+            } else if door.kind == PortalKind::Door {
+                run.report.doors_passed += 1;
+            }
+        }
+    }
+
+    /// Opens the door ahead once it is near, and closes the one behind once it is not.
+    fn doors(&mut self, run: &mut Run) {
+        let here = WorldPos(self.pos);
+        let ahead = self.legs[self.next..].iter().find_map(|leg| leg.through);
+        if let Some((door, _)) = ahead
+            && here.distance(WorldPos(door.centre)) <= self.open_within_m
+        {
+            set_open(run, &door, true);
+        }
+        if let Some(door) = self
+            .behind
+            .take_if(|door| here.distance(WorldPos(door.centre)) >= CLOSE_PAST_M)
+        {
+            set_open(run, &door, false);
+        }
+    }
+}
+
+/// Opens or closes `door`. An opening has no door to move.
+fn set_open(run: &mut Run, door: &Doorway, open: bool) {
+    if door.kind == PortalKind::Door {
+        run.partition
+            .set_portal_openness(door.id, if open { 1.0 } else { 0.0 });
+    }
+}
+
 /// A serpentine through the city: east and west along rows `row_gap_m` apart, `margin_m` in
 /// from the edge, at height `y`.
 fn serpentine(world: &StreamWorld, margin_m: f64, row_gap_m: f64, y: f64) -> Vec<[f64; 3]> {
@@ -931,6 +1442,7 @@ pub fn drive_300() -> StreamCase {
         settle_ticks: STREAM_TICK_HZ * 5,
         max_ticks: STREAM_TICK_HZ * 600,
         lookahead_s: None,
+        interior_radii_m: None,
     }
 }
 
@@ -950,6 +1462,7 @@ pub fn fly_500() -> StreamCase {
         settle_ticks: STREAM_TICK_HZ * 10,
         max_ticks: STREAM_TICK_HZ * 300,
         lookahead_s: None,
+        interior_radii_m: None,
     }
 }
 
@@ -967,6 +1480,7 @@ pub fn teleport_random() -> StreamCase {
         settle_ticks: 0,
         max_ticks: STREAM_TICK_HZ * 120,
         lookahead_s: None,
+        interior_radii_m: None,
     }
 }
 
@@ -993,6 +1507,26 @@ pub fn circuit() -> StreamCase {
         settle_ticks: STREAM_TICK_HZ * 5,
         max_ticks: STREAM_TICK_HZ * 300,
         lookahead_s: None,
+        interior_radii_m: None,
+    }
+}
+
+/// In and out of the 64 buildings of [`StreamWorld::interior_city`] at 5 m/s, a run: about 11
+/// minutes, through 56 street doors, 8 openings and 32 inner doors.
+pub fn interior_hop() -> StreamCase {
+    StreamCase {
+        name: "interior_hop".to_string(),
+        world: StreamWorld::interior_city(),
+        route: StreamRoute::InteriorHop {
+            doors: 64,
+            speed_mps: 5.0,
+            open_within_m: 2.0,
+        },
+        warm_up_ticks: STREAM_TICK_HZ * 2,
+        settle_ticks: 0,
+        max_ticks: STREAM_TICK_HZ * 900,
+        lookahead_s: None,
+        interior_radii_m: None,
     }
 }
 
@@ -1003,6 +1537,7 @@ pub fn cases() -> BTreeMap<&'static str, StreamCase> {
         ("fly_500", fly_500()),
         ("teleport_random", teleport_random()),
         ("circuit", circuit()),
+        ("interior_hop", interior_hop()),
     ])
 }
 

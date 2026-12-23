@@ -50,6 +50,7 @@ fn the_client_draws_with_the_standard_features_and_the_players_settings() {
     // An offscreen client never takes the cursor.
     client.capture_cursor(true);
     assert!(!client.cursor_captured());
+    assert_eq!(client.mouse_look(), euc_client::MouseLook::Off);
     // The Settings screen moves between pages and leaves.
     assert_eq!(
         client.run_settings(ScreenCommand::Page(Page::Audio), Page::Display),

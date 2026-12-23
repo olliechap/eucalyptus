@@ -2912,3 +2912,103 @@ without `--no-default-features`; `cargo run -p xtask -- ci`.
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md); KERN-20.
 
 **Built (review).** As scoped. Ruling: `reviews/engine-feedback-ruling.md`.
+
+### KERN-52 Slow motion and hit stop for games
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | NETC-13, AUD-13 | review |
+
+**Goal.** Filed from game feedback (round 2, entry 22). A game sets how fast its world runs, with an
+ease in and out, and stops it for a moment on a big hit, choosing whether the interface and any of
+its sounds slow down too. Until now `TickClock::nudge_time_scale` allowed 5% for clock sync, and the
+only full time scale was an agent tool.
+
+**Read first.** `euc_kernel/src/lib.rs` (`TickClock`, `App::step_frames`, `ClockRequests`);
+`euc_client/src/client.rs` (`begin_frame`, `update_ui`); `euc_audio/src/engine.rs` (`mix_for`,
+`update_voices`).
+
+**Change.** `euc_kernel` (`src/time_flow.rs`, `App`, `PhaseContext`), `euc_netcode` (the client
+plugin holds the flow at real time), `euc_audio` (a bus's speed), `euc_client`
+(`src/slow_motion.rs`, `Client`), `docs/guide/time.md`.
+
+**API.**
+
+```rust
+pub struct SlowMotion { pub speed: f64, pub ease_in_s: f64, pub hold_s: f64, pub ease_out_s: f64 }
+pub struct TimeFlow { /* private */ }
+impl TimeFlow {
+    pub fn set_speed(&mut self, speed: f64, ease_s: f64);
+    pub fn slow_motion(&mut self, slow: SlowMotion);
+    pub fn freeze(&mut self, secs: f64);
+    pub fn reset(&mut self);
+    pub fn advance(&mut self, real_dt: f64) -> f64;
+    pub fn speed(&self) -> f64;
+    pub fn frozen(&self) -> bool;
+    pub fn hold_real_time(&mut self);
+    pub fn held(&self) -> bool;
+}
+impl App { pub fn time_flow(&self) -> &TimeFlow; pub fn time_flow_mut(&mut self) -> &mut TimeFlow; }
+impl PhaseContext<'_> { pub fn request_time(&mut self, request: TimeRequest); }
+impl AudioEngine { pub fn set_bus_speed(&mut self, bus: BusId, speed: f32) -> Result<(), AudioError>; }
+pub struct SlowsWithGame { pub ui: bool, pub sound_buses: Vec<String> }
+impl Client { pub fn game_dt(&self) -> f32; pub fn ui_dt(&self) -> f32; }
+```
+
+**Tests.** The game time a ramp, a hold and a freeze give is the same at 30, 60 and 240 frames a
+second; a freeze runs no ticks and drops none; the speed a new call eases from is the current one;
+a networked client's flow stays at 1; a bus at half speed plays its voices at half the rate and
+leaves other buses alone, a virtual voice included.
+
+**Settings.** None: how a game slows is its design, not a player's row.
+
+**Done when.** `cargo test -p euc_kernel -p euc_audio -p euc_client -p euc_netcode`; `xtask ci`.
+
+**Review.** With nothing asked, tick counts, alpha and `Client::time` are bit-for-bit what they were.
+
+**Built (review).** As specified. `TimeFlow` also has `apply` (a `TimeRequest`) and `altered`; speeds
+are bounded to 0 to 4 and a freeze to 1 s. `App::step_frames` advances the clock by the flow and
+leaves `FrameTime::dt` real. The client's flow is its own (`Client::time_flow`), since a windowed game
+steps its own clock with `game_dt()`; its sounds follow slow motion and not a freeze, so the hit that
+froze the game is heard whole.
+
+Still open:
+
+- A server that slows its whole match for everyone: clients would follow its ticks, and clock sync
+  would have to be told. No game has asked.
+
+### KERN-53 The 3D guide and its example game
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | KERN-16, GAME-29, CHAR-18, NAV-02, INPUT-24 | review |
+
+**Goal.** Filed from game feedback (round 2, entry 15): the guide pages and `docs/what-to-use.md`
+explained 2D and isometric games only. A 3D game's camera, characters, animation, lighting and
+navigation each existed with no page, and nothing in the repository joined them in a client.
+
+**Read first.** `docs/guide/README.md` ("Keeping this guide right"); `euc_client/src/starter.rs`
+(`EmptyScene`); `euc_gameplay/src/frame_plugin.rs` and `present.rs`; `euc_physics/src/tick_interp.rs`;
+`euc_animation/src/fixture.rs`; `euc_nav/src/path.rs`; `euc_nav_build/src/physics.rs`.
+
+**Change.** `euc_client/examples/third_person.rs` (new) and its dev-dependencies (`euc_gameplay`,
+`euc_nav`, `euc_nav_build`); `docs/guide/start-3d.md`, `camera-3d.md`, `characters-3d.md`,
+`lighting-3d.md`, `navigation-3d.md` (new); the guide's index and links; `docs/what-to-use.md`;
+`.claude/skills/make-a-game/SKILL.md`. No engine API is added.
+
+**Tests.** In the example, run by `cargo test`: `the_player_walks_where_the_view_looks_and_the_legs_move`,
+`the_enemy_goes_round_the_wall_and_catches_a_player_who_stands_still`,
+`the_same_input_gives_the_same_yard`, and, on a GPU device,
+`a_key_walks_the_player_and_the_mouse_turns_the_camera`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_client --example third_person`; its `--shot` shows the player, the
+enemy and the yard; `xtask ci`.
+
+**Review.** The pages say only what `main` has. The example holds no game's names, content or assets:
+its bodies are boxes on the engine's test skeleton.
+
+**Built.** As above. The simulation half of the example (`Yard`) links no client type, so its tests
+need no GPU. The level's blocks are one list that collision, the picture and the navmesh are all made
+from. What the pages found missing is in their "Not built yet" lists.

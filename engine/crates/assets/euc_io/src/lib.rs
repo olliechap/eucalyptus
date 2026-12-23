@@ -122,6 +122,31 @@ pub enum IoError {
         found: String,
         build_id: u128,
     },
+    /// The package is not one this game's content key vouches for (IO-37). `package` is what
+    /// was opened and `key` the key's id ([`VerifyingKey::id`]).
+    #[error("`{package}` is not signed with this game's content key {key}: {why}")]
+    Untrusted {
+        package: String,
+        key: String,
+        why: SignatureFault,
+    },
+}
+
+/// Why a package is refused under a content key ([`IoError::Untrusted`], IO-37).
+#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
+pub enum SignatureFault {
+    #[error("the package is not signed")]
+    NotSigned,
+    /// Without the block hash table no block can be checked against the signature (IO-25).
+    #[error("the package has no block hash table: re-cook it")]
+    NoBlockHashes,
+    #[error(
+        "its signature does not match: it was signed with another key, or its header or tables changed"
+    )]
+    Mismatch,
+    /// A folder has nothing to sign.
+    #[error("it is a content folder, and this build loads only its signed package")]
+    Folder,
 }
 
 /// What a mount is, for listings.
@@ -513,7 +538,11 @@ impl MountSource for PackageMount {
                 .then(|| self.reader.read_range_stored(*id, *offset, *len)),
             IoSource::Path { path, offset, len } => {
                 let id = self.reader.lookup_path(path)?;
-                let (_, size) = self.reader.level_sizes(id, 0)?;
+                // The package holds the path, so it answers, with an error when the asset has no
+                // level 0: never `None`, which would let another mount answer (IO-37).
+                let Some((_, size)) = self.reader.level_sizes(id, 0) else {
+                    return Some(self.reader.read_level_stored(id, 0));
+                };
                 let (offset, len) = clamp_range(size, *offset, *len);
                 Some(if offset == 0 && len == size {
                     self.reader.read_level_stored(id, 0)
@@ -606,10 +635,45 @@ impl MountSource for ModMount {
     }
 }
 
+/// How far a mount is trusted. [`Vfs`] sets it from the call that made the mount, so a
+/// [`MountSource`] cannot claim it (IO-37).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trust {
+    /// [`Vfs::mount`] and the unverified package mounts.
+    Unverified,
+    /// [`Vfs::mount_verified`]: a signed package.
+    Verified,
+    /// [`Vfs::mount_mod`]: it may replace the ids in its allow-list, even a verified package's.
+    Mod,
+}
+
 struct Mount {
     id: MountId,
     priority: i32,
+    trust: Trust,
     source: Box<dyn MountSource>,
+}
+
+impl Mount {
+    fn info(&self) -> MountInfo {
+        MountInfo {
+            id: self.id,
+            name: self.source.name().to_string(),
+            priority: self.priority,
+            kind: self.source.kind(),
+            verified: self.trust == Trust::Verified,
+        }
+    }
+}
+
+/// The mounts in the order a path is looked up in: the verified ones first, each group in
+/// priority order (IO-37). With no verified mount it is the priority order.
+fn path_order(mounts: &[Mount]) -> impl Iterator<Item = &Mount> {
+    let verified = |mount: &&Mount| mount.trust == Trust::Verified;
+    mounts
+        .iter()
+        .filter(verified)
+        .chain(mounts.iter().filter(move |mount| !verified(mount)))
 }
 
 /// One mount in a listing (`io.mounts`).
@@ -619,10 +683,16 @@ pub struct MountInfo {
     pub name: String,
     pub priority: i32,
     pub kind: MountKind,
+    /// A signed package mounted with [`Vfs::mount_verified`] (IO-37).
+    pub verified: bool,
 }
 
 /// The mount stack. Higher priority wins; at equal priority the newer mount wins. Asset
 /// resolutions are cached per id until a mount changes or [`Vfs::invalidate`] drops them.
+///
+/// An unverified mount never answers for an asset or path a verified mount holds, whatever the
+/// priorities (IO-37); it may add what no verified mount holds. The one exception is a mod
+/// ([`Vfs::mount_mod`]), for its allowed asset ids and never by path.
 pub struct Vfs {
     mounts: RwLock<Vec<Mount>>,
     resolved: RwLock<BTreeMap<AssetId, MountId>>,
@@ -655,17 +725,25 @@ impl Vfs {
             .clear();
     }
 
+    /// Mounts `source` at `priority`, unverified: it answers only for what no verified mount
+    /// holds (IO-37).
     pub fn mount(&self, source: Box<dyn MountSource>, priority: i32) -> MountId {
+        self.mount_as(source, priority, Trust::Unverified)
+    }
+
+    fn mount_as(&self, source: Box<dyn MountSource>, priority: i32, trust: Trust) -> MountId {
         let mut mounts = self.write_mounts();
         let id = MountId(mounts.iter().map(|mount| mount.id.0).max().unwrap_or(0) + 1);
         mounts.push(Mount {
             id,
             priority,
+            trust,
             source,
         });
         mounts.sort_by(|a, b| b.priority.cmp(&a.priority).then(b.id.0.cmp(&a.id.0)));
-        drop(mounts);
+        // Cleared before the lock is given up, so no read of the new stack meets an old answer.
         self.clear_cache();
+        drop(mounts);
         id
     }
 
@@ -710,22 +788,9 @@ impl Vfs {
         bytes: Arc<ranged::RangedBytes>,
         key: &VerifyingKey,
     ) -> Result<MountId, IoError> {
-        let flags = bytes.header().flags;
-        if flags & package::FLAG_SIGNED == 0 {
-            return Err(IoError::Package(format!(
-                "{}: the package is not signed",
-                bytes.name()
-            )));
-        }
-        if flags & package::FLAG_BLOCK_LEAVES == 0 {
-            return Err(IoError::Package(format!(
-                "{}: the package has no block hash table, so its blocks cannot be checked over HTTP; re-cook it for web-client",
-                bytes.name()
-            )));
-        }
-        let reader = PackageReader::from_ranged(bytes)?;
-        verify_package_signature(&reader, key)?;
-        Ok(self.mount(Box::new(PackageMount::new(reader)), priority::BASE))
+        // `from_ranged` checks the page's pin first, so an older release signed with the right
+        // key is still the wrong package (IO-24, IO-37).
+        self.mount_reader_verified(PackageReader::from_ranged(bytes)?, key)
     }
 
     /// Mounts a package read over HTTP range requests (IO-17) at [`priority::BASE`], unverified:
@@ -770,34 +835,53 @@ impl Vfs {
         reader: PackageReader,
         key: &VerifyingKey,
     ) -> Result<MountId, IoError> {
-        // Only a package with its block hash table mounts verified (IO-25): its leaves were
-        // checked against the root at open, the signature covers the root, and every read checks
-        // its blocks against their leaves before decoding, so nothing is hashed whole here.
-        if reader.header().flags & package::FLAG_SIGNED == 0 {
-            return Err(IoError::Package(format!(
-                "{}: the package is not signed",
-                reader.name()
-            )));
+        self.mount_verified(PackageMount::new(reader), key, priority::BASE)
+    }
+
+    /// Mounts `mount` at `priority` as verified, after checking that its package is signed with
+    /// `key` and carries its block hash table (IO-37): [`IoError::Untrusted`] otherwise, and
+    /// nothing is mounted. The check uses the header and tables the reader parsed at open;
+    /// nothing is read again, and no block is read. Every later read checks its blocks against
+    /// their signed leaves, whatever the reader's [`VerifyMode`] is.
+    ///
+    /// For every asset and path a verified mount holds, only a verified mount answers, whatever
+    /// the priorities, but for a mod's allowed ids ([`Vfs::mount_mod`]). A patch or DLC package
+    /// mounts here too, at its own priority, so it replaces the base package's assets.
+    pub fn mount_verified(
+        &self,
+        mount: PackageMount,
+        key: &VerifyingKey,
+        priority: i32,
+    ) -> Result<MountId, IoError> {
+        let reader = mount.reader();
+        let flags = reader.header().flags;
+        // An unsigned package says so whether or not it has leaves.
+        if flags & package::FLAG_SIGNED != 0 && flags & package::FLAG_BLOCK_LEAVES == 0 {
+            return Err(signing::untrusted(
+                reader.name(),
+                key,
+                SignatureFault::NoBlockHashes,
+            ));
         }
-        if reader.header().flags & package::FLAG_BLOCK_LEAVES == 0 {
-            return Err(IoError::Package(format!(
-                "{}: the package has no block hash table, so it cannot mount verified: re-cook it",
-                reader.name()
-            )));
-        }
-        verify_package_signature(&reader, key)?;
-        Ok(self.mount(Box::new(PackageMount::new(reader)), priority::BASE))
+        verify_package_signature(reader, key)?;
+        Ok(self.mount_as(Box::new(mount), priority, Trust::Verified))
     }
 
     /// Mounts a mod at [`priority::MOD`]. It answers only for `allowed`; every other lookup
     /// falls through to the mounts below.
+    ///
+    /// It is the one mount that may stand in front of a verified package's assets (IO-37), by id
+    /// and never by path, so `allowed` is the game's consent: the ids the mod asks for **that
+    /// the game also permits**, never the mod's own list alone. The loader checks the mod's own
+    /// signature before it calls this. A game that wants no mods mounts none.
     pub fn mount_mod(&self, source: Box<dyn MountSource>, allowed: &[AssetId]) -> MountId {
-        self.mount(
+        self.mount_as(
             Box::new(ModMount {
                 inner: source,
                 allowed: allowed.iter().copied().collect(),
             }),
             priority::MOD,
+            Trust::Mod,
         )
     }
 
@@ -806,29 +890,21 @@ impl Vfs {
         let before = mounts.len();
         mounts.retain(|mount| mount.id != id);
         let changed = mounts.len() != before;
-        drop(mounts);
         if changed {
             self.clear_cache();
         }
+        drop(mounts);
         changed
     }
 
     /// Every mount, highest priority first.
     pub fn mounts(&self) -> Vec<MountInfo> {
-        self.read_mounts()
-            .iter()
-            .map(|mount| MountInfo {
-                id: mount.id,
-                name: mount.source.name().to_string(),
-                priority: mount.priority,
-                kind: mount.source.kind(),
-            })
-            .collect()
+        self.read_mounts().iter().map(Mount::info).collect()
     }
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>, IoError> {
         let mounts = self.read_mounts();
-        for mount in mounts.iter() {
+        for mount in path_order(&mounts) {
             if let Some(result) = mount.source.read(path) {
                 return result;
             }
@@ -852,13 +928,7 @@ impl Vfs {
     pub fn resolve(&self, id: AssetId) -> Option<MountInfo> {
         let mounts = self.read_mounts();
         let index = self.resolve_index(&mounts, id)?;
-        let mount = &mounts[index];
-        Some(MountInfo {
-            id: mount.id,
-            name: mount.source.name().to_string(),
-            priority: mount.priority,
-            kind: mount.source.kind(),
-        })
+        Some(mounts[index].info())
     }
 
     fn resolve_index(&self, mounts: &[Mount], id: AssetId) -> Option<usize> {
@@ -873,9 +943,19 @@ impl Vfs {
         {
             return Some(index);
         }
-        let index = mounts
-            .iter()
-            .position(|mount| mount.source.contains_asset(id))?;
+        let holds = |mount: &Mount| mount.source.contains_asset(id);
+        let mut index = mounts.iter().position(holds)?;
+        // An unverified mount never shadows a verified package's asset (IO-37): the first
+        // verified or mod mount that holds it answers instead.
+        if mounts[index].trust == Trust::Unverified
+            && mounts
+                .iter()
+                .any(|mount| mount.trust == Trust::Verified && holds(mount))
+        {
+            index = mounts
+                .iter()
+                .position(|mount| mount.trust != Trust::Unverified && holds(mount))?;
+        }
         self.resolved
             .write()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -921,8 +1001,7 @@ impl Vfs {
                     .read_stored(source)
                     .unwrap_or(Err(IoError::AssetNotFound(*id)))
             }
-            IoSource::Path { path, .. } => mounts
-                .iter()
+            IoSource::Path { path, .. } => path_order(&mounts)
                 .find_map(|mount| mount.source.read_stored(source))
                 .unwrap_or_else(|| Err(IoError::NotFound(path.clone()))),
         }
@@ -938,9 +1017,9 @@ impl Vfs {
             }
             // The first mount that knows sizes for the path. They only steer admission: a
             // request is charged its real bytes once they are decoded.
-            IoSource::Path { .. } => mounts
-                .iter()
-                .find_map(|mount| mount.source.stored_sizes(source)),
+            IoSource::Path { .. } => {
+                path_order(&mounts).find_map(|mount| mount.source.stored_sizes(source))
+            }
         }
     }
 
