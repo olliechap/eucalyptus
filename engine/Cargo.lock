@@ -1538,17 +1538,24 @@ dependencies = [
 name = "euc_env_render"
 version = "0.1.0"
 dependencies = [
+ "euc_char_render",
  "euc_ecs",
+ "euc_geometry",
  "euc_lighting",
  "euc_materials",
  "euc_math",
  "euc_memory",
+ "euc_post",
  "euc_reflect",
  "euc_renderer",
  "euc_rhi",
+ "euc_terrain",
+ "euc_terrain_render",
  "euc_verify",
  "euc_verify_harness",
+ "euc_vfx",
  "euc_weather",
+ "euc_world",
  "thiserror 2.0.21",
 ]
 

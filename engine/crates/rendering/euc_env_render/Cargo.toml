@@ -29,6 +29,15 @@ euc_verify = { workspace = true }
 # The fuzz targets (VER-07).
 euc_verify_harness = { workspace = true }
 euc_memory = { workspace = true }
+# The surface weather tests (ENV-09): the client's other features, for the order the surface pass
+# keeps among them, a terrain tile, and shelter masks on the world's grid.
+euc_char_render = { workspace = true }
+euc_geometry = { workspace = true }
+euc_post = { workspace = true }
+euc_terrain = { workspace = true }
+euc_terrain_render = { workspace = true }
+euc_vfx = { workspace = true }
+euc_world = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

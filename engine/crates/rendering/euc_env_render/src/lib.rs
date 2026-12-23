@@ -20,6 +20,8 @@ pub mod noise_set;
 pub mod settings;
 pub mod sky;
 pub mod stars;
+mod wetness;
+mod wetness_gpu;
 mod wind;
 mod wind_gpu;
 
@@ -74,6 +76,8 @@ pub use sky::{
 pub use stars::{
     star_basis, star_color, star_direction, star_illuminance_lux, Star, StarCatalogue, StarError,
 };
+pub use wetness::{follow_wetness, WetnessParams};
+pub use wetness_gpu::{SURFACE_COPY_PASS, SURFACE_WEATHER_PASS, WETNESS_DEBUG_PASS};
 pub use wind::WindTexture;
 pub use wind_gpu::WIND_PASS;
 

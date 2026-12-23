@@ -31,6 +31,10 @@
 //! sun through its cascades, the local lights in its froxel lists, the probes or the sky),
 //! `env.fog_integrate` marches it front to back, and `env.fog_apply` lays it over the sky, the
 //! aerial perspective and the stars. The analytic height fog is off meanwhile.
+//!
+//! While the world's wetness clipmap ([`crate::follow_wetness`]) holds water or snow,
+//! `env.surface_weather` puts it on the G-buffer at the end of `MaterialResolve`, before
+//! lighting (ENV-09; `wetness_gpu.rs`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -84,6 +88,8 @@ use crate::sky::{
 /// Bytes of the `EnvParams` uniform: ten `vec4<f32>`.
 const ENV_PARAMS_BYTES: u64 = 160;
 use crate::stars::StarCatalogue;
+use crate::wetness::WetnessParams;
+use crate::wetness_gpu::Wetness;
 use crate::wind::WindTexture;
 use crate::wind_gpu::WindGpu;
 use crate::{WindVolume, WorldWind};
@@ -431,6 +437,18 @@ struct Shared {
     cloud_noise: Option<Arc<CloudNoiseSet>>,
     cloud_noise_source: CloudNoiseSource,
     cloud_noise_textures: Option<[Texture; 3]>,
+    wetness: WetnessShared,
+}
+
+/// The handle's side of wetness, puddles and snow (ENV-09).
+#[derive(Clone, Copy, Debug, Default)]
+struct WetnessShared {
+    /// As of the last extract, with the puddle threshold in effect.
+    params: WetnessParams,
+    /// Turned off with [`EnvironmentHandle::set_surface_weather`].
+    off: bool,
+    /// Clipmap rows uploaded so far.
+    rows: u64,
 }
 
 /// Which noise the clouds sample (ENV-21).
@@ -549,6 +567,27 @@ impl EnvironmentHandle {
     /// See [`Self::follow_world_wind`].
     pub fn world_wind(&self) -> Option<WorldWind> {
         self.lock().world_wind
+    }
+
+    /// The rain, the snow and the open ground's wetness at the main view's eye, as of the last
+    /// extract (ENV-09).
+    pub fn wetness(&self) -> WetnessParams {
+        self.lock().wetness.params
+    }
+
+    /// Wets, puddles and snows over opaque surfaces of main and editor views (on by default).
+    /// It draws only while the world has a wetness clipmap ([`crate::follow_wetness`]) with
+    /// something wet in it; off frees what it holds.
+    pub fn set_surface_weather(&self, on: bool) {
+        self.lock().wetness.off = !on;
+    }
+
+    /// The puddle level at which water starts to show, clamped to 0 to 1 (0.4 by default): lower
+    /// for ground that pools readily. NaN is ignored.
+    pub fn set_puddle_threshold(&self, t: f32) {
+        if !t.is_nan() {
+            self.lock().wetness.params.puddle_threshold = t.clamp(0.0, 1.0);
+        }
     }
 
     /// Whether the followed wind volume is evaluated on the GPU (the default, ENV-13) or
@@ -1043,6 +1082,8 @@ pub struct EnvironmentFeature {
     fog_stage: Option<Option<VolumeStageId>>,
     /// This frame's fog volumes, for the material dispatches.
     frame_fog_volumes: Vec<FogVolume>,
+    /// Water and snow on surfaces (ENV-09).
+    wetness: Wetness,
 }
 
 impl Default for EnvironmentFeature {
@@ -1107,6 +1148,7 @@ impl EnvironmentFeature {
             materials: None,
             fog_stage: None,
             frame_fog_volumes: Vec::new(),
+            wetness: Wetness::default(),
         }
     }
 
@@ -2544,6 +2586,28 @@ fn follow_wind(
 }
 
 impl EnvironmentFeature {
+    /// Takes the clipmap's changed rows and the frame's [`WetnessParams`] (ENV-09).
+    fn extract_wetness(&mut self, world: &euc_ecs::World) {
+        let WetnessShared { params, off, .. } = self.shared.lock().wetness;
+        let params = self.wetness.extract(world, !off, params.puddle_threshold);
+        // A threshold set since this one was read stays.
+        let held = &mut self.shared.lock().wetness.params;
+        *held = WetnessParams {
+            puddle_threshold: held.puddle_threshold,
+            ..params
+        };
+    }
+
+    /// Uploads them.
+    fn prepare_wetness(&mut self, ctx: &PrepareContext<'_>) -> Result<(), RenderError> {
+        let threshold = self.shared.lock().wetness.params.puddle_threshold;
+        let rows = self.wetness.prepare(ctx, threshold)?;
+        self.shared.lock().wetness.rows += rows;
+        Ok(())
+    }
+}
+
+impl EnvironmentFeature {
     /// While clouds draw: the world's weather cover about the last main view, and the drift
     /// advanced by the wind at the lowest layer's middle over the clock's step.
     fn extract_clouds(&mut self, world: &euc_ecs::World) {
@@ -3220,6 +3284,7 @@ impl RenderFeature for EnvironmentFeature {
         if let Some(old) = self.fog_views.remove(&view) {
             old.destroy(device);
         }
+        self.wetness.forget_view(device, view);
         let mut s = self.shared.lock();
         s.outputs.remove(&view);
         s.fog_outputs.remove(&view);
@@ -3263,10 +3328,12 @@ impl RenderFeature for EnvironmentFeature {
         if let Some(gpu) = self.cloud_gpu.take() {
             gpu.destroy(device);
         }
+        self.wetness.free(device);
     }
 
-    /// Copies the world's wind and game time while the handle follows the world's wind.
+    /// Copies the world's wetness, its clouds' cover, and the world's wind and game time while the handle follows the world's wind.
     fn extract(&mut self, world: &euc_ecs::World, _out: &mut RenderWorld) {
+        self.extract_wetness(world);
         self.extract_clouds(world);
         if self.shared.lock().world_wind.is_none() {
             self.world_wind = None;
@@ -3288,13 +3355,16 @@ impl RenderFeature for EnvironmentFeature {
         }
     }
 
-    /// Draws the sky and blends fog over the lit HDR, after lighting has written it.
+    /// Draws the sky and blends fog over the lit HDR, after lighting has written it, and wets
+    /// the G-buffer after its last writer at `MaterialResolve`.
     fn uses(&self) -> Vec<ResourceUse> {
-        vec![ResourceUse::new(
+        let mut uses = vec![ResourceUse::new(
             InsertionPoint::Lighting,
             SCENE_HDR,
             UseKind::Modify,
-        )]
+        )];
+        uses.extend(Wetness::uses());
+        uses
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
@@ -3346,6 +3416,7 @@ impl RenderFeature for EnvironmentFeature {
         self.captured_this_frame = false;
         self.cubed_this_frame = false;
         self.poll_capture(ctx.device);
+        self.prepare_wetness(ctx)?;
         let Some((params_buffer, sun_buffer)) = self.gpu.as_ref().map(|g| (g.params, g.sun)) else {
             return Ok(());
         };
@@ -3511,6 +3582,8 @@ impl RenderFeature for EnvironmentFeature {
         let debug_view = match settings.debug_view {
             EnvDebugView::AtmosphereLuts if !in_atmosphere => EnvDebugView::Off,
             EnvDebugView::CloudDensity if !in_atmosphere || !clouds_drawn => EnvDebugView::Off,
+            // Drawn over the lit image by a pass of its own (ENV-09).
+            EnvDebugView::Wetness => EnvDebugView::Off,
             view => view,
         };
         self.active = sky_on
@@ -3630,6 +3703,8 @@ impl RenderFeature for EnvironmentFeature {
     }
 
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let wetness_view = self.shared.lock().settings.debug_view == EnvDebugView::Wetness;
+        self.wetness.build(view, graph, ctx, wetness_view);
         if view.kind == ViewKind::Shadow
             || !self.active
             || graph.texture(SCENE_HDR).is_none()
@@ -3748,6 +3823,7 @@ impl RenderFeature for EnvironmentFeature {
             ("env.fog_material_dispatches", s.fog_material_dispatches),
             ("env.fog_material_fallbacks", s.fog_material_fallbacks),
             ("env.cloud_frames", s.cloud_frames),
+            ("env.wetness_rows", s.wetness.rows),
         ]
     }
 }

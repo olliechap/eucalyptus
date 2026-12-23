@@ -60,10 +60,14 @@
   the renderer's forward lighting (binding 16), and `fwd_direct` multiplies the sun by it.
 - Cloud goldens and the density view (ENV-25): six goldens on the software driver and the
   `cloud_density` view of `r.env.debug_view`.
+- Wetness, puddles and snow (ENV-09): `follow_wetness` keeps the World's `WetnessClipmap` about
+  the camera, `env.wetness` holds it on the GPU, and `env.surface_copy` and `env.surface_weather`
+  rewrite the G-buffer at the end of `MaterialResolve`; no pass in a dry world. The functions
+  and their twins are `euc_renderer::surface_weather`.
 - **Missing:** fly-through (ENV-24),
   light pollution, the height fog and aerial perspective on
   translucents, drawing water (ENV-07, ENV-08), the water query's hard limits on the
-  reference runner (ENV-20, a Person check), the water agent surface, weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
+  reference runner (ENV-20, a Person check), the water agent surface, the rain occlusion map (ENV-34), ripples, porosity and snow height (ENV-35), `env_wind()` in shaders, the rest of the `r.env.*` surface.
   Settings: 21 keys, 14 live.
 
 ## Work packages
@@ -3388,7 +3392,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WTHR-09, MAT-10 | todo |
+| P5 | M | WTHR-09, MAT-10 | review |
 
 **Goal.** Rain wets every opaque surface, fills puddles where `SurfaceWetness` says they lie, and
 snow covers what faces up, with no work per material; a dry world draws the same bits as before.
@@ -3472,9 +3476,40 @@ known limits in the Findings' last bullet. No guide page covers weather.
 
 **Review.** No shelter or exposure input in the shader. Module hashes in `compile.rs` unchanged. The dry
 test compares bits. No storage buffer in the new render stages.
+
+**Built (review).** Provisional on: WTHR-09 (review). As expanded above, with the binding names and
+formulas. `euc_renderer::surface_weather` holds the WGSL and its twins; `euc_env_render` has
+`wetness.rs` (params, `follow_wetness`, the row copy), `wetness_gpu.rs` (`env.wetness`,
+`env.surface_copy`, `env.surface_weather`, `env.wetness_debug`) and small blocks in `feature.rs`.
+Choices the text above leaves open:
+- Texels are read with `textureLoad`, unfiltered, so a puddle's 1 m texel edge can show. A level
+  not refreshed yet is skipped for the next, and past the last for the open-sky sample.
+- The debug view draws at `PostOpaque`, after the sky and fog, which would cover it earlier. The
+  counter `env.wetness_rows` reports the rows uploaded.
+- A clipmap put in place of another at the same revision is seen only at its next refresh, within
+  half a second, because D5 compares a level only when its revision moves.
+- `euc_env_render`'s tests take new dev-dependencies: `euc_char_render`, `euc_geometry`, `euc_post`,
+  `euc_terrain`, `euc_terrain_render`, `euc_vfx` and `euc_world`. No normal dependency changed.
+- `ci/web-storage-targets.ron` gained three tests, written by `web-storage --update`.
+
+Measured on lavapipe (bounds in brackets): the WGSL is within 1.2e-7 of its twin over 10,000 inputs
+(1e-4); a graph material, terrain and a decal are within 0.72/255 in stored albedo (1.5/255) and
+0.00046 in roughness (1/1024); clipmap reads are within 0.0005 (1/255), 90 km out and across the seam
+too; the goldens' FLIP mean is 0 on a second run (0.01). In the rain golden the road's mean luma falls
+from 596 to 343 nits, and when the sky doubles a puddle gains 354 nits against the wet road's 189.
+
+Ran: every test of `euc_renderer` and `euc_env_render`, no existing golden moving; the tests of
+`euc_client`, `euc_terrain_render` and `euc_env_render_cook`; clippy with `-D warnings` on the two
+changed crates; `cargo fmt --all`; `check-plan`, `check-settings`, `check-deps`, `check-server`,
+`check-code-pins`, `budgets-sync --check` and `web-storage --update`. The full `xtask ci` has not run,
+nor has anything on a real GPU.
+
 Still open:
 - Person check: approve `city_rain.png`, `city_snow.png` and `wetness_debug.png`.
 - Person check: a wet city at night on a real GPU (carried to VER-23). Pass time is VER-20's.
+- Until ENV-35, translucent and forward surfaces and shading models other than standard stay dry.
+- Until TERR-39 cooks `SHLT`, covered floors are as wet as the open; with a mask, a roof's top is as
+  dry as the ground under it until ENV-34.
 
 ### ENV-10 Ripples, underwater and caustics
 
