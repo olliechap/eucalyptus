@@ -130,6 +130,9 @@ wasm-bindgen-futures = { workspace = true }
 web-sys = { workspace = true, features = ["CanvasRenderingContext2d", "console", "CssStyleDeclaration", "Document", "Element", "Headers", "HtmlCanvasElement", "HtmlElement", "ImageData", "Node", "ReadableStream", "ReadableStreamDefaultReader", "RequestInit", "Response", "Window"] }
 
 [dev-dependencies]
+# content.rs and client_2d.rs sign test packages with keys made on the spot (IO-37). For every
+# target: the browser's library tests compile content.rs's too (`xtask wasm-test`).
+ed25519-dalek = { workspace = true }
 
 # The browser tests (KERN-45), on a stand-in WebTransport in node (`xtask wasm-test`, which builds
 # this crate lean: no default features, `net`).
@@ -142,8 +145,6 @@ wasm-bindgen-test = { workspace = true }
 euc_lighting_bake = { workspace = true }
 # client_2d.rs builds Opus media by hand to check a build without Opus refuses it (AUD-12).
 euc_audio_codec = { workspace = true }
-# content.rs and client_2d.rs sign test packages with keys made on the spot (IO-37).
-ed25519-dalek = { workspace = true }
 # roaming.rs builds an online client on the in-process fake (SET-05).
 euc_transport = { workspace = true }
 # smoke.rs draws a networked smoke on a client of the gameplay-net scene (GAME-44).
