@@ -693,7 +693,7 @@ fn portal(mesh: &NavMesh, frame: WorldPos, a: PolyRef, b: PolyRef) -> Option<(Ve
 
 /// String-pulled waypoints along a corridor, in order, starting with `start`. Stops after
 /// `max` points.
-fn straight_path(
+pub(crate) fn straight_path(
     mesh: &NavMesh,
     frame: WorldPos,
     polys: &[PolyRef],
@@ -835,6 +835,46 @@ fn funnel(start: Vec3, portals: &[(Vec3, Vec3)]) -> Vec<Vec3> {
 }
 
 impl PathCorridor {
+    /// A corridor along a known route from `pos` on its first polygon to `target` on its last.
+    pub(crate) fn from_route(
+        mesh: &NavMesh,
+        layer: NavLayer,
+        polys: Vec<PolyRef>,
+        steps: Vec<CorridorStep>,
+        pos: WorldPos,
+        target: WorldPos,
+    ) -> Self {
+        let end = target.relative_to(pos);
+        let mut waypoints = straight_path(mesh, pos, &polys, &steps, Vec3::ZERO, end, usize::MAX);
+        if let Some(first) = waypoints.first_mut() {
+            first.kind = WaypointKind::Start;
+        }
+        Self {
+            layer,
+            polys,
+            steps,
+            pos,
+            target,
+            waypoints,
+        }
+    }
+
+    /// Moves the end to `goal` when that is over the corridor's last polygon, within `up_m` of
+    /// its surface, so a goal that moves a little needs no new search. The planned waypoints
+    /// keep the old end.
+    pub(crate) fn move_end(&mut self, mesh: &NavMesh, goal: WorldPos, up_m: f64) -> bool {
+        let Some(last) = self.polys.last() else {
+            return false;
+        };
+        match mesh.poly_height(*last, goal) {
+            Some(y) if (y - goal.0.y).abs() <= up_m => {
+                self.target = WorldPos(euc_math::DVec3::new(goal.0.x, y, goal.0.z));
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The layer the corridor is on.
     pub fn layer(&self) -> NavLayer {
         self.layer

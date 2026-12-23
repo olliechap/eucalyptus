@@ -28,7 +28,7 @@
 
 **Done (geometry sources).** A `NavGeometrySource` hands the builder triangles and area volumes inside a box, so a level bakes from what it collides with and the builder never sees the source's types (NAV-02, done). `NavInput::gather` collects the input for a box from any number of sources; `NavGeometry` and `NavInput` are sources themselves. `PhysicsSource` (the default `physics` feature of `euc_nav_build`) reads a physics `SceneQuery` snapshot: solid colliders give triangles, measured from the level's origin, with areas by `user_tag`, and tagged trigger volumes become area volumes from their bounds. Test: `physics_source_bakes_same_as_triangles` (the arena from box colliders bakes to the same `.mnav` bytes as from its triangles at the world origin). Terrain is a source through `HeightGrid` (TERR-11, done): a square grid of heights with an area per quad, two triangles a quad on terrain's diagonal, filled in by whoever owns the height field, so `euc_nav_build` does not depend on terrain; test `height_grid_bakes_same_as_triangles`, and the terrain gate test `a_road_through_terrain_bakes_with_its_areas` in `euc_terrain_cook`. (This status section is otherwise behind the code; a refresh is planned.)
 
-**Done (settings and agent surface).** `NavSettings::from_values` reads the build keys (`nav.tile_size_m`, `nav.voxel_size_m`, `nav.runtime_partition`), the query budgets (`nav.query_budget_ms`, `nav.slice_max_nodes`) and the crowd keys (`nav.orca_max_neighbours`, `nav.crowd_lod_distances.lod0..2`, kept increasing), and those nine are live (NAV-03, done). `Crowd::assign_lods` gives each agent the LOD for its distance to the nearest viewer; reduced agents avoid every second tick and separation-only agents every fourth, keeping their velocity in between. The engine MCP server's `nav_*` tools work on a headless session: `nav_bake` bakes the session's solid physics colliders inside a box with the project's settings and keeps the mesh in the session, `nav_find_path` runs a query through `PathRequests` under the settings' budgets, `nav_dump_tiles` lists each tile with a content hash, and `nav_validate` checks polygon convexity, internal neighbours that point back, and link ends on the mesh. Tests: `crowd_lod_follows_distance_to_the_nearest_viewer`, the settings test, and the `nav` contract tests in `euc_engine_mcp`. `nav.flowfield_min_agents` and the debug draws are not live yet.
+**Done (settings and agent surface).** `NavSettings::from_values` reads the build keys (`nav.tile_size_m`, `nav.voxel_size_m`, `nav.runtime_partition`), the query budgets (`nav.query_budget_ms`, `nav.slice_max_nodes`) and the crowd keys (`nav.orca_max_neighbours`, `nav.crowd_lod_distances.lod0..2`, kept increasing), and those nine are live (NAV-03, done). `Crowd::assign_lods` gives each agent the LOD for its distance to the nearest viewer; reduced agents avoid every second tick and separation-only agents every fourth, keeping their velocity in between. The engine MCP server's `nav_*` tools work on a headless session: `nav_bake` bakes the session's solid physics colliders inside a box with the project's settings and keeps the mesh in the session, `nav_find_path` runs a query through `PathRequests` under the settings' budgets, `nav_dump_tiles` lists each tile with a content hash, and `nav_validate` checks polygon convexity, internal neighbours that point back, and link ends on the mesh. Tests: `crowd_lod_follows_distance_to_the_nearest_viewer`, the settings test, and the `nav` contract tests in `euc_engine_mcp`. The debug draws are not live yet.
 
 **Done (links, NAV-04).** The auto link pass (`AutoLinkConfig`) finds drops, jumps and now mantles: a one-way `Vault` link (animation tag `mantle`) from a wall edge up onto the nearest walkable ledge top within `max_mantle_m` (2 m by default) with headroom over the wall. A `NavLadder` (a ladder's bounds, from `NavInput::ladders` or from solid colliders a `PhysicsSource` tags with `ladder_tags`) becomes a two-way `Ladder` link (tag `ladder`) between the floor at its foot and the ledge at its top, found on either side of its thin axis; a ladder that does not join two floors gives none. Authored links go into the tile holding their start, and a door link's `GateId` opens and shuts it (`NavMesh::set_gate_open`): a shut gate fails the path while `may_reach` still counts the way through, and a crowd agent that reaches a shut link plans again. What a link costs the search (`extra_m`) and how fast an agent crosses it (`pace`, `settle_s`) come from the agent profile: `LinkCosts` on the `QueryFilter`, set from an `AgentProfileAsset`'s `links` table over the `Human` defaults. Crowd agents send `LinkStarted` (kind and animation tag), `LinkFinished` and `Arrived` in order; gameplay does not play them yet, because brains do not drive pawns along navmesh paths yet.
 
@@ -52,7 +52,9 @@
 
 **Done (spawn capacity export, POP-10).** `LaneChunk::tile_capacity` measures what a lane chunk puts in each square tile of its cell: sidewalk area (sidewalk lanes' length × width) and drivable lane length (car and bus lanes, each direction), each lane cut at the tile edges. Population's cook copies the numbers into its `.mpopcap` cell payload, answering its interface request with no crate edge. Test: `lanes_are_measured_tile_by_tile`.
 
-**Still to do.** The `euc_nav_build` crate split, watershed regions and contours (polygons are merged rectangles now), the detail mesh, the BV-tree (queries scan polygons), stitching tiles together, raycasts, sliced and hierarchical queries through `PathRequests`, crowds and avoidance, and flight. The flow field and debug draw settings are not read yet.
+**Built, in review (flow fields and the crowd on jobs, NAV-24).** Agents sharing a goal share a route map: `flow.rs` has `FlowField` (built, or carried on by `reach` and `step`; `cost_from`, `corridor_from`), and `Crowd` groups its `MoveTarget::Point` agents by goal polygon, layer and filter, builds and refreshes a field for each group of `nav.flowfield_min_agents` or more, and steers them by it (`CrowdAgent::follows_flow_field`, `Crowd::flow_field`, `Crowd::flow_stats`). `PathReady` is sent when an agent joins a field, not at each refresh, and `corridor()` is `None` while it follows one. `Arrived` is sent again for a moved point only once that is beyond the arrive radius. Smaller groups keep their paths through small goal moves and never lose their place in the queue. `Crowd::update_with` steps steering, avoidance and movement on a `JobSystem`. The three `nav.flowfield_*` keys are live through `CrowdConfig::from_settings`. Tests (`euc_nav_build/tests/flow.rs`): routes from a field cost no more than a search from each start on four maps (1,024 routes, with area costs, a one-way drop, a ladder and a shut gate); 256 agents chase a moving goal for 600 ticks with no path request and 5,177 search steps, against 70,207 expansions when each plans; a goal in another polygon every tick with tiles swapping never leaves a follower without a way; the crowd is bit-identical on no jobs, 1, 2 and 5 workers and a shuffled pool. `euc_nav/tests/flow_alloc.rs`: a warmed refresh allocates nothing. `bench_crowd_1000` (release, 4-core build container, 1,000 agents, one moving goal): 1.6 ms a step with 3 workers, 2.6 ms on one thread, 3.3 ms when each plans its own path; a whole field over 501 polygons takes 0.08 ms. Not built: agents whose goals are on different polygons (a ring round the player) do not share a field; any mesh change refreshes every field; the crowd step still allocates; the P5 crowd limits (0.6 ms, 1.0 ms on 14 workers) are not met or measured on the reference machine (NAV-09). Ruling: `reviews/p5/nav24-ruling.md`.
+
+**Still to do.** The `euc_nav_build` crate split, watershed regions and contours (polygons are merged rectangles now), the detail mesh, the BV-tree (queries scan polygons), stitching tiles together, raycasts, sliced and hierarchical queries through `PathRequests`, crowds and avoidance, and flight. The debug draw settings are not read yet.
 
 ## Purpose and scope
 
@@ -234,16 +236,21 @@ Tick N:
   critical-path CPU across workers at 60 Hz) is spent; remaining work rolls over. Priority classes:
   `Combat` > `PlayerVisible` > `Ambient` > `Background`. Starvation guard: any query older than
   0.5 s gets promoted one class.
-- **Duplicate goals**: when ≥ 32 agents request the same goal poly within 1 s (evacuation, police
-  converging), the dispatcher builds a **flow field** (Dijkstra from the goal over level-0 polys in
-  a bounded radius) once and answers all of them from it.
+- **Shared goals**: when ≥ `nav.flowfield_min_agents` (32) crowd agents head for points on one
+  polygon, with the same layer and filter, the crowd builds one **flow field** (Dijkstra outwards
+  from the goal over level-0 polygons, up to `nav.flowfield_max_cost_m` of path cost) and they all
+  walk by it; see "Flow fields" below. Other callers' duplicate requests in the dispatcher are not
+  merged.
+- **Moving goals**: a queued request can be given a new start and goal without losing its place
+  (`PathRequests::retarget`), so an agent whose goal never stops is still served in turn.
 - **Determinism**: in deterministic mode queries are processed in (priority, entity) order and
   results applied in that order, so bots and replays reproduce exactly.
 
 ### Crowds and local avoidance
 
 Each nav-driven entity has a `Crowd` membership with radius, max speed and avoidance priority. Per
-tick, on kernel jobs partitioned by spatial grid cell:
+tick, on kernel jobs of 32 agents each (`Crowd::update_with`), with the same result at any worker
+count (grouping, field searches and path bookkeeping stay on the caller's thread):
 
 1. **Corridor follow**: advance along the corridor, compute the steering target (next corner,
    with anticipation of turns and off-mesh link approach).
@@ -254,6 +261,30 @@ tick, on kernel jobs partitioned by spatial grid cell:
 4. **Constrain to mesh**: move-along-surface so the result never leaves the navmesh.
 5. Write `desired_velocity` for [gameplay-framework](../gameplay/gameplay-framework.md)'s
    `CharacterMovement`, whose movement model feeds animation's motion matching.
+
+#### Flow fields
+
+A horde that chases one player would otherwise plan a path for every member each time the player
+moves. A `FlowField` answers all of them from one search:
+
+- It labels **crossings** (each way out of each polygon) with the cost from there to the goal, not
+  polygons: the best way out of a large polygon depends on where one stands on it. Costs are the
+  path search's: area costs, link lengths and costs, gates. One-way links are followed one way.
+- It is **lazy**: it searches only as far as its followers stand, keeps its frontier, and carries on
+  when one needs more. What it has reached can be read at once.
+- Followers hold no path. Each looks 8 polygons ahead along the field, string-pulls that, and
+  steers at the first corner; with its goal in plain sight it walks straight at its own goal. So a
+  refresh costs nothing per agent.
+- The crowd **refreshes** a field when its goal enters another polygon or the mesh changes, under
+  `nav.flowfield_nodes_per_tick`, while followers use the last one. A search under way is never
+  restarted, so a fast goal cannot starve them. A step that has gone since is not taken: the agent
+  holds its course until the refresh.
+- A group keeps its field until fewer than half the threshold remain. Agents out of its reach plan
+  for themselves. When a goal leaves the mesh (a player jumps), followers head for where it left,
+  within 10 m of it, and do not arrive.
+
+An agent planning for itself keeps its path while its goal moves less than a tenth of the distance
+to it, and moves the path's end when the goal stays on the last polygon.
 
 **Crowd LOD** keeps cost proportional to what the player can see:
 
@@ -458,6 +489,7 @@ pub struct PathRequests<'w, 's> { /* per-thread queue */ }
 impl PathRequests<'_, '_> {
     pub fn request(&mut self, query: PathQuery) -> PathTicket;
     pub fn cancel(&mut self, ticket: PathTicket);
+    pub fn retarget(&mut self, ticket: PathTicket, start: WorldPos, goal: PathGoal) -> bool;
 }
 
 // ---------- Crowd ----------
@@ -474,6 +506,27 @@ pub struct Crowd {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
 pub enum CrowdLod { Full, Reduced, SeparationOnly, None }
+
+/// As built (NAV-24), `Crowd` is a value holding its agents. With `jobs` the result is the same
+/// at any worker count.
+impl Crowd {
+    pub fn update_with(&mut self, mesh: &NavMesh, requests: &mut PathRequests, dt: f32,
+        jobs: Option<&JobSystem>);
+    pub fn flow_field(&self, agent: CrowdAgentId) -> Option<&FlowField>;
+    pub fn flow_stats(&self) -> CrowdFlowStats;
+}
+
+/// Every way to one goal, from one search. The crowd makes its own; a game may build one to ask
+/// path distances from many places.
+pub struct FlowField { /* crossings and their costs, the open frontier */ }
+impl FlowField {
+    pub fn new(mesh: &NavMesh, query: &FlowFieldQuery) -> Result<Self, PathFailure>;
+    pub fn build(mesh: &NavMesh, query: &FlowFieldQuery) -> Result<Self, PathFailure>;
+    pub fn reset(&mut self, mesh: &NavMesh, query: &FlowFieldQuery) -> Result<(), PathFailure>;
+    pub fn reach(&mut self, mesh: &NavMesh, polys: &[PolyRef], max_nodes: usize) -> usize;
+    pub fn cost_from(&self, mesh: &NavMesh, poly: PolyRef, pos: WorldPos) -> Option<f32>;
+    pub fn corridor_from(&self, mesh: &NavMesh, poly: PolyRef, pos: WorldPos) -> Option<PathCorridor>;
+}
 
 /// Component: the target the crowd system steers toward.
 #[derive(Component, Clone, Debug, Reflect)]
@@ -555,7 +608,8 @@ pub enum NavError {
   rebuild tiles from the same physics `GeometryChanged` events, raised when the replicated
   `DestructionLog` is applied, so client tiles converge.
 - **CVars owned**: `nav.tile_size_m` (32), `nav.voxel_size_m` (0.15), `nav.query_budget_ms` (0.8),
-  `nav.slice_max_nodes` (512), `nav.flowfield_min_agents` (32), `nav.crowd_lod_distances` ([40,120,300]),
+  `nav.slice_max_nodes` (512), `nav.flowfield_min_agents` (32), `nav.flowfield_nodes_per_tick` (2048),
+  `nav.flowfield_max_cost_m` (300), `nav.crowd_lod_distances` ([40,120,300]),
   `nav.orca_max_neighbours` (10), `nav.rebuild_budget_ms` (2.0 per tick), `nav.runtime_partition`
   (`monotone`), `nav.debug_draw` (bitmask).
 

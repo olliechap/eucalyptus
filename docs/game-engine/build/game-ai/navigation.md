@@ -48,9 +48,12 @@
 - Streamed lanes (NAV-16, done): `euc_nav_world`'s `"lane"` payload kind (`LaneChunkKind`,
   `StreamedLaneGraph`, `LaneCellLayout`) and the per-cell cook `cook_lane_cell`. Tests in
   `euc_nav_world/tests/lanes.rs`.
-- **Missing:** hierarchical paths, sidewalk graphs, flow fields, flight and water, a renderer
-  path for the debug draws. Settings: 28 keys, 19
-  live (`flowfield_min_agents` and the debug draws are not).
+- Flow fields and the crowd on jobs (NAV-24, review): `flow.rs` in `euc_nav` (`FlowField`), and
+  `crowd.rs` groups agents by goal, follows fields and steps on a `JobSystem`
+  (`Crowd::update_with`). Tests in `euc_nav_build/tests/flow.rs` and `euc_nav/tests/flow_alloc.rs`.
+- **Missing:** hierarchical paths, sidewalk graphs, flight and water, a renderer
+  path for the debug draws. Settings: 30 keys, 22
+  live (the debug draws are not).
 
 ## Work packages
 
@@ -568,13 +571,14 @@ long-path budget.
 
 **Spec.** Task slicing step 8.
 
-### NAV-09 Sidewalks, crowd LOD and flow fields
+### NAV-09 Sidewalks and crowd LOD
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P5 | L | NAV-08, PROC-13 | todo |
 
-**Scope.** Sidewalk graphs from city layouts, SoA ORCA with LOD, flow fields. Gate: P5 city soak.
+**Scope.** Sidewalk graphs from city layouts, SoA ORCA with LOD, a crowd step that does not
+allocate. Gate: P5 city soak. Flow fields and the crowd on jobs moved to NAV-24.
 
 **Spec.** Task slicing steps 9 and 10.
 
@@ -1338,6 +1342,69 @@ Still open:
 - Person check, met: the tag (a new fixed tag, `World.Nav`, rather than an alternative of the memory owner's) was approved (delegated) in `reviews/done-sweep/sweep-all-b-ruling.md` row 13, following TERR-33's `World.Terrain`.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-b-ruling.md` row 13: MARK; built in #994 (`a9407c3c9`); its person check, the `World.Nav` tag, approved (delegated) in the ruling; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", every building PR an ancestor) and at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
+
+### NAV-24 Flow fields for shared goals, and the crowd on jobs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | NAV-05 | review |
+
+**Goal.** A horde chasing one moving target costs one search, not one a member, and the crowd steps
+on several threads with the same result. Asked for by a game (its engine feedback, entry 7): every
+member of the horde heads for the same player, who never stops moving.
+
+**Read first.** Module spec: Query scheduling, Crowds and local avoidance. `euc_nav/src/crowd.rs`,
+`path.rs` (the costs to match), `requests.rs`; `JobSystem::parallel_chunks_mut`.
+
+**Change.** `euc_nav`: `flow.rs` (new), `crowd.rs`, `requests.rs` (`retarget`), `path.rs`,
+`settings.rs`, `lib.rs`; a dependency on `euc_kernel` (layer 0, no `layers.ron` edit). The settings
+file, the module spec, `docs/guide/crowds.md` (new).
+
+**API.** `FlowField`, `FlowFieldQuery`; `Crowd::update_with`, `flow_field`, `flow_stats`,
+`CrowdFlowStats`; `CrowdAgent::follows_flow_field`; `CrowdConfig::flow_min_agents`,
+`flow_nodes_per_tick`, `flow_max_cost_m`; `PathRequests::retarget`. No new `MoveTarget`: a game sets
+`Point` to where its target is.
+
+**Tests.** `euc_nav_build/tests/flow.rs`:
+`field_routes_cost_what_a_search_from_each_start_does` (four maps; cost and string-pulled length
+within 1.10 on 99% and 1.25 on all), `a_horde_chases_a_moving_goal_on_one_field` (256 agents, no
+path request, at most a tenth of the search, as close to the goal),
+`a_fast_goal_and_changing_tiles_never_leave_followers_without_a_way`,
+`fields_form_at_the_threshold_and_dissolve_below_half`,
+`a_goal_off_the_mesh_is_waited_for_where_it_left`,
+`a_small_group_is_served_though_its_goal_never_stops`,
+`the_crowd_steps_the_same_at_any_worker_count`, and the ignored `bench_crowd_1000`. `euc_nav`:
+`tests/flow_alloc.rs`, `a_queued_request_can_be_given_a_new_goal`, the settings test.
+
+**Settings.** `nav.flowfield_min_agents` becomes live; `nav.flowfield_nodes_per_tick` (2048) and
+`nav.flowfield_max_cost_m` (300) are new and live.
+
+**Done when.** `cargo test -p euc_nav -p euc_nav_build`; `cargo run -p xtask -- check-settings`;
+`check-deps`; `check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** Nothing per agent happens on a refresh. A running search is never restarted. Jobs read
+the step's snapshot and write only their own agents. `euc_nav` stays free of the world crates.
+
+**Built (review).** As above, ruled in `reviews/p5/nav24-ruling.md` (Decision Maker, delegated,
+2026-12-23). Numbers are in the module spec's status. Choices made while building:
+- **Crossings are labelled, not polygons.** One label a polygon gave routes up to 1.28 times a
+  search's cost on the test yard; labelling each way out gives a cost never above it, for about
+  2.5 times the steps, still a thirteenth of the horde's own searches. "Nodes" in the budget and
+  the stats are settled ways out.
+- **A goal off the mesh is held for 10 m.** The ruling keeps the last goal polygon; past 10 m from
+  where the goal left the mesh, agents fail as they would alone, so a goal set somewhere
+  unreachable is still reported.
+- **Agents that leave a field walk on** with a path read from it until their own is planned.
+
+Still open:
+- Agents whose goals are on different polygons (places in a ring round the player) do not share a
+  field, though they would nearly share a route.
+- Any mesh change refreshes every field, and a gate toggled each tick does so each tick, within the
+  budget.
+- The crowd step allocates (neighbour grid, corners, wall lists): NAV-09.
+- `bench_crowd_1000` has no baseline row and no samples from the reference runner.
+- NAV-22 (hierarchical paths in crowds) also edits `crowd.rs`; followers of a field need nothing
+  from it.
 
 ## Module rules for implementers
 

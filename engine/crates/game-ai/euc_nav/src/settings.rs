@@ -28,6 +28,14 @@ pub struct NavSettings {
     pub query_budget_ms: f32,
     /// `nav.slice_max_nodes`: A* expansions per slice.
     pub slice_max_nodes: u32,
+    /// `nav.flowfield_min_agents`: crowd agents sharing a goal from which one flow field serves
+    /// them all.
+    pub flowfield_min_agents: u32,
+    /// `nav.flowfield_nodes_per_tick`: steps a crowd's flow field searches take
+    /// per tick.
+    pub flowfield_nodes_per_tick: u32,
+    /// `nav.flowfield_max_cost_m`: the path cost a crowd's flow fields reach out to.
+    pub flowfield_max_cost_m: f32,
     /// `nav.orca_max_neighbours`: neighbours each agent avoids at full crowd LOD.
     pub orca_max_neighbours: u32,
     /// `nav.crowd_lod_distances.lod0` to `lod2`: the farthest an agent may be from the
@@ -47,6 +55,9 @@ impl Default for NavSettings {
             runtime_partition: RegionPartition::Monotone,
             query_budget_ms: 0.8,
             slice_max_nodes: 512,
+            flowfield_min_agents: 32,
+            flowfield_nodes_per_tick: 2048,
+            flowfield_max_cost_m: 300.0,
             orca_max_neighbours: 10,
             crowd_lod_distances_m: [40.0, 120.0, 300.0],
             rebuild_budget_ms: 2.0,
@@ -86,6 +97,15 @@ impl NavSettings {
         }
         if let Some(v) = num("nav.slice_max_nodes", 32.0, 8192.0) {
             out.slice_max_nodes = v as u32;
+        }
+        if let Some(v) = num("nav.flowfield_min_agents", 2.0, 1024.0) {
+            out.flowfield_min_agents = v as u32;
+        }
+        if let Some(v) = num("nav.flowfield_nodes_per_tick", 64.0, 65536.0) {
+            out.flowfield_nodes_per_tick = v as u32;
+        }
+        if let Some(v) = num("nav.flowfield_max_cost_m", 16.0, 4096.0) {
+            out.flowfield_max_cost_m = v as f32;
         }
         if let Some(v) = num("nav.rebuild_budget_ms", 0.1, 10.0) {
             out.rebuild_budget_ms = v as f32;
