@@ -24,6 +24,8 @@ Desktop gamepads are decided: SDL3 (Zlib), joystick, HIDAPI and sensor subsystem
 
 Clipboard is decided: arboard 3.7 (MIT OR Apache-2.0), default features off, only through `euc_platform`'s `window` feature; never in a server. Ruling: reviews/plat07-ruling.md.
 
+The system's language is decided: sys-locale 0.3 (MIT OR Apache-2.0), default features off, only through `euc_platform`'s `window` feature; never in a server; a browser build reads `navigator.languages` through `web-sys` instead. Ruling: reviews/p5/parallel-batching-ruling.md.
+
 Screen readers are decided: AccessKit (`accesskit` MIT OR Apache-2.0, `accesskit_winit` Apache-2.0), used only through `euc_platform`'s `accessibility` feature, with the Windows and macOS adapters only; `accesskit_unix` is banned until UI-28 because it needs an async runtime; no server links it. Ruling: reviews/ui12-ruling.md.
 
 Localisation is decided: ICU4X (`icu_plurals`, `icu_decimal`, `icu_locale`, 2.4 line, Unicode-3.0, already allowed) with compiled CLDR data, only through `euc_ui_core`; messages are MessageFormat 2 with an in-house parser; Fluent is not used. Ruling: reviews/ui11-ruling.md.

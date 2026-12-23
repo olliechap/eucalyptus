@@ -129,8 +129,8 @@ pub use hud::{
     SubtitleSettings, Toast, ToastFeed,
 };
 pub use loc::{
-    lint_tables, normalise_locale, LocArg, LocError, LocIssue, LocIssueKind, LocSeverity, Message,
-    PluralCategory, PseudoLoc, StringEntry, StringTable, Strings, LOCALE_KEY,
+    lint_tables, match_locale, normalise_locale, LocArg, LocError, LocIssue, LocIssueKind,
+    LocSeverity, Message, PluralCategory, PseudoLoc, StringEntry, StringTable, Strings, LOCALE_KEY,
 };
 pub use menu::MenuCursor;
 pub use mission::{
@@ -201,7 +201,7 @@ pub const PSEUDO_LOC_KEY: &str = "ui.pseudo_loc";
 /// The live `ui.*` settings the runtime reads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiSettings {
-    /// `ui.locale`; empty means the system locale (the fallback table).
+    /// `ui.locale`; empty follows the system's preferred languages (UI-36).
     pub locale: String,
     /// `ui.scale`, clamped to 0.5..=2.0.
     pub scale: f32,
@@ -270,7 +270,29 @@ impl UiSettings {
     /// the layout debug view, reduced motion, the distance-field threshold and prewarm (for
     /// fonts loaded from now on), the pseudo-locale and the locale. A locale with no table in
     /// its CLDR chain is an error and leaves the locale unchanged.
+    ///
+    /// With `ui.locale` empty, the locale is the first of the system's preferred languages
+    /// ([`euc_platform::preferred_locales`]) that a loaded table serves ([`match_locale`]), or
+    /// the fallback table when none does, so add the game's tables first. The system is asked on
+    /// every call: apply settings when they change, not every frame. A test that must not depend
+    /// on the machine's language calls [`Self::apply_with_locales`].
     pub fn apply(&self, ui: &mut UiTree, display_scale: f32) -> Result<(), UiError> {
+        let preferred = if self.locale.is_empty() {
+            euc_platform::preferred_locales()
+        } else {
+            Vec::new()
+        };
+        self.apply_with_locales(ui, display_scale, &preferred)
+    }
+
+    /// [`Self::apply`] with the system's preferred languages given: `&[]` is a system that names
+    /// none.
+    pub fn apply_with_locales(
+        &self,
+        ui: &mut UiTree,
+        display_scale: f32,
+        preferred: &[String],
+    ) -> Result<(), UiError> {
         let d = ui.desc();
         ui.set_viewport(d.width, d.height, self.scale * display_scale.max(0.1));
         ui.set_debug_layout(self.debug_layout);
@@ -278,7 +300,14 @@ impl UiSettings {
         ui.set_field_min_px(self.field_min_px);
         ui.set_field_prewarm(self.field_prewarm);
         ui.strings_mut().set_pseudo(self.pseudo_loc);
-        ui.strings_mut().set_locale(&self.locale)
+        let strings = ui.strings_mut();
+        if self.locale.is_empty() {
+            let tables: Vec<&str> = strings.locales().collect();
+            let matched = match_locale(preferred, &tables).unwrap_or_default();
+            strings.set_locale(&matched)
+        } else {
+            strings.set_locale(&self.locale)
+        }
     }
 }
 

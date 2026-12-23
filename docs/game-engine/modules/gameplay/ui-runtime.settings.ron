@@ -8,8 +8,8 @@
     prefixes: ["ui."],
     settings: [
         (
-            // The operating system's language is not read yet: empty selects the fallback
-            // (source) table until UI-36 adds `euc_platform::preferred_locales()`.
+            // Empty asks `euc_platform::preferred_locales()` for the player's languages and takes
+            // the first a loaded table serves, else the fallback (source) table (UI-36).
             key: "ui.locale",
             name: "Language",
             help: "Language for all text. Empty follows the operating system's language. Switching takes effect without a restart.",

@@ -114,8 +114,13 @@ is not valid, naming the id) and add them with `ui.strings_mut().add(table)`. Th
 added is the source and the fallback. `ui.strings_mut().set_locale("fr-CA")` switches at run
 time; a locale with no table of its own reads its parent's (`fr-CA` reads `fr`, `pt-BR` reads
 `pt`), and tags are normalised (`pt_br` is `pt-BR`). `ui.locale` (the player's setting) does the
-same through `UiSettings::apply`. A key a locale lacks is drawn from the source table and
-reported by `ui.strings().take_missing()`; a key no table has draws as `⟦id⟧`.
+same through `UiSettings::apply`. Left empty, it follows the player's system: `apply` takes the
+first of the languages the system (or the browser) prefers that the loaded tables serve, or the
+source table when none does. So add every table before `apply`, and in a test or a capture that
+must not depend on the machine's language call `apply_with_locales(&mut ui, scale, &[])`. A
+region with no table reads its parent's, never another region's (`pt-PT` does not read `pt-BR`), so
+name a folder `pt` when one translation serves both. A key a locale lacks is drawn from the
+source table and reported by `ui.strings().take_missing()`; a key no table has draws as `⟦id⟧`.
 
 **Messages are MessageFormat 2** (the engine's subset). Arguments are `{$name}`; `{name}` without
 `$` is an error, not text. Write `\{`, `\}`, `\|` and `\\` for those characters.
@@ -191,5 +196,5 @@ What the game does:
 
 - A paper theme: style sheets are the game's (a theme is a style sheet, not an engine change).
 - Right-to-left text and layout, script-aware line breaking and per-locale font chains (UI-32,
-  UI-33); the operating system's language when `ui.locale` is empty (UI-36); dates, times and
+  UI-33); dates, times and
   money in messages (UI-37); cooked tables and XLIFF or PO for translators (UI-34).

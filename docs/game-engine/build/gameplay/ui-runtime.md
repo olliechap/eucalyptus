@@ -45,6 +45,8 @@
   `lint_tables` and `xtask loc-check`, and `bench_locale_switch`.
 - The localisation audit of the open screens (`UiTree::loc_audit`) and the `ui_loc_audit` and
   `ui_set_locale` tools (UI-35, review).
+- The system's language when `ui.locale` is empty: `euc_platform::preferred_locales` matched
+  against the loaded tables by `match_locale` (UI-36, review).
 - **Missing:** style inheritance, box shadows, `em`
   units, field generation within its budget, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
@@ -515,7 +517,7 @@ beside the bench. `euc_ui` (`tests/loc.rs`): `engine_strings_are_valid_messages`
   Arabic-Indic digits under `ar-EG` and `ar-u-nu-arab`, and Latin under `ar` and
   `ar-u-nu-latn` (the ruling expected `ar` to give Arabic-Indic digits).
 - Accessibility names re-resolving on a locale switch is checked once UI-12 (#1110) merges.
-- The operating system's language (UI-36): `ui.locale` empty still selects the fallback table.
+- The operating system's language is UI-36 (review).
 
 ### UI-12 Accessibility tree
 
@@ -1705,13 +1707,86 @@ label), `audit_reports_characters_no_font_has`, `audit_leaves_the_tree_as_it_was
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | UI-11 | todo |
+| P5 | S | UI-11 | review |
 
-**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md). `euc_platform::preferred_locales()`
-(desktop through `sys-locale` or the OS calls, decided then; the browser's `navigator.languages`),
-matched against the loaded tables when `ui.locale` is empty.
+**Goal.** With `ui.locale` empty, a game starts in the first of the player's preferred languages
+that it has text for. Filed by UI-11's ruling (reviews/ui11-ruling.md).
 
-**Spec.** Data formats and schemas (`ui.locale`); [platform](../../modules/core/platform.md).
+**Ruling.** reviews/p5/parallel-batching-ruling.md: `sys-locale` 0.3 (MIT OR Apache-2.0) is
+approved, only through `euc_platform`'s `window` feature, never in a server, recorded in AGENTS.md.
+Browsers use `web-sys`. Windows and macOS are person checks.
+
+**Read first.** That ruling; spec Data formats and schemas (`ui.locale`) and Localisation pipeline;
+[platform](../../modules/core/platform.md); `euc_platform/src/clipboard.rs` (the same feature and
+targets); `euc_ui_core/src/loc/mod.rs` (`chain_for`, `set_locale`); `UiSettings` in `euc_ui/src/lib.rs`.
+
+**Change.** New `euc_platform/src/locale.rs`, its `lib.rs` and `Cargo.toml`; `engine/Cargo.toml`,
+`Cargo.lock`, `deny.toml`; `xtask/src/server.rs`; `euc_ui_core/src/loc/mod.rs`; `euc_ui/src/lib.rs`;
+`ui-runtime.settings.ron` (a comment); AGENTS.md.
+
+**API.**
+
+```rust
+// euc_platform. BCP-47 tags, most preferred first; empty without `window`.
+pub fn preferred_locales() -> Vec<String>;
+// euc_ui_core::loc, re-exported by euc_ui. Pure.
+pub fn match_locale(preferred: &[impl AsRef<str>], tables: &[&str]) -> Option<String>;
+// euc_ui. `apply` keeps its signature and passes the system's languages here.
+impl UiSettings {
+    pub fn apply_with_locales(&self, ui: &mut UiTree, display_scale: f32, preferred: &[String])
+        -> Result<(), UiError>;
+}
+```
+
+**Steps.**
+1. `preferred_locales`: `sys-locale` with `window` on the desktop, `navigator.languages` then
+   `navigator.language` on wasm32, nothing in any other build. Each tag once, without `C` and
+   `POSIX`.
+2. `match_locale`: the first preferred tag, normalised, whose CLDR chain reads a table, by the code
+   `Strings::set_locale` uses. The preferred tag is the answer, not the table's, so `en-GB` over
+   `en` keeps British number formats.
+3. `UiSettings::apply` with `ui.locale` empty sets that locale, or the fallback table when nothing
+   matches. A set `ui.locale` never asks the system.
+4. `deny.toml` bans the crate outside `euc_platform`; `check-server` forbids it in a server.
+
+**Tests.** `euc_platform` (`locale.rs`): `preferred_locales_are_distinct_and_name_a_language`,
+`a_build_without_a_window_has_no_preferred_locales`, `linux_reads_the_language_variables` (in a
+child process, so no test changes its own environment). `euc_ui_core` (`tests/loc.rs`):
+`the_first_preferred_locale_with_a_table_is_matched`. `euc_ui` (`tests/loc.rs`):
+`an_empty_locale_setting_follows_the_system`. `xtask`:
+`a_shared_crate_with_the_system_language_is_refused`.
+
+**Settings.** No new key. `ui.locale` now does what its help says; its comment is updated.
+
+**Done when.**
+- `cargo test -p euc_platform -p euc_ui_core -p euc_ui -p euc_input -p euc_settings -p euc_client`
+- `cargo test -p euc_platform --no-default-features --lib locale`; `cargo test -p xtask server::`
+- `cargo clippy -p euc_platform -p euc_ui -p euc_ui_core --target wasm32-unknown-unknown -- -D warnings`
+- `cargo check -p euc_platform --no-default-features --features window` for
+  `x86_64-pc-windows-msvc` and `aarch64-apple-darwin`
+- `cargo deny check`; `cargo run -p xtask -- check-server`, `check-deps`, `check-settings`
+
+**Review.** No async runtime and no server link; `apply`'s signature unchanged; nothing asks the
+system when the player chose a language.
+
+**Built (review).** As expanded above. Provisional on: UI-11 (review).
+- `sys-locale` 0.3.2 is the only crate the lock gains. It has no dependency on the desktop (`libc`
+  on Android only).
+- The system is asked on each `apply` and not watched: a language changed in the system's settings
+  while the game runs shows at the next `apply` or start.
+- `UiSettings::apply_with_locales` is there so a game's tests and captures do not depend on the
+  machine's language; `&[]` gives the source table.
+- A region with no table does not read another region's: `pt-PT` over a lone `pt-BR` table shows the
+  source table, because UI-11's fallback is CLDR parents only. A game that wants its Portuguese to
+  serve both names the folder `pt`.
+
+**Still open:**
+- Person check: on Windows 10 or 11 with French first in Settings, Time and language, Language and
+  region, a game with `en` and `fr` tables and `ui.locale` empty starts in French; with a language
+  it has no table for first and French second, it starts in French too.
+- Person check: the same on macOS (System Settings, General, Language and Region).
+- Person check: the same in desktop Chrome with French first in its language settings; the browser
+  code is checked by clippy for wasm32 and has not been run in a browser.
 
 ### UI-37 Dates, times and money
 

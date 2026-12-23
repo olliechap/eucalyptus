@@ -37,8 +37,8 @@ pub use hud_data::{
     ScreenMarker, TouchButtonLook, WorldMarkerKind,
 };
 pub use loc::{
-    lint_tables, normalise_locale, LocArg, LocError, LocIssue, LocIssueKind, LocSeverity, Message,
-    PluralCategory, PseudoLoc, StringEntry, StringTable, Strings, LOCALE_KEY,
+    lint_tables, match_locale, normalise_locale, LocArg, LocError, LocIssue, LocIssueKind,
+    LocSeverity, Message, PluralCategory, PseudoLoc, StringEntry, StringTable, Strings, LOCALE_KEY,
 };
 pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};

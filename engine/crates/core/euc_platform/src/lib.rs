@@ -30,6 +30,7 @@ pub mod env;
 mod gamepad;
 mod input;
 mod keys;
+mod locale;
 // Sockets need an OS; a browser build (wasm32) has none.
 #[cfg(not(target_arch = "wasm32"))]
 mod net;
@@ -103,6 +104,7 @@ pub use input::{
     MOUSE_RAW_KEY, RING_GROWTH,
 };
 pub use keys::KeyCode;
+pub use locale::preferred_locales;
 #[cfg(not(target_arch = "wasm32"))]
 pub use net::reuse_port_balances;
 #[cfg(not(target_arch = "wasm32"))]

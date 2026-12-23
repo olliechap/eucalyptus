@@ -20,7 +20,8 @@ use serde_json::Value;
 
 /// Packages a dedicated server must never link (README §7.1 rule 5: servers carry no window,
 /// GPU, audio device, gamepad, screen reader or editor UI code). `accesskit` is the screen-reader
-/// tree, behind euc_platform's client-only `accessibility` feature (UI-12).
+/// tree, behind euc_platform's client-only `accessibility` feature (UI-12). `sys-locale` reads the
+/// player's languages, behind its `window` feature (UI-36).
 pub const FORBIDDEN: &[&str] = &[
     "winit",
     "wgpu",
@@ -30,6 +31,7 @@ pub const FORBIDDEN: &[&str] = &[
     "sdl3-sys",
     "arboard",
     "accesskit",
+    "sys-locale",
 ];
 
 /// Async runtimes. A game client or dedicated server runs its work on the kernel's job system,
@@ -1653,6 +1655,33 @@ mod tests {
         assert_eq!(
             check_metadata(&fixture.json()).unwrap_err(),
             "euc_sim (shared) links arboard, a forbidden package: euc_sim -> euc_platform -> arboard"
+        );
+    }
+
+    #[test]
+    fn a_shared_crate_with_the_system_language_is_refused() {
+        // sys-locale is the player's system language (UI-36), under platform's `window` feature:
+        // a server has no player to ask.
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_sim",
+                Some("shared"),
+                json!({}),
+                &[("euc_platform", false, false, &["window"])],
+                &[],
+            )
+            .add(
+                "euc_platform",
+                Some("shared"),
+                json!({"default": ["window"], "window": ["dep:sys-locale"]}),
+                &[("sys-locale", true, true, &[])],
+                &[],
+            )
+            .add("sys-locale", None, json!({"default": []}), &[], &[]);
+        assert_eq!(
+            check_metadata(&fixture.json()).unwrap_err(),
+            "euc_sim (shared) links sys-locale, a forbidden package: euc_sim -> euc_platform -> sys-locale"
         );
     }
 

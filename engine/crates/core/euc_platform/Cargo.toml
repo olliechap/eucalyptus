@@ -12,9 +12,9 @@ ships = true
 
 [features]
 default = ["window", "gamepads"]
-# winit: windows, monitors and window input events, and arboard: the desktop clipboard
-# (PLAT-07). Clients and the studio turn it on.
-window = ["dep:winit", "dep:arboard"]
+# winit: windows, monitors and window input events, arboard: the desktop clipboard (PLAT-07),
+# and sys-locale: the system's preferred languages (UI-36). Clients and the studio turn it on.
+window = ["dep:winit", "dep:arboard", "dep:sys-locale"]
 # SDL3: the gamepad backend, on the pad thread (PLAT-10). Linux and Windows; on macOS it is
 # not built (PLAT-13). Without it `RawInput` runs headless.
 gamepads = ["dep:sdl3-sys"]
@@ -55,6 +55,8 @@ libc = { workspace = true }
 arboard = { workspace = true, optional = true }
 libloading = { workspace = true }
 socket2 = { workspace = true }
+# The system's preferred languages (UI-36), with `window`.
+sys-locale = { workspace = true, optional = true }
 
 # The browser build (wasm32): the clock, saves in the page's IndexedDB and local storage, the
 # page's canvas (PLAT-26), and with `gamepads` the page's Gamepad API (PLAT-25).

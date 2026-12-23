@@ -334,6 +334,42 @@ fn cldr_chain(tag: &str) -> Vec<String> {
     out
 }
 
+/// Those of `tables` that `tag` reads, nearest first: its own, then those of its CLDR parents. A
+/// table matches a step when its tag, or its tag as the fallback algorithm normalises it
+/// (`zh-Hans` is `zh`), is that step.
+fn tables_for(tag: &str, tables: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if tables.contains(&tag) {
+        out.push(tag.to_string());
+    }
+    let normalised: Vec<(&str, Option<String>)> = tables
+        .iter()
+        .map(|t| (*t, cldr_chain(t).into_iter().next()))
+        .collect();
+    for step in cldr_chain(tag) {
+        for (t, norm) in &normalised {
+            if (*t == step || norm.as_deref() == Some(step.as_str())) && !out.iter().any(|o| o == t)
+            {
+                out.push((*t).to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The locale to show a player whose system prefers `preferred`, most preferred first, in a game
+/// with `tables` (their normalised tags, as [`Strings::locales`] gives them): the first preferred
+/// locale that reads one of the tables, its own or a CLDR parent's. The answer is the preferred
+/// tag, normalised and not the table's, so `en-GB` over an `en` table writes numbers the British
+/// way. A tag that is not valid is passed over. `None` when no preferred locale reads a table:
+/// the game shows its source table.
+pub fn match_locale(preferred: &[impl AsRef<str>], tables: &[&str]) -> Option<String> {
+    preferred
+        .iter()
+        .filter_map(|tag| normalise_locale(tag.as_ref()))
+        .find(|tag| !tables_for(tag, tables).is_empty())
+}
+
 /// The CLDR data one locale formats with. Built when a locale is chosen, so formatting reads it
 /// and never loads anything.
 #[derive(Debug, Default)]
@@ -451,7 +487,7 @@ pub(crate) struct SavedLocale {
     revision: u64,
 }
 
-/// The `ui.locale` setting: the text language. Empty follows the operating system.
+/// The `ui.locale` setting: the text language. Empty follows the operating system (UI-36).
 pub const LOCALE_KEY: &str = "ui.locale";
 
 impl Strings {
@@ -476,27 +512,10 @@ impl Strings {
         self.revision += 1;
     }
 
-    /// The loaded tables `tag` reads, nearest first: its own, then those of its CLDR parents. A
-    /// table matches a step when its tag, or its tag as the fallback algorithm normalises it
-    /// (`zh-Hans` is `zh`), is that step.
+    /// The loaded tables `tag` reads, nearest first: its own, then those of its CLDR parents.
     fn chain_for(&self, tag: &str) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        if self.tables.contains_key(tag) {
-            out.push(tag.to_string());
-        }
-        let normalised: Vec<(String, Option<String>)> = self
-            .tables
-            .keys()
-            .map(|k| (k.clone(), cldr_chain(k).into_iter().next()))
-            .collect();
-        for step in cldr_chain(tag) {
-            for (k, norm) in &normalised {
-                if (*k == step || norm.as_deref() == Some(step.as_str())) && !out.contains(k) {
-                    out.push(k.clone());
-                }
-            }
-        }
-        out
+        let tables: Vec<&str> = self.locales().collect();
+        tables_for(tag, &tables)
     }
 
     /// Switches locale at runtime. Empty means the fallback locale. The tag is normalised, and
