@@ -30,14 +30,26 @@ fn project(name: &str) -> Project {
         .join(format!("euc_mcp_netsim_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("config")).unwrap();
+    // A step cut at the wall budget ends on another tick on every run. A loaded machine can take
+    // longer than the default 30 s over the long ones here (MCP-44).
+    std::fs::write(
+        root.join("config/engine-mcp.ron"),
+        "{ \"mcp.netsim_call_budget_s\": 600 }",
+    )
+    .unwrap();
     Project(root)
 }
 
 fn call(registry: &mut Registry, tool: &str, args: Value) -> Result<Value, String> {
-    registry
+    let value = registry
         .call(tool, &args, &CallContext::new("test"))
         .map(|output| output.value)
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    // Only a networked session's step has a wall budget and says whether it was cut.
+    if tool == "session_step" {
+        assert_ne!(value["truncated"], true, "a step was cut short: {value}");
+    }
+    Ok(value)
 }
 
 fn x_of(observed: &Value, pawn: usize) -> f64 {
