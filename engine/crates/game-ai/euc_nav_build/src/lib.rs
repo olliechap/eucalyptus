@@ -2,10 +2,13 @@
 //! heightfield per tile (plus a border), filter by slope, step and clearance, erode by the
 //! agent radius, mark areas, partition into regions (watershed or monotone), trace and
 //! simplify contours, triangulate and merge into convex polygons of up to six vertices, add a
-//! detail mesh for surface heights, and find drops and jumps for off-mesh links.
+//! detail mesh for surface heights, and find drops, jumps, mantles and climbs for off-mesh
+//! links.
 //!
 //! [`TileCache`] keeps each tile's compact heightfield so obstacles (doors, barricades,
 //! parked vehicles) carve tiles at runtime without voxelising again.
+//!
+//! [`bake_flight`] makes the space flying agents move in from the same triangles.
 //!
 //! Bakes are deterministic: no hash-map iteration decides output order, and the same input
 //! gives the same tile bytes.
@@ -17,6 +20,7 @@ mod agent_surface;
 mod cache;
 mod contour;
 mod detail;
+mod flight;
 mod heightgrid;
 mod ladders;
 mod lanes;
@@ -38,6 +42,7 @@ use euc_nav::{
 #[cfg(feature = "tools")]
 pub use agent_surface::NavSurface;
 pub use cache::{AreaMarkId, ObstacleId, RebuildBudget, TileCache, TILE_REBUILD_COST_MS};
+pub use flight::{bake_flight, FlightBuildConfig};
 pub use heightgrid::HeightGrid;
 pub use lanes::{
     cook_lane_cell, cook_lane_chunks, crossing_connectors, ConnectorCrossing, JunctionArmInput,
@@ -106,6 +111,12 @@ impl NavBuildConfig {
         }
     }
 
+    /// How far past a tile's edges a bake for `profile` reads geometry, in metres: what a
+    /// streamed cell's input needs beyond the cell.
+    pub fn border_m(&self, profile: &AgentProfile) -> f32 {
+        border(profile, self, self.voxel_size_m) as f32 * self.voxel_size_m
+    }
+
     fn validate(&self) -> Result<(), NavError> {
         let pos = |v: f32| v.is_finite() && v > 0.0;
         if !(pos(self.voxel_size_m) && pos(self.voxel_height_m) && pos(self.tile_size_m)) {
@@ -125,20 +136,33 @@ impl NavBuildConfig {
                 "max_edge_error must be 0 or more".into(),
             ));
         }
+        let l = &self.auto_links;
+        if l.climbs && !(pos(l.max_climb_m) && pos(l.spacing_m)) {
+            return Err(NavError::BadConfig(
+                "max_climb_m and spacing_m must be positive".into(),
+            ));
+        }
         Ok(())
     }
 }
 
-/// The automatic link pass: drops off ledges, jumps over gaps and mantles up onto ledges.
+/// The automatic link pass: drops off ledges, jumps over gaps, mantles up onto ledges and climbs
+/// over walls.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AutoLinkConfig {
     pub drops: bool,
     pub jumps: bool,
     pub mantles: bool,
+    /// Climbs up walls that have somewhere to stand behind them: a ledge or a roof, with a
+    /// parapet or without, or the ground past a fence. A mantle is made instead where one will
+    /// do. An agent whose filter leaves [`euc_nav::NavLinkKind::Climb`] out does not take them.
+    pub climbs: bool,
     /// Highest drop, in metres (the spec's 4 m).
     pub max_drop_m: f32,
     /// Highest ledge an agent mantles onto, in metres above its feet.
     pub max_mantle_m: f32,
+    /// Highest climb, in metres from the lower side to the highest point it passes over.
+    pub max_climb_m: f32,
     /// Widest gap, in metres (the spec's 2 m).
     pub max_jump_gap_m: f32,
     /// Spacing of links along one ledge.
@@ -148,7 +172,7 @@ pub struct AutoLinkConfig {
 impl AutoLinkConfig {
     /// True when any automatic link is on.
     pub fn any(&self) -> bool {
-        self.drops || self.jumps || self.mantles
+        self.drops || self.jumps || self.mantles || self.climbs
     }
 }
 
@@ -158,8 +182,10 @@ impl Default for AutoLinkConfig {
             drops: false,
             jumps: false,
             mantles: false,
+            climbs: false,
             max_drop_m: 4.0,
             max_mantle_m: 2.0,
+            max_climb_m: 6.0,
             max_jump_gap_m: 2.0,
             spacing_m: 2.0,
         }
@@ -372,6 +398,18 @@ impl Prepared {
     }
 }
 
+/// Cells kept round a tile: enough to erode by the agent's radius, and with climbs on, to see
+/// past a wall on the tile's edge to where the agent stands behind it.
+fn border(profile: &AgentProfile, config: &NavBuildConfig, cs: f32) -> i32 {
+    let radius = (profile.radius_m / cs).ceil() as i32;
+    let past_wall = if config.auto_links.climbs {
+        ((profile.radius_m * 2.0 + links::LEDGE_REACH_M) / cs).ceil() as i32
+    } else {
+        0
+    };
+    radius + 3 + past_wall
+}
+
 struct Sizes {
     cs: f32,
     ch: f32,
@@ -394,7 +432,7 @@ fn sizes(profile: &AgentProfile, config: &NavBuildConfig) -> Sizes {
         height: (profile.height_m / ch).ceil() as i32,
         radius,
         inner,
-        border: radius + 3,
+        border: border(profile, config, cs),
     }
 }
 

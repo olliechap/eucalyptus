@@ -13,7 +13,8 @@ use euc_physics::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{MoveIntent, MovementParams};
+use crate::surroundings::Felt;
+use crate::{MoveEnvironment, MoveIntent, MovementParams, MovementPush};
 
 const UP: Vec3 = Vec3::UP;
 const DOWN: Vec3 = Vec3::new(0.0, -1.0, 0.0);
@@ -23,6 +24,8 @@ const WALL_NORMAL_Y: f32 = 0.35;
 /// millimetre, so a pawn whose position is quantised (a networked pawn's position grid is about a
 /// millimetre, GAME-13) still reaches it.
 const LADDER_EXIT_SLACK: f64 = 2e-3;
+/// The slowest rebound a bouncy surface makes, m/s.
+const MIN_BOUNCE_MPS: f32 = 1.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MovementMode {
@@ -157,6 +160,13 @@ pub struct CharacterMovement {
     /// carry. A dynamic prop's push is the pawn's own motion.
     #[serde(skip)]
     pub pushed_by_mover: bool,
+    /// Something besides the pawn's own movement could have added to its speed on the last step:
+    /// a bounce, a [`MovementVolume`](crate::MovementVolume) or a
+    /// [`MovementPush`](crate::MovementPush), or the fall one of them threw it into. Ground and
+    /// volumes that only hold it back do not count. A report, which the server's motion record
+    /// reads as a discontinuity; saves leave it out.
+    #[serde(skip)]
+    pub moved_by_surroundings: bool,
 }
 
 impl Component for CharacterMovement {}
@@ -259,6 +269,7 @@ impl CharacterMovement {
             static_pushed_out: Vec3::ZERO,
             steep_pushed_out: Vec3::ZERO,
             pushed_by_mover: false,
+            moved_by_surroundings: false,
         }
     }
 
@@ -316,6 +327,26 @@ pub struct PawnStep<'a> {
     /// Solids to collide with; excludes the pawn's own body.
     pub filter: QueryFilter,
     pub dt: f32,
+    /// The world's surfaces and volumes ([`MoveEnvironment::gather`]), or
+    /// [`MoveEnvironment::NONE`].
+    pub env: &'a MoveEnvironment,
+    /// The pawn's push from outside; the default for none. The caller zeroes the impulse on the
+    /// pawn after the step.
+    pub push: MovementPush,
+}
+
+/// A step with what the pawn's surroundings do to it this tick.
+struct Step<'a> {
+    pawn: &'a PawnStep<'a>,
+    felt: Felt,
+}
+
+impl<'a> std::ops::Deref for Step<'a> {
+    type Target = PawnStep<'a>;
+
+    fn deref(&self) -> &PawnStep<'a> {
+        self.pawn
+    }
 }
 
 /// Advances one pawn by one tick and returns its new feet position.
@@ -352,6 +383,19 @@ pub fn step_movement(
     } else {
         feet
     };
+    // The surface and volumes act where the pawn stands once the ground has carried it.
+    let felt = if m.mode.is_grounded() || m.mode == MovementMode::Falling {
+        Felt::at(s, &s.params.shape(m.crouched), feet, m.mode.is_grounded())
+    } else {
+        Felt::NOTHING
+    };
+    let flying_on = m.moved_by_surroundings && m.mode == MovementMode::Falling;
+    m.moved_by_surroundings = felt.adds_speed() || flying_on;
+    let s = &Step { pawn: s, felt };
+    if felt.jump <= 0.0 {
+        m.jump_buffer_left = 0.0;
+    }
+    throw(s, m, feet);
     let pos = match m.mode {
         MovementMode::Walking | MovementMode::Sprinting | MovementMode::Crouching => {
             ground_tick(s, m, feet, &intent, edges, rm)
@@ -376,6 +420,32 @@ pub fn step_movement(
         m.ground_body = None;
     }
     pos
+}
+
+/// Applies the launch and impulse the pawn feels, and takes a grounded pawn they or a medium
+/// that lifts it carry upward off the ground.
+fn throw(s: &Step, m: &mut CharacterMovement, feet: WorldPos) {
+    let felt = &s.felt;
+    let speed = felt.launch.length();
+    if felt.impulse == Vec3::ZERO && speed <= 0.0 && felt.gravity >= 0.0 {
+        return;
+    }
+    let mut v = m.velocity + felt.impulse;
+    if speed > 0.0 {
+        // At least the launch speed along the launch, so a pad throws every pawn as far however
+        // it came in, and the ticks a pawn takes to leave the pad add nothing.
+        let along = felt.launch * (1.0 / speed);
+        v += along * (speed - v.dot(along)).max(0.0);
+    }
+    if m.mode.is_grounded() && (v.y > 0.0 || felt.gravity < 0.0) {
+        v += body_velocity(s, m.ground_body, feet);
+        m.mode = MovementMode::Falling;
+        m.grounded = false;
+        m.ground_body = None;
+        m.coyote_left = 0.0;
+        m.jump_buffer_left = 0.0;
+    }
+    m.velocity = v;
 }
 
 /// Moves a grounded pawn with the kinematic body it stood on, by how that body moved in the
@@ -442,6 +512,24 @@ fn approach(cur: Vec3, target: Vec3, max_delta: f32) -> Vec3 {
         target
     } else {
         cur + d * (max_delta / len)
+    }
+}
+
+/// `v` as seen from a medium moving at `flow`; `v` itself, bit for bit, when it does not move.
+fn in_flow(v: Vec3, flow: Vec3) -> Vec3 {
+    if flow == Vec3::ZERO {
+        v
+    } else {
+        v - flow
+    }
+}
+
+/// [`in_flow`], undone.
+fn with_flow(v: Vec3, flow: Vec3) -> Vec3 {
+    if flow == Vec3::ZERO {
+        v
+    } else {
+        v + flow
     }
 }
 
@@ -523,7 +611,7 @@ fn ground_mode(m: &CharacterMovement, intent: &MoveIntent) -> MovementMode {
 }
 
 fn ground_tick(
-    s: &PawnStep,
+    s: &Step,
     m: &mut CharacterMovement,
     feet: WorldPos,
     intent: &MoveIntent,
@@ -539,6 +627,7 @@ fn ground_tick(
         m.velocity = h * ((speed + p.slide_boost) / speed);
         m.crouched = true;
         m.mode = MovementMode::Sliding;
+        m.mode_time = 0.0;
         return slide_tick(s, m, feet, intent, rm);
     }
     if m.jump_buffer_left > 0.0 {
@@ -560,16 +649,18 @@ fn ground_tick(
         MovementMode::Crouching => p.crouch_speed,
         MovementMode::Sprinting => p.sprint_speed,
         _ => p.walk_speed,
-    };
+    } * s.felt.speed;
     let target = intent.wish() * max_speed;
-    let step = if target.length() < 1e-6 {
+    // The pawn moves relative to whatever flows round it.
+    let own = in_flow(h, s.felt.flow);
+    let step = s.felt.gripped(if target.length() < 1e-6 {
         rate(p.sprint_speed, p.stop_time)
-    } else if h.dot(target) < 0.0 {
+    } else if own.dot(target) < 0.0 {
         rate(2.0 * p.sprint_speed, p.turn_time)
     } else {
         rate(p.sprint_speed, p.accel_time)
-    } * dt;
-    m.velocity = approach(h, target, step);
+    }) * dt;
+    m.velocity = with_flow(approach(own, target, step), s.felt.flow);
     if intent.wish().length() > 1e-3 {
         m.facing_yaw = yaw_of(intent.wish());
     }
@@ -588,7 +679,7 @@ fn ground_tick(
 
 /// Shared by walking and sliding: grab a wall or ladder, keep ground contact or start falling.
 fn after_ground_move(
-    s: &PawnStep,
+    s: &Step,
     m: &mut CharacterMovement,
     r: &MoveResult,
     intent: &MoveIntent,
@@ -619,7 +710,7 @@ fn after_ground_move(
 }
 
 fn jump(
-    s: &PawnStep,
+    s: &Step,
     m: &mut CharacterMovement,
     feet: WorldPos,
     intent: &MoveIntent,
@@ -633,7 +724,7 @@ fn jump(
     }
     // A jump from a moving body keeps its velocity; from the air (coyote time) there is none.
     m.velocity = flat(m.velocity)
-        + UP * (2.0 * p.gravity * p.jump_height).sqrt()
+        + UP * (2.0 * p.gravity * (p.jump_height * s.felt.jump)).sqrt()
         + body_velocity(s, m.ground_body, feet);
     m.mode = MovementMode::Falling;
     m.grounded = false;
@@ -642,7 +733,7 @@ fn jump(
 }
 
 fn air_tick(
-    s: &PawnStep,
+    s: &Step,
     m: &mut CharacterMovement,
     feet: WorldPos,
     intent: &MoveIntent,
@@ -656,7 +747,7 @@ fn air_tick(
 }
 
 fn air_move(
-    s: &PawnStep,
+    s: &Step,
     m: &mut CharacterMovement,
     feet: WorldPos,
     intent: &MoveIntent,
@@ -667,16 +758,26 @@ fn air_move(
     let h = flat(m.velocity);
     let wish = intent.wish();
     let air_rate = p.air_control * rate(p.sprint_speed, p.accel_time);
-    let h = if wish.length() > 1e-3 {
-        approach(h, wish * p.walk_speed.max(h.length()), air_rate * dt)
+    let own = in_flow(h, s.felt.flow);
+    // A thick medium holds the pawn to its speed; otherwise a fast pawn keeps its own.
+    let top = p.walk_speed * s.felt.speed;
+    let top = if s.felt.speed < 1.0 {
+        top
     } else {
-        approach(h, Vec3::ZERO, air_rate * dt)
+        top.max(own.length())
     };
+    let own = if wish.length() > 1e-3 {
+        approach(own, wish * top, air_rate * dt)
+    } else {
+        approach(own, Vec3::ZERO, air_rate * dt)
+    };
+    let h = with_flow(own, s.felt.flow);
     if wish.length() > 1e-3 {
         m.facing_yaw = yaw_of(wish);
     }
     let vy0 = m.velocity.y;
-    let vy1 = (vy0 - p.gravity * dt).max(-p.max_fall_speed);
+    let vy1 = (vy0 - p.gravity * s.felt.gravity * dt) / (1.0 + s.felt.drag * dt);
+    let vy1 = vy1.max(-p.max_fall_speed);
     m.velocity = Vec3::new(h.x, vy1, h.z);
     // Average of the old and new vertical speed, so the apex matches the jump height.
     let desired = Vec3::new(h.x * dt, (vy0 + vy1) * 0.5 * dt, h.z * dt) + rm;
@@ -697,6 +798,23 @@ fn air_move(
         && let Some(g) = r.grounded
     {
         let pos = landed(&r, p.skin);
+        let bounce = s.env.surface(g.material).bounce;
+        if bounce > 0.0 {
+            // The speed at the moment of contact, part of the way through the tick: the end of
+            // tick's would throw the pawn back a little higher than it fell from.
+            let reached = if desired.y < 0.0 {
+                (r.displacement.y / desired.y).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let up = -(vy0 + (vy1 - vy0) * reached) * bounce;
+            if up >= MIN_BOUNCE_MPS {
+                m.velocity = Vec3::new(m.velocity.x, up, m.velocity.z);
+                m.grounded = false;
+                m.moved_by_surroundings = true;
+                return pos;
+            }
+        }
         // Velocity on the ground is relative to what the pawn stands on.
         m.velocity = flat(m.velocity - body_velocity(s, Some(g.body), pos));
         m.grounded = true;
@@ -712,14 +830,14 @@ fn air_move(
 }
 
 fn slide_tick(
-    s: &PawnStep,
+    s: &Step,
     m: &mut CharacterMovement,
     feet: WorldPos,
     intent: &MoveIntent,
     rm: Vec3,
 ) -> WorldPos {
     let p = s.params;
-    let h = flat(m.velocity);
+    let h = in_flow(flat(m.velocity), s.felt.flow);
     let speed = h.length();
     if m.jump_buffer_left > 0.0 {
         return jump(s, m, feet, intent, rm);
@@ -739,7 +857,9 @@ fn slide_tick(
         );
     }
     m.crouched = true;
-    m.velocity = h * ((speed - p.slide_friction * s.dt).max(0.0) / speed.max(1e-6));
+    let brake = s.felt.gripped(p.slide_friction);
+    let own = h * ((speed - brake * s.dt).max(0.0) / speed.max(1e-6));
+    m.velocity = with_flow(own, s.felt.flow);
     let r = move_and_slide(
         s.query,
         &p.shape(true),
@@ -838,7 +958,7 @@ fn let_go(m: &mut CharacterMovement, velocity: Vec3) {
 }
 
 fn climb_tick(
-    s: &PawnStep,
+    s: &Step,
     m: &mut CharacterMovement,
     feet: WorldPos,
     intent: &MoveIntent,
@@ -944,7 +1064,7 @@ fn climb_tick(
 }
 
 fn ladder_tick(
-    s: &PawnStep,
+    s: &Step,
     m: &mut CharacterMovement,
     feet: WorldPos,
     intent: &MoveIntent,

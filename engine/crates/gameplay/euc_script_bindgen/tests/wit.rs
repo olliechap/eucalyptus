@@ -278,12 +278,17 @@ fn functions_go_to_their_capability_interface() {
     assert!(
         interface(&wit, "ui").ends_with("interface ui {}\n") || wit.contains("interface ui {}")
     );
-    // The world imports every group, in the spec's order.
+    // The world imports every group, in the spec's order, and exports the function the WASM host
+    // calls (SCRIPT-07).
     let world: Vec<String> = CAPABILITY_GROUPS
         .iter()
         .map(|group| format!("    import {group};"))
         .collect();
-    assert!(wit.contains(&format!("world mod {{\n{}\n}}", world.join("\n"))));
+    assert!(wit.contains(&format!(
+        "world mod {{\n{}\n\n    /// Runs the manifest's system number `system` for fixed tick \
+         `tick` of `dt` seconds.\n    export run-system: func(system: u32, tick: u64, dt: f64);\n}}",
+        world.join("\n")
+    )));
 }
 
 #[test]
@@ -578,6 +583,21 @@ fn the_checker_rejects_unknown_world_imports() {
     assert_eq!(e, "line 3: world `w`: no interface `b` in the package");
     let e = rejected("interface a {}\nworld w { import a; import a; }");
     assert!(e.contains("names `a` twice"), "{e}");
+}
+
+#[test]
+fn the_checker_reads_functions_a_world_exports() {
+    let world =
+        |items: &str| format!("package a:b@0.1.0;\ninterface i {{}}\nworld w {{\n{items}\n}}\n");
+    check_wit(&world(
+        "import i;\nexport run: func(system: u32, dt: f64) -> option<string>;",
+    ))
+    .unwrap();
+    assert!(rejected(&world("import run: func();")).contains("only as an exported function"));
+    assert!(rejected(&world("export run: interface {}")).contains("only as an exported function"));
+    assert!(rejected(&world("export run: func();\nexport run: func();")).contains("`run` twice"));
+    assert!(rejected(&world("import i;\nexport i: func();")).contains("`i` twice"));
+    assert!(rejected(&world("export run: func(at: vec3);")).contains("no type `vec3` in world `w`"));
 }
 
 #[test]

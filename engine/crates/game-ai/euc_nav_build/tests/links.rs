@@ -136,6 +136,7 @@ fn bot_path_uses_ladder() {
             CrowdEvent::LinkFinished { .. } => "finish".into(),
             CrowdEvent::Arrived { .. } => "arrived".into(),
             CrowdEvent::PathFailed { .. } => "failed".into(),
+            CrowdEvent::KnockedOff { .. } | CrowdEvent::Landed { .. } => "fell".into(),
         })
         .collect();
     assert_eq!(

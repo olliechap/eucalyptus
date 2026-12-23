@@ -99,7 +99,8 @@ euc_physics = { workspace = true, optional = true }
 # materials' pipelines), a peer at L5 (runtime-kernel spec, "Game client").
 euc_package = { workspace = true }
 # SDL3 gamepads (PLAT-10). `gamepads-gilrs` links gilrs on macOS only, until PLAT-13 (PLAT-11).
-euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs"] }
+# `speech` is menu narration's system voice, in a browser too (UI-31).
+euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs", "speech"] }
 euc_post = { workspace = true, optional = true }
 euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
@@ -115,10 +116,10 @@ euc_vfx = { workspace = true, optional = true }
 thiserror = { workspace = true }
 winit = { workspace = true }
 
-# Screen readers (UI-12): AccessKit's bridge on Windows and macOS, for every native game. The
-# browser has no AccessKit backend; its bridge is UI-29.
+# Screen readers (UI-12): AccessKit's bridge on Windows, macOS and Linux (UI-28), for every native
+# game. The browser has no AccessKit backend; its bridge is UI-29.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs", "accessibility"] }
+euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs", "speech", "accessibility"] }
 
 # The browser build (wasm32): the page's canvas, console and loading line, the fetch of the
 # game's content package (IO-16), and the task that awaits the GPU device there (RHI-33).
@@ -141,10 +142,17 @@ wasm-bindgen-test = { workspace = true }
 euc_lighting_bake = { workspace = true }
 # client_2d.rs builds Opus media by hand to check a build without Opus refuses it (AUD-12).
 euc_audio_codec = { workspace = true }
+# content.rs and client_2d.rs sign test packages with keys made on the spot (IO-37).
+ed25519-dalek = { workspace = true }
 # roaming.rs builds an online client on the in-process fake (SET-05).
 euc_transport = { workspace = true }
 # smoke.rs draws a networked smoke on a client of the gameplay-net scene (GAME-44).
 euc_gameplay_net = { workspace = true, features = ["tools"] }
+# examples/third_person.rs is a small 3D game: gameplay's pawns and camera, and an enemy that
+# paths over a navmesh baked from the level's colliders (KERN-53).
+euc_gameplay = { workspace = true }
+euc_nav = { workspace = true }
+euc_nav_build = { workspace = true, features = ["physics"] }
 euc_math = { workspace = true }
 euc_physics = { workspace = true }
 euc_replication = { workspace = true }
@@ -157,6 +165,12 @@ serde_json = { workspace = true }
 euc_verify = { workspace = true }
 # page_ready.rs runs the client's features under a page's rules (`Device::simulate_page`, REND-47).
 euc_rhi = { workspace = true, features = ["test-support"] }
+
+# The 3D guide's game (docs/guide/start-3d.md), with its own tests.
+[[example]]
+name = "third_person"
+required-features = ["world"]
+test = true
 
 # The networked loop and the dedicated-server host (euc_server) over loopback (KERN-35, KERN-38).
 [[test]]

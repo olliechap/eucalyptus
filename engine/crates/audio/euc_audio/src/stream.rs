@@ -54,8 +54,9 @@ impl StreamFeed {
         self.bytes
     }
 
-    /// A stream of `bytes` from frame `start`, filled before it returns, and the audio
-    /// thread's end of it.
+    /// A stream of `bytes` from frame `start`, and the audio thread's end of it. It is filled
+    /// before this returns when `fill_now`; otherwise by its first claimed refill.
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         bytes: &Arc<[u8]>,
         start: u64,
@@ -63,6 +64,7 @@ impl StreamFeed {
         loop_start: u64,
         buffer_ms: u32,
         gate: Option<&OpusGate>,
+        fill_now: bool,
     ) -> Result<(Arc<Self>, StreamReader), AudioError> {
         let mut decoder = open_decoder_held(Arc::clone(bytes), gate)?;
         let format = decoder.format();
@@ -81,12 +83,14 @@ impl StreamFeed {
                 looping,
                 loop_start,
             }),
-            busy: AtomicBool::new(true),
+            busy: AtomicBool::new(fill_now),
             ended: Arc::clone(&ended),
             target_frames,
             bytes: Self::bytes_for(format.channels, format.sample_rate, buffer_ms),
         });
-        feed.refill();
+        if fill_now {
+            feed.refill();
+        }
         Ok((
             feed,
             StreamReader {
@@ -177,7 +181,8 @@ mod tests {
             let media: Arc<[u8]> = encode_media(MediaCodec::Pcm16, &pcm, channels, rate)
                 .unwrap()
                 .into();
-            let (feed, _reader) = StreamFeed::open(&media, 0, false, 0, buffer_ms, None).unwrap();
+            let (feed, _reader) =
+                StreamFeed::open(&media, 0, false, 0, buffer_ms, None, true).unwrap();
             let fill = feed.fill.lock().unwrap();
             let slots = fill.frames.slots() + fill.scratch.capacity();
             let real = (slots * std::mem::size_of::<f32>()) as u64;

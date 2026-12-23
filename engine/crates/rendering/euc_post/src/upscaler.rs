@@ -8,6 +8,10 @@
 //! with its own TAA first and hands the plugin that image, as FSR 1 needs; or **temporal**: post
 //! skips its TAA and the plugin gets the jittered colour with depth, motion and the reactive
 //! mask, and keeps its own history.
+//!
+//! Two more are built in for a deliberate low-resolution look, [`NEAREST`] and [`BILINEAR`]
+//! (POST-35): they only enlarge. No TAA, camera jitter or sharpening runs with them, at any
+//! scale, so a frame is exactly what the scene drew.
 
 use euc_renderer::{PrepareContext, RenderError, RenderGraph, ViewId};
 use euc_rhi::{Buffer, Device};
@@ -16,6 +20,11 @@ use euc_rhi::{Buffer, Device};
 pub const TAAU: &str = "taau";
 /// `r.post.upscaler`'s value that picks the best available upscaler: TAAU.
 pub const AUTO: &str = "auto";
+
+/// The built-in upscaler that repeats each render pixel as a block (POST-35).
+pub const NEAREST: &str = "nearest";
+/// The built-in upscaler that blends between render pixels, as an old display did (POST-35).
+pub const BILINEAR: &str = "bilinear";
 
 /// What an upscaler can do on a device.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,6 +50,18 @@ pub const TAAU_CAPS: UpscaleCaps = UpscaleCaps {
     temporal: true,
     sharpens: false,
     needs_exposure: true,
+    added_latency_ms: 0.0,
+};
+
+/// [`NEAREST`]'s and [`BILINEAR`]'s caps. They take a lower scale than the others, so a game
+/// can force a small fixed picture height on a large display
+/// ([`crate::PostHandle::force_render_scale`]).
+pub const PLAIN_CAPS: UpscaleCaps = UpscaleCaps {
+    min_scale: 0.05,
+    max_scale: 1.0,
+    temporal: false,
+    sharpens: false,
+    needs_exposure: false,
     added_latency_ms: 0.0,
 };
 
@@ -119,15 +140,21 @@ pub struct UpscalerInfo {
 }
 
 /// Which upscaler `wanted` (a value of `r.post.upscaler`) gives among `available` plugins:
-/// `None` for post's TAAU (`auto`, `taau`, or a name that is not registered or cannot run
-/// here, which falls back), else the plugin's index.
+/// `None` for a built-in one ([`plain`]'s, or post's TAAU: `auto`, `taau`, or a name that is
+/// not registered or cannot run here, which falls back), else the plugin's index.
 pub fn select(wanted: &str, available: &[(&'static str, Option<UpscaleCaps>)]) -> Option<usize> {
-    if wanted == AUTO || wanted == TAAU {
+    if wanted == AUTO || wanted == TAAU || plain(wanted).is_some() {
         return None;
     }
     available
         .iter()
         .position(|(name, caps)| *name == wanted && caps.is_some())
+}
+
+/// The built-in upscaler that only enlarges that `wanted` names, if it names one. The names
+/// are post's own, whatever plugins are registered.
+pub fn plain(wanted: &str) -> Option<&'static str> {
+    [NEAREST, BILINEAR].into_iter().find(|name| *name == wanted)
 }
 
 #[cfg(test)]
@@ -156,5 +183,16 @@ mod tests {
         );
         assert_eq!(select("xess", &plugins), None, "not registered");
         assert_eq!(select("FSR", &plugins), None, "names are exact");
+    }
+
+    #[test]
+    fn the_plain_upscalers_are_built_in() {
+        assert_eq!(plain("nearest"), Some(NEAREST));
+        assert_eq!(plain("bilinear"), Some(BILINEAR));
+        for other in [AUTO, TAAU, "fsr", "Nearest", ""] {
+            assert_eq!(plain(other), None, "{other}");
+        }
+        // A plugin cannot take a built-in name.
+        assert_eq!(select("nearest", &[("nearest", Some(FSR_CAPS))]), None);
     }
 }
