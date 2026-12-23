@@ -128,6 +128,9 @@ fn run(second: std::ops::Range<usize>, count: usize, origin: Vec3, seed: u64) {
 /// The gap: 1e-6 m, half of it `FACE_FIRST`. The points: the 1e-5 m the queries are held to (S4).
 const GAP_BAR: f64 = 1e-6;
 const POINT_BAR: f64 = 1e-5;
+/// Round shapes nested so deep that every way out is as short.
+const NESTED_GAP_BAR: f64 = 1e-5;
+const NESTED_POINT_BAR: f64 = 1e-3;
 
 const PREDICTION: f32 = 0.1;
 
@@ -154,4 +157,49 @@ fn every_pair_a_kilometre_out_matches_the_reference() {
 #[test]
 fn every_flat_or_cooked_pair_a_kilometre_out_matches_the_reference() {
     run(4..7, count(100), vec3(1000.0, -300.0, 1000.0), 4);
+}
+
+/// One shape anywhere inside another, one centre on the other included. The push is the least there
+/// is, to rounding, but for a cylinder and a shape on nearly the same axis. They have the same way out
+/// all round, so the search stops at its step limit with a coarse surface, and the point it adds may
+/// be a little inside the shapes.
+#[test]
+fn a_shape_deep_inside_another_is_pushed_all_the_way_out() {
+    let mut rng = Rng::stream(7, StreamId(0));
+    let hulls = hulls(&mut rng);
+    let mut scratch = Scratch::new();
+    for (kb, second) in KINDS.iter().enumerate() {
+        for (ka, first) in KINDS.iter().enumerate() {
+            let mut worst = Judged::default();
+            for case in 0..count(40) {
+                let a = random_shape(&mut rng, ka, &hulls);
+                let b = random_shape(&mut rng, kb, &hulls);
+                let place = |p: Vec3, rotation| Placement {
+                    position: p,
+                    rotation,
+                };
+                let inside = direction(&mut rng) * (0.05 * (case % 4) as f32);
+                let at_a = place(Vec3::ZERO, random_turn(&mut rng));
+                let at_b = place(inside, random_turn(&mut rng));
+                let c = contact(&a, &at_a, &b, &at_b, 0.0, &mut scratch);
+                let Some(c) = c else {
+                    continue;
+                };
+                let (ra, rb) = (
+                    Ref::new(&a, &at_a, Vec3::ZERO),
+                    Ref::new(&b, &at_b, Vec3::ZERO),
+                );
+                let j = judge(&ra, &rb, &c);
+                worst.too_wide = worst.too_wide.max(j.too_wide);
+                worst.too_narrow = worst.too_narrow.max(j.too_narrow);
+                worst.off = worst.off.max(j.off);
+            }
+            println!(
+                "deep {first} {second}: too wide {:.1e}, too narrow {:.1e}, points off {:.1e} m",
+                worst.too_wide, worst.too_narrow, worst.off
+            );
+            assert!(worst.too_wide.max(worst.too_narrow) <= NESTED_GAP_BAR);
+            assert!(worst.off <= NESTED_POINT_BAR);
+        }
+    }
 }

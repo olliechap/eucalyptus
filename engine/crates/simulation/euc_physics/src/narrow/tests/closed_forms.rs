@@ -106,6 +106,17 @@ fn crossed_capsules_part_square_to_both() {
         );
         assert_eq!(c.points().len(), 1);
     }
+    // Nose to tail in one line, a hair apart.
+    let thin = capsule(1.0, 0.0);
+    let c = find(
+        &thin,
+        &at(0.0, 0.0, 0.0),
+        &thin,
+        &at(0.0, 2.0 + 2e-7, 0.0),
+        1.0,
+    )
+    .unwrap();
+    assert_eq!(c.normal, UP);
 }
 
 /// PHYS-24, PHYS-30 and PHYS-31: a capsule's skin over a box's face, edge and corner, with its core as

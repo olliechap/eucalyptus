@@ -403,6 +403,9 @@ fn side_by_side(a: &Facing, b: &Facing, n: V, out: &mut Vec<Candidate>) {
     if low > high || s0.abs().min(s1.abs()) > reach && slope.abs() <= 1e-12 {
         return;
     }
+    // Straight out of each surface, square to its axis, so a point curved away stays on its shape.
+    let facing = |axis: V, d: V| (d - axis * d.dot(axis)).unit().unwrap_or(d);
+    let (out_a, out_b) = (facing(ua, n), facing(ub, -n));
     for (k, at, a_end) in [(0, low, 0.0), (1, high, u.len())] {
         let t = (at - b0) / (b1 - b0);
         let (on_a, on_b) = (pa + ua * at, pb + w * t);
@@ -413,8 +416,9 @@ fn side_by_side(a: &Facing, b: &Facing, n: V, out: &mut Vec<Candidate>) {
             let x = s * r / round;
             r - (r * r - x * x).max(0.0).sqrt()
         };
-        let gap = (on_b - on_a).dot(n) + sag(a.round) + sag(b.round);
-        let on_a = on_a + side * (s * a.round / round) - n * sag(a.round);
+        let on_a = on_a + side * (s * a.round / round) - out_a * sag(a.round);
+        let on_b = on_b - side * (s * b.round / round) - out_b * sag(b.round);
+        let gap = (on_b - on_a).dot(n);
         let feature = if cut[k] {
             [FeatureId::edge(a.corners[0].2 as usize), FeatureId::face(k)]
         } else if at == a_end {
@@ -428,6 +432,14 @@ fn side_by_side(a: &Facing, b: &Facing, n: V, out: &mut Vec<Candidate>) {
                 FeatureId::edge(a.corners[0].2 as usize),
                 FeatureId::vertex(b.corners[end].1 as usize),
             ]
+        };
+        // Exact on the shape whose end it is, and slid along the other.
+        let on_a = if feature[1] == FeatureId::vertex(b.corners[0].1 as usize)
+            || feature[1] == FeatureId::vertex(b.corners[1].1 as usize)
+        {
+            on_b - n * gap
+        } else {
+            on_a
         };
         push(out, on_a, n, gap, feature);
     }

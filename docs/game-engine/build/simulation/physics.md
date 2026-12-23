@@ -1342,7 +1342,8 @@ No parry or rapier type in it.
   both ways round: `every_pair_matches_the_reference`,
   `every_pair_with_a_flat_or_cooked_shape_matches_the_reference`,
   `every_pair_a_kilometre_out_matches_the_reference`,
-  `every_flat_or_cooked_pair_a_kilometre_out_matches_the_reference`. `EUC_NARROW_CASES` sets the cases a
+  `every_flat_or_cooked_pair_a_kilometre_out_matches_the_reference`,
+  `a_shape_deep_inside_another_is_pushed_all_the_way_out`. `EUC_NARROW_CASES` sets the cases a
   pair (100 by default).
 - `parry.rs`: `where_parry_disagrees_the_reference_sides_with_the_kernel`.
 - `closed_forms.rs`: `level_capsules_part_sideways` (PHYS-22),
@@ -1379,9 +1380,10 @@ bar hides a wrong normal; that the reference is independent; that ids do not fli
   they lose nothing far out. Only `+ - * /`, comparisons and `sqrt`; debug and release give one golden.
 - **Accuracy.** Release, 5,000 random contacts of each of the 49 ordered pairs at the region's origin
   and again 1.4 km out, 490,000 in all, resting, turned, a hair off parallel, up to 0.4 m deep: the gap
-  is within 1e-6 m of the truth, and within 2e-7 m on all but the two box pairs, where a face is
-  preferred to an edge direction by 5e-7 m. A point is within 6.5e-6 m of its shapes for cylinders and
-  2e-7 m for the rest. An overlap's push is the least there is to the same bar.
+  is within 5e-7 m of the truth, that worst being two boxes, where a face is preferred to an edge
+  direction by 5e-7 m, and within 2.1e-7 m for every other pair. A point is within 6.2e-6 m of its
+  shapes and its gap for cylinders and 2e-7 m for the rest. An overlap's push is the least there is to
+  the same bar.
 - **parry.** 67,488 contacts within 0.1 m, called a disagreement past 1e-4 m of gap or 1e-2 of normal.
   parry differs in 2,163, and the reference sides with the kernel in every one. In the table, "none" is
   no contact found, "wrong" is off the truth by more than 1e-4 m in its gap or in what its normal
@@ -1411,9 +1413,10 @@ bar hides a wrong normal; that the reference is independent; that ids do not fli
   0.61; ball on box 0.21 and 0.19; box on triangle 0.51 and 0.77; box on an 8-corner hull 2.8 and 4.7;
   two 40-corner hulls 9.1 and 12; cylinder on box 3.3 and 13; two cylinders 4.2 and 28. No row asks for
   these; PHYS-09c's step does.
-- **What had to be fixed on the way.** Large runs found GJK stalling on a cylinder's rim, one contact in
-  12,000 up to 7.5 cm off, because its corners there are nearly one point: it now carries on from the
-  point it has. EPA's surface stopped being closed on slivers and grew without end: a step now removes
+- **What had to be fixed on the way.** Runs of 100,000 contacts and more found GJK stalling on a cylinder's
+  rim, a handful of contacts up to 7.5 cm off, because its corners there are nearly one point: it now
+  carries on from the point it has. Two capsules whose cores all but cross took their direction from
+  rounding, 4e-5 m off: they now part square to both. EPA's surface stopped being closed on slivers and grew without end: a step now removes
   one connected patch, and ends the search if the surface is not closed.
 
 **Where it differs from the scope.**
@@ -1424,9 +1427,10 @@ bar hides a wrong normal; that the reference is independent; that ids do not fli
 - A shape with no size (a flat box, a triangle with no area) is no contact.
 
 Limits: a cylinder's end is clipped as a 16-sided outline, so its points span up to 2% of the radius
-less than the real one, though each is on it, and which four are kept may change as it rocks. Two
-cylinders one inside the other stop at 128 steps of the search, with a push that parts them and may not
-be the least. EPA starts afresh every call; keeping last tick's normal is PHYS-09c's to add.
+less than the real one, though each is on it, and which four are kept may change as it rocks. A
+capsule or cylinder nested in a cylinder on nearly the same axis has the same way out all round, so the
+search stops at its 128 steps: over 5,000 a pair the push was at most 3.3e-6 m over the least and a
+point up to 4.5e-4 m inside its shape. EPA starts afresh every call; keeping last tick's normal is PHYS-09c's to add.
 
 Still open:
 - Person check: solver and narrow-phase algorithms need a person's review (the spec's "Human review

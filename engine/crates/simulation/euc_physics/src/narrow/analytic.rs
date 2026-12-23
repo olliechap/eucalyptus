@@ -199,32 +199,50 @@ fn inside(p: V, normal: V, gap: f64) -> Closest {
     }
 }
 
-/// Two capsules' core segments. Segments that cross or lie in one line have no gap, and part along
-/// what is square to both, on B's side.
+/// Two capsules' core segments. Nearer than [`CROSSING`] the line between the closest points is mostly
+/// rounding, so segments that cross or lie along each other part square to both instead, on B's side.
 pub(crate) fn segment_pair(a: [V; 2], b: [V; 2]) -> Closest {
+    /// As a part of the segments' lengths.
+    const CROSSING: f64 = 1e-7;
     let (on_a, on_b) = segments(a, b);
     let (u, w) = (a[1] - a[0], b[1] - b[0]);
-    let scale = u.len() + w.len();
     let apart = on_b - on_a;
-    if apart.len() > 1e-12 * scale
+    let along = if u.dot(u) >= w.dot(w) { u } else { w };
+    let Some(along) = along.unit() else {
+        // Two points.
+        return Closest::between(on_a, on_b).unwrap_or(Closest {
+            normal: V::Y,
+            gap: 0.0,
+            pair: Some([on_a, on_b]),
+        });
+    };
+    let square = Some(u.cross(w)).filter(|c| c.len() > 1e-9 * u.len() * w.len());
+    // End to end in one line, they part along it however near.
+    let lengths = u.len() + w.len();
+    let middles = (b[0] + b[1] - a[0] - a[1]).dot(along).abs();
+    let end_to_end = square.is_none() && middles >= lengths;
+    if (end_to_end || apart.len() > CROSSING * lengths)
         && let Some(c) = Closest::between(on_a, on_b)
     {
         return c;
     }
-    let cross = u.cross(w);
-    let normal = if cross.len() > 1e-9 * u.len() * w.len() {
-        cross.unit()
-    } else {
-        None
-    };
-    let normal = normal.unwrap_or_else(|| {
-        let along = if u.dot(u) >= w.dot(w) { u } else { w };
-        along.unit().map_or(V::Y, V::any_perpendicular)
-    });
+    let normal = square
+        .and_then(V::unit)
+        .or_else(|| (apart - along * apart.dot(along)).unit())
+        .unwrap_or_else(|| along.any_perpendicular());
     let side = (b[0] + b[1] - a[0] - a[1]).dot(normal);
+    let normal = normal
+        * sign(
+            if apart.dot(normal) == 0.0 {
+                side
+            } else {
+                apart.dot(normal)
+            },
+            1.0,
+        );
     Closest {
-        normal: normal * sign(side, 1.0),
-        gap: 0.0,
+        normal,
+        gap: apart.dot(normal),
         pair: Some([on_a, on_b]),
     }
 }
