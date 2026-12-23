@@ -3344,6 +3344,9 @@ Still open:
 API and the slide fix approved, with seven fixes, all made: what stamps a discontinuity, how a
 changing flow is predicted, the guide's example, the docs of level launches, the arm limits at a
 low spine share, numbers that panicked, and the note on carried pawns above.
+The Decision Maker, by the owner's delegation, also approved three rows in the protected
+`engine/ci/code-pins/allow.ron`: `AimLayers::step` (call-only), `Setup.before_predict` and
+`fn prediction` in the net harness (host-only); `pending_max` stays 197.
 
 ### GAME-69 Swimming and diving
 
