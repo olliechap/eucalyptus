@@ -708,6 +708,38 @@ views now derive `Default` for `..Default::default()`.
 
 **Spec.** What to build item 15; Task slicing step 12.
 
+### INPUT-23 Rumble on a phone
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | INPUT-07, PLAT-37 | doing |
+
+**Goal.** Filed from game feedback (round 2, entry 28). The rumble a game already plays through
+`HapticsPlayer` also buzzes a phone in a browser that allows it.
+
+**Read first.** `euc_input/src/haptics.rs`; `euc_platform/src/pad_web.rs` and `input.rs`
+(`send_haptics`, `pointer_kind`).
+
+**Change.** `euc_platform` (`src/vibrate.rs`, `RawInput::vibrate`), `euc_input`
+(`src/phone_haptics.rs`, `HapticsPlayer`).
+
+**API.**
+
+```rust
+impl RawInput { pub fn vibrate(&mut self, pattern_ms: &[u32]); pub fn sent_vibrations(&self) -> &[Vec<u32>]; }
+pub trait HapticsSink { fn touch_in_use(&self) -> bool { false } fn vibrate(&mut self, pattern_ms: &[u32]) {} }
+```
+
+**Tests.** Strength becomes the on share of a pattern; a flat full rumble is one buzz; a new, stopped
+or finished effect replaces, stops or ends it; nothing is sent for a mouse or pad player, or at 0%
+vibration; the page call on a stand-in `navigator` in node, one without `vibrate` included.
+
+**Settings.** `input.haptics.vibration` covers the phone too.
+
+**Done when.** `cargo test -p euc_platform -p euc_input`; `xtask wasm-test`; `xtask ci`.
+
+**Review.** Pads get exactly the commands they got before.
+
 ## Module rules for implementers
 
 1. Every input that reaches simulation goes through `InputFrame`, so replays and netcode match.
