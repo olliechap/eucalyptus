@@ -52,8 +52,8 @@ mod web_tests {
         assert!(!vibrate_on(&Object::new(), &[40]));
         assert!(!vibrate_on(&JsValue::UNDEFINED, &[40]));
         let throws = Object::new();
-        let vibrate = Function::new_no_args("throw new Error('no');");
-        Reflect::set(&throws, &"vibrate".into(), &vibrate).unwrap();
+        let method = Function::new_no_args("throw new Error('no');");
+        Reflect::set(&throws, &"vibrate".into(), &method).unwrap();
         assert!(!vibrate_on(&throws, &[40]));
         // Node's own navigator has none either.
         assert!(!vibrate(&[40]));

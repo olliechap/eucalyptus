@@ -1264,7 +1264,9 @@ impl PhaseContext<'_> {
 
     /// Asks for a change to how fast the game runs: slow motion, a hit stop, a speed (KERN-52).
     /// [`App`] applies it to its [`TimeFlow`] after the phase, in the order asked, and the next
-    /// frame's ticks run by it.
+    /// [`App::step_frames`] runs its ticks by it. A host that steps the app itself with
+    /// [`App::step_ticks`], as a windowed game does, advances its own flow: there, change the
+    /// client's `time_flow`, since this app's is never advanced.
     pub fn request_time(&mut self, request: TimeRequest) {
         self.time_requests.push(request);
     }

@@ -1121,7 +1121,7 @@ fn a_slowed_bus_plays_its_voices_slower_and_leaves_the_others() {
     assert!((far(world, 0.25) - 1_200.0).abs() < 20.0);
     assert!((far(music, 0.25) - 4_800.0).abs() < 20.0, "another bus");
     // Out of range and not a number are made safe.
-    audio.set_bus_speed(world, 0.0).unwrap();
+    audio.set_bus_speed(world, 0.001).unwrap();
     assert_eq!(
         audio.buses()[world.0 as usize].speed,
         *crate::BUS_SPEED_RANGE.start()
@@ -1129,6 +1129,36 @@ fn a_slowed_bus_plays_its_voices_slower_and_leaves_the_others() {
     audio.set_bus_speed(world, f32::NAN).unwrap();
     assert_eq!(audio.buses()[world.0 as usize].speed, 1.0);
     assert!(audio.set_bus_speed(BusId(999), 1.0).is_err());
+}
+
+#[test]
+fn a_bus_at_speed_zero_is_silent_and_goes_on_from_where_it_was() {
+    let mut audio = headless();
+    let id = ramp(&mut audio, 48_000);
+    let bus = audio.add_bus(None, 0.0).unwrap();
+    let voice = audio.play_media(id, bus, 1.0, false).unwrap();
+    audio.update();
+    audio.mix(4_800);
+    audio.set_bus_speed(bus, 0.0).unwrap();
+    audio.update();
+    // Longer than the sound: it neither drones nor runs out.
+    for _ in 0..12 {
+        audio.mix(4_800);
+        audio.update();
+    }
+    let held = audio.mix(480);
+    assert!(held.iter().all(|s| s.abs() < 1e-4), "silent while held");
+    assert!(audio.is_playing(voice));
+    audio.set_bus_speed(bus, 1.0).unwrap();
+    audio.update();
+    let out = audio.mix(4_800);
+    let at = out[out.len() - 2] * 48_000.0;
+    // Exact but for the 10 ms fade out as it was held, and the last update's 10 ms before it went
+    // on, which counts at the new speed.
+    assert!(
+        (9_600.0..=10_600.0).contains(&at),
+        "went on from there: {at}"
+    );
 }
 
 #[test]

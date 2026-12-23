@@ -459,6 +459,15 @@ pub struct AudioEngine {
     jobs: Option<Arc<euc_kernel::JobSystem>>,
 }
 
+/// A bus speed as it is played: 0 holds, and anything else is inside [`BUS_SPEED_RANGE`].
+fn bus_speed(speed: f32) -> f32 {
+    if speed <= 0.0 {
+        0.0
+    } else {
+        speed.clamp(*BUS_SPEED_RANGE.start(), *BUS_SPEED_RANGE.end())
+    }
+}
+
 impl AudioEngine {
     /// A headless engine: [`AudioEngine::mix`] renders on the calling thread. No device opens.
     pub fn new(config: AudioConfig) -> Result<Self, AudioError> {
@@ -728,11 +737,12 @@ impl AudioEngine {
     /// Plays everything on `bus`, and on the buses under it, at `speed` times its rate from the
     /// next update: slower is lower, as a tape slows, for sounds that slow down with the game
     /// (KERN-52). Speeds multiply down the bus tree, and the result is held to
-    /// [`BUS_SPEED_RANGE`]; a speed that is not a number is 1. The bus's
-    /// echo and volume are left alone.
+    /// [`BUS_SPEED_RANGE`]. At 0 they are silent and hold where they are, for a paused game, and
+    /// go on from there. A speed that is not a number is 1. The bus's echo and volume are left
+    /// alone.
     pub fn set_bus_speed(&mut self, bus: BusId, speed: f32) -> Result<(), AudioError> {
         self.bus_mut(bus)?.speed = if speed.is_finite() {
-            speed.clamp(*BUS_SPEED_RANGE.start(), *BUS_SPEED_RANGE.end())
+            bus_speed(speed)
         } else {
             1.0
         };
@@ -747,7 +757,7 @@ impl AudioEngine {
             speed *= bus.speed;
             at = bus.parent;
         }
-        speed.clamp(*BUS_SPEED_RANGE.start(), *BUS_SPEED_RANGE.end())
+        bus_speed(speed)
     }
 
     /// Puts an echo on a bus, changes it, or takes it off with `None` (AUD-24). Everything that
@@ -2386,7 +2396,9 @@ impl AudioEngine {
             }
             gain *= db_to_gain(db);
         }
-        if !gain.is_finite() {
+        let speed = self.speed_on(v.bus);
+        // A held voice is silent rather than stuck on one sample.
+        if !gain.is_finite() || speed == 0.0 {
             gain = 0.0;
         }
         for row in &mut gains {
@@ -2401,7 +2413,7 @@ impl AudioEngine {
         } else {
             v.doppler + (doppler_target - v.doppler) * smooth
         };
-        let pitch = v.pitch * semitones(pitch_st) * doppler * self.speed_on(v.bus);
+        let pitch = v.pitch * semitones(pitch_st) * doppler * speed;
         let step = f64::from(pitch) * f64::from(media.sample_rate()) / f64::from(rate);
         let lowpass = cutoff.map_or(1.0, |hz| one_pole(hz, rate));
         let bus_gain = chain.get(v.bus.0 as usize).copied().unwrap_or(1.0);

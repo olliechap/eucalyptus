@@ -3267,7 +3267,9 @@ kick and the widening.
 **Built (review).** As specified, with the kick's trigger on the existing `ShakeTriggers` (`kick_on`)
 rather than a second resource. A rig following something that is not a pawn reads its body's velocity,
 so speed widens the view of a vehicle too; it has no feet, so it neither smooths steps nor dips. A
-rise further than `StepSmoothing::max_step_m` in one frame is followed at once.
+rise further than `StepSmoothing::max_step_m` in one frame is followed at once. The Decision Maker
+approved `CameraFeel::shooter()`'s defaults as a starting point, and the code pin rows: `ShakeTriggers::on`
+and `kick_on` are world-owned, which corrects the class `on` had.
 
 Person check:
 

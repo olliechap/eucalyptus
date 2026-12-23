@@ -42,7 +42,7 @@
             // Chosen here (PLAT-43): the pad's default look speed.
             key: "input.mouse.edge_look_speed",
             name: "Edge look speed",
-            help: "How fast the view turns with the mouse at the edge of the screen, when a browser will not let the game capture the mouse. 0 turns it off.",
+            help: "How fast the view turns with the mouse at the edge of the screen, when the mouse cannot be captured, most often in a browser. 0 turns it off.",
             section: "Mouse",
             kind: Int(min: 0, max: 720),
             default: 180,

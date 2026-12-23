@@ -32,8 +32,10 @@ let out = client.update_ui(&mut ui, &mut cx, client.ui_dt()); // the interface
 | Back to normal at once (a new level, a respawn) | `reset()` |
 
 Every length is in real seconds, and the game time that passes is the same at any frame rate.
-A game whose world is stepped by `App::step_frames` uses the app's own flow the same way:
-`app.time_flow_mut()`, or `PhaseContext::request_time` from a phase callback.
+An app stepped by `App::step_frames` (a headless session, a tool) has a flow of its own:
+`app.time_flow_mut()`, or `PhaseContext::request_time` from a phase callback. The loop above steps
+with `step_ticks`, which does not read it: have the simulation report the hit, as an event or a flag,
+and call `client.time_flow` where the view reads it.
 
 A freeze of 0.03 to 0.1 seconds reads as weight; longer reads as a stutter. Pair it with a shake or
 a rumble, which both run on real time and so play through it.
@@ -51,12 +53,14 @@ client.slows_with_game = SlowsWithGame {
 ```
 
 A bus slows with every bus under it. Leave `music`, `ui` and `voice` off the list unless you want
-them to drop in pitch. Sounds follow slow motion and not a freeze, so the hit is heard whole. To slow
+them to drop in pitch. Sounds follow slow motion and not a freeze, so the hit is heard whole; at speed 0 they fall
+silent and go on from where they were. To slow
 one bus yourself, call `AudioEngine::set_bus_speed`.
 
 ## Online games
 
-A networked client's ticks follow the server's, so nothing a client asks for slows its world:
-`euc_netcode`'s client plugin holds its app's flow at real time (`hold_real_time`), and calls on it do
-nothing. For a kill cam's feel online, slow only what is drawn or heard: an animation's own rate, a
+A networked client's ticks follow the server's, so nothing a client asks for may slow its world.
+Give `NetClientLoop::frame` the real seconds from `begin_frame`, not `game_dt()`, and call
+`client.time_flow.hold_real_time()` once as the match starts, after which every call on it does
+nothing. `euc_netcode`'s client plugin does the same to the app's own flow. For a kill cam's feel online, slow only what is drawn or heard: an animation's own rate, a
 bus's speed, the camera.

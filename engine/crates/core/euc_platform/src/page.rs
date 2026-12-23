@@ -43,6 +43,10 @@ pub enum MouseLook {
     Free,
 }
 
+/// How long after the page held the pointer lock a refusal says nothing: browsers refuse one for
+/// a little over a second after the player let it go with Esc.
+pub const RELOCK_WAIT_NS: u64 = 2_000_000_000;
+
 /// Fullscreen and pointer lock as the game wants them, against what the page holds.
 #[derive(Clone, Debug, Default)]
 pub struct PageRequests {
@@ -52,10 +56,10 @@ pub struct PageRequests {
     seen_fullscreen: bool,
     /// The pointer lock was asked for during a gesture and has not been answered.
     asking_lock: bool,
-    /// Locks refused during a gesture, in a row.
-    lock_refusals: u32,
-    /// The page has held the lock, so this browser and this page allow it.
-    held_lock: bool,
+    /// The page cannot have the lock, as far as its last answer says.
+    lock_unavailable: bool,
+    /// When the page last held the lock, on the `now_ns` timeline.
+    held_lock_ns: Option<u64>,
 }
 
 impl PageRequests {
@@ -80,33 +84,38 @@ impl PageRequests {
         self.pointer_lock
     }
 
-    /// The browser refused a pointer lock (PLAT-43). One refused outside a gesture says nothing:
-    /// browsers refuse every such request.
-    pub fn lock_refused(&mut self) {
-        if std::mem::take(&mut self.asking_lock) {
-            self.lock_refusals += 1;
+    /// The browser refused a pointer lock at `now_ns` (PLAT-43). One refused outside a gesture
+    /// says nothing, since browsers refuse every such request, and neither does one refused
+    /// within [`RELOCK_WAIT_NS`] of the page holding the lock. Any other means the page cannot
+    /// have it.
+    pub fn lock_refused(&mut self, now_ns: u64) {
+        let asked = std::mem::take(&mut self.asking_lock);
+        let too_soon = self
+            .held_lock_ns
+            .is_some_and(|held| now_ns.saturating_sub(held) < RELOCK_WAIT_NS);
+        if asked && !too_soon {
+            self.lock_unavailable = true;
         }
     }
 
-    /// Whether the page holds the pointer lock now, each frame.
-    pub fn observe_pointer_lock(&mut self, now: bool) {
-        if now {
-            self.held_lock = true;
+    /// Whether the page holds the pointer lock at `now_ns`, each frame.
+    pub fn observe_pointer_lock(&mut self, locked: bool, now_ns: u64) {
+        if locked {
+            self.held_lock_ns = Some(now_ns);
             self.asking_lock = false;
-            self.lock_refusals = 0;
+            self.lock_unavailable = false;
         }
     }
 
-    /// How the mouse turns the view, with whether the page holds the lock now (PLAT-43). A lock
-    /// refused during a gesture means the page cannot have it. Where it has been held before,
-    /// one refusal does not: browsers refuse a lock for about a second after the player let it
-    /// go with Esc. Each gesture asks again either way, so a lock granted late still counts.
+    /// How the mouse turns the view, with whether the page holds the lock now (PLAT-43). Each
+    /// gesture asks again even when the mouse is [`MouseLook::Free`], so a lock granted late
+    /// still counts.
     pub fn mouse_look(&self, locked_now: bool) -> MouseLook {
         if !self.pointer_lock {
             MouseLook::Off
         } else if locked_now {
             MouseLook::Captured
-        } else if self.lock_refusals > u32::from(self.held_lock) {
+        } else if self.lock_unavailable {
             MouseLook::Free
         } else {
             MouseLook::NeedsClick
@@ -310,7 +319,7 @@ mod tests {
         assert_eq!(page.mouse_look(false), MouseLook::Off);
         page.set_pointer_lock(true);
         // Asked at start and refused: any browser does that.
-        page.lock_refused();
+        page.lock_refused(0);
         assert_eq!(page.mouse_look(false), MouseLook::NeedsClick);
         page.gesture(false, false);
         assert_eq!(
@@ -318,10 +327,10 @@ mod tests {
             MouseLook::NeedsClick,
             "no answer yet"
         );
-        page.lock_refused();
+        page.lock_refused(0);
         assert_eq!(page.mouse_look(false), MouseLook::Free);
         // The page reports one refusal twice, by its promise and its event.
-        page.lock_refused();
+        page.lock_refused(0);
         // A menu opens and closes: still known.
         page.set_pointer_lock(false);
         assert_eq!(page.mouse_look(false), MouseLook::Off);
@@ -329,26 +338,28 @@ mod tests {
         assert_eq!(page.mouse_look(false), MouseLook::Free);
         // The next click asks again, and this time it is granted.
         assert!(page.gesture(false, false).pointer_lock);
-        page.observe_pointer_lock(true);
+        page.observe_pointer_lock(true, 0);
         assert_eq!(page.mouse_look(true), MouseLook::Captured);
-        page.observe_pointer_lock(false);
+        page.observe_pointer_lock(false, 0);
         assert_eq!(page.mouse_look(false), MouseLook::NeedsClick);
     }
 
     #[test]
-    fn a_click_too_soon_after_esc_does_not_free_the_mouse() {
+    fn asking_too_soon_after_esc_does_not_free_the_mouse() {
+        const S: u64 = 1_000_000_000;
         let mut page = PageRequests::default();
         page.set_pointer_lock(true);
         page.gesture(false, false);
-        page.observe_pointer_lock(true);
-        assert_eq!(page.mouse_look(true), MouseLook::Captured);
-        // Esc, and a click within the second the browser refuses.
+        page.observe_pointer_lock(true, 10 * S);
+        // Esc, then two keys within the second or so the browser refuses.
+        for ms in [100, 400] {
+            page.gesture(false, false);
+            page.lock_refused(10 * S + ms * 1_000_000);
+            assert_eq!(page.mouse_look(false), MouseLook::NeedsClick);
+        }
+        // Refused long after: it is not coming back.
         page.gesture(false, false);
-        page.lock_refused();
-        assert_eq!(page.mouse_look(false), MouseLook::NeedsClick);
-        // Refused again: it is not coming back.
-        page.gesture(false, false);
-        page.lock_refused();
+        page.lock_refused(13 * S);
         assert_eq!(page.mouse_look(false), MouseLook::Free);
     }
 

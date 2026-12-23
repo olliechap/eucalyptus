@@ -122,7 +122,7 @@ pub struct Bus {
     pub speed: f32,
 }
 
-/// The slowest and fastest a bus plays ([`AudioEngine::set_bus_speed`]).
+/// The slowest and fastest a bus plays ([`AudioEngine::set_bus_speed`]); at 0 it holds.
 pub const BUS_SPEED_RANGE: std::ops::RangeInclusive<f32> = 0.0625..=4.0;
 
 /// Longest echo delay a bus takes, in seconds.

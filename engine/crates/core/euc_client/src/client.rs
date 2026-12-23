@@ -25,8 +25,8 @@ use euc_platform::page::{self, PageRequests};
 use euc_platform::page::{MouseLook, PageEvent, PagePause};
 use euc_platform::{
     canvas_drawing_size, known_dir, monitors, now_ns, window_attributes, window_drawing_size,
-    DeviceId, DisplaySettings, KnownDir, MonitorInfo, PointerKind, RawInputEvent, RawInputKind,
-    Side, WindowDesc, WindowMode,
+    DeviceId, DeviceKind, DisplaySettings, KnownDir, MonitorInfo, PointerKind, RawInputEvent,
+    RawInputKind, Side, WindowDesc, WindowMode,
 };
 use euc_reflect::settings::{SettingValue, Tier};
 use euc_renderer::{
@@ -478,6 +478,8 @@ pub struct Client {
     /// The window system refused to capture the cursor (PLAT-43); a page's refusals are in
     /// `page`.
     grab_refused: bool,
+    /// Frames left to ask again for a capture the window system refused.
+    grab_tries: u32,
     /// Whether the window shows the cursor.
     cursor_shown: bool,
     /// Where the mouse is over the drawing, in its pixels; `None` once it left.
@@ -946,6 +948,7 @@ impl Client {
             offscreen: desc.offscreen,
             captured: false,
             grab_refused: false,
+            grab_tries: 0,
             cursor_shown: true,
             cursor: None,
             #[cfg(target_arch = "wasm32")]
@@ -1734,6 +1737,7 @@ impl Client {
         #[cfg(not(target_arch = "wasm32"))]
         if grab {
             self.grab_refused = !grab_cursor(window);
+            self.grab_tries = GRAB_TRIES;
         } else {
             let _ = window.set_cursor_grab(CursorGrabMode::None);
         }
@@ -1744,7 +1748,15 @@ impl Client {
         self.show_cursor();
     }
 
-    /// Asks again for a capture the window system refused, as the player clicks.
+    /// The window gained focus: a capture refused without it is asked for again (X11 refuses one
+    /// for a window not yet shown, or while another window holds the mouse).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn focus_gained(&mut self) {
+        self.grab_tries = GRAB_TRIES;
+    }
+
+    /// Asks again for a capture the window system refused: as the player clicks, and for the
+    /// first frames the window has focus.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn retry_capture(&mut self) {
         let Some(parts) = &self.window else {
@@ -1794,19 +1806,24 @@ impl Client {
     fn edge_look(&mut self, dt: f32) {
         #[cfg(target_arch = "wasm32")]
         if page::take_lock_refused() {
-            self.page.lock_refused();
+            self.page.lock_refused(now_ns());
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(parts) = &self.window {
             let locked = page::pointer_locked(&parts.window);
-            self.page.observe_pointer_lock(locked);
+            self.page.observe_pointer_lock(locked, now_ns());
+        }
+        let focused = self.window.as_ref().is_some_and(|p| p.window.has_focus());
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.grab_refused && focused && self.grab_tries > 0 {
+            self.grab_tries -= 1;
+            self.retry_capture();
         }
         self.show_cursor();
-        let focused = self.window.as_ref().is_some_and(|p| p.window.has_focus());
         if self.mouse_look() != MouseLook::Free
             || !focused
             || self.input.replaying()
-            || self.input.pointer_kind() != PointerKind::Mouse
+            || !steers_with_mouse(&self.input)
         {
             return;
         }
@@ -1870,7 +1887,7 @@ impl Client {
         let window = &parts.window;
         // An answer to an earlier ask is not this click's.
         if page::take_lock_refused() {
-            self.page.lock_refused();
+            self.page.lock_refused(now_ns());
         }
         let ask = self
             .page
@@ -2661,6 +2678,17 @@ fn grab_cursor(window: &winit::window::Window) -> bool {
         .is_ok()
 }
 
+/// How many frames a refused capture is asked for again, once the window has focus.
+#[cfg(not(target_arch = "wasm32"))]
+const GRAB_TRIES: u32 = 120;
+
+/// Whether the player looks with the mouse now, and not with a pad or a finger: a cursor left
+/// near an edge must not turn their view.
+fn steers_with_mouse(input: &Input) -> bool {
+    input.pointer_kind() == PointerKind::Mouse
+        && input.runtime.devices.last_kind(PLAYER) != Some(DeviceKind::Gamepad)
+}
+
 /// The mouse motion that turns the view by `turn` degrees a second (right and down) for `dt`
 /// seconds, for a mouse that turns it `degrees_per_count` (PLAT-43). `None` when it does not
 /// turn.
@@ -2749,6 +2777,32 @@ fn power_line(event: &euc_platform::PowerEvent) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_free_mouse_does_not_turn_the_view_of_a_player_on_a_pad() {
+        let mut input = Input::new(InputDesc::default(), false, |_| None);
+        assert!(steers_with_mouse(&input));
+        let mut press = |device, kind| {
+            let event = RawInputEvent {
+                device,
+                t_ns: 1,
+                kind,
+            };
+            input.runtime.feed(&[], &[event], 1);
+            steers_with_mouse(&input)
+        };
+        let button = euc_platform::PadButton::South;
+        let pressed = true;
+        assert!(!press(
+            DeviceId::FIRST_PAD,
+            RawInputKind::PadButton { button, pressed }
+        ));
+        let button = euc_platform::MouseButton::Left;
+        assert!(press(
+            DeviceId::MOUSE,
+            RawInputKind::MouseButton { button, pressed }
+        ));
+    }
 
     #[test]
     fn an_edge_turns_the_view_as_far_at_any_frame_rate_and_sensitivity() {

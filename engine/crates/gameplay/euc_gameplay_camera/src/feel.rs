@@ -57,7 +57,7 @@ pub struct LandingDip {
     pub min_fall_mps: f32,
     /// Metres of dip for each metre a second of fall above that.
     pub m_per_mps: f32,
-    /// The deepest dip, metres.
+    /// The deepest dip, metres, before the player's shake scale (up to twice).
     pub max_m: f32,
     /// Seconds from the landing to the bottom of the dip. It is back up in about six times that.
     pub bottom_s: f32,
@@ -74,7 +74,8 @@ impl Default for LandingDip {
     }
 }
 
-/// Lets [`CameraRig::kick`](crate::CameraRig::kick) kick the view, and bounds it.
+/// Lets [`CameraRig::kick`](crate::CameraRig::kick) kick the view, and bounds it, before the
+/// player's shake scale (up to twice).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KickFeel {

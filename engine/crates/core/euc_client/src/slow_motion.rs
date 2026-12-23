@@ -11,8 +11,9 @@ pub struct SlowsWithGame {
     pub ui: bool,
     /// The sound buses that play slower and lower with the game, by name, each with the buses
     /// under it: usually `sfx` and `ambience`, and not `music`, `ui` or `voice`. They follow the
-    /// slow motion and not a freeze, so the hit that froze the game is heard whole. A name the
-    /// engine has no bus for is skipped.
+    /// slow motion and not a freeze, so the hit that froze the game is heard whole. At speed 0
+    /// they are silent, and go on from where they were. A name the engine has no bus for is
+    /// skipped.
     pub sound_buses: Vec<String>,
 }
 

@@ -2562,7 +2562,7 @@ impl EdgeLook { pub fn turn(&self, cursor: [f32; 2], size: [f32; 2]) -> [f32; 2]
 ```
 
 **Tests.** A refusal before any click is `NeedsClick`, one during a click is `Free`; a lock granted
-later is `Captured` again; the first refusal after Esc stays `NeedsClick`; the turn is 0 in the
+later is `Captured` again; refusals in the 2 s after Esc stay `NeedsClick`; the turn is 0 in the
 middle, full at the edge and the same whatever the frame rate or the sensitivity; the refusal reaches
 the page's bookkeeping in node, with and without a promise; replays of an edge look match.
 
@@ -2574,7 +2574,9 @@ the page's bookkeeping in node, with and without a promise; replays of an edge l
 
 **Built (review).** As specified. A refused lock is heard once however many ways the browser says it,
 and a browser without `requestPointerLock` no longer throws out of the click. The free cursor turns
-nothing once it leaves the canvas, since the page then no longer knows where it is.
+nothing once it leaves the canvas, since the page then no longer knows where it is, and nothing for
+a player whose last device is a pad. The Decision Maker approved this behaviour, the 2 s wait and the
+setting's range and default.
 
 Person check:
 
