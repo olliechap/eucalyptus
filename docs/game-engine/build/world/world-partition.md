@@ -47,12 +47,14 @@ cell's data in one is WPART-22. Nav tiles stream as the `nav` payload kind from 
 through a `PortalGraph` with door state, and streamed and activated as a diff on their active
 host; their gate, `interior_hop` (WPART-39, review), walks 88 doors of a generated street. Each
 want of a cell or an interior is judged once against when a source was predicted to need it, and
-the streaming gates hold the time-to-need row (WPART-47 and WPART-48, review). The
+the streaming gates hold the time-to-need row (WPART-47 and WPART-48, review). What a source sees
+through portals decides which rooms are live at a distance and, from deep inside, which exterior
+cells stay in full (WPART-40, review). The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.
 
-Settings: 28 keys, 14 live. Each WP makes the keys it reads live.
+Settings: 29 keys, 15 live. Each WP makes the keys it reads live.
 
 ## Work packages
 
@@ -3257,7 +3259,7 @@ Still open:
   delegated to review by the ruling).
 - Carried to VER-20: the `euc.world.activate` span through the full `interior_hop` on the
   reference machine (WPART-39).
-- Not built here, filed: portal frusta and HLOD inside (WPART-40); interiors from the world file,
+- Not built here, filed: portal frusta and HLOD inside (WPART-40, review); interiors from the world file,
   drawn by `WorldStatics`, and the `world_portals` and `world_set_portal` tools (WPART-41).
   `SpatialQuery` does not carry `interior_at`, `portals` or `portal_openness` until the partition
   implements it (D7); audio's AUD-07 reads `PortalGraph`.
@@ -4516,11 +4518,95 @@ Testing); `reviews/wpart15-ruling.md`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WPART-15, WPART-09 | todo |
+| P5 | M | WPART-15, WPART-09 | review |
 
-**Scope.** Filed by `reviews/wpart15-ruling.md`. A source's view through an open portal activates
-what it sees, and exterior cells beyond the portal frustum drop to HLOD while a source is inside
-(module spec "Interiors and portals"), keeping invariant 2.
+**Goal.** Filed by `reviews/wpart15-ruling.md`. A source's view through open portals makes live
+what it sees, and while a source is inside, the exterior cells its portals do not show drop to
+their HLOD proxies, keeping invariant 2. They are back before the source is out.
+
+**Read first.** `reviews/wpart15-ruling.md` (D5, D6, Follow-ups); module spec "Interiors and
+portals"; WPART-15's and WPART-48's `Built`; `euc_world`'s `portal.rs`, `planner.rs`,
+`hlod_runtime.rs` (`select`, `holds`) and `partition.rs` (`observe`).
+
+**Change.** `euc_world`: `src/view.rs` (new: the geometry), `src/indoors.rs` (new: what an indoor
+source needs), `src/portal.rs`, `src/planner.rs`, `src/partition.rs`, `src/hlod_runtime.rs`,
+`src/settings.rs`, `src/spatial.rs`, `src/lib.rs`, `tests/portal_views.rs` (new),
+`tests/interiors.rs`; `euc_verify_bots/src/streaming.rs` (the new field's default). Docs: the
+setting, Implementation status, `progress.md`.
+
+**API.** `InteriorConfig::view_margin_m: f64` (4) and `PORTAL_VIEW_MARGIN_SETTING`;
+`PlanStats::out_of_sight: u32`; `StreamingPlanner::is_out_of_sight(CellId) -> bool`.
+`StreamingPlanner::plan` keeps its signature and leaves no cell out; the partition's own plan
+tells the planner which proxies are resident.
+
+**Steps.**
+1. *Sight.* From a source, follow every line of portals: each portal's rectangle, clipped by what
+   the ones before it show, gives the volume behind it. The view may start anywhere within the
+   margin of the source, and errs outwards. At most 8 portals in a line and 128 looked at; past
+   that everything counts as seen.
+2. *Interiors.* One between the activate and stream radii goes live when a source sees into it
+   through open portals, not for an open path alone. Within the activate radius plus the view
+   margin an open path is enough, so a room round a corner is live before the source is near.
+   Once live it stays while the path is open, as before.
+3. *Exterior.* For an indoor source: within the stream radius of a way out by path, everything is
+   wanted, as outside. Past that, to the keep margin, nothing new is asked for. Further in, a cell
+   is wanted when it is in sight through unsealed portals, open or closed; one in sight from twice
+   the margin is kept; the rest goes to its proxy.
+4. *Proxies.* A cell goes only with everything below its nearest resident proxy, and never what is
+   under the source or beside a wanted interior's host. The HLOD runtime holds it until the proxy
+   has faded in, as it does any released cell.
+5. *Counts.* A cell left to its proxy is no pop-in and has no deadline. One asked for on the way
+   out is needed when the source could be out or could see it, and is a pop-in from then.
+
+**Tests.** `src/view.rs`: a door, a second door out of line, a hatch, and 20,000 random lines
+through one and two portals that must never be left out. `src/portal.rs`:
+`a_look_goes_through_open_doors_in_line_as_far_as_its_limit`,
+`a_look_out_goes_through_closed_doors_and_never_a_sealed_one`,
+`a_look_with_too_many_doors_takes_everything_as_seen`. `tests/interiors.rs`:
+`an_open_path_out_of_sight_stays_staged_until_it_is_seen`,
+`an_open_room_round_a_corner_is_live_before_the_source_is_near`. `tests/portal_views.rs`, a 180 m
+hall in a 2 km city, checking invariant 2 on every tick:
+`deep_inside_what_the_gate_does_not_show_drops_to_its_proxies`,
+`walking_out_finds_the_exterior_back_in_time` (and a slow disk does not),
+`a_sealed_gate_shows_nothing_and_a_closed_one_what_it_would`,
+`nothing_drops_without_a_proxy_to_stand_for_it`,
+`a_source_outside_keeps_what_one_inside_would_drop`, `pacing_inside_moves_no_cell_in_or_out`,
+`the_same_visit_gives_the_same_timeline`.
+
+**Settings.** `world.portal_view_margin_m` (Int 0 to 20, default 4, m, Game, phase 5, live).
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook -p euc_verify_bots`;
+`cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** No hash container in the look. WPART-15's tests unchanged. A world without interiors
+or without proxies plans as before.
+
+**Built (review).** As the text. Provisional on: WPART-15 and WPART-48 (review); WPART-09 is done.
+Choices made here:
+
+- *Only deep inside.* Nothing drops within 40 m of a way out by path, so a shop's visitor keeps the
+  whole street and only large interiors free memory. Dropping it sooner would bring 384 m of cells
+  back in the time a player takes to reach the door.
+- *Closed doors show the exterior.* A door may open on any tick, so what is behind it is kept.
+  Interiors behind a closed door still wait for it, as WPART-15 rules.
+- *No direction.* A source has a place and no view direction, so it sees through every portal at
+  once.
+- *Servers keep everything.* A server has no proxies, so nothing drops there: it simulates what is
+  outside a player's walls.
+- *Whole proxy regions.* A proxy is drawn over its whole region, so dropping one cell of four would
+  draw it over the live three. This keeps more than the frustum alone would.
+- *Windows.* A window shows the exterior in full only if the world lists it as a portal (an
+  opening); otherwise it shows proxies from deep inside.
+
+**Measured.** The full-length streaming test, release, 4-core cloud container: every case meets the
+target. `interior_hop`: 88 doors, no pop-in, 348 of 348 deadlines, 0.38 ms a tick (0.42 before; its
+rooms are at most 20 m deep, so nothing drops there). In the test hall 150 m in, over a third of
+the content cells in range are left to proxies.
+
+Still open:
+- No streaming case in `euc_verify_bots` walks a deep interior; the hall is in `euc_world`'s tests.
+- The planner's budget row was not measured on the reference machine with an indoor source.
+- `xtask ci` was not run for this WP.
 
 **Spec.** "Interiors and portals"; `reviews/wpart15-ruling.md`.
 

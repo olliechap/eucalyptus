@@ -28,7 +28,8 @@ use euc_math::{DAabb, DVec3, Vec3, WorldPos};
 use euc_memory::PressureLevel;
 
 use crate::hlod_runtime::has_content;
-use crate::portal::{Reach, SearchScratch};
+use crate::indoors::{Indoors, Need, Outside, WayOut};
+use crate::portal::{Look, Reach, SearchScratch};
 use crate::{
     CellId, CellState, CellStreamer, DataLayerId, GridDesc, InteriorConfig, InteriorId,
     InteriorWant, PortalGraph, SourcePriority,
@@ -399,6 +400,9 @@ pub struct PlanStats {
     /// Cells a look-ahead sample would have asked for this tick, held back because prefetch
     /// halts at Hard and above (WPART-30).
     pub prefetch_held: u32,
+    /// Cells within a load radius left to their proxies, because every source in range of them
+    /// is in an interior and sees them through no portal (WPART-40).
+    pub out_of_sight: u32,
 }
 
 /// What one [`StreamingPlanner::plan_interiors`] call did (WPART-15).
@@ -423,10 +427,11 @@ pub struct InteriorPlanStats {
 #[derive(Clone, Copy, Debug)]
 struct InteriorSeen {
     distance: f64,
-    /// Wanted active now: a source inside, within the activate radius, or along open portals
-    /// within the stream radius.
+    /// Wanted active now: a source inside, within the activate radius (along open portals, and
+    /// the view margin), or in sight through open portals within the stream radius.
     active: bool,
-    /// Kept active, if it already is: the same within the keep margin.
+    /// Kept active, if it already is: the activate radius within the keep margin, or an open
+    /// path within the stream radius's, in sight or not.
     keep_active: bool,
     /// Within the stream radius.
     load: bool,
@@ -460,6 +465,8 @@ struct Near {
     /// inside now; none when no source is on its way, or its deadline is judged already
     /// (WPART-48).
     needed_in: Option<u32>,
+    /// A source has it within a load radius where it is now, and needs it there.
+    in_range: bool,
 }
 
 /// The earlier of two ticks, either of which may be missing.
@@ -528,6 +535,14 @@ pub struct StreamingPlanner {
     /// Each with the soonest tick a source reaches the activate radius of one of its interiors;
     /// none when only pins want them.
     forced_hosts: BTreeMap<CellId, Option<u64>>,
+    /// The world has proxies round the sources, so an indoor one may leave cells to them.
+    proxies: bool,
+    /// By source, as of the last interior plan: what one that stands in an interior needs of the
+    /// exterior (WPART-40). Empty when none does.
+    indoors: Vec<Option<Indoors>>,
+    /// Cells within a load radius of a source that every such source leaves to their proxies,
+    /// as of the last plan.
+    out_of_sight: BTreeSet<CellId>,
     /// Interiors a source sees (an open path within the activate radius) or stands in, and
     /// those a source stands in, as of the last interior plan.
     interiors_seen: BTreeSet<InteriorId>,
@@ -556,6 +571,9 @@ impl StreamingPlanner {
             interior_wanted: BTreeMap::new(),
             interior_needed: BTreeMap::new(),
             forced_hosts: BTreeMap::new(),
+            proxies: false,
+            indoors: Vec::new(),
+            out_of_sight: BTreeSet::new(),
             interiors_seen: BTreeSet::new(),
             interiors_occupied: BTreeSet::new(),
             seen: BTreeMap::new(),
@@ -593,6 +611,23 @@ impl StreamingPlanner {
         self.needed.remove(&cell).map(|needed| tick <= needed)
     }
 
+    /// Whether there are proxies to leave cells to. Without them an indoor source needs of the
+    /// exterior what one outside does, and what it sees of it is not worked out.
+    pub(crate) fn set_proxies(&mut self, proxies: bool) {
+        self.proxies = proxies;
+    }
+
+    /// The tick `cell` is needed by, for a want not judged yet ([`Self::judge_cell`]).
+    pub(crate) fn needed_tick(&self, cell: CellId) -> Option<u64> {
+        self.needed.get(&cell).copied()
+    }
+
+    /// Whether every source in range of `cell` leaves it to its proxy, as of the last plan: they
+    /// stand in interiors and see it through no portal (WPART-40).
+    pub fn is_out_of_sight(&self, cell: CellId) -> bool {
+        self.out_of_sight.contains(&cell)
+    }
+
     /// Judges the want of `interior`, staged (`Loaded`) at `tick`: whether that was no later
     /// than the earliest tick a source was predicted to reach the activate radius since the
     /// want was made. Each want is judged once: `None` for one judged already, for one only a
@@ -620,8 +655,9 @@ impl StreamingPlanner {
     ///
     /// Per source, a shortest-path search over the portals of `graph` (see
     /// [`crate::PortalGraph`]): an interior reached within the stream radius is wanted
-    /// loaded; it is wanted active within the activate radius, when every portal on a path to
-    /// it is open, or when the source is inside it. Wants are kept until 1.25 times the radius
+    /// loaded; it is wanted active within the activate radius, when a source sees into it through
+    /// open portals (WPART-40), or when the source is inside it; one that is active stays so
+    /// while every portal on a path to it is open. Wants are kept until 1.25 times the radius
     /// (the keep margin). A loaded want is due when the source, at its speed (at least 1 m/s),
     /// reaches the activate radius; an active one now. A pinned region's interiors are wanted
     /// active. New wants wait while the bytes in flight are at budget, except the interior a
@@ -638,6 +674,7 @@ impl StreamingPlanner {
         self.seen.clear();
         self.interiors_seen.clear();
         self.interiors_occupied.clear();
+        self.indoors.clear();
         if graph.interior_count() == 0 {
             self.forced_hosts.clear();
             return stats;
@@ -650,9 +687,10 @@ impl StreamingPlanner {
         let limit = st * margin;
         let tick_hz = f64::from(self.config.tick_hz.max(1));
         let mut reaches = std::mem::take(&mut self.reaches);
-        for source in sources {
-            stats.portals_examined +=
-                graph.search(source.position, limit, &mut self.search, &mut reaches);
+        let margin_m = config.view_margin_m.max(0.0);
+        for (index, source) in sources.iter().enumerate() {
+            let found = graph.search(source.position, limit, &mut self.search, &mut reaches);
+            stats.portals_examined += found.examined;
             let v = source.velocity_m_s;
             let (vx, vy, vz) = (f64::from(v.x), f64::from(v.y), f64::from(v.z));
             let speed = (vx * vx + vy * vy + vz * vz).sqrt();
@@ -661,6 +699,43 @@ impl StreamingPlanner {
             } else {
                 1.0
             };
+            let ticks_to = |metres: f64| (metres.max(0.0) / speed * tick_hz).floor() as u32;
+            if found.indoors && self.proxies {
+                let mut look = |margin_m: f64| {
+                    let sight = graph.look(source.position, margin_m, Look::Out);
+                    stats.portals_examined += sight.examined;
+                    sight.outside
+                };
+                let indoors = Indoors {
+                    reach: match found.way_out {
+                        Some(d) if d <= st => WayOut::Near,
+                        Some(_) => WayOut::Margin,
+                        None => WayOut::Far,
+                    },
+                    out_in: found.way_out.map(ticks_to),
+                    sight_in: ticks_to(margin_m),
+                    plain: look(0.0),
+                    wide: look(margin_m),
+                    keep: look(margin_m * 2.0),
+                };
+                self.indoors.resize(index, None);
+                self.indoors.push(Some(indoors));
+            }
+            // Along open doors an interior is live a view margin before the activate radius, so
+            // that one round a corner is there when the source is at it. Past that, sight decides.
+            let soon = (act + margin_m).min(st);
+            let sight = reaches
+                .iter()
+                .any(|reach| reach.open && reach.distance > soon && reach.distance <= st)
+                .then(|| graph.look(source.position, margin_m, Look::Open { limit_m: st }));
+            if let Some(sight) = &sight {
+                stats.portals_examined += sight.examined;
+            }
+            let sees = |interior: InteriorId| {
+                sight
+                    .as_ref()
+                    .is_some_and(|sight| sight.whole || sight.interiors.contains(&interior))
+            };
             for reach in &reaches {
                 let d = reach.distance;
                 let load = d <= st;
@@ -668,7 +743,9 @@ impl StreamingPlanner {
                 let reached = tick.saturating_add(ticks as u64);
                 let seen = InteriorSeen {
                     distance: d,
-                    active: reach.inside || d <= act || (reach.open && d <= st),
+                    active: reach.inside
+                        || d <= act
+                        || (reach.open && (d <= soon || (d <= st && sees(reach.interior)))),
                     keep_active: d <= act * margin || (reach.open && d <= limit),
                     load,
                     due: load.then_some(reached),
@@ -859,7 +936,24 @@ impl StreamingPlanner {
         sources: &[PlannerSource],
         streamer: &mut CellStreamer<B>,
     ) -> PlanStats {
+        self.plan_over_proxies(tick, sources, &|_| false, streamer)
+    }
+
+    /// [`Self::plan`] for a caller that knows which HLOD proxies are resident: a source that
+    /// stands in an interior, as of the last [`Self::plan_interiors`] for the same sources,
+    /// leaves the exterior cells it cannot see through a portal to a resident proxy above them
+    /// (WPART-40). Without proxies nothing is left out, which is what `plan` does.
+    pub(crate) fn plan_over_proxies<B: AsRef<[u8]>>(
+        &mut self,
+        tick: u64,
+        sources: &[PlannerSource],
+        resident: &dyn Fn(CellId) -> bool,
+        streamer: &mut CellStreamer<B>,
+    ) -> PlanStats {
         let mut stats = PlanStats::default();
+        // They are for this tick's sources alone.
+        let indoors = std::mem::take(&mut self.indoors);
+        self.out_of_sight.clear();
         let grid = *streamer.manifest().grid();
         self.near.clear();
         self.held.clear();
@@ -895,6 +989,7 @@ impl StreamingPlanner {
                     score: standing,
                     load: true,
                     needed_in: None,
+                    in_range: false,
                 },
             );
         }
@@ -913,6 +1008,7 @@ impl StreamingPlanner {
                     // WPART-48: a host is needed when its interior is.
                     needed_in: needed
                         .map(|at| u32::try_from(at.saturating_sub(tick)).unwrap_or(u32::MAX)),
+                    in_range: false,
                 };
                 self.near.insert(cell, near);
             }
@@ -920,7 +1016,15 @@ impl StreamingPlanner {
 
         let mut samples = std::mem::take(&mut self.samples);
         let tick_hz = f64::from(self.config.tick_hz.max(1));
-        for source in sources {
+        // The middles of the wanted interiors' hosts, for the indoor sources.
+        let hosts: Vec<WorldPos> = if indoors.is_empty() {
+            Vec::new()
+        } else {
+            let middle = |cell: &CellId| cell.bounds(&grid).center();
+            self.forced_hosts.keys().map(middle).collect()
+        };
+        let hosted = |bounds: DAabb| hosts.iter().any(|host| bounds.contains_point(*host));
+        for (index, source) in sources.iter().enumerate() {
             if !(source.position.0.x.is_finite() && source.position.0.z.is_finite()) {
                 continue;
             }
@@ -943,6 +1047,13 @@ impl StreamingPlanner {
                     motion: Extrapolation::of(source, &self.config),
                     radius_m: load_r,
                     tick_hz,
+                    indoors: indoors.get(index).and_then(Option::as_ref),
+                    outside: Outside {
+                        grid: &grid,
+                        source: source.position,
+                        hosts: &hosted,
+                        resident,
+                    },
                 };
                 for (i, sample) in samples.iter().enumerate() {
                     // Where the source is now, cells are kept out to the margin. Where it is
@@ -973,6 +1084,11 @@ impl StreamingPlanner {
             }
         }
         self.samples = samples;
+        // What one source leaves to its proxy another in range may need.
+        let near = &self.near;
+        self.out_of_sight
+            .retain(|cell| !near.get(cell).is_some_and(|near| near.in_range));
+        stats.out_of_sight = self.out_of_sight.len() as u32;
 
         // Pinned regions: the cells whose loose bounds reach into one, ranked with the
         // always-loaded cells.
@@ -1004,6 +1120,7 @@ impl StreamingPlanner {
                             score: standing,
                             load: true,
                             needed_in: None,
+                            in_range: false,
                         });
                 }
             }
@@ -1162,12 +1279,26 @@ impl StreamingPlanner {
                 self.held.insert(cell);
                 load = false;
             }
+            // WPART-40: a source inside needs what it sees, and leaves the rest to its proxies.
+            // What it will need on its way out is due when it could be out.
+            let mut not_before = 0;
+            if let Some(indoors) = approach.indoors {
+                let need = indoors.need(cell, &approach.outside);
+                if now && load && !matches!(need, Need::Load(_)) {
+                    self.out_of_sight.insert(cell);
+                }
+                match need {
+                    Need::Load(ticks) => not_before = if now { ticks } else { 0 },
+                    Need::Keep => load = false,
+                    Need::Proxy => continue,
+                }
+            }
             // WPART-48: when a source is predicted to bring the cell inside its load radius, for
             // a want that is new or not judged yet. A cell in reach at the sample before was
             // given its time there.
             let needed_in = match visit.before {
                 _ if !load => None,
-                None => Some(0),
+                None => Some(not_before),
                 Some(before)
                     if ground_distance(before.position, bounds)
                         > approach.radius_m + f64::from(before.spread_m)
@@ -1181,7 +1312,11 @@ impl StreamingPlanner {
             let score = Score {
                 not_under_source: u8::from(!(now && distance <= 0.0)),
                 // A cell only within the keep margin is not needed at any time.
-                due_in_ticks: if load { visit.due_in_ticks } else { u32::MAX },
+                due_in_ticks: if load {
+                    visit.due_in_ticks.max(not_before)
+                } else {
+                    u32::MAX
+                },
                 priority: visit.priority,
                 distance_mm: (distance * 1_000.0) as u64,
             };
@@ -1191,11 +1326,13 @@ impl StreamingPlanner {
                     near.score = near.score.min(score);
                     near.load |= load;
                     near.needed_in = soonest(near.needed_in, needed_in);
+                    near.in_range |= now && load;
                 })
                 .or_insert(Near {
                     score,
                     load,
                     needed_in,
+                    in_range: now && load,
                 });
         }
     }
@@ -1221,6 +1358,9 @@ struct Approach<'a> {
     /// The level's load radius for the source, without any spread.
     radius_m: f64,
     tick_hz: f64,
+    /// What the source needs of the exterior, when it stands in an interior.
+    indoors: Option<&'a Indoors>,
+    outside: Outside<'a>,
 }
 
 impl Approach<'_> {

@@ -366,6 +366,7 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
             self.stats.origin_shifts += 1;
         }
         self.last_shift = shift;
+        self.planner.set_proxies(self.hlod.has_proxies());
         // WPART-15: interiors first, so the plan wants their hosts.
         self.interior_plan = self.planner.plan_interiors(
             tick,
@@ -374,7 +375,12 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
             &self.interior_config,
             &mut self.streamer,
         );
-        let stats = self.planner.plan(tick, sources, &mut self.streamer);
+        // WPART-40: from inside, a cell out of sight goes to a proxy that is there already.
+        let hlod = &self.hlod;
+        let resident = |cell: CellId| hlod.is_resident(cell);
+        let stats = self
+            .planner
+            .plan_over_proxies(tick, sources, &resident, &mut self.streamer);
         self.stats.pressure = pressure;
         self.stats.cells_shed_on_pressure += u64::from(stats.shed);
         self.stats.prefetch_held_on_pressure += u64::from(stats.prefetch_held);
@@ -509,6 +515,13 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
                     let dx = (b.min.0.x - x).max(x - b.max.0.x).max(0.0);
                     let dz = (b.min.0.z - z).max(z - b.max.0.z).max(0.0);
                     if (dx * dx + dz * dz).sqrt() > radius {
+                        continue;
+                    }
+                    // Out of sight of every source, or asked for on a source's way out and
+                    // not needed yet (WPART-40).
+                    if self.planner.is_out_of_sight(cell)
+                        || self.planner.needed_tick(cell).is_some_and(|at| at > tick)
+                    {
                         continue;
                     }
                     if self.missing_scratch.insert(cell)

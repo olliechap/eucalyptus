@@ -1054,6 +1054,7 @@ fn run_case_inner(
         settings.interiors = InteriorConfig {
             stream_radius_m: f64::from(stream),
             activate_radius_m: f64::from(activate),
+            ..InteriorConfig::default()
         };
     }
     let walk = match &case.route {

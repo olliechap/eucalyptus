@@ -296,6 +296,64 @@ fn an_open_path_activates_at_the_stream_radius() {
 }
 
 #[test]
+fn an_open_path_out_of_sight_stays_staged_until_it_is_seen() {
+    // The shop with its inner door in the far corner, 12 m off the street door's line.
+    let mut plan = Plan::new();
+    plan.room(SHOP, [20.0, 0.0, 10.0], [40.0, 5.0, 50.0], 50)
+        .room(BACK, [40.0, 0.0, 10.0], [50.0, 5.0, 50.0], 20)
+        .portal(door(STREET_DOOR, SHOP, None, pos(20.0, 1.0, 30.0)))
+        .portal(door(INNER_DOOR, SHOP, Some(BACK), pos(40.0, 1.0, 42.0)));
+    let mut rig = Rig::new(&mut plan);
+    for portal in [STREET_DOOR, INNER_DOOR] {
+        assert!(rig.partition.set_portal_openness(portal, 1.0));
+    }
+    // 12 m out on the street door's line: the shop is seen; the back room, 35 m along open
+    // doors, is round the corner.
+    rig.at(8.0, 30);
+    assert_eq!(rig.state(SHOP), CellState::Active);
+    assert_eq!(rig.state(BACK), CellState::Loaded);
+    // To the side, in line with both doors: it is seen, at the same distance.
+    let aside = [player(9.0, 23.4)];
+    rig.run(&aside, 30);
+    assert_eq!(rig.state(BACK), CellState::Active);
+    // Seen once, it stays while the way to it is open and within the stream radius's margin.
+    rig.at(8.0, 30);
+    assert_eq!(rig.state(BACK), CellState::Active);
+    // A closed door shows nothing.
+    assert!(rig.partition.set_portal_openness(INNER_DOOR, 0.0));
+    rig.run(&aside, 30);
+    assert_eq!(rig.state(BACK), CellState::Loaded);
+}
+
+#[test]
+fn an_open_room_round_a_corner_is_live_before_the_source_is_near() {
+    // Its door is in the shop's south wall, just inside: out of sight from the street, 15 m away
+    // by the doors while the source is still outside.
+    let mut plan = Plan::new();
+    plan.room(SHOP, [20.0, 0.0, 20.0], [60.0, 5.0, 40.0], 50)
+        .room(BACK, [20.0, 0.0, 10.0], [60.0, 5.0, 20.0], 20)
+        .portal(door(STREET_DOOR, SHOP, None, pos(20.0, 1.0, 30.0)))
+        .portal(PortalRecord {
+            normal: [0.0, 0.0, 1.0],
+            ..door(INNER_DOOR, SHOP, Some(BACK), pos(22.0, 1.0, 20.0))
+        });
+    let mut rig = Rig::new(&mut plan);
+    for portal in [STREET_DOOR, INNER_DOOR] {
+        assert!(rig.partition.set_portal_openness(portal, 1.0));
+    }
+    let mut staged = false;
+    // From 50 m out to 5 m inside.
+    for i in 0..660 {
+        rig.step(&[moving(-30.0 + f64::from(i) * 5.0 / 60.0, 5.0)]);
+        staged |= rig.state(BACK) == CellState::Loaded;
+    }
+    assert!(staged, "out of sight it was only staged");
+    assert_eq!(rig.state(BACK), CellState::Active);
+    // It takes a tick or two to go live, and that was before the source was near.
+    assert_eq!(rig.partition.stats().interior_pop_in_events, 0);
+}
+
+#[test]
 fn a_sealed_portal_streams_nothing_behind_it() {
     let mut rig = Rig::new(&mut shop());
     assert!(rig.partition.set_portal_sealed(STREET_DOOR, true));
@@ -1024,6 +1082,14 @@ fn interior_radii_come_from_settings() {
     .unwrap();
     assert_eq!(set.interiors.stream_radius_m, 60.0);
     assert_eq!(set.interiors.activate_radius_m, 20.0);
+    assert_eq!(set.interiors.view_margin_m, 4.0);
+    let margin = PartitionSettings::from_settings(
+        &resolved(&[("world.portal_view_margin_m", SettingValue::Int(9))]),
+        PartitionRole::Client,
+        60,
+    )
+    .unwrap();
+    assert_eq!(margin.interiors.view_margin_m, 9.0);
     // The activate radius may not pass the stream radius.
     let err = PartitionSettings::from_settings(
         &resolved(&[

@@ -276,6 +276,11 @@ impl HlodRuntime {
         self.proxies.values().filter(|p| p.resident()).count()
     }
 
+    /// Whether the runtime follows any proxy: false for a world without them, and on a server.
+    pub(crate) fn has_proxies(&self) -> bool {
+        !self.proxies.is_empty()
+    }
+
     /// The proxies to draw this tick, ascending by cell, each with its opacity. A proxy
     /// fading out is still listed until it reaches 0.
     pub fn shown(&self) -> &[HlodDraw] {
