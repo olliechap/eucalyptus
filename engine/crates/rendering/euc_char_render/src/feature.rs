@@ -1500,6 +1500,7 @@ const KEYS: &[&str] = &[
     "r.char.crowd_switch_frames",
     "r.char.blob_shadows",
     "r.char.blob_shadow_distance_m",
+    "r.char.crowd_cast_shadows",
     "geo.skinning_method",
 ];
 
@@ -3841,6 +3842,10 @@ impl RenderFeature for CharacterFeature {
             }
             ("r.char.crowd_switch_frames", SettingValue::Int(n)) if (0..=60).contains(n) => {
                 self.crowds.lock().switch_frames = *n as u32;
+                true
+            }
+            ("r.char.crowd_cast_shadows", SettingValue::Bool(on)) => {
+                self.crowds.lock().cast_off = !*on;
                 true
             }
             ("r.char.blob_shadows", SettingValue::Bool(on)) => {

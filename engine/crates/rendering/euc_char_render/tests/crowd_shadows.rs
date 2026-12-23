@@ -839,3 +839,78 @@ fn shadows_change_no_form_on_a_p5_street() {
     assert!(with.4.shadow_drawn > 0);
     assert_eq!(without.4.shadow_drawn, 0);
 }
+
+/// `r.char.crowd_cast_shadows` (CHAR-38): off, crowd bodies and impostors cast into no shadow
+/// view and no map, whatever their own flag; back on, CHAR-25's shadows exactly.
+#[test]
+fn the_crowd_cast_setting_turns_crowd_shadows_off_and_back() {
+    let Some(mut rig) = rig(Lighting::Hook, true, 12.0) else {
+        return;
+    };
+    let (tube, _, clip) = tube_with_impostor(&mut rig);
+    near_impostors(&rig);
+    // A bar member close by is a body; a tube 8 m away is an impostor.
+    let body = rig.member(WorldPos::ORIGIN, 0.0);
+    let far = spawn_tube(&mut rig, tube, clip, at(0.0, 0.0, -8.0));
+    let shadow = shadow_view();
+    let views = [high_camera(), shadow.clone()];
+    let settle = |rig: &mut Rig| {
+        for _ in 0..3 {
+            rig.frame(&views);
+        }
+    };
+    settle(&mut rig);
+    assert_eq!(rig.crowds.form(body), Some(CrowdForm::Body));
+    assert_eq!(rig.crowds.form(far), Some(CrowdForm::Impostor));
+    let on_view = rig.shadow_depth(ViewId(1));
+    let on_cascade = rig.cascade(&views[0]);
+    let on_casting = rig.crowds.shadow_stats().casting;
+    let on_group = rig.crowds.impostor_group(far).unwrap();
+    assert!(count(&covered(&on_view)) > 100);
+    assert!(count(&covered(&on_cascade)) > 0);
+    assert_eq!(on_casting, 1);
+    assert_eq!(on_group & CROWD_GROUP_NO_SHADOW, 0);
+    assert!(rig
+        .passes()
+        .iter()
+        .any(|p| p.ends_with("char.crowd_shadow")));
+
+    rig.set("r.char.crowd_cast_shadows", SettingValue::Bool(false));
+    settle(&mut rig);
+    assert_eq!(count(&covered(&rig.shadow_depth(ViewId(1)))), 0);
+    assert_eq!(count(&covered(&rig.cascade(&views[0]))), 0);
+    assert_eq!(rig.crowds.shadow_stats().casting, 0);
+    assert_ne!(
+        rig.crowds.impostor_group(far).unwrap() & CROWD_GROUP_NO_SHADOW,
+        0
+    );
+    assert!(!rig
+        .passes()
+        .iter()
+        .any(|p| p.ends_with("char.crowd_shadow")));
+    // The members' own flags are kept.
+    assert_eq!(rig.crowds.cast_shadow(body), Some(true));
+    // A blob still draws with crowd map shadows off.
+    rig.crowds
+        .set_blob_shadow(rig.crowd_mesh, Some(euc_char_render::BlobShadow::new(1.0)))
+        .unwrap();
+    rig.frame(&views);
+    assert!(rig
+        .passes()
+        .iter()
+        .any(|p| p.ends_with(euc_char_render::BLOB_MASK_PASS)));
+    rig.crowds.set_blob_shadow(rig.crowd_mesh, None).unwrap();
+
+    // Back on: CHAR-25's shadows, groups and casting exactly.
+    rig.set("r.char.crowd_cast_shadows", SettingValue::Bool(true));
+    settle(&mut rig);
+    assert_eq!(rig.shadow_depth(ViewId(1)), on_view);
+    assert_eq!(rig.cascade(&views[0]), on_cascade);
+    assert_eq!(rig.crowds.shadow_stats().casting, on_casting);
+    assert_eq!(rig.crowds.impostor_group(far), Some(on_group));
+    // A member set not to cast stays so with the setting on.
+    rig.crowds.set_cast_shadow(body, false).unwrap();
+    settle(&mut rig);
+    assert_eq!(rig.crowds.shadow_stats().casting, 0);
+    assert_eq!(rig.crowds.cast_shadow(body), Some(false));
+}

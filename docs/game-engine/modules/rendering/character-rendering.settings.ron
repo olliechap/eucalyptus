@@ -126,6 +126,22 @@
             spec: "Crowds",
         ),
         (
+            // CHAR-38. No tier values: tying it to a tier is a person's call
+            // (reviews/p5/feedback17-ruling.md R7).
+            key: "r.char.crowd_cast_shadows",
+            name: "Crowd shadow maps",
+            help: "Lets crowd characters and their impostors cast into shadow maps. Off is cheaper on phones and the web; give the crowd mesh a blob shadow then, so the crowd still looks grounded. Characters close enough to be full characters still cast.",
+            section: "Crowds",
+            kind: Toggle,
+            default: true,
+            scope: Game,
+            player: Machine,
+            cost: [Gpu],
+            phase: 5,
+            live: true,
+            spec: "Crowds",
+        ),
+        (
             // CHAR-37. The spec gives no value; 100 m is the medium sun shadow distance. Blobs
             // fade out over the last tenth.
             key: "r.char.blob_shadow_distance_m",

@@ -62,6 +62,9 @@ crowds.set_blob_shadow(mesh, Some(BlobShadow::new(0.45)))?; // radius in metres;
 - `r.char.blob_shadows` turns them off; `r.char.blob_shadow_distance_m` (default 100 m) is how
   far they are drawn. `CharacterFeature::blob_stats` and the `blob_listed` and `blob_drawn`
   counters say how many there were.
+- For phones and the web, `r.char.crowd_cast_shadows` off drops crowd bodies and impostors out
+  of the shadow maps; with a blob on the mesh the crowd still looks grounded. People close
+  enough to be full characters still cast.
 
 ## Changing a person's animation
 
@@ -74,7 +77,7 @@ without a fade.
 
 ## Not built yet
 
-A setting to turn crowd shadow-map casting off for cheap builds (CHAR-38). Crowd impostors'
+Crowd impostors'
 shadows in an `euc_client` game's lighting maps (CHAR-30). Hair cards and face presets per
 variant (CHAR-34). Crowd atlases baked by the cook (CHAR-27). The engine's 3D needs WebGPU in a
 browser.

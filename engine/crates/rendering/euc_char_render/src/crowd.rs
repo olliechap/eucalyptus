@@ -753,6 +753,9 @@ impl Member {
 pub(crate) struct CrowdState {
     atlases: Vec<AtlasEntry>,
     meshes: Vec<MeshEntry>,
+    /// `r.char.crowd_cast_shadows` off (CHAR-38): no member casts into a shadow view or a map,
+    /// whatever its own flag.
+    pub(crate) cast_off: bool,
     members: BTreeMap<u32, Member>,
     next_id: u32,
     stats: CrowdStats,
@@ -903,6 +906,7 @@ impl Default for CrowdState {
             fade_pct: DEFAULT_CROWD_FADE_PCT,
             cap_margin_pct: DEFAULT_LOD2_CAP_MARGIN_PCT,
             switch_frames: DEFAULT_CROWD_SWITCH_FRAMES,
+            cast_off: false,
             stepped_frames: DEFAULT_CROWD_SWITCH_FRAMES,
             impostor_stats: CrowdImpostorStats::default(),
             band_stats: CrowdBandStats::default(),
@@ -1376,6 +1380,8 @@ impl Crowds {
         Ok(())
     }
 
+    /// The member's own flag: with `r.char.crowd_cast_shadows` off it casts nothing whatever
+    /// this says (CHAR-38).
     pub fn cast_shadow(&self, id: CrowdId) -> Option<bool> {
         self.lock().members.get(&id.0).map(|m| m.cast_shadow)
     }
@@ -2145,6 +2151,7 @@ impl CrowdState {
             for (id, member) in &self.members {
                 if !member.draws_body()
                     || !member.cast_shadow
+                    || self.cast_off
                     || self.meshes.get(member.mesh.0 as usize).is_none()
                 {
                     continue;
@@ -2227,7 +2234,7 @@ impl CrowdState {
         self.map_members.clear();
         let mut casting = 0u32;
         for (id, member) in &self.members {
-            if !member.draws_body() || !member.cast_shadow {
+            if !member.draws_body() || !member.cast_shadow || self.cast_off {
                 continue;
             }
             casting += 1;
@@ -2245,7 +2252,7 @@ impl CrowdState {
         self.map_cut_members.clear();
         if !self.cuts.is_empty() {
             for (id, member) in &self.members {
-                if !member.draws_body() || !member.cast_shadow {
+                if !member.draws_body() || !member.cast_shadow || self.cast_off {
                     continue;
                 }
                 let mut sphere = None;
@@ -2917,6 +2924,8 @@ impl CrowdState {
         // (CHAR-28); each again per variant worn, tinted with the variant's colour (CHAR-26).
         let mut groups = std::mem::take(&mut self.group_scratch);
         groups.clear();
+        // With `r.char.crowd_cast_shadows` off every impostor member casts none (CHAR-38).
+        let cast_off = self.cast_off;
         for member in self.members.values_mut() {
             member.group = None;
             let k = member.mesh.0 as usize;
@@ -2928,7 +2937,7 @@ impl CrowdState {
             if member.form != CrowdForm::Impostor {
                 continue;
             }
-            let g = match (member.share, member.cast_shadow) {
+            let g = match (member.share, member.cast_shadow && !cast_off) {
                 (0, true) => 0,
                 (0, false) => 1,
                 (s, _) => s as usize + 1,

@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/character-rendering.md](../../modules/rendering/character-rendering.md) |
 | Crates | `euc_char_render` (L3) |
-| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26); crowd switch fade (CHAR-31); crowd parts (CHAR-32); alpha-cut crowd parts (CHAR-35); skin on crowd bodies (CHAR-33); blob shadows (CHAR-37) |
+| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26); crowd switch fade (CHAR-31); crowd parts (CHAR-32); alpha-cut crowd parts (CHAR-35); skin on crowd bodies (CHAR-33); blob shadows (CHAR-37); crowd map shadows setting (CHAR-38) |
 | Next level | v1 for the 3D slice's cast (P3a), skin, hair and crowds (P5), 150-participant LOD (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -61,12 +61,14 @@
 - Blob shadows (CHAR-37, review): a soft round shadow under crowd members, characters and points a
   game places (`char.blob_mask`, `char.blob_apply` at `MaterialResolve`), with no light or shadow
   map.
+- Crowd map shadows setting (CHAR-38, review): `r.char.crowd_cast_shadows` off drops crowd bodies
+  and impostors out of every shadow view and map.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
   skipping unseen skinning, `CharacterLodChain`, variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, cloth, the `r.char.*`
-  settings other than the debug view, the `char.*` surface. Settings: 14 keys, 8 live
+  settings other than the debug view, the `char.*` surface. Settings: 15 keys, 9 live
   (`r.char.lod_distances_m`, `r.char.hero_cap`, `r.char.lod2_cap`, `r.char.crowd_fade_pct`,
   `r.char.lod2_cap_margin_pct`, `r.char.crowd_switch_frames`, `r.char.blob_shadows`,
-  `r.char.blob_shadow_distance_m`): `r.char.debug_view` is read, but it is a
+  `r.char.blob_shadow_distance_m`, `r.char.crowd_cast_shadows`): `r.char.debug_view` is read, but it is a
   `Session` setting, and those are not live until they arrive with Play.
 
 ## Work packages
@@ -4658,7 +4660,7 @@ shadows; Implementation status: blob shadows, CHAR-37).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | CHAR-25, CHAR-37 | todo |
+| P5 | S | CHAR-25, CHAR-37 | review |
 
 **Goal.** One switch drops crowd bodies and crowd impostors out of every shadow view and map, for
 low tiers, phones and the web, without game code. Paired with a blob (CHAR-37), the horde still
@@ -4678,6 +4680,14 @@ cascade coverage exactly; a member set false stays false; a blob still draws), a
 web-profile run of the file.
 
 **Done when.** As CHAR-37, with `check-settings`. No existing expectation changes.
+
+**Built.** As scoped: `CrowdState::cast_off`, read where each member's own flag is read (the
+renderer's shadow views, the map hook's bodies and cut parts, the impostor groups). Measured on
+lavapipe, and under `EUC_RHI_WEB_PROFILE`: off, the shadow view and the cascade hold no crowd
+texel, `casting` is 0, the impostor member's group has `CROWD_GROUP_NO_SHADOW` and
+`char.crowd_shadow` is not added; back on, the shadow view's and the cascade's depth, `casting`
+and the group key equal the first run's exactly. Recorded for a person (ruling R7): whether the
+low tier or the web profile should turn it off with blobs on.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Settings;
 Implementation status).
