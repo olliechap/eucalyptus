@@ -153,6 +153,54 @@ pub fn biped_cycle(name: &str, duration: f32, swing: f32, travel: f32) -> Animat
     }
 }
 
+/// A biped locomotion clip keyed at 30 Hz: the legs as [`biped_cycle`]; the root's speed goes
+/// linearly from `speed_start` to `speed_end` (m/s) while it turns `turn` radians about +Y,
+/// starting along +Z; position integrated at the key times.
+pub fn biped_locomotion(
+    name: &str,
+    duration: f32,
+    swing: f32,
+    speed_start: f32,
+    speed_end: f32,
+    turn: f32,
+) -> AnimationIr {
+    let mut ir = biped_cycle(name, duration, swing, 0.0);
+    let frames = ((duration * 30.0).round() as usize).max(1);
+    let times: Vec<f32> = (0..=frames)
+        .map(|i| duration * i as f32 / frames as f32)
+        .collect();
+    let span = duration.max(1e-6);
+    let yaw = |t: f32| turn * t / span;
+    let speed = |t: f32| speed_start + (speed_end - speed_start) * t / span;
+    // Midpoint rule in 16 steps a key, summed in f64.
+    const STEPS: usize = 16;
+    let mut positions = Vec::with_capacity(times.len() * 3);
+    let (mut x, mut z) = (0.0f64, 0.0f64);
+    positions.extend([0.0, 0.0, 0.0]);
+    for pair in times.windows(2) {
+        let h = (pair[1] - pair[0]) / STEPS as f32;
+        for k in 0..STEPS {
+            let s = pair[0] + h * (k as f32 + 0.5);
+            let (v, a) = (speed(s), yaw(s));
+            x += f64::from(v * euc_math::det::sin(a) * h);
+            z += f64::from(v * euc_math::det::cos(a) * h);
+        }
+        positions.extend([x as f32, 0.0, z as f32]);
+    }
+    let rotations = times
+        .iter()
+        .flat_map(|t| {
+            let h = yaw(*t) * 0.5;
+            [0.0, euc_math::det::sin(h), 0.0, euc_math::det::cos(h)]
+        })
+        .collect();
+    ir.channels
+        .push(keyed(0, AnimPath::Translation, &times, positions));
+    ir.channels
+        .push(keyed(0, AnimPath::Rotation, &times, rotations));
+    ir
+}
+
 /// A held pose on the biped: thighs at `thigh` radians about X, knees bent by `knee`.
 pub fn biped_pose(name: &str, duration: f32, thigh: f32, knee: f32) -> AnimationIr {
     let times = [0.0, duration];

@@ -45,13 +45,13 @@ fn angle_sampled_after_the_tick_reaches_the_view() {
     raw.push(mouse(MS, 100.0, 0.0));
     input.sample(&mut raw, 2 * MS);
     let frames = input.assemble_frames(1, 0, 8 * MS);
-    assert!(close(frames[0].1.view.yaw, 0.1), "{:?}", frames[0].1.view);
+    assert!(close(frames[0].1.view.yaw, -0.1), "{:?}", frames[0].1.view);
 
     // Motion after the tick's input cut-off, still in the ring at the latch.
     raw.push(mouse(3 * MS, 50.0, -20.0));
     let digest = input.map.digest();
     let latched = input.late_latch(&mut raw, 4 * MS).unwrap();
-    assert!(close(latched.view.yaw, 0.15), "{latched:?}");
+    assert!(close(latched.view.yaw, -0.15), "{latched:?}");
     assert!(
         close(latched.view.pitch, 0.02),
         "mouse up looks up: {latched:?}"
@@ -61,16 +61,16 @@ fn angle_sampled_after_the_tick_reaches_the_view() {
     // The latch changed only the view.
     assert_eq!(raw.pending(), 1, "the motion stays for the next sample");
     assert_eq!(input.map.digest(), digest, "no action saw it early");
-    assert!(close(input.look.as_ref().unwrap().tick_view().yaw, 0.1));
+    assert!(close(input.look.as_ref().unwrap().tick_view().yaw, -0.1));
 
     // The next tick carries what the camera showed, once.
     input.sample(&mut raw, 5 * MS);
     let frames = input.assemble_frames(2, 8 * MS, 8 * MS);
-    assert!(close(frames[0].1.view.yaw, 0.15), "{:?}", frames[0].1.view);
+    assert!(close(frames[0].1.view.yaw, -0.15), "{:?}", frames[0].1.view);
     assert!(close(frames[0].1.view.pitch, 0.02));
     let latched = input.late_latch(&mut raw, 6 * MS).unwrap();
     assert!(
-        close(latched.view.yaw, 0.15),
+        close(latched.view.yaw, -0.15),
         "no double count: {latched:?}"
     );
     assert_eq!(latched.oldest_event_ns, None);
@@ -79,7 +79,7 @@ fn angle_sampled_after_the_tick_reaches_the_view() {
     input.look.as_mut().unwrap().enabled = false;
     raw.push(mouse(7 * MS, 10.0, 0.0));
     let latched = input.late_latch(&mut raw, 8 * MS).unwrap();
-    assert!(close(latched.view.yaw, 0.15));
+    assert!(close(latched.view.yaw, -0.15));
 }
 
 #[test]
@@ -124,7 +124,7 @@ fn markers_in_order() {
 
     // The plugin latched in the frame: the camera has the sampled motion.
     let latched = runtime.lock().unwrap().look.as_ref().unwrap().latched();
-    assert!(close(latched.view.yaw, 0.2), "{latched:?}");
+    assert!(close(latched.view.yaw, -0.2), "{latched:?}");
     assert!(latched.at_ns > 0);
 }
 
@@ -179,7 +179,8 @@ fn gyro_and_flick_stick_turn_the_tick_and_the_camera() {
         },
     });
     input.sample(&mut raw, 22 * MS);
-    let want = 0.018 - std::f32::consts::FRAC_PI_2;
+    // Yaw grows to the left.
+    let want = std::f32::consts::FRAC_PI_2 - 0.018;
     let latched = input.late_latch(&mut raw, 23 * MS).unwrap();
     assert!(close(latched.view.yaw, want), "{latched:?}");
     let frames = input.assemble_frames(2, 8 * MS, 8 * MS);

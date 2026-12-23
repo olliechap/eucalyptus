@@ -126,7 +126,13 @@ pub struct Bus {
     pub volume_db: f32,
     /// The bus's echo, set with [`AudioEngine::set_bus_echo`] (AUD-24).
     pub echo: Option<Echo>,
+    /// How fast the bus's voices play, 1 for normal, set with [`AudioEngine::set_bus_speed`]
+    /// (KERN-52).
+    pub speed: f32,
 }
+
+/// The slowest and fastest a bus plays ([`AudioEngine::set_bus_speed`]); at 0 it holds.
+pub const BUS_SPEED_RANGE: std::ops::RangeInclusive<f32> = 0.0625..=4.0;
 
 /// Longest echo delay a bus takes, in seconds.
 pub const MAX_ECHO_DELAY_S: f32 = 2.0;

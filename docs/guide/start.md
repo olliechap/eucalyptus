@@ -6,7 +6,8 @@ Use the engine's `games_create` tool (the engine MCP server, [agents.md](../agen
 studio's New game page. For a 2D game pick the `2d_top_down` template: the game starts as a copy
 of [eucalyptus-2d-starter](https://github.com/olliechap/eucalyptus-2d-starter), pinned to the
 engine commit the starter pins, with its `Cargo.lock`, the lean client features and a working
-window, test and screenshot. Read the starter's README for what each file does.
+window, test and screenshot. Read the starter's README for what each file does. For a 3D game, read
+this page and then [Start a 3D game](start-3d.md).
 
 Making the repository by hand is in [Games in their own repositories](../games.md): one `rev` on
 every engine line, the engine's `Cargo.lock` and toolchain at that `rev`, `default-features =

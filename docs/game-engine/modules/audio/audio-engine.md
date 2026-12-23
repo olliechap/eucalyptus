@@ -71,6 +71,8 @@ Chip songs play through the existing media path rather than a synth voice on the
 **Built (music that follows the game, AUD-08, review).** `AudioEngine::load_music` takes a `MusicSet` (RON): states that play segments one after another, segments of layers with a tempo map, transitions, and stingers. The game asks `music_mut()` for a state on the next beat, bar or segment end (`request`; `request_in` lands on the line nearest a moment ahead), moves an intensity from 0 to 1 that fades each layer by its own curve, and plays stingers, which wait for their beat and can duck the layers. `position` and `seconds_to` give the beat back to the game. The plan is made on the game thread and lands to the sample: voices start on exact frames ahead of time, levels are fades the audio thread works out from its frame number, and music voices are locked to the clock, so late starts, dry streams and stalls of the game cost a gap at most and never the beat. Music voices are always real. Layers and stingers play on `music.score` and `music.stinger` under `music`. `euc_client`'s `Audio::load_music` loads a set and its sounds from the game's content. Without music the mix is unchanged. Not done: equal-power crossfades, an agent tool (AUD-26).
 
 
+**Built (a bus's speed, KERN-52, review).** `AudioEngine::set_bus_speed(bus, speed)` (0.0625 to 4, or 0 to hold them silent where they are) plays every voice on a bus, and on the buses under it, slower and lower or faster and higher, multiplied down the tree; a virtual voice keeps the same slowed time. The game client sets it on the buses a game lists in `SlowsWithGame::sound_buses`.
+
 ## Purpose and scope
 
 `euc_audio` is the complete runtime audio system: a real-time mixer on its own thread, an
