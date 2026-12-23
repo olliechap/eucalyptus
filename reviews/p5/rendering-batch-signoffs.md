@@ -157,3 +157,25 @@ it stays. Gates: a calm sea over a bed falling 1 in 8 to 14 m, seen from 9 m up,
 of the exact one at every pixel from 20 to 150 m; ENV-07's other tests pass unedited. Re-blesses
 `ocean_shore.png` only, a new check.
 **Spec.** [environment.md](../../modules/rendering/environment.md), "Water".
+
+## Added after the merge of `main`
+**10. `city_rain.png` and `city_snow.png` re-blessed on `cf4be711e`: approved** (Decision Maker, delegated,
+2026-12-23). This is the new check ruling 9 asks for; the owner's approval above was of the older pictures.
+Judged from the pictures, the shader change and the reported test figures; nothing was built or rendered.
+- *Measured before this ruling.* FLIP mean 0.0270 (rain) and 0.0256 (snow) against the old pictures. With
+  LGT-56's line of the resolve put back, 0.0001 and 0.0005. The 13 other tests in `wetness.rs` pass.
+- *The walls are LGT-56 doing its job.* Seen from above, a wall's reflected direction points below the
+  horizon, so the old code gave it only the dark lower hemisphere. At roughness 0.7 to 0.9 the lobe also
+  sees 0.2 to 0.43 of the sky. In nits, the walls' gain is in the ratio 1 : 1.2 : 1.6 (red, green, blue),
+  against 1 : 1.23 : 1.64 for upper less lower sky, and its size is a reflectance of 2 to 7%, strongest at
+  grazing angles. A defect in the wetness pass would not follow the sky's colour and the angle.
+- *What ENV-09 guards has not moved.* The sky is identical, sampled road and pavement stay within 1 of 255,
+  and puddles, wet film, snow cover and shadows look the same.
+- *One correction: not all of it is LGT-56.* The largest snow difference (17 of 255) is about 25 single
+  pixels along the kerbs. They gain some 430 nits of white, which is sun and not sky, and rise towards their
+  lit neighbours. That fits LGT-57, which removes dotted contact shadows. It is inferred from the colour, not
+  isolated by a run; it fits the 0.0005 left over, and it is an improvement.
+- *Conditions.* The bound stays 0.01. Only these two files change: `wetness_debug.png` and every other golden
+  keep their bytes. The approved files begin `044ebeb2` (rain) and `d2bf1654` (snow) in SHA-256; they
+  were already in the working tree when this was written. Different bytes, or another cause, is a new check.
+  The full gate still runs on the tree that lands. ENV-09 stays `review`, and ruling 9's checks stay carried.

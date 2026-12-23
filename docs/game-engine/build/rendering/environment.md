@@ -3548,6 +3548,8 @@ nor has anything on a real GPU.
 
 Still open:
 - Person check: (Approved by Ollie, 2026-12-23: met.) Approve `city_rain.png`, `city_snow.png` and `wetness_debug.png`.
+  `city_rain.png` and `city_snow.png` were re-blessed after LGT-56 and LGT-57 (Delegated, Decision Maker,
+  2026-12-23: met, `reviews/p5/rendering-batch-signoffs.md` 10).
 - Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23.) A wet city at night on a
   real GPU. Pass time is VER-20's.
 - Until ENV-35, translucent and forward surfaces and shading models other than standard stay dry.
