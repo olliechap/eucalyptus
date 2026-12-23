@@ -639,8 +639,17 @@ fn the_first_preferred_locale_with_a_table_is_matched() {
     assert_eq!(pick(&["zh-Hans-CN"]), some("zh-Hans-CN"));
     assert_eq!(pick(&["zh-CN"]), some("zh-CN"));
     assert_eq!(pick(&["zh-Hant-TW", "zh-TW"]), None);
-    // A region with no table does not read another region's.
-    assert_eq!(pick(&["pt-PT"]), None);
+    // A region with no table reads another region's, under that table's tag, before the next
+    // language in the player's list.
+    assert_eq!(pick(&["pt-PT"]), some("pt-BR"));
+    assert_eq!(pick(&["pt-PT", "fr"]), some("pt-BR"));
+    assert_eq!(
+        match_locale(&["en-GB", "fr"], &["fr", "en-US"]),
+        some("en-US")
+    );
+    assert_eq!(match_locale(&["es-CL"], &["es-MX", "es-AR"]), some("es-AR"));
+    // A parent comes before another region.
+    assert_eq!(match_locale(&["pt-PT"], &["pt-BR", "pt"]), some("pt-PT"));
     assert_eq!(pick(&["ja-JP", "ko"]), None);
     assert_eq!(pick(&[]), None);
     assert_eq!(match_locale(&["en"], &[]), None);
@@ -652,9 +661,16 @@ fn the_first_preferred_locale_with_a_table_is_matched() {
     }
     let loaded: Vec<String> = s.locales().map(String::from).collect();
     let loaded: Vec<&str> = loaded.iter().map(String::as_str).collect();
-    for tag in ["fr-CA", "zh-CN", "zh-Hans-CN", "pt-BR", "en-GB"] {
+    for (tag, shown) in [
+        ("fr-CA", "fr-CA"),
+        ("zh-CN", "zh-CN"),
+        ("zh-Hans-CN", "zh-Hans-CN"),
+        ("pt-BR", "pt-BR"),
+        ("pt-PT", "pt-BR"),
+        ("en-GB", "en-GB"),
+    ] {
         let picked = match_locale(&[tag], &loaded).unwrap();
         s.set_locale(&picked).unwrap();
-        assert_eq!(s.locale(), tag);
+        assert_eq!(s.locale(), shown);
     }
 }

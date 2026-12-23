@@ -24,7 +24,8 @@ use icu_decimal::input::Decimal;
 use icu_decimal::options::{DecimalFormatterOptions, GroupingStrategy};
 use icu_decimal::DecimalFormatter;
 use icu_locale::fallback::LocaleFallbacker;
-use icu_locale::Locale;
+use icu_locale::subtags::{Language, Script};
+use icu_locale::{Locale, LocaleExpander};
 use icu_plurals::{PluralRuleType, PluralRules};
 use serde::Deserialize;
 
@@ -357,17 +358,42 @@ fn tables_for(tag: &str, tables: &[&str]) -> Vec<String> {
     out
 }
 
+/// The language and the likely script of a tag: `pt-PT` and `pt-BR` agree, `zh-TW` (traditional)
+/// and `zh-Hans` do not.
+fn language_and_script(expander: &LocaleExpander, tag: &str) -> Option<(Language, Option<Script>)> {
+    let mut id = Locale::try_from_str(tag).ok()?.id;
+    expander.maximize(&mut id);
+    Some((id.language, id.script))
+}
+
 /// The locale to show a player whose system prefers `preferred`, most preferred first, in a game
-/// with `tables` (their normalised tags, as [`Strings::locales`] gives them): the first preferred
-/// locale that reads one of the tables, its own or a CLDR parent's. The answer is the preferred
-/// tag, normalised and not the table's, so `en-GB` over an `en` table writes numbers the British
-/// way. A tag that is not valid is passed over. `None` when no preferred locale reads a table:
-/// the game shows its source table.
+/// with `tables` (their normalised tags, as [`Strings::locales`] gives them). Each preferred tag
+/// is tried in turn:
+///
+/// - It reads a table, its own or a CLDR parent's. The answer is the preferred tag, normalised
+///   and not the table's, so `en-GB` over an `en` table writes numbers the British way.
+/// - Else a table of another region has its language and likely script (`pt-PT` over a `pt-BR`
+///   table), the first in tag order. The answer is that table's tag, since
+///   [`Strings::set_locale`] reads only parents.
+///
+/// A tag that is not valid is passed over. `None` when no preferred language has a table: the
+/// game shows its source table.
 pub fn match_locale(preferred: &[impl AsRef<str>], tables: &[&str]) -> Option<String> {
+    let expander = LocaleExpander::new_common();
     preferred
         .iter()
         .filter_map(|tag| normalise_locale(tag.as_ref()))
-        .find(|tag| !tables_for(tag, tables).is_empty())
+        .find_map(|tag| {
+            if !tables_for(&tag, tables).is_empty() {
+                return Some(tag);
+            }
+            let wanted = language_and_script(&expander, &tag)?;
+            tables
+                .iter()
+                .filter(|t| language_and_script(&expander, t) == Some(wanted))
+                .min()
+                .map(|t| t.to_string())
+        })
 }
 
 /// The CLDR data one locale formats with. Built when a locale is chosen, so formatting reads it

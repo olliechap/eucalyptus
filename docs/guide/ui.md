@@ -118,8 +118,9 @@ same through `UiSettings::apply`. Left empty, it follows the player's system: `a
 first of the languages the system (or the browser) prefers that the loaded tables serve, or the
 source table when none does. So add every table before `apply`, and in a test or a capture that
 must not depend on the machine's language call `apply_with_locales(&mut ui, scale, &[])`. A
-region with no table reads its parent's, never another region's (`pt-PT` does not read `pt-BR`), so
-name a folder `pt` when one translation serves both. A key a locale lacks is drawn from the
+system language whose region has no table takes another region's (`pt-PT` takes `pt-BR`), but
+`set_locale` and a player's own `ui.locale` read only parents, so name a folder `pt` when one
+translation serves both. A key a locale lacks is drawn from the
 source table and reported by `ui.strings().take_missing()`; a key no table has draws as `⟦id⟧`.
 
 **Messages are MessageFormat 2** (the engine's subset). Arguments are `{$name}`; `{name}` without

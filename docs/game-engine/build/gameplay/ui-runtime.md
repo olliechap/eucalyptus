@@ -1686,6 +1686,8 @@ label), `audit_reports_characters_no_font_has`, `audit_leaves_the_tree_as_it_was
   text's size, because taffy keeps a leaf's measured size until the leaf is marked. `UiTree::update`
   now measures every leaf again when the strings change (`remeasure_all`), so a switched screen is
   the size the audit judged. `a_locale_switch_measures_text_again` fails without it.
+  `UiTree::set_viewport` measures again too when the scale changes, for the same reason
+  (`a_scale_change_measures_text_again`; point 6a of `reviews/p5/batch1-questions-ruling.md`).
   Measuring costs time: `bench_locale_switch`'s cold switch in a release build went from 1.1 to
   1.4 ms without the fix to 10 to 13 ms with it, and a warm one from 0.5 to 0.6 ms to 3.2 to
   4.1 ms (two runs each, back to back, on a container shared with other builds), against the
@@ -1744,7 +1746,9 @@ impl UiSettings {
    `POSIX`.
 2. `match_locale`: the first preferred tag, normalised, whose CLDR chain reads a table, by the code
    `Strings::set_locale` uses. The preferred tag is the answer, not the table's, so `en-GB` over
-   `en` keeps British number formats.
+   `en` keeps British number formats. Failing that, before the next preferred tag: a table with the
+   same language and likely script, the first in tag order, under its own tag (point 8 of
+   `reviews/p5/batch1-questions-ruling.md`).
 3. `UiSettings::apply` with `ui.locale` empty sets that locale, or the fallback table when nothing
    matches. A set `ui.locale` never asks the system.
 4. `deny.toml` bans the crate outside `euc_platform`; `check-server` forbids it in a server.
@@ -1776,9 +1780,9 @@ system when the player chose a language.
   while the game runs shows at the next `apply` or start.
 - `UiSettings::apply_with_locales` is there so a game's tests and captures do not depend on the
   machine's language; `&[]` gives the source table.
-- A region with no table does not read another region's: `pt-PT` over a lone `pt-BR` table shows the
-  source table, because UI-11's fallback is CLDR parents only. A game that wants its Portuguese to
-  serve both names the folder `pt`.
+- A system set to `pt-PT` takes a lone `pt-BR` table; `Strings::set_locale` and a player's own
+  `ui.locale` still read CLDR parents only (UI-11). A game that wants its Portuguese to serve both
+  names the folder `pt`.
 
 **Still open:**
 - Person check: on Windows 10 or 11 with French first in Settings, Time and language, Language and
@@ -1810,6 +1814,20 @@ breaking (ICU4X's LSTM or dictionary data, with its size decided then), Indic ch
 emoji, hyphenation.
 
 **Spec.** Text; Evolution path.
+
+### UI-39 Control labels wrap as they are measured
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | UI-35 | todo |
+
+**Scope.** Filed by `reviews/p5/batch1-questions-ruling.md` (point 6b). `Button`, `Toggle`, `Slider`
+and `Choice` measure their label wrapped but paint it on one line, so a long translation overlaps or
+overflows. Paint it wrapped and vertically centred in the width it was measured for, clear of the
+track, box or value. Labels that fit on one line draw exactly as before. `loc_audit` follows. Test
+each widget with a long label. A changed golden waits for a person.
+
+**Spec.** Text; Widgets; UI-35.
 
 ## Module rules for implementers
 
