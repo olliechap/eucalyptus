@@ -8,8 +8,8 @@
 //! (`prewarm::warm_pipelines`). With `tools` (the default) it is also the packer behind the
 //! `euc-package` command: [`pack::Packager`], [`archive`], [`notices`], [`chunk`], [`store`]
 //! and [`codesign`], patch planning ([`plan`]) and the delta applicator ([`apply`]), the
-//! dedicated server's OCI image ([`server_image`]), and a game's web release for a static host
-//! ([`web`]).
+//! dedicated server's OCI image ([`server_image`]), a game's web release for a static host
+//! ([`web`]), and the release checklist report ([`cert`]).
 //!
 //! Spec: `docs/game-engine/modules/build-ops/packaging-deployment.md`.
 
@@ -29,6 +29,8 @@ mod agent_surface;
 pub mod apply;
 #[cfg(feature = "tools")]
 pub mod archive;
+#[cfg(feature = "tools")]
+pub mod cert;
 #[cfg(feature = "tools")]
 pub mod chunk;
 #[cfg(feature = "tools")]
@@ -109,6 +111,8 @@ pub enum PackageError {
     Tool { tool: String, message: String },
     #[error("{path}: {message}")]
     Io { path: String, message: String },
+    #[error("certification incomplete: {0} open items")]
+    CertBlocked(u32),
     #[error("{what}: {message}")]
     Format { what: String, message: String },
     #[error("{0}")]

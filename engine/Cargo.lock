@@ -2755,6 +2755,7 @@ dependencies = [
  "euc_kernel",
  "euc_knowledge",
  "euc_math",
+ "euc_package",
  "euc_reflect",
  "euc_renderer",
  "euc_rhi",

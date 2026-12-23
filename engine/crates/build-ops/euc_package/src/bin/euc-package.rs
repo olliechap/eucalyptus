@@ -16,6 +16,7 @@
 //!     --manifest-path <game>/Cargo.toml [--product <name>] [--content-licences <file>]
 //!     [--licence-texts <dir>] [--no-wasm-opt]
 //! euc-package symbolicate --symbols <store dir> --report <report.json>
+//! euc-package cert check|report ... (`euc-package/cert.rs`)
 //! euc-package verify <archive.zip> --trust <key.pub>... [--dev]
 //! euc-package keygen --out <file> [--release]
 //! euc-package content-key --key <secret key or .pub> [--project <dir>]
@@ -38,6 +39,9 @@
 //! The signing key is a file outside the repo, given by `--key` or `EUC_PACKAGE_KEY`. Code
 //! signing and store upload run only when their tools are configured in the environment; the
 //! packer says what it skipped.
+
+#[path = "euc-package/cert.rs"]
+mod cert;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -68,6 +72,7 @@ Usage: euc-package package --game <crate> --out <dir> --key <file> [options]
        euc-package content-key --key <secret key or .pub> [--project <dir>]
        euc-package sign-content --key <file> --project <dir> <package.mpak>...
        euc-package notices --game <crate> --out <dir> [options]
+       euc-package cert check|report [options] (euc-package cert help)
 
 package options:
   --platform linux|windows|macos   target OS (default: this machine's)
@@ -151,6 +156,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if command == "cert" {
+        return cert::run(&parsed);
+    }
     let result = match command.as_str() {
         "package" => package(&parsed),
         "verify" => verify(&parsed),

@@ -35,9 +35,12 @@
   tables, `CurrentCell` from a `PatchFocus` of new-image spans, `Rest`), and `apply::Patcher`
   downloads a phase, reads the new tables from what has arrived, rebuilds the new build beside
   the install, verifies it and swaps it in, resuming or rolling back after an interruption.
+- PKG-07 (review): the release checklist report. `cert.rs` judges one built package by the
+  checklists in `cert/`, `euc-verify`'s gate reports and a person's sign-offs for that build
+  (`euc-package cert check` and `cert report`).
 - **Missing:** a loading screen or menu that draws the warm-up progress, real signing and store upload (need a person with
   certificates and accounts), live patch, DLC, the mod packer, console
-  targets, server images, certification reports. Settings: 4
+  targets with their checklist. Settings: 4
   keys, 2 live.
 
 ## Work packages
@@ -310,12 +313,47 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | BUILD-13 | todo |
+| P5 | M | BUILD-13 | review |
 
-**Scope.** A checklist report wired to gate ids, with clause ids and our own paraphrases (no vendor
-document text); a missing gate fails the report.
+**Goal.** `euc-package cert report` says whether one built package is ready to release, from a
+checklist whose automatic rows name verification gates and whose manual rows need a person's
+sign-off for that build. A gate that is unknown, skipped or did not run fails it, and cannot be
+waived. The engine's own checklists for PC, dedicated servers and the web are in `cert/`; nothing
+from a platform holder is in the repository. Ruling: `reviews/pkg07-ruling.md` (points 2 to 12 are
+the data, API, rows and tests).
+
+**Read first.** That ruling; `euc_verify` `report.rs` and `gate.rs`; `euc_package` `verify.rs`,
+`server_image.rs` and `web.rs`; `verify/gates/engine.ron`.
+
+**Tests, Done when, Review.** Ruling points 12 and 13.
 
 **Spec.** Task slicing step 8; invariant 6.
+
+**Built (review).** `euc_package/src/cert.rs` behind `tools` (`Checklist`, `gate_ids`,
+`GateEvidence`, `SignOff`, `CertBuild`, `CertReport::evaluate`, which reads no file and no clock),
+the command in `src/bin/euc-package/cert.rs`, and `PackageError::CertBlocked`. No new third-party
+crate, setting or layer change; `euc_verify` takes `euc_package` as a dev-dependency only. `cert`
+is a protected area of the qa-lead (`agents/protected-areas.ron`).
+
+- **Two rows are `Manual` where the ruling has `Auto`.** EUC-PC-05 and EUC-SRV-04 name
+  `gate.fuzz` for damaged packets and hostile input, but that gate runs the crates with a
+  `tests/fuzz.rs`, and no networking crate has one. The replication and RPC decoders are fuzzed by
+  `gate.cargo_fuzz`, which runs nightly and not at a release. By the ruling's point 10 the rows are
+  `Manual`, so the count is 10 `Auto` and 24 `Manual`, not 12 and 22. VER-71 can make them `Auto`.
+- EUC-SRV-02 says "the engine's headless simulation": `gate.determinism` runs `euc_ecs`'s headless
+  world, not a game's.
+- `CertBuild::open` checks more than the ruling's table, so that a build key names what was
+  checked. For a server image: every blob against its digest, `index.json`, and the unsigned
+  descriptor against the image's labels. For a web release: the hashed module and wasm against
+  their names, and every `.mpak` in the folder pinned. The notices, wasm-bindgen's snippets and the
+  `.br` and `.gz` copies are not named by hash, so a web key does not cover them.
+- Beside the ruling's API: `people`, `ron_files`, `SignOff::load`, `CertStatus::is_open`,
+  `CertReport::{require_ready, summary, write}`, `CertEvidence` and the report's file names, which
+  the command uses. `write` refuses a confidential report a folder inside the project.
+- Tests: `euc_package/tests/cert.rs` (the ruling's 18, and `the_unit_test_evidence_names_real_tests`,
+  which fails when a test a `gate.unit` row names is renamed) and `euc_verify/tests/cert_report.rs`.
+  The ruling's five mutants each fail a test.
+- Person check: a person reads the three checklists before the first real release.
 
 ### PKG-08 Mod packer
 
@@ -345,7 +383,8 @@ verified base package; an unverified one never does (IO-37).
 |---|---|---|---|
 | P6 | L | RHI-17, PKG-07 | blocked: decision (console SDK access) |
 
-**Scope.** Console package targets behind the first console backend.
+**Scope.** Console package targets behind the first console backend, and a console `CertPlatform`
+whose checklist is kept outside the repository (`reviews/pkg07-ruling.md`, points 2 and 3).
 
 **Spec.** [Evolution path](../../modules/build-ops/packaging-deployment.md#evolution-path) v1.
 
@@ -1358,6 +1397,42 @@ from an origin other than the page's.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (web
 release).
+
+### PKG-35 A package records its engine commit
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PKG-07 | todo |
+
+**Goal.** Filed by the PKG-07 ruling (`reviews/pkg07-ruling.md`). `cert report` takes the engine
+commit from the caller, so nothing proves that the gate reports are of the engine in the package.
+The manifest, the server descriptor and the web release's report gain the commit of the `euc_*`
+crates the build used, from `cargo metadata` (a git dependency's revision, or a path dependency's
+`HEAD`, with a dirty tree marked). It is left out when unknown, so older manifests hash as before.
+`cert report` then takes the commit from the package and refuses a dirty one.
+
+**Tests.** A package of a git dependency and of a path dependency records the right commit; a dirty
+tree is marked and refused by the report; a manifest without the field reads and hashes as before.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (Server images
+and certification).
+
+### PKG-36 Release needs a ready report
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | PKG-07, PKG-35, IO-37 | todo |
+
+**Goal.** Filed by the PKG-07 ruling (`reviews/pkg07-ruling.md`); the spec's v2 line "Certification
+report blocks release". `--upload` refuses a build without a `Ready` report for its build key.
+`package_cert_report`, a read-only tool, lists a checklist's gaps. Rows for the compiled-in content
+key (IO-37) are added, which needs a person.
+
+**Tests.** An upload without a report, with a `Blocked` one and with another build's is refused; the
+tool writes nothing and never signs off a row.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (Server images
+and certification; Agent surface).
 
 ## Module rules for implementers
 

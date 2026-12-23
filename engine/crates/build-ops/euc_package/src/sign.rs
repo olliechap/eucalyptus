@@ -124,6 +124,8 @@ pub fn verify_signature(
 }
 
 #[cfg(feature = "tools")]
+pub(crate) use tools::refuse_inside;
+#[cfg(feature = "tools")]
 pub use tools::SigningKey;
 
 #[cfg(feature = "tools")]
