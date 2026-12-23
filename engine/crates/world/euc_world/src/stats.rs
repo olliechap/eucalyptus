@@ -161,7 +161,7 @@ pub const WORLD_METRICS: [MetricDesc; 14] = [
     MetricDesc::counter(
         "euc.world.deadline_miss",
         "count",
-        "Cells that became active after the tick they were needed.",
+        "Cells active, and interiors staged, after the tick they were needed.",
     ),
     MetricDesc::counter(
         "euc.world.cells_failed",

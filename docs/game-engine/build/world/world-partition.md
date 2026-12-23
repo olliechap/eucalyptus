@@ -4669,16 +4669,30 @@ in every case. `interior_hop`: 38,977 ticks and 88 doors as before, 272 interior
 
 Still open:
 - Noticed, outside this WP: in `interior_hop` every one of the 30 cells that load on the walk misses its
-  deadline (96 at full length), so the case's whole `deadline_hit_ratio` is 65 of 95 (272 of 368). The walker is a `Static` source,
-  so a cell is due on the tick it is wanted; as a `Ground` source at 5 m/s it would look 20 m
-  ahead, one sample, and a cell first in reach there is also due at once. None is late to be seen.
-  It is the same fault for cells, and mending it moves IO due ticks, which this WP may not. An
-  interior's host, wanted for the interior alone, is due at once too.
-- `StreamLimits` has no deadline ratio, for cells or interiors, so only the tests above judge it. At
+  deadline (96 at full length), so the case's whole `deadline_hit_ratio` is 65 of 95 (272 of 368). The walker is a `Ground` source at
+  5 m/s, which looks ahead one sample, and a cell first reached at a sample is due at the one before
+  it, here the current tick. None is late to be seen. An interior's host, wanted for the interior
+  alone, is due at once too. Filed as WPART-48.
+- `StreamLimits` has no deadline ratio, for cells or interiors, so only the tests above judge it (WPART-48). At
   full length `drive_300`'s cells meet 95.7% of theirs (5,207 of 5,441), under the row's hard 98%.
 - `xtask ci` was not run for this WP.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) ("Interiors and portals"); WPART-39.
+
+### WPART-48 Cell deadlines that can be met
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | WPART-47 | todo |
+
+**Scope.** Filed by `reviews/p5/batch3-ruling.md` (point 3). A cell first reached at a look-ahead sample
+is due at the sample before, which for a slow source is now. Judge each cell want once, on becoming
+active, against the tick its source was predicted to bring it inside the load radius (at once if
+already inside). A host wanted for an interior takes the interior's tick. IO due ticks do not change.
+`StreamLimits` gains the ratio for cells and interiors: 99.5% target, 98% hard. A case still under 98%
+is a planner fault to fix; the limit stays. A slow disk must fail.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (Performance budgets, Testing); WPART-47.
 
 ## Module rules for implementers
 
