@@ -23,6 +23,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Read keys, pads, the mouse, clicks and touch | [Input](input.md) |
 | Walk a character, collide, walk to a clicked point | [Movement](movement.md) |
 | Make many characters walk a navmesh, or a horde chase the player | [Crowds and hordes](crowds.md) |
+| Draw hundreds of 3D characters: a lighter mesh by distance | [Hordes](hordes.md) |
 | Follow the player with the camera, top-down or isometric | [Camera](camera.md) |
 | Have several places or rooms and move between them | [Places and rooms](places.md) |
 | Pick up, carry, equip and use items; roll loot | [Items, inventory and loot](items.md) |

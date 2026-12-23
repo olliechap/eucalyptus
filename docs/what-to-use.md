@@ -111,6 +111,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | The same frame on the GPU | `euc_iso::IsoGpu` and `GpuChunkCache`; switch when the CPU frame no longer fits the budget |
 | A character's expressions and other shapes from a glTF file | Nothing to convert: they import by name (APIPE-56); `euc_client::morph_targets_from_ir` for the GPU, `MorphTargets::index_of("smile")` for a shape's index |
 | Surfaces lit by a painted sky's own colours, warm toward a sunset | Nothing: `AnalyticSky::directional_ambient` is on by default (ENV-31) |
+| Hundreds of animated 3D characters on screen | `euc_char_render::Characters::set_mesh_lods` (a lighter mesh by distance, capped near the camera); [Hordes](guide/hordes.md) |
 
 ## Sound
 

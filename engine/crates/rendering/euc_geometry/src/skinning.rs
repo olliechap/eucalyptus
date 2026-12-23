@@ -429,13 +429,26 @@ pub fn morph_point(point: Vec3, vertex: usize, targets: &MorphTargets, weights: 
     out
 }
 
-/// An instance's morph targets: where its deltas sit and its weights.
+/// One mesh's morph deltas in the morph buffer, shared by every instance given the same
+/// [`MorphTargets`] allocation ([`Skinning::set_shared_morphs`]).
 #[derive(Clone, Debug)]
-struct Morphs {
-    records: Arc<Vec<f32>>,
+struct MorphSet {
+    targets: Arc<MorphTargets>,
     /// First delta record in the morph buffer; one record per vertex and target.
     first_record: u32,
-    targets: u32,
+    records: u32,
+    /// Instances using it; the records are freed with the last.
+    users: u32,
+    /// Not written to the buffer yet.
+    dirty: bool,
+}
+
+/// An instance's morph targets: which deltas it reads and its weights.
+#[derive(Clone, Debug)]
+struct Morphs {
+    /// Index into the pass's morph sets.
+    set: usize,
+    first_record: u32,
     weights: Vec<f32>,
     /// The weights the last prepared frame used, for motion vectors.
     previous: Vec<f32>,
@@ -473,10 +486,13 @@ pub struct SkinnedVertex {
 pub struct SkinningStats {
     pub instances: u32,
     pub vertices: u32,
-    /// Instances left out because their owner said no view sees them ([`Skinning::set_skipped`]).
+    /// Instances left out: no view sees them ([`Skinning::set_skipped`]), or they are drawn
+    /// another way ([`Skinning::release`]).
     pub skipped: u32,
     /// Morph targets read this frame, over every instance.
     pub morph_targets: u32,
+    /// Copies of a mesh's morph deltas on the GPU ([`Skinning::set_shared_morphs`]).
+    pub morph_sets: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -485,6 +501,8 @@ struct Entry {
     source: SkinSource,
     /// First vertex in [`SKINNED`].
     out_first: u32,
+    /// Vertices it holds there: its source's, or 0 once released ([`Skinning::release`]).
+    out_len: u32,
     /// Joints in the current palette.
     joints: u32,
     /// Model-space bounding sphere of the current pose.
@@ -534,11 +552,10 @@ struct State {
     index: HashMap<InstanceId, usize>,
     output: Option<Buffer>,
     output_alloc: RangeAllocator,
-    /// Morph delta records of every instance with morphs.
+    /// Morph delta records of every set in use.
     morph_buffer: Option<Buffer>,
     morph_alloc: RangeAllocator,
-    /// Deltas added since the buffer was last written; all of them when it is replaced.
-    morph_dirty: bool,
+    morph_sets: Vec<Option<MorphSet>>,
     method: SkinningMethod,
     gpu: Option<Gpu>,
     total_vertices: u32,
@@ -557,7 +574,7 @@ impl Default for State {
             output_alloc: RangeAllocator::new(INITIAL_VERTICES),
             morph_buffer: None,
             morph_alloc: RangeAllocator::new(0),
-            morph_dirty: false,
+            morph_sets: Vec::new(),
             method: SkinningMethod::default(),
             gpu: None,
             total_vertices: 0,
@@ -565,6 +582,56 @@ impl Default for State {
             built_frame: None,
             stats: SkinningStats::default(),
             timings: PassTimings::default(),
+        }
+    }
+}
+
+impl State {
+    /// Room for `count` vertices in [`SKINNED`], which grows when none is free.
+    fn alloc_output(&mut self, count: u32) -> u32 {
+        loop {
+            if let Some(first) = self.output_alloc.alloc(count) {
+                return first;
+            }
+            let grown = (self.output_alloc.capacity() + count).next_power_of_two();
+            self.output_alloc.grow(grown);
+        }
+    }
+
+    fn push_entry(
+        &mut self,
+        instance: InstanceId,
+        source: SkinSource,
+        out_first: u32,
+        out_len: u32,
+    ) {
+        let at = self.entries.len();
+        self.entries.push(Entry {
+            instance,
+            source,
+            out_first,
+            out_len,
+            joints: source.joints,
+            sphere: source.sphere,
+            palette: Vec::new(),
+            method: None,
+            skip: false,
+            skinned: false,
+            morphs: None,
+        });
+        self.index.insert(instance, at);
+    }
+
+    /// Takes an instance off its morph set, whose records are freed with its last user.
+    fn drop_morphs(&mut self, morphs: Option<Morphs>) {
+        let Some(m) = morphs else { return };
+        let Some(set) = self.morph_sets[m.set].as_mut() else {
+            return;
+        };
+        set.users -= 1;
+        if set.users == 0 {
+            self.morph_alloc.free(set.first_record, set.records);
+            self.morph_sets[m.set] = None;
         }
     }
 }
@@ -591,37 +658,80 @@ impl Skinning {
     pub fn add(&self, instance: InstanceId, source: SkinSource) -> u32 {
         self.remove(instance);
         let mut state = self.lock();
-        let out_first = loop {
-            if let Some(first) = state.output_alloc.alloc(source.vertex_count) {
-                break first;
-            }
-            let grown = (state.output_alloc.capacity() + source.vertex_count).next_power_of_two();
-            state.output_alloc.grow(grown);
-        };
-        let at = state.entries.len();
-        state.entries.push(Entry {
-            instance,
-            source,
-            out_first,
-            joints: source.joints,
-            sphere: source.sphere,
-            palette: Vec::new(),
-            method: None,
-            skip: false,
-            skinned: false,
-            morphs: None,
-        });
-        state.index.insert(instance, at);
+        let out_first = state.alloc_output(source.vertex_count);
+        state.push_entry(instance, source, out_first, source.vertex_count);
         out_first
+    }
+
+    /// Skins `instance` from another mesh of the same skeleton from the next prepared frame,
+    /// such as a lighter one for its level of detail. Its palette, method and bounds carry over,
+    /// so the change is no motion; its morph targets, which fit the old mesh, are taken away.
+    /// It also ends a [`Self::release`]. Does nothing for an instance not added, or one already
+    /// skinned from `source`.
+    pub fn set_source(&self, instance: InstanceId, source: SkinSource) {
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        let Some(at) = state.index.get(&instance).copied() else {
+            return;
+        };
+        let entry = &mut state.entries[at];
+        let same = entry.source == source;
+        if same && entry.out_len == source.vertex_count {
+            return;
+        }
+        let (first, len) = (entry.out_first, entry.out_len);
+        entry.skinned = false;
+        entry.source = source;
+        let morphs = if same { None } else { entry.morphs.take() };
+        entry.update_sphere();
+        state.drop_morphs(morphs);
+        state.output_alloc.free(first, len);
+        let first = state.alloc_output(source.vertex_count);
+        let entry = &mut state.entries[at];
+        entry.out_first = first;
+        entry.out_len = source.vertex_count;
+    }
+
+    /// Gives back `instance`'s room in [`SKINNED`] and leaves it out of the pass until
+    /// [`Self::set_source`], for one drawn some other way or not yet drawn. Its palette, bounds and morph targets stay.
+    pub fn release(&self, instance: InstanceId) {
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        let Some(at) = state.index.get(&instance).copied() else {
+            return;
+        };
+        let entry = &mut state.entries[at];
+        let (first, len) = (entry.out_first, std::mem::take(&mut entry.out_len));
+        entry.skinned = false;
+        state.output_alloc.free(first, len);
+    }
+
+    /// [`Self::add`] without room in [`SKINNED`]: the instance has its pose and bounds, and is
+    /// left out of the pass until [`Self::set_source`], as after [`Self::release`].
+    pub fn add_released(&self, instance: InstanceId, source: SkinSource) {
+        self.remove(instance);
+        let mut state = self.lock();
+        state.push_entry(instance, source, 0, 0);
     }
 
     /// Gives `instance` morph targets, all at weight 0, replacing any it had. An empty set
     /// takes them away. Fails for an instance not added, or targets that do not fit its mesh
-    /// ([`MorphTargets::check`]).
+    /// ([`MorphTargets::check`]). Each call holds its own copy of the deltas on the GPU;
+    /// instances of one mesh share a copy with [`Self::set_shared_morphs`].
     pub fn set_morphs(
         &self,
         instance: InstanceId,
         targets: &MorphTargets,
+    ) -> Result<(), RenderError> {
+        self.set_shared_morphs(instance, &Arc::new(targets.clone()))
+    }
+
+    /// [`Self::set_morphs`], with one copy of the deltas on the GPU for every instance given
+    /// clones of the same `Arc`. Only the weights are the instance's own.
+    pub fn set_shared_morphs(
+        &self,
+        instance: InstanceId,
+        targets: &Arc<MorphTargets>,
     ) -> Result<(), RenderError> {
         let mut guard = self.lock();
         let state = &mut *guard;
@@ -630,23 +740,57 @@ impl Skinning {
             .get(&instance)
             .ok_or_else(|| RenderError::UnknownHandle("skinned instance".into()))?;
         let vertices = state.entries[at].source.vertex_count;
-        targets.check(vertices)?;
-        if let Some(old) = state.entries[at].morphs.take() {
-            state
-                .morph_alloc
-                .free(old.first_record, old.targets * vertices);
-        }
-        if targets.targets.is_empty() {
-            return Ok(());
-        }
+        let shared = state
+            .morph_sets
+            .iter()
+            .position(|s| s.as_ref().is_some_and(|s| Arc::ptr_eq(&s.targets, targets)));
+        // A set in the buffer was checked against its own mesh's vertex count.
         let count = targets.targets.len() as u32;
-        let records = count * vertices;
-        let first_record = loop {
-            if let Some(first) = state.morph_alloc.alloc(records) {
-                break first;
+        match shared.and_then(|k| state.morph_sets[k].as_ref()) {
+            Some(set) if set.records == count * vertices => {}
+            _ => targets.check(vertices)?,
+        }
+        // Joined before the old set is left, so setting the same one again keeps its records.
+        let joined = match shared {
+            _ if targets.targets.is_empty() => None,
+            Some(k) => state.morph_sets[k].as_mut().map(|set| {
+                set.users += 1;
+                (k, set.first_record)
+            }),
+            None => {
+                let records = count * vertices;
+                let first_record = loop {
+                    if let Some(first) = state.morph_alloc.alloc(records) {
+                        break first;
+                    }
+                    let grown = (state.morph_alloc.capacity() + records).next_power_of_two();
+                    state.morph_alloc.grow(grown);
+                };
+                let set = Some(MorphSet {
+                    targets: Arc::clone(targets),
+                    first_record,
+                    records,
+                    users: 1,
+                    dirty: true,
+                });
+                let k = match state.morph_sets.iter().position(Option::is_none) {
+                    Some(k) => {
+                        state.morph_sets[k] = set;
+                        k
+                    }
+                    None => {
+                        state.morph_sets.push(set);
+                        state.morph_sets.len() - 1
+                    }
+                };
+                Some((k, first_record))
             }
-            let grown = (state.morph_alloc.capacity() + records).next_power_of_two();
-            state.morph_alloc.grow(grown);
+        };
+        let old = state.entries[at].morphs.take();
+        state.drop_morphs(old);
+        let Some((set, first_record)) = joined else {
+            state.entries[at].update_sphere();
+            return Ok(());
         };
         let reach = targets
             .targets
@@ -660,15 +804,13 @@ impl Skinning {
             .collect();
         let entry = &mut state.entries[at];
         entry.morphs = Some(Morphs {
-            records: Arc::new(targets.records()),
+            set,
             first_record,
-            targets: count,
             weights: vec![0.0; count as usize],
             previous: vec![0.0; count as usize],
             reach,
         });
         entry.update_sphere();
-        state.morph_dirty = true;
         Ok(())
     }
 
@@ -702,6 +844,17 @@ impl Skinning {
         Ok(())
     }
 
+    /// Makes last frame's morph weights this frame's, so the weights set now are no motion: for
+    /// an instance that has just been given its targets by a change of mesh.
+    pub fn still_morphs(&self, instance: InstanceId) {
+        let mut state = self.lock();
+        if let Some(at) = state.index.get(&instance).copied()
+            && let Some(m) = state.entries[at].morphs.as_mut()
+        {
+            m.previous.clone_from(&m.weights);
+        }
+    }
+
     /// `instance`'s morph weights, one a target; `None` without morph targets.
     pub fn morph_weights(&self, instance: InstanceId) -> Option<Vec<f32>> {
         let state = self.lock();
@@ -711,7 +864,8 @@ impl Skinning {
 
     /// Stops skinning `instance` and frees its vertices.
     pub fn remove(&self, instance: InstanceId) {
-        let mut state = self.lock();
+        let mut guard = self.lock();
+        let state = &mut *guard;
         let Some(at) = state.index.remove(&instance) else {
             return;
         };
@@ -719,14 +873,8 @@ impl Skinning {
         if let Some(moved) = state.entries.get(at).map(|e| e.instance) {
             state.index.insert(moved, at);
         }
-        state
-            .output_alloc
-            .free(entry.out_first, entry.source.vertex_count);
-        if let Some(m) = entry.morphs {
-            state
-                .morph_alloc
-                .free(m.first_record, m.targets * entry.source.vertex_count);
-        }
+        state.output_alloc.free(entry.out_first, entry.out_len);
+        state.drop_morphs(entry.morphs);
     }
 
     pub fn contains(&self, instance: InstanceId) -> bool {
@@ -858,6 +1006,11 @@ impl Skinning {
             .get(&instance)
             .map(|at| state.entries[*at].clone())
             .ok_or_else(|| RenderError::UnknownHandle("skinned instance".into()))?;
+        if entry.out_len == 0 {
+            return Err(RenderError::UnknownHandle(
+                "skinned vertices of a released instance".into(),
+            ));
+        }
         let output = state.output.ok_or_else(|| {
             RenderError::UnknownHandle("skinned buffer (render a frame first)".into())
         })?;
@@ -986,17 +1139,18 @@ impl Skinning {
             if let Some(old) = state.morph_buffer.replace(buffer) {
                 device.destroy_buffer(old);
             }
-            state.morph_dirty = true;
-        }
-        if state.morph_dirty
-            && let Some(buffer) = state.morph_buffer
-        {
-            for m in state.entries.iter().filter_map(|e| e.morphs.as_ref()) {
-                let bytes: Vec<u8> = m.records.iter().flat_map(|f| f.to_le_bytes()).collect();
-                let offset = m.first_record as u64 * MORPH_RECORD_FLOATS as u64 * 4;
-                device.write_buffer(buffer, offset, &bytes)?;
+            for set in state.morph_sets.iter_mut().flatten() {
+                set.dirty = true;
             }
-            state.morph_dirty = false;
+        }
+        if let Some(buffer) = state.morph_buffer {
+            for set in state.morph_sets.iter_mut().flatten().filter(|s| s.dirty) {
+                let records = set.targets.records();
+                let bytes: Vec<u8> = records.iter().flat_map(|f| f.to_le_bytes()).collect();
+                let offset = set.first_record as u64 * MORPH_RECORD_FLOATS as u64 * 4;
+                device.write_buffer(buffer, offset, &bytes)?;
+                set.dirty = false;
+            }
         }
         let method = state.method;
         let mut jobs = Vec::with_capacity(state.entries.len() * JOB_STRIDE as usize);
@@ -1010,7 +1164,7 @@ impl Skinning {
             let Some(slot) = scene.slot(e.instance) else {
                 continue;
             };
-            if e.skip {
+            if e.skip || e.out_len == 0 {
                 skipped += 1;
                 continue;
             }
@@ -1058,6 +1212,7 @@ impl Skinning {
             vertices: start,
             skipped,
             morph_targets: use_count,
+            morph_sets: state.morph_sets.iter().flatten().count() as u32,
         };
         let Some(gpu) = &mut state.gpu else {
             return Ok(());
