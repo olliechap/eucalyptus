@@ -339,6 +339,8 @@ Still open:
 | P5 | L | PHYS-12b, CHAR-04 | todo |
 
 **Scope.** Blending between animated and ragdoll poses; facial weights and a viseme map for lipsync.
+PHYS-12b's drives hold a ragdoll's pose and nothing drives its root: balance and moving about are this
+package's or the game's.
 
 **Spec.** Task slicing steps 10 and 11.
 

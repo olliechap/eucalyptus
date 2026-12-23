@@ -49,7 +49,8 @@ the backend only integrates the chassis and resolves its contacts. Conditions:
 2. Gates before PHYS-11 are analytic or plausibility ranges; feel goldens recorded on rapier are
    marked provisional.
 3. PHYS-11 also runs the whole vehicle suite on both backends and records the feel goldens again. The
-   default backend does not change until a person approves the feel; handling feel is never delegated.
+   default backend does not change until a person approves the feel; handling feel is never delegated (replaced
+   the same day by `physics-vehicles-ruling-2.md`, "Handling feel").
 4. VEH-08 reports its own step cost apart from the physics share. PHYS-10 owns the `step_subset`
    share; a miss there is logged, not hidden.
 5. VEH-03 tests an 80 m/s chassis against a 10 cm pole on the current backend; if it tunnels, it is

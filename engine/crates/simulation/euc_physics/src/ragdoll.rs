@@ -30,7 +30,9 @@ pub const MAX_RAGDOLL_BONES: usize = 64;
 pub const MAX_RAGDOLL_DRIVE_HZ: f32 = 120.0;
 
 /// How a ragdoll's joints follow their targets at full strength: a damped spring on each joint,
-/// scaled to the inertia of what hangs from it, so one drive suits fingers and thighs.
+/// scaled to the inertia of what hangs from it, so one drive suits fingers and thighs. Its torque
+/// has no limit: a driven ragdoll pushes as hard as its springs ask, so lower the strength to let
+/// something hold it back. Nothing drives the root; balance is the caller's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RagdollDrive {
     /// The spring's frequency. Higher follows a moving pose more closely and sags less under

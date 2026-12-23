@@ -568,6 +568,7 @@ fn a_shift_does_not_jerk_the_car_back() {
     input(&mut world, car, |input| input.throttle = 1.0);
     let forward = |world: &World| -world.get::<Velocity>(car).unwrap().linear.z;
     let (mut before, mut worst, mut shifts, mut ticks) = (0.0, 0.0f32, 0, 0);
+    let mut back = 0;
     for _ in 0..700 {
         run(&mut world, 1);
         let now = forward(&world);
@@ -580,6 +581,7 @@ fn a_shift_does_not_jerk_the_car_back() {
         shifts += usize::from(ticks == 0);
         ticks += 1;
         worst = worst.min(gained);
+        back += usize::from(gained < -0.2);
         // With the clutch open it rolls: 0.114 m/s² of rolling resistance.
         if ticks > 6 {
             assert!((gained + 0.115).abs() < 0.03, "{ticks} into it: {gained}");
@@ -588,6 +590,28 @@ fn a_shift_does_not_jerk_the_car_back() {
     println!("{shifts} shifts, at worst {worst} m/s2");
     assert_eq!(shifts, 3);
     assert!(worst > -0.5, "{worst}");
+    assert!(back <= shifts, "{back} ticks of it, more than one a shift");
+}
+
+#[test]
+fn a_gear_asked_for_during_a_shift_comes_after_it() {
+    let desc = manual();
+    let speed = 4_500.0 * RAD_S_PER_RPM / ratio(&desc, 2) * desc.axles[1].wheel.radius_m;
+    let (mut world, car) = drive(desc, speed);
+    run(&mut world, 5);
+    shift(&mut world, car, GearRequest::Set(2));
+    run(&mut world, 60);
+    // Two quick pulls: 2 to 3, and 3 to 4 when that is over.
+    shift(&mut world, car, GearRequest::Up);
+    run(&mut world, 3);
+    shift(&mut world, car, GearRequest::Up);
+    assert_eq!(train(&world, car).gear, 3);
+    run(&mut world, 30);
+    assert_eq!(train(&world, car).gear, 4);
+    // It is taken once.
+    run(&mut world, 60);
+    let state = train(&world, car);
+    assert_eq!((state.gear, state.asked), (4, GearRequest::None));
 }
 
 #[test]

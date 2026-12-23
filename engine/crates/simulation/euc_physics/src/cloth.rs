@@ -135,7 +135,9 @@ pub struct ClothDesc {
     /// Whether the cloth keeps out of itself. For cloth that folds over, such as a sheet on a
     /// table; a cape or flag seldom needs it, and it costs more than the rest of the step.
     /// Its folds stay a little over half the longest edge apart, since a particle could slip
-    /// through a triangle nearer than that: a finer mesh folds tighter.
+    /// through a triangle nearer than that: a finer mesh folds tighter. Layers that close on each
+    /// other faster than about twice that distance a tick can still pass through, and stay so: about
+    /// 2 m/s for 3 cm edges at 60 Hz.
     pub self_collision: bool,
     /// The rate motion dies away without wind, per second.
     pub damping: f32,
@@ -496,7 +498,8 @@ impl ClothSim {
     }
 
     /// Moves attachment `index` (its place in [`ClothDesc::attachments`]) to `target` in the
-    /// cloth's frame by the end of the next step, for a cloth held by several bones.
+    /// cloth's frame by the end of the next step, for a cloth held by several bones. Of two
+    /// attachments on one place (a texture seam) the later one wins, so move both.
     pub fn set_attachment(&mut self, index: usize, target: Vec3) -> Result<(), PhysicsError> {
         check_target(target)?;
         let count = self.targets.len();

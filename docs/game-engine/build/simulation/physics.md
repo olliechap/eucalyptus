@@ -1607,7 +1607,8 @@ Differences from the sketch:
 - Shear has no compliance of its own; a triangle's edges resist it.
 
 Limits: with self-collision folds stay a little over half an edge apart, so a coarse mesh folds
-thickly, and without it they pass through each other; a creased rest shape keeps the size of a crease
+thickly, and layers closing faster than about twice that a tick (2 m/s for 3 cm edges) still pass
+through; without it they always do; a creased rest shape keeps the size of a crease
 and not its side, so one pushed through flat rests reversed; a frame that moves over 16 m in a tick
 carries the cloth instead of dragging it; a collider's turn within a tick
 is not followed, only its move; contact is per vertex, so a shape smaller than a triangle can poke
@@ -1712,7 +1713,8 @@ snapped by about 0.6 rad at full strength can swing up to 0.2 rad past before it
 |---|---|---|---|
 | P5 | M | PHYS-11, PHYS-12b | todo |
 
-**Scope.** The same ragdoll API on the in-house solver's D6 joints. Gate: ragdoll pile stability.
+**Scope.** The same ragdoll API on the in-house solver's D6 joints. Gate: ragdoll pile stability, and
+a hard snap passes a joint limit by at most 0.05 rad (0.17 on the backend PHYS-12b uses).
 
 **Spec.** Task slicing steps 9 and 12.
 
@@ -3689,6 +3691,8 @@ island across two regions; use it for both. Then `loads_across_a_cut_sink_and_re
 becomes a test that loads across a cut stand as they do without regions, a joined chain longer than
 the margin rests on the ground along its whole length, and results stay bit-identical on any worker
 count. Until it is done no vehicle or destruction gate relies on a split group. PHYS-13b waits for it.
+Also: of two touching bodies left asleep in different regions, one that is struck moves a tick into
+the other before they are linked (`reviews/physics-vehicles-ruling-2.md`, A1).
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) ("The group rule" and its limits); PHYS-06e.
 

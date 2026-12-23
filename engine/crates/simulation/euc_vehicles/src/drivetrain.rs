@@ -20,9 +20,6 @@ const RAD_S_PER_RPM: f32 = std::f32::consts::PI / 30.0;
 /// What a clutch carries when the description leaves it open, as a share of the engine's peak
 /// torque: enough that it slips only while it takes up.
 const DEFAULT_CLUTCH: f32 = 1.5;
-/// Between an automatic's gentlest shift up and its shift down lies at least this ratio of
-/// engine speed, so that it does not hunt.
-const SHIFT_GAP: f32 = 1.15;
 /// The share of a shift its clutch takes to open. Opened at once, the bend of the driven tyres
 /// springs back and pulls the vehicle up.
 const LET_GO: f32 = 0.25;
@@ -43,6 +40,8 @@ pub struct Drivetrain {
     /// What went through the gearbox's output as the shift began. The opening clutch lets go of it
     /// over the shift's first quarter; shifting up, the engine's lost speed pays for it.
     pub letting_go_nm: f32,
+    /// The last gear asked for during a shift, which the box takes once it is over.
+    pub asked: GearRequest,
     /// What the engine gives, as a share of its full torque at this speed: a result, for
     /// telemetry.
     pub load: f32,
@@ -205,7 +204,7 @@ fn ratio(gearbox: Option<&GearboxDesc>, gear: i8) -> f32 {
 /// with it closed as soon as the next gear is clear of the shift down.
 fn upshift_rpm(gearbox: &GearboxDesc, gear: i8, throttle: f32) -> f32 {
     let step = ratio(Some(gearbox), gear) / ratio(Some(gearbox), gear + 1);
-    let gentle = gearbox.downshift_rpm * step * SHIFT_GAP;
+    let gentle = gearbox.downshift_rpm * step * gearbox.shift_gap;
     gentle + (gearbox.upshift_rpm.max(gentle) - gentle) * throttle
 }
 
@@ -216,6 +215,7 @@ fn pick_gear(
     motor: &Motor,
     gear: i8,
     input: &VehicleInput,
+    request: GearRequest,
     output: f32,
 ) -> i8 {
     // At most 32 (validation).
@@ -229,7 +229,7 @@ fn pick_gear(
         gear == 0
             || (ratio(Some(gearbox), gear) != 0.0 && (-backwards..=redline).contains(&turns(gear)))
     };
-    let asked = match input.gear_request {
+    let asked = match request {
         GearRequest::None => None,
         GearRequest::Up => Some(gear.saturating_add(1)),
         GearRequest::Down => Some(gear.saturating_sub(1)),
@@ -381,12 +381,16 @@ impl<'a> DriveStep<'a> {
         spin: &[f32],
     ) -> Self {
         let gearbox = desc.gearbox.as_ref();
+        if input.gear_request != GearRequest::None {
+            state.asked = input.gear_request;
+        }
         if let (Some(gearbox), Some(motor)) = (gearbox, &line.motor)
             && state.shift_left_s <= 0.0
         {
+            let request = std::mem::take(&mut state.asked);
             // A reloaded model may have fewer gears.
             let gear = state.gear.clamp(-1, gearbox.ratios.len() as i8);
-            let next = pick_gear(gearbox, motor, gear, input, line.output(spin));
+            let next = pick_gear(gearbox, motor, gear, input, request, line.output(spin));
             // Out of neutral nothing has to be let go first: the clutch takes up.
             if next != gear && next != 0 && gear != 0 {
                 state.shift_left_s = gearbox.shift_time_s;

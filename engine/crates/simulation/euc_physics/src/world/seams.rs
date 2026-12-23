@@ -617,6 +617,7 @@ impl Grid {
             let a = self.inner_for_joint(j.a, region);
             let b = j.b.map(|b| self.inner_for_joint(b, region));
             let (Some(a), None | Some(Some(_))) = (a, b) else {
+                debug_assert!(false, "a joint's bodies are not both in its region");
                 continue;
             };
             let inner = self
@@ -828,9 +829,10 @@ impl Grid {
 
     /// Links between dynamic bodies of different regions that can meet in the coming tick, both
     /// ways round and sorted. A kinematic body links nothing by touch: its copies are solid.
-    /// Two sleeping bodies are not linked: they were in one region when they last moved together,
-    /// or are apart, and a body that wakes is linked before it moves on. Two bodies each wholly inside its own region's core cannot, so one of
-    /// each pair is a crosser.
+    /// Two bodies each wholly inside its own region's core cannot, so one of each pair is a crosser.
+    /// Two sleeping bodies are not linked: they were in one region when they last moved together, or
+    /// are apart. A pair left asleep across a cut is linked the tick after one of them is struck, so
+    /// that one may move for a tick into the other first (PHYS-53).
     fn find_links(&self, s: &mut SeamScratch, matrix: &CollisionMatrix, subset: bool) {
         s.links.clear();
         s.crossers.clear();

@@ -597,14 +597,14 @@ and VEH-04's normalised slip. `reviews/physics-vehicles-recut-ruling.md`, 2.
 
 **Change.** `euc_vehicles`: new `src/drivetrain.rs` and `tests/drivetrain.rs`; `src/wheels.rs` (spin,
 substeps, a tyre that answers its wheel's spin), `src/model.rs` (the drivetrain laid out once per
-model), `src/desc.rs` (`GearboxDesc::clutch_torque_nm`) and the checked-in schema, `src/plugin.rs`
+model), `src/desc.rs` (`GearboxDesc::clutch_torque_nm`, `shift_gap`) and the checked-in schema, `src/plugin.rs`
 (`vehicles.substeps`). No new dependency and no physics API change.
 
 **API.**
 
 ```rust
 pub struct Drivetrain { pub engine_rad_s: f32, pub gear: i8, pub shift_left_s: f32,  // state
-    pub letting_go_nm: f32, pub load: f32, pub clutch_nm: f32 }                     // the last two: results
+    pub letting_go_nm: f32, pub asked: GearRequest, pub load: f32, pub clutch_nm: f32 } // the last two: results
 impl Drivetrain { pub fn engine_rpm(&self) -> f32; }
 impl Wheels { pub fn drivetrain(&self) -> &Drivetrain; }     // stepped with the wheels
 // WheelState gains spin_rad_s; force_n is now the mean over the step.
@@ -642,7 +642,7 @@ hand), `airborne_wheels_are_stable` (the gate: 18 cases with 0.05 kg m² wheels)
 `a_centre_differential_shares_between_the_axles`, `a_car_pulls_away_and_shifts_up`,
 `the_engine_idles_and_keeps_to_its_redline`, `a_shift_cuts_the_drive_for_its_time`, `a_shift_does_not_jerk_the_car_back`,
 `an_automatic_shifts_by_speed_and_throttle_without_hunting`,
-`a_climb_does_not_make_an_automatic_hunt` (9 climbs), `gears_are_asked_for_and_refused`,
+`a_climb_does_not_make_an_automatic_hunt` (9 climbs), `gears_are_asked_for_and_refused`, `a_gear_asked_for_during_a_shift_comes_after_it`,
 `reverse_drives_backwards`, `a_closed_throttle_brakes_by_the_engine` (by hand),
 `the_clutch_pedal_lets_go`, `an_electric_motor_pulls_from_standstill`,
 `a_cart_has_wheels_and_no_engine`, `the_answer_does_not_hang_on_the_substeps`,
@@ -710,7 +710,8 @@ Still open:
 | P4 | M | VEH-05 | todo |
 
 **Scope.** ABS, traction control, stability assist, downforce and drag. Gate: braking and skid-pad
-plausibility.
+plausibility, and handling feel on traces: the method and bounds in
+`reviews/physics-vehicles-ruling-2.md`, "Handling feel". Write the design targets before tuning.
 
 **Spec.** Task slicing step 6.
 
@@ -909,4 +910,5 @@ and a restore repeat the ticks.
 
 1. `step_vehicle` is pure and deterministic; prediction depends on it.
 2. Vehicle content (which cars, which animals) is game content; the engine ships neutral examples.
-3. Humans approve handling feel; agents tune to plausibility targets.
+3. Handling feel is approved by delegated review on traces against targets written before tuning
+   (`reviews/physics-vehicles-ruling-2.md`), recorded as "approved on traces; not driven by a person".

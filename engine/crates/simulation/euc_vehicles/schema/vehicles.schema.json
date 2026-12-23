@@ -505,7 +505,7 @@
           "unit": "N m"
         },
         {
-          "doc": "True when the gearbox shifts by itself.",
+          "doc": "True when the gearbox shifts by itself. It leaves neutral with the throttle, so it does not rev in neutral.",
           "name": "automatic",
           "type": "bool"
         },
@@ -520,6 +520,11 @@
           "name": "downshift_rpm",
           "type": "f32",
           "unit": "rpm"
+        },
+        {
+          "doc": "How far an automatic keeps its gentlest shift up from the shift down that would follow, as a ratio of engine speeds above 1. Nearer 1 it shifts up earlier and hunts sooner.",
+          "name": "shift_gap",
+          "type": "f32"
         }
       ],
       "kind": "struct",

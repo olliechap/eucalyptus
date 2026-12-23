@@ -416,7 +416,8 @@ pub struct GearboxDesc {
     /// engine's peak. An electric motor has no clutch.
     #[reflect(hint(unit = "N m"))]
     pub clutch_torque_nm: f32,
-    /// True when the gearbox shifts by itself.
+    /// True when the gearbox shifts by itself. It leaves neutral with the throttle, so it does not
+    /// rev in neutral.
     pub automatic: bool,
     /// An automatic shifts up above this engine speed at full throttle, and earlier with less.
     #[reflect(hint(unit = "rpm"))]
@@ -425,6 +426,9 @@ pub struct GearboxDesc {
     /// closed from it up, and open at idle.
     #[reflect(hint(unit = "rpm"))]
     pub downshift_rpm: f32,
+    /// How far an automatic keeps its gentlest shift up from the shift down that would follow, as
+    /// a ratio of engine speeds above 1. Nearer 1 it shifts up earlier and hunts sooner.
+    pub shift_gap: f32,
 }
 
 impl Default for GearboxDesc {
@@ -438,6 +442,7 @@ impl Default for GearboxDesc {
             automatic: true,
             upshift_rpm: 5_800.0,
             downshift_rpm: 2_200.0,
+            shift_gap: 1.15,
         }
     }
 }
@@ -1139,6 +1144,13 @@ impl VehicleDesc {
             not_negative("gearbox.shift_time_s", gearbox.shift_time_s)?;
             not_negative("gearbox.clutch_torque_nm", gearbox.clutch_torque_nm)?;
             not_negative("gearbox.downshift_rpm", gearbox.downshift_rpm)?;
+            positive("gearbox.shift_gap", gearbox.shift_gap)?;
+            if gearbox.shift_gap <= 1.0 {
+                return invalid(format!(
+                    "gearbox.shift_gap is {}, not above 1; an automatic would hunt between gears",
+                    gearbox.shift_gap
+                ));
+            }
             if gearbox.automatic && gearbox.upshift_rpm <= gearbox.downshift_rpm {
                 return invalid(format!(
                     "gearbox.upshift_rpm is {}, not above downshift_rpm ({}); an automatic would \

@@ -70,8 +70,6 @@ fn compare<S>(
     scene: impl Fn(&mut PhysicsWorld) -> S,
     drive: impl Fn(&mut PhysicsWorld, &mut S),
 ) {
-    // Alone in this process for the whole bench (VER-26).
-    let _alone = exclusive();
     let jobs = JobSystem::new(0);
     let mut worlds = [false, true].map(|grid| {
         let mut w = world(grid);
@@ -116,6 +114,7 @@ fn compare<S>(
 #[test]
 #[ignore = "a benchmark"]
 fn bench_seam_field_4k() {
+    let _alone = exclusive();
     compare("field_4k", 30, field, |_, _| {});
 }
 
@@ -124,6 +123,7 @@ fn bench_seam_field_4k() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_seam_crossings() {
+    let _alone = exclusive();
     compare(
         "crossings",
         30,
@@ -185,6 +185,7 @@ fn bench_seam_crossings() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_seam_sleeping_pile() {
+    let _alone = exclusive();
     compare(
         "sleeping_pile",
         400,
@@ -208,6 +209,7 @@ fn bench_seam_sleeping_pile() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_seam_line_2k() {
+    let _alone = exclusive();
     compare(
         "line_2k",
         30,

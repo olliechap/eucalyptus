@@ -393,6 +393,9 @@ fn validate_names_the_field_it_refuses() {
         ("hunt between gears", |d| {
             d.gearbox.as_mut().unwrap().upshift_rpm = 1000.0
         }),
+        ("gearbox.shift_gap", |d| {
+            d.gearbox.as_mut().unwrap().shift_gap = 1.0
+        }),
         ("names axle 5", |d| {
             d.differentials[0].location = DiffLocation::Axle(5)
         }),

@@ -2129,6 +2129,8 @@ here, word for word, prefixed with its origin WP id.
 
 Still open:
 - Person check: PHYS-06d: `bench_region_rewind` and `bench_region_moves` (`cargo test --release -p euc_physics --test bench_region_queries -- --ignored --nocapture`) on the reference machine; the rewound rays against the 0.15 ms target and 0.3 ms hard limit.
+- Person check: PHYS-12a: `bench_cloth_40` on the reference machine (14 workers) against 0.6 ms and the 1.0 ms hard limit. Over 1.0 ms reopens PHYS-12a; between 0.6 and 1.0 ms is a budget question.
+- Person check: VEH-03, VEH-04, VEH-05: the vehicle step on the reference machine: Reduced (2.0 to 2.3 µs here) against 2 µs and the 3 µs hard limit, Magic Formula at Full (9.8 to 10.6 µs here) against 10 and 15 µs.
 - Person check: PHYS-18: `bench_step_subset` and `bench_step_subset_quiet` on the reference machine.
 - Person check: BUILD-07: the build-time baseline on the reference machine. Run `cargo run -p xtask -- build --profile client-ship --time` and the same with `server-ship`. The clean and incremental wall times from `target/build-times/<profile>.json` go into `verify/baselines/` in a commit of their own, which a person approves (`qa-lead` owns that protected area). No build-time baseline is committed yet.
 - Person check: PHYS-19: the rewind benches on the reference machine (14 workers).
