@@ -118,6 +118,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Sound effects made on the chip at start, no files | `ChipSynth::render_frames` (a closure writes the registers each frame) and `euc_audio_chip::load_effect` |
 | Play media louder or quieter, panned left or right, at another pitch | `AudioEngine::play_media_with` with `PlayOptions` |
 | Sounds placed in the world, quieter with distance, with variation | load the media under a name (`load_media` or `load_effect`), name it in a `SoundEvent` of a `SoundBank`, `post` it on an emitter; `ListenerPose::overhead` for a top-down or iso listener |
+| Music that follows the game: states, layers by intensity, changes on the beat or bar, stingers | `Audio::load_music` with a `MusicSet`, then `engine.music_mut()`: `request`, `set_intensity`, `stinger` ([Audio](guide/audio.md#music-that-follows-the-game)) |
 | Crossfading music | `AudioEngine::stop(instance, fade_ms)` and a second `play_media` |
 | An echo that music and sounds share (a delay, feedback, a low-pass in the loop) | `AudioEngine::set_bus_echo` with an `Echo` on a bus; play everything that shares it on that bus or buses under it |
 | Softer chip music: a sine whistle with glide and vibrato, a saw through a resonant low-pass, a triangle bass, a woodblock | `ChipEvent::Voice(Some(SoftVoice::..))` on a track (song version 2), then notes, `Vibrato`, `PitchSlide` and `NoteType` as on a pulse channel; `ChipSynth::set_soft_voice` for effects made in code |

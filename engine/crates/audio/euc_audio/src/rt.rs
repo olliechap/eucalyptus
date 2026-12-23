@@ -10,6 +10,7 @@ use web_time::Instant;
 
 use crate::codec::{decode_adpcm_block, media_data, media_format, MediaCodec, ADPCM_BLOCK_FRAMES};
 use crate::cue::{HrtfParams, HRTF_DELAY_FRAMES};
+use crate::music::Level;
 use crate::ring::{Consumer, Producer};
 use crate::spatial::{ChannelGains, MAX_CHANNELS};
 
@@ -176,6 +177,10 @@ pub(crate) struct VoiceStart {
     pub marker: bool,
     /// For a streamed voice, the media frame its stream starts at; `cursor` counts from it.
     pub origin: f64,
+    /// A music voice's level over time (AUD-08). Such a voice is also locked to the clock:
+    /// `cursor` is where it is at `start_frame`, so one that starts late or whose stream ran
+    /// dry skips ahead rather than playing out of time with the layers beside it.
+    pub level: Option<Level>,
 }
 
 /// Game thread to audio thread.
@@ -196,6 +201,12 @@ pub(crate) enum RtCommand {
         step: f64,
         lowpass: f32,
         hrtf: Option<HrtfParams>,
+    },
+    /// A music voice's new level over time.
+    Level {
+        voice: u32,
+        generation: u32,
+        level: Level,
     },
     Stop {
         voice: u32,
@@ -326,6 +337,8 @@ struct RtVoice {
     marker_offset: Option<u32>,
     stream: Option<StreamReader>,
     origin: f64,
+    /// A music voice's level; see [`VoiceStart::level`].
+    level: Option<Level>,
     /// The last two frames taken from the stream, and how many it has given.
     window: [[f32; 2]; 2],
     popped: u64,
@@ -443,6 +456,7 @@ impl RtVoice {
         marker_offset: None,
         stream: None,
         origin: 0.0,
+        level: None,
         window: [[0.0; 2]; 2],
         popped: 0,
         adpcm_block: None,
@@ -733,6 +747,18 @@ impl AudioRenderer {
                         v.target_lowpass = lowpass;
                     }
                 }
+                RtCommand::Level {
+                    voice,
+                    generation,
+                    level,
+                } => {
+                    if let Some(v) = self.voices.get_mut(voice as usize)
+                        && v.state == VoiceState::Playing
+                        && v.generation == generation
+                    {
+                        v.level = Some(level);
+                    }
+                }
                 RtCommand::Stop {
                     voice,
                     generation,
@@ -829,6 +855,10 @@ impl AudioRenderer {
         v.cursor = start.cursor.max(0.0);
         v.step = start.step;
         v.target_step = start.step;
+        v.level = start.level;
+        if v.level.is_some() {
+            v.cursor += self.frame.saturating_sub(start.start_frame) as f64 * start.step;
+        }
         v.looping = start.looping;
         v.gains = start.gains;
         v.target = start.gains;
@@ -1021,6 +1051,10 @@ impl AudioRenderer {
         let src_channels = media.channels;
         let len = media.frames as f64;
         let streamed = v.stream.is_some();
+        if v.level.is_some() && !streamed && v.cursor >= len {
+            // A music voice that started so late that it would already have ended.
+            return Some(true);
+        }
         // Step and low-pass move to their targets across the block.
         let step_delta = (v.target_step - v.step) / frames as f64;
         let lp_delta = (v.target_lowpass - v.lowpass) / frames as f32;
@@ -1052,6 +1086,10 @@ impl AudioRenderer {
                     // (AUD-20); natively the ring is filled before the voice starts.
                     if v.popped > 0 {
                         self.shared.stream_underruns.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if v.level.is_some() {
+                        // Music keeps time through the gap; the late frames are dropped.
+                        v.cursor += v.step * (frames - f) as f64;
                     }
                     break;
                 }
@@ -1085,7 +1123,10 @@ impl AudioRenderer {
                     v.fade_step = 0.0;
                 }
             }
-            let fade = v.fade;
+            let fade = match &v.level {
+                Some(level) => v.fade * level.value(frame0 + f as u64),
+                None => v.fade,
+            };
             if v.marker {
                 v.marker = false;
                 v.marker_offset = Some(block_offset + f as u32);
