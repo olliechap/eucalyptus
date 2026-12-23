@@ -3226,7 +3226,7 @@ activation's target, with the reach, filter and miss behaviour as data.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | none | review |
+| P5 | M | — | review |
 
 **Goal.** Each surface type can have its own grip, speed, jump and bounce, so ice is slippery and
 mud is slow without a game writing its own movement. Asked for by a game's feedback (entry 24):
