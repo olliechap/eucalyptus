@@ -1066,6 +1066,7 @@ mod tests {
                 "fuzz clippy",
                 "budgets check",
                 "browser smoke",
+                "browser smoke package",
                 "browser net smoke",
                 "clippy browser crates wasm32",
                 "wasm tests",
@@ -1080,6 +1081,15 @@ mod tests {
             .find(|s| s.name == "test with debug info")
             .unwrap();
         assert_eq!(debug.step, CiStep::Xtask(vec!["debug-test".to_string()]));
+        // VER-70: the fixture's web release is played too, with a limit.
+        let package = pipeline
+            .steps
+            .iter()
+            .find(|s| s.name == "browser smoke package")
+            .unwrap();
+        let args = ["web", "--smoke", "--package"].map(String::from);
+        assert_eq!(package.step, CiStep::Xtask(args.to_vec()));
+        assert_eq!(package.timeout_min, Some(15));
     }
 
     #[test]
