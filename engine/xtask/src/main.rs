@@ -2348,6 +2348,7 @@ mod browser_step_tests {
     fn both_browser_smokes_need_the_browser_tools() {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(plays_a_page(&args(&["web", "--smoke"])));
+        assert!(plays_a_page(&args(&["web", "--smoke", "--package"])));
         assert!(plays_a_page(&args(&["web-3d"])));
         assert!(plays_a_page(&args(&["web-net"])));
         // VER-55: the no-browser smoke plays nothing.

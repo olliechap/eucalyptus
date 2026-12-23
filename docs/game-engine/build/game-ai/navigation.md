@@ -48,8 +48,12 @@
 - Streamed lanes (NAV-16, done): `euc_nav_world`'s `"lane"` payload kind (`LaneChunkKind`,
   `StreamedLaneGraph`, `LaneCellLayout`) and the per-cell cook `cook_lane_cell`. Tests in
   `euc_nav_world/tests/lanes.rs`.
-- **Missing:** hierarchical paths, sidewalk graphs, flow fields, flight and water, a renderer
-  path for the debug draws. Settings: 28 keys, 19
+- Hierarchical paths (NAV-08, review): `hierarchy.rs` in `euc_nav` (`NavHierarchy` with level-1
+  and level-2 cluster graphs over the loaded tiles, `sync` after mesh changes,
+  `HierarchicalQuery` with windowed refinement). Tests in `euc_nav_build/tests/hierarchy.rs`.
+- **Missing:** level-2 summaries of unloaded cells (NAV-21), hierarchical paths in
+  `PathRequests` (NAV-22), an incremental mesh refresh (NAV-23), sidewalk graphs, flow fields,
+  flight and water, a renderer path for the debug draws. Settings: 30 keys, 21
   live (`flowfield_min_agents` and the debug draws are not).
 
 ## Work packages
@@ -543,8 +547,9 @@ Still open:
 - **Cost of a cell arriving grows with the loaded mesh**: `NavMesh::refresh` re-resolves
   every link and recomputes components over every loaded polygon. One refresh a cell is
   fine for the tests' worlds; the budget row (tile stream-in ≤ 0.3 ms) needs an incremental
-  refresh and a bench on a P4-sized mesh. NAV-08 (hierarchy) reworks components; no span is
-  emitted and no baseline row was added here.
+  refresh and a bench on a P4-sized mesh. That work, with the components rework and the
+  `euc.nav.add_tile` span, is NAV-23 (filed by the NAV-08 ruling); no span is emitted and no
+  baseline row was added here.
 - **No nav cook processor**: nothing in the asset pipeline bakes a world's cells yet. The
   streaming test's `cook` is the recipe (gather, `bake_block`, `NavCellData::encode`).
 - **No plugin registers the kind**; like terrain's kinds it waits for world partition's
@@ -561,18 +566,63 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | NAV-07 | todo |
+| P5 | L | NAV-07 | review |
 
-**Scope.** Two-level cluster graphs with incremental updates. Gate: optimality property test;
-long-path budget.
+**Goal.** Long paths plan on a cluster graph rather than over every polygon: level 1 (tile
+clusters with portal nodes on tile borders) and level 2 (cells of tiles), both over the loaded
+tiles, kept in step with tile adds, removals, swaps, link and gate changes, and refined to
+polygons a window at a time. "Two-level" means these two cluster levels; level 0 is the mesh.
+
+**Read first.** Navigation spec: Hierarchical pathfinding, Performance budgets
+(`bench_path_long`), Testing (the optimality property), task slicing step 8; NAV-07 and NAV-05
+above; `path.rs` (the cost model every abstract edge must match).
+
+**Change.** `euc_nav`: `hierarchy.rs` (`NavHierarchy`, `HierarchyConfig`, `HierarchicalQuery`,
+`HierarchicalPath`, `HierarchyNodeKey`, the sync and query stats, `flat_path_cost` and
+`dijkstra_path_cost`); `Search` gains a region restriction and a Dijkstra mode (`pub(crate)`), so
+intra-cluster costs and windowed refinement use path.rs's own relaxation; `NavSettings` reads the
+two settings into `NavSettings::hierarchy`. No new crate, dependency or `layers.ron` edge.
+
+**Tests.** `euc_nav_build/tests/hierarchy.rs`, on maps generated there: (a) optimality on four
+maps, 256 pairs each forced to level 1 and to level 2, ≤ 1.10 of the plain search on 99% of
+pairs and ≤ 1.25 on every pair, no fallbacks, and the plain search against Dijkstra's; (b) at
+least 50 seeded mesh changes, each followed by a sync that equals a fresh build (dump with
+costs, 64 identical paths), and an interior swap rebuilding at most 5 tiles and 3 cells; (c) the
+long-path budget: plan expansions on 16 pairs at least 1.5 km apart ≤ 10% of the plain search's
+(no pair over 25%) on a 64×16 map of 32 m tiles that makes paths detour (mean ≥ 1.10), and the
+ignored release bench `bench_path_long` under 400 µs; (d) determinism, including tiles added in
+another order.
+
+**Settings.** `nav.hierarchy_level2_min_m` (512 m) and `nav.hierarchy_window_tiles` (4), live.
+
+**Done when.** `cargo test -p euc_nav -p euc_nav_build`; `cargo run -p xtask -- ci`.
 
 **Spec.** Task slicing step 8.
+
+**Built.** As the Change says, ruled in `reviews/p5/nav08-ruling.md` (Decision Maker, delegated,
+2026-12-18: scope, placement, graphs, query order, gate numbers and settings). Gate results in
+release: optimality worst ratios 1.0125 (rooms), 1.0697 (field), 1.1717 (areas, 2 of 256 pairs
+over 1.10) and 1.0636 (storeys), the same at both levels, no fallbacks; 60 incremental
+operations, every sync equal to a fresh build; an interior swap rebuilt 5 tiles and 3 cells;
+long paths: mean detour 2.2, plan expanded 2.3% of the plain search (worst pair 3.0%);
+`bench_path_long` median 0.263 ms in the build container.
+
+Still open:
+- `bench_path_long` misses its 150 µs target (0.263 ms, under the 400 µs limit), and its
+  baseline has no samples from the reference runner.
+- The plain polygon search is not exactly optimal: on the gate's maps it is up to 2.5% dearer
+  than Dijkstra's search over the same graph (a polygon's entry point depends on the route).
+  Per the ruling path.rs is unchanged; the gate asserts the gap stays within 5%.
+- The hierarchy's bytes (`heap_bytes`) are not charged to `World.Nav` (NAV-21).
+- `PathRequests`, crowds and `nav_find_path` do not use the hierarchy yet (NAV-22).
+- The board was not updated: the `eucalyptus` MCP server does not connect in the build
+  container.
 
 ### NAV-09 Sidewalks, crowd LOD and flow fields
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | NAV-08, PROC-13 | todo |
+| P5 | L | NAV-08, PROC-13, PROC-28 | todo |
 
 **Scope.** Sidewalk graphs from city layouts, SoA ORCA with LOD, flow fields. Gate: P5 city soak.
 
@@ -1338,6 +1388,44 @@ Still open:
 - Person check, met: the tag (a new fixed tag, `World.Nav`, rather than an alternative of the memory owner's) was approved (delegated) in `reviews/done-sweep/sweep-all-b-ruling.md` row 13, following TERR-33's `World.Terrain`.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-b-ruling.md` row 13: MARK; built in #994 (`a9407c3c9`); its person check, the `World.Nav` tag, approved (delegated) in the ruling; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", every building PR an ancestor) and at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
+
+### NAV-21 Level-2 summaries for unloaded cells and `.mnavh`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | NAV-08 | todo |
+
+**Scope.** A per-cell level-2 summary cooked from the cell's tiles; the world-wide `.mnavh`
+resident from boot; `euc_nav_world`'s `StreamedNavMesh` owns and syncs a `NavHierarchy`, plans
+level 2 across unloaded cells, refines once tiles arrive, and charges the hierarchy's bytes to
+`World.Nav`. Filed by the NAV-08 ruling (`reviews/p5/nav08-ruling.md`).
+
+**Spec.** Hierarchical pathfinding; Data formats (`.mnavh`); task slicing steps 8 and 19.
+
+### NAV-22 Hierarchical paths in `PathRequests` and crowds
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | NAV-08 | todo |
+
+**Scope.** Sliced hierarchical queries under `nav.slice_max_nodes` (the abstract search and each
+window as slices); corridors refined lazily as agents move; repair across windows after tile
+swaps; `nav_find_path` uses the hierarchy for long routes. Filed by the NAV-08 ruling.
+
+**Spec.** Hierarchical pathfinding; Query scheduling.
+
+### NAV-23 Incremental mesh refresh and the stream-in budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | NAV-08 | todo |
+
+**Scope.** `NavMesh::refresh` re-resolves only the links near changed tiles and updates
+components incrementally (level-1 clusters may be the unit); the `euc.nav.add_tile` span and a
+stream-in bench on a P4-sized mesh for the tile stream-in budget row. Takes over NAV-07's Still
+open item on refresh cost. Filed by the NAV-08 ruling.
+
+**Spec.** Streaming; Performance budgets.
 
 ## Module rules for implementers
 

@@ -700,3 +700,89 @@ fn a_version_1_save_loads_and_the_next_save_writes_version_2() {
         assert_eq!(was, euc_world::CellDelta::decode(&is.data).unwrap());
     }
 }
+
+/// GAME-16's stress gate (correctness only; the timing half is the background-saves WP): the
+/// player wanders between the two cells in seeded steps of a few ticks, so cells load, activate
+/// and unload while play edits and destroys their props and saves are taken every few ticks,
+/// often with a cell part-way through streaming. Every save loads into a fresh world and
+/// partition and, once each cell has streamed back in, holds each prop as it was when the save
+/// was taken.
+#[test]
+fn saves_taken_while_cells_stream_load_back_as_they_were() {
+    use std::collections::BTreeMap;
+
+    use euc_math::{Rng, StreamId};
+
+    /// Each prop's serial, or `None` once destroyed.
+    type Truth = BTreeMap<u64, Option<i32>>;
+
+    let [a, b] = cells();
+    let mut rng = Rng::stream(0x5A7E_5715, StreamId(45));
+    let mut truth: Truth = BTreeMap::new();
+    for c in [a, b] {
+        for i in 0..PROPS {
+            truth.insert(guid(c, i), Some(authored(i).serial));
+        }
+    }
+    let mut game = Game::new(here());
+    let mut saves: Vec<(Vec<u8>, Truth, [CellState; 2])> = Vec::new();
+    let mut streaming_saves = 0;
+    for step in 0..120 {
+        // Wander: mostly stay, sometimes cross to the other cell.
+        if rng.chance(0.15) {
+            let to = if rng.chance(0.5) { here() } else { there() };
+            game.world
+                .get_mut::<StreamingSource>(game.player)
+                .unwrap()
+                .position = to;
+            *game.world.get_mut::<WorldTransform>(game.player).unwrap() = WorldTransform::at(to);
+        }
+        game.run(rng.range_u32(1..6));
+        // Edit or destroy props of whichever cells are live.
+        for c in [a, b] {
+            if game.state(c) != CellState::Active || !rng.chance(0.5) {
+                continue;
+            }
+            let g = guid(c, rng.range_u32(0..PROPS));
+            if truth[&g].is_none() {
+                continue;
+            }
+            if rng.chance(0.15) {
+                game.destroy(g);
+                truth.insert(g, None);
+            } else {
+                let serial = 1_000 * step + rng.range_u32(0..1_000) as i32;
+                game.set_serial(g, serial);
+                truth.insert(g, Some(serial));
+            }
+        }
+        if step % 3 == 0 {
+            let states = [game.state(a), game.state(b)];
+            if states
+                .iter()
+                .any(|s| !matches!(s, CellState::Active | CellState::Unloaded))
+            {
+                streaming_saves += 1;
+            }
+            game.save().unwrap();
+            saves.push((game.bytes(), truth.clone(), states));
+        }
+    }
+    assert!(saves.len() >= 40);
+    assert!(
+        streaming_saves > 0,
+        "some saves are taken with a cell part-way through streaming"
+    );
+    for (n, (bytes, truth, _)) in saves.iter().enumerate() {
+        let mut back = Game::load(bytes);
+        for (c, at) in [(a, here()), (b, there())] {
+            back.walk_to(at);
+            assert_eq!(back.state(c), CellState::Active, "save {n}");
+            for i in 0..PROPS {
+                let g = guid(c, i);
+                let got = back.entity(g).map(|_| back.prop(g).serial);
+                assert_eq!(got, truth[&g], "save {n}: prop {i} of cell {c:?}");
+            }
+        }
+    }
+}

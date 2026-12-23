@@ -136,6 +136,7 @@ connect-token key. A WebTransport join (`join_session_over`, ONLN-31) gets that 
 Headless Chromium runs in the cloud containers with no GPU (WebGL2 on SwiftShader; WebGPU on
 SwiftShader's Vulkan). `xtask web --smoke` builds a fixture, opens it, sends input, saves a
 screenshot and fails on any console error (VER-31), in `xtask ci` when a Chromium is installed.
+`xtask ci` also plays the fixture's web release, `--smoke --package` (VER-70).
 Without a browser, `xtask web --smoke --no-browser` builds the same folder and checks statically
 that the wasm's imports and the JS's calls into it match (VER-55); it plays nothing. `--page
 <file>` checks a game's own page the same way: the files it names, the names it takes from the

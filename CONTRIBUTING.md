@@ -93,7 +93,7 @@ has no wasm32 target. `xtask web` checks this before it builds and prints the li
 clang under another name works through `CC_wasm32_unknown_unknown` (or `TARGET_CC`).
 
 `xtask ci`'s browser smoke (VER-31) builds the engine's 2D fixture that way and plays it in a
-headless Chromium, so the gate needs all of the above and a Chromium. xtask takes the one named
+headless Chromium, then plays its web release (`--package`, VER-70), so the gate needs all of the above and a Chromium. xtask takes the one named
 by `CHROME`, then Chrome or Chromium on `PATH`, then desktop Chrome in its usual install folder on
 Windows or macOS, then Playwright's (`npx playwright install --with-deps chromium`). It needs no
 GPU (SwiftShader). For the check on real hardware (VER-40), use desktop Chrome: Playwright's
