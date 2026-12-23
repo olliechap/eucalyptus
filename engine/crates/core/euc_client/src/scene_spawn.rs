@@ -13,7 +13,7 @@
 //! distance from the camera over the nodes that draw them (IO-27, [`crate::texture_stream`]).
 //!
 //! A spawned scene keeps its file's node hierarchy and clips, so its parts move on their own:
-//! [`SceneInstance::pose`] plays a clip and [`SceneInstance::set_node`] moves one part (KERN-52).
+//! [`SceneInstance::pose`] plays a clip and [`SceneInstance::set_node`] moves one part (KERN-54).
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -107,7 +107,7 @@ pub(crate) struct LoadedScene {
     /// Per scene mesh, the textures its materials sample that stream (IO-27), and its
     /// bounding sphere in its own space.
     streams: Vec<(Vec<AssetId>, Vec3, f32)>,
-    /// Every node's place in the hierarchy, and the clips that move them (KERN-52).
+    /// Every node's place in the hierarchy, and the clips that move them (KERN-54).
     rig: Arc<SceneRig>,
 }
 
@@ -226,7 +226,7 @@ impl SceneInstance {
         self.rig.clips()
     }
 
-    /// Poses the scene's own nodes from its clip `clip` at `time_s` (KERN-52). Call it every
+    /// Poses the scene's own nodes from its clip `clip` at `time_s` (KERN-54). Call it every
     /// frame the clip plays, with a time the game keeps: a time past either end holds that end,
     /// `time_s.rem_euclid(length)` loops, and a falling time plays backwards.
     ///

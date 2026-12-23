@@ -2685,8 +2685,8 @@ sharpening; `ColorLimit` with `r.post.color_levels` and `r.post.color_dither`, o
 
 **Done when.** `cargo test -p euc_post`; `cargo test -p euc_settings`; `cargo run -p xtask -- ci`.
 
-**Review.** The default stack draws what it drew: its goldens and quality bounds are unchanged. A
-person looks at a game using both on a real display.
+**Review.** The default stack draws what it drew: its goldens and quality bounds are unchanged. The
+look on a real display is unchecked: the tests ran on a software renderer.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md); POST-06.
 

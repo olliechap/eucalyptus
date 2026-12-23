@@ -2913,7 +2913,7 @@ without `--no-default-features`; `cargo run -p xtask -- ci`.
 
 **Built (review).** As scoped. Ruling: `reviews/engine-feedback-ruling.md`.
 
-### KERN-52 Posing a spawned scene's own parts
+### KERN-54 Posing a spawned scene's own parts
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|

@@ -1,4 +1,4 @@
-//! A spawned scene's own nodes and the clips that move them (KERN-52): the hierarchy
+//! A spawned scene's own nodes and the clips that move them (KERN-54): the hierarchy
 //! [`SceneInstance::pose`](crate::SceneInstance::pose) and
 //! [`SceneInstance::set_node`](crate::SceneInstance::set_node) move parts through, for doors,
 //! levers, machines, vehicles and tools whose parts are rigid nodes and not a skin.
