@@ -27,10 +27,11 @@ pub(crate) struct BatchRecord {
 /// What a world has taken out of a batch.
 #[derive(Clone, Default)]
 pub(crate) struct Taken {
-    /// The parts that are gone.
-    parts: BTreeSet<u32>,
-    /// The pieces that stand for each backend compound a part has gone from.
-    pieces: BTreeMap<u32, Vec<Option<rp::ColliderHandle>>>,
+    /// By backend compound a part has gone from: the children gone from it, a bit each, and
+    /// the pieces that stand for it. A piece is one collider on a fixed body of its own: the
+    /// backend takes every collider of a body that gains or loses one for changed, and wakes
+    /// what touches it.
+    compounds: BTreeMap<u32, (Vec<u64>, Vec<Option<rp::RigidBodyHandle>>)>,
 }
 
 impl PhysicsWorld {
@@ -140,16 +141,12 @@ impl PhysicsWorld {
             return Err(PhysicsError::StaleHandle(id.to_bits()));
         };
         self.state.batch_slots.remove(id.index(), id.generation());
-        let st = &mut self.state;
-        st.bodies.remove(
-            rec.body,
-            &mut st.islands,
-            &mut st.colliders,
-            &mut st.impulse_joints,
-            &mut st.multibody_joints,
-            &mut st.soft_bodies,
-            true,
-        );
+        self.remove_backend_body(rec.body);
+        for (_, pieces) in rec.taken.iter().flat_map(|t| t.compounds.values()) {
+            for piece in pieces.iter().flatten() {
+                self.remove_backend_body(*piece);
+            }
+        }
         let tree = rec.tree;
         self.change_layer(|layer| layer.remove(LeafKey::Batch(id)));
         if report && tree.is_some() {
@@ -206,66 +203,62 @@ impl PhysicsWorld {
             return;
         };
         let batch = &rec.batch;
+        let Some(at) = self.state.bodies.get(rec.body).map(|b| *b.position()) else {
+            return;
+        };
         let mut taken = rec.taken.as_deref().cloned().unwrap_or_default();
-        taken.parts.extend(parts.iter().copied());
-        // The backend colliders to touch, each with its pieces to build again.
+        // The pieces to build again, by backend compound.
         let mut touched: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
         for p in parts {
             let place = batch.0.places[*p as usize];
-            let pieces = touched.entry(place.collider).or_default();
-            if place.count > 0
-                && let Some(cut) = &batch.cuts()[place.collider as usize]
-            {
-                pieces.insert(cut.piece_of[place.first as usize]);
-            }
-        }
-        // The children gone from the touched compounds.
-        let mut gone: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
-        for p in &taken.parts {
-            let place = batch.0.places[*p as usize];
-            if touched.contains_key(&place.collider) {
-                gone.entry(place.collider)
-                    .or_default()
-                    .extend(place.first..place.first + place.count);
+            let Some(cut) = &batch.cuts()[place.collider as usize] else {
+                self.remove_backend_collider(rec.colliders[place.collider as usize]);
+                continue;
+            };
+            let children = place.first..place.first + place.count;
+            touched
+                .entry(place.collider)
+                .or_default()
+                .insert(cut.piece_of[place.first as usize]);
+            let (gone, _) = taken
+                .compounds
+                .entry(place.collider)
+                .or_insert_with(|| (vec![0; cut.piece_of.len().div_ceil(64)], Vec::new()));
+            for c in children {
+                gone[c as usize / 64] |= 1 << (c % 64);
             }
         }
         for (n, pieces) in touched {
             let collider = &batch.0.colliders[n as usize];
-            let Some(cut) = &batch.cuts()[n as usize] else {
-                self.remove_backend_collider(rec.colliders[n as usize]);
+            let (Some(cut), Some(all), Some((gone, here))) = (
+                &batch.cuts()[n as usize],
+                collider.shape.as_compound(),
+                taken.compounds.get_mut(&n),
+            ) else {
                 continue;
             };
-            let gone = &gone[&n];
-            let build = |i: u32| -> Option<SharedShape> {
-                let all = collider.shape.as_compound()?.shapes();
-                let left: Vec<_> = cut.pieces[i as usize]
-                    .0
-                    .iter()
-                    .filter(|c| !gone.contains(c))
-                    .map(|c| all[*c as usize].clone())
-                    .collect();
-                (!left.is_empty()).then(|| SharedShape::compound(left))
-            };
-            let mut here = match taken.pieces.remove(&n) {
-                Some(here) => here,
-                None => {
-                    self.remove_backend_collider(rec.colliders[n as usize]);
-                    let mut here = vec![None; cut.pieces.len()];
-                    for (i, (_, shape)) in cut.pieces.iter().enumerate() {
-                        if !pieces.contains(&(i as u32)) {
-                            here[i] = Some(self.insert_piece(rec.body, collider, shape.clone()));
-                        }
+            if here.is_empty() {
+                self.remove_backend_collider(rec.colliders[n as usize]);
+                *here = vec![None; cut.pieces.len()];
+                for (i, (_, shape)) in cut.pieces.iter().enumerate() {
+                    if !pieces.contains(&(i as u32)) {
+                        here[i] = Some(self.insert_piece(at, collider, shape.clone()));
                     }
-                    here
                 }
-            };
+            }
             for i in pieces {
                 if let Some(old) = here[i as usize].take() {
-                    self.remove_backend_collider(old);
+                    self.remove_backend_body(old);
                 }
-                here[i as usize] = build(i).map(|s| self.insert_piece(rec.body, collider, s));
+                let left: Vec<_> = (cut.pieces[i as usize].0.iter())
+                    .filter(|c| gone[**c as usize / 64] >> (**c % 64) & 1 == 0)
+                    .map(|c| all.shapes()[*c as usize].clone())
+                    .collect();
+                if !left.is_empty() {
+                    let shape = SharedShape::compound(left);
+                    here[i as usize] = Some(self.insert_piece(at, collider, shape));
+                }
             }
-            taken.pieces.insert(n, here);
         }
         let mut tree = None;
         if let Some(old) = &rec.tree {
@@ -298,16 +291,32 @@ impl PhysicsWorld {
         );
     }
 
+    fn remove_backend_body(&mut self, b: rp::RigidBodyHandle) {
+        let st = &mut self.state;
+        st.bodies.remove(
+            b,
+            &mut st.islands,
+            &mut st.colliders,
+            &mut st.impulse_joints,
+            &mut st.multibody_joints,
+            &mut st.soft_bodies,
+            true,
+        );
+    }
+
+    /// A piece of a compound of a batch whose body is at `at`.
     fn insert_piece(
         &mut self,
-        body: rp::RigidBodyHandle,
+        at: rapier3d::math::Pose,
         c: &BatchCollider,
         shape: SharedShape,
-    ) -> rp::ColliderHandle {
+    ) -> rp::RigidBodyHandle {
         let builder = self.batch_collider(c, shape);
         let st = &mut self.state;
+        let body = st.bodies.insert(rp::RigidBodyBuilder::fixed().pose(at));
         st.colliders
-            .insert_with_parent(builder, body, &mut st.bodies)
+            .insert_with_parent(builder, body, &mut st.bodies);
+        body
     }
 
     fn batch_geometry(&mut self, batch: &PreparedStaticBatch) {

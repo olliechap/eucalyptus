@@ -990,8 +990,8 @@ mod tests {
             let all = to_freeze(&bodies, keep);
             all.iter().map(|h| h.index()).collect()
         };
-        assert_eq!(chosen(4), []);
-        assert_eq!(chosen(9), []);
+        assert!(chosen(4).is_empty());
+        assert!(chosen(9).is_empty());
         assert_eq!(chosen(3), [1]);
         assert_eq!(chosen(1), [1, 3, 0]);
         assert_eq!(chosen(0), [1, 3, 0, 2]);

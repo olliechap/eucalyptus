@@ -7,6 +7,7 @@ use euc_ecs::Entity;
 use euc_kernel::{JobSystem, TickTime};
 use euc_math::{DVec3, Quat, Rng, StreamId, Transform, Vec3, WorldPos};
 use euc_physics::*;
+use euc_physics_format::{encode, ConvexHull, CookedShape, HeightField};
 
 const DT: f64 = 1.0 / 60.0;
 /// Where two regions of a 2,048 m grid meet on x, 150 km out.
@@ -1129,5 +1130,178 @@ fn a_restore_brings_a_broken_batch_back() {
         w.restore(&snap).unwrap();
         assert_eq!(seen(&w), there);
         assert_eq!(drop(&mut w), first);
+    }
+}
+
+/// Parts that are backend colliders of their own (a height field), and a decomposition of two
+/// hulls that is one part: taken, the backend and queries lose the whole part and no other.
+#[test]
+fn cooked_parts_can_be_taken() {
+    let jobs = JobSystem::new(0);
+    let tower = |x: f32| {
+        let c = |i: u32, k: f32| if i & (1 << k as u32) == 0 { -0.3 } else { 0.3 };
+        ConvexHull {
+            vertices: (0..8u32)
+                .map(|i| [x + c(i, 0.0), c(i, 1.0), c(i, 2.0)])
+                .collect(),
+            triangles: vec![
+                [0, 2, 1],
+                [1, 2, 3],
+                [4, 5, 6],
+                [5, 7, 6],
+                [0, 1, 4],
+                [1, 5, 4],
+                [2, 6, 3],
+                [3, 6, 7],
+                [0, 4, 2],
+                [2, 4, 6],
+                [1, 3, 5],
+                [3, 7, 5],
+            ],
+        }
+    };
+    let pair = CookedShape::Compound(vec![tower(-1.0), tower(1.0)]);
+    let field = CookedShape::HeightField(HeightField {
+        rows: 5,
+        cols: 5,
+        scale: [6.0, 1.0, 6.0],
+        height_min: 0.0,
+        height_step: 0.01,
+        heights: vec![0; 25],
+        holes: None,
+        materials: None,
+    });
+    for mut w in worlds() {
+        let cooked = |i, x, y| StaticBatchPart {
+            shape: PartShape::Cooked(i),
+            ..part([0.0; 3], [x, y, 0.0], 0)
+        };
+        let data = StaticBatchData {
+            origin: [EDGE, 0.0, EDGE + 1000.0],
+            shapes: [&pair, &field]
+                .map(|s| encode(s, [0; 16]).unwrap())
+                .to_vec(),
+            parts: vec![
+                cooked(0, -4.0, 1.0),
+                cooked(0, 0.0, 1.0),
+                cooked(0, 4.0, 1.0),
+                cooked(1, -4.0, 0.0),
+                cooked(1, 4.0, 0.0),
+            ],
+        };
+        let cell = match w.region_grid() {
+            Some(g) => PreparedStaticBatch::prepare(&data, Some(g)).unwrap(),
+            None => PreparedStaticBatch::prepare_at(&data, w.origin()).unwrap(),
+        };
+        w.insert_static_batch(&cell).unwrap();
+        w.replace_static_with_compound(cell.part_collider(1), &[])
+            .unwrap();
+        w.replace_static_with_compound(cell.part_collider(4), &[])
+            .unwrap();
+        let left = [0, 2, 3].map(|i| cell.part_collider(i));
+        assert_eq!(seen(&w), left.into_iter().collect());
+        // Balls over both hulls of each tower, and beside them.
+        let rests = [
+            (-5.0, 1.5),
+            (-3.0, 1.5),
+            (-4.0, 0.2),
+            (-0.7, -9.0),
+            (1.3, -9.0),
+            (3.0, 1.5),
+            (5.0, 1.5),
+            (6.5, -9.0),
+        ];
+        let balls = rests.map(|(x, _)| ball(&mut w, at(x, 1.7, 0.0)));
+        run(&mut w, &jobs, 90);
+        for (b, (x, y)) in balls.iter().zip(rests) {
+            let got = w.body_pose(*b).unwrap().0 .0.y;
+            let holds = (got - y).abs() < 0.02 || (y < -1.0 && got < -1.0);
+            assert!(holds, "the ball over {x} is at {got}");
+        }
+    }
+}
+
+/// After a batch's first cut a break wakes what lies by it and nothing further off, and a world
+/// that slept steps what it woke.
+#[test]
+fn a_later_break_wakes_only_what_is_near() {
+    let jobs = JobSystem::new(0);
+    for mut w in worlds() {
+        let tiles = (0..400)
+            .map(|i| {
+                let (x, z) = ((i % 20) as f32 - 9.5, (i / 20) as f32 - 9.5);
+                part([0.5, 0.25, 0.5], [x, 0.0, z], 0)
+            })
+            .collect();
+        let cell = batch(&w, at(0.0, 0.0, 0.0), tiles);
+        w.insert_static_batch(&cell).unwrap();
+        w.replace_static_with_compound(cell.part_collider(399), &[])
+            .unwrap();
+        let (near, far) = (
+            ball(&mut w, at(-9.5, 0.46, -9.5)),
+            ball(&mut w, at(8.5, 0.46, 8.5)),
+        );
+        run(&mut w, &jobs, 90);
+        assert_eq!(w.stats().sleeping, 2);
+        w.replace_static_with_compound(cell.part_collider(0), &[])
+            .unwrap();
+        w.step(&jobs, DT);
+        assert_eq!(w.is_sleeping(near), Some(false));
+        assert_eq!(w.is_sleeping(far), Some(true));
+        run(&mut w, &jobs, 30);
+        assert!(w.body_pose(near).unwrap().0 .0.y < -0.5);
+    }
+}
+
+/// Contacts begin and end by entity through a swap, a break and a freeze.
+#[test]
+fn contact_events_follow_the_chunks() {
+    let jobs = JobSystem::new(0);
+    for mut w in worlds() {
+        let e = |i: u64| Entity::from_bits(1 << 32 | i).unwrap();
+        let slab = w
+            .create_body(&BodyDesc {
+                entity: Some(e(1)),
+                ..BodyDesc::fixed(at(0.0, 0.0, 0.0))
+            })
+            .unwrap();
+        let whole = w
+            .attach_collider(slab, &ColliderDesc::new(block(1.0, 0.25, 1.0)))
+            .unwrap();
+        let body = BodyDesc {
+            entity: Some(e(2)),
+            ..BodyDesc::dynamic(at(0.5, 0.45, 0.0))
+        };
+        let shape = [ColliderDesc::new(ShapeRef::Sphere { radius: 0.2 })];
+        let on_top = w.create_bodies(&[(body, &shape[..])]).unwrap()[0].body;
+        // How many more begins than ends the pair has had.
+        let touching = |w: &mut PhysicsWorld, ticks: u32| {
+            let mut n = 0;
+            for _ in 0..ticks {
+                w.step(&jobs, DT);
+                for ev in w.events() {
+                    n += match ev {
+                        CollisionEvent::ContactBegin { .. } => 1,
+                        CollisionEvent::ContactEnd { .. } => -1,
+                        _ => 0,
+                    };
+                }
+            }
+            n
+        };
+        assert_eq!(touching(&mut w, 60), 1);
+        let halves = [-0.5, 0.5].map(|x| ColliderDesc {
+            local: moved(x, 0.0, 0.0),
+            ..ColliderDesc::new(block(0.5, 0.25, 1.0))
+        });
+        let chunks = w.replace_static_with_compound(whole, &halves).unwrap();
+        assert_eq!(touching(&mut w, 60), 0, "still touching after the swap");
+        w.freeze_to_count(&[on_top], 0).unwrap();
+        // Two statics do not touch: the contact ends with the freeze and is back after it.
+        let frozen = touching(&mut w, 10);
+        w.unfreeze_bodies(&[on_top], 1).unwrap();
+        assert_eq!(frozen + touching(&mut w, 60), 0);
+        w.remove_children(&chunks[1..]).unwrap();
+        assert_eq!(touching(&mut w, 10), -1);
     }
 }
