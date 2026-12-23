@@ -54,6 +54,11 @@ euc_memory = { workspace = true }
 name = "journal_net_alloc"
 harness = false
 
+# Idle dialogue, sequence and scene runs allocate nothing (NARR-09).
+[[test]]
+name = "scene_alloc"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

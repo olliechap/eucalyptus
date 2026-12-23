@@ -31,4 +31,6 @@ pub enum AnimError {
     NetGraphMismatch { expected: u64, found: u64 },
     #[error("net state: {0}")]
     NetState(String),
+    #[error("motion matching: {0}")]
+    Motion(String),
 }
