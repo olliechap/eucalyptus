@@ -43,6 +43,9 @@ pub enum PinData {
     Placements(Arc<PlacementSet>),
     /// Roads, rivers, paths and rail lines, each whole.
     SplineSet(Arc<SplineSet>),
+    /// A city's districts, road graph, blocks, lots and junctions (PROC-13). It has no place on
+    /// the lattice: a reader gets the whole layout.
+    CityLayout(Arc<crate::city::CityLayout>),
 }
 
 impl PinData {
@@ -55,6 +58,7 @@ impl PinData {
             PinData::PointSet(_) => PinType::PointSet,
             PinData::Placements(_) => PinType::Placements,
             PinData::SplineSet(_) => PinType::SplineSet,
+            PinData::CityLayout(_) => PinType::CityLayout,
         }
     }
 
@@ -73,7 +77,7 @@ impl PinData {
             PinData::PointSet(set) => Some(set.rect()),
             PinData::Placements(set) => Some(set.rect()),
             PinData::SplineSet(set) => Some(set.rect()),
-            PinData::Scalar(_) | PinData::Seed(_) => None,
+            PinData::Scalar(_) | PinData::Seed(_) | PinData::CityLayout(_) => None,
         }
     }
 
@@ -88,6 +92,7 @@ impl PinData {
                 .map(|item| 64 + item.template.len() as u64)
                 .sum(),
             PinData::SplineSet(set) => set.byte_size(),
+            PinData::CityLayout(city) => city.byte_size(),
             PinData::Scalar(_) | PinData::Seed(_) => 8,
         }
     }
@@ -262,6 +267,14 @@ impl<'a> NodeInputs<'a> {
         match self.require(pin)? {
             PinData::SplineSet(set) => Ok(set),
             other => Err(wrong_type(pin, PinType::SplineSet, other)),
+        }
+    }
+
+    /// A city layout input, whole.
+    pub fn city(&self, pin: &str) -> Result<&'a crate::city::CityLayout, ProcError> {
+        match self.require(pin)? {
+            PinData::CityLayout(city) => Ok(city),
+            other => Err(wrong_type(pin, PinType::CityLayout, other)),
         }
     }
 }

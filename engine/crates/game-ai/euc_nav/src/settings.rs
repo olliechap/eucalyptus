@@ -3,7 +3,7 @@
 
 use euc_reflect::settings::{SettingValue, Values};
 
-use crate::NavDebugFlags;
+use crate::{HierarchyConfig, NavDebugFlags};
 
 /// How a tile's walkable area is split into regions before contours are traced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -43,6 +43,9 @@ pub struct NavSettings {
     pub crowd_lod_distances_m: [f32; 3],
     /// `nav.rebuild_budget_ms`: tile rebuild time per tick, spent against a fixed cost per tile.
     pub rebuild_budget_ms: f32,
+    /// `nav.hierarchy_level2_min_m` and `nav.hierarchy_window_tiles`: how hierarchical path
+    /// queries choose their level and refine (NAV-08).
+    pub hierarchy: HierarchyConfig,
     /// `nav.debug_draw.*`: debug overlays.
     pub debug: NavDebugFlags,
 }
@@ -61,6 +64,7 @@ impl Default for NavSettings {
             orca_max_neighbours: 10,
             crowd_lod_distances_m: [40.0, 120.0, 300.0],
             rebuild_budget_ms: 2.0,
+            hierarchy: HierarchyConfig::default(),
             debug: NavDebugFlags::default(),
         }
     }
@@ -109,6 +113,12 @@ impl NavSettings {
         }
         if let Some(v) = num("nav.rebuild_budget_ms", 0.1, 10.0) {
             out.rebuild_budget_ms = v as f32;
+        }
+        if let Some(v) = num("nav.hierarchy_level2_min_m", 64.0, 8192.0) {
+            out.hierarchy.level2_min_m = v as f32;
+        }
+        if let Some(v) = num("nav.hierarchy_window_tiles", 1.0, 32.0) {
+            out.hierarchy.window_tiles = v as u32;
         }
         if let Some(v) = num("nav.orca_max_neighbours", 1.0, 32.0) {
             out.orca_max_neighbours = v as u32;

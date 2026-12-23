@@ -22,9 +22,27 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done (API skeleton and support graph, DEST-01, review).** `euc_destruction` exists as a shared
+L3 crate with no ECS, physics or rendering dependency. It declares the ids (`ChunkId`, packing a
+level and a 24-bit index; `NodeId`, `BondId`, `AssemblyId`, `DestructionMaterialId`),
+`Relevance`, `DamageKind`, `DestructionMode`, `FracturePattern`, `FractureRecipe` (without the
+interior material, which comes with the cook), `ChunkDesc` (without the collider and render
+range) and `DestructionError` (`BadBond`, `BadNode`, `InvalidGraph`, `BondSetMismatch`). The
+support graph is a pure library: `SupportGraph::new` validates nodes and bonds (at most
+`MAX_SUPPORT_NODES`, 65,536, the cooked table's 16-bit ends; no self bonds; finite, non-negative
+masses, areas and strengths) and builds each node's bond list; `BrokenBonds` is the one-bit-per-bond
+set; `Connectivity::compute` runs union-find over the whole bonds and numbers the islands in order
+of their lowest node, with each island's node count, mass (summed in node order) and anchor, so
+the result is a pure function of the graph and the broken set and does not depend on bond order.
+It reuses its buffers. Gate: `tests/connectivity.rs` checks 10,000 random graphs, breaking bonds
+one at a time, against a BFS oracle and checks that a break never re-anchors a node
+(`EUC_DEST_PROP_GRAPHS` raises the count for a nightly run).
 
-**Still to do.** This module, as specified below.
+**Still to do.** Everything else specified below: the fracture cook and patterns (DEST-02,
+DEST-03), the dormant and active runtime and render sink (DEST-04), damage and bond breaking
+(DEST-05), the stress pass (DEST-06), debris (DEST-07), events and persistence (DEST-08), the
+agent surface, and v2's log and replay. The connectivity bench (`bench_connectivity_2k`) comes
+with the stress pass's perf gate (DEST-06).
 
 ## Purpose and scope
 

@@ -1,0 +1,97 @@
+{
+  "crate": "euc_destruction",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_destruction::bench_activate",
+      "metric": "Activation (dormant → active, 40 chunks)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000039999999999999996,
+      "hard_limit": 0.00009999999999999999,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/simulation/destruction.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_destruction::bench_explosion_200",
+      "metric": "Explosion fracturing 200 chunks in one tick (server, relevant only)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0005,
+      "hard_limit": 0.001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/simulation/destruction.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_destruction::bench_explosion_200_client",
+      "metric": "Same, client including cosmetic debris spawn",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.001,
+      "hard_limit": 0.002,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/simulation/destruction.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_destruction::bench_connectivity_2k",
+      "metric": "Connectivity after bond change, 2,000-node assembly",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000049999999999999996,
+      "hard_limit": 0.00011999999999999999,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/simulation/destruction.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_destruction::bench_stress",
+      "metric": "Stress pass per collapsing island per tick",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000029999999999999997,
+      "hard_limit": 0.00007999999999999999,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/simulation/destruction.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_destruction::bench_cell_state_apply",
+      "metric": "Cell stream-in with 500 damaged instances",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0003,
+      "hard_limit": 0.001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/simulation/destruction.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_destruction::bench_deform",
+      "metric": "Vehicle deformation per impact (256-point cage)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000019999999999999998,
+      "hard_limit": 0.000049999999999999996,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/simulation/destruction.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

@@ -690,6 +690,8 @@ fn settings_read_from_values() {
     values.set("nav.voxel_size_m", SettingValue::Float(0.2));
     values.set("nav.crowd_lod_distances.lod0", SettingValue::Int(60));
     values.set("nav.crowd_lod_distances.lod1", SettingValue::Int(50));
+    values.set("nav.hierarchy_level2_min_m", SettingValue::Int(1024));
+    values.set("nav.hierarchy_window_tiles", SettingValue::Int(64));
     values.set("nav.flowfield_min_agents", SettingValue::Int(8));
     values.set("nav.flowfield_nodes_per_tick", SettingValue::Int(512));
     values.set("nav.flowfield_max_cost_m", SettingValue::Float(5.0));
@@ -698,6 +700,11 @@ fn settings_read_from_values() {
     assert_eq!((flow.flow_min_agents, flow.flow_nodes_per_tick), (8, 512));
     assert_eq!(
         flow.flow_max_cost_m, 300.0,
+        "out of range keeps the default"
+    );
+    assert_eq!(s.hierarchy.level2_min_m, 1024.0);
+    assert_eq!(
+        s.hierarchy.window_tiles, 4,
         "out of range keeps the default"
     );
     assert_eq!(

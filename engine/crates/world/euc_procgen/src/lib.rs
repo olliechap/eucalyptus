@@ -24,6 +24,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod city;
 mod compile;
 mod context;
 mod ddc;
@@ -32,6 +33,7 @@ mod error;
 mod evaluator;
 mod field;
 pub mod gate;
+pub mod geom2d;
 mod graph;
 mod ids;
 mod node;

@@ -18,6 +18,7 @@ mod flow;
 mod format;
 mod geom;
 mod grid;
+mod hierarchy;
 mod lane;
 mod lane_capacity;
 mod lane_follow;
@@ -41,6 +42,10 @@ pub use debug::{debug_lines, DebugExtras, NavDebugFlags, NavDebugLine, QueryHeat
 pub use flow::{FlowField, FlowFieldQuery};
 pub use format::{decode_tiles, encode_tiles, MNAV_EXTENSION, MNAV_VERSION};
 pub use grid::{find_grid_path, smooth_grid_path, GridCell, GridPath, GridPathQuery};
+pub use hierarchy::{
+    dijkstra_path_cost, flat_path_cost, HierarchicalPath, HierarchicalQuery, HierarchyConfig,
+    HierarchyNodeKey, HierarchyQueryStats, HierarchySyncStats, NavHierarchy, PORTAL_RUN_SPLIT_M,
+};
 pub use lane::{
     ChunkConnector, ChunkJunction, ChunkLane, ConnectorKind, JunctionId, Lane, LaneChunk,
     LaneChunkKey, LaneConnector, LaneCost, LaneGraph, LaneId, LaneKey, LaneKind, LaneKindMask,
