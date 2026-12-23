@@ -1563,7 +1563,9 @@ exception; every D-Bus crate in `deny.toml` is wrapped; no `cfg` in callers.
 - Person check: on GNOME (Wayland) and one X11 desktop, with Orca running, `cargo run -p euc_client
   --example a11y_menu --no-default-features`: Orca reads the window's and menu's titles, each
   button, the toggle's state and the slider's value, follows the focus, and its activate and value
-  commands work; the window shows normally after its hidden start.
+  commands work; the window shows normally after its hidden start. With `ui.narration` on as well,
+  both voices speak (`reviews/p5/held-batch-questions-ruling.md` point 3): turning narration off,
+  as its help says, leaves only Orca.
 - Person check: frame time in a sample scene with Orca off is the same as with `ui.screen_reader`
   off, and CPU and frame time with Orca running are acceptable.
 
