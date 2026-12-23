@@ -375,7 +375,7 @@ fn near_a_cylinders_axis_the_push_is_the_least_there_is() {
                 // A triangle's middle or a corner of it near the axis.
                 if let Convex::Triangle([p, q, r]) = other {
                     let near = [p, (p + q + r) * (1.0 / 3.0)][case % 2];
-                    off = off - lean.rotate(near);
+                    off -= lean.rotate(near);
                 }
                 let other_at = Placement {
                     position: place.rotation.rotate(off),

@@ -1347,9 +1347,11 @@ No parry or rapier type in it.
   pair (100 by default). Where the kernel finds no contact the deep test has the reference find the two
   apart, and it asks for a least count of overlaps. Points between two flat-sided shapes are held to
   their surfaces from both sides. Every pair of kinds has a random stream of its own, so more cases always
-  include fewer. Overlap searches may end before their bounds meet only as "Done when" says, and a wrong
+  include fewer. A guard bounds how many overlap searches end before their bounds meet ("Done when"), and a wrong
   answer is reported before that is. `a_corner_near_a_cylinders_axis_takes_the_shortest_way_out` is the
-  case that showed the search at fault.
+  case that showed the search at fault. `near_a_cylinders_axis_the_push_is_the_least_there_is` puts every
+  kind and regular prisms of 3 to 20 sides 1e-7 to 0.02 m off a cylinder's axis and 1e-6 to 0.3 rad off
+  parallel with it, both ways round.
 - `parry.rs`: `where_parry_disagrees_the_reference_sides_with_the_kernel`.
 - `closed_forms.rs`: `level_capsules_part_sideways` (PHYS-22),
   `a_capsules_skin_over_an_edge_or_corner_is_pushed_straight_off_it` (PHYS-24, 30, 31),
@@ -1373,15 +1375,20 @@ No parry or rapier type in it.
 **Settings.** None. The prediction distance is the caller's.
 
 **Done when.** The tests pass. The gap is held to 1e-6 m and the points to 1e-5 m, the queries' own bar,
-for every pair, deep in each other or not. An overlap search may end before its bounds meet only as
-follows (`reviews/exact-sweeps-midphase-ruling.md`, B5), and its contact is held to the same bars:
+for every pair, deep in each other or not, but for the gap of a cylinder with a cylinder or capsule near its
+axis: 1e-5 m (`reviews/height-field-rays-epa-ruling.md`, A2). An overlap search that ends before its bounds meet
+is held to the same bars. How many do is bounded by a **regression guard over the random matrices**
+(`reviews/exact-sweeps-midphase-ruling.md`, B5), set by what those matrices did:
 
 | Pair | Shapes | Searches, of `n` cases a pair | Bounds apart |
 |---|---|---|---|
 | cylinder with cylinder or capsule | near touching | 1 + n/2,000 | 1e-3 m |
 | cylinder with cylinder or capsule | one inside the other | 1 + n/10 | 5e-3 m |
 | cylinder with triangle | one inside the other | 1 + n/2,000 | 1e-3 m |
-| any other | either | none | — |
+| any other, in these matrices | either | none | — |
+
+It says nothing of other cases. Any shape with a corner or many sides near a cylinder's axis may end early, as
+prisms and triangles do in the near-axis rows.
 
 **Review.** A solver-side algorithm, so a person's review (the spec's "Human review required"). That no
 bar hides a wrong normal; that the reference is independent; that ids do not flicker at rest.
@@ -1443,8 +1450,8 @@ bar hides a wrong normal; that the reference is independent; that ids do not fli
 Limits: a cylinder's end is clipped as a 16-sided outline, so its points span up to 2% of the radius
 less than the real one, though each is on it, and which four are kept may change as it rocks. What is
 near a cylinder's axis, another round shape on nearly the same one above all, has almost the same way out
-all round, so the search uses up its 256 steps and does not prove its answer, though that is as close as any
-other pair's. Such a search takes about 0.4 ms, against 0.2 ms with 128 steps. EPA starts afresh every
+all round, so the search uses up its 256 steps and does not prove its answer. That answer is held to the bars by
+the tests, not by a proof. Such a search takes 0.5 to 0.8 ms (below). EPA starts afresh every
 call; keeping last tick's normal is PHYS-09c's to add.
 
 **The algorithms review** (`reviews/destruction-kernel-ruling.md`, C) is the one the module spec asks a
@@ -1488,6 +1495,35 @@ all pairs, so another count drew other shapes.
   2.0e-7 m, nested round pairs, which had points up to 5.4e-4 m off, included. At 20,000 a pair, 980,000 cases, they are within 5.4e-7 m and 2.0e-7 m. The looser bars for those
   pairs are gone. 1,044 of the 5,000-case searches end early, 1,042 of them nested round pairs, their bounds
   up to 2.7e-3 m apart.
+
+**The least push elsewhere** (`reviews/height-field-rays-epa-ruling.md`, A). The last 128 steps looked only near
+the best way so far, so a search could miss a lower push further round.
+- **The fix, which changes the kernel's arithmetic** for searches that use up their first 128 steps, and no other;
+  every golden bit is the same. When the least near one way is found, or nothing near it can be better, the
+  steps go on to the next-best way tried, within the same 128. That mended the prisms but not triangles with a
+  corner near the axis (up to 2.1e-5 m over the least): their push has one shallow low point, which facets are too
+  slow to follow. So, **beyond the ruling's text**, each way tried is first followed down the cylinder's side in
+  closed form (`down_the_side`): straight from the axis through the last point to leave, or square to the edge
+  between two that leave together.
+- **The reference was short too.** Its search over every direction stopped up to 5.3 mm above the least push for a
+  cylinder and a flat-sided shape, which hides a kernel push that is as far over. For a cylinder with anything else it
+  now goes through every piece of the boundary of the two's difference, each a scan of one turn
+  (`least_push_by_pieces`). Two cylinders have those pieces and the old search, since a rim against a rim has two
+  turns.
+- **Near an axis, release.** 10,000 cases a row for capsules, boxes, hulls, triangles and prisms, 5,000 for the rest, both
+  ways round: the gap within 6.4e-7 m for a capsule, 3.4e-7 m for any other, a point within 6.6e-6 m. Of 5,000 a row, about 3,300
+  capsules, 2,800 cylinders, 1,200 triangles and 400 prisms end early, bounds up to 3.4e-3 m apart, and no
+  ball, box or random hull does. On the kernel before, 60 cases a row had 8 over the bar, prisms by up to 2.5e-5 m.
+- **The random matrices again, release**, on the stronger reference:
+
+  | Matrix | Cases | Gap within | Points within | End early |
+  |---|---|---|---|---|
+  | near touching, 5,000 a pair | 490,000 | 4.6e-7 m | 3.9e-6 m | 1 |
+  | near touching, 20,000 a pair | 1,960,000 | 4.9e-7 m | 3.9e-6 m | 9 |
+  | deep, 5,000 a pair | 245,000 | 5.0e-7 m | 2.0e-7 m | 1,044 |
+  | deep, 20,000 a pair | 980,000 | 5.4e-7 m | 2.0e-7 m | 4,324 |
+- **Cost** of a search that ends early, median, before and now in turn on the shared VM: a capsule 0.45 to 0.52 ms, a cylinder
+  0.60 to 0.78 ms, a triangle 0.57 to 0.60 ms, a prism 0.28 to 0.52 ms. One that proves its answer costs what it did.
 
 **Spec.** Task slicing step 11.
 
@@ -1653,8 +1689,8 @@ only live value until PHYS-10 and PHYS-11 land. Any dead-code allowance PHYS-09a
   is refused at registration. PHYS-11 names a replacement for the backend's hull builder before the
   backend goes.
 - **Warm start.** Last tick's normal is one extra seed direction for EPA, kept in the manifold and in full
-  snapshots. A full restore gives the same bits, and a warm answer is within 1e-6 m of a cold one but for
-  nested round pairs. Points are matched by position when ids differ, and points already held are
+  snapshots. A full restore gives the same bits. A warm answer is within 1e-6 m of a cold one, and for nested
+  round pairs within 1e-5 m; the normals may differ. Points are matched by position when ids differ, and points already held are
   preferred.
 
 **Ruled** (`reviews/exact-sweeps-midphase-ruling.md`, B):
@@ -1673,6 +1709,10 @@ only live value until PHYS-10 and PHYS-11 land. Any dead-code allowance PHYS-09a
      used again, and the numbers are reported before PHYS-10 starts.
    - From finding 1, `gather_patches` and `is_cleared` stop growing with the square of the contacts. The
      measure is PHYS-09b's table of wide bodies: a 10 m box on half-metre cells takes 1.1 to 2.4 ms.
+
+**Ruled** (`reviews/height-field-rays-epa-ruling.md`, A5). Measure a step with 20 round bodies nested in cylinders,
+cold and warm, and try ending the overlap search when its bounds are 1e-6 m apart. The warm start's bars above
+hold either way.
 
 **Finding 5 of `reviews/destruction-kernel-ruling.md`, C.** Equal boxes stacked corner on corner can swap
 point ids on 1e-8 m of jitter. Matching by position must carry their impulses through it; a test stacks
