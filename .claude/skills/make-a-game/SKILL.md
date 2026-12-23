@@ -1,6 +1,6 @@
 ---
 name: make-a-game
-description: Use when building or changing a game on the Eucalyptus engine (a game repository that depends on euc_* crates), before writing any UI, input, camera, movement, places, streamed-map, shading, audio, web build or frame-check code, and when writing engine feedback.
+description: Use when building or changing a game on the Eucalyptus engine (a game repository that depends on euc_* crates), before writing any UI, input, camera, movement, places, items or loot, abilities, streamed-map, shading, audio, web build or frame-check code, and when writing engine feedback.
 ---
 
 # Making a game on Eucalyptus
@@ -71,6 +71,9 @@ checks `ready(area)` before every fixed tick, for the area the tick's `StreamedR
 (its load radius plus the tick's largest move, snapped out to whole regions), and passes that
 area to `update` as a view. While `ready` is false it holds the tick and does not run it. Load
 timing may change only what is drawn; never let the simulation read a chunk that is not in.
+
+If the game changes the map while it runs, write each cell with `set_tile` or `set_value`, and
+the same cell in the collision world with `set_cell`; put `save_edits` in the save.
 
 ## 6. File engine feedback in rounds
 

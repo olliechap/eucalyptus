@@ -648,7 +648,7 @@ triple, so a shipping MSVC row gets `clang-cl` and the link-time strip as PKG-23
 `web.rs`'s `TARGET` is `pub(crate)` for the web-row test. Every listed test is in place; every
 Client and Server row passes its shipping checks offline.
 
-**Still open.** BUILD-18 (the per-triple server check) reads `triples(&[Client, Server])`. A
+**Still open.** A
 real cross build needs the target's standard library and C toolchain, which is the caller's
 business. Rows beyond these six, consoles included (BUILD-50), need a person. `deny.toml`'s
 `webpki-root-certs` exception still calls wasm32 "a target the engine does not ship"; the exception
@@ -871,13 +871,69 @@ Open question are as Change and Steps say. `euc_agents` is unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | BUILD-13 | todo |
+| P5 | S | BUILD-13 | review |
 
-**Scope.** Once the release matrix lists the shipping triples, `check-server` also runs the
-server and async-runtime checks on `cargo metadata --filter-platform <triple>` for each one, as an
-exact second check. The all-but-WebAssembly pass stays: KERNEL-D8 covers every native target,
-including ones not shipped yet. If the engine ever ships a web build, the WebAssembly exemption
-narrows and that target is checked like any other.
+**Goal.** `check-server` also runs the server and async-runtime checks on the exact dependency tree
+of every triple the engine ships. The pass over every native target at once stays: KERNEL-D8
+covers every native target, including ones not shipped yet. The release matrix ships a web build
+(`web-wasm32`, BUILD-13), so the WebAssembly exemption narrows: wasm32 is checked like any other
+triple.
+
+**Read first.** `xtask/src/server.rs` (`check_server`, `check_async_runtime`, `NO_ASYNC_RUNTIME`,
+`Platforms`, `web_metadata`, `web_resolve`); BUILD-31 (why `--filter-platform` alone is not
+exact); `euc_build::ReleaseMatrix::triples`; `engine/ci/release-matrix.ron`.
+`reviews/onln01-pr282-review.md` (ruling 1, follow-up F3) is on the project mount, not in the
+repository; it could not be read, so this follows the outline and the code.
+
+**Change.**
+- `server.rs`: `web_resolve`'s work moves to a resolve for any triple (`target_metadata`:
+  `cargo metadata --filter-platform <triple>`, less every dependency declaration whose `cfg` does
+  not hold there by `rustc --print cfg`). `web_metadata` and `web_resolve` call it.
+- `check_release` reads the release matrix and, for each triple, runs the server check, the
+  `SERVER_BUILDS` checks (native triples only) and the async-runtime check with every edge
+  followed. Each problem names its triple. A matrix with no Client or Server triple is an error.
+- `main.rs`: `check-server` runs it after the two checks it has, so ci's "server check" step does.
+- `engine/ci`, `layers.ron`, `deny.toml`, `NO_ASYNC_RUNTIME` and the first pass do not change.
+
+**API.** xtask is not a library; these are its `server` module's items:
+
+```rust
+pub fn target_metadata(root: &Path, triple: &str) -> Result<Value, String>;
+pub fn check_release(root: &Path) -> Result<usize, String>; // triples checked
+```
+
+**Tests.** In `xtask` (`server::tests`), on synthetic metadata resolved with this toolchain's cfgs:
+- `a_runtime_one_shipping_triple_links_is_refused_for_that_triple`: tokio under `cfg(windows)` fails
+  on Windows with the triple and the path, for the crates and for a server build, and passes on
+  Linux; the pass over every native target still refuses it.
+- `the_browser_triple_has_no_webassembly_exemption`: tokio under `cfg(target_family = "wasm")`
+  passes the first pass and a native triple, and fails on wasm32.
+- `presentation_code_one_shipping_triple_links_is_refused_for_that_triple`: cpal for one triple.
+
+And on the real workspace, `every_shipping_triple_passes_the_server_and_runtime_checks`: five
+triples pass, and a check for wgpu in place of a runtime fails on Windows, so it is not vacuous.
+
+**Settings.** none.
+
+**Done when.** `cargo test -p xtask`; `cargo run -p xtask -- check-server` names five shipping
+triples; `check-plan` passes.
+
+**Review.** The first pass walks as it did; no exemption applies on a triple's own resolve;
+`engine/ci` is unchanged.
+
+**Built (review).** As under Change. The matrix's five triples pass: `aarch64-apple-darwin`,
+`aarch64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu` and
+`wasm32-unknown-unknown`. `cargo tree` agrees that the client reaches no runtime on Windows, macOS
+and Linux on Arm. Cost: `check-server` takes 5.5 s where it took 1.6 s (debug build, the shared
+4-core container), about 0.8 s a triple. Provisional on BUILD-13 (review).
+
+What the pass adds: on a native triple it follows a subset of the first pass's edges, unless the
+first pass leaves out an edge as WebAssembly-only that a native target does ask for. It guards
+that exemption. On wasm32 it is the only check of every shared, server and client crate; BUILD-31's
+checks cover the browser client's builds.
+
+Still open:
+- Person check: compare with `reviews/onln01-pr282-review.md`'s follow-up F3.
 
 **Spec.** `reviews/onln01-pr282-review.md` (ruling 1, follow-up F3) on the project mount;
 `NO_ASYNC_RUNTIME` in `xtask/src/server.rs`.

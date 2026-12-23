@@ -85,7 +85,7 @@ fn chunk_size_ok(cells: u32) -> bool {
 
 /// A streamed layer: a tile layer by its index in [`TileMap::layers`](crate::TileMap::layers),
 /// or a value layer by its index in [`TileMapAsset::values`]. Tile layers sort first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum LayerRef {
     Tile(u16),
     Value(u16),
@@ -136,6 +136,13 @@ impl StreamedLayer {
         ))
     }
 
+    /// Where the layer's cell `col`, `row` is in its chunk, row by row from the chunk's corner.
+    pub(crate) fn cell_index(&self, chunk_cells: u32, col: u32, row: u32) -> u32 {
+        let c = chunk_cells;
+        let w = self.chunk_size(c, (col / c, row / c)).map_or(0, |s| s.0);
+        (row % c) * w + col % c
+    }
+
     /// The bytes one chunk of `cells` cells takes.
     fn chunk_bytes(&self, cells: u64) -> u64 {
         match self.layer {
@@ -176,7 +183,6 @@ impl ChunkCells {
     }
 
     /// The flip of cell `i`: 0 when the layer stores none.
-    #[cfg(feature = "tools")]
     pub(crate) fn flip(&self, i: usize) -> u8 {
         match self {
             ChunkCells::Tiles { flips, .. } => flips.get(i).copied().unwrap_or(0),

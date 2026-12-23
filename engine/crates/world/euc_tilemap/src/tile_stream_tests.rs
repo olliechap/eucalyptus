@@ -18,12 +18,12 @@ use crate::{
     ValueLayer, ANIMATE, EMPTY_TILE, STREAM_BUDGET_MB, STREAM_MAX_REQUESTS,
 };
 
-const MARGINS: StreamMargins = StreamMargins {
+pub(crate) const MARGINS: StreamMargins = StreamMargins {
     load_px: 32,
     unload_px: 256,
 };
 
-fn streamed(
+pub(crate) fn streamed(
     asset: &TileMapAsset,
     chunk: u16,
     margins: StreamMargins,
@@ -34,7 +34,7 @@ fn streamed(
 }
 
 /// The whole map in pixels, with room for the detail layer's offset.
-fn everything(asset: &TileMapAsset) -> PixelRect {
+pub(crate) fn everything(asset: &TileMapAsset) -> PixelRect {
     PixelRect::new(
         -64,
         -64,
@@ -44,7 +44,7 @@ fn everything(asset: &TileMapAsset) -> PixelRect {
 }
 
 /// Updates until no read is in flight and nothing in the views is missing.
-fn settle(
+pub(crate) fn settle(
     map: &mut StreamedTileMap,
     views: &[PixelRect],
     origin: (i32, i32),
@@ -158,7 +158,12 @@ fn streamed_draw_equals_the_whole_map_when_resident() {
 }
 
 /// What the collision cells of region `key` are, from the whole layer.
-fn whole_cells(layer: &ValueLayer, key: (i32, i32), chunk: (u32, u32), outside: u8) -> CellGrid {
+pub(crate) fn whole_cells(
+    layer: &ValueLayer,
+    key: (i32, i32),
+    chunk: (u32, u32),
+    outside: u8,
+) -> CellGrid {
     let mut grid = CellGrid::filled(chunk.0, chunk.1, outside);
     for r in 0..chunk.1 as i32 {
         for c in 0..chunk.0 as i32 {
@@ -568,7 +573,7 @@ fn io_chunk_reads_read_ranges_through_euc_io() {
 
 /// A 256 x 256 map of 16 px cells whose value layer has walls in a pattern, cut in chunks of
 /// 16 cells and streamed.
-fn walk_map() -> TileMapAsset {
+pub(crate) fn walk_map() -> TileMapAsset {
     let (w, h) = (256u32, 256u32);
     let mut asset = TileMapAsset::new(16, 16, w, h);
     asset.values.push(ValueLayer {
@@ -590,7 +595,7 @@ fn walk_map() -> TileMapAsset {
     asset
 }
 
-const TICKS: u32 = 600;
+pub(crate) const TICKS: u32 = 600;
 const SPEED: f32 = 0.3;
 const LOAD_M: f32 = 12.0;
 const REGION: f32 = 16.0;
@@ -627,9 +632,9 @@ fn hold_area(pos: Vec2) -> PixelRect {
 }
 
 /// The final world's cells by loaded region.
-type Cells = Vec<((i32, i32), Vec<u8>)>;
+pub(crate) type Cells = Vec<((i32, i32), Vec<u8>)>;
 /// Every tick's move, and the final world's cells.
-type Walk = (Vec<Moved>, Cells);
+pub(crate) type Walk = (Vec<Moved>, Cells);
 
 fn final_cells(world: &CollisionWorld, regions: &StreamedRegions) -> Cells {
     regions
@@ -646,8 +651,16 @@ fn final_cells(world: &CollisionWorld, regions: &StreamedRegions) -> Cells {
         .collect()
 }
 
-/// The walk under the hold rule, reading chunks from `source`.
-fn walk_streamed(bytes: &[u8], source: &mut MemoryChunkSource) -> Walk {
+/// A wall value written to a cell before a tick: the tick, the cell and the value (TILE-17).
+pub(crate) type WalkEdit = (u32, (i32, i32), u8);
+
+/// The walk under the hold rule, reading chunks from `source`, with `edits` made to the map
+/// and to the regions already laid out.
+pub(crate) fn walk_streamed(
+    bytes: &[u8],
+    source: &mut MemoryChunkSource,
+    edits: &[WalkEdit],
+) -> Walk {
     let mut map = StreamedTileMap::new(
         ChunkedMap::decode(bytes).unwrap(),
         StreamMargins {
@@ -679,6 +692,10 @@ fn walk_streamed(bytes: &[u8], source: &mut MemoryChunkSource) -> Walk {
             held += 1;
             continue;
         }
+        for &(_, cell, value) in edits.iter().filter(|e| e.0 == tick) {
+            map.set_value(0, cell.0, cell.1, value).unwrap();
+            world.set_cell(cell, value);
+        }
         regions.update(
             &mut world,
             pos,
@@ -700,19 +717,24 @@ fn walk_streamed(bytes: &[u8], source: &mut MemoryChunkSource) -> Walk {
 }
 
 /// The same walk fed from the whole map, with nothing to wait for.
-fn walk_whole(asset: &TileMapAsset) -> Walk {
+pub(crate) fn walk_whole(asset: &TileMapAsset, edits: &[WalkEdit]) -> Walk {
+    let mut walls = asset.values[0].clone();
     let (mut world, mut regions) = walk_world();
     let mut rng = Rng::stream(5, StreamId::from_name("walk"));
     let mut heading = Vec2::ZERO;
     let mut pos = Vec2::new(100.5, 100.5);
     let mut moves = Vec::new();
     for tick in 0..TICKS {
+        for &(_, cell, value) in edits.iter().filter(|e| e.0 == tick) {
+            walls.values[(cell.1 * walls.width as i32 + cell.0) as usize] = value;
+            world.set_cell(cell, value);
+        }
         regions.update(
             &mut world,
             pos,
             |load| {
                 let chunk = load.world().chunk_cells();
-                load.set_cells(whole_cells(&asset.values[0], load.key(), chunk, 1))
+                load.set_cells(whole_cells(&walls, load.key(), chunk, 1))
                     .unwrap();
             },
             |_| {},
@@ -724,7 +746,7 @@ fn walk_whole(asset: &TileMapAsset) -> Walk {
     (moves, final_cells(&world, &regions))
 }
 
-fn bits(walk: &Walk) -> (Vec<[u32; 5]>, &Cells) {
+pub(crate) fn bits(walk: &Walk) -> (Vec<[u32; 5]>, &Cells) {
     let moves = walk
         .0
         .iter()
@@ -746,7 +768,7 @@ fn bits(walk: &Walk) -> (Vec<[u32; 5]>, &Cells) {
 fn a_walk_is_the_same_whatever_the_load_timing() {
     let asset = walk_map();
     let bytes = write_chunked(&asset, &options(16)).unwrap();
-    let whole = walk_whole(&asset);
+    let whole = walk_whole(&asset, &[]);
     assert!(whole.0.iter().any(|m| m.blocked), "the walk meets walls");
     let start = whole.0[0].pos;
     let end = whole.0.last().unwrap().pos;
@@ -754,14 +776,16 @@ fn a_walk_is_the_same_whatever_the_load_timing() {
         (end - start).length() > 10.0,
         "the walk goes somewhere: {start:?} to {end:?}"
     );
-    let instant = walk_streamed(&bytes, &mut MemoryChunkSource::new(bytes.clone()));
+    let instant = walk_streamed(&bytes, &mut MemoryChunkSource::new(bytes.clone()), &[]);
     let slow = walk_streamed(
         &bytes,
         &mut MemoryChunkSource::new(bytes.clone()).with_delays(1, 4),
+        &[],
     );
     let slower = walk_streamed(
         &bytes,
         &mut MemoryChunkSource::new(bytes.clone()).with_delays(2, 12),
+        &[],
     );
     assert_eq!(bits(&instant), bits(&whole));
     assert_eq!(bits(&slow), bits(&whole));
@@ -769,7 +793,7 @@ fn a_walk_is_the_same_whatever_the_load_timing() {
 }
 
 /// An IO service over `bytes` at [`IO_PATH`], with `world` bytes of `World` budget.
-fn io_over(bytes: Vec<u8>, world: u64) -> euc_io::Io {
+pub(crate) fn io_over(bytes: Vec<u8>, world: u64) -> euc_io::Io {
     use euc_io::{Io, IoConfig, MemoryMount, Vfs};
     let mount = Arc::new(MemoryMount::new("mem"));
     mount.insert(IO_PATH, bytes);
@@ -781,10 +805,10 @@ fn io_over(bytes: Vec<u8>, world: u64) -> euc_io::Io {
     Io::inline(vfs, residency, IoConfig::default())
 }
 
-const IO_PATH: &str = "maps/world.tilechunks";
-const MAP_ID: AssetId = AssetId(19);
+pub(crate) const IO_PATH: &str = "maps/world.tilechunks";
+pub(crate) const MAP_ID: AssetId = AssetId(19);
 
-fn world_use(residency: &ResidencyManager) -> CategoryUsage {
+pub(crate) fn world_use(residency: &ResidencyManager) -> CategoryUsage {
     let usage = residency.usage();
     usage[StreamCategory::World as usize].clone()
 }

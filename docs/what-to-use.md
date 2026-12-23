@@ -12,6 +12,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Need | Use |
 |---|---|
 | A seeded random stream (dice, loot, spawns) | `euc_math::Rng` (PCG, seeded with SplitMix64; one `StreamId` per use) and `Rng::range_u32` for unbiased ranges |
+| Items, an inventory with slots and equipment, loot tables | `euc_gameplay`'s `ItemCatalog`, `Inventory`, `InventoryTxn` and `LootTables` (guide: [Items, inventory and loot](guide/items.md)); `Carried` for a plain count |
+| Abilities with tag conditions, costs, cooldowns and timed steps; an item that casts one | `euc_gameplay`'s `AbilityDef`, `AbilityLibrary`, `try_activate` and `InventoryOp::Use` (guide: [Abilities](guide/abilities.md)) |
 | A fresh seed for a new run, on desktop and in the browser | `euc_platform::entropy_seed()` (outside the fixed tick; record it with the run) |
 | A random value from a position or an id, with no state | `euc_math::HashRng` |
 | Value, Perlin or simplex noise, fBm, domain warp | `euc_math::Noise` (`value2`, `perlin2`, `simplex2`, `fbm3`, `domain_warp3`) |
@@ -45,7 +47,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Which regions to generate or load round the player, and which to drop | `euc_tilemap::StreamedGrid` and `StreamChanges` |
 | Collision for regions as they arrive | `CollisionWorld::insert_chunk` and `remove_chunk` (a missing chunk reads as the `outside` value) |
 | Laying out regions as the player walks and dropping them, collision and props together | `euc_tilemap::StreamedRegions::update` with a `load` callback (`RegionLoad::set_cells`, `add_blocker`, `contains` to skip props drawn past the edge) and an `unload` callback |
-| A 2D map larger than memory, streamed around the camera | Cook it with `euc_tilemap_cook::MapCooker::cook_chunked` (`.tilechunks`); `euc_tilemap::StreamedTileMap` with `IoChunkReads` over `content.io()`: `update` each frame, `visible_sets` to draw, `value_cells` in `StreamedRegions`' `load`, and hold the fixed tick until `ready`; `charge_to` shows its memory in the IO overlay (guide: `docs/guide/big-maps.md`) |
+| A 2D map larger than memory, streamed around the camera | Cook it with `euc_tilemap_cook::MapCooker::cook_chunked` (`.tilechunks`); `euc_tilemap::StreamedTileMap` with `IoChunkReads` over `content.io()`: `update` each frame, `visible_sets` to draw, `value_cells` in `StreamedRegions`' `load`, and hold the fixed tick until `ready`; `charge_to` shows its memory in the IO overlay; `set_tile` and `set_value` edit it, `save_edits` and `restore_edits` carry the edits through a save (guide: `docs/guide/big-maps.md`) |
 | A follow camera that never shows past an iso map's edge | `FollowCamera2d`, then `IsoCamera::clamp_to_ground(lo, hi, height)` (the map's projected diamond, not a screen box) |
 | A follow camera that may pass an iso map's edge, or follows on a map smaller than the view | `IsoCamera::clamp_to_ground_with(lo, hi, height, ClampMode::Corners { overscan_m })` or `ClampMode::Centre` |
 | A palette that changes (seasons, night) over baked chunks | Pass the new `Palette` to `ChunkCache::shade_baked`: it shades every chunk again by itself |

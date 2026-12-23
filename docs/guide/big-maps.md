@@ -92,6 +92,46 @@ regions.update(&mut collision, player.pos, |load| {
 - `tile(layer, col, row)` and `value(layer, col, row)` read one cell: `Cell`, `NotResident` or
   `Outside`. Drawing may use them freely; the simulation only under the hold.
 
+## Change cells while the game runs
+
+`set_tile` and `set_value` edit a streamed layer's cell: a wall broken, a crop planted, a door
+opened. The edit draws and reads at once if its chunk is resident, and is kept when the chunk is
+dropped and read again. (Built in TILE-17.)
+
+```rust
+world_map.set_value(WALLS, col, row, FLOOR)?;
+world_map.set_tile(GROUND, col, row, RUBBLE, 0)?;   // the last argument is the flip
+collision.set_cell((col, row), FLOOR);              // a region already laid out
+```
+
+- **Write the collision cell too.** A region laid out after the edit gets it from `value_cells` or
+  `tile_cells`; one laid out before keeps its cells, so `CollisionWorld::set_cell` writes the same
+  cell there. It returns false when the region is not laid out, which is fine.
+- **The chunk need not be resident.** The edit is kept either way, and shows once the chunk is in;
+  until then the cell reads `NotResident`. An edit's result never depends on load timing, so edits
+  made on the fixed tick replay the same.
+- **Only streamed layers take edits.** A layer under `min_layer_cells` stays in the meta and
+  refuses them; lower `min_layer_cells` when cooking if the game edits it. A parallax layer never
+  streams whatever `min_layer_cells` is, so it takes no edits (TILE-20).
+- **`tile.stream_edits_mb`** (default 16, about a million cells) bounds the edits. Past it, a cell
+  not edited before is refused with an error and nothing changes; edited cells can still change.
+  `stats()` gives `edited_cells`, `edit_bytes` and `edit_limit_bytes`. The bytes are outside
+  `tile.stream_budget_mb` and are part of what `charge_to` counts, from the next `update`.
+
+**Save them** with the game's own save. `save_edits` gives a `TileEdits`, which is `serde` data
+holding only the edited cells:
+
+```rust
+save.map_edits = world_map.save_edits();
+
+// Loading: every edit is replaced by the save's, or none if it does not fit the map.
+world_map.restore_edits(&save.map_edits)?;
+regions.unload_all(&mut collision, |_| {});   // laid out again by the next update
+```
+
+A map cooked again with another chunk size still takes the save. One whose layer changed size, or
+no longer streams, refuses it.
+
 ## Look at it with the agent tools
 
 `tilemap_list`, `tilemap_info`, `tilemap_read` and `tilemap_validate` take `.tilechunks` maps, and
@@ -100,6 +140,7 @@ the file is cook output, so change the map's source and cook it again.
 
 ## Not built yet
 
-- Editing streamed layers at run time: `StreamedTileMap` is read-only (TILE-17).
+- Editing the layers that do not stream (small and parallax layers) through `StreamedTileMap`, and
+  setting one cell back to the cooked map's.
 - Tiled `.world` files, LDtk multi-level worlds and layers past the import's 16 M cells
   (TILE-18).
