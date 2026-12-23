@@ -117,7 +117,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands;
+    memory, staging, readback, copies;
     #[test]
     fn writes_land_before_the_next_submit_and_not_before_earlier_ones() {
         let Some(device) = device() else { return };
@@ -289,7 +289,7 @@ fn a_buffer_larger_than_the_device_allows_is_an_error() {
 }
 
 needs! {
-    memory, staging, readback, commands;
+    memory, staging, readback, copies;
     #[test]
     fn copy_buffer_moves_a_range() {
         let Some(device) = device() else { return };
@@ -305,7 +305,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands;
+    memory, staging, readback, copies;
     #[test]
     fn copies_in_one_list_run_in_order() {
         let Some(device) = device() else { return };
@@ -325,7 +325,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands;
+    memory, staging, readback, copies;
     #[test]
     fn clear_buffer_zeroes_a_range() {
         let Some(device) = device() else { return };
@@ -341,7 +341,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands;
+    memory, staging, readback, copies;
     #[test]
     fn clear_buffer_without_a_size_reaches_the_end() {
         let Some(device) = device() else { return };
@@ -354,7 +354,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, commands;
+    memory, staging, copies;
     #[test]
     fn clear_buffer_off_four_bytes_is_reported() {
         let Some(device) = device() else { return };
@@ -370,7 +370,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands;
+    memory, staging, readback, copies;
     #[test]
     fn update_buffer_lands_in_stream_order() {
         let Some(device) = device() else { return };
@@ -390,7 +390,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands;
+    memory, staging, readback, copies;
     #[test]
     fn update_buffer_off_four_bytes_is_reported() {
         let Some(device) = device() else { return };
@@ -407,7 +407,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, commands;
+    memory, staging, copies;
     #[test]
     fn copy_buffer_out_of_range_is_reported() {
         let Some(device) = device() else { return };
@@ -424,7 +424,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, commands;
+    memory, staging, copies;
     #[test]
     fn copy_buffer_needs_copy_usages() {
         let Some(device) = device() else { return };

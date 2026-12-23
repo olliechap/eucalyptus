@@ -37,6 +37,10 @@ euc_nav_build = { workspace = true }
 name = "perceive_alloc"
 harness = false
 
+[[test]]
+name = "utility_alloc"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

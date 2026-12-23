@@ -60,7 +60,8 @@ is no way; `find_path_to` can instead return a path that ends as near as it can 
 | A random place to wander to | `NavMesh::random_point` |
 | Whether a straight walk is clear | `NavMesh::raycast` |
 
-A `Crowd` moves its own agents, and nothing joins them to pawns for you. Steer the pawn towards its
+For a horde that chases one player, which shares one route map, see [Crowds and hordes](crowds.md). A
+`Crowd` moves its own agents, and nothing joins them to pawns for you. Steer the pawn towards its
 agent, and `Crowd::teleport` the agent back when the two drift more than about a metre apart (a pawn that
 was pushed or got stuck). `set_target` with a new point plans a new path, so move the target only when the
 goal has gone half a metre or so.
@@ -77,6 +78,6 @@ goal, not the far end.
 
 - A plugin that walks pawns along the navmesh or joins a `Crowd` to them: the game writes the few lines
   above.
-- Flow fields for large crowds with one goal, and sidewalks (NAV-09).
+- Sidewalks for city pedestrians (NAV-09).
 - Rebuilding the navmesh after destruction (NAV-10), and flying or swimming paths (NAV-11).
-- Utility brains and civilians (BEH-11), and planned behaviour with smart objects (BEH-12).
+- Planned behaviour with smart objects (BEH-12).

@@ -107,6 +107,7 @@ Set your own with `AnimGraphInstance::set_float` and `set_bool`. A `BlendSpace1D
 | A clip made for another skeleton | `Retarget`, or `AnimClip::retarget` at cook time |
 | Fall over | `RagdollRig` |
 | Cheaper poses far away | Automatic, at the distances in `AnimConfig::lod`; `PhaseOnly` for a background crowd |
+| Hundreds of characters on screen | Lighter meshes by distance: [Hordes](hordes.md) |
 
 ## Not built yet
 
@@ -116,4 +117,4 @@ Set your own with `AnimGraphInstance::set_float` and `set_bool`. A `BlendSpace1D
 - A skeleton from a file that holds only animation: `Skeleton::from_scene` needs a skin, so keep the
   clips in the character's file.
 - Colour, roughness and normal textures on characters from their material (CHAR-39, CHAR-23), hair (CHAR-10), cloth shading (CHAR-11),
-  motion matching (ANIM-10), and animation textures for very large crowds (CHAR-07).
+  and motion matching inside a graph (ANIM-29); `MotionMatcher` alone plays a character with no graph.

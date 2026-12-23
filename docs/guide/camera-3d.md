@@ -27,6 +27,7 @@ world.insert_resource(CameraPresentation::Frame);   // move every frame, not eve
 | First person | `CameraRig::first_person()`; the eye's height is the pawn's `PawnEye` |
 | Where the crosshair points, and whether something is in the gun's way | `euc_gameplay::reticle` |
 | Follow something that is not the player's pawn | `CameraRig::target` |
+| Smooth steps, dip on landing, kick when a gun fires, widen with speed, frame a tall screen | `CameraParams::feel`; see [Camera](camera.md#3d-follow-a-pawn-first-or-third-person) |
 
 The numbers above are a game's design, so keep them in its own data.
 
@@ -65,6 +66,4 @@ to place sounds, and never to decide what happens.
 
 ## Not built yet
 
-- Smoothing over steps, a dip on landing, a kick when a gun fires, a view that widens with speed, and
-  framing for a tall screen.
 - Late latching for the gamepad stick and the gyro: they reach the camera a frame later than the mouse.

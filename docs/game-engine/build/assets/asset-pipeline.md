@@ -40,7 +40,7 @@
   RAW, read into plain samples (`decode_heightmap`); `euc_terrain_cook::heightmap_samples` turns
   them into source heights.
 - **Missing:** ASTC (APIPE-55), BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
-  FBX textures and morph targets, meshlets, audio import beyond WAV, streaming by distance, a REAPI remote cache, cook farm,
+  meshlets, audio import beyond WAV, streaming by distance, a REAPI remote cache, cook farm,
   the determinism sandbox, coverage-guided fuzzing, flipbook import (a frame sequence cooked into
   an atlas with gutters and a mip clamp at the 4 px frame level, for VFX-07's flipbooks; revisit
   texture arrays if bleed shows at VFX-14 frame sizes). Settings: 9 keys, all live.
@@ -4181,7 +4181,7 @@ deterministic and bounded by the existing cap.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | APIPE-18 | review |
+| P5 | M | APIPE-18 | done |
 
 **Scope.** Sheets carry named per-frame rects and points (hit and hurt boxes, attach points,
 muzzle points), which a game reads by name and gives meaning to. `.msheet` gains them in a new
@@ -4230,6 +4230,8 @@ Aseprite: `slices_become_marks_on_the_frames_their_keys_cover`,
 `format_2_marks_are_read_sorted_and_checked`, `a_manifest_without_marks_is_written_as_format_1`,
 `marks_import_to_the_ir_and_back`, `a_grid_marks_its_cells_checked_against_the_image`. The cook:
 `msheet_and_aseprite_cook_the_same_record` now with slices.
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1105. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
 ### APIPE-50b The ETC2 web package on the GPU, the page's choice and measurements
 
@@ -4462,3 +4464,31 @@ licence and the encoder.
 
 **Spec.** [Evolution path](../../modules/assets/asset-pipeline.md#evolution-path) v2; the module
 spec's open-source table (`astc-encoder`).
+
+### APIPE-56 glTF morph targets
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | APIPE-05 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine. A glTF file's shapes (expressions, visemes, corrective shapes) were dropped on import while
+their weight tracks were kept, so a game had to carry the shapes in a file of its own.
+
+**Scope.** Read `primitive.targets` (positions and normals) and the names in `extras.targetNames` into
+`MeshIr::morph_targets`; the cook and runtime already carry them (APIPE-05). Helpers to find a shape
+by name and to make the GPU's targets from an imported mesh.
+
+**Tests.** `morph_targets_are_imported`, `unnamed_targets_are_numbered_and_default_weights_are_reported`,
+`hostile_morph_targets_are_refused`, `morph_targets_keep_their_order_and_names`.
+
+**Done when.** `cargo test -p euc_asset_pipeline --lib gltf_import`; `cargo test -p euc_client --lib scene_spawn`; `cargo run -p xtask -- ci`.
+
+**Review.** Hostile input: the 1 GiB bound is counted before a target is read. The importer version moves
+to 4. Every source keys on every importer's version, so every source cooks again once, images,
+sheets and sounds included.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md); APIPE-05.
+
+**Built (review).** As scoped. The `gltf` crate's `extras` feature is on, which adds no crate. Default morph
+weights (`mesh.weights`) are not imported and warn; morph tangents are not read, since
+`MorphTargetIr` holds positions and normals only. Ruling: `reviews/engine-feedback-ruling.md`.

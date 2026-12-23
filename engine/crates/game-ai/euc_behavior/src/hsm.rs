@@ -4,7 +4,8 @@
 //! The active configuration is a leaf state and its ancestors. Each think checks transitions from
 //! the outermost active state inwards, so a parent's transition wins over a child's; taking one
 //! exits up to the common ancestor, interrupting the trees it leaves, and enters the target and
-//! its initial children. The deepest active state with a tree runs that tree.
+//! its initial children. The deepest active state with a tree or a utility set runs it; a utility
+//! state runs the tree of the option its set picks (BEH-11).
 
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +45,9 @@ pub struct StateDef {
     pub initial: Option<String>,
     #[serde(default)]
     pub transitions: Vec<TransitionDef>,
+    /// The utility set this state runs instead of a tree, by name in the brain asset (BEH-11).
+    #[serde(default)]
+    pub utility: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -73,6 +77,15 @@ pub struct State {
     pub tree: Option<u16>,
     pub initial: Option<u16>,
     pub transitions: Vec<Transition>,
+    /// The utility set it hosts instead of a tree.
+    pub utility: Option<u16>,
+}
+
+/// What a state runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StateHost {
+    Tree(u16),
+    Utility(u16),
 }
 
 /// A cooked state machine.
@@ -87,11 +100,13 @@ pub const MAX_STATES: usize = 256;
 const MAX_DEPTH: usize = 16;
 
 impl Hsm {
-    /// Cooks `def`; `tree_index` resolves tree names in the brain asset.
+    /// Cooks `def`; `tree_index` and `utility_index` resolve tree and utility set names in the
+    /// brain asset.
     pub fn cook(
         def: &HsmDef,
         layout: &BbLayout,
         tree_index: impl Fn(&str) -> Option<u16>,
+        utility_index: impl Fn(&str) -> Option<u16>,
     ) -> Result<Self, BehaviorError> {
         let bad = |why: String| BehaviorError::InvalidAsset(format!("state machine: {why}"));
         if def.states.is_empty() || def.states.len() > MAX_STATES {
@@ -141,6 +156,12 @@ impl Hsm {
                 },
                 initial: s.initial.as_deref().map(index).transpose()?,
                 transitions,
+                utility: match &s.utility {
+                    Some(u) => {
+                        Some(utility_index(u).ok_or_else(|| bad(format!("no utility set `{u}`")))?)
+                    }
+                    None => None,
+                },
             });
         }
         let hsm = Self {
@@ -164,6 +185,7 @@ impl Hsm {
             if s.parent.is_some_and(|p| !ok(p))
                 || s.initial.is_some_and(|c| !ok(c))
                 || s.tree.is_some_and(|t| t == u16::MAX)
+                || s.utility.is_some_and(|u| u == u16::MAX)
                 || s.transitions.iter().any(|t| !ok(t.to))
             {
                 return Err(bad("index out of range"));
@@ -176,6 +198,9 @@ impl Hsm {
                     return Err(bad("parents loop or nest deeper than 16"));
                 }
                 at = self.states[usize::from(p)].parent;
+            }
+            if s.tree.is_some() && s.utility.is_some() {
+                return Err(bad("a state hosts a tree or a utility set, not both"));
             }
             if let Some(c) = s.initial
                 && self.states[usize::from(c)].parent != Some(i as u16)
@@ -212,12 +237,25 @@ impl Hsm {
         state
     }
 
-    /// The deepest state on `path` that hosts a tree.
+    /// The deepest state on the path to `leaf` that hosts a tree or a utility set, and what it
+    /// hosts.
+    pub fn running_host(&self, leaf: u16) -> Option<(u16, StateHost)> {
+        self.path(leaf).into_iter().rev().find_map(|s| {
+            let st = &self.states[usize::from(s)];
+            match (st.tree, st.utility) {
+                (Some(t), _) => Some((s, StateHost::Tree(t))),
+                (None, Some(u)) => Some((s, StateHost::Utility(u))),
+                (None, None) => None,
+            }
+        })
+    }
+
+    /// The deepest host on the path to `leaf` when it is a tree: (state, tree).
     pub fn running_tree(&self, leaf: u16) -> Option<(u16, u16)> {
-        self.path(leaf)
-            .into_iter()
-            .rev()
-            .find_map(|s| self.states[usize::from(s)].tree.map(|t| (s, t)))
+        match self.running_host(leaf)? {
+            (s, StateHost::Tree(t)) => Some((s, t)),
+            _ => None,
+        }
     }
 
     /// The first transition that fires from the active configuration ending at `leaf`, checking

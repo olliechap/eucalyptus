@@ -17,6 +17,7 @@ const PROBE: AllocProbe = AllocProbe {
 };
 
 const GUARD: &str = include_str!("../examples/neutral.brain.ron");
+const CIVILIAN: &str = include_str!("../examples/civilian.brain.ron");
 const SMALL: &str =
     r#"(version: 1, name: "small", trees: [("t", Task(name: "wait", params: {"ticks": Num(1)}))])"#;
 
@@ -97,7 +98,11 @@ fn think_some(asset: &BrainAsset, registry: &BtTaskRegistry) {
 fn fuzz_decoders() {
     let registry = BtTaskRegistry::new();
     let (guard, small) = (brain(GUARD), brain(SMALL));
-    let brains = vec![small.to_bytes(), guard.to_bytes()];
+    let brains = vec![
+        small.to_bytes(),
+        guard.to_bytes(),
+        brain(CIVILIAN).to_bytes(),
+    ];
     let layout = guard.layout.clone();
     let trees: Vec<Vec<u8>> = guard.trees.iter().map(BehaviorTree::to_bytes).collect();
     let covers = cover();

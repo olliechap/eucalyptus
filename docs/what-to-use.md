@@ -35,7 +35,12 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | "Who is in this arc in front of me" (melee, cones) | `euc_tilemap::Sector`, `overlap_arc`, `CollisionWorld::overlap_arc_visible`; `overlap_circle` for a radius |
 | "The first body this ray passes within r of, before a wall" (bullets, pellets) | `CollisionWorld::raycast_bodies` over a `Body` slice |
 | NPC sight cone, hearing and reaction delay | `euc_gameplay_topdown::Perception`, `SoundEvent`, `heard_by` |
+| 3D ground that is slippery, slow or bouncy | `euc_gameplay::SurfaceMovement`, by physics `SurfaceType` (GAME-67) |
+| Rivers, wind, bounce pads, low gravity, knockback on a 3D pawn | `euc_gameplay::MovementVolume` on a sensor, `MovementPush` on the pawn (GAME-68) |
+| A 3D character's arms, spine and head aimed at a target | `euc_animation::AimLayers` (ANIM-35) |
 | A camera that follows with a dead zone | `euc_gameplay_topdown::FollowCamera2d` (any units, so projected pixels work too) |
+| A 3D camera behind the shoulder or in the eyes, with shake, kick, landing dip, smoothed steps and a wider view at speed | `euc_gameplay::camera::CameraRig` with `CameraParams::feel`; `ShakeTriggers::on` and `kick_on` (guide: [Camera](guide/camera.md)) |
+| Slow motion, a freeze on a big hit, a pause that eases | `Client::time_flow` (`euc_kernel::TimeFlow`) and `Client::game_dt` (guide: [Slow motion and hit stop](guide/time.md)) |
 | Several places (outdoor areas, rooms) kept apart, with a fade between them | `euc_gameplay_topdown::Places<P>` (`go`, `take_exit`, `tick` gives the `PlaceChange` at the midpoint, `fade()` for a canvas grade or dither dissolve) and `ExitZone`; one `CollisionWorld` and `ChunkCache` per place, not one world cleared on each move |
 | Putting the player in a place with no transition (a loaded save, waking up, a test), a teleport within one place, a fade-in alone, or calling a move off | `Places::set_active`, `Places::hop` or `go_to(id, secs, Arrival)` (a `PlaceChange` with `from == to`), `Places::fade_in`, `Places::cancel` (GAME-59), not `go(id, 0.0)` then `tick(0.0)` or a jump of your own |
 | The heading the player arrives with through an exit, and which exit it was | `ExitZone::with_facing` and `with_tag`, read off the `PlaceChange`'s `facing` and `tag` (GAME-59), not a lookup of your own |
@@ -73,6 +78,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Depth-tested boxes, roofs, spheres, capsules, cylinders and sprites on the CPU | `euc_iso::IsoFrame` with `Draw` and `Prim`; `draw_parallel` over the job pool |
 | Shading ramps, dither, sun shadows, edges, ambient occlusion | `euc_iso::Ramp`, `Palette`, `IsoFrame::shade`, `shadows`, `edges`, `ambient_occlusion` |
 | Edges that darken or warm an object's own colour, never on the ground | `EdgeStyle::tinted()` with `outline_tint`, `behind_tint`, `rim_toward`, `rim_mix`; `skip_ground`, `with_ground_slope(proj)` |
+| Hundreds of animated background people in a 3D world | `euc_char_render`'s `CrowdCharacter` and `Crowds` (atlas from `euc_client::bake_crowd_atlas`, frames from `euc_client::install_crowd_frames`) with `euc_animation::CrowdAnim` (CHAR-07) |
+| A 3D character whose locomotion is picked from a large set of clips (motion matching) | `euc_animation`'s `MotionDatabase`, `MotionMatcher` and `MotionGoal`, played by `anim.motion_match` (ANIM-10) |
 | Figures posed from bones, with keyed clips and notifies on a frame | `euc_iso::Rig`, `FigureClip`, `ClipPlayer` (`advance` returns the clip's `FigureNotify` ids) |
 | Baked static scenery per chunk | `euc_iso::ChunkCache` (`update`, `compose`) |
 | Fog of war drawn over an iso frame | `euc_iso::draw_explore_mask` |
@@ -109,6 +116,9 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Planks, tile courses and bark in ramp shading | `Ramp::with_grain` and `Grain`; `IsoFrame::shade_with` for a game's own offset |
 | Falling through to ground when the layer under is hidden too | `IsoFrame::with_ground_layer`, `ChunkCache::with_ground_layer` |
 | The same frame on the GPU | `euc_iso::IsoGpu` and `GpuChunkCache`; switch when the CPU frame no longer fits the budget |
+| A character's expressions and other shapes from a glTF file | Nothing to convert: they import by name (APIPE-56); `euc_client::morph_targets_from_ir` for the GPU, `MorphTargets::index_of("smile")` for a shape's index |
+| Surfaces lit by a painted sky's own colours, warm toward a sunset | Nothing: `AnalyticSky::directional_ambient` is on by default (ENV-31) |
+| Hundreds of animated 3D characters on screen | `euc_char_render::Characters::set_mesh_lods` (a lighter mesh by distance, capped near the camera); [Hordes](guide/hordes.md) |
 
 ## 3D games
 
@@ -193,6 +203,7 @@ Start from [Start a 3D game](guide/start-3d.md) and its example,
 | A fixed tick | `euc_kernel::TickClock` |
 | Split work over the job pool | `JobSystem::parallel_for`, `parallel_chunks_mut` (one slice), `parallel_rows` (several per-pixel buffers in step) |
 | Screenshots after playing for a while, replayed input | `--shot PATH@N`, `--replay FILE`, `--record FILE` (KERN-20) |
+| Pictures of an animation or a whole scripted run | `--film DIR@FROM-TO/EVERY` (KERN-51), instead of a flag of your own |
 
 ## Building for the web
 

@@ -222,15 +222,17 @@ impl Tlsf {
     }
 
     /// Gives an allocation back, merging it with free neighbours.
-    pub(crate) fn free(&mut self, allocation: Allocation) {
+    /// False, freeing nothing, for an allocation this allocator does not hold.
+    pub(crate) fn free(&mut self, allocation: Allocation) -> bool {
         let mut index = allocation.block;
         let block = self.blocks[index as usize];
-        debug_assert!(
-            !block.free && block.offset * QUANTUM == allocation.offset,
-            "freed an allocation this allocator does not hold"
-        );
-        if block.free {
-            return;
+        // Checked in every build: freeing by a stale record would hand another owner's range out
+        // twice.
+        if block.free
+            || block.offset * QUANTUM != allocation.offset
+            || block.size * QUANTUM != allocation.size
+        {
+            return false;
         }
         self.used_units -= block.size;
         self.allocations -= 1;
@@ -247,6 +249,7 @@ impl Tlsf {
             self.absorb_next(index);
         }
         self.insert_free(index);
+        true
     }
 
     /// Merges the block after `index` into it and frees the merged block's entry.
@@ -602,5 +605,22 @@ mod tests {
         );
         // Rounding to the quantum is the only waste inside an allocation.
         assert!(given_total - asked_total <= 10_000 * QUANTUM);
+    }
+
+    #[test]
+    fn a_stale_allocation_frees_nothing() {
+        let mut tlsf = Tlsf::new(1 << 20);
+        let first = tlsf.alloc(4096, 256).unwrap();
+        let stale = first;
+        assert!(tlsf.free(first));
+        // The same place again, as another owner's smaller range.
+        let second = tlsf.alloc(1024, 256).unwrap();
+        assert_eq!(second.offset, stale.offset);
+        let used = tlsf.used();
+        assert!(!tlsf.free(stale), "its size is another owner's");
+        assert_eq!(tlsf.used(), used);
+        assert!(tlsf.free(second));
+        assert!(!tlsf.free(second), "already free");
+        assert!(tlsf.is_empty());
     }
 }

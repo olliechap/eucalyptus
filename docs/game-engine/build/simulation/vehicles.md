@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | API skeleton and `VehicleDesc` schema (VEH-01, done); nothing simulates |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, review); tyre models (VEH-04, review); wheel contacts, suspension and tyre forces (VEH-03, review); drivetrain and gearbox (VEH-05, review); telemetry and impact events (VEH-07, review) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -12,9 +12,19 @@
 
 `euc_vehicles` holds the `VehicleDesc` schema (RON and cooked forms, validation, the checked-in
 schema export and four neutral example descriptions), `VehicleInput`, `Fidelity`, the `TyreModel`
-trait and `VehicleError` (VEH-01, done). Nothing simulates: it has no physics dependency yet.
-VEH-02 onward are outlines, to be expanded when the physics packages they wait on land. Settings:
-14 keys, none live.
+trait and `VehicleError` (VEH-01, done), and the `Vehicle` component, the model registry, the
+spawner and `VehiclesPlugin`, which gives each vehicle its chassis body (VEH-02, review), and the
+three tyre models (VEH-04, review), and the wheel step: contacts, suspension, anti-roll bars and tyre
+forces, with a standstill hold (VEH-03, review), and the drivetrain: wheel spin, engine, clutch,
+gearbox and differentials (VEH-05, review), and telemetry with impact events (VEH-07, review). A
+vehicle drives, brakes, steers and parks, and tells audio and effects about it. The review of VEH-02 to
+VEH-04 (`reviews/vehicles-cloth-ruling.md`) is carried out. The rest are outlines, to be expanded as they
+start. Since 2026-12-23
+(`reviews/physics-vehicles-recut-ruling.md`, 2) they run on the physics backend there is and no
+longer wait for the in-house solver. That ruling's conditions hold for every package below: nothing
+here mentions the backend or works around it, gates before PHYS-11 are analytic or plausibility
+ranges, and feel goldens recorded before PHYS-11 are marked provisional. Settings: 14 keys,
+`vehicles.tyre_model` and `vehicles.substeps` live.
 
 ## Work packages
 
@@ -141,7 +151,8 @@ pub mod examples { pub const CAR_RON, MOTORBIKE_RON, GRAVITY_CART_RON, BOAT_RON:
 2. The description types, each `Serialize + Deserialize + Reflect` with `#[serde(default)]` so a
    RON file names only what differs from the documented default, and a `#[reflect(path =
    "euc_vehicles::<Name>")]` pin so a type's path survives a move between modules. Units are in
-   field names and `hint(unit)`; positions are chassis-frame metres, +X right, +Y up, +Z forward.
+   field names and `hint(unit)`; positions are chassis-frame metres, +X right, +Y up, +Z forward
+   (−Z forward since VEH-02: +Z forward with +X right was not the engine's right-handed frame).
 3. `validate`: first a walk of the reflected value that refuses any NaN or infinity by path, so
    a field added later is covered without a new check; then ranges, class requirements (wheeled
    classes need an axle, two-wheelers exactly two single wheels, a boat a hull, a helicopter a
@@ -205,6 +216,9 @@ spec's sketch and choices made here:
 Still open:
 - Person check (delegated, Decision Maker, 2026-11-20): baseline rows match the module spec budget table, met
   (`reviews/done-sweep/batch5-ruling-b.md` B6).
+- Ruled (`reviews/vehicles-cloth-ruling.md`, 1): the chassis frame has −Z forward since VEH-02, and
+  this package stays `done`. A description has no version, so one written before loads silently with
+  front and back swapped: negate its Z values.
 - Carried to VEH-06 (delegated review, Decision Maker, 2026-11-20): read the example descriptions' numbers before a game copies them; they are
   plausible, not tuned, and nothing has driven them (handling feel is a person's call, module
   rule 3).
@@ -215,43 +229,479 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-01, PHYS-11 | todo |
+| P4 | M | VEH-01 | review |
 
-**Scope.** Components, `VehicleSet`, chassis body creation. Gate: spawn and despawn tests.
+**Goal.** A vehicle is an entity: a `Vehicle` component and a `WorldTransform` are enough, and the
+plugin gives it the one chassis body its model describes (VEH-D1), keeps the body in step with the
+model and the fidelity, and takes it away with the entity. The systems that will push the body have
+their place in the tick.
 
-**Spec.** Task slicing step 2.
+**Read first.** Module spec: Body model, Tick pipeline, Public API sketch, invariants 4 to 7, Task
+slicing step 2. `euc_physics` (`PhysicsPlugin`, `RigidBody`, `Collider`, `MassProps::Explicit`,
+`Ccd::Swept`, `PhysicsWorld::body_of`), `euc_ecs` (`QueryState`, `SystemSet`, `SpawnCommands`).
+`reviews/physics-vehicles-recut-ruling.md`, 2.
+
+**Change.** `euc_vehicles`: new `src/model.rs`, `src/spawn.rs`, `src/plugin.rs`, `tests/spawn.rs`;
+`src/error.rs`, `src/schema.rs` and the checked-in schema (`Vehicle`); the chassis frame (step 1)
+in `src/desc.rs` and `descs/*.vehicle.ron`. Dependencies: `euc_physics` (L2, down from L3) and
+`euc_math`. No physics API changes.
+
+**API.**
+
+```rust
+pub struct Vehicle { pub model: AssetId, pub fidelity: Fidelity }        // Component, Reflect
+pub struct VehicleModel { /* Arc<VehicleDesc>, RigidBody, Arc<Collider> */ }
+impl VehicleModel {
+    pub fn new(desc: VehicleDesc) -> Result<Self, VehicleError>;          // the chassis box
+    pub fn with_collider(desc: VehicleDesc, collider: Collider) -> Result<Self, VehicleError>;
+    pub fn desc(&self) -> &Arc<VehicleDesc>;  pub fn rigid_body(&self) -> &RigidBody;
+    pub fn collider(&self) -> &Collider;
+}
+pub struct VehicleModels { /* by AssetId */ }                             // Resource
+impl VehicleModels { insert, remove, get, iter, len, is_empty }
+pub struct VehicleSpawn { pub model: AssetId, pub position: WorldPos, pub rotation: Quat,
+    pub velocity: Velocity, pub fidelity: Fidelity }                      // VehicleSpawn::at
+pub fn spawn_vehicle(world: &mut World, spawn: &VehicleSpawn) -> Result<Entity, VehicleError>;
+pub fn spawn_vehicle_with(commands: &mut SpawnCommands, models: &VehicleModels,
+    spawn: &VehicleSpawn) -> Result<Entity, VehicleError>;
+pub fn chassis_body(world: &World, vehicle: Entity) -> Result<BodyHandle, VehicleError>;
+pub struct VehiclesPlugin;  impl VehiclesPlugin { pub fn install(&self, world: &mut World)
+    -> Result<(), VehicleError>; }
+pub struct VehicleSet;      impl VehicleSet { PREPARE, SIMULATE: SystemSet }
+pub const CHASSIS: &str = "vehicles.chassis";  pub const SIMULATE: &str = "vehicles.simulate";
+// VehicleError gains UnknownModel(AssetId), InvalidSpawn(String), NoChassis(Entity), NoPhysics.
+```
+
+**Steps.**
+1. The chassis frame is the engine's: +X right, +Y up, −Z forward (math module, invariant 1). VEH-01
+   wrote +Z forward with +X right, which is left-handed: a vehicle asked to steer right would have
+   turned left on screen. The examples' and the default hull's Z values change sign; nothing else
+   read them.
+2. `VehicleModel`: a validated description, the `RigidBody` it means (explicit mass, centre of mass
+   and inertia, `Ccd::Swept`, no damping of its own) and its collider, worked out once.
+3. `vehicles.chassis`, before `physics.pose_colliders`: a vehicle whose `RigidBody` is not its
+   model's, or whose `Collider` has another shape, gets the model's; a Kinematic one loses both. What
+   a game set on the collider (tag, layer, material) stays through both: only the shape, with its
+   offset and triangle materials, is the model's. So a vehicle from a snapshot or an editor is completed, a reloaded model reaches its vehicles, and
+   a fidelity change makes or removes the body.
+4. `vehicles.simulate`, between `physics.sync_in` and `physics.step`: a body made this tick starts
+   at the vehicle's `Velocity`. VEH-03 adds the wheel forces here.
+5. `spawn_vehicle` and `spawn_vehicle_with` check the spawn before anything is made.
+
+**Tests.** `tests/spawn.rs`: `a_spawned_vehicle_gets_one_chassis_body_from_its_model`,
+`despawning_a_vehicle_destroys_its_body` (and 50 spawn and despawn rounds leave nothing),
+`a_bad_spawn_is_refused_and_leaves_nothing`, `models_refuse_what_cannot_be_simulated`,
+`a_bare_vehicle_component_is_completed`, `fidelity_decides_whether_there_is_a_body`,
+`reloading_a_model_keeps_its_vehicles_moving`, `a_games_collider_settings_are_kept`,
+`a_games_collider_settings_outlive_the_shape_and_the_body` (a reloaded shape, a time as Kinematic, a
+snapshot taken then),
+`a_system_can_spawn_with_commands`, `the_plugin_needs_physics_and_runs_around_its_sync` (order, and
+no ambiguity in the tick), `a_vehicle_survives_a_world_snapshot`. `tests/desc.rs`:
+`examples_face_the_engines_forward`.
+
+**Settings.** None change.
+
+**Done when.** `cargo test -p euc_vehicles`, `xtask check-deps`, `check-server`, `check-plan` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** One body per vehicle and no jointed wheels. No body number that is not the
+description's. Nothing names the physics backend.
+
+**Built (review).** As above. Differences from the module spec's sketch:
+- **The chassis handle is not kept in `Vehicle`.** Physics already records which body an entity has
+  and changes the handle when mass or fidelity changes; a copy would go stale on a restore.
+  `chassis_body` asks physics and reports `NoChassis`.
+- **`Vehicle.model` is an `AssetId` into `VehicleModels`**: there is no `AssetRef` type. The
+  per-instance `tuning` patch is not built; it comes with the first code that tunes one vehicle
+  (VEH-12).
+- **`spawn_vehicle` takes a `VehicleSpawn` and returns a `Result`**, with a start velocity, and has
+  a form for the world and one for a system's commands.
+- `VehicleTelemetry` and `VehicleNetState` are not attached: VEH-07 and VEH-08 add them.
+- In a networked client the world is stepped by prediction, not by `physics.step`
+  (`StepMode::External`); running `vehicles.simulate` inside that loop is VEH-08's.
+- **A Kinematic vehicle keeps the collider it had as a component of its own**, private to the crate
+  and in snapshots, so that the game's settings come back with the body (the review's finding 3). A
+  reloaded model's new material or layer therefore does not reach vehicles that already have a
+  collider; only its shape does.
+
+The chassis frame was accepted (`reviews/vehicles-cloth-ruling.md`, 1; recorded under VEH-01).
 
 ### VEH-03 Wheel contacts and suspension
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-02 | todo |
+| P4 | M | VEH-02, VEH-04 | review |
 
-**Scope.** Wheel casts on query snapshots, suspension forces. Gate: parked-on-slope and bump tests.
+**Goal.** A vehicle stands on its wheels. Every tick each wheel finds the ground under it, its
+suspension carries the chassis, and its tyre holds it: it rolls downhill, brakes, steers, rides over
+bumps and kerbs, and parks on a slope without creeping.
 
-**Spec.** Task slicing step 3.
+**Read first.** Module spec: Tick pipeline, Tyre model (step 2, standstill), Data formats
+(`SurfaceGripTable`), invariants 1 to 7, VEH-D1, VEH-D6, Task slicing step 3. `euc_physics`
+(`SceneQuery::{sweep, raycast, body_move}`, `PhysicsWorld::{body_pose, body_velocity,
+apply_impulse}`, `SimJobs`, `MaterialTable`). VEH-04's tyre models.
+`reviews/physics-vehicles-recut-ruling.md`, 2.
+
+**Change.** `euc_vehicles`: new `src/wheels.rs`, `src/surface.rs`, `tests/wheels.rs` and
+`tests/wheels_alloc.rs`; `src/plugin.rs` (`vehicles.simulate`, `VehicleSettings`), `src/model.rs`
+(a Magic Formula table per axle), `src/tyre_models.rs` (its slip measure shared inside the crate),
+`src/error.rs`, `src/schema.rs` and the checked-in schema (`SurfaceGrip`). No new crate dependency
+and no physics API change.
+
+**API.**
+
+```rust
+pub struct WheelState { pub deflection_m: [f32; 2], pub compression_m: f32, pub load_n: f32,
+    pub force_n: [f32; 2], pub slip: [f32; 2], pub grounded: bool, pub surface: SurfaceType,
+    pub point: [f32; 3], pub normal: [f32; 3] }
+pub struct Wheels { /* up to 16 WheelState, the last pose */ }           // Component
+impl Wheels { pub fn states(&self) -> &[WheelState]; pub fn grounded(&self) -> usize; }
+pub struct ChassisKinematics { position, rotation, linear, angular, body: Option<BodyHandle> }
+pub struct WheelStepContext<'a> { query: &'a SceneQuery, filter: QueryFilter,
+    materials: &'a MaterialTable, surfaces: &'a SurfaceGripTable, tyres: TyreModelKind,
+    wetness: f32, dt: f32 }
+pub struct ChassisForces { .. }  impl ChassisForces { pub fn impulses(&self) -> &[(Vec3, WorldPos)]; }
+pub fn step_wheels(ctx: &WheelStepContext, model: &VehicleModel, fidelity: Fidelity,
+    input: &VehicleInput, chassis: &ChassisKinematics, wheels: &mut Wheels) -> ChassisForces;
+pub struct SurfaceGrip { surface: u32, grip, wet_grip_scale, rolling_resistance: f32 }  // Reflect
+pub struct SurfaceGripTable { .. }                                       // Resource; new, from_ron, get
+pub struct VehicleSettings { pub tyre_model: TyreModelKind, pub wetness: f32 }          // Resource
+impl VehicleSettings { pub fn apply_settings(&mut self, values: &Resolved); }
+pub const SETTING_KEYS: [&str; 1];       // VehicleError gains InvalidSurfaces(String)
+```
+
+**Steps.**
+1. Contact, on the last published snapshot: Full sweeps a ball of the wheel's radius down the
+   suspension and puts the hub where a disc would stand; a touch further to the side than the tyre is
+   wide, or on something too steep to stand on, is decided by a ray down the middle. Reduced casts
+   that ray alone.
+2. Suspension: spring with progression, bump stop, bump and rebound damping, anti-roll bar. A damper
+   can stop a wheel inside a tick but never throw it back, and no stiffness moves the chassis further
+   than the tick can follow.
+3. Tyre: the patch bends along and across before it slides (`deflection_m`), and the bend over the
+   relaxation length is the slip its model is asked about. Rolling, it settles to the slip; standing,
+   it is a spring with damping, which holds a parked vehicle. The bend follows how far the patch
+   really went since the last step, from the last pose. It never bends past where it slides, and a
+   wheel that just touched down starts unbent.
+4. Brakes, the handbrake and rolling resistance are the most a wheel can be held with. Wheels have no
+   spin of their own until VEH-05.
+5. `vehicles.simulate` copies each vehicle's inputs out, steps them on `SimJobs` in chunks of 16, and
+   applies one impulse per wheel in entity order.
+
+**Tests.** `tests/wheels.rs`, on a stepped world: `a_parked_car_stands_on_its_springs`,
+`a_parked_car_does_not_creep_on_a_slope` (the gate: under 1 cm in a minute on 20 degrees at four
+headings; the handbrake alone on 10; the cart on 15), `a_released_car_rolls_down_a_slope`,
+`brakes_stop_a_car_within_what_its_tyres_hold` (and it then stands still),
+`light_braking_is_the_brakes_torque`, `a_bump_is_ridden_over` (the gate: 10 cm at 5, 20 and 42 m/s),
+`a_kerb_does_not_trip_a_wheel`, `a_car_at_80_mps_does_not_pass_through_a_pole` (the ruling's gate:
+10 cm pole, three offsets by five distances; at most 2 cm of the pole inside the chassis' own box, and
+at every offset the pole stops the car or throws it aside), `steering_right_turns_right` (against the turn's
+geometry), `an_anti_roll_bar_reduces_lean`, `surfaces_change_the_grip`,
+`grip_tables_refuse_what_cannot_be_used`, `scraping_a_wall_does_not_lift_the_car`,
+`a_parked_car_rides_a_moving_platform`, `a_restored_vehicle_repeats_its_ticks`,
+`the_worker_count_does_not_change_the_ticks` (0, 1 and 4 workers, 60 cars),
+`a_step_gives_numbers_and_takes_energy` (property: 10,000 seeded motions, each carried over 4 or 12
+ticks with the wheels it left, so that they roll, slide and drag; no tyre gives back more than it took,
+its wheel's spin counted),
+`no_vehicle_gains_energy_on_level_ground` (24 seeded throws),
+`a_step_refuses_motion_that_is_not_a_number`, `the_wheels_come_and_go_with_the_body`,
+`the_live_settings_are_the_ones_read`. `tests/cornering.rs`:
+`a_rolling_wheel_corners_as_its_tyre_says` (steady force along the wheel and across it, each within 1 %
+of the load of what the tyre model gives; free, braked at 10, 25 and 40 % and locked; ten speeds from 1 to
+40 m/s, six slip angles from 0.5 to 12 degrees to either side, both tyre models, Full and Reduced). `tests/wheels_alloc.rs`: 200 warm steps allocate nothing.
+`cost_of_a_step` is ignored and only prints.
+
+**Settings.** `vehicles.tyre_model` becomes live (`VehicleSettings::apply_settings`). Wetness is not
+a setting: gameplay writes it (VEH-D6).
+
+**Done when.** `cargo test -p euc_vehicles`, `xtask check-settings`, `check-deps`, `check-server`,
+`check-plan` and `cargo run -p xtask -- ci` pass.
+
+**Review.** `step_wheels` reads nothing but its arguments. Nothing names or works around the physics
+backend. No coefficient a designer would tune is in code: the constants in `wheels.rs` say where the
+step's own approximations hold.
+
+**Built (review).** As above. Provisional on: VEH-02 (review), VEH-04 (review). Measured on the
+example car at 60 Hz, all again after the review's findings and with VEH-05's spinning wheels:
+
+| What | Measured | Against |
+|---|---|---|
+| Side force of a rolling wheel, 4,760 cases | within 0.7 % of the load at Full, 0.2 % at Reduced | the tyre model; 1 % allowed |
+| Load of a parked car | 13,243.56 N | 13,243.50 N of weight |
+| Creep in a minute, 20 degrees | at most 0.25 mm | 10 mm |
+| Rolling down 10 degrees | 1.5427 m/s² | 1.5429 by hand |
+| A quarter brake | 3.3780 m/s² | 3.3765 by hand |
+| Full brake from 100 km/h, brush | 40.1 m, 0.98 g | peak friction 1.0 |
+| The same, Magic Formula, wheels locked | 56.7 m, 0.69 g | past its peak |
+| 10 cm bump at 150 km/h | rises 0.45 m, 13 degrees off level, settles | stays upright |
+| 80 m/s into a 10 cm pole, 15 runs | at most 5 mm of the pole inside the chassis' box | 20 mm |
+| One step under power, release, shared cloud machine | Full 8.5 µs, Reduced 2.0 µs | 15 µs for a whole vehicle |
+
+**Wheels take a dynamic body for fixed ground.** On one they feel none of its velocity, and they put
+no impulse on it: a car on a moving truck's bed is dragged as if the bed stood still, and a plank under
+a wheel carries no weight. Static and kinematic ground is right. VEH-16 builds the rest, before the P4
+gate (the review's finding 2).
+
+**The review's finding 1.** Until VEH-05 a rolling wheel's bend was held to full slide as if the wheel
+were locked, and then let go only along the wheel, so it cornered up to 4 times too hard:
+`a_rolling_wheel_corners_as_its_tyre_says` fails on `ee23c6cf1` in 3,062 of the cases, by up to 65 % of
+the load. VEH-05's spin removed the cause. The test found a smaller fault still there: the damping that
+holds a parked car also acted on a wheel rolling steadily below 2 m/s, for up to 8 % of the load at
+1 m/s. It now acts on how fast the patch bends, which is 0 for one that rolls steadily.
+
+Test conditions, and why:
+- The slopes are 20 m boxes and the level ground 100 m slabs: wheel sweeps on larger boxes lose
+  precision until PHYS-55. The cornering test stays on one slab, because a sweep over the seam of two
+  is a few millimetres off for one tick.
+- The cornering test leaves out 80 of its 9,600 wheels, whose brake asks for within 5 % of the most the tyre holds
+  at that angle: they take seconds to settle, and a newton decides whether they lock.
+- A Reduced car need not feel the bump at 150 km/h: it moves 0.7 m between rays.
+- A braked car may rock up to 0.1 m after it stops (measured: 0.08 m), as its nose comes up; then it is
+  still.
+- The bump may throw a car up to 0.6 m and 21 degrees: it must land, stay upright and settle.
+- A thrown car may regain 0.5 % of its energy and 150 J: four bent tyres hold about that and give it
+  back.
+- The pole may be 2 cm inside the box, seen from above, for what a contact is allowed to sink in.
+
+Choices and differences from the module spec:
+- **VEH-04 is a dependency too**: the wheel step asks its tyre models. Accepted
+  (`reviews/vehicles-cloth-ruling.md`, 2); it amends the table in
+  `reviews/physics-vehicles-recut-ruling.md`, which named VEH-02 alone.
+- **A ball, not a cylinder**, for the sweep (the spec allows either). A cylinder's normal on flat
+  ground was off by up to 3 degrees, the ball's by about 0.1.
+- **The last pose is in `Wheels`.** A body's velocity at a tick's edge is not its mean over the tick:
+  at rest it still holds part of a tick's gravity. Read as slip, that walked a parked car 1.25 m a
+  minute along a 20 degree slope. VEH-08 carries the pose and the bends in its net state, or derives
+  them.
+- **A Reduced vehicle asks the Magic Formula's table when the game uses the Magic Formula, and the
+  brush itself otherwise** (VEH-04's finding; accepted, ruling 5).
+- **`SurfaceGrip` has no `roughness` and `deform`**: nothing reads them. They come with the code that
+  does (effects, deforming ground).
+- **A Reduced wheel can step over a short bump**: at 150 km/h it moves 0.7 m between rays.
+- **A wheel does not push sideways on a wall.** The chassis shape does that, so it should reach as far
+  out as the middles of the wheels.
+
+Still open:
+- For VEH-08: a body that netcode holds out of one step (`PhysicsWorld::is_held`) is passed over in the
+  next one too, so it takes one tick of gravity without its wheels. Nothing holds a body but
+  prediction, whose loop does not run the wheels yet; telling the two steps apart needs an accessor in
+  physics for "held out of the step that follows" (the review's finding 6).
+- For PHYS-55: sweeps and rays against one very large box lose precision (about 5 mm on a tilted box
+  200 m across, enough to make the light cart hop; some sweeps against an 8 km box missed).
+- For VEH-16: wheels on dynamic bodies.
+- The review asked for a fresh reviewer on finding 1's fix before this is `done`.
+- For VEH-09: a parked vehicle never sleeps, because its wheels push it every tick.
+- Person check: handling feel, once a vehicle drives (VEH-06). The numbers above are analytic or
+  plausibility gates; the suite is run again on both backends at PHYS-11.
 
 ### VEH-04 Tyre models
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-03 | todo |
+| P4 | M | VEH-01 | review |
 
-**Scope.** `TyreModel` with `BrushTyre`, then `MagicFormulaTyre` and baked `LookupTyre`. Gate: curve
-unit and property tests.
+**Goal.** What a tyre does with slip: the brush model a game gets by default, the Magic Formula for
+teams that tune against measured curves, and a table baked from either for traffic. All pure
+functions of the parameters and one contact patch.
 
-**Spec.** Task slicing step 4.
+**Read first.** Module spec: Tyre model, Testing (Unit and Property), VEH-D2, invariants 1, 6 and 7,
+Task slicing step 4. `euc_math::det` (the trigonometry simulation may use). Pacejka, Tyre and Vehicle
+Dynamics, the brush model and the similarity method (reference only).
+
+**Change.** `euc_vehicles`: `src/tyre.rs` (sign conventions, `TyreModelKind`), new
+`src/tyre_models.rs` and `tests/tyre.rs`; `src/desc.rs` gains `TyreParams::pneumatic_trail_m` and
+`TyreParams::magic_formula` with their validation; the checked-in schema.
+
+**API.**
+
+```rust
+pub struct BrushTyre;  pub struct MagicFormulaTyre;                      // TyreModel
+pub struct LookupTyre { /* 65 x 17 nodes */ }                            // TyreModel
+impl LookupTyre { pub fn bake(model: &dyn TyreModel, params: &TyreParams) -> Self;
+    pub fn size_bytes(&self) -> usize; }
+pub enum TyreModelKind { Brush, MagicFormula }                           // vehicles.tyre_model
+impl TyreModelKind { pub const ALL; pub fn key(self) -> &'static str;
+    pub fn from_key(key: &str) -> Option<Self>; pub fn model(self) -> &'static dyn TyreModel; }
+pub struct MagicFormulaParams { longitudinal_shape, lateral_shape,       // 1 to 2
+    longitudinal_curvature, lateral_curvature: f32 }                     // at most 1
+```
+
+**Steps.**
+1. Signs: `slip_ratio` positive under drive; `slip_angle` positive when the wheel travels to the
+   right of where it points; `fx` forward, `fy` to the right (so against the slip angle), `mz` about
+   up, turning the wheel towards where it travels.
+2. One dimensionless form for all three: slip measured by the force it would make without sliding,
+   as a share of `μ N` with `μ = peak_mu · grip · load factor`. Stiffness is proportional to load;
+   the load factor loses `load_sensitivity` of the peak per doubling. The force is `μ N f(ρ)` against
+   the slip, so braking and cornering share one friction circle.
+3. `BrushTyre`: `f = ρ - ρ²/3 + ρ³/27` up to 3, then 1; the trail fades by the same pressure.
+4. `MagicFormulaTyre`: `sin(C atan(Bρ - E(Bρ - atan Bρ)))`, `B = 1/C` so that the slope is the
+   stiffness, with C and E for each axis blended by the slip's direction.
+5. `LookupTyre::bake`: 64 sizes by 16 directions of the normalised slip, one quadrant, bilinear.
+6. No load, no grip or a number that is not finite gives no force.
+
+**Tests.** `tests/tyre.rs`: `small_slip_follows_the_stiffnesses`, `no_load_or_no_grip_is_no_force`,
+`the_brush_peaks_where_the_patch_slides_and_holds` (against the closed form),
+`the_magic_formula_peaks_and_falls`, `forces_mirror_with_the_slip`, `braking_takes_from_cornering`,
+`a_heavier_load_grips_more_but_less_per_newton`, `the_aligning_torque_fades_as_the_patch_slides`,
+`no_context_gives_energy_or_a_nan` (property: 10,000 seeded tyres and patches, extremes included;
+every answer finite, inside the friction limit, never along the slip),
+`the_table_stands_in_for_the_model_it_was_baked_from` (within 0.5 % of the friction limit at three
+loads, out to a locked wheel), `a_custom_model_bakes_too`, `the_setting_names_the_models`,
+`a_shape_out_of_range_is_refused`. `cost_of_each_model` is ignored and only prints.
+
+**Settings.** None becomes live: `TyreModelKind` names the values of `vehicles.tyre_model`, and the
+first code to read it is the wheel step (VEH-03).
+
+**Done when.** `cargo test -p euc_vehicles`, `xtask check-plan` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No coefficient in code that a designer would tune. Every trigonometric call is
+`euc_math::det`'s. The table is dimensionless, so one bake serves every load and surface.
+
+**Built (review).** As above. Measured: the table is off by at most 0.39 % of the friction limit over
+four tyres, both models and three loads. It takes 13 kB per tyre. One call in a
+release build on the shared 4-core cloud machine: brush 20 ns, table 42 ns, Magic Formula 95 ns.
+Choices and differences from the module spec:
+- **Two fields joined `TyreParams`**: the trail that `mz` needs, and the Magic Formula's shape, which
+  invariant 7 keeps out of code (accepted, `reviews/vehicles-cloth-ruling.md`, 3). Both have defaults,
+  so a RON description written before still loads. A cooked one does not: `from_binary` refuses it, and
+  it is cooked again from its RON.
+- **The spec's "2D tables" are over the slip's size and direction**, not over slip ratio and slip
+  angle: a grid over the two slips was off by 12 % of the friction limit near a locked wheel, where
+  the force's direction turns inside one cell.
+- **The table is not a tenth of the brush's cost**, as the spec expected: it costs twice the brush,
+  which is itself a few multiplications, and less than half the Magic Formula, whose trigonometry
+  it saves. So Reduced vehicles should ask the brush itself when the game uses the brush, and the
+  table when it uses the Magic Formula (VEH-03).
+- **Camber is not read.** Camber thrust is the two-wheelers' (VEH-10), with the parameter it needs.
+- **Low-speed standstill friction** (spec, Tyre model step 2) needs state, so it is the wheel step's
+  (VEH-03), not a model's.
+
+Still open:
+- Person check: tyre model changes need a person's read (module spec, Human review required); how the
+  tyres feel is judged once a vehicle drives (VEH-06).
 
 ### VEH-05 Drivetrain and gearbox
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VEH-04 | todo |
+| P4 | L | VEH-03, VEH-04 | review |
 
-**Scope.** Implicit drivetrain solve, gearbox, differentials. Gate: torque balance, airborne-wheel
-stability.
+**Goal.** A vehicle drives. Its wheels have a spin of their own; an engine or an electric motor turns
+them through a clutch, a gearbox and differentials; and the tyre's force on the ground is what the
+drivetrain put there. It stays stable with a wheel in the air, locked, or spinning on the spot.
 
-**Spec.** Task slicing step 5.
+**Read first.** Module spec: Drivetrain, Tick pipeline (substeps), Tyre model, invariants 1 to 7,
+VEH-D3, Task slicing step 5. VEH-03's `wheels.rs` (the standstill hold and why the last pose is kept)
+and VEH-04's normalised slip. `reviews/physics-vehicles-recut-ruling.md`, 2.
+
+**Change.** `euc_vehicles`: new `src/drivetrain.rs` and `tests/drivetrain.rs`; `src/wheels.rs` (spin,
+substeps, a tyre that answers its wheel's spin), `src/model.rs` (the drivetrain laid out once per
+model), `src/desc.rs` (`GearboxDesc::clutch_torque_nm`, `shift_gap`) and the checked-in schema, `src/plugin.rs`
+(`vehicles.substeps`). No new dependency and no physics API change.
+
+**API.**
+
+```rust
+pub struct Drivetrain { pub engine_rad_s: f32, pub gear: i8, pub shift_left_s: f32,  // state
+    pub letting_go_nm: f32, pub asked: GearRequest, pub load: f32, pub clutch_nm: f32 } // the last two: results
+impl Drivetrain { pub fn engine_rpm(&self) -> f32; }
+impl Wheels { pub fn drivetrain(&self) -> &Drivetrain; }     // stepped with the wheels
+// WheelState gains spin_rad_s; force_n is now the mean over the step.
+// WheelStepContext and VehicleSettings gain substeps: u32. SETTING_KEYS: [&str; 2].
+// GearboxDesc gains clutch_torque_nm: f32, 0 for half as much again as the engine's peak.
+```
+
+**Steps.**
+1. Spin: every wheel turns by its own inertia under its tyre, its brake and its rolling resistance. A
+   first step starts it rolling with the ground.
+2. Substeps, with the contacts and the chassis' motion held: `vehicles.substeps` at Full, one at
+   Reduced. In each, the tyre is a line through its force at the speed the wheel ends with, taken
+   twice, so a light wheel on a stiff tyre is solved implicitly. The impulse is the substeps' mean.
+3. Couplings: brakes, differential locks and the clutch each hold two things to one speed, up to a
+   torque. Each is found exactly with the others held, in at most 8 rounds that start from the last
+   substep's answer.
+4. Differentials: an open one shares by `drive_share` (the centre) or in halves (an axle); its input
+   turns at the mean by the same shares. A limited slip one lets its outputs' torques differ by the
+   preload and `lock_ratio` of the input; a locked one by anything.
+5. Engine: the torque curve by the throttle; engine braking in proportion to speed as the throttle
+   closes; a limiter that takes back exactly what would pass the redline; an idle control, so nothing
+   stalls. An electric motor has no idle and no clutch.
+6. Clutch: open at idle, closing up to `downshift_rpm`, by the faster of the engine and the wheels;
+   the pedal opens a manual's.
+7. Gearbox: a request is for one tick. One that would turn the engine past its redline or backwards is
+   refused. A shift opens the clutch, over its first quarter, for `shift_time_s` while the box brings
+   the engine to the new gear's speed. An automatic leaves neutral with the throttle, in a gear that suits its speed; shifts
+   up at `upshift_rpm` at full throttle and earlier with less, never into a gear it would shift down
+   from; holds its gear under braking; and shifts down below `downshift_rpm`.
+
+**Tests.** `tests/drivetrain.rs`: `torques_balance_at_the_engine_and_at_every_wheel` (the gate: five
+drivetrains, substep by substep), `acceleration_is_the_engines_torque` (the gate: three gears, by
+hand), `airborne_wheels_are_stable` (the gate: 18 cases with 0.05 kg m² wheels),
+`a_differential_decides_what_an_airborne_wheel_costs`,
+`a_centre_differential_shares_between_the_axles`, `a_car_pulls_away_and_shifts_up`,
+`the_engine_idles_and_keeps_to_its_redline`, `a_shift_cuts_the_drive_for_its_time`, `a_shift_does_not_jerk_the_car_back`,
+`an_automatic_shifts_by_speed_and_throttle_without_hunting`,
+`a_climb_does_not_make_an_automatic_hunt` (9 climbs), `gears_are_asked_for_and_refused`, `a_gear_asked_for_during_a_shift_comes_after_it`,
+`reverse_drives_backwards`, `a_closed_throttle_brakes_by_the_engine` (by hand),
+`the_clutch_pedal_lets_go`, `an_electric_motor_pulls_from_standstill`,
+`a_cart_has_wheels_and_no_engine`, `the_answer_does_not_hang_on_the_substeps`,
+`no_driver_makes_a_number_run_away` (property: 10,000 seeded steps of 200 drivetrains; also pure),
+`a_closed_throttle_gives_no_energy` (60 cases). `tests/wheels.rs` runs its restore and worker-count
+tests with the throttle and the gears in use, and `tests/wheels_alloc.rs` its 200 warm steps.
+
+**Settings.** `vehicles.substeps` becomes live (`VehicleSettings::apply_settings`).
+
+**Done when.** `cargo test -p euc_vehicles`, `xtask check-settings`, `check-deps`, `check-server`,
+`check-plan` and `cargo run -p xtask -- ci` pass.
+
+**Review.** `Wheels` and the chassis hold all that a step carries over. No number a designer would
+tune is in code: what a description leaves open is derived from it, and `drivetrain.rs` says how.
+
+**Built (review).** As above. Provisional on: VEH-03 (review), VEH-04 (review). Measured, on the
+example car at 60 Hz:
+
+| What | Measured | Against |
+|---|---|---|
+| Torque balance, engine and wheels, a substep | within 0.006 N m | 0, of 200 N m |
+| Pull in 2nd, 3rd and 5th | 2.710, 1.901 and 1.114 m/s² | 2.722, 1.904 and 1.117 by hand |
+| Engine braking in 2nd | 0.660 m/s² | 0.657 by hand |
+| Most a shift at full throttle slows the car | 0.40 m/s², for a tick | 0.11 of it is rolling resistance |
+| 0 to 100 km/h, no air drag yet | 7.4 s, each gear once | 5 to 9 s, plausible |
+| Speed after 8 s at 0.6 throttle, by substeps, tyre and fidelity | within 0.2 % of 16 substeps | 2 % |
+| Creep in a minute | at most 0.25 mm, as in VEH-03 | 10 mm |
+| One step under power, release, shared cloud machine | Full 8.5 µs, Reduced 2.0 µs; Magic Formula 9.8 and 2.1 µs | 15 and 3 µs hard, 10 and 2 µs target |
+
+Choices and differences from the module spec:
+- **The state is in `Wheels`**, not a component of its own: one step writes both, and prediction
+  has one thing to restore. VEH-08 names it `VehicleSimState`.
+- **The solve is not one matrix.** Torque limits make the couplings switch between holding and
+  slipping, so they are found one by one to the exact answer and then against each other. An axle's
+  lock and the clutch barely interact, so a few rounds settle it (8 at most).
+- **`clutch_torque_nm` joined `GearboxDesc`**, with a default, so descriptions written before still
+  load as RON; cooked ones are cooked again.
+- **The torque curve is sampled where it is**, not from a 64-entry table: it is a handful of points,
+  read once a substep.
+- **A shift's clutch opens over a quarter of the shift**, not at once: the torque it carried falls evenly
+  to nothing (`letting_go_nm`, one more number of state for VEH-08). Opened at once, the bend of the
+  driven tyres sprang back and slowed the car by 1.7 m/s² for a tick. Shifting up, the engine is losing its speed for
+  the next gear meanwhile, which holds several times that work.
+- **A Reduced vehicle runs the same drivetrain in one substep**, not a lookup of its own. Reduced's
+  target of 2 µs is just reached with the brush and just missed with the Magic Formula on this machine;
+  the hard limit is met.
+- **The impulse a tyre gives is a tick's mean**, so the chassis feels the drivetrain at the tick's
+  rate, not the substep's.
+- **VEH-03's by-hand numbers now count the wheels' inertia** (2.9 % of the car's mass), and its energy
+  tests count their spin. One of them now runs with an open differential, because a locking one
+  carries power from one wheel to the other.
+- **`tests/wheels_alloc.rs` runs physics without workers**: their own start-up allocated now and then
+  inside the counted window.
+
+Still open:
+- For VEH-06: nothing limits wheelspin or locking yet, and with no air drag the top speed is the
+  redline in top gear.
+- For the Decision Maker: `clutch_torque_nm` in the description's schema.
+- Person check: how the shifts, the launch and the engine braking feel (VEH-06, module rule 3).
 
 ### VEH-06 Assists and aero
 
@@ -260,31 +710,100 @@ stability.
 | P4 | M | VEH-05 | todo |
 
 **Scope.** ABS, traction control, stability assist, downforce and drag. Gate: braking and skid-pad
-plausibility.
+plausibility, and handling feel on traces: the method and bounds in
+`reviews/physics-vehicles-ruling-2.md`, "Handling feel". Write the design targets before tuning.
 
 **Spec.** Task slicing step 6.
 
 Still open:
+- The handling-feel check waits for PHYS-55 (`reviews/vehicles-cloth-ruling.md`, 6).
 - Person check: VEH-01: read the example descriptions' numbers before a game copies them; they are plausible, not tuned, and nothing has driven them (handling feel is a person's call, module rule 3).
 
 ### VEH-07 Telemetry and events
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VEH-05 | todo |
+| P4 | S | VEH-05 | review |
 
-**Scope.** Slip, load, RPM and impact events for audio and VFX. Gate: consumer smoke test.
+**Goal.** Audio, effects, the HUD, haptics and AI can read how every vehicle drives and what it hit,
+without this crate knowing any of them, and reading changes nothing.
 
-**Spec.** Task slicing step 7.
+**Read first.** Module spec: Telemetry and events, Integration points, VEH-D6, Task slicing step 7.
+`euc_physics` (`CollisionEvent::Impact`, `PhysicsWorld::events`, `SYNC_OUT`), `euc_ecs` (events, sets,
+cosmetic components).
+
+**Change.** `euc_vehicles`: new `src/telemetry.rs` and `tests/telemetry.rs`; `src/wheels.rs`
+(`WheelState::skid` and `slide_mps`), `src/plugin.rs` (`vehicles.telemetry`, the component on every
+vehicle). No new dependency and no physics API change.
+
+**API.**
+
+```rust
+pub struct VehicleTelemetry { pub speed_mps, engine_rpm, engine_load: f32, pub gear: i8,
+    pub shifting: bool, pub throttle: f32, pub airborne: bool, /* wheels */ }       // Component
+impl VehicleTelemetry { pub fn wheels(&self) -> &[WheelTelemetry]; }
+pub struct WheelTelemetry { pub grounded: bool, pub surface: SurfaceType, pub spin_rad_s,
+    slip_ratio, slip_angle, load_n, skid, slide_mps, compression_m: f32, pub point: [f32; 3] }
+#[non_exhaustive]
+pub enum VehicleEvent { Impact { vehicle: Entity, other: Entity, point: WorldPos, normal: Vec3,
+    impulse: f32, surface: SurfaceType } }                                          // Event
+pub const TELEMETRY: &str = "vehicles.telemetry";   // VehicleSet::REPORT
+```
+
+**Steps.**
+1. The step says of each wheel how much of its patch slides and how fast that rubber is dragged.
+2. `vehicles.telemetry`, after `physics.sync_out`: fills the component of every vehicle, a Kinematic
+   one's speed alone.
+3. The same system turns each physics impact on a chassis into a `VehicleEvent`, in physics' order, in
+   the run that made it: a reader sees it together with its `CollisionEvent`.
+4. The component is cosmetic to the ECS: snapshots and tools have it, a state's hash does not.
+
+**Tests.** `tests/telemetry.rs`: `a_consumer_hears_a_drive_and_changes_nothing` (the gate: an
+`Extract` bridge turns a launch, a hard stop and a crash into engine, gear, skid, smoke and crash
+cues; the world's hash is the same without it), `telemetry_follows_a_drive`,
+`a_skid_is_told_by_how_much_and_how_fast_it_slides`, `a_car_in_the_air_says_so`,
+`a_kinematic_vehicle_tells_its_speed_only`, `a_crash_into_a_wall_is_one_impact` (both orders of the
+pair), `two_cars_that_collide_tell_one_impact_each`,
+`telemetry_is_told_after_the_step_and_is_not_state`.
+
+**Settings.** None change.
+
+**Done when.** `cargo test -p euc_vehicles`, `xtask check-deps`, `check-server`, `check-plan` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** Nothing in the simulation reads telemetry. No threshold for a sound or an effect is in
+this crate.
+
+**Built (review).** As above. Provisional on: VEH-05 (review). Measured, again after the review of VEH-03: a car at 10 m/s into a wall
+tells one impact of 13,698 N s, against 13,500 of momentum. Differences from the module spec:
+- **The gate's consumer is a stand-in in the test**, not the engine's audio and VFX crates: they may
+  not be linked from here (no crate edge), and the bridge is a game's. Nothing was heard or seen.
+- **`skid` and `slide_mps` are two numbers.** A tyre at its limit in a slow corner slides all of its
+  patch and hardly moves; a skid's sound needs both.
+- **Only `Impact` is declared.** `ComponentDamaged`, `TyreBurst`, `Destroyed` and the damage summary
+  come with VEH-12, `RiderEjected` with VEH-10, `OccupantChanged` with the seats; the enum is
+  non-exhaustive so that they can. Destruction's `DamageEvent` has no crate yet.
+- **An impact also has the normal and the surface struck**, for sparks and the sound's material, and
+  `other` is not optional: physics names both entities.
+- **Wheels are a fixed array behind `wheels()`**, as in `Wheels`.
+
+Still open:
+- For VEH-08: a client that re-simulates raises impacts again; prediction decides which are first.
+- For VEH-10 to VEH-13: haptics' hints are the slip, load and compression here; no curve is given.
 
 ### VEH-08 Net state and pure step
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-05, NETC-03 | todo |
+| P4 | M | VEH-05, NETC-03, PHYS-06e | todo |
 
 **Scope.** A pure `step_vehicle` and compact net state for prediction (8-client soak at 30 Hz). Gate:
-re-simulation and round-trip drift tests.
+re-simulation and round-trip drift tests. Report the step's own cost apart from the physics share.
+
+**Carried here** (`reviews/vehicles-cloth-ruling.md`, finding 6): a vehicle whose body is held out of its
+first step (NETC-22) must have its wheels in the step after. `vehicles.simulate` passes a body over while
+`PhysicsWorld::is_held` says so, which lasts one step too long; ask physics for the bodies held out of
+the step that follows, and test that a held vehicle's second step is a normal one's first.
 
 **Spec.** Task slicing step 8.
 
@@ -345,7 +864,7 @@ including `run_manoeuvre`; the panel itself is a world-editor WP.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | L | VEH-13 | todo |
+| P6 | L | VEH-13, PHYS-11 | todo |
 
 **Scope.** Rider and passenger prediction at 150 participants (60 Hz, 128 Hz under 48), off-road
 articulation, tyre temperature and wear, slipstream.
@@ -362,8 +881,34 @@ articulation, tyre temperature and wear, slipstream.
 
 **Spec.** Evolution path v3.
 
+### VEH-16 Wheels on dynamic bodies
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | VEH-03 | todo |
+
+**Scope.** Filed by `reviews/vehicles-cloth-ruling.md`, finding 2. A wheel on a dynamic body feels how
+fast that body moves where it touches, and pushes on it as hard as the body pushes back: a car drives on
+a moving truck's bed and stands on a raft, and a plank tips under a wheel. Today such a body is ground
+that stands still and weighs without end.
+
+It probably needs the velocity of dynamic bodies in the physics query snapshot (`SceneQuery::body_move`
+answers for kinematic bodies alone), so that `step_wheels` still reads nothing but its arguments; that
+is a physics change, reviewed as one. `ChassisForces` then also says which body each impulse has its
+opposite on, applied in entity order. A light body under a heavy car must not be thrown: the pair's
+mass, not the chassis' alone, bounds what a tick can move.
+
+**Tests.** A car carried at a steady speed on a dynamic platform does not slide; momentum of car and
+platform is kept over a launch and a stop; a light plank under a wheel gains no energy; worker counts
+and a restore repeat the ticks.
+
+**Done when.** The tests above, before the P4 gate.
+
+**Spec.** Tick pipeline; VEH-D1.
+
 ## Module rules for implementers
 
 1. `step_vehicle` is pure and deterministic; prediction depends on it.
 2. Vehicle content (which cars, which animals) is game content; the engine ships neutral examples.
-3. Humans approve handling feel; agents tune to plausibility targets.
+3. Handling feel is approved by delegated review on traces against targets written before tuning
+   (`reviews/physics-vehicles-ruling-2.md`), recorded as "approved on traces; not driven by a person".

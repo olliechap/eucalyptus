@@ -16,9 +16,14 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ash::vk;
-use euc_rhi::{AliasEvent, Barrier, EncoderStats, Placed, QueueKind, RawHandle, ValidationKind};
+use euc_rhi::{
+    AliasEvent, Barrier, Buffer, EncoderStats, Placed, QueueKind, RawHandle, Texture,
+    ValidationKind,
+};
 
 use crate::device::{Device, Shared};
+use crate::readback::OwedRead;
+use crate::resources::Pin;
 
 /// Free pools the recycler keeps; more are destroyed as they come back.
 const MAX_FREE_POOLS: usize = 64;
@@ -173,10 +178,21 @@ pub struct CommandEncoder {
     aliases: Vec<AliasEvent>,
     alias_tracking: bool,
     pub(crate) last: Last,
-    /// Buffers this list's commands touch, for their last-use serial (RHI-10c).
+    /// Live buffers and textures this list's commands touch: its submit refuses it if one has
+    /// been destroyed since, and sets the buffers' last-use serial (RHI-10c).
     pub(crate) buffer_uses: Vec<RawHandle>,
+    pub(crate) texture_uses: Vec<RawHandle>,
+    /// Keeps them from being freed while this records them, or its list waits for its submit.
+    pins: Vec<Pin>,
     /// The staging ring frame of the in-stream slices the list copies.
     pub(crate) staging_frame: Option<u64>,
+    /// A copy into readback memory was recorded since the last barrier to the host.
+    pub(crate) host_read: bool,
+    /// The `MemoryLocation::Readback` buffers the list writes: its submit refuses it while one is
+    /// read in place.
+    pub(crate) host_writes: Vec<RawHandle>,
+    /// The in-stream reads it recorded.
+    pub(crate) reads: Vec<OwedRead>,
 }
 
 impl CommandEncoder {
@@ -196,7 +212,12 @@ impl CommandEncoder {
             alias_tracking,
             last: Last::Nothing,
             buffer_uses: Vec::new(),
+            texture_uses: Vec::new(),
+            pins: Vec::new(),
             staging_frame: None,
+            host_read: false,
+            host_writes: Vec::new(),
+            reads: Vec::new(),
         }
     }
 
@@ -220,9 +241,7 @@ impl CommandEncoder {
             match *barrier {
                 Barrier::Global { .. } => {}
                 Barrier::Buffer { buffer, .. } => {
-                    self.note(AliasEvent::Use(buffer.into()));
-                    self.buffer_uses.push(buffer.raw());
-                    if validate && self.device.buffer_desc(buffer).is_none() {
+                    if !self.use_buffer(buffer) && validate {
                         self.report(
                             ValidationKind::InvalidHandle,
                             format!("barrier on destroyed buffer {buffer:?}"),
@@ -230,8 +249,7 @@ impl CommandEncoder {
                     }
                 }
                 Barrier::Texture { texture, .. } => {
-                    self.note(AliasEvent::Use(texture.into()));
-                    if validate && self.device.texture_desc(texture).is_none() {
+                    if !self.use_texture(texture) && validate {
                         self.report(
                             ValidationKind::InvalidHandle,
                             format!("barrier on destroyed texture {texture:?}"),
@@ -240,9 +258,7 @@ impl CommandEncoder {
                 }
                 Barrier::Aliasing { before, after } => {
                     self.note(AliasEvent::Activate(after));
-                    if let Placed::Buffer(buffer) = after {
-                        self.buffer_uses.push(buffer.raw());
-                    }
+                    self.keep(after);
                     if validate {
                         for resource in before.into_iter().chain([after]) {
                             let live = match resource {
@@ -290,21 +306,30 @@ impl CommandEncoder {
     }
 
     /// Records one full memory barrier (every stage's writes visible to every later stage's
-    /// reads and writes), with `images` moved between layouts in the same dependency.
+    /// reads and writes), with `images` moved between layouts in the same dependency. After a
+    /// copy into readback memory it makes the bytes visible to the host too, which waiting for the
+    /// submit does not.
     pub(crate) fn full_barrier(&mut self, images: &[vk::ImageMemoryBarrier2<'_>]) {
         let Some(entry) = &self.entry else { return };
         let all = vk::PipelineStageFlags2::ALL_COMMANDS;
+        let (host_stage, host_access) = if self.host_read {
+            (vk::PipelineStageFlags2::HOST, vk::AccessFlags2::HOST_READ)
+        } else {
+            (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE)
+        };
         let memory = [vk::MemoryBarrier2::default()
             .src_stage_mask(all)
             .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
-            .dst_stage_mask(all)
-            .dst_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)];
+            .dst_stage_mask(all | host_stage)
+            .dst_access_mask(
+                vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE | host_access,
+            )];
         let dependency = vk::DependencyInfo::default()
             .memory_barriers(&memory)
             .image_memory_barriers(images);
         // SAFETY: the buffer is recording (begun in `begin`) and only this encoder has it; no
-        // render pass is open (none exist before RHI-12); `ALL_COMMANDS` and the memory access
-        // flags are valid on every queue family with `synchronization2` on
+        // render pass is open (none exist before RHI-12); `ALL_COMMANDS`, `HOST` and the memory
+        // and host access flags are valid on every queue family with `synchronization2` on
         // (VUID-vkCmdPipelineBarrier2-synchronization2-03848); each image barrier names a live
         // image of this device, a subresource range inside it, and the layout it is in (the
         // callers' contract), with no queue family transfer.
@@ -315,6 +340,33 @@ impl CommandEncoder {
                 .cmd_pipeline_barrier2(entry.buffer, &dependency)
         };
         self.last = Last::Barrier;
+        self.host_read = false;
+    }
+
+    /// Records that the list uses `resource`, if its handle still resolves; whether it does.
+    fn keep(&mut self, resource: Placed) -> bool {
+        let Some(pin) = self.device.shared.resources.pin(resource) else {
+            return false;
+        };
+        self.pins.push(pin);
+        match resource {
+            Placed::Buffer(buffer) => self.buffer_uses.push(buffer.raw()),
+            Placed::Texture(texture) => self.texture_uses.push(texture.raw()),
+        }
+        true
+    }
+
+    /// Notes a command's use of `buffer`, for the aliasing check and the submit's own; whether
+    /// its handle still resolves.
+    pub(crate) fn use_buffer(&mut self, buffer: Buffer) -> bool {
+        self.note(AliasEvent::Use(buffer.into()));
+        self.keep(buffer.into())
+    }
+
+    /// As [`Self::use_buffer`], for a texture.
+    pub(crate) fn use_texture(&mut self, texture: Texture) -> bool {
+        self.note(AliasEvent::Use(texture.into()));
+        self.keep(texture.into())
     }
 
     pub(crate) fn note(&mut self, event: AliasEvent) {
@@ -337,7 +389,7 @@ impl CommandEncoder {
 
     /// Ends recording.
     pub fn finish(mut self) -> CommandList {
-        if self.last == Last::Copy {
+        if self.last == Last::Copy || self.host_read {
             self.full_barrier(&[]);
         }
         let shared = &self.device.shared;
@@ -356,6 +408,7 @@ impl CommandEncoder {
                 }
             }
         }
+        let recorded = entry.is_some();
         CommandList {
             device: self.device.clone(),
             queue: self.queue,
@@ -363,7 +416,16 @@ impl CommandEncoder {
             stats: self.stats,
             aliases: std::mem::take(&mut self.aliases),
             buffer_uses: std::mem::take(&mut self.buffer_uses),
+            texture_uses: std::mem::take(&mut self.texture_uses),
+            _pins: std::mem::take(&mut self.pins),
             staging_frame: self.staging_frame,
+            host_writes: std::mem::take(&mut self.host_writes),
+            // A list that could not be recorded copies nothing: its reads fail now.
+            reads: if recorded {
+                std::mem::take(&mut self.reads)
+            } else {
+                Vec::new()
+            },
         }
     }
 }
@@ -411,7 +473,8 @@ fn begin(shared: &Arc<Shared>, queue: QueueKind) -> Option<PoolEntry> {
 }
 
 /// A finished list, ready for [`crate::Queue::submit`]. Dropped unsubmitted, its pool goes back
-/// to the free list.
+/// to the free list and the reads recorded in it fail. Until it is submitted or dropped it keeps
+/// the memory of every buffer and texture it names, destroyed ones included.
 pub struct CommandList {
     device: Device,
     queue: QueueKind,
@@ -419,9 +482,15 @@ pub struct CommandList {
     stats: EncoderStats,
     /// What the aliasing check reads at submit (RHI-10b).
     pub(crate) aliases: Vec<AliasEvent>,
-    /// Buffers its commands touch, and the staging frame of the slices it copies (RHI-10c).
+    /// Buffers and textures its commands touch, and the staging frame of the slices it copies
+    /// (RHI-10c).
     pub(crate) buffer_uses: Vec<RawHandle>,
+    pub(crate) texture_uses: Vec<RawHandle>,
+    _pins: Vec<Pin>,
     pub(crate) staging_frame: Option<u64>,
+    /// The readback buffers it writes, and the in-stream reads its submit settles (RHI-10d).
+    pub(crate) host_writes: Vec<RawHandle>,
+    pub(crate) reads: Vec<OwedRead>,
 }
 
 impl CommandList {
