@@ -420,6 +420,7 @@ fn what_a_ray_hit_before_it_hits_still() {
     }
     println!("{same} the same but for {wide} past the bar, {new} new, {none} meet nothing");
     assert!(same > 10_000 && none > 10_000 && new < 10);
+    assert!(wide <= 4, "{wide} past the bar");
 
     // With no height field in the way nothing asks the exact ray.
     let mut w = world();

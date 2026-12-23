@@ -336,7 +336,7 @@ fn prism(sides: usize, half_height: f32, radius: f32) -> Hull {
 /// Something near a cylinder's axis has almost the same way out all round, with a low point for each of
 /// its sides: every kind of shape, and prisms, from 1e-7 m to 0.02 m off the axis and 1e-6 to 0.3 rad off
 /// parallel with it, both ways round. The bars are every other pair's, but for the gap of a cylinder with
-/// a cylinder or a capsule: 1e-5 m.
+/// a cylinder or a capsule, 1e-5 m, and of prisms of 21 to 127 sides, 1e-4 m until PHYS-09c.
 #[test]
 fn near_a_cylinders_axis_the_push_is_the_least_there_is() {
     let mut rng = Rng::stream(9, StreamId(0));
@@ -344,9 +344,16 @@ fn near_a_cylinders_axis_the_push_is_the_least_there_is() {
     let prisms: Vec<Hull> = (3..=20)
         .map(|n| prism(n, between(&mut rng, 0.1, 1.2), between(&mut rng, 0.1, 1.2)))
         .collect();
+    let wide: Vec<Hull> = (21..=127)
+        .map(|n| prism(n, between(&mut rng, 0.1, 1.2), between(&mut rng, 0.1, 1.2)))
+        .collect();
     let mut failures = Vec::new();
-    for kind in 0..=KINDS.len() {
-        let name = KINDS.get(kind).copied().unwrap_or("prism");
+    for kind in 0..=KINDS.len() + 1 {
+        let name = KINDS.get(kind).copied().unwrap_or(if kind == 7 {
+            "prism"
+        } else {
+            "many-sided prism"
+        });
         for first in [true, false] {
             let mut rng = Rng::stream(9, StreamId(1 + 2 * kind as u64 + u64::from(first)));
             let mut scratch = Scratch::new();
@@ -361,6 +368,7 @@ fn near_a_cylinders_axis_the_push_is_the_least_there_is() {
                 );
                 let other = match kind {
                     7 => Convex::Hull(&prisms[(rng.f32() * 18.0) as usize % 18]),
+                    8 => Convex::Hull(&wide[(rng.f32() * 107.0) as usize % 107]),
                     _ => random_shape(&mut rng, kind, &hulls),
                 };
                 // Even in the exponent.
@@ -414,6 +422,7 @@ fn near_a_cylinders_axis_the_push_is_the_least_there_is() {
                 unproven.worst = unproven.worst.max(ended.worst);
                 let bar = match name {
                     "cylinder" | "capsule" => 1e-5,
+                    "many-sided prism" => 1e-4,
                     _ => GAP_BAR,
                 };
                 if j.too_wide.max(j.too_narrow) > bar || j.off > POINT_BAR {

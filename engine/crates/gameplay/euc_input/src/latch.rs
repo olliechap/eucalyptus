@@ -60,16 +60,18 @@ pub struct LookLatch {
     latched: LatchedView,
 }
 
-/// `view` turned by `(dx, dy)` counts: yaw wraps to `[-pi, pi)`, pitch clamps to `+-pi/2`.
+/// `view` turned by `(dx, dy)` counts, mouse right looking right: yaw wraps to `[-pi, pi)`, pitch
+/// clamps to `+-pi/2`.
 fn turned(view: ViewAngles, (dx, dy): (f32, f32), scale: f32, invert_y: bool) -> ViewAngles {
     let dy = if invert_y { dy } else { -dy };
     turned_by(view, (dx * scale, dy * scale))
 }
 
 /// `view` turned by `yaw` right and `pitch` up, in radians, wrapped and clamped as [`turned`].
+/// A turn right takes from [`ViewAngles::yaw`], which grows to the left.
 fn turned_by(view: ViewAngles, (yaw, pitch): (f32, f32)) -> ViewAngles {
     ViewAngles {
-        yaw: (view.yaw + yaw + PI).rem_euclid(TAU) - PI,
+        yaw: (view.yaw - yaw + PI).rem_euclid(TAU) - PI,
         pitch: (view.pitch + pitch).clamp(-FRAC_PI_2, FRAC_PI_2),
     }
 }
@@ -125,8 +127,8 @@ impl LookLatch {
         self.sampled_until_ns = self.sampled_until_ns.max(now_ns);
     }
 
-    /// Adds a turn already in radians, `yaw` right and `pitch` up, from one sample: gyro look
-    /// and flick stick. It joins the view at the next cut and shows at the next latch.
+    /// Adds a turn already in radians, `yaw` right and `pitch` up, from one sample: gyro look,
+    /// flick stick, and a game's own stick look. It joins the view at the next cut and shows at the next latch.
     pub fn add_turn(&mut self, yaw: f32, pitch: f32) {
         if yaw.is_finite() && pitch.is_finite() {
             self.sampled_turn.0 += yaw;
@@ -204,11 +206,23 @@ mod tests {
     #[test]
     fn views_wrap_and_clamp() {
         let v = turned(ViewAngles::default(), (4.0, 0.0), 1.0, false);
-        assert!((v.yaw - (4.0 - TAU)).abs() < 1e-5, "{v:?}");
+        assert!((v.yaw - (TAU - 4.0)).abs() < 1e-5, "{v:?}");
         let v = turned(ViewAngles::default(), (0.0, 10.0), 1.0, false);
         assert_eq!(v.pitch, -FRAC_PI_2, "mouse down looks down");
         let v = turned(ViewAngles::default(), (0.0, 10.0), 1.0, true);
         assert_eq!(v.pitch, FRAC_PI_2);
+    }
+
+    /// Yaw 0 looks along -Z and -90 degrees along +X, as gameplay and aim assist read it, so a
+    /// mouse moved right, or a turn right, looks from -Z towards +X.
+    #[test]
+    fn right_turns_right() {
+        let mut latch = LookLatch::new(PlayerSlot(0), 0.01);
+        latch.observe(&[mouse(10, 10.0, 0.0)], 20);
+        latch.add_turn(0.1, 0.0);
+        let yaw = latch.cut().yaw;
+        let (x, z) = (-yaw.sin(), -yaw.cos());
+        assert!(x > 0.19 && z < -0.9, "looks along ({x}, {z})");
     }
 
     #[test]
@@ -217,7 +231,7 @@ mod tests {
         latch.enabled = false;
         latch.observe(&[mouse(10, 5.0, 0.0)], 20);
         let view = latch.latch(&[mouse(30, 100.0, 0.0)], 40);
-        assert!((view.view.yaw - 0.05).abs() < 1e-6);
+        assert!((view.view.yaw + 0.05).abs() < 1e-6);
         assert_eq!(view.newest_event_ns, Some(10));
     }
 
@@ -227,7 +241,7 @@ mod tests {
         latch.observe(&[mouse(10, 5.0, 0.0)], 20);
         latch.add_turn(0.2, 0.1);
         let shown = latch.latch(&[], 30).view;
-        assert!((shown.yaw - 0.25).abs() < 1e-6 && (shown.pitch - 0.1).abs() < 1e-6);
+        assert!((shown.yaw + 0.25).abs() < 1e-6 && (shown.pitch - 0.1).abs() < 1e-6);
         assert_eq!(latch.cut(), shown);
         assert_eq!(latch.latch(&[], 40).view, shown, "the cut used the turn up");
     }

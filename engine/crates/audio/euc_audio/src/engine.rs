@@ -16,6 +16,7 @@ use crate::event::{
     ContainerNode, ParamBinding, ParamDesc, ParamId, ParamTarget, SoundBank, SoundEvent,
     SoundEventId, SpatialMode, StealPolicy, SwitchId, VoicePriority,
 };
+use crate::music::{Action, Level, MusicSet, MusicState};
 use crate::ring::{channel, Consumer, Producer};
 use crate::rt::{
     AudioRenderer, GainMatrix, Media, RtCommand, RtEchoParams, RtEvent, RtShared, VoiceStart,
@@ -25,7 +26,9 @@ use crate::spatial::{
     apparent_spread_deg, doppler_pitch, pan, EmitterPose, ListenerPose, OutputProfile, MAX_CHANNELS,
 };
 use crate::stream::StreamFeed;
-use crate::{db_to_gain, AudioConfig, AudioError, Bus, BusId, Echo, EventInstance};
+use crate::{
+    db_to_gain, AudioConfig, AudioError, Bus, BusId, Echo, EventInstance, BUS_SPEED_RANGE,
+};
 
 /// Fade used when a voice is stolen or promoted.
 pub const STEAL_FADE_MS: u32 = 10;
@@ -36,6 +39,12 @@ const EVENT_RING: usize = 4096;
 pub const STANDARD_BUSES: [&str; 7] = [
     "master", "music", "sfx", "dialogue", "ui", "ambience", "voice",
 ];
+
+/// The bus the music's layers play on, under `music`; [`AudioEngine::load_music`] adds it.
+pub const MUSIC_SCORE_BUS: &str = "music.score";
+/// The bus the music's stingers play on, under `music`; [`AudioEngine::load_music`] adds it.
+pub const MUSIC_STINGER_BUS: &str = "music.stinger";
+const MUSIC_UNLOAD_FADE_MS: u16 = 100;
 
 /// A loaded media item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -295,6 +304,9 @@ struct GameVoice {
     posted_at: Option<Instant>,
     /// A real voice of streamed media: its decoder and ring.
     stream: Option<Arc<StreamFeed>>,
+    /// A voice of the music system (AUD-08): its key there and its level over time. It is
+    /// always real, and stays locked to the clock from `start_frame`.
+    music: Option<(u64, Level)>,
 }
 
 #[derive(Clone, Copy)]
@@ -453,8 +465,20 @@ pub struct AudioEngine {
     /// What times an occlusion round for the budget: `None` is the wall clock (AUD-16).
     occlusion_timer: Option<OcclusionTimer>,
     latency: LatencyMarker,
+    /// The music system, and the buses under `music` its layers and its stingers play on.
+    music: MusicState,
+    music_buses: Option<(BusId, BusId)>,
     /// Where stream refills run; `None` refills on the game thread in `update`.
     jobs: Option<Arc<euc_kernel::JobSystem>>,
+}
+
+/// A bus speed as it is played: 0 holds, and anything else is inside [`BUS_SPEED_RANGE`].
+fn bus_speed(speed: f32) -> f32 {
+    if speed <= 0.0 {
+        0.0
+    } else {
+        speed.clamp(*BUS_SPEED_RANGE.start(), *BUS_SPEED_RANGE.end())
+    }
 }
 
 impl AudioEngine {
@@ -542,6 +566,8 @@ impl AudioEngine {
             occlusion_timer: None,
             occlusion_cursor: 0,
             latency: LatencyMarker::default(),
+            music: MusicState::default(),
+            music_buses: None,
             jobs: None,
         };
         for (i, name) in STANDARD_BUSES.iter().enumerate() {
@@ -682,6 +708,7 @@ impl AudioEngine {
             parent,
             volume_db,
             echo: None,
+            speed: 1.0,
         });
         self.bus_state.push(BusState {
             name: name.to_string(),
@@ -720,6 +747,32 @@ impl AudioEngine {
     pub fn set_bus_volume_db(&mut self, bus: BusId, volume_db: f32) -> Result<(), AudioError> {
         self.bus_mut(bus)?.volume_db = volume_db;
         Ok(())
+    }
+
+    /// Plays everything on `bus`, and on the buses under it, at `speed` times its rate from the
+    /// next update: slower is lower, as a tape slows, for sounds that slow down with the game
+    /// (KERN-52). Speeds multiply down the bus tree, and the result is held to
+    /// [`BUS_SPEED_RANGE`]. At 0 they are silent and hold where they are, for a paused game, and
+    /// go on from there. A speed that is not a number is 1. The bus's echo and volume are left
+    /// alone.
+    pub fn set_bus_speed(&mut self, bus: BusId, speed: f32) -> Result<(), AudioError> {
+        self.bus_mut(bus)?.speed = if speed.is_finite() {
+            bus_speed(speed)
+        } else {
+            1.0
+        };
+        Ok(())
+    }
+
+    /// The speed voices on `bus` play at: its own times those of the buses over it.
+    fn speed_on(&self, bus: BusId) -> f32 {
+        let mut speed = 1.0;
+        let mut at = Some(bus);
+        while let Some(bus) = at.and_then(|b| self.buses.get(b.0 as usize)) {
+            speed *= bus.speed;
+            at = bus.parent;
+        }
+        bus_speed(speed)
     }
 
     /// Puts an echo on a bus, changes it, or takes it off with `None` (AUD-24). Everything that
@@ -1013,7 +1066,7 @@ impl AudioEngine {
                     // virtual voice's clock would have them.
                     let now = self.now();
                     for v in &mut self.voices {
-                        if v.media.0 as usize == slot && v.rt.is_none() {
+                        if v.media.0 as usize == slot && v.rt.is_none() && v.music.is_none() {
                             v.clock = now;
                         }
                     }
@@ -1499,6 +1552,7 @@ impl AudioEngine {
                 hrtf_sent: None,
                 posted_at,
                 stream: None,
+                music: None,
             });
         }
         if let Some((key, importance)) = caption {
@@ -1757,6 +1811,7 @@ impl AudioEngine {
             hrtf_sent: None,
             posted_at: Some(Instant::now()),
             stream: None,
+            music: None,
         });
         EventInstance(id)
     }
@@ -1925,6 +1980,160 @@ impl AudioEngine {
         self.focused = focused;
     }
 
+    // ---------------------------------------------------------------- music
+
+    /// Loads the game's music, replacing any loaded before (which stops). Every media name it
+    /// uses must be loaded first. The layers play on the bus [`MUSIC_SCORE_BUS`] and the
+    /// stingers on [`MUSIC_STINGER_BUS`], both under `music`, so the player's music volume and
+    /// anything the game puts on `music` apply to both.
+    pub fn load_music(&mut self, set: &MusicSet) -> Result<(), AudioError> {
+        set.validate()?;
+        for name in set.media() {
+            if self.media_named(&name).is_none() {
+                return Err(AudioError::BankLoad(
+                    set.name.clone(),
+                    format!("no media named {name}"),
+                ));
+            }
+        }
+        if self.music_buses.is_none() {
+            let parent = self.bus_named("music");
+            let bus = |engine: &mut Self, name: &str| match engine.bus_named(name) {
+                Some(bus) => Ok(bus),
+                None => engine.add_named_bus(name, parent, 0.0),
+            };
+            let score = bus(self, MUSIC_SCORE_BUS)?;
+            let stinger = bus(self, MUSIC_STINGER_BUS)?;
+            self.music_buses = Some((score, stinger));
+        }
+        self.unload_music();
+        self.music.load(set);
+        Ok(())
+    }
+
+    /// Stops the music with a short fade and forgets the loaded set.
+    pub fn unload_music(&mut self) {
+        let playing: Vec<u64> = self
+            .voices
+            .iter()
+            .filter(|v| v.music.is_some())
+            .map(|v| v.instance)
+            .collect();
+        for instance in playing {
+            self.stop(EventInstance(instance), MUSIC_UNLOAD_FADE_MS);
+        }
+        self.music.unload();
+    }
+
+    /// The music: which state plays, and where in the bar it is.
+    pub fn music(&self) -> &MusicState {
+        &self.music
+    }
+
+    /// The music, to request states, set the intensity and play stingers. Requests take effect
+    /// from the next [`AudioEngine::update`].
+    pub fn music_mut(&mut self) -> &mut MusicState {
+        &mut self.music
+    }
+
+    fn update_music(&mut self, now: u64, elapsed: u64) {
+        let Some((score, stinger)) = self.music_buses else {
+            return;
+        };
+        let mut music = std::mem::take(&mut self.music);
+        let rate = self.config.sample_rate;
+        // What is asked to happen sooner than this may reach the audio thread too late.
+        let margin = 2 * u64::from(self.config.buffer_frames.max(1));
+        let mut actions = Vec::new();
+        let duck_db = music.advance(
+            now,
+            elapsed,
+            rate,
+            margin,
+            &|name| self.media_seconds(name),
+            &mut actions,
+        );
+        self.music = music;
+        for action in actions {
+            match action {
+                Action::Start {
+                    key,
+                    media,
+                    volume,
+                    start_frame,
+                    level,
+                    over,
+                } => {
+                    if let Some(media) = self.media_named(&media) {
+                        let bus = if over { stinger } else { score };
+                        self.start_music(media, bus, volume, start_frame, (key, level));
+                    }
+                }
+                Action::Level { key, level } => {
+                    let voice = self
+                        .voices
+                        .iter_mut()
+                        .find(|v| v.music.is_some_and(|(k, _)| k == key));
+                    if let Some(v) = voice {
+                        v.music = Some((key, level));
+                        if let Some((voice, generation)) = v.rt {
+                            self.send(RtCommand::Level {
+                                voice,
+                                generation,
+                                level,
+                            });
+                        }
+                    }
+                }
+                Action::Stop { key } => {
+                    let voice = self
+                        .voices
+                        .iter()
+                        .find(|v| v.music.is_some_and(|(k, _)| k == key));
+                    if let Some(instance) = voice.map(|v| v.instance) {
+                        self.stop(EventInstance(instance), 0);
+                    }
+                }
+            }
+        }
+        self.buses[score.0 as usize].volume_db = -duck_db;
+    }
+
+    fn start_music(
+        &mut self,
+        media: MediaId,
+        bus: BusId,
+        volume: f32,
+        start_frame: u64,
+        music: (u64, Level),
+    ) {
+        let options = PlayOptions {
+            volume,
+            ..PlayOptions::default()
+        };
+        let instance = self.start_2d(media, bus, &options);
+        if let Some(v) = self.voices.iter_mut().find(|v| v.instance == instance.0) {
+            v.priority = VoicePriority::Critical;
+            v.start_frame = start_frame;
+            v.clock = start_frame;
+            v.posted_at = None;
+            v.music = Some(music);
+        }
+    }
+
+    /// How long loaded media lasts.
+    fn media_seconds(&self, name: &str) -> Option<f64> {
+        let (frames, rate) = match self.media.get(self.media_named(name)?.0 as usize)? {
+            MediaSlot::Live { media, .. } => (media.frames() as f64, media.sample_rate()),
+            MediaSlot::Decoding { decode, .. } => {
+                let samples = decode.bytes as usize / std::mem::size_of::<f32>();
+                ((samples / decode.channels) as f64, decode.sample_rate)
+            }
+            MediaSlot::Free | MediaSlot::Returning => return None,
+        };
+        Some(frames / f64::from(rate))
+    }
+
     // ---------------------------------------------------------------- frame update
 
     fn now(&self) -> u64 {
@@ -1973,6 +2182,7 @@ impl AudioEngine {
                 ramp.advance(elapsed);
             }
         }
+        self.update_music(now, elapsed);
         let chain = self.update_buses(elapsed);
         self.update_master();
         self.update_occlusion(elapsed);
@@ -1981,13 +2191,27 @@ impl AudioEngine {
         self.refill_streams();
     }
 
+    /// A stream that starts at least this many frames from now may be filled later.
+    fn first_fill_lead(&self) -> u64 {
+        u64::from(self.config.sample_rate) / 10
+    }
+
     /// Queues a refill for every stream that has fallen behind.
     fn refill_streams(&mut self) {
+        let now = self.now();
+        let mut first_fills = 0;
         for v in &self.voices {
             let Some(feed) = &v.stream else { continue };
+            // The layers of a piece of music open together, ahead of time. On the game thread
+            // their first fills take turns, one an update, rather than all land on one frame.
+            let ahead = v.music.is_some() && v.start_frame > now + self.first_fill_lead();
+            if ahead && self.jobs.is_none() && first_fills > 0 {
+                continue;
+            }
             if !feed.claim_refill() {
                 continue;
             }
+            first_fills += u32::from(ahead);
             match &self.jobs {
                 Some(jobs) => {
                     let feed = Arc::clone(feed);
@@ -2038,6 +2262,11 @@ impl AudioEngine {
                                 v.resumed = true;
                                 v.position = cursor;
                                 v.clock = now;
+                                if v.music.is_some() {
+                                    // Counted from its start again, so it stays in time.
+                                    v.position = 0.0;
+                                    v.clock = v.start_frame;
+                                }
                             }
                         }
                     }
@@ -2358,7 +2587,9 @@ impl AudioEngine {
             }
             gain *= db_to_gain(db);
         }
-        if !gain.is_finite() {
+        let speed = self.speed_on(v.bus);
+        // A held voice is silent rather than stuck on one sample.
+        if !gain.is_finite() || speed == 0.0 {
             gain = 0.0;
         }
         for row in &mut gains {
@@ -2373,7 +2604,7 @@ impl AudioEngine {
         } else {
             v.doppler + (doppler_target - v.doppler) * smooth
         };
-        let pitch = v.pitch * semitones(pitch_st) * doppler;
+        let pitch = v.pitch * semitones(pitch_st) * doppler * speed;
         let step = f64::from(pitch) * f64::from(media.sample_rate()) / f64::from(rate);
         let lowpass = cutoff.map_or(1.0, |hz| one_pole(hz, rate));
         let bus_gain = chain.get(v.bus.0 as usize).copied().unwrap_or(1.0);
@@ -2413,8 +2644,11 @@ impl AudioEngine {
         for ((v, mix), decoding) in self.voices.iter_mut().zip(&mixes).zip(decoding) {
             let Some(mix) = mix else {
                 if decoding && !v.finished {
-                    // Its media is still decoding: the voice waits at its start (AUD-20).
-                    v.clock = now;
+                    // Its media is still decoding: the voice waits at its start (AUD-20), or
+                    // joins in time, if it is music.
+                    if v.music.is_none() {
+                        v.clock = now;
+                    }
                     continue;
                 }
                 v.finished = true;
@@ -2597,6 +2831,7 @@ impl AudioEngine {
                     loop_start,
                     self.config.stream_buffer_ms,
                     self.opus_gate.as_ref(),
+                    v.music.is_none() || v.start_frame <= now + self.first_fill_lead(),
                 ) {
                     Ok(opened) => {
                         origin = start;
@@ -2623,22 +2858,25 @@ impl AudioEngine {
                 v.stream = Some(feed);
                 reader
             });
+            let late = v.music.is_some() && v.clock > v.start_frame;
             commands.push(RtCommand::Start(
                 VoiceStart {
                     voice: slot as u32,
                     generation,
                     media: v.media.0,
                     bus: v.bus.0,
-                    start_frame: v.start_frame,
+                    // A virtual music voice's position is where it is at its clock.
+                    start_frame: if late { v.clock } else { v.start_frame },
                     cursor: v.position - origin,
                     origin,
                     step: mix.step,
                     looping: v.looping,
                     gains,
                     lowpass: mix.lowpass,
-                    fade_in_frames: if v.resumed { fade } else { 0 },
+                    fade_in_frames: if v.resumed || late { fade } else { 0 },
                     hrtf,
                     marker,
+                    level: v.music.map(|(_, level)| level),
                 },
                 reader,
             ));

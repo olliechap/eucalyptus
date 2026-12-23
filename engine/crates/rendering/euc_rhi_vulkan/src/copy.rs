@@ -1,7 +1,9 @@
 //! Copy commands on Vulkan (RHI-10c), with `euc_rhi`'s checks: `copy_buffer`,
 //! `copy_buffer_to_texture`, `clear_buffer`, `update_buffer`, `copy_from_staging` and
-//! `copy_staging_to_texture`. A bad copy is logged (`EncoderState`, or `InvalidHandle` for a
-//! destroyed resource) and skipped, as on `wgpu`, so nothing invalid reaches the driver.
+//! `copy_staging_to_texture`; and those that need the source's texels (RHI-10d): `copy_texture`,
+//! `copy_texture_to_buffer` and `read_buffer`. A bad copy is logged (`EncoderState`, or
+//! `InvalidHandle` for a destroyed resource) and skipped, as on `wgpu`, so nothing invalid reaches
+//! the driver.
 //!
 //! Until RHI-11 records the render graph's barriers, each copy has a full memory barrier before
 //! it (unless one was just recorded) and its list ends with one, so a copy is ordered against
@@ -10,15 +12,17 @@
 //! its first use), and copies into them use `GENERAL`.
 
 use ash::vk;
-use euc_rhi::staging_core::{check_texture_upload, round_up};
+use euc_rhi::staging_core::{check_texture_region, check_texture_upload, round_up};
 use euc_rhi::{
-    AliasEvent, Buffer, BufferTextureLayout, BufferUsage, QueueKind, StagingSlice,
-    StagingTextureSlice, Texture, TextureDesc, TextureDimension, TextureRegion, ValidationKind,
+    Buffer, BufferTextureLayout, BufferUsage, Format, QueueKind, RhiError, RhiValidationError,
+    StagingSlice, StagingTextureSlice, Texture, TextureAspect, TextureDesc, TextureDimension,
+    TextureRegion, TextureUsage, ValidationKind,
 };
 
 use crate::command::{CommandEncoder, CommandList, Last};
 use crate::device::Device;
-use crate::resources::aspects;
+use crate::readback::{PendingRead, Readback};
+use crate::resources::{aspects, BufferInfo};
 use crate::staging::Pending;
 
 /// Every mip and layer of a texture of `desc`, as its image was made.
@@ -93,7 +97,7 @@ pub(crate) fn record_pending(device: &Device, kind: QueueKind, pending: &[Pendin
     let images: Vec<vk::ImageMemoryBarrier2> = pending
         .iter()
         .filter_map(|p| match *p {
-            Pending::Init { image, range } => Some(
+            Pending::Init { image, range, .. } => Some(
                 vk::ImageMemoryBarrier2::default()
                     .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
                     .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
@@ -121,7 +125,9 @@ pub(crate) fn record_pending(device: &Device, kind: QueueKind, pending: &[Pendin
                 dst,
                 dst_offset,
                 size,
+                host,
             } => {
+                encoder.host_read |= host;
                 let region = [vk::BufferCopy {
                     src_offset,
                     dst_offset,
@@ -154,7 +160,451 @@ pub(crate) fn record_pending(device: &Device, kind: QueueKind, pending: &[Pendin
     encoder.finish()
 }
 
+/// The readback ring's pending list as a command list for `kind`: a full barrier, the copies, and
+/// a barrier that shows them to the host.
+pub(crate) fn record_reads(
+    device: &Device,
+    kind: QueueKind,
+    pending: &[PendingRead],
+) -> CommandList {
+    let mut encoder = device.encoder_labeled(kind, "euc_rhi.readback");
+    encoder.full_barrier(&[]);
+    let Some(cmd) = encoder.entry.as_ref().map(|e| e.buffer) else {
+        return encoder.finish();
+    };
+    let raw = &device.shared.raw;
+    for read in pending {
+        match *read {
+            // SAFETY: the buffer is recording and only this encoder has it; `src` is live with
+            // `TRANSFER_SRC` (every buffer has it) and the range was checked by the read call;
+            // a source destroyed since waits for the submit that carries this list
+            // (resources.rs); `dst` is a readback chunk with `TRANSFER_DST` holding the slice,
+            // kept until this submit completes and the read is taken
+            // (VUID-vkCmdCopyBuffer-srcOffset-00113, -dstOffset-00114, -size-00115, -00116).
+            PendingRead::Buffer { src, copy, dst } => unsafe {
+                raw.cmd_copy_buffer(cmd, src, dst, &[copy])
+            },
+            // SAFETY: as above for the chunk; `src` is a live, single-sampled image with
+            // `TRANSFER_SRC` (`TextureRead::new` checked both) in `GENERAL`, moved there by the
+            // uploads recorded before this list or by an earlier submit; the region is one whole
+            // mip and layer, its rows whole texels at an offset aligned to 256
+            // (VUID-vkCmdCopyImageToBuffer-srcImage-00186, -srcImage-00188, -imageOffset-00197).
+            PendingRead::Image { src, copy, dst } => unsafe {
+                raw.cmd_copy_image_to_buffer(cmd, src, vk::ImageLayout::GENERAL, dst, &[copy])
+            },
+        }
+        encoder.stats.copies += 1;
+    }
+    encoder.last = Last::Copy;
+    encoder.host_read = true;
+    encoder.finish()
+}
+
+/// What is wrong with the rows of `layout` for a copy of `region` of a `desc` texture to or from
+/// a buffer of `size` bytes. The region was checked against the texture.
+fn rows_problem(
+    what: &str,
+    desc: &TextureDesc,
+    region: &TextureRegion,
+    layout: &BufferTextureLayout,
+    size: u64,
+) -> Option<String> {
+    let (bw, bh, block) = desc.format.block_size();
+    let row = region.extent[0].div_ceil(bw).saturating_mul(block);
+    let rows = region.extent[1].div_ceil(bh);
+    let depth = u64::from(region.extent[2].max(1));
+    let pitch = u64::from(layout.bytes_per_row);
+    let image_rows = layout.rows_per_image.max(rows);
+    let end = pitch
+        .checked_mul(u64::from(image_rows))
+        .and_then(|image| image.checked_mul(depth - 1))
+        .and_then(|n| n.checked_add(pitch * u64::from(rows.saturating_sub(1))))
+        .and_then(|n| n.checked_add(u64::from(row)))
+        .and_then(|n| n.checked_add(layout.offset));
+    if !layout.bytes_per_row.is_multiple_of(256) || layout.bytes_per_row < row {
+        Some(format!(
+            "{what}: {} bytes per row is not a multiple of 256 holding {row}",
+            layout.bytes_per_row
+        ))
+    } else if !layout.offset.is_multiple_of(4) || !layout.offset.is_multiple_of(u64::from(block)) {
+        Some(format!(
+            "{what}: offset {} is not a multiple of 4 and {block}",
+            layout.offset
+        ))
+    } else if layout.bytes_per_row > i32::MAX as u32 {
+        Some(format!(
+            "{what}: {} bytes per row are too many",
+            layout.bytes_per_row
+        ))
+    } else if image_rows.checked_mul(bh).is_none() {
+        Some(format!(
+            "{what}: {image_rows} rows to an image are too many"
+        ))
+    } else if end.is_none_or(|end| end > size) {
+        Some(format!("{what}: the rows overrun the {size}-byte buffer"))
+    } else {
+        None
+    }
+}
+
+/// `format` without its sRGB transfer: two formats equal under it hold the same bytes.
+fn linear(format: Format) -> Format {
+    match format {
+        Format::Rgba8UnormSrgb => Format::Rgba8Unorm,
+        Format::Bgra8UnormSrgb => Format::Bgra8Unorm,
+        Format::Bc1RgbaUnormSrgb => Format::Bc1RgbaUnorm,
+        Format::Bc3RgbaUnormSrgb => Format::Bc3RgbaUnorm,
+        Format::Bc7RgbaUnormSrgb => Format::Bc7RgbaUnorm,
+        Format::Etc2Rgb8UnormSrgb => Format::Etc2Rgb8Unorm,
+        Format::Etc2Rgba8UnormSrgb => Format::Etc2Rgba8Unorm,
+        other => other,
+    }
+}
+
+/// A `vkCmdCopyImage` region for `copy_texture`, or what is wrong with it. `dst` gives its mip and
+/// origin only: the extent is `src`'s.
+fn image_to_image(
+    from: &TextureDesc,
+    src: &TextureRegion,
+    to: &TextureDesc,
+    dst: &TextureRegion,
+    same: bool,
+) -> Result<vk::ImageCopy, String> {
+    if linear(from.format) != linear(to.format) {
+        return Err(format!(
+            "copy_texture from {:?} to {:?}: the formats differ by more than sRGB",
+            from.format, to.format
+        ));
+    }
+    if from.samples.max(1) != to.samples.max(1) {
+        return Err("copy_texture between different sample counts".into());
+    }
+    if (from.dimension == TextureDimension::D1) != (to.dimension == TextureDimension::D1) {
+        return Err("copy_texture between a 1D texture and one that is not".into());
+    }
+    if !from.usage.contains(TextureUsage::COPY_SRC) {
+        return Err(format!("copy_texture: {} lacks COPY_SRC", from.label));
+    }
+    if !to.usage.contains(TextureUsage::COPY_DST) {
+        return Err(format!("copy_texture: {} lacks COPY_DST", to.label));
+    }
+    // One aspect of a depth-stencil pair cannot be copied alone, as on `wgpu`.
+    let partial = |aspect| match aspect {
+        TextureAspect::All => false,
+        TextureAspect::DepthOnly => !from.format.is_depth() || from.format.has_stencil(),
+        TextureAspect::StencilOnly => true,
+    };
+    if partial(src.aspect) || partial(dst.aspect) {
+        return Err("copy_texture must copy every aspect of the format".into());
+    }
+    let dst = TextureRegion {
+        extent: src.extent,
+        ..*dst
+    };
+    check_texture_region(from, src, "copy_texture from").map_err(|err| err.to_string())?;
+    check_texture_region(to, &dst, "copy_texture into").map_err(|err| err.to_string())?;
+    let depth = src.extent[2].max(1);
+    if same && src.mip == dst.mip {
+        // A 3D mip is one subresource; an array's layers are one each. `z + depth` was checked.
+        let (a, b) = (src.origin[2], dst.origin[2]);
+        if from.dimension == TextureDimension::D3 || (a < b + depth && b < a + depth) {
+            return Err("copy_texture within one mip and layer of a texture".into());
+        }
+    }
+    // Whole blocks, except where a compressed mip ends inside one: Vulkan counts texels up to the
+    // mip's edge there, which must be the edge of both
+    // (VUID-vkCmdCopyImage-srcImage-01728, -dstImage-01732 and the height's).
+    let (bw, bh, _) = from.format.block_size();
+    let (from_mip, to_mip) = (from.mip_extent(src.mip), to.mip_extent(dst.mip));
+    let side = |axis: usize, block: u32| {
+        let blocks = src.extent[axis].next_multiple_of(block);
+        let left = from_mip[axis].saturating_sub(src.origin[axis]).min(blocks);
+        let right = to_mip[axis].saturating_sub(dst.origin[axis]).min(blocks);
+        (left == right).then_some(left)
+    };
+    let (Some(width), Some(height)) = (side(0, bw), side(1, bh)) else {
+        return Err("copy_texture: a compressed mip's edge block copied to whole blocks".into());
+    };
+    let volume = |desc: &TextureDesc| desc.dimension == TextureDimension::D3;
+    let end = |desc: &TextureDesc, region: &TextureRegion| {
+        let (z, layer, layers) = if volume(desc) {
+            (region.origin[2], 0, 1)
+        } else {
+            (0, region.origin[2], depth)
+        };
+        (
+            vk::ImageSubresourceLayers {
+                aspect_mask: aspects(desc.format),
+                mip_level: region.mip,
+                base_array_layer: layer,
+                layer_count: layers,
+            },
+            vk::Offset3D {
+                x: region.origin[0] as i32,
+                y: region.origin[1] as i32,
+                z: z as i32,
+            },
+        )
+    };
+    let (src_subresource, src_offset) = end(from, src);
+    let (dst_subresource, dst_offset) = end(to, &dst);
+    Ok(vk::ImageCopy {
+        src_subresource,
+        src_offset,
+        dst_subresource,
+        dst_offset,
+        extent: vk::Extent3D {
+            width,
+            height,
+            // Slices of a volume copy to and from as many layers of an array.
+            depth: if volume(from) || volume(to) { depth } else { 1 },
+        },
+    })
+}
+
 impl CommandEncoder {
+    /// Whether a command may write `buffer` now. Readback memory is refused, and logged, while it
+    /// is read in place; otherwise the list notes the write, for its submit to ask again, and that
+    /// the bytes must reach the host.
+    fn writable(&mut self, buffer: Buffer, info: &BufferInfo, what: &str) -> bool {
+        if !info.readback {
+            return true;
+        }
+        let handle = buffer.raw();
+        if self.device.shared.readback.reading_in_place(handle) {
+            self.report(
+                ValidationKind::EncoderState,
+                format!(
+                    "{what} writes a buffer with an in-place read outstanding; take or drop the \
+                     read first"
+                ),
+            );
+            return false;
+        }
+        if !self.host_writes.contains(&handle) {
+            self.host_writes.push(handle);
+        }
+        true
+    }
+
+    /// Reports a refused read and returns it.
+    fn refuse_read(&mut self, message: String) -> RhiError {
+        self.report(ValidationKind::EncoderState, message.clone());
+        RhiError::Validation(RhiValidationError::new(
+            ValidationKind::EncoderState,
+            message,
+        ))
+    }
+
+    /// Copies `size` bytes of `buffer` from `offset` to the CPU at this point in the stream: the
+    /// read sees every command recorded before it in this encoder, and every earlier submit, and
+    /// nothing recorded after it. It adds no submit: the copy rides in this list, and the bytes
+    /// land once the list's submit has finished (take them with [`Readback::try_take`], calling
+    /// [`Device::poll`] between tries, or await the read). [`Readback::serial`] is 0 until the
+    /// list is submitted; a read whose list is dropped or refused gives `RhiError::Readback`.
+    /// `buffer` needs `COPY_SRC`; offset and size must be multiples of 4 inside it.
+    pub fn read_buffer(
+        &mut self,
+        buffer: Buffer,
+        offset: u64,
+        size: u64,
+    ) -> Result<Readback, RhiError> {
+        self.device.alive()?;
+        self.use_buffer(buffer);
+        let Some(info) = self.device.buffer_info(buffer) else {
+            self.report(
+                ValidationKind::InvalidHandle,
+                format!("read_buffer on destroyed buffer {buffer:?}"),
+            );
+            return Err(RhiError::InvalidHandle(buffer.raw()));
+        };
+        let problem = if size == 0 {
+            Some("read_buffer of 0 bytes".to_string())
+        } else {
+            Self::range_problem(
+                "read_buffer",
+                info.size,
+                info.usage,
+                offset,
+                size,
+                BufferUsage::COPY_SRC,
+            )
+        };
+        if let Some(message) = problem {
+            return Err(self.refuse_read(message));
+        }
+        if self.entry.is_none() {
+            return Err(RhiError::Device(
+                "read_buffer in an encoder with no command buffer".into(),
+            ));
+        }
+        let shared = std::sync::Arc::clone(&self.device.shared);
+        let slice = shared.readback.alloc_in_stream(&shared, size)?;
+        let (read, owed) = self.device.in_stream_readback(slice, size);
+        // On the list before the copy is recorded, so an early return abandons it.
+        self.reads.push(owed);
+        let Some(cmd) = self.begin_copy() else {
+            return Ok(read);
+        };
+        self.host_read = true;
+        let region = [vk::BufferCopy {
+            src_offset: offset,
+            dst_offset: slice.offset,
+            size,
+        }];
+        // SAFETY: the buffer is recording and only this encoder has it; the source is live and
+        // pinned by this list, with `TRANSFER_SRC`, and the range lies inside it (checked above);
+        // the slice lies inside its chunk, which has `TRANSFER_DST` and is kept while the list
+        // owes this copy, and until the submit completes and the read is taken
+        // (VUID-vkCmdCopyBuffer-srcOffset-00113, -dstOffset-00114, -size-00115, -00116).
+        unsafe {
+            shared
+                .raw
+                .cmd_copy_buffer(cmd, info.raw, slice.buffer, &region)
+        };
+        Ok(read)
+    }
+
+    /// Copies a region between textures of one format (sRGB or not) and sample count. The extent
+    /// is `src_region`'s, both regions must lie in their mips in whole blocks, and a texture's mip
+    /// and layer is not copied onto itself; a bad copy is logged and skipped.
+    pub fn copy_texture(
+        &mut self,
+        src: Texture,
+        src_region: &TextureRegion,
+        dst: Texture,
+        dst_region: &TextureRegion,
+    ) {
+        if !self.may_copy_textures("copy_texture") {
+            return;
+        }
+        self.use_texture(src);
+        self.use_texture(dst);
+        let (Some((from, from_desc)), Some((to, to_desc))) =
+            (self.device.texture_info(src), self.device.texture_info(dst))
+        else {
+            self.report(
+                ValidationKind::InvalidHandle,
+                "copy_texture on a destroyed texture".into(),
+            );
+            return;
+        };
+        let copy = match image_to_image(&from_desc, src_region, &to_desc, dst_region, src == dst) {
+            Ok(copy) => copy,
+            Err(message) => {
+                self.report(ValidationKind::EncoderState, message);
+                return;
+            }
+        };
+        let Some(cmd) = self.begin_copy() else { return };
+        // SAFETY: the buffer is recording; both images are live and pinned by this list, have
+        // `TRANSFER_SRC` and `TRANSFER_DST` (`COPY_SRC` and `COPY_DST` checked), are in
+        // `GENERAL` (as `copy_buffer_to_texture` says), and are of size-compatible formats
+        // (VUID-vkCmdCopyImage-srcImage-01548) and one sample count (-srcImage-00136);
+        // both regions lie in their mips in whole blocks, and do not overlap
+        // (`image_to_image`).
+        unsafe {
+            self.device.shared.raw.cmd_copy_image(
+                cmd,
+                from,
+                vk::ImageLayout::GENERAL,
+                to,
+                vk::ImageLayout::GENERAL,
+                &[copy],
+            )
+        };
+    }
+
+    /// Copies a texture region into buffer rows, with `copy_buffer_to_texture`'s rules on
+    /// `layout`: the bytes inside a `COPY_DST` buffer, the region inside a single-sampled
+    /// `COPY_SRC` texture; a bad copy is logged and skipped.
+    pub fn copy_texture_to_buffer(
+        &mut self,
+        src: Texture,
+        region: &TextureRegion,
+        dst: Buffer,
+        layout: &BufferTextureLayout,
+    ) {
+        if !self.may_copy_textures("copy_texture_to_buffer") {
+            return;
+        }
+        self.use_texture(src);
+        self.use_buffer(dst);
+        let (Some((image, desc)), Some(to)) =
+            (self.device.texture_info(src), self.device.buffer_info(dst))
+        else {
+            self.report(
+                ValidationKind::InvalidHandle,
+                "copy_texture_to_buffer on a destroyed resource".into(),
+            );
+            return;
+        };
+        let what = "copy_texture_to_buffer";
+        let problem = if desc.format.has_stencil() || region.aspect == TextureAspect::StencilOnly {
+            Some(format!("{what} from {:?}", desc.format))
+        } else if desc.samples > 1 {
+            Some(format!("{what}: {} is multisampled", desc.label))
+        } else if !desc.usage.contains(TextureUsage::COPY_SRC) {
+            Some(format!("{what}: {} lacks COPY_SRC", desc.label))
+        } else if !to.usage.contains(BufferUsage::COPY_DST) {
+            Some(format!("{what}: the destination lacks COPY_DST"))
+        } else if let Err(err) = check_texture_region(&desc, region, "copy_texture_to_buffer from")
+        {
+            Some(err.to_string())
+        } else {
+            rows_problem(what, &desc, region, layout, to.size)
+        };
+        if let Some(message) = problem {
+            self.report(ValidationKind::EncoderState, message);
+            return;
+        }
+        if !self.writable(dst, &to, what) {
+            return;
+        }
+        let rows = region.extent[1].div_ceil(desc.format.block_size().1);
+        let copy = image_copy(
+            &desc,
+            region,
+            layout.offset,
+            layout.bytes_per_row,
+            layout.rows_per_image.max(rows),
+        );
+        let Some(cmd) = self.begin_copy() else { return };
+        self.host_read |= to.readback;
+        // SAFETY: the buffer is recording; the image is live and pinned by this list, has
+        // `TRANSFER_SRC`, is single-sampled (VUID-vkCmdCopyImageToBuffer-srcImage-00188) and in
+        // `GENERAL` (as `copy_buffer_to_texture` says); the region lies in its mip in whole
+        // blocks; the destination is live with `TRANSFER_DST` and holds every row written, at an
+        // offset aligned to the block size, with a row length of whole blocks (all checked above:
+        // VUID-vkCmdCopyImageToBuffer-pRegions-00183, -bufferOffset-01558).
+        unsafe {
+            self.device.shared.raw.cmd_copy_image_to_buffer(
+                cmd,
+                image,
+                vk::ImageLayout::GENERAL,
+                to.raw,
+                &[copy],
+            )
+        };
+    }
+
+    /// Whether this list may copy to or from a texture (logged when not). A new image's move to
+    /// `GENERAL` rides the graphics family's submits, and RHI-11 is what orders another family
+    /// after it and hands images over, so until then only the graphics family copies textures.
+    fn may_copy_textures(&mut self, what: &str) -> bool {
+        let shared = &self.device.shared;
+        if shared.on_graphics_family(shared.plan.for_kind(self.queue())) {
+            return true;
+        }
+        let message = format!(
+            "{what} on {:?}, whose queue family cannot use textures yet; copy on the graphics \
+             queue",
+            self.queue()
+        );
+        self.report(ValidationKind::Unsupported, message);
+        false
+    }
+
     /// The command buffer for a copy, after the barrier that orders it against what came
     /// before; `None` on a lost device.
     fn begin_copy(&mut self) -> Option<vk::CommandBuffer> {
@@ -165,11 +615,6 @@ impl CommandEncoder {
         self.last = Last::Copy;
         self.stats.copies += 1;
         Some(cmd)
-    }
-
-    fn use_buffer(&mut self, buffer: Buffer) {
-        self.note(AliasEvent::Use(buffer.into()));
-        self.buffer_uses.push(buffer.raw());
     }
 
     /// What is wrong with a buffer range, as `euc_rhi` checks it.
@@ -247,7 +692,11 @@ impl CommandEncoder {
             self.report(ValidationKind::EncoderState, message);
             return;
         }
+        if !self.writable(dst, &to, "copy_buffer") {
+            return;
+        }
         let Some(cmd) = self.begin_copy() else { return };
+        self.host_read |= to.readback;
         let region = [vk::BufferCopy {
             src_offset,
             dst_offset,
@@ -276,8 +725,11 @@ impl CommandEncoder {
         dst: Texture,
         region: &TextureRegion,
     ) {
+        if !self.may_copy_textures("copy_buffer_to_texture") {
+            return;
+        }
         self.use_buffer(src);
-        self.note(AliasEvent::Use(dst.into()));
+        self.use_texture(dst);
         let (Some(from), Some((image, desc))) =
             (self.device.buffer_info(src), self.device.texture_info(dst))
         else {
@@ -287,59 +739,33 @@ impl CommandEncoder {
             );
             return;
         };
-        let (bw, bh, block) = desc.format.block_size();
-        let row = region.extent[0].div_ceil(bw) * block;
-        let rows = region.extent[1].div_ceil(bh);
-        let depth = u64::from(region.extent[2].max(1));
-        let pitch = u64::from(layout.bytes_per_row);
-        let image_rows = layout.rows_per_image.max(rows);
-        let end = pitch
-            .checked_mul(u64::from(image_rows))
-            .and_then(|image| image.checked_mul(depth - 1))
-            .and_then(|n| n.checked_add(pitch * u64::from(rows.saturating_sub(1))))
-            .and_then(|n| n.checked_add(u64::from(row)))
-            .and_then(|n| n.checked_add(layout.offset));
+        let what = "copy_buffer_to_texture";
         let problem = if let Err(err) = check_texture_upload(&desc, region) {
-            Some(format!("copy_buffer_to_texture: {err}"))
-        } else if !layout.bytes_per_row.is_multiple_of(256) || layout.bytes_per_row < row {
-            Some(format!(
-                "copy_buffer_to_texture: {} bytes per row is not a multiple of 256 holding {row}",
-                layout.bytes_per_row
-            ))
-        } else if !layout.offset.is_multiple_of(4)
-            || !layout.offset.is_multiple_of(u64::from(block))
-        {
-            Some(format!(
-                "copy_buffer_to_texture: offset {} is not a multiple of 4 and {block}",
-                layout.offset
-            ))
-        } else if end.is_none_or(|end| end > from.size) {
-            Some(format!(
-                "copy_buffer_to_texture: the rows overrun the {}-byte source",
-                from.size
-            ))
+            Some(format!("{what}: {err}"))
         } else if !from.usage.contains(BufferUsage::COPY_SRC) {
-            Some("copy_buffer_to_texture: the source lacks COPY_SRC".into())
+            Some(format!("{what}: the source lacks COPY_SRC"))
         } else {
-            None
+            rows_problem(what, &desc, region, layout, from.size)
         };
         if let Some(message) = problem {
             self.report(ValidationKind::EncoderState, message);
             return;
         }
+        let rows = region.extent[1].div_ceil(desc.format.block_size().1);
         let copy = image_copy(
             &desc,
             region,
             layout.offset,
             layout.bytes_per_row,
-            image_rows,
+            layout.rows_per_image.max(rows),
         );
         let Some(cmd) = self.begin_copy() else { return };
         // SAFETY: the buffer is recording; the source is live with `TRANSFER_SRC` and holds
         // every row read (checked above); the image is live, has `TRANSFER_DST` (`COPY_DST`
-        // checked), is single-sampled and in `GENERAL` (moved there before any submit could use
-        // it), and the region lies in its mip in whole blocks (`check_texture_upload`), with a
-        // row length of whole blocks and an offset aligned to the block size
+        // checked), is single-sampled and in `GENERAL` (moved there by a submit on the graphics
+        // family, the only one this list can run on, no later than its own), and the region lies
+        // in its mip in whole blocks (`check_texture_upload`), with a row length of whole blocks
+        // and an offset aligned to the block size
         // (VUID-vkCmdCopyBufferToImage-bufferOffset-01558, -pRegions-06218 and -06219).
         unsafe {
             self.device.shared.raw.cmd_copy_buffer_to_image(
@@ -382,10 +808,11 @@ impl CommandEncoder {
             self.report(ValidationKind::EncoderState, message);
             return;
         }
-        if length == 0 {
+        if length == 0 || !self.writable(buffer, &info, "clear_buffer") {
             return;
         }
         let Some(cmd) = self.begin_copy() else { return };
+        self.host_read |= info.readback;
         // SAFETY: the buffer is recording; the buffer is live with `TRANSFER_DST`, and the
         // offset and size are multiples of 4 inside it (checked above:
         // VUID-vkCmdFillBuffer-dstOffset-00024, -00025, -size-00026, -00027, -00028).
@@ -473,8 +900,12 @@ impl CommandEncoder {
             );
             return;
         }
+        if !self.writable(dst, &to, "copy_from_staging") {
+            return;
+        }
         self.staging_frame.get_or_insert(src.frame());
         let Some(cmd) = self.begin_copy() else { return };
+        self.host_read |= to.readback;
         let region = [vk::BufferCopy {
             src_offset: src.offset(),
             dst_offset,
@@ -499,7 +930,10 @@ impl CommandEncoder {
         dst: Texture,
         region: &TextureRegion,
     ) {
-        self.note(AliasEvent::Use(dst.into()));
+        if !self.may_copy_textures("copy_staging_to_texture") {
+            return;
+        }
+        self.use_texture(dst);
         let Some(chunk) = self.staging_source(&src.slice()) else {
             return;
         };

@@ -218,7 +218,8 @@ impl Polytope {
     }
 
     /// The nearest facet near the way `near`, or near the next best one tried when every facet there is
-    /// at `most` or further, so that no push there is less. `None` when that holds near every way tried.
+    /// at `most` or further, so that no push there is less. `None` when no way is left: ways near one
+    /// already looked at are left out with it, so a push just past the edge of that look may stay unseen.
     fn nearest_open(&mut self, near: &mut V, most: f64) -> Option<usize> {
         loop {
             let i = self.nearest(|f| f.normal.dot(*near) > NEAR_BEST);

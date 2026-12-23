@@ -400,7 +400,16 @@ pub(super) fn judge(a: &Ref, b: &Ref, c: &Contact) -> Judged {
         // A push the size of the gap must part them, and there must be none smaller.
         out.too_wide = (gap - held).max(0.0);
         let two = matches!((&a.kind, &b.kind), (Kind::Cylinder(..), Kind::Cylinder(..)));
-        let least = match least_push_by_pieces(a, b) {
+        let pieces = least_push_by_pieces(a, b);
+        // The pieces are every way out of a cylinder whose core the other's core is in, but for the
+        // rims of two. While only the radii overlap the points show the gap to be the least.
+        if let Some(least) = pieces.filter(|_| !two && -held > a.radius + b.radius) {
+            assert!(
+                -held >= least - 1e-9,
+                "the reference is over a push that parts them: {least:e}, {held:e}"
+            );
+        }
+        let least = match pieces {
             Some(least) if two => least.min(least_push(a, b).0),
             Some(least) => least,
             None => least_push(a, b).0,

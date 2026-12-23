@@ -70,6 +70,8 @@ mod audio;
 mod character_poses;
 mod client;
 mod content;
+#[cfg(feature = "world")]
+mod crowd_frames;
 mod features;
 mod frame_check;
 mod input;
@@ -92,6 +94,7 @@ mod roaming;
 mod run;
 #[cfg(feature = "world")]
 mod scene_spawn;
+mod slow_motion;
 #[cfg(feature = "gameplay-vfx")]
 mod smoke;
 mod starter;
@@ -111,14 +114,20 @@ pub use character_poses::{
 };
 pub use client::{
     running_release, Camera, Client, ClientDesc, DeviceLost, FrameShot, SettingsListener,
-    SettingsStep, MAX_FRAME_S, OFFSCREEN_VIEW, WINDOW_VIEW,
+    SettingsStep, FILM_WARM, MAX_FRAME_S, OFFSCREEN_VIEW, WINDOW_VIEW,
 };
 pub use content::{
     content_pin, content_source, content_source_from, packaged_content, parse_content_digests,
     parse_content_variants, pick_content_variant, pinned_memory, ContentVariant,
     CONTENT_DIGESTS_META, KNOWN_CONTENT_FEATURES,
 };
+#[cfg(feature = "world")]
+pub use crowd_frames::{
+    bake_crowd_atlas, install_crowd_frames, write_crowd_frames, CrowdBakeError, CrowdFrameScratch,
+    CROWD_FRAMES,
+};
 pub use euc_asset_pipeline::{Content, ContentSource};
+pub use euc_platform::page::MouseLook;
 #[cfg(feature = "world")]
 pub use features::{shading_models, WorldFeatures, FEATURES, FEATURES_WORLD_2D};
 pub use features::{Features, FEATURES_2D, NO_WORLD};
@@ -139,6 +148,7 @@ pub use region::region_choice;
 #[cfg(feature = "online")]
 pub use roaming::{ProfileRoaming, RoamingError, RoamingSync, ROAMING_TRIES};
 pub use run::{frame, run, start_game, Game};
+pub use slow_motion::SlowsWithGame;
 
 /// Writes one line for whoever runs the game to read: the browser's console on a page, stdout
 /// natively. The browser smoke reads some of a fixture's lines (RHI-34).
@@ -150,8 +160,8 @@ pub fn console_line(line: &str) {
 }
 #[cfg(feature = "world")]
 pub use scene_spawn::{
-    mesh_data_from_ir, pbr_from_ir, SceneInstance, SceneNode, SceneOptions, GI_CARDS_KIND,
-    GI_SDF_KIND,
+    mesh_data_from_ir, morph_targets_from_ir, pbr_from_ir, SceneInstance, SceneNode, SceneOptions,
+    GI_CARDS_KIND, GI_SDF_KIND,
 };
 #[cfg(feature = "gameplay-vfx")]
 pub use smoke::{draw_smoke, install_smoke_occluders, SMOKE_OCCLUDERS};

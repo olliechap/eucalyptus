@@ -13,6 +13,8 @@ ships = true
 [dependencies]
 # `Instant` and `SystemTime` that work in a browser too (wasm32); std's own on native.
 web-time = { workspace = true }
+# The crowd steps on the kernel's jobs when it is given them (NAV-24).
+euc_kernel = { workspace = true }
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 # A streamed cell's tiles keep their arrays in the cell's arena, read through `ArenaView`s
@@ -24,6 +26,10 @@ ron = { workspace = true }
 
 [[test]]
 name = "cost_alloc"
+harness = false
+
+[[test]]
+name = "flow_alloc"
 harness = false
 
 [lints.rust]

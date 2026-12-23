@@ -1388,7 +1388,9 @@ is held to the same bars. How many do is bounded by a **regression guard over th
 | any other, in these matrices | either | none | — |
 
 It says nothing of other cases. Any shape with a corner or many sides near a cylinder's axis may end early, as
-prisms and triangles do in the near-axis rows.
+prisms and triangles do in the near-axis rows. **Limit:** a hull of more than 20 sides within 5 cm of a cylinder's
+axis may be pushed out up to 1e-4 m further than the least; the rows hold prisms of 21 to 127 sides to that, and
+PHYS-09c brings it to 1e-6 m.
 
 **Review.** A solver-side algorithm, so a person's review (the spec's "Human review required"). That no
 bar hides a wrong normal; that the reference is independent; that ids do not flicker at rest.
@@ -1713,6 +1715,11 @@ only live value until PHYS-10 and PHYS-11 land. Any dead-code allowance PHYS-09a
 **Ruled** (`reviews/height-field-rays-epa-ruling.md`, A5). Measure a step with 20 round bodies nested in cylinders,
 cold and warm, and try ending the overlap search when its bounds are 1e-6 m apart. The warm start's bars above
 hold either way.
+
+**Ruled** (`reviews/rays-kernel-seams-handling-ruling.md`, A). For a hull near a cylinder's axis the overlap search
+tries every edge of the hull's outline seen along that axis. Then the 1e-4 m bar of prisms with 21 to 127 sides
+comes down to 1e-6 m. With 20 bodies nested in cylinders, hulls of 32 sides among them, detection adds at most
+2 ms a warm step; the cold step is reported too.
 
 **Finding 5 of `reviews/destruction-kernel-ruling.md`, C.** Equal boxes stacked corner on corner can swap
 point ids on 1e-8 m of jitter. Matching by position must carry their impulses through it; a test stacks
@@ -4369,13 +4376,50 @@ Limits:
 
   Only slanted rays slip at level tiles at whole metres, and none at sloped ones: the likely cause is the
   query tree, which tests a box without height in `f32`. Tiles whose size and place `f32` holds exactly are the way
-  to have none.
+  to have none. The backend's ray slips there as often: 143, 633 and 8,936 on sloped tiles and 124, 620 and
+  9,678 on level ones, in the rows' order. PHYS-59 closes it.
 - A ray up from less than the 2 mm at 2 km under the surface passes through it, and whether a ray down from the
   surface itself meets it is unspecified; `raycast`'s API doc says both.
 - Straight down over a short way costs 0.05 µs more than the backend's.
 - A cylinder, a cone and a mesh are met as before; no slip was found on a mesh (PHYS-55's rows).
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries); PHYS-55.
+
+### PHYS-59 Rays meet the border between two height fields
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-58 | todo |
+
+**Goal.** Filed by `reviews/rays-kernel-seams-handling-ruling.md`, B. Two height fields side by side are colliders of
+their own, and `f32` can leave a gap of a rounding between them. With tiles of 73.3 m about 30 % of rays aimed at the
+border slip through, straight down ones too, so a wheel's ray or a foot's probe that follows a border could lose
+the ground for many ticks. The backend's ray slips as often (PHYS-58's table). Before the P4 gate. Tiles
+whose size and place `f32` holds exactly, such as cells of 128 m sampled every metre, should not be touched by it.
+
+**Read first.** PHYS-58; `ball_cast/ray.rs`, `ball_cast.rs` (`pieces`), `query.rs` (`ray_hit`).
+
+**Change.** `euc_physics`: the exact ray, the query tree's box of a height field, `tests/height_field_rays.rs`.
+
+**API.** None.
+
+**Steps.**
+1. A ray meets a field's outer edge up to 4e-7 of the largest coordinate past it, in that triangle's own
+   plane. The edges of holes and the lines inside stay as they are.
+2. The box of a height field in the query tree grows by the same on every axis, which mends level tiles.
+
+**Tests.** The six rows of `a_ray_at_the_border_of_two_tiles_meets_one` with no slip; the same where four tiles meet,
+across a region's edge, in a static batch and in a rewound view. Every ray query agrees to the bit. A ray 5 mm past
+the outermost edge still misses. A ricochet at a border is not stopped where it starts.
+
+**Settings.** None.
+
+**Done when.** The tests pass, the bits of hits away from borders are unchanged, PHYS-58's cost rows are at most
+1.03 times what they were, and `xtask check-plan`, `check-deps`, `check-server` and `cargo run -p xtask -- ci` pass.
+
+**Review.** That the grown edge cannot stop a ray that passes beside the whole terrain.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries); PHYS-58.
 
 ### PHYS-38 Hull vertex budget below six
 

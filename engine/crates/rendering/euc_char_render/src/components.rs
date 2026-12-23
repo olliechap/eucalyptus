@@ -12,7 +12,7 @@ use euc_ecs::Component;
 use euc_math::Vec3;
 use euc_renderer::MaterialId;
 
-use crate::{CharacterMeshId, SkinProfile};
+use crate::{CharacterMeshId, CrowdMeshId, SkinProfile};
 
 /// Draws the entity as a skinned character at its `WorldTransform`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,7 +62,44 @@ pub struct CharacterMorphWeights(pub Vec<f32>);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CharacterSkin(pub SkinProfile);
 
+/// Draws the entity as a crowd body (CHAR-07): a member of [`crate::Crowds`] skinned from its
+/// mesh's animation texture, while it also has a [`CrowdFrame`] and a `WorldTransform`. An
+/// entity with a `SkinnedCharacter` too is drawn as a character only while it has no
+/// `CrowdFrame`, so it is never drawn by both paths.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrowdCharacter {
+    /// A mesh added with [`crate::Crowds::add_mesh`].
+    pub mesh: CrowdMeshId,
+    /// A standard material from the GPU scene, drawn opaque (CHAR-26 brings the rest).
+    pub material: MaterialId,
+    pub scale: Vec3,
+}
+
+impl CrowdCharacter {
+    /// An unscaled crowd body.
+    pub fn new(mesh: CrowdMeshId, material: MaterialId) -> Self {
+        Self {
+            mesh,
+            material,
+            scale: Vec3::ONE,
+        }
+    }
+}
+
+/// What a [`CrowdCharacter`] draws this frame: the clip by its key (`euc_animation`'s
+/// `crowd_clip_key`, found in the mesh's atlas with [`crate::AnimTexture::clip`]), the phase in
+/// 0..1, and the model's turn about +Y in radians. The game client writes it from animation's
+/// `PhaseOnly` (`euc_client::install_crowd_frames`); a key the atlas lacks draws the bind pose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrowdFrame {
+    pub clip_key: u64,
+    pub phase: f32,
+    pub facing: f32,
+}
+
 impl Component for SkinnedCharacter {}
+impl Component for CrowdCharacter {}
+impl Component for CrowdFrame {}
 impl Component for CharacterSkin {}
 impl Component for CharacterPose {}
 impl Component for CharacterMorphWeights {}

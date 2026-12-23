@@ -170,15 +170,18 @@ impl Moving<'_> {
             let center = self.pose.inverse_transform_point(of.center);
             (along.center() - center).length() + along.half_extents().length()
         };
-        let swing = |of: &Moving| match of.turn == Vector::ZERO {
+        let swing = |of: &Moving, reach: f32| match of.turn == Vector::ZERO {
             true => 0.0,
-            false => of.swing(reach(of)),
+            false => of.swing(reach),
         };
+        // This body's turn carries the other's swing round with it.
+        let theirs = swing(other, reach(other));
+        let turns = theirs + swing(self, reach(self) + theirs);
         let size = self.pose.translation.length()
             + other.pose.translation.length()
             + along.center().length()
             + along.half_extents().length();
-        along.loosened(margin + swing(self) + swing(other) + 8.0 * f32::EPSILON * size)
+        along.loosened(margin + turns + 8.0 * f32::EPSILON * size)
     }
 }
 

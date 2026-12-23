@@ -3,8 +3,9 @@
 use euc_audio::encode_media;
 use euc_audio::{
     AcousticRay, AttenuationCurve, AudioConfig, AudioEngine, ContainerNode, DistanceBands,
-    DuckRule, Echo, EmitterPose, MediaCodec, MixSettings, OcclusionResult, OutputProfile, ParamId,
-    ParamTarget, SoundBank, SoundEvent, SoundEventId, SpatialMode, VoicePriority, BANK_VERSION,
+    DuckRule, Echo, EmitterPose, MediaCodec, MixSettings, MusicSet, MusicStateId, OcclusionResult,
+    OutputProfile, ParamId, ParamTarget, Quantise, SoundBank, SoundEvent, SoundEventId,
+    SpatialMode, StingerId, VoicePriority, BANK_VERSION,
 };
 use euc_ecs::Entity;
 use euc_math::{DVec3, WorldPos};
@@ -120,8 +121,46 @@ fn main() {
         "rt_alloc: ok, {} callbacks, no allocations",
         stats.callbacks
     );
+    follow_music();
     cue_bar();
     the_mixer_allocates_nothing();
+}
+
+/// Music on the audio thread (AUD-08): layers fading as the intensity moves, streamed and resident,
+/// segments following each other, changes of state and stingers.
+fn follow_music() {
+    let (mut audio, mut renderer) = AudioEngine::with_renderer(AudioConfig::default()).unwrap();
+    let wave: Vec<f32> = (0..24_000).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
+    audio.load_media("a", &wave, 1, 48_000).unwrap();
+    let adpcm = encode_media(MediaCodec::ImaAdpcm, &wave, 1, 48_000).unwrap();
+    audio.load_media_streamed("b", adpcm, 0).unwrap();
+    let set = r#"(version: 1, name: "rt",
+        segments: [(name: "s", tempo: (bpm: 480.0), layers: [
+            (media: "a"), (media: "b", level: [(0.2, 0.0), (0.8, 1.0)], fade_in_ms: 30),
+        ])],
+        states: [(name: "one", segments: ["s"]), (name: "two", segments: ["s"])],
+        stingers: [(name: "hit", media: "a", duck_db: 6.0)])"#;
+    audio.load_music(&MusicSet::from_ron(set).unwrap()).unwrap();
+    let states = ["one", "two"].map(MusicStateId::from_name);
+    let mut out = vec![0.0f32; 256 * 2];
+    let (mut allocs, mut frees) = (0, 0);
+    for i in 0..2000usize {
+        let music = audio.music_mut();
+        music.set_intensity((i % 100) as f32 / 100.0);
+        music.request(states[(i / 60) % 2], Quantise::Beat);
+        if i % 90 == 0 {
+            music.stinger(StingerId::from_name("hit"));
+        }
+        audio.update();
+        let before = GLOBAL.report();
+        renderer.process(&mut out);
+        let after = GLOBAL.report();
+        allocs += after.allocations - before.allocations;
+        frees += after.frees - before.frees;
+    }
+    assert!(audio.music().state().is_some());
+    assert_eq!((allocs, frees), (0, 0), "music allocated or freed");
+    println!("rt_alloc: music ok");
 }
 
 /// The cue bar on the audio thread: HRTF voices with moving delays, occluded voices, ducked
