@@ -1669,7 +1669,12 @@ impl Device {
         if desc.memory == MemoryLocation::Readback {
             raw_usage |= wgpu::BufferUsages::MAP_READ;
         }
-        let size = desc.size.max(4).div_ceil(4) * 4;
+        // A size near `u64::MAX` stays too large instead of wrapping to 0.
+        let size = desc
+            .size
+            .max(4)
+            .checked_next_multiple_of(4)
+            .unwrap_or(u64::MAX);
         if size > self.shared.caps.max_buffer_size {
             return Err(RhiError::OutOfMemory {
                 heap: crate::HeapClass::DeviceLocal,
@@ -3171,7 +3176,12 @@ impl Device {
     /// What a buffer of `desc` takes in a transient heap: its size rounded up to
     /// [`crate::PLACEMENT_ALIGNMENT`], at that alignment.
     pub fn buffer_placement(&self, desc: &BufferDesc) -> Result<crate::Placement, RhiError> {
-        let size = desc.size.max(4).div_ceil(4) * 4;
+        // A size near `u64::MAX` stays too large instead of wrapping to 0.
+        let size = desc
+            .size
+            .max(4)
+            .checked_next_multiple_of(4)
+            .unwrap_or(u64::MAX);
         crate::placed::placement_of(size)
     }
 

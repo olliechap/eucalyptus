@@ -952,7 +952,7 @@ impl CommandEncoder {
         }
     }
 
-    /// The chunk behind a slice of this frame, or an error recorded.
+    /// The chunk behind a slice of this frame, pinned by the list, or an error recorded.
     fn staging_source(&mut self, slice: &StagingSlice) -> Option<vk::Buffer> {
         let frame = self.device.staging().frame();
         if slice.frame() != frame {
@@ -965,11 +965,12 @@ impl CommandEncoder {
             );
             return None;
         }
-        let buffer = self.device.staging().slice_buffer(slice);
-        if buffer.is_none() {
+        let Some((buffer, pin)) = self.device.staging().slice_buffer(slice) else {
             self.report(ValidationKind::InvalidHandle, "stale staging slice".into());
-        }
-        buffer
+            return None;
+        };
+        self.keep_chunk(pin);
+        Some(buffer)
     }
 
     /// Copies `src` (its size rounded up to 4) to `dst` at `dst_offset` here in the stream.
@@ -1013,10 +1014,11 @@ impl CommandEncoder {
             dst_offset,
             size,
         }];
-        // SAFETY: the buffer is recording; the chunk is live and holds the slice's padded bytes
-        // (the ring placed them, and keeps the chunk until the frame's end is tagged and that
-        // serial completes; a list from another frame is refused at submit); the destination is
-        // live with `TRANSFER_DST` and the range inside it (checked above).
+        // SAFETY: the buffer is recording; the chunk holds the slice's padded bytes (the ring placed
+        // them) and lives as long as this encoder and its list, which pin it (`keep_chunk`), then as
+        // long as the submit, whose serial or the frame's end tags it; a list from another frame is
+        // refused at submit. The destination is live with `TRANSFER_DST` and the range inside it
+        // (checked above).
         unsafe {
             self.device
                 .shared
@@ -1079,7 +1081,8 @@ impl CommandEncoder {
             return;
         };
         // SAFETY: as `copy_buffer_to_texture`, with the chunk holding the slice's rows at a
-        // 256-byte pitch from an offset aligned to 512 (the ring's texture slices).
+        // 256-byte pitch from an offset aligned to 512 (the ring's texture slices), and
+        // pinned as in `copy_from_staging`.
         unsafe {
             self.device.shared.raw.cmd_copy_buffer_to_image(
                 cmd,

@@ -59,7 +59,7 @@
 - Vulkan barriers (RHI-11a, review): a state per mip and layer, tracked in each list and between
   submits; global, buffer, texture, split and aliasing barriers issued with their own stages,
   accesses and layouts; copies that ask only for the barrier they need; the CTS's barriers file runs
-  on it (203 tests on lavapipe, with the layer's synchronisation checks on).
+  on it (204 tests on lavapipe, with the layer's synchronisation checks on).
 - **Missing:** the Vulkan backend's async compute and passes (RHI-11b on), D3D12 and
   Metal, bindless heap, separate compute
   and copy queues, GPU breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is applied (RHI-01).
@@ -945,6 +945,12 @@ Still open:
   merge, `670f9de`.
   A later read (`reviews/rhi10d-reread-2.md`, G1) found a hole in H2's fix, a heap freed while a
   resource placed in it was halfway destroyed; fixed with RHI-10d.
+- Fixed after a second review (`reviews/rhi-reconciled-ruling.md`, Decision Maker, Opus 5.6, which
+  held this package for them), each as it asks and with a test that fails without it: a buffer size
+  near `u64::MAX` is refused with `OutOfMemory`, on both backends, instead of wrapping to 0 (R1,
+  `a_buffer_size_near_the_largest_number_is_refused`); AMD's device-coherent memory types, which need
+  a feature the device does not turn on, are never chosen (R2,
+  `device_coherent_types_are_never_chosen`).
 - Fixed after that read, each with a test that fails without the fix: a list naming a buffer or
   texture destroyed since it was recorded is refused at submit (`InvalidHandle`, nothing
   submitted), and a list keeps the memory of what it names until it is dropped (H1); a heap, and
@@ -1109,6 +1115,14 @@ Still open:
   merge, `670f9de`.
   A later read (`reviews/rhi10d-reread.md`, F1) found that a buffer with a texture's raw handle
   could be written in place under its own upload; fixed with RHI-10d.
+- Fixed after a second review (`reviews/rhi-reconciled-ruling.md`, Decision Maker, Opus 5.6, which
+  held this package for them), each with a test that fails without it: a submit checks its staging
+  slices' frame under the submit lock, so a frame that ends meanwhile cannot hand it a reused or
+  destroyed chunk (R3, `a_submit_a_frame_end_overtakes_is_refused`); two pending uploads that touch
+  the same bytes or texels have a barrier between them, and the layer's synchronisation checks are on
+  in every test that asks for the layer (R4, done by RHI-11a,
+  `uploads_over_each_other_land_in_order`); a chunk lives as long as an encoder or an unsubmitted list
+  that names it (R5, `a_chunk_outlives_the_list_that_names_it`).
 - Fixed after that read: RHI-10b's H1; texture regions whose origin plus size overflows are
   refused in `euc_rhi::staging_core`, for both backends (M3); a list for a queue of another
   family than graphics logs `Unsupported` and skips texture copies until RHI-11 (M4). Threaded
@@ -1348,8 +1362,8 @@ barriers and what copies ask for. `PoolEntry` holds the events of its list's spl
 needs one. The staging ring's first layout moves (`Pending::Init`) are gone: a new image is moved by
 the first submit that uses it, as any other. `InstanceDesc::api_validation` turns on the layer's
 synchronisation checks too, so every test that asks for the layer has them. On lavapipe with layer
-1.3.275 and those checks on, clean: the Vulkan CTS target runs 203 tests (182 before), the unit tests
-96, `tests/vulkan.rs` 21; `euc_rhi`'s CTS 473 and its unit tests 98. Nineteen deliberate breakages of
+1.3.275 and those checks on, clean: the Vulkan CTS target runs 204 tests (182 before), the unit tests
+99, `tests/vulkan.rs` 21; `euc_rhi`'s CTS 474 and its unit tests 98. Nineteen deliberate breakages of
 the new code each fail a test.
 Provisional on: RHI-10d, RHI-10c, RHI-10b, RHI-10a (all review).
 Choices:

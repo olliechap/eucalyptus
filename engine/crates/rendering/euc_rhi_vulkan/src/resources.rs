@@ -43,20 +43,26 @@ struct BufferEntry {
     pin: Pin,
 }
 
-/// Shared by a resource's table entry and whatever may still name its Vulkan object without a
-/// submit: an encoder or a list not yet submitted. A destroyed resource is freed only once its
-/// entry holds the last one, since freeing it would invalidate a command buffer that records it.
+/// Shared by a resource's table entry, or the staging ring's chunk, and whatever may still name its
+/// Vulkan object without a submit: an encoder or a list not yet submitted. A destroyed resource is
+/// freed only once its entry holds the last one, since freeing it would invalidate a command buffer
+/// that records it.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Pin(Arc<()>);
 
 impl Pin {
     /// Whether nothing else holds it. For a destroyed resource only: no new holder can come, as
     /// its handle no longer resolves.
-    fn last(&self) -> bool {
+    pub(crate) fn last(&self) -> bool {
         let last = Arc::strong_count(&self.0) == 1;
         // Pairs with the release in the other holders' drops.
         fence(Ordering::Acquire);
         last
+    }
+
+    /// Whether both hold the same resource.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -375,7 +381,12 @@ impl Device {
             }
             _ => usage |= BufferUsage::COPY_DST,
         }
-        let size = desc.size.max(4).div_ceil(4) * 4;
+        // A size near `u64::MAX` stays too large instead of wrapping to 0.
+        let size = desc
+            .size
+            .max(4)
+            .checked_next_multiple_of(4)
+            .unwrap_or(u64::MAX);
         if size > self.shared.caps.max_buffer_size {
             return Err(RhiError::OutOfMemory {
                 heap: euc_rhi::HeapClass::DeviceLocal,

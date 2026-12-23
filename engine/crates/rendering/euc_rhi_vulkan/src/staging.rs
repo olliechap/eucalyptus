@@ -39,6 +39,7 @@ use euc_rhi::{
 use crate::barriers::ImageStates;
 use crate::device::Shared;
 use crate::mapped::MappedBuffer;
+use crate::resources::Pin;
 
 fn validation(message: impl Into<String>) -> RhiError {
     RhiError::Validation(RhiValidationError::new(
@@ -52,6 +53,8 @@ pub(crate) struct Chunk {
     memory: MappedBuffer,
     /// Fills in progress; a submit waits for 0 before the GPU may read the chunk.
     writers: AtomicU32,
+    /// Held by the encoders and unsubmitted lists that name the buffer too.
+    pin: Pin,
 }
 
 /// A copy the next graphics-family submit records first.
@@ -80,6 +83,9 @@ struct Inner {
     ids: Vec<u32>,
     core: StagingCore,
     chunks: Vec<Option<Arc<Chunk>>>,
+    /// Chunks the core is done with that an encoder or an unsubmitted list still names, freed by
+    /// the first retire or trim after the last of those is gone. In no statistic of the core's.
+    waiting: Vec<Arc<Chunk>>,
     pending: Vec<Pending>,
     /// Buffers and textures the pending list writes. Typed, as a buffer and a texture may have the
     /// same raw handle.
@@ -143,6 +149,7 @@ impl StagingRing {
                 ids: Vec::new(),
                 core: StagingCore::new(cap_bytes).with_backing(StagingBacking::Mapped),
                 chunks: Vec::new(),
+                waiting: Vec::new(),
                 pending: Vec::new(),
                 pending_dsts: HashSet::new(),
                 pending_buffers: Vec::new(),
@@ -400,6 +407,7 @@ impl StagingRing {
                         let chunk = Chunk {
                             memory,
                             writers: AtomicU32::new(0),
+                            pin: Pin::default(),
                         };
                         let at = placement.chunk as usize;
                         if inner.chunks.len() <= at {
@@ -451,8 +459,9 @@ impl StagingRing {
         Ok(slice)
     }
 
-    /// The chunk buffer behind a slice, while the slice is valid.
-    pub(crate) fn slice_buffer(&self, slice: &StagingSlice) -> Option<vk::Buffer> {
+    /// The chunk buffer behind a slice, while the slice is valid, and the pin that keeps the buffer
+    /// alive: taken under the ring's lock, so before the core can give the chunk up.
+    pub(crate) fn slice_buffer(&self, slice: &StagingSlice) -> Option<(vk::Buffer, Pin)> {
         let (chunk, generation) = staging_core::slice_chunk(slice);
         let inner = self.lock();
         if !inner.core.valid(chunk, generation) {
@@ -462,7 +471,7 @@ impl StagingRing {
             .chunks
             .get(chunk as usize)?
             .as_ref()
-            .map(|c| c.memory.buffer)
+            .map(|c| (c.memory.buffer, c.pin.clone()))
     }
 
     /// True when the pending list writes `resource`.
@@ -540,15 +549,28 @@ impl StagingRing {
         inner.retired = destroyed;
     }
 
+    /// Destroys the chunks the core gave up, and those that waited, but for the ones a list still
+    /// names.
     fn destroy_chunks(shared: &Shared, inner: &mut Inner, ids: &[u32]) {
         for &id in ids {
             if let Some(chunk) = inner.chunks.get_mut(id as usize).and_then(Option::take) {
-                // SAFETY: the core destroys a chunk only once the serial of the last submit that
-                // read it has completed, or when no submit ever read it (free, or just made), so
-                // nothing pending uses the buffer or its memory.
-                unsafe { chunk.memory.destroy(shared) };
+                inner.waiting.push(chunk);
             }
         }
+        inner.waiting.retain(|chunk| {
+            // No new pin can come: only `slice_buffer` gives one, and the chunk left `chunks`.
+            let last = chunk.pin.last();
+            if last {
+                // SAFETY: the core gives a chunk up only once the serial of the last submit that
+                // read it has completed, or when no submit ever read it (free, or just made), so
+                // nothing pending uses the buffer or its memory
+                // (VUID-vkDestroyBuffer-buffer-00922). No encoder or unsubmitted list names it
+                // either, as each holds its pin, so no command buffer that may still be recorded
+                // or ended is made invalid. The chunk is dropped here, so this runs once.
+                unsafe { chunk.memory.destroy(shared) };
+            }
+            !last
+        });
     }
 
     /// Destroys every chunk, at the device's teardown.
@@ -560,10 +582,17 @@ impl StagingRing {
         inner.pending.clear();
         inner.pending_dsts.clear();
         inner.pending_buffers.clear();
-        for chunk in inner.chunks.drain(..).flatten() {
+        let waiting = std::mem::take(&mut inner.waiting);
+        for chunk in inner.chunks.drain(..).flatten().chain(waiting) {
             // SAFETY: the caller's contract.
             unsafe { chunk.memory.destroy(shared) };
         }
+    }
+
+    /// Chunks that wait only for a list that names them, for the tests.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.lock().waiting.len()
     }
 
     /// Chunks alive and whether each is mapped, for the tests.
@@ -770,6 +799,96 @@ mod tests {
         device.wait_idle().unwrap();
         assert_eq!(device.read_mapped(buffer, 0, 16).unwrap(), [2; 16]);
         no_errors(&device);
+    }
+
+    /// A frame that ends while a submit waits for its lock takes the submit's slices with it: the
+    /// submit is refused, and reads neither a reused chunk nor a destroyed one.
+    #[test]
+    fn a_submit_a_frame_end_overtakes_is_refused() {
+        let Some(device) = device() else { return };
+        // A slice of a pooled chunk, which is reused, and one of its own chunk, which is destroyed.
+        for bytes in [4096, 5 << 20] {
+            let target = device
+                .create_buffer(&BufferDesc::new("unit", bytes, RW))
+                .unwrap();
+            let slice = device
+                .staging()
+                .alloc(bytes, 8, |mapped| mapped.fill(7))
+                .unwrap();
+            // Closes the chunk. The wait is not `wait_idle`, which ends the ring's frame.
+            let closed = device.submit_with("unit", |_| {});
+            device.shared.wait_serial(closed, None).unwrap();
+            let mut encoder = device.encoder(QueueKind::Graphics);
+            encoder.copy_from_staging(&slice, target, 0);
+            let list = encoder.finish();
+            assert!(list.staging_frame.is_some(), "the copy is recorded");
+            let submitted = device.shared.timeline.lock_submitted();
+            let before = *submitted;
+            let other = std::thread::spawn({
+                let device = device.clone();
+                move || {
+                    device
+                        .queue(QueueKind::Graphics)
+                        .submit(vec![list], &[], &[])
+                }
+            });
+            // Long enough for the submit to reach the lock; too short only makes the test easier.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            // What `end_frame` does under the lock this holds.
+            device.shared.staging.end_frame(before);
+            device.shared.staging.retire(&device.shared, before);
+            drop(submitted);
+            let refused = other.join().unwrap();
+            assert!(
+                matches!(&refused, Err(euc_rhi::RhiError::Validation(e))
+                    if e.kind == euc_rhi::ValidationKind::EncoderState),
+                "{bytes} bytes: {refused:?}"
+            );
+            assert_eq!(device.submitted_serial(), before, "no serial taken");
+            assert_eq!(device.take_validation_errors().len(), 1);
+        }
+    }
+
+    /// A chunk the ring is done with lives as long as a list that names it, recorded or recording.
+    #[test]
+    fn a_chunk_outlives_the_list_that_names_it() {
+        let Some(device) = device() else { return };
+        let bytes = 5 << 20;
+        let target = device
+            .create_buffer(&BufferDesc::new("unit", bytes, RW))
+            .unwrap();
+        for submit in [true, false] {
+            // Too large to share a chunk, so its own is destroyed, not reused.
+            let slice = device
+                .staging()
+                .alloc(bytes, 8, |mapped| mapped.fill(7))
+                .unwrap();
+            let alive = || device.staging().stats().dedicated_bytes > 0;
+            device.submit_with("unit", |_| {});
+            let mut encoder = device.encoder(QueueKind::Graphics);
+            encoder.copy_from_staging(&slice, target, 0);
+            device.end_frame(1);
+            device.wait_idle().unwrap();
+            device.poll();
+            assert!(!alive(), "the ring is done with the chunk");
+            assert_eq!(device.staging().waiting(), 1, "while it records");
+            encoder.clear_buffer(target, 0, Some(8));
+            let list = encoder.finish();
+            device.poll();
+            assert_eq!(device.staging().waiting(), 1, "while it waits");
+            if submit {
+                let refused = device
+                    .queue(QueueKind::Graphics)
+                    .submit(vec![list], &[], &[]);
+                assert!(refused.is_err(), "a slice of an earlier frame");
+                assert_eq!(device.take_validation_errors().len(), 1);
+            } else {
+                drop(list);
+            }
+            device.poll();
+            assert_eq!(device.staging().waiting(), 0);
+            no_errors(&device);
+        }
     }
 
     #[test]

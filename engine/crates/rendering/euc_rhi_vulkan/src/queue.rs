@@ -823,20 +823,6 @@ impl Queue {
                 "submit inside a staging fill closure".into(),
             );
         }
-        let frame = shared.staging.frame();
-        for list in &lists {
-            if let Some(copied) = list.staging_frame
-                && copied != frame
-            {
-                return refuse(
-                    ValidationKind::EncoderState,
-                    format!(
-                        "command list copies a staging slice from frame {copied}; the ring is at \
-                         frame {frame}"
-                    ),
-                );
-            }
-        }
         if waits
             .iter()
             .chain(signals)
@@ -901,6 +887,22 @@ impl Queue {
         // serial must not be taken twice.
         if let Some(lost) = shared.timeline.lost_error() {
             return Err(lost);
+        }
+        // Under the submit lock, which `end_frame` advances the frame under: a slice still valid here
+        // stays so until this submit has tagged its chunk.
+        let frame = shared.staging.frame();
+        for list in &lists {
+            if let Some(copied) = list.staging_frame
+                && copied != frame
+            {
+                return refuse(
+                    ValidationKind::EncoderState,
+                    format!(
+                        "command list copies a staging slice from frame {copied}; the ring is at \
+                         frame {frame}"
+                    ),
+                );
+            }
         }
         // Under the submit lock: a destroy tags its resource with a serial read through this lock,
         // so one that comes after this check waits for this submit.

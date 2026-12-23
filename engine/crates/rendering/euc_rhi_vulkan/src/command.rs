@@ -253,6 +253,13 @@ impl CommandEncoder {
         self.device.shared.errors.report(kind, message);
     }
 
+    /// Keeps a staging chunk the list copies from; once for a run of slices of one chunk.
+    pub(crate) fn keep_chunk(&mut self, pin: Pin) {
+        if self.pins.last().is_none_or(|last| !last.same(&pin)) {
+            self.pins.push(pin);
+        }
+    }
+
     /// Records that the list uses `resource`, if its handle still resolves; whether it does.
     pub(crate) fn keep(&mut self, resource: Placed) -> bool {
         let Some(pin) = self.device.shared.resources.pin(resource) else {
