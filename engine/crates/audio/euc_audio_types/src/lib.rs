@@ -1,6 +1,6 @@
 //! `euc_audio_types`: the server-safe half of the audio module.
 //!
-//! Sound event, parameter and switch ids, and the simulation-side [`GameplayLoudness`] event
+//! Sound event, parameter, switch, music state and stinger ids, and the simulation-side [`GameplayLoudness`] event
 //! that NPC hearing and server information rules read. No mixer, voices or device code lives
 //! here, so gameplay, VFX, behaviour and dedicated servers name sounds without linking
 //! `euc_audio` (README §7.1 rule 5). `euc_audio` re-exports every type.
@@ -49,6 +49,26 @@ impl ParamId {
 pub struct SwitchId(pub u32);
 
 impl SwitchId {
+    pub const fn from_name(name: &str) -> Self {
+        Self(fold32(fnv1a64(name.as_bytes())))
+    }
+}
+
+/// Id of a music state ("calm", "battle"), hashed from its name.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+pub struct MusicStateId(pub u32);
+
+impl MusicStateId {
+    pub const fn from_name(name: &str) -> Self {
+        Self(fold32(fnv1a64(name.as_bytes())))
+    }
+}
+
+/// Id of a stinger, a short one-off piece played over the music, hashed from its name.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+pub struct StingerId(pub u32);
+
+impl StingerId {
     pub const fn from_name(name: &str) -> Self {
         Self(fold32(fnv1a64(name.as_bytes())))
     }
@@ -104,6 +124,8 @@ mod tests {
         assert_eq!(SoundEventId::from_name("a").0, 0xaf63_dc4c_8601_ec8c);
         assert_eq!(ParamId::from_name("a").0, 0xaf63_dc4c ^ 0x8601_ec8c);
         assert_eq!(SwitchId::from_name("a").0, ParamId::from_name("a").0);
+        assert_eq!(MusicStateId::from_name("a").0, ParamId::from_name("a").0);
+        assert_eq!(StingerId::from_name("a").0, ParamId::from_name("a").0);
         assert_ne!(
             SoundEventId::from_name("ui.click"),
             SoundEventId::from_name("ui.back")
