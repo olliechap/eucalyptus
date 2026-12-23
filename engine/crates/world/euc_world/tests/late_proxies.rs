@@ -343,6 +343,28 @@ fn a_proxy_that_fails_to_load_does_not_hold_a_region_back() {
 }
 
 #[test]
+fn a_proxy_read_that_never_returns_is_given_up_and_tried_again() {
+    let mut rig = Rig::new(4.0);
+    let stuck = proxy(1_100.0, 1_100.0);
+    rig.io.set_stalled(asset(stuck, 2), true);
+    rig.partition.pin_region(landing());
+    // The region waits as long as a cell's read may take, and no longer.
+    let timeout = rig.partition.streamer().config().request_timeout_ticks;
+    rig.run(&[], timeout);
+    assert!(!rig.partition.is_region_ready(landing()));
+    assert_eq!(rig.partition.hlod().counters().failures, 0);
+    rig.run(&[], 2);
+    assert!(rig.partition.is_region_ready(landing()));
+    assert_eq!(rig.partition.hlod().counters().failures, 1);
+    assert_eq!(rig.io.outstanding(), 0, "the stuck read is cancelled");
+    // It is asked for again, and comes once the disk is back.
+    rig.io.set_stalled(asset(stuck, 2), false);
+    rig.run(&[], 60);
+    assert!(rig.partition.hlod().is_resident(stuck));
+    assert_eq!(rig.io.requests_for(asset(stuck, 2)), 2);
+}
+
+#[test]
 fn memory_pressure_halts_the_look_ahead_for_proxies() {
     let ahead = |level: PressureLevel| {
         let mut rig = Rig::new(4.0);

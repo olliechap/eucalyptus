@@ -9,7 +9,7 @@
 //!   what is wanted stays and nothing more is asked for.
 //! - Further in, a cell is needed when it is in sight through the portals, open or closed: a
 //!   closed door may open at any time. Only a sealed one shows nothing.
-//! - A cell goes only when a proxy that stands for it is resident, and with everything else that
+//! - A cell goes only when a proxy that stands for it is resident and in range, and with everything else that
 //!   proxy stands for: a proxy is drawn over its whole region, so nothing in it may be live and
 //!   in sight. So nothing goes in a world without proxies, nor on a server, which has none.
 //! - What the source stands on, and the hosts of the interiors around it, stay.
@@ -66,7 +66,7 @@ pub(crate) struct Outside<'a> {
     pub(crate) source: WorldPos,
     /// Hosts of the interiors that are wanted.
     pub(crate) hosts: &'a dyn Fn(DAabb) -> bool,
-    /// Whether the proxy of a cell is resident.
+    /// Whether the proxy of a cell is resident and in range, so that it is shown in its place.
     pub(crate) resident: &'a dyn Fn(CellId) -> bool,
 }
 

@@ -108,7 +108,7 @@ pub struct HlodCounters {
     pub loaded: u64,
     /// Proxies dropped because they went out of range.
     pub dropped: u64,
-    /// Proxy reads that failed, or descriptors that did not decode.
+    /// Proxy reads that failed or were not back in time, or descriptors that did not decode.
     pub failures: u64,
     /// Cell-ticks a released cell was kept active for its proxy.
     pub held_cell_ticks: u64,
@@ -135,6 +135,8 @@ struct Proxy {
     mesh: Option<Vec<u8>>,
     /// The proxy's atlas payload (`MHAT`), when its descriptor names one (WPART-16).
     atlas: Option<Vec<u8>>,
+    /// The tick `reads` were asked for.
+    requested_tick: u64,
     /// The tick a failed read may be tried again; `u64::MAX` when the descriptor is bad.
     retry_at: u64,
     in_range: bool,
@@ -320,6 +322,15 @@ impl HlodRuntime {
         self.proxies.get(&cell).is_some_and(Proxy::resident)
     }
 
+    /// Whether `cell`'s proxy is resident and in range of a source, as of the last update: only
+    /// then is it shown for what is below it. One read ahead of time, or for a pinned region, is
+    /// resident and stands for nothing yet.
+    pub(crate) fn can_stand_in(&self, cell: CellId) -> bool {
+        self.proxies
+            .get(&cell)
+            .is_some_and(|proxy| proxy.resident() && proxy.in_range)
+    }
+
     /// The descriptor of `cell`'s proxy, once resident.
     pub fn desc(&self, cell: CellId) -> Option<&HlodDesc> {
         self.proxies.get(&cell)?.desc.as_ref()
@@ -502,7 +513,8 @@ impl HlodRuntime {
         let grid = *manifest.grid();
         self.find_in_range(sources, read_ahead, manifest, &grid);
         self.find_pinned(read_ahead, manifest, &grid);
-        self.load_and_drop(tick, manifest, io);
+        let timeout = u64::from(streamer.config().request_timeout_ticks);
+        self.load_and_drop(tick, timeout, manifest, io);
         self.count_late();
         self.track_live(streamer, grid.levels);
         self.select(streamer, &grid);
@@ -689,10 +701,12 @@ impl HlodRuntime {
     }
 
     /// Asks for proxies that came into range or soon will, takes the reads that are back, and
-    /// drops the proxies that went out of range and have finished fading.
+    /// drops the proxies that went out of range and have finished fading. A proxy with a read not
+    /// back within `timeout` ticks has failed, as a cell's has.
     fn load_and_drop<B: AsRef<[u8]>>(
         &mut self,
         tick: u64,
+        timeout: u64,
         manifest: &WorldManifest<B>,
         io: &mut dyn CellIo,
     ) {
@@ -735,6 +749,7 @@ impl HlodRuntime {
                 else {
                     continue;
                 };
+                proxy.requested_tick = tick;
                 for record in payloads {
                     let ticket = io.request(&PayloadRequest {
                         cell,
@@ -769,7 +784,9 @@ impl HlodRuntime {
                     }
                 }
             }
-            if failed {
+            let timed_out = proxy.reads.iter().any(|read| read.ticket.is_some())
+                && tick.saturating_sub(proxy.requested_tick) >= timeout;
+            if failed || timed_out {
                 for read in proxy.reads.drain(..) {
                     if let Some(ticket) = read.ticket {
                         io.cancel(ticket);

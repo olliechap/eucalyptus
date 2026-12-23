@@ -128,8 +128,11 @@ struct Rig {
 
 impl Rig {
     fn new(top: u8, role: PartitionRole) -> Self {
+        Self::with(top, PartitionSettings::defaults(role))
+    }
+
+    fn with(top: u8, settings: PartitionSettings) -> Self {
         let (manifest, io) = city(top);
-        let settings = PartitionSettings::defaults(role);
         let mut partition = WorldPartition::with_settings(manifest, &settings).unwrap();
         partition.set_pressure_input(PressureInput::Fixed(euc_memory::PressureLevel::Ok));
         let mut world = World::new(WorldDesc::default());
@@ -403,6 +406,27 @@ fn nothing_drops_without_a_proxy_to_stand_for_it() {
             .iter()
             .all(|cell| live.contains(cell)));
     }
+}
+
+#[test]
+fn nothing_drops_to_a_proxy_that_is_in_but_out_of_range() {
+    // Proxies out to 200 m only, less than the load radius of the cells.
+    let mut settings = PartitionSettings::defaults(PartitionRole::Client);
+    settings.hlod.radius_m = [-1.0; 16];
+    settings.hlod.radius_m[1] = 200.0;
+    let mut rig = Rig::with(1, settings);
+    rig.stand(190.0, 90);
+    // A region pinned to the east brings the proxy over this cell in. No source has it in range,
+    // so it is not shown, and the cell stays (`check` looks on every tick).
+    let far = leaf(570.0, 30.0);
+    let over = far.parent().unwrap();
+    assert!(!rig.partition.hlod().is_resident(over));
+    let at = pos(700.0, 30.0);
+    rig.partition.pin_region(DAabb { min: at, max: at });
+    rig.stand(190.0, 90);
+    assert!(rig.partition.hlod().is_resident(over));
+    assert_eq!(rig.partition.hlod().opacity(over), 0.0);
+    assert!(rig.live().contains(&far));
 }
 
 #[test]

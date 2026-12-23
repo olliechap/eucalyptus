@@ -4968,12 +4968,26 @@ Still open:
 - A want past its deadline and not let go when a case ends is not judged. Its cell is a pop-in by then
   if the source has it in range.
 - Proxy reads carry no due tick, ahead of time or not, so a disk that orders by deadline reads them
-  after the cells.
+  after the cells: WPART-50.
 - A cinematic's source that waits on `is_region_ready` without a pin (`euc_narrative`) does not wait
-  for proxies.
+  for proxies: WPART-50.
 - `xtask ci` was not run for this WP.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (Performance budgets); WPART-48.
+
+### WPART-50 Proxy reads with a due tick and a byte count
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | WPART-49 | todo |
+
+**Scope.** Filed by `reviews/p5/batch5-ruling.md`. Look-ahead proxy reads carry the tick they are
+needed by. `StreamingStats` reports the proxy bytes resident and in flight, and the teleport case
+records its peak against the resident payload row. A cinematic that waits without a pin gets its
+proxies too. It comes before `world.hlod_atlas_px` ships above 0 (WPART-42): at 512 px an atlas adds
+about 1 MB a proxy.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (Performance budgets); WPART-49.
 
 ## Module rules for implementers
 

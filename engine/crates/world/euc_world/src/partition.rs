@@ -375,9 +375,10 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
             &self.interior_config,
             &mut self.streamer,
         );
-        // WPART-40: from inside, a cell out of sight goes to a proxy that is there already.
+        // WPART-40: from inside, a cell out of sight goes to a proxy that is there already
+        // and shown for a source here, not one read ahead of time (WPART-49).
         let hlod = &self.hlod;
-        let resident = |cell: CellId| hlod.is_resident(cell);
+        let resident = |cell: CellId| hlod.can_stand_in(cell);
         let stats = self
             .planner
             .plan_over_proxies(tick, sources, &resident, &mut self.streamer);
