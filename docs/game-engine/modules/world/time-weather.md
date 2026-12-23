@@ -199,6 +199,9 @@ parameters and a reference CPU implementation for golden tests).
   roofs, bridges and dense tree canopies; partial for sparse canopies. A data layer's mask (a
   destruction state) replaces the cell's while the layer is active. Several active layers combine:
   per texel, the highest in world partition's override order that differs from the base wins.
+  Where two layers each take away one of two roofs over the same spot, each layer's mask still has
+  the other roof, so with both active the spot reads as roofed. A layer cooked for the state with
+  both gone is the way to have that spot open.
 
 Fields are recentred when the camera moves more than 1/8 of a level's extent (texel-aligned shifts,
 no resampling), and `OriginShift` is irrelevant because the clipmap is anchored in `WorldPos`.

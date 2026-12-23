@@ -4651,7 +4651,9 @@ terrain-foliage: cook `ShelterMask`); this module's cook.
 
 **Scope.** Filed by `reviews/p5/batch3-ruling.md` (point 4). `TerrainDocument` holds crown sizes and
 layer states. A `eucalyptus-cook terrain` command takes the world's static meshes and writes and
-lists the `"shelter"` payloads. Add a bench. No new crate edge without a ruling.
+lists the `"shelter"` payloads. It warns where the masks of active layers combine to something other
+than a cook with all of them on (two roofs over one spot, each taken away by its own layer;
+`reviews/p5/batch4-ruling.md` point 5). Add a bench. No new crate edge without a ruling.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md); TERR-39.
 
