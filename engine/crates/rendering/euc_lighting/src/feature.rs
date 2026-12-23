@@ -28,6 +28,7 @@
 //! The resolve writes `scene.hdr` from a clear, so the renderer's basic lighting pass has no
 //! reader and the graph culls it.
 
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1737,9 +1738,11 @@ impl KeptMaps {
 
     /// Frees the kept array, when the setting is off.
     fn drop_array(&mut self, device: &Device) {
-        if let Some(a) = std::mem::take(self).array {
+        // Only when there is one: this runs every frame the setting is off.
+        if let Some(a) = self.array.take() {
             device.destroy_texture_view(a.view);
             device.destroy_texture(a.texture);
+            *self = Self::default();
         }
     }
 }
@@ -4284,11 +4287,14 @@ impl LightingFeature {
                 .chain(local_lights.iter().map(|l| Some(*l)))
                 .collect();
             let lightmaps = &self.lightmap_frame;
-            let mut plans = vec![MapPlan::Whole; all_maps.len()];
+            // Per map, or empty with nothing kept: every map is drawn whole, and this frame
+            // allocates nothing for the choice.
+            let mut plans = Vec::new();
             // Each array's kept one, and whether it is new.
             let mut kept_arrays: [Option<(ShadowArray, bool)>; 2] = [None; 2];
             let (mut still, mut moving) = (Vec::new(), Vec::new());
             if keep_still {
+                plans = vec![MapPlan::Whole; all_maps.len()];
                 (still, moving) = split_still(
                     &self.casters,
                     ctx.scene,
@@ -4337,8 +4343,11 @@ impl LightingFeature {
                 }
             }
             // The planes of the maps `plan` picks; any other map's hold nothing.
-            let planes_of = |pick: &dyn Fn(&MapPlan) -> bool| -> Vec<[[f32; 4]; 6]> {
+            let planes_of = |pick: &dyn Fn(&MapPlan) -> bool| -> Cow<[[[f32; 4]; 6]]> {
                 const NOTHING: [f32; 4] = [0.0, 0.0, 0.0, f32::NEG_INFINITY];
+                if plans.iter().all(pick) {
+                    return Cow::Borrowed(&plane_sets);
+                }
                 plane_sets
                     .iter()
                     .zip(&plans)
@@ -4350,23 +4359,23 @@ impl LightingFeature {
             // The casters drawn, each list into its maps: everything into the maps drawn whole,
             // what moves into the kept ones, and what is still into the kept layers, always as
             // meshes, since a layer outlives the camera distance an impostor was picked at.
-            type CasterSet = (Vec<Caster>, bool, Vec<[[f32; 4]; 6]>);
-            let mut sets: Vec<CasterSet> = Vec::new();
-            if plans.iter().any(whole) {
-                sets.push((self.casters.clone(), false, planes_of(&whole)));
+            type CasterSet<'a> = (Cow<'a, [Caster]>, bool, Cow<'a, [[[f32; 4]; 6]]>);
+            let mut sets: [Option<CasterSet>; 3] = [None, None, None];
+            if plans.is_empty() || plans.iter().any(whole) {
+                sets[0] = Some((Cow::Borrowed(&self.casters), false, planes_of(&whole)));
             }
             if !moving.is_empty() && !plans.iter().all(whole) {
-                sets.push((moving, false, planes_of(&|p| !whole(p))));
+                sets[1] = Some((Cow::Owned(moving), false, planes_of(&|p| !whole(p))));
             }
             if plans.iter().any(redrawn) {
                 let still = still.iter().map(|s| s.caster).collect();
-                sets.push((still, true, planes_of(&redrawn)));
+                sets[2] = Some((Cow::Owned(still), true, planes_of(&redrawn)));
             }
             // `(into the kept layers, material group, cross-fading, draws per map)`.
             let mut groups = Vec::new();
             let mut entries = Vec::new();
-            let mut runs: Vec<ImpostorRuns> = vec![Vec::new(); all_maps.len()];
-            for (casters, still, planes) in sets {
+            let mut runs: Vec<ImpostorRuns> = Vec::new();
+            for (casters, still, planes) in sets.into_iter().flatten() {
                 let grouped = group_casters(&casters, &materials);
                 let (switched, impostor_casters) = if still {
                     switch_groups(grouped, &Default::default(), eye)
@@ -4395,10 +4404,15 @@ impl LightingFeature {
                     }
                 }
                 let set_runs = build_impostor_draws(&impostor_casters, &planes, &mut entries);
-                for (all, set) in runs.iter_mut().zip(set_runs) {
-                    all.extend(set);
+                if runs.is_empty() {
+                    runs = set_runs;
+                } else {
+                    for (all, set) in runs.iter_mut().zip(set_runs) {
+                        all.extend(set);
+                    }
                 }
             }
+            runs.resize(all_maps.len(), Vec::new());
             shadow_impostors = (entries.len() / 4) as u32;
             let kit = self
                 .impostors
@@ -4432,8 +4446,10 @@ impl LightingFeature {
             let word =
                 |i: usize| u32::from_le_bytes([args[i], args[i + 1], args[i + 2], args[i + 3]]);
             let draws_of = |into_kept: bool, map: usize| -> Vec<ShadowDraw> {
-                let mut out = Vec::new();
-                for (_, group, fading, per_map) in groups.iter().filter(|g| g.0 == into_kept) {
+                let into = || groups.iter().filter(|g| g.0 == into_kept);
+                let count: u32 = into().flat_map(|g| g.3[map].iter()).map(|d| d.1).sum();
+                let mut out = Vec::with_capacity(count as usize);
+                for (_, group, fading, per_map) in into() {
                     for (bin, (offset, count)) in per_map[map].iter().enumerate() {
                         for k in 0..*count as usize {
                             let base = *offset as usize + k * 20;
@@ -4495,7 +4511,8 @@ impl LightingFeature {
                          keep: &mut KeptMaps,
                          base: usize,
                          count: usize| {
-                let (mut layers, mut still, mut copies) = (Vec::new(), Vec::new(), Vec::new());
+                let mut layers = Vec::with_capacity(count);
+                let (mut still, mut copies) = (Vec::new(), Vec::new());
                 for i in 0..count {
                     let map = base + i;
                     let layer = |over, draws, runs| ShadowLayer {
@@ -4506,7 +4523,7 @@ impl LightingFeature {
                         runs,
                     };
                     let (draws, runs) = (draws_of(false, map), runs[map].clone());
-                    match plans[map] {
+                    match plans.get(map).copied().unwrap_or(MapPlan::Whole) {
                         MapPlan::Whole => layers.push(layer(false, draws, runs)),
                         MapPlan::Kept { redraw, copy } => {
                             if redraw {
