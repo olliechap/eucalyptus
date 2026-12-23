@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use euc_asset_db::{
-    relative, write_atomic, AssetDb, ContentHash, ImporterMeta, NewAsset, Origin, OriginKind,
-    META_EXTENSION,
+    meta_path_for, relative, write_atomic, AssetDb, ContentHash, ImporterMeta, MetaFile, NewAsset,
+    Origin, OriginKind, META_EXTENSION,
 };
 
 use crate::cook::importer_for;
@@ -237,6 +237,12 @@ pub(crate) fn run(
             }
         }
     }
+    // An output whose `.meta` arrived after the database opened keeps its id and provenance.
+    let paths: Vec<String> = made
+        .iter()
+        .flat_map(|(_, _, files)| files.iter().map(|file| file.path.clone()))
+        .collect();
+    db.adopt_sidecars(&paths);
     let mut owner: BTreeMap<&str, &str> = BTreeMap::new();
     for (source, _, files) in &made {
         for file in files {
@@ -252,6 +258,8 @@ pub(crate) fn run(
             } else if let Some(other) = owner.insert(&file.path, source) {
                 Some(format!("`{}` is also made by {other}", file.path))
             } else if let Err(e) = write_target(content_root, &file.path) {
+                Some(e)
+            } else if let Some(e) = unreadable_sidecar(db, content_root, &file.path) {
                 Some(e)
             } else {
                 hand_edited(db, content_root, file)
@@ -309,6 +317,17 @@ pub(crate) fn run(
         report.sources.push(done);
     }
     Ok(report)
+}
+
+/// Why the generated file at `path` could not be recorded: its `.meta` cannot be read, so its
+/// provenance would have nowhere to go (ADB-16). One whose file the generator writes again is
+/// taken in once it is there.
+fn unreadable_sidecar(db: &AssetDb, content_root: &Path, path: &str) -> Option<String> {
+    if !db.has_unread_sidecar(path) {
+        return None;
+    }
+    let err = MetaFile::read(&meta_path_for(&content_root.join(path))).err()?;
+    Some(format!("`{path}` has a .meta that cannot be read: {err}"))
 }
 
 /// Why `file` may not replace what is on disk: the file there has other bytes and a person
@@ -430,6 +449,62 @@ mod tests {
                 })
                 .collect()
         }
+    }
+
+    /// ADB-16: an output whose sidecar the database has not read keeps its id, a hand edit it
+    /// records still stands, and one that cannot be read stops the pass before any write.
+    #[test]
+    fn an_unread_sidecar_of_an_output_is_taken_in_or_refused() {
+        let project = Project::new("unread");
+        project.write("a.toy", b"gen/one.bin=1\ngen/two.bin=2");
+        let cooker = project.cooker(Toy::default());
+        let mut db = project.db();
+        let one = project.content().join("gen/one.bin");
+        let meta = |name: &str| project.content().join(format!("gen/{name}.meta"));
+        cooker.generate_sources(&mut db).unwrap();
+        let id = db.by_path("gen/one.bin").unwrap();
+        let theirs = std::fs::read(meta("one.bin")).unwrap();
+
+        // The database opens without the file or its sidecar; the sidecar comes back.
+        std::fs::remove_file(&one).unwrap();
+        std::fs::remove_file(meta("one.bin")).unwrap();
+        let mut db = project.db();
+        std::fs::write(meta("one.bin"), &theirs).unwrap();
+        let report = cooker.generate_sources(&mut db).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(db.by_path("gen/one.bin"), Some(id));
+        assert_eq!(std::fs::read(meta("one.bin")).unwrap(), theirs);
+
+        // A hand edit arrives with the sidecar that records it.
+        std::fs::remove_file(meta("one.bin")).unwrap();
+        let mut db = project.db();
+        let mut edited = MetaFile::parse(std::str::from_utf8(&theirs).unwrap(), "").unwrap();
+        edited.provenance.push(euc_asset_db::ProvenanceEntry::new(
+            ContentHash::of(b"by hand"),
+            Origin::Human {
+                user: euc_asset_db::UserId::new("u:alice"),
+                tool: None,
+            },
+            "CC0-1.0",
+        ));
+        project.write("gen/one.bin", b"by hand");
+        edited.write(&meta("one.bin")).unwrap();
+        let report = cooker.generate_sources(&mut db).unwrap();
+        assert!(
+            report.errors[0].contains("changed by hand"),
+            "{:?}",
+            report.errors
+        );
+        project.write("gen/one.bin", b"1");
+
+        std::fs::write(meta("two.bin"), b"<<<<<<< ours").unwrap();
+        project.write("a.toy", b"gen/one.bin=11\ngen/two.bin=22");
+        let mut db = project.db();
+        let report = cooker.generate_sources(&mut db).unwrap();
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+        assert!(report.errors[0].contains("`gen/two.bin` has a .meta"));
+        assert_eq!(project.read("gen/one.bin").unwrap(), b"1");
+        assert_eq!(std::fs::read(meta("two.bin")).unwrap(), b"<<<<<<< ours");
     }
 
     #[test]

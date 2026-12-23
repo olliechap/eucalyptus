@@ -70,9 +70,9 @@ pub use cook::{
     check_texture_usage, cook_memory_estimate, decode_audio, decode_material, decode_skeleton,
     importer_for, is_notice_file, texture_preview, texture_usage, texture_usage_in, Artifact,
     CookMode, CookReport, CookTarget, CookedScene, CookedSceneTexture, Cooker, GateStats,
-    MemoryGate, MemoryPermit, SourceCook, COOKED_DIR, COOK_MANIFEST_FILE, LICENCE_REPORT_JSON,
-    LICENCE_REPORT_MD, NOTICES_DIR, PACKAGE_FILE, REGISTRY_FILE, TILE_CHUNKS_IMPORTER_VERSION,
-    VOXEL_BAKED_IMPORTER_VERSION,
+    MemoryGate, MemoryPermit, RegisteredSources, SourceCook, COOKED_DIR, COOK_MANIFEST_FILE,
+    LICENCE_REPORT_JSON, LICENCE_REPORT_MD, NOTICES_DIR, PACKAGE_FILE, REGISTRY_FILE,
+    TILE_CHUNKS_IMPORTER_VERSION, VOXEL_BAKED_IMPORTER_VERSION,
 };
 pub use cook::{open_prunable_cache, shared_lifecycle_rule};
 pub use ddc::{

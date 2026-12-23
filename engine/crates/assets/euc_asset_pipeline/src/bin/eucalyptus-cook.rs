@@ -333,7 +333,10 @@ fn run(command: &str, args: Args) -> Result<bool, AssetError> {
         "validate" => {
             let cooker = Cooker::new(&args.project, &content)?;
             let mut db = AssetDb::open(&content, DbSettings::load(&args.project)?)?;
-            cooker.register_sources(&mut db)?;
+            let unread = cooker.register_sources(&mut db)?.unread;
+            for line in &unread {
+                println!("error {line}");
+            }
             let trigger = if args.ship {
                 Trigger::PreShip
             } else {
@@ -347,12 +350,13 @@ fn run(command: &str, args: Args) -> Result<bool, AssetError> {
                     .unwrap_or_default();
                 println!("{} {} {path}: {}", r.severity.as_str(), r.rule, r.message);
             }
+            let blocked = report.blocks() || !unread.is_empty();
             println!(
                 "{} results; {}",
                 report.results.len(),
-                if report.blocks() { "blocked" } else { "clear" }
+                if blocked { "blocked" } else { "clear" }
             );
-            Ok(!report.blocks())
+            Ok(!blocked)
         }
         "double-cook" => {
             // The determinism job: every source twice past the cache, on one thread and then

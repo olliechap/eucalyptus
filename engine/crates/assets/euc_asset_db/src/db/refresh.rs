@@ -313,7 +313,7 @@ impl AssetDb {
     }
 }
 
-fn meta_rel(rel: &str) -> String {
+pub(super) fn meta_rel(rel: &str) -> String {
     format!("{rel}.{META_EXTENSION}")
 }
 

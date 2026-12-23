@@ -1620,3 +1620,162 @@ fn open_and_commit_keep_the_cycle_index() {
         "a reopen after the commits",
     );
 }
+
+/// A database opened before a sidecar for `path` arrived, and the sidecar's bytes.
+fn arrived_after_open(dir: &Scratch, path: &str, meta: &MetaFile) -> (AssetDb, Vec<u8>) {
+    dir.file(path, b"bytes");
+    let db = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+    let file = meta_path_for(&dir.0.join(path));
+    meta.write(&file).unwrap();
+    (db, std::fs::read(file).unwrap())
+}
+
+fn theirs() -> MetaFile {
+    let mut meta = MetaFile::new(AssetId::new_v7(), types::TEXTURE, importer("png"));
+    meta.tags = vec!["theirs".into()];
+    meta.description = Some("their words".into());
+    meta.provenance = vec![human(b"bytes")];
+    meta
+}
+
+/// ADB-16: a `.meta` that arrived after the open keeps its id through every write that would
+/// have made a new one.
+#[test]
+fn writes_adopt_a_sidecar_that_arrived_after_the_open() {
+    let dir = Scratch::new("adopt");
+    let on_disk = |path: &str| MetaFile::read(&meta_path_for(&dir.0.join(path))).unwrap();
+
+    let meta = theirs();
+    let (mut db, bytes) = arrived_after_open(&dir, "a.png", &meta);
+    assert!(db.has_unread_sidecar("a.png") && !db.sidecar_is_current("a.png"));
+    let id = db
+        .ensure_source("a.png", types::FILE, importer("other"))
+        .unwrap();
+    assert_eq!(id, meta.id);
+    assert!(!db.has_unread_sidecar("a.png") && db.sidecar_is_current("a.png"));
+    let record = db.get(id).unwrap();
+    assert_eq!(
+        (record.type_id.as_str(), record.tags.len()),
+        (types::TEXTURE, 1)
+    );
+    assert_eq!(
+        std::fs::read(meta_path_for(&dir.0.join("a.png"))).unwrap(),
+        bytes
+    );
+
+    // `record_write` appends to what was there.
+    let meta = theirs();
+    let (mut db, _) = arrived_after_open(&dir, "b.png", &meta);
+    let asset = || NewAsset {
+        path: "b.png".into(),
+        type_id: types::FILE.into(),
+        importer: importer("other"),
+        ..NewAsset::default()
+    };
+    let origin = human(b"").origin;
+    let known = db.record_write(
+        asset(),
+        ContentHash::of(b"bytes"),
+        origin.clone(),
+        "CC0-1.0",
+    );
+    assert_eq!(known, Ok((meta.id, false)));
+    let new = db.record_write(asset(), ContentHash::of(b"more"), origin, "CC0-1.0");
+    assert_eq!(new, Ok((meta.id, true)));
+    assert_eq!(on_disk("b.png").id, meta.id);
+    assert_eq!(on_disk("b.png").provenance.len(), 2);
+
+    // `create` gives the sidecar's id and adds to it, replacing nothing it says.
+    let meta = theirs();
+    let (mut db, _) = arrived_after_open(&dir, "c.png", &meta);
+    let mut txn = db.write();
+    let id = txn.create(NewAsset {
+        path: "c.png".into(),
+        type_id: types::FILE.into(),
+        importer: importer("other"),
+        tags: vec!["ours".into()],
+        description: Some("our words".into()),
+        budget: Some("prop.small".into()),
+        provenance: vec![human(b"bytes"), generated(b"more", "T-1")],
+    });
+    let info = txn.commit().unwrap();
+    assert_eq!((id, info.changed), (meta.id, vec![meta.id]));
+    let merged = on_disk("c.png");
+    assert_eq!(merged.id, meta.id);
+    assert_eq!(merged.type_id, types::TEXTURE);
+    assert_eq!(merged.importer, meta.importer);
+    assert_eq!(merged.tags, ["ours", "theirs"]);
+    assert_eq!(merged.description, meta.description);
+    assert_eq!(merged.budget.as_deref(), Some("prop.small"));
+    assert_eq!(merged.provenance.len(), 2);
+    assert_eq!(db.get(id).unwrap().provenance.entries, merged.provenance);
+}
+
+/// ADB-16: a `.meta` that does not parse is never written over, and the refusal names it.
+#[test]
+fn writes_refuse_a_sidecar_that_does_not_parse() {
+    let dir = Scratch::new("unread");
+    let conflict = b"<<<<<<< ours\n(id: 1)\n=======\n(id: 2)\n>>>>>>> theirs\n";
+    dir.file("a.png", b"bytes");
+    dir.file("a.png.meta", conflict);
+    dir.file("free.png", b"bytes");
+    let mut db = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+    assert_eq!(db.problems().len(), 1);
+    let asset = || NewAsset {
+        path: "a.png".into(),
+        ..NewAsset::default()
+    };
+    let refused = |err: AssetDbError| match err {
+        AssetDbError::SidecarUnread { path, .. } => assert_eq!(path, "a.png.meta"),
+        other => panic!("{other:?}"),
+    };
+    refused(
+        db.ensure_source("a.png", types::TEXTURE, importer("png"))
+            .unwrap_err(),
+    );
+    refused(
+        db.record_write(
+            asset(),
+            ContentHash::of(b"bytes"),
+            human(b"").origin,
+            "CC0-1.0",
+        )
+        .unwrap_err(),
+    );
+    // The whole transaction is refused, with nothing of it written.
+    let mut txn = db.write();
+    txn.create(NewAsset {
+        path: "free.png".into(),
+        ..NewAsset::default()
+    });
+    txn.create(asset());
+    refused(txn.commit().unwrap_err());
+    assert!(!dir.0.join("free.png.meta").exists());
+    // Nor does a move land on it.
+    let free = db
+        .ensure_source("free.png", types::TEXTURE, importer("png"))
+        .unwrap();
+    let mut txn = db.write();
+    txn.move_to(free, "a.png");
+    refused(txn.commit().unwrap_err());
+
+    assert_eq!(std::fs::read(dir.0.join("a.png.meta")).unwrap(), conflict);
+    assert_eq!(std::fs::read(dir.0.join("free.png")).unwrap(), b"bytes");
+    assert_eq!(db.by_path("a.png"), None);
+    assert_eq!(db.problems().len(), 1, "listed once: {:?}", db.problems());
+}
+
+/// ADB-16: a source in a folder no open enters keeps its id from one database to the next,
+/// where each used to write a new one.
+#[test]
+fn a_sidecar_outside_the_scan_keeps_its_id() {
+    let dir = Scratch::new("adopt_hidden");
+    dir.file(".shared/a.bin", b"bytes");
+    let ensure = || {
+        let mut db = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+        assert_eq!(db.by_path(".shared/a.bin"), None);
+        db.ensure_source(".shared/a.bin", types::FILE, importer("file"))
+            .unwrap()
+    };
+    assert_eq!(ensure(), ensure());
+}

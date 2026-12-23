@@ -731,8 +731,8 @@ Still open:
 - A poll at or below the threshold is handled one change at a time, as before. Files that came with
   their own `.meta` and have no record go through one refresh first, at any poll size, so a small
   `git pull` keeps its ids; a `.meta` that does not parse is reported for its file and left alone
-  (follow-up, `reviews/p5/batch3-ruling.md` point 7). Other sidecar edits still wait for a storm, and
-  the other callers of `ensure_source` can still write over an unread `.meta` (ADB-16).
+  (follow-up, `reviews/p5/batch3-ruling.md` point 7). Since ADB-16 other sidecar edits go through a
+  refresh at any poll size too, and no caller of `ensure_source` writes over an unread `.meta`.
 - A storm still re-cooks its sources one change at a time in `HotReload`.
 - A database opened read-only that gave a copied id a fresh one in memory keeps it when the first
   holder goes; a new open gives the id back.
@@ -887,11 +887,85 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | ADB-12 | todo |
+| P5 | S | ADB-12 | review |
+
+**Goal.** A `.meta` holds the id every other file knows its source by. No write replaces one the
+database has not read, and nobody has to find out from a broken reference that one was not read.
 
 **Scope.** Filed by `reviews/p5/batch3-ruling.md` (point 7). `ensure_source`, `record_write` and
 `WriteTxn::create` adopt an existing `.meta` that has no record, or refuse with its path if it does
 not parse. A cook names every such file. Sidecar edits below the storm threshold reach the database.
+
+**Read first.** `AssetDb::refresh_paths` (`src/db/refresh.rs`), `ensure_source`, `record_write` and
+`WriteTxn` in `src/db.rs`; `ContentWatch::poll_db` and `HotReload::poll`; `Cooker::register_sources`
+and `generate::run`; `reviews/p5/batch3-ruling.md` point 7.
+
+**API.**
+
+```rust
+impl AssetDb {
+    /// The source at `path` has a `.meta` on disk and no record made from one.
+    pub fn has_unread_sidecar(&self, path: &str) -> bool;
+    /// The database holds what the `.meta` of `path` says now.
+    pub fn sidecar_is_current(&self, path: &str) -> bool;
+    /// Takes the unread sidecars of `paths` in, in one refresh; gives those it could not, and why.
+    pub fn adopt_sidecars(&mut self, paths: &[String]) -> BTreeMap<String, AssetDbError>;
+}
+// AssetDbError::SidecarUnread { path, reason }: a write refused, naming the `.meta`.
+pub struct RegisteredSources { pub ids: Vec<AssetId>, pub unread: Vec<String> }
+// Cooker::register_sources returns it; CookReport gains `unread: Vec<String>`, part of `errors()`.
+```
+
+**Change.**
+- `src/db/adopt.rs`: the three calls above. A sidecar in a folder no open enters (hidden, `target`,
+  linked inside the content) is read on its own, since a refresh passes it over.
+- `ensure_source` and `record_write` adopt first. `WriteTxn::create` adopts at once and returns the
+  sidecar's id; the commit adds the new tags and provenance to it, and the description and budget
+  where it has none. A `.meta` that cannot be read refuses the whole transaction. A move to a path
+  with an unread `.meta` is refused too. A source-list import adopts its files first.
+- `Cooker::register_sources` takes in every `.meta` that arrived since the open, in one refresh, and
+  returns the unreadable ones. A development cook goes on and lists them as errors, a packaged cook
+  is refused, and `validate` and `double-cook` print them. Source generation adopts its outputs'
+  sidecars before it checks for hand edits, and writes nothing while one cannot be read.
+- `ContentWatch::poll_db` sends sidecars that differ from their records to a refresh at any poll
+  size; the database's own writes are told apart by content and cost no refresh.
+
+**Tests.** `euc_asset_db`: `writes_adopt_a_sidecar_that_arrived_after_the_open`,
+`writes_refuse_a_sidecar_that_does_not_parse`, `a_sidecar_outside_the_scan_keeps_its_id`.
+`euc_asset_pipeline`: `a_cook_names_every_unread_sidecar_and_writes_over_none`,
+`a_small_sidecar_edit_reaches_the_database`, `an_unread_sidecar_of_an_output_is_taken_in_or_refused`;
+`a_storm_goes_to_one_refresh` now expects the lone sidecar edit to arrive at once.
+
+**Done when.**
+- `cargo test -p euc_asset_db -p euc_asset_pipeline`.
+- `cargo test --release -p euc_asset_db --test branch_switch -- --ignored --nocapture
+  --test-threads=1`: neither row moves.
+
+**Review.** No path writes a `.meta` whose bytes the database has not read; every refusal names the
+`.meta`; a small poll with only the database's own writes makes no refresh.
+
+**Built (review).** As above.
+
+Provisional on: ADB-12 (`review`).
+
+Choices made here, and why:
+- **A development cook goes on without the file.** It was cooked before under a new id that broke
+  every reference to it, so an error for that file alone says more and costs nothing else.
+- **A buffer or image with an unreadable `.meta` does not fail the source that reads it.** Its bytes
+  were read; only its id is missing. The source gets a warning and the file is an error of its own.
+- **A sidecar that stops parsing drops its record at any poll size**, as an open and a storm do.
+  Hot reload reports the `.meta` itself, since no source changed.
+- **`register_sources` returns a struct.** Leaving the files out of the old list without a word would
+  have hidden them from its callers.
+
+Still open:
+- A `.meta` whose record the database does hold is not read again before a write. An outside edit
+  the watcher has not delivered yet, or one made where nothing watches, is still written over by
+  `set_tags`, `append_provenance` and the other changes to that asset.
+- A sidecar edit reaches the database and does not cook its source again, so new importer settings
+  wait for the next cook, as they do after a storm.
+- An asset that lost its record to a conflict comes back when the `.meta` parses, without its
+  sub-assets and cooked entries until the next cook.
 
 **Spec.** [Sources of truth](../../modules/assets/asset-database.md#sources-of-truth); ADB-12.
 

@@ -352,7 +352,7 @@ fn a_storm_goes_to_one_refresh() {
     let mut hot = HotReload::new(&cooker, target);
     let meta = |rel: &str| project.content().join(format!("{rel}.meta"));
 
-    // Five changes are not a storm: each is the caller's, and a sidecar nobody read waits.
+    // Five changes are not a storm: each is the caller's, and only the sidecar is read.
     let mut retagged = euc_asset_db::MetaFile::read(&meta("data/s0.ron")).unwrap();
     retagged.tags = vec!["branch".into()];
     retagged.write(&meta("data/s0.ron")).unwrap();
@@ -362,9 +362,10 @@ fn a_storm_goes_to_one_refresh() {
     assert!(watch.poll_db(&mut db, t0).changes.is_empty());
     let few = watch.poll_db(&mut db, t0 + debounce);
     assert_eq!(few.changes.len(), 4, "{few:?}");
-    assert_eq!(few.refresh, None);
+    let stats = few.refresh.expect("the sidecar edit");
+    assert_eq!((stats.changed, stats.sidecars_read), (1, 1), "{stats:?}");
     let s0 = db.by_path("data/s0.ron").unwrap();
-    assert!(db.get(s0).unwrap().tags.is_empty());
+    assert_eq!(db.get(s0).unwrap().tags, ["branch"]);
 
     // A switch: a rename with its sidecar, a new file with the id its branch gave it, a
     // glTF's buffer gone, and an edit.
@@ -393,7 +394,7 @@ fn a_storm_goes_to_one_refresh() {
     assert_eq!(db.by_path("data/t1.ron"), Some(s1), "a rename keeps its id");
     assert_eq!(db.by_path("data/new.ron"), Some(new_id));
     assert!(db.get(bin).is_none());
-    assert_eq!(db.get(s0).unwrap().tags, ["branch"], "the waiting sidecar");
+    assert_eq!(db.get(s0).unwrap().tags, ["branch"]);
     let later = watch.poll_db(&mut db, t1 + debounce * 2);
     assert_eq!(later, Default::default(), "the storm is over");
 
@@ -491,6 +492,135 @@ fn a_small_pull_keeps_the_ids_it_brings() {
     assert_eq!(std::fs::read(meta("data/s0.ron")).unwrap(), conflict);
 }
 
+/// ADB-16: a sidecar edit reaches the database in a small poll, the database's own writes do
+/// not go round again, and a sidecar that stops parsing is reported and left as it is.
+#[cfg(mesh)]
+#[test]
+fn a_small_sidecar_edit_reaches_the_database() {
+    let project = Project::new("sidecar-edit");
+    project.write("data/a.ron", b"(n: 0)");
+    project.write("data/b.ron", b"(n: 1)");
+    let cooker = project.cooker();
+    let mut db = project.db();
+    let target = CookTarget::editor();
+    cooker
+        .cook(&mut db, &target, CookMode::Development, None)
+        .unwrap();
+    let content = project.content();
+    let meta = |rel: &str| content.join(format!("{rel}.meta"));
+    let a = db.by_path("data/a.ron").unwrap();
+    let mut watch = crate::hot_reload::ContentWatch::new(&content, Duration::ZERO);
+    let mut hot = HotReload::new(&cooker, target);
+
+    // Edited by hand: no source changed, and the record says what the file says.
+    let mut edited = euc_asset_db::MetaFile::read(&meta("data/a.ron")).unwrap();
+    edited.tags = vec!["crate".into()];
+    edited.write(&meta("data/a.ron")).unwrap();
+    let polled = watch.poll_db(&mut db, Instant::now());
+    assert!(
+        polled.changes.is_empty() && polled.unread.is_empty(),
+        "{polled:?}"
+    );
+    assert_eq!(polled.refresh.map(|stats| stats.changed), Some(1));
+    assert_eq!(db.get(a).unwrap().tags, ["crate"]);
+    assert_eq!(
+        db.get(a).unwrap().cooked.len(),
+        1,
+        "what the cook made stays"
+    );
+    // Written by the database: the poll sees the file change and finds nothing new in it.
+    let mut txn = db.write();
+    txn.set_tags(a, &["barrel".to_string()]);
+    txn.commit().unwrap();
+    assert_eq!(
+        watch.poll_db(&mut db, Instant::now()),
+        crate::hot_reload::WatchPoll::default()
+    );
+
+    // A conflict in the sidecar alone. Hot reload names it, and a cook afterwards too.
+    let conflict = b"<<<<<<< ours\n(id: 1)\n=======\n(id: 2)\n>>>>>>> theirs\n";
+    std::fs::write(meta("data/a.ron"), conflict).unwrap();
+    let changes = hot.poll(&cooker, &mut db, None, Instant::now()).unwrap();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0].path, "data/a.ron.meta");
+    assert!(changes[0].errors[0].starts_with("data/a.ron.meta"));
+    assert_eq!(db.by_path("data/a.ron"), None);
+    assert!(hot
+        .poll(&cooker, &mut db, None, Instant::now())
+        .unwrap()
+        .is_empty());
+    // The conflict settled: the asset is back under its id.
+    edited.write(&meta("data/a.ron")).unwrap();
+    assert!(hot
+        .poll(&cooker, &mut db, None, Instant::now())
+        .unwrap()
+        .is_empty());
+    assert_eq!(db.by_path("data/a.ron"), Some(a));
+}
+
+/// ADB-16: a cook takes in the sidecars that arrived since its database opened, and names each
+/// one it cannot read, whatever the file's format, without writing over it.
+#[cfg(mesh)]
+#[test]
+fn a_cook_names_every_unread_sidecar_and_writes_over_none() {
+    let project = Project::new("cook-unread");
+    fill(&project);
+    project.write("data/a.ron", b"(n: 0)");
+    project.write("fonts/f.ttf", b"font");
+    let cooker = project.cooker();
+    let mut db = project.db();
+    let target = CookTarget::editor();
+    let content = project.content();
+    let meta = |rel: &str| content.join(format!("{rel}.meta"));
+
+    // They arrive after the open: one with an id, and conflicts on a source, on a file no
+    // importer reads, and on a buffer a glTF reads.
+    let id = AssetId::new_v7();
+    euc_asset_db::MetaFile::new(id, "euc.data", euc_asset_db::ImporterMeta::default())
+        .write(&meta("data/a.ron"))
+        .unwrap();
+    project.write("data/b.ron", b"(n: 1)");
+    let conflict = b"<<<<<<< ours\n(id: 1)\n=======\n(id: 2)\n>>>>>>> theirs\n";
+    let bad = ["data/b.ron", "fonts/f.ttf", "props/tri.bin"];
+    for path in bad {
+        std::fs::write(meta(path), conflict).unwrap();
+    }
+    let report = cooker
+        .cook(&mut db, &target, CookMode::Development, None)
+        .unwrap();
+    assert_eq!(db.by_path("data/a.ron"), Some(id));
+    assert_eq!(report.unread.len(), bad.len(), "{:?}", report.unread);
+    for (line, path) in report.unread.iter().zip(bad) {
+        assert!(line.starts_with(&format!("{path}.meta ")), "{line}");
+        assert!(report.lines().contains(&format!("error {line}")));
+        assert_eq!(std::fs::read(meta(path)).unwrap(), conflict);
+        assert_eq!(db.by_path(path), None);
+    }
+    assert_eq!(report.errors(), report.unread, "the rest cooked");
+    let tri = report
+        .sources
+        .iter()
+        .find(|source| source.path == "props/tri.gltf")
+        .unwrap();
+    assert!(!tri.artifacts.is_empty());
+    assert!(
+        tri.warnings
+            .iter()
+            .any(|w| w.contains("props/tri.bin.meta")),
+        "{:?}",
+        tri.warnings
+    );
+    // A packaged cook refuses, and the determinism job names them as well.
+    match cooker.cook(&mut db, &target, CookMode::Playtest, None) {
+        Err(crate::AssetError::Blocked(lines)) => assert_eq!(lines, report.unread),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        cooker.double_cook(&mut db, &target).unwrap().errors,
+        report.unread
+    );
+}
+
 /// A file system stamps writes with a coarse time, so a rewrite of the same size soon after a
 /// scan can keep the modified time the scan saw. The watcher still sees the new bytes.
 #[cfg(mesh)]
@@ -563,7 +693,7 @@ fn content_round_trips_to_a_shipped_package() {
     let prop = tri_gltf().replace("tri.bin", "hook.bin");
     project.write("props/hook.gltf", prop.as_bytes());
     project.write("props/hook.bin", &tri_bin(3.0));
-    cooker.register_sources(&mut db).unwrap();
+    assert!(cooker.register_sources(&mut db).unwrap().unread.is_empty());
     let hook = db.by_path("props/hook.gltf").unwrap();
     let mut txn = db.write();
     txn.append_provenance(

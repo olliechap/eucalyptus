@@ -23,6 +23,7 @@ use crate::validate::{
 };
 use crate::AssetDbError;
 
+mod adopt;
 mod refresh;
 
 pub use refresh::RefreshStats;
@@ -1124,7 +1125,9 @@ impl AssetDb {
         }
     }
 
-    /// The id of the source at `path`, creating its record and `.meta` when it has none.
+    /// The id of the source at `path`, creating its record and `.meta` when it has none. A
+    /// `.meta` the database has not read is taken in with its id, or refused with
+    /// [`AssetDbError::SidecarUnread`] when it cannot be read; it is never written over.
     pub fn ensure_source(
         &mut self,
         path: &str,
@@ -1136,6 +1139,9 @@ impl AssetDb {
             if record.importer.is_some() {
                 return Ok(id);
             }
+        }
+        if let Some(id) = self.adopt_sidecar(path)? {
+            return Ok(id);
         }
         let mut txn = self.write();
         let id = txn.create(NewAsset {
@@ -1151,8 +1157,9 @@ impl AssetDb {
     /// Records who wrote the bytes `produced` of the source at `asset.path`: creates its
     /// record and `.meta` with that provenance entry when it has none, else appends the entry.
     /// Bytes the record already has an entry for add nothing. Returns the id and whether an
-    /// entry was added. Approval stays a person's action ([`WriteTxn::approve`]); this never
-    /// sets it.
+    /// entry was added. A `.meta` the database has not read is taken in first, as
+    /// [`AssetDb::ensure_source`] does. Approval stays a person's action
+    /// ([`WriteTxn::approve`]); this never sets it.
     pub fn record_write(
         &mut self,
         asset: NewAsset,
@@ -1161,6 +1168,7 @@ impl AssetDb {
         licence: &str,
     ) -> Result<(AssetId, bool), AssetDbError> {
         let entry = ProvenanceEntry::new(produced, origin, licence);
+        self.adopt_sidecar(&asset.path)?;
         let existing = self.by_path.get(&asset.path).copied();
         let mut txn = self.write();
         let id = match existing {
@@ -1210,6 +1218,10 @@ pub struct NewAsset {
 
 enum Op {
     Create(AssetId, NewAsset),
+    /// A create at a path whose sidecar the database had not read.
+    Adopt(AssetId, NewAsset),
+    /// A create at a path whose sidecar cannot be read.
+    Refuse(AssetId, AssetDbError),
     Move(AssetId, String),
     SetTags(AssetId, Vec<String>),
     SetDescription(AssetId, Option<String>),
@@ -1245,7 +1257,24 @@ pub struct WriteTxn<'a> {
 
 impl WriteTxn<'_> {
     /// Adds a new source asset with a fresh UUIDv7 id and returns that id.
+    ///
+    /// When the path has a `.meta` the database has not read, that is taken in at once and its
+    /// id returned. The commit then adds `desc`'s tags and provenance to it, and `desc`'s
+    /// description and budget where it has none; its type, importer and references stay. When
+    /// the `.meta` cannot be read, the commit refuses with [`AssetDbError::SidecarUnread`].
     pub fn create(&mut self, desc: NewAsset) -> AssetId {
+        match self.db.adopt_sidecar(&desc.path) {
+            Ok(None) => {}
+            Ok(Some(id)) => {
+                self.ops.push(Op::Adopt(id, desc));
+                return id;
+            }
+            Err(err) => {
+                let id = AssetId::new_v7();
+                self.ops.push(Op::Refuse(id, err));
+                return id;
+            }
+        }
         let id = AssetId::new_v7();
         self.ops.push(Op::Create(id, desc));
         id
@@ -1307,11 +1336,24 @@ impl WriteTxn<'_> {
         for op in &ops {
             if let Op::Create(_, NewAsset { path, .. }) | Op::Move(_, path) = op {
                 check_content_path(path)?;
+                // A move does not take another asset's sidecar in, and a create did if there
+                // was one then.
+                if db.has_unread_sidecar(path) {
+                    return Err(adopt::unread(
+                        path,
+                        "the path already has a .meta of its own".to_string(),
+                    ));
+                }
+            }
+            if let Op::Refuse(_, err) = op {
+                return Err(err.clone());
             }
         }
         for op in ops {
             let id = match &op {
                 Op::Create(id, _)
+                | Op::Adopt(id, _)
+                | Op::Refuse(id, _)
                 | Op::Move(id, _)
                 | Op::SetTags(id, _)
                 | Op::SetDescription(id, _)
@@ -1364,7 +1406,19 @@ impl WriteTxn<'_> {
             }
             let mut record = current;
             match op {
-                Op::Create(..) => {}
+                Op::Create(..) | Op::Refuse(..) => {}
+                Op::Adopt(_, desc) => {
+                    record.tags.extend(desc.tags);
+                    record.tags.sort();
+                    record.tags.dedup();
+                    record.description = record.description.or(desc.description);
+                    record.budget = record.budget.or(desc.budget);
+                    for entry in desc.provenance {
+                        if record.provenance.for_hash(entry.produced).is_none() {
+                            record.provenance.entries.push(entry);
+                        }
+                    }
+                }
                 Op::Move(_, to) => {
                     if db.by_path.contains_key(&to) || taken.contains(&to) || to.is_empty() {
                         return Err(AssetDbError::PathTaken(to));
