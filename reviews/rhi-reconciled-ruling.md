@@ -19,8 +19,7 @@ backend yet, so no game is exposed.
 
 ## The two sets of evidence
 
-Both were right about the code they read. The separate review
-(`reviews/rhi10b-rhi10c-second-read.md`) read `5def4525e`, before #1141, and
+Both were right about the code they read. The separate review read `5def4525e`, before #1141, and
 #1141 fixed most of what it lists. The earlier sign-offs missed R1 to R5, so on those points this
 ruling replaces them; everything else they signed stands.
 
