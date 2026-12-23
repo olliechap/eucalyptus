@@ -34,9 +34,9 @@
   asleep wakes on the next step. Events only for listed pairs, no joint breaks. 32 calls among 300
   sleeping bodies take about 0.75 ms; rapier steps every awake body (PHYS-18, done).
 - Region grid with bodies, joints, queries and rewind across edges (PHYS-06a, PHYS-06b, done;
-  PHYS-06d, PHYS-06e, review).
-- Cloth: `ClothSim`, XPBD, stepped by the caller after the rigid step (PHYS-12a, review).
-- Ragdoll drives and a local pose to blend out of, on any world (PHYS-12b, review).
+  PHYS-06d, PHYS-06e, done).
+- Cloth: `ClothSim`, XPBD, stepped by the caller after the rigid step (PHYS-12a, done).
+- Ragdoll drives and a local pose to blend out of, on any world (PHYS-12b, done).
 - **Missing:** cell streaming of static colliders (PHYS-06c),
   cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, soft bodies, vehicle and destruction hooks, most of the agent
@@ -1005,7 +1005,7 @@ dependency on physics. No staging work on the tick thread.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-06a | review |
+| P4 | L | PHYS-06a | done |
 
 **Goal.** Every scene query (ray, batch ray, sweep, projectile sweep, overlap, closest point,
 the character mover's queries) and every rewound view answers across regions as it does in one:
@@ -1117,18 +1117,19 @@ order key is measured from the grid's anchor, the one place a world position bec
 region's frame; it sets the order a batch runs in and never a result.
 
 **Still open.**
-- The full `xtask ci` on the committed change; with it this WP may be marked `done` (the same ruling).
 - A move at a seam builds its merged view each time and allocates: PHYS-52.
 - Carried to VER-20 (the region rows on the reference machine) and NETC-10 (views at 150 players).
 
 **Held by delegated review** (Decision Maker, 2026-12-19), `reviews/done-sweep/sweep9-ruling.md` row 8,
 until the rows above were logged.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
+
 ### PHYS-06e Bodies across region edges, seams and the seam gate
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-06b, PHYS-06d | review |
+| P4 | L | PHYS-06b, PHYS-06d | done |
 
 **Goal.** Bodies move freely across region edges in a live world: a body leaving a region is
 moved to its neighbour in the same tick with its pose re-based through `f64`; bodies in contact or
@@ -1294,10 +1295,10 @@ Provisional on: PHYS-06d
 
 **Still open** (the group rule, the Property row and unsolved contacts across a cut are ruled:
 `reviews/phys06e-ruling.md`, 1 to 3):
-- `done` by delegated review waits for the rest of the ruling's point 5: PHYS-06d `done`, the full
-  `xtask ci` on the final commit, and a fresh reviewer on the fixes for findings 1 to 4.
 - Contacts across a cut, and joined clusters longer than the margin: PHYS-53.
 - A moving ghost can wake a sleeping body beside it when their layers do not collide.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
 
 ### In-house narrowphase, split (was PHYS-09)
 
@@ -1785,7 +1786,7 @@ solver does not wait for it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | — | review |
+| P5 | L | — | done |
 
 **Goal.** Capes, flags and banners that move with their owner, hang, blow in the wind and stay outside
 the bodies near them, inside the `bench_cloth_40` row, with the same bits on every run. CHAR-11 draws
@@ -1908,11 +1909,13 @@ Still open:
 - Carried to VER-20: `bench_cloth_40` on the reference machine (14 workers) against 0.6 ms and the 1.0 ms
   hard limit.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E, the cloth gallery approved by a person; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
+
 ### PHYS-12b Ragdoll drives
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-05 | review |
+| P5 | M | PHYS-05 | done |
 
 **Goal.** A ragdoll that follows an animated pose with a chosen strength, goes limp, comes back, and can
 be read out in the same space, so ANIM-12 can blend both ways. On the current backend, with or without a
@@ -1965,7 +1968,7 @@ backend's joint; the target is reached exactly, not one axis at a time.
 
 **Spec.** Task slicing step 9; [animation.md](../../modules/simulation/animation.md) task slicing step 10.
 
-**Built (review).** Provisional on: PHYS-06e (review), for a ragdoll in a grid world.
+**Built.**
 - **The motors are deterministic**, so this does not fold into PHYS-12c. The heap gives the same bits with
   every worker count, after a restore, and in debug and release builds, with a grid and without. Nothing
   here compares platforms.
@@ -1993,6 +1996,8 @@ Not here: nothing drives the first bone, so balance and moving the ragdoll about
 snapped by about 0.6 rad at full strength can swing up to 0.2 rad past before it settles, in about
 0.3 s; raise the strength over some ticks instead. Blending into a `Pose` is ANIM-12.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
+
 ### PHYS-12c Ragdolls on the in-house solver
 
 | Milestone | Size | Depends on | Status |
@@ -2008,7 +2013,7 @@ a hard snap passes a joint limit by at most 0.05 rad (0.17 on the backend PHYS-1
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | PHYS-06e | review |
+| P5 | L | PHYS-06e | done |
 
 **Goal.** What DEST-04 asks of physics: a static turns into chunks, chunks come off as bodies, and many
 bodies are made, removed, frozen and let go in one call. The static may be one part of a cell's batch. In
@@ -2073,7 +2078,7 @@ whole; nothing depends on the time a step took.
 
 **Spec.** Evolution path v2; [destruction.md](../../modules/simulation/destruction.md).
 
-**Built (review).** Provisional on: PHYS-06e (review), for everything on a grid world.
+**Built.**
 - **Batches break part by part.** Queries lose the part at once. The backend's one compound for a layer
   and material stays until a part of it is first taken, so cells that nothing breaks are as PHYS-06b left
   them, bit for bit. The first cut wakes what touches the batch; a later one wakes only what touches its
@@ -2136,6 +2141,8 @@ bench_destruction_bulk -- --ignored --nocapture`.
 - `bench_cell_insert` still reads 0.024 ms against its 0.2 ms row.
 
 Not here: debris LOD and `bench_debris_20k` (PHYS-13b). Nothing calls this yet (DEST-04).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
 
 ### PHYS-13b Debris at scale
 
@@ -4184,6 +4191,7 @@ the paired rows.
 **Tests.** `tests/unreached.rs`: `a_fast_box_passes_over_every_seam` (the gate, 6,000 passes on each of five
 kinds of road), `a_slab_may_be_kilometres_long`, `a_seam_on_a_region_edge_is_passed_too`,
 `nothing_goes_deeper_into_a_wall_than_it_did`, `a_fast_box_goes_no_deeper_into_a_pole_than_it_did`,
+`a_body_turned_aside_within_a_tick_is_hardly_ever_deeper`,
 `two_fast_bodies_go_no_deeper_into_each_other_than_they_did` (each tick taken twice from one snapshot, with
 the change and without), `stacks_are_bit_for_bit_what_they_were`, and the ignored `bench_unreached_contacts`.
 From the ruling, paired the same way: `nothing_goes_deeper_into_ground_in_small_cells_than_it_did` (flat and rough
@@ -4203,7 +4211,7 @@ pole passes. `cargo test -p euc_physics -p euc_vehicles`, `xtask check-plan`, `c
 and `cargo run -p xtask -- ci` pass. PHYS-11 runs the same tests on the in-house backend.
 
 **Review.** That the proof holds for the whole tick; the 1 cm bound of the paired tests and the thrown
-bodies below; the changed golden. Reviewed once (`reviews/seams-handling-ruling.md`); steps 5 and 6 changed the proof after it and need
+bodies below; the changed golden. All ruled: `reviews/rays-kernel-seams-handling-ruling.md`, C. Reviewed once (`reviews/seams-handling-ruling.md`); steps 5 and 6 changed the proof after it and need
 a fresh review.
 
 **Built (review).** As above. Provisional on: PHYS-55 (review), VEH-05 (review).
@@ -4232,22 +4240,22 @@ and 45 cm up; 60 starts):
   by 9 cm.
 - **Kinematic bodies (finding 2).** On the first proof, already at 5 m/s, balls went up to 6.5 cm deeper into boxes that start, stop and
   turn back, and 5.5 cm into boxes a subset step holds; now none of 41,600 body-ticks each is deeper.
-- **Bodies turned aside within the tick (finding 3, A1): the bound at 60 to 90 m/s is not met.** The proof takes the
-  motion the body has when the tick starts. One that strikes something and is turned aside in that tick can
-  meet a surface whose contact was dropped. With velocities set at random every 6 ticks:
+- **Bodies turned aside within the tick.** The proof takes the motion the body has when the tick starts. One that
+  strikes something and is turned aside in that tick can meet a surface whose contact was dropped. With velocities set
+  at random every 6 ticks, half the rooms with walls of boxes 4 cm thick and half with a mesh:
 
-  | Speed, m/s | Body-ticks | Over 1 cm deeper | Worst | Middle through a wall | Ruled |
-  |---|---|---|---|---|---|
-  | 3 to 29 | 100,800 | 0 | 1.2 mm | 0 | none |
-  | 60 to 90 | 100,800 | 9 | 41 cm | 3 | 5 in 100,000, none through |
-  | 60 to 90, jointed pairs | 100,800 | 2 | 3.1 cm | 0 | the same |
-  | 3 to 29 | 1,008,000 | 2 | 17 cm | 1 | |
-  | 60 to 90 | 1,008,000 | 56 | 58 cm | 18 | |
-  | 60 to 90, jointed pairs | 1,008,000 | 11 | 28 cm | 0 | |
+  | Speed, m/s | Body-ticks | Over 1 cm deeper | Worst | Through a wall, without and with |
+  |---|---|---|---|---|
+  | 3 to 29 | 100,800 | 0 | 1.2 mm | 1 and 1 |
+  | 60 to 90 | 100,800 | 9 | 41 cm | 148 and 149 |
+  | 60 to 90, jointed pairs | 100,800 | 2 | 3.1 cm | 61 and 61 |
 
-  The first proof gives the same 9 and 3. All 9 are in the rooms whose walls are separate boxes, and start
-  within 5 mm of a wall they are thrown at; 8 of the 9 were over 4 cm deep, the wall's thickness, without the change
-  too. The kept test holds the rows that meet the bound; the other is ignored, with the ruled bound, for a ruling.
+  "Through" is the body's middle past the wall's far face. Over a million body-ticks a row, and with the middle past the
+  inner face alone: 3 to 29 m/s 33 without and 34 with, 30 to 60 m/s 739 and 741, 60 to 90 m/s 1,618 and 1,634; deeper
+  by over 1 cm by the change 2, 17 and 56, and by its absence 0, 3 and 39. So the backend alone lets fast bodies through a
+  thin wall, and the change adds 1 %. In rooms of mesh none is deeper. 8 of the 9 start within 5 mm of a wall. Ruled:
+  accepted (`reviews/rays-kernel-seams-handling-ruling.md`, C); the test holds it there, and PHYS-11 runs it with none
+  allowed.
 - **One golden changed:** `regions.rs::no_grid_world_is_unchanged`. Its pile has boxes, balls and capsules
   that fall past each other's edges faster than 1.2 m/s. The first contact dropped is in tick 15, between bodies 11
   and 12: 2.06 cm apart across a level normal, while one falls straight down at 2.45 m/s past the other. The

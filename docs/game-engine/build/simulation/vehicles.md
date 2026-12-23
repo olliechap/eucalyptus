@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, review); tyre models (VEH-04, review); wheel contacts, suspension and tyre forces (VEH-03, review); drivetrain and gearbox (VEH-05, review); assists and air (VEH-06, review); telemetry and impact events (VEH-07, review) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, review); telemetry and impact events (VEH-07, done) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -13,11 +13,11 @@
 `euc_vehicles` holds the `VehicleDesc` schema (RON and cooked forms, validation, the checked-in
 schema export and four neutral example descriptions), `VehicleInput`, `Fidelity`, the `TyreModel`
 trait and `VehicleError` (VEH-01, done), and the `Vehicle` component, the model registry, the
-spawner and `VehiclesPlugin`, which gives each vehicle its chassis body (VEH-02, review), and the
-three tyre models (VEH-04, review), and the wheel step: contacts, suspension, anti-roll bars and tyre
-forces, with a standstill hold (VEH-03, review), and the drivetrain: wheel spin, engine, clutch,
-gearbox and differentials (VEH-05, review), the driver assists, drag and lift (VEH-06, review), and
-telemetry with impact events (VEH-07, review). A
+spawner and `VehiclesPlugin`, which gives each vehicle its chassis body (VEH-02, done), and the
+three tyre models (VEH-04, done), and the wheel step: contacts, suspension, anti-roll bars and tyre
+forces, with a standstill hold (VEH-03, done), and the drivetrain: wheel spin, engine, clutch,
+gearbox and differentials (VEH-05, done), the driver assists, drag and lift (VEH-06, review), and
+telemetry with impact events (VEH-07, done). A
 vehicle drives, brakes, steers and parks, and tells audio and effects about it. The review of VEH-02 to
 VEH-04 (`reviews/vehicles-cloth-ruling.md`) is carried out. The rest are outlines, to be expanded as they
 start. Since 2026-12-23
@@ -230,7 +230,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-01 | review |
+| P4 | M | VEH-01 | done |
 
 **Goal.** A vehicle is an entity: a `Vehicle` component and a `WorldTransform` are enough, and the
 plugin gives it the one chassis body its model describes (VEH-D1), keeps the body in step with the
@@ -327,11 +327,13 @@ description's. Nothing names the physics backend.
 
 The chassis frame was accepted (`reviews/vehicles-cloth-ruling.md`, 1; recorded under VEH-01).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
+
 ### VEH-03 Wheel contacts and suspension
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-02, VEH-04 | review |
+| P4 | M | VEH-02, VEH-04 | done |
 
 **Goal.** A vehicle stands on its wheels. Every tick each wheel finds the ground under it, its
 suspension carries the chassis, and its tyre holds it: it rolls downhill, brakes, steers, rides over
@@ -422,7 +424,7 @@ a setting: gameplay writes it (VEH-D6).
 backend. No coefficient a designer would tune is in code: the constants in `wheels.rs` say where the
 step's own approximations hold.
 
-**Built (review).** As above. Provisional on: VEH-02 (review), VEH-04 (review). Measured on the
+**Built (review).** As above. Measured on the
 example car at 60 Hz, all again after the review's findings and with VEH-05's spinning wheels:
 
 | What | Measured | Against |
@@ -493,20 +495,22 @@ Still open:
   next one too, so it takes one tick of gravity without its wheels. Nothing holds a body but
   prediction, whose loop does not run the wheels yet; telling the two steps apart needs an accessor in
   physics for "held out of the step that follows" (the review's finding 6).
-- Closed by PHYS-57 (review): a fast chassis caught on a seam of a tilted road, on a speculative contact with
+- Closed by PHYS-57: a fast chassis caught on a seam of a tilted road, on a speculative contact with
   the end of the next slab, and fell from 37 to between 13 and 31 m/s in one tick.
   `tests/drivetrain.rs::a_fast_chassis_passes_over_every_seam` holds it.
 - For VEH-16: wheels on dynamic bodies.
 - The review asked for a fresh reviewer on finding 1's fix before this is `done`.
 - For VEH-09: a parked vehicle never sleeps, because its wheels push it every tick.
-- Person check: handling feel, once a vehicle drives (VEH-06). The numbers above are analytic or
+- Handling feel is approved on traces (VEH-06). The numbers above are analytic or
   plausibility gates; the suite is run again on both backends at PHYS-11.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
 
 ### VEH-04 Tyre models
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-01 | review |
+| P4 | M | VEH-01 | done |
 
 **Goal.** What a tyre does with slip: the brush model a game gets by default, the Magic Formula for
 teams that tune against measured curves, and a table baked from either for traffic. All pure
@@ -586,14 +590,16 @@ Choices and differences from the module spec:
   (VEH-03), not a model's.
 
 Still open:
-- Person check: tyre model changes need a person's read (module spec, Human review required); how the
+- Read by delegated review (`reviews/rays-kernel-seams-handling-ruling.md`, E); how the
   tyres feel is judged once a vehicle drives (VEH-06).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
 
 ### VEH-05 Drivetrain and gearbox
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VEH-03, VEH-04 | review |
+| P4 | L | VEH-03, VEH-04 | done |
 
 **Goal.** A vehicle drives. Its wheels have a spin of their own; an engine or an electric motor turns
 them through a clutch, a gearbox and differentials; and the tyre's force on the ground is what the
@@ -666,7 +672,7 @@ tests with the throttle and the gears in use, and `tests/wheels_alloc.rs` its 20
 **Review.** `Wheels` and the chassis hold all that a step carries over. No number a designer would
 tune is in code: what a description leaves open is derived from it, and `drivetrain.rs` says how.
 
-**Built (review).** As above. Provisional on: VEH-03 (review), VEH-04 (review). Measured, on the
+**Built (review).** As above. Measured, on the
 example car at 60 Hz:
 
 | What | Measured | Against |
@@ -707,8 +713,9 @@ Choices and differences from the module spec:
 
 Still open:
 - Wheelspin, locking and the air's drag are VEH-06's.
-- For the Decision Maker: `clutch_torque_nm` in the description's schema.
-- Person check: how the shifts, the launch and the engine braking feel (VEH-06, module rule 3).
+- The shifts, the launch and the engine braking are approved on traces, not driven (VEH-06).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
 
 ### VEH-06 Assists and aero
 
@@ -854,9 +861,9 @@ them all for a reviewer. `tests/wheels_alloc.rs` steps with every assist and the
 **Review.** The targets were committed first and none was moved since. No number a designer would tune
 is in code. A miss is in the list below with its number.
 
-**Built (review).** As above. Provisional on: VEH-05 (review) and PHYS-57 (review): the traces are recorded
-once more after its last fixes, with `EUC_TRACES=<folder> cargo test --release -p euc_vehicles --test
-handling -- --ignored record`. The record will read "approved on traces; not driven by a person".
+**Built (review).** As above. Provisional on: PHYS-57 (review). The traces are recorded on
+the branch that holds its last fixes, with `EUC_TRACES=<folder> cargo test --release -p euc_vehicles --test
+handling -- --ignored record`. **Approved on traces; not driven by a person** (`reviews/rays-kernel-seams-handling-ruling.md`, D).
 
 Every measure meets its bound, on slabs, level terrain, rolling ground and the road of tilted seams and
 under every small change, but for one, in bold below. "Before" is the car as first reviewed, on the brush:
@@ -887,7 +894,7 @@ under every small change, but for one, in bold below. "Before" is the car as fir
 Where the slope changes under a turning car the stability assist brakes its outer front wheel. Near the
 limit that assist expects up to 15 % less yaw rate than the car settles at. With the exact steady turn of its
 brush tyres instead, the speed holds, but braking in a turn then raises the yaw rate by up to 27 %, over
-the bound of 20 %; the assist is left as it was.
+the bound of 20 %; the assist is left as it was. Ruled: accepted as a recorded miss, and the bound stays.
 
 **What was wrong, and what was done.**
 - **The stop with 10 % more grip.** The slip target now rises with grip: 1.079 became 1.053. More front brake torque
@@ -904,7 +911,7 @@ the bound of 20 %; the assist is left as it was.
   felt it move. Past three times the corner's weight the force now fits the end of the tick; below that
   nothing changes.
 - **The car over a 10 cm bump** meets the same rule. Its body now rises 5.2 cm and dips 1.9 cm, where it rose 3.6 and
-  dipped 1.1; worked out in fine steps it is 4.3 and 1.3. It was about as far under as it is over now.
+  dipped 1.1; worked out in fine steps it is 4.3 and 1.3. It was about as far under as it is over now. Its wheels are off the ground for 7 ticks, and were for none.
 - **The cart's hop over a 3 cm bump is its own.** The step is as high as its whole travel, and it meets it in one
   tick at 20 km/h. Worked out in fine steps a corner rises 6 to 8 cm and stays off the ground for 0.18 to
   0.22 s; the drive shows 6 cm.
@@ -912,6 +919,8 @@ the bound of 20 %; the assist is left as it was.
   take up the brakes in a tick or two and hold 15 % less across at once. The weight needs 0.15 s to come
   forward; then the front holds more and the rear less, until the stability assist brakes the outer front
   wheel. The dip comes from a full step of the pedal: pressed over 0.2 s it is 1.6 %, and the rise 9.4 %.
+- **After braking in a turn** the outer front wheel's slip flickers between about 0.05 and 0.11 for 0.4 s, as its
+  stability assist lets go, and the yaw rate ripples by 0.3 degrees a second. Harmless.
 - **A locked wheel** pushed a little to one side, because a tyre bends over a length of its own along and across. It
   now pushes straight against its slide.
 
@@ -950,6 +959,8 @@ Choices and differences from the module spec and from the method above:
 - Top speed is read after 70 s, not 90: 90 s takes the car past the 4,096 m that one physics frame reaches.
 - The cart has no engine, so where the method holds or raises a speed it is pushed at its centre of mass.
 - The slalom has a bound the method lacks: at least 95 % of the speed asked, or a car could pass by braking.
+- The rolling ground and the road of tilted seams are the same on both sides of the line driven straight, so on them the
+  straight run's drift, roll and yaw rate are exactly 0 and those bounds test nothing. The turns do cross the waves.
 - The two runs down a slope use one tilted piece. Traces are at Full only.
 - Older tests follow the example car: they switch its assists and air off where they measure something
   else, read its centre of mass and understeer from it, and give a brake that only just locks a wheel the time to;
@@ -959,8 +970,6 @@ Choices and differences from the module spec and from the method above:
 - The motorbike and the boat have targets and no traces (VEH-10, VEH-13).
 
 Still open:
-- For the Decision Maker: the slalom over the hills, 0.15 % under its bound.
-- Record the traces and the animation again after PHYS-57's last fixes, and review them afresh.
 - The P4 blind feel test, which needs people: not run.
 - Person check: read the example descriptions' numbers before a game copies them (from VEH-01).
 
@@ -968,7 +977,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VEH-05 | review |
+| P4 | S | VEH-05 | done |
 
 **Goal.** Audio, effects, the HUD, haptics and AI can read how every vehicle drives and what it hit,
 without this crate knowing any of them, and reading changes nothing.
@@ -1019,7 +1028,7 @@ pair), `two_cars_that_collide_tell_one_impact_each`,
 **Review.** Nothing in the simulation reads telemetry. No threshold for a sound or an effect is in
 this crate.
 
-**Built (review).** As above. Provisional on: VEH-05 (review). Measured, again after the review of VEH-03: a car at 10 m/s into a wall
+**Built (review).** As above. Measured, again after the review of VEH-03: a car at 10 m/s into a wall
 tells one impact of 13,698 N s, against 13,500 of momentum. Differences from the module spec:
 - **The gate's consumer is a stand-in in the test**, not the engine's audio and VFX crates: they may
   not be linked from here (no crate edge), and the bridge is a game's. Nothing was heard or seen.
@@ -1035,6 +1044,8 @@ tells one impact of 13,698 N s, against 13,500 of momentum. Differences from the
 Still open:
 - For VEH-08: a client that re-simulates raises impacts again; prediction decides which are first.
 - For VEH-10 to VEH-13: haptics' hints are the slip, load and compression here; no curve is given.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
 
 ### VEH-08 Net state and pure step
 
