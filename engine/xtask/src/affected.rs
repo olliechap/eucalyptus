@@ -30,6 +30,15 @@ const STARTS: [(&str, &str); 3] = [
     ("euc_verify_bots", "euc_engine_mcp"),
 ];
 
+/// Files a member's tests read that its own sources do not name in a string: the folder they are
+/// in, and what the files' names end with. Found by watching what every test program opened.
+const READS: [(&str, &str, &str); 3] = [
+    // The plugin fingerprint covers the engine's source (SCRIPT-29).
+    ("euc_script", "engine/", ""),
+    ("euc_script_engine_api", "docs/", ".settings.ron"),
+    ("euc_verify_scenes", "engine/crates/ai-tooling/", ".rs"),
+];
+
 /// The files that decide what a run checks. A change to one gets the full check: a mistake in it
 /// could leave out the test that would find the mistake (reviews/build51-ruling.md).
 const THE_CHECK: [&str; 8] = [
@@ -122,14 +131,18 @@ pub struct Reads {
     up: BTreeSet<String>,
     /// Named without, as in `root.join("docs/guide")`, in a crate that walks up somewhere.
     plain: BTreeSet<String>,
+    /// A source file climbs to a folder above the crate and lists folders, so it may read every
+    /// crate's sources and manifests, as the tests that hold every crate to a rule do.
+    scans: bool,
 }
 
 impl Reads {
     /// Reads one crate's sources. Comments are left out.
     pub fn of(sources: impl IntoIterator<Item = String>) -> Reads {
         let (mut up, mut plain) = (BTreeSet::new(), BTreeSet::new());
-        let mut walks_up = false;
+        let (mut walks_up, mut scans) = (false, false);
         for source in sources {
+            let mut climbs_to_a_folder = false;
             for line in source.lines() {
                 if line.trim_start().starts_with("//") {
                     continue;
@@ -148,6 +161,8 @@ impl Reads {
                     }
                     walks_up |= climbed || rest == "..";
                     let rest = rest.trim_end_matches('/');
+                    // `..` alone stays in the crate when the file is in a folder of it.
+                    climbs_to_a_folder |= climbed && matches!(rest, "" | "..");
                     if rest.is_empty() || rest == ".." || rest.contains(char::is_whitespace) {
                         continue;
                     }
@@ -159,17 +174,21 @@ impl Reads {
                     if climbed { &mut up } else { &mut plain }.insert(rest.to_string());
                 }
             }
+            scans |= climbs_to_a_folder && source.contains("read_dir(");
         }
         if !walks_up {
             plain.clear();
         }
-        Reads { up, plain }
+        Reads { up, plain, scans }
     }
 
     /// Whether the crate names `path`, or a folder it is in. A string may be relative to the
     /// repository, `engine/`, `engine/crates/` or a crate group; with neither `../` nor a `/` in
     /// it, only to the first two, or every crate with a "world" in a string would read them all.
     pub fn names(&self, path: &str) -> bool {
+        if self.scans && path.starts_with("engine/") && !path.ends_with(".md") {
+            return true;
+        }
         let engine = path.strip_prefix("engine/");
         let crates = engine.and_then(|p| p.strip_prefix("crates/"));
         let group = crates.and_then(|p| p.split_once('/')).map(|(_, p)| p);
@@ -356,6 +375,16 @@ fn changed_entries(old: &str, new: &str) -> Result<Option<BTreeSet<String>>, Str
     ))
 }
 
+/// Whether [`READS`] lists one of `changed` for `member`.
+fn listed(member: &str, changed: &[String]) -> bool {
+    READS.iter().any(|(name, dir, end)| {
+        *name == member
+            && changed
+                .iter()
+                .any(|p| p.starts_with(dir) && p.ends_with(end))
+    })
+}
+
 /// Whether a change to `path` gets the full check whatever crates it is in.
 fn reaches_everything(path: &str) -> bool {
     path == "rust-toolchain.toml"
@@ -420,13 +449,13 @@ pub fn select(workspace: &Path, base: &str) -> Result<Option<BTreeSet<String>>, 
         };
         if names(&built_in(&dir, &texts)?) {
             hit.insert(member.name.clone());
-        } else if names(&Reads::of(texts)) {
+        } else if names(&Reads::of(texts)) || listed(&member.name, &changed) {
             only_tests.insert(member.name.clone());
         }
     }
-    // A changed manifest reaches xtask, whose test checks every manifest reads as Cargo reads it:
-    // the reader never errors, so that test is the only catch for a shape it misreads (BUILD-23).
-    if changed.iter().any(|path| path.ends_with("/Cargo.toml")) {
+    // xtask's tests check the whole repository: its docs, its manifests (BUILD-23) and every
+    // crate's sources.
+    if !changed.is_empty() {
         only_tests.insert("xtask".to_string());
     }
     let mut crates = affected_crates(&members, &hit);
@@ -482,6 +511,9 @@ mod tests {
         assert!(of("euc_engine_mcp")
             .deps
             .contains(&"euc_package".to_string()));
+        for (name, dir, _) in READS {
+            assert!(!of(name).name.is_empty() && workspace.join("..").join(dir).is_dir());
+        }
         for (name, starts) in STARTS {
             assert!(of(name).dev_deps.contains(&starts.to_string()), "{name}");
         }
@@ -534,6 +566,17 @@ mod tests {
         ] {
             assert!(!reads.names(other), "{other}");
         }
+    }
+
+    #[test]
+    fn a_test_that_lists_folders_above_its_crate_reads_every_crate() {
+        let climb = r#"let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");"#;
+        let list = "for entry in std::fs::read_dir(dir) {}";
+        let path = "engine/crates/world/euc_world/src/lib.rs";
+        assert!(Reads::of([format!("{climb}\n{list}")]).names(path));
+        assert!(!Reads::of([format!("{climb}\n{list}")]).names("docs/agents.md"));
+        assert!(!Reads::of([climb.to_string(), list.to_string()]).names(path));
+        assert!(!Reads::of([format!("let here = dir.join(\"..\");\n{list}")]).names(path));
     }
 
     #[test]

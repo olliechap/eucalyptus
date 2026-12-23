@@ -200,8 +200,12 @@ It runs every step, but the main test step only for the crates the change can re
 its last line says so, as in `ci ok (tested 18 of 121 crates since origin/main)`.
 `cargo run -p xtask -- affected` lists them. A change reaches the crate it is in, everything built
 on it, the crates whose tests use one of those, and the crates whose sources name the changed file
-or a folder it is in. The full `xtask ci` runs once a day on `main`; what it finds broken is fixed or
-reverted within the day.
+or a folder it is in. A change to the toolchain, `engine/.cargo`, `engine/ci/`
+or the files that choose what to check gets every test. The full `cargo run -p xtask -- ci
+--test-jobs 4` runs once a day on `main`: Claude's scheduled task "Daily full check" in the engine's
+project runs it at 18:17 UTC, and adds the commit and the run's last line to
+`daily-full-check/log.md` in the project's files. What it finds broken is fixed or reverted within
+the day.
 
 `--test-jobs <N>` runs N of the main test step's programs at a time instead of one (BUILD-51): the
 same programs and tests, and the line says `test programs at once: N`. Use the number of cores, at

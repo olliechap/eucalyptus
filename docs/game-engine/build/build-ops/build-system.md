@@ -2465,14 +2465,25 @@ before. Unlike `cargo test`, the step runs every program and names each that fai
 
 `affected.rs` selects the crate a changed path is in, and the crates whose sources name the path or
 a folder it is in. A file built in by `include_str!`, `include_bytes!` or a build script counts as a
-change to the crate; one only read at run time reaches that crate's own tests. A changed
+change to the crate; one only read at run time reaches that crate's own tests. A crate whose tests
+climb above it and list folders counts as reading everything under `engine/` but the Markdown, and
+`READS` lists the few files a crate reads that its sources do not name. `xtask`'s own tests always
+run. A changed
 `[workspace.dependencies]` entry or locked package reaches the crates that take it. From the changed
 crates it follows normal and build dependencies all the way, then dev-dependencies one step. The
 toolchain, `engine/.cargo` and the rest of the workspace manifest still reach everything, and so do
 the files that decide what is checked.
 `xtask affected` prints the list, and the last line of an affected run names its size.
 
-@@MEASURED@@
+**Measured (2026-12-23, four cores, software Vulkan).** 30 of the test programs took 403 s one at a
+time, 199 s two at a time and 120 s four at a time, with the same 745 tests passing. All 999 took
+72 min at four at once with other builds running; one at a time they take 3 h 18 min to 3 h 55 min.
+Replayed on PRs 1119 to 1138, the smaller check runs 65% of the main test step's time on average:
+4% to 23% for seven of them, 49% for one, 86% to 99% for five that change a crate most others are
+built on, and all of it for the seven that change what the check runs or `engine/ci/`. The choices
+were compared with the files the test programs open (13,306 files outside their own crate, in 38
+crates): every one is covered. The first 29 programs, which had ended before the watch began, were
+not in it, except `doc_freshness`.
 
 **Ruling.** `reviews/build51-ruling.md` (Decision Maker, delegated, 2026-12-23): `--test-jobs 4` may
 be used for merges and the daily run, on its conditions.
