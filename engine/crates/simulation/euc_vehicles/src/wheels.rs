@@ -445,8 +445,9 @@ impl<'a> Patch<'a> {
                 speed_mps: speed,
             },
         );
-        // Damping for the bend at a standstill, where nothing rolls: critical for the corner's
-        // mass.
+        // Damping for the bend near a standstill, where rolling does not damp it: critical for the
+        // corner's mass. It is against how fast the patch bends, which is how fast it is dragged
+        // less what rolls out of it, so a tyre that rolls steadily is not damped.
         let rim = spin * self.radius_m;
         let calm = (1.0 - (speed.max(rim.abs()) + self.across_mps.abs()) / STANDSTILL_MPS).max(0.0);
         let damp = [0, 1].map(|k| {
@@ -454,12 +455,14 @@ impl<'a> Patch<'a> {
             let rate = 2.0 * (self.stiffness[k] / self.relaxation_m * mass).sqrt() * calm;
             rate / (1.0 + rate * self.dt / mass)
         });
+        let rolls_out = asked.map(|s| speed * s);
         // The force along is in proportion to the slip along, which grows with the spin.
         let per_slip = (forces.fx / slip).max(0.0);
         let mut line = TyreLine {
             slope: self.radius_m * (per_slip * bent.gain + damp[0]),
-            rest: per_slip * (bent.slip[0] - rim * bent.gain) - damp[0] * self.along_mps,
-            across_n: forces.fy - damp[1] * self.across_mps,
+            rest: per_slip * (bent.slip[0] - rim * bent.gain)
+                - damp[0] * (self.along_mps + rolls_out[0]),
+            across_n: forces.fy - damp[1] * (self.across_mps - rolls_out[1]),
         };
         let along = line.slope * spin + line.rest;
         let size = (along * along + line.across_n * line.across_n).sqrt();

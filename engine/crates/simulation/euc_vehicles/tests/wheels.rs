@@ -402,9 +402,13 @@ fn a_kerb_does_not_trip_a_wheel() {
     assert!(lowest > 0.95);
 }
 
-/// The ruling's gate: 80 m/s into a 10 cm pole. The chassis must not pass through it.
+/// The ruling's gate: 80 m/s into a 10 cm pole. No more than 2 cm of it may ever be inside the
+/// chassis' own box, and at every offset the pole stops the car or throws it aside.
 #[test]
 fn a_car_at_80_mps_does_not_pass_through_a_pole() {
+    const RADIUS: f32 = 0.05;
+    let [half_x, _, half_z] = examples::car().unwrap().chassis.half_extents_m;
+    let mut deepest = 0.0f32;
     for offset in [0.0, 0.3, 0.85] {
         for gap in [0.0, 0.31, 0.62, 0.93, 1.24] {
             let mut world = world();
@@ -418,31 +422,42 @@ fn a_car_at_80_mps_does_not_pass_through_a_pole() {
                     pole,
                     Collider::new(ShapeRef::Cylinder {
                         half_height: 1.5,
-                        radius: 0.05,
+                        radius: RADIUS,
                     }),
                 )
                 .unwrap();
             let car = car_at(&mut world, 80.0);
+            let at_pole = |world: &World| {
+                let p = pose(world, car);
+                p.rotation
+                    .inverse()
+                    .rotate(at(offset, p.position.0.y, -20.0 - gap).relative_to(p.position))
+            };
+            let mut worst = 0.0f32;
             for _ in 0..60 {
                 run(&mut world, 1);
-                let p = pose(&world, car);
-                let local = p
-                    .rotation
-                    .inverse()
-                    .rotate(at(offset, p.position.0.y, -20.0 - gap).relative_to(p.position));
-                let inside = local.x.abs() < 0.8 && local.z.abs() < 1.9;
-                assert!(
-                    !inside,
-                    "offset {offset} gap {gap}: the pole is inside the chassis at {local:?}"
-                );
+                let local = at_pole(&world);
+                // How deep the pole is in the box from above: its middle outside by less than its
+                // radius, or inside.
+                let (x, z) = (local.x.abs() - half_x, local.z.abs() - half_z);
+                let out = x.max(0.0).hypot(z.max(0.0)) + x.max(z).min(0.0);
+                worst = worst.max(RADIUS - out);
             }
-            let end = pose(&world, car).position.0;
-            println!("offset {offset} gap {gap}: ends at {end:?}");
-            if offset == 0.0 {
-                assert!(end.z > -20.0 - gap, "stopped before the pole: {end:?}");
-            }
+            let (end, v) = (pose(&world, car).position.0, speed(&world, car));
+            println!("offset {offset} gap {gap}: {worst} m deep, ends at {end:?} at {v:?}");
+            assert!(worst < 0.02, "offset {offset} gap {gap}: {worst} m deep");
+            deepest = deepest.max(worst);
+            // The pole took its speed, a hit at the very corner included, and it stands before the
+            // pole or was thrown clear of it to the side.
+            assert!(v.z > -5.0, "offset {offset} gap {gap}: it went on at {v:?}");
+            let aside = (end.x - offset).abs() as f32 > half_x + RADIUS;
+            assert!(
+                end.z > -20.0 - gap || aside,
+                "it is behind the pole: {end:?}"
+            );
         }
     }
+    println!("at most {deepest} m deep");
 }
 
 #[test]
@@ -746,8 +761,9 @@ fn step_once(
         .to_vec()
 }
 
-/// Random motions, attitudes and inputs over level ground: every impulse is a number, the ground
-/// only pushes, and the tyres never add to the motion of their patch.
+/// Random motions, attitudes and inputs over level ground, each carried over several ticks with
+/// the wheels it left: every impulse is a number, the ground only pushes, no tyre holds more than
+/// its friction, and a tyre never gives back more than it took, the wheel's spin counted.
 #[test]
 fn a_step_gives_numbers_and_takes_energy() {
     let mut world = world();
@@ -758,19 +774,35 @@ fn a_step_gives_numbers_and_takes_energy() {
     let mut desc = examples::car().unwrap();
     desc.differentials.clear();
     let model = VehicleModel::new(desc).unwrap();
-    let mut on_ground = 0;
+    let wheel = &examples::car().unwrap().axles[0].wheel;
+    let limit = |load: f32| wheel.tyre.peak_mu * 1.2 * load;
+    // How many wheels were seen rolling freely, sliding on all of their patch, and dragged past
+    // that, after their first tick.
+    let (mut on_ground, mut rolled, mut slid, mut dragged) = (0, 0, 0, 0);
+    let mut worst = 0.0f32;
     for round in 0..10_000 {
         let mut pick =
             |low: f32, high: f32| low + (high - low) * (rng.next_u32() as f32 / u32::MAX as f32);
         let fast = [0.1, 5.0, 90.0][round % 3];
+        // Half of them stay on the ground, for as long as a tyre takes to settle.
+        let level = round % 4 < 2;
+        let (tumble, ticks) = if level { (0.0, 12) } else { (1.0, 4) };
         let turn = Quat::from_axis_angle(Vec3::Y, pick(-3.1, 3.1))
-            * Quat::from_axis_angle(Vec3::X, pick(-0.5, 0.5))
-            * Quat::from_axis_angle(Vec3::Z, pick(-0.5, 0.5));
-        let chassis = ChassisKinematics {
-            position: at(0.0, f64::from(pick(0.3, 1.2)), 0.0),
+            * Quat::from_axis_angle(Vec3::X, tumble * pick(-0.5, 0.5))
+            * Quat::from_axis_angle(Vec3::Z, tumble * pick(-0.5, 0.5));
+        let mut chassis = ChassisKinematics {
+            position: at(0.0, f64::from(pick(0.3, 1.2 - 0.4 * (1.0 - tumble))), 0.0),
             rotation: turn.normalize_or_identity(),
-            linear: Vec3::new(pick(-fast, fast), pick(-10.0, 10.0), pick(-fast, fast)),
-            angular: Vec3::new(pick(-4.0, 4.0), pick(-4.0, 4.0), pick(-4.0, 4.0)),
+            linear: Vec3::new(
+                pick(-fast, fast),
+                tumble * pick(-10.0, 10.0),
+                pick(-fast, fast),
+            ),
+            angular: Vec3::new(
+                tumble * pick(-4.0, 4.0),
+                pick(-4.0, 4.0),
+                tumble * pick(-4.0, 4.0),
+            ),
             body: None,
         };
         let input = VehicleInput {
@@ -781,34 +813,102 @@ fn a_step_gives_numbers_and_takes_energy() {
         };
         let fidelity = [Fidelity::Full, Fidelity::Reduced][round % 2];
         let mut wheels = Wheels::default();
-        let impulses = step_once(&world, &model, fidelity, &input, &chassis, &mut wheels);
-        let mut again = Wheels::default();
-        assert_eq!(
-            impulses,
-            step_once(&world, &model, fidelity, &input, &chassis, &mut again),
-            "pure"
-        );
-        assert_eq!(wheels, again);
-        let com = chassis.rotation.rotate(Vec3::new(0.0, -0.1, -0.1));
-        for state in wheels.states().iter().filter(|w| w.grounded) {
-            on_ground += 1;
-            let [x, y, z] = state.point;
-            let v = chassis.linear + chassis.angular.cross(Vec3::new(x, y, z) - com);
-            let power = tangential_power(state, v, chassis.rotation, &input);
-            assert!(state.load_n >= 0.0 && state.load_n.is_finite());
-            assert!(power <= state.load_n * 1e-3 + 1.0, "{power} W {state:?}");
-        }
-        for (impulse, _) in &impulses {
-            assert!(impulse.length().is_finite());
-            assert!(impulse.y >= 0.0, "level ground only pushes up: {impulse:?}");
+        // For each wheel since the first tick: what its tyre gave the chassis and its spin, less
+        // the spin it started with, and all that passed through it.
+        let mut ledger = [Some([0.0f32; 2]); 4];
+        let mut last = chassis;
+        for tick in 0..ticks {
+            let mut again = wheels;
+            let before = wheels;
+            let impulses = step_once(&world, &model, fidelity, &input, &chassis, &mut wheels);
+            assert_eq!(
+                impulses,
+                step_once(&world, &model, fidelity, &input, &chassis, &mut again),
+                "pure"
+            );
+            assert_eq!(wheels, again);
+            for (impulse, _) in &impulses {
+                assert!(impulse.length().is_finite());
+                assert!(impulse.y >= 0.0, "level ground only pushes up: {impulse:?}");
+            }
+            let com = chassis.rotation.rotate(Vec3::new(0.0, -0.1, -0.1));
+            for (index, state) in wheels.states().iter().enumerate() {
+                assert!(state.spin_rad_s.is_finite());
+                if !state.grounded {
+                    ledger[index] = None;
+                    continue;
+                }
+                on_ground += 1;
+                let [x, y, z] = state.point;
+                let v = chassis.linear + chassis.angular.cross(Vec3::new(x, y, z) - com);
+                assert!(state.load_n >= 0.0 && state.load_n.is_finite());
+                let force = state.force_n[0].hypot(state.force_n[1]);
+                assert!(force <= limit(state.load_n) + 1.0, "{state:?}");
+                let (mut power, along) = tangential_power(state, v, chassis.rotation, &input);
+                if tick == 0 {
+                    assert!(power <= state.load_n * 1e-3 + 1.0, "{power} W {state:?}");
+                } else {
+                    rolled += usize::from(state.slip[0].abs() < 0.01 && along.abs() > 1.0);
+                    slid += usize::from(state.skid >= 1.0);
+                    dragged +=
+                        usize::from(state.skid >= 1.0 && state.slip[0].hypot(state.slip[1]) > 0.5);
+                }
+                let Some([given, passed]) = &mut ledger[index] else {
+                    continue;
+                };
+                // What the force acts over is the way the patch went since the last step.
+                if tick > 0 {
+                    let local = chassis.rotation.inverse().rotate(Vec3::new(x, y, z));
+                    let from = last.position.offset(last.rotation.rotate(local));
+                    let went = chassis
+                        .position
+                        .offset(Vec3::new(x, y, z))
+                        .relative_to(from);
+                    (power, _) =
+                        tangential_power(state, went * (1.0 / DT), chassis.rotation, &input);
+                }
+                // A new wheel starts rolling with the ground.
+                let was = if tick == 0 {
+                    along / wheel.radius_m
+                } else {
+                    before.states()[index].spin_rad_s
+                };
+                let spun = 0.5 * wheel.inertia * (state.spin_rad_s.powi(2) - was.powi(2));
+                *given += power * DT + spun;
+                *passed += (power * DT).abs() + spun.abs();
+                // Up to rounding in the spin.
+                let slack = 1.0 + 1e-4 * wheel.inertia * was.powi(2);
+                worst = worst.max(*given / slack);
+                assert!(
+                    *given <= slack,
+                    "round {round} tick {tick} {fidelity:?}: {given} J of {passed}, {state:?}"
+                );
+            }
+            last = chassis;
+            chassis.position = chassis.position.offset(chassis.linear * DT);
+            let step = chassis.angular * DT;
+            if step.length() > 0.0 {
+                chassis.rotation = (Quat::from_axis_angle(step.normalize_or_zero(), step.length())
+                    * chassis.rotation)
+                    .normalize_or_identity();
+            }
         }
     }
-    println!("{on_ground} wheels on the ground");
-    assert!(on_ground > 10_000);
+    println!(
+        "{on_ground} wheels on the ground, {rolled} rolling, {slid} sliding, {dragged} dragged"
+    );
+    println!("a tyre gave back at most {worst} of the rounding allowed");
+    assert!(on_ground > 100_000 && rolled > 10_000 && slid > 10_000 && dragged > 10_000);
 }
 
-/// The power of a wheel's tyre force on the patch of a wheel that starts unbent.
-fn tangential_power(state: &WheelState, v: Vec3, rotation: Quat, input: &VehicleInput) -> f32 {
+/// The power of a wheel's tyre force on the chassis, whose place at the patch moves at `v`, and
+/// that speed along the wheel.
+fn tangential_power(
+    state: &WheelState,
+    v: Vec3,
+    rotation: Quat,
+    input: &VehicleInput,
+) -> (f32, f32) {
     let front = {
         let z = rotation
             .inverse()
@@ -825,7 +925,8 @@ fn tangential_power(state: &WheelState, v: Vec3, rotation: Quat, input: &Vehicle
     let n = Vec3::Y;
     let ahead = n.cross(across).normalize_or_zero();
     let right = ahead.cross(n);
-    state.force_n[0] * v.dot(ahead) + state.force_n[1] * v.dot(right)
+    let power = state.force_n[0] * v.dot(ahead) + state.force_n[1] * v.dot(right);
+    (power, v.dot(ahead))
 }
 
 /// Whole vehicles thrown about on level ground with nothing driving them never gain energy.
