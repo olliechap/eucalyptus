@@ -1,0 +1,67 @@
+{
+  "header": {
+    "game_version": "corpus",
+    "timestamp_unix_secs": 1700000000,
+    "playtime_secs": 61.5,
+    "kind": "Checkpoint"
+  },
+  "global": {
+    "pawns": [
+      {
+        "guid": 4,
+        "transform": {
+          "position": [
+            1.0,
+            2.0,
+            3.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "movement": null,
+        "respawn": {
+          "position": [
+            4.0,
+            5.0,
+            6.0
+          ],
+          "yaw": 0.25,
+          "checkpoint": 1
+        }
+      }
+    ],
+    "minter": {
+      "minter_id": 0,
+      "next": 3
+    },
+    "tombstones": [
+      18
+    ]
+  },
+  "subsystems": [
+    {
+      "key": "narrative",
+      "version": 3,
+      "data": [
+        1,
+        2,
+        3,
+        4
+      ]
+    }
+  ],
+  "cells": [
+    {
+      "cell": 1048578,
+      "data": [
+        5,
+        6,
+        7
+      ]
+    }
+  ]
+}

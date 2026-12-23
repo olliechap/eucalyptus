@@ -10,8 +10,9 @@
 //! leaves the rest on the pickup, and [`InteractAction::Use`] is the game's to answer. Every
 //! handled request sends an [`Interacted`] event.
 //!
-//! [`Carried`] is the slice's simple item count; inventory proper (slots, stacks, transactions)
-//! is GAME-17.
+//! A pickup fills the user's [`crate::Inventory`] when it has one (slots, stacks and weight,
+//! GAME-17), and its [`Carried`] otherwise: `Carried` is the simple item count for games without
+//! slots, and weapons draw ammo from it.
 
 use std::collections::BTreeMap;
 
@@ -328,7 +329,7 @@ pub fn run_interaction(world: &mut World) {
     }
     let mut pending = match world.resource_mut::<UseRequests>() {
         Some(q) => std::mem::take(&mut q.pending),
-        None => return,
+        None => Vec::new(),
     };
     pending.sort_by_key(|r| (r.target.to_bits(), r.user.to_bits()));
     for UseRequest { user, target } in pending {
@@ -339,6 +340,8 @@ pub fn run_interaction(world: &mut World) {
             outcome,
         });
     }
+    // Inventory transactions after the uses, in (owner, txn_id) order (GAME-17).
+    crate::inventory::apply_queued_txns(world);
 }
 
 fn handle(world: &mut World, user: Entity, target: Entity) -> InteractOutcome {
@@ -373,7 +376,9 @@ fn handle(world: &mut World, user: Entity, target: Entity) -> InteractOutcome {
     act(world, user, target)
 }
 
-fn usable(world: &World, user: Entity, target: Entity) -> bool {
+/// Whether `user` may use the interactable on `target` now: enabled, in reach and with the
+/// required tags. Interaction and inventory pickups share it (GAME-17).
+pub(crate) fn usable(world: &World, user: Entity, target: Entity) -> bool {
     world.get::<Interactable>(target).is_some_and(|it| {
         it.enabled && in_reach(world, user, target) && has_required(world, user, it)
     })
@@ -384,7 +389,7 @@ pub(crate) fn act(world: &mut World, user: Entity, target: Entity) -> InteractOu
     let Some(mut it) = world.get::<Interactable>(target).cloned() else {
         return InteractOutcome::Refused;
     };
-    if !it.enabled || !in_reach(world, user, target) || !has_required(world, user, &it) {
+    if !usable(world, user, target) {
         return InteractOutcome::Refused;
     }
     let outcome = match &mut it.action {
@@ -392,6 +397,12 @@ pub(crate) fn act(world: &mut World, user: Entity, target: Entity) -> InteractOu
         InteractAction::Toggle { on } => {
             *on = !*on;
             InteractOutcome::Toggled { on: *on }
+        }
+        InteractAction::Pickup { items } if world.get::<crate::Inventory>(user).is_some() => {
+            // A user with slots (GAME-17): into its inventory, within its stacks and weight.
+            let taken = crate::inventory::pick_up_into(world, user, items);
+            let left = items.clone();
+            InteractOutcome::PickedUp { taken, left }
         }
         InteractAction::Pickup { items } => {
             let mut carried = world.get::<Carried>(user).cloned().unwrap_or_default();
