@@ -565,7 +565,7 @@ A person decides how credentials are held; the studio's network rule (AGENTS.md)
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | BUILD-08 | review |
+| P5 | M | BUILD-08 | done |
 
 **Ruling.** `reviews/build13-ruling.md` (Decision Maker, 2026-12-18) split the WP: BUILD-13 is the
 release matrix for PC, dedicated server and web, with no console rows; the cargo-vet store is
@@ -656,6 +656,8 @@ holds (browser builds link no TLS, BUILD-31), and rewording it is the licence ow
 
 **Spec.** [Evolution path](../../modules/build-ops/build-system.md#evolution-path) v3;
 `reviews/build13-ruling.md`.
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1112. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
 ### BUILD-14 v3 hermetic builds
 

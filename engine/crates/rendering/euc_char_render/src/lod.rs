@@ -11,9 +11,14 @@ use euc_renderer::{Projection, View};
 /// The vertical field of view at which a screen-size distance equals the camera distance.
 pub const REFERENCE_FOV_Y_DEG: f32 = 60.0;
 
-/// A character's render LOD. Only the hero path is built: every LOD draws the character's own
-/// mesh on geometry's skinning path until the near meshes, animation-texture crowds and
-/// impostors exist.
+/// The share of its distance a character must be inside an edge of the table to take the finer
+/// LOD there, so one standing on an edge does not swap its mesh every frame. It takes the coarser
+/// LOD at the edge itself.
+pub const LOD_HYSTERESIS: f32 = 0.1;
+
+/// A character's render LOD. What each draws is its mesh's
+/// ([`crate::Characters::set_mesh_lods`]): a mesh with no lighter meshes draws itself at every
+/// LOD. Impostors are not built yet, so [`Self::Impostor`] draws as [`Self::Crowd`] does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum CharacterLod {
     /// The full hero mesh, at most [`CharacterLodChain::hero_cap`] of them.
@@ -21,7 +26,7 @@ pub enum CharacterLod {
     Hero,
     /// The near mesh.
     Near,
-    /// Skinned from animation textures (crowds).
+    /// The crowd mesh.
     Crowd,
     /// An impostor quad.
     Impostor,
@@ -58,7 +63,7 @@ pub enum CharacterTier {
     Player,
 }
 
-/// LOD distances and the hero cap: `r.char.lod_distances_m` and `r.char.hero_cap`.
+/// LOD distances and caps: `r.char.lod_distances_m`, `r.char.hero_cap` and `r.char.near_cap`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CharacterLodChain {
     /// Screen-size distances in metres where the near, crowd and impostor columns of the table
@@ -67,6 +72,10 @@ pub struct CharacterLodChain {
     /// Most characters at [`CharacterLod::Hero`]; the rest of those the table puts there drop to
     /// [`CharacterLod::Near`], farthest first.
     pub hero_cap: u32,
+    /// Most characters at [`CharacterLod::Near`], the heroes over their cap included; the rest
+    /// drop to [`CharacterLod::Crowd`], farthest first. It bounds what a horde around the camera
+    /// costs, which the distances alone do not.
+    pub near_cap: u32,
 }
 
 impl Default for CharacterLodChain {
@@ -74,6 +83,7 @@ impl Default for CharacterLodChain {
         Self {
             distances_m: [8.0, 25.0, 80.0],
             hero_cap: 8,
+            near_cap: 56,
         }
     }
 }
@@ -115,25 +125,65 @@ impl CharacterLodChain {
     }
 
     /// LODs for `characters`, given as `(tier, screen-size distance)`, in the same order. The
-    /// table's hero picks over [`Self::hero_cap`] drop to the near LOD: players keep the hero
-    /// LOD first, then the nearest; ties keep the earlier character.
+    /// table's hero picks over [`Self::hero_cap`] drop to the near LOD, and the near ones over
+    /// [`Self::near_cap`] to the crowd LOD: players keep the finer LOD first, then the nearest;
+    /// ties keep the earlier character.
     pub fn assign(&self, characters: &[(CharacterTier, f32)]) -> Vec<CharacterLod> {
+        let fresh: Vec<_> = characters.iter().map(|(t, d)| (*t, *d, None)).collect();
+        self.assign_from(&fresh)
+    }
+
+    /// [`Self::assign`] for characters with the LOD each had last frame. One comes to a finer LOD
+    /// only [`LOD_HYSTERESIS`] inside its edge, and one inside a cap keeps its place against a
+    /// character outside it by the same share, so neither flickers.
+    pub fn assign_from(
+        &self,
+        characters: &[(CharacterTier, f32, Option<CharacterLod>)],
+    ) -> Vec<CharacterLod> {
         let mut lods: Vec<CharacterLod> = characters
             .iter()
-            .map(|(tier, distance)| self.classify(*tier, *distance))
+            .map(|&(tier, distance, last)| self.classify_from(tier, distance, last))
             .collect();
-        let mut heroes: Vec<usize> = (0..lods.len())
-            .filter(|k| lods[*k] == CharacterLod::Hero)
-            .collect();
-        heroes.sort_by(|a, b| {
-            let key = |k: usize| (characters[k].0 != CharacterTier::Player, characters[k].1);
-            let (ka, kb) = (key(*a), key(*b));
-            ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1)).then(a.cmp(b))
-        });
-        for k in heroes.into_iter().skip(self.hero_cap as usize) {
-            lods[k] = CharacterLod::Near;
+        for (lod, below, cap) in [
+            (CharacterLod::Hero, CharacterLod::Near, self.hero_cap),
+            (CharacterLod::Near, CharacterLod::Crowd, self.near_cap),
+        ] {
+            let mut at: Vec<usize> = (0..lods.len()).filter(|k| lods[*k] == lod).collect();
+            if at.len() <= cap as usize {
+                continue;
+            }
+            let key = |k: usize| {
+                let (tier, distance, last) = characters[k];
+                let outside = last.is_some_and(|last| last > lod);
+                let handicap = if outside { 1.0 + LOD_HYSTERESIS } else { 1.0 };
+                (tier != CharacterTier::Player, distance * handicap)
+            };
+            at.sort_by(|a, b| {
+                let (ka, kb) = (key(*a), key(*b));
+                ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1)).then(a.cmp(b))
+            });
+            for k in at.into_iter().skip(cap as usize) {
+                lods[k] = below;
+            }
         }
         lods
+    }
+
+    /// [`Self::classify`] for a character at `last` in the frame before: a finer LOD than that
+    /// only once it is [`LOD_HYSTERESIS`] inside the edge.
+    pub fn classify_from(
+        &self,
+        tier: CharacterTier,
+        distance: f32,
+        last: Option<CharacterLod>,
+    ) -> CharacterLod {
+        let lod = self.classify(tier, distance);
+        match last {
+            Some(last) if lod < last => self
+                .classify(tier, distance * (1.0 + LOD_HYSTERESIS))
+                .min(last),
+            _ => lod,
+        }
     }
 }
 
@@ -202,6 +252,56 @@ mod tests {
         let lods = competitive.assign(&close);
         assert_eq!(lods.iter().filter(|l| **l == Hero).count(), 1);
         assert_eq!(lods[10], Hero);
+    }
+
+    /// The heroes a small cap turns away count against the near cap, and what is over that is
+    /// a crowd body, whatever its distance.
+    #[test]
+    fn a_horde_at_the_camera_overflows_to_the_crowd() {
+        use CharacterLod::*;
+        let chain = CharacterLodChain {
+            hero_cap: 2,
+            near_cap: 3,
+            ..CharacterLodChain::default()
+        };
+        let mut horde: Vec<(CharacterTier, f32)> = (0..10)
+            .map(|k| (CharacterTier::Active, 1.0 + k as f32))
+            .collect();
+        horde.push((CharacterTier::Player, 24.0));
+        let lods = chain.assign(&horde);
+        let count = |l| lods.iter().filter(|x| **x == l).count();
+        assert_eq!((count(Hero), count(Near), count(Crowd)), (2, 3, 6));
+        assert_eq!(lods[10], Hero, "a player keeps the finest place");
+        assert_eq!(&lods[..5], &[Hero, Near, Near, Near, Crowd]);
+    }
+
+    /// A character on an edge, or on the end of a cap, keeps last frame's LOD until it is
+    /// clearly past it.
+    #[test]
+    fn a_character_on_an_edge_does_not_flicker() {
+        use CharacterLod::*;
+        let chain = CharacterLodChain::default();
+        let active = CharacterTier::Active;
+        let mut last = None;
+        let mut seen = Vec::new();
+        for d in [7.9, 8.1, 7.9, 7.6, 7.3, 7.2, 8.1] {
+            let lod = chain.classify_from(active, d, last);
+            last = Some(lod);
+            seen.push(lod);
+        }
+        assert_eq!(seen, [Hero, Near, Near, Near, Near, Hero, Near]);
+        // From far to close in one frame passes every edge at once.
+        assert_eq!(chain.classify_from(active, 2.0, Some(Impostor)), Hero);
+        assert_eq!(chain.classify_from(active, 24.0, Some(Impostor)), Crowd);
+
+        let one = CharacterLodChain {
+            hero_cap: 1,
+            ..chain
+        };
+        let pair =
+            |a: f32, b: f32| one.assign_from(&[(active, a, Some(Hero)), (active, b, Some(Near))]);
+        assert_eq!(pair(5.0, 4.9), [Hero, Near]);
+        assert_eq!(pair(5.0, 4.0), [Near, Hero]);
     }
 
     #[test]
