@@ -97,6 +97,32 @@ pub(crate) fn cast_ray(
     }
 }
 
+/// The ray against a height field that parry's ray missed, as [`cast_ray`] but for a start on the
+/// field itself: a ray that leaves its top from within `f32`'s rounding of it, as one bounced off
+/// it does, does not meet it there. Whether parry says so is chance, and a miss it gave stays one.
+pub(crate) fn cast_ray_again(
+    start: Vector,
+    dir: Vector,
+    len: f32,
+    pose: &Pose,
+    field: &HeightField,
+) -> Option<RayTouch> {
+    let world = Ray {
+        o: d(start),
+        v: unit(d(dir))?,
+        len: f64::from(len),
+        r: 0.0,
+    };
+    // Some eight times what is lost in bringing the start into the field's frame.
+    let far = start.abs().max(pose.translation.abs()).max_element();
+    let on_it = 1e-6 * (f64::from(far) + 1.0);
+    let hit = height_field_ray(&world.in_frame(pose), field, on_it)?;
+    Some(RayTouch {
+        n: rotate(pose.rotation, hit.n, false),
+        ..hit
+    })
+}
+
 fn local(ray: &Ray, shape: &dyn Shape) -> RayCast {
     let grown = |by: f32| Ray {
         r: f64::from(by),
@@ -131,18 +157,7 @@ fn local(ray: &Ray, shape: &dyn Shape) -> RayCast {
             });
             found(best)
         }
-        TypedShape::HeightField(h) => {
-            let mut best: Option<RayTouch> = None;
-            pieces(ray, h.root_aabb(), &mut |aabb| {
-                h.map_elements_in_local_aabb(aabb, &mut |i, tri| {
-                    if let Some(t) = triangle_ray(ray, tri, i) {
-                        keep(&mut best, t);
-                    }
-                });
-                best.map(|t| t.t)
-            });
-            found(best)
-        }
+        TypedShape::HeightField(h) => found(height_field_ray(ray, h, -1.0)),
         TypedShape::Compound(c) => {
             let swept = swept_aabb(ray, 0.0, ray.len);
             let mut best = None;
@@ -244,6 +259,84 @@ fn hull_ray(ray: &Ray, poly: &ConvexPolyhedron) -> Option<RayTouch> {
         sub: 0,
         feature: 0,
     })
+}
+
+/// The ray against a height field: the cells it passes over, nearest first (PHYS-58).
+///
+/// The cells are walked along the axis the ray crosses more of them on, `along`; within one step
+/// of that axis it passes over a cell or two on the other, `across`. Both are taken wider than the
+/// ray by more than the `f32` corners are off, so a ray on a line between cells is asked of the
+/// cells on both sides. A cell the ray passes above or below costs four heights and no more.
+///
+/// The triangles are `triangles_at`'s, whose neighbours share their corners to the bit, which is
+/// what [`triangle_ray`] closes seams by. `map_elements_in_local_aabb` works a cell's far side out
+/// from its near one, and so leaves a gap of `f32` rounding before the next cell.
+///
+/// A triangle met from below by a ray that starts no more than `on_it` under its plane is passed
+/// over; none is with a negative one.
+fn height_field_ray(ray: &Ray, h: &HeightField, on_it: f64) -> Option<RayTouch> {
+    let (start, end) = near(ray, h.root_aabb())?;
+    let (heights, scale) = (h.heights(), h.scale());
+    let cells = [h.ncols(), h.nrows()];
+    // The ray in cells on x and z: where it starts and how fast it goes; and the slack.
+    let axis = |k: usize, extent: f32| {
+        let (extent, n) = (f64::from(extent), cells[k] as f64);
+        let per = n / extent;
+        let (o, v) = (ray.o[2 * k] * per + 0.5 * n, ray.v[2 * k] * per);
+        (o, v, (1e-3 + 1e-6 * extent) * per)
+    };
+    let axes = [axis(0, scale.x), axis(1, scale.z)];
+    let along = usize::from(axes[1].1.abs() > axes[0].1.abs());
+    let across = 1 - along;
+    // The cells between two travels on one axis, the slack included.
+    let span = |k: usize, from: f64, to: f64| {
+        let (o, v, slack) = axes[k];
+        let (p, q) = (o + v * from, o + v * to);
+        let last = cells[k] as f64 - 1.0;
+        let (lo, hi) = ((p.min(q) - slack).floor(), (p.max(q) + slack).floor());
+        (lo <= last && hi >= 0.0).then(|| (lo.max(0.0) as usize, hi.min(last) as usize))
+    };
+    let (first, last) = span(along, start, end)?;
+    let (o, v, slack) = axes[along];
+    let mut best: Option<RayTouch> = None;
+    for step in 0..=last - first {
+        let c = if v < 0.0 { last - step } else { first + step };
+        let (mut from, mut to) = (start, end);
+        if v != 0.0 {
+            let (x, y) = ((c as f64 - slack - o) / v, (c as f64 + 1.0 + slack - o) / v);
+            from = from.max(x.min(y));
+            to = to.min(x.max(y));
+        }
+        if best.is_some_and(|b| b.t < from) {
+            break;
+        }
+        let Some((lo, hi)) = (from <= to).then(|| span(across, from, to)).flatten() else {
+            continue;
+        };
+        let (y0, y1) = (ray.o[1] + ray.v[1] * from, ray.o[1] + ray.v[1] * to);
+        let (low, high) = (y0.min(y1) - 1e-3, y0.max(y1) + 1e-3);
+        for other in lo..=hi {
+            let (i, j) = if along == 0 { (other, c) } else { (c, other) };
+            let corners = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)]
+                .map(|at| f64::from(heights[at] * scale.y));
+            if corners.iter().all(|y| *y < low) || corners.iter().all(|y| *y > high) {
+                continue;
+            }
+            // Numbered as parry numbers them.
+            let id = (j * cells[1] + i) as u32;
+            let (left, right) = h.triangles_at(i, j);
+            let right_id = id + (cells[0] * cells[1]) as u32;
+            for (tri, id) in [(left, id), (right, right_id)] {
+                let Some(t) = tri.and_then(|tri| triangle_ray(ray, &tri, id)) else {
+                    continue;
+                };
+                if t.feature == 0 || -dot(t.n, ray.v) * t.t > on_it {
+                    keep(&mut best, t);
+                }
+            }
+        }
+    }
+    best
 }
 
 /// The ray against a two-sided triangle, edges included.
@@ -364,6 +457,83 @@ mod tests {
             hits > 900 && inside > 100 && parts.iter().all(|&p| p > 300),
             "{hits} {inside} {parts:?}"
         );
+    }
+
+    /// The walk finds what every triangle asked alone finds, on fields with holes in them and cells
+    /// from 7 mm to 80 m, for rays anywhere and rays along the lines.
+    #[test]
+    fn a_height_field_by_cells_equals_every_triangle() {
+        use rapier3d::parry::shape::HeightFieldCellStatus as Status;
+        use rapier3d::parry::utils::Array2;
+        let mut rnd = rng(58);
+        let (mut hits, mut misses) = (0, 0);
+        for (rows, cols, x, z, tall) in [
+            (2, 2, 1.0f32, 1.0f32, 0.1),
+            (9, 6, 3.0, 7.0, 0.5),
+            (17, 17, 16.0, 16.0, 0.0),
+            (23, 40, 0.3, 0.27, 0.02),
+            (30, 12, 900.0, 900.0, 60.0),
+            (11, 60, 3.0, 400.0, 2.0),
+        ] {
+            let heights = (0..rows * cols).map(|_| (tall * rnd()) as f32).collect();
+            let heights = Array2::new(rows, cols, heights);
+            let mut h = HeightField::new(heights, Vector::new(x, 1.0, z));
+            for k in (0..(rows - 1) * (cols - 1)).step_by(7) {
+                let status = [
+                    Status::CELL_REMOVED,
+                    Status::LEFT_TRIANGLE_REMOVED,
+                    Status::ZIGZAG_SUBDIVISION,
+                ][k % 3];
+                h.set_cell_status(k / (cols - 1), k % (cols - 1), status);
+            }
+            let half = (rows - 1) * (cols - 1);
+            for k in 0..1500 {
+                let size = d(Vector::new(x, 0.0, z));
+                let y = 2.0 * tall + 0.2;
+                let mut p = |on: bool| {
+                    let i = ((rnd() + 1.0) * 0.5 * rows as f64) as usize;
+                    let j = ((rnd() + 1.0) * 0.5 * cols as f64) as usize;
+                    if on {
+                        [f64::from(h.x_at(j)), y * rnd(), f64::from(h.z_at(i))]
+                    } else {
+                        [0.6 * size[0] * rnd(), y * rnd(), 0.6 * size[2] * rnd()]
+                    }
+                };
+                let (o, mut to) = (p(k % 2 == 0), p(k % 2 == 0));
+                match k % 8 {
+                    0 => to = [o[0], -o[1], o[2]],
+                    1 | 2 => to[0] = o[0],
+                    3 | 4 => to[2] = o[2],
+                    _ => {}
+                }
+                let Some(v) = unit(sub(to, o)) else {
+                    continue;
+                };
+                let len = [1e30, dot(sub(to, o), v)][k % 2];
+                let ray = Ray { o, v, len, r: 0.0 };
+                let mut want = None;
+                for c in 0..half {
+                    let (i, j) = (c % (rows - 1), c / (rows - 1));
+                    let (left, right) = h.triangles_at(i, j);
+                    for (tri, id) in [(left, c), (right, c + half)] {
+                        assert_eq!(h.triangle_at_id(id as u32), tri);
+                        if let Some(t) = tri.and_then(|t| triangle_ray(&ray, &t, id as u32)) {
+                            keep(&mut want, t);
+                        }
+                    }
+                }
+                let got = height_field_ray(&ray, &h, -1.0);
+                let same = |t: RayTouch| (t.t, t.n, t.sub, t.feature);
+                assert_eq!(
+                    got.map(same),
+                    want.map(same),
+                    "{rows}x{cols}: {o:?} {v:?} {len}"
+                );
+                hits += u32::from(got.is_some());
+                misses += u32::from(got.is_none());
+            }
+        }
+        assert!(hits > 2000 && misses > 1000, "{hits} {misses}");
     }
 
     /// No `ShapeRef` makes a rounded shape, so `tests/entry_points.rs` cannot ask for one: a round

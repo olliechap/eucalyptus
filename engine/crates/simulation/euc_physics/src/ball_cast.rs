@@ -21,12 +21,12 @@
 
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
-use rapier3d::parry::shape::{ConvexPolyhedron, Shape, Triangle, TypedShape};
+use rapier3d::parry::shape::{ConvexPolyhedron, HeightField, Shape, Triangle, TypedShape};
 
 use crate::local_frame::{normalised, rotate, rotate_by};
 
 mod ray;
-pub(crate) use ray::{cast_ray, RayCast};
+pub(crate) use ray::{cast_ray, cast_ray_again, RayCast, RayTouch};
 
 type D3 = [f64; 3];
 
@@ -264,6 +264,20 @@ fn swept_aabb(ray: &Ray, a: f64, b: f64) -> Aabb {
 /// near `bounds`, the shape's box, is walked: the length of a query costs nothing beyond it.
 fn pieces(ray: &Ray, bounds: &Aabb, each: &mut dyn FnMut(&Aabb) -> Option<f64>) {
     const PIECE: f64 = 2.0;
+    let Some((mut a, end)) = near(ray, bounds) else {
+        return;
+    };
+    while a <= end {
+        let b = (a + PIECE).min(end);
+        if each(&swept_aabb(ray, a, b)).is_some_and(|t| t <= b) || b <= a {
+            return;
+        }
+        a = b;
+    }
+}
+
+/// The part of the ray near `bounds`, a shape's box, from one travel to another.
+fn near(ray: &Ray, bounds: &Aabb) -> Option<(f64, f64)> {
     let (lo, hi) = (d(bounds.mins), d(bounds.maxs));
     let (mut a, mut end) = (0.0f64, ray.len);
     for k in 0..3 {
@@ -272,7 +286,7 @@ fn pieces(ray: &Ray, bounds: &Aabb, each: &mut dyn FnMut(&Aabb) -> Option<f64>) 
         let (lo, hi) = (lo[k] - grow - ray.o[k], hi[k] + grow - ray.o[k]);
         if ray.v[k] == 0.0 {
             if lo > 0.0 || hi < 0.0 {
-                return;
+                return None;
             }
             continue;
         }
@@ -280,13 +294,7 @@ fn pieces(ray: &Ray, bounds: &Aabb, each: &mut dyn FnMut(&Aabb) -> Option<f64>) 
         a = a.max(x.min(y));
         end = end.min(x.max(y));
     }
-    while a <= end {
-        let b = (a + PIECE).min(end);
-        if each(&swept_aabb(ray, a, b)).is_some_and(|t| t <= b) || b <= a {
-            return;
-        }
-        a = b;
-    }
+    (a <= end).then_some((a, end))
 }
 
 /// The ball against a point grown by `rr` (a vertex, or a ball target's centre).

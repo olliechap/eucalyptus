@@ -19,7 +19,7 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 ///
 /// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`,
 /// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`, `phys25`, `phys30`, `phys26`, `phys31`,
-/// `phys27`, `phys35`, `phys39`) names
+/// `phys27`, `phys35`, `phys39`, `phys58`) names
 /// `change`: every thread then starts with that change switched off, so a whole test run shows
 /// the values main had before it (the pin proof's matrix). The switches below still set it per
 /// thread.
@@ -52,6 +52,8 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// own BVH query, and no placement on the start sample's bounds. Its exact-output changes (the
 /// one-line envelope test, the reach bound's shared swept box, the part state's face lines kept
 /// once) stay: they move no output and no count.
+///
+/// PHYS-58's `phys58` leaves a ray that parry finds no height field for as a miss.
 fn before(change: &str) -> bool {
     std::env::var("EUC_PHYSICS_BEFORE").is_ok_and(|v| v.split(',').any(|c| c.trim() == change))
 }
@@ -84,6 +86,7 @@ thread_local! {
     static REACH_CULL_OFF: Cell<bool> = Cell::new(before("phys35"));
     static PHYS39_OFF: Cell<bool> = Cell::new(before("phys39"));
     static EXACT_BALL_OFF: Cell<bool> = Cell::new(before("phys27"));
+    static CELL_LINES_OFF: Cell<bool> = Cell::new(before("phys58"));
     static HULLSHIFT_OFF: Cell<bool> =
         Cell::new(before("phys24") || before("clip") || before("rebase") || before("hullshift"));
 }
@@ -187,6 +190,16 @@ pub fn set_exact_ball_off(off: bool) -> bool {
 
 pub(crate) fn exact_ball_off() -> bool {
     EXACT_BALL_OFF.with(Cell::get)
+}
+
+/// Leaves a ray that parry finds no height field for as a miss on this thread (`true`), as before
+/// PHYS-58, or turns that back off. Only for the rows that show what PHYS-58 moved and its cost.
+pub fn set_cell_lines_off(off: bool) -> bool {
+    CELL_LINES_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn cell_lines_off() -> bool {
+    CELL_LINES_OFF.with(Cell::get)
 }
 
 /// How many times this thread's credit rule zeroed a credit across that still pointed out of a
