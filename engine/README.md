@@ -11,7 +11,7 @@ has an **Implementation status** that says what this tree has built and what is 
 
 From this directory, with Rust 1.99 (`rust-toolchain.toml` selects it). `cargo run -p xtask -- ci`
 runs every check in order (format, clippy, tests, determinism, layers, server, settings, build plan,
-and cargo-deny when it is installed). The main ones on their own:
+the vet store, cargo-deny and cargo-vet). The main ones on their own:
 
 ```bash
 cargo fmt --all -- --check

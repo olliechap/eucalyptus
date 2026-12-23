@@ -37,6 +37,7 @@ mod ship_features;
 mod sides;
 mod soak;
 mod starter;
+mod supply_chain;
 mod target_guard;
 mod wasm_test;
 mod web;
@@ -56,6 +57,7 @@ fn main() {
         Some("check-deps") => check_deps(),
         Some("check-lockfile") => check_lockfile(),
         Some("check-server") => check_server(),
+        Some("check-supply-chain") => check_supply_chain(),
         Some("check-det-math") => check_det_math(),
         Some("check-code-pins") => check_code_pins(args.next().as_deref()),
         Some("check-test-hooks") => check_test_hooks(),
@@ -120,6 +122,7 @@ fn main() {
             eprintln!("       {}", graphs::USAGE);
             eprintln!("       cargo run -p xtask -- check-lockfile");
             eprintln!("       cargo run -p xtask -- check-server");
+            eprintln!("       cargo run -p xtask -- check-supply-chain");
             eprintln!("       cargo run -p xtask -- check-det-math");
             eprintln!("       cargo run -p xtask -- check-code-pins [--list]");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
@@ -1436,6 +1439,25 @@ fn check_lockfile() {
         }
         Err(err) => {
             eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Checks that every third-party crate version is recorded in the cargo-vet store as the policy
+/// allows (BUILD-48).
+fn check_supply_chain() {
+    let engine = workspace_root();
+    match supply_chain::check(&engine, &engine.join(".."), supply_chain::BASELINE_HASH) {
+        Ok(summary) => println!(
+            "supply chain check ok: {} third-party packages, {} exemptions (nobody audited these; {} in the baseline), {} audits",
+            summary.locked, summary.exemptions, summary.baseline, summary.audits
+        ),
+        Err(problems) => {
+            for problem in &problems {
+                eprintln!("{problem}");
+            }
+            eprintln!("{} supply chain problems", problems.len());
             std::process::exit(1);
         }
     }

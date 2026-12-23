@@ -82,7 +82,9 @@
 
 **Built (server and async-runtime checks per shipping triple, BUILD-18, review).** `xtask check-server` also reads the release matrix and checks each of its five triples on its own resolve (`cargo metadata --filter-platform <triple>`, less the declarations whose `cfg` does not hold there): no shared or server crate links presentation code, no server build links what it must not, and no shared, server or client crate links an async runtime, with every edge followed and each problem naming its triple. The matrix ships a web build, so wasm32 is checked like the others (without the server builds). The pass over every native target at once, which skips the edges only WebAssembly asks for, stays, for targets that do not ship yet. The added pass costs about 4 s, 0.8 s a triple, on the shared container.
 
-**Still to do.** The RON layer map checked against `cargo metadata`, the editor, console and cook-worker profiles, a remote sccache and snapshots shared across machines (BUILD-35), the codegen tools the driver execs, the hot-build benchmark, cook and verify steps, `cargo-vet` (BUILD-48, policy in `reviews/build48-ruling.md`; signature checks on its imports are BUILD-49), the forge hook and the agent surface. Remote execution is v2.
+**Built (cargo-vet store and its check, BUILD-48, review).** `engine/supply-chain/` is the cargo-vet store, written by `cargo vet init` (0.10.5): every registry crate version in `engine/Cargo.lock` is an exemption, which records that nobody audited it. `baseline.txt` beside it lists those exemptions, and `xtask` pins its BLAKE3 hash. Two `xtask ci` steps after `cargo deny` read the store. `supply chain check` (`xtask check-supply-chain`, `xtask/src/supply_chain.rs`) needs no cargo-vet: it refuses a locked version with no record, an exemption outside the baseline, `patch:`, `line:` and `new:` forms, an audit with an empty `who` or `notes`, imports, trusted entries, wildcard audits, custom criteria and `[policy]` tables, and a changed baseline, and lists every problem. `cargo vet` (`cargo vet --locked --frozen`) runs offline and fails when cargo-vet is missing or older than 0.10.5, unless `--allow-missing vet`. The check reads records, not identities: that a person wrote an audit is for the protected area (`engine/supply-chain`: security, architect) and the pull request's review. It covers neither `engine/fuzz`, which has no committed lock, nor a game's own lock. Policy: `reviews/build48-ruling.md`.
+
+**Still to do.** The RON layer map checked against `cargo metadata`, the editor, console and cook-worker profiles, a remote sccache and snapshots shared across machines (BUILD-35), the codegen tools the driver execs, the hot-build benchmark, cook and verify steps, signature checks on `cargo-vet` imports (BUILD-49), the forge hook and the agent surface. Remote execution is v2.
 
 ## Purpose and scope
 
@@ -356,7 +358,7 @@ pub enum BuildError {
 - **Pipelines** (`build/pipelines/<id>.ron`): one `CiPipeline`. Gate IDs inside `Verify` steps are strings (`"gate.perf.euc_ecs"`); the verify crate owns their meaning.
 - **`deny.toml`**: licence allow (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, Zlib, ISC, BSL-1.0, MPL-2.0, plus human-approved exceptions such as the Unicode, CC0 and font licences), bans (GPL-3.0, AGPL-3.0, and any non-allow licence), advisory DB age ≤ 7 days in CI.
 - **Release matrix** (`engine/ci/release-matrix.ron`, BUILD-13): `(rows: [(name, kind: Client | Server | Web, profile: Option<String>, target)])`, read by `euc_build::ReleaseMatrix` and by `xtask release-matrix`, `xtask build --row` and `xtask check-server`. Protected (`engine/ci`, qa-lead): a row change needs a person.
-- **`vet` audits** (`supply-chain/`): `cargo-vet` imports and a `audits.toml` entry per third-party crate, with the human who accepted it.
+- **`vet` audits** (`engine/supply-chain/`): the cargo-vet store. Exemptions in `config.toml` record versions nobody audited, in four forms: listed in `baseline.txt`, or with notes `patch: <reason>`, `line: reviews/<file>.md` or `new: reviews/<file>.md`. `audits.toml` holds only audits done by the person each one names. There are no imports until BUILD-49.
 - **Unsafe allow-list** (`build/unsafe-crates.txt`): the README §7.3 list, one crate per line. CI fails if the file and the README list differ.
 - **Cache config**: `.cargo/config.toml` sets `rustc-wrapper = "sccache"`. Remote endpoint is an env var (`EUCALYPTUS_SCCACHE_ENDPOINT`), never committed.
 - **CI report**: `CiReport` JSON in the run artefact store, keyed by `(pipeline, commit)`.
@@ -436,7 +438,7 @@ not vendor it into the workspace; flag the choice for human approval before adop
 - **Layer map** generated once from the module list and checked by hand against README §7.1, then enforced.
 - **Profiles and pipelines** for P1 (`dev`, `headless`, pre-merge, nightly). Shipping profiles land at P2.
 - **sccache** endpoint for CI (object store). Laptops work with a disk cache and no endpoint.
-- **`deny.toml` and an empty `cargo-vet` store** with the first-party policy recorded by a human.
+- **`deny.toml` and an empty `cargo-vet` store** with the first-party policy recorded by a human (set by delegated ruling, `reviews/build48-ruling.md`; the new-crate rule is still BUILD-D6).
 - **Forge credentials** for the CI hook (pull-request status, merge queue). Not committed.
 - **Cook CLI** from the asset pipeline, even if P1's cook scope is `Smoke` on an empty project.
 - **Verify binary** on release images; optional on P1 developer machines.
