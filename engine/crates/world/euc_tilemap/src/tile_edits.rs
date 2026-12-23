@@ -1,17 +1,18 @@
-//! Edits to a streamed map's cells at run time (TILE-17): what
+//! Edits to a chunked map's cells at run time (TILE-17, TILE-20): what
 //! [`StreamedTileMap::set_tile`](crate::StreamedTileMap::set_tile) and
 //! [`set_value`](crate::StreamedTileMap::set_value) keep, and [`TileEdits`], how a save holds
 //! them.
 //!
 //! An edit is kept beside the cooked chunks as a delta, never written into them, so a chunk may
-//! be dropped and read again under it. Whether an edit is taken, and what it costs, depend only
+//! be dropped and read again under it. A layer held whole, because it is small or has parallax, is
+//! edited the same way, by the chunks its cells would be cut into. Whether an edit is taken, and what it costs, depend only
 //! on the map and the edits before it, never on which chunks are resident.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::chunked::StreamedLayer;
+use crate::chunked::{cell_index, chunk_width};
 use crate::{ChunkKey, ChunkedMap, LayerRef, TilemapError, EMPTY_TILE};
 
 /// What one edited cell is counted as, in bytes: its entry with the map's own overhead.
@@ -59,15 +60,63 @@ fn refuse(message: String) -> TilemapError {
     TilemapError::Edit(message)
 }
 
-fn streamed(map: &ChunkedMap, layer: LayerRef) -> Result<StreamedLayer, TilemapError> {
-    map.streamed_layer(layer)
-        .copied()
-        .ok_or_else(|| refuse(format!("{layer:?} is not a streamed layer")))
+/// A layer's columns and rows, streamed or not.
+fn size(map: &ChunkedMap, layer: LayerRef) -> Result<(u32, u32), TilemapError> {
+    let asset = map.asset();
+    match layer {
+        LayerRef::Tile(i) => {
+            let layer = asset.map.layers.get(usize::from(i));
+            layer.map(|l| (l.tiles.width, l.tiles.height))
+        }
+        LayerRef::Value(i) => {
+            let layer = asset.values.get(usize::from(i));
+            layer.map(|l| (l.width, l.height))
+        }
+    }
+    .ok_or_else(|| refuse(format!("the map has no layer {layer:?}")))
+}
+
+/// The chunk of a cell and its place in it; refuses a layer the map does not have and a cell
+/// off it.
+fn locate(
+    map: &ChunkedMap,
+    layer: LayerRef,
+    (col, row): (i64, i64),
+) -> Result<(ChunkKey, u16), TilemapError> {
+    let (width, height) = size(map, layer)?;
+    if !(0..i64::from(width)).contains(&col) || !(0..i64::from(height)).contains(&row) {
+        return Err(refuse(format!(
+            "cell {col},{row} is off {layer:?}, {width}x{height} cells"
+        )));
+    }
+    let c = map.chunk_cells();
+    let (col, row) = (col as u32, row as u32);
+    let key = ChunkKey {
+        layer,
+        chunk: (col / c, row / c),
+    };
+    // A chunk is at most 256 cells a side, so a place in it fits 16 bits.
+    Ok((key, cell_index(c, width, col, row) as u16))
 }
 
 impl EditStore {
     pub(crate) fn chunk(&self, key: ChunkKey) -> Option<&ChunkEdits> {
         self.chunks.get(&key)
+    }
+
+    /// The chunks of `layer` with an edited cell, in key order.
+    fn layer(&self, layer: LayerRef) -> impl Iterator<Item = (&ChunkKey, &ChunkEdits)> {
+        let first = ChunkKey {
+            layer,
+            chunk: (0, 0),
+        };
+        let from = self.chunks.range(first..);
+        from.take_while(move |(key, _)| key.layer == layer)
+    }
+
+    /// Whether a cell of `layer` is edited.
+    pub(crate) fn any_in(&self, layer: LayerRef) -> bool {
+        self.layer(layer).next().is_some()
     }
 
     pub(crate) fn cells(&self) -> usize {
@@ -78,26 +127,18 @@ impl EditStore {
         self.cells as u64 * EDIT_CELL_BYTES + self.chunks.len() as u64 * EDIT_CHUNK_BYTES
     }
 
-    /// Keeps `edit` for a cell. Refuses a layer that does not stream, a cell off it, a tile past
-    /// its layer's set, a flip above 7, and a cell not edited before that would take the edits
+    /// Keeps `edit` for a cell. Refuses a layer the map does not have, a cell off it, a tile
+    /// past its layer's set, a flip above 7, and a cell not edited before that would take the edits
     /// past `limit` bytes; what was kept stays as it was.
     pub(crate) fn set(
         &mut self,
         map: &ChunkedMap,
         layer: LayerRef,
-        (col, row): (i64, i64),
+        at: (i64, i64),
         edit: CellEdit,
         limit: u64,
     ) -> Result<(), TilemapError> {
-        let streamed = streamed(map, layer)?;
-        if !(0..i64::from(streamed.width)).contains(&col)
-            || !(0..i64::from(streamed.height)).contains(&row)
-        {
-            return Err(refuse(format!(
-                "cell {col},{row} is off {layer:?}, {}x{} cells",
-                streamed.width, streamed.height
-            )));
-        }
+        let (key, at) = locate(map, layer, at)?;
         let CellEdit { cell, flip } = edit;
         match layer {
             LayerRef::Tile(i) => {
@@ -122,14 +163,6 @@ impl EditStore {
                 }
             }
         }
-        let c = map.chunk_cells();
-        let (col, row) = (col as u32, row as u32);
-        let key = ChunkKey {
-            layer,
-            chunk: (col / c, row / c),
-        };
-        // A chunk is at most 256 cells a side, so a place in it fits 16 bits.
-        let at = streamed.cell_index(c, col, row) as u16;
         let known = self.chunks.get(&key);
         if !known.is_some_and(|cells| cells.contains_key(&at)) {
             let chunk = if known.is_none() { EDIT_CHUNK_BYTES } else { 0 };
@@ -145,17 +178,40 @@ impl EditStore {
         Ok(())
     }
 
+    /// Forgets the edit of a cell, and with a chunk's last one what the chunk cost. False when the
+    /// cell was not edited; refuses a layer the map does not have and a cell off it.
+    pub(crate) fn forget(
+        &mut self,
+        map: &ChunkedMap,
+        layer: LayerRef,
+        at: (i64, i64),
+    ) -> Result<bool, TilemapError> {
+        let (key, at) = locate(map, layer, at)?;
+        let Some(chunk) = self.chunks.get_mut(&key) else {
+            return Ok(false);
+        };
+        let edited = chunk.remove(&at).is_some();
+        if chunk.is_empty() {
+            self.chunks.remove(&key);
+        }
+        self.cells -= usize::from(edited);
+        Ok(edited)
+    }
+
     pub(crate) fn save(&self, map: &ChunkedMap) -> TileEdits {
         let c = map.chunk_cells();
+        let asset = map.asset();
+        // A layer past what a `LayerRef` can name takes no edits.
+        let tiles = (0..=u16::MAX).take(asset.map.layers.len());
+        let values = (0..=u16::MAX).take(asset.values.len());
         let mut layers = Vec::new();
-        for layer in map.streamed() {
+        for layer in tiles.map(LayerRef::Tile).chain(values.map(LayerRef::Value)) {
+            let Ok((width, height)) = size(map, layer) else {
+                continue;
+            };
             let mut cells = Vec::new();
-            let chunks = self
-                .chunks
-                .iter()
-                .filter(|(key, _)| key.layer == layer.layer);
-            for (key, edits) in chunks {
-                let w = layer.chunk_size(c, key.chunk).map_or(1, |s| s.0);
+            for (key, edits) in self.layer(layer) {
+                let w = chunk_width(c, width, key.chunk.0);
                 for (&at, edit) in edits {
                     let at = u32::from(at);
                     cells.push((
@@ -171,9 +227,9 @@ impl EditStore {
             }
             cells.sort_unstable_by_key(|&(col, row, ..)| (row, col));
             layers.push(LayerEdits {
-                layer: layer.layer,
-                width: layer.width,
-                height: layer.height,
+                layer,
+                width,
+                height,
                 cells,
             });
         }
@@ -194,11 +250,11 @@ impl EditStore {
                 return Err(refuse(format!("{layer:?} is out of order or repeated")));
             }
             last = Some(layer);
-            let now = streamed(map, layer)?;
-            if (now.width, now.height) != (saved.width, saved.height) {
+            let (width, height) = size(map, layer)?;
+            if (width, height) != (saved.width, saved.height) {
                 return Err(refuse(format!(
-                    "{layer:?} was {}x{} cells when saved and is {}x{}",
-                    saved.width, saved.height, now.width, now.height
+                    "{layer:?} was {}x{} cells when saved and is {width}x{height}",
+                    saved.width, saved.height
                 )));
             }
             let mut previous = None;

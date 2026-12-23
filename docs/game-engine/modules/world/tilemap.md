@@ -61,6 +61,8 @@ prop drawn past the edge gets no blocker) for each near one; `unload_all` drops 
 
 **Built (edits to streamed layers, TILE-17, review).** `StreamedTileMap::set_tile` and `set_value` edit a streamed layer's cells at run time. An edit is kept as a delta beside the chunks, by cell, and read over the cooked cell by the draw, `tile`, `value`, `value_cells` and `tile_cells` alike, so it survives its chunk being dropped and shows again when the chunk is read back. A chunk not resident takes edits too: they are kept, and the cell still draws nothing and reads `NotResident` until the chunk is in. Whether an edit is taken depends only on the map and the edits before it, never on load timing: it is refused, with nothing changed, off a streamed layer, for a tile past the layer's set or a flip above 7, and when a cell not edited before would take the edits past `tile.stream_edits_mb` (16 bytes a cell and 128 a chunk with one). Edits are never evicted, are outside `tile.stream_budget_mb`, and are added to what `charge_to` counts. `save_edits` gives them as `TileEdits` (serde, by layer cell, so another chunk size takes them) and `restore_edits` replaces the map's edits with a save's, all or nothing. A collision region laid out before an edit takes it through the new `CollisionWorld::set_cell`. A walk whose map changes as it goes gives the same `move_circle` results bit for bit at any load timing as over the edited whole map.
 
+**Built (edits to layers that do not stream, TILE-20, review).** `set_tile` and `set_value` take every tile and value layer of a chunked map: the small and parallax layers held whole in the meta too, by the same rules, under the same `tile.stream_edits_mb` and in the same `TileEdits` save. Their cells are always there, so an edit shows at once and they never read `NotResident`. `StreamedTileMap::map` still gives their cooked cells; `tile` and `value` give the edited ones. `reset_cell(layer, col, row)` makes one cell of any layer the cooked one again and gives back what its edit counted for. A save needs only that each layer it names exists at the same size, so TILE-17's saves restore, and so do those whose layer has since stopped or started streaming.
+
 **Built (worlds of maps, TILE-18, review).** `euc_tilemap_cook::assemble_world` joins every map of a Tiled `.world` file, or every level of an LDtk world, into one `.tilechunks` file; `MapCooker::cook_world` runs it as the cook step `euc.tilemap.world`. Layers with the same name, tile set, order, offset within a cell, hidden flag and properties join, keeping each map's own layer order; equal tile sets merge; a parallax layer stays its map's own; LDtk levels at another `worldDepth` keep their own layers. Objects move to their map's place and are renumbered across the world, references included, and the object layer `world_maps` lists each map as a rectangle with its properties, its own `x` and `y` properties saying which world pixel the joined map's corner is. Two maps filling the same cell of the same layer is an error, as are maps of different grids and `.world` file-name patterns. A streamed layer may hold 1 G cells and a map's streamed layers 4 G (`MAX_STREAMED_LAYER_CELLS`, `MAX_STREAMED_MAP_CELLS`), while each source map, and anything held whole (`load_whole`), keeps the import's 16 M a layer; `write_chunked_from` writes a map from cells given a chunk at a time. `MTCH` stays version 1, so a build from before this refuses a larger file with an error. `eucalyptus-cook tilemap import` and `tilemap chunks` cook a map, a level or a world from the command line through the project's cook cache. Recounted at up to 32,768 cells across, no read arrives late at a 12 px a frame camera on a simulated hard disk, SSD or network, so chunks stay row by row (tables in the build spec).
 
 **Still to do.** Autotiling rules (LDtk's computed auto-layer tiles import; its rules and Tiled's Wang sets do not), Tiled object templates and image-collection tile sets, collision shapes per tile beyond cell classes and blockers, `.world` file-name patterns, object tools on the agent surface (the `tilemap_*` tools read object layers' names and counts but do not edit objects), and a tile painting tool in the world editor (the studio's).
@@ -93,7 +95,7 @@ Tilemaps are the world format of 2D games: a grid of small images from one sheet
 3. `TileLayer` and `TilePattern` visibility queries. Built.
 4. Multi-layer maps with draw order and parallax; object layers, solid ones fed to the collision world as blockers. Built (TILE-01, done; TILE-02, done).
 5. Tiled and LDtk import into these types, as this module's cook step (`euc_tilemap_cook`). Built (TILE-03, done). Whole Tiled and LDtk worlds joined into one chunked map, and the `eucalyptus-cook tilemap` commands (TILE-18, review).
-6. A chunked layer for streamed maps (v2). Built (TILE-05, review): `.tilechunks` maps, `StreamedTileMap`, `MapCooker::cook_chunked`. Its cells are edited at run time and the edits saved (TILE-17, review).
+6. A chunked layer for streamed maps (v2). Built (TILE-05, review): `.tilechunks` maps, `StreamedTileMap`, `MapCooker::cook_chunked`. Its cells are edited at run time and the edits saved (TILE-17, review), on its layers that do not stream too (TILE-20, review).
 7. The agent surface and a world-editor paint tool. Agent surface built (TILE-04); the paint tool is the studio's.
 8. Collision grids and kinematic queries: `CellClasses`, `CellGrid`, `CollisionWorld` with chunks and blockers, `move_circle`, `raycast`, `line_of_sight`, `class_at` and `path_cost`. Built (TILE-06, done).
 
@@ -214,11 +216,13 @@ impl StreamedTileMap {
                       outside: u8, value: impl Fn(u32) -> u8) -> Option<CellGrid>;
     pub fn stats(&self) -> TileStreamStats;
     pub fn charge_to(&mut self, residency: &Arc<ResidencyManager>, id: AssetId);  // TILE-19
-    // Run-time edits (TILE-17).
+    // Run-time edits (TILE-17), on every layer (TILE-20).
     pub fn set_tile(&mut self, layer: u16, col: i32, row: i32, tile: TileId, flip: u8)
         -> Result<(), TilemapError>;
     pub fn set_value(&mut self, layer: u16, col: i32, row: i32, value: u8)
         -> Result<(), TilemapError>;
+    pub fn reset_cell(&mut self, layer: LayerRef, col: i32, row: i32)
+        -> Result<bool, TilemapError>;                               // TILE-20
     pub fn save_edits(&self) -> TileEdits;
     pub fn restore_edits(&mut self, edits: &TileEdits) -> Result<(), TilemapError>;
 }

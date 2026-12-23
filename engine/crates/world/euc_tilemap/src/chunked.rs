@@ -114,7 +114,7 @@ fn chunk_size_ok(cells: u32) -> bool {
     (16..=256).contains(&cells) && cells.is_power_of_two()
 }
 
-/// A streamed layer: a tile layer by its index in [`TileMap::layers`](crate::TileMap::layers),
+/// A layer of a chunked map, streamed or not: a tile layer by its index in [`TileMap::layers`](crate::TileMap::layers),
 /// or a value layer by its index in [`TileMapAsset::values`]. Tile layers sort first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum LayerRef {
@@ -167,13 +167,6 @@ impl StreamedLayer {
         ))
     }
 
-    /// Where the layer's cell `col`, `row` is in its chunk, row by row from the chunk's corner.
-    pub(crate) fn cell_index(&self, chunk_cells: u32, col: u32, row: u32) -> u32 {
-        let c = chunk_cells;
-        let w = self.chunk_size(c, (col / c, row / c)).map_or(0, |s| s.0);
-        (row % c) * w + col % c
-    }
-
     /// The bytes one chunk of `cells` cells takes.
     fn chunk_bytes(&self, cells: u64) -> u64 {
         match self.layer {
@@ -181,6 +174,19 @@ impl StreamedLayer {
             LayerRef::Value(_) => cells,
         }
     }
+}
+
+/// The cells across the chunks in column `cx` of a layer `width` cells wide, which that column
+/// is on.
+pub(crate) fn chunk_width(chunk_cells: u32, width: u32, cx: u32) -> u32 {
+    chunk_cells.min(width - cx * chunk_cells)
+}
+
+/// Where cell `col`, `row` of a layer `width` cells wide is in its chunk, row by row from the
+/// chunk's corner.
+pub(crate) fn cell_index(chunk_cells: u32, width: u32, col: u32, row: u32) -> u32 {
+    let c = chunk_cells;
+    (row % c) * chunk_width(c, width, col / c) + col % c
 }
 
 /// The cells of one chunk once read.

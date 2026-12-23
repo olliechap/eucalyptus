@@ -32,7 +32,8 @@
 - `src/chunked.rs`, `src/chunk_io.rs`, `src/tile_stream.rs` (TILE-05, review): chunked maps
   (`.tilechunks`), read by range through `euc_io` and streamed around views by
   `StreamedTileMap`; `MapCooker::cook_chunked` in `euc_tilemap_cook`. The crate depends on
-  `euc_io` too. `src/tile_edits.rs` (TILE-17, review) keeps the game's edits to streamed cells.
+  `euc_io` too. `src/tile_edits.rs` (TILE-17, review) keeps the game's edits, to
+  layers that do not stream too (TILE-20, review).
 - `euc_tilemap_cook`'s `src/world.rs` and `eucalyptus-cook tilemap` (TILE-18, review): Tiled
   `.world` files and LDtk worlds joined into one chunked map, and the cook commands for every map.
 - **Missing:** autotile rules, Tiled templates, per-tile collision shapes, the editor paint tool.
@@ -1425,10 +1426,8 @@ Choices made here, and why:
   re-cook that reorders layers of one size, or renumbers a set's tiles, is not detected.
 
 Still open:
-- Only streamed layers take edits; whether a layer streams depends on `min_layer_cells`. Taking
-  edits on the meta's layers too is TILE-20.
-- There is no call to set one cell back to the cooked map's; `restore_edits` replaces them all
-  (TILE-20).
+- Only streamed layers took edits, and no call set one cell back to the cooked map's; both are
+  built in TILE-20 (review).
 - `bench_streamed_draw_1080p` times a map with no edits; a view full of edited chunks has no bench.
 - The full `cargo run -p xtask -- ci` was not run by the implementer: the batch's merge thread
   runs it (`reviews/p5/parallel-batching-ruling.md`, Q1).
@@ -1722,11 +1721,72 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | TILE-17 | todo |
+| P5 | S | TILE-17 | review |
 
 **Scope.** Filed by `reviews/p5/batch2-ruling.md` (point 5). `StreamedTileMap::set_tile` and `set_value` also
 take a chunked map's resident layers, parallax layers included, under the same limit and in the same
 save. Add a call that restores one cooked cell.
+
+**Read first.** `reviews/p5/batch2-ruling.md` (point 5); TILE-17 above; `euc_tilemap/src/tile_edits.rs`
+(`EditStore`), `src/tile_stream.rs` (`visible_sets`, `each_streamed`, `tile`, `value`, `region_cells`).
+
+**Change.** `euc_tilemap`: `src/tile_edits.rs`, `src/tile_stream.rs`, `src/chunked.rs` (a cell's place
+in its chunk, from the layer's width), `src/lib.rs` (docs), `src/tile_edits_tests.rs`. Docs: the module
+spec, `progress.md`, `docs/guide/big-maps.md`, `docs/what-to-use.md`. The `MTCH` format and
+`TileEdits` do not change.
+
+**API.**
+
+```rust
+impl StreamedTileMap {
+    // set_tile, set_value, save_edits, restore_edits: as they were, now for every layer.
+    pub fn reset_cell(&mut self, layer: LayerRef, col: i32, row: i32)
+        -> Result<bool, TilemapError>; // whether it was edited
+}
+```
+
+**Steps.**
+1. Take edits on every tile and value layer of the map into the same delta. A layer that does not stream is
+   keyed by the chunks it would be cut into, so an edit costs the same 16 bytes a cell and 128 a chunk.
+2. Read the delta over the meta's cells in the draw and in `tile`, `value`, `value_cells` and `tile_cells`.
+   These cells are always there: they never read `NotResident`. A layer without an edit keeps its draw loop.
+3. `reset_cell` forgets one edit, and the chunk's 128 bytes with its last; it refuses what an edit would
+   for the layer and the cell, whatever is resident.
+4. The save holds every edited layer in `LayerRef` order. Restore needs only that the layer exists
+   at the same size, so a TILE-17 save restores, and so does one whose layer has since stopped or
+   started streaming.
+
+**Tests.** In `src/tile_edits_tests.rs`: `layers_that_do_not_stream_take_edits_as_the_whole_map_does`
+(seeded over parallax, small and streamed tile and value layers, at three chunk sizes, before any read and
+after, and through a save); `a_save_from_before_whole_layers_took_edits_still_restores` (TILE-17's text,
+fixed, also into a map where nothing streams); `a_reset_cell_is_the_cooked_one_again`;
+`every_layer_shares_the_edit_limit`. `bad_edits_and_saves_are_refused_and_change_nothing` said that
+layers in the meta refuse edits; it now says they refuse the bad ones, and covers `reset_cell`.
+
+**Settings.** None new. `tile.stream_edits_mb` bounds every layer's edits together.
+
+**Done when.** `cargo test -p euc_tilemap --features tools`; `cargo test -p euc_tilemap_cook -p
+euc_gameplay_topdown -p euc_iso`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** Whether an edit is taken still never depends on what is resident; `min_layer_cells` changes neither what
+a game may edit nor what an edit costs.
+
+**Built (review).** As above. Provisional on: TILE-05 and TILE-17 (`review`). Choices made here:
+
+- **The delta, not the meta's cells.** Writing into the layer itself would need the cooked cell kept
+  to set it back, and would split the save and the limit in two. `StreamedTileMap::map` therefore still gives
+  the cooked cells of these layers; `tile` and `value` give the edited ones.
+- **`reset_cell` takes a `LayerRef`,** one call for both kinds, since it needs no value.
+- **It does not write the collision world.** The cooked value may not be resident to write. The game reads
+  `value` once it is, or lays the region out again.
+
+**Measured** (release, on the cloud container beside other builds, so noisy): `bench_streamed_draw_1080p`,
+a map with no edits, best of three medians 0.69 ms, and 0.68 ms before this WP.
+
+**Still open.**
+- Object layers and tile sets take no edits.
+- `bench_streamed_draw_1080p` still times a map with no edits.
+- The full `cargo run -p xtask -- ci` was not run by the implementer: it is run at the merge.
 
 **Spec.** [tilemap.md](../../modules/world/tilemap.md); TILE-17.
 

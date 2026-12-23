@@ -139,9 +139,9 @@ regions.update(&mut collision, player.pos, |load| {
 
 ## Change cells while the game runs
 
-`set_tile` and `set_value` edit a streamed layer's cell: a wall broken, a crop planted, a door
-opened. The edit draws and reads at once if its chunk is resident, and is kept when the chunk is
-dropped and read again. (Built in TILE-17.)
+`set_tile` and `set_value` edit a cell of any tile or value layer: a wall broken, a crop planted, a
+door opened. The edit draws and reads at once if its chunk is resident, and is kept when the chunk is
+dropped and read again. (Built in TILE-17 and TILE-20.)
 
 ```rust
 world_map.set_value(WALLS, col, row, FLOOR)?;
@@ -155,11 +155,16 @@ collision.set_cell((col, row), FLOOR);              // a region already laid out
 - **The chunk need not be resident.** The edit is kept either way, and shows once the chunk is in;
   until then the cell reads `NotResident`. An edit's result never depends on load timing, so edits
   made on the fixed tick replay the same.
-- **Only streamed layers take edits.** A layer under `min_layer_cells` stays in the meta and
-  refuses them; lower `min_layer_cells` when cooking if the game edits it. A parallax layer never
-  streams whatever `min_layer_cells` is, so it takes no edits (TILE-20).
-- **`tile.stream_edits_mb`** (default 16, about a million cells) bounds the edits. Past it, a cell
-  not edited before is refused with an error and nothing changes; edited cells can still change.
+- **Layers that do not stream take edits too**, small and parallax ones, by the same calls. Their
+  cells are always there, so the edit shows at once. Read them with `tile` and `value`:
+  `world_map.map()` still gives the cooked cells.
+- **Set one cell back** to the cooked map's with `reset_cell(LayerRef::Value(WALLS), col, row)`. It
+  returns whether the cell was edited, and frees what the edit counted for. To put the
+  cooked cell back in the collision world, read it with `value` when its chunk is resident, or lay
+  the region out again.
+- **`tile.stream_edits_mb`** (default 16, about a million cells) bounds the edits of all the map's
+  layers together. Past it, a cell not edited before is refused with an error and nothing changes;
+  edited cells can still change.
   `stats()` gives `edited_cells`, `edit_bytes` and `edit_limit_bytes`. The bytes are outside
   `tile.stream_budget_mb` and are part of what `charge_to` counts, from the next `update`.
 
@@ -174,8 +179,8 @@ world_map.restore_edits(&save.map_edits)?;
 regions.unload_all(&mut collision, |_| {});   // laid out again by the next update
 ```
 
-A map cooked again with another chunk size still takes the save. One whose layer changed size, or
-no longer streams, refuses it.
+A map cooked again with another chunk size or another `min_layer_cells` still takes the save. One whose
+layer changed size, or is gone, refuses it.
 
 ## Look at it with the agent tools
 
@@ -185,6 +190,4 @@ the file is cook output, so change the map's source and cook it again.
 
 ## Not built yet
 
-- Editing the layers that do not stream (small and parallax layers) through `StreamedTileMap`, and
-  setting one cell back to the cooked map's (TILE-20).
 - Tiled `.world` files that name their maps by pattern.

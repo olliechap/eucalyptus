@@ -29,7 +29,7 @@
 //! and feeds a collision world's streamed regions from the same chunks; a game holds its fixed
 //! tick until [`StreamedTileMap::ready`] says the chunks the tick can read are in. A game edits
 //! its cells at run time ([`StreamedTileMap::set_tile`]); the edits outlive their chunks and go
-//! in a save as [`TileEdits`] (TILE-17).
+//! in a save as [`TileEdits`] (TILE-17), and layers held whole take them too (TILE-20).
 
 #![forbid(unsafe_code)]
 
