@@ -3,7 +3,9 @@
 //! presses Esc.
 //!
 //! [`PageRequests`] keeps what the game wants and says what to ask for at the next gesture; it is
-//! plain bookkeeping on every target, so its rules are tested natively. The calls that reach the
+//! plain bookkeeping on every target, so its rules are tested natively. A page that can never
+//! have the lock (a game inside another site's page) is told by its refusals, and
+//! [`PageRequests::mouse_look`] then says the mouse is free (PLAT-43). The calls that reach the
 //! browser (`set_fullscreen`, `is_fullscreen`, `set_pointer_lock`, `pointer_locked`) exist
 //! on wasm32 with the `window` feature, and catch a refusal, so the console stays clean.
 //!
@@ -25,6 +27,26 @@ pub struct GestureAsk {
     pub fullscreen: bool,
 }
 
+/// How the mouse turns the view now (PLAT-43), for a game to show "click to play" or not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MouseLook {
+    /// The game did not ask for mouse look, such as in a menu.
+    #[default]
+    Off,
+    /// The mouse is captured: hidden, and every movement turns the view.
+    Captured,
+    /// A browser gives the mouse to a game only as the player clicks or presses a key: show
+    /// "click to play".
+    NeedsClick,
+    /// The mouse cannot be captured here (most often a game inside another site's page). It
+    /// stays free and visible, and turns the view near the screen's edges.
+    Free,
+}
+
+/// How long after the page held the pointer lock a refusal says nothing: browsers refuse one for
+/// a little over a second after the player let it go with Esc.
+pub const RELOCK_WAIT_NS: u64 = 2_000_000_000;
+
 /// Fullscreen and pointer lock as the game wants them, against what the page holds.
 #[derive(Clone, Debug, Default)]
 pub struct PageRequests {
@@ -32,6 +54,12 @@ pub struct PageRequests {
     pointer_lock: bool,
     /// The page was seen in fullscreen since the game last asked for it.
     seen_fullscreen: bool,
+    /// The pointer lock was asked for during a gesture and has not been answered.
+    asking_lock: bool,
+    /// The page cannot have the lock, as far as its last answer says.
+    lock_unavailable: bool,
+    /// When the page last held the lock, on the `now_ns` timeline.
+    held_lock_ns: Option<u64>,
 }
 
 impl PageRequests {
@@ -56,6 +84,44 @@ impl PageRequests {
         self.pointer_lock
     }
 
+    /// The browser refused a pointer lock at `now_ns` (PLAT-43). One refused outside a gesture
+    /// says nothing, since browsers refuse every such request, and neither does one refused
+    /// within [`RELOCK_WAIT_NS`] of the page holding the lock. Any other means the page cannot
+    /// have it.
+    pub fn lock_refused(&mut self, now_ns: u64) {
+        let asked = std::mem::take(&mut self.asking_lock);
+        let too_soon = self
+            .held_lock_ns
+            .is_some_and(|held| now_ns.saturating_sub(held) < RELOCK_WAIT_NS);
+        if asked && !too_soon {
+            self.lock_unavailable = true;
+        }
+    }
+
+    /// Whether the page holds the pointer lock at `now_ns`, each frame.
+    pub fn observe_pointer_lock(&mut self, locked: bool, now_ns: u64) {
+        if locked {
+            self.held_lock_ns = Some(now_ns);
+            self.asking_lock = false;
+            self.lock_unavailable = false;
+        }
+    }
+
+    /// How the mouse turns the view, with whether the page holds the lock now (PLAT-43). Each
+    /// gesture asks again even when the mouse is [`MouseLook::Free`], so a lock granted late
+    /// still counts.
+    pub fn mouse_look(&self, locked_now: bool) -> MouseLook {
+        if !self.pointer_lock {
+            MouseLook::Off
+        } else if locked_now {
+            MouseLook::Captured
+        } else if self.lock_unavailable {
+            MouseLook::Free
+        } else {
+            MouseLook::NeedsClick
+        }
+    }
+
     /// The page's fullscreen now. A fullscreen the browser ended (the player pressed Esc) is no
     /// longer wanted, so the next click does not put the page back.
     pub fn observe_fullscreen(&mut self, now: bool) {
@@ -70,8 +136,9 @@ impl PageRequests {
     /// comes first, since entering fullscreen uses up the gesture.
     pub fn gesture(&mut self, fullscreen_now: bool, locked_now: bool) -> GestureAsk {
         self.observe_fullscreen(fullscreen_now);
+        self.asking_lock = self.pointer_lock && !locked_now;
         GestureAsk {
-            pointer_lock: self.pointer_lock && !locked_now,
+            pointer_lock: self.asking_lock,
             fullscreen: self.fullscreen && !fullscreen_now,
         }
     }
@@ -247,6 +314,56 @@ mod tests {
     }
 
     #[test]
+    fn a_lock_refused_during_a_click_leaves_the_mouse_free() {
+        let mut page = PageRequests::default();
+        assert_eq!(page.mouse_look(false), MouseLook::Off);
+        page.set_pointer_lock(true);
+        // Asked at start and refused: any browser does that.
+        page.lock_refused(0);
+        assert_eq!(page.mouse_look(false), MouseLook::NeedsClick);
+        page.gesture(false, false);
+        assert_eq!(
+            page.mouse_look(false),
+            MouseLook::NeedsClick,
+            "no answer yet"
+        );
+        page.lock_refused(0);
+        assert_eq!(page.mouse_look(false), MouseLook::Free);
+        // The page reports one refusal twice, by its promise and its event.
+        page.lock_refused(0);
+        // A menu opens and closes: still known.
+        page.set_pointer_lock(false);
+        assert_eq!(page.mouse_look(false), MouseLook::Off);
+        page.set_pointer_lock(true);
+        assert_eq!(page.mouse_look(false), MouseLook::Free);
+        // The next click asks again, and this time it is granted.
+        assert!(page.gesture(false, false).pointer_lock);
+        page.observe_pointer_lock(true, 0);
+        assert_eq!(page.mouse_look(true), MouseLook::Captured);
+        page.observe_pointer_lock(false, 0);
+        assert_eq!(page.mouse_look(false), MouseLook::NeedsClick);
+    }
+
+    #[test]
+    fn asking_too_soon_after_esc_does_not_free_the_mouse() {
+        const S: u64 = 1_000_000_000;
+        let mut page = PageRequests::default();
+        page.set_pointer_lock(true);
+        page.gesture(false, false);
+        page.observe_pointer_lock(true, 10 * S);
+        // Esc, then two keys within the second or so the browser refuses.
+        for ms in [100, 400] {
+            page.gesture(false, false);
+            page.lock_refused(10 * S + ms * 1_000_000);
+            assert_eq!(page.mouse_look(false), MouseLook::NeedsClick);
+        }
+        // Refused long after: it is not coming back.
+        page.gesture(false, false);
+        page.lock_refused(13 * S);
+        assert_eq!(page.mouse_look(false), MouseLook::Free);
+    }
+
+    #[test]
     fn nothing_held_is_asked_again() {
         let mut page = PageRequests::default();
         page.set_fullscreen(true);
@@ -308,32 +425,60 @@ pub(crate) use web::canvas_css_size;
 #[cfg(all(target_arch = "wasm32", feature = "window"))]
 pub use web::{is_fullscreen, pointer_locked, set_fullscreen, set_pointer_lock};
 
-#[cfg(all(target_arch = "wasm32", feature = "window"))]
-mod web {
+#[cfg(target_arch = "wasm32")]
+pub use lock::take_refused as take_lock_refused;
+
+/// Asking the browser for the pointer lock and hearing that it refused, on wasm32 (PLAT-43).
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod lock {
+    use std::cell::Cell;
+
     use wasm_bindgen::closure::Closure;
-    use wasm_bindgen::prelude::wasm_bindgen;
     use wasm_bindgen::{JsCast, JsValue};
-    use winit::platform::web::WindowExtWebSys;
-    use winit::window::{Fullscreen, Window};
-
-    #[wasm_bindgen]
-    extern "C" {
-        /// The canvas, for `requestPointerLock` as browsers have it now: it returns a promise
-        /// (older ones return nothing), which web-sys's binding drops unhandled.
-        type LockTarget;
-        #[wasm_bindgen(method, js_name = requestPointerLock)]
-        fn request_pointer_lock(this: &LockTarget) -> JsValue;
-
-        /// A promise, for its `catch`.
-        type Refusable;
-        #[wasm_bindgen(method, js_name = catch)]
-        fn on_refusal(this: &Refusable, handler: &Closure<dyn FnMut(JsValue)>) -> JsValue;
-    }
+    use web_sys::js_sys::{Function, Promise, Reflect};
 
     thread_local! {
+        static REFUSED: Cell<bool> = const { Cell::new(false) };
         /// Takes a refused request, so the browser logs no unhandled rejection.
-        static IGNORE_REFUSAL: Closure<dyn FnMut(JsValue)> = Closure::new(|_: JsValue| {});
+        static ON_REFUSAL: Closure<dyn FnMut(JsValue)> = Closure::new(|_: JsValue| refused());
     }
+
+    /// Notes a refusal: the request's promise was rejected, or the document raised
+    /// `pointerlockerror`, which is all an older browser does.
+    pub(crate) fn refused() {
+        REFUSED.set(true);
+    }
+
+    /// Whether the browser refused a pointer lock since the last call.
+    pub fn take_refused() -> bool {
+        REFUSED.replace(false)
+    }
+
+    /// Calls `canvas.requestPointerLock()`. It returns a promise in browsers as they are now,
+    /// and nothing in older ones. A browser without it (Safari on iPhone) refuses.
+    pub(crate) fn request(canvas: &JsValue) {
+        let method = Reflect::get(canvas, &"requestPointerLock".into());
+        let Some(request) = method.ok().and_then(|m| m.dyn_into::<Function>().ok()) else {
+            refused();
+            return;
+        };
+        match request.call0(canvas) {
+            Ok(answer) => {
+                if let Some(promise) = answer.dyn_ref::<Promise>() {
+                    ON_REFUSAL.with(|handler| {
+                        let _ = promise.catch(handler);
+                    });
+                }
+            }
+            Err(_) => refused(),
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "window"))]
+mod web {
+    use winit::platform::web::WindowExtWebSys;
+    use winit::window::{Fullscreen, Window};
 
     fn document() -> Option<web_sys::Document> {
         web_sys::window()?.document()
@@ -376,12 +521,7 @@ mod web {
         let Some(canvas) = window.canvas() else {
             return;
         };
-        let request = canvas.unchecked_ref::<LockTarget>().request_pointer_lock();
-        if request.is_object() {
-            IGNORE_REFUSAL.with(|ignore| {
-                let _ = request.unchecked_ref::<Refusable>().on_refusal(ignore);
-            });
-        }
+        super::lock::request(&canvas);
     }
 
     /// Whether the canvas holds the pointer lock now.
@@ -484,6 +624,9 @@ mod watch {
             watch.listen(document, "visibilitychange", false, raise(None));
             watch.listen(window, "pagehide", false, raise(Some(PageEvent::Hidden)));
             watch.listen(window, "pageshow", false, raise(Some(PageEvent::Shown)));
+            watch.listen(document, "pointerlockerror", false, |_| {
+                super::lock::refused()
+            });
             watch.listen(canvas, "contextmenu", true, move |event: Event| {
                 if context_menu {
                     event.stop_immediate_propagation();
@@ -678,7 +821,7 @@ mod web_tests {
     use web_sys::js_sys::{Array, Function, Object, Promise, Reflect};
     use web_sys::{Event, EventInit, EventTarget};
 
-    use super::{PageEvent, PageOrientation, PageWatch};
+    use super::{lock, PageEvent, PageOrientation, PageWatch};
 
     struct Page {
         document: EventTarget,
@@ -722,6 +865,40 @@ mod web_tests {
         let event = Event::new_with_event_init_dict(kind, &init).unwrap();
         target.dispatch_event(&event).unwrap();
         event
+    }
+
+    #[wasm_bindgen_test]
+    async fn a_refused_pointer_lock_is_heard_with_and_without_a_promise() {
+        let canvas = Object::new();
+        let ask = |body: &str| {
+            let method = Function::new_no_args(body);
+            Reflect::set(&canvas, &"requestPointerLock".into(), &method).unwrap();
+            lock::request(&canvas);
+        };
+        let settled = || JsFuture::from(Promise::resolve(&JsValue::NULL));
+        assert!(!lock::take_refused());
+        // Granted.
+        ask("return Promise.resolve();");
+        settled().await.unwrap();
+        assert!(!lock::take_refused());
+        // Refused, as browsers do now.
+        ask("return Promise.reject(new Error('NotAllowedError'));");
+        settled().await.unwrap();
+        settled().await.unwrap();
+        assert!(lock::take_refused());
+        assert!(!lock::take_refused(), "told once");
+        // An older browser returns nothing and raises an event on the document.
+        let page = Page::new();
+        let _watch = page.watch(false, &Rc::new(Cell::new(0)));
+        ask("");
+        assert!(!lock::take_refused());
+        fire(&page.document, "pointerlockerror");
+        assert!(lock::take_refused());
+        // One that throws, and one without the call at all.
+        ask("throw new Error('no');");
+        assert!(lock::take_refused());
+        lock::request(&Object::new());
+        assert!(lock::take_refused());
     }
 
     #[wasm_bindgen_test]
