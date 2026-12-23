@@ -175,10 +175,10 @@ impl Skeleton {
         // How many moved nodes each node's subtree holds.
         let mut moved = vec![0u32; n];
         for channel in scene.animations.iter().flat_map(|a| &a.channels) {
-            if channel.path != AnimPath::Weights {
-                if let Some(m) = moved.get_mut(channel.node as usize) {
-                    *m = 1;
-                }
+            if channel.path != AnimPath::Weights
+                && let Some(m) = moved.get_mut(channel.node as usize)
+            {
+                *m = 1;
             }
         }
         for &i in order.iter().rev() {

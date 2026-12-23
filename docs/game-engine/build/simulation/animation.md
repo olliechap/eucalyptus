@@ -952,6 +952,29 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A2, #925 (`acf1285b`): merged tree = the approved head ab7c234f; the wire read at merge (`p4m-pr925-review.md` §2 to §5); Still open accepted as recorded; record `reviews/done-sweep/ANIM-26.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
+### ANIM-27 Files that hold only animation
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ANIM-05 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine. A `.glb` with joints and clips and no mesh stopped
+with "scene has no skin 0", so exporters had to add a skin nothing used.
+
+**Scope.** `Skeleton::from_nodes`, used by `from_scene` for a scene with no skins;
+`Skeleton::matched_to` and `AnimClip::from_scene`, which match another file's clips by joint name.
+
+**Tests.** `euc_animation/tests/clip_files.rs`; `a_file_of_only_animation_cooks_and_loads`.
+
+**Done when.** `cargo test -p euc_animation`; `cargo test -p euc_asset_pipeline --lib`;
+`cargo run -p xtask -- ci`.
+
+**Review.** A scene with a skin builds the skeleton it built, hash included.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md); ANIM-05.
+
+**Built (review).** As scoped. The importer and the cook already took such files.
+
 ## Module rules for implementers
 
 1. `evaluate` is pure and allocation-free; hashes match across worker counts.

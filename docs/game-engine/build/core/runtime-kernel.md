@@ -2912,3 +2912,26 @@ without `--no-default-features`; `cargo run -p xtask -- ci`.
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md); KERN-20.
 
 **Built (review).** As scoped. Ruling: `reviews/engine-feedback-ruling.md`.
+
+### KERN-52 Posing a spawned scene's own parts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | KERN-30, ANIM-27 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine. A scene spawned by `Client::spawn_scene` could
+not play the animations made on its own nodes, and a node's place in it was private.
+
+**Scope.** `SceneInstance::clips`, `pose`, `set_node`, `reset_pose`, `node_local` and `node_place`,
+over the file's hierarchy kept in `scene_rig.rs`.
+
+**Tests.** `a_spawned_scene_poses_its_own_parts`.
+
+**Done when.** `cargo test -p euc_client --test scene_spawn`; `cargo run -p xtask -- ci`.
+
+**Review.** A scene nothing poses is placed bit for bit as before.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md); KERN-30, ANIM-27.
+
+**Built (review).** As scoped. The game keeps the clip's time; blending and events stay with
+`AnimGraph`.

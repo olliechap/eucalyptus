@@ -980,8 +980,8 @@ mod tests {
         // A node one metre along +X, turned a quarter about Y, under a root turned a quarter
         // about Y, scaled by 2 and moved to (10, 0, 0).
         let quarter = Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), std::f32::consts::FRAC_PI_2);
-        let local = Pose {
-            position: Vec3::new(1.0, 0.0, 0.0),
+        let local = Transform {
+            translation: Vec3::new(1.0, 0.0, 0.0),
             rotation: quarter,
             scale: Vec3::new(1.0, 3.0, 1.0),
         };

@@ -36,8 +36,8 @@ pub use access::{
 #[cfg(feature = "tools")]
 pub use agent_surface::{PostSurface, MAX_POST_FRAMES};
 pub use color::{
-    aces_fitted, agx, bake_lut, fit_rec709, grade_color, pbr_neutral, ColorGrade, CubeLut, Lut3d,
-    LutSpace, Tonemapper, WorkingSpace,
+    aces_fitted, agx, bake_lut, fit_rec709, grade_color, pbr_neutral, ColorGrade, ColorLimit,
+    CubeLut, Lut3d, LutSpace, Tonemapper, WorkingSpace,
 };
 pub use drs::{
     DrsReport, DrsSample, DrsSettings, DynamicResolution, FrameCostHint, GpuFrameSample,
@@ -62,7 +62,10 @@ pub use stack::{
     halton, jitter, BloomSettings, PostDebug, PostMaterial, PostProfile, PostStack, TaaSettings,
     MAX_POST_MATERIALS, REDUCED_MOTION, TAA_LOCK_NATIVE,
 };
-pub use upscaler::{UpscaleCaps, UpscaleInputs, Upscaler, UpscalerInfo, AUTO, TAAU, TAAU_CAPS};
+pub use upscaler::{
+    UpscaleCaps, UpscaleInputs, Upscaler, UpscalerInfo, AUTO, BILINEAR, NEAREST, PLAIN_CAPS, TAAU,
+    TAAU_CAPS,
+};
 pub use volume::{blend_volumes, PostOverrides, PostVolume, VolumeShape};
 
 /// Errors from post.
