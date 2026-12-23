@@ -50,7 +50,7 @@ robustness test, goldens.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | DEST-02, PHYS-13, GEOM-11 | todo |
+| P5 | L | DEST-02, PHYS-13a, GEOM-11 | todo |
 
 **Scope.** `DestructibleComponent`, activation, compound swap, the render sink. Gate: activation
 bench; dormant objects cost nothing.

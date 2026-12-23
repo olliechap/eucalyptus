@@ -13,8 +13,11 @@
 `euc_vehicles` holds the `VehicleDesc` schema (RON and cooked forms, validation, the checked-in
 schema export and four neutral example descriptions), `VehicleInput`, `Fidelity`, the `TyreModel`
 trait and `VehicleError` (VEH-01, done). Nothing simulates: it has no physics dependency yet.
-VEH-02 onward are outlines, to be expanded when the physics packages they wait on land. Settings:
-14 keys, none live.
+VEH-02 onward are outlines, to be expanded as they start. Since 2026-12-23
+(`reviews/physics-vehicles-recut-ruling.md`, 2) they run on the physics backend there is and no
+longer wait for the in-house solver. That ruling's conditions hold for every package below: nothing
+here mentions the backend or works around it, gates before PHYS-11 are analytic or plausibility
+ranges, and feel goldens recorded before PHYS-11 are marked provisional. Settings: 14 keys, none live.
 
 ## Work packages
 
@@ -215,7 +218,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-01, PHYS-11 | todo |
+| P4 | M | VEH-01 | todo |
 
 **Scope.** Components, `VehicleSet`, chassis body creation. Gate: spawn and despawn tests.
 
@@ -227,7 +230,8 @@ Still open:
 |---|---|---|---|
 | P4 | M | VEH-02 | todo |
 
-**Scope.** Wheel casts on query snapshots, suspension forces. Gate: parked-on-slope and bump tests.
+**Scope.** Wheel casts on query snapshots, suspension forces. Gate: parked-on-slope and bump tests,
+and an 80 m/s chassis against a 10 cm pole (if it tunnels, file it against physics).
 
 **Spec.** Task slicing step 3.
 
@@ -235,7 +239,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-03 | todo |
+| P4 | M | VEH-01 | todo |
 
 **Scope.** `TyreModel` with `BrushTyre`, then `MagicFormulaTyre` and baked `LookupTyre`. Gate: curve
 unit and property tests.
@@ -246,7 +250,7 @@ unit and property tests.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VEH-04 | todo |
+| P4 | L | VEH-03, VEH-04 | todo |
 
 **Scope.** Implicit drivetrain solve, gearbox, differentials. Gate: torque balance, airborne-wheel
 stability.
@@ -281,10 +285,10 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-05, NETC-03 | todo |
+| P4 | M | VEH-05, NETC-03, PHYS-06e | todo |
 
 **Scope.** A pure `step_vehicle` and compact net state for prediction (8-client soak at 30 Hz). Gate:
-re-simulation and round-trip drift tests.
+re-simulation and round-trip drift tests. Report the step's own cost apart from the physics share.
 
 **Spec.** Task slicing step 8.
 
@@ -345,7 +349,7 @@ including `run_manoeuvre`; the panel itself is a world-editor WP.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | L | VEH-13 | todo |
+| P6 | L | VEH-13, PHYS-11 | todo |
 
 **Scope.** Rider and passenger prediction at 150 participants (60 Hz, 128 Hz under 48), off-road
 articulation, tyre temperature and wear, slipstream.

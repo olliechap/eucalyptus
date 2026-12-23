@@ -336,7 +336,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | PHYS-12, CHAR-04 | todo |
+| P5 | L | PHYS-12b, CHAR-04 | todo |
 
 **Scope.** Blending between animated and ragdoll poses; facial weights and a viseme map for lipsync.
 

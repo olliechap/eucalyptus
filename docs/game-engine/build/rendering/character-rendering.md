@@ -239,7 +239,7 @@ overflow; `bench_hero_hair`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-05 | todo |
+| P5 | M | CHAR-05, PHYS-12a | todo |
 
 **Scope.** Cloth through `ClothDeformSource`. Gate: normals within 5° of a finite-difference check.
 

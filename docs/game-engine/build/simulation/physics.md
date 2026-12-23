@@ -575,7 +575,7 @@ with `EUC_VERIFY_PERF_SAMPLES=301` over three runs: `bench_snapshot_restore` 0.1
 `bench_snapshot_restore_bytes`, the same two states through reused byte buffers, 0.50 to 0.74 ms
 (about 0.7 ms before); `bench_full_snapshot_restore` 1.05 to 1.15 ms (it clones the whole backend
 state, which this WP leaves alone). The rest of the changed-state cost is mostly `set_position`'s
-world mass-property update, which is backend work for PHYS-09. Tests:
+world mass-property update, which is backend work for the in-house solver (PHYS-10). Tests:
 `the_binary_format_is_unchanged` (hand-written `MPSN` bytes, which the PHYS-07 code also reads and
 writes back unchanged), `into_variants_match_and_refuse_cleanly` and
 `snapshot_filtered_into_reuses_its_buffers`.
@@ -597,7 +597,7 @@ region), PHYS-06b (static collider batches inserted as prebuilt subtrees, which 
 height-field tiles use), PHYS-06c (the `static_colliders` cell payload, cooked and streamed),
 PHYS-06d (queries and rewind across regions) and PHYS-06e (bodies crossing a region edge, seams,
 and the seam property test). A sixth, PHYS-06f (moving a live world's origin), was dropped by
-Ollie's ruling below; its id is not reused. PHYS-09 now depends on PHYS-06e and TERR-03 on
+Ollie's ruling below; its id is not reused. PHYS-09 (now PHYS-09c) depends on PHYS-06e and TERR-03 on
 PHYS-06b. The outline's sizing was low: the five come to about 18 agent-days.
 
 What the code is today, which the split is written against: one `rapier3d` pipeline and one set
@@ -1084,11 +1084,41 @@ one-region world's over 60 moves, with the same ground and hits each move. Bucke
 start region (step 3) was not needed: each ray is cast whole and written to its own slot, so the
 batch keeps input order on any worker count without it.
 
-**Still open.** The release `bench_*` rows against a one-region run are not logged yet. The
-mover's merged view at a seam is built for each move there (it allocates); a cache of it per tick
-would make moves at a seam allocation-free too.
+**Speed against a one-region run.** `tests/bench_region_queries.rs` (ignored) times each row on three
+worlds with their samples interleaved: no grid, the scene inside one region of a grid, and the scene
+on the corner where four regions meet. The first run found grid worlds up to 57% slower, so handles are
+now translated through a dense table per region where they went through ordered maps, a step no longer
+copies the handle maps, a filter that names no body is not copied, a segment wholly inside a region's
+box is not clipped, and empty trees are shared. Release, 4-core cloud container, 201 rounds, medians
+in ms, with the median of the per-round ratios to the first column (runs repeat within 1 to 2 points):
 
-**Held by delegated review** (Decision Maker, 2026-12-19), `reviews/done-sweep/sweep9-ruling.md` row 8: the release query and rewind `bench_*` rows against a one-region run are not logged. Stays `review`.
+| Row (`bench_region_…`) | One region | Inside a grid's region | On the corner | Before, inside / corner |
+|---|---|---|---|---|
+| `rays_10k` | 8.20 | 8.40 (+2.5%) | 8.06 (−1.7%) | +15.2% / +9.3% |
+| `projectiles_2k`, serial | 1.128 | 1.189 (+5.4%) | 1.187 (+5.6%) | +35.6% / +34.6% |
+| `sweeps_2k`, 0.3 m ball | 4.37 | 4.39 (+0.4%) | 4.48 (+2.5%) | +5.5% / +6.8% |
+| `overlaps_2k`, 3 m ball | 0.767 | 0.842 (+10.1%) | 0.859 (+12.3%) | +52.6% / +57.4% |
+| `closest_2k` | 1.091 | 1.116 (+2.5%) | 1.129 (+3.6%) | +16.8% / +21.4% |
+| `moves_1k`, whole city | 12.89 | 12.95 (+0.3%) | 13.36 (+3.6%) | +0.7% / +4.4% |
+| `moves_at_centre_1k` | 5.88 | 5.92 (+0.8%) | 7.94 (+35.3%) | +0.9% / +46.5% |
+| `record_16_x10`, step and record | 1.151 | 1.164 (+1.3%) | 1.218 (+6.1%) | +9.2% / +16.8% |
+| `rewind_views_100` | 0.047 | 0.068 (+45.3%) | 0.147 (+212.5%) | +65.7% / +245.2% |
+| `rewind_rays_500`, 150 players, serial | 0.252 | 0.275 (+8.0%) | 0.281 (+14.4%) | +13.5% / +22.2% |
+
+The rows still over 5% are accepted (`reviews/physics-vehicles-recut-ruling.md`, 1): what is left is 30 to 46 ns a
+query, 0.2 to 1 µs a view, and 2 µs for a move whose reach meets two regions. The rewound rays are
+under the 0.3 ms hard limit and over the 0.15 ms target, as they are without a grid (PHYS-19).
+Added test: `a_reused_slot_names_the_old_body_in_the_past_and_the_new_one_live`. A projectile batch's
+order key is measured from the grid's anchor, the one place a world position becomes `f32` outside a
+region's frame; it sets the order a batch runs in and never a result.
+
+**Still open.**
+- The full `xtask ci` on the committed change; with it this WP may be marked `done` (the same ruling).
+- A move at a seam builds its merged view each time and allocates: PHYS-52.
+- Carried to VER-20 (the region rows on the reference machine) and NETC-10 (views at 150 players).
+
+**Held by delegated review** (Decision Maker, 2026-12-19), `reviews/done-sweep/sweep9-ruling.md` row 8,
+until the rows above were logged.
 
 ### PHYS-06e Bodies across region edges, seams and the seam gate
 
@@ -1165,16 +1195,49 @@ the seam tests 20 times in a row; `cargo run -p xtask -- determinism`; `cargo ru
 two regions in one tick (read the ghost filter). The `f64` re-base rounds once. Seam rules in the
 spec are proposed text, not marked Decided.
 
-### PHYS-09 In-house narrowphase
+### In-house narrowphase, split (was PHYS-09)
+
+PHYS-09 (P4, XL) was split on 2026-12-23 (`reviews/physics-vehicles-recut-ruling.md`, 4) into PHYS-09a,
+PHYS-09b and PHYS-09c. `MPSN` version 3, the warm-start section, moved to PHYS-10; the number stays
+reserved. The mover and scene queries do not switch over in any of the three.
+
+### PHYS-09a Narrowphase kernel
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | PHYS-06e | todo |
+| P4 | L | — | todo |
 
-**Scope.** GJK, EPA, SAT, specialised pairs and manifolds. Gate: shape-matrix tests against `parry3d`.
-Manifold warm-start state exportable into an optional `MPSN` section (format version 3, since
-PHYS-06a takes version 2 for region ids), so a body-state restore is bit-exact in contact and
-independent of the world's state at restore; a version 3 reader still reads versions 1 and 2.
+**Scope.** Contacts between every pair of convex shapes, cylinders and hulls included, as pure
+functions wired to nothing: GJK, EPA, SAT, analytic sphere and capsule pairs, clipping, and manifold
+reduction with feature ids, within a given prediction distance. Crate-private, `euc_math::det` only, no
+allocation, no parry type in its interface; it reuses the capsule and precise-contact code where that
+fits. Gate: the shape matrix against closed forms where they exist and an `f64` reference elsewhere,
+and against `parry3d` within a stated tolerance with each disagreement listed and judged; at 1 km local
+offsets, and in degenerate and parallel cases.
+
+**Spec.** Task slicing step 11.
+
+### PHYS-09b Midphase pairs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | PHYS-09a | todo |
+
+**Scope.** Triangle meshes, height fields and compounds on PHYS-09a's kernel. Gate: the shape
+matrix's composite rows, no ghost contacts on internal edges, and feature ids that stay the same
+across ticks.
+
+**Spec.** Task slicing step 11.
+
+### PHYS-09c In-house detection in the step
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | PHYS-06e, PHYS-09a, PHYS-09b | todo |
+
+**Scope.** The step's contacts come from PHYS-09a and PHYS-09b, per region, with persistent
+manifolds, behind an internal switch for tests and A/B runs. `physics.backend` keeps `rapier` as its
+only live value until PHYS-10 and PHYS-11 land. Any dead-code allowance PHYS-09a needed goes.
 
 **Spec.** Task slicing step 11.
 
@@ -1182,9 +1245,12 @@ independent of the world's state at restore; a version 3 reader still reads vers
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | PHYS-09 | todo |
+| P4 | XL | PHYS-09c | todo |
 
-**Scope.** Scalar TGS soft-step solver, then SIMD in `euc_physics_simd` (allowed `unsafe`). Gate:
+**Scope.** Split this WP before it starts (README, sizes). Manifold warm-start state in an optional
+`MPSN` section (format version 3, moved here from PHYS-09), so a body-state restore is bit-exact in
+contact whatever the world's state at restore; a version 3 reader still reads versions 1 and 2. Scalar
+TGS soft-step solver, then SIMD in `euc_physics_simd` (allowed `unsafe`). Gate:
 stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deterministic mode. `step_subset` solves only the islands of listed bodies, with statics and kinematic proxies, and `bench_step_subset` meets `bench_resim_window`'s physics share.
 
 **Spec.** Task slicing step 12.
@@ -1195,27 +1261,70 @@ stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deter
 |---|---|---|---|
 | P4 | L | PHYS-10 | todo |
 
-**Scope.** Speculative and swept CCD in the in-house solver; D6 joints for vehicles and props.
+**Scope.** Speculative and swept CCD in the in-house solver; D6 joints for ragdolls, props and off-road
+vehicles. Run the whole vehicle suite on both backends and record its feel goldens again; the default
+backend changes only when a person approves the feel (`reviews/physics-vehicles-recut-ruling.md`, 2).
 
 **Spec.** Task slicing step 13.
 
-### PHYS-12 Cloth and v2 ragdolls
+### Cloth, ragdolls and destruction calls, split (was PHYS-12 and PHYS-13)
+
+Split on 2026-12-23 (`reviews/physics-vehicles-recut-ruling.md`, 3), so that what does not need the in-house
+solver does not wait for it.
+
+### PHYS-12a XPBD cloth
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | XL | PHYS-10 | todo |
+| P5 | L | — | todo |
 
-**Scope.** XPBD cloth and ragdolls on the in-house solver. Gate: cloth gallery golden, perf.
+**Scope.** `ClothSim` as the module spec sketches it: the caller supplies wind and colliders and
+takes plain mesh data. Gate: `bench_cloth_40`, determinism, and the cloth gallery golden (a person
+approves it).
 
 **Spec.** Task slicing step 14.
 
-### PHYS-13 Destruction bulk APIs
+### PHYS-12b Ragdoll drives
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | PHYS-10 | todo |
+| P5 | M | PHYS-05 | todo |
 
-**Scope.** Compound swaps and bulk debris creation and removal for destruction; debris LOD.
+**Scope.** `set_ragdoll_drive_targets` and blend-out poses on the current backend. Gate:
+pose-tracking tolerances, not goldens, and determinism. If the backend's motors are not
+deterministic, this folds into PHYS-12c.
+
+**Spec.** Task slicing step 9; Still to do in the Implementation status.
+
+### PHYS-12c Ragdolls on the in-house solver
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-11, PHYS-12b | todo |
+
+**Scope.** The same ragdoll API on the in-house solver's D6 joints. Gate: ragdoll pile stability.
+
+**Spec.** Task slicing steps 9 and 12.
+
+### PHYS-13a Destruction bulk API
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | PHYS-06e | todo |
+
+**Scope.** `replace_static_with_compound`, `detach_children`, pooled bulk creation and removal,
+and freeze and unfreeze by count. It works when the static is one part of a cell's batch.
+
+**Spec.** Evolution path v2.
+
+### PHYS-13b Debris at scale
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-13a, PHYS-10 | todo |
+
+**Scope.** `bench_debris_20k` and debris LOD on the in-house solver. A step-time trigger for the
+LOD is client-only and cosmetic; authoritative freezing uses counts.
 
 **Spec.** Evolution path v2.
 
@@ -1223,7 +1332,7 @@ stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deter
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P7 | XL | PHYS-13 | todo |
+| P7 | XL | PHYS-13b | todo |
 
 **Scope.** Reduced-coordinate articulations, GPU cosmetic debris, cross-shard body handoff,
 cross-platform deterministic rollback.
@@ -3041,6 +3150,20 @@ off-origin figures come from the ignored `cell_insert_off_the_default_origin`, w
 
 **Tests.** `tests/static_batch.rs`: `insert_cost_does_not_grow_with_loaded_batches` has the
 off-origin case, and `a_batch_prepared_for_a_far_origin_matches_loose_colliders`.
+
+### PHYS-52 Moves at a seam allocate nothing
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-06d | todo |
+
+**Scope.** Filed by `reviews/physics-vehicles-recut-ruling.md`, 1. Near a seam the character mover runs on a view merged
+from the regions its reach touches, built for each move, so it allocates and costs about 2 µs more
+than a move away from the seam (physics invariant 1). Keep the merged view for the tick or build it in
+kept buffers. `tests/region_alloc.rs` counts a mover on a seam at 0 allocations when warm, and
+`bench_region_moves` logs the new cost. Done before the P4 gate; nothing waits on it.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover; invariant 1); PHYS-06d.
 
 ## Module rules for implementers
 
