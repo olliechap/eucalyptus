@@ -32,12 +32,13 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-heig
 <div id="panel"><div>
 <div id="before">
 <h1>Phone 3D test</h1>
-<p>This plays a small 3D town for about a minute and a half and times it. Turn low power mode off, keep this page open and leave the phone alone until the results show.</p>
+<p>This plays a small 3D town for about a minute and a half and times it. Turn low power mode off, and keep this page open until the results show.</p>
 <button id="start">Start</button>
 </div>
 <div id="during" hidden role="status">Loading...</div>
 <div id="after" hidden>
 <h1 id="headline">Results</h1>
+<p id="why" hidden></p>
 <p id="saved" role="status">Saving the results...</p>
 <table>
 <thead><tr><th>Quality</th><th>Frames a second</th><th>Slowest 5%</th></tr></thead>
@@ -99,7 +100,8 @@ function heard(line) {
   else if (line.startsWith("euc: phone {")) result(JSON.parse(line.slice(11)));
   else if (line.startsWith("euc: phone phase ")) {
     begun += 1;
-    el("during").textContent = `Test ${begun} of ${PHASES}: ${NAMES[line.slice(17)] ?? ""}`;
+    const awake = report.wake ? "" : ". Tap the screen now and then so it stays on.";
+    el("during").textContent = `Test ${begun} of ${PHASES}: ${NAMES[line.slice(17)] ?? ""}${awake}`;
   } else if (line === "euc: phone done") {
     finish(`${report.phases[0].fps.toFixed(0)} frames a second at Phone quality`);
   }
@@ -107,6 +109,9 @@ function heard(line) {
 
 function failed(what) {
   report.errors.push(String(what));
+  if (finished) return;
+  el("why").textContent = String(what);
+  el("why").hidden = false;
   finish("The test could not run");
 }
 
@@ -121,12 +126,19 @@ for (const level of ["log", "info", "warn", "error"]) {
 }
 addEventListener("error", (e) => failed(e.message));
 addEventListener("unhandledrejection", (e) => failed(e.reason));
+// The engine writes why it could not start there.
+new MutationObserver(() => {
+  const status = el("euc-status").textContent;
+  if (status.includes("could not start")) failed(status);
+}).observe(el("euc-status"), { childList: true, characterData: true, subtree: true });
+// Frames stop while the page is hidden, so a run that was is worth doing again.
+document.addEventListener("visibilitychange", () => { if (document.hidden && begun && !finished) report.hidden = true; });
 document.addEventListener("gesturestart", (e) => e.preventDefault());
 
 // A tap first: Safari draws a page inside another page at 30 frames a second until it is touched.
 el("start").addEventListener("click", async () => {
-  if (!navigator.gpu) {
-    failed("This browser has no WebGPU. An iPhone needs iOS 26 or newer, and an Android phone a current Chrome.");
+  if (!(await navigator.gpu?.requestAdapter().catch(() => null))) {
+    failed("This browser gives no WebGPU. An iPhone needs iOS 26 or newer, and an Android phone a current Chrome.");
     return;
   }
   show("during");
