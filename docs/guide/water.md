@@ -42,8 +42,7 @@ the fog and the sky treat it as a surface.
 - **The bed.** Put ground under the shallows. Where nothing is behind the water it is bottomless.
 - **What to avoid.** Glass and particles under the surface do not show through it. With
   `CullingFeature`, keep `geo.two_pass_occlusion` on, and do not put impostors or meshlets under the
-  sea: they can vanish (GEOM-33). Add the environment before VFX, or particles fall through the
-  surface.
+  sea: they can vanish (GEOM-33).
 
 There is no underwater fog, foam, or reflection of ships and shores yet.
 

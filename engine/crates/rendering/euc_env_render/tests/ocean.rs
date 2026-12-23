@@ -21,6 +21,7 @@ use euc_env_water::{
 };
 use euc_geometry::CullingFeature;
 use euc_lighting::{LightDesc, LightingFeature, LightingHandle};
+use euc_materials::{MaterialFeature, MaterialRuntime, MaterialSettings};
 use euc_math::{DVec3, Quat, Vec2, Vec3, Vec4, WorldPos};
 use euc_renderer::deferred::gbuffer_uses;
 use euc_renderer::forward_light::twin::env_brdf;
@@ -33,6 +34,7 @@ use euc_renderer::{
 };
 use euc_rhi::{Device, Texture, TextureDesc, TextureRegion, TextureUsage};
 use euc_verify::image::{flip, Image, DEFAULT_PPD};
+use euc_vfx::{SpawnVfx, VfxFeature, VfxSeed, VfxSystem};
 
 const SIZE: u32 = 128;
 const BLESS_ENV: &str = "EUC_ENV_BLESS";
@@ -155,14 +157,26 @@ impl Rig {
 
     fn with(extra: Vec<Box<dyn RenderFeature>>) -> Option<Self> {
         let device = Device::headless_for_test()?;
-        let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
+        Some(Self::around(&device, Vec::new(), extra))
+    }
+
+    /// With features added before lighting and the environment, and after them.
+    fn around(
+        device: &Device,
+        before: Vec<Box<dyn RenderFeature>>,
+        after: Vec<Box<dyn RenderFeature>>,
+    ) -> Self {
+        let mut r = Renderer::new(device, RendererDesc::default()).expect("renderer");
+        for feature in before {
+            r.add_feature(feature).expect("feature");
+        }
         let lighting = LightingFeature::new();
         let lights = lighting.handle();
         let env = EnvironmentFeature::new().with_lighting(lights.clone());
         let handle = env.handle();
         r.add_feature(Box::new(lighting)).expect("lighting");
         r.add_feature(Box::new(env)).expect("environment");
-        for feature in extra {
+        for feature in after {
             r.add_feature(feature).expect("feature");
         }
         let capture = Capture::default();
@@ -170,7 +184,7 @@ impl Rig {
         let mesh = r
             .scene_mut()
             .meshes_mut()
-            .upload(&device, &MeshData::cube(0.5))
+            .upload(device, &MeshData::cube(0.5))
             .expect("mesh");
         let cube = r.scene_mut().meshes_mut().single(mesh).expect("geometry");
         handle.set_fog(FogSettings {
@@ -185,7 +199,7 @@ impl Rig {
             cube,
         };
         rig.even_sky([0.0; 3]);
-        Some(rig)
+        rig
     }
 
     /// A sky of one radiance, in nits, in every direction above the horizon.
@@ -1117,6 +1131,69 @@ fn water_with_no_bed_to_find_is_no_longer_than_the_straight_way() {
         assert!((got / want - 1.0).abs() < 0.02, "{got} for {want}");
     }
     assert!(checked.iter().all(|c| *c >= 3), "{checked:?} rows");
+}
+
+#[test]
+fn particles_rest_on_the_sea_whichever_feature_is_added_first() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let system = VfxSystem::from_ron(
+        "(version: 1, name: \"fall\", category: Weather, bounds_m: 20.0, emitters: [(name: \"e\", \
+         max_particles: 64, modules: [SpawnBurst(at_s: 0.0, count: 50), \
+         Lifetime(min_s: 30.0, max_s: 30.0), ShapeBox(half_extents_m: (1.5, 0.5, 1.5)), \
+         VelocityCone(direction: (0.0, -1.0, 0.0), angle_deg: 0.0, min_mps: 2.0, max_mps: 2.0), \
+         Gravity(acceleration: (0.0, -9.81, 0.0)), CollideDepth(bounce: 0.0, friction: 1.0), \
+         Sprite(blend: Alpha, soft_m: 0.0)])])",
+    )
+    .expect("effect");
+    for vfx_first in [false, true] {
+        // The bed is 5 m under the sea; without one the particles fall to it.
+        for (sea, rest) in [(calm(0.0), 0.0), (None, -5.0)] {
+            let runtime = MaterialRuntime::new(&device, MaterialSettings::default())
+                .expect("materials")
+                .shared();
+            let feature = VfxFeature::new(runtime.clone());
+            let vfx = feature.vfx();
+            let features: Vec<Box<dyn RenderFeature>> = vec![
+                Box::new(MaterialFeature::new(runtime.clone())),
+                Box::new(feature),
+            ];
+            let mut rig = if vfx_first {
+                Rig::around(&device, features, Vec::new())
+            } else {
+                Rig::around(&device, Vec::new(), features)
+            };
+            let bed = rig.glowing([1_000.0; 3]);
+            rig.add_box(at(0.0, -6.0, 0.0), Vec3::new(60.0, 2.0, 60.0), bed);
+            rig.env.set_ocean(sea);
+            let system = vfx.load(&system).expect("load");
+            let id = vfx
+                .spawn(SpawnVfx::new(system, at(0.0, 2.0, 0.0), VfxSeed(5)))
+                .expect("spawn");
+            let view = camera(at(0.0, 9.0, 9.0), at(0.0, -1.0, 0.0));
+            for k in 0..=45u32 {
+                let input = FrameInput {
+                    views: std::slice::from_ref(&view),
+                    time: f64::from(k * 4) as f32 / 60.0,
+                };
+                rig.r.render(&input).expect("frame");
+            }
+            rig.no_errors();
+            let origin = rig.r.scene().origin();
+            let heights: Vec<f64> = vfx
+                .read_particles(&device, id)
+                .expect("particles")
+                .into_iter()
+                .filter(|p| p.age < p.lifetime)
+                .map(|p| origin.0.y + f64::from(p.position.y))
+                .collect();
+            assert_eq!(heights.len(), 50);
+            let off = heights.iter().map(|y| (y - rest).abs()).fold(0.0, f64::max);
+            println!("vfx first {vfx_first}: all within {off:.4} m of {rest} m");
+            assert!(off < 0.1, "vfx first {vfx_first}, {rest} m: {heights:?}");
+        }
+    }
 }
 
 // ----- goldens -----

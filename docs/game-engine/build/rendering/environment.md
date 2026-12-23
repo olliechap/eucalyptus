@@ -3417,8 +3417,7 @@ Still open:
 - Culling's pyramid holds the sea, so what lies under it can vanish: mesh instances with
   `geo.two_pass_occlusion` off, and at any setting impostors culled on the GPU, instances past their
   impostor distance, and `visbuffer` meshlets (GEOM-33).
-- Particles collide with the sea only when the environment builds before VFX, as `euc_client` adds
-  them (VFX-29).
+- Particles collided with the sea only when the environment was built before VFX, until VFX-29 (review).
 
 ### ENV-08 Rivers, drawn
 
