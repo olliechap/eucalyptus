@@ -406,9 +406,9 @@ its wheel's spin counted),
 `no_vehicle_gains_energy_on_level_ground` (24 seeded throws),
 `a_step_refuses_motion_that_is_not_a_number`, `the_wheels_come_and_go_with_the_body`,
 `the_live_settings_are_the_ones_read`. `tests/cornering.rs`:
-`a_rolling_wheel_corners_as_its_tyre_says` (steady side force within 1 % of the load of what the tyre
-model gives; free, braked at 10, 25 and 40 % and locked; ten speeds from 1 to 40 m/s, six slip angles
-from 0.5 to 12 degrees, both tyre models, Full and Reduced). `tests/wheels_alloc.rs`: 200 warm steps allocate nothing.
+`a_rolling_wheel_corners_as_its_tyre_says` (steady force along the wheel and across it, each within 1 %
+of the load of what the tyre model gives; free, braked at 10, 25 and 40 % and locked; ten speeds from 1 to
+40 m/s, six slip angles from 0.5 to 12 degrees to either side, both tyre models, Full and Reduced). `tests/wheels_alloc.rs`: 200 warm steps allocate nothing.
 `cost_of_a_step` is ignored and only prints.
 
 **Settings.** `vehicles.tyre_model` becomes live (`VehicleSettings::apply_settings`). Wetness is not
@@ -453,7 +453,7 @@ Test conditions, and why:
 - The slopes are 20 m boxes and the level ground 100 m slabs: wheel sweeps on larger boxes lose
   precision until PHYS-55. The cornering test stays on one slab, because a sweep over the seam of two
   is a few millimetres off for one tick.
-- The cornering test leaves out 40 wheels whose brake asks for within 5 % of the most the tyre holds
+- The cornering test leaves out 80 of its 9,600 wheels, whose brake asks for within 5 % of the most the tyre holds
   at that angle: they take seconds to settle, and a newton decides whether they lock.
 - A Reduced car need not feel the bump at 150 km/h: it moves 0.7 m between rays.
 - A braked car may rock up to 0.1 m after it stops (measured: 0.08 m), as its nose comes up; then it is

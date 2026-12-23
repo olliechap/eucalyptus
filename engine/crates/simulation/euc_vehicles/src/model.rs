@@ -125,6 +125,10 @@ impl Resource for VehicleModels {}
 
 impl VehicleModels {
     /// Adds a model, or replaces the one under `id`, which it returns.
+    ///
+    /// A vehicle that already has a collider keeps that collider's material and layer when its
+    /// model is replaced: respawn the vehicle, or set its [`euc_physics::Collider`], to give it
+    /// the new model's.
     pub fn insert(&mut self, id: AssetId, model: VehicleModel) -> Option<VehicleModel> {
         self.models.insert(id, model)
     }

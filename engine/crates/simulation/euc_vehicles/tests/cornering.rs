@@ -104,28 +104,28 @@ fn ask(tyres: TyreModelKind, tyre: &TyreParams, load_n: f32, ratio: f32, angle: 
 /// By hand from the tyre model alone: a wheel slows until its tyre pushes back as hard as
 /// `held_n`, what the brake holds its rim with. A tyre that never does locks it. `None` within
 /// 5 % of the most the tyre pushes back with at this angle, where the wheel takes seconds to
-/// settle and a newton decides whether it locks.
+/// settle and a newton decides whether it locks. The force along the wheel and across it.
 fn by_hand(
     tyres: TyreModelKind,
     tyre: &TyreParams,
     load_n: f32,
     angle: f32,
     held_n: f32,
-) -> Option<f32> {
+) -> Option<[f32; 2]> {
     let at = |step: usize| ask(tyres, tyre, load_n, -(step as f32) / 10_000.0, angle);
     let (mut most, mut settled) = (0.0f32, None);
     for step in 0..=10_000 {
         let forces = at(step);
         most = most.max(-forces.fx);
         if settled.is_none() && (-forces.fx >= held_n || step == 10_000) {
-            settled = Some(forces.fy);
+            settled = Some([forces.fx, forces.fy]);
         }
     }
     settled.filter(|_| (held_n / most - 1.0).abs() >= 0.05)
 }
 
-/// The review's finding 1: steady lateral force against the tyre model, for free, partly braked
-/// and locked wheels.
+/// The review's finding 1: the steady force along the wheel and across it against the tyre model,
+/// for free, partly braked and locked wheels, slipping either way.
 #[test]
 fn a_rolling_wheel_corners_as_its_tyre_says() {
     let world = ground();
@@ -135,7 +135,9 @@ fn a_rolling_wheel_corners_as_its_tyre_says() {
         for fidelity in [Fidelity::Full, Fidelity::Reduced] {
             let (mut worst, mut compared) = (0.0f32, 0);
             for speed in [1.0, 2.0, 3.0, 4.0, 5.0, 8.0, 12.0, 20.0, 30.0, 40.0] {
-                for degrees in [0.5f32, 1.0, 2.0, 4.0, 7.0, 12.0] {
+                for degrees in [
+                    -12.0f32, -7.0, -4.0, -2.0, -1.0, -0.5, 0.5, 1.0, 2.0, 4.0, 7.0, 12.0,
+                ] {
                     for brake in BRAKES {
                         let angle = degrees.to_radians();
                         let kind = (tyres, fidelity);
@@ -150,14 +152,16 @@ fn a_rolling_wheel_corners_as_its_tyre_says() {
                                 continue;
                             };
                             compared += 1;
-                            let off = (state.force_n[1] - expected).abs() / state.load_n;
+                            let [along, across] =
+                                [0, 1].map(|i| (state.force_n[i] - expected[i]).abs());
+                            let off = along.max(across) / state.load_n;
                             worst = worst.max(off);
                             if off > 0.01 {
                                 failed.push(format!(
                                     "{tyres:?} {fidelity:?} {speed} m/s, {degrees} degrees, \
-                                     brake {brake}, wheel {index}: {} N, by hand {expected} of \
-                                     {} N; slip {:?}",
-                                    state.force_n[1], state.load_n, state.slip
+                                     brake {brake}, wheel {index}: {:?} N, by hand {expected:?} \
+                                     of {} N; slip {:?}",
+                                    state.force_n, state.load_n, state.slip
                                 ));
                             }
                         }
@@ -167,7 +171,7 @@ fn a_rolling_wheel_corners_as_its_tyre_says() {
             println!(
                 "{tyres:?} {fidelity:?}: {compared} wheels, off by at most {worst} of the load"
             );
-            assert!(compared > 1100, "of 1200: {compared}");
+            assert!(compared > 2200, "of 2400: {compared}");
         }
     }
     assert!(
