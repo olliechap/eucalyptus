@@ -153,3 +153,40 @@ fn pseudo_loc_setting_is_read_and_applied() {
     menu.step(&[]);
     assert_eq!(menu.text("#play")[0].1, "Play");
 }
+
+#[test]
+fn an_empty_locale_setting_follows_the_system() {
+    let mut menu = UiDriver::new(sample_menu(font(), 320, 240).unwrap(), ReactiveCx::new());
+    menu.tree.strings_mut().add(table(
+        "fr",
+        &SAMPLE_MENU_STRINGS,
+        &[("sample.menu.play", "Jouer")],
+    ));
+    let mut play = |settings: &UiSettings, system: &[&str]| {
+        let system: Vec<String> = system.iter().map(|s| s.to_string()).collect();
+        settings
+            .apply_with_locales(&mut menu.tree, 1.0, &system)
+            .unwrap();
+        menu.step(&[]);
+        let locale = menu.tree.strings().locale().to_string();
+        (locale, menu.text("#play")[0].1.clone())
+    };
+    let is = |locale: &str, text: &str| (locale.to_string(), text.to_string());
+    let auto = UiSettings::default();
+    assert_eq!(
+        play(&auto, &["ja-JP", "fr-CA", "en-US"]),
+        is("fr-CA", "Jouer")
+    );
+    assert_eq!(play(&auto, &["en-GB", "fr"]), is("en-GB", "Play"));
+    // No table for any of them, or a system that names none: the source table.
+    assert_eq!(play(&auto, &["fr"]), is("fr", "Jouer"));
+    assert_eq!(play(&auto, &["ja-JP"]), is("en", "Play"));
+    assert_eq!(play(&auto, &["fr"]), is("fr", "Jouer"));
+    assert_eq!(play(&auto, &[]), is("en", "Play"));
+    // The player's own choice wins.
+    let chosen = UiSettings {
+        locale: "fr".into(),
+        ..UiSettings::default()
+    };
+    assert_eq!(play(&chosen, &["en-GB"]), is("fr", "Jouer"));
+}

@@ -37,10 +37,15 @@
   consumption and triggers in `ActionMap::evaluate`'s passes) and timing leniency, with
   `ACCESSIBILITY_TOGGLE` on assisted frames and the choices in `BindingProfile` version 2
   (INPUT-11, review).
+- `remap.rs`: `ControlRemap` as data (pairs, and a layer under a shift control), stick swap and
+  one-handed layouts, applied where `PlayerControls` reads a binding's control; prompts,
+  rebinding and the flick stick follow it (INPUT-21, review).
+- `device.rs`: a copilot device per player, merged with their own in `PlayerControls`, which
+  holds pad controls per device (INPUT-22, review).
 - **Missing:** the `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, the overlay drawn over a viewport, a kernel phase that writes frames onto entities, look into view angles, aim assist, haptic assets through the asset
-  database, stick swap and one-handed layouts (INPUT-21), copilot (INPUT-22), late latch for gamepad look and gyro still in the ring, a pad motion backend, per-event
+  database, late latch for gamepad look and gyro still in the ring, a pad motion backend, per-event
   latency stats.
-  Settings: 49 keys, 39 live.
+  Settings: 50 keys, 42 live.
 
 ## Work packages
 
@@ -397,7 +402,7 @@ Deviations from the ruling: the `InputAction` literals in `euc_gameplay/tests/fr
 |---|---|---|---|
 | P6 | L | INPUT-05 | todo |
 
-**Scope.** Split-screen players, late latch everywhere, aim-assist audit at 150 participants.
+**Scope.** Split-screen players, late latch everywhere, aim-assist audit at 150 participants. A waiting copilot row (INPUT-22) takes a free pad before join-on-press does.
 
 **Spec.** Evolution path v2.
 
@@ -682,31 +687,128 @@ views now derive `Default` for `..Default::default()`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | INPUT-11, INPUT-08 | todo |
+| P5 | M | INPUT-11, INPUT-08 | review |
 
-**Scope.** Filed by the INPUT-11 ruling (`reviews/input11-ruling.md`, point 18). `ControlRemap`, as data (RON) naming only controls, never actions: control pairs, plus an optional layer of pairs that applies while a shift control is held. A shift tapped alone (released within 0.25 s with nothing else pressed) passes through as its own press and release. It is applied when `PlayerControls` reads a binding's control, per player (`ActionMap::set_control_remap(player, Option<ControlRemap>)`).
-- *Built-in, generic engine data.* `ControlRemap::stick_swap()` swaps the sticks, their axes and L3/R3; each player's dead zone stays with the physical stick. `ControlRemap::one_handed(Hand::Left)` uses the left shoulder as the shift, and under it the left stick reads as the right, the d-pad as the face buttons, LT as RT, L3 as R3 and LB as RB. `Hand::Right` mirrors that.
-- *Glyphs.* `InputGlyphs` shows the physical control that reaches the bound one.
-- *Settings.* `input.access.stick_swap` becomes live. New `input.access.one_handed` (Choice off, left or right; live). The `one_handed` option leaves `input.bindings.preset`, because a preset names actions and only a game can ship one; a game's own one-handed binding presets are registered under its own names. Update the option test in `euc_settings/tests/settings.rs`.
-- *Recording.* Raw recordings and frames work as in the ruling's point 9.
+**Goal.** A player swaps the sticks, or plays with one hand, in any game built on the engine: the
+remap names controls, not actions, so the game does nothing for it and its prompts follow.
 
-**Tests.** `stick_swap_moves_and_looks_with_the_other_stick`, `the_one_handed_layer_applies_only_while_shift_is_held`, `a_lone_shift_tap_is_its_own_press`, `glyphs_follow_the_remap`.
+**Read first.** `reviews/input11-ruling.md` points 9, 13, 18 and 20; module spec, What to build item 15 and Task slicing step 12; `euc_input/src/control.rs` (`PlayerControls`), `map.rs` (`process`, `evaluate`), `rebind.rs` (`try_capture`), `glyphs.rs`, `gyro.rs` (`FlickStick`).
 
-**Spec.** What to build item 15; Task slicing step 12.
+**Change.** `euc_input`: new `src/remap.rs` (`ControlRemap`, the checked `Routes`, the key constants); `control.rs` (buttons tracked by the control they read as, the shift, merged axis reads); `map.rs` (the API, the player's dead zone from the physical stick); `rebind.rs` (capture); `glyphs.rs`; `access.rs` (`AccessTuning`); `runtime.rs` (the flick stick). `euc_client` (`Input::label`). `euc_settings/tests/settings.rs` (the option test). `input.settings.ron`; the docs.
+
+**API.**
+```rust
+pub enum Hand { Left, Right }                                          // serde snake_case
+pub struct ControlPair { pub from: Control, pub to: Control }          // the physical `from` reads as `to`
+pub struct RemapLayer { pub shift: Control, pub pairs: Vec<ControlPair> }
+pub struct ControlRemap { pub pairs: Vec<ControlPair>, pub layer: Option<RemapLayer> }
+impl ControlRemap {
+    pub fn stick_swap() -> Self;
+    pub fn one_handed(hand: Hand) -> Self;
+    pub fn from_ron(text: &str) -> Result<Self, InputError>;
+    pub fn to_ron(&self) -> Result<String, InputError>;
+    pub fn validate(&self) -> Result<(), InputError>;
+}
+impl ActionMap {
+    pub fn set_control_remap(&mut self, player: PlayerSlot, remap: Option<ControlRemap>) -> Result<(), InputError>; // None: the rows
+    pub fn control_remap(&self, player: PlayerSlot) -> Option<ControlRemap>;       // in force
+    pub fn reached_by(&self, player: PlayerSlot, bound: &Control) -> ReachedBy;    // for prompts
+}
+pub struct ReachedBy { pub shift: Option<Control>, pub control: Control, pub hold: bool }
+impl ReachedBy { pub fn label(&self) -> String; }
+pub struct Glyph { /* as now */ pub chord: Vec<Glyph> }
+pub struct AccessTuning { /* as now */ pub stick_swap: bool, pub one_handed: Option<Hand> }
+pub const STICK_SWAP_KEY: &str; pub const ONE_HANDED_KEY: &str; pub const SHIFT_TAP_SECS: f32;  // 0.25
+```
+
+**Steps.**
+1. `ControlRemap` as RON, checked on use: a pair joins two buttons or keys of one device family, two sticks, two stick axes or two triggers; no control is remapped twice; the shift is a button or key.
+2. A button or trigger keeps the control it read as when it went down until it is let go, so neither the shift nor a change of remap makes a press the player did not make (ruling, point 20). A stick follows the shift at once. Two physical controls that read as one: it is down while either is, and an axis or stick takes the one pushed further.
+3. The shift alone: released within 0.25 s with nothing else pressed or pushed since, it is its own press and release at the times they were made. Held alone past that, with nothing else in use, it reads as its own pair in the layer (LB as RB) from the instant the 0.25 s ran out, at any sample rate. Under the shift, Select reads as Start for the left hand and Start as Select for the right, so neither needs the other hand (point 2 of `reviews/p5/batch1-questions-ruling.md`, which extends point 18).
+4. The player's own remap wins over the rows. With both rows on, the swap applies to what the one-handed layout gives.
+5. Rebinding captures the control the remap reads the pressed one as; prompts show the physical control that reaches the bound one, through the layer first; the flick stick turns by the right stick as bindings read it.
+
+**Tests.** `tests/remap.rs`: `stick_swap_moves_and_looks_with_the_other_stick` (and the axes, clicks and dead zones), `the_one_handed_layer_applies_only_while_shift_is_held` (both hands; what is down keeps its reading), `a_lone_shift_tap_is_its_own_press` (and the lone hold, at 30, 60, 128 and 1000 Hz), `glyphs_follow_the_remap`, `a_captured_control_drives_the_action_under_a_remap`, `a_change_of_remap_makes_no_press`, `raw_replay_under_a_remap_is_bit_identical_and_frames_carry_the_result`, `the_flick_stick_follows_the_look_stick`. `remap.rs` units: `a_remap_round_trips_as_ron_and_names_only_controls`, `a_bad_remap_is_an_error`, `swap_and_one_handed_compose`. `modifier.rs`: `access_rows_read_from_settings` gains the two rows. Every existing mapper, replay, access and `schema_hash_is_pinned` test passes unchanged.
+
+**Settings.** `input.access.stick_swap` live. New `input.access.one_handed` (Choice `off`, `left`, `right`; default `off`; live). `input.bindings.preset` loses its `one_handed` option.
+
+**Done when.**
+- `cargo test -p euc_input -p euc_settings -p euc_client`
+- clippy, native and wasm32
+- `cargo run -p xtask -- check-settings` and `check-server`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- Without a remap, the states are today's.
+- No remap adds a press.
+- A remap names no action, and nothing runs on a server.
+- `Glyph::image` is never the wrong picture for a chord.
+
+**Built (review).** Provisional on: INPUT-11 (review). `remap.rs` holds `ControlRemap`, the two built-ins and `Routes`, the checked form `PlayerControls` reads. `PlayerControls` now tracks each button by the control it reads as and notes, for every physical button that is down, which control that is; axes stay as the device sends them (so `raw_stick` and the dead-zone view are physical) and are routed when read, with the physical stick's side carried in the reading so `Modifier::PlayerStick` uses its dead zone. With no remap every control reads as itself through the same path, and every existing test passes unchanged. `ActionMap::process` hands a player's controls their remap when its source changes, builds it only then, and settles the shift at the end of the sample. `BindingProfile`, the `.mrec` versions, `INPUT_FRAME_VERSION` and the schema hash did not move. `Glyph` gains `chord` (the shift and the control, each with its own label and image) and leaves `image` empty when a control takes a shift or a hold, so a HUD that knows nothing of chords falls back to the label (`LeftShoulder + DPadDown`, `Hold LeftShoulder`). `InputRuntime::feed` evaluates the map before the look latch, which reads neither from the other. `euc_client`'s `Input::label` shows the physical control too.
+
+Decisions made here, for the reviewer:
+- The ruling's layer has LB, the shift, read as RB. A shift cannot be both at once without pressing RB each time the layer is used, so it is a lone hold (step 3). A remap whose layer has no pair for the shift has no lone hold.
+- `set_control_remap` returns a `Result`, since a remap is data a game may load.
+
+**Still open.**
+- Question: is holding the shift alone past 0.25 s the wanted way to reach the other shoulder button? The other reading, no way to reach it with one hand, drops a pair the ruling lists.
+- Question: Start and Select are not in the ruling's layer, so a left hand reaches Start (and a right hand Select) only across the pad.
+- The Controls page lists the bound control, not the physical one, under a remap (`euc_settings::controls`); a capture there still binds the control just used.
+- Person check: stick swap and both one-handed layouts on a real pad (the 0.25 s tap, looking with the shift held, reaching the other shoulder and Start or Select, and whether hesitating over 0.25 s on the shift before the first other input presses the other shoulder too often), and the wording of the two rows.
 
 ### INPUT-22 Copilot: two devices, one player
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | INPUT-11 | todo |
+| P5 | M | INPUT-11 | review |
 
-**Scope.** Filed by the INPUT-11 ruling (`reviews/input11-ruling.md`, point 19). `DeviceManager::set_copilot(player, Option<DeviceId>)` routes a second device's events to the player. A button is down while either device holds it; each stick or axis takes the larger magnitude, as claims across bindings already do. Haptics play on both pads. The last device kind follows the most recent input.
-- *Settings.* `input.access.copilot` becomes live. It must not clash with INPUT-12's split-screen join-on-press: a copilot device is never offered a new slot.
-- *Recording.* As in the ruling's point 9.
+**Goal.** Two people share one player's controls: a helper's pad presses the same buttons and pushes the same sticks as the player's own, in any game, with nothing for the game to do.
 
-**Tests.** `copilot_merges_buttons_and_the_larger_stick`, `a_copilot_device_does_not_join_as_a_player`, `haptics_reach_both_pads`.
+**Read first.** `reviews/input11-ruling.md` points 9, 13 and 19; `reviews/p5/parallel-batching-ruling.md` Q2 (what the toggle does); module spec, What to build items 6 and 15; `euc_input/src/device.rs`, `control.rs` (`PlayerControls`), `runtime.rs` (`feed`), `haptics.rs` (`update`); INPUT-12's scope (join-on-press).
 
-**Spec.** What to build item 15; Task slicing step 12.
+**Change.** `euc_input`: `device.rs` (the copilot and its setting); `control.rs` (pad buttons and axes held per device); `map.rs` (`process` passes the device; letting go of a device); `rebind.rs` (a capture mutes the pad it came from); `runtime.rs` (`feed`, `apply_tuning`, `apply_cvars`); `haptics.rs` (a pad that stops driving a player stops); `access.rs` (`AccessTuning.copilot`, the key constant). `input.settings.ron`; the docs.
+
+**API.**
+```rust
+impl DeviceManager {
+    pub fn set_copilot(&mut self, player: PlayerSlot, device: Option<DeviceId>);
+    pub fn copilot(&self, player: PlayerSlot) -> Option<DeviceId>;
+    pub fn seek_copilot(&mut self, player: PlayerSlot, on: bool);   // what the row does
+}
+pub struct AccessTuning { /* as now */ pub copilot: bool }
+pub const COPILOT_KEY: &str;
+```
+
+**Steps.**
+1. A button is down while either device holds it: the first press is the press, the last release the release. A stick or axis is the one pushed further, a stick whole and not axis by axis.
+2. A copilot is over the device's own assignment: `player_for`, `pads_for` and `players` answer for the player it helps, and it goes back when it stops. INPUT-12 offers a slot only to a device `player_for` answers `None` for, so never to a copilot.
+3. The row (batching ruling): on, the next free pad whose button is pressed becomes the copilot, with that press; off, it stops. A pad is free when it has no player, or, where every pad is the default player's, when it is not the pad they play on. An unplugged copilot keeps its place until another free pad is pressed.
+4. A device that stops driving a player, or is unplugged, lets go of what it held, at the next sample.
+5. Haptics go to every pad in `pads_for`; the last device kind already follows the most recent input.
+
+**Tests.** `tests/copilot.rs`: `copilot_merges_buttons_and_the_larger_stick`, `a_copilot_device_does_not_join_as_a_player` (and the row on and off), `haptics_reach_both_pads` (and the freed pad stops), `a_one_player_game_takes_its_other_pad_as_the_copilot`, `an_unplugged_copilot_lets_go_and_can_be_replaced`, `a_players_own_pad_goes_back_to_them`, `glyphs_and_frames_follow_the_most_recent_input`, `each_pad_has_its_own_one_handed_shift`, `the_flick_stick_takes_the_stick_pushed_further`, `raw_replay_with_a_copilot_is_bit_identical`. `modifier.rs`: `access_rows_read_from_settings` gains the row. Every existing test passes unchanged.
+
+**Settings.** `input.access.copilot` live; its help says to press a button on the second controller.
+
+**Done when.**
+- `cargo test -p euc_input -p euc_settings`
+- clippy, native and wasm32
+- `cargo run -p xtask -- check-settings` and `check-server`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- With one pad, the states are today's.
+- Merging adds no press.
+- Nothing stays held when a device goes.
+
+**Built (review).** Provisional on: INPUT-11 (review); it also builds on INPUT-21 (review). `DeviceManager` keeps a copilot per player over the assignments, the players whose row is on, which pads the game assigned itself, and the pad the default player last played on. `InputRuntime::apply_tuning` turns the row on or off for its player and `apply_cvars` for the first player only: the row is one profile's, and with several local players it must not take several joining pads. Only a change of the row ends a copilot, so one the game set with `set_copilot` stays while the row is off. `PlayerControls` holds pad buttons, axes, pulled triggers, rebind-muted controls and INPUT-21's shift per device, and merges when read; keyboards, mice and touch stay one device, since the platform may report a release under another id than its press. `HapticsPlayer::update` sends `Stop` to a connected pad that rumbled for a player and drives none now. The flick stick turns by the merged right stick once a second pad has sent an axis. No `.mrec` version, `INPUT_FRAME_VERSION` or schema hash moved; which pad becomes the copilot follows from the recorded events, and the row is configuration the replayer sets.
+
+Change of behaviour without a copilot: two pads that both drive one player (every pad does in a one-player game) used to overwrite each other, so one pad's release let go of the other's button; they now merge by the same rule. A pad that is unplugged now lets go of its buttons and sticks even if the backend sent no releases.
+
+**Still open.**
+- In a one-player game every pad drives player 0 already, so turning the row off leaves the second pad working there, as before this WP. Question: should the default player ignore a second pad unless the row is on?
+- INPUT-12 builds join-on-press; its test should cover a waiting row (a free pad pressed becomes the copilot, not a new player).
+- Person check: two real pads on one player (buttons, sticks, rumble on both, unplugging either), and the row's wording.
 
 ## Module rules for implementers
 

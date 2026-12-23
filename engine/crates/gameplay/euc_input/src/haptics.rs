@@ -412,8 +412,17 @@ impl HapticsPlayer {
 
     /// Ends finished effects and sends each pad the rumble it should have now. Unchanged
     /// pads get nothing; a pad whose rumble ends, or whose player turned vibration off, gets
-    /// `Stop`.
+    /// `Stop`, and so does one that stopped driving the player it rumbled for (INPUT-22).
     pub fn update(&mut self, now_ns: u64, devices: &DeviceManager, sink: &mut dyn HapticsSink) {
+        for (pad, sent) in &mut self.sent {
+            if sent.is_off() || devices.player_for(*pad).is_some() || !devices.is_connected(*pad) {
+                continue;
+            }
+            match sink.send(*pad, HapticsCommand::Stop) {
+                Ok(()) => *sent = PadState::default(),
+                Err(err) => self.errors.push(err.to_string()),
+            }
+        }
         for player in devices.players() {
             let remaining_ms = self
                 .top(player, now_ns)

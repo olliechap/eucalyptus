@@ -2141,6 +2141,7 @@ dependencies = [
  "libloading 0.9.0",
  "sdl3-sys",
  "socket2",
+ "sys-locale",
  "thiserror 2.0.21",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -2592,6 +2593,7 @@ name = "euc_tilemap"
 version = "0.1.0"
 dependencies = [
  "euc_agent_surface",
+ "euc_asset_db",
  "euc_io",
  "euc_math",
  "euc_memory",
@@ -6403,6 +6405,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "sys-locale"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

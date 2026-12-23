@@ -19,7 +19,9 @@ std::fs::write(content_dir.join("maps/world.tilechunks"), &cooked.bytes)?;
 - **What streams:** tile layers with no parallax and value layers whose cells are the map's
   tiles, each of at least `min_layer_cells` cells. Small layers, parallax layers, tile sets,
   object layers and properties stay in the map's meta, always resident.
-- **The chunk size** (16 to 256 cells, a power of two) is fixed per map. Chunks whose cells are
+- **The chunk size** (16 to 256 cells, a power of two) is fixed per map. On a layer thousands of
+  cells wide, 64-cell chunks cost fewer reads than 32 once a row of chunks holds more bytes than
+  `io.coalesce_gap_kb`. Chunks whose cells are
   all empty take no bytes and no read.
 - `euc_tilemap::write_chunked` does the same from a `TileMapAsset` you built yourself, and
   `ChunkedMap::load_whole` reads a chunked file back whole (for tools and small maps).
@@ -45,6 +47,19 @@ is how far ahead to read, the unload margin how far a chunk may stay. `tile.stre
 in flight, failed or missing from a view, and `over_budget` when the views alone need more than
 the budget. `update`'s changes list each failed read once; it is asked for again after it leaves
 the load areas.
+
+To see the map's memory in the IO overlay and `io_residency`, charge it once after making it, with
+an id no other map uses:
+
+```rust
+let id = euc_asset_db::AssetId::from_path("maps/world.tilechunks");
+world_map.charge_to(content.io().residency(), id);
+```
+
+It shows as one pinned `world` asset holding the resident chunks' bytes, until the map drops. The
+map alone still decides which chunks to drop. The bytes count against the world category's budget
+(its 5% share of `io.streaming_pool_mb`), so other streamed world assets may be evicted to make
+room.
 
 ## Collision from the same chunks: hold the tick
 
@@ -77,10 +92,14 @@ regions.update(&mut collision, player.pos, |load| {
 - `tile(layer, col, row)` and `value(layer, col, row)` read one cell: `Cell`, `NotResident` or
   `Outside`. Drawing may use them freely; the simulation only under the hold.
 
+## Look at it with the agent tools
+
+`tilemap_list`, `tilemap_info`, `tilemap_read` and `tilemap_validate` take `.tilechunks` maps, and
+read only the parts they need, so they work on a map larger than memory. `tilemap_paint` does not:
+the file is cook output, so change the map's source and cook it again.
+
 ## Not built yet
 
 - Editing streamed layers at run time: `StreamedTileMap` is read-only (TILE-17).
-- The `tilemap_*` agent tools read `.tilemap.ron` maps only (TILE-16).
 - Tiled `.world` files, LDtk multi-level worlds and layers past the import's 16 M cells
   (TILE-18).
-- Chunk memory is not yet shown in the IO overlay's residency (TILE-19).

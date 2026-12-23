@@ -299,6 +299,10 @@ wgpu = "31"
 # wayland-data-control (Wayland goes through XWayland's bridge). MIT OR Apache-2.0. Only through
 # euc_platform's `window` feature.
 arboard = { version = "3.7", default-features = false }
+# The system's preferred languages (UI-36, reviews/p5/parallel-batching-ruling.md). MIT OR
+# Apache-2.0, and no crate under it on the desktop. Without its `js` feature: a browser build reads
+# `navigator.languages` through web-sys. Only through euc_platform's `window` feature.
+sys-locale = { version = "0.3", default-features = false }
 # The native Vulkan backend's bindings (RHI-10a), loading the Vulkan library at run time; the same
 # minor line wgpu 31 builds on, so the lock gains no crate.
 ash = "0.38"

@@ -1237,13 +1237,82 @@ a region holds stays the game's.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | TILE-05, TILE-04 | todo |
+| P5 | S | TILE-05, TILE-04 | review |
 
 **Scope.** Filed by `reviews/tile05-ruling.md` point 12. `tilemap_info` and `tilemap_read` (and
 `tilemap_list` and `tilemap_validate`) read `.tilechunks` maps: info from the meta and tables,
 reads from the chunks under the rectangle. Paint stays on `.tilemap.ron`.
 
 **Spec.** Agent surface; TILE-05.
+
+**Goal.** An agent lists, describes, reads and validates a streamed map as it does a whole one,
+and a map larger than memory is never read whole to answer.
+
+**Read first.** `reviews/tile05-ruling.md` points 3 and 12; the tilemap spec's Agent surface;
+`euc_tilemap/src/agent_surface.rs` (TILE-04, and TILE-13's `read_map`), `src/chunked.rs`
+(`prefix_len`, `decode`, `chunk_range`, `data_end`, `decode_chunk`).
+
+**Change.** `euc_tilemap/src/agent_surface.rs` and `src/agent_surface_tests.rs`;
+`src/chunked.rs` (`ChunkCells` reads its own cells, private to the crate) and `src/tile_stream.rs`
+(uses those); `euc_engine_mcp_client/catalogue.json`, regenerated; the module spec,
+`progress.md` and `docs/guide/big-maps.md`.
+
+**API.** No Rust API but `agent_surface::CHUNKED_MAP_SUFFIX: &str = ".tilechunks"`. The five
+tools keep their names, arguments and version 1; a `.tilechunks` path is new input, and the
+results of a `.tilemap.ron` map do not change. For a `.tilechunks` map:
+- `tilemap_list` adds `streamed_layers`, how many layers stream.
+- `tilemap_info` adds `chunk_cells`, and on each streamed layer
+  `streamed: {chunks: [across, down], stored_chunks, bytes}`. A streamed tile layer has no
+  `filled_cells`: counting them would read every chunk.
+- `tilemap_read` returns what the same rectangle of the whole map returns.
+- `tilemap_validate` also checks every chunk's cells.
+- `tilemap_paint` refuses it (`InvalidInput`).
+
+**Steps.**
+1. Split TILE-13's open (regular file, no link followed, no FIFO waited on, length from the
+   handle) from `read_map`, and open both kinds of map with it.
+2. Open a chunked map in the format's two reads: the header, then `prefix_len` bytes, refused
+   before allocation when the file is shorter; then refuse a file that ends before `data_end`.
+   The 64 MiB file limit stays for `.tilemap.ron` only: a chunked file is read in parts, each
+   bounded by the format, and may be larger.
+3. Read cells from the chunks under the rectangle, on the handle the tables came from.
+4. Validate one chunk at a time, so memory does not grow with the map.
+
+**Tests.** In `src/agent_surface_tests.rs`:
+- `chunked_maps_are_listed_described_and_validated`: the list and info equal the whole map's but
+  for the fields above, and the streamed bytes add up to the file's chunk data.
+- `chunked_reads_equal_reads_of_the_whole_map`: seeded rectangles over every layer (streamed,
+  flipped, small, parallax, value) of one map saved both ways.
+- `a_chunked_read_reads_only_the_chunks_under_it`: a bad tile in one chunk fails only the reads
+  over it and the validation.
+- `a_chunked_map_is_not_painted`: refused, the file byte for byte as it was.
+- `damaged_chunked_maps_are_refused_by_every_reading_tool`: empty, short, wrong magic, newer
+  version, a meta length past the file, a missing last byte.
+- `a_fifo_chunked_map_is_refused_without_blocking` (unix).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_tilemap --features tools`; `cargo test -p euc_engine_mcp --test
+contract`; `cargo test -p euc_engine_mcp_client`; `cargo run -p xtask -- ci`.
+
+**Review.** No tool holds a chunked map whole; nothing is allocated from a length the file has
+not backed; the checks and the reads are on one handle; `.tilemap.ron` results are unchanged.
+
+**Built (review).** As above.
+
+Provisional on: TILE-05 (`review`). TILE-04 is `done`.
+
+Choices made here, and why:
+- **`filled_cells` is left out of a streamed layer, not estimated.** The scope says info comes
+  from the meta and tables, which know only which chunks hold cells; `stored_chunks` says that.
+- **A chunked file has no size limit of its own.** Its parts are bounded: the meta (64 MiB), the
+  tables (about 48 MiB), and the chunks under a read's 4,096 cells (under 4 MiB) or, validating,
+  one chunk (at most 192 KiB) at a time.
+- **Painting says what to do instead:** paint the `.tilemap.ron` source and cook it again.
+
+Still open:
+- The full `cargo run -p xtask -- ci` was not run by the implementer: the batch's merge thread
+  runs it (`reviews/p5/parallel-batching-ruling.md`, Q1).
 
 ### TILE-17 Edits to streamed layers at run time
 
@@ -1266,7 +1335,8 @@ eviction, and its edits read back when it streams in again.
 **Scope.** Filed by `reviews/tile05-ruling.md` point 12. Tiled `.world` files and LDtk
 multi-level worlds are assembled into one chunk file, with streamed layers allowed past
 `MAX_LAYER_CELLS`. With it, an `eucalyptus-cook` subcommand that calls `MapCooker` (missing since
-TILE-03).
+TILE-03). Rerun TILE-19's `chunk_layout_table` at the new sizes, and propose a Morton-ordered `MTCH`
+version 2 only if reads arrive late.
 
 **Spec.** What to build items 5 and 6; TILE-03; TILE-05.
 
@@ -1274,13 +1344,116 @@ TILE-03).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | TILE-05 | todo |
+| P5 | S | TILE-05 | review |
 
 **Scope.** Filed by `reviews/tile05-ruling.md` point 12. Resident chunk bytes are charged to
 `ResidencyManager` (`StreamCategory::World`), so the IO overlay and `io_residency` show them.
 Chunks are laid out in Morton order if a measurement shows row-major costs reads.
 
 **Spec.** TILE-05; the IO module's residency.
+
+**Ruling.** `reviews/p5/parallel-batching-ruling.md`, Q2: one pinned entry per map, its id
+passed by the caller; `StreamedTileMap` stays the only evictor; row-major order unless measured.
+
+**Goal.** A streamed map's chunk memory shows in the IO overlay and `io_residency` beside the
+other streamed assets, without the residency ever dropping a chunk; and the chunk order in the
+file rests on a count of reads.
+
+**Read first.** The rulings above and `reviews/tile05-ruling.md` points 3, 6 and 8;
+`euc_io/src/residency.rs` (`admit`, `pin`, `set_floor`, `enforce`) and `src/sched.rs`
+(`take_neighbours`, the merging of near ranges); `euc_tilemap/src/tile_stream.rs` (`update`) and
+`src/chunk_io.rs`.
+
+**Change.** `euc_tilemap/src/tile_stream.rs`, `src/tile_stream_tests.rs`, `Cargo.toml` (a direct
+dependency on `euc_asset_db` for `AssetId`: L3 to L1, already under `euc_io`), new
+`tests/chunk_layout_reads.rs`; the module spec, `progress.md`, `docs/guide/big-maps.md` and
+`docs/what-to-use.md`. `euc_io` and the `MTCH` format do not change.
+
+**API.**
+
+```rust
+impl StreamedTileMap {
+    /// Counts this map's resident chunk bytes in `residency` (`Io::residency`) as one pinned
+    /// asset `id` in `StreamCategory::World`, until the map drops or is charged elsewhere.
+    pub fn charge_to(&mut self, residency: &Arc<ResidencyManager>, id: AssetId);
+}
+```
+
+**Steps.**
+1. The entry: `set_floor(id, 1)`, then `admit` at level 0, then `pin`. The floor holds before
+   the entry exists, so no other thread's admit can evict it before the pin.
+2. `update` admits the new byte count at its end when it changed, and takes no lock when it did
+   not.
+3. The entry and its floor go when the map drops, or when `charge_to` names another residency or
+   id.
+4. Count device reads for row-major and for Morton order over the same camera paths, through
+   `euc_io`'s own merging. Keep row-major unless the count shows it costs reads.
+
+**Tests.** In `src/tile_stream_tests.rs`:
+- `resident_chunks_are_charged_to_the_residency`: after every update of a walk that loads and
+  drops chunks, the `World` use is the map's resident bytes in one pinned entry;
+  `ResidencyManager::residents` (what `io_residency` lists) and `IoOverlay` show it; dropping
+  the map removes it.
+- `the_residency_never_evicts_a_streamed_map`: past the budget, at budget 0 and under critical
+  pressure the map keeps every chunk and streams as an uncharged one does, while another world
+  asset is evicted; charging elsewhere or again leaves no old entry or floor.
+
+In `tests/chunk_layout_reads.rs`: `row_major_costs_fewer_reads_than_morton`,
+`a_row_wider_than_the_merge_gap_costs_more_reads_than_morton`, and the ignored
+`chunk_layout_table`, which prints the table below.
+
+**Settings.** None. `tile.stream_budget_mb` stays the map's own limit.
+
+**Done when.** `cargo test -p euc_tilemap --features tools`; `cargo run -p xtask --
+check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** The residency can never evict the map's entry, between the admit and the pin
+included; an update that changes nothing takes no lock; nothing is left behind when the map
+drops.
+
+**Built (review).** As above. Chunks stay row by row.
+
+Provisional on: TILE-05 (`review`).
+
+**The layout count.** Device reads after merging, row-major / Morton, summed over four paths of
+1,200 frames (across, down, diagonal, wandering) at 12 px a frame: a 1920 × 1080 view of one tile
+layer of 16 px tiles, load margin 256 px, unload 768 px, default settings. Each frame's requests
+are queued together. Printed by `cargo test -p euc_tilemap --test chunk_layout_reads -- --ignored
+--nocapture`; the same on every machine.
+
+| Layer (cells) | Chunk | Bytes a cell | Reads, merge gap 256 KB (default) | MB spanned | Reads, no gap |
+|---|---|---|---|---|---|
+| 512 × 512 | 32 | 2 | 146 / 146 | 7.7 / 14.6 | 356 / 522 |
+| 1024 × 1024 | 32 | 2 | 157 / 244 | 16.1 / 5.7 | 392 / 576 |
+| 2048 × 2048 | 32 | 2 | 159 / 247 | 32.0 / 5.8 | 400 / 584 |
+| 4096 × 4096 | 32 | 2 | 159 / 247 | 62.9 / 5.8 | 400 / 584 |
+| 1024 × 8192 | 32 | 2 | 157 / 244 | 16.1 / 5.7 | 392 / 576 |
+| 2048 × 2048 | 32 | 3 (flips) | 159 / 247 | 48.0 / 8.7 | 400 / 584 |
+| 4096 × 4096 | 32 | 3 (flips) | **395 / 247** | 2.5 / 8.7 | 400 / 584 |
+| 8192 × 1024 | 32 | 2 | **395 / 247** | 1.7 / 5.8 | 400 / 584 |
+| 4096 × 4096 | 16 | 2 | 321 / 502 | 134.0 / 11.1 | 1389 / 2092 |
+| 4096 × 4096 | 64 | 2 | **136 / 124** | 2.0 / 3.8 | 136 / 175 |
+
+Choices made here, and why:
+- **Row-major stays.** It costs fewer reads, or the same, in 17 of the 20 counts: about a third
+  fewer at the default chunk size up to 4096 cells across. Its limit is a layer whose row of
+  chunks (width × chunk size × bytes a cell) passes `io.coalesce_gap_kb`: over about 4,096 cells
+  at 2 bytes, or 2,700 with flips. The rows under a view then no longer merge, and Morton would
+  cost up to 1.6 times fewer reads. Morton for every map would cost most maps more, and Morton
+  for wide layers only needs a new `MTCH` version, since version 1 refuses offsets out of table
+  order.
+- **Merged reads span more bytes** row by row, because `euc_io` reads the gaps too. The rule
+  here is reads, not bytes; the column records it.
+- **The caller's id is used as it is.** Two maps with one id would overwrite each other's entry;
+  the doc says to give each map its own.
+
+Still open:
+- Question for a person: should layers whose row of chunks passes the merge gap be written in
+  Morton order, in an `MTCH` version 2? The counts above are the case for it.
+- The charge counts chunk cells only. The meta (small layers, objects, tables) is not in it.
+- Under memory pressure a streamed map gives nothing back beyond its own budget, by the ruling.
+- The full `cargo run -p xtask -- ci` was not run by the implementer: the batch's merge thread
+  runs it (`reviews/p5/parallel-batching-ruling.md`, Q1).
 
 ## Module rules for implementers
 

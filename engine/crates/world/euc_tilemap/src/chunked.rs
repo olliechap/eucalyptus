@@ -166,6 +166,31 @@ impl ChunkCells {
             ChunkCells::Values(values) => values.len() as u64,
         }
     }
+
+    /// The tile of cell `i`, row by row from the chunk's corner.
+    pub(crate) fn tile(&self, i: usize) -> TileId {
+        match self {
+            ChunkCells::Tiles { tiles, .. } => tiles.get(i).copied().unwrap_or(EMPTY_TILE),
+            _ => EMPTY_TILE,
+        }
+    }
+
+    /// The flip of cell `i`: 0 when the layer stores none.
+    #[cfg(feature = "tools")]
+    pub(crate) fn flip(&self, i: usize) -> u8 {
+        match self {
+            ChunkCells::Tiles { flips, .. } => flips.get(i).copied().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// The value of cell `i`.
+    pub(crate) fn value(&self, i: usize) -> u8 {
+        match self {
+            ChunkCells::Values(values) => values.get(i).copied().unwrap_or(0),
+            _ => 0,
+        }
+    }
 }
 
 struct Header {

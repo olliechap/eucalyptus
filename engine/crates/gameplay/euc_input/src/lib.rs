@@ -65,12 +65,13 @@ mod modifier;
 mod mouse;
 mod rebind;
 mod record;
+mod remap;
 mod runtime;
 mod touch;
 mod trigger;
 
 pub use access::{
-    AccessTuning, AccessibilityProfile, ActionAssist, HoldAssist, HOLD_ASSIST_KEY,
+    AccessTuning, AccessibilityProfile, ActionAssist, HoldAssist, COPILOT_KEY, HOLD_ASSIST_KEY,
     REPEAT_PRESS_SECS_DEFAULT, REPEAT_PRESS_SECS_KEY, TIMING_LENIENCY_KEY, TIMING_LENIENCY_MAX,
 };
 pub use action::{ActionId, ActionPhase, ActionState, ActionValue, ActionValueKind, InputAction};
@@ -131,6 +132,10 @@ pub use rebind::{
     BINDING_PROFILE_VERSION,
 };
 pub use record::{InputRecorder, InputRecording, RecordedSample, MREC_VERSION};
+pub use remap::{
+    ControlPair, ControlRemap, Hand, ReachedBy, RemapLayer, ONE_HANDED_KEY, SHIFT_TAP_SECS,
+    STICK_SWAP_KEY,
+};
 pub use runtime::{InputClock, InputPlugin, InputRuntime, INPUT_PLUGIN, LATE_LATCH_KEY};
 pub use touch::{
     stick_value, touch_tap_secs, turn_to_landscape, TouchButton, TouchButtonId, TouchButtonView,

@@ -4,7 +4,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use euc_asset_db::AssetId;
+use euc_io::{CategoryUsage, IoPriority, ResidencyManager, StreamCategory};
 use euc_math::{Rng, StreamId, Vec2};
+use euc_memory::PressureLevel;
 use euc_reflect::settings::SettingValue;
 
 use crate::chunked_tests::{options, test_map};
@@ -493,7 +496,7 @@ fn streamed_settings_apply() {
 
 #[test]
 fn io_chunk_reads_read_ranges_through_euc_io() {
-    use euc_io::{DirMount, Io, IoConfig, MemoryMount, ResidencyManager, Vfs};
+    use euc_io::{DirMount, Io, IoConfig, MemoryMount, Vfs};
 
     let asset = test_map(75, 50, 19);
     let bytes = write_chunked(&asset, &options(16)).unwrap();
@@ -763,4 +766,141 @@ fn a_walk_is_the_same_whatever_the_load_timing() {
     assert_eq!(bits(&instant), bits(&whole));
     assert_eq!(bits(&slow), bits(&whole));
     assert_eq!(bits(&slower), bits(&whole));
+}
+
+/// An IO service over `bytes` at [`IO_PATH`], with `world` bytes of `World` budget.
+fn io_over(bytes: Vec<u8>, world: u64) -> euc_io::Io {
+    use euc_io::{Io, IoConfig, MemoryMount, Vfs};
+    let mount = Arc::new(MemoryMount::new("mem"));
+    mount.insert(IO_PATH, bytes);
+    let vfs = Arc::new(Vfs::new());
+    vfs.mount(Box::new(mount), 0);
+    let mut budgets = [1 << 24; 7];
+    budgets[StreamCategory::World as usize] = world;
+    let residency = Arc::new(ResidencyManager::new(budgets));
+    Io::inline(vfs, residency, IoConfig::default())
+}
+
+const IO_PATH: &str = "maps/world.tilechunks";
+const MAP_ID: AssetId = AssetId(19);
+
+fn world_use(residency: &ResidencyManager) -> CategoryUsage {
+    let usage = residency.usage();
+    usage[StreamCategory::World as usize].clone()
+}
+
+/// TILE-19: the map's resident bytes are one pinned `World` entry, right after every update,
+/// where the IO overlay and `io_residency` read them.
+#[test]
+fn resident_chunks_are_charged_to_the_residency() {
+    let asset = test_map(200, 200, 19);
+    let (mut map, bytes) = streamed(&asset, 16, MARGINS);
+    let io = io_over(bytes, 1 << 20);
+    let mut reads = IoChunkReads::new(IO_PATH);
+    let near = PixelRect::new(1000, 1000, 640, 360);
+    settle(&mut map, &[near], (0, 0), &mut reads.with(&io));
+    assert_eq!(
+        world_use(io.residency()).items,
+        0,
+        "not charged until asked"
+    );
+    // Charged late, it counts what is already resident.
+    map.charge_to(io.residency(), MAP_ID);
+    let first = map.stats().resident_bytes;
+    assert!(first > 0);
+    assert_eq!(world_use(io.residency()).used, first);
+
+    let mut seen = std::collections::BTreeSet::new();
+    let (mut loads, mut drops) = (0, 0);
+    for step in 0..60 {
+        // Out past the unload margin and back.
+        let x = 1000 + 40 * (30 - (step - 30i32).abs());
+        let changes = map.update(
+            &[PixelRect::new(x, 1000, 640, 360)],
+            (0, 0),
+            &mut reads.with(&io),
+        );
+        loads += changes.loaded.len();
+        drops += changes.dropped.len();
+        let bytes = map.stats().resident_bytes;
+        seen.insert(bytes);
+        let used = world_use(io.residency());
+        assert_eq!(
+            (used.used, used.pinned_bytes, used.items),
+            (bytes, bytes, 1),
+            "step {step}"
+        );
+    }
+    assert!(loads > 0 && drops > 0, "{loads} loaded, {drops} dropped");
+    assert!(seen.len() > 1, "the bytes changed as it moved: {seen:?}");
+
+    // What `io_residency` and the overlay list.
+    let residents = io.residency().residents(Some(StreamCategory::World), 10);
+    assert_eq!(residents.len(), 1);
+    assert_eq!(
+        (residents[0].id, residents[0].bytes, residents[0].pinned),
+        (MAP_ID, map.stats().resident_bytes, true)
+    );
+    let page = euc_io::IoOverlay::from_io(&io);
+    let row = page
+        .categories
+        .iter()
+        .find(|c| c.category == StreamCategory::World)
+        .unwrap();
+    assert_eq!((row.used, row.items), (map.stats().resident_bytes, 1));
+
+    // Nothing in view: an entry of no bytes. Dropped: no entry.
+    map.update(&[], (0, 0), &mut reads.with(&io));
+    let empty = world_use(io.residency());
+    assert_eq!((empty.used, empty.items), (0, 1));
+    drop(map);
+    assert_eq!(world_use(io.residency()).items, 0);
+}
+
+/// TILE-19: past its budget or under memory pressure the residency evicts what it may, never
+/// the map, whose own rules stay the only ones that drop a chunk.
+#[test]
+fn the_residency_never_evicts_a_streamed_map() {
+    let asset = test_map(200, 200, 20);
+    let view = PixelRect::new(1000, 1000, 640, 360);
+    let alone = {
+        let (mut map, bytes) = streamed(&asset, 16, MARGINS);
+        settle(
+            &mut map,
+            &[view],
+            (0, 0),
+            &mut MemoryChunkSource::new(bytes),
+        );
+        map.stats()
+    };
+    let (mut map, bytes) = streamed(&asset, 16, MARGINS);
+    let io = io_over(bytes, 1024);
+    let residency = io.residency();
+    let other = AssetId(7);
+    residency.admit(other, StreamCategory::World, 0, 1000, IoPriority::Near);
+    let mut reads = IoChunkReads::new(IO_PATH);
+    map.charge_to(residency, MAP_ID);
+    assert!(residency.is_resident(other), "an empty map takes no room");
+    settle(&mut map, &[view], (0, 0), &mut reads.with(&io));
+    assert_eq!(map.stats(), alone, "charging changes nothing it streams");
+    assert!(!residency.is_resident(other), "its bytes count");
+    assert_eq!(residency.report().over_budget(), [StreamCategory::World]);
+    residency.on_memory_pressure(PressureLevel::Critical);
+    residency.set_budget(StreamCategory::World, 0);
+    assert_eq!(world_use(residency).used, alone.resident_bytes);
+    let evicted: Vec<AssetId> = residency.take_evictions().iter().map(|e| e.id).collect();
+    assert_eq!(evicted, [other]);
+
+    // Charged elsewhere, or again under another id, it leaves no entry behind.
+    let elsewhere = Arc::new(ResidencyManager::new([1 << 24; 7]));
+    map.charge_to(&elsewhere, MAP_ID);
+    assert_eq!(world_use(residency).items, 0);
+    map.charge_to(&elsewhere, AssetId(20));
+    map.charge_to(&elsewhere, AssetId(20));
+    assert_eq!(world_use(&elsewhere).items, 1);
+    assert_eq!(world_use(&elsewhere).used, alone.resident_bytes);
+    // The id is an ordinary one again: the floor went with the charge.
+    drop(map);
+    elsewhere.admit(AssetId(20), StreamCategory::World, 0, 10, IoPriority::Near);
+    assert_eq!(elsewhere.on_memory_pressure(PressureLevel::Critical), 10);
 }
