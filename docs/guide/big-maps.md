@@ -57,9 +57,11 @@ world_map.charge_to(content.io().residency(), id);
 ```
 
 It shows as one pinned `world` asset holding the resident chunks' bytes, until the map drops. The
-map alone still decides which chunks to drop. The bytes count against the world category's budget
-(its 5% share of `io.streaming_pool_mb`), so other streamed world assets may be evicted to make
-room.
+map alone still decides which chunks to drop. The bytes count against the world category's budget,
+so other streamed world assets may be evicted to make room. That budget is `io.budget_world_mb`,
+or 5% of `io.streaming_pool_mb` while it is 0: 512 MB of the default pool, but only 25 MB of a
+512 MB one. On a small pool, set it above `tile.stream_budget_mb` plus `tile.stream_edits_mb` (for
+each map) plus what your other streamed world assets need. (Built in IO-39.)
 
 ## Collision from the same chunks: hold the tick
 

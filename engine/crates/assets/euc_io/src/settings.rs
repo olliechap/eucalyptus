@@ -73,16 +73,16 @@ impl IoSettings {
     /// The project's saved values for this module, relative to a game folder.
     pub const CONFIG_PATH: &'static str = "config/io-streaming.ron";
 
-    /// The budget setting of a category. `World` has none and takes its share of the pool.
-    pub fn budget_key(category: StreamCategory) -> Option<&'static str> {
+    /// The budget setting of a category.
+    pub fn budget_key(category: StreamCategory) -> &'static str {
         match category {
-            StreamCategory::Textures => Some("io.budget_textures_mb"),
-            StreamCategory::Geometry => Some("io.budget_geometry_mb"),
-            StreamCategory::Audio => Some("io.budget_audio_mb"),
-            StreamCategory::Animation => Some("io.budget_animation_mb"),
-            StreamCategory::Collision => Some("io.budget_collision_mb"),
-            StreamCategory::Misc => Some("io.budget_misc_mb"),
-            StreamCategory::World => None,
+            StreamCategory::Textures => "io.budget_textures_mb",
+            StreamCategory::Geometry => "io.budget_geometry_mb",
+            StreamCategory::Audio => "io.budget_audio_mb",
+            StreamCategory::Animation => "io.budget_animation_mb",
+            StreamCategory::Collision => "io.budget_collision_mb",
+            StreamCategory::World => "io.budget_world_mb",
+            StreamCategory::Misc => "io.budget_misc_mb",
         }
     }
 
@@ -120,7 +120,7 @@ impl IoSettings {
             out.streaming_pool_mb = value.max(256);
         }
         for category in StreamCategory::ALL {
-            if let Some(value) = Self::budget_key(category).and_then(int) {
+            if let Some(value) = int(Self::budget_key(category)) {
                 out.budgets_mb[category as usize] = value;
             }
         }
@@ -302,5 +302,30 @@ mod tests {
             .map(|c| c.default_share_pct())
             .sum();
         assert_eq!(shares, 100);
+    }
+
+    /// Every category's budget has a setting that overrides its share, `World` too (IO-39).
+    #[test]
+    fn every_category_takes_its_budget_setting() {
+        let budgets =
+            |text: &str| IoSettings::from_values(&Values::from_ron(text).unwrap()).budgets();
+        let world = StreamCategory::World as usize;
+        let shares = budgets(r#"{ "io.streaming_pool_mb": 1000 }"#);
+        assert_eq!(shares[world], 50 * MB, "5% of the pool by default");
+        for text in [
+            r#"{ "io.streaming_pool_mb": 1000, "io.budget_world_mb": 0 }"#,
+            r#"{ "io.streaming_pool_mb": 1000, "io.budget_world_mb": -1 }"#,
+        ] {
+            assert_eq!(budgets(text), shares, "{text} takes the share");
+        }
+        for category in StreamCategory::ALL {
+            let key = IoSettings::budget_key(category);
+            let got = budgets(&format!(
+                r#"{{ "io.streaming_pool_mb": 1000, "{key}": 700 }}"#
+            ));
+            let mut want = shares;
+            want[category as usize] = 700 * MB;
+            assert_eq!(got, want, "{key} moves its own category alone");
+        }
     }
 }

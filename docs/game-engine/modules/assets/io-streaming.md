@@ -42,6 +42,8 @@
 
 **Review (streamed bytes charged to `Streaming`, IO-38, review).** The decode jobs (`euc.io.decode` and the per-block `euc.io.decode_blocks`) run under `MemTag::Streaming` (KERN-37), and each IO thread runs its loop under `euc_memory::with_tag(MemTag::Streaming, ..)` and flushes its allocation counters when it exits, as the kernel's workers do, so a decoded level is charged to `Streaming` whether a job or an IO thread decodes it. A level of 64 KiB or more is exact under `Streaming` wherever it is freed (its block carries the tag); a smaller one is charged at its free to the freeing thread's tag until MEM-24. Packing (`euc.io.compress_blocks`, run by `PackageWriter::finish_on` when a package is written) stays `Untagged`, and an inline service (IO-16) decodes under its caller's tag. The test binary `tests/streaming_tag.rs` installs `EucAllocator`.
 
+**Review (world budget, IO-39, review).** `io.budget_world_mb` sets the `World` category's residency budget as the other `io.budget_*_mb` settings set theirs; 0, the default, keeps its 5% share of `io.streaming_pool_mb`. `IoSettings::budget_key` now gives a key for every category.
+
 **Built (bounded loose reads, APIPE-36, done).** A path request with a length reads only that range of a loose file (`DirMount::read_stored` seeks and reads `len` bytes), where it read the whole file and cut it before; `Vfs::read_prefix(path, max)` reads at most `max` bytes from the start. A package already read only the blocks of a range.
 
 **Built (links out of a loose mount, IO-14, done).** `euc_io::file_under(root, path)` resolves a loose path with every link followed and refuses it (`EscapesMount`) when the path, or a link along it, leads outside the root; a path that does not resolve for any other reason (missing, a file where a folder should be, a link loop) is `None`, as before, so a read falls through to the mount below. A root that does not resolve (missing, or on a file system that cannot name its final path) is a broken mount, and a read through it is an error, not a fall-through (IO-15, done). The asset pipeline's source generation reads only through `file_under` too, and writes a generated file only where its folder resolves inside the content folder and the file is not a link (IO-15). `euc_asset_db::write_atomic` creates its temporary file new under an unpredictable name, never through a link planted beside the target. A missing mount root reads as not found. `DirMount::read` and `read_stored` (and so `Vfs::read_prefix`) read only through it, and the [asset pipeline](asset-pipeline.md)'s cook reads, checks and copies its sources through it too, as do `Content::exists` on a folder and `eucalyptus-cook provenance agent`. A link to a file inside the root still reads. The file is opened by the resolved path, so a folder swapped for a link between the check and the open is not caught.
@@ -270,9 +272,9 @@ score = w_p * priority_class
 When a category exceeds its budget, or on a `MemoryPressure` event, the manager evicts the
 lowest-scoring unreferenced or partially-needed resources first, preferring to drop the top
 level of a multi-level resource (finest mip/LOD) over evicting it entirely. Budgets are per
-category (`textures`, `geometry`, `audio`, `animation`, `collision`, `misc`) and default to a
-split of the platform's streaming pool (console baseline: 10 GB streaming pool out of the
-24 GB game budget).
+category (`textures`, `geometry`, `audio`, `animation`, `collision`, `world`, `misc`), each set
+by its `io.budget_*_mb`, and default to a split of the platform's streaming pool (console
+baseline: 10 GB streaming pool out of the 24 GB game budget).
 
 ### Threading
 

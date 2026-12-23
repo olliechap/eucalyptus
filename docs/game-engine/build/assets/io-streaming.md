@@ -2024,7 +2024,7 @@ Checks (from `engine/`): `cargo test -p euc_io`, `-p euc_memory` and `-p euc_wor
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | XS | TILE-19 | todo |
+| P5 | XS | TILE-19 | review |
 
 **Scope.** Filed by `reviews/p5/batch1-questions-ruling.md` (point 5). `World` is the only residency
 category whose budget no setting reaches: it always takes its 5% share of `io.streaming_pool_mb`. Add
@@ -2033,6 +2033,36 @@ category whose budget no setting reaches: it always takes its 5% share of `io.st
 above `tile.stream_budget_mb` plus the other world assets on small pools.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Residency; TILE-19.
+
+**Goal.** A game with a small streaming pool can give the world category the memory its streamed
+maps need.
+
+**Read first.** `reviews/p5/batch1-questions-ruling.md` point 5; `euc_io/src/settings.rs`
+(`budget_key`, `from_values`, `budgets`); `euc_io/src/residency.rs` (`default_share_pct`).
+
+**Change.** `euc_io/src/settings.rs`; `io-streaming.settings.ron`; the module spec, `progress.md`
+and `docs/guide/big-maps.md`.
+
+**API.** `IoSettings::budget_key(StreamCategory) -> &'static str`: with `World` mapped, every
+category has a key, so the `Option` goes.
+
+**Tests.** `every_category_takes_its_budget_setting`: the pool's share by default and at 0; every
+key, `World`'s among them, moves its own category's budget and no other.
+
+**Settings.** `io.budget_world_mb` (Int 0 to 65536, default 0, MB, Game, phase 5, live).
+
+**Done when.** `cargo test -p euc_io`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask
+-- ci`.
+
+**Built (review).** As above. `budget_key` had no caller outside `settings.rs`. The guide's
+figures: the smallest pool (256 MB) gives `World` 12.8 MB (5%), below
+`tile.stream_budget_mb`'s default of 32; at the defaults a pool of 640 MB is where the share
+reaches 32 MB, before `tile.stream_edits_mb` and other world assets.
+
+Provisional on: TILE-19 (`review`).
+
+Still open: like the other category budgets, it reaches a game only where the game builds
+`IoSettings` from its saved values; the client opens its content with the defaults until IO-31.
 
 ## Module rules for implementers
 
