@@ -82,6 +82,9 @@ client.set_quality_ladder(QualityLadder::new([
 
   A step with only a name is yours to act on: ask `client.auto_quality().is_on("smaller crowd")`.
   `QualityLadder::standard()` is the list you get without one, and its `steps` can be added to.
+- **A smaller final picture.** On the Phone preset a 3D page draws at most `plat.max_pixel_ratio` pixels
+  a point (1.75) and the browser enlarges it. Lay out with `client.size()` and `client.ui_scale()`,
+  never `devicePixelRatio`, and nothing else changes.
 - **Maps made while playing.** `r.shadow.keep_still` (on at Phone) draws the shadows of things that
   stand still once. Do not call `set_transform` on things that have not moved, and spawn a map's
   still parts once.

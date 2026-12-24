@@ -2582,3 +2582,31 @@ Person check:
 
 - A game in another site's iframe without `allow="pointer-lock"`, in Chrome, Firefox and Safari: the
   first click turns the mouse free, and the default edge speed is comfortable.
+
+### PLAT-44 A 3D page draws fewer pixels on a phone
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PLAT-26, SET-20 | review |
+
+**Goal.** A phone's screen has two to three and a half pixels a point, and every pass at the canvas's
+full size (glow, smoothing, tone mapping, the interface) pays for all of them. On a Pixel 6 the test
+town took 44 ms a frame at 1080 by 2008 and 13 ms at half that on each side. Let a page draw its
+canvas smaller and have the browser enlarge it.
+
+**Built (review).**
+- `plat.max_pixel_ratio`: the most pixels a point a 3D page draws at; 0, the default, is no limit, and
+  Phone's is 1.75. `capped_pixel_ratio` applies it and `window_drawing_size` takes it.
+- The client applies it only where it draws a 3D world: a 2D game's text and pixel art keep every
+  pixel. It does nothing outside a browser, where a swapchain must match its window.
+- `Client::scale_factor` and `ui_scale` follow it, so text and controls keep their size, and the
+  cursor and fingers are moved onto the smaller drawing as they are for a canvas fitted to the GPU's
+  largest texture.
+
+**Tests.** `euc_platform`'s `a_pixel_ratio_is_capped_only_above_the_cap`; the phone page (VER-75) in a
+browser.
+
+**Before `done`.** Phone's value is provisional: it is picked from a Pixel 6 run at 1.5, 1.75, 2 and no
+limit, and the Decision Maker has not ruled on it or on the look.
+
+**Spec.** [platform.md](../../modules/core/platform.md).

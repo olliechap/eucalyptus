@@ -64,7 +64,7 @@ The reference GPU lands in High with half again of headroom (High ends at 8 ms),
 
 **Done (a Phone preset, SET-20, review).** `Tier::Phone` sits below Low. A setting names its value there with `phone`, else it takes its Low value. A browser on a phone or tablet starts on it, with no timed pass; a saved preset stays.
 
-**Done (automatic quality steps, SET-21, review).** With `settings.auto_quality` (on at Phone) the client takes the steps of a `QualityLadder` one at a time while frames run slow, judged by frame intervals, and gives them back slowly. The engine has a standard list; a game sets its own with `Client::set_quality_ladder`, including steps that are only a name it acts on. The steps are a layer over the player's settings and are never saved.
+**Done (automatic quality steps, SET-21, review).** With `settings.auto_quality` (on at Phone) the client takes the steps of a `QualityLadder` one at a time while frames run slow, judged by frame intervals, and gives them back slowly. The engine has a standard list; a game sets its own with `Client::set_quality_ladder`, including steps that are only a name it acts on. The steps are a layer over the player's settings and are never saved. Once a step is taken, a game more than half as slow again as its target takes the next after one slow second instead of two (SET-22, review).
 
 ## Purpose and scope
 

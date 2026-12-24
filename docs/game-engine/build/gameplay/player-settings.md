@@ -808,3 +808,22 @@ back up slowly once they recover, which a game can fill in.
 their order; the governor's numbers.
 
 **Spec.** [player-settings.md](../../modules/gameplay/player-settings.md) (Practice, Presets).
+
+### SET-22 Automatic quality falls faster when a game is far too slow
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | SET-21 | review |
+
+**Goal.** Each step took three seconds whatever the speed, so a Pixel 6 at 22 frames a second was
+nearly at the end of a 15 second test when the last step landed.
+
+**Built (review).** The first step still needs two slow windows. After it, one window whose mean is past
+1.5 times the target is enough for the next, so such a game loses a step about every two seconds. A game
+only a little slow, and one that has just been given a step back, wait as before.
+
+**Tests.** `auto_quality`'s `a_game_far_too_slow_steps_down_sooner`.
+
+**Before `done`.** The Decision Maker has not ruled on the 1.5.
+
+**Spec.** [player-settings.md](../../modules/gameplay/player-settings.md) (Practice, Presets).
