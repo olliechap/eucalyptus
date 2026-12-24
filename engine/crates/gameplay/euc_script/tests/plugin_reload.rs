@@ -21,8 +21,17 @@ fn target() -> PathBuf {
         .join("debug")
 }
 
+/// Held while the fixture library is built and copied out: another test program builds it into
+/// the same folder as another version, and `xtask test-jobs` runs both at once (BUILD-51).
+fn fixture_lock() -> std::fs::File {
+    let lock = std::fs::File::create(target().join("script_fixture_plugin.lock")).unwrap();
+    lock.lock().unwrap();
+    lock
+}
+
 /// Builds the example host and the fixture as `version`, and copies the library out.
 fn build(version: &str, out: &Path) {
+    let _lock = fixture_lock();
     let status = Command::new(env!("CARGO"))
         .current_dir(workspace())
         .args([

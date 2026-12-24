@@ -135,6 +135,8 @@ euc_ddc_remote = { workspace = true, optional = true }
 [dev-dependencies]
 # The physics shape fuzz target re-seals its payload hash (VER-07).
 blake3 = { workspace = true }
+# tests/trusted.rs signs its packages with keys made in the test (IO-37).
+ed25519-dalek = { workspace = true }
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 # The `bench_bc7_4k` bench records its samples through the perf harness (APIPE-14).

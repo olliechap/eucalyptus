@@ -211,7 +211,7 @@ pub enum QuestEffect {
         on: bool,
     },
     StartSequence(QuestKey),
-    /// A population override, by name.
+    /// A named scene override (data layer states and population profiles).
     PushOverride(QuestKey),
     SetLayer {
         layer: QuestKey,

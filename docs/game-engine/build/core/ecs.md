@@ -1395,7 +1395,7 @@ given back, every body is back, and the panic reaches the caller.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | ECS-12a, ECS-17 | review |
+| P5 | L | ECS-12a, ECS-17 | done |
 
 **Scope.** Typed relations with maintained reverse indices, wildcard queries over relation targets,
 and cascading despawn rules per relation.
@@ -1526,6 +1526,8 @@ table and the one cascade. Order is by `NAME` and entity index only. An unhooked
 insert costs what it did. No new `unsafe`, crates or settings.
 
 **Spec.** [What to build](../../modules/core/ecs.md#what-to-build) item 13, [Evolution path](../../modules/core/ecs.md#evolution-path) v3.
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1113. On a container `bench_relation_cascade_despawn` is over its 6 ms hard limit (12.1 ms when built; 8.6 ms at `5221c13d9`, after ECS-45) and `bench_relation_link` over its 150 ns target (188, now 160 ns; hard limit 300); both reference runs are carried to VER-20. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
 ### ECS-14 v3: GPU-mirrored columns and shard handoff
 

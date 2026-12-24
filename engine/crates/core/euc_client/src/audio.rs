@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use euc_asset_pipeline::{Content, SoundMedia};
-use euc_audio::{AudioConfig, AudioEngine, MediaCodec, SoundBank};
+use euc_audio::{AudioConfig, AudioEngine, MediaCodec, MusicSet, SoundBank};
 use euc_platform::{KeyCode, RawInputKind};
 
 /// The audio engine and the device it plays on. The client applies the player's mix and
@@ -68,8 +68,32 @@ impl Audio {
     pub fn load_bank(&mut self, content: &Content, bank: &str) -> Result<SoundBank, String> {
         let text = content.text(bank).map_err(|e| e.to_string())?;
         let sounds = SoundBank::from_ron(&text).map_err(|e| format!("{bank}: {e}"))?;
-        let folder = bank.rsplit_once('/').map_or("", |(folder, _)| folder);
-        let media: Vec<String> = bank_media(&sounds).into_iter().collect();
+        self.load_samples(content, bank, bank_media(&sounds))?;
+        self.engine.load_bank(&sounds).map_err(|e| e.to_string())?;
+        Ok(sounds)
+    }
+
+    /// Loads the music set at `file` in the game's content (such as `music/music.ron`) and every
+    /// layer and stinger it plays, from `<media>.wav` in the set's folder, replacing the music
+    /// loaded before. Then ask [`AudioEngine::music_mut`] for a state. Music that plays from a
+    /// sound of the same name is cut off: stop it first, with a fade, to change sets smoothly.
+    pub fn load_music(&mut self, content: &Content, file: &str) -> Result<MusicSet, String> {
+        let text = content.text(file).map_err(|e| e.to_string())?;
+        let set = MusicSet::from_ron(&text).map_err(|e| format!("{file}: {e}"))?;
+        self.load_samples(content, file, set.media())?;
+        self.engine.load_music(&set).map_err(|e| e.to_string())?;
+        Ok(set)
+    }
+
+    /// Loads `<media>.wav` for each name, from the folder `file` is in.
+    fn load_samples(
+        &mut self,
+        content: &Content,
+        file: &str,
+        media: BTreeSet<String>,
+    ) -> Result<(), String> {
+        let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
+        let media: Vec<String> = media.into_iter().collect();
         let paths: Vec<String> = media
             .iter()
             .map(|name| match folder {
@@ -101,8 +125,7 @@ impl Audio {
             };
             loaded.map_err(|e| format!("{name}: {e}"))?;
         }
-        self.engine.load_bank(&sounds).map_err(|e| e.to_string())?;
-        Ok(sounds)
+        Ok(())
     }
 
     /// Ends a frame's sound: starts an output that waited for a gesture once one came, and
@@ -226,6 +249,46 @@ mod tests {
         audio.idle(0.2);
         audio.engine.update();
         assert!(!audio.engine.is_playing(beep), "a 0.1 s beep ends");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_music_set_loads_with_its_layers_and_plays() {
+        use euc_audio::{MusicStateId, Quantise, StingerId};
+        let dir = std::env::temp_dir().join(format!("euc_client_music_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("music")).unwrap();
+        std::fs::write(
+            dir.join("music/music.ron"),
+            r#"(
+                version: 1,
+                name: "test",
+                segments: [(
+                    name: "a", tempo: (bpm: 120.0), bars: 1,
+                    layers: [(media: "low"), (media: "high", level: [(0.4, 0.0), (0.6, 1.0)])],
+                )],
+                states: [(name: "calm", segments: ["a"])],
+                stingers: [(name: "clear", media: "clear")],
+            )"#,
+        )
+        .unwrap();
+        for name in ["low", "high", "clear"] {
+            std::fs::write(dir.join(format!("music/{name}.wav")), tone(96_000)).unwrap();
+        }
+        let content = Content::open(ContentSource::Folder(dir.clone())).unwrap();
+        let mut audio = Audio::open(AudioConfig::default(), true, "test").unwrap();
+        let set = audio.load_music(&content, "music/music.ron").unwrap();
+        assert_eq!(set.media().len(), 3);
+        let calm = MusicStateId::from_name("calm");
+        let music = audio.engine.music_mut();
+        assert!(music.request(calm, Quantise::Bar));
+        assert!(!music.request(MusicStateId::from_name("none"), Quantise::Bar));
+        assert!(!music.stinger(StingerId::from_name("none")));
+        for _ in 0..30 {
+            audio.idle(1.0 / 60.0);
+        }
+        assert_eq!(audio.engine.music().state(), Some(calm));
+        assert_eq!(audio.engine.stats().real_voices, 2, "both layers keep time");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -13,6 +13,7 @@ use euc_reflect::CVarRegistry;
 
 use crate::assemble::InputFrameAssembler;
 use crate::device::DeviceManager;
+use crate::edge_look::EdgeLook;
 use crate::frame::InputFrame;
 use crate::gyro::{GyroLook, GyroSettings, GYRO_KEYS};
 use crate::haptics::HapticsPlayer;
@@ -44,6 +45,8 @@ pub struct InputRuntime {
     pub gyro: GyroLook,
     /// The mouse look the settings last applied ([`Self::apply_cvars`]).
     mouse: MouseSensitivity,
+    /// How a mouse that cannot be captured turns the view (PLAT-43).
+    edge_look: EdgeLook,
     /// The zoom the game is aiming through, or `None` at the hip.
     aim: Option<AimZoom>,
     peeked: Vec<RawInputEvent>,
@@ -64,6 +67,7 @@ impl InputRuntime {
             assist: None,
             gyro: GyroLook::default(),
             mouse: MouseSensitivity::default(),
+            edge_look: EdgeLook::default(),
             aim: None,
             peeked: Vec::new(),
             events: Vec::new(),
@@ -117,6 +121,7 @@ impl InputRuntime {
                 look.set_aim(&self.mouse, self.aim);
             }
         }
+        self.edge_look = EdgeLook::from_settings(get);
         if GYRO_KEYS.iter().any(|key| get(key).is_some()) {
             self.gyro.settings = GyroSettings::from_settings(get);
         }
@@ -125,6 +130,12 @@ impl InputRuntime {
     /// The mouse look the settings last applied.
     pub fn mouse(&self) -> MouseSensitivity {
         self.mouse
+    }
+
+    /// How a mouse that cannot be captured turns the view, as the settings last applied say
+    /// (PLAT-43).
+    pub fn edge_look(&self) -> EdgeLook {
+        self.edge_look
     }
 
     /// Aims through `aim` (the game's hip and zoomed fields of view), or back at the hip for

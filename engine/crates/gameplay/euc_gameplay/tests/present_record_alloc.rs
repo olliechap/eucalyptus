@@ -7,7 +7,7 @@
 //! allocator counts.
 
 use euc_ecs::{Entity, World, WorldDesc};
-use euc_gameplay::camera::{CameraRig, CameraView, Shake, ShakeSettings};
+use euc_gameplay::camera::{CameraFeel, CameraRig, CameraView, Shake, ShakeSettings};
 use euc_gameplay::harness::{TraversalHarness, FACE_PLUS_X};
 use euc_gameplay::{
     AimRig, AimStance, CameraClock, CameraPresentation, ControllerKind, FramePresenter, MoveIntent,
@@ -115,6 +115,8 @@ fn frames_allocate_nothing(shaken: bool) {
         // Outlasts the run (600 frames at 240 Hz are 2.5 s).
         let now = clock(world);
         let rig = world.get_mut::<CameraRig>(controller).unwrap();
+        // With every feel option on too (GAME-70).
+        rig.params.feel = CameraFeel::shooter();
         rig.start_shake(shake(60.0, 1), now);
     }
     // Two frames: the queries exist and every resource the driver writes is in the world.

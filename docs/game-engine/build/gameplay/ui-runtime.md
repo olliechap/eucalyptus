@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [gameplay/ui-runtime.md](../../modules/gameplay/ui-runtime.md) |
-| Crates | `euc_ui` (L4), on `euc_ui_core` (L4: tree, signals, layout, styling, text) |
+| Crates | `euc_ui` (L4), on `euc_ui_core` (L4: tree, signals, layout, styling, text); `euc_loc_tools` (L4, a tool: cooked string tables) |
 | Level now | v1 with the P3 mission HUD and the menu cursor |
 | Next level | bitmap fonts, text input and the core split (M1), styling and world-space UI for the 3D slice (P3a), session browser (P3b), v2 (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -40,13 +40,22 @@
   `thumb_layout`) over INPUT-19's touch view (UI-23, done).
 - The accessibility tree, incremental updates, screen-reader requests as frame input, the audit
   and `ui_a11y_audit`, and AccessKit's bridge on Windows and macOS (UI-12, review).
-- Messages and locales (UI-11, review): MessageFormat 2 messages with CLDR plurals and numbers
+- Messages and locales (UI-11, done): MessageFormat 2 messages with CLDR plurals and numbers
   (ICU4X, only in `euc_ui_core`), locale fallback through CLDR parents, a live pseudo-locale,
   `lint_tables` and `xtask loc-check`, and `bench_locale_switch`.
 - The localisation audit of the open screens (`UiTree::loc_audit`) and the `ui_loc_audit` and
   `ui_set_locale` tools (UI-35, review).
 - The system's language when `ui.locale` is empty: `euc_platform::preferred_locales` matched
   against the loaded tables by `match_locale` (UI-36, review).
+- Screen readers on Linux, through AccessKit's AT-SPI adapter (UI-28, review).
+- Menu narration: `MenuNarrator` in `euc_ui_core`, the speech hook and system voices in
+  `euc_platform::speech`, and `ui.narration` live (UI-31, review).
+- Cooked string tables (`.mloc`, `xtask loc-cook`) and `LocaleSet::switch`, which loads one language
+  at a time (UI-34, review).
+- Floating numbers (`NumberPops`, `FloatingNumbers`; UI-41, review), `@keyframes` animations with
+  `opacity` that fades what is under it (UI-42, review), `Counter` and `Reel` (UI-43, review).
+- Template parts with props and slots, keyed lists (`each`), conditions (`when`) and `KeyedRows` for
+  rows built in code (UI-44, review).
 - **Missing:** style inheritance, box shadows, `em`
   units, field generation within its budget, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
@@ -419,7 +428,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | UI-10 | review |
+| P5 | L | UI-10 | done |
 
 **Goal.** Messages in ten languages with correct plurals, numbers and selects, locale fallback
 through CLDR parents, a live pseudo-locale, a missing-key lint a game's build can run, and the
@@ -518,6 +527,8 @@ beside the bench. `euc_ui` (`tests/loc.rs`): `engine_strings_are_valid_messages`
   `ar-u-nu-latn` (the ruling expected `ar` to give Arabic-Indic digits).
 - Accessibility names re-resolving on a locale switch is checked once UI-12 (#1110) merges.
 - The operating system's language is UI-36 (review).
+
+**Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1120. Accessibility names re-resolve on a locale switch and the update carries the normalised tag (`a11y_locale_switch_renames_nodes`), which closes the Still open line on UI-12. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
 ### UI-12 Accessibility tree
 
@@ -1508,11 +1519,61 @@ row); UI-10, UI-19.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | UI-12 | todo |
+| P5 | M | UI-12 | review |
 
-**Scope.** Orca reads and drives the UI on Linux through AT-SPI, by `accesskit_unix` behind `ScreenReaderBridge`. AccessKit's Unix adapter runs D-Bus on `async-io` (`async-executor`) or `tokio`, which `NO_ASYNC_RUNTIME` refuses for client crates and `deny.toml` bans (UI-12): it first needs a ruling on an exception for AccessKit's own D-Bus thread, or an upstream blocking backend. Carries the person check: Orca reads and drives the sample menu (`examples/a11y_menu.rs`).
+**Scope.** Orca reads and drives the UI on Linux through AT-SPI, by `accesskit_unix` (its
+`async-io` backend) behind `ScreenReaderBridge`. AccessKit's D-Bus threads (three, asleep when
+idle) are the one exception to "no async runtime in a client", allowed by Ollie on 2026-12-23 for
+clients only and through `accesskit_unix` only, and enforced by `xtask check-server` and
+`deny.toml`. AccessKit's move to zbus 6 (AccessKit#881) brings `zruntime`, which the exception does
+not cover: that upgrade needs a new answer.
 
-**Spec.** reviews/ui12-ruling.md point 15; [ui-runtime.md](../../modules/gameplay/ui-runtime.md) "Accessibility".
+**Ruling.** reviews/ui28-ruling.md; "The package" and its must-nots are binding.
+
+**Spec.** That ruling; reviews/ui12-ruling.md point 15;
+[ui-runtime.md](../../modules/gameplay/ui-runtime.md) "Accessibility";
+[platform.md](../../modules/core/platform.md) Implementation status.
+
+**Settings.** `ui.screen_reader`'s help names Orca; no new key.
+
+**Done when.**
+- `cargo test -p euc_platform --features accessibility`
+- `cargo test -p xtask server::`
+- `dbus-run-session -- xvfb-run -a cargo test -p euc_platform --features accessibility --test
+  a11y_linux -- --ignored`
+- `cargo run -p xtask -- check-server`, `check-settings`, then `ci` with cargo-deny run
+- `cargo tree -p euc_client -i async-executor` shows no path but through `accesskit_unix`
+
+**Review.** `RUNTIME_EXCEPTIONS` names no `tokio` or `zruntime`; shared and server crates get no
+exception; every D-Bus crate in `deny.toml` is wrapped; no `cfg` in callers.
+
+**Built (review).** As the ruling says. Provisional on: UI-12 (review).
+- `euc_platform`: `accesskit_winit` on Linux with `accesskit_unix` and `async-io`; every `cfg` of
+  `ScreenReaderBridge` takes Linux. The lock gains 47 packages, all under `accesskit_unix`, two of
+  them (`windows-sys` and `windows-link` 0.101) for Windows targets only.
+- `xtask/src/server.rs`: `RuntimeException`, `RUNTIME_EXCEPTIONS`; `check_async_runtime` walks a
+  client again without the exception's package; `NO_ASYNC_RUNTIME` gains `async-io` and `zruntime`.
+- `deny.toml`: wrappers for the adapter and the D-Bus stack, `tokio` denied on `accesskit_unix` and
+  `zbus`.
+- Two faults of UI-12, found by reading the sample menu over D-Bus: static text had no name on any
+  platform, because AccessKit names a `Label` by its value (`to_accesskit` now sets it), and
+  `examples/a11y_menu.rs` put its slider outside the menu, where it was neither drawn nor read.
+
+**Tests.** `xtask`: `the_accesskit_unix_exception_passes_a_client`,
+`a_second_path_to_async_executor_is_refused`, `tokio_through_accesskit_unix_is_refused` (and
+`zruntime`), `a_shared_or_server_crate_gets_no_exception`. `euc_platform`:
+`no_session_bus_is_harmless` (`#[ignore]`, by hand), and the static text's name in
+`updates_build_a_valid_accesskit_tree`.
+
+**Still open:**
+- Person check: on GNOME (Wayland) and one X11 desktop, with Orca running, `cargo run -p euc_client
+  --example a11y_menu --no-default-features`: Orca reads the window's and menu's titles, each
+  button, the toggle's state and the slider's value, follows the focus, and its activate and value
+  commands work; the window shows normally after its hidden start. With `ui.narration` on as well,
+  both voices speak (`reviews/p5/held-batch-questions-ruling.md` point 3): turning narration off,
+  as its help says, leaves only Orca.
+- Person check: frame time in a sample scene with Orca off is the same as with `ui.screen_reader`
+  off, and CPU and frame time with Orca running are acceptable.
 
 ### UI-29 Screen readers in the browser
 
@@ -1538,11 +1599,68 @@ row); UI-10, UI-19.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | UI-12 | todo |
+| P5 | L | UI-12, UI-36 | review |
 
-**Scope.** `ui.narration` made live: a text-to-speech hook fed by focus and live-region changes from `A11yTracker`, for players without a screen reader.
+**Scope.** Menus read aloud for players without a screen reader: the narrator (what to say), the
+speech hook, a system voice on Windows, macOS, Linux and in the browser, three live settings, the
+client wiring, and tests with no audio and no OS voice.
 
-**Spec.** reviews/ui12-ruling.md point 15; the `ui.narration` setting.
+**Ruling.** reviews/ui31-ruling.md; its API names, tests and must-nots are binding.
+
+**Spec.** That ruling; [ui-runtime.md](../../modules/gameplay/ui-runtime.md) "Accessibility";
+[platform.md](../../modules/core/platform.md) Implementation status.
+
+**Settings.** `ui.narration` live; `ui.narration_rate` and `ui.narration_volume` new. The three and
+`ui.screen_reader` are on the Accessibility page (`Page::of`).
+
+**Done when.**
+- `cargo test -p euc_ui_core -p euc_ui -p euc_settings`
+- `cargo test -p euc_platform --features speech,accessibility`
+- `cargo test -p euc_client narration`
+- `cargo check -p euc_platform --no-default-features --features speech` for
+  `x86_64-pc-windows-msvc` and `aarch64-apple-darwin`, and clippy with `-D warnings` for
+  `wasm32-unknown-unknown`
+- `cargo run -p xtask -- check-server`, `check-settings`, `loc-keys`, then `ci` with cargo-deny run
+- the `Cargo.lock` diff adds no package
+
+**Review.** `// SAFETY:` on every block; no text reaches SSIP or SAPI unescaped; nothing built with
+narration off; the `windows` version unchanged; no `cfg` in `euc_client` or `euc_ui`.
+
+**Built (review).** As the ruling says. Provisional on: UI-12 and UI-36 (review).
+- `euc_platform::speech`: `mod.rs` (the hook, `screen_reader_running`, each voice's rate and volume
+  mapping, SAPI's escaping), `worker.rs` (the `euc-speech` thread), `ssip.rs`, `windows.rs`,
+  `macos.rs`, `web.rs`. `[workspace.dependencies]` gains `windows` and four `objc2` crates at the
+  lines already in the lock, which gains no package.
+- `euc_ui_core::narration`: `MenuNarrator`, `NARRATION_STRINGS` (12), `add_narration_strings`.
+  `Widget::spoken` and `AccessibilityNode::spoken`, true for `Subtitle`.
+- `euc_ui`: `UiDriver::narrate`, the three setting keys. `euc_client`: `src/narration.rs` holds the
+  narrator, the voice and the switch behind `Client`; `Client::set_speech`; the `a11y_menu` example
+  takes `--narrate`, `--rate` and `--volume`.
+- Where the ruling left room: a phrase some other language's table has, but not the current one or
+  the source table, is spoken in English and reported missing; a live region inside a modal that
+  just opened is read with the modal's text, once; `SPEAK` that the server refuses never sends the
+  text, which it would read as commands; a reply is cut off at 64 lines.
+- The ruling's title for the sample menu needs a named screen. `sample_menu` names none (UI-12's
+  tests pin that), so the example and the test name it. A non-modal menu with nothing focused says
+  nothing until the player moves, as the ruling's point 7 reads.
+
+**Tests.** `euc_ui_core/tests/narration.rs` (the ruling's eleven); `euc_ui`:
+`narration_strings_are_valid_messages`, `the_sample_menu_narrates`; `euc_platform`: the four plain
+ones, `ssip_*` against a fake server, and the worker's queue and shutdown; `euc_client`:
+`narration_setting_reaches_the_voice`, `narration_off_builds_no_tree`,
+`a_running_screen_reader_silences_narration`, `narration_makes_no_system_voice_offscreen`,
+`narration_follows_the_settings_and_the_ui`; `euc_settings`:
+`the_new_rows_show_on_their_pages_with_their_scope`.
+
+**Still open:**
+- Person check: on Windows, `cargo run -p euc_client --example a11y_menu --no-default-features --
+  --narrate`: the menu's title, focus moves, the toggle and the slider are heard; `--rate` and
+  `--volume` change it; fast movement never lags behind; with NVDA running, narration is silent.
+- Person check: the same on macOS, with VoiceOver as the screen reader.
+- Person check: the same on a Linux desktop with speech-dispatcher, and no hang where it is not
+  installed.
+- Person check: the same in Chrome after the first click.
+- Person check: the wording of the twelve phrases (`NARRATION_STRINGS`).
 
 ### UI-32 BiDi, scripts and line breaking
 
@@ -1592,20 +1710,70 @@ Still open:
 
 **Spec.** Layout; Definition of done.
 
-### UI-34 Cooked tables and translators
+### UI-34 Cooked tables, one language at a time
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | UI-11 | todo |
+| P5 | M | UI-11, UI-36 | review |
 
-**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md).
-- `.mloc` as the spec gives it, with zstd through `euc_compress`.
-- An asset-pipeline processor that runs `LocKeySet` and `lint_tables` at cook time.
-- XLIFF 2.0 and PO import and export (crate or in-house, decided then).
-- Per-locale streaming.
-- Per-locale CLDR blob data if UI-11's size note asks for it.
+**Goal.** A game ships its strings as one small binary table per language, checked when it is built,
+and holds only the source language and the one in use.
 
-**Spec.** Localisation pipeline; Data formats and schemas.
+**Ruling.** reviews/ui34-ruling.md (Decision Maker, delegated, 2026-12-23) splits the outline: this
+package is the cooked table, its command and loading; XLIFF and PO are UI-40. It also settles: no
+asset-pipeline processor (the messages are at L4, so a tool crate above writes the file and the
+pipeline packs it), no zstd inside `.mloc` (the package compresses every block), no streaming by
+page (a language is one read), and no CLDR blob (every locale's plural, number and fallback data is
+94,780 bytes of wasm, 36,544 gzipped, against UI-11's 1 MB threshold).
+
+**Read first.** That ruling (points 1 to 8 are the format, API and tests); spec Localisation
+pipeline and Data formats; `euc_ui_core/src/loc/`; `xtask/src/loc_check.rs`.
+
+**Change.** `euc_ui_core`: new `src/loc/cooked.rs` and `locales.rs`; `loc/mod.rs`, `lib.rs`. New
+crate `euc_loc_tools`. `euc_asset_db` (a type), `euc_asset_pipeline` (a format row). `xtask`: new
+`loc_cook.rs`, `loc_check.rs`. `engine/layers.ron`: the crate's row and a peers edge.
+
+**API.** `StringTable::to_mloc(ids)` and `from_mloc(bytes)`; `Strings::remove(locale)`;
+`LocaleInfo`, `LocaleSet::{from_ron, source, locales, switch}`; `UiError::CookedTable`;
+`euc_loc_tools::{read_strings, cook, write}`; `AssetFormat::LocTable`, `types::LOC_TABLE`. As in
+the ruling's point 3.
+
+**Tests.** `euc_ui_core`: `tests/cooked.rs`, `tests/locales.rs`, and an `mloc` target in
+`fuzz_decoders`. `euc_loc_tools`: `tests/cook.rs`. `euc_asset_pipeline`:
+`a_string_table_is_packed_as_it_is`. `xtask`: `loc_cook_builds_the_fixtures`,
+`loc_cook_refuses_a_wrong_command`; the `loc_check_*` tests pass unchanged.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_ui_core -p euc_ui -p euc_loc_tools -p euc_asset_db -p euc_asset_pipeline`
+- `cargo test -p xtask loc_`; `loc-cook` and `loc-check` on the fixtures
+- `cargo clippy -p euc_ui --target wasm32-unknown-unknown -- -D warnings`
+- `cargo test -p euc_ui_core --release --test bench_locale_switch -- --ignored`
+- `cargo run -p xtask -- check-deps`, `check-server`, `check-settings`; last, `ci`
+
+**Review.** The decoder on hostile bytes; `switch` is all or nothing; no `icu_*` type public; no
+cooked file or game text committed; `loc-check` unchanged.
+
+**Built (review).** As ruled. Provisional on: UI-11 and UI-36 (review).
+- `.mloc` version 1 is described in `cooked.rs`. The lengths add up to the file exactly and text
+  runs in index order with no gap, so a table has one encoding: the fuzz target checks that every
+  file that reads is written back byte for byte. Beyond the ruling's limits, a tag is at most 255
+  bytes.
+- `switch` passes `read` the file name (`fr.mloc`); the game adds its folder. It asks for every
+  missing table before it returns an error, so a browser's fetches run together. It unloads only
+  the set's own languages, never a table the game added itself, and makes the source the fallback.
+  A file that holds another locale than its name says is an error.
+- `Strings::audit` lists a key by its hash when no table knows its id, so it still works over
+  tables cooked without ids.
+- `--allow-missing` or `--name` for a locale with no folder, and two folders that are one locale
+  (`pt_br` and `pt-BR`), are errors.
+- `bench_locale_switch` also switches from `.mloc`: in a release build on a container shared with other builds,
+  reading the 500-string table alone takes 0.28 ms (31,994 bytes) against 0.51 ms from RON, and
+  the whole cold switch 10.06 ms against 10.17 ms (15 samples each), nearly all of it layout.
+
+**Still open:**
+- Person check: the `layers.ron` row and edge for `euc_loc_tools` (a protected area).
 
 ### UI-35 Localisation agent tools
 
@@ -1799,7 +1967,9 @@ system when the player chose a language.
 | P6 | M | UI-11 | todo |
 
 **Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md). `:datetime`, `:date` and `:time`
-through `icu_datetime`, and `:currency` (crate decided then).
+through `icu_datetime`, and `:currency` (crate decided then). It adds functions to `mf2.rs`, so it
+keeps UI-40's `Display` and `Message::parts` exact, and it asks again whether CLDR data belongs in
+per-locale files: dates are larger than the plural and number data UI-34 measured.
 
 **Spec.** What to build 17.
 
@@ -1828,6 +1998,399 @@ track, box or value. Labels that fit on one line draw exactly as before. `loc_au
 each widget with a long label. A changed golden waits for a person.
 
 **Spec.** Text; Widgets; UI-35.
+
+### UI-40 Translators' files: XLIFF 2.0 and PO
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-34 | todo |
+
+**Goal.** A translator gets a game's strings in a file their tool opens (Poedit, Weblate, Crowdin),
+with notes, placeholders and their own language's plural forms, and the edited file comes back into
+the game's tables.
+
+**Ruling.** reviews/ui34-ruling.md, its UI-40 half: the units a message becomes, both formats, the
+API and command names, the import rules, the tests and Done when are binding there.
+
+**Scope.** Filed by UI-34's ruling.
+- `euc_loc_tools`: `exchange.rs`, `xliff.rs` (XLIFF 2.0, in-house over `quick-xml` 0.41, MIT, the
+  version already in the lock, banned elsewhere in `deny.toml`) and `po.rs` (in-house). Nothing
+  ships in a game.
+- `euc_ui_core::loc`: `Display` for `Message`, `Message::parts` and `from_parts`,
+  `plural_categories(locale, ordinal)`.
+- `xtask loc-export` and `loc-import`. Import writes only the target language's files, never the
+  source's, and refuses a DTD, an entity, an unknown placeholder and `msgid_plural`.
+
+**Read first.** That ruling; UI-34; `euc_ui_core/src/loc/mf2.rs`.
+
+**Settings.** None.
+
+**Still open:**
+- Person check: the XLIFF opens in Weblate or Crowdin and the PO in Poedit, with notes and
+  placeholders shown, and an edited file imports back. It needs no new account: Poedit alone covers
+  the PO half.
+
+**Spec.** Localisation pipeline; Data formats and schemas.
+
+### UI-41 Numbers that pop out of the world
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-06, UI-11 | review |
+
+**Goal.** A game shows a number at a world point (damage, healing, a score, a pickup) that pops,
+rises and fades. Quick hits on one target add up into one number. Filed from game feedback
+(entry 20).
+
+**Read first.** Spec "World-space UI"; UI-06; `euc_ui/src/mission.rs` (`HitMarkerFeed`,
+`project_markers_measured`, `WorldMarkers`); `euc_ui_core/src/hud_data.rs`.
+
+**Change.** `euc_ui` (`src/pops.rs`, new; `src/template.rs`'s factory; `src/lib.rs`);
+`euc_ui_core` (`HudData::Pops`, `ScreenPop`; `FloatingNumbers` in the default theme); the
+settings file; `docs/guide/ui.md`; the module spec's Implementation status and `progress.md`.
+
+**API.**
+
+```rust
+pub struct PopLook { pub color: Option<Color>, pub size: f32, pub group: u8, pub message: Option<LocKey> }
+pub struct PopDesc { pub looks: Vec<PopLook>, pub life_s: f32, pub fade_s: f32, pub pop_s: f32,
+                     pub pop_scale: f32, pub rise: f32, pub spread: f32, pub merge_s: f32,
+                     pub max: usize, pub occluded: bool }
+impl PopDesc { pub const NUMBERS_MAX: &'static str = "ui.numbers.max"; pub fn with_settings(self, get) -> Self; }
+pub struct NumberPops { /* a fixed pool */ }
+impl NumberPops {
+    pub fn new(cx: &mut ReactiveCx, desc: PopDesc) -> Self;
+    pub fn add(&mut self, target: u64, pos: WorldPos, amount: f64, look: usize);
+    pub fn follow(&mut self, target: u64, pos: WorldPos);
+    pub fn tick(&mut self, dt: f32);
+    pub fn show(&mut self, cx: &mut ReactiveCx, view: &ProjectionDesc, reduced_motion: bool,
+                project: impl Fn(WorldPos) -> Option<Projected>);
+    pub fn bind(&self, ui: &mut UiTree, cx: &ReactiveCx, node: UiNodeId) -> Result<(), UiError>;
+    pub fn desc(&self) -> &PopDesc; pub fn set_max(&mut self, max: usize);
+    pub fn clear(&mut self); pub fn len(&self) -> usize; pub fn is_empty(&self) -> bool;
+}
+pub struct FloatingNumbers; // the widget; property `pops`
+pub struct ScreenPop { pub x: f32, pub y: f32, pub offset: (f32, f32), pub amount: f64,
+                       pub message: Option<LocKey>, pub look: usize, pub color: Option<Color>,
+                       pub size: f32, pub scale: f32, pub alpha: f32, pub occluder: Option<Occluder> }
+impl Strings { pub fn number(&self, value: f64, decimals: u8) -> String; }
+```
+
+**Steps.**
+
+1. The pool holds at most `max` numbers in storage taken once; a new one past that replaces the
+   one longest since its last hit. `max` 0 shows none. `set_max` changes the cap live: lowering it
+   drops the oldest, and storage grows only when it rises.
+2. A hit joins a live number of the same `target` and look `group` whose last hit was under
+   `merge_s` ago: the amounts add, the point moves to the new hit, the pop and the life start
+   again, and the later look in `looks` wins (so a critical hit keeps its look). The rise goes on
+   from where it was and is capped, so the number never jumps down. The sum is kept unrounded, an
+   amount that is not finite is ignored, and a look out of range is look 0.
+3. `target` is the game's own id. The engine reads no damage event and knows no rule.
+4. The text is the look's `message` with the argument `n` (`+{$n :integer}`), or the whole number
+   in the locale's digits. No text of the engine's own.
+5. Colours: the look's, or the style's `color` for look 0 and `alert-color` for the rest. `size`
+   multiplies the style's `font-size`.
+6. Neighbours drift apart by a fixed pattern from the number's serial, not a random stream.
+7. With reduced motion a number neither pops, rises nor drifts; it holds and fades.
+8. Hidden behind the scene only when `occluded` is set, with UI-06's one-tap test at the point
+   before the rise; only on `ScreenLayer::World`, and never on WebGL2.
+
+**Tests.** `quick_hits_on_one_target_add_up`, `a_late_hit_starts_a_new_number`,
+`groups_do_not_mix_and_a_critical_keeps_its_look`, `numbers_pop_rise_and_fade`,
+`a_merged_number_never_jumps_down`, `the_pool_replaces_the_oldest_and_never_grows`,
+`numbers_behind_the_camera_or_out_of_range_are_not_drawn`, `reduced_motion_holds_and_fades`,
+`numbers_use_the_locale_and_a_message`, and a golden, `floating_numbers.png`.
+
+**Settings.** `ui.numbers.max` (Int 0 to 256, default 64, live).
+
+**Done when.** `cargo test -p euc_ui -p euc_ui_core`, clippy, `check-settings`, `xtask ci`.
+
+**Review.** Nothing names a weapon, damage type or game; an idle pool costs nothing a frame.
+Person check: `floating_numbers.png` (delegated, Decision Maker, 2026-12-23: approved).
+
+**Built.** As the API. Ruling: reviews/ui41-ruling.md. The pop scales the drawn glyphs, so it makes
+none at each size. Found on the way and fixed here: a language switch did not repaint text whose
+style and box were unchanged, so the tree now repaints every node when the strings change.
+Provisional on: none (UI-11 is `done`).
+
+### UI-42 Keyframe animations
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-08 | review |
+
+**Goal.** A style sheet describes an animation in timed steps and an element plays it, so a banner
+can slide in, hold and leave with no game code timing it. Filed from game feedback (entry 21).
+
+**Read first.** Spec "What to build" item 20; UI-08; `euc_ui_core/src/anim.rs`, `style.rs`,
+`tree.rs` (`advance`, `restyle`, `emit`).
+
+**Change.** `euc_ui_core` (`style.rs`, `anim.rs`, `tree.rs`, `draw.rs`, `widget.rs`); `euc_ui`
+(`agent_surface.rs`, `hud.rs`); `euc_client` (`Client::update_ui`); `docs/guide/ui.md`; the module
+spec's Implementation status and `progress.md`.
+
+**API.**
+
+```text
+@keyframes banner { from { opacity: 0; transform: translate(-80, 0); } 20%, 80% { opacity: 1; transform: none; } to { opacity: 0; } }
+.banner { animation: banner 2s ease-out 100ms 1 both; }
+```
+
+```rust
+pub struct Animation { pub name: String, pub duration: f32, pub delay: f32, pub easing: Easing,
+                       pub iterations: Option<u32>, pub alternate: bool,
+                       pub fill_backwards: bool, pub fill_forwards: bool }
+pub struct Style { /* as now */ pub animations: Vec<Animation> }
+#[non_exhaustive] pub enum UiAction { /* as now */ AnimationEnded(String) }
+impl DrawCmd { pub fn faded(self, k: f32) -> DrawCmd; }
+impl UiTree { pub fn replay(&mut self, node: UiNodeId); pub fn has_advanced(&self) -> bool; }
+```
+
+**Steps.**
+
+1. `@keyframes` takes `from`, `to` and percentages, several to a block, over the properties a
+   transition can ease. Any other property is an error with its line. A property left out of 0% or
+   100% takes the element's own value there. An unknown name in `animation` plays nothing, as in
+   CSS. `extend` merges keyframes by name and the later sheet wins; `var()` works in them.
+2. `animation: name duration [easing] [delay] [count | infinite] [alternate] [forwards |
+   backwards | both]`, words in any order, `linear` by default, comma-separated, `none` for no
+   animation, not inherited; a later one wins a property. The easing applies between
+   each pair of keyframes, as in CSS, and a keyframe may set its own with
+   `animation-timing-function`.
+3. An animation starts when its name appears on an element's list, on the first style too, and
+   stops when it leaves; other restyles leave it running. `replay` starts them again. A hidden
+   element's stop with no report and start again when it shows.
+4. Animations paint over transitions. Layout, hit testing and `UiTree::style` do not see them.
+5. The end of the last count is a `UiCommand` with `AnimationEnded(name)` from the next `update`,
+   so a game starts the next step from it. One that is stopped or infinite sends none.
+6. Reduced motion: `transform` is left out and opacity and colours still play in their time, so a
+   banner is still seen and still ends; an infinite animation does not play.
+7. `Client::update_ui` calls `advance(dt)` when the game has not since the last update. Until now
+   a game that did not know to call it saw no transition move. `advance(0.0)` counts as a call.
+8. `opacity` fades everything under the element, not its own paint alone, so a banner takes its
+   text with it. Only drawing changes: layout, hit testing, focus and `UiTree::style` do not.
+
+**Tests.** `keyframes_parse_and_bad_ones_name_their_line`, `a_banner_enters_holds_and_leaves`,
+`counts_alternate_and_infinite`, `fill_modes_before_and_after`, `an_end_is_reported_once`,
+`restyles_leave_a_running_animation_alone_and_replay_restarts`,
+`reduced_motion_keeps_time_and_drops_movement`, `an_idle_tree_repaints_nothing`, opacity through
+nested elements, `faded_reaches_every_colour_and_leaves_the_rest`, the fuzz test over
+sheets with `@keyframes`, and `euc_client`'s `update_ui_advances_animations_once`.
+
+**Settings.** None: `ui.reduced_motion` is read already.
+
+**Done when.** `cargo test -p euc_ui -p euc_ui_core -p euc_client`, clippy, `xtask ci`.
+
+**Review.** Existing transition tests pass unchanged; no layout runs while an animation plays.
+
+**Built.** As the API. Ruling: reviews/ui41-ruling.md. Two behaviour changes for games: transitions
+now move in a game that never called `advance`, and `opacity` on a parent fades its children.
+Overlapping children show through each other as they fade (not CSS group opacity), and a `Material`
+quad fades only when its graph uses vertex alpha. Springs stay to do.
+
+### UI-43 A number that counts, and a strip that spins
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-08, UI-11, UI-42 | review |
+
+**Goal.** `Counter` counts to its new value. `Reel` spins a strip of items and stops on the one the
+game chose. Filed from game feedback (entry 21).
+
+**Read first.** UI-42; `euc_ui_core/src/widget.rs`; `euc_ui/src/widgets.rs`, `hud.rs` (`Meter`).
+
+**Change.** `euc_ui_core` (`Widget::advance`, the tree's list of moving widgets,
+`HudData::Reel`, `ReelItem`, the default theme); `euc_ui` (`src/moving.rs`, new; the template
+factory); `docs/guide/ui.md`; the module spec's Implementation status and `progress.md`.
+
+**API.**
+
+```rust
+pub enum Motion { Still, Moving, Ended }
+pub trait Widget { /* as now */ fn advance(&mut self, dt: f32, reduced_motion: bool) -> Motion { Motion::Still } }
+pub enum UiAction { /* as now */ Finished }
+pub struct Counter { pub message: Option<LocKey>, pub decimals: u8, pub seconds: f32, pub easing: Easing, /* private */ }
+// properties: value (Float or Int), jump (Float or Int), seconds (Float), message (Text key)
+pub struct ReelItem { pub label: TextSource, pub image: Option<ImageId>, pub color: Option<Color> }
+pub struct Reel { pub visible: u32, pub vertical: bool, pub seconds: f32, pub turns: u32, /* private */ }
+// properties: items (HudData::Reel), stop (Int), spin (Int), show (Int), seconds (Float), turns (Int)
+impl Reel { pub fn position(&self) -> f64; pub fn spinning(&self) -> bool; pub fn stopped_on(&self) -> Option<usize>; }
+```
+
+**Steps.**
+
+1. `UiTree::advance` calls `Widget::advance` only on widgets a property change may have set moving;
+   a still tree only checks a flag on each node and repaints nothing.
+2. A `Counter`'s first value shows at once. A later one counts from the number on screen, also when
+   it changes mid-count. Its box is measured with its widest digit for the wider of both ends and kept while
+   it counts, so nothing beside it moves. `jump` shows a value at once and reports nothing.
+   A screen reader reads the end value, never the ones between.
+3. The game picks the item and sets `stop`; the engine draws no lots. The strip runs at least
+   `turns` whole times round, slows, and stops with that item in the middle. A `stop` while it spins
+   goes on from where it is. Out of range is ignored. A new `spin` number spins again, so the same
+   item can win twice. New items during a spin land it at once when `stop` is still an item. A
+   screen reader reads the item only once it stops.
+4. Each sends `Finished` once when it gets there. `position` counts items passed, for a tick sound.
+5. Reduced motion: both go straight to the end and still send `Finished`.
+
+**Tests.** `a_counter_counts_to_its_new_value_and_reports_once`, `a_counter_changes_course_mid_count`,
+`counting_moves_no_layout`, `a_counter_reads_its_end_value_to_a_screen_reader`,
+`a_reel_stops_on_the_chosen_item_from_anywhere`, `a_reel_clips_and_centres`,
+`the_same_item_can_win_twice`, `reduced_motion_lands_at_once`, `templates_make_counters`, and goldens `counter.png`, `reel.png`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_ui -p euc_ui_core`, clippy, `xtask ci`.
+
+**Review.** No random numbers in the engine; no per-frame work for a still widget.
+Person check: `counter.png` and `reel.png` (delegated, Decision Maker, 2026-12-23: approved).
+
+**Built.** As the API. Ruling: reviews/ui41-ruling.md. `UiTree::advance` looks at a
+flag on each node and steps only widgets that were inserted, changed or are moving. The middle of
+a reel is marked by a tick at each edge, so the item it stops on is not crossed out.
+Provisional on: UI-42 (review).
+
+### UI-44 Template parts, repeated lists and conditions
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | UI-07 | review |
+
+**Goal.** A `.mui` template repeats a node for each element of a bound list, shows a node only while
+a condition holds, and reuses a part with props and slots, so a game builds an inventory, a score
+board or a card once as data. Filed from game feedback (entry 21). Ruling:
+reviews/ui44-ruling.md.
+
+**Read first.** Spec "What to build" item 21, Reactivity model (keyed lists), the `.mui` format;
+UI-07; `euc_ui/src/template.rs`; `euc_ui_core/src/tree.rs` (`insert_boxed`, `remove`, `bind`).
+
+**Change.** `euc_ui` (`src/template.rs`; `src/template/expand.rs`, `src/template/rows.rs` and
+`src/keyed.rs`, new); `euc_ui_core` (`tree.rs`: `reorder`, `parent`,
+`holds_focus`, `hand_focus`, binding slots reused);
+`engine/ci/code-pins/allow.ron`; `docs/guide/ui.md`; the module spec's Implementation status and
+`progress.md`.
+
+**API.**
+
+```ron
+UiTemplate(
+    parts: {
+        "Slot": (
+            props: {"item": None, "tint": Some(Color("#ffffff"))},   // None: must be given
+            root: (widget: "Panel", classes: ["slot"], children: [
+                (widget: "Text", bind: [(prop: "text", source: Prop(name: "item", path: "name"))]),
+                (widget: "Text", when: Some((source: Prop(name: "item", path: "count"), test: Above(1.0))),
+                 bind: [(prop: "text", source: Prop(name: "item", path: "count"))]),
+                (slot: Some("children")),
+            ]),
+        ),
+    },
+    root: (widget: "List", children: [
+        (part: Some("Slot"),
+         each: Some((source: Component(entity: "pawn", path: "Bag.items"), item: "it", key: Some("id"))),
+         bind: [(prop: "item", source: Item(name: "it"))]),
+        (widget: "Text", props: {"text": Key("bag.empty")},
+         when: Some((source: Component(entity: "pawn", path: "Bag.items"), test: No))),
+    ]),
+)
+```
+
+```rust
+pub struct UiTemplate { pub version: u32, pub parts: BTreeMap<String, TemplatePart>, pub root: TemplateNode }
+pub struct TemplatePart { pub props: BTreeMap<String, Option<TemplateValue>>, pub root: TemplateNode }
+pub struct TemplateNode { /* as now; exactly one of widget, part and slot */
+    pub part: Option<String>, pub slot: Option<String>, pub fill: Option<String>,
+    pub each: Option<TemplateEach>, pub when: Option<TemplateWhen> }
+pub struct TemplateEach { pub source: BindSource, pub item: String, pub key: Option<String>, pub max: u32 /* 1024 */ }
+pub struct TemplateWhen { pub source: BindSource, pub test: WhenTest /* Yes */ }
+pub enum WhenTest { Yes, No, Is(TemplateValue), Not(TemplateValue), Above(f32), Below(f32) }
+pub enum BindSource { /* as now */ Item { name: String, path: String }, Index { name: String }, Prop { name: String, path: String } }
+pub enum RowKey { Index(usize), Int(i64), Text(String) }
+pub struct TemplateRow { pub item: String, pub index: usize, pub key: RowKey, pub node: UiNodeId }
+pub const MAX_LIVE_NODES: usize = 16_384; // widgets one instance may have alive
+impl UiBindings { pub fn row(&self, tree: &UiTree, node: UiNodeId) -> Option<TemplateRow>; }
+pub struct ExtractStats { /* as now */ pub fetched: usize, pub built: usize, pub removed: usize, pub cut: usize }
+impl UiTree { pub fn parent(&self, node) -> Option<UiNodeId>;
+              pub fn reorder(&mut self, parent, after: Option<UiNodeId>, nodes: &[UiNodeId]) -> Result<(), UiError>;
+              pub fn holds_focus(&self, node) -> bool; pub fn hand_focus(&mut self, node) -> bool; }
+/// The same keyed diff for rows built in code, for a game without an ECS.
+pub struct KeyedRows<K> { /* private */ }
+impl<K: Clone + Ord> KeyedRows<K> {
+    pub fn new(parent: UiNodeId) -> Self; pub fn after(self, sibling: UiNodeId) -> Self;
+    pub fn sync(&mut self, tree: &mut UiTree, keys: impl IntoIterator<Item = K>,
+                make: impl FnMut(&mut UiTree, &K) -> Result<UiNodeId, UiError>) -> Result<(), UiError>;
+    pub fn node(&self, key: &K) -> Option<UiNodeId>; pub fn key(&self, tree: &UiTree, node: UiNodeId) -> Option<&K>; }
+```
+
+**Steps.**
+
+1. The additions are optional fields, so the format stays version 1 (as UI-12's `a11y` did).
+2. Parts are expanded before anything is built. A use's `props` and `bind` are the part's props: a
+   constant one is written in, a bound one becomes a binding wherever the part names it. `Prop`
+   as a source extends the caller's path, so a part takes a whole row. Inside a part `Prop` names
+   only the part's own; a use's `id` and `a11y` go on the part's root and its classes are added.
+   An unknown prop or part, a missing one with no default, and a part that uses itself are errors,
+   in parts nothing uses too. Item names belong to where they are written, so a part may use its
+   caller's. A bound prop cannot go in an `a11y` label or what a `when` compares with.
+3. A part's `(slot: Some("children"))` is where a use's children go; a child's `fill` names another
+   slot. The slot's own children show when nothing fills it. What fills a slot reads the caller's
+   names. An unknown slot, or one named twice, is an error.
+4. `each` repeats its node for each element of a list. Rows keep their widgets, focus and state by
+   `key` (a whole number, text, toggle or enum variant inside the element; the position without one)
+   when the list is reordered, filtered or grows. A repeated key takes the next free row. Lists nest.
+   `Index` is the element's place in its list. When the row with focus goes, focus goes to the row
+   now in its place, else to the last row, else nowhere; under a dialog that is where focus comes
+   back to.
+5. `when` builds the node while its test holds and removes it when not. On a node with `each` it is
+   asked for each row and may read the row's element. A missing value counts as empty: `No` and `Not`
+   hold; `Some(x)` tests `x`. Neither may sit on a template's or part's root.
+6. `UiBindings::extract` does it: a list on a component is read only when the component changed, and
+   an element's bindings only when the element changed. A component or resource is copied out once an
+   extract however many bindings read it (`ExtractStats::fetched`). Removed rows give their signals and binding
+   slots back, so a feed that runs all night does not grow.
+7. At most `max` rows are shown, counted after `when`, and at most `MAX_LIVE_NODES` widgets however
+   lists nest; `ExtractStats::cut` counts the rows left out. A long list that builds only
+   the rows on screen (virtualisation) is UI-45.
+8. The size limits count the expanded template; expansion stops at the limit.
+9. `check` types lists, keys, items and conditions; `entities` names theirs too. `UiBindings` keeps
+   a copy of the `WidgetFactory` to build rows, and is no longer `Clone`.
+10. `UiBindings::row` says which row a `UiCommand`'s node is in.
+
+**Tests.** `parts_take_props_constants_and_bindings`, `slots_fill_and_fall_back`,
+`bad_parts_are_errors_not_panics` (recursion, unknown names, expansion past the limit), `rows_follow_a_list_by_key`,
+`rows_sit_between_their_siblings`, `focus_survives_a_reorder_and_moves_on_when_its_row_goes`,
+`nested_lists`, `when_builds_and_removes`, `when_filters_rows`, `a_command_names_its_row`,
+`an_unchanged_list_costs_no_reads`, `rows_that_come_and_go_do_not_grow_memory`,
+`keyed_rows_from_code`, `reorder_takes_only_children`, `a_part_may_reuse_its_callers_item_name`,
+`over_is_a_path_in_the_same_element_or_prop`, `a_node_built_later_reads_unchanged_values`,
+`removing_the_component_empties_the_list`, `focus_under_a_modal_survives_row_changes`,
+`focus_stays_when_a_screen_that_covers_nothing_opens`, `many_readers_copy_a_value_once`,
+`a_row_the_game_removes_leaves_the_rest_in_order`, `bindings_of_removed_nodes_give_their_slots_back`,
+`check_types_lists_and_conditions`, `nested_lists_stop_at_the_live_limit`, the round trip, and the fuzz target with parts, lists and conditions.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_ui -p euc_ui_core`, clippy, `check-code-pins`, `xtask ci`.
+
+**Review.** UI-07's tests pass unchanged; an unchanged list does no tree work.
+
+**Measured** (release, cloud container, the guide's bag with 1,000 rows of up to three widgets):
+14 ms to build and lay out once, 0.13 ms a frame with nothing changed, 1.7 ms when one element
+changes, 1.9 ms to reverse, 3.3 ms to clear.
+
+### UI-45 Long lists that build only the rows on screen
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-44 | todo |
+
+**Outline.** Scope: an `each` in a scrolling `List`, and `KeyedRows`, keep widgets only for the rows
+in view and a few either side, so a list of tens of thousands (a server browser, an auction house)
+costs what is on screen. Scroll length and place from one row height, or from measured rows; focus,
+controller navigation and the screen reader's item count work across rows that are not built; a row
+that scrolls away gives its widgets back. Spec: "Reactivity model" (keyed lists), "Layout".
+Start when a game has a list longer than UI-44's 1,024 rows.
 
 ## Module rules for implementers
 

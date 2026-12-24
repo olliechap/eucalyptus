@@ -30,10 +30,14 @@ test-net = []
 # normal build has no gate at all (PLAT-02).
 test-crash-gate = []
 # Screen readers (UI-12): `a11y::ScreenReaderBridge` over AccessKit's winit adapter, on Windows
-# (UI Automation) and macOS (NSAccessibility). Elsewhere the bridge is the same type and does
-# nothing; Linux waits on UI-28 and the browser on UI-29. The plain-data tree in `a11y` needs no
+# (UI Automation), macOS (NSAccessibility) and Linux (AT-SPI, UI-28). Elsewhere the bridge is the
+# same type and does nothing; the browser waits on UI-29. The plain-data tree in `a11y` needs no
 # feature.
 accessibility = ["window", "dep:accesskit", "dep:accesskit_winit"]
+# The system's voice for menu narration (UI-31): `speech::Speech::system`. SAPI on Windows,
+# AVSpeechSynthesizer on macOS, speech-dispatcher's socket on Linux and the page's speechSynthesis
+# in a browser. The hook itself (`speech`) needs no feature.
+speech = ["dep:windows", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-avf-audio", "dep:objc2-foundation"]
 
 [dependencies]
 # The screen-reader tree's wire types (UI-12, `accessibility`). MIT OR Apache-2.0.
@@ -64,26 +68,39 @@ sys-locale = { workspace = true, optional = true }
 # The page's crypto.getRandomValues for entropy_seed (PLAT-36).
 getrandom = { workspace = true, features = ["wasm_js"] }
 wasm-bindgen = { workspace = true }
-web-sys = { workspace = true, features = ["console", "Document", "DomException", "DomRect", "DomStringList", "Element", "Event", "EventInit", "EventTarget", "Gamepad", "GamepadButton", "GamepadMappingType", "HtmlCanvasElement", "IdbDatabase", "IdbFactory", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "Navigator", "Performance", "Storage", "Window"] }
+web-sys = { workspace = true, features = ["console", "Document", "DomException", "DomRect", "DomStringList", "Element", "Event", "EventInit", "EventTarget", "Gamepad", "GamepadButton", "GamepadMappingType", "HtmlCanvasElement", "IdbDatabase", "IdbFactory", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "Navigator", "Performance", "SpeechSynthesis", "SpeechSynthesisUtterance", "SpeechSynthesisVoice", "Storage", "Window"] }
 
 # SDL3 gamepads (PLAT-10), Linux and Windows only; macOS is PLAT-13.
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 sdl3-sys = { workspace = true, optional = true }
 
-# gilrs gamepads, macOS only until PLAT-13 (PLAT-11).
-[target.'cfg(target_os = "macos")'.dependencies]
-gilrs = { workspace = true, optional = true }
-
-# AccessKit's winit adapter (UI-12, `accessibility`), on the two desktops it has a backend for
-# without an async runtime. Apache-2.0.
+# AccessKit's winit adapter (UI-12, `accessibility`): UI Automation and NSAccessibility.
+# Apache-2.0.
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 accesskit_winit = { workspace = true, optional = true }
+
+# The same on Linux, AT-SPI over D-Bus (UI-28, reviews/ui28-ruling.md). `accesskit_unix` runs its
+# connection on async-executor and async-io, the one exception to "no async runtime in a client";
+# `xtask check-server` refuses any other path to them, and deny.toml the tokio backend.
+[target.'cfg(target_os = "linux")'.dependencies]
+accesskit_winit = { workspace = true, optional = true, features = ["accesskit_unix", "async-io"] }
 
 # Raw Input on the raw input thread (PLAT-05).
 [target.'cfg(windows)'.dependencies]
 # The crash handler's exception path (PLAT-21): Diagnostics_Debug, Kernel, Storage_FileSystem,
-# Security, IO and SystemInformation.
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input", "Win32_UI_WindowsAndMessaging"] }
+# Security, IO and SystemInformation. The voice's language ids (UI-31): Globalization.
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input", "Win32_UI_WindowsAndMessaging"] }
+# SAPI 5, the voice of menu narration (UI-31, `speech`). MIT OR Apache-2.0.
+windows = { workspace = true, optional = true, features = ["Win32_Media_Speech", "Win32_System_Com"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# gilrs gamepads, macOS only until PLAT-13 (PLAT-11).
+gilrs = { workspace = true, optional = true }
+# AVSpeechSynthesizer and VoiceOver's state (UI-31, `speech`). MIT, and Zlib OR Apache-2.0 OR MIT.
+objc2 = { workspace = true, optional = true }
+objc2-app-kit = { workspace = true, optional = true, features = ["NSAccessibility", "NSWorkspace"] }
+objc2-avf-audio = { workspace = true, optional = true, features = ["AVSpeechSynthesis"] }
+objc2-foundation = { workspace = true, optional = true, features = ["NSString"] }
 
 [dev-dependencies]
 euc_verify_harness = { workspace = true }
@@ -109,6 +126,11 @@ libc = { workspace = true }
 # The AccessKit conversions (UI-12): `cargo test -p euc_platform --features accessibility`.
 [[test]]
 name = "a11y"
+required-features = ["accessibility"]
+
+# UI-28's hand-run check: the bridge on a machine with no session bus.
+[[test]]
+name = "a11y_linux"
 required-features = ["accessibility"]
 
 [[example]]

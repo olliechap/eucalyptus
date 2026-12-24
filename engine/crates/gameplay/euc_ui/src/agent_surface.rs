@@ -314,6 +314,9 @@ fn command_json(c: &UiCommand) -> Value {
         UiAction::Activated => json!("activated"),
         UiAction::Changed(value) => json!({ "changed": format!("{value:?}") }),
         UiAction::Closed => json!("closed"),
+        UiAction::AnimationEnded(name) => json!({ "animation_ended": name }),
+        UiAction::Finished => json!("finished"),
+        other => json!(format!("{other:?}")),
     };
     json!({ "node": c.node.index, "id": c.id, "action": action })
 }

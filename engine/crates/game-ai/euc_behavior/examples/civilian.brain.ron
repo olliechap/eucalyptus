@@ -1,0 +1,64 @@
+// The engine's neutral example civilian: wanders near home and idles, looks toward a noise it is
+// suspicious of, panics when alerted (flees, or cowers when the threat is close) and calls the
+// police once it is 70 m away. Games ship their own brains as data.
+(
+    version: 2,
+    name: "example_civilian",
+    blackboard: [
+        (name: "home", type: Pos),
+        (name: "threat", type: Entity),
+        (name: "threat_level", type: I32),
+        (name: "threat_pos", type: Pos),
+    ],
+    trees: [
+        ("idle", Task(name: "idle", params: {"min_ticks": Num(60), "max_ticks": Num(240)})),
+        ("wander", Task(name: "wander", params: {"home": Key("home"), "radius_m": Num(12), "arrive_m": Num(1)})),
+        ("notice", Task(name: "notice", params: {"ticks": Num(90)})),
+        ("flee", Task(name: "flee", params: {"distance_m": Num(25), "safe_m": Num(70)})),
+        ("cower", Task(name: "cower", params: {"ticks": Num(180)})),
+        ("call", Task(name: "call_police")),
+    ],
+    utility: [
+        ("ambient", (
+            top_n: 2,
+            options: [
+                (name: "idle", tree: "idle", weight: 0.5),
+                (name: "wander", tree: "wander", weight: 1.0),
+                (name: "notice", tree: "notice", rank: 1, considerations: [
+                    (input: ThreatAwareness, range: (0.0, 3.0),
+                     curve: Piecewise([(0.0, 0.0), (0.3, 0.0), (0.33, 1.0)])),
+                ]),
+            ],
+        )),
+        ("react", (
+            top_n: 2,
+            inertia: 0.25,
+            options: [
+                (name: "flee", tree: "flee", rank: 1, considerations: [
+                    (input: ThreatDistance, range: (0.0, 70.0),
+                     curve: Piecewise([(0.0, 0.4), (0.15, 1.0), (0.85, 1.0), (1.0, 0.0)])),
+                ]),
+                (name: "cower", tree: "cower", rank: 1, considerations: [
+                    (input: ThreatDistance, range: (0.0, 70.0),
+                     curve: Piecewise([(0.0, 1.0), (0.17, 0.0)])),
+                ]),
+                (name: "call", tree: "call", considerations: [
+                    (input: TicksSinceChosen, range: (0.0, 3600.0), missing: 1.0,
+                     curve: Piecewise([(0.0, 0.0), (0.999, 0.0), (1.0, 1.0)])),
+                ]),
+                (name: "watch", tree: "notice", weight: 0.1),
+            ],
+        )),
+    ],
+    machine: Some((
+        initial: "calm",
+        states: [
+            (name: "calm", utility: Some("ambient"), transitions: [
+                (to: "panic", when: Key(key: "threat_level", op: Ge, value: 2.0)),
+            ]),
+            (name: "panic", utility: Some("react"), transitions: [
+                (to: "calm", when: Key(key: "threat", op: NotSet)),
+            ]),
+        ],
+    )),
+)

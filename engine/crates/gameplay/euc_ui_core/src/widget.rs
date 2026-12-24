@@ -135,6 +135,17 @@ pub enum EventResult {
     Changed(PropValue),
 }
 
+/// What a widget did in [`Widget::advance`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion {
+    /// Nothing moves: the tree leaves the widget alone until a property or event changes it.
+    Still,
+    /// It moved and has further to go.
+    Moving,
+    /// It got where it was going on this step: the tree sends `UiAction::Finished`.
+    Ended,
+}
+
 /// Screen-reader roles and nodes live in `euc_platform::a11y` with the rest of the accessibility
 /// tree (UI-12); they are re-exported here at their old paths.
 pub use euc_platform::a11y::{A11yLive, A11yRange, A11yRole, AccessibilityNode};
@@ -249,7 +260,7 @@ impl PaintCx<'_> {
             s.radius * self.scale,
             fill,
             s.border_width * self.scale,
-            s.border_color,
+            s.border_color.faded(s.opacity),
         );
     }
 
@@ -434,6 +445,16 @@ pub trait Widget: Any {
         EventResult::Ignored
     }
 
+    /// Moves the widget's own animation on by `dt` seconds (UI-43). The tree asks once, with a
+    /// `dt` of 0, in the update after the widget is inserted, given a property or sent an
+    /// event, and then in each [`crate::UiTree::advance`] while the answer is
+    /// [`Motion::Moving`]. With `reduced_motion` it should go straight to its end. It cannot
+    /// change the widget's measured size.
+    fn advance(&mut self, dt: f32, reduced_motion: bool) -> Motion {
+        let _ = (dt, reduced_motion);
+        Motion::Still
+    }
+
     fn focusable(&self) -> bool {
         false
     }
@@ -475,6 +496,12 @@ pub trait Widget: Any {
     /// How a screen reader announces changes: toasts and subtitles are polite live regions.
     fn live(&self) -> A11yLive {
         A11yLive::Off
+    }
+
+    /// True when the widget's text is already heard, as a subtitle's line is: menu narration
+    /// leaves it out (UI-31). Screen readers still read it.
+    fn spoken(&self) -> bool {
+        false
     }
 
     /// True for a text field: while it has focus the tree sends it [`UiEvent::Text`].

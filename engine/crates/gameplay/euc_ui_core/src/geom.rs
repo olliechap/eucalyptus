@@ -122,6 +122,11 @@ impl Color {
         }
     }
 
+    /// The colour with its alpha times `k`.
+    pub fn faded(self, k: f32) -> Color {
+        self.with_alpha(self.a * k)
+    }
+
     pub fn with_alpha(self, a: f32) -> Self {
         Self { a, ..self }
     }

@@ -7,8 +7,8 @@ use euc_audio_types::SoundEventId;
 use euc_ecs::Entity;
 use euc_narrative::conversation::{
     BarkLine, BarkRefused, BarkSet, ChoiceOption, DialogueEvent, DialogueGraph, DialogueLine,
-    DialogueNode, DialogueRunner, DialogueSettings, SpeakerId, SETTING_BARK_COOLDOWN_S,
-    SETTING_SUBTITLE_LEAD_S,
+    DialogueNode, DialogueRunner, DialogueSettings, SpeakerId, VoiceChannel,
+    SETTING_BARK_COOLDOWN_S, SETTING_SUBTITLE_LEAD_S,
 };
 use euc_reflect::settings::SettingValue;
 use euc_reflect::LocKey;
@@ -28,6 +28,7 @@ fn line(id: u32, speaker: SpeakerId, key: &str, duration_s: f32) -> DialogueLine
         text: LocKey::from_id(key),
         voice: Some(SoundEventId::from_name(&format!("vo.{key}"))),
         duration_s,
+        channel: VoiceChannel::Spoken,
     }
 }
 
@@ -45,14 +46,17 @@ fn job() -> Arc<DialogueGraph> {
                 next: Some(1),
             },
             DialogueNode::Choice {
+                id: None,
                 options: vec![
                     ChoiceOption {
                         text: key("job.yes"),
                         next: Some(2),
+                        when: None,
                     },
                     ChoiceOption {
                         text: key("job.no"),
                         next: Some(4),
+                        when: None,
                     },
                 ],
                 default: 1,
@@ -126,6 +130,8 @@ fn conversation_branches_on_the_choice_and_finishes() {
         vec![DialogueEvent::Voice {
             event: SoundEventId::from_name("vo.job.offer"),
             speaker: Some(fixer),
+            line: 1,
+            channel: VoiceChannel::Spoken,
         }]
     );
     out.clear();
@@ -135,6 +141,7 @@ fn conversation_branches_on_the_choice_and_finishes() {
         out,
         vec![DialogueEvent::Choices {
             options: vec![LocKey::from_id("job.yes"), LocKey::from_id("job.no")],
+            indices: vec![0, 1],
             default: 1,
         }]
     );
@@ -300,9 +307,11 @@ fn graphs_are_checked_when_loaded() {
     assert!(g.validate().is_err());
     let mut g = base();
     g.nodes[0] = DialogueNode::Choice {
+        id: None,
         options: vec![ChoiceOption {
             text: LocKey::from_id("x"),
             next: None,
+            when: None,
         }],
         default: 1,
         timeout_s: 0.0,
@@ -315,8 +324,8 @@ fn graphs_are_checked_when_loaded() {
     };
     assert!(g.validate().is_err(), "a line needs a duration");
     let mut g = base();
-    g.version = 2;
-    assert!(g.validate().is_err());
+    g.version = 3;
+    assert!(g.validate().is_err(), "a version newer than this build");
     // A loop of events ends the conversation instead of spinning.
     let mut g = base();
     g.nodes = vec![DialogueNode::Event {

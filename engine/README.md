@@ -11,7 +11,7 @@ has an **Implementation status** that says what this tree has built and what is 
 
 From this directory, with Rust 1.99 (`rust-toolchain.toml` selects it). `cargo run -p xtask -- ci`
 runs every check in order (format, clippy, tests, determinism, layers, server, settings, build plan,
-and cargo-deny when it is installed). The main ones on their own:
+the vet store, cargo-deny and cargo-vet). The main ones on their own:
 
 ```bash
 cargo fmt --all -- --check
@@ -84,6 +84,7 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `euc_gameplay_topdown` | L4 | Free top-down movement in metres: an eight-way walker with a speed scale, stamina, an arcade car, a dead-zone follow camera, a grid path follower, and NPC perception (sight cone, hearing, reaction, memory) |
 | `euc_gameplay` | L4 | Pawns and controllers, movement modes (walk, sprint, crouch, slide, jump, vault, climb with stamina, ladder), a third-person camera rig, checkpoints and respawn, checked saves, a greybox traversal harness |
 | `euc_script` | L4 | Visual-script graphs (`.mgraph`) compiled and type-checked to an IR, run on the fixed tick with budgets, host bindings, a wind node, hot reload; gameplay dylib reload |
+| `euc_script_wasm` | L4 | The WASM sandbox: script modules built from the generated WIT, linked to granted functions only, run on the fixed tick under fuel and memory limits |
 | `euc_narrative` | L4 | Camera sequences from RON with shots, cuts and checkpoints; a timed camera beat; dialogue in text boxes that type, scroll and wait |
 | `euc_telemetry` | L5 | An event registry with typed schemas and a personal-data lint, consent levels, a batching sink with a disk spool, upload behind a transport trait, a local ingest server, crash reports read from diagnostics with a symbolication stub and the crash-free figure, signed remote config with a cache and kill switch |
 | `euc_build` | L5 | The names of the checks the workspace runs |

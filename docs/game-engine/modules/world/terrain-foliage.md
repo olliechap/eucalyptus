@@ -263,7 +263,7 @@ Layers (TERR-05, done): `TerrainLayer` (a colour, a roughness, a blend contrast 
 and snow flags) in a table of up to 16 on `Terrain`, and the render feature blending each tile's
 eight weighted layers per pixel into the G-buffer, with no virtual texture.
 
-Virtual texture composer (TERR-06, review): with `terrain.vt` on (the default) the ground is
+Virtual texture composer (TERR-06, done): with `terrain.vt` on (the default) the ground is
 shaded from three runtime virtual textures on the renderer's `VirtualTextureFeature`
 (`TERRAIN_VT_NAMES`: albedo with the blend's height in alpha in an sRGB atlas, the blend's
 tangent-space normal, and occlusion, roughness and metallic in the linear atlas). Terrain is

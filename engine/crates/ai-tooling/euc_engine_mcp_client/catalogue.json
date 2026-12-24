@@ -4932,6 +4932,9 @@
                     },
                     "priority": {
                       "type": "integer"
+                    },
+                    "verified": {
+                      "type": "boolean"
                     }
                   },
                   "type": "object"
@@ -4945,9 +4948,9 @@
             "type": "object"
           },
           "permission": "world.read",
-          "summary": "The IO service's mounts, highest priority first: id, name, priority and kind (package, loose, memory, mod or custom).",
+          "summary": "The IO service's mounts, highest priority first: id, name, priority, kind (package, loose, memory, mod or custom) and whether it is a verified signed package.",
           "title": "Mount stack",
-          "version": 1
+          "version": 2
         },
         {
           "examples": [
@@ -17001,7 +17004,7 @@
     },
     {
       "name": "world",
-      "summary": "A session's streamed world: generate one, place and drive streaming sources, pin regions, switch data layers, and read cells, streaming stats, the state timeline and pop-ins.",
+      "summary": "A session's streamed world: generate one, place and drive streaming sources, pin regions, switch data layers, open and seal portals, and read cells, portals, streaming stats, the state timeline and pop-ins.",
       "tools": [
         {
           "examples": [
@@ -17334,6 +17337,45 @@
           "examples": [
             {
               "args": {
+                "session": "s1"
+              },
+              "title": "The portals of s1"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "interior": {
+                "description": "Only the portals that join this interior, on either side.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "limit": {
+                "description": "Default 100.",
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "world_portals",
+          "permission": "world.read",
+          "summary": "Lists the world's portals, ascending by id: the doors and openings that join interiors to the exterior and to each other. Each has its id, the interior it belongs to (`from`), the one on the other side (`to`; null for the exterior), its kind (Door or Opening), its door entity's guid as text (null without one), its centre, how open it is (0 closed to 1; an Opening is always 1), whether it is sealed, the host cell of `from` and that interior's streaming state. `total` counts every match when `truncated` says the list was cut.",
+          "title": "List the portals of interiors",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
                 "name": "car",
                 "session": "s1"
               },
@@ -17400,7 +17442,7 @@
           },
           "name": "world_run_until",
           "permission": "session.manage",
-          "summary": "Steps the session's fixed ticks, at least one, until every driven source has arrived, every cell the partition tracks is active with none popping in and every data layer switch has reached its cells, and, when a pin is given, its region is ready. Everything in the session's world steps with it, exactly as session_step would. Returns the ticks run, whether it got there, the totals during the run (pop-ins, holes, deadlines, cells and entities in and out) and the stats now. One call runs at most 10,000 ticks; when reached is false, call again.",
+          "summary": "Steps the session's fixed ticks, at least one, until every driven source has arrived, every cell the partition tracks is active with none popping in, every interior a source sees or stands in is active and every data layer switch has reached its cells, and, when a pin is given, its region is ready. Everything in the session's world steps with it, exactly as session_step would. Returns the ticks run, whether it got there, the totals during the run (pop-ins, holes, deadlines, cells and entities in and out) and the stats now. One call runs at most 10,000 ticks; when reached is false, call again.",
           "title": "Run until streaming settles",
           "version": 1
         },
@@ -17446,6 +17488,51 @@
           "permission": "world.write",
           "summary": "Sets a data layer to Inactive, Loaded or Active. Cells follow over the next ticks: new cells load with it, and active cells gain or lose only that layer's entities.",
           "title": "Set a data layer's state",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "openness": 1,
+                "portal": 1,
+                "session": "s1"
+              },
+              "title": "Open door 1"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "openness": {
+                "description": "0 closed, 1 fully open. A Door only.",
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              "portal": {
+                "description": "The portal's id, as world_portals lists it.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sealed": {
+                "type": "boolean"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "portal"
+            ],
+            "type": "object"
+          },
+          "name": "world_set_portal",
+          "permission": "world.write",
+          "summary": "Sets how open a door is, whether a portal is sealed, or both; give at least one. An interior behind open portals becomes active from further away, and streaming never looks through a sealed one. An Opening is always open: it takes sealed only. Interiors follow over the next ticks (world_run_until, session_step). Returns the portal as world_portals lists it.",
+          "title": "Open, close or seal a portal",
           "version": 1
         },
         {
@@ -17524,6 +17611,12 @@
                   "server"
                 ]
               },
+              "rooms": {
+                "description": "Interiors: this many rooms, numbered from 1, each in the middle of a leaf cell of its own (nearest the origin first) with one static mesh and one closed door to the exterior, which world_portals lists. At most one a cell. Default 0.",
+                "maximum": 64,
+                "minimum": 0,
+                "type": "integer"
+              },
               "seed": {
                 "description": "Seed for the disk's jitter. Default 0.",
                 "minimum": 0,
@@ -17585,6 +17678,9 @@
               },
               "role": {
                 "type": "string"
+              },
+              "rooms": {
+                "type": "integer"
               },
               "session": {
                 "type": "string"

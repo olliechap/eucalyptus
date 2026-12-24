@@ -5,8 +5,8 @@ use std::sync::Arc;
 use euc_ecs::{Entity, SystemDesc, With, World};
 use euc_gameplay::{
     intent_from_frame, pawn_capsule, step_movement, AimRig, AimStance, CharacterMovement,
-    ExternalStep, IntentBindings, MoveIntent, MovementParams, PawnEye, PawnInput, PawnStep,
-    SetSprintMeter, SprintStamina, GAMEPLAY_ACCESS, MOVEMENT,
+    ExternalStep, IntentBindings, MoveEnvironment, MoveIntent, MovementParams, MovementPush,
+    PawnEye, PawnInput, PawnStep, SetSprintMeter, SprintStamina, GAMEPLAY_ACCESS, MOVEMENT,
 };
 use euc_input::InputFrameAssembler;
 use euc_math::Vec3;
@@ -525,6 +525,7 @@ fn step_pawns(
     };
     let query = physics.query();
     let dt = physics.desc().tick_dt();
+    let env = MoveEnvironment::gather(world);
     let pawns: Vec<Entity> = sorted(
         world
             .query_filtered::<Entity, (With<Predicted>, With<NetPawn>)>()
@@ -569,14 +570,32 @@ fn step_pawns(
         };
         let feet = pawn.feet();
         m.ground_body = probe_ground(&query, &filter, &m, feet);
-        let was = world
-            .get::<CharacterMovement>(e)
-            .map_or(m.crouched, |c| c.crouched);
+        let cached = world.get::<CharacterMovement>(e);
+        let was = cached.map_or(m.crouched, |c| c.crouched);
+        // A report for the motion record, so it stays off the wire.
+        m.moved_by_surroundings = cached.is_some_and(|c| c.moved_by_surroundings);
+        // The server's impulse is the truth (GAME-68); the owner gets it as a correction.
+        let mut push = world.get::<MovementPush>(e).copied().unwrap_or_default();
+        if push.impulse != Vec3::ZERO {
+            let flow = push.flow;
+            let _ = world.insert(
+                e,
+                MovementPush {
+                    flow,
+                    ..MovementPush::default()
+                },
+            );
+            if !server {
+                push.impulse = Vec3::ZERO;
+            }
+        }
         let step = PawnStep {
             query: &query,
             params: &params,
             filter,
             dt,
+            env: &env,
+            push,
         };
         // The root delta the pawn's predicted graph made on the tick before (ANIM-20b, R12);
         // zero for every pawn whose graph prediction does not step (R2).

@@ -43,6 +43,8 @@ mod net;
 mod pad_map;
 pub mod page;
 mod power;
+#[cfg(target_arch = "wasm32")]
+mod vibrate;
 // SDL3 on the pad thread (PLAT-10): Linux and Windows. Without the `gamepads` feature, and on
 // macOS (PLAT-13), it never starts, so servers link no SDL.
 #[cfg(all(feature = "gamepads", any(target_os = "linux", windows)))]
@@ -62,6 +64,8 @@ mod raw_mouse_evdev;
 #[cfg(windows)]
 mod raw_mouse_windows;
 pub mod running_test;
+// Menu narration's voice: the hook and the system voices (UI-31).
+pub mod speech;
 // Batched file reads under io-streaming (IO-07): portable everywhere, io_uring on Linux.
 mod reads;
 #[cfg(all(

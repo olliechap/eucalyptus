@@ -77,6 +77,9 @@ struct SlotEntry {
     /// The body was teleported or restored since the previous slot: interpolating into this
     /// entry keeps the earlier pose, so no hitbox is swept between the two places.
     jump: bool,
+    /// The body moved to another region after this slot's tick (PHYS-06e): the entry ends the
+    /// interval before it, and the other region's slot of the same tick starts the next one.
+    left: bool,
     /// The collider's side-table record: an index into `RewindBuffer::records`.
     rec: u32,
 }
@@ -317,6 +320,7 @@ impl RewoundEntries {
             .interval
             .a
             .binary_search_by_key(&collider, |e| e.collider)
+            && !self.interval.a[i].left
         {
             return Some(self.hit(i));
         }
@@ -324,6 +328,20 @@ impl RewoundEntries {
         (0..c.entries.len())
             .filter(|&i| c.entries[i].collider == collider)
             .find_map(|i| c.at(i, self.tick))
+    }
+
+    /// Whether a hitbox or a cover of `body` is in the view: a walk over all of them, for the
+    /// rare body with more than one handle in a region's window (PHYS-06e).
+    pub(crate) fn holds_body(&self, body: BodyHandle) -> bool {
+        let t = &self.interval.table;
+        self.interval
+            .a
+            .iter()
+            .any(|e| !e.left && t[e.rec as usize].record.body == body)
+            || self.cover.as_ref().is_some_and(|c| {
+                (0..c.entries.len())
+                    .any(|i| c.entries[i].body == body && c.at(i, self.tick).is_some())
+            })
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -527,7 +545,6 @@ impl RewindBuffer {
             .collect();
         ids.sort_unstable();
         ids.dedup();
-        let empty = Arc::new(QueryTree::new(Vec::new()));
         let mut parts = Vec::with_capacity(ids.len());
         for id in ids {
             // The region's live statics alone: a view holds no live dynamic collider.
@@ -536,7 +553,6 @@ impl RewindBuffer {
                 view_time.tick,
                 statics.batch_bucket,
             );
-            base.dynamics = Arc::clone(&empty);
             if let Some(p) = live.part(id) {
                 base.statics = Arc::clone(&p.query.statics);
             }
@@ -549,7 +565,7 @@ impl RewindBuffer {
                 Some(b) => b.view_at(&base, view_time)?.query,
                 None => base,
             };
-            parts.push(RegionPart::new(id, Arc::new(q)));
+            parts.push(RegionPart::new(id, Arc::new(q), &live.maps).rewound());
         }
         let mut query = SceneQuery::empty(statics.origin, view_time.tick, statics.batch_bucket);
         query.regions = Some(Arc::new(RegionParts {
@@ -613,7 +629,10 @@ impl RewindBuffer {
             + self.changed.capacity() * size_of::<Changed>();
         let mut stats = RewindStats {
             slots: self.slots.len() as u32,
-            colliders: self.slots.back().map_or(0, |s| s.entries.len() as u32),
+            colliders: self
+                .slots
+                .back()
+                .map_or(0, |s| s.entries.iter().filter(|e| !e.left).count() as u32),
             removed_cover: self.cover.len() as u32,
             changed_statics: self.changed.len() as u32,
             dropped: self.dropped,
@@ -711,8 +730,70 @@ impl RewindBuffer {
                 t: [pose.translation.x, pose.translation.y, pose.translation.z],
                 q: [r.x, r.y, r.z, r.w],
                 jump,
+                left: false,
                 rec,
             });
+        }
+    }
+
+    /// The collider's body moves to another region before the next step (PHYS-06e): its entry in
+    /// the slot for `tick`, the newest, no longer starts an interval here. Gives the recorded
+    /// pose and what [`Self::arrive`] needs; `None` when that slot does not hold it.
+    pub(crate) fn leave(
+        &mut self,
+        collider: ColliderHandle,
+        tick: u64,
+    ) -> Option<(Pose, ColliderRecord)> {
+        let slot = self.slots.back_mut().filter(|s| s.tick == tick)?;
+        let i = slot
+            .entries
+            .binary_search_by_key(&collider, |e| e.collider)
+            .ok()?;
+        slot.interval = OnceLock::new();
+        let e = &mut Arc::make_mut(&mut slot.entries)[i];
+        e.left = true;
+        Some((e.pose(), (*self.records[e.rec as usize].record).clone()))
+    }
+
+    /// The other half of [`Self::leave`]: the collider under its new handle joins this region's
+    /// slot for `tick` at the pose the old one recorded, in this region's frame, so a view
+    /// between `tick` and the next slot interpolates as if the body had always been here.
+    pub(crate) fn arrive(
+        &mut self,
+        collider: ColliderHandle,
+        tick: u64,
+        pose: &Pose,
+        record: ColliderRecord,
+    ) {
+        if self.slots.back().is_none_or(|s| s.tick != tick) {
+            self.begin(tick);
+        }
+        let Some(slot) = self.slots.back() else {
+            return;
+        };
+        let Err(at) = slot.entries.binary_search_by_key(&collider, |e| e.collider) else {
+            return;
+        };
+        if slot.entries.len() >= self.max_colliders {
+            self.dropped += 1;
+            return;
+        }
+        let rec = self.insert_record(collider, record);
+        self.ages[rec as usize].last_tick = tick;
+        let r = pose.rotation;
+        if let Some(slot) = self.slots.back_mut() {
+            slot.interval = OnceLock::new();
+            Arc::make_mut(&mut slot.entries).insert(
+                at,
+                SlotEntry {
+                    collider,
+                    t: [pose.translation.x, pose.translation.y, pose.translation.z],
+                    q: [r.x, r.y, r.z, r.w],
+                    jump: false,
+                    left: false,
+                    rec,
+                },
+            );
         }
     }
 
@@ -799,6 +880,77 @@ impl RewindBuffer {
             from_change,
         });
         self.cover_tree = OnceLock::new();
+    }
+
+    /// [`Self::remove_cover`] for many colliders at once, each at most once in `entries`: one
+    /// pass over the kept records instead of one for each collider (PHYS-13a).
+    pub(crate) fn remove_covers(&mut self, entries: Vec<QueryEntry>, removed_at: u64) {
+        if entries.len() < 4 {
+            for e in entries {
+                self.remove_cover(e, removed_at);
+            }
+            return;
+        }
+        let mut known: BTreeMap<ColliderHandle, (u64, Option<Changed>)> =
+            entries.iter().map(|e| (e.collider, (0, None))).collect();
+        for c in &self.cover {
+            if let Some(k) = known.get_mut(&c.entry.collider) {
+                k.0 = k.0.max(c.removed_at);
+            }
+        }
+        self.changed.retain(|c| match known.get_mut(&c.collider) {
+            Some(k) => {
+                *k = (k.0.max(c.since), Some(*c));
+                false
+            }
+            None => true,
+        });
+        for entry in entries {
+            let (since, from_change) = known[&entry.collider];
+            if since >= removed_at {
+                continue;
+            }
+            if self.cover.len() + self.changed.len() >= self.max_colliders {
+                self.dropped += 1;
+                self.dropped_statics += 1;
+                self.note_static_drop(removed_at);
+                continue;
+            }
+            self.cover.push(Cover {
+                since,
+                removed_at,
+                entry: Arc::new(entry),
+                from_change,
+            });
+        }
+        self.cover_tree = OnceLock::new();
+    }
+
+    /// [`Self::change_static`] for colliders `body` gets now, whose handles no record can hold
+    /// yet, without looking for one (PHYS-13a).
+    pub(crate) fn new_statics(
+        &mut self,
+        body: BodyHandle,
+        colliders: &[ColliderHandle],
+        since: u64,
+    ) {
+        if since <= self.oldest_tick() {
+            return;
+        }
+        for c in colliders {
+            if self.cover.len() + self.changed.len() >= self.max_colliders {
+                self.dropped += 1;
+                self.dropped_statics += 1;
+                self.note_static_drop(since);
+                continue;
+            }
+            self.changed.push(Changed {
+                collider: *c,
+                body,
+                since,
+                attached: true,
+            });
+        }
     }
 
     fn note_static_drop(&mut self, tick: u64) {
@@ -968,11 +1120,14 @@ impl RewindBuffer {
         view_time: TickTime,
     ) -> Option<(WorldPos, Quat)> {
         if let Some(r) = &self.regions {
-            let (id, inner) = r.handles.collider_route(collider)?;
-            return r.subs.get(&id)?.buf.as_ref()?.pose_at(inner, view_time);
+            // A body that changed region (PHYS-06e) was recorded under another handle there.
+            return r
+                .handles
+                .collider_routes(collider)
+                .find_map(|(id, inner)| r.subs.get(&id)?.buf.as_ref()?.pose_at(inner, view_time));
         }
         let i = self.index_of(view_time).ok()?;
-        let a = self.slots[i].find(collider)?;
+        let a = self.slots[i].find(collider).filter(|e| !e.left)?;
         let b = self.slots.get(i + 1).and_then(|s| s.find(collider));
         let pose = interpolate(a, b, view_time.fraction);
         Some((
@@ -1014,11 +1169,12 @@ impl RewindBuffer {
         let cover = (!self.cover.is_empty())
             .then(|| Arc::clone(self.cover_tree.get_or_init(|| Arc::new(self.build_cover()))));
         let n = interval.a.len();
-        let len = n + self
-            .cover
-            .iter()
-            .filter(|c| c.since <= tick && c.removed_at > tick)
-            .count();
+        let len = interval.groups.items.len()
+            + self
+                .cover
+                .iter()
+                .filter(|c| c.since <= tick && c.removed_at > tick)
+                .count();
         let entries = RewoundEntries {
             cells: (0..n).map(|_| OnceLock::new()).collect(),
             interval,
@@ -1047,7 +1203,7 @@ impl RewindBuffer {
                 tick,
                 statics: live,
                 dynamics: Arc::new(QueryTree::rewound(entries)),
-                moves: Arc::new(BTreeMap::new()),
+                moves: crate::query::no_moves(),
                 batch_bucket: statics.batch_bucket,
                 regions: None,
             },
@@ -1093,6 +1249,10 @@ impl RewindBuffer {
                 }
             }
             next.push(k);
+            // It moved to another region, whose tree has it for this interval.
+            if ea.left {
+                continue;
+            }
             // Every recorded collider has a live record while it is in the window.
             let e = &self.records[ea.rec as usize];
             keys.push((e.record.body.to_bits(), ai as u32));
@@ -1276,7 +1436,7 @@ mod tests {
             tick: t.tick,
             statics: Arc::clone(&statics.statics),
             dynamics: Arc::new(QueryTree::new(entries)),
-            moves: Arc::new(BTreeMap::new()),
+            moves: crate::query::no_moves(),
             batch_bucket: statics.batch_bucket,
             regions: None,
         }

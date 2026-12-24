@@ -25,6 +25,9 @@ pub struct BrainActions {
     /// How much of the weapon's recoil to pull against while aiming, 0 to 1, as a player's hand
     /// does.
     pub recoil_comp: f32,
+    /// Calls the police (BEH-11): `ai.decide` sends a [`crate::CallPolice`] when a think turns it
+    /// on. Gameplay ignores it.
+    pub call_police: bool,
 }
 
 impl Component for BrainActions {}

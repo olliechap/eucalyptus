@@ -3703,10 +3703,11 @@ fn a_png_key_is_pinned_and_sheets_key_on_their_own_input() {
     let target = CookTarget::editor();
     let png = cooker.source_key_hex(&db, &target, "chars/hero.png");
     let sheet = cooker.source_key_hex(&db, &target, "chars/hero.sheet.json");
-    // Re-pinned with TEXTURE_PROCESSOR_VERSION 7 (APIPE-51): every source keys on it.
+    // Re-pinned with TEXTURE_PROCESSOR_VERSION 7 (APIPE-51) and GLTF_IMPORTER_VERSION 4
+    // (APIPE-56): every source keys on both.
     assert_eq!(
         png,
-        "9f5b945f48da961c152a11788fe3bfe0d3d19608fc2acd50c291a466892b573b"
+        "e75a5df93d0bae86de49f9b0b01b21fa39bac53b1b156a8422590648211bd231"
     );
     assert_ne!(
         sheet,
@@ -3911,10 +3912,11 @@ fn msheet_keys_on_its_own_input() {
     let json = cooker.source_key_hex(&db, &target, "chars/hero.sheet.json");
     let msheet = cooker.source_key_hex(&db, &target, "chars/hero.msheet");
     // The key APIPE-54 moved by its sprite sheet importer version 3 (before it, from APIPE-18
-    // at `178b609e`, `e76e688f…eab46`); the `.msheet` beside it does not move it.
+    // at `178b609e`, `e76e688f…eab46`), and again with GLTF_IMPORTER_VERSION 4 (APIPE-56);
+    // the `.msheet` beside it does not move it.
     assert_eq!(
         json,
-        "c2181285b9497d33b92d3afe5164446e7a8046f04fd3330e0208a935d4c99064"
+        "b8912eba872ca138bf1abb7218b45df8bf152c7b715ee7f8ba8a54b1a18826f4"
     );
     assert_ne!(msheet, json);
 }
@@ -4438,20 +4440,20 @@ fn png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default() {
     assert_eq!(
         keys,
         [
-            "3f2292cf5bfa023e596e62618fb28aafe80e1c9721123ae94942fd1bb9a64e00",
+            "6a985b531cd0afa4d57f319c34e1784b5d57e45d30864b0b76762e5b299ff5d5",
             // The scene's key moved when it began keying on its own `anim-processor` input
             // (APIPE-48); the PNG's and the sound's did not.
-            "4cde4f13be201080d3795712a3d0280a33898be61d2dcaa3e235d41d5fee3afa",
+            "18a75650d23ab700de584f26933d603e00b7a2b60c39b0daf374e77e6a2108aa",
             // The sound's key moved once with the codec fingerprint's PCM16 scale (APIPE-34).
             // All three moved with TEXTURE_PROCESSOR_VERSION 4 (LGT-33): every source keys on
             // every processor's version, and again with version 5 (APIPE-14, multi-mode BC7)
             // and version 6 (APIPE-40, BC6H nudges more modes), and version 7 (APIPE-51, the
-            // sRGB tables), with or without `opus`.
+            // sRGB tables), and with GLTF_IMPORTER_VERSION 4 (APIPE-56), with or without `opus`.
             // A build without `opus` keys sounds on no Opus maths fingerprint (APIPE-41).
             if cfg!(opus_encode) {
-                "90dd029fd2b8dad0a322b7ca284ef9f1b08568568246bebc735430a544e51b41"
+                "6ce3ad3b56efda8f174c8779a05838f484da0cda534772d24f7a7364d0f19f32"
             } else {
-                "9b8f5f06f64de4c31ab4248a96364e925fed750751e5f0fc8a8c7c45de9d6843"
+                "cb358fa8b19c22af93d73909a942eebecc044e72fa66e348f5a9c10074aa60a4"
             },
         ]
     );
@@ -5878,5 +5880,47 @@ fn a_package_carries_tile_chunks() {
                 "{offset}+{len}"
             );
         }
+    }
+}
+
+/// UI-34: a package carries a cooked string table as it is, under its own type, and
+/// `Content::read` gives it from the folder and the package alike. `euc_loc_tools`'
+/// `a_cooked_table_loads_from_a_package` reads a real one back into the string tables, which
+/// this crate cannot see.
+#[test]
+fn a_string_table_is_packed_as_it_is() {
+    use crate::content::{Content, ContentSource};
+
+    const TABLE: &str = "loc/en.mloc";
+    let project = Project::new("loc-table");
+    // Only the start is a table's: the cook does not read the file.
+    let mut bytes = b"MLOC".to_vec();
+    bytes.extend((0..100_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8));
+    project.write(TABLE, &bytes);
+    let mut db = project.db();
+    let out = project.0.join("out");
+    let report = project
+        .cooker()
+        .cook(
+            &mut db,
+            &CookTarget::editor(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let record = db.get(db.by_path(TABLE).expect("a record")).unwrap();
+    assert_eq!(record.type_id, types::LOC_TABLE);
+    assert_eq!(
+        crate::cook::importer_for(TABLE),
+        Some((types::LOC_TABLE, "mloc", crate::LOC_TABLE_IMPORTER_VERSION))
+    );
+    for source in [
+        ContentSource::Folder(project.content()),
+        ContentSource::at(out.join("editor")),
+    ] {
+        let content = Content::open(source).unwrap();
+        assert_eq!(content.read(TABLE).unwrap(), bytes, "packed as it is");
+        assert!(content.sound(TABLE).is_err());
     }
 }

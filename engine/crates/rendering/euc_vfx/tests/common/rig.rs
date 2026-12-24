@@ -11,11 +11,12 @@ use euc_materials::{
 };
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_renderer::{
-    BufferRead, BufferWrite, BuildContext, ForwardFroxels, ForwardLocalLight, ForwardProbeGrid,
-    ForwardViewLight, GraphBufferDesc, InsertionPoint, InstanceDesc, InstanceId, MaterialParams,
-    MeshData, PassKind, RenderFeature, RenderGraph, Renderer, RendererDesc, View, ViewId, ViewKind,
-    FLAG_CAST_SHADOW, FORWARD_FROXEL_GRID, FORWARD_FROXEL_LIGHTS, FORWARD_KIND_POINT,
-    FORWARD_KIND_SPOT, FORWARD_LIGHTS, FORWARD_PROBES, FORWARD_VIEW_LIGHT,
+    BufferRead, BufferWrite, BuildContext, ForwardFroxels, ForwardLight, ForwardLocalLight,
+    ForwardProbeGrid, ForwardViewLight, GraphBufferDesc, InsertionPoint, InstanceDesc, InstanceId,
+    MaterialParams, MeshData, PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph,
+    Renderer, RendererDesc, View, ViewId, ViewKind, FLAG_CAST_SHADOW, FORWARD_FROXEL_GRID,
+    FORWARD_FROXEL_LIGHTS, FORWARD_KIND_POINT, FORWARD_KIND_SPOT, FORWARD_LIGHTS, FORWARD_PROBES,
+    FORWARD_VIEW_LIGHT,
 };
 use euc_rhi::{AccessScope, Buffer, BufferDesc, BufferUsage, Device};
 use euc_vfx::sprite::twin::SpriteCamera;
@@ -121,11 +122,41 @@ struct Buffers {
     probes: Buffer,
 }
 
+/// A white point light of [`ForwardFixture::lamps`]: radiant intensity `intensity`, 8 m range.
+#[derive(Clone, Copy, Debug)]
+pub struct Lamp {
+    pub at: WorldPos,
+    pub intensity: f32,
+}
+
+/// [`published`] with its two lights replaced by at most two `lamps`, and no probes: the
+/// ambient light is the scene's hemispheres.
+pub fn published_lamps(origin: WorldPos, lamps: &[Lamp]) -> Published {
+    assert!(lamps.len() <= LIST.len());
+    let mut out = published(origin);
+    out.view.probes = None;
+    for (k, light) in out.lights.iter_mut().enumerate() {
+        let lamp = lamps.get(k);
+        let p = lamp.map_or(Vec3::ZERO, |l| l.at.relative_to(origin));
+        let i = lamp.map_or(0.0, |l| l.intensity);
+        *light = ForwardLocalLight {
+            pos_range: [p.x, p.y, p.z, 8.0],
+            color: [i, i, i, 0.0],
+            dir_kind: [0.0, 0.0, 0.0, FORWARD_KIND_POINT as f32],
+            cone: [-1.0, 0.0, 1.0, 0.0],
+        };
+    }
+    out
+}
+
 /// Publishes [`published`] for every main view, and copies the froxel light list in from a
 /// staging buffer at `PreDepth`, so the pass culls when nothing reads `forward.froxel_lights`.
 #[derive(Clone, Default)]
 pub struct ForwardFixture {
     buffers: Arc<Mutex<Option<Buffers>>>,
+    /// When set, [`published_lamps`] of these is published instead, written again each frame
+    /// so a test may move them, with a dim sky and no sun.
+    pub lamps: Arc<Mutex<Option<Vec<Lamp>>>>,
 }
 
 impl ForwardFixture {
@@ -174,6 +205,14 @@ impl ForwardFixture {
                 probes: make("test.forward.probes", &probes, BufferUsage::STORAGE),
             }
         });
+        if let Some(lamps) = &*self.lamps.lock().unwrap() {
+            let data = published_lamps(origin, lamps);
+            let lights: Vec<u8> = data.lights.iter().flat_map(|l| l.to_bytes()).collect();
+            device
+                .write_buffer(b.view_light, 0, &data.view.to_bytes())
+                .unwrap();
+            device.write_buffer(b.lights, 0, &lights).unwrap();
+        }
         (b.view_light, b.lights, b.grid, b.staging, b.probes)
     }
 }
@@ -181,6 +220,18 @@ impl ForwardFixture {
 impl RenderFeature for ForwardFixture {
     fn name(&self) -> &'static str {
         FIXTURE
+    }
+
+    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        // The renderer's default sun, set before any feature prepares, would shine beside them.
+        if self.lamps.lock().unwrap().is_some() {
+            ctx.scene.set_forward_light(ForwardLight {
+                directional: Vec::new(),
+                sky_up: [0.05, 0.06, 0.08],
+                sky_down: [0.03, 0.02, 0.01],
+            });
+        }
+        Ok(())
     }
 
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {

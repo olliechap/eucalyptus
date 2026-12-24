@@ -7,7 +7,8 @@
 //! fog and lit surfaces agree; otherwise from [`EnvironmentHandle::set_sun`]. The sky's
 //! brightness follows [`AnalyticSky::brightness`]: the sun's illuminance, two given hemisphere
 //! radiances, or lighting's sky light. With a [`LightingHandle`] the feature hands lighting the
-//! sky's two-hemisphere ambient, except when the sky follows lighting's own sky light.
+//! sky's two-hemisphere ambient, except when the sky follows lighting's own sky light, and with
+//! [`AnalyticSky::directional_ambient`] the sky's own colours by direction over it.
 //!
 //! It reads `r.env.fog_far_m` (fog stops accumulating there), `r.env.competitive_max_extinction`
 //! (the density cap under [`EnvironmentHandle::set_competitive`]) and the fog views of
@@ -31,6 +32,13 @@
 //! sun through its cascades, the local lights in its froxel lists, the probes or the sky),
 //! `env.fog_integrate` marches it front to back, and `env.fog_apply` lays it over the sky, the
 //! aerial perspective and the stars. The analytic height fog is off meanwhile.
+//!
+//! While the world's wetness clipmap ([`crate::follow_wetness`]) holds water or snow,
+//! `env.surface_weather` puts it on the G-buffer at the end of `MaterialResolve`, before
+//! lighting (ENV-09; `wetness_gpu.rs`).
+//!
+//! With [`EnvironmentHandle::set_ocean`] the sea `euc_env_water` answers for is drawn, before
+//! the sky and the fog, so both see it as a surface (ENV-07; `ocean_gpu.rs`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -75,18 +83,23 @@ use crate::fog_gpu::{
     FOG_HISTORY_FLAG_OFFSET, FOG_UNIFORM_BYTES, INJECT_TARGET_STRIDE, MEDIA_ACC_BYTES,
 };
 use crate::noise_set::CloudNoiseSet;
+use crate::ocean::OceanLook;
+use crate::ocean_gpu::Ocean;
 use crate::settings::{self, CloudMode, EnvDebugView, EnvSettings};
 use crate::sky::{
-    sky_ambient, sky_scale, AnalyticSky, DistanceFog, FogReference, FogSettings, SkyBrightness,
-    Sun, SUN_DISC_MAX_NITS,
+    sky_ambient, sky_light_sh, sky_scale, AnalyticSky, DistanceFog, FogReference, FogSettings,
+    SkyBrightness, Sun, SUN_DISC_MAX_NITS,
 };
 
 /// Bytes of the `EnvParams` uniform: ten `vec4<f32>`.
 const ENV_PARAMS_BYTES: u64 = 160;
 use crate::stars::StarCatalogue;
+use crate::wetness::WetnessParams;
+use crate::wetness_gpu::Wetness;
 use crate::wind::WindTexture;
 use crate::wind_gpu::WindGpu;
 use crate::{WindVolume, WorldWind};
+use euc_env_water::OceanSurface;
 use euc_materials::{SharedRuntime, VolumeDispatch, VolumeStageId};
 use euc_math::{Vec3, WorldPos};
 use euc_renderer::{ForwardLightReads, Projection, RenderWorld};
@@ -216,7 +229,7 @@ pub struct CloudOutputs {
     pub history: bool,
 }
 
-const ENV_WGSL: &str = r#"
+const ENV_HEAD_WGSL: &str = r#"
 struct SunUniform {
     // Direction to the sun, angular radius.
     dir: vec4<f32>,
@@ -233,7 +246,11 @@ struct EnvView {
 @group(1) @binding(2) var<uniform> sun: SunUniform;
 @group(1) @binding(3) var<uniform> env_view: EnvView;
 
-fn sky_rgb(e: f32) -> vec3<f32> {
+"#;
+
+/// The analytic sky, `sky_radiance`: it reads the `params` ([`ENV_PARAMS_WGSL`]) and `sun`
+/// uniforms its including shader binds.
+pub(crate) const ANALYTIC_SKY_WGSL: &str = r#"fn sky_rgb(e: f32) -> vec3<f32> {
     let t = clamp(e, -1.0, 1.0) * 0.5 + 0.5;
     return vec3<f32>(0.15 + 0.55 * t, 0.2 + 0.5 * t, 0.35 + 0.5 * t);
 }
@@ -298,7 +315,9 @@ fn sky_radiance(d: vec3<f32>, disc: bool) -> vec3<f32> {
     return out;
 }
 
-fn inscatter(d: vec3<f32>) -> vec3<f32> {
+"#;
+
+const ENV_WGSL: &str = r#"fn inscatter(d: vec3<f32>) -> vec3<f32> {
     var flat = vec3<f32>(d.x, 0.0, d.z);
     if (length(flat) < 1e-6) {
         flat = vec3<f32>(0.0, 0.0, -1.0);
@@ -431,6 +450,26 @@ struct Shared {
     cloud_noise: Option<Arc<CloudNoiseSet>>,
     cloud_noise_source: CloudNoiseSource,
     cloud_noise_textures: Option<[Texture; 3]>,
+    wetness: WetnessShared,
+    ocean: OceanShared,
+}
+
+/// The handle's side of the sea (ENV-07).
+#[derive(Default)]
+struct OceanShared {
+    surface: Option<OceanSurface>,
+    look: OceanLook,
+}
+
+/// The handle's side of wetness, puddles and snow (ENV-09).
+#[derive(Clone, Copy, Debug, Default)]
+struct WetnessShared {
+    /// As of the last extract, with the puddle threshold in effect.
+    params: WetnessParams,
+    /// Turned off with [`EnvironmentHandle::set_surface_weather`].
+    off: bool,
+    /// Clipmap rows uploaded so far.
+    rows: u64,
 }
 
 /// Which noise the clouds sample (ENV-21).
@@ -549,6 +588,41 @@ impl EnvironmentHandle {
     /// See [`Self::follow_world_wind`].
     pub fn world_wind(&self) -> Option<WorldWind> {
         self.lock().world_wind
+    }
+
+    /// The rain, the snow and the open ground's wetness at the main view's eye, as of the last
+    /// extract (ENV-09).
+    pub fn wetness(&self) -> WetnessParams {
+        self.lock().wetness.params
+    }
+
+    /// Wets, puddles and snows over opaque surfaces of main and editor views (on by default).
+    /// It draws only while the world has a wetness clipmap ([`crate::follow_wetness`]) with
+    /// something wet in it; off frees what it holds.
+    pub fn set_surface_weather(&self, on: bool) {
+        self.lock().wetness.off = !on;
+    }
+
+    /// The puddle level at which water starts to show, clamped to 0 to 1 (0.4 by default): lower
+    /// for ground that pools readily. NaN is ignored.
+    pub fn set_puddle_threshold(&self, t: f32) {
+        if !t.is_nan() {
+            self.lock().wetness.params.puddle_threshold = t.clamp(0.0, 1.0);
+        }
+    }
+
+    /// The sea to draw from the next frame on (ENV-07): give it
+    /// [`euc_env_water::WaterWorld::ocean_surface`] each frame, so the drawn waves are the ones
+    /// gameplay reads. `None` (the default) draws none and frees every view's part of it. One
+    /// with a number that is not finite is not drawn. Orthographic and shadow views show no sea.
+    pub fn set_ocean(&self, surface: Option<OceanSurface>) {
+        self.lock().ocean.surface = surface;
+    }
+
+    /// How the sea's water looks: clear sea water by default. Values that are not finite or
+    /// below 0 count as 0, and the roughness is held in 0.02 to 1.
+    pub fn set_ocean_look(&self, look: OceanLook) {
+        self.lock().ocean.look = look;
     }
 
     /// Whether the followed wind volume is evaluated on the GPU (the default, ENV-13) or
@@ -979,6 +1053,10 @@ struct FrameFog {
     smoke: bool,
 }
 
+/// The upper and lower hemisphere colours fed to lighting, and the sky's harmonics when it
+/// lights by direction.
+type FedLight = (([f32; 3], [f32; 3]), Option<ShL2>);
+
 /// The sky and height fog on the GPU: the analytic sky, or the physically based atmosphere
 /// with [`EnvironmentHandle::set_atmosphere`]. Keep its [`EnvironmentHandle`] to change them.
 pub struct EnvironmentFeature {
@@ -986,6 +1064,10 @@ pub struct EnvironmentFeature {
     shared: EnvironmentHandle,
     lighting: Option<LightingHandle>,
     fed: Option<(AnalyticSky, Sun)>,
+    /// The hemisphere colours and the harmonics of the analytic sky last fed.
+    fed_light: Option<FedLight>,
+    /// The sky harmonics this feature gave lighting: only these are its own to replace.
+    sh_given: Option<ShL2>,
     views: HashMap<ViewId, Buffer>,
     active: bool,
     wind: Option<WindTexture>,
@@ -1043,6 +1125,10 @@ pub struct EnvironmentFeature {
     fog_stage: Option<Option<VolumeStageId>>,
     /// This frame's fog volumes, for the material dispatches.
     frame_fog_volumes: Vec<FogVolume>,
+    /// Water and snow on surfaces (ENV-09).
+    wetness: Wetness,
+    /// The sea (ENV-07).
+    ocean: Ocean,
 }
 
 impl Default for EnvironmentFeature {
@@ -1072,6 +1158,8 @@ impl EnvironmentFeature {
             shared: EnvironmentHandle::default(),
             lighting: None,
             fed: None,
+            fed_light: None,
+            sh_given: None,
             views: HashMap::new(),
             active: false,
             wind: None,
@@ -1107,6 +1195,8 @@ impl EnvironmentFeature {
             materials: None,
             fog_stage: None,
             frame_fog_volumes: Vec::new(),
+            wetness: Wetness::default(),
+            ocean: Ocean::default(),
         }
     }
 
@@ -1184,9 +1274,11 @@ impl EnvironmentFeature {
                     upper_hemisphere_color: upper,
                     lower_hemisphere_color: lower,
                 });
-                lighting.set_sky_sh(Some(ShL2 {
+                let sh = ShL2 {
                     coeffs: sh.coefficients,
-                }));
+                };
+                lighting.set_sky_sh(Some(sh));
+                self.sh_given = Some(sh);
                 // The analytic sky feeds lighting again when it comes back.
                 self.fed = None;
             }
@@ -1194,7 +1286,7 @@ impl EnvironmentFeature {
         // The cubemap, once whole, goes to lighting with the capture.
         let cube = {
             let s = self.shared.lock();
-            if s.sky_capture {
+            if s.sky_capture && s.atmosphere.is_some() {
                 drop(s);
                 self.shared.sky_cubemap()
             } else {
@@ -1217,6 +1309,43 @@ impl EnvironmentFeature {
                 Some(Ok(readback)) => self.capture_readback = Some(readback),
                 _ => self.shared.lock().capture_need = true,
             }
+        }
+    }
+
+    /// Keeps lighting's sky harmonics and cubemap in step with the analytic sky (ENV-31).
+    /// `analytic` is whether the sky drawn this frame lights by direction, `None` when no
+    /// analytic sky draws. Lighting has this feature's harmonics only while it is lit by the
+    /// hemisphere colours fed with them: a sky light of the game's own (a `SkyLight` component,
+    /// or a later `set_sky`) would be hidden by them. Harmonics or a cubemap a game set itself
+    /// are left alone.
+    fn feed_directional_sky(&mut self, analytic: Option<bool>) {
+        let Some(lighting) = &self.lighting else {
+            return;
+        };
+        let fed = self
+            .fed_light
+            .filter(|(pair, _)| lighting.sky_radiance() == Some(*pair));
+        let now = lighting.sky_sh();
+        let want = match analytic {
+            Some(on) => {
+                // A captured atmosphere's cubemap shows a sky that is no longer drawn.
+                if self.cube_given.is_some() {
+                    if lighting.sky_cubemap() == self.cube_given {
+                        lighting.set_sky_cubemap(None);
+                    }
+                    self.cube_given = None;
+                }
+                // An atmosphere that comes back is captured again, whether or not its sun moved.
+                self.shared.lock().capture_need = true;
+                fed.filter(|_| on).and_then(|(_, sh)| sh)
+            }
+            // Lighting keeps the last sky's light, unless the game has given it another.
+            None if fed.is_none() && now == self.fed_light.and_then(|(_, sh)| sh) => None,
+            None => return,
+        };
+        if now != want && (now.is_none() || now == self.sh_given) {
+            lighting.set_sky_sh(want);
+            self.sh_given = want;
         }
     }
 
@@ -2544,6 +2673,52 @@ fn follow_wind(
 }
 
 impl EnvironmentFeature {
+    /// Takes the clipmap's changed rows and the frame's [`WetnessParams`] (ENV-09).
+    fn extract_wetness(&mut self, world: &euc_ecs::World) {
+        let WetnessShared { params, off, .. } = self.shared.lock().wetness;
+        let params = self.wetness.extract(world, !off, params.puddle_threshold);
+        // A threshold set since this one was read stays.
+        let held = &mut self.shared.lock().wetness.params;
+        *held = WetnessParams {
+            puddle_threshold: held.puddle_threshold,
+            ..params
+        };
+    }
+
+    /// Uploads them.
+    fn prepare_wetness(&mut self, ctx: &PrepareContext<'_>) -> Result<(), RenderError> {
+        let threshold = self.shared.lock().wetness.params.puddle_threshold;
+        let rows = self.wetness.prepare(ctx, threshold)?;
+        self.shared.lock().wetness.rows += rows;
+        Ok(())
+    }
+}
+
+impl EnvironmentFeature {
+    /// Takes the frame's sea (ENV-07).
+    fn prepare_ocean(&mut self, ctx: &PrepareContext<'_>) -> Result<(), RenderError> {
+        let (surface, look) = {
+            let ocean = &self.shared.lock().ocean;
+            (ocean.surface.clone(), ocean.look)
+        };
+        self.ocean.prepare(ctx, surface, look)
+    }
+
+    /// The sea's passes for one view: before the sky's and the fog's.
+    fn build_ocean(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let Some(uniforms) = self.gpu.as_ref().map(|g| (g.params, g.sun)) else {
+            return;
+        };
+        // The cube is the atmosphere's sky, and goes stale without it or with capture off.
+        let sky = self
+            .frame_atmosphere
+            .filter(|_| self.shared.sky_capture())
+            .and_then(|_| self.shared.sky_cubemap());
+        self.ocean.build(view, graph, ctx, sky, uniforms);
+    }
+}
+
+impl EnvironmentFeature {
     /// While clouds draw: the world's weather cover about the last main view, and the drift
     /// advanced by the wind at the lowest layer's middle over the clock's step.
     fn extract_clouds(&mut self, world: &euc_ecs::World) {
@@ -3220,6 +3395,8 @@ impl RenderFeature for EnvironmentFeature {
         if let Some(old) = self.fog_views.remove(&view) {
             old.destroy(device);
         }
+        self.wetness.forget_view(device, view);
+        self.ocean.forget_view(device, view);
         let mut s = self.shared.lock();
         s.outputs.remove(&view);
         s.fog_outputs.remove(&view);
@@ -3235,6 +3412,7 @@ impl RenderFeature for EnvironmentFeature {
             .chain(self.view_luts.keys())
             .chain(self.cloud_views.keys())
             .chain(self.fog_views.keys())
+            .chain(self.ocean.views())
             .copied()
             .collect();
         for view in views {
@@ -3263,10 +3441,13 @@ impl RenderFeature for EnvironmentFeature {
         if let Some(gpu) = self.cloud_gpu.take() {
             gpu.destroy(device);
         }
+        self.wetness.free(device);
+        self.ocean.destroy(device);
     }
 
-    /// Copies the world's wind and game time while the handle follows the world's wind.
+    /// Copies the world's wetness, its clouds' cover, and the world's wind and game time while the handle follows the world's wind.
     fn extract(&mut self, world: &euc_ecs::World, _out: &mut RenderWorld) {
+        self.extract_wetness(world);
         self.extract_clouds(world);
         if self.shared.lock().world_wind.is_none() {
             self.world_wind = None;
@@ -3288,13 +3469,17 @@ impl RenderFeature for EnvironmentFeature {
         }
     }
 
-    /// Draws the sky and blends fog over the lit HDR, after lighting has written it.
+    /// Draws the sky and blends fog over the lit HDR, after lighting has written it, and wets
+    /// the G-buffer after its last writer at `MaterialResolve`.
     fn uses(&self) -> Vec<ResourceUse> {
-        vec![ResourceUse::new(
+        let mut uses = vec![ResourceUse::new(
             InsertionPoint::Lighting,
             SCENE_HDR,
             UseKind::Modify,
-        )]
+        )];
+        uses.extend(Wetness::uses());
+        uses.extend(Ocean::uses());
+        uses
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
@@ -3312,8 +3497,10 @@ impl RenderFeature for EnvironmentFeature {
         let layout = ctx
             .device
             .create_bind_group_layout(&BindGroupLayoutDesc::new("env.sky_fog", entries))?;
-        let source =
-            format!("{VIEW_WGSL}{FULLSCREEN_WGSL}{ENV_PARAMS_WGSL}{ENV_WGSL}{ENV_FOG_WGSL}");
+        let source = format!(
+            "{VIEW_WGSL}{FULLSCREEN_WGSL}{ENV_PARAMS_WGSL}{ENV_HEAD_WGSL}{ANALYTIC_SKY_WGSL}\
+             {ENV_WGSL}{ENV_FOG_WGSL}"
+        );
         let mut desc =
             GraphicsPipelineDesc::new("env.sky_fog", ctx.shaders.stage(&source, "vs_fullscreen"));
         desc.fragment = Some(ctx.shaders.stage(&source, "fs_env"));
@@ -3346,6 +3533,8 @@ impl RenderFeature for EnvironmentFeature {
         self.captured_this_frame = false;
         self.cubed_this_frame = false;
         self.poll_capture(ctx.device);
+        self.prepare_wetness(ctx)?;
+        self.prepare_ocean(ctx)?;
         let Some((params_buffer, sun_buffer)) = self.gpu.as_ref().map(|g| (g.params, g.sun)) else {
             return Ok(());
         };
@@ -3511,6 +3700,8 @@ impl RenderFeature for EnvironmentFeature {
         let debug_view = match settings.debug_view {
             EnvDebugView::AtmosphereLuts if !in_atmosphere => EnvDebugView::Off,
             EnvDebugView::CloudDensity if !in_atmosphere || !clouds_drawn => EnvDebugView::Off,
+            // Drawn over the lit image by a pass of its own (ENV-09).
+            EnvDebugView::Wetness => EnvDebugView::Off,
             view => view,
         };
         self.active = sky_on
@@ -3624,12 +3815,22 @@ impl RenderFeature for EnvironmentFeature {
                 upper_hemisphere_color: upper,
                 lower_hemisphere_color: lower,
             });
+            let sh = sky.directional_ambient.then(|| ShL2 {
+                coeffs: sky_light_sh(&sky, &sun).coefficients,
+            });
+            self.fed_light = Some(((upper, lower), sh));
             self.fed = Some((sky, sun));
         }
+        self.feed_directional_sky(
+            (sky_on && !in_atmosphere).then_some(sky.directional_ambient && !follows_lighting),
+        );
         Ok(())
     }
 
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let wetness_view = self.shared.lock().settings.debug_view == EnvDebugView::Wetness;
+        self.wetness.build(view, graph, ctx, wetness_view);
+        self.build_ocean(view, graph, ctx);
         if view.kind == ViewKind::Shadow
             || !self.active
             || graph.texture(SCENE_HDR).is_none()
@@ -3748,6 +3949,7 @@ impl RenderFeature for EnvironmentFeature {
             ("env.fog_material_dispatches", s.fog_material_dispatches),
             ("env.fog_material_fallbacks", s.fog_material_fallbacks),
             ("env.cloud_frames", s.cloud_frames),
+            ("env.wetness_rows", s.wetness.rows),
         ]
     }
 }

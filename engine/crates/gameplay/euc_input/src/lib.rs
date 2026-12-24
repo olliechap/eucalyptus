@@ -51,6 +51,7 @@ mod assist;
 mod context;
 mod control;
 mod device;
+mod edge_look;
 mod error;
 mod frame;
 mod frame_record;
@@ -63,6 +64,7 @@ mod latch;
 mod map;
 mod modifier;
 mod mouse;
+mod phone_haptics;
 mod rebind;
 mod record;
 mod remap;
@@ -90,6 +92,7 @@ pub use assist::{
 pub use context::{Binding, BindingDef, ConsumePolicy, ContextDef, ContextStack, InputContext};
 pub use control::{stick_axes, trigger_axis, Control, ControlKey, DeviceFamily};
 pub use device::{DeviceKindChanged, DeviceManager};
+pub use edge_look::{EdgeLook, EDGE_LOOK_SPEED_KEY};
 pub use error::InputError;
 pub use frame::{
     ActionEdge, AimAssistDelta, AxisDesc, InputBitReader, InputBitWriter, InputFrame,

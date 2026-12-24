@@ -37,12 +37,14 @@ use crate::graph::{
     InputPin, MaterialDomain, MaterialGraph, MaterialNode, NodeId, NodeOp, PinDefault, PinKind,
     ShadingModelId, ValueType,
 };
+use crate::material::ParticleLighting;
 use crate::params::{ParamSlot, ParamType, ParameterLayout};
 use crate::shader::{
     DECAL_TEMPLATE_WGSL, FOLIAGE_TEMPLATE_WGSL, FORWARD_WGSL, MATERIAL_CARD_WGSL,
     MATERIAL_COMMON_WGSL, MATERIAL_FORWARD_WGSL, MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL,
-    MATERIAL_RESOLVE_WGSL, PARTICLE_TEMPLATE_WGSL, PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL,
-    TERRAIN_TEMPLATE_WGSL, UI_TEMPLATE_WGSL, VOLUME_TEMPLATE_WGSL,
+    MATERIAL_RESOLVE_WGSL, PARTICLE_PIXEL_VARYING_WGSL, PARTICLE_TEMPLATE_WGSL,
+    PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL, TERRAIN_TEMPLATE_WGSL, UI_TEMPLATE_WGSL,
+    VOLUME_TEMPLATE_WGSL,
 };
 
 /// The view prelude of a UI module: the renderer's `ViewUniforms` with `u_view` a private
@@ -239,6 +241,18 @@ pub struct CompileOptions {
     /// residency class into the feedback buffer's residency words. Only a graph with a virtual
     /// texture parameter changes; every other module's text, and hash, is the same either way.
     pub vt_residency: bool,
+    /// The material's [`crate::ParticleOptions::lighting`]. A Particle graph compiled for
+    /// `LitPerPixel` reads the `normal` output and gains [`FS_PARTICLE_LIT`] (VFX-17); every
+    /// other value gives the same text, and hash, and other domains ignore it.
+    pub particle_lighting: ParticleLighting,
+}
+
+impl CompileOptions {
+    /// Whether a graph of `domain` compiles with the per-pixel lit particle entry.
+    fn pixel_lit(&self, domain: MaterialDomain) -> bool {
+        domain == MaterialDomain::Particle
+            && self.particle_lighting == ParticleLighting::LitPerPixel
+    }
 }
 
 /// A graph compiled for one static-switch permutation.
@@ -255,6 +269,9 @@ pub struct CompiledGraph {
     pub source_map: SourceMap,
     /// The output's `normal` pin is connected (the shader builds a tangent frame).
     pub uses_normal: bool,
+    /// A Particle module compiled for `ParticleLighting::LitPerPixel`: it holds
+    /// [`FS_PARTICLE_LIT`] beside [`FS_PARTICLE`].
+    pub pixel_lit: bool,
     /// The switch values this permutation was built with.
     pub switches: BTreeMap<String, bool>,
     pub warnings: Vec<ShaderDiagnostic>,
@@ -284,6 +301,10 @@ pub const VS_DECAL: &str = "vs_material_decal";
 pub const FS_DECAL: &str = "fs_material_decal";
 /// The particle domain's fragment entry (MAT-07); the caller's stage supplies the vertex entry.
 pub const FS_PARTICLE: &str = "fs_material_particle";
+/// A `ParticleLighting::LitPerPixel` module's second fragment entry (VFX-17): it takes
+/// `ParticlePixelVarying` from a stage's pixel part and lights the pixel along the graph's
+/// normal.
+pub const FS_PARTICLE_LIT: &str = "fs_material_particle_lit";
 /// The post-process domain's entries (MAT-17): one triangle over the target, and the fragment
 /// that blends the material over the scene.
 pub const VS_POST: &str = "vs_material_post";
@@ -1654,7 +1675,8 @@ fn math_rule(op: &NodeOp, ty: ValueType, v: &[String], d: &[Option<String>]) -> 
     }
 }
 
-/// Which surface outputs a domain reads.
+/// Which surface outputs a domain reads. A particle graph also reads `normal` when it is lit at
+/// each pixel (`CompileOptions::pixel_lit`).
 fn domain_reads(domain: MaterialDomain, pin: &str) -> bool {
     match domain {
         MaterialDomain::Decal => {
@@ -1898,7 +1920,8 @@ pub fn compile(
     let mut warnings = Vec::new();
     for pin in crate::graph::SURFACE_OUTPUTS {
         let connected = emitter.incoming.contains_key(&(output_id, pin.name));
-        if !domain_reads(graph.domain, pin.name) {
+        let pixel_normal = pin.name == "normal" && options.pixel_lit(graph.domain);
+        if !domain_reads(graph.domain, pin.name) && !pixel_normal {
             if connected {
                 warnings.push(ShaderDiagnostic {
                     severity: Severity::Warning,
@@ -2000,6 +2023,10 @@ pub fn compile(
             module.push_text(FORWARD_WGSL, LineOrigin::Generated);
             module.push_text(PARTICLE_VARYING_WGSL, LineOrigin::Generated);
             module.push_text(PARTICLE_TEMPLATE_WGSL, LineOrigin::Generated);
+            // Only a per-pixel lit material's module (VFX-17): the others keep their text.
+            if options.pixel_lit(graph.domain) {
+                module.push_text(PARTICLE_PIXEL_VARYING_WGSL, LineOrigin::Generated);
+            }
         }
         MaterialDomain::Terrain => {
             module.push_text(GBUFFER_MODEL_WGSL, LineOrigin::Generated);
@@ -2136,6 +2163,10 @@ pub fn compile(
         ),
         LineOrigin::Generated,
     );
+    let pixel_lit = options.pixel_lit(graph.domain);
+    if pixel_lit {
+        module.push_text(&particle_pixel_entry(uses_normal), LineOrigin::Generated);
+    }
 
     let wgsl = module.text;
     Ok(CompiledGraph {
@@ -2148,6 +2179,7 @@ pub fn compile(
             lines: module.lines,
         },
         uses_normal,
+        pixel_lit,
         switches: graph
             .static_switches
             .iter()
@@ -2272,6 +2304,67 @@ fn fragment_entry(
     }
 }
 
+/// [`FS_PARTICLE_LIT`] (VFX-17): [`PARTICLE_TEMPLATE_WGSL`]'s entry with the light evaluated at
+/// the pixel, the quantity a stage's lit entry gives at a vertex, along `m.normal` in the
+/// stage's tangent frame when the graph connects it. The light is looked up at the pixel `world`
+/// projects to in the view, so the entry holds in a target of any size, and it is computed
+/// before any branch, so no uniform load sits in one some lanes left (GEOM-27's lavapipe fault).
+fn particle_pixel_entry(uses_normal: bool) -> String {
+    // The stage's normal faces the viewer whichever way the quad winds, so the frame never flips.
+    let normal = if uses_normal {
+        "mat_perturb_normal(s, in.tangent, true, m.normal)"
+    } else {
+        "s.normal"
+    };
+    format!(
+        r#"
+@fragment
+fn {FS_PARTICLE_LIT}(in: ParticlePixelVarying) -> @location(0) vec4<f32> {{
+    var s: SurfaceContext;
+    s.uv = in.uv;
+    s.uv1 = in.uv1;
+    s.world_position = in.world;
+    s.view_dir = mat_view_dir(in.world);
+    // Corner normals bent all the way out cancel at the quad's centre: it faces the viewer.
+    let len2 = dot(in.normal, in.normal);
+    s.normal = select(s.view_dir, in.normal * inverseSqrt(max(len2, 1e-12)), len2 > 1e-12);
+    s.time = u_view.params.z;
+    s.uv_dx = dpdx(in.uv);
+    s.uv_dy = dpdy(in.uv);
+    s.uv1_dx = dpdx(in.uv1);
+    s.uv1_dy = dpdy(in.uv1);
+    s.world_dx = dpdx(in.world);
+    s.world_dy = dpdy(in.world);
+    s.color = in.color;
+    s.particle = vec4<f32>(in.misc.y, in.misc.z, in.misc.w, 0.0);
+    s.frame_size = in.frame_size;
+    let m = evaluate_material(s);
+    let n = {normal};
+    let direct = fwd_direct(in.world, n, s.view_dir, fwd_pixel_of(in.world), vec3<f32>(1.0), 1.0, 0.0);
+    let lighting = direct.diffuse + fwd_ambient_irradiance(in.world, n) / FWD_PI;
+    let fade = fwd_soft_fade(vec2<i32>(in.clip.xy), fwd_view_depth(in.world), in.misc.x);
+    var base = max(m.base_color, vec3<f32>(0.0));
+    var emissive = max(m.emissive, vec3<f32>(0.0));
+    if ((u_mat.header.y & 1u) != 0u) {{
+        base = mat_bin_color(u_mat.header.z);
+        emissive = vec3<f32>(0.0);
+    }}
+    let rgb = base * max(lighting, vec3<f32>(0.0)) + emissive;
+    let a = clamp(m.opacity, 0.0, 1.0) * fade;
+    let blend = (u_mat.header.y >> PARTICLE_BLEND_SHIFT) & 3u;
+    var out = vec4<f32>(rgb * a, a);
+    if (blend == 1u) {{
+        out = vec4<f32>(rgb * a, 0.0);
+    }} else if (blend == 2u) {{
+        out = vec4<f32>(rgb * fade, a);
+    }}
+    // The fog between the eye and the sprite (ENV-19); additive sprites only dim (a = 0).
+    return fwd_fog_apply(out, in.world, in.clip.xy);
+}}
+"#
+    )
+}
+
 #[derive(Default)]
 struct Module {
     text: String,
@@ -2315,7 +2408,8 @@ pub fn switch_permutations(graph: &MaterialGraph) -> Vec<BTreeMap<String, bool>>
 
 /// Compiles every static permutation and gathers all diagnostics, errors first. Only the
 /// standard shading model counts as registered here; [`validate_with_models`] takes the
-/// registered ones.
+/// registered ones. A graph has no particle options, so a Particle one is checked as an unlit
+/// material's: a connected `normal` warns.
 pub fn validate(graph: &MaterialGraph, includes: &ShaderIncludes) -> Vec<ShaderDiagnostic> {
     validate_with_models(graph, includes, &BTreeSet::new())
 }
@@ -2344,6 +2438,7 @@ pub fn validate_with_models(
             variant: ShaderVariant::Raster,
             shading_models: shading_models.clone(),
             vt_residency: false,
+            particle_lighting: ParticleLighting::default(),
         };
         match compile(graph, &options) {
             Ok(compiled) => all.extend(compiled.warnings),
@@ -2954,6 +3049,7 @@ mod tests {
             entry: "vs_unit".into(),
             lit_entry: None,
             volume_entries: None,
+            pixel: None,
             layout: euc_rhi::BindGroupLayoutDesc::new("unit", Vec::new()),
             topology: euc_rhi::PrimitiveTopology::TriangleList,
             vertex_buffers: Vec::new(),
@@ -2998,6 +3094,150 @@ mod tests {
         )
         .unwrap();
         assert!(!surface.wgsl.contains("struct ParticleVarying"));
+    }
+
+    fn lit_by(particle_lighting: ParticleLighting) -> CompileOptions {
+        CompileOptions {
+            particle_lighting,
+            ..options(ShaderVariant::Raster)
+        }
+    }
+
+    /// The text of the function or struct that starts at `head`, up to its closing brace.
+    fn block<'a>(wgsl: &'a str, head: &str) -> &'a str {
+        let start = wgsl.find(head).unwrap_or_else(|| panic!("missing {head}"));
+        let end = ["\n}\n", "\n};\n"]
+            .iter()
+            .filter_map(|e| wgsl[start..].find(e))
+            .min()
+            .unwrap();
+        &wgsl[start..start + end]
+    }
+
+    #[test]
+    fn only_a_per_pixel_material_has_the_pixel_text() {
+        for graph in [
+            crate::standard_particle_material().graph,
+            crate::standard_particle_flipbook_material().graph,
+        ] {
+            let plain = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+            assert!(!plain.pixel_lit);
+            for lighting in [
+                ParticleLighting::Unlit,
+                ParticleLighting::Lit,
+                ParticleLighting::Volume,
+                ParticleLighting::VolumeIsotropic,
+            ] {
+                let other = compile(&graph, &lit_by(lighting)).unwrap();
+                assert_eq!(other.hash, plain.hash, "{lighting:?}");
+                assert_eq!(other.wgsl, plain.wgsl, "{lighting:?}");
+            }
+            // The per-pixel module is the plain one with the varying and the entry added.
+            let pixel = compile(&graph, &lit_by(ParticleLighting::LitPerPixel)).unwrap();
+            assert!(pixel.pixel_lit);
+            assert_ne!(pixel.hash, plain.hash);
+            let entry = particle_pixel_entry(false);
+            assert_eq!(pixel.wgsl.matches(PARTICLE_PIXEL_VARYING_WGSL).count(), 1);
+            assert_eq!(pixel.wgsl.matches(&entry).count(), 1);
+            let without = pixel
+                .wgsl
+                .replace(PARTICLE_PIXEL_VARYING_WGSL, "")
+                .replace(&entry, "");
+            assert_eq!(without, plain.wgsl);
+        }
+        // Other domains ignore the option.
+        let surface = crate::standard_material(MaterialDomain::Surface).graph;
+        let a = compile(&surface, &options(ShaderVariant::Raster)).unwrap();
+        let b = compile(&surface, &lit_by(ParticleLighting::LitPerPixel)).unwrap();
+        assert_eq!((a.hash, b.pixel_lit), (b.hash, false));
+    }
+
+    #[test]
+    fn the_pixel_varying_extends_the_particle_varying() {
+        let fields = |wgsl: &str, head: &str| -> Vec<String> {
+            block(wgsl, head)
+                .lines()
+                .skip(1)
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with("//"))
+                .map(Into::into)
+                .collect()
+        };
+        let mut want = fields(PARTICLE_VARYING_WGSL, "struct ParticleVarying {");
+        assert_eq!(want.len(), 9);
+        want.push("@location(8) tangent: vec4<f32>,".into());
+        assert_eq!(
+            fields(PARTICLE_PIXEL_VARYING_WGSL, "struct ParticlePixelVarying {"),
+            want
+        );
+    }
+
+    #[test]
+    fn only_a_per_pixel_particle_reads_the_normal() {
+        let warned = |lighting, pin: &str, value: Vec<f32>| {
+            let mut graph = to_output(
+                MaterialDomain::Particle,
+                NodeOp::Constant { value },
+                "out",
+                pin,
+            );
+            let opacity = graph.add(NodeOp::Constant { value: vec![1.0] });
+            graph.connect_output(opacity, "out", "opacity");
+            let compiled = compile(&graph, &lit_by(lighting)).unwrap();
+            let count = compiled
+                .warnings
+                .iter()
+                .filter(|w| w.severity == Severity::Warning && w.message.contains(pin))
+                .count();
+            (count, compiled.uses_normal)
+        };
+        let tilt = || vec![0.6, 0.0, 0.8];
+        for lighting in [
+            ParticleLighting::Unlit,
+            ParticleLighting::Lit,
+            ParticleLighting::Volume,
+            ParticleLighting::VolumeIsotropic,
+        ] {
+            assert_eq!(warned(lighting, "normal", tilt()).0, 1, "{lighting:?}");
+        }
+        let pixel = ParticleLighting::LitPerPixel;
+        assert_eq!(warned(pixel, "normal", tilt()), (0, true));
+        // It has no specular, so no roughness either.
+        assert_eq!(warned(pixel, "roughness", vec![1.0]).0, 1);
+        assert_eq!(warned(pixel, "metallic", vec![1.0]).0, 1);
+    }
+
+    #[test]
+    fn the_pixel_entry_lights_first_and_matches_the_vertex_lit_one() {
+        for uses_normal in [false, true] {
+            let entry = particle_pixel_entry(uses_normal);
+            let at = |text: &str| entry.find(text).unwrap_or_else(|| panic!("missing {text}"));
+            // Before any branch, at the pixel the point projects to (the GEOM-27 fault).
+            assert!(at("fwd_direct(") < at("if ("));
+            assert!(at("fwd_ambient_irradiance(") < at("if ("));
+            assert!(at("fwd_pixel_of(in.world)") < at("if ("));
+            assert!(!entry.contains("discard"));
+            assert!(!entry.contains("specular"));
+            assert!(!entry.contains("in.lighting"));
+            assert_eq!(entry.contains("mat_perturb_normal("), uses_normal);
+
+            // The rest is `fs_material_particle`, line for line.
+            let lines = |body: &str| -> BTreeSet<String> {
+                body.lines().skip(1).map(|l| l.trim().to_string()).collect()
+            };
+            let pixel = lines(block(&entry, "fn fs_material_particle_lit("));
+            let vertex = lines(block(PARTICLE_TEMPLATE_WGSL, "fn fs_material_particle("));
+            let only_vertex: Vec<_> = vertex.difference(&pixel).cloned().collect();
+            assert_eq!(
+                only_vertex,
+                [
+                    "let lit = (u_mat.header.y & PARTICLE_LIT) != 0u;",
+                    "let rgb = base * select(vec3<f32>(1.0), max(in.lighting, vec3<f32>(0.0)), \
+                     lit) + emissive;",
+                    "s.normal = normalize(in.normal);",
+                ]
+            );
+        }
     }
 
     #[test]
@@ -3600,11 +3840,13 @@ mod tests {
     /// tables packed into one binding, a re-cook of those modules): REND-41's were Surface Raster
     /// 15298358762972360387, Surface Resolve 10938302932059688570, Masked Raster
     /// 2566757039906239923 and Translucent Raster 5635519547997234740.
+    /// LGT-56 changed the translucent one, on purpose, with every module that reads the forward
+    /// light (the sky's reflection spreads by roughness): it was 1954117857619770797.
     const VT_HASHES_REND_41: [&str; 4] = [
         "Surface Raster ContentHash(6659481844968456584)",
         "Surface Resolve ContentHash(7585725430007914377)",
         "Masked Raster ContentHash(17519699401512643282)",
-        "Translucent Raster ContentHash(1954117857619770797)",
+        "Translucent Raster ContentHash(2158269413539924966)",
     ];
 
     /// Recorded on `main` at `f99f2c5`, before REND-39 (`standard_modules_hash_as_before_virtual_textures`).
@@ -3613,14 +3855,18 @@ mod tests {
     /// recorded. They were opaque Raster 11155015131173919928, opaque Resolve
     /// 9307924111206687338, masked 4089439615912746946, translucent 9833956307634045834 and
     /// decal 5541705431166228560.
+    /// LGT-56 changed the three that read the forward light, on purpose (the sky's reflection
+    /// spreads by roughness, so those pipelines are cooked again): they were translucent
+    /// 12730114573874445175, particle 3947866247421288849 and particle_flipbook
+    /// 2142105916575439894.
     const STANDARD_HASHES_BEFORE_VT: [&str; 12] = [
         "standard.opaque Raster ContentHash(17997917817073393807)",
         "standard.opaque Resolve ContentHash(11107529932119254425)",
         "standard.masked Raster ContentHash(10310558537894507917)",
-        "standard.translucent Raster ContentHash(12730114573874445175)",
+        "standard.translucent Raster ContentHash(2193572834763179004)",
         "standard.decal Raster ContentHash(6222414418571613703)",
-        "standard.particle Raster ContentHash(3947866247421288849)",
-        "standard.particle_flipbook Raster ContentHash(2142105916575439894)",
+        "standard.particle Raster ContentHash(5937618777572812132)",
+        "standard.particle_flipbook Raster ContentHash(7260411228704758589)",
         "standard.post Raster ContentHash(18306229226686157486)",
         "standard.ui Raster ContentHash(8291109985691104133)",
         "standard.volume Raster ContentHash(3975514408496695339)",

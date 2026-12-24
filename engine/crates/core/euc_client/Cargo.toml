@@ -24,6 +24,7 @@ world = [
     "dep:euc_animation",
     "dep:euc_ecs",
     "dep:euc_env_render",
+    "dep:euc_physics",
     "dep:euc_lighting",
     "dep:euc_materials",
     "dep:euc_post",
@@ -89,12 +90,17 @@ euc_math = { workspace = true }
 euc_netcode = { workspace = true, optional = true }
 # The profile's roaming bytes through the account (SET-05), a peer at L5.
 euc_online = { workspace = true, optional = true }
+# The frame's `TickAlpha`, which the crowd glue draws each crowd body's phase at
+# (`install_crowd_frames`, CHAR-07). Every `world` build already links physics through animation
+# and character rendering; this is the direct edge only.
+euc_physics = { workspace = true, optional = true }
 # The installed manifest's release id for crash reports and telemetry (`installed_release`,
 # PKG-14), and with `world` the first-launch PSO warm-up (`euc_package::prewarm`: it warms the
 # materials' pipelines), a peer at L5 (runtime-kernel spec, "Game client").
 euc_package = { workspace = true }
 # SDL3 gamepads (PLAT-10). `gamepads-gilrs` links gilrs on macOS only, until PLAT-13 (PLAT-11).
-euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs"] }
+# `speech` is menu narration's system voice, in a browser too (UI-31).
+euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs", "speech"] }
 euc_post = { workspace = true, optional = true }
 euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
@@ -110,10 +116,10 @@ euc_vfx = { workspace = true, optional = true }
 thiserror = { workspace = true }
 winit = { workspace = true }
 
-# Screen readers (UI-12): AccessKit's bridge on Windows and macOS, for every native game. The
-# browser has no AccessKit backend; its bridge is UI-29.
+# Screen readers (UI-12): AccessKit's bridge on Windows, macOS and Linux (UI-28), for every native
+# game. The browser has no AccessKit backend; its bridge is UI-29.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs", "accessibility"] }
+euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs", "speech", "accessibility"] }
 
 # The browser build (wasm32): the page's canvas, console and loading line, the fetch of the
 # game's content package (IO-16), and the task that awaits the GPU device there (RHI-33).
@@ -124,6 +130,9 @@ wasm-bindgen-futures = { workspace = true }
 web-sys = { workspace = true, features = ["CanvasRenderingContext2d", "console", "CssStyleDeclaration", "Document", "Element", "Headers", "HtmlCanvasElement", "HtmlElement", "ImageData", "Node", "ReadableStream", "ReadableStreamDefaultReader", "RequestInit", "Response", "Window"] }
 
 [dev-dependencies]
+# content.rs and client_2d.rs sign test packages with keys made on the spot (IO-37). For every
+# target: the browser's library tests compile content.rs's too (`xtask wasm-test`).
+ed25519-dalek = { workspace = true }
 
 # The browser tests (KERN-45), on a stand-in WebTransport in node (`xtask wasm-test`, which builds
 # this crate lean: no default features, `net`).
@@ -140,6 +149,11 @@ euc_audio_codec = { workspace = true }
 euc_transport = { workspace = true }
 # smoke.rs draws a networked smoke on a client of the gameplay-net scene (GAME-44).
 euc_gameplay_net = { workspace = true, features = ["tools"] }
+# examples/third_person.rs is a small 3D game: gameplay's pawns and camera, and an enemy that
+# paths over a navmesh baked from the level's colliders (KERN-53).
+euc_gameplay = { workspace = true }
+euc_nav = { workspace = true }
+euc_nav_build = { workspace = true, features = ["physics"] }
 euc_math = { workspace = true }
 euc_physics = { workspace = true }
 euc_replication = { workspace = true }
@@ -152,6 +166,12 @@ serde_json = { workspace = true }
 euc_verify = { workspace = true }
 # page_ready.rs runs the client's features under a page's rules (`Device::simulate_page`, REND-47).
 euc_rhi = { workspace = true, features = ["test-support"] }
+
+# The 3D guide's game (docs/guide/start-3d.md), with its own tests.
+[[example]]
+name = "third_person"
+required-features = ["world"]
+test = true
 
 # The networked loop and the dedicated-server host (euc_server) over loopback (KERN-35, KERN-38).
 [[test]]
@@ -168,6 +188,10 @@ required-features = ["mono-font"]
 
 [[test]]
 name = "character_poses"
+required-features = ["world"]
+
+[[test]]
+name = "crowd_frames"
 required-features = ["world"]
 
 [[test]]

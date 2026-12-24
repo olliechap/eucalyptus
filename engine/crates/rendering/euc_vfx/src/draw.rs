@@ -35,6 +35,8 @@ pub struct DrawKey {
     pub pipeline: PipelineHandle,
     pub group: BindGroup,
     pub inputs: ParticleInputs,
+    /// The pipeline lights each pixel (VFX-17).
+    pub per_pixel: bool,
     pub renderer: VfxRenderer,
     /// A ribbon's job record plus one, so each running ribbon is a run of its own (its
     /// segments join neighbouring entries); 0 for every other renderer.

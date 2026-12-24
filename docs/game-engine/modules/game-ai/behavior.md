@@ -52,7 +52,9 @@
 
 **Done (the bot soak runs nightly, BEH-21, done).** The ten-minute combat bot soak (`bot_soak_ten_minutes`) is the nightly and release gate `gate.bot_soak`, in release; `cargo test` still skips it.
 
-**Still to do.** The dedicated server's session start reading `ai.bot_fill` and opening and closing seats as clients join and leave, and backfill of a living bot by a human (BEH-16). Taking cover and flanking from squad orders, threat maps, the studio debugger panel, utility sets, GOAP and the intent layer. Brains do not request paths yet.
+**Built (utility runtime and civilians, BEH-11, review).** A brain state can host a utility set instead of a tree: sets live in the brain asset as `utility` (format version 2; version 1 still loads), and `Hsm::running_host` names the deepest state's tree or set. `UtilityBatch::score` gathers each consideration's input into a column, normalises, shapes it with `ResponseCurve::eval_column` and multiplies with the compensation factor applied to every consideration, across all brains sharing a set, the same bits as one brain alone. `UtilitySet::select` takes the highest rank with a score above 0, keeps a running option still in its bucket's top N (inertia raises the current option's score), and otherwise draws among the top N by weight from the brain's own stream. The chosen option runs its tree, whose result is the state's for `TreeDone`. `ai.decide` runs a `Decider` in three passes (load and transition; one batch per asset and set; trees and write-back), so a brain without a set decides exactly as before. Where a brain's layout declares `threat`, `threat_level` and `threat_pos`, each think writes them from its own memory first. The civilian library (`idle`, `wander`, `notice`, `flee`, `cower`, `call_police`) and the `CallPolice` event, sent once per rising edge with only what the caller perceived, build `examples/civilian.brain.ron`. The civilian plaza (1,000 civilians in the P5 mix, a gunshot at the centre): all 219 within 60 m reacted within 1 tick of hearing it, 242 fled, 3 cowered, 256 called from at least 70 m, and nobody moved toward the shot; the scaled plaza is identical at any worker count. `bench_utility_12x4`: median 0.57 µs per brain. Minimal and Reduced brains still run their whole asset until BEH-13.
+
+**Still to do.** The dedicated server's session start reading `ai.bot_fill` and opening and closing seats as clients join and leave, and backfill of a living bot by a human (BEH-16). Taking cover and flanking from squad orders, threat maps, the studio debugger panel, GOAP and the intent layer. Brains do not request paths yet (BEH-28). Decide without allocation (BEH-25), utility in traces and the `ai_*` tools (BEH-26), civilian conversation pairs (BEH-27) and civilians reacting to vehicles (BEH-29).
 
 ## Purpose and scope
 
@@ -203,9 +205,15 @@ Tick N (BehaviorSet ordering):
   (blackboard value, distance, health, ammo, time since last used) through a **response curve**
   to [0, 1]. Option score = product of considerations with the **compensation factor**
   `score + (1 - score) * (1 - 1/n) * score` to avoid penalising options with many considerations.
+  The factor is applied to each consideration before the product, and then the product is
+  multiplied by the option's weight. A consideration with no input (no perception record, no
+  position, an option never chosen, a scorer returning a non-finite value) takes its `missing`
+  value instead of the curve, and the factor still applies.
 - **Dual utility**: options carry a rank; the highest non-zero rank bucket wins, then weighted
   random among the top N within it (seeded). Inertia bonus (+10% default) for the current option
-  prevents dithering.
+  prevents dithering. Commitment: an option whose tree is still running is kept, with no draw,
+  while it stays in its bucket's top N. Equal scores order by option index, so a tie with a top
+  N of 1 goes to the lower index.
 - Considerations are evaluated SoA across all brains sharing a utility set where possible, so the
   common case (many civilians with the same set) vectorises.
 
@@ -406,9 +414,16 @@ pub struct BrainCtx<'a> {
 
 // ---------- Utility ----------
 pub trait UtilityScorer: Send + Sync + 'static {
-    /// Return a score in [0, 1]. Must be pure given ctx (no side effects).
-    fn score(&self, ctx: &BrainCtx<'_>) -> f32;
+    /// An input value for a consideration. Must be pure: it reads only the brain's own data and
+    /// perception through the view. Non-finite counts as missing.
+    fn score(&self, view: &UtilityView<'_>) -> f32;
 }
+
+/// Entity, tick, blackboard, perception memory, position and the brain's `UtilityState`.
+pub struct UtilityView<'a> { /* read-only */ }
+
+pub enum UtilityInput { Key(String), DistanceTo(String), ThreatAwareness, ThreatDistance,
+    TicksSinceChosen, Scorer(String) }
 
 #[derive(Clone, Debug, Reflect)]
 pub enum ResponseCurve {
@@ -418,7 +433,16 @@ pub enum ResponseCurve {
     Piecewise(SmallVec<[(f32, f32); 8]>),
 }
 
-pub struct UtilitySet { /* options: [(rank, weight, considerations, action)] */ }
+/// Cooked SoA: options (name, tree, rank, weight), considerations flattened, inertia, top N.
+pub struct UtilitySet { /* ... */ }
+impl UtilitySet {
+    pub fn select(&self, scores: &[f32], state: &mut UtilityState, running: bool, tick: u64,
+        rng: &mut Rng) -> Option<UtilityPick>;
+}
+
+/// Sent by `ai.decide` when a think turns `BrainActions::call_police` on.
+pub struct CallPolice { pub caller: Entity, pub at: WorldPos, pub suspect: Option<Entity>,
+    pub seen_at: Option<WorldPos>, pub tick: u64 }
 
 // ---------- GOAP ----------
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
@@ -498,6 +522,7 @@ pub struct BrainActions {
     pub bark: Option<Name>,                // dialogue key for narrative
     pub stance: Option<StanceRequest>,
     pub drive: Option<DriveRequest>,       // driver task; gameplay turns it into VehicleInput
+    pub call_police: bool,                 // a rising edge sends `CallPolice`; gameplay ignores it
 }
 
 /// Written by the driver task. Gameplay-framework converts it into `VehicleInput`; no vehicles edge.
@@ -600,6 +625,9 @@ pub enum BehaviorError {
   to a flat binary (`.mbt`): node array, param blob, resolved task indices, blackboard offsets,
   version and schema hash. Cook fails on unknown tasks or keys (no runtime surprises).
 - **Utility set asset**: options with rank, weight, considerations (`input`, `curve`, `clamp`), inertia.
+  Utility sets live in the brain asset as `utility: [(name, set)]`, and a state names one with
+  `utility: Some(name)` instead of a tree. The brain asset is at format version 2 and still loads
+  version 1, which has no utility sets.
 - **GOAP domain asset**: fact names → bit indices, numeric fact names, actions, goals with priorities.
 - **Blackboard layout asset**: ordered typed keys; cooked offsets; shared layouts for squads/factions.
 - **Sense config asset**: sight FOV, range, peripheral curve, light/stance modifiers; hearing

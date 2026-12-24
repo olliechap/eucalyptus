@@ -496,6 +496,9 @@ pub const VOXEL_BAKED_IMPORTER_VERSION: u32 = 1;
 /// The version of the `.tilechunks` row, which packs a chunked tilemap as it is (TILE-05).
 pub const TILE_CHUNKS_IMPORTER_VERSION: u32 = 1;
 
+/// The version of the `.mloc` row, which packs a cooked string table as it is (UI-34).
+pub const LOC_TABLE_IMPORTER_VERSION: u32 = 1;
+
 /// The importer that reads a path: (asset type, importer name, importer version).
 pub fn importer_for(path: &str) -> Option<(&'static str, &'static str, u32)> {
     match AssetFormat::of(Path::new(path))? {
@@ -524,6 +527,7 @@ pub fn importer_for(path: &str) -> Option<(&'static str, &'static str, u32)> {
             "tilechunks",
             TILE_CHUNKS_IMPORTER_VERSION,
         )),
+        AssetFormat::LocTable => Some((types::LOC_TABLE, "mloc", LOC_TABLE_IMPORTER_VERSION)),
         _ => None,
     }
 }
@@ -2165,6 +2169,16 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             outputs.push(Output::main(
                 job.id,
                 types::TILE_CHUNKS,
+                &stem(&job.path),
+                job.bytes.clone(),
+            ));
+        }
+        // A cooked string table is packed as it is, under its own type, so `euc_ui_core` reads
+        // the bytes `xtask loc-cook` wrote (UI-34).
+        types::LOC_TABLE => {
+            outputs.push(Output::main(
+                job.id,
+                types::LOC_TABLE,
                 &stem(&job.path),
                 job.bytes.clone(),
             ));
