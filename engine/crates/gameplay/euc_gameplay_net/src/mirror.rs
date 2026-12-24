@@ -41,6 +41,8 @@ pub enum NetMode {
     Climbing,
     Ladder,
     External,
+    Swimming,
+    Diving,
 }
 
 impl From<MovementMode> for NetMode {
@@ -55,6 +57,8 @@ impl From<MovementMode> for NetMode {
             MovementMode::Climbing => Self::Climbing,
             MovementMode::Ladder => Self::Ladder,
             MovementMode::External => Self::External,
+            MovementMode::Swimming => Self::Swimming,
+            MovementMode::Diving => Self::Diving,
         }
     }
 }
@@ -71,6 +75,8 @@ impl From<NetMode> for MovementMode {
             NetMode::Climbing => Self::Climbing,
             NetMode::Ladder => Self::Ladder,
             NetMode::External => Self::External,
+            NetMode::Swimming => Self::Swimming,
+            NetMode::Diving => Self::Diving,
         }
     }
 }
@@ -227,6 +233,33 @@ impl Interpolated for NetPawn {
     }
 }
 
+/// The flow that carries a pawn (GAME-71), for the clients that do not own it: they take it off
+/// the pawn's velocity to animate what the pawn does itself. A pawn nothing carries has none, so
+/// it costs nothing where there is no flow. Never predicted: the owner works its own out.
+#[derive(Reflect, NetCodec, Replicated, Clone, Copy, Debug, PartialEq)]
+#[replicated(stream = snapshot, condition = All)]
+pub struct NetCarried {
+    #[net(range = -64.0..=63.96875, bits = 12)]
+    pub x: f32,
+    #[net(range = -64.0..=63.96875, bits = 12)]
+    pub z: f32,
+}
+
+impl Component for NetCarried {}
+
+impl NetCarried {
+    pub fn capture(flow: Vec3) -> Option<Self> {
+        (flow != Vec3::ZERO).then_some(Self {
+            x: flow.x,
+            z: flow.z,
+        })
+    }
+
+    pub fn load(&self) -> Vec3 {
+        Vec3::new(self.x, 0.0, self.z)
+    }
+}
+
 /// An `f64` as its bits, in the `i64` reflection and the codec both carry losslessly.
 fn bits64(v: f64) -> i64 {
     v.to_bits() as i64
@@ -256,6 +289,8 @@ pub struct NetPawnMotion {
     pub mode_time: f32,
     pub coyote_left: f32,
     pub jump_buffer_left: f32,
+    /// What a throw has left to carry the pawn (GAME-71).
+    pub thrown_left: f32,
     pub ground_nx: f32,
     pub ground_ny: f32,
     pub ground_nz: f32,
@@ -301,6 +336,7 @@ impl NetPawnMotion {
             mode_time: m.mode_time,
             coyote_left: m.coyote_left,
             jump_buffer_left: m.jump_buffer_left,
+            thrown_left: m.thrown_left,
             ground_nx: m.ground_normal.x,
             ground_ny: m.ground_normal.y,
             ground_nz: m.ground_normal.z,
@@ -341,6 +377,7 @@ impl NetPawnMotion {
         m.mode_time = self.mode_time;
         m.coyote_left = self.coyote_left;
         m.jump_buffer_left = self.jump_buffer_left;
+        m.thrown_left = self.thrown_left;
         m.ground_normal = Vec3::new(self.ground_nx, self.ground_ny, self.ground_nz);
         m.prev_jump = self.prev_jump;
         m.prev_crouch = self.prev_crouch;
@@ -561,6 +598,12 @@ movement_params_mirror!(
         gravity,
         max_fall_speed,
         air_control,
+        thrown_accel,
+        swim_speed,
+        swim_sprint_speed,
+        swim_accel,
+        swim_depth,
+        swim_float,
         jump_height,
         coyote_time,
         jump_buffer,

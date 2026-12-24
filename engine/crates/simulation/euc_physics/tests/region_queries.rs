@@ -224,6 +224,11 @@ fn ray_across_three_regions_matches_one_region_world() {
         let (a, b) = (qa.raycast(&ray, &filter), qb.raycast(&ray, &filter));
         hits += usize::from(a.is_some());
         same_ray(&p, a, b, &format!("ray {i}"));
+        let (a, b) = (
+            qa.raycast_exact(&ray, &filter),
+            qb.raycast_exact(&ray, &filter),
+        );
+        same_ray(&p, a, b, &format!("exact ray {i}"));
         if i % 10 == 0 {
             qa.raycast_all(&ray, &filter, &mut all_a);
             qb.raycast_all(&ray, &filter, &mut all_b);

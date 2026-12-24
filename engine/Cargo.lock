@@ -2659,6 +2659,7 @@ dependencies = [
  "ash",
  "euc_diagnostics",
  "euc_rhi",
+ "naga",
  "serde_json",
 ]
 
@@ -7815,6 +7816,23 @@ dependencies = [
  "euc_server",
  "euc_telemetry",
  "euc_transport",
+]
+
+[[package]]
+name = "web_phone"
+version = "0.1.0"
+dependencies = [
+ "euc_char_render",
+ "euc_client",
+ "euc_lighting",
+ "euc_materials",
+ "euc_math",
+ "euc_platform",
+ "euc_reflect",
+ "euc_renderer",
+ "euc_settings",
+ "serde_json",
+ "web_smoke_3d",
 ]
 
 [[package]]

@@ -8006,3 +8006,74 @@ Ruling: `reviews/engine-feedback-ruling.md`.
 
 Still open:
 - Person check: the cost of `lighting.resolve` on a real GPU, with VER-20's run; lavapipe's time says little about it.
+
+### LGT-60 Still shadows are drawn once on maps made while playing
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | LGT-21 | review |
+
+**Goal.** A game asked for it from phone play: a map made while the game runs cannot be baked, so
+every still house's shadow is drawn into every shadow map on every frame. Draw the shadows of things
+that stand still once, keep them, and draw only what moves.
+
+**Scope.** The sun's cascades, spot lights and point lights, in the Main and Editor views. Baked
+shadows, contact shadows and the shading that reads the maps do not change.
+
+**Read first.** `euc_lighting/src/feature.rs` (`add_shadow_passes`), `shadow.rs` (cascades);
+`euc_renderer/src/scene.rs` (`GpuScene`); the spec's Shadows and Phase 2 path.
+
+**Built.**
+- `r.shadow.keep_still` (off at every preset but Phone) gives each shadow array a second one that
+  holds the still casters. A map whose still casters did not change copies nothing and draws
+  nothing; one with moving casters copies the kept layer and draws them over it; one whose still
+  casters changed is drawn again once. A map that changes on frames in a row is drawn whole, as with
+  the setting off, so a busy scene does not pay for both.
+- `GpuScene` stamps the frame an instance last moved or bent (`slot_changed`). A caster is still
+  after `r.shadow.keep_after_frames` (30). A map's key (`shadow_keep::map_key`) covers its view and
+  each still caster's instance, mesh, stamp and material revision, so a spawn, a despawn, a swapped
+  mesh and a change of material draw it again. Feature casters (characters, proxies, impostor groups) are always moving.
+- With kept maps the cascades are fitted round the camera with a margin (`r.shadow.keep_margin`,
+  0.25), so turning never redraws them and walking seldom does; a sun that turns redraws them every
+  `r.shadow.keep_sun_deg` (0.25).
+- `LightingStats::shadow_maps_kept`, `shadow_maps_redrawn` and `shadow_maps_idle`, and the same as
+  counters.
+
+**Tests.** `tests/kept_shadows.rs`: every texel of all nine maps equals drawing everything, while
+things settle, stand, move, stop and go; an idle frame draws no caster; a camera that turns or steps
+keeps its maps; a mesh put in another's place in the pool; the setting off and on again.
+`shadow_keep`'s unit tests.
+
+**Decided (the Decision Maker, 2026-12-23, not Ollie).** The setting on at Phone only, and the
+margin, frame count and sun angle as built.
+
+**Still open.**
+- The kept arrays double the memory of the shadow maps while the setting is on.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (Shadows).
+
+### LGT-61 A lean resolve for views that use little
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VER-75 | review |
+
+**Goal.** On the Pixel 6 all of lighting took about 51 of the 95 ms a frame at Phone (VER-75). The
+resolve, one of its passes, is one program with every feature in it, and a phone's GPU pays for code a pixel does not run.
+
+**Built.** `lighting.resolve_lean` is the same source with the flags a simple view does not use fixed to
+off, and no area lights or debug views. It keeps the sun, point and spot lights, their shadow maps,
+ambient occlusion, the sun occlusion map, the sky and every shading model. A view whose flags, lights
+and debug view allow it is lit by it, on any device; any other takes the whole resolve.
+`LightingStats::lean_resolve` says which. Every device now compiles two resolves at startup. The gain
+is not measured yet.
+
+**Tests.** `the_lean_resolve_lights_as_the_whole_one_does` holds the two to the same picture;
+`the_lean_resolve_leaves_out_what_it_says`; `web_phone`'s `tests/town.rs` checks that Phone uses it. `xtask web-3d`'s picture is 0.0187 from its golden, as before
+this (REND-61 has the figures).
+
+**Ruling (the Decision Maker, 2026-12-24, not Ollie).** Approved, the source substitution and the choice
+included. Before `done`: the Pixel 6's frame time and startup time, and the picture test with the sky's
+SH and cubemap and the sun occlusion map.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md), "Implementation status".

@@ -2,8 +2,7 @@
 //! no recorded or in-flight command uses the pipeline, taking a released pipeline back, and a
 //! hot-reload loop that leaves the cache flat.
 
-use euc_rhi::*;
-
+use crate::target::*;
 use crate::util::*;
 
 /// Writes `value` to word 0 of the bound storage buffer.

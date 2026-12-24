@@ -27,6 +27,8 @@ pub const TAA_GAMMA: &str = "r.post.taa_gamma";
 pub const TAA_LOCK_NATIVE: &str = "r.post.taa_lock_native";
 /// `r.post.bloom`: bloom on or off.
 pub const BLOOM: &str = "r.post.bloom";
+/// `r.post.bloom_light`: the cheaper bloom, for a phone's GPU ([`BloomSettings::light`]).
+pub const BLOOM_LIGHT: &str = "r.post.bloom_light";
 /// `r.post.exposure_compensation`: stops added after metering.
 pub const EXPOSURE_COMPENSATION: &str = "r.post.exposure_compensation";
 /// `r.post.tonemapper`: `agx`, `aces` or `neutral`.
@@ -62,6 +64,7 @@ pub const SETTINGS: &[&str] = &[
     TAA_GAMMA,
     TAA_LOCK_NATIVE,
     BLOOM,
+    BLOOM_LIGHT,
     EXPOSURE_COMPENSATION,
     TONEMAPPER,
     LUT_SIZE,
@@ -153,6 +156,9 @@ pub struct BloomSettings {
     pub knee: f32,
     /// Most downsample levels; the chain also stops at 8 pixels.
     pub max_levels: u32,
+    /// Starts the chain at a quarter of the output on each axis instead of a half, and reads it back
+    /// with four samples a pixel instead of nine (POST-36). The glow loses its finest level.
+    pub light: bool,
 }
 
 impl Default for BloomSettings {
@@ -163,6 +169,7 @@ impl Default for BloomSettings {
             threshold: 0.0,
             knee: 0.5,
             max_levels: 6,
+            light: false,
         }
     }
 }
@@ -502,6 +509,10 @@ impl PostStack {
                 }),
             BLOOM => value.as_bool().is_some_and(|on| {
                 self.bloom.enabled = on;
+                true
+            }),
+            BLOOM_LIGHT => value.as_bool().is_some_and(|on| {
+                self.bloom.light = on;
                 true
             }),
             EXPOSURE_COMPENSATION => value

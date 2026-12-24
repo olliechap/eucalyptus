@@ -83,16 +83,19 @@ fn cross(a: D3, b: D3) -> D3 {
 /// its rotation normalised; parry's own queries differ from it by a scaling of `|q|²` about the
 /// shape's origin.
 pub(crate) fn rotate(q: Rotation, v: D3, inverse: bool) -> D3 {
-    let (x, y, z, w) = (
-        f64::from(q.x),
-        f64::from(q.y),
-        f64::from(q.z),
-        f64::from(q.w),
-    );
+    rotate_by(normalised(q), v, inverse)
+}
+
+/// `q` as [`rotate`] applies it, for turning several vectors by it with [`rotate_by`].
+pub(crate) fn normalised(q: Rotation) -> [f64; 4] {
+    let [x, y, z, w] = [q.x, q.y, q.z, q.w].map(f64::from);
     let n = (x * x + y * y + z * z + w * w).sqrt();
+    [x / n, y / n, z / n, w / n]
+}
+
+pub(crate) fn rotate_by([x, y, z, w]: [f64; 4], v: D3, inverse: bool) -> D3 {
     let s = if inverse { -1.0 } else { 1.0 };
-    let u = [x / n * s, y / n * s, z / n * s];
-    let w = w / n;
+    let u = [x * s, y * s, z * s];
     let t = cross(u, v);
     let t = [2.0 * t[0], 2.0 * t[1], 2.0 * t[2]];
     let c = cross(u, t);

@@ -33,6 +33,7 @@ pub fn facts_from_info(info: &AdapterInfo) -> AdapterFacts {
             bindless: info.caps.bindless,
         },
         handheld: false,
+        phone: false,
         pass_us: None,
     }
 }

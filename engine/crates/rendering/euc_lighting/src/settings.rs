@@ -3,6 +3,8 @@
 use euc_reflect::settings::SettingValue;
 use euc_renderer::QualityTier;
 
+use crate::shadow_keep::KeepSettings;
+
 pub const GI_METHOD: &str = "r.gi.method";
 pub const SHADOW_METHOD: &str = "r.shadow.method";
 pub const AO_METHOD: &str = "r.gi.ao";
@@ -13,6 +15,10 @@ pub const SHADOW_DISTANCE: &str = "r.shadow.distance_m";
 pub const PCF_SAMPLES: &str = "r.shadow.pcf_samples";
 pub const LOCAL_RESOLUTION: &str = "r.shadow.local_resolution";
 pub const MAX_LOCAL_LIGHTS: &str = "r.shadow.max_local_lights";
+pub const KEEP_STILL: &str = "r.shadow.keep_still";
+pub const KEEP_MARGIN: &str = "r.shadow.keep_margin";
+pub const KEEP_AFTER: &str = "r.shadow.keep_after_frames";
+pub const KEEP_SUN: &str = "r.shadow.keep_sun_deg";
 pub const AO_DIRECTIONS: &str = "r.gi.ao_directions";
 pub const AO_STEPS: &str = "r.gi.ao_steps";
 pub const AO_RADIUS: &str = "r.gi.ao_radius_m";
@@ -76,6 +82,10 @@ pub const KEYS: &[&str] = &[
     PCF_SAMPLES,
     LOCAL_RESOLUTION,
     MAX_LOCAL_LIGHTS,
+    KEEP_STILL,
+    KEEP_MARGIN,
+    KEEP_AFTER,
+    KEEP_SUN,
     AO_DIRECTIONS,
     AO_STEPS,
     AO_RADIUS,
@@ -280,6 +290,10 @@ pub struct LightingSettings {
     pub pcf_samples: u32,
     pub local_resolution: u32,
     pub max_local_lights: u32,
+    /// Shadow maps keep their still casters and draw only what moves (LGT-60).
+    pub keep_still: bool,
+    /// How they keep them, while [`Self::keep_still`] is on.
+    pub keep: KeepSettings,
     pub ao_directions: u32,
     pub ao_steps: u32,
     pub ao_radius_m: f32,
@@ -424,6 +438,12 @@ impl LightingSettings {
             pcf_samples: pick([4, 8, 16, 16]),
             local_resolution: pick([512, 512, 1024, 2048]),
             max_local_lights: pick([1, 2, 4, 8]),
+            keep_still: false,
+            keep: KeepSettings {
+                margin: 0.25,
+                after_frames: 30,
+                sun_deg: 0.25,
+            },
             ao_directions: pick([1, 2, 3, 4]),
             ao_steps: pick([4, 6, 8, 8]),
             ao_radius_m: 1.0,
@@ -550,6 +570,18 @@ impl LightingSettings {
             PCF_SAMPLES => set(&mut self.pcf_samples, int(1, 32)),
             LOCAL_RESOLUTION => set(&mut self.local_resolution, int(128, 4096)),
             MAX_LOCAL_LIGHTS => set(&mut self.max_local_lights, int(0, 16)),
+            KEEP_STILL => value.as_bool().map(|on| self.keep_still = on).is_some(),
+            KEEP_MARGIN => value
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map(|v| self.keep.margin = (v as f32).clamp(0.05, 1.0))
+                .is_some(),
+            KEEP_AFTER => set(&mut self.keep.after_frames, int(1, 600)),
+            KEEP_SUN => value
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map(|v| self.keep.sun_deg = (v as f32).clamp(0.0, 5.0))
+                .is_some(),
             AO_DIRECTIONS => set(&mut self.ao_directions, int(1, 8)),
             AO_STEPS => set(&mut self.ao_steps, int(2, 16)),
             AO_RADIUS => value

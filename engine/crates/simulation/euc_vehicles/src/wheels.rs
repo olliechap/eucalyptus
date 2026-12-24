@@ -21,17 +21,18 @@
 use euc_ecs::Component;
 use euc_math::{det, Quat, Vec3, WorldPos};
 use euc_physics::{
-    BodyHandle, MaterialTable, PhysicsMaterialId, QueryFilter, Ray, SceneQuery, ShapeRef,
-    SurfaceType, WorldTransform,
+    BodyHandle, MaterialTable, PhysicsMaterialId, QueryFilter, Ray, SceneQuery, SurfaceType,
+    WorldTransform,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::assists::{self, Stability};
 use crate::desc::{AxleDesc, SuspensionDesc, TyreParams};
 use crate::drivetrain::{at_rest, Axis, DriveStep, Drivetrain};
-use crate::model::VehicleModel;
+use crate::model::{vec3, VehicleModel};
 use crate::tyre::{TyreContext, TyreModel};
 use crate::tyre_models::{friction_limit, normalised_slip, FULL_SLIDE};
-use crate::{Fidelity, SurfaceGripTable, TyreModelKind, VehicleInput, MAX_WHEELS};
+use crate::{AssistMask, Fidelity, SurfaceGripTable, TyreModelKind, VehicleInput, MAX_WHEELS};
 
 /// A hit whose surface is steeper than this against the suspension (its cosine) is a wall the
 /// wheel's side brushes, not ground under it.
@@ -61,6 +62,8 @@ pub struct WheelState {
     pub deflection_m: [f32; 2],
     /// How fast the wheel turns, positive when it rolls forward.
     pub spin_rad_s: f32,
+    /// How far it is steered, to the right: the driver's angle with the assists' part in it.
+    pub steer_rad: f32,
     /// How far the suspension is compressed from its rest length.
     pub compression_m: f32,
     /// What presses the wheel on the ground, along the ground's normal.
@@ -87,6 +90,8 @@ pub struct Wheels {
     count: u8,
     states: [WheelState; MAX_WHEELS],
     drivetrain: Drivetrain,
+    /// The yaw rate to the left that the stability assist expects by now.
+    expected_rad_s: f32,
     /// Where the chassis stood in the last step.
     last: Option<WorldTransform>,
 }
@@ -138,18 +143,21 @@ pub struct WheelStepContext<'a> {
     /// `vehicles.substeps`: how many the wheels' spin and the drivetrain are solved in at Full
     /// fidelity. A Reduced vehicle takes one.
     pub substeps: u32,
+    /// `vehicles.assists_default.*`: what a vehicle may use where its input does not say.
+    pub assists: AssistMask,
     pub dt: f32,
 }
 
-/// One impulse per wheel on the ground.
+/// One impulse per wheel on the ground, and the air's.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ChassisForces {
     count: u8,
-    impulses: [(Vec3, WorldPos); MAX_WHEELS],
+    impulses: [(Vec3, WorldPos); MAX_WHEELS + 1],
 }
 
 impl ChassisForces {
-    /// Each impulse in newton seconds and where on the chassis it acts, in wheel order.
+    /// Each impulse in newton seconds and where on the chassis it acts: the wheels' in their
+    /// order, then the air's.
     pub fn impulses(&self) -> &[(Vec3, WorldPos)] {
         &self.impulses[..usize::from(self.count)]
     }
@@ -218,14 +226,7 @@ fn contact(
     let surface = |material: PhysicsMaterialId| ctx.materials.get(material).surface;
 
     if fidelity == Fidelity::Full {
-        let hit = ctx.query.sweep(
-            &ShapeRef::Sphere { radius },
-            mount,
-            Quat::IDENTITY,
-            down,
-            rest,
-            &filter,
-        )?;
+        let hit = ctx.query.sweep_ball(radius, mount, down, rest, &filter)?;
         let upright = hit.normal.dot(wheel.up);
         let sideways = hit.normal.dot(wheel.across);
         if !hit.penetrating
@@ -249,7 +250,7 @@ fn contact(
         }
     }
     // From one radius above the mount, so ground up at the mount is still below the start.
-    let hit = ctx.query.raycast(
+    let hit = ctx.query.raycast_exact(
         &Ray::new(mount.offset(wheel.up * radius), down, rest + 2.0 * radius),
         &filter,
     )?;
@@ -274,9 +275,31 @@ pub(crate) fn spring_force(suspension: &SuspensionDesc, compression_m: f32) -> f
     suspension.spring_n_per_m * x * rising + suspension.bump_stop_n_per_m * past
 }
 
+/// How fast the spring's force rises there.
+fn spring_rate(suspension: &SuspensionDesc, compression_m: f32) -> f32 {
+    let x = compression_m.max(0.0);
+    let stop = if x > suspension.travel_m {
+        suspension.bump_stop_n_per_m
+    } else {
+        0.0
+    };
+    let rising = 1.0 + suspension.progression * x / suspension.travel_m;
+    suspension.spring_n_per_m * rising + stop
+}
+
+/// A spring that carries more than this many times the corner's own weight is stopping a fall. No
+/// vehicle leans on a wheel that hard for long.
+const FALL_LOADS: f32 = 3.0;
+const STANDARD_GRAVITY: f32 = 9.81;
+
 /// The suspension's force: spring and damper. `corner_kg` is the mass the wheel moves. A damper
 /// can stop the wheel within a tick but never throw it back, and a spring can return what the tick
 /// could move, so that no stiffness in a description blows the step up.
+///
+/// A stiff spring that stops a fall throws the corner up again within a tick or two, before a
+/// damper that goes by the speed at the start of a tick has felt it move. Past [`FALL_LOADS`] the
+/// force is therefore the one that fits the place and the speed the tick ends with: the damper then
+/// takes its share, and a light, stiff cart lands instead of bouncing.
 fn suspension_force(
     suspension: &SuspensionDesc,
     compression_m: f32,
@@ -292,7 +315,16 @@ fn suspension_force(
         suspension.rebound_damping
     };
     let damper = rate * closing_mps / (1.0 + rate * dt / corner_kg);
-    (spring + damper).max(0.0)
+    let force = spring + damper;
+    let held = FALL_LOADS * STANDARD_GRAVITY * corner_kg;
+    let beyond = spring - held;
+    if beyond.is_nan() || beyond <= 0.0 {
+        return force.max(0.0);
+    }
+    let stiff = rate + spring_rate(suspension, compression_m) * dt;
+    let landed = held + (beyond + stiff * closing_mps) / (1.0 + stiff * dt / corner_kg);
+    let falling = (beyond / held).min(1.0);
+    (force + (landed - force) * falling).max(0.0)
 }
 
 /// One wheel's tyre on the ground for one tick: everything about it that the substeps share.
@@ -315,7 +347,8 @@ struct Patch<'a> {
     /// The most the tyre holds, and its stiffness along and across, at this load.
     limit_n: f32,
     stiffness: [f32; 2],
-    relaxation_m: f32,
+    /// How far it rolls until it is bent, along and across.
+    relaxation_m: [f32; 2],
 }
 
 /// A tyre's answer to its wheel's spin, near one spin.
@@ -334,7 +367,7 @@ struct Bend {
     held: [f32; 2],
     /// How far past sliding it is dragged, 1 for not at all.
     dragged: f32,
-    /// How much of a further slide becomes slip.
+    /// How much of a further slide along becomes slip.
     gain: f32,
     /// How much of the patch slides, 0 to 1, and the speed it does it at.
     skid: f32,
@@ -377,25 +410,22 @@ impl<'a> Patch<'a> {
             dt,
             limit_n: friction_limit(params, load_n, grip),
             stiffness,
-            relaxation_m: params
-                .relaxation_length_m
-                .max(LEAST_RELAXATION_M)
-                .max(stiffness[0] / stiffest[0])
-                .max(stiffness[1] / stiffest[1]),
+            relaxation_m: [0, 1].map(|k| {
+                params
+                    .relaxation_length_m
+                    .max(LEAST_RELAXATION_M)
+                    .max(stiffness[k] / stiffest[k])
+            }),
         }
     }
 
     /// The bend after `h` seconds from `bend` with the wheel turning at `spin`.
     fn bent(&self, bend: [f32; 2], spin: f32, h: f32) -> Bend {
         let speed = self.went_mps[0].abs();
-        let settle = 1.0 / (1.0 + speed * h / self.relaxation_m);
-        let gain = if self.dragging {
-            h * settle / self.relaxation_m
-        } else {
-            0.0
-        };
+        let settle = self.relaxation_m.map(|m| 1.0 / (m + speed * h));
+        let gain = settle.map(|by| if self.dragging { h * by } else { 0.0 });
         let sliding = [spin * self.radius_m - self.went_mps[0], self.went_mps[1]];
-        let slip = [0, 1].map(|k| bend[k] * settle / self.relaxation_m + sliding[k] * gain);
+        let slip = [0, 1].map(|k| bend[k] * settle[k] + sliding[k] * gain[k]);
         // A patch bends no further than it takes to slide; past that it drags, and the tyre is
         // asked about the slip it rolls with. Bent further, it would spring back when the wheel
         // stops.
@@ -405,14 +435,23 @@ impl<'a> Patch<'a> {
         if bent > FULL_SLIDE {
             held = slip.map(|s| s * (FULL_SLIDE / bent));
             let rolling = sliding.map(|v| v / speed.max(LEAST_ROLLING_MPS));
-            dragged = (size(rolling) / FULL_SLIDE).max(1.0);
+            let pulled = size(rolling);
+            dragged = (pulled / FULL_SLIDE).max(1.0);
+            // Under a wheel that stands still or spins it no longer knows how it was bent and
+            // pushes straight against its motion. The lengths along and across differ, and by them
+            // alone a locked wheel would push a little to one side for good.
+            let straight = (2.0 * rolling[0].abs() - 1.0).clamp(0.0, 1.0);
+            if straight > 0.0 {
+                held = [0, 1]
+                    .map(|k| held[k] + (rolling[k] * (FULL_SLIDE / pulled) - held[k]) * straight);
+            }
         }
         let skid = (bent / FULL_SLIDE).min(1.0);
         Bend {
             slip,
             held,
             dragged,
-            gain,
+            gain: gain[0],
             skid,
             slide_mps: skid * (sliding[0] * sliding[0] + sliding[1] * sliding[1]).sqrt(),
         }
@@ -452,7 +491,7 @@ impl<'a> Patch<'a> {
         let calm = (1.0 - (speed.max(rim.abs()) + self.across_mps.abs()) / STANDSTILL_MPS).max(0.0);
         let damp = [0, 1].map(|k| {
             let mass = self.corner_kg[k];
-            let rate = 2.0 * (self.stiffness[k] / self.relaxation_m * mass).sqrt() * calm;
+            let rate = 2.0 * (self.stiffness[k] / self.relaxation_m[k] * mass).sqrt() * calm;
             rate / (1.0 + rate * self.dt / mass)
         });
         let rolls_out = asked.map(|s| speed * s);
@@ -501,6 +540,8 @@ struct Corner<'a> {
     /// Moment of inertia, and the most its brake and rolling resistance hold it with.
     inertia: f32,
     hold_nm: f32,
+    /// The brake is on, and ABS may let it go.
+    abs: bool,
 }
 
 /// Steps every wheel of one vehicle and what drives them: contacts, suspension, anti-roll bars,
@@ -551,14 +592,11 @@ pub fn step_wheels(
     {
         return out;
     }
-    let input = input.sanitised();
+    let mut input = input.sanitised();
+    let on = assists::switched_on(&desc.assists, ctx.assists, &input);
     let turn = chassis.rotation;
     let up = turn.rotate(Vec3::Y);
-    let com = turn.rotate(Vec3::new(
-        desc.chassis.com_offset[0],
-        desc.chassis.com_offset[1],
-        desc.chassis.com_offset[2],
-    ));
+    let com = turn.rotate(vec3(desc.chassis.com_offset));
     let wheel_count = count.max(1) as f32;
     let share_kg = desc.chassis.mass_kg / wheel_count;
     // The mass a push along `along` at `point` alone has to move: the chassis also turns.
@@ -572,13 +610,49 @@ pub fn step_wheels(
         1.0 / per_kg
     };
 
+    // What each axle's wheels stood on after the last step; where they are now is not known yet, and
+    // of an axle in the air nothing is.
+    let mut grips = [1.0f32; MAX_WHEELS];
+    let mut from = 0;
+    for (grip, axle) in grips.iter_mut().zip(&desc.axles) {
+        let wheels = &before.states[from..from + axle.wheel_count()];
+        from += axle.wheel_count();
+        let (mut sum, mut on) = (0.0, 0.0);
+        for wheel in wheels.iter().filter(|wheel| wheel.grounded) {
+            sum += ctx.surfaces.get(wheel.surface).grip_at(ctx.wetness);
+            on += 1.0;
+        }
+        if on > 0.0 {
+            *grip = sum / on;
+        }
+    }
+    let still = turn.inverse();
+    let stability = Stability::new(
+        desc,
+        model.turning(),
+        on,
+        input.steer,
+        (still.rotate(chassis.linear), still.rotate(chassis.angular)),
+        before.expected_rad_s,
+        grips,
+        ctx.dt,
+    );
+    input.throttle *= stability.throttle;
+    if stability.expected_rad_s.is_finite() {
+        wheels.expected_rad_s = stability.expected_rad_s;
+    }
+
     let mut corners: [Corner<'_>; MAX_WHEELS] = Default::default();
     let mut spin = [0.0f32; MAX_WHEELS];
     let mut first = 0;
     for (axle_index, axle) in desc.axles.iter().enumerate() {
         let count = axle.wheel_count();
         // To the right is a turn against +Y.
-        let steer = Quat::from_axis_angle(Vec3::Y, -input.steer * axle.max_steer_rad);
+        let steer_rad = stability.steer(desc, axle_index, on, input.steer);
+        for state in &mut wheels.states[first..first + count] {
+            state.steer_rad = steer_rad;
+        }
+        let steer = Quat::from_axis_angle(Vec3::Y, -steer_rad);
         let across = turn.rotate(steer.rotate(Vec3::X));
         let mut contacts: [Option<(Contact, Vec3, f32)>; 2] = [None, None];
         for (side, slot) in contacts.iter_mut().enumerate().take(count) {
@@ -625,16 +699,21 @@ pub fn step_wheels(
         } else {
             0.0
         };
-        let brake = if axle.handbrake && input.handbrake {
-            1.0
-        } else {
-            input.brake
-        };
+        let locked = axle.handbrake && input.handbrake;
         for (side, slot) in contacts.into_iter().enumerate().take(count) {
             let index = first + side;
             let corner = &mut corners[index];
             corner.inertia = axle.wheel.inertia;
+            let sideways = side as f32 - 0.5;
+            let brake = match locked {
+                true => 1.0,
+                false if count == 2 && stability.brakes(desc, axle, sideways) => {
+                    (input.brake + stability.brake).min(1.0)
+                }
+                false => input.brake,
+            };
             corner.hold_nm = brake * axle.brake_torque_nm;
+            corner.abs = on.abs && brake > 0.0 && !locked;
             spin[index] = if new {
                 -chassis.linear.dot(turn.rotate(Vec3::Z)) / axle.wheel.radius_m
             } else {
@@ -691,7 +770,16 @@ pub fn step_wheels(
 
     let mut drivetrain = before.drivetrain;
     let (corners, spin) = (&mut corners[..count], &mut spin[..count]);
-    turn_wheels(ctx, model, fidelity, &input, corners, spin, &mut drivetrain);
+    turn_wheels(
+        ctx,
+        model,
+        fidelity,
+        &input,
+        on.tcs,
+        corners,
+        spin,
+        &mut drivetrain,
+    );
     // Everything here is finite for a description that validates; an extreme one may still
     // overflow, and then nothing turns and the wheel does nothing (module invariant 6).
     if drivetrain.engine_rad_s.is_finite() && drivetrain.clutch_nm.is_finite() {
@@ -720,6 +808,7 @@ pub fn step_wheels(
         *state = WheelState {
             deflection_m: corner.bend,
             spin_rad_s: *spin,
+            steer_rad: state.steer_rad,
             compression_m: contact.compression_m,
             load_n: load,
             force_n: force,
@@ -735,16 +824,34 @@ pub fn step_wheels(
             out.push(impulse, chassis.position.offset(contact.point));
         }
     }
+    let pressure = turn.rotate(vec3(desc.aero.centre_of_pressure));
+    let through = chassis.linear + chassis.angular.cross(pressure - com);
+    let [ix, iy, iz] = desc.chassis.inertia;
+    let per_kg =
+        1.0 / desc.chassis.mass_kg + (pressure - com).dot(pressure - com) / ix.min(iy).min(iz);
+    let air = assists::air(
+        desc,
+        through,
+        turn.rotate(-Vec3::Z),
+        up,
+        (moved_kg(pressure, through.normalize_or_zero()), per_kg),
+        ctx.dt,
+    );
+    if finite(air) && air != Vec3::ZERO {
+        out.push(air, chassis.position.offset(pressure));
+    }
     out
 }
 
 /// Runs a step's substeps: the wheels' spin, the drivetrain and the tyres' bend, with the contacts
 /// and the chassis' motion held.
+#[allow(clippy::too_many_arguments)]
 fn turn_wheels(
     ctx: &WheelStepContext<'_>,
     model: &VehicleModel,
     fidelity: Fidelity,
     input: &VehicleInput,
+    tcs: bool,
     corners: &mut [Corner<'_>],
     spin: &mut [f32],
     drivetrain: &mut Drivetrain,
@@ -757,6 +864,25 @@ fn turn_wheels(
     let (share, h) = (1.0 / substeps as f32, ctx.dt / substeps as f32);
     let count = corners.len();
     let mut drive = DriveStep::new(model.driveline(), model.desc(), input, drivetrain, spin);
+    let target = model.desc().assists.target_slip_ratio;
+    let slip =
+        |patch: &Patch<'_>| assists::slip_speed(target, patch.params, patch.grip, patch.went_mps);
+    // How slow ABS lets each braked wheel turn.
+    let mut least = [0.0f32; MAX_WHEELS];
+    for (least, corner) in least.iter_mut().zip(corners.iter()) {
+        if let (true, Some((patch, ..))) = (corner.abs, &corner.ground) {
+            let along = patch.went_mps[0];
+            let floor = (along.abs() - slip(patch)).max(0.0) / patch.radius_m;
+            *least = floor.copysign(along);
+        }
+    }
+    let way = drive.direction();
+    if tcs && input.throttle > 0.0 && way != 0.0 {
+        drive.limit_slip(count, |wheel| {
+            let (patch, ..) = corners[wheel].ground.as_ref()?;
+            Some((patch.went_mps[0] + way * slip(patch)) / patch.radius_m)
+        });
+    }
     for _ in 0..substeps {
         let mut lines = [TyreLine::default(); MAX_WHEELS];
         let mut ends = [0.0f32; MAX_WHEELS];
@@ -769,6 +895,7 @@ fn turn_wheels(
                     drag: inertia,
                     push: inertia * spin[index],
                     hold: corner.hold_nm,
+                    least: least[index],
                 };
                 if let Some((patch, ..)) = &corner.ground {
                     let line = patch.line(corner.bend, ends[index], h);
@@ -795,7 +922,7 @@ fn turn_wheels(
             for (mean, force) in corner.force.iter_mut().zip(force) {
                 *mean += force * share;
             }
-            corner.bend = bent.held.map(|s| s * patch.relaxation_m);
+            corner.bend = [0, 1].map(|k| bent.held[k] * patch.relaxation_m[k]);
             corner.slip = bent.held.map(|s| s * bent.dragged);
             corner.skid = bent.skid;
             corner.slide_mps = bent.slide_mps;

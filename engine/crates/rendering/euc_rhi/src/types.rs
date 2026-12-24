@@ -156,7 +156,7 @@ impl TextureUsage {
     /// Whether a view of the texture may be made: Vulkan needs a sampled, storage or attachment
     /// usage for one (VUID-VkImageViewCreateInfo-image-04441), so a copy-only texture gets none
     /// (POST-32).
-    pub(crate) fn has_view_usage(self) -> bool {
+    pub fn has_view_usage(self) -> bool {
         [
             Self::SAMPLED,
             Self::STORAGE,
@@ -572,6 +572,18 @@ pub struct TextureDesc {
 }
 
 impl TextureDesc {
+    /// How a whole texture is seen when it is bound without a view of its own.
+    pub fn default_view_dimension(&self) -> ViewDimension {
+        match self.dimension {
+            TextureDimension::D1 => ViewDimension::D1,
+            TextureDimension::D3 => ViewDimension::D3,
+            TextureDimension::Cube if self.array_layers > 6 => ViewDimension::CubeArray,
+            TextureDimension::Cube => ViewDimension::Cube,
+            TextureDimension::D2 if self.array_layers > 1 => ViewDimension::D2Array,
+            TextureDimension::D2 => ViewDimension::D2,
+        }
+    }
+
     /// A 2D texture with one mip and one layer.
     pub fn d2(
         label: impl Into<String>,

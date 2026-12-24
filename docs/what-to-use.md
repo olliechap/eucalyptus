@@ -39,6 +39,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | NPC sight cone, hearing and reaction delay | `euc_gameplay_topdown::Perception`, `SoundEvent`, `heard_by` |
 | 3D ground that is slippery, slow or bouncy | `euc_gameplay::SurfaceMovement`, by physics `SurfaceType` (GAME-67) |
 | Rivers, wind, bounce pads, low gravity, knockback on a 3D pawn | `euc_gameplay::MovementVolume` on a sensor, `MovementPush` on the pawn (GAME-68) |
+| Swimming, diving and breath on a 3D pawn | `MovementVolume { swim: true, .. }` or `MovementPush::water`, and `Breath` (GAME-69) |
 | A 3D character's arms, spine and head aimed at a target | `euc_animation::AimLayers` (ANIM-35) |
 | A camera that follows with a dead zone | `euc_gameplay_topdown::FollowCamera2d` (any units, so projected pixels work too) |
 | A 3D camera behind the shoulder or in the eyes, with shake, kick, landing dip, smoothed steps and a wider view at speed | `euc_gameplay::camera::CameraRig` with `CameraParams::feel`; `ShakeTriggers::on` and `kick_on` (guide: [Camera](guide/camera.md)) |
@@ -199,6 +200,9 @@ Start from [Start a 3D game](guide/start-3d.md) and its example,
 | No zoom, scroll, pull to refresh or long-press menu on the web page | Nothing: the page `xtask web` writes blocks them (UI-23) |
 | A web game that stops while its tab is hidden | Nothing: the client pauses its sound and holds its clock (`ClientDesc::pause_when_hidden`, on by default) and the first frame back is one step; `Client::page_hidden()` says whether the page is hidden |
 | A right-button hold or long press in a browser without the page's menu | Nothing: the menu is cancelled over the canvas (`ClientDesc::canvas_context_menu` lets it open) |
+| Lighter 3D on phones and tablets | Nothing: a first launch there starts on the Phone preset (SET-20) |
+| Lower quality while frames run slow, and back when they recover | `settings.auto_quality` (on at Phone); `Client::set_quality_ladder` with your own `QualityStep`s, and `Client::auto_quality().is_on(name)` for what only the game can lower (SET-21) |
+| Cheap shadows on a map made while playing | `r.shadow.keep_still` (on at Phone): still things are drawn into the shadow maps once (LGT-60) |
 | A phone page that stays in landscape | `ClientDesc::lock_landscape`: the screen is held in landscape while the page is fullscreen; where a browser cannot (Safari on iPhone), the touch controls' turn-your-phone prompt stays |
 
 ## Saving and files

@@ -2,9 +2,14 @@
 
 use euc_math::{Quat, Rng, StreamId, Vec3};
 
+use super::midphase::Patch;
+use super::surface::SurfaceError;
 use super::*;
 
 mod closed_forms;
+mod composite_bits;
+mod composites;
+mod edges;
 mod hulls;
 mod matrix;
 mod parry;

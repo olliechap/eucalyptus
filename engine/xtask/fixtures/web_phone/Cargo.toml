@@ -1,0 +1,39 @@
+[package]
+name = "web_phone"
+description = "The phone measurement page (VER-75): a small 3D town timed at the Phone preset and beside it, on a real phone or in headless Chromium."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "client"
+ships = false
+
+# A 3D game's client: the world features, without Opus, TLS or online play.
+[dependencies]
+euc_char_render = { workspace = true }
+euc_client = { workspace = true, features = ["world"] }
+euc_lighting = { workspace = true }
+euc_materials = { workspace = true }
+euc_math = { workspace = true }
+euc_reflect = { workspace = true }
+euc_platform = { workspace = true }
+euc_renderer = { workspace = true }
+euc_settings = { workspace = true }
+# The skinned bar and the median of the 3D smoke.
+web_smoke_3d = { path = "../web_3d" }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "web-phone"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"

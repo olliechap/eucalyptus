@@ -8,9 +8,9 @@ use euc_physics::{
     PhysicsWorldDesc, ShapeRef, SurfaceType, Velocity, WorldTransform, SYNC_OUT,
 };
 use euc_vehicles::{
-    examples, spawn_vehicle, Fidelity, GearRequest, SurfaceGripTable, Vehicle, VehicleEvent,
-    VehicleInput, VehicleModel, VehicleModels, VehicleSpawn, VehicleTelemetry, VehiclesPlugin,
-    Wheels, TELEMETRY,
+    examples, spawn_vehicle, AssistMask, Fidelity, GearRequest, SurfaceGripTable, Vehicle,
+    VehicleEvent, VehicleInput, VehicleModel, VehicleModels, VehicleSpawn, VehicleTelemetry,
+    VehiclesPlugin, Wheels, TELEMETRY,
 };
 
 const CAR: AssetId = AssetId(1);
@@ -166,7 +166,11 @@ fn a_skid_is_told_by_how_much_and_how_fast_it_slides() {
         })
     };
     let rolling = most(&told(&world, car));
-    input(&mut world, car, |input| input.brake = 1.0);
+    // ABS off, so that they lock.
+    input(&mut world, car, |input| {
+        input.brake = 1.0;
+        input.assists_override = Some(AssistMask::NONE);
+    });
     // These brakes only just lock the loaded front wheels.
     run(&mut world, 45);
     let locked = told(&world, car);
@@ -198,7 +202,10 @@ fn a_skid_is_told_by_how_much_and_how_fast_it_slides() {
     );
     let car = self::car(&mut world, 0.0, 0.0, 0.0, 0.0);
     run(&mut world, 60);
-    input(&mut world, car, |input| input.throttle = 1.0);
+    input(&mut world, car, |input| {
+        input.throttle = 1.0;
+        input.assists_override = Some(AssistMask::NONE);
+    });
     run(&mut world, 60);
     let now = told(&world, car);
     println!("on ice {:?}", now.wheels());
@@ -453,6 +460,8 @@ fn a_consumer_hears_a_drive_and_changes_nothing() {
                 let braking = (360..400).contains(&tick);
                 input.throttle = if tick < 30 || braking { 0.0 } else { 1.0 };
                 input.brake = if braking { 1.0 } else { 0.0 };
+                // Without assists it spins its wheels and locks them.
+                input.assists_override = Some(AssistMask::NONE);
             });
             world.run_schedule();
             world.run_label(ScheduleLabel::Extract);

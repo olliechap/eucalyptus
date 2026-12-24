@@ -43,6 +43,8 @@ use crate::types::{
 };
 use rapier3d::parry::shape::SharedShape;
 
+use crate::unreached::{stays_apart, turn_between, Moving};
+
 /// The most ticks of rewind history (`physics.rewind_ticks`' range).
 pub const MAX_REWIND_TICKS: u16 = 64;
 
@@ -777,9 +779,48 @@ fn combine(mode: CombineMode) -> rp::CoefficientCombineRule {
 /// Layer filtering through the collision matrix. The layer lives in the collider's user data.
 struct Hooks<'a> {
     matrix: &'a CollisionMatrix,
+    gravity: Vector,
+    dt: f32,
+    /// Up to this distance a contact is one of any body's, fast or not.
+    prediction: f32,
+    /// Shapes that stay further apart than this do not meet.
+    apart: f32,
 }
 
 impl Hooks<'_> {
+    /// A collider of a pair as its body moves this tick, before the solver.
+    fn moving<'c>(
+        &self,
+        collider: &'c rp::Collider,
+        body: Option<&rp::RigidBody>,
+        point: Vector,
+    ) -> Moving<'c> {
+        let still = (Vector::ZERO, Vector::ZERO, Vector::ZERO);
+        let (center, path, turn) = body.map_or(still, |rb| {
+            let center = rb.center_of_mass();
+            if rb.body_type() == rp::RigidBodyType::KinematicPositionBased {
+                // Its velocity is still the last tick's: the backend works it out after this.
+                let (from, to) = (rb.position(), rb.next_position());
+                let path = *to * from.inverse_transform_point(center) - center;
+                return (center, path, turn_between(from, to));
+            }
+            let mut v = rb.linvel();
+            if rb.is_dynamic() {
+                v += self.gravity * (rb.gravity_scale() * self.dt);
+                v += rb.user_force() * (rb.mass_properties().local_mprops.inv_mass * self.dt);
+            }
+            (center, v * self.dt, rb.angvel() * self.dt)
+        });
+        Moving {
+            shape: collider.shape(),
+            pose: *collider.position(),
+            center,
+            path,
+            turn,
+            point,
+        }
+    }
+
     fn allowed(&self, ctx: &rp::PairFilterContext) -> bool {
         let layer = |h: rp::ColliderHandle| {
             ctx.colliders
@@ -837,6 +878,45 @@ impl rp::PhysicsHooks for Hooks<'_> {
 
     fn filter_intersection_pair(&self, ctx: &rp::PairFilterContext) -> bool {
         self.allowed(ctx) && self.ghost(ctx) != Some(false)
+    }
+
+    /// Drops the speculative contacts that the bodies' motion does not reach (PHYS-57). Only
+    /// colliders of dynamic bodies with speculative contacts ask for it.
+    fn modify_solver_contacts(&self, ctx: &mut rp::ContactModificationContext) {
+        #[cfg(feature = "test-faults")]
+        if crate::faults::unreached_kept() {
+            return;
+        }
+        // Nearly every manifold of a body at rest or slow.
+        let near = |m: &rp::ModifiableManifold| {
+            let mut contacts = m.solver_contacts.iter();
+            contacts.all(|contact| contact.dist <= self.prediction)
+        };
+        if ctx.rigid().is_none_or(near) {
+            return;
+        }
+        let of = |c, rb: Option<rp::RigidBodyHandle>| {
+            Some((ctx.colliders.get(c)?, rb.and_then(|rb| ctx.bodies.get(rb))))
+        };
+        let (Some((c1, rb1)), Some((c2, rb2))) = (
+            of(ctx.collider1, ctx.rigid_body1),
+            of(ctx.collider2, ctx.rigid_body2),
+        ) else {
+            return;
+        };
+        let Some(manifold) = ctx.rigid_mut() else {
+            return;
+        };
+        let normal = *manifold.normal;
+        manifold.solver_contacts.retain(|contact| {
+            contact.dist <= self.prediction
+                || !stays_apart(
+                    &self.moving(c1, rb1, contact.anchor1),
+                    &self.moving(c2, rb2, contact.anchor2),
+                    normal,
+                    self.apart,
+                )
+        });
     }
 }
 
@@ -1723,6 +1803,11 @@ impl PhysicsWorld {
         } = ready;
         let mat = self.desc.materials.get(desc.material).clone();
         let dt = self.desc.tick_dt();
+        let mut hooks =
+            rp::ActiveHooks::FILTER_CONTACT_PAIRS | rp::ActiveHooks::FILTER_INTERSECTION_PAIR;
+        if meta.kind == BodyKind::Dynamic && meta.ccd != Ccd::Off {
+            hooks |= rp::ActiveHooks::MODIFY_SOLVER_CONTACTS;
+        }
         let mut builder = rp::ColliderBuilder::new(shape)
             .position(local)
             .friction(mat.dynamic_friction)
@@ -1736,9 +1821,7 @@ impl PhysicsWorld {
             })
             .sensor(desc.sensor)
             .user_data(u128::from(desc.layer.index()))
-            .active_hooks(
-                rp::ActiveHooks::FILTER_CONTACT_PAIRS | rp::ActiveHooks::FILTER_INTERSECTION_PAIR,
-            );
+            .active_hooks(hooks);
         if desc.sensor {
             // Kinematic characters must be able to enter static triggers.
             builder = builder
@@ -2320,6 +2403,10 @@ impl PhysicsWorld {
         let collector = Collector::default();
         let hooks = Hooks {
             matrix: &self.desc.matrix,
+            gravity: v3(self.desc.gravity),
+            dt,
+            prediction: self.state.params.prediction_distance(),
+            apart: self.state.params.allowed_linear_error(),
         };
         let st = &mut self.state;
         self.pipeline.step(

@@ -19,7 +19,7 @@ use crate::plugin::NetPawnParams;
 pub const PUBLISH_LIMITS: &str = "gameplay_net.publish_limits";
 
 /// Every movement mode, in code order.
-pub const MODES: [MovementMode; 9] = [
+pub const MODES: [MovementMode; 11] = [
     MovementMode::Walking,
     MovementMode::Sprinting,
     MovementMode::Crouching,
@@ -29,6 +29,8 @@ pub const MODES: [MovementMode; 9] = [
     MovementMode::Climbing,
     MovementMode::Ladder,
     MovementMode::External,
+    MovementMode::Swimming,
+    MovementMode::Diving,
 ];
 
 /// A movement mode's code in [`ValidationLimits`] and [`NetValidation`]: its [`NetMode`] on the
@@ -71,6 +73,11 @@ pub fn envelope(p: &MovementParams, mode: MovementMode) -> MovementEnvelope {
         MovementMode::Climbing => (pos(p.climb_lateral_speed), pos(p.climb_speed).max(jump)),
         MovementMode::Ladder => (pos(p.ladder_speed).max(ladder_snap), pos(p.ladder_speed)),
         MovementMode::External => return MovementEnvelope::UNBOUNDED,
+        // A pawn comes into the water as fast as it ran, slid or fell.
+        MovementMode::Swimming | MovementMode::Diving => {
+            let swim = pos(p.swim_speed).max(pos(p.swim_sprint_speed));
+            (air.max(swim), jump.max(swim))
+        }
     };
     // The faster of speeding up, braking and turning round (2 × speed in `turn_time`).
     let accel =
@@ -101,7 +108,7 @@ pub fn envelope(p: &MovementParams, mode: MovementMode) -> MovementEnvelope {
 }
 
 /// Every mode's envelope for a pawn with `p`, in code order.
-pub fn envelopes(p: &MovementParams) -> [(u8, MovementEnvelope); 9] {
+pub fn envelopes(p: &MovementParams) -> [(u8, MovementEnvelope); 11] {
     MODES.map(|m| (mode_code(m), envelope(p, m)))
 }
 
@@ -256,7 +263,9 @@ mod tests {
                 | MovementMode::Mantling
                 | MovementMode::Climbing
                 | MovementMode::Ladder
-                | MovementMode::External => {}
+                | MovementMode::External
+                | MovementMode::Swimming
+                | MovementMode::Diving => {}
             }
         }
     }
