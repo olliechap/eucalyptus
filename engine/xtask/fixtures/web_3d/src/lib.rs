@@ -5,15 +5,16 @@
 //! mid-morning sun. The camera is fixed and nothing moves, so once the temporal passes settle
 //! the frame is the same on every frame and every machine with the same adapter.
 //!
-//! Once the renderer's pipelines are ready it logs `euc: pipelines ready (frame <n>)`, draws
-//! [`SETTLE_FRAMES`] more so exposure, TAA and the other temporal passes settle, then checks its
-//! own frame (VER-40) at [`CHECK_POINTS`], logging `euc: frame check settled ...`. The browser
-//! smoke judges each point against [`NATIVE_COLOURS`], the colour the same frame has natively
-//! on lavapipe (`tests/scene.rs` keeps that table true), within [`COLOUR_TOLERANCE`]; the points
-//! in [`KNOWN_BAD`] are reported, not failed, until their fix lands. It then times
-//! [`TIMED_FRAMES`] frames and logs `euc: frame time <median> ms median, <p95> ms p95 over <n>
-//! frames`, then `euc: validation errors <n>` and each error. Natively, with a screenshot path,
-//! it draws one settled frame offscreen instead, as the starter scene does.
+//! Once the renderer's pipelines are ready it logs `euc: pipelines ready (frame <n>)`, draws up to
+//! renderer frame [`SETTLE_FRAMES`] so exposure, TAA and the other temporal passes settle, then
+//! checks its own frame (VER-40) at [`CHECK_POINTS`], logging `euc: frame check settled ...`. It
+//! holds that frame on the canvas for [`HOLD_S`] for the screenshot. The browser smoke judges each
+//! point against [`NATIVE_COLOURS`], the colour the same frame has natively on lavapipe
+//! (`tests/scene.rs` keeps that table true), within [`COLOUR_TOLERANCE`]; the points in
+//! [`KNOWN_BAD`] are reported, not failed, until their fix lands. It then times [`TIMED_FRAMES`]
+//! frames and logs `euc: frame time <median> ms median, <p95> ms p95 over <n> frames`, then `euc:
+//! validation errors <n>` and each error. Natively, with a screenshot path, it draws one settled
+//! frame offscreen instead, as the starter scene does.
 
 use std::path::PathBuf;
 
@@ -22,16 +23,23 @@ use euc_client::{Camera, Client, Game, InputDesc};
 use euc_lighting::LightDesc;
 use euc_materials::PbrMaterialData;
 use euc_math::{DVec3, Mat4, Quat, Transform, Vec3, WorldPos};
+use euc_reflect::settings::{SettingValue, PRESET_KEY};
 use euc_renderer::{InstanceDesc, MaterialId, MeshData};
 
 // The tables the browser smoke judges by: xtask includes the same file (`xtask/src/web_3d.rs`).
 mod table;
 pub use table::{CHECK_POINTS, COLOUR_TOLERANCE, KNOWN_BAD, NATIVE_COLOURS, SIZE, TIMED_FRAMES};
 
-/// Frames drawn after the pipelines are ready and before the check, so exposure, TAA and the
-/// other temporal passes settle. The frame is a fixed index after readiness, so TAA's jitter
-/// phase is the same on every run.
+/// The renderer frame the page checks, so exposure, TAA and the other temporal passes have settled.
+/// It is the renderer's own count, which TAA's jitter follows and which starts when the pipelines
+/// are ready. Frames counted from then instead would leave the jitter to chance: a few of them
+/// may be waits for pipelines the first frame asked for, and draw nothing.
 pub const SETTLE_FRAMES: u32 = 40;
+/// How long the checked frame stays on the canvas after its colours are logged, in seconds, so the
+/// smoke's screenshot shows it and not a later one with another jitter: several of the smoke's
+/// looks at the console. The colours arrive once the GPU has drawn the frame, however far behind
+/// it was.
+pub const HOLD_S: f64 = 20.0;
 /// How often it logs the frames drawn while settling: SwiftShader draws a frame in seconds.
 pub const PROGRESS_EVERY: u32 = 10;
 /// Mid-morning sun, in lux, its colour and the direction its light travels.
@@ -155,13 +163,17 @@ pub fn bent_pose() -> [Mat4; 2] {
 pub struct Fixture {
     shot: Option<PathBuf>,
     drawn: u32,
-    /// The frame at which the renderer's pipelines were first ready.
-    ready_at: Option<u32>,
+    /// The renderer's pipelines have been ready.
+    ready: bool,
+    /// The settled frame has been drawn.
+    checked: bool,
     timer: Option<euc_platform::Timer>,
     frame_ms: Vec<f64>,
     /// Since the last frame began, for the progress lines.
     since_last: Option<euc_platform::Timer>,
     last_ms: f64,
+    /// Since the checked frame's colours were logged, while it is held.
+    held: Option<euc_platform::Timer>,
     done: bool,
 }
 
@@ -173,6 +185,17 @@ impl Fixture {
 
     /// Builds the scene in `client`.
     pub fn new(client: &mut Client) -> Result<Self, String> {
+        // A page ranks its GPU over its first frames and then moves to the preset that suits it
+        // (SET-14), on another frame each run. The page starts on the one SwiftShader is given,
+        // Low, and stays there, so every run settles for as long. The native shot keeps the
+        // defaults until VER-62.
+        if cfg!(target_arch = "wasm32") {
+            client
+                .settings
+                .apply(PRESET_KEY, SettingValue::Text("low".into()))
+                .map_err(|e| e.to_string())?;
+            client.apply_settings();
+        }
         let world = client.features.world()?.clone();
         let renderer = &mut client.renderer;
         let device = renderer.device().clone();
@@ -263,11 +286,13 @@ impl Fixture {
         Ok(Self {
             shot: None,
             drawn: 0,
-            ready_at: None,
+            ready: false,
+            checked: false,
             timer: None,
             frame_ms: Vec::with_capacity(TIMED_FRAMES),
             since_last: None,
             last_ms: 0.0,
+            held: None,
             done: false,
         })
     }
@@ -320,35 +345,52 @@ impl Game for Fixture {
         if self.done {
             return Ok(true);
         }
+        if let Some(held) = &mut self.held {
+            if client.frame_check_pending() {
+                *held = euc_platform::Timer::start();
+                return Ok(true);
+            }
+            if held.elapsed_secs() < HOLD_S {
+                return Ok(true);
+            }
+            self.held = None;
+        }
         if let Some(t) = self.since_last.replace(euc_platform::Timer::start()) {
             self.last_ms = t.elapsed_secs() * 1000.0;
         }
         client.begin_frame();
         client.input.sample(false);
-        if self.ready_at.is_none() && renderer_ready(client) {
-            self.ready_at = Some(self.drawn);
+        if !self.ready && renderer_ready(client) {
+            self.ready = true;
             euc_client::console_line(&format!("euc: pipelines ready (frame {})", self.drawn));
         }
-        let settled = self.ready_at.map(|at| self.drawn.saturating_sub(at));
-        if settled == Some(SETTLE_FRAMES) {
+        // The frame the renderer draws next.
+        let frame = client.renderer.frame() as u32;
+        let checking = !self.checked && frame >= SETTLE_FRAMES;
+        if checking {
             let points = Self::check_points(client.size());
             client.check_frame("settled", &points);
         }
         if let Some(timer) = self.timer.take() {
             self.frame_ms.push(timer.elapsed_secs() * 1000.0);
         }
-        if settled.is_some_and(|n| n > SETTLE_FRAMES) {
+        if self.checked {
             self.timer = Some(euc_platform::Timer::start());
         }
         client.render(&camera(), None)?;
         self.drawn += 1;
+        // A render may draw nothing (no swapchain image): then the next frame is checked instead.
+        if checking && client.renderer.frame() as u32 > frame {
+            self.checked = true;
+            self.held = Some(euc_platform::Timer::start());
+        }
         // Before the check, a line every few frames, so a page that does not settle in time
         // shows how far it got and how slowly.
-        if self.drawn.is_multiple_of(PROGRESS_EVERY) && settled.is_none_or(|n| n < SETTLE_FRAMES) {
+        if self.drawn.is_multiple_of(PROGRESS_EVERY) && !self.checked {
             euc_client::console_line(&format!(
                 "euc: progress frame {}, settle frames {}, last frame {:.0} ms",
                 self.drawn,
-                settled.map_or(0, |n| n + 1),
+                client.renderer.frame(),
                 self.last_ms
             ));
         }

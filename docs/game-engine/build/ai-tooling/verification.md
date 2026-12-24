@@ -4811,6 +4811,8 @@ read again on a scheduled nightly host (VER-66) and before VER-56 switches the p
 |---|---|---|---|
 | P4w | S | VER-49 | todo |
 
+**Since VER-76** the page starts on Low; the native side and the choice of preset are still to do.
+
 **Goal.** Filed by `reviews/p4w-pr1062-review.md` (F1). The 3D web golden is the Low preset at
 render scale 0.67, which SET-14's first-launch ranking picks for a software adapter a few frames
 after the window opens; the native `--shot` keeps the defaults (High, full scale). So the web
@@ -5053,3 +5055,79 @@ decoders lets a person make them `Auto`.
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (gates);
 [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (Server images and
 certification).
+
+### VER-76 The 3D web golden after ENV-31, and one frame for every run
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VER-49 | review |
+
+**Goal.** `xtask web-3d` failed its golden on main (mean 0.016 to 0.019 against 0.01). The browser had
+moved from Chrome 158 to 159, but that was not the cause: the commit the golden was approved at
+still passes on Chrome 159. The step is nightly only, so the merge that changed the picture did not
+run it.
+
+**Cause.** Measured on Chrome for Testing 159.0.8154.112 on SwiftShader against VER-49's golden:
+
+| Tree | Mean | p99 |
+|---|---|---|
+| `57b651785`, where the golden was approved | 0.0070 | 0.0355 |
+| `40b28e248`, main just before #1138 | 0.0070 | 0.0388 |
+| `0880f71ab`, #1138 | 0.0185 | 0.0604 |
+| `6171db5f1`, main | 0.0163, 0.0185 | 0.0554, 0.0633 |
+| #1138 with `directional_ambient` off | 0.0154 | 0.0444 |
+| main with `directional_ambient` off | 0.0128 | 0.0439 |
+
+#1138 changed the picture on purpose: the analytic sky lights by direction (ENV-31), rough surfaces
+see the two-colour sky through their lobe (LGT-56) and contact shadows count a hit by how much of
+the step is behind it (LGT-57). `reviews/engine-feedback-ruling.md` accepted them and the native
+`masked_card.png` was re-blessed; this golden was missed. LGT-56's and LGT-57's shares were not
+measured apart.
+
+**Scope.**
+- Retake `goldens/web/web_3d.png`. The limits do not change.
+- The fixture draws the same frame each run. Runs of one build differed by up to 0.0071, most of the
+  limit, for three reasons: the page moved to the Low preset when its GPU's ranking landed, on
+  another frame each run; the checked frame was counted from the pipelines being ready, while TAA's
+  jitter follows the renderer's own frame number; and the screenshot showed whichever frame was up
+  a moment later. The page now starts on Low (part of VER-62; the native shot keeps its
+  defaults), checks renderer frame 40, and holds that frame on the canvas for the screenshot.
+  `Client::frame_check_pending` says when the checked frame's colours have come.
+
+**Tests.** `xtask web-3d` passes; `web_smoke_3d`'s `scene.rs`; `euc_client`'s `frame_check` tests.
+
+**Done when.** `cargo run -p xtask -- web-3d`; `cargo run -p xtask -- ci`.
+
+**Built (review).** As scoped. The new golden against VER-49's: mean 0.0172, p99 0.0603, max 0.156. Runs
+now land on one of two pictures: 0.0013 to 0.0016 apart within one, 0.0082 to 0.0083 (p99 0.046)
+between them, so every run passes, with less room than VER-49 had. Six of nine shots landed on the
+golden's and three on the other. VER-77 looks for the reason. Ruling: `reviews/ver76-ruling.md`
+(Decision Maker, delegated, 2026-12-24), which also lets a golden be retaken for a drawing change a
+ruling has accepted, with the old and new FLIP recorded. FINALRUNS
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Goldens), VER-49, VER-62, ENV-31.
+
+### VER-77 The 3D web fixture settles to one picture
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VER-76 | todo |
+
+**Goal.** Filed by VER-76. With the preset, the frame and the jitter the same, a run of the 3D web
+fixture still settles to one of two pictures, mean 0.0083 apart by FLIP, which is most of the
+golden's 0.01. They differ along object edges and in the contact shadows. A still scene should
+settle to one picture.
+
+**Scope.** Known so far: the picture does not change while the page holds the frame; one jitter frame
+moves it by 0.0026 only; the same two pictures come back run after run. Not checked: whether the
+number of frames drawn off screen before the pipelines settle (`Client::draw`) picks the picture,
+through a history or a counter that starts on another frame. First run the fixture as
+VER-76 left it on `40b28e248`, which tells whether #1138 brought the two pictures; if it did, it is a
+renderer bug. Find which pass keeps the difference and fix it, in the renderer if a game would see it too.
+
+Until this is done, a failure of the golden is never answered with a retake to the other picture or
+with wider limits.
+
+**Tests.** Five runs of `xtask web-3d` are within mean 0.003 of each other.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Goldens), VER-76, VER-62.
