@@ -162,8 +162,22 @@ pub fn import_tiled(
     files: &BTreeMap<String, Vec<u8>>,
     options: &ImportOptions,
 ) -> Result<Imported, ImportError> {
+    import_bounded(path, bytes, files, options).map(|(imported, _)| imported)
+}
+
+/// The cells `[x0, y0, x1, y1)` a map covers from its own origin: from (0, 0), or wherever an
+/// endless map's chunks are.
+pub(crate) type Bounds = [i64; 4];
+
+/// [`import_tiled`], with the cells the map covers.
+pub(crate) fn import_bounded(
+    path: &str,
+    bytes: &[u8],
+    files: &BTreeMap<String, Vec<u8>>,
+    options: &ImportOptions,
+) -> Result<(Imported, Bounds), ImportError> {
     let format = MapFormat::from_path(path)
-        .filter(|f| *f != MapFormat::Ldtk)
+        .filter(|f| matches!(f, MapFormat::Tmx | MapFormat::Tmj))
         .or_else(|| sniff(bytes))
         .ok_or_else(|| ImportError::new(path, "not a .tmx or .tmj map"))?;
     let map = read_map(format, path, bytes)?;
@@ -214,7 +228,7 @@ fn read_map(format: MapFormat, path: &str, bytes: &[u8]) -> Result<TMap, ImportE
         MapFormat::Tmj => serde_json::from_slice::<Value>(bytes)
             .map_err(|e| format!("JSON: {e}"))
             .and_then(|root| map_from_json(path, &root)),
-        MapFormat::Ldtk => Err("an LDtk project is not a Tiled map".into()),
+        MapFormat::Ldtk | MapFormat::World => Err("not a Tiled map".into()),
     };
     map.map_err(|m| ImportError::new(path, m))
 }
@@ -860,7 +874,11 @@ impl Sets<'_> {
     }
 }
 
-fn convert(map: &TMap, sets: &[(u32, &TSet)], options: &ImportOptions) -> Result<Imported, String> {
+fn convert(
+    map: &TMap,
+    sets: &[(u32, &TSet)],
+    options: &ImportOptions,
+) -> Result<(Imported, Bounds), String> {
     if map.orientation != "orthogonal" {
         return Err(format!(
             "{} maps are not imported; only orthogonal ones",
@@ -988,13 +1006,15 @@ fn convert(map: &TMap, sets: &[(u32, &TSet)], options: &ImportOptions) -> Result
         }
         asset.map.push_objects(layer);
     }
+    let mut covers = [0, 0, i64::from(map.width), i64::from(map.height)];
     if let (true, Some((x0, y0, x1, y1))) = (map.infinite, bounds) {
+        covers = [x0, y0, x1, y1];
         // An endless map's size is the bounds of its layers' chunks.
         asset.width = u32::try_from(x1 - x0).unwrap_or(u32::MAX);
         asset.height = u32::try_from(y1 - y0).unwrap_or(u32::MAX);
     }
     asset.validate().map_err(|e| e.to_string())?;
-    Ok(Imported { asset, warnings })
+    Ok((Imported { asset, warnings }, covers))
 }
 
 /// What [`flatten`] hands each leaf layer.

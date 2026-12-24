@@ -220,14 +220,14 @@ pub(crate) fn lerp_station(a: &Station, b: &Station, u: f64) -> Station {
 
 /// Where a ground point is relative to a road: the nearest place on its centre line.
 #[derive(Clone, Copy)]
-struct Nearest {
+pub(crate) struct Nearest {
     /// The segment from station `k` to `k + 1`, and how far along it, 0 to 1.
-    k: u32,
-    u: f64,
+    pub(crate) k: u32,
+    pub(crate) u: f64,
     /// Metres to the right of the centre line (negative is left).
-    lateral: f64,
+    pub(crate) lateral: f64,
     /// Metres past the road's first or last station, 0 beside the road.
-    past_end: f64,
+    pub(crate) past_end: f64,
 }
 
 fn smoothstep(x: f64) -> f64 {
@@ -302,18 +302,17 @@ impl SourceSet {
     }
 }
 
-/// Applies one road to one tile whose minimum corner is at `(x0, z0)`. Returns whether any
-/// sample changed.
-fn apply_road(tile: &mut SourceTile, curve: &RoadCurve, x0: f64, z0: f64, leaf_m: f64) -> bool {
-    let n = usize::from(tile.resolution);
-    let spacing = leaf_m / (n - 1) as f64;
-    let falloff = f64::from(curve.road.flatten_falloff_m);
-    let margin = FLAT_MARGIN_SAMPLES * spacing;
-    let reach = curve.reach_m() + margin;
+/// The nearest centre-line point of `curve` to each of `n` by `n` points `spacing` apart from
+/// `(x0, z0)`, row-major (Z rows), where it is within `reach`.
+pub(crate) fn nearest_grid(
+    curve: &RoadCurve,
+    (x0, z0): (f64, f64),
+    spacing: f64,
+    n: usize,
+    reach: f64,
+) -> Vec<Option<Nearest>> {
     let stations = &curve.stations;
     let last_segment = stations.len() - 2;
-
-    // The nearest centre-line point of every sample within reach.
     let mut best = vec![f64::INFINITY; n * n];
     let mut nearest: Vec<Option<Nearest>> = vec![None; n * n];
     let index_range = |low: f64, high: f64, origin: f64| -> Option<(usize, usize)> {
@@ -376,7 +375,20 @@ fn apply_road(tile: &mut SourceTile, curve: &RoadCurve, x0: f64, z0: f64, leaf_m
             }
         }
     }
+    nearest
+}
 
+/// Applies one road to one tile whose minimum corner is at `(x0, z0)`. Returns whether any
+/// sample changed.
+fn apply_road(tile: &mut SourceTile, curve: &RoadCurve, x0: f64, z0: f64, leaf_m: f64) -> bool {
+    let n = usize::from(tile.resolution);
+    let spacing = leaf_m / (n - 1) as f64;
+    let falloff = f64::from(curve.road.flatten_falloff_m);
+    let margin = FLAT_MARGIN_SAMPLES * spacing;
+    let reach = curve.reach_m() + margin;
+    let stations = &curve.stations;
+    // The nearest centre-line point of every sample within reach.
+    let nearest = nearest_grid(curve, (x0, z0), spacing, n, reach);
     let conform = curve.conforms_height();
     let surface_layer = curve.road.surface_layer;
     let shoulder_layer = curve.road.shoulder_layer;

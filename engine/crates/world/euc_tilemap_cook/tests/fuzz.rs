@@ -9,12 +9,12 @@
 use std::collections::BTreeMap;
 
 use euc_memory::CountingAllocator;
-use euc_tilemap::TileMapAsset;
+use euc_tilemap::{ChunkOptions, ChunkedMap, TileMapAsset};
 use euc_tilemap_cook::{
-    dependencies, import_ldtk, import_tiled, ldtk_levels, ImportError, ImportOptions, Imported,
-    MapFormat,
+    assemble_world, dependencies, import_ldtk, import_tiled, ldtk_levels, AssembledWorld,
+    ImportError, ImportOptions, Imported, MapFormat,
 };
-use euc_verify_harness::fuzz::{AllocProbe, Fuzzer, Target};
+use euc_verify_harness::fuzz::{AllocBound, AllocProbe, Fuzzer, Target};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
@@ -22,6 +22,14 @@ static GLOBAL: CountingAllocator = CountingAllocator::new();
 const PROBE: AllocProbe = AllocProbe {
     reset: || GLOBAL.reset_largest(),
     largest: || GLOBAL.largest_allocation(),
+};
+
+/// A world names two maps far apart in a few bytes, and its file has an entry for every chunk of
+/// the rectangle round them, empty ones too. The format stops at 4 M entries (`MAX_CHUNK_ENTRIES`),
+/// 16 bytes each once read back.
+const WORLD_BOUND: AllocBound = AllocBound {
+    floor: 64 << 20,
+    per_byte: 16,
 };
 
 // The hand-made files of `tests/robustness.rs`: every feature of each format, small.
@@ -63,6 +71,52 @@ const LDTK: &str = r#"{"defs": {"tilesets": [{"uid": 1, "identifier": "T", "relP
    {"__identifier": "I", "__type": "IntGrid", "__cWid": 2, "__cHei": 1, "__gridSize": 8, "__tilesetDefUid": 1,
     "intGridCsv": [1, 0], "autoLayerTiles": [{"px": [0, 0], "src": [8, 0], "f": 1, "t": 1}, {"px": [0, 0], "src": [0, 8], "f": 0}]}]}]}"#;
 
+/// The two hand-made Tiled maps, side by side and apart.
+const WORLD: &str = r#"{"type": "world", "maps": [{"fileName": "m.tmx", "x": 0, "y": 0},
+ {"fileName": "n.tmx", "x": 16, "y": -8}, {"fileName": "m.tmx", "x": 40, "y": 24}],
+ "properties": [{"name": "k", "type": "int", "value": 1}]}"#;
+
+/// The project as a world: [`LDTK`]'s level with a place in it, and one at another depth.
+fn ldtk_world() -> String {
+    let placed = LDTK.replace(
+        r#""identifier": "L","#,
+        r#""identifier": "L", "worldX": 8, "worldY": -8, "worldDepth": 1,"#,
+    );
+    placed.replace(
+        r#""levels": ["#,
+        r#""worldLayout": "Free", "levels": [{"identifier": "M", "worldX": 0, "worldY": 0, "pxWid": 8, "pxHei": 8, "layerInstances": []}, "#,
+    )
+}
+
+fn world(path: &str, bytes: &[u8], options: &ImportOptions) -> Result<AssembledWorld, ImportError> {
+    let mut files = tsx_files(TSX.as_bytes());
+    files.insert("m.tmx".into(), TMX.as_bytes().to_vec());
+    files.insert(
+        "n.tmx".into(),
+        TMX.replace(r#"width="2""#, r#"width="2" "#).into_bytes(),
+    );
+    let chunks = ChunkOptions {
+        chunk_cells: 16,
+        min_layer_cells: 8,
+    };
+    assemble_world(path, bytes, None, &files, options, &chunks)
+}
+
+/// A world the cook writes must be one the runtime opens.
+fn check_world(made: Result<AssembledWorld, ImportError>) {
+    if let Ok(made) = made {
+        opens(&made);
+    }
+}
+
+fn opens(made: &AssembledWorld) {
+    let len = ChunkedMap::prefix_len(&made.bytes).expect("a header");
+    let map = ChunkedMap::decode(&made.bytes[..len as usize]);
+    if let Err(err) = map {
+        panic!("an assembled world does not open: {err}");
+    }
+}
+
 fn options() -> ImportOptions {
     let mut options = ImportOptions::default();
     options.tile_flags.insert("wall".into(), 1);
@@ -96,7 +150,12 @@ fn fuzz_decoders() {
     loads(&import_tiled("m.tmx", TMX.as_bytes(), &files, &options).unwrap());
     loads(&import_tiled("m.tmj", TMJ.as_bytes(), &files, &options).unwrap());
     loads(&import_ldtk("m.ldtk", LDTK.as_bytes(), "L", &BTreeMap::new(), &options).unwrap());
+    let ldtk_world = ldtk_world();
+    opens(&world("m.world", WORLD.as_bytes(), &options).unwrap());
+    opens(&world("m.ldtk", ldtk_world.as_bytes(), &options).unwrap());
     let tmx_options = options.clone();
+    let world_options = options.clone();
+    let ldtk_world_options = options.clone();
     let tmj_options = options.clone();
     let tsx_options = options.clone();
     Fuzzer::new(Some(PROBE))
@@ -126,6 +185,20 @@ fn fuzz_decoders() {
                 ));
             },
         ))
+        .target(
+            Target::new("tilemap_world", [WORLD.as_bytes().to_vec()], move |bytes| {
+                check_world(world("m.world", bytes, &world_options))
+            })
+            .alloc_bound(WORLD_BOUND),
+        )
+        .target(
+            Target::new(
+                "tilemap_ldtk_world",
+                [ldtk_world.into_bytes()],
+                move |bytes| check_world(world("m.ldtk", bytes, &ldtk_world_options)),
+            )
+            .alloc_bound(WORLD_BOUND),
+        )
         // An external tile set under a fixed map that uses it.
         .target(Target::new(
             "tilemap_tsx",

@@ -431,6 +431,7 @@
         // Crate(s)). Neither depends on the cook.
         ("euc_terrain_cook", "euc_terrain"),
         ("euc_terrain_cook", "euc_world"),
+        ("euc_terrain_cook", "euc_weather"),
         // The terrain feature draws euc_terrain's tiles, placed on euc_world's grid, as a render
         // feature of euc_renderer (terrain spec, Integration points; renderer spec, RenderFeature).
         // None of the three depends on it.

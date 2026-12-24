@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use euc_reflect::settings::{SettingValue, Values};
@@ -1176,6 +1177,109 @@ fn changed_meta_is_reread() {
     assert_eq!(third.get(ids[2]).unwrap().tags, vec!["z".to_string()]);
 }
 
+/// ADB-15: metadata a cook extracted is in the index cache with the hash of the bytes it came
+/// from, and an open has it, searchable, for as long as the source has those bytes.
+#[test]
+fn extracted_metadata_is_cached_until_its_source_changes() {
+    let scratch = Scratch::new("cache_metadata");
+    let root = scratch.0.clone();
+    let rel = |name: &str| format!("t/{name}.png");
+    let names = [
+        "same",
+        "touched",
+        "edited",
+        "retagged",
+        "reimported",
+        "racy",
+    ];
+    let ids: Vec<AssetId> = names.iter().map(|_| AssetId::new_v7()).collect();
+    for (name, id) in names.iter().zip(&ids) {
+        sidecar(&scratch, &rel(name), *id, "a", 100);
+        std::fs::write(root.join(rel(name)), name).unwrap();
+        age(&root.join(rel(name)), 100);
+    }
+    // One whose time is not yet over, so a later write could leave it as it is.
+    let ahead = 10_000_000_000;
+    age(&root.join(rel("racy")), ahead);
+    let metadata = |px: i64| {
+        MetadataMap::from([
+            (metrics::TEXTURE_PX.to_string(), SettingValue::Int(px)),
+            (metrics::WIDTH.to_string(), SettingValue::Float(px as f64)),
+            (metrics::AUDIO_SECONDS.to_string(), SettingValue::Float(0.1)),
+            ("projection".to_string(), SettingValue::Text("a b".into())),
+        ])
+    };
+    let mut db = AssetDb::open(&root, DbSettings::default()).unwrap();
+    for (name, id) in names.iter().zip(&ids) {
+        db.hash_source_file(*id, &root.join(rel(name))).unwrap();
+        db.set_metadata(*id, metadata(2048));
+    }
+    let part = db.upsert_sub_asset(ids[0], "part", types::TEXTURE, "part");
+    db.set_metadata(part, metadata(512));
+    db.save_index();
+    let written = std::fs::read(root.join(CACHE_PATH)).unwrap();
+    db.save_index();
+    assert!(written == std::fs::read(root.join(CACHE_PATH)).unwrap());
+
+    let found = |db: &AssetDb| -> BTreeSet<AssetId> {
+        let hits = db.search_text("2048px", &AssetQuery::default(), 10);
+        hits.iter().map(|hit| hit.id).collect()
+    };
+    let of = |picked: &[usize]| -> BTreeSet<AssetId> { picked.iter().map(|i| ids[*i]).collect() };
+    let again = AssetDb::open_read_only(&root, DbSettings::default()).unwrap();
+    assert_eq!((again.open_stats().cached, again.open_stats().read), (6, 0));
+    assert_eq!(found(&again), of(&[0, 1, 2, 3, 4, 5]));
+    assert_eq!(again.get(ids[0]).unwrap().metadata, metadata(2048));
+
+    age(&root.join(rel("touched")), 200);
+    std::fs::write(root.join(rel("edited")), "EDITED").unwrap();
+    age(&root.join(rel("edited")), 200);
+    std::fs::write(root.join(rel("racy")), "RACY").unwrap();
+    age(&root.join(rel("racy")), ahead);
+    sidecar(&scratch, &rel("retagged"), ids[3], "b", 200);
+    std::fs::write(root.join(rel("retagged")), "retagged").unwrap();
+    age(&root.join(rel("retagged")), 200);
+    let path = root.join(format!("{}.{META_EXTENSION}", rel("reimported")));
+    let mut meta = MetaFile::read(&path).unwrap();
+    meta.importer
+        .settings
+        .insert("max_px".into(), SettingValue::Int(256));
+    meta.write(&path).unwrap();
+    age(&path, 200);
+    // Twice: the first open writes what it settled.
+    for _ in 0..2 {
+        let db = AssetDb::open(&root, DbSettings::default()).unwrap();
+        assert_eq!(found(&db), of(&[0, 1, 3]));
+        assert!(db.get(ids[2]).unwrap().metadata.is_empty());
+        assert_eq!(db.get(ids[3]).unwrap().tags, ["b"]);
+    }
+
+    // In one session too: other bytes drop it, a rename does not, and a refresh saves both.
+    let mut db = AssetDb::open(&root, DbSettings::default()).unwrap();
+    db.set_source_hash(ids[0], ContentHash::of(b"same"));
+    assert_eq!(found(&db), of(&[0, 1, 3]), "the bytes it came from");
+    std::fs::write(root.join(rel("same")), "other").unwrap();
+    for ext in ["", ".meta"] {
+        let at = |name: &str| root.join(format!("{}{ext}", rel(name)));
+        std::fs::rename(at("touched"), at("renamed")).unwrap();
+    }
+    db.refresh_paths(&[rel("same"), rel("renamed"), rel("touched")]);
+    assert_eq!(found(&db), of(&[1, 3]));
+    let again = AssetDb::open_read_only(&root, DbSettings::default()).unwrap();
+    assert_eq!(again.open_stats().read, 0);
+    assert_eq!(found(&again), of(&[1, 3]));
+    db.set_source_hash(ids[1], ContentHash::of(b"new bytes"));
+    assert_eq!(found(&db), of(&[3]));
+
+    // Nobody knows what bytes this came from, so it is not saved.
+    let mut db = AssetDb::open(&root, DbSettings::default()).unwrap();
+    db.set_metadata(ids[4], metadata(2048));
+    assert_eq!(found(&db), of(&[1, 3, 4]));
+    db.save_index();
+    let again = AssetDb::open_read_only(&root, DbSettings::default()).unwrap();
+    assert_eq!(found(&again), of(&[1, 3]));
+}
+
 #[test]
 fn agent_write_records_agent_provenance() {
     let dir = Scratch::new("agent_write");
@@ -1515,4 +1619,382 @@ fn open_and_commit_keep_the_cycle_index() {
         &AssetDb::open(&root, DbSettings::default()).unwrap(),
         "a reopen after the commits",
     );
+}
+
+/// A database opened before a sidecar for `path` arrived, and the sidecar's bytes.
+fn arrived_after_open(dir: &Scratch, path: &str, meta: &MetaFile) -> (AssetDb, Vec<u8>) {
+    dir.file(path, b"bytes");
+    let db = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+    let file = meta_path_for(&dir.0.join(path));
+    meta.write(&file).unwrap();
+    (db, std::fs::read(file).unwrap())
+}
+
+fn theirs() -> MetaFile {
+    let mut meta = MetaFile::new(AssetId::new_v7(), types::TEXTURE, importer("png"));
+    meta.tags = vec!["theirs".into()];
+    meta.description = Some("their words".into());
+    meta.provenance = vec![human(b"bytes")];
+    meta
+}
+
+/// ADB-16: a `.meta` that arrived after the open keeps its id through every write that would
+/// have made a new one.
+#[test]
+fn writes_adopt_a_sidecar_that_arrived_after_the_open() {
+    let dir = Scratch::new("adopt");
+    let on_disk = |path: &str| MetaFile::read(&meta_path_for(&dir.0.join(path))).unwrap();
+
+    let meta = theirs();
+    let (mut db, bytes) = arrived_after_open(&dir, "a.png", &meta);
+    assert!(db.has_unread_sidecar("a.png") && !db.sidecar_is_current("a.png"));
+    let id = db
+        .ensure_source("a.png", types::FILE, importer("other"))
+        .unwrap();
+    assert_eq!(id, meta.id);
+    assert!(!db.has_unread_sidecar("a.png") && db.sidecar_is_current("a.png"));
+    let record = db.get(id).unwrap();
+    assert_eq!(
+        (record.type_id.as_str(), record.tags.len()),
+        (types::TEXTURE, 1)
+    );
+    assert_eq!(
+        std::fs::read(meta_path_for(&dir.0.join("a.png"))).unwrap(),
+        bytes
+    );
+
+    // `record_write` appends to what was there.
+    let meta = theirs();
+    let (mut db, _) = arrived_after_open(&dir, "b.png", &meta);
+    let asset = || NewAsset {
+        path: "b.png".into(),
+        type_id: types::FILE.into(),
+        importer: importer("other"),
+        ..NewAsset::default()
+    };
+    let origin = human(b"").origin;
+    let known = db.record_write(
+        asset(),
+        ContentHash::of(b"bytes"),
+        origin.clone(),
+        "CC0-1.0",
+    );
+    assert_eq!(known, Ok((meta.id, false)));
+    let new = db.record_write(asset(), ContentHash::of(b"more"), origin, "CC0-1.0");
+    assert_eq!(new, Ok((meta.id, true)));
+    assert_eq!(on_disk("b.png").id, meta.id);
+    assert_eq!(on_disk("b.png").provenance.len(), 2);
+
+    // `create` gives the sidecar's id and adds to it, replacing nothing it says.
+    let meta = theirs();
+    let (mut db, _) = arrived_after_open(&dir, "c.png", &meta);
+    let mut txn = db.write();
+    let id = txn.create(NewAsset {
+        path: "c.png".into(),
+        type_id: types::FILE.into(),
+        importer: importer("other"),
+        tags: vec!["ours".into()],
+        description: Some("our words".into()),
+        budget: Some("prop.small".into()),
+        provenance: vec![human(b"bytes"), generated(b"more", "T-1")],
+    });
+    let info = txn.commit().unwrap();
+    assert_eq!((id, info.changed), (meta.id, vec![meta.id]));
+    let merged = on_disk("c.png");
+    assert_eq!(merged.id, meta.id);
+    assert_eq!(merged.type_id, types::TEXTURE);
+    assert_eq!(merged.importer, meta.importer);
+    assert_eq!(merged.tags, ["ours", "theirs"]);
+    assert_eq!(merged.description, meta.description);
+    assert_eq!(merged.budget.as_deref(), Some("prop.small"));
+    assert_eq!(merged.provenance.len(), 2);
+    assert_eq!(db.get(id).unwrap().provenance.entries, merged.provenance);
+}
+
+/// ADB-16: a `.meta` that does not parse is never written over, and the refusal names it.
+#[test]
+fn writes_refuse_a_sidecar_that_does_not_parse() {
+    let dir = Scratch::new("unread");
+    let conflict = b"<<<<<<< ours\n(id: 1)\n=======\n(id: 2)\n>>>>>>> theirs\n";
+    dir.file("a.png", b"bytes");
+    dir.file("a.png.meta", conflict);
+    dir.file("free.png", b"bytes");
+    let mut db = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+    assert_eq!(db.problems().len(), 1);
+    let asset = || NewAsset {
+        path: "a.png".into(),
+        ..NewAsset::default()
+    };
+    let refused = |err: AssetDbError| match err {
+        AssetDbError::SidecarUnread { path, .. } => assert_eq!(path, "a.png.meta"),
+        other => panic!("{other:?}"),
+    };
+    refused(
+        db.ensure_source("a.png", types::TEXTURE, importer("png"))
+            .unwrap_err(),
+    );
+    refused(
+        db.record_write(
+            asset(),
+            ContentHash::of(b"bytes"),
+            human(b"").origin,
+            "CC0-1.0",
+        )
+        .unwrap_err(),
+    );
+    // The whole transaction is refused, with nothing of it written.
+    let mut txn = db.write();
+    txn.create(NewAsset {
+        path: "free.png".into(),
+        ..NewAsset::default()
+    });
+    txn.create(asset());
+    refused(txn.commit().unwrap_err());
+    assert!(!dir.0.join("free.png.meta").exists());
+    // Nor does a move land on it.
+    let free = db
+        .ensure_source("free.png", types::TEXTURE, importer("png"))
+        .unwrap();
+    let mut txn = db.write();
+    txn.move_to(free, "a.png");
+    refused(txn.commit().unwrap_err());
+
+    assert_eq!(std::fs::read(dir.0.join("a.png.meta")).unwrap(), conflict);
+    assert_eq!(std::fs::read(dir.0.join("free.png")).unwrap(), b"bytes");
+    assert_eq!(db.by_path("a.png"), None);
+    assert_eq!(db.problems().len(), 1, "listed once: {:?}", db.problems());
+}
+
+/// ADB-16: a source in a folder no open enters keeps its id from one database to the next,
+/// where each used to write a new one.
+#[test]
+fn a_sidecar_outside_the_scan_keeps_its_id() {
+    let dir = Scratch::new("adopt_hidden");
+    dir.file(".shared/a.bin", b"bytes");
+    let ensure = || {
+        let mut db = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+        assert_eq!(db.by_path(".shared/a.bin"), None);
+        db.ensure_source(".shared/a.bin", types::FILE, importer("file"))
+            .unwrap()
+    };
+    assert_eq!(ensure(), ensure());
+}
+
+const CONFLICT: &[u8] = b"<<<<<<< ours\n(id: 1)\n=======\n(id: 2)\n>>>>>>> theirs\n";
+
+/// A database that has made records for `paths`, in order.
+fn with_sources(dir: &Scratch, paths: &[&str]) -> (AssetDb, Vec<AssetId>) {
+    let mut db = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+    let ids = paths
+        .iter()
+        .map(|path| {
+            dir.file(path, b"bytes");
+            db.ensure_source(path, types::TEXTURE, importer("png"))
+                .unwrap()
+        })
+        .collect();
+    (db, ids)
+}
+
+/// Edits the `.meta` of `path` as a person with a text editor would, and returns what it says.
+fn edit_outside(dir: &Scratch, path: &str, edit: impl FnOnce(&mut MetaFile)) -> MetaFile {
+    let file = meta_path_for(&dir.0.join(path));
+    let mut meta = MetaFile::read(&file).unwrap();
+    edit(&mut meta);
+    meta.write(&file).unwrap();
+    meta
+}
+
+fn with_usage(meta: &mut MetaFile, usage: &str) {
+    let usage = SettingValue::Text(usage.into());
+    meta.importer.settings.insert("usage".into(), usage);
+}
+
+/// ADB-17: a change to an asset goes on top of what its `.meta` says now, not of what it said
+/// when the database read it.
+#[test]
+fn a_commit_keeps_what_was_edited_outside() {
+    let dir = Scratch::new("edit_kept");
+    let paths = ["a.png", "b.png", "c.png"];
+    let (mut db, ids) = with_sources(&dir, &paths);
+    let edit = |meta: &mut MetaFile| {
+        meta.tags = vec!["outside".into()];
+        meta.description = Some("by hand".into());
+        with_usage(meta, "data");
+        meta.references = vec![DeclaredRef {
+            id: ids[1],
+            kind: EdgeKind::Soft,
+        }];
+        meta.provenance.push(generated(b"bytes", "T-1"));
+    };
+    let on_disk = |path: &str| MetaFile::read(&meta_path_for(&dir.0.join(path))).unwrap();
+
+    // One field each: the rest of the edit stays, in the file and in the record.
+    let edited = edit_outside(&dir, "a.png", edit);
+    let mut txn = db.write();
+    txn.set_tags(ids[0], &["ours".to_string()]);
+    txn.commit().unwrap();
+    let expected = MetaFile {
+        tags: vec!["ours".into()],
+        ..edited
+    };
+    assert_eq!(on_disk("a.png"), expected);
+    assert!(db.sidecar_is_current("a.png"));
+    assert_eq!(db.dependencies(ids[0]), [ids[1]]);
+
+    // An approval finds the entry the edit added, and `record_write` appends after it.
+    edit_outside(&dir, "b.png", edit);
+    let mut txn = db.write();
+    txn.approve(ids[1], ContentHash::of(b"bytes"), UserId::new("u:bob"));
+    txn.commit().unwrap();
+    assert_eq!(on_disk("b.png").description.as_deref(), Some("by hand"));
+    assert!(on_disk("b.png").provenance[0].approved_by.is_some());
+    edit_outside(&dir, "b.png", |meta| meta.tags.push("again".into()));
+    let asset = NewAsset {
+        path: "b.png".into(),
+        ..NewAsset::default()
+    };
+    let origin = human(b"").origin;
+    let known = db.record_write(
+        asset.clone(),
+        ContentHash::of(b"bytes"),
+        origin.clone(),
+        "CC0-1.0",
+    );
+    assert_eq!(known, Ok((ids[1], false)));
+    let new = db.record_write(asset, ContentHash::of(b"more"), origin, "CC0-1.0");
+    assert_eq!(new, Ok((ids[1], true)));
+    assert_eq!(on_disk("b.png").tags, ["again", "outside"]);
+    assert_eq!(on_disk("b.png").provenance.len(), 2);
+
+    // A move takes the edit along.
+    let edited = edit_outside(&dir, "c.png", edit);
+    let mut txn = db.write();
+    txn.move_to(ids[2], "d.png");
+    txn.commit().unwrap();
+    assert_eq!(on_disk("d.png"), edited);
+    // A `.meta` that is gone is written again.
+    std::fs::remove_file(dir.0.join("d.png.meta")).unwrap();
+    let mut txn = db.write();
+    txn.set_budget(ids[2], Some("prop.small".into()));
+    txn.commit().unwrap();
+    assert_eq!(on_disk("d.png").id, ids[2]);
+}
+
+/// ADB-17: a `.meta` that stopped parsing, or that now names another asset, is not written over
+/// or removed, and nothing else in the transaction is written.
+#[test]
+fn a_commit_refuses_a_sidecar_it_cannot_apply_to() {
+    let dir = Scratch::new("edit_refused");
+    let (mut db, ids) = with_sources(&dir, &["a.png", "b.png"]);
+    let bytes = |path: &str| std::fs::read(meta_path_for(&dir.0.join(path))).unwrap();
+    let refused = |err: AssetDbError| match err {
+        AssetDbError::SidecarUnread { path, reason } => {
+            assert_eq!(path, "a.png.meta");
+            reason
+        }
+        other => panic!("{other:?}"),
+    };
+    let b = bytes("b.png");
+    let tag_both = |db: &mut AssetDb| {
+        let mut txn = db.write();
+        txn.set_tags(ids[1], &["x".to_string()]);
+        txn.set_tags(ids[0], &["x".to_string()]);
+        txn.commit()
+    };
+
+    let good = bytes("a.png");
+    dir.file("a.png.meta", CONFLICT);
+    refused(tag_both(&mut db).unwrap_err());
+    let mut txn = db.write();
+    txn.delete(ids[0], DeletePolicy::Force);
+    refused(txn.commit().unwrap_err());
+    assert_eq!(bytes("a.png"), CONFLICT);
+    assert_eq!(bytes("b.png"), b);
+    assert!(db.get(ids[1]).unwrap().tags.is_empty());
+    // Mended, the same change goes through.
+    dir.file("a.png.meta", &good);
+    tag_both(&mut db).unwrap();
+
+    // Another asset's sidecar is there now: the refusal names it, and the database holds it.
+    let new_id = AssetId::new_v7();
+    edit_outside(&dir, "a.png", |meta| meta.id = new_id);
+    let theirs = bytes("a.png");
+    let reason = refused(tag_both(&mut db).unwrap_err());
+    assert!(reason.contains(&new_id.to_string()), "{reason}");
+    assert_eq!(bytes("a.png"), theirs);
+    assert_eq!(db.by_path("a.png"), Some(new_id));
+    assert!(db.get(ids[0]).is_none());
+    assert_eq!(db.take_reimports(), [new_id]);
+}
+
+/// ADB-17: a sidecar that is a link is refused, and nothing it points at gets in.
+#[cfg(unix)]
+#[test]
+fn an_edit_is_not_taken_in_through_a_link() {
+    let dir = Scratch::new("edit_link");
+    let (mut db, ids) = with_sources(&dir, &["a.png"]);
+    let meta = dir.0.join("a.png.meta");
+    edit_outside(&dir, "a.png", |meta| meta.tags = vec!["linked".into()]);
+    std::fs::rename(&meta, dir.0.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(dir.0.join("elsewhere"), &meta).unwrap();
+    let mut txn = db.write();
+    txn.set_budget(ids[0], None);
+    let err = txn.commit().unwrap_err();
+    assert!(matches!(err, AssetDbError::WriteRefused { .. }), "{err:?}");
+    assert!(db.get(ids[0]).unwrap().tags.is_empty());
+}
+
+/// ADB-17: only an outside edit of how a source is imported asks for another import, however it
+/// reaches the database.
+#[test]
+fn only_outside_importer_edits_ask_for_a_reimport() {
+    let dir = Scratch::new("reimport");
+    let (mut db, ids) = with_sources(&dir, &["a.png", "b.png"]);
+    let listed = ["a.png.meta".to_string()];
+    let mut txn = db.write();
+    txn.create(NewAsset {
+        path: "new.png".into(),
+        importer: importer("png"),
+        tags: vec!["z".into(), "a".into(), "z".into()],
+        ..NewAsset::default()
+    });
+    txn.set_tags(ids[0], &["ours".to_string()]);
+    txn.commit().unwrap();
+    assert!(db.sidecar_is_current("new.png"), "its tags are in order");
+    edit_outside(&dir, "a.png", |meta| meta.tags.clear());
+    db.refresh_paths(&listed);
+    assert_eq!(db.take_reimports(), []);
+
+    // By a refresh, by a commit that found the edit first, and by an adopt.
+    edit_outside(&dir, "a.png", |meta| with_usage(meta, "data"));
+    db.refresh_paths(&listed);
+    assert_eq!(db.take_reimports(), [ids[0]]);
+    assert_eq!(db.take_reimports(), []);
+    edit_outside(&dir, "b.png", |meta| with_usage(meta, "data"));
+    let mut txn = db.write();
+    txn.set_tags(ids[1], &["ours".to_string()]);
+    txn.commit().unwrap();
+    assert_eq!(db.take_reimports(), [ids[1]]);
+    edit_outside(&dir, "b.png", |meta| with_usage(meta, "normal"));
+    assert!(db.adopt_sidecars(&["b.png".to_string()]).is_empty());
+    assert_eq!(db.take_reimports(), [ids[1]]);
+
+    // A conflict drops the record. Mended as it was, nothing is out of date; mended with other
+    // settings, it is.
+    let same = std::fs::read(dir.0.join("a.png.meta")).unwrap();
+    for (usage, expected) in [("data", vec![]), ("normal", vec![ids[0]])] {
+        dir.file("a.png.meta", CONFLICT);
+        if usage == "data" {
+            db.refresh_paths(&listed);
+        } else {
+            assert_eq!(db.adopt_sidecars(&["a.png".to_string()]).len(), 1);
+        }
+        assert_eq!(db.by_path("a.png"), None);
+        dir.file("a.png.meta", &same);
+        edit_outside(&dir, "a.png", |meta| with_usage(meta, usage));
+        db.refresh_paths(&listed);
+        assert_eq!(db.by_path("a.png"), Some(ids[0]));
+        assert_eq!(db.take_reimports(), expected);
+    }
 }

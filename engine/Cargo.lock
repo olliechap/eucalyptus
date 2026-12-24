@@ -2829,6 +2829,7 @@ dependencies = [
  "euc_nav_build",
  "euc_terrain",
  "euc_verify_harness",
+ "euc_weather",
  "euc_world",
  "euc_world_cook",
  "ron",
@@ -2887,8 +2888,11 @@ dependencies = [
 name = "euc_tilemap_cook"
 version = "0.1.0"
 dependencies = [
+ "euc_asset_db",
+ "euc_asset_pipeline",
  "euc_compress",
  "euc_ddc",
+ "euc_io",
  "euc_math",
  "euc_memory",
  "euc_tilemap",

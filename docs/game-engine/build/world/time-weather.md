@@ -40,8 +40,10 @@
   hour, season id and `env.night` flag go into the world's `LayerContext` through the
   `LayerSignals` latch, and `WorldPartitionPlugin` evaluates the layers against it.
 - Shelter from data layers (WTHR-16, review): a layer's mask replaces the cell's while the layer
-  is active, by priority, then id.
-- **Missing:** the `SHLT` cook (TERR-39), replication (WTHR-06).
+  is active, by priority, then id. Several active layers combine texel by texel (WTHR-17,
+  review): the highest that differs from the base wins.
+- The `SHLT` cook is terrain's (TERR-39, review).
+- **Missing:** replication (WTHR-06).
   Settings: 15 keys, 11 live (there are no wind settings).
 
 P4's WPs are expanded one at a time as they are built; the rest are outlines.
@@ -1139,7 +1141,7 @@ are not the reference runner's numbers (VER-20).
 - `bench_wetness` is over its 0.15 ms target on the container (under the 0.30 ms hard limit);
   the reference run decides the row (VER-20). The texel fill is the cost; a further step would
   fill a row in exposure runs or in four-lane batches.
-- Nothing cooks `SHLT` yet (TERR-39): until then P5 roofs stay wet. Shelter from data layers is
+- `SHLT` is cooked by TERR-39 (review). Shelter from data layers is
   WTHR-16 (review), which replaced `ignored_layer_payloads`. Seasons and the data-layer signals
   are WTHR-15. Late-joiner wetness, classes included, is WTHR-06's.
 - `xtask ci` (hours long) was not run for this WP. The commands under "Done when" but `ci`
@@ -1569,7 +1571,7 @@ other tests are unchanged.
 - `ShelterKind::staged` counts masks that wait for their cell or layer, not cells.
 
 **Still open.**
-- Nothing cooks `SHLT` yet, base or layer (TERR-39).
+- `SHLT` is cooked by TERR-39 (review), base and layer.
 - `xtask ci` was not run for this WP.
 
 **Spec.** [time-weather.md](../../modules/world/time-weather.md) ("Surface wetness, puddles and
@@ -1579,11 +1581,61 @@ snow"); world partition's data layers.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | WTHR-16, TERR-39 | todo |
+| P5 | S | WTHR-16, TERR-39 | review |
 
 **Scope.** Filed by `reviews/p5/batch2-ruling.md` (point 2). Two layers that each break one building of a cell
 should both show. Per texel, the highest active layer that differs from the base wins, else the base.
 No format change. Test two broken roofs in one cell.
+
+**Read first.** `reviews/p5/batch2-ruling.md` (point 2); WTHR-16 above; TERR-39 (a layer's mask is the whole
+cell in that state); `euc_weather/src/shelter.rs` (`ShelterKind::apply`, `ShelterMap::insert_shared`).
+
+**Change.** `euc_weather`: `src/shelter.rs`, `tests/shelter.rs`. `euc_terrain_cook`:
+`tests/shelter.rs` only. Docs: Implementation status, the Exposure bullet, `progress.md`. No public
+name, setting or byte of `SHLT` changes.
+
+**Steps.**
+1. With no layer active on a cell its base mask is resident, and with one that layer's is, whole,
+   as in WTHR-16: the rule gives the same texels, and the mask stays shared, not copied.
+2. With several, make one mask. A texel is both its bytes, exposure and capacity. Each is that of the
+   highest layer (priority, then id) whose texel differs from the base's, or else the base's.
+3. A cell without a base mask counts as open sky, 255 in both planes, which reads as no mask does.
+4. Masks of several resolutions combine at the finest, each read at the texel under the fine one's middle.
+5. The map changes, and its revision moves, only when the resident mask's bytes do.
+
+**Tests.** `euc_weather/tests/shelter.rs`: `two_broken_roofs_in_one_cell_both_show`;
+`each_texel_is_the_highest_layers_that_differs_from_the_base`;
+`layers_combine_over_open_sky_without_a_base`; `masks_of_several_resolutions_combine_at_the_finest`;
+`combined_masks_depend_only_on_the_active_layers` (seeded switches of overlapping layers against the
+rule, texel by texel, and the revision). `euc_terrain_cook/tests/shelter.rs`:
+`two_layers_that_each_break_a_roof_show_as_both_broken` (cooked masks through the kind, equal to the
+cook with both gone). WTHR-16's tests are unchanged.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_weather`; `cargo test -p euc_terrain_cook --test shelter`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The resident mask depends only on which layers are active, not on the order they were
+switched.
+
+**Built (review).** As the text. Provisional on: WTHR-16 and TERR-39 (review). Choices made here:
+
+- **A texel is won whole.** The exposure and the capacity of a place come from one layer, so rubble that
+  only sheds water still hides what a lower layer says of the sky there.
+- **A layer that changes nothing no longer moves the revision.** WTHR-16 compared which mask it was;
+  this compares bytes, so the clipmap refills nothing for it.
+
+**Measured** (release, on the cloud container, a layer switched on over others): 0.10 to 0.19 ms for a
+128² mask with 2 to 4 layers, 0.4 to 0.7 ms at 256², 6 to 12 ms at the largest side, 1,024². It is
+paid on a switch, or when a cell comes with several layers on, never on a read. The combined mask is
+one more mask in memory for its cell (32 KB at 1 m), counted by `ShelterMap::heap_bytes`.
+
+**Still open.**
+- Where two roofs overlap and each layer breaks one, the ground under both still reads dry with both
+  gone: each layer's mask has the other roof over it, so neither differs from the base there. Only a
+  layer cooked for both states says otherwise.
+- `xtask ci` was not run for this WP.
 
 **Spec.** [time-weather.md](../../modules/world/time-weather.md) ("Surface wetness, puddles and snow");
 WTHR-16.
