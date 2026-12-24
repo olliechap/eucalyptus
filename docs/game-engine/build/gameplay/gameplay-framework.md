@@ -3395,7 +3395,7 @@ throw.
 Still open:
 - A diver does not fit where only a crouched pawn does.
 - Swimming makes no noise that bots hear.
-- A walker stops at steps higher than about 0.15 m, though `step_height_m` is 0.45 m: PHYS-57. A
+- A walker stops at steps higher than about 0.15 m, though `step_height_m` is 0.45 m: PHYS-60. A
   swimmer at the surface climbs out over the full height.
 - Vaulting, climbing and weapons in the water are not limited; a game decides.
 
@@ -3446,7 +3446,7 @@ correction, and another client has the current of a pawn it does not predict.
 with tests: animation on networked pawns takes the flow off, a pawn pinned to a wall is still and
 silent, anti-cheat's hearing uses the pawn's own movement, stepping out of water is stamped so the
 validator does not flag it, a ladder under water uses up breath, and four sentences in the docs.
-PHYS-57 is filed rather than fixed here.
+PHYS-60 is filed rather than fixed here.
 
 **Spec.** Gameplay-framework Movement.
 

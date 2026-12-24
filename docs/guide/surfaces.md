@@ -131,4 +131,4 @@ gameplay_net.register(&mut prediction); // GameplayNetPlugin, after it
 
 A diver does not fit where only a crouched pawn does, and swimming makes no noise bots hear. A pawn
 cannot jump off a bouncy floor until it comes to rest. Slippery slopes do not pull a pawn down. Flow
-is level only. A walker stops at steps higher than about 0.15 m (PHYS-57): use a ramp's collider.
+is level only. A walker stops at steps higher than about 0.15 m (PHYS-60): use a ramp's collider.

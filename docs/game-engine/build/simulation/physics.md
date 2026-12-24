@@ -3930,7 +3930,7 @@ the `f32` inputs; that the `phys39` token gives main's moves.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-c-ruling.md` row 18: MARK WITH CARRY (VER-20); built in #1011 (`5f06a5e0c`); retro read in the ruling (no review named #1011); absolute bars carried to VER-20; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"), and at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok"). Every dependency is `done`.
 
-### PHYS-57 A walker climbs steps as high as its step height
+### PHYS-60 A walker climbs steps as high as its step height
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
