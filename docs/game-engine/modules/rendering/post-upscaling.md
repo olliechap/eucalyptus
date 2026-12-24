@@ -87,6 +87,8 @@
 
 **Review (a light bloom, POST-36, review).** `r.post.bloom_light` (on at Phone) starts the bloom chain at a quarter of the output on each axis, a level shorter, and composites it with four bilinear samples a pixel instead of nine. Its look is not approved yet.
 
+**Built (a look the settings cannot undo, POST-37, review).** `PostHandle::force_upscaler(Option<&str>)` and `PostHandle::force_color_limit(Option<ColorLimit>)` win over the stack's upscaler and colour limit until cleared, as `force_render_scale` does over the scale. A client applies the player's settings after the game starts, which put back what a game had set through `PostHandle::update`. `PostHandle::stack` still gives the player's choice; `PostHandle::view_stack` gives what was drawn. With nothing forced nothing changes. Test: `a_forced_look_outlives_the_players_settings`.
+
 ## Purpose and scope
 
 `euc_post` turns the lit, jittered, internal-resolution HDR scene into the final display image:
