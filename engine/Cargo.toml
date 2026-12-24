@@ -8,6 +8,8 @@ members = [
     "xtask/fixtures/web_2d",
     "xtask/fixtures/web_3d",
     "xtask/fixtures/web_net",
+    # The phone measurement page (VER-75).
+    "xtask/fixtures/web_phone",
     "xtask/fixtures/web_net_server",
     "xtask/fixtures/web_soak",
     "xtask/fixtures/web_touch",

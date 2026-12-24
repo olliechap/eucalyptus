@@ -13,7 +13,8 @@
 //! suspension and tyre; the [`SurfaceGripTable`] says how each surface grips.
 //!
 //! The same step runs the [`Drivetrain`]: engine, clutch, gearbox and differentials turn the wheels,
-//! whose tyres push the chassis.
+//! whose tyres push the chassis. The assists a description switches on ([`AssistDesc`]) keep the
+//! wheels from locking and spinning and the vehicle from sliding, and the air drags and presses.
 //!
 //! After the physics step every vehicle's [`VehicleTelemetry`] says how it drives, and its chassis'
 //! collisions come out as [`VehicleEvent`]s: what audio, effects, the HUD and haptics read.
@@ -24,6 +25,7 @@
 //! This is a shared crate: a dedicated server links it. It names no rendering, windowing or
 //! audio crate, and reads no wall clock.
 
+mod assists;
 mod desc;
 mod drivetrain;
 mod error;

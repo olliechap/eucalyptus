@@ -943,6 +943,12 @@ impl MapCasterDraws for ProxyDraws {
         self.casters
     }
 
+    fn casts_in(&self, map: usize) -> bool {
+        self.maps
+            .get(map)
+            .is_some_and(|lists| lists.iter().any(|l| !l.is_empty()))
+    }
+
     fn record(&self, pass: &mut MapCasterPass<'_, '_>) {
         let Some(lists) = self.maps.get(pass.map) else {
             return;

@@ -1,4 +1,4 @@
-//! Stepping wheels and their drivetrain allocates nothing (VEH-03, VEH-05), at both fidelities and
+//! Stepping wheels, their drivetrain, assists and air allocates nothing (VEH-03, VEH-05, VEH-06), at both fidelities and
 //! with either tyre model. Its own test binary without libtest's harness, and physics without
 //! workers, so nothing else allocates while the counter runs.
 
@@ -10,8 +10,8 @@ use euc_physics::{
     WorldTransform,
 };
 use euc_vehicles::{
-    examples, step_wheels, ChassisKinematics, Fidelity, SurfaceGripTable, TyreModelKind,
-    VehicleInput, VehicleModel, WheelStepContext, Wheels,
+    examples, step_wheels, AssistMask, ChassisKinematics, Fidelity, SurfaceGripTable,
+    TyreModelKind, VehicleInput, VehicleModel, WheelStepContext, Wheels,
 };
 
 #[global_allocator]
@@ -61,6 +61,7 @@ fn main() {
                 tyres: TyreModelKind::ALL[tick % 2],
                 wetness: 0.5,
                 substeps: 4,
+                assists: AssistMask::ALL,
                 dt: 1.0 / 60.0,
             };
             let fidelity = [Fidelity::Full, Fidelity::Reduced][tick / 2 % 2];
@@ -73,7 +74,10 @@ fn main() {
     let before = GLOBAL.report().allocations;
     let impulses = run(200);
     let after = GLOBAL.report().allocations;
-    assert_eq!(impulses, 800, "every wheel stood on the ground");
+    assert_eq!(
+        impulses, 1000,
+        "every wheel stood on the ground, in the wind"
+    );
     assert!(wheels.drivetrain().gear > 0, "the drivetrain ran");
     println!(
         "wheels_alloc: {} allocations in 200 warm steps",

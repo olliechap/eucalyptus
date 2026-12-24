@@ -257,7 +257,10 @@ Render submit (one job, critical priority)
 - In a browser build (wasm32) no RHI call waits at all, on WebGPU or WebGL2: the page has one
   thread, and a promise settles only when its task queue runs. The blocking calls return
   `RhiError::WouldBlock`, naming the async form, and log one `Unsupported` validation record per
-  call site; `end_frame` polls instead of waiting for the frames in flight (RHI-34).
+  call site; `end_frame` polls instead of waiting for the frames in flight (RHI-34), and
+  the page's loop asks `Device::frame_room` before each frame, so no more than
+  `rhi.max_frames_in_flight` are queued (RHI-46, review). A page that has had no room for 10 s
+  draws one frame anyway.
 
 ### Synchronisation
 

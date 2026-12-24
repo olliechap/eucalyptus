@@ -46,6 +46,7 @@ pub mod sdf_gi;
 pub mod settings;
 pub mod shaders;
 pub mod shadow;
+pub mod shadow_keep;
 pub mod streamed_captures;
 pub mod surface_cache;
 mod surface_cache_gpu;

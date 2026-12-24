@@ -3,6 +3,7 @@
 use euc_math::Vec3;
 
 use super::hull::Hull;
+use super::tree::Bounds;
 use super::vec::{v, Frame, V};
 
 /// A convex shape in its own frame. Capsules and cylinders lie along local Y, and a capsule's
@@ -23,7 +24,7 @@ pub(crate) enum Convex<'a> {
         half_height: f32,
         radius: f32,
     },
-    /// Two-sided: which side of a mesh is solid is the midphase's to say (PHYS-09b).
+    /// Two-sided: which side of a mesh is solid is `facing.rs`'s to say.
     Triangle([Vec3; 3]),
     Hull(&'a Hull),
 }
@@ -93,6 +94,70 @@ impl<'a> Solid<'a> {
     /// lowest vertex.
     pub fn support(&self, d: V) -> V {
         self.at.point(self.core.support(self.at.inv_dir(d)))
+    }
+
+    /// The box round it, radius and all.
+    pub fn bounds(&self) -> Bounds {
+        let low = |d: V| self.support(-d).dot(d);
+        let high = |d: V| self.support(d).dot(d);
+        let [x, y, z] = [0, 1, 2].map(V::axis);
+        Bounds {
+            low: v(low(x), low(y), low(z)),
+            high: v(high(x), high(y), high(z)),
+        }
+        .grown(self.radius)
+    }
+
+    /// Calls `each` with the outward unit normal of every flat of the core.
+    pub fn each_flat(&self, each: &mut impl FnMut(V)) {
+        let mut both = |n: V| {
+            each(n);
+            each(-n);
+        };
+        match self.core {
+            Core::Point | Core::Segment(_) => {}
+            Core::Triangle([a, b, c]) => {
+                if let Some(n) = (b - a).cross(c - a).unit() {
+                    both(self.at.dir(n));
+                }
+            }
+            Core::Box(_) => self.at.cols.into_iter().for_each(both),
+            Core::Cylinder { .. } => both(self.at.cols[1]),
+            Core::Hull(hull) => {
+                for f in &hull.faces {
+                    each(self.at.dir(f.normal));
+                }
+            }
+        }
+    }
+
+    /// Calls `each` with the direction of every straight edge of the core, and of a cylinder's axis, of
+    /// any length and either way.
+    pub fn each_edge(&self, each: &mut impl FnMut(V)) {
+        match self.core {
+            Core::Point => {}
+            Core::Segment(_) | Core::Cylinder { .. } => each(self.at.cols[1]),
+            Core::Triangle([a, b, c]) => {
+                for e in [b - a, c - b, a - c] {
+                    each(self.at.dir(e.unit().unwrap_or(V::ZERO)));
+                }
+            }
+            Core::Box(_) => self.at.cols.into_iter().for_each(each),
+            Core::Hull(hull) => {
+                for face in 0..hull.faces.len() {
+                    let ring = hull.ring(face);
+                    for (i, (from, _)) in ring.iter().enumerate() {
+                        let to = ring[(i + 1) % ring.len()].0;
+                        // Each edge is in two rings, once each way.
+                        if *from < to {
+                            let p = |i: u16| V::of(hull.vertices[usize::from(i)]);
+                            let along = (p(to) - p(*from)).unit();
+                            each(self.at.dir(along.unwrap_or(V::ZERO)));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// A point inside.

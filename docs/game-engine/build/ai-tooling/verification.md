@@ -2136,6 +2136,8 @@ Still open:
 - Person check: PHYS-13a: `bench_activate_chunks_40` and `bench_let_go_chunks_200` (`cargo test --release -p euc_physics --test bench_destruction_bulk -- --ignored --nocapture`) on the reference machine, at the worse of one region and a region edge: 0.03 ms target and 0.075 ms hard limit, 0.35 ms and 0.70 ms. Both missed their hard limits on a shared 4-core container (0.26 to 0.33 ms for a cell's first cut, 0.089 to 0.111 ms for a later one; 0.75 to 0.89 ms). The first cut needs PHYS-56.
 - Person check: PHYS-12a: `bench_cloth_40` on the reference machine (14 workers) against 0.6 ms and the 1.0 ms hard limit. Over 1.0 ms reopens PHYS-12a; between 0.6 and 1.0 ms is a budget question.
 - Person check: VEH-03, VEH-04, VEH-05: the vehicle step on the reference machine: Reduced (2.0 to 2.3 µs here) against 2 µs and the 3 µs hard limit, Magic Formula at Full (9.8 to 10.6 µs here) against 10 and 15 µs.
+- Person check: VEH-03, PHYS-55: the wheel step on terrain, `cost_of_a_step` (`cargo test --release -p euc_vehicles --test wheels -- --ignored --nocapture cost`) on the reference machine, against the same limits (Full 10 and 15 µs, Reduced 2 and 3 µs). On a height field, medians here on a busy shared container: brush Full 10.5 µs, brush Reduced 2.6 µs, Magic Formula Full 16.4 µs, Magic Formula Reduced 3.6 µs. On a mesh: 11.1, 3.1, 13.5 and 3.3 µs. A hard limit missed there means culling triangles in the exact sweep first, not a new budget (`reviews/exact-sweeps-midphase-ruling.md`, A, ruling 4).
+- Person check: VEH-06: the same rows with every assist on, there. Here, on a shared machine: Reduced 2.7 and 2.8 µs on slabs, 2.9 and 3.1 µs on a height field, 3.5 and 3.7 µs on a mesh (brush and Magic Formula); Full 5.4 to 13.9 µs. The 3 µs hard limit stays, and a miss there means culling triangles first (`reviews/rays-kernel-seams-handling-ruling.md`, D).
 - Person check: PHYS-18: `bench_step_subset` and `bench_step_subset_quiet` on the reference machine.
 - Person check: BUILD-07: the build-time baseline on the reference machine. Run `cargo run -p xtask -- build --profile client-ship --time` and the same with `server-ship`. The clean and incremental wall times from `target/build-times/<profile>.json` go into `verify/baselines/` in a commit of their own, which a person approves (`qa-lead` owns that protected area). No build-time baseline is committed yet.
 - Person check: PHYS-19: the rewind benches on the reference machine (14 workers).
@@ -5058,3 +5060,61 @@ decoders lets a person make them `Auto`.
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (gates);
 [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (Server images and
 certification).
+
+### VER-75 A page that times 3D on a real phone
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VER-32, LGT-60, SET-20, SET-21 | review |
+
+**Goal.** No one has measured a small 3D scene on a real phone. Make the measurement one tap for the
+person holding the phone.
+
+**Built.**
+- `xtask/fixtures/web_phone`: a generated town of 144 houses with trees, a sun and a lamp, 24 walking
+  boxes and 6 skinned characters. It times five phases: Phone; Phone with every shadow redrawn; Low;
+  Medium; Phone with automatic quality. Each logs one JSON line: frames a second, median and 95th
+  percentile frame time, CPU time, GPU time where the browser has it, drawing size, render scale,
+  shadow draws, and the steps taken.
+- Its page (`page.html`) has a Start button, shows the results as a table and copies them. Hosted as a
+  claude.ai artifact it also saves them.
+- `xtask web-phone` builds it into one folder; `--serve` serves it, `--smoke` plays it once in
+  headless Chromium dressed as a phone and checks every phase, the Phone preset chosen by itself and
+  no validation error.
+
+**Tests.** `web_phone`'s `tests/town.rs`; `xtask`'s `web_phone` tests; `xtask web-phone --smoke`.
+
+**Measured on a Pixel 6** (Ollie, 2026-12-23; Android 16, the Claude app's web view on Chrome 159,
+1080 x 2008; it chose Phone by itself, with no errors, and gave no GPU times):
+
+| Phase | Frames a second | Median ms | CPU ms | Render scale |
+|---|---|---|---|---|
+| Phone | 8.4 | 113 | 15 | 0.50 |
+| Phone, every shadow redrawn | 8.9 | 112 | 10 | 0.50 |
+| Low | 6.6 | 152 | 18 | 0.66 |
+| Medium | 5.5 | 181 | 17 | 0.66 |
+| Phone, automatic quality | 11.4 | 75 | 13 | 0.34, all 8 steps taken |
+
+Phone is too slow to play there. The CPU's part is small, and keeping still shadows made no
+difference. A build that left out one part at a time then found where the time went. Median ms a frame
+at Phone, before and after REND-61:
+
+| Left out | Before | After |
+|---|---|---|
+| Nothing | 125 | 95 |
+| Lighting | 76 | 44 |
+| Bloom | 95 | 63 |
+| Sky and fog | 125 | 94 |
+| TAA | 126 | 91 |
+| Moving things | 126 | 96 |
+| Almost everything | 62 | 11 |
+
+REND-61 cut the empty draws behind the 62 ms. RHI-46, LGT-61 and POST-36 followed.
+
+**Still open.**
+- Find and cut the GPU cost that keeps the Pixel 6 slow: 8 frames a second at first, about 10.6 with
+  REND-61.
+- Person check: whether the shadows and the picture look right on the Pixel 6.
+- Person check: the same on a real iPhone in Safari (iOS 26 or newer).
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Web budgets).

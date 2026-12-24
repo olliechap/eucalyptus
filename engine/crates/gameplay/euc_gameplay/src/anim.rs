@@ -41,6 +41,9 @@ pub const ANIM_PARAM_NAMES: &[&str] = &[
     "climbing",
     "ladder",
     "external",
+    "swimming",
+    "diving",
+    "water_depth",
 ];
 
 fn mode_index(mode: MovementMode) -> u32 {
@@ -54,6 +57,8 @@ fn mode_index(mode: MovementMode) -> u32 {
         MovementMode::Climbing => 6,
         MovementMode::Ladder => 7,
         MovementMode::External => 8,
+        MovementMode::Swimming => 9,
+        MovementMode::Diving => 10,
     }
 }
 
@@ -62,7 +67,8 @@ fn mode_index(mode: MovementMode) -> u32 {
 /// that skipping one allocates nothing (the setters' errors carry the name as a `String`;
 /// ANIM-23).
 pub fn write_anim_params(m: &CharacterMovement, graph: &mut AnimGraphInstance) {
-    let v = m.velocity;
+    // Relative to what carries it, so a pawn standing in a river does not walk (GAME-71).
+    let v = m.own_velocity();
     let local = Quat::from_axis_angle(Vec3::UP, m.facing_yaw)
         .inverse()
         .rotate(v);
@@ -73,6 +79,7 @@ pub fn write_anim_params(m: &CharacterMovement, graph: &mut AnimGraphInstance) {
         ("move_right", local.x),
         ("mode_time", m.mode_time),
         ("stamina", m.stamina),
+        ("water_depth", m.water_depth),
     ];
     for (name, value) in floats {
         if value.is_finite() && matches!(graph.param(name), Some(ParamValue::Float(_))) {
@@ -95,6 +102,8 @@ pub fn write_anim_params(m: &CharacterMovement, graph: &mut AnimGraphInstance) {
         ("climbing", m.mode == MovementMode::Climbing),
         ("ladder", m.mode == MovementMode::Ladder),
         ("external", m.mode == MovementMode::External),
+        ("swimming", m.mode == MovementMode::Swimming),
+        ("diving", m.mode == MovementMode::Diving),
     ];
     for (name, value) in bools {
         if matches!(graph.param(name), Some(ParamValue::Bool(_))) {

@@ -528,8 +528,83 @@ fn grading_lut_and_tonemapper_change_colours_as_the_cpu_grade_says() {
 
 #[test]
 fn bloom_spreads_a_bright_pixel() {
+    a_bright_pixel_spreads(false);
+}
+
+/// POST-36: a phone's bloom keeps the energy and the falloff, from a chain a level shorter.
+#[test]
+fn light_bloom_spreads_a_bright_pixel() {
+    a_bright_pixel_spreads(true);
+}
+
+/// POST-36: the glow of a small highlight holds its brightness as the highlight moves, so it does not
+/// pulse. (A 13-tap first level and one composite tap swung by up to 180%.)
+#[test]
+fn light_bloom_holds_as_a_highlight_moves() {
     let mut stack = manual(3.0);
     stack.bloom.enabled = true;
+    stack.bloom.light = true;
+    stack.bloom.intensity = 1.0;
+    let Some(mut rig) = Rig::new(true, stack) else {
+        return;
+    };
+    for size in [1, 2, 4] {
+        let peaks: Vec<f32> = (0..4)
+            .map(|step| {
+                let on = 28 + step..28 + step + size;
+                rig.show(|x, y| {
+                    if on.contains(&x) && (30..30 + size).contains(&y) {
+                        [500.0; 3]
+                    } else {
+                        [0.0; 3]
+                    }
+                });
+                rig.render(1, 1.0 / 60.0);
+                let image = rig.read(Stage::PreGrade);
+                image.iter().map(|c| c[1]).fold(0.0, f32::max)
+            })
+            .collect();
+        let (low, high) = peaks
+            .iter()
+            .fold((f32::MAX, 0.0f32), |(l, h), p| (l.min(*p), h.max(*p)));
+        assert!(low > 0.0 && high / low < 1.3, "size {size}: {peaks:?}");
+    }
+}
+
+/// POST-36: the flare is as bright from a light chain as from a full one, to the difference in the
+/// two blurs' shapes. Dividing the light chain by the full one's levels would double it here.
+#[test]
+fn light_bloom_leaves_the_flare_as_bright() {
+    let ghost = |light: bool| {
+        let mut stack = manual(3.0);
+        stack.bloom.light = light;
+        stack.lens.flare = true;
+        stack.lens.flare_intensity = 1.0;
+        stack.lens.flare_ghosts = 1;
+        stack.lens.flare_threshold = 0.0;
+        let (_, image) = lens_image(stack, |x, y| {
+            if (8..24).contains(&x) && (8..24).contains(&y) {
+                [4000.0; 3]
+            } else {
+                [0.0; 3]
+            }
+        })?;
+        let ghost = (40..56).flat_map(|y| (40..56).map(move |x| (x, y)));
+        Some(ghost.map(|(x, y)| px(&image, x, y)[1]).sum::<f32>())
+    };
+    let (Some(full), Some(light)) = (ghost(false), ghost(true)) else {
+        return;
+    };
+    assert!(
+        (light / full - 1.0).abs() < 0.2,
+        "light {light}, full {full}"
+    );
+}
+
+fn a_bright_pixel_spreads(light: bool) {
+    let mut stack = manual(3.0);
+    stack.bloom.enabled = true;
+    stack.bloom.light = light;
     stack.bloom.intensity = 0.2;
     let Some(mut rig) = Rig::new(true, stack) else {
         return;

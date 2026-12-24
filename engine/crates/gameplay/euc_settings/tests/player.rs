@@ -271,7 +271,7 @@ fn a_changed_setting_applies_and_persists() {
         // Low preset: the renderer's tier and the effects row follow.
         let graphics = settings.view(Some(Page::Graphics), &monitors);
         settings
-            .edit(row(&graphics, QUALITY_PRESET_KEY), RowInput::Index(0))
+            .edit(row(&graphics, QUALITY_PRESET_KEY), RowInput::Index(1))
             .unwrap();
         assert_eq!(settings.quality(), Tier::Low);
         assert_eq!(
@@ -510,6 +510,7 @@ fn the_probe_starts_a_software_gpu_on_low_and_leaves_an_unknown_one() {
         vram_mb,
         caps: AdapterCaps::default(),
         handheld: false,
+        phone: false,
         pass_us,
     };
     let (mut settings, _) = open(None);
