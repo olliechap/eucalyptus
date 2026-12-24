@@ -135,6 +135,7 @@ impl GameplayNetPlugin {
         builder.register::<euc_netcode::SpawnKey>()?;
         builder.register::<euc_netcode::NetTeleport>()?;
         builder.register::<crate::NetSightBlocker>()?;
+        builder.register::<crate::NetCarried>()?;
         Ok(())
     }
 
@@ -577,12 +578,11 @@ fn step_pawns(
         // The server's impulse is the truth (GAME-68); the owner gets it as a correction.
         let mut push = world.get::<MovementPush>(e).copied().unwrap_or_default();
         if push.impulse != Vec3::ZERO {
-            let flow = push.flow;
             let _ = world.insert(
                 e,
                 MovementPush {
-                    flow,
-                    ..MovementPush::default()
+                    impulse: Vec3::ZERO,
+                    ..push
                 },
             );
             if !server {
@@ -609,6 +609,9 @@ fn step_pawns(
         let _ = world.insert(e, stored);
         let _ = world.insert(e, NetPawnMotion::capture(&m));
         let reshape = reshaped(before.as_ref(), &params, m.crouched);
+        if server {
+            publish_carried(world, e, m.carried);
+        }
         write_caches(world, e, &stored, m, &params, was, reshape);
         let _ = world.insert(e, PawnInput(frame_intent));
         if let Some(s) = sprint {
@@ -812,9 +815,26 @@ fn publish_rigs(world: &mut World) {
         publish_params(world, e);
         if world.get::<NetPawn>(e).is_some() && world.get::<ExternalStep>(e).is_none() {
             publish_mirrors(world, e);
+            let carried = world
+                .get::<CharacterMovement>(e)
+                .map_or(Vec3::ZERO, |m| m.carried);
+            publish_carried(world, e, carried);
         }
     }
     crate::weapon::publish_weapons(world);
+}
+
+/// A pawn's [`NetCarried`] follows the flow it is in, written only when it changed and gone when
+/// nothing carries the pawn.
+fn publish_carried(world: &mut World, e: Entity, flow: Vec3) {
+    let net = crate::NetCarried::capture(flow);
+    if world.get::<crate::NetCarried>(e).copied() == net {
+        return;
+    }
+    let _ = match net {
+        Some(net) => world.insert(e, net).map(|_| ()),
+        None => world.remove::<crate::NetCarried>(e).map(|_| ()),
+    };
 }
 
 /// A pawn's `NetMovementParams` follows its `MovementParams`, written only when it changed. The
@@ -915,7 +935,10 @@ fn follow_pawns(world: &mut World) {
         let was = world
             .get::<CharacterMovement>(e)
             .is_some_and(|c| c.crouched);
-        let m = load_movement(&pawn, world.get::<NetPawnMotion>(e), &params);
+        let mut m = load_movement(&pawn, world.get::<NetPawnMotion>(e), &params);
+        m.carried = world
+            .get::<crate::NetCarried>(e)
+            .map_or(Vec3::ZERO, crate::NetCarried::load);
         let reshape = reshaped(own.as_ref(), &params, m.crouched);
         write_caches(world, e, &pawn, m, &params, was, reshape);
         if let Some(stance) = world.get::<NetAimStance>(e).copied() {

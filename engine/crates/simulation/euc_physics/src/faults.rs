@@ -19,7 +19,7 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 ///
 /// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`,
 /// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`, `phys25`, `phys30`, `phys26`, `phys31`,
-/// `phys27`, `phys35`, `phys39`) names
+/// `phys27`, `phys35`, `phys39`, `phys58`, `phys57`) names
 /// `change`: every thread then starts with that change switched off, so a whole test run shows
 /// the values main had before it (the pin proof's matrix). The switches below still set it per
 /// thread.
@@ -41,7 +41,9 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// PHYS-26's `phys26` takes a capsule inside a parallel cylinder back to the core's segment
 /// query. `phys24` turns it off too, since the closed form is on the core path.
 ///
-/// PHYS-27's `phys27` sweeps a projectile's ball with parry's shape cast again.
+/// PHYS-27's `phys27` sweeps a projectile's ball with parry's shape cast again, and what PHYS-55
+/// gave the same precision: `SceneQuery::sweep_ball`, and `raycast_exact` with parry's ray cast
+/// but at a height field (PHYS-58).
 ///
 /// PHYS-35's `phys35` gives the mover's advance and start pass every candidate part again, in
 /// collider-then-part order, with none left out by its reach bound.
@@ -51,6 +53,10 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// own BVH query, and no placement on the start sample's bounds. Its exact-output changes (the
 /// one-line envelope test, the reach bound's shared swept box, the part state's face lines kept
 /// once) stay: they move no output and no count.
+///
+/// PHYS-58's `phys58` casts parry's ray at height fields again, but for `raycast_exact`.
+///
+/// PHYS-57's `phys57` keeps the speculative contacts that a body's motion does not reach.
 fn before(change: &str) -> bool {
     std::env::var("EUC_PHYSICS_BEFORE").is_ok_and(|v| v.split(',').any(|c| c.trim() == change))
 }
@@ -83,6 +89,8 @@ thread_local! {
     static REACH_CULL_OFF: Cell<bool> = Cell::new(before("phys35"));
     static PHYS39_OFF: Cell<bool> = Cell::new(before("phys39"));
     static EXACT_BALL_OFF: Cell<bool> = Cell::new(before("phys27"));
+    static EXACT_FIELD_RAYS_OFF: Cell<bool> = Cell::new(before("phys58"));
+    static UNREACHED_KEPT: Cell<bool> = Cell::new(before("phys57"));
     static HULLSHIFT_OFF: Cell<bool> =
         Cell::new(before("phys24") || before("clip") || before("rebase") || before("hullshift"));
 }
@@ -177,7 +185,9 @@ pub(crate) fn phys39_off() -> bool {
 }
 
 /// Restores projectile sweeps before PHYS-27 on this thread (`true`), or turns it back off: a
-/// projectile's ball is swept with parry's shape cast, which stops short of a large surface.
+/// projectile's ball is swept with parry's shape cast, which stops short of a large surface, and
+/// so are `SceneQuery::sweep_ball`'s; `raycast_exact` casts parry's ray, but at a height field
+/// (PHYS-58).
 /// Only for the pins and the rows that show what PHYS-27 moved.
 pub fn set_exact_ball_off(off: bool) -> bool {
     EXACT_BALL_OFF.with(|c| c.replace(off))
@@ -185,6 +195,28 @@ pub fn set_exact_ball_off(off: bool) -> bool {
 
 pub(crate) fn exact_ball_off() -> bool {
     EXACT_BALL_OFF.with(Cell::get)
+}
+
+/// Casts parry's ray at height fields on this thread (`true`), as before PHYS-58, or turns that
+/// back off. `raycast_exact` stays exact. Only for the rows that show what PHYS-58 moved and its
+/// cost.
+pub fn set_exact_field_rays_off(off: bool) -> bool {
+    EXACT_FIELD_RAYS_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn exact_field_rays_off() -> bool {
+    EXACT_FIELD_RAYS_OFF.with(Cell::get)
+}
+
+/// Keeps the speculative contacts that a body's motion does not reach on this thread (`true`), as
+/// before PHYS-57, or turns that back off. A world with regions reads it on the threads that step
+/// them, so there only `EUC_PHYSICS_BEFORE` holds for all.
+pub fn set_unreached_kept(kept: bool) -> bool {
+    UNREACHED_KEPT.with(|c| c.replace(kept))
+}
+
+pub(crate) fn unreached_kept() -> bool {
+    UNREACHED_KEPT.with(Cell::get)
 }
 
 /// How many times this thread's credit rule zeroed a credit across that still pointed out of a

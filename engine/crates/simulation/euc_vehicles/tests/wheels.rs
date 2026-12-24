@@ -5,15 +5,15 @@ use euc_ecs::{Entity, World, WorldDesc};
 use euc_math::{DVec3, Quat, Rng, StreamId, Vec3, WorldPos};
 use euc_physics::{
     BodyHandle, Collider, MaterialTable, PhysicsMaterial, PhysicsMaterialId, PhysicsPlugin,
-    PhysicsWorld, PhysicsWorldDesc, QueryFilter, RigidBody, ShapeRef, SimJobs, SurfaceType,
-    Velocity, WorldTransform,
+    PhysicsWorld, PhysicsWorldDesc, QueryFilter, Ray, RigidBody, SceneQuery, ShapeRef, SimJobs,
+    SurfaceType, Velocity, WorldTransform,
 };
 use euc_reflect::settings::{Catalogue, ModuleSettings, SettingValue, Values};
 use euc_vehicles::{
-    chassis_body, examples, spawn_vehicle, step_wheels, ChassisKinematics, Fidelity, SurfaceGrip,
-    SurfaceGripTable, TyreModelKind, Vehicle, VehicleDesc, VehicleError, VehicleInput,
-    VehicleModel, VehicleModels, VehicleSettings, VehicleSpawn, VehiclesPlugin, WheelState,
-    WheelStepContext, Wheels, SETTING_KEYS,
+    chassis_body, examples, spawn_vehicle, step_wheels, AeroDesc, AssistDesc, AssistMask,
+    ChassisKinematics, Fidelity, SurfaceGrip, SurfaceGripTable, TyreModelKind, Vehicle,
+    VehicleDesc, VehicleError, VehicleInput, VehicleModel, VehicleModels, VehicleSettings,
+    VehicleSpawn, VehiclesPlugin, WheelState, WheelStepContext, Wheels, SETTING_KEYS,
 };
 
 const CAR: AssetId = AssetId(1);
@@ -22,11 +22,31 @@ const TEST: AssetId = AssetId(3);
 const DT: f32 = 1.0 / 60.0;
 const G: f32 = 9.81;
 
+/// The example car without assists or air, so that what is measured is its wheels' work alone.
+/// `tests/assists.rs` and `tests/handling.rs` have the whole of it.
+fn bare_car() -> VehicleDesc {
+    let mut desc = examples::car().unwrap();
+    desc.assists = AssistDesc {
+        abs: false,
+        tcs: false,
+        esc: false,
+        steering: false,
+        countersteer: false,
+        ..desc.assists
+    };
+    desc.aero = AeroDesc {
+        drag_coefficient: 0.0,
+        lift_by_speed: Vec::new(),
+        ..desc.aero
+    };
+    desc
+}
+
 fn world_with(desc: PhysicsWorldDesc) -> World {
     let mut world = World::new(WorldDesc::default());
     PhysicsPlugin::new(desc).install(&mut world).unwrap();
     VehiclesPlugin.install(&mut world).unwrap();
-    add_model(&mut world, CAR, examples::car().unwrap());
+    add_model(&mut world, CAR, bare_car());
     add_model(&mut world, CART, examples::gravity_cart().unwrap());
     world
 }
@@ -97,7 +117,7 @@ fn spawn(world: &mut World, model: AssetId, position: WorldPos, rotation: Quat, 
 
 /// The example car on the floor, at `speed` along −Z.
 fn car_at(world: &mut World, speed: f32) -> Entity {
-    let y = ride_height(&examples::car().unwrap()) - 0.08;
+    let y = ride_height(&bare_car()) - 0.08;
     let ahead = Vec3::new(0.0, 0.0, -speed);
     spawn(world, CAR, at(0.0, y, 0.0), Quat::IDENTITY, ahead)
 }
@@ -138,13 +158,19 @@ fn moved(from: WorldTransform, to: WorldTransform) -> f32 {
     to.position.relative_to(from.position).length()
 }
 
+/// Its centre of mass.
+fn centre(desc: &VehicleDesc) -> Vec3 {
+    let [x, y, z] = desc.chassis.com_offset;
+    Vec3::new(x, y, z)
+}
+
 #[test]
 fn a_parked_car_stands_on_its_springs() {
     let mut world = world();
     floor(&mut world);
     let car = car_at(&mut world, 0.0);
     run(&mut world, 300);
-    let desc = examples::car().unwrap();
+    let desc = bare_car();
     let states = wheels(&world, car);
     assert_eq!(states.len(), 4);
     let load: f32 = states.iter().map(|w| w.load_n).sum();
@@ -185,8 +211,19 @@ fn with_wheels(desc: &VehicleDesc) -> f32 {
     1.0 + turning / desc.chassis.mass_kg
 }
 
-/// A slope of `degrees` that climbs towards −Z, turned about its normal by `heading`.
-fn park_on_slope(degrees: f32, heading: f32, model: AssetId, set: fn(&mut VehicleInput)) -> f32 {
+/// Half the width and length of the slopes: a ramp, and a hillside 200 m across, on which parry's
+/// sweeps are off by up to 5 mm (PHYS-55).
+const SLOPES: [f32; 2] = [10.0, 100.0];
+
+/// How far a vehicle creeps in a minute on a square slope of `degrees` that climbs towards −Z,
+/// turned about its normal by `heading`.
+fn park_on_slope(
+    half: f32,
+    degrees: f32,
+    heading: f32,
+    model: AssetId,
+    set: fn(&mut VehicleInput),
+) -> f32 {
     let mut world = world();
     let tilt = Quat::from_axis_angle(Vec3::X, degrees.to_radians());
     let normal = tilt.rotate(Vec3::Y);
@@ -194,10 +231,10 @@ fn park_on_slope(degrees: f32, heading: f32, model: AssetId, set: fn(&mut Vehicl
         &mut world,
         WorldPos::ORIGIN.offset(-normal),
         tilt,
-        Vec3::new(10.0, 1.0, 10.0),
+        Vec3::new(half, 1.0, half),
     );
     let desc = if model == CAR {
-        examples::car().unwrap()
+        bare_car()
     } else {
         examples::gravity_cart().unwrap()
     };
@@ -225,18 +262,20 @@ fn park_on_slope(degrees: f32, heading: f32, model: AssetId, set: fn(&mut Vehicl
 /// The gate: under a centimetre of creep in a minute on 20 degrees, whichever way it faces.
 #[test]
 fn a_parked_car_does_not_creep_on_a_slope() {
-    for heading in [0.0, 0.8, std::f32::consts::FRAC_PI_2, std::f32::consts::PI] {
-        let crept = park_on_slope(20.0, heading, CAR, |input| input.brake = 1.0);
-        println!("heading {heading}: {crept} m");
-        assert!(crept < 0.01, "heading {heading}: {crept} m in a minute");
+    for half in SLOPES {
+        for heading in [0.0, 0.8, std::f32::consts::FRAC_PI_2, std::f32::consts::PI] {
+            let crept = park_on_slope(half, 20.0, heading, CAR, |input| input.brake = 1.0);
+            println!("{half} m, heading {heading}: {crept} m");
+            assert!(crept < 0.01, "heading {heading}: {crept} m in a minute");
+        }
+        // The handbrake holds the rear axle alone.
+        let crept = park_on_slope(half, 10.0, 0.0, CAR, |input| input.handbrake = true);
+        println!("{half} m, handbrake: {crept} m");
+        assert!(crept < 0.01, "{crept}");
+        let crept = park_on_slope(half, 15.0, 0.0, CART, |input| input.handbrake = true);
+        println!("{half} m, cart: {crept} m");
+        assert!(crept < 0.01, "{crept}");
     }
-    // The handbrake holds the rear axle alone.
-    let crept = park_on_slope(10.0, 0.0, CAR, |input| input.handbrake = true);
-    println!("handbrake: {crept} m");
-    assert!(crept < 0.01, "{crept}");
-    let crept = park_on_slope(15.0, 0.0, CART, |input| input.handbrake = true);
-    println!("cart: {crept} m");
-    assert!(crept < 0.01, "{crept}");
 }
 
 #[test]
@@ -251,7 +290,7 @@ fn a_released_car_rolls_down_a_slope() {
         tilt,
         Vec3::new(50.0, 1.0, 200.0),
     );
-    let height = ride_height(&examples::car().unwrap()) as f32 - 0.08;
+    let height = ride_height(&bare_car()) as f32 - 0.08;
     let start = WorldPos::ORIGIN.offset(normal * height);
     let car = spawn(&mut world, CAR, start, tilt, Vec3::ZERO);
     run(&mut world, 60);
@@ -259,7 +298,7 @@ fn a_released_car_rolls_down_a_slope() {
     run(&mut world, 300);
     let gained = (speed(&world, car).length() - from) / 5.0;
     // By hand: gravity along the slope less rolling resistance, which also turns the wheels.
-    let expected = G * (angle.sin() - 0.012 * angle.cos()) / with_wheels(&examples::car().unwrap());
+    let expected = G * (angle.sin() - 0.012 * angle.cos()) / with_wheels(&bare_car());
     println!("{gained} m/s2, by hand {expected}");
     assert!((gained / expected - 1.0).abs() < 0.01);
     assert!(speed(&world, car).z < 0.0, "nose first, downhill");
@@ -324,7 +363,7 @@ fn light_braking_is_the_brakes_torque() {
     let from = speed(&world, car).length();
     run(&mut world, 60);
     let slowed = from - speed(&world, car).length();
-    let desc = examples::car().unwrap();
+    let desc = bare_car();
     let torque: f32 = desc
         .axles
         .iter()
@@ -381,6 +420,43 @@ fn a_bump_is_ridden_over() {
     }
 }
 
+/// A corner of the cart swings seven times a second, so a tick is long for it. Dropped from 0.3 m its
+/// dampers must still take the fall: worked out in steps of a microsecond, its wheels do not leave
+/// the ground again at all.
+#[test]
+fn a_light_stiff_cart_lands_instead_of_bouncing() {
+    for drop in [0.1, 0.2, 0.3, 0.5] {
+        let mut highest = 0.0f64;
+        // From heights a part of a tick's fall apart.
+        for part in 0..8 {
+            let mut world = world();
+            floor(&mut world);
+            let desc = examples::gravity_cart().unwrap();
+            let y = ride_height(&desc) + drop + 0.005 * f64::from(part);
+            let cart = spawn(
+                &mut world,
+                CART,
+                at(0.0, y, 0.0),
+                Quat::IDENTITY,
+                Vec3::ZERO,
+            );
+            let mut landed = false;
+            for _ in 0..120 {
+                run(&mut world, 1);
+                landed |= world.get::<Wheels>(cart).unwrap().grounded() == 4;
+                let rising = speed(&world, cart).y > 0.0;
+                if landed && rising {
+                    let up = pose(&world, cart).position.0.y - ride_height(&desc);
+                    highest = highest.max(up);
+                }
+            }
+            assert_eq!(world.get::<Wheels>(cart).unwrap().grounded(), 4);
+        }
+        println!("dropped {drop} m, its wheels come {highest} m off the ground");
+        assert!(highest < 0.15 * drop, "dropped {drop}, up {highest}");
+    }
+}
+
 #[test]
 fn a_kerb_does_not_trip_a_wheel() {
     // Only the right wheels climb a 12 cm kerb, at an angle no wheel meets square.
@@ -407,7 +483,7 @@ fn a_kerb_does_not_trip_a_wheel() {
 #[test]
 fn a_car_at_80_mps_does_not_pass_through_a_pole() {
     const RADIUS: f32 = 0.05;
-    let [half_x, _, half_z] = examples::car().unwrap().chassis.half_extents_m;
+    let [half_x, _, half_z] = bare_car().chassis.half_extents_m;
     let mut deepest = 0.0f32;
     for offset in [0.0, 0.3, 0.85] {
         for gap in [0.0, 0.31, 0.62, 0.93, 1.24] {
@@ -468,14 +544,20 @@ fn steering_right_turns_right() {
     run(&mut world, 30);
     input(&mut world, car, |input| input.steer = 0.2);
     run(&mut world, 60);
-    let desc = examples::car().unwrap();
+    let desc = bare_car();
     let v = speed(&world, car);
     let turning = world.get::<Velocity>(car).unwrap().angular.y;
     // Right of −Z is +X, and a right turn is against +Y.
     assert!(v.x > 0.5 && turning < 0.0, "{v:?} {turning}");
-    // Slow cornering is geometry: speed over the turn's radius.
+    // Slow cornering is geometry: speed over the turn's radius, which grows by how much more the
+    // front tyres slip than the rear ones.
     let base = desc.axles[1].position[2] - desc.axles[0].position[2];
-    let by_hand = v.length() * (0.2 * desc.axles[0].max_steer_rad).tan() / base;
+    let [front, rear] = [0, 1].map(|i| {
+        let tyre = &desc.axles[i].wheel.tyre;
+        tyre.nominal_load_n / G / tyre.cornering_stiffness
+    });
+    let reach = base + (front - rear) * v.length() * v.length();
+    let by_hand = v.length() * (0.2 * desc.axles[0].max_steer_rad).tan() / reach;
     println!("yaw {turning} by hand -{by_hand}");
     assert!((-turning / by_hand - 1.0).abs() < 0.1);
 }
@@ -485,7 +567,7 @@ fn an_anti_roll_bar_reduces_lean() {
     let lean = |bar: f32| {
         let mut world = world();
         floor(&mut world);
-        let mut desc = examples::car().unwrap();
+        let mut desc = bare_car();
         for axle in &mut desc.axles {
             axle.anti_roll_n_per_m = bar;
         }
@@ -583,7 +665,7 @@ fn scraping_a_wall_does_not_lift_the_car() {
     // Wheels that stand proud of the chassis, drifting into a wall beside them.
     let mut world = world();
     floor(&mut world);
-    let mut desc = examples::car().unwrap();
+    let mut desc = bare_car();
     desc.chassis.half_extents_m[0] = 0.8;
     let y = ride_height(&desc) - 0.08;
     add_model(&mut world, TEST, desc);
@@ -698,7 +780,7 @@ fn crowd(workers: usize, ticks: usize) -> u64 {
         .install(&mut world)
         .unwrap();
     VehiclesPlugin.install(&mut world).unwrap();
-    add_model(&mut world, CAR, examples::car().unwrap());
+    add_model(&mut world, CAR, bare_car());
     floor(&mut world);
     let mut rng = Rng::stream(0x7665_6833, StreamId(2));
     let mut cars = Vec::new();
@@ -754,6 +836,7 @@ fn step_once(
         tyres: TyreModelKind::Brush,
         wetness: 0.0,
         substeps: 4,
+        assists: AssistMask::NONE,
         dt: DT,
     };
     step_wheels(&ctx, model, fidelity, input, chassis, wheels)
@@ -771,10 +854,10 @@ fn a_step_gives_numbers_and_takes_energy() {
     run(&mut world, 1);
     let mut rng = Rng::stream(0x7665_6833, StreamId(1));
     // An open differential: a locking one carries power from one wheel to the other.
-    let mut desc = examples::car().unwrap();
+    let mut desc = bare_car();
     desc.differentials.clear();
     let model = VehicleModel::new(desc).unwrap();
-    let wheel = &examples::car().unwrap().axles[0].wheel;
+    let wheel = &bare_car().axles[0].wheel;
     let limit = |load: f32| wheel.tyre.peak_mu * 1.2 * load;
     // How many wheels were seen rolling freely, sliding on all of their patch, and dragged past
     // that, after their first tick.
@@ -831,7 +914,7 @@ fn a_step_gives_numbers_and_takes_energy() {
                 assert!(impulse.length().is_finite());
                 assert!(impulse.y >= 0.0, "level ground only pushes up: {impulse:?}");
             }
-            let com = chassis.rotation.rotate(Vec3::new(0.0, -0.1, -0.1));
+            let com = chassis.rotation.rotate(centre(model.desc()));
             for (index, state) in wheels.states().iter().enumerate() {
                 assert!(state.spin_rad_s.is_finite());
                 if !state.grounded {
@@ -885,13 +968,15 @@ fn a_step_gives_numbers_and_takes_energy() {
                 );
             }
             last = chassis;
-            chassis.position = chassis.position.offset(chassis.linear * DT);
+            // The centre of mass goes by the speed it was given, and the car turns about it.
+            let middle = chassis.position.offset(com + chassis.linear * DT);
             let step = chassis.angular * DT;
             if step.length() > 0.0 {
                 chassis.rotation = (Quat::from_axis_angle(step.normalize_or_zero(), step.length())
                     * chassis.rotation)
                     .normalize_or_identity();
             }
+            chassis.position = middle.offset(chassis.rotation.rotate(centre(model.desc())) * -1.0);
         }
     }
     println!(
@@ -933,7 +1018,7 @@ fn tangential_power(
 #[test]
 fn no_vehicle_gains_energy_on_level_ground() {
     let mut rng = Rng::stream(0x7665_6833, StreamId(3));
-    let desc = examples::car().unwrap();
+    let desc = bare_car();
     let wheel = &desc.axles[0].wheel;
     let k = wheel.suspension.spring_n_per_m;
     for round in 0..24 {
@@ -951,7 +1036,7 @@ fn no_vehicle_gains_energy_on_level_ground() {
             let v = world.get::<Velocity>(car).unwrap();
             let w = p.rotation.inverse().rotate(v.angular);
             let [ix, iy, iz] = desc.chassis.inertia;
-            let com = p.position.0.y as f32 + p.rotation.rotate(Vec3::new(0.0, -0.1, -0.1)).y;
+            let com = p.position.0.y as f32 + p.rotation.rotate(centre(&bare_car())).y;
             0.5 * desc.chassis.mass_kg * v.linear.dot(v.linear)
                 + 0.5 * (ix * w.x * w.x + iy * w.y * w.y + iz * w.z * w.z)
                 + desc.chassis.mass_kg * G * com
@@ -1010,7 +1095,7 @@ fn a_step_refuses_motion_that_is_not_a_number() {
     let mut world = world();
     floor(&mut world);
     run(&mut world, 1);
-    let model = VehicleModel::new(examples::car().unwrap()).unwrap();
+    let model = VehicleModel::new(bare_car()).unwrap();
     let good = ChassisKinematics {
         position: at(0.0, 0.8, 0.0),
         rotation: Quat::IDENTITY,
@@ -1113,12 +1198,62 @@ fn the_live_settings_are_the_ones_read() {
 #[ignore = "a measurement, run in release"]
 fn cost_of_a_step() {
     let _alone = euc_verify_harness::bench::exclusive();
+    for ground in ["slabs", "height field", "mesh"] {
+        cost_on(ground);
+    }
+}
+
+/// On slabs, or on 200 m of flat terrain in cells of half a metre.
+fn cost_on(ground: &str) {
     let mut world = world();
-    floor(&mut world);
+    let cells = 400u32;
+    let scale = Vec3::new(200.0, 1.0, 200.0);
+    let shape = match ground {
+        "slabs" => None,
+        "mesh" => {
+            let row = cells + 1;
+            let corner = |i: u32| 0.5 * i as f32 - 100.0;
+            let at = |z: u32, x: u32| z * row + x;
+            Some(ShapeRef::TriMesh {
+                vertices: (0..row * row)
+                    .map(|i| Vec3::new(corner(i % row), 0.0, corner(i / row)))
+                    .collect(),
+                indices: (0..cells * cells)
+                    .flat_map(|i| {
+                        let (z, x) = (i / cells, i % cells);
+                        [
+                            [at(z, x), at(z + 1, x), at(z + 1, x + 1)],
+                            [at(z, x), at(z + 1, x + 1), at(z, x + 1)],
+                        ]
+                    })
+                    .collect(),
+            })
+        }
+        _ => Some(ShapeRef::HeightField {
+            rows: cells + 1,
+            cols: cells + 1,
+            heights: vec![0.0; ((cells + 1) * (cells + 1)) as usize],
+            scale,
+        }),
+    };
+    match shape {
+        None => {
+            floor(&mut world);
+        }
+        Some(shape) => {
+            let entity = world.spawn();
+            // Off the cells' corners.
+            world
+                .insert(entity, WorldTransform::at(at(0.13, 0.0, 0.21)))
+                .unwrap();
+            world.insert(entity, Collider::new(shape)).unwrap();
+        }
+    }
     run(&mut world, 1);
     let model = VehicleModel::new(examples::car().unwrap()).unwrap();
     let physics = world.resource::<PhysicsWorld>().unwrap();
     let query = physics.query();
+    rays_alone(ground, &query, model.desc());
     let chassis = ChassisKinematics {
         position: at(0.0, ride_height(&examples::car().unwrap()) - 0.08, 0.0),
         rotation: Quat::IDENTITY,
@@ -1127,7 +1262,11 @@ fn cost_of_a_step() {
         body: None,
     };
     for tyres in TyreModelKind::ALL {
-        for fidelity in [Fidelity::Full, Fidelity::Reduced] {
+        for (fidelity, assists) in [
+            (Fidelity::Full, AssistMask::ALL),
+            (Fidelity::Reduced, AssistMask::ALL),
+            (Fidelity::Reduced, AssistMask::NONE),
+        ] {
             let ctx = WheelStepContext {
                 query: &query,
                 filter: QueryFilter::default(),
@@ -1136,27 +1275,68 @@ fn cost_of_a_step() {
                 tyres,
                 wetness: 0.0,
                 substeps: 4,
+                assists,
                 dt: DT,
             };
-            let mut wheels = Wheels::default();
-            // Pulling in gear, with a slipping differential: the dearest step.
-            let input = VehicleInput {
-                throttle: 0.8,
-                ..VehicleInput::default()
-            };
-            let name = format!("{tyres:?} {fidelity:?}, 1000 steps");
-            euc_verify_harness::bench::measure(&name, || {
-                for _ in 0..1000 {
-                    std::hint::black_box(step_wheels(
-                        &ctx,
-                        &model,
-                        fidelity,
-                        &input,
-                        &chassis,
-                        &mut wheels,
-                    ));
-                }
-            });
+            // Pulling in gear with a slipping differential, on the brakes with ABS at work, and
+            // sliding in a turn with every assist at it.
+            for (drive, input, across) in [
+                ("pulling", [0.8, 0.0, 0.0], 0.5),
+                ("braking", [0.0, 1.0, 0.0], 0.5),
+                ("sliding", [1.0, 0.3, 0.5], 5.0),
+            ] {
+                let mut wheels = Wheels::default();
+                let input = VehicleInput {
+                    throttle: input[0],
+                    brake: input[1],
+                    steer: input[2],
+                    ..VehicleInput::default()
+                };
+                let mut chassis = chassis;
+                chassis.linear.x = across;
+                let bare = if assists.abs { "" } else { " without assists" };
+                let name = format!("{ground}: {tyres:?} {fidelity:?} {drive}{bare}, 1000 steps");
+                euc_verify_harness::bench::measure(&name, || {
+                    for _ in 0..1000 {
+                        std::hint::black_box(step_wheels(
+                            &ctx,
+                            &model,
+                            fidelity,
+                            &input,
+                            &chassis,
+                            &mut wheels,
+                        ));
+                    }
+                });
+                assert_eq!(wheels.grounded(), 4, "{name}");
+            }
         }
     }
+}
+
+/// What the four rays of a Reduced step cost by themselves.
+fn rays_alone(ground: &str, query: &SceneQuery, desc: &VehicleDesc) {
+    let (y, reach) = (ride_height(desc) - 0.08, {
+        let wheel = &desc.axles[0].wheel;
+        wheel.suspension.rest_length_m + 2.0 * wheel.radius_m
+    });
+    let rays: Vec<Ray> = desc
+        .axles
+        .iter()
+        .flat_map(|axle| [-1.0, 1.0].map(|side| (side * axle.half_track_m, axle)))
+        .map(|(x, axle)| {
+            let up = y + f64::from(axle.position[1] + axle.wheel.radius_m);
+            let from = at(f64::from(x), up, f64::from(axle.position[2]));
+            Ray::new(from, -Vec3::Y, reach)
+        })
+        .collect();
+    let name = format!("{ground}: the four rays alone, 1000 times");
+    euc_verify_harness::bench::measure(&name, || {
+        for _ in 0..1000 {
+            for ray in &rays {
+                let hit = query.raycast_exact(std::hint::black_box(ray), &QueryFilter::default());
+                assert!(std::hint::black_box(hit).is_some());
+            }
+        }
+    });
 }
