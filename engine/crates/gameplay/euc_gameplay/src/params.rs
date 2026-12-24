@@ -45,6 +45,21 @@ pub struct MovementParams {
     pub max_fall_speed: f32,
     /// Share of ground acceleration available in the air.
     pub air_control: f32,
+    /// The most a pawn can change its velocity while a throw still carries it, m/s²
+    /// (`carry_s` on `MovementVolume` and `MovementPush`).
+    pub thrown_accel: f32,
+    // Water.
+    /// Speed at the surface and under it.
+    pub swim_speed: f32,
+    /// Speed with sprint held.
+    pub swim_sprint_speed: f32,
+    /// How hard water lets the pawn change its velocity, m/s²: starting, stopping, and a plunge.
+    pub swim_accel: f32,
+    /// How deep water must be to swim in, as a share of standing height from the feet up.
+    pub swim_depth: f32,
+    /// How much of the pawn is under water when it floats, as a share of standing height. At
+    /// least `swim_depth`. Above 0.88 the mouth is under, and `Breath` runs out at the surface.
+    pub swim_float: f32,
     // Jump.
     pub jump_height: f32,
     pub coyote_time: f32,
@@ -126,6 +141,12 @@ impl Default for MovementParams {
             gravity: 9.81,
             max_fall_speed: 50.0,
             air_control: 0.3,
+            thrown_accel: 6.0,
+            swim_speed: 2.0,
+            swim_sprint_speed: 3.0,
+            swim_accel: 12.0,
+            swim_depth: 0.65,
+            swim_float: 0.75,
             jump_height: 1.1,
             coyote_time: 0.12,
             jump_buffer: 0.12,
@@ -207,6 +228,8 @@ impl MovementParams {
             ("crouch_speed", self.crouch_speed),
             ("gravity", self.gravity),
             ("max_fall_speed", self.max_fall_speed),
+            ("swim_accel", self.swim_accel),
+            ("swim_depth", self.swim_depth),
             ("vault_duration", self.vault_duration),
             ("mantle_duration", self.mantle_duration),
             ("stamina_max", self.stamina_max),
@@ -227,6 +250,11 @@ impl MovementParams {
         if self.vault_min_height > self.vault_max_height {
             return Err(GameplayError::InvalidParams(
                 "vault_min_height must not exceed vault_max_height".into(),
+            ));
+        }
+        if self.swim_float < self.swim_depth {
+            return Err(GameplayError::InvalidParams(
+                "swim_float must not be below swim_depth".into(),
             ));
         }
         if self.max_slope_deg > 89.0 {

@@ -4554,3 +4554,18 @@ the `f32` inputs; that the `phys39` token gives main's moves.
 **Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover), PHYS-25.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-c-ruling.md` row 18: MARK WITH CARRY (VER-20); built in #1011 (`5f06a5e0c`); retro read in the ruling (no review named #1011); absolute bars carried to VER-20; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"), and at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok"). Every dependency is `done`.
+
+### PHYS-60 A walker climbs steps as high as its step height
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | — | todo |
+
+**Scope.** Found by GAME-69. With `step_height` 0.45 m, a 0.35 m radius capsule on flat ground is
+stopped by a 0.25 m step at walking and at sprinting speed, and by a 0.2 m step at walking speed;
+0.15 m is climbed. `step_up` moves the raised capsule only as far as the tick's movement, a few
+centimetres, so its round foot meets the step's edge on a normal steeper than the slope limit and
+the step is refused. Climb every step up to `step_height` at any speed, with the character suite's
+goldens and the mover's cost bars judged again.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover).

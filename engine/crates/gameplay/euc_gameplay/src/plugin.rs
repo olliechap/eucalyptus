@@ -79,6 +79,7 @@ impl GameplayPlugin {
         world.register_reflected::<MovementParams>("euc_gameplay::MovementParams");
         world.register_reflected::<crate::MovementVolume>("euc_gameplay::MovementVolume");
         world.register_reflected::<MovementPush>("euc_gameplay::MovementPush");
+        world.register_reflected::<crate::Breath>("euc_gameplay::Breath");
         world.register_reflected::<PlayerController>("euc_gameplay::PlayerController");
         world.register_reflected::<ControllerInput>("euc_gameplay::ControllerInput");
         world.register_reflected::<Pawn>("euc_gameplay::Pawn");
@@ -136,7 +137,11 @@ impl GameplayPlugin {
             crate::riding::riders,
         );
         world.add_system_before(RESPAWN, desc(CHECKPOINTS), checkpoints);
-        world.add_system_before(CAMERA, desc(RESPAWN), respawn);
+        // Breath (GAME-69) follows the movement and the respawns it reads.
+        world.add_system_before(CAMERA, desc(RESPAWN), |world: &mut World| {
+            respawn(world);
+            crate::breath::breath(world);
+        });
         world.add_system_between(RESPAWN, CAMERA, desc(LOUDNESS), crate::loudness::loudness);
         // After everything that moves this tick and before behaviour perceives (GAME-32), unless
         // `BotsPlugin` added it first.

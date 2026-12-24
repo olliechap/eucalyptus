@@ -549,7 +549,7 @@ mod tests {
             VAULT.replace("version: 1", "version: 2"),
             VAULT.replace("forward: 1.0, jump", "forward: 3.0, jump"),
             VAULT.replace("ticks: 60", "ticks: 99999"),
-            VAULT.replace("Mantling", "Swimming"),
+            VAULT.replace("Mantling", "Flying"),
         ] {
             assert!(Scenario::from_ron(&bad).is_err(), "{bad}");
         }
