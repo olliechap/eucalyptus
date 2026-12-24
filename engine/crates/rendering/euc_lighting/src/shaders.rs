@@ -2351,7 +2351,7 @@ const CONTACT_SAME_SURFACE_PX: f32 = 1.0;
 // A ray that ends behind the camera has no length on screen: longer than any step count.
 const CONTACT_MAX_SPAN: f32 = 1024.0;
 // How far past one step a stretch behind a surface runs, in steps, before it darkens fully.
-const CONTACT_RAMP: f32 = 0.5;
+const CONTACT_RAMP: f32 = 0.25;
 // Halvings of the step in which a stretch starts or ends: to a 32nd of a step.
 const CONTACT_HALVINGS: i32 = 5;
 
@@ -2402,7 +2402,7 @@ fn contact_edge(origin: vec3<f32>, stride: vec3<f32>, off: f32, on: f32, near: f
 
 // Visibility along a short screen-space ray from view-space point `pv` (shading normal `nv`)
 // toward the light (`lv`), up to `max_len` metres: 0 where it runs behind the depth buffer, past
-// the receiver's own `plane`, for a step and a half or more.
+// the receiver's own `plane`, for a step and a quarter or more.
 // Steps that catch a stretch behind a surface in one pixel and miss it in the next draw dots: the
 // edge of any shadow, a thin hem, the ground a ray leaves to pass behind a raised shoe. So every
 // pixel steps at the same places (no jitter), and only a stretch of a step or more, which no

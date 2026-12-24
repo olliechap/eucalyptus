@@ -102,10 +102,10 @@ fn contact_roi(setup: &Setup) -> Rect {
 
 #[test]
 fn contact_shadows_match_the_reference() {
-    // Measured on lavapipe. Sun: full 0.0789 (contact off 0.0980), ROI 0.1273 (off 0.1655),
+    // Measured on lavapipe. Sun: full 0.0770 (contact off 0.0980), ROI 0.1235 (off 0.1655),
     // noise floor 0.0064; above the High ceiling of 0.05 because the raster path has no
-    // interreflection fill in the shadows (see the PR). Lamp: full 0.0609 (off 0.0800), ROI
-    // 0.1066 (off 0.1447), noise floor 0.0052.
+    // interreflection fill in the shadows (see the PR). Lamp: full 0.0600 (off 0.0800), ROI
+    // 0.1048 (off 0.1447), noise floor 0.0052.
     let cases = [
         ("sun", contact_sun(), 0.095_f32),
         ("lamp", contact_lamp(), 0.073_f32),
@@ -478,7 +478,7 @@ fn screen_space_effects_toggle_by_settings() {
     let on = shoot(&setup, settings).unwrap();
     let (on_lum, off_lum) = (roi_lum(&setup, &on), roi_lum(&setup, &off));
     eprintln!("lamp ROI: {on_lum} contact on, {off_lum} off");
-    // Measured 0.246 darker.
+    // Measured 0.190 darker (0.246 at LGT-04, 0.208 at LGT-57).
     assert!(off_lum - on_lum >= 0.189, "{on_lum} {off_lum}");
 
     // A light without a shadow map traces no contact rays.
@@ -634,7 +634,7 @@ fn contact_shadows_draw_no_dots_around_thin_sheets() {
         let Some(added) = added_speckle(&name, &hem_scene(elevation, azimuth), 384) else {
             return;
         };
-        // Measured on lavapipe: -0.5 and 0.3 added; 17.4 and 6.4 before LGT-57.
+        // Measured on lavapipe: -0.5 and -0.3 added; 17.4 and 6.4 before LGT-57.
         assert!(added <= 4.0, "{name}: {added}");
     }
 }
@@ -673,7 +673,7 @@ fn raised_shoe_scene(elevation: f32, azimuth: f32, lift: f32) -> Setup {
 /// than a step: some steps landed there and their neighbours' did not, a patch of dots.
 #[test]
 fn contact_shadows_draw_no_dots_behind_a_raised_shoe() {
-    // Measured on lavapipe: 0.0, 0.0 and 16.6 added (the last is the ragged edge of a contact
+    // Measured on lavapipe: 0.0, 0.0 and 16.7 added (the last is the ragged edge of a contact
     // shadow, not dots); 30.2, 10.8 and 133.9 on LGT-57's march.
     for (elevation, azimuth, lift, bound) in [
         (14.0, 120.0, 0.14, 4.0),

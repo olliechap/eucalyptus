@@ -8037,8 +8037,7 @@ surface end the march with no more. LGT-57's took four more for every hit.
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (contact shadows); LGT-57.
 
 **Built (review).** As scoped. A CPU model of the march over 63 views of the shoe (three sun heights,
-seven directions, three heel heights) gives 93% less added speckle than LGT-57's, and 83% with the
-jitter kept. Ruling: `reviews/engine-feedback-3-ruling.md`.
+seven directions, three heel heights) gives 92% less added speckle than LGT-57's. Ruling: `reviews/engine-feedback-3-ruling.md`.
 
 Still open:
 - Person check: the character demo with contact shadows on, walking under a low sun; and the cost of
