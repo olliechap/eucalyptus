@@ -459,7 +459,9 @@ impl AutoQuality {
         if late >= SLOW_SHARE && mean > target_s * SLOW_MEAN {
             self.good_run = 0;
             self.slow_run += 1;
-            let falling = self.level > 0 && self.risen.is_none();
+            // Giving every step back, once none is left, still waits for the second window.
+            let falling =
+                self.level > 0 && self.risen.is_none() && self.counts[self.level..].contains(&true);
             if self.slow_run >= SLOW_WINDOWS || falling && mean > target_s * VERY_SLOW_MEAN {
                 self.step_down(mean);
             }

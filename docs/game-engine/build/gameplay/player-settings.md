@@ -820,7 +820,7 @@ nearly at the end of a 15 second test when the last step landed.
 
 **Built (review).** The first step still needs two slow windows. After it, one window whose mean is past
 1.5 times the target is enough for the next, so such a game loses a step about every two seconds. A game
-only a little slow, and one that has just been given a step back, wait as before.
+only a little slow, one that has just been given a step back, and one with no step left, wait as before.
 
 **Tests.** `auto_quality`'s `a_game_far_too_slow_steps_down_sooner`.
 
