@@ -1692,9 +1692,16 @@ pub fn run(
         return report;
     }
     let mut probe = Probe::start();
-    let mut session = match UdpSession::open(launcher, &udp_config, &scene) {
+    let mut session = match UdpSession::open_unless(launcher, &udp_config, &scene, &|| {
+        (stop.requested)().is_some()
+    }) {
         Ok(session) => session,
         Err(err) => {
+            // A signal while the session was still starting: the run stopped early (MCP-45).
+            if matches!(err, UdpError::Stopped) {
+                report.stopped = stop.why();
+                report.signal = (stop.requested)().map(|(_, n)| n);
+            }
             if matches!(err, UdpError::Identity { .. }) {
                 report.refused = Some(err.to_string());
             }
@@ -1729,7 +1736,13 @@ pub fn run(
             &mut report,
         ) {
             Ok(c) => collected = c,
-            Err(why) => report.stopped = Some(why),
+            // A call that failed once a signal had come says the signal first (MCP-45).
+            Err(why) => {
+                report.stopped = Some(match stop.why() {
+                    Some(asked) if asked != why => format!("{asked} ({why})"),
+                    _ => why,
+                });
+            }
         }
     }
     if let Some(f) = flooder.take() {

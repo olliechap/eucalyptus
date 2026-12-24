@@ -364,7 +364,18 @@ impl Child {
     /// Waits for the child's answer line to the line sent last, stopping the child past
     /// `deadline` or `memory_mb`.
     pub(crate) fn receive(&mut self, deadline: Instant, memory_mb: u64) -> Result<Value, String> {
-        self.receive_with(deadline, memory_mb, None)
+        self.receive_with(deadline, memory_mb, &|| false, None)
+    }
+
+    /// As [`Child::receive`], but stops the child and gives up once `stopped` says the host was
+    /// asked to stop (MCP-45), looked at every 100 ms.
+    pub(crate) fn receive_unless(
+        &mut self,
+        deadline: Instant,
+        memory_mb: u64,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Value, String> {
+        self.receive_with(deadline, memory_mb, stopped, None)
     }
 
     /// As [`Child::receive`], and also collects the record lines (`{"record": ...}`) the child
@@ -377,7 +388,8 @@ impl Child {
         limits: &mut RecordLimits,
     ) -> Result<(Value, Vec<Value>), String> {
         let mut records = Vec::new();
-        let answer = self.receive_with(deadline, memory_mb, Some((limits, &mut records)))?;
+        let answer =
+            self.receive_with(deadline, memory_mb, &|| false, Some((limits, &mut records)))?;
         Ok((answer, records))
     }
 
@@ -385,6 +397,7 @@ impl Child {
         &mut self,
         deadline: Instant,
         memory_mb: u64,
+        stopped: &dyn Fn() -> bool,
         mut records: Option<(&mut RecordLimits, &mut Vec<Value>)>,
     ) -> Result<Value, String> {
         loop {
@@ -416,6 +429,10 @@ impl Child {
                 }
                 Err(RecvTimeoutError::Disconnected) => return Err(self.ended()),
                 Err(RecvTimeoutError::Timeout) => {}
+            }
+            if stopped() {
+                self.kill();
+                return Err("its host was asked to stop".into());
             }
             if Instant::now() >= deadline {
                 self.kill();

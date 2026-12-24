@@ -420,6 +420,8 @@ pub enum UdpError {
     NotStarted(String),
     /// A child answered with an error: its answer line's `error` object.
     Answer(Value),
+    /// The host was asked to stop while the session was opening (MCP-45).
+    Stopped,
     /// A side of an open session is gone or was stopped: which, and why.
     Ended(String),
     /// The session was asked for something outside its bounds, so nothing was started (#446
@@ -441,6 +443,7 @@ impl std::fmt::Display for UdpError {
             Self::Spawn(why) => write!(f, "{why}"),
             Self::NotStarted(why) => write!(f, "the UDP session did not start: {why}"),
             Self::Answer(err) => write!(f, "{}", err["message"].as_str().unwrap_or_default()),
+            Self::Stopped => write!(f, "the host was asked to stop while the session opened"),
             Self::Ended(why) => write!(f, "its {why}"),
             Self::OutOfBounds(what) => write!(f, "the UDP session was not started: {what}"),
             Self::Identity { child, host } => write!(
@@ -551,6 +554,7 @@ fn gather(
     args: &Value,
     deadline: Instant,
     memory_mb: u64,
+    stopped: &dyn Fn() -> bool,
 ) -> Vec<Result<Value, String>> {
     let line = json!({ "tool": tool, "args": args });
     let sent: Vec<Result<(), String>> = children.iter_mut().map(|c| c.send(&line)).collect();
@@ -559,7 +563,7 @@ fn gather(
         .zip(sent)
         .map(|(child, sent)| {
             sent?;
-            child.receive(deadline, memory_mb)
+            child.receive_unless(deadline, memory_mb, stopped)
         })
         .collect()
 }
@@ -572,6 +576,33 @@ impl UdpSession {
         launcher: &Launcher,
         config: &UdpConfig,
         scene: &UdpScene,
+    ) -> Result<Self, UdpError> {
+        Self::open_unless(launcher, config, scene, &|| false)
+    }
+
+    /// As [`UdpSession::open`], but gives up with [`UdpError::Stopped`], every child killed and
+    /// reaped, once `stopped` says so: a host that is asked to stop must not first wait out a
+    /// slow start (MCP-45).
+    pub fn open_unless(
+        launcher: &Launcher,
+        config: &UdpConfig,
+        scene: &UdpScene,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Self, UdpError> {
+        Self::start(launcher, config, scene, stopped).map_err(|err| {
+            if stopped() {
+                UdpError::Stopped
+            } else {
+                err
+            }
+        })
+    }
+
+    fn start(
+        launcher: &Launcher,
+        config: &UdpConfig,
+        scene: &UdpScene,
+        stopped: &dyn Fn() -> bool,
     ) -> Result<Self, UdpError> {
         check_bounds(config, scene)?;
         let deadline = Instant::now() + Duration::from_secs(config.wall_s);
@@ -596,7 +627,11 @@ impl UdpSession {
         let sent = server.send(&start(Role::Server, Credential::Key(key)).line());
         opening.0.push(server);
         sent.map_err(failed)?;
-        let opened = answer(opening.0[0].receive(by, memory_mb).map_err(failed)?)?;
+        let opened = answer(
+            opening.0[0]
+                .receive_unless(by, memory_mb, stopped)
+                .map_err(failed)?,
+        )?;
         check_identity(&opened)?;
         let port = opened["port"]
             .as_u64()
@@ -630,6 +665,9 @@ impl UdpSession {
 
         // Every client, then every answer.
         for index in 0..scene.clients {
+            if stopped() {
+                return Err(UdpError::Stopped);
+            }
             let role = Role::Client {
                 index,
                 server_port: port,
@@ -674,18 +712,31 @@ impl UdpSession {
             sent.map_err(failed)?;
         }
         for child in &mut opening.0[1..] {
-            check_identity(&answer(child.receive(by, memory_mb).map_err(failed)?)?)?;
+            let opened = child
+                .receive_unless(by, memory_mb, stopped)
+                .map_err(failed)?;
+            check_identity(&answer(opened)?)?;
         }
 
         // Until every client is connected, synced, predicting its pawn and running its script.
         loop {
-            let statuses = gather(&mut opening.0[1..], "status", &json!({}), by, memory_mb);
+            let statuses = gather(
+                &mut opening.0[1..],
+                "status",
+                &json!({}),
+                by,
+                memory_mb,
+                stopped,
+            );
             let mut ready = true;
             for status in statuses {
                 ready &= answer(status.map_err(failed)?)?["ready"] == true;
             }
             if ready {
                 break;
+            }
+            if stopped() {
+                return Err(UdpError::Stopped);
             }
             if Instant::now() >= by {
                 return Err(failed(format!(
@@ -823,13 +874,13 @@ impl UdpSession {
     /// One call on every client at once: each answer's value, in client order.
     pub fn ask_clients(&mut self, tool: &str, args: &Value) -> Vec<Result<Value, UdpError>> {
         let (deadline, memory_mb) = (self.call_deadline(), self.memory_mb);
-        gather(&mut self.clients, tool, args, deadline, memory_mb)
-            .into_iter()
-            .enumerate()
-            .map(|(i, line)| {
-                answer(line.map_err(|why| UdpError::Ended(format!("client:{i} {why}")))?)
-            })
-            .collect()
+        gather(&mut self.clients, tool, args, deadline, memory_mb, &|| {
+            false
+        })
+        .into_iter()
+        .enumerate()
+        .map(|(i, line)| answer(line.map_err(|why| UdpError::Ended(format!("client:{i} {why}")))?))
+        .collect()
     }
 }
 

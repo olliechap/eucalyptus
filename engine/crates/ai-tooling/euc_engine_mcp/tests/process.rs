@@ -586,12 +586,18 @@ fn a_networked_session_runs_in_a_child_and_replays_in_process() {
 
 /// MCP-40: `eucalyptus-mcp replay --plugin` runs a networked session's logged calls in its child
 /// in a replay context. Under a project budget of 0 a live step through a child stops at the
-/// first check, but the plugin replay of a log made under the normal budget runs every logged
+/// first check, but the plugin replay of a log made under a long budget runs every logged
 /// tick, a reconnect past the first check included, to the same hash on every side.
 #[test]
 fn a_plugin_replay_runs_every_logged_tick_in_its_child() {
-    // The original, in a child under the normal budget.
+    // The original, in a child. It runs under the longest budget a project may set, so a busy
+    // host does not cut its 2,400-tick step or its reconnect short (MCP-44).
     let root = project("replay_budget_original");
+    std::fs::write(
+        root.join("config/engine-mcp.ron"),
+        "{ \"mcp.netsim_call_budget_s\": 600 }",
+    )
+    .unwrap();
     let mut original = server(&root, 0);
     let opened = call(
         &mut original,

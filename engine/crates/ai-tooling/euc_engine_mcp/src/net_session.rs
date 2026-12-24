@@ -1192,7 +1192,7 @@ mod tests {
     }
 
     /// MCP-37: a replayed call runs without the wall budget. Under a budget of 0 a live step and
-    /// a live reconnect stop at the first check, but a replay of a log made under the normal
+    /// a live reconnect stop at the first check, but a replay of a log made under a long
     /// budget runs every logged tick and reaches the same hash.
     #[test]
     fn a_replayed_call_runs_without_the_wall_budget() {
@@ -1214,8 +1214,9 @@ mod tests {
                 .unwrap()
         };
 
-        // The original, under the normal budget: steps past the first check and a reconnect.
-        let mut original = registry(NET_CALL_BUDGET_S);
+        // The original, under the longest budget a project may set, so a busy host does not cut
+        // it short (MCP-44): steps past the first check and a reconnect.
+        let mut original = registry(600.0);
         let opened = call(
             &mut original,
             "netsim_open",

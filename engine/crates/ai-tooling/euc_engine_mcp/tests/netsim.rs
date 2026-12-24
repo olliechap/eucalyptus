@@ -30,6 +30,13 @@ fn project(name: &str) -> Project {
         .join(format!("euc_mcp_netsim_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("config")).unwrap();
+    // These tests compare ticks and hashes, so a busy host must not cut a step short: the
+    // longest wall budget a project may set (MCP-44).
+    std::fs::write(
+        root.join("config/engine-mcp.ron"),
+        "{ \"mcp.netsim_call_budget_s\": 600 }",
+    )
+    .unwrap();
     Project(root)
 }
 

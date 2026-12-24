@@ -2019,6 +2019,62 @@ tests. Reviewed in `reviews/guide-pr1048-starter3-review.md`.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 14: MARK; built in #1048 (`814522069`); reviewed in `reviews/guide-pr1048-starter3-review.md` (its conditions met; security approved there); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
+### MCP-44 Networked session tests on a busy host
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | XS | MCP-36, MCP-40 | review |
+
+**Goal.** `a_reconnect_cut_short_resumes_and_replays` failed once with four test suites side by side:
+the resumed reconnect ended at tick 2,192 and the one-call reconnect at 1,728. Neither had reached the
+2,400 ticks the test steps first.
+
+**Cause.** A live `session_step` stops at `mcp.netsim_call_budget_s` (30 s) and says `truncated`. The
+tests step 2,400 ticks in one call and did not look, so on a slow host the two sessions were cut at
+different ticks. With the budget set to 1 s the test fails every time at the same line (192 against
+144), and so do `every_side_connects_and_plays` and `the_call_log_replays_to_the_same_hash_on_every_side`.
+The tools behave as designed.
+
+**Scope.** Tests only. Those that compare ticks or hashes run under a budget of 600 s, the longest a
+project may set. The tests of the budget itself keep their 0.
+
+**Tests.** `cargo test -p euc_engine_mcp --test netsim`; `net_session::tests`;
+`tests/process.rs` `a_plugin_replay_runs_every_logged_tick_in_its_child`.
+
+**Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Built (review).** As scoped: `tests/netsim.rs`'s `project` writes the setting, and the originals of the
+two replay tests (MCP-37, MCP-40) run under it too.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-36, MCP-40.
+
+### MCP-45 A stop signal ends a UDP soak that is still starting
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | XS | MCP-23 | review |
+
+**Goal.** `sigterm_to_net_soak_leaves_no_child` failed once while the machine was compiling. Which of its
+checks failed was not kept.
+
+**Cause.** `net-soak` looked at its signal flag only once every client was connected and predicting its
+pawn, though C16 says it stops within 100 ms. The test signals 3 s after the children appear, and a
+busy host may still be starting them. Pinned to one core with twelve busy loops beside it, the old
+`net-soak` took 64 s to exit in one run and was still running after 71 s in another, over the test's 30;
+with the fix it took 0.5 s. Whether that is how the reported run failed is likely, not shown.
+
+**Scope.** `UdpSession::open_unless` gives up with `UdpError::Stopped`, every child killed and reaped,
+once its host is asked to stop; `open` is unchanged. `net_soak_udp::run` uses it and reports the
+signal, exit code included, and a call that fails after a signal reports the signal first.
+
+**Tests.** `a_stop_while_the_session_opens_closes_it`; the existing signal and deadline tests.
+
+**Done when.** `cargo test -p euc_verify_bots --test net_soak_udp`; `cargo run -p xtask -- ci`.
+
+**Built (review).** As scoped. The signal tests keep their 30 s.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md); [verification.md](../../modules/ai-tooling/verification.md) (soak), MCP-23.
+
 ## Module rules for implementers
 
 1. MCP never writes source files; tools write only the outputs their descriptors declare.
