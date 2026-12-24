@@ -24,22 +24,25 @@ const BODY_HEAD_VECS: usize = 4;
 pub(crate) const BODY_BYTES: u64 = (BODY_HEAD_VECS + RIPPLES) as u64 * 16;
 pub(crate) const STILL_UNIFORM_BYTES: u64 = 16 + MAX_BODIES as u64 * BODY_BYTES;
 /// Bodies that overlap in plan are drawn at least this far apart in height.
-const APART_M: f64 = 0.02;
+pub(crate) const APART_M: f64 = 0.02;
 
 const TAU: f64 = std::f64::consts::TAU;
 
-/// The small waves on a lake or pool. They are drawn only: `WaterQuery` answers a flat surface.
+/// The small waves on a lake, pool or river. They are drawn only: `WaterQuery` answers a surface
+/// without them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ripples {
     /// How steep they are: the root mean square slope, 0 (a mirror) to 0.2 (a stiff breeze).
     pub slope: f32,
-    /// Metres from crest to crest of the longest; the others go down to a thirtieth of it.
+    /// Metres from crest to crest of the longest; the others go down to a thirtieth of it, on a
+    /// river to an eighth.
     pub length_m: f32,
-    /// The way they run on the ground, along world X and Z: down the wind. Any length.
+    /// The way they run on the ground, along world X and Z: down the wind. Any length. On a river
+    /// as many run the other way, and the current carries them all.
     pub toward: Vec2,
 }
 
-/// What a lake's or pool's water is like: its colour and clarity, its ripples, and what it
+/// What a lake's, pool's or river's water is like: its colour and clarity, its ripples, and what it
 /// mirrors. Give it to `EnvironmentHandle::set_water_look`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaterLook {
@@ -75,6 +78,18 @@ impl WaterLook {
         }
     }
 
+    /// A river: browner than a lake, 2 m clear, with short ripples.
+    pub fn river() -> Self {
+        Self {
+            ripples: Ripples {
+                slope: 0.07,
+                length_m: 1.0,
+                ..Self::lake().ripples
+            },
+            ..Self::tinted([0.14, 0.17, 0.12], 2.0)
+        }
+    }
+
     /// Water of the colour `color` (linear, each channel 0 to 0.95) when it is deep, through
     /// which a twentieth of the light is left after `clarity_m` metres in its clearest channel.
     /// The rest is [`WaterLook::lake`]'s.
@@ -102,6 +117,7 @@ impl WaterLook {
     pub(crate) fn of_kind(kind: WaterBodyKind) -> Self {
         match kind {
             WaterBodyKind::Pool => Self::pool(),
+            WaterBodyKind::River => Self::river(),
             _ => Self::lake(),
         }
     }
@@ -137,17 +153,45 @@ fn clean(v: f32) -> f32 {
     }
 }
 
+/// How a surface's ripples are spread.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Spread {
+    /// From the longest ripple to the shortest.
+    pub octaves: f64,
+    /// 1 spreads the lengths evenly, and 2 crowds them toward the longest.
+    pub crowd: i32,
+    /// How far to either side of the wind they turn, in radians.
+    pub turn: f64,
+}
+
+impl Spread {
+    /// A lake's and a pool's.
+    pub const STILL: Self = Self {
+        octaves: 5.0,
+        crowd: 1,
+        turn: 1.2,
+    };
+}
+
 /// The ripples of a cleaned look at `time_s`, their phases as they are at the body's origin.
-/// Sixteen lengths spread over five octaves and directions spread about the wind's, none in a
-/// simple ratio to another, so the pattern does not repeat; all equally steep.
-pub(crate) fn ripple_waves(ripples: &Ripples, time_s: f64) -> OceanWaveState {
+/// Sixteen lengths spread over the octaves and directions spread about the wind's, none in a
+/// simple ratio to another, so the pattern does not repeat; all equally steep. Still water has
+/// `set` 0; 1 is sixteen others.
+pub(crate) fn ripple_waves(
+    ripples: &Ripples,
+    spread: Spread,
+    set: usize,
+    time_s: f64,
+) -> OceanWaveState {
     let wind = f64::from(ripples.toward.y).atan2(f64::from(ripples.toward.x));
     let waves = (0..RIPPLES)
         .map(|i| {
-            let i = i as f64;
-            let octaves = 5.0 * (i + 0.8 * (0.754_877_666_2 * i + 0.13).fract()) / 15.8;
+            let place = i as f64;
+            let i = (i + RIPPLES * set) as f64;
+            let place = place + 0.8 * (0.754_877_666_2 * i + 0.13).fract();
+            let octaves = spread.octaves * place / 15.8 * (place / 15.8).powi(spread.crowd - 1);
             let wavelength_m = f64::from(ripples.length_m) * (-octaves).exp2();
-            let turn = 1.2 * (2.0 * (0.618_033_988_7 * i + 0.37).fract() - 1.0);
+            let turn = spread.turn * (2.0 * (0.618_033_988_7 * i + 0.37).fract() - 1.0);
             let (sin, cos) = (wind + turn).sin_cos();
             GerstnerWave {
                 direction: Vec2::new(cos as f32, sin as f32),
@@ -166,7 +210,7 @@ pub(crate) fn ripple_waves(ripples: &Ripples, time_s: f64) -> OceanWaveState {
 }
 
 /// Amplitude times wavenumber of each ripple: together they have the asked slope.
-fn ripple_steepness(ripples: &Ripples) -> f64 {
+pub(crate) fn ripple_steepness(ripples: &Ripples) -> f64 {
     f64::from(ripples.slope) * (2.0 / RIPPLES as f64).sqrt()
 }
 
@@ -187,7 +231,7 @@ const CROSSES_ITSELF: &str = "its outline crosses itself";
 const NO_AREA: &str = "its outline has no area";
 
 /// Twice the area of the triangle `a, b, c` on the ground, over 0 when it faces up.
-fn turn(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+pub(crate) fn turn(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
     (b[1] - a[1]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[1] - a[1])
 }
 
@@ -531,24 +575,56 @@ pub(crate) struct Shape {
 impl Shape {
     pub fn new(outline: &[[f64; 2]]) -> Result<Self, &'static str> {
         let indices = triangulate(outline)?.indices;
+        Ok(Self::from_parts(outline, indices))
+    }
+
+    /// A strip's points on the ground, in the world, and its triangles, which face up.
+    pub fn from_parts(points: &[[f64; 2]], indices: Vec<u32>) -> Self {
         let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-        for p in outline {
+        for p in points {
             for axis in 0..2 {
                 low[axis] = low[axis].min(p[axis]);
                 high[axis] = high[axis].max(p[axis]);
             }
         }
         let origin = [0, 1].map(|a| (0.5 * (low[a] + high[a])).floor());
-        let points = outline
+        let points = points
             .iter()
             .map(|p| [(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32])
             .collect();
-        Ok(Self {
+        Self {
             origin,
             low,
             high,
             points,
             indices,
+        }
+    }
+
+    /// A point of it, in the world.
+    pub fn corner(&self, i: usize) -> [f64; 2] {
+        [0, 1].map(|a| self.origin[a] + f64::from(self.points[i][a]))
+    }
+
+    /// The triangle over a place in the world, its sides included, and how much of each corner the
+    /// place is.
+    pub fn over(&self, p: [f64; 2]) -> Option<([u32; 3], [f64; 3])> {
+        if (0..2).any(|a| p[a] < self.low[a] || p[a] > self.high[a]) {
+            return None;
+        }
+        let p = [0, 1].map(|a| p[a] - self.origin[a]);
+        self.indices.as_chunks::<3>().0.iter().find_map(|t| {
+            let c = t.map(|i| self.points[i as usize].map(f64::from));
+            let whole = turn(c[0], c[1], c[2]);
+            // A hair, for a corner that was rounded off its neighbour's side.
+            let hair = -1e-6 * whole;
+            let parts = [
+                turn(c[1], c[2], p),
+                turn(c[2], c[0], p),
+                turn(c[0], c[1], p),
+            ];
+            (whole > 0.0 && parts.iter().all(|s| *s >= hair))
+                .then(|| (*t, parts.map(|s| s / whole)))
         })
     }
 
@@ -607,19 +683,26 @@ pub(crate) fn by_precedence(a: &StillSurface, b: &StillSurface) -> Ordering {
 /// and the greater. Only those that also came within 2 cm in height are ever asked about.
 pub(crate) type Overlaps = HashMap<(WaterBodyId, WaterBodyId), bool>;
 
+/// A body as it is set apart from others: its id, its priority and its height, which is a lake's
+/// level or how far a river has risen.
+pub(crate) type Stood = (WaterBodyId, i16, f64);
+
+pub(crate) fn stood(s: &StillSurface) -> Stood {
+    (s.id, s.priority, s.level_m)
+}
+
 /// The pairs of shapes near each other.
-struct Neighbours {
+pub(crate) struct Neighbours {
     /// For each shape, those before it in the list, from the first on.
-    before: Vec<Vec<usize>>,
+    pub before: Vec<Vec<usize>>,
     /// Pairs looked at to find them.
-    #[cfg_attr(not(test), allow(dead_code))]
-    looks: usize,
+    pub looks: usize,
 }
 
 impl Neighbours {
     /// A sweep over the ground the way the shapes are spread the furthest, so that many small
     /// bodies cost little wherever they lie.
-    fn new(shapes: &[&Shape]) -> Self {
+    pub fn new(shapes: &[&Shape]) -> Self {
         let spread = |axis: usize| {
             let lows = shapes.iter().map(|s| s.low[axis]);
             let (least, most) = lows.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
@@ -654,20 +737,20 @@ impl Neighbours {
 /// within 2 cm of each other, the one that loses the query stands 2 cm below the other, so
 /// they never flicker. `shapes` are the surfaces' own, and `known` keeps which overlap in plan.
 pub(crate) fn drawn_levels(
-    surfaces: &[StillSurface],
+    surfaces: &[Stood],
     shapes: &[&Shape],
     known: &mut Overlaps,
 ) -> Vec<f64> {
     let mut overlap = |a: usize, b: usize| {
-        let pair = [a, b].map(|i| surfaces[i].id);
+        let pair = [a, b].map(|i| surfaces[i].0);
         *known
             .entry((pair[0].min(pair[1]), pair[0].max(pair[1])))
             .or_insert_with(|| shapes[a].overlaps(shapes[b]))
     };
     let near = Neighbours::new(shapes).before;
     let mut levels: Vec<f64> = Vec::with_capacity(surfaces.len());
-    for (surface, near) in surfaces.iter().zip(near) {
-        let mut level = surface.level_m;
+    for ((_, _, level_m), near) in surfaces.iter().zip(near) {
+        let mut level = *level_m;
         // Lowering it for one may bring it to the next; it only ever goes down.
         while let Some(winner) = near.iter().find(|w| {
             // A little less, so that two set apart are apart.
@@ -683,15 +766,20 @@ pub(crate) fn drawn_levels(
 /// How far the eye is from the rectangle `low..=high` at `level`, or `None` when `view` shows
 /// none of it.
 pub(crate) fn seen_from(view: &View, low: [f64; 2], high: [f64; 2], level: f64) -> Option<f64> {
+    let at = |p: [f64; 2]| [p[0], level, p[1]];
+    seen_box(view, at(low), at(high))
+}
+
+/// [`seen_from`] for the box `low..=high`.
+pub(crate) fn seen_box(view: &View, low: [f64; 3], high: [f64; 3]) -> Option<f64> {
     let eye = view.position.0;
     let matrix = view.view_proj(view.position);
-    let corners: [Vec4; 4] = std::array::from_fn(|i| {
-        let x = if i & 1 == 0 { low[0] } else { high[0] };
-        let z = if i & 2 == 0 { low[1] } else { high[1] };
-        let p = [x - eye.x, level - eye.y, z - eye.z].map(|v| v as f32);
+    let corners: [Vec4; 8] = std::array::from_fn(|i| {
+        let [x, y, z] = [0, 1, 2].map(|a| if (i >> a) & 1 == 0 { low[a] } else { high[a] });
+        let p = [x - eye.x, y - eye.y, z - eye.z].map(|v| v as f32);
         matrix.mul_vec4(Vec4::new(p[0], p[1], p[2], 1.0))
     });
-    // Out of view when all four corners are beyond one side of it. A little is spared for the
+    // Out of view when all the corners are beyond one side of it. A little is spared for the
     // sub-pixel jitter and rounding.
     let beyond: [fn(&Vec4) -> f32; 5] = [
         |c| c.x + 1.01 * c.w,
@@ -707,8 +795,70 @@ pub(crate) fn seen_from(view: &View, low: [f64; 2], high: [f64; 2], level: f64) 
         return None;
     }
     let off = |v: f64, low: f64, high: f64| (low - v).max(v - high).max(0.0);
-    let ground = off(eye.x, low[0], high[0]).hypot(off(eye.z, low[1], high[1]));
-    Some(ground.hypot(eye.y - level))
+    let ground = off(eye.x, low[0], high[0]).hypot(off(eye.z, low[2], high[2]));
+    Some(ground.hypot(off(eye.y, low[1], high[1])))
+}
+
+/// The part of the picture that the rectangle round `shape` at `level` covers, `[x, y, width,
+/// height]` in pixels with a few to spare, or `None` when it covers none.
+pub(crate) fn screen_part(view: &View, shape: &Shape, level: f64) -> Option<[u32; 4]> {
+    let ([x0, z0], [x1, z1]) = (shape.low, shape.high);
+    let corners = [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
+    part_of(view, &corners.map(|[x, z]| [x, level, z]))
+}
+
+/// [`screen_part`] for a flat, convex shape.
+pub(crate) fn part_of(view: &View, corners: &[[f64; 3]]) -> Option<[u32; 4]> {
+    let eye = view.position.0;
+    let matrix = view.view_proj(view.position);
+    let mut corners: Vec<Vec4> = corners
+        .iter()
+        .map(|[x, y, z]| [x - eye.x, y - eye.y, z - eye.z].map(|v| v as f32))
+        .map(|p| matrix.mul_vec4(Vec4::new(p[0], p[1], p[2], 1.0)))
+        .collect();
+    // Cut at each side of the view, so what is behind the eye is gone before the division. The
+    // sides stand a little out, for the sub-pixel jitter and rounding.
+    let sides: [fn(&Vec4) -> f32; 5] = [
+        |c| c.w - 1e-4,
+        |c| 1.01 * c.w - c.x,
+        |c| 1.01 * c.w + c.x,
+        |c| 1.01 * c.w - c.y,
+        |c| 1.01 * c.w + c.y,
+    ];
+    for side in sides {
+        let mut kept = Vec::with_capacity(corners.len() + 1);
+        for (i, a) in corners.iter().enumerate() {
+            let b = &corners[(i + 1) % corners.len()];
+            let (da, db) = (side(a), side(b));
+            if da >= 0.0 {
+                kept.push(*a);
+            }
+            if (da >= 0.0) != (db >= 0.0) {
+                let t = da / (da - db);
+                kept.push(*a + (*b - *a) * t);
+            }
+        }
+        corners = kept;
+    }
+    if corners.is_empty() {
+        return None;
+    }
+    let size = [view.width, view.height];
+    let mut part = [0; 4];
+    for axis in 0..2 {
+        let at = |c: &Vec4| {
+            let ndc = if axis == 0 { c.x } else { -c.y } / c.w;
+            (0.5 + 0.5 * ndc) * size[axis] as f32
+        };
+        let low = corners.iter().map(at).fold(f32::INFINITY, f32::min);
+        let high = corners.iter().map(at).fold(f32::NEG_INFINITY, f32::max);
+        // `as` holds a negative at 0.
+        let low = ((low - 2.0).floor() as u32).min(size[axis] - 1);
+        let high = ((high + 2.0).ceil() as u32).clamp(low + 1, size[axis]);
+        part[axis] = low;
+        part[axis + 2] = high - low;
+    }
+    Some(part)
 }
 
 /// One body as the shader takes it, `BODY_BYTES` long. `origin` is the scene's and `anchor` where
@@ -723,7 +873,10 @@ pub(crate) fn body_uniform(
 ) -> Vec<[f32; 4]> {
     let look = look.cleaned();
     let from_origin = [anchor[0] - shape.origin[0], anchor[1] - shape.origin[1]];
-    let ripples = waves_at(&ripple_waves(&look.ripples, time_s), from_origin);
+    let ripples = waves_at(
+        &ripple_waves(&look.ripples, Spread::STILL, 0, time_s),
+        from_origin,
+    );
     let [ar, ag, ab] = look.absorption_per_m;
     let [sr, sg, sb] = look.scattering_per_m;
     let mut lanes = vec![
@@ -779,6 +932,7 @@ pub(crate) mod twin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::river::RIVER_RIPPLES;
     use std::sync::Arc;
 
     use euc_math::{DVec3, Rng, StreamId};
@@ -1002,6 +1156,59 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_part_of_the_picture_holds_the_whole_body() {
+        use euc_math::{Quat, Vec3};
+        use euc_renderer::ViewId;
+
+        let square = |x: f64, z: f64, half: f64| {
+            let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+            Shape::new(&corners.map(|[a, b]| [x + a * half, z + b * half])).unwrap()
+        };
+        let mut rng = Rng::stream(2, StreamId::from_name("env39.part"));
+        let (mut partial, mut none) = (0, 0);
+        for _ in 0..400 {
+            let mut within = |a: f64, b: f64| a + (b - a) * f64::from(rng.f32());
+            let eye = DVec3::new(within(-20.0, 20.0), within(0.5, 30.0), within(-20.0, 20.0));
+            let turn = Quat::from_axis_angle(Vec3::Y, within(-3.1, 3.1) as f32)
+                * Quat::from_axis_angle(Vec3::X, within(-1.5, 0.4) as f32);
+            let mut view = View::perspective(ViewId(0), WorldPos(eye), 0.9, 640, 360);
+            view.rotation = turn;
+            let shape = square(within(-15.0, 15.0), within(-15.0, 15.0), within(1.0, 12.0));
+            let part = screen_part(&view, &shape, 0.0);
+            // Every point of the body that is in the picture is in the part.
+            let matrix = view.view_proj(view.position);
+            let mut seen = 0;
+            for i in 0..2_500 {
+                let share = |i: u32| f64::from(i) / 49.0;
+                let x = shape.low[0] + share(i % 50) * (shape.high[0] - shape.low[0]);
+                let z = shape.low[1] + share(i / 50) * (shape.high[1] - shape.low[1]);
+                let p = [x - eye.x, -eye.y, z - eye.z].map(|v| v as f32);
+                let c = matrix.mul_vec4(Vec4::new(p[0], p[1], p[2], 1.0));
+                if c.w <= 0.1 || c.x.abs() > c.w || c.y.abs() > c.w {
+                    continue;
+                }
+                seen += 1;
+                let at = [
+                    (0.5 + 0.5 * c.x / c.w) * 640.0,
+                    (0.5 - 0.5 * c.y / c.w) * 360.0,
+                ];
+                let [x, y, w, h] = part.expect("some of it is seen").map(|v| v as f32);
+                assert!(at[0] >= x && at[0] <= x + w, "{at:?} for {part:?}");
+                assert!(at[1] >= y && at[1] <= y + h, "{at:?} for {part:?}");
+            }
+            match part {
+                None => none += 1,
+                Some([x, y, w, h]) => {
+                    assert!(w > 0 && h > 0 && x + w <= 640 && y + h <= 360);
+                    partial += u32::from(seen > 0 && w * h < 640 * 360 / 2);
+                }
+            }
+        }
+        println!("{partial} parts under half the picture, {none} bodies out of it");
+        assert!(partial > 50 && none > 50);
+    }
+
     fn lanes(ripples: Ripples, time_s: f64) -> Vec<[f32; 4]> {
         let shape = Shape::new(&[[0.0, 0.0], [9.0, 0.0], [9.0, 9.0], [0.0, 9.0]]).unwrap();
         let look = WaterLook {
@@ -1052,14 +1259,15 @@ mod tests {
 
     #[test]
     fn ripples_do_not_repeat() {
-        for length_m in [2.0f64, 0.8] {
-            let state = ripple_waves(
-                &Ripples {
-                    length_m: length_m as f32,
-                    ..WaterLook::lake().ripples
-                },
-                0.0,
-            );
+        // A lake, a pool and a river.
+        for (look, spread, set) in [
+            (WaterLook::lake(), Spread::STILL, 0),
+            (WaterLook::pool(), Spread::STILL, 0),
+            (WaterLook::river(), RIVER_RIPPLES, 0),
+            (WaterLook::river(), RIVER_RIPPLES, 1),
+        ] {
+            let length_m = f64::from(look.ripples.length_m);
+            let state = ripple_waves(&look.ripples, spread, set, 0.0);
             let k: Vec<[f64; 2]> = state
                 .waves
                 .iter()
@@ -1169,7 +1377,8 @@ mod tests {
                 }
             };
             let on: Vec<_> = all.iter().map(|s| &shapes[place(s)]).collect();
-            let drawn = drawn_levels(&all, &on, &mut Overlaps::new());
+            let stood: Vec<_> = all.iter().map(stood).collect();
+            let drawn = drawn_levels(&stood, &on, &mut Overlaps::new());
             let ids = all.iter().map(|s| s.id.0);
             ids.zip(drawn).collect::<Vec<_>>()
         };
@@ -1228,7 +1437,8 @@ mod tests {
             let shapes: Vec<_> = shapes.iter().collect();
             let looks = Neighbours::new(&shapes).looks;
             let mut known = Overlaps::new();
-            let levels = drawn_levels(&surfaces, &shapes, &mut known);
+            let stood: Vec<_> = surfaces.iter().map(stood).collect();
+            let levels = drawn_levels(&stood, &shapes, &mut known);
             println!("{name}: {looks} pairs looked at, {} kept", known.len());
             assert!(looks <= 64 * n as usize, "{name}: {looks}");
             assert_eq!(known.len(), pairs, "{name}");

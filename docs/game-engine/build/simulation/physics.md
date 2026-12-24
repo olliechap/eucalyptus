@@ -1796,8 +1796,8 @@ them.
 
 **Read first.** [physics.md](../../modules/simulation/physics.md): "Cloth and soft bodies", the
 `ClothSim` sketch under "API sketch", the step pipeline's cloth row, the cloth budget row, PHYS-D3 and
-PHYS-D10. `reviews/physics-vehicles-recut-ruling.md`, 3. `ClothDeformSource` in
-[geometry.md](../../modules/rendering/geometry.md), which reads the result.
+PHYS-D10. `reviews/physics-vehicles-recut-ruling.md`, 3. `Skinning::set_deformed` in
+[geometry.md](../../modules/rendering/geometry.md), which draws the result.
 
 **Change.** New files only, `src/cloth.rs` and `src/cloth/` in `euc_physics`, and their exports. Cloth
 shares nothing with the rigid backend and works on either.

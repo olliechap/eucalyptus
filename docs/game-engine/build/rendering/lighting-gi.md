@@ -8078,3 +8078,39 @@ SH and cubemap and the sun occlusion map. The frame time is measured (VER-75): 4
 the whole resolve.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md), "Implementation status".
+
+### LGT-62 Contact shadows draw no dots behind a raised shoe
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | LGT-57 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine: after LGT-57 a standing character's
+contact shadow is clean, but a walking one's still leaves a patch of dots on the ground behind the
+raised shoe, with the sun low, 0.3 m rays and the default steps.
+
+**Scope.** The march in the resolve (`contact_shadow`). No new setting; the length and step settings
+keep their keys and defaults.
+
+**Tests.** `contact_shadows_draw_no_dots_behind_a_raised_shoe` (on LGT-57's march it adds 30.2, 10.8 and
+133.9 of speckle against bounds of 4, 4 and 22); `contact_shadows_draw_no_dots_around_thin_sheets`,
+`contact_shadows_match_the_reference` and `contact_shadows_leave_open_ground_lit_under_jitter` keep
+their bounds.
+
+**Done when.** `cargo test -p euc_lighting --test screen_space`; `cargo run -p xtask -- ci`.
+
+**Review.** The trade: a stretch behind a surface of up to a step casts no contact shadow, where it
+used to cast a dotted part of one; the shadow map still has it. A step is the ray's length over its
+steps: at 0.3 m, 2.5 cm at High (12 steps), 3.75 cm at Medium (8), and longer with fewer steps, a
+longer ray, or a ray that crosses fewer pixels than its steps. A march costs a depth read a step,
+plus ten to measure each stretch that ends within two samples; three samples in a row behind a
+surface end the march with no more. LGT-57's took four more for every hit.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (contact shadows); LGT-57.
+
+**Built (review).** As scoped. A CPU model of the march over 63 views of the shoe (three sun heights,
+seven directions, three heel heights) gives 92% less added speckle than LGT-57's. Ruling: `reviews/engine-feedback-3-ruling.md`.
+
+Still open:
+- Person check: the character demo with contact shadows on, walking under a low sun; and the cost of
+  `lighting.resolve` on a real GPU, with VER-20's run.

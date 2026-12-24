@@ -3908,6 +3908,53 @@ fn the_colour_limit_matches_its_cpu_reference() {
     }
 }
 
+/// POST-37: what a game forces draws the same as the same stack, and stays when the player's
+/// settings are applied over it; cleared, the player's choice draws again.
+#[test]
+fn a_forced_look_outlives_the_players_settings() {
+    let image = edges(HALF);
+    let limit = ColorLimit {
+        levels: 6,
+        dither: 0.7,
+    };
+    let draw = |stack: PostStack, force: bool| {
+        let mut rig = half_rig(stack, &image)?;
+        if force {
+            rig.post.force_upscaler(Some("nearest"));
+            rig.post.force_color_limit(Some(limit));
+        }
+        // What a client does with the player's settings after the game has started.
+        for (key, value) in [
+            ("r.post.upscaler", SettingValue::Text("bilinear".into())),
+            ("r.post.color_levels", SettingValue::Int(0)),
+        ] {
+            if force {
+                rig.post
+                    .update(|s| assert!(s.apply_setting(key, &value), "{key}"));
+            }
+        }
+        rig.render(1, 1.0 / 60.0);
+        Some((rig.read(Stage::Final), rig))
+    };
+    let mut styled = plain_stack("nearest");
+    styled.color_limit = limit;
+    let Some((want, _)) = draw(styled, false) else {
+        return;
+    };
+    let (got, mut rig) = draw(plain_stack("bilinear"), true).unwrap();
+    assert_eq!(got, want);
+    assert_eq!(rig.post.active_upscaler(), "nearest");
+    assert_eq!(rig.post.stack().upscale.upscaler, "bilinear");
+    assert_eq!(rig.post.view_stack(ViewId(0)).unwrap().color_limit, limit);
+
+    rig.post.force_upscaler(None);
+    rig.post.force_color_limit(None);
+    rig.render(1, 1.0 / 60.0);
+    let (plain, _) = draw(plain_stack("bilinear"), false).unwrap();
+    assert_eq!(rig.read(Stage::Final), plain);
+    assert_eq!(rig.post.active_upscaler(), "bilinear");
+}
+
 #[test]
 fn unknown_upscalers_fall_back_to_taau() {
     for name in ["dlss", "xess"] {
