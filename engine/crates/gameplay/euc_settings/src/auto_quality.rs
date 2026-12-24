@@ -44,6 +44,9 @@ const SLOW_SHARE: f32 = 0.25;
 const GOOD_SHARE: f32 = 0.05;
 /// Slow windows in a row before a step down.
 const SLOW_WINDOWS: u32 = 2;
+/// Once a step is taken, one window past this many times the target is enough for the next: a
+/// game that far behind would otherwise spend most of a minute on its way down.
+const VERY_SLOW_MEAN: f32 = 1.5;
 /// Good windows before a step up: at first, and at most after steps up that did not hold.
 const GOOD_WINDOWS: u32 = 10;
 const MAX_GOOD_WINDOWS: u32 = 120;
@@ -456,7 +459,8 @@ impl AutoQuality {
         if late >= SLOW_SHARE && mean > target_s * SLOW_MEAN {
             self.good_run = 0;
             self.slow_run += 1;
-            if self.slow_run >= SLOW_WINDOWS {
+            let falling = self.level > 0 && self.risen.is_none();
+            if self.slow_run >= SLOW_WINDOWS || falling && mean > target_s * VERY_SLOW_MEAN {
                 self.step_down(mean);
             }
         } else if late <= GOOD_SHARE && !resolution_at_floor {
@@ -585,6 +589,19 @@ mod tests {
         assert_eq!(moves.iter().map(|m| m.1).collect::<Vec<_>>(), [1, 2]);
         assert!(moves[1].0 <= 7, "{moves:?}");
         assert!(q.is_on("step 1") && !q.is_on("step 2"));
+    }
+
+    #[test]
+    fn a_game_far_too_slow_steps_down_sooner() {
+        // Seconds from the first step to the fourth, at 22 and at 46 frames a second.
+        let down = |interval| {
+            let moves = run(&mut governor(4), 20.0, |_| interval);
+            assert!(moves[0].0 >= 2, "{moves:?}");
+            moves[3].0 - moves[0].0
+        };
+        assert!((5..=7).contains(&down(1.0 / 22.0)));
+        // Late frames only just past the target take their time.
+        assert!((8..=10).contains(&down(1.0 / 46.0)));
     }
 
     #[test]

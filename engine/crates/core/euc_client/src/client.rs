@@ -25,9 +25,9 @@ use euc_platform::page::{self, PageRequests};
 use euc_platform::page::{MouseLook, PageEvent, PagePause};
 use euc_platform::speech::Speech;
 use euc_platform::{
-    canvas_drawing_size, known_dir, monitors, now_ns, window_attributes, window_drawing_size,
-    DeviceId, DeviceKind, DisplaySettings, KnownDir, MonitorInfo, PointerKind, RawInputEvent,
-    RawInputKind, Side, WindowDesc, WindowMode,
+    canvas_drawing_size, capped_pixel_ratio, known_dir, monitors, now_ns, window_attributes,
+    window_drawing_size, DeviceId, DeviceKind, DisplaySettings, KnownDir, MonitorInfo, PointerKind,
+    RawInputEvent, RawInputKind, Side, WindowDesc, WindowMode,
 };
 use euc_reflect::settings::{SettingValue, Tier};
 use euc_renderer::{
@@ -613,6 +613,8 @@ pub struct Client {
     auto_quality: AutoQuality,
     /// Seconds a frame should take, `None` while automatic quality is off.
     auto_target_s: Option<f32>,
+    /// The most pixels a point a 3D page draws at, 0 for no limit (PLAT-44).
+    max_pixel_ratio: f64,
     /// [`PlayerSettings::quality_edits`] when automatic quality last started from the preset.
     auto_edits: u64,
     /// When the last frame began, in ns.
@@ -1067,6 +1069,7 @@ impl Client {
             settings_listeners: Vec::new(),
             auto_quality: AutoQuality::default(),
             auto_target_s: None,
+            max_pixel_ratio: 0.0,
             auto_edits: 0,
             frame_began: None,
             screen_reader: ScreenReaderBridge::inactive(),
@@ -1105,12 +1108,13 @@ impl Client {
     }
 
     /// The size frames draw at, in physical pixels: the window's inner size (in a browser, the
-    /// canvas's CSS size times `devicePixelRatio`), at least 1 by 1, scaled down evenly to fit
-    /// the GPU's largest texture ([`euc_platform::canvas_drawing_size`]).
+    /// canvas's CSS size times [`Client::scale_factor`]), at least 1 by 1, scaled down evenly to
+    /// fit the GPU's largest texture ([`euc_platform::canvas_drawing_size`]).
     pub fn size(&self) -> (u32, u32) {
         match &self.window {
             Some(parts) => {
-                let [w, h] = window_drawing_size(&parts.window, self.max_side());
+                let [w, h] =
+                    window_drawing_size(&parts.window, self.max_pixel_ratio, self.max_side());
                 (w, h)
             }
             None => self.headless_size,
@@ -1122,9 +1126,17 @@ impl Client {
         self.renderer.device().caps().max_texture_dimension_2d
     }
 
-    /// The window's scale factor, 1 with no window.
+    /// The window's scale factor, 1 with no window. In a browser, the pixels a point the canvas
+    /// draws at: `devicePixelRatio`, or `plat.max_pixel_ratio` where a 3D game's is lower
+    /// (PLAT-44).
     pub fn scale_factor(&self) -> f32 {
-        self.window().map_or(1.0, |w| w.scale_factor() as f32)
+        self.window().map_or(1.0, |w| {
+            if cfg!(target_arch = "wasm32") {
+                capped_pixel_ratio(w.scale_factor(), self.max_pixel_ratio) as f32
+            } else {
+                w.scale_factor() as f32
+            }
+        })
     }
 
     /// The UI's scale: the window's scale factor times the player's `ui.scale` (KERN-47). A
@@ -1144,10 +1156,10 @@ impl Client {
     /// pixels, fitted to the GPU's largest texture as [`Client::size`] is. In a browser the
     /// canvas's CSS box is measured again instead, as [`Client::size`] measures it.
     pub fn resize(&mut self, width: u32, height: u32) {
-        let max_side = self.max_side();
+        let (max_side, max_ratio) = (self.max_side(), self.max_pixel_ratio);
         if let Some(parts) = &mut self.window {
             let size = if cfg!(target_arch = "wasm32") {
-                window_drawing_size(&parts.window, max_side)
+                window_drawing_size(&parts.window, max_ratio, max_side)
             } else {
                 let ratio = parts.window.scale_factor();
                 let css = [f64::from(width) / ratio, f64::from(height) / ratio];
@@ -1287,8 +1299,8 @@ impl Client {
             && let Some(parts) = &self.window
         {
             // A window cursor is in CSS (logical) pixels times the ratio, the drawing size
-            // before it is fitted.
-            let unfitted = window_drawing_size(&parts.window, u32::MAX);
+            // before it is capped and fitted.
+            let unfitted = window_drawing_size(&parts.window, 0.0, u32::MAX);
             let (w, h) = self.size();
             [*x, *y] = cursor_on_drawing([*x, *y], unfitted, [w, h]);
         }
@@ -1641,6 +1653,13 @@ impl Client {
         }
         let (settings, auto) = (&self.settings, &self.auto_quality);
         let value = |k: &str| auto.value(&values, k);
+        // A 2D game's text and pixel art keep every pixel of the screen.
+        #[cfg(feature = "world")]
+        if self.features.world().is_ok() {
+            self.max_pixel_ratio = value(euc_platform::MAX_PIXEL_RATIO_KEY)
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+        }
         self.renderer.apply_settings(&value);
         let rhi = RhiSettings::from_lookup(&value);
         let present_mode = rhi.present_mode;
@@ -2866,7 +2885,8 @@ fn window_swapchain(
     lookup: SettingLookup<'_>,
     frame_checks: bool,
 ) -> Result<Swapchain, String> {
-    let size = window_drawing_size(window, device.caps().max_texture_dimension_2d);
+    // A page's cap on pixels (`plat.max_pixel_ratio`) reaches the swapchain on its first frame.
+    let size = window_drawing_size(window, 0.0, device.caps().max_texture_dimension_2d);
     let mut desc = SwapchainDesc::new(size);
     desc.present_mode = RhiSettings::from_lookup(lookup).present_mode;
     // A page reads its own frames back for the browser smoke's frame check (VER-40).
