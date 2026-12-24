@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/character-rendering.md](../../modules/rendering/character-rendering.md) |
 | Crates | `euc_char_render` (L3) |
-| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26); crowd switch fade (CHAR-31); crowd parts (CHAR-32); alpha-cut crowd parts (CHAR-35); skin on crowd bodies (CHAR-33); a lighter mesh per LOD (CHAR-36) |
+| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26); crowd switch fade (CHAR-31); crowd parts (CHAR-32); alpha-cut crowd parts (CHAR-35); skin on crowd bodies (CHAR-33); blob shadows (CHAR-37); crowd map shadows setting (CHAR-38); part colour maps (CHAR-39); crowd part colour maps (CHAR-40); a lighter mesh per LOD (CHAR-36) |
 | Next level | v1 for the 3D slice's cast (P3a), skin, hair and crowds (P5), 150-participant LOD (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -58,15 +58,29 @@
 - Crowd clip crossfades (ANIM-27, review): a fading crowd body draws the mix of its two clips'
   palettes, blended once a frame into rows its atlas reserves and read as a one-frame clip; no
   shader change.
+- Clip fades for a whole horde (CHAR-45, review): an atlas's fade rows grow to every body fading in a
+  view or a shadow, where ANIM-27 stopped at 32; no shader change.
+- Blob shadows (CHAR-37, review): a soft round shadow under crowd members, characters and points a
+  game places (`char.blob_mask`, `char.blob_apply` at `MaterialResolve`), with no light or shadow
+  map.
+- Crowd map shadows setting (CHAR-38, review): `r.char.crowd_cast_shadows` off drops crowd bodies
+  and impostors out of every shadow view and map.
+- Part colour maps (CHAR-39, review): `Characters::set_part_maps` gives a part base-colour,
+  metal-rough and emissive textures, read with glTF's semantics in `char.gbuffer` and
+  `char.translucent` (group 3, bindings 4 to 6).
+- Crowd part colour maps (CHAR-40, review): `Crowds::set_part_maps` gives a crowd mesh part the
+  same maps, shared by its outfits and drawn through the part's record in `char.crowd`; promoted
+  characters take them.
 - A lighter mesh per LOD (CHAR-36, review): `Characters::set_mesh_lods` gives a mesh's
   characters a lighter near and crowd mesh on the same skeleton, with `r.char.near_cap`.
 - Garments (CHAR-11, in review): `CharacterCloth` steps a `ClothSim` for one submesh, which is drawn
   where the simulation put it, with rebuilt normals, through geometry's `set_deformed`.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
   skipping unseen skinning, `CharacterLodChain`, variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, the cloth sheen model (CHAR-44), the `r.char.*`
-  settings other than the debug view, the `char.*` surface. Settings: 13 keys, 7 live
+  settings other than the debug view, the `char.*` surface. Settings: 16 keys, 10 live
   (`r.char.lod_distances_m`, `r.char.hero_cap`, `r.char.near_cap`, `r.char.lod2_cap`, `r.char.crowd_fade_pct`,
-  `r.char.lod2_cap_margin_pct`, `r.char.crowd_switch_frames`): `r.char.debug_view` is read, but it is a
+  `r.char.lod2_cap_margin_pct`, `r.char.crowd_switch_frames`, `r.char.blob_shadows`,
+  `r.char.blob_shadow_distance_m`, `r.char.crowd_cast_shadows`): `r.char.debug_view` is read, but it is a
   `Session` setting, and those are not live until they arrive with Play.
 
 ## Work packages
@@ -1869,7 +1883,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-16, MAT-08 | todo |
+| P5 | M | CHAR-16, MAT-08, CHAR-39, CHAR-40 | todo |
 
 **Scope (as outlined).** Filed by the CHAR-16 done ruling (`reviews/done-sweep/batch27-ruling-A.md` P11). CHAR-16 holds a character's
 normal map on the character (`set_normal_map`), since `euc_char_render` has no edge to
@@ -1878,16 +1892,13 @@ characters and the renderer's own skinned bin read the material's normal map, an
 `set_normal_map` becomes a shim. The unpacking and frame already match materials', so the switch
 is invisible in the image. The part coverage CHAR-20 holds on the character
 (`set_part_coverage`: the alpha-cut texture and cutoff) is read from the material too, so
-`set_part_coverage` becomes a shim (added by the CHAR-20 done ruling, `reviews/done-sweep/batch31-ruling.md` F2). The crowd's part coverage (CHAR-35: `Crowds::set_part_coverage`, held per crowd mesh part) is read from each outfit's part material too, which also gives a coverage per outfit (`reviews/p5/char35-expansion-ruling.md` R15).
+`set_part_coverage` becomes a shim (added by the CHAR-20 done ruling, `reviews/done-sweep/batch31-ruling.md` F2). `Characters::set_part_maps` (CHAR-39) and `Crowds::set_part_maps` (CHAR-40) become shims, the maps read from the part's (and each outfit's) material (`reviews/p5/char23-colour-ruling.md` R3). The crowd's part coverage (CHAR-35: `Crowds::set_part_coverage`, held per crowd mesh part) is read from each outfit's part material too, which also gives a coverage per outfit (`reviews/p5/char35-expansion-ruling.md` R15).
 
 The material's base colour, metallic-roughness and emissive textures are read the same way (added by
-KERN-53). Today `fs_character` takes only the scene entry's factors, so a model painted by a texture
-draws in its plain base colour, usually white; found by drawing an imported, textured glTF character
-while writing [the 3D characters guide](../../../guide/characters-3d.md), which says so until characters read them.
-CHAR-39 (maps held by each character part) and CHAR-40 (the same for crowds) build these textures
-first, without waiting for MAT-08; both become shims here once materials hold their textures under MAT-08.
+KERN-53, found while writing [the 3D characters guide](../../../guide/characters-3d.md)); until then a game
+gives them to each part with CHAR-39's `Characters::set_part_maps` and CHAR-40's `Crowds::set_part_maps`.
 
-**Tests.** `character_normal_mapped.png` holds with the map read from the material, and `character_parts.png` holds with the coverage read from the material. A skinned glTF mesh with a base colour texture draws the texture's colours.
+**Tests.** `character_normal_mapped.png` holds with the map read from the material, and `character_parts.png` holds with the coverage read from the material. `character_color_mapped.png` holds with the maps read from the material. A skinned glTF mesh with a base colour texture draws the texture's colours.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), CHAR-16.
 
@@ -4837,11 +4848,212 @@ CHAR-25 to CHAR-35 are taken by the crowd packages that follow CHAR-07.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), LOD selection.
 
+### CHAR-37 Blob shadows under characters and crowd members
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-07, CHAR-08, CHAR-25, REND-19, ANIM-27 | review |
+
+**Goal.** A crowd mesh, a character or a point a game names can carry a cheap soft round shadow:
+a disc darkening the ground under it. It needs no light and no shadow map, so it holds in shade,
+at night, past `r.shadow.distance_m` and under impostors. A pedestrian keeps its blob in every
+form: body, band, switch, impostor and promoted character. Overlapping blobs darken once. A frame
+with no blob draws exactly what it drew before. Filed for game feedback (a crowd with no
+shadows looks like it floats). Ruling: `reviews/p5/feedback17-ruling.md` (R1 to R9).
+
+**Design.**
+- Two passes at `InsertionPoint::MaterialResolve`, after the G-buffer is complete and before
+  lighting. `char.blob_mask` draws one instanced box per blob (inside faces, no depth test) into
+  a render-size `R8Unorm` transient, `char.blob_mask`, with `BlendMode::Max`. Each fragment
+  rebuilds the world point from `gbuffer.depth`, reads `gbuffer.normal` and writes the coverage;
+  the sky writes nothing. `char.blob_apply` is one full-screen triangle that multiplies
+  `gbuffer.albedo`'s colour by `1 − mask`; alpha, the material occlusion, is kept.
+- Coverage is `strength × disc × height × facing`: `disc = 1 − smoothstep(0, 1, d)` for `d` the
+  horizontal distance over the radius (REND-19's soft disc profile, computed); `height` falls
+  linearly to 0 at `below_m` under the centre and `above_m` over it; `facing =
+  smoothstep(0.2, 0.5, n·up)`, the decals' default angle fade. `blob_coverage` is the CPU twin.
+- The centre is the model transform's translation of the member or character: the feet.
+- Blobs are listed on the CPU each frame and culled per view that is not a shadow view, by the
+  blob's own box (not the body's) and by `r.char.blob_shadow_distance_m`, fading over its last
+  tenth. Records are 32 bytes, relative to the scene origin.
+
+**API.** `BlobShadow { radius_m, strength, below_m, above_m }` (`new`: 0.6, 0.5 m, 0.25 m;
+`validate`), `blob_coverage`, `BlobShadowStats { listed, drawn }`, `BlobShadows` (`add`,
+`set_position`, `set`, `remove`, generational `BlobId`), `Crowds::set_blob_shadow` and
+`blob_shadow` per crowd mesh, `Characters::set_blob_shadow` and `blob_shadow`, the
+`CharacterBlobShadow` component (an entity with a `CrowdCharacter` and none takes its crowd
+mesh's blob, so a promoted pedestrian keeps it), `CharacterFeature::blob_shadows` and
+`blob_stats`, `BLOB_MASK_PASS`, `BLOB_APPLY_PASS`, `BLOB_MASK`. A faded character's blob is drawn
+at its opacity.
+
+**Settings.** `r.char.blob_shadows` (on by default) and `r.char.blob_shadow_distance_m` (10 to
+500, default 100), both live, no tier values.
+
+**Tests.** Unit (`src/blob.rs`): `blob_coverage_matches_the_soft_disc`,
+`blob_coverage_fades_with_height_and_facing`, `blobs_are_culled_by_view_and_distance`,
+`blob_records_pack_relative_to_the_origin`, `blob_shadow_setters_refuse_bad_values`. GPU
+(`tests/blob_shadows.rs`): `a_blob_darkens_the_floor_under_a_member`,
+`overlapping_blobs_darken_once`, `walls_and_ground_out_of_reach_are_untouched`,
+`no_blob_adds_no_pass_and_changes_no_byte`, `every_crowd_form_has_its_blob`,
+`a_pedestrian_keeps_its_blob_through_promotion`, `characters_and_game_blobs_draw`,
+`the_distance_setting_fades_and_culls`, `blobs_change_no_form_on_a_p5_street`.
+
+**Done when.** `cargo test -p euc_char_render` with every existing test unchanged;
+`EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test blob_shadows --test crowds`;
+`--features tools`; `euc_client --test crowd_frames`; `check-settings`, `check-deps`,
+`check-server`, `check-plan`; the batch's `xtask ci`.
+
+**Built.** As designed. The feature declares no new resource uses, so the order of features is
+unchanged and the passes run after every G-buffer pass by insertion point; `BlobShadow` derives no
+`Reflect` or serde, as the crate's other value types; counters `blob_listed` and `blob_drawn`
+appear once a blob was listed. Measured on lavapipe: floor pixels match the twin within one sRGB
+step and untouched pixels are bit-identical; with no blob drawn, or the setting off, no pass is
+added and the frame is byte-identical; a 1,000-member street keeps every form and stat, drawing
+548 records (about 38 ms against 58 ms a frame at 640 × 360, printed, not asserted). New
+pipelines `char.blob_mask` and `char.blob_apply` and their two layouts; no existing pipeline
+changes.
+
+Recorded for a person, not decided (ruling R7): whether `r.char.crowd_cast_shadows` (CHAR-38)
+should be off and blobs on at the low tier or the web profile; whether the 0.6 strength and the
+100 m distance suit real content. Person checks (VER-23): a horde under overcast light reads as
+grounded; a blob under a body that also casts a sun shadow does not look doubled; the cost of 400
+blobs on the web profile against CHAR-25's map cost.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds: Blob
+shadows; Implementation status: blob shadows, CHAR-37).
+
+### CHAR-38 A setting for crowd map shadows
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | CHAR-25, CHAR-37 | review |
+
+**Goal.** One switch drops crowd bodies and crowd impostors out of every shadow view and map, for
+low tiers, phones and the web, without game code. Paired with a blob (CHAR-37), the horde still
+reads as grounded. Ruling: `reviews/p5/feedback17-ruling.md` (R4).
+
+**Scope.** `r.char.crowd_cast_shadows`: Toggle, default true, section "Crowds", `cost: [Gpu]`,
+`player: Machine`, live, no tier values; its help says to give the crowd mesh a blob when it is
+off. A member casts when its own `cast_shadow` is set and the setting is on;
+`Crowds::cast_shadow(id)` still returns the member's own flag. Off: `shadow_stats().casting` is 0,
+`char.crowd_shadow` is not added, the map hook's crowd runs are empty, and every member's
+impostor group carries `CROWD_GROUP_NO_SHADOW`. Changing the setting re-keys the groups once, as
+`set_cast_shadow` does. Promoted pedestrians are characters and still cast (CHAR-21).
+
+**Tests.** `the_crowd_cast_setting_turns_crowd_shadows_off_and_back` in `tests/crowd_shadows.rs`
+(off: an empty shadow view, an empty cascade and no-shadow groups; on: CHAR-25's groups, keys and
+cascade coverage exactly; a member set false stays false; a blob still draws), and the
+web-profile run of the file.
+
+**Done when.** As CHAR-37, with `check-settings`. No existing expectation changes.
+
+**Built.** As scoped: `CrowdState::cast_off`, read where each member's own flag is read (the
+renderer's shadow views, the map hook's bodies and cut parts, the impostor groups). Measured on
+lavapipe, and under `EUC_RHI_WEB_PROFILE`: off, the shadow view and the cascade hold no crowd
+texel, `casting` is 0, the impostor member's group has `CROWD_GROUP_NO_SHADOW` and
+`char.crowd_shadow` is not added; back on, the shadow view's and the cascade's depth, `casting`
+and the group key equal the first run's exactly. Recorded for a person (ruling R7): whether the
+low tier or the web profile should turn it off with blobs on.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Settings;
+Implementation status).
+
+### CHAR-39 Colour, metal-rough and emissive maps on character parts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-16, CHAR-20 | review |
+
+**Goal.** A character's part draws its base-colour, metallic-roughness and emissive textures as
+the standard PBR material does, so a textured glTF character looks textured. A frame with no
+maps draws bit for bit what it drew before. Filed from the "Write guides for 3D games" report
+that a skinned character ignores its colour texture; ruling `reviews/p5/char23-colour-ruling.md`
+(delegated, Decision Maker, 2026-12-23): build it now rather than wait for MAT-08.
+
+**Scope.** `PartMaps { base_color, metallic_roughness, emissive }` (`src/part_maps.rs`), held per
+part as coverage is: `Characters::set_part_maps(id, part, Option<PartMaps>)` (refusing an unknown
+character, then a part past its mesh's parts) and `part_maps`; `Some(PartMaps::default())` is
+`None`; the textures are the game's. glTF semantics, `euc_materials`' standard maps: the colour
+texel multiplies the base colour and tint, G multiplies the roughness and B the metallic, and the
+emissive texel multiplies the material's emissive, with the instance's emission added after.
+Colour and emissive are uploaded sRGB and metal-rough linear. Colour alpha is not read (coverage
+owns opacity). The three maps are sampled before any branch in `fs_character` and
+`fs_char_translucent` with the normal map's sampler and applied right after `gbuffer_out`, each
+only when its presence bit (bits 1, 2 and 3 of draw word 7) is set. Group 3 of `char.normal_map`
+and `char.crowd_cut` gains bindings 4, 5 and 6; crowd draws and map casters bind the white
+stand-in there. `DRAW_WORDS` stays 9. Out of scope: occlusion maps, a second UV set,
+`KHR_texture_transform`, per-part normal maps, an ECS component, crowd parts (CHAR-40).
+⚠ PSO change: every pipeline on either layout is re-cooked; no vertex format, material hash or
+setting change.
+
+**Tests.** Unit: the `apply_part_maps` twin (factor × texel, G and B, emissive with the instance
+emission added, no map leaving the input), the presence bits beside the two-channel bit, and the
+WGSL and layout bindings 4 to 6. GPU (`tests/part_maps.rs`): a two-colour checker's albedo against
+the twin; a metal-rough and an emissive map moving their G-buffer channels to the twin; a map on
+part 1 leaving part 0's bytes alone; clearing to `None` (and to an empty set) returning the plain
+frame's bytes; white maps drawing the plain bytes; a translucent part's colour map; the
+refusals; and the `character_color_mapped.png` golden. `character_normal_mapped.png`,
+`character_parts.png` and every crowd test pass unchanged.
+
+**Done when.** The tests pass on lavapipe and under `EUC_RHI_WEB_PROFILE`, with the full gate.
+Person check (delegated, the Decision Maker at review): approving `character_color_mapped.png`
+into `goldens`; approved (`reviews/p5/batch5-merge-ruling.md`). Carried to VER-20: the three extra samples on every character pixel, against the
+character fragment budget, as CHAR-16's was.
+
+**Built.** As scoped. `group3_entries` builds group 3 for every bind site (the G-buffer, depth
+cut, translucent, crowd and map-caster draws). Measured on lavapipe: the checker's two colours
+within 0.012 (linear) of the twin over more than 60% of the square, the rest its filtered seams;
+roughness, metallic and emissive within 2e-3 of the twin; unmapped parts, cleared maps and white
+maps byte-identical to the plain frame.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Parts;
+Implementation status).
+
+### CHAR-40 Colour, metal-rough and emissive maps on crowd parts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-39, CHAR-35 | review |
+
+**Goal.** A crowd mesh's parts draw CHAR-39's maps, so a textured crowd looks as its promoted
+characters do. Ruling `reviews/p5/char23-colour-ruling.md` (CHAR-40).
+
+**Scope.** `Crowds::set_part_maps(mesh, part, Option<PartMaps>)` and `part_maps`, held per crowd
+mesh part as CHAR-35's coverage is. Every outfit of the part shares the maps; the outfit's
+material factor and the look's tint multiply them. A promoted pedestrian's character takes the
+mesh's maps on its matching parts while it wears the look (`look_parts`), so promotion does not
+change its colours. A crowd part with maps binds them in group 3, with its presence bits in a
+16-byte per-part uniform record like CHAR-35's cutoff record (`.y`), drawn through the
+record-reading vertex stage in the G-buffer only; shadow and depth draws of uncut parts keep
+their pipelines. Parts without maps draw exactly as before. The impostor bake already takes
+`BakeMaterial::base_color_texture`; the crowd guide page says to pass the same texels there.
+
+**Tests.** One textured crowd part against the CPU twin; promotion keeping the colours; no-map
+frames bit-exact; every existing crowd test and golden unchanged.
+
+**Done when.** The tests pass on lavapipe and under `EUC_RHI_WEB_PROFILE`, with the full gate.
+
+**Built.** As scoped. A record's `.x` is now the cutoff's bits and `.y` the part's map bits, the
+uniform read as `vec4<u32>` by `vs_crowd_cut` and `vs_crowd_skin_model_cut` (the cutoff
+bitcast, so a small bit pattern is never a float); the map-only parts' records follow the cut
+parts' in `char.crowd_cuts`, with a cutoff of 0, and only the G-buffer list draws them through
+the record (`gbuffer_cut_of`); shadow and map lists still cut only alpha-cut parts. A change of
+maps bumps the coverage epoch, so promoted characters take it on the next frame, and leaving a
+look clears them. The CPU twin is held through the character path: the tests compare a mapped
+crowd card with its mapped character twin (`apply_part_maps`, CHAR-39). Measured on lavapipe, in
+`tests/crowd_cut_parts.rs`: the crowd and twin cards agree on every covered pixel to 2 channel
+steps in albedo, normals, depth, roughness-metal and emissive, mapped and mapped and cut, at two
+poses; cleared and white maps leave every G-buffer capture byte-identical; a promoted
+pedestrian's card changes no pixel by more than 2 steps (0 of 1,004). The vertex stages' text
+changed, so the cut pipelines re-cook again (CHAR-39 already re-cooked them; one batch).
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds).
+
 ### CHAR-45 Clip fades for a whole horde
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | ANIM-27 | todo |
+| P5 | S | ANIM-27 | review |
 
 **Goal.** ANIM-27 blends at most `CROWD_CLIP_FADE_ROWS` (32) bodies an atlas a frame, and the rest cut.
 A horde that changes animation together still mostly cuts, which is what the game that asked for the
@@ -4863,8 +5075,46 @@ with lower ids start theirs.
 
 **Done when.** `cargo test -p euc_char_render`; `cargo run -p xtask -- ci`.
 
+**Built (review).** In `euc_char_render`'s `crowd.rs` and the one call in `feature.rs`; no shader,
+pipeline, layout, setting or public name changes.
+- **Rows grow to the fades.** An atlas starts with ANIM-27's 32 rows a half. When more of its bodies
+  fade at once it is made again with the next power of two that holds them, last frame's blended rows
+  included, so motion goes on across the change; it never shrinks. A crowd
+  that rarely fades keeps ANIM-27's memory. `r.char.lod2_cap` bounds the bodies in view that have an
+  impostor to turn into; it does not bound members without one, or bodies out of view that a shadow
+  map draws, and each of those that fades takes a row too. The limit left is `MAX_ANIMTEX_DIM` (8,192 rows with the atlas's own).
+- **Only drawn bodies take a row:** in a view, a shadow view, or one of the shadow maps lighting drew
+  last frame, as characters are found. `fading` less the other counts is the bodies nothing draws. One
+  first seen in the middle of its fade has no motion from its clip on that frame.
+- **No jump mid-fade.** Where an atlas cannot grow, bodies that had a row keep it, and one left out
+  draws its frame's clip until its fade ends, even if a row comes free.
+
+Measured in a release build on a shared cloud processor, 200 bodies of a 60-joint atlas all fading:
+0.25 to 0.35 ms a frame for the whole step, 1.6 ms on the frame the atlas grows (61 rows of its own),
+and 1.47 MB of
+reserve (256 rows a half) against the 1.2 MB estimated for 200 exactly. The rows uploaded are 576 KB
+a frame while all 200 fade. Growing makes and uploads the whole atlas again, so its cost follows the
+atlas's size, and fades that start over several frames can grow it more than once (64, 128, 256).
+
+Tests (`tests/crowd_clip_fades.rs`): `a_horde_that_changes_clip_together_blends_to_the_last_body` (200
+bodies of one atlas, growing with 20 already fading, bit for bit the normals, depth and motion of the
+same bodies over ten atlases that never grow), `a_fading_body_nothing_draws_takes_no_row` and
+`a_body_keeps_its_row_until_its_fade_ends`; the unit test `fade_reserve_fits_the_texture_limit` covers
+the sizes. `fades_over_the_rows_draw_their_frame_s_clip` lost its 34-body case, which now blends, and
+checks the same thing on an atlas that cannot grow. The unit test
+`fades_leave_nothing_behind` covers two older faults the review found: rows uploaded every frame
+after the last fading bodies were despawned, and one frame of wrong motion when an impostor became a
+body in the middle of a fade. Each new rule was removed in turn and a test failed.
+
+Provisional on ANIM-27. Ruling: `reviews/engine-feedback-3-ruling.md`.
+
 Still open:
 - Person check: a horde changing between idle, walk and attack over 0.2 s, on a real GPU.
+- A body out of every view that a shadow map first reaches in the middle of its fade casts its frame's
+  clip for one frame, as the maps are last frame's.
+- Not measured: 1,000 or more bodies fading that only shadow maps draw. That decides whether bodies
+  out of view need a cap, and whether bodies in view should take rows first where an atlas is full.
+- A game cannot reserve rows at load to avoid the frame an atlas grows on; to add if one asks.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), Crowds; ANIM-27.
 

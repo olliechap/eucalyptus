@@ -64,3 +64,21 @@ with its ANIM-27 and CHAR-45 records. LGT-62 and POST-37 stand as ruled.
   crossfades a game can call at any time". Until CHAR-45 lands the feedback is partly met: a horde that
   changes together still mostly cuts.
 - 1168 merges first, then this. Each needs `xtask ci --affected --test-jobs 4` on its final tree.
+
+## Third ruling: CHAR-45, clip fades for a whole horde
+
+Decision Maker (delegated), 2026-12-24. The diff and the code around it read; no tests run. **May go to
+`review`, and may merge once the must-fix items are done and the checks pass.** No bug was found that
+draws a wrong pose or reads the wrong half.
+
+- Accepted: growing on demand, never shrinking, the one-frame cost of growing, finding shadow maps by
+  last frame's planes as characters do, and a body left out staying out until its fade ends (one cut is
+  better than two jumps). Accepted too: the edit to `fades_over_the_rows_draw_their_frame_s_clip`, whose
+  34-body case asserted the limit this removes.
+- Must fix: rows uploaded again every frame after every fading body was despawned; the text that said
+  `r.char.lod2_cap` bounds the rows; the size of the atlas behind the 1.6 ms; and the guide's "every body".
+- Could follow: wrong motion for one frame when an impostor becomes a body in the middle of a fade;
+  measuring 1,000 bodies only shadows draw; rows for bodies in view first; a way to reserve rows at load.
+
+**After the ruling:** the must-fix items and the motion fault are fixed, with
+`fades_leave_nothing_behind`. The rest is under CHAR-45's `Still open:`.

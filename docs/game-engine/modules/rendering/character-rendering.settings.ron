@@ -124,6 +124,54 @@
             spec: "LOD selection",
         ),
         (
+            // CHAR-37. Blobs only draw under what a game gave one: a crowd mesh, a character or
+            // a placed point.
+            key: "r.char.blob_shadows",
+            name: "Blob shadows",
+            help: "Draws a soft round shadow under crowd characters, characters and objects the game gave one. It needs no light or shadow map, so it also shows in shade, at night and past the shadow distance.",
+            section: "Crowds",
+            kind: Toggle,
+            default: true,
+            scope: Game,
+            player: Machine,
+            cost: [Gpu],
+            phase: 5,
+            live: true,
+            spec: "Crowds",
+        ),
+        (
+            // CHAR-38. No tier values: tying it to a tier is a person's call
+            // (reviews/p5/feedback17-ruling.md R7).
+            key: "r.char.crowd_cast_shadows",
+            name: "Crowd shadow maps",
+            help: "Lets crowd characters and their impostors cast into shadow maps. Off is cheaper on phones and the web; give the crowd mesh a blob shadow then, so the crowd still looks grounded. Characters close enough to be full characters still cast.",
+            section: "Crowds",
+            kind: Toggle,
+            default: true,
+            scope: Game,
+            player: Machine,
+            cost: [Gpu],
+            phase: 5,
+            live: true,
+            spec: "Crowds",
+        ),
+        (
+            // CHAR-37. The spec gives no value; 100 m is the medium sun shadow distance. Blobs
+            // fade out over the last tenth.
+            key: "r.char.blob_shadow_distance_m",
+            name: "Blob shadow distance",
+            help: "How far from the camera blob shadows are drawn. They fade out over the last tenth of it.",
+            section: "Crowds",
+            kind: Int(min: 10, max: 500),
+            default: 100,
+            unit: "m",
+            scope: Game,
+            cost: [Gpu],
+            phase: 5,
+            live: true,
+            spec: "Crowds",
+        ),
+        (
             key: "r.char.sss",
             name: "Skin subsurface blur",
             help: "Blurs light under the skin of hero characters in screen space. Other characters use a cheaper lookup.",
