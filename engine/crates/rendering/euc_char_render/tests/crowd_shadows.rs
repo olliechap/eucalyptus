@@ -16,6 +16,7 @@ use euc_geometry_build::impostor::{
     bake_impostor, BakeMaterial, BakeMesh, BakeSection, ImpostorSettings,
 };
 use euc_geometry_format::impostor::ImpostorLayout;
+use euc_lighting::shadow_keep::KeepSettings;
 use euc_lighting::{
     AoMethod, GiMethod, LightDesc, LightingFeature, LightingHandle, LightingSettings,
     CASCADE_SHADOWS,
@@ -838,4 +839,152 @@ fn shadows_change_no_form_on_a_p5_street() {
     assert_eq!(with.4.casting, bodies);
     assert!(with.4.shadow_drawn > 0);
     assert_eq!(without.4.shadow_drawn, 0);
+}
+
+/// `r.char.crowd_cast_shadows` (CHAR-38): off, crowd bodies and impostors cast into no shadow
+/// view and no map, whatever their own flag; back on, CHAR-25's shadows exactly.
+#[test]
+fn the_crowd_cast_setting_turns_crowd_shadows_off_and_back() {
+    let Some(mut rig) = rig(Lighting::Hook, true, 12.0) else {
+        return;
+    };
+    let (tube, _, clip) = tube_with_impostor(&mut rig);
+    near_impostors(&rig);
+    // A bar member close by is a body; a tube 8 m away is an impostor.
+    let body = rig.member(WorldPos::ORIGIN, 0.0);
+    let far = spawn_tube(&mut rig, tube, clip, at(0.0, 0.0, -8.0));
+    let shadow = shadow_view();
+    let views = [high_camera(), shadow.clone()];
+    let settle = |rig: &mut Rig| {
+        for _ in 0..3 {
+            rig.frame(&views);
+        }
+    };
+    settle(&mut rig);
+    assert_eq!(rig.crowds.form(body), Some(CrowdForm::Body));
+    assert_eq!(rig.crowds.form(far), Some(CrowdForm::Impostor));
+    let on_view = rig.shadow_depth(ViewId(1));
+    let on_cascade = rig.cascade(&views[0]);
+    let on_casting = rig.crowds.shadow_stats().casting;
+    let on_group = rig.crowds.impostor_group(far).unwrap();
+    assert!(count(&covered(&on_view)) > 100);
+    assert!(count(&covered(&on_cascade)) > 0);
+    assert_eq!(on_casting, 1);
+    assert_eq!(on_group & CROWD_GROUP_NO_SHADOW, 0);
+    assert!(rig
+        .passes()
+        .iter()
+        .any(|p| p.ends_with("char.crowd_shadow")));
+
+    rig.set("r.char.crowd_cast_shadows", SettingValue::Bool(false));
+    settle(&mut rig);
+    assert_eq!(count(&covered(&rig.shadow_depth(ViewId(1)))), 0);
+    assert_eq!(count(&covered(&rig.cascade(&views[0]))), 0);
+    assert_eq!(rig.crowds.shadow_stats().casting, 0);
+    assert_ne!(
+        rig.crowds.impostor_group(far).unwrap() & CROWD_GROUP_NO_SHADOW,
+        0
+    );
+    assert!(!rig
+        .passes()
+        .iter()
+        .any(|p| p.ends_with("char.crowd_shadow")));
+    // The members' own flags are kept.
+    assert_eq!(rig.crowds.cast_shadow(body), Some(true));
+    // A blob still draws with crowd map shadows off.
+    rig.crowds
+        .set_blob_shadow(rig.crowd_mesh, Some(euc_char_render::BlobShadow::new(1.0)))
+        .unwrap();
+    rig.frame(&views);
+    assert!(rig
+        .passes()
+        .iter()
+        .any(|p| p.ends_with(euc_char_render::BLOB_MASK_PASS)));
+    rig.crowds.set_blob_shadow(rig.crowd_mesh, None).unwrap();
+
+    // Back on: CHAR-25's shadows, groups and casting exactly.
+    rig.set("r.char.crowd_cast_shadows", SettingValue::Bool(true));
+    settle(&mut rig);
+    assert_eq!(rig.shadow_depth(ViewId(1)), on_view);
+    assert_eq!(rig.cascade(&views[0]), on_cascade);
+    assert_eq!(rig.crowds.shadow_stats().casting, on_casting);
+    assert_eq!(rig.crowds.impostor_group(far), Some(on_group));
+    // A member set not to cast stays so with the setting on.
+    rig.crowds.set_cast_shadow(body, false).unwrap();
+    settle(&mut rig);
+    assert_eq!(rig.crowds.shadow_stats().casting, 0);
+    assert_eq!(rig.crowds.cast_shadow(body), Some(false));
+}
+
+/// Lighting's settings on `rig` with still casters kept (`r.shadow.keep_still`), a caster
+/// counting as still after `after_frames` frames without a change.
+fn keep_still(rig: &Rig, after_frames: u32) {
+    let lighting = rig.lighting.as_ref().unwrap();
+    lighting.set_settings(LightingSettings {
+        keep_still: true,
+        keep: KeepSettings {
+            margin: 0.25,
+            after_frames,
+            sun_deg: 0.25,
+        },
+        ..lighting.settings()
+    });
+}
+
+#[test]
+fn a_crowd_casts_into_kept_maps_as_into_redrawn_ones() {
+    // Two rigs with `r.shadow.keep_still`: one keeps its maps once nothing in the scene moves,
+    // the other never counts a caster as still and draws every map each frame. The crowd
+    // member is drawn through the character hook, so a kept map must still take it.
+    let Some(mut kept) = rig(Lighting::Hook, false, 12.0) else {
+        return;
+    };
+    let mut whole = rig(Lighting::Hook, false, 12.0).expect("the same adapter");
+    keep_still(&kept, 2);
+    keep_still(&whole, 600);
+    let view = high_camera();
+    let ids: Vec<CrowdId> = [&mut kept, &mut whole]
+        .into_iter()
+        .map(|rig| rig.member(WorldPos::ORIGIN, 0.0))
+        .collect();
+    let mut first: Option<Vec<bool>> = None;
+    let mut compare = |kept: &mut Rig, whole: &mut Rig, what: &str| {
+        kept.frame(std::slice::from_ref(&view));
+        whole.frame(std::slice::from_ref(&view));
+        let a = kept.cascade(&view);
+        let b = whole.cascade(&view);
+        let shadow = covered(&a);
+        assert!(count(&shadow) > 100, "{what}: {} texels", count(&shadow));
+        let worst = a
+            .iter()
+            .zip(&b)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        assert!(worst == 0.0, "{what}: the kept cascade differs by {worst}");
+        first.get_or_insert(shadow).clone()
+    };
+    // The scene settles: the kept rig keeps its map, and the member is drawn over it.
+    for frame in 0..6 {
+        compare(&mut kept, &mut whole, &format!("settling {frame}"));
+    }
+    let stats = kept.lighting.as_ref().unwrap().stats();
+    assert!(stats.shadow_maps_kept > 0, "{stats:?}");
+    assert!(stats.shadow_feature_casters > 0, "{stats:?}");
+    // The member walks: its shadow follows it in the kept maps too.
+    for step in 1..=4 {
+        for (rig, id) in [&mut kept, &mut whole].into_iter().zip(&ids) {
+            let at = at(0.3 * f64::from(step), 0.0, 0.0);
+            rig.crowds
+                .set_transform(rig.r.scene_mut(), *id, at, Quat::IDENTITY, Vec3::ONE)
+                .unwrap();
+        }
+        let start = compare(&mut kept, &mut whole, &format!("walking {step}"));
+        let now = covered(&kept.cascade(&view));
+        assert_ne!(now, start, "walking {step}: the shadow moved");
+    }
+    // It stops, and stays cast while the maps are kept.
+    for frame in 0..4 {
+        compare(&mut kept, &mut whole, &format!("stopped {frame}"));
+    }
+    assert!(kept.counter("crowd_map_drawn").unwrap_or(0) >= 1);
 }

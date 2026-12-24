@@ -68,10 +68,10 @@ builds the skeleton from the nodes the clips move.
 `mesh_data_from_ir` is `euc_client`'s and `PbrMaterialData` is `euc_materials`'s. Upload the mesh once and
 share it between everyone who wears it.
 
-**A skinned character does not show its colour texture yet (CHAR-39).** It draws in its material's plain
-colour, roughness and metalness, so a model painted by a texture comes out white. Until then, give the
-material a colour of its own, or split the model into parts with a plain colour each
-(`Characters::spawn_parts`). Textures on scenery work.
+**A skinned character does not read its material's textures (CHAR-23).** On its own it draws in the
+material's plain colour, roughness and metalness, so a model painted by a texture comes out white. Give
+each part its colour, metal-rough and emissive textures with `Characters::set_part_maps` (CHAR-39):
+[Draw a crowd](draw-a-crowd.md#textures-on-a-modelled-character) has the steps, for crowd people too.
 
 Then dress the pawn:
 
@@ -125,6 +125,6 @@ Set your own with `AnimGraphInstance::set_float` and `set_bool`. A `BlendSpace1D
 - One call that loads a character file: a game writes the code above.
 - A pawn's `SkinnedCharacter` draws the whole mesh in one material. A model with several needs
   `Characters::spawn_parts`, and the game then poses and moves it itself.
-- Colour, roughness and normal textures on characters from their material (CHAR-39, CHAR-23), hair (CHAR-10), a cape that
+- Colour, roughness and normal textures read from a character's material (CHAR-23), hair (CHAR-10), a cape that
   animation steps for you (CHAR-41; until then a game steps `CharacterCloth` itself, once a tick),
   and motion matching inside a graph (ANIM-29); `MotionMatcher` alone plays a character with no graph.

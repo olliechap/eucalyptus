@@ -12,7 +12,7 @@ use euc_ecs::Component;
 use euc_math::Vec3;
 use euc_renderer::MaterialId;
 
-use crate::{CharacterMeshId, CharacterTier, CrowdMeshId, SkinProfile};
+use crate::{BlobShadow, CharacterMeshId, CharacterTier, CrowdMeshId, SkinProfile};
 
 /// Draws the entity as a skinned character at its `WorldTransform`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -127,7 +127,15 @@ pub struct CrowdClipFade {
     pub weight: f32,
 }
 
+/// A soft round shadow under a [`SkinnedCharacter`] (CHAR-37), as
+/// [`crate::Characters::set_blob_shadow`]. An entity with a [`CrowdCharacter`] and no
+/// `CharacterBlobShadow` takes its crowd mesh's blob ([`crate::Crowds::set_blob_shadow`]) in both
+/// forms, so a promoted pedestrian keeps its blob.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CharacterBlobShadow(pub BlobShadow);
+
 impl Component for SkinnedCharacter {}
+impl Component for CharacterBlobShadow {}
 impl Component for CrowdCharacter {}
 impl Component for CrowdFrame {}
 impl Component for CrowdClipFade {}
