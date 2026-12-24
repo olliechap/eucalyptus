@@ -419,6 +419,13 @@ impl Rig {
         image
     }
 
+    fn set(&mut self, key: &str, value: SettingValue) {
+        let used = self
+            .r
+            .apply_settings(&|k| (k == key).then(|| value.clone()));
+        assert!(used.iter().any(|k| k == key), "{key}");
+    }
+
     fn set_debug(&mut self, value: &str) {
         let value = value.to_string();
         self.r.apply_settings(&|key| match key {
@@ -668,23 +675,19 @@ fn grid_position(i: usize) -> WorldPos {
 #[test]
 fn fades_over_the_rows_draw_their_frame_s_clip() {
     let view = grid_view();
-    // 34 faders of one atlas: 32 blend, the two highest ids draw their frame's clip.
+    // An atlas whose rows leave a reserve of 6, 3 a half, that cannot grow: of 4 faders, the
+    // highest id draws its frame's clip.
     let (Some(mut a), Some(mut b)) = (new_rig(), new_rig()) else {
         return;
     };
-    let mut ids = Vec::new();
-    for rig in [&mut a, &mut b] {
-        let mesh = rig.add_mesh(&bar(), atlas());
-        ids = (0..34)
-            .map(|i| {
-                let id = rig.member(mesh, grid_position(i), 0.0, mesh.lift, 0.6);
+    for (k, rig) in [&mut a, &mut b].into_iter().enumerate() {
+        let mesh = rig.add_mesh(&bar(), atlas_padded(8186 - BASE_ROWS));
+        for i in 0..4 {
+            let id = rig.member(mesh, grid_position(i), 0.0, mesh.lift, 0.6);
+            if i < 3 || k == 0 {
                 rig.fade(id, mesh.swing, 0.1 + 0.02 * i as f32, 0.5);
-                id
-            })
-            .collect();
-    }
-    for &id in &ids[32..] {
-        b.crowds.set_fade_from(id, None).unwrap();
+            }
+        }
     }
     let ia = [
         a.capture(&view, DebugView::Normals),
@@ -694,26 +697,9 @@ fn fades_over_the_rows_draw_their_frame_s_clip() {
         b.capture(&view, DebugView::Normals),
         b.capture(&view, DebugView::Depth),
     ];
-    assert!(count(&covered(&ia[1])) > 500);
-    assert!(ia == ib, "the two over the rows draw as with no fade");
+    assert!(count(&covered(&ia[1])) > 50);
+    assert!(ia == ib, "the one over the rows draws as with no fade");
     let stats = a.crowds.clip_fade_stats();
-    assert_eq!(
-        (stats.fading, stats.blended, stats.over_rows, stats.unbaked),
-        (34, 32, 2, 0)
-    );
-    assert_eq!(a.crowds.stats().drawn, 34);
-    let stats = b.crowds.clip_fade_stats();
-    assert_eq!((stats.fading, stats.blended, stats.over_rows), (32, 32, 0));
-
-    // An atlas whose rows leave a reserve of 6: 3 a half.
-    let Some(mut rig) = new_rig() else { return };
-    let mesh = rig.add_mesh(&bar(), atlas_padded(8186 - BASE_ROWS));
-    for i in 0..4 {
-        let id = rig.member(mesh, grid_position(i), 0.0, mesh.lift, 0.6);
-        rig.fade(id, mesh.swing, 0.3, 0.5);
-    }
-    rig.frame(std::slice::from_ref(&view));
-    let stats = rig.crowds.clip_fade_stats();
     assert_eq!(
         (
             stats.fading,
@@ -723,6 +709,7 @@ fn fades_over_the_rows_draw_their_frame_s_clip() {
         ),
         (4, 3, 1, 6 * 2 * 48)
     );
+    assert_eq!(a.crowds.stats().drawn, 4);
 
     // An atlas of 8,192 rows: no reserve, every fader draws its frame's clip.
     let (Some(mut a), Some(mut b)) = (new_rig(), new_rig()) else {
@@ -1191,4 +1178,163 @@ fn crowd_clip_fade_components_drive_the_fade() {
     assert_eq!(rig.crowds.fade_from(id).map(|f| f.clip), Some(None));
     let stats = rig.crowds.clip_fade_stats();
     assert_eq!((stats.unbaked, stats.blended), (1, 0));
+}
+
+/// A view of 200 members, 20 columns 0.7 m apart and 10 rows 2.5 m apart.
+fn horde_view() -> View {
+    View::perspective(ViewId(0), at(0.0, 12.0, 34.0), 1.0, 256, 256).looking_at(at(0.0, 12.0, 0.0))
+}
+
+fn horde_position(i: usize) -> WorldPos {
+    at((i % 20) as f64 * 0.7 - 6.65, (i / 20) as f64 * 2.5, 0.0)
+}
+
+/// CHAR-45: 200 bodies of one atlas, 20 of them fading a frame before the rest, against the same
+/// bodies over 10 atlases, whose reserves never grow. The atlas grows on the frame the rest
+/// start, and last frame's blends move with it: every pixel and motion vector is the same.
+#[test]
+fn a_horde_that_changes_clip_together_blends_to_the_last_body() {
+    let view = horde_view();
+    let (Some(mut one), Some(mut ten)) = (new_rig(), new_rig()) else {
+        return;
+    };
+    let meshes = [vec![one.add_mesh(&bar(), atlas())], {
+        (0..10).map(|_| ten.add_mesh(&bar(), atlas())).collect()
+    }];
+    let mut rigs = [one, ten];
+    let phase = |i: usize, f: usize| (0.01 * i as f32 + 0.04 * f as f32).fract();
+    let mut ids = [Vec::new(), Vec::new()];
+    for ((rig, meshes), ids) in rigs.iter_mut().zip(&meshes).zip(&mut ids) {
+        for i in 0..200 {
+            let mesh = meshes[i % meshes.len()];
+            ids.push((
+                rig.member(mesh, horde_position(i), 0.0, mesh.swing, phase(i, 0)),
+                mesh,
+            ));
+        }
+        rig.frame(std::slice::from_ref(&view));
+    }
+    let mut frame = |f: usize, started: &dyn Fn(usize) -> bool, debug: DebugView| {
+        let mut images = Vec::new();
+        for (rig, ids) in rigs.iter_mut().zip(&ids) {
+            for (i, &(id, mesh)) in ids.iter().enumerate() {
+                if started(i) {
+                    rig.crowds.set_frame(id, mesh.lift, phase(i, f)).unwrap();
+                    rig.fade(id, mesh.swing, phase(i, f), 1.0 - 0.2 * f as f32);
+                } else {
+                    rig.crowds.set_frame(id, mesh.swing, phase(i, f)).unwrap();
+                }
+            }
+            images.push(rig.capture(&view, debug));
+        }
+        assert!(images[0] == images[1], "frame {f}: {debug:?}");
+        let stats = rigs[0].crowds.clip_fade_stats();
+        assert_eq!((stats.over_rows, stats.blended), (0, stats.fading));
+        (stats, images.swap_remove(0))
+    };
+    let (few, _) = frame(1, &|i| i % 10 == 7, DebugView::Normals);
+    assert_eq!((few.blended, few.reserve_bytes), (20, 2 * 32 * 2 * 48));
+    let (all, _) = frame(2, &|_| true, DebugView::MotionVectors);
+    assert_eq!((all.blended, all.reserve_bytes), (200, 2 * 256 * 2 * 48));
+    let (_, normals) = frame(3, &|_| true, DebugView::Normals);
+    let (_, depth) = frame(4, &|_| true, DebugView::Depth);
+    assert!(count(&covered(&depth)) > 3000);
+    assert!(normals.chunks(4).any(|p| p[..3] != normals[..3]));
+}
+
+/// CHAR-45: a fading body out of every view and shadow map takes no row, and has no motion from
+/// its clip on the frame it is first seen.
+#[test]
+fn a_fading_body_nothing_draws_takes_no_row() {
+    let Some(mut rig) = new_rig() else { return };
+    let mesh = rig.add_mesh(&bar(), atlas());
+    let id = rig.member(mesh, WorldPos::ORIGIN, 0.0, mesh.lift, 0.6);
+    rig.fade(id, mesh.swing, 0.2, 0.5);
+    let away =
+        View::perspective(ViewId(2), at(0.0, 1.0, 4.0), 1.0, 64, 64).looking_at(at(0.0, 1.0, 9.0));
+    rig.frame(std::slice::from_ref(&away));
+    let stats = rig.crowds.clip_fade_stats();
+    assert_eq!((stats.fading, stats.blended, stats.over_rows), (1, 0, 0));
+    assert_eq!(rig.crowds.stats().drawn, 0);
+    let view = camera(64);
+    let motion = rig.capture(&view, DebugView::MotionVectors);
+    assert_eq!(rig.crowds.clip_fade_stats().blended, 1);
+    let cover = covered(&rig.capture(&view, DebugView::Depth));
+    assert!(count(&cover) > 50);
+    let zero = [motion[0], motion[1]];
+    assert!(
+        cover.iter().enumerate().filter(|(_, c)| **c).all(|(i, _)| {
+            motion[i * 4].abs_diff(zero[0]) <= 1 && motion[i * 4 + 1].abs_diff(zero[1]) <= 1
+        }),
+        "first seen in the middle of a fade: no motion"
+    );
+
+    // With shadow maps: a body out of the view blends while a map holds it, and not past them.
+    let Some(mut rig) = shadow_rig() else { return };
+    let mesh = rig.add_mesh(&bar(), atlas());
+    let near = rig.member(mesh, at(2.0, 8.0, -1.0), 0.0, mesh.lift, 0.6);
+    let far = rig.member(mesh, at(300.0, 0.0, 300.0), 0.0, mesh.lift, 0.6);
+    for id in [near, far] {
+        rig.fade(id, mesh.swing, 0.2, 0.5);
+    }
+    for _ in 0..3 {
+        rig.frame(std::slice::from_ref(&high_camera()));
+    }
+    assert_eq!(rig.crowds.stats().drawn, 0);
+    let stats = rig.crowds.clip_fade_stats();
+    assert_eq!((stats.fading, stats.blended, stats.over_rows), (2, 1, 0));
+    // With crowd bodies casting nothing (CHAR-38), nothing draws it.
+    rig.set("r.char.crowd_cast_shadows", SettingValue::Bool(false));
+    rig.frame(std::slice::from_ref(&high_camera()));
+    assert_eq!(rig.crowds.clip_fade_stats().blended, 0);
+}
+
+/// CHAR-45: where an atlas cannot grow, a body keeps its row until its fade ends, and one that
+/// cut stays cut until its own does, even once rows are free.
+#[test]
+fn a_body_keeps_its_row_until_its_fade_ends() {
+    let view = grid_view();
+    let (Some(mut a), Some(mut b)) = (new_rig(), new_rig()) else {
+        return;
+    };
+    let mut frames = Vec::new();
+    for (k, rig) in [&mut a, &mut b].into_iter().enumerate() {
+        let mesh = rig.add_mesh(&bar(), atlas_padded(8186 - BASE_ROWS));
+        let ids: Vec<CrowdId> = (0..6)
+            .map(|i| rig.member(mesh, grid_position(i), 0.0, mesh.lift, 0.6))
+            .collect();
+        let blended = |rig: &Rig| {
+            let s = rig.crowds.clip_fade_stats();
+            (s.blended, s.over_rows)
+        };
+        let mut shots = Vec::new();
+        // The three high ids fade first; then the low ones start and find no row. `b` never
+        // fades those.
+        for &id in &ids[3..] {
+            rig.fade(id, mesh.swing, 0.2, 0.75);
+        }
+        rig.frame(std::slice::from_ref(&view));
+        if k == 0 {
+            for &id in &ids[..3] {
+                rig.fade(id, mesh.swing, 0.2, 0.9);
+            }
+        }
+        shots.push(rig.capture(&view, DebugView::Normals));
+        assert_eq!(blended(rig), (3, if k == 0 { 3 } else { 0 }));
+        // The high ones end: three rows are free, and the low ones still cut.
+        for &id in &ids[3..] {
+            rig.crowds.set_fade_from(id, None).unwrap();
+        }
+        shots.push(rig.capture(&view, DebugView::Normals));
+        assert_eq!(blended(rig), (0, if k == 0 { 3 } else { 0 }));
+        // Their next fade has rows.
+        for &id in &ids[..3] {
+            rig.crowds.set_frame(id, mesh.sway, 0.1).unwrap();
+            rig.fade(id, mesh.lift, 0.6, 0.9);
+        }
+        shots.push(rig.capture(&view, DebugView::Normals));
+        assert_eq!(blended(rig), (3, 0));
+        frames.push(shots);
+    }
+    assert!(frames[0] == frames[1]);
 }

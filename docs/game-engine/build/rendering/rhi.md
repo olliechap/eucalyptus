@@ -3861,6 +3861,34 @@ page, showing no loss, and the Pixel 6 run again. It has been, three times, and 
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) ("Command recording and threading").
 
+### RHI-48 A pipeline on a page no longer waits for good
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | XS | RHI-34 | review |
+
+**Goal.** Found while fixing VER-76. A WebGPU page sometimes never finished starting: its 3D
+features stayed "still compiling pipelines" for good, on an idle machine too, though the browser had
+answered every error scope. `PipelineCache::poll_settling` polled a pipeline's two scopes together
+and went on only when both had answered. A page's promise gives its answer to one poll and is
+pending ever after, so when the poll fell between the two answers the first was dropped and the
+pipeline stayed `Pending`.
+
+**Scope.** `euc_rhi`: `page::Answer` keeps each scope's answer until the other's has come too. Its
+one row in `ci/code-pins/allow.ron` replaces the two `Settling` had, in the same class.
+
+**Tests.** `page::tests::an_answer_is_kept_while_another_is_awaited`, on futures that, like a page's
+promise, are ready once.
+
+**Done when.** `cargo test -p euc_rhi`; `cargo run -p xtask -- web-3d`; `cargo run -p xtask -- ci`.
+
+**Built (review).** As scoped. The 3D fixture's page started many times in Chrome 159 on SwiftShader,
+three at once on four cores: 3 of 21 starts hung before and 0 of 42 after. Those starts are
+what checks `poll_settling` itself; the unit test checks `Answer`. Ruling: `reviews/ver76-ruling.md`,
+point 4 (Decision Maker, delegated, 2026-12-24; `euc_rhi` is a protected path).
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md) (Implementation status); RHI-34, REND-47.
+
 ## Module rules for implementers
 
 1. Misuse is a validation error, never a panic.

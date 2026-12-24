@@ -2422,6 +2422,15 @@ impl Client {
         self.frame_checks.ask(label, points);
     }
 
+    /// Whether a frame check asked for has not logged its line yet, after looking for its
+    /// colours. A game that stops drawing after the checked frame, to keep it on the canvas, calls
+    /// this until it is false; [`Client::render`] looks for them too.
+    pub fn frame_check_pending(&mut self) -> bool {
+        self.renderer.device().poll();
+        self.frame_checks.poll();
+        self.frame_checks.pending()
+    }
+
     /// The device loss the client last recovered from, once: the game reloads its content
     /// when this returns one.
     pub fn take_device_lost(&mut self) -> Option<DeviceLost> {

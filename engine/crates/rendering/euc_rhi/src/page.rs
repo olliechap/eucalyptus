@@ -126,6 +126,39 @@ pub(crate) fn poll_once<F: Future + ?Sized>(future: Pin<&mut F>) -> Option<F::Ou
     }
 }
 
+/// A future read over several polls whose value is kept once it comes. A page's promise gives its
+/// value to one poll only and is `Pending` ever after, so a caller that waits for two of them
+/// must not drop the first one's.
+///
+/// It holds only the RHI's own wgpu futures: any other use needs its row in
+/// `ci/code-pins/allow.ron` judged again.
+pub(crate) struct Answer<T> {
+    future: Pin<Box<dyn Future<Output = T> + Send>>,
+    value: Option<T>,
+}
+
+impl<T> Answer<T> {
+    pub(crate) fn new(future: impl Future<Output = T> + Send + 'static) -> Self {
+        Self {
+            future: Box::pin(future),
+            value: None,
+        }
+    }
+
+    /// Whether the value has come, polling for it once if not.
+    pub(crate) fn arrived(&mut self) -> bool {
+        if self.value.is_none() {
+            self.value = poll_once(self.future.as_mut());
+        }
+        self.value.is_some()
+    }
+
+    /// The value, if [`Answer::arrived`] has found it.
+    pub(crate) fn take(self) -> Option<T> {
+        self.value
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -135,6 +168,30 @@ mod tests {
         PipelineStatus, QueueKind, RhiError, ShaderLibrary, TextureAspect, TextureDesc,
         TextureRegion, TextureUsage, ValidationKind,
     };
+
+    /// Two promises that settle a poll apart both keep their answers: a promise gives its value
+    /// once, and the first one's was dropped while the second was awaited, so the pipeline was
+    /// `Pending` for good.
+    #[test]
+    fn an_answer_is_kept_while_another_is_awaited() {
+        /// Ready on poll `at` only, as a page's promise is ready once.
+        fn once(at: u32) -> super::Answer<u32> {
+            let mut polls = 0;
+            super::Answer::new(std::future::poll_fn(move |_| {
+                polls += 1;
+                if polls == at {
+                    std::task::Poll::Ready(at)
+                } else {
+                    std::task::Poll::Pending
+                }
+            }))
+        }
+        let (mut first, mut second) = (once(1), once(3));
+        assert_eq!((first.arrived(), second.arrived()), (true, false));
+        assert_eq!((first.arrived(), second.arrived()), (true, false));
+        assert_eq!((first.arrived(), second.arrived()), (true, true));
+        assert_eq!((first.take(), second.take()), (Some(1), Some(3)));
+    }
 
     /// A software-driver device that keeps a page's rules; `webgpu` as on a WebGPU page.
     fn page_device(webgpu: bool) -> Option<Device> {

@@ -140,6 +140,37 @@ fn the_drivers_deadline_closes_the_session() {
     );
 }
 
+/// MCP-45: a signal that comes while the session is still starting stops the run there, instead
+/// of after the start, which a busy host can make longer than the 30 s the signal tests allow.
+#[test]
+fn a_stop_while_the_session_opens_closes_it() {
+    let _one = serial();
+    let config = UdpSoakConfig::gate(2, 30, 1);
+    let budgets = SoakBudgets::from_specs(&project_root()).unwrap();
+    // The signal comes once the first child runs.
+    let me = std::process::id();
+    let seen = std::cell::Cell::new(false);
+    let requested = || {
+        seen.set(seen.get() || !children_of(me).is_empty());
+        seen.get().then_some(("SIGTERM", 15))
+    };
+    let stop = Stop {
+        requested: &requested,
+        deadline: from_now(Duration::from_secs(300)),
+    };
+    let report = net_soak_udp::run(&config, &budgets, HostRule::default(), &launcher(), &stop);
+    let shown = report.summary();
+    assert!(report.not_started.is_some(), "it opened first: {shown}");
+    let why = report.stopped.clone().unwrap_or_default();
+    assert!(why.starts_with("SIGTERM"), "{shown}");
+    assert_eq!(report.exit_code(), 128 + 15, "{shown}");
+    assert!(
+        children_of(me).is_empty(),
+        "a child outlived the run: {:?}",
+        children_of(me)
+    );
+}
+
 /// C20: a flooder of at most 2 s and 50,000 datagrams marks the run, and its kernel drops are
 /// reported, not judged.
 #[test]
