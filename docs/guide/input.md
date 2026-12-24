@@ -34,7 +34,7 @@ Nothing else changes in the game: it reads the same actions, and `Hold { secs }`
 
 | Need | Use |
 |---|---|
-| The player's default for every holdable action | The `input.access.hold_assist` row on the settings screen's Accessibility page: hold, press to toggle, or repeated presses; `input.access.repeat_press_secs` is how long a repeated-press hold lasts after each press |
+| The player's default for every holdable action | The `input.access.hold_assist` row on the settings screen's Accessibility page: hold, press to toggle, or repeated presses; `input.access.repeat_press_secs` is how long a repeated-press hold lasts after each release |
 | A choice per action on a controls page | `client.input.runtime.map.set_hold_assist(PLAYER, action, Some(HoldAssist::Toggle))` (`None` goes back to the default); `hold_assist(PLAYER, action)` reads what is in force. The choices are saved in the player's binding profile |
 | Pausing drops a toggle | Nothing: opening a menu (`sample(true)`, or any context that consumes the action's controls) cancels a toggled action, and it stays off until the next press |
 | Drop toggles on death, a cutscene or focus loss | `client.input.runtime.map.release_assists(PLAYER)`, from the game's own code or its `focus` hook; the actions read `Canceled` at the next sample |

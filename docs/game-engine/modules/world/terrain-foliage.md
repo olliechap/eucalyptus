@@ -346,7 +346,7 @@ Faster brush kernels (TERR-37, done): a dab walks only the samples inside its ci
 
 Scatter rule preview (TERR-27, done): `TerrainDocument::preview_rule` cooks the leaf cells a rectangle touches (at most 16) from the caller's cooked ground twice, with the rules as they are and with a `RuleChange` (add, replace or remove a rule), and lists every instance in the rectangle as kept, added or removed, with counts by type; the document is not changed. Other rules' instances that make or lose room show too, since both sides are the cook's own lists. `draw_rule_preview` draws them (+ added, x removed, a tick kept). The tool is `terrain_foliage_preview` (`world.read`), with the rule as JSON (type, density, seed, slope, altitude, layer and spline curves, noise); the spec's `foliage.rule_preview` heatmap image is not built.
 
-Interaction and removal (TERR-10, review): characters and vehicles bend and flatten ground cover.
+Interaction and removal (TERR-10, done): characters and vehicles bend and flatten ground cover.
 A game gives each frame's `InteractionStamp`s (a foot, body or wheel swept from where it was) and
 its clock to `GroundCoverHandle::set_interactions`; a compute pass, `foliage.interaction`, steps a
 256² field of bend vectors over `foliage.interaction_window_m` around the main view (decaying over
@@ -355,7 +355,10 @@ its clock to `GroundCoverHandle::set_interactions`; a compute pass, `foliage.int
 times its type's `GroundCoverTypeDraw::interaction`. Trees, bushes and rocks are removed by
 `remove_foliage` with a `FoliageRemoved` event (an 18-byte encoding and a reflected value) that
 names the instance by `FoliageKey` (type and the bits of its offset's x and z), so a re-cook that
-renumbers the list removes the same tree. `FoliageInstances` keeps removed instances' ids and
+renumbers the list removes the same tree. The type is its index in the world's `FoliageType` table,
+so **a shipped world's foliage type table is append-only**: add types at the end. Inserting, removing
+or reordering one makes older saves match nothing for the types it renumbers, and their felled trees
+stand again (TERR-42 replaces the index with a stable key). `FoliageInstances` keeps removed instances' ids and
 leaves them out of `live`; `FoliageFeature` draws only live ones. A cell's removals are a
 `FoliageRemovals` component on an entity the cell adopts, so world partition's cell delta keeps
 them across unloads and saves, and the `"foliage"` kind applies them as the cell activates.

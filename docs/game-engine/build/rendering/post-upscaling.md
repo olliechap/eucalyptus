@@ -2521,7 +2521,7 @@ validation layer reports an error during the run; the choice goes in the PR.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | POST-28 | review |
+| P5 | S | POST-28 | done |
 
 **Goal.** Filed by `reviews/post20-29-ruling.md`. A person can run POST-29 without an engineer:
 every stimulus exists, with a blank record.
@@ -2590,6 +2590,8 @@ Still open:
   and command, not the files, are the record.
 - POST-29 stays blocked on a person: no participant has seen these materials, and no agent
   drafts a verdict or fills in the table.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/done-sweep/sweep11-ruling.md`. Approved as study tooling only. POST-29 stays blocked on a person. Base: main `b7a0eda19`, gated as `73a1cd775` (same tree, `7a5468ad`). Every dependency is `done`.
 
 ### POST-34 TAAU at 33%, and every upscaler compared on the quality scenes
 
