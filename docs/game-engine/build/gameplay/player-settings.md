@@ -729,3 +729,82 @@ unranked; the batch-span timing ranks a GPU whose passes each read under 100 µs
 1. A bad settings file never stops a boot; safe video always works.
 2. Locks change resolved values, never the player's stored values.
 3. Rows live in `.settings.ron` files; this crate never invents a row.
+
+### SET-20 A Phone preset that phones start on
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | SET-14, SET-15 | review |
+
+**Goal.** A 3D page on a phone started at High, because phone browsers seldom give the timestamps
+the GPU probe needs, and Low is still made for a computer. Add a preset meant for phones and start
+phones on it.
+
+**Built.**
+- `Tier::Phone`, below Low. A setting gives it a value with the new field `phone`; without one it
+  takes its Low value, else its default. No existing `tiers` row changed. The renderer's own quality
+  tier at Phone is Low.
+- Phone values: half render scale (between 0.4 and 0.75 with dynamic resolution), sun shadows to
+  40 m with still shadows kept (LGT-60), 256-texel lamp shadows, no ambient occlusion, probe
+  reflections, 2x texture filtering, coarser detail levels and nearer ground cover, tree impostors and
+  fog slices.
+- `AdapterFacts::phone` (from `is_phone`, the browser's user agent, touch points and whether its main
+  pointer is a finger: phones and tablets, an Android tablet asking for desktop pages among them, not
+  touch laptops) is recommended Phone at once, before the swapchain is made, with no
+  timed pass. It is the first launch's choice only: a saved preset stays.
+- A row the game does not show reads as its phone value at Phone, since no module has defaults of its
+  own below Low. Once given a value, a hidden row always reads as the preset's, so what Phone lowered
+  comes back when the player leaves it.
+- Choosing Phone clears saved edits to the untiered rows it has values for, and an edit to one at
+  Phone counts as a quality edit.
+- Dynamic resolution follows a changed `r.post.scale` until its first GPU time lands, so the setting
+  still works where there are no timestamps.
+
+**Tests.** `euc_reflect` (values, fallback, mistakes), `euc_settings` (`probe`,
+`tests/open_world.rs`), `euc_post` (`drs`), `euc_client`'s
+`hidden_rows_come_back_after_phone_and_after_a_step`, and VER-75's page as a phone.
+
+**Decided (the Decision Maker, 2026-12-23, not Ollie).** Phone is shown on every device's preset
+row; the phone values as built, with `r.post.drs` said to be on because post's own default is off;
+which browsers count as phones.
+
+**Spec.** [player-settings.md](../../modules/gameplay/player-settings.md) (Practice, Presets).
+
+### SET-21 Automatic quality steps a game can fill in
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | SET-20, POST-05 | review |
+
+**Goal.** Dynamic resolution is the engine's only automatic answer to slow frames, and it needs GPU
+timestamps. Give the engine an ordered list of quality steps it moves down while frames run slow and
+back up slowly once they recover, which a game can fill in.
+
+**Built.**
+- `QualityLadder`: ordered `QualityStep`s, each a name and changes to settings (`set`, `off`,
+  `at_most`, `times`). A step may have only a name, for the game to act on (a smaller crowd).
+  `QualityLadder::standard()` is the engine's own. `Client::set_quality_ladder` checks a game's steps
+  (unknown, not live or restart settings, repeated names) and refuses a bad list.
+- `AutoQuality`: a governor over frame intervals, with no clock of its own. Two slow seconds (a
+  quarter of the frames late, and the mean over the target) take a step; ten good ones give one back, and a step that had to be retaken doubles that wait to two
+  minutes at most. Lone hitches, hidden pages and loading do not count. Steps that change nothing at the
+  preset in force are passed over. When every step is taken and frames are no faster (a browser held
+  to 30 frames a second, a game bound by its CPU) the quality is given back and it tries again
+  minutes later; if that makes frames slower than the last step had them, the steps are taken again
+  at once and kept for five minutes.
+- A step takes a setting under a session lock no lower than the lock allows, and a hidden row a step
+  changed reads as the preset's value once the step is given back.
+- `settings.auto_quality` (a player row; on at Phone, off elsewhere) and `settings.auto_quality_fps`
+  (60). The target is never above the display's rate or the player's frame cap.
+- The client applies the steps as a layer over the player's settings: nothing is saved, and changing
+  the preset starts again. `Client::auto_quality()` says what is taken, and every step calls the
+  `on_settings_applied` listeners.
+- `PlayerSettings::values()` resolves the settings once for many reads; `apply_settings` uses it.
+
+**Tests.** `auto_quality`'s unit tests, `tests/auto_quality.rs`, and `euc_client`'s
+`slow_frames_take_the_games_quality_steps` and `hidden_rows_come_back_after_phone_and_after_a_step`.
+
+**Decided (the Decision Maker, 2026-12-23, not Ollie).** On at Phone only; the standard steps and
+their order; the governor's numbers.
+
+**Spec.** [player-settings.md](../../modules/gameplay/player-settings.md) (Practice, Presets).

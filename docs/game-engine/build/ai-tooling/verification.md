@@ -5055,3 +5055,61 @@ decoders lets a person make them `Auto`.
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (gates);
 [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (Server images and
 certification).
+
+### VER-75 A page that times 3D on a real phone
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VER-32, LGT-60, SET-20, SET-21 | review |
+
+**Goal.** No one has measured a small 3D scene on a real phone. Make the measurement one tap for the
+person holding the phone.
+
+**Built.**
+- `xtask/fixtures/web_phone`: a generated town of 144 houses with trees, a sun and a lamp, 24 walking
+  boxes and 6 skinned characters. It times five phases: Phone; Phone with every shadow redrawn; Low;
+  Medium; Phone with automatic quality. Each logs one JSON line: frames a second, median and 95th
+  percentile frame time, CPU time, GPU time where the browser has it, drawing size, render scale,
+  shadow draws, and the steps taken.
+- Its page (`page.html`) has a Start button, shows the results as a table and copies them. Hosted as a
+  claude.ai artifact it also saves them.
+- `xtask web-phone` builds it into one folder; `--serve` serves it, `--smoke` plays it once in
+  headless Chromium dressed as a phone and checks every phase, the Phone preset chosen by itself and
+  no validation error.
+
+**Tests.** `web_phone`'s `tests/town.rs`; `xtask`'s `web_phone` tests; `xtask web-phone --smoke`.
+
+**Measured on a Pixel 6** (Ollie, 2026-12-23; Android 16, the Claude app's web view on Chrome 159,
+1080 x 2008; it chose Phone by itself, with no errors, and gave no GPU times):
+
+| Phase | Frames a second | Median ms | CPU ms | Render scale |
+|---|---|---|---|---|
+| Phone | 8.4 | 113 | 15 | 0.50 |
+| Phone, every shadow redrawn | 8.9 | 112 | 10 | 0.50 |
+| Low | 6.6 | 152 | 18 | 0.66 |
+| Medium | 5.5 | 181 | 17 | 0.66 |
+| Phone, automatic quality | 11.4 | 75 | 13 | 0.34, all 8 steps taken |
+
+Phone is too slow to play there. The CPU's part is small, and keeping still shadows made no
+difference. A build that left out one part at a time then found where the time went. Median ms a frame
+at Phone, before and after REND-61:
+
+| Left out | Before | After |
+|---|---|---|
+| Nothing | 125 | 95 |
+| Lighting | 76 | 44 |
+| Bloom | 95 | 63 |
+| Sky and fog | 125 | 94 |
+| TAA | 126 | 91 |
+| Moving things | 126 | 96 |
+| Almost everything | 62 | 11 |
+
+REND-61 cut the empty draws behind the 62 ms. RHI-46, LGT-61 and POST-36 followed.
+
+**Still open.**
+- Find and cut the GPU cost that keeps the Pixel 6 slow: 8 frames a second at first, about 10.6 with
+  REND-61.
+- Person check: whether the shadows and the picture look right on the Pixel 6.
+- Person check: the same on a real iPhone in Safari (iOS 26 or newer).
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Web budgets).

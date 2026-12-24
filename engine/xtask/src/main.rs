@@ -46,6 +46,7 @@ mod web_3d;
 mod web_budget;
 mod web_net;
 mod web_net_cluster;
+mod web_phone;
 mod web_soak;
 mod web_static;
 mod web_storage;
@@ -105,6 +106,7 @@ fn main() {
         Some("test-record") => test_record(args.collect()),
         Some("web-storage") => web_storage_cmd(args.collect()),
         Some("web-3d") => web_3d_cmd(args.collect()),
+        Some("web-phone") => web_phone_cmd(args.collect()),
         Some("web-net") => web_net_cmd(args.collect()),
         Some("web-soak-child") => web_soak_child_cmd(args.collect()),
         Some("web-budget") => web_budget_cmd(args.collect()),
@@ -172,6 +174,7 @@ fn main() {
             eprintln!("       {}", starter::USAGE);
             eprintln!("       {}", web::USAGE);
             eprintln!("       {}", web_3d::USAGE);
+            eprintln!("       {}", web_phone::USAGE);
             eprintln!("       {}", web_net::USAGE);
             eprintln!("       {}", web_soak::USAGE);
             eprintln!("       {}", web_budget::USAGE);
@@ -2319,6 +2322,42 @@ fn flip_passes(
     flip.current_dir(root)
         .status()
         .is_ok_and(|status| status.success())
+}
+
+/// VER-75: builds the page that times 3D on a phone, then plays it once or serves it.
+fn web_phone_cmd(args: Vec<String>) {
+    let root = workspace_root();
+    let fail = |err: String| -> ! {
+        eprintln!("{err}");
+        std::process::exit(1);
+    };
+    let args = match web_phone::parse(&args, &target_guard::target_dir(&root)) {
+        Ok(args) => args,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(2);
+        }
+    };
+    if args.smoke.is_some()
+        && let Some(missing) = web::smoke_missing(&root)
+    {
+        fail(format!("web phone: {missing}"));
+    }
+    let build = web::Args {
+        manifest_path: root.join(web_phone::FIXTURE),
+        out: args.out,
+        ..web::Args::default()
+    };
+    let built = web::run(&root, &build)
+        .and_then(|built| web_phone::write_page(&root, &built.dir).map(|()| built))
+        .unwrap_or_else(|err| fail(err));
+    println!("web: built {}", built.dir.display());
+    if let Some(shot) = &args.smoke {
+        web_phone::smoke(&built.dir, shot).unwrap_or_else(|err| fail(err));
+    }
+    if let Some((port, address)) = args.serve {
+        web::serve(&built.dir, port, address).unwrap_or_else(|err| fail(err));
+    }
 }
 
 /// VER-32: builds the 3D fixture for the web and plays it on WebGPU in headless Chromium.

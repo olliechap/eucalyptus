@@ -1114,7 +1114,7 @@ pub(crate) struct Shared {
     /// The resources [`Device::collect_garbage`] frees this call, kept between calls so a
     /// steady frame's collection allocates nothing (REND-56).
     retired_ready: Mutex<Vec<Retired>>,
-    frame_serials: Mutex<VecDeque<u64>>,
+    pub(crate) frame_serials: Mutex<VecDeque<u64>>,
     max_frames_in_flight: AtomicU32,
     /// The newest frame passed to [`Device::end_frame`], for a device-lost report.
     last_frame: AtomicU64,
@@ -1232,6 +1232,10 @@ fn profile_note(device: &Device) -> String {
 pub struct Device {
     pub(crate) shared: Arc<Shared>,
 }
+
+/// The most ended frames a page's device remembers, for a page that never asks
+/// [`Device::frame_room`].
+const PAGE_FRAMES_TRACKED: usize = 8;
 
 impl Device {
     /// A device without a window on the best adapter (lavapipe when nothing else is there).
@@ -3077,6 +3081,25 @@ impl Device {
         self.shared.max_frames_in_flight.load(Ordering::Relaxed) as u8
     }
 
+    /// Whether the GPU has room for another frame: fewer than `max_frames_in_flight` ended frames
+    /// are unfinished. [`Device::end_frame`] waits for that itself, except on a page, where nothing
+    /// may wait: a page's loop asks this first and tries again at its next frame callback
+    /// (RHI-46). A lost device always has room, so its owner finds out.
+    pub fn frame_room(&self) -> bool {
+        if self.is_lost() {
+            return true;
+        }
+        self.poll();
+        let completed = self.shared.timeline.completed();
+        let Ok(mut frames) = self.shared.frame_serials.lock() else {
+            return true;
+        };
+        while frames.front().is_some_and(|serial| *serial <= completed) {
+            frames.pop_front();
+        }
+        frames.len() < self.max_frames_in_flight() as usize
+    }
+
     /// Ends a frame: resolves its timed passes ([`Device::timed_pass`]), ends the staging
     /// ring's frame, waits so no more than `max_frames_in_flight` frames are queued, then frees
     /// destroyed resources and staging the GPU has finished with.
@@ -3088,14 +3111,17 @@ impl Device {
         }
         self.resolve_timed_passes();
         self.shared.timeline.end_staging_frame();
-        // On a page nothing waits: the browser's frame callback bounds the frames in flight,
-        // and a poll runs the queue's work-done callbacks, which alone move `completed`
-        // (RHI-34).
+        // On a page nothing waits: a poll runs the queue's work-done callbacks, which alone move
+        // `completed` (RHI-34), and the page's loop asks `frame_room` before its next frame. The
+        // browser's frame callback comes whether or not the GPU keeps up (RHI-46).
         if self.page().on_page() {
-            self.poll();
             if let Ok(mut frames) = self.shared.frame_serials.lock() {
-                frames.clear();
+                frames.push_back(self.shared.timeline.submitted());
+                while frames.len() > PAGE_FRAMES_TRACKED {
+                    frames.pop_front();
+                }
             }
+            self.poll();
             self.collect_garbage();
             return;
         }

@@ -12653,6 +12653,7 @@
               },
               "preset": {
                 "enum": [
+                  "phone",
                   "low",
                   "medium",
                   "high",

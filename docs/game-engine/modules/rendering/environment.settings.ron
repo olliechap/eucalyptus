@@ -118,6 +118,7 @@
             kind: Int(min: 16, max: 128),
             default: 64,
             tiers: (low: 32, medium: 48, high: 64, ultra: 128),
+            phone: 16,
             unit: "slices",
             scope: Game,
             player: Machine,

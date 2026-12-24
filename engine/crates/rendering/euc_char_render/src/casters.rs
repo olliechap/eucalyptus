@@ -195,6 +195,10 @@ impl MapCasterDraws for CharacterMapDraws {
         vec![DEFORMED]
     }
 
+    fn casts_in(&self, map: usize) -> bool {
+        self.maps.get(map).is_some_and(|d| !d.is_empty())
+    }
+
     fn record(&self, pass: &mut MapCasterPass<'_, '_>) {
         let Some(draws) = self.maps.get(pass.map).filter(|d| !d.is_empty()) else {
             return;
