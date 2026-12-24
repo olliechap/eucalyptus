@@ -94,6 +94,8 @@ mod region;
 mod roaming;
 mod run;
 #[cfg(feature = "world")]
+mod scene_rig;
+#[cfg(feature = "world")]
 mod scene_spawn;
 mod slow_motion;
 #[cfg(feature = "gameplay-vfx")]

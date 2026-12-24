@@ -11,6 +11,9 @@
 //!
 //! A release package's large textures load at their mip tail and stream their finer mips by
 //! distance from the camera over the nodes that draw them (IO-27, [`crate::texture_stream`]).
+//!
+//! A spawned scene keeps its file's node hierarchy and clips, so its parts move on their own:
+//! [`SceneInstance::pose`] plays a clip and [`SceneInstance::set_node`] moves one part (KERN-54).
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -27,12 +30,13 @@ use euc_lighting::{
     LightingHandle, MeshCards, MeshSdf,
 };
 use euc_materials::{PbrAlphaMode, PbrMaterialData, TextureOptions};
-use euc_math::{Quat, Vec3, WorldPos};
+use euc_math::{Quat, Transform, Vec3, WorldPos};
 use euc_renderer::{
     GeometryId, GpuScene, InstanceDesc, InstanceId, MaterialId, MeshData, RenderError,
     FLAG_CAST_SHADOW, FLAG_NEAR_FADE, FLAG_SIGHT_FADE,
 };
 
+use crate::scene_rig::{RigPose, SceneRig};
 use crate::texture_stream::{Sphere, StreamHold};
 use crate::Client;
 use euc_asset_db::AssetId;
@@ -79,8 +83,10 @@ struct LoadedPart {
 #[derive(Clone, Debug)]
 struct LoadedNode {
     name: String,
+    /// Its index among the scene file's nodes.
+    index: usize,
     mesh: usize,
-    local: Pose,
+    local: Transform,
 }
 
 /// The sub-asset kinds a cooked static mesh's distance field and surface cards are written
@@ -106,14 +112,8 @@ pub(crate) struct LoadedScene {
     /// Per scene mesh, the textures its materials sample that stream (IO-27), and its
     /// bounding sphere in its own space.
     streams: Vec<(Vec<AssetId>, Vec3, f32)>,
-}
-
-/// Position, rotation and scale.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Pose {
-    position: Vec3,
-    rotation: Quat,
-    scale: Vec3,
+    /// Every node's place in the hierarchy, and the clips that move them (KERN-54).
+    rig: Arc<SceneRig>,
 }
 
 /// A spawned scene: every instance of every node, which move and go together.
@@ -129,6 +129,8 @@ pub struct SceneInstance {
     gi: Option<GiHandle>,
     /// Its hold on the textures it streams, when any node draws one (IO-27).
     stream: Option<StreamHold>,
+    rig: Arc<SceneRig>,
+    pose: RigPose,
 }
 
 /// The lighting feature a scene's GI instances live in.
@@ -148,7 +150,11 @@ pub struct SceneNode {
     pub instances: Vec<InstanceId>,
     /// Its GI instance's key and mesh, when its mesh is a GI mesh (LGT-50).
     pub gi: Option<(u64, GiMeshId)>,
-    local: Pose,
+    /// Its index among the scene file's nodes.
+    index: usize,
+    /// Its place in the scene's space: as the file has it, and now.
+    rest: Transform,
+    local: Transform,
     /// The textures its mesh streams, with the mesh's bounding sphere in its own space.
     streams: (Vec<AssetId>, Vec3, f32),
 }
@@ -202,13 +208,117 @@ impl SceneInstance {
             if let Some(&id) = node.instances.first() {
                 apply(scene, id, p, r, s)?;
             }
-            if let (Some(GiHandle(lighting)), Some((key, mesh))) = (&self.gi, node.gi) {
-                match gi_instance(mesh, p, r, s) {
-                    // A key the surface cache refuses (a scale it cannot trace) goes.
-                    Some(instance) if lighting.set_gi_instance(key, instance).is_ok() => {}
-                    _ => lighting.remove_gi_instance(key),
-                }
+            self.place_gi(node);
+        }
+        Ok(())
+    }
+
+    /// Moves a node's GI instance, if it has one, to where the node is now.
+    fn place_gi(&self, node: &SceneNode) {
+        if let (Some(GiHandle(lighting)), Some((key, mesh))) = (&self.gi, node.gi) {
+            let (p, r, s) = place(self.root, node.local);
+            match gi_instance(mesh, p, r, s) {
+                // A key the surface cache refuses (a scale it cannot trace) goes.
+                Some(instance) if lighting.set_gi_instance(key, instance).is_ok() => {}
+                _ => lighting.remove_gi_instance(key),
             }
+        }
+    }
+
+    /// The clips that move this scene's own nodes, each with its length in seconds: a door's
+    /// `open`, a lever's `pull`.
+    pub fn clips(&self) -> impl Iterator<Item = (&str, f32)> + '_ {
+        self.rig.clips()
+    }
+
+    /// Poses the scene's own nodes from its clip `clip` at `time_s` (KERN-54). Call it every
+    /// frame the clip plays, with a time the game keeps: a time past either end holds that end,
+    /// `time_s.rem_euclid(length)` loops, and a falling time plays backwards.
+    ///
+    /// Only the nodes the clip has tracks for are set, and the nodes below them follow, so
+    /// clips that move different parts play together. A part stays where its last clip left it
+    /// until another moves it or [`Self::reset_pose`] puts it back. Motion vectors, shadows, GI and
+    /// streamed textures follow. [`Self::teleport`] after it makes the change with no motion.
+    pub fn pose(&mut self, scene: &mut GpuScene, clip: &str, time_s: f32) -> Result<(), String> {
+        self.rig
+            .sample(&mut self.pose, clip, time_s)
+            .map_err(|e| format!("{}: {e}", self.path))?;
+        self.move_nodes(scene)
+    }
+
+    /// Moves one node by name, and the nodes below it: `local` is its transform in its parent's
+    /// space, as the file's nodes and clips have it. Start from [`Self::node_local`] to turn a
+    /// wheel or slide a drawer from code. The first node takes a name the file uses twice.
+    pub fn set_node(
+        &mut self,
+        scene: &mut GpuScene,
+        name: &str,
+        local: Transform,
+    ) -> Result<(), String> {
+        let node = self.find(name)?;
+        let Transform {
+            translation: t,
+            rotation: q,
+            scale: s,
+        } = local;
+        let values = [t.x, t.y, t.z, q.x, q.y, q.z, q.w, s.x, s.y, s.z];
+        if values.iter().any(|v| !v.is_finite()) {
+            return Err(format!(
+                "{}: node {name}: {local:?} is not finite",
+                self.path
+            ));
+        }
+        self.rig.set(&mut self.pose, node, local);
+        self.move_nodes(scene)
+    }
+
+    /// Puts every node back where the file has it.
+    pub fn reset_pose(&mut self, scene: &mut GpuScene) -> Result<(), String> {
+        self.pose = RigPose::default();
+        self.move_nodes(scene)
+    }
+
+    /// A node's transform in its parent's space, as it is posed now. Any node of the file has
+    /// one, with or without a mesh.
+    pub fn node_local(&self, name: &str) -> Result<Transform, String> {
+        Ok(self.rig.local(&self.pose, self.find(name)?))
+    }
+
+    /// Where a node is in the world, as it is posed now: an empty node marks where to hold a
+    /// tool, start an effect or seat a passenger. Any node of the file has a place, with or
+    /// without a mesh.
+    pub fn node_place(&self, name: &str) -> Result<(WorldPos, Quat, Vec3), String> {
+        let node = self.find(name)?;
+        Ok(place(self.root, self.rig.place(&self.pose, node)))
+    }
+
+    fn find(&self, name: &str) -> Result<usize, String> {
+        let found = self.rig.find(name);
+        found.map_err(|e| format!("{}: {e}", self.path))
+    }
+
+    /// Places the nodes the pose has moved since they were last placed.
+    fn move_nodes(&mut self, scene: &mut GpuScene) -> Result<(), String> {
+        let mut streams = false;
+        for i in 0..self.nodes.len() {
+            let node = &mut self.nodes[i];
+            let local = self.pose.place(node.index).unwrap_or(node.rest);
+            if local == node.local {
+                continue;
+            }
+            node.local = local;
+            streams |= !node.streams.0.is_empty();
+            let node = &self.nodes[i];
+            let (p, r, s) = place(self.root, node.local);
+            if let Some(&id) = node.instances.first() {
+                scene
+                    .set_transform(id, p, r, s)
+                    .map_err(|e| format!("{}: node {}: {e}", self.path, node.name))?;
+            }
+            self.place_gi(node);
+        }
+        if streams {
+            self.hold_streams();
         }
         Ok(())
     }
@@ -317,12 +427,12 @@ fn material_textures(material: &MaterialIr) -> impl Iterator<Item = usize> + '_ 
 }
 
 /// A node's world place under the scene's root.
-fn place(root: (WorldPos, Quat, Vec3), local: Pose) -> (WorldPos, Quat, Vec3) {
+fn place(root: (WorldPos, Quat, Vec3), local: Transform) -> (WorldPos, Quat, Vec3) {
     let (position, rotation, scale) = root;
     let scaled = Vec3::new(
-        local.position.x * scale.x,
-        local.position.y * scale.y,
-        local.position.z * scale.z,
+        local.translation.x * scale.x,
+        local.translation.y * scale.y,
+        local.translation.z * scale.z,
     );
     (
         position.offset(rotation.rotate(scaled)),
@@ -472,6 +582,8 @@ impl Client {
                 .iter()
                 .any(|(ids, _, _)| !ids.is_empty())
                 .then(|| self.texture_streaming.hold()),
+            rig: loaded.rig.clone(),
+            pose: RigPose::default(),
         };
         let scene = self.renderer.scene_mut();
         for node in &loaded.nodes {
@@ -511,6 +623,8 @@ impl Client {
                         name: node.name.clone(),
                         instances,
                         gi,
+                        index: node.index,
+                        rest: node.local,
                         local: node.local,
                         streams: loaded.streams.get(node.mesh).cloned().unwrap_or_default(),
                     })
@@ -707,14 +821,16 @@ impl Client {
             let [x, y, z, w] = t.rotation;
             loaded.nodes.push(LoadedNode {
                 name: node.name.clone(),
+                index: i,
                 mesh: mesh as usize,
-                local: Pose {
-                    position: Vec3::new(t.translation[0], t.translation[1], t.translation[2]),
+                local: Transform {
+                    translation: Vec3::new(t.translation[0], t.translation[1], t.translation[2]),
                     rotation: Quat { x, y, z, w },
                     scale: Vec3::new(t.scale[0], t.scale[1], t.scale[2]),
                 },
             });
         }
+        loaded.rig = Arc::new(SceneRig::new(&ir, &mut loaded.skipped));
         Ok(loaded)
     }
 }
@@ -868,8 +984,8 @@ mod tests {
         // A node one metre along +X, turned a quarter about Y, under a root turned a quarter
         // about Y, scaled by 2 and moved to (10, 0, 0).
         let quarter = Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), std::f32::consts::FRAC_PI_2);
-        let local = Pose {
-            position: Vec3::new(1.0, 0.0, 0.0),
+        let local = Transform {
+            translation: Vec3::new(1.0, 0.0, 0.0),
             rotation: quarter,
             scale: Vec3::new(1.0, 3.0, 1.0),
         };

@@ -2669,3 +2669,28 @@ Still open:
   bilinear on the moving wire (0.0129 against 0.0084).
 
 **Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1123. Its bounds are lavapipe measurements; the real GPU run is carried to VER-23. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
+
+### POST-35 Plain nearest and bilinear upscaling, and a colour limit
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | POST-06 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine. A deliberate low-resolution 3D look had no plain
+way to enlarge the picture: every upscaler smooths or sharpens, over jittered frames.
+
+**Scope.** `nearest` and `bilinear` as built-in values of `r.post.upscaler`, with no TAA, jitter or
+sharpening; `ColorLimit` with `r.post.color_levels` and `r.post.color_dither`, off by default.
+
+**Tests.** `plain_upscalers_only_enlarge`, `plain_upscalers_draw_an_edge_the_same_every_frame`,
+`the_colour_limit_matches_its_cpu_reference`, `the_colour_limit_keeps_black_white_and_the_mean`.
+
+**Done when.** `cargo test -p euc_post`; `cargo test -p euc_settings`; `cargo run -p xtask -- ci`.
+
+**Review.** The default stack draws what it drew: its goldens and quality bounds are unchanged. The
+look on a real display is unchecked: the tests ran on a software renderer.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md); POST-06.
+
+**Built (review).** As scoped. The names are reserved: a plugin called `nearest` or `bilinear` is
+not picked. The scale's lower limit for the two is 0.05 when forced; `r.post.scale` keeps its 0.33.
