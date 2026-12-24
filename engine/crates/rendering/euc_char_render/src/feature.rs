@@ -4067,7 +4067,7 @@ impl RenderFeature for CharacterFeature {
         {
             let model_word = if profile_debug { PROFILE_DEBUG_BIT } else { 0 };
             let mut crowd = self.crowds.lock();
-            crowd.prepare(ctx.scene, ctx.views, model_word);
+            crowd.prepare(device, ctx.scene, ctx.views, &maps, model_word);
             // Clip fades (ANIM-27): each atlas's blended rows, in this frame's half.
             for (texture, width, row, rows, texels) in crowd.fade_uploads() {
                 device.write_texture(

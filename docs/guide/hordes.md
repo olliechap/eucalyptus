@@ -64,8 +64,9 @@ if attack_started {
 ```
 
 Both clips must be in the crowd mesh's atlas. Call it only when the clip changes: asking for the clip
-already playing starts it again (ANIM-36). At most 32 bodies of one atlas blend in a frame and the rest
-cut, so spread a big horde's changes over a few ticks (CHAR-45). `set_clip` still cuts. If you drive
+already playing starts it again (ANIM-36). A whole horde can change at once: every
+body in view blends, unless the atlas is so tall that 8,192 rows cannot hold two more for each of them
+(CHAR-45). `set_clip` still cuts. If you drive
 `Crowds` yourself, call `set_fade_from` after `set_frame` each frame, with a weight that falls from 1
 to 0.
 
