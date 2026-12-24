@@ -34,16 +34,46 @@ Nothing else changes in the game: it reads the same actions, and `Hold { secs }`
 
 | Need | Use |
 |---|---|
-| The player's default for every holdable action | The `input.access.hold_assist` row on the settings screen's Accessibility page: hold, press to toggle, or repeated presses; `input.access.repeat_press_secs` is how long a repeated-press hold lasts after each press |
+| The player's default for every holdable action | The `input.access.hold_assist` row on the settings screen's Accessibility page: hold, press to toggle, or repeated presses; `input.access.repeat_press_secs` is how long a repeated-press hold lasts after each release |
 | A choice per action on a controls page | `client.input.runtime.map.set_hold_assist(PLAYER, action, Some(HoldAssist::Toggle))` (`None` goes back to the default); `hold_assist(PLAYER, action)` reads what is in force. The choices are saved in the player's binding profile |
 | Pausing drops a toggle | Nothing: opening a menu (`sample(true)`, or any context that consumes the action's controls) cancels a toggled action, and it stays off until the next press |
 | Drop toggles on death, a cutscene or focus loss | `client.input.runtime.map.release_assists(PLAYER)`, from the game's own code or its `focus` hook; the actions read `Canceled` at the next sample |
 | More time for taps, double taps and buffered presses | Nothing: `input.access.timing_leniency` (1 to 3) stretches `Tap`, `DoubleTap` and the input buffer's default window; a stretched tap never reaches a `Hold` on the same key |
 | Whether an action is being held for the player | `map.assisted(PLAYER, action)`; frames sent to a server carry `InputFrameFlags::ACCESSIBILITY_TOGGLE` |
 
-Slowing the game down is not an input setting: a single-player game that offers it changes its
-own simulation rate. Swapping sticks, one-handed layouts (INPUT-21) and a second controller for a
-helper (INPUT-22) are still to come.
+Slowing the game down is not an input setting: a single-player game that offers it sets its own
+speed ([Slow motion and hit stop](time.md)).
+
+## Stick swap and one-handed play
+
+Nothing to do for the controls: `input.access.stick_swap` and `input.access.one_handed` are rows on
+the settings screen's Accessibility page, and they move the pad's controls under your bindings. The
+game reads the same actions. Prompts are the game's to get right:
+
+| Need | Use |
+|---|---|
+| The label of an action's control, as the player reaches it | `client.input.label(ACTION)`: `Right Stick` with the sticks swapped, `LeftShoulder + DPadDown` for a left hand |
+| Drawn glyphs | `InputGlyphs::glyphs`: draw `image` when there is one; when `chord` is not empty, draw its glyphs with a plus between them; otherwise show `label` |
+| The physical control behind any bound one | `ActionMap::reached_by(PLAYER, &control)` |
+| A layout of your own | A `ControlRemap` (RON: pairs of controls, and a layer under a shift control) given to `client.input.runtime.map.set_control_remap(PLAYER, Some(remap))`; it takes the place of the player's two rows, so offer it as a choice |
+| A one-handed set of bindings for your actions | Your own preset with `ActionMap::add_preset`, under your own name |
+
+Do not write "hold LB" or "right stick" in text: ask for the label. An action bound to a shoulder
+button arrives when the button is let go under a one-handed layout, since a tap is what tells it
+from the shift.
+
+## A copilot: two pads, one player
+
+`input.access.copilot` on the Accessibility page lets a helper share the player's controls: the
+player turns it on, and the next controller pressed that no player has joins them. Both pads press
+the same actions, the stick pushed further wins, and rumble plays on both. A one-player game does
+nothing.
+
+| Need | Use |
+|---|---|
+| Your own "press a button on the helper's pad" page | `client.input.runtime.devices.set_copilot(PLAYER, Some(device))`, `None` to end it; `copilot(PLAYER)` reads it |
+| Local players who join by pressing a button | Set `devices.default_player = None`, `assign` each pad that joins, and offer a slot only when `devices.player_for(device)` is `None`: a copilot answers with the player it helps |
+| Copilot for a second local player | `runtime.apply_tuning(player, tuning)` with that player's own settings; the settings screen's row is the first player's |
 
 ## The mouse and clicks
 
@@ -54,10 +84,39 @@ helper (INPUT-22) are still to come.
 | The pointer in window pixels | `client.input.map().cursor(PLAYER)` |
 | A canvas pixel as a world point | Add the camera's `origin_px` and divide by pixels per metre (top-down); `IsoProjection::screen_to_plane` (isometric) |
 | Relative mouse look | `Client::capture_cursor(true)`, `Control::MouseDelta` |
+| Showing "click to play" in a browser | `Client::mouse_look()`, below |
+
+### Mouse look in a browser
+
+A browser captures the mouse only as the player clicks or presses a key, lets it go on Esc, and may
+refuse it altogether when the game sits inside another site's page. `Client::mouse_look()` says where
+that stands, each frame:
+
+| It says | Do |
+|---|---|
+| `MouseLook::Off` | Nothing: the game has not asked, such as in a menu |
+| `MouseLook::Captured` | Nothing |
+| `MouseLook::NeedsClick` | Show "click to play", and pause if the game is a solo one. The click itself captures the mouse |
+| `MouseLook::Free` | Hide "click to play" and play on: the mouse stays visible and turns the view near the screen's edges. A small "the mouse can't be captured here" hint helps |
+
+A free mouse turns the view through the same `Control::MouseDelta` and late latch, so the game's look
+code, recordings and replays do not change. The player sets its speed with
+`input.mouse.edge_look_speed` (0 turns it off). Every click still asks for the capture again. A page
+that embeds the game lets it have the mouse with `allow="pointer-lock"` on its iframe, or
+`sandbox="allow-pointer-lock"` where the frame is sandboxed.
 
 Click-to-walk is `cursor_canvas` on a `Pressed` mouse action, then a path plan
 ([Movement](movement.md)). A click that lands on a menu belongs to the menu: while a menu screen
 is open, sample with `menu_open = true` and the game's actions stay quiet ([UI](ui.md)).
+
+## Rumble
+
+A game keeps a `HapticCue` for each thing that rumbles and plays it with
+`client.input.runtime.haptics.play_cue(PLAYER, cue, now_ns())`; `LowWarning` cues one as a value runs
+low. The player's pads get it. A player on a phone's touch screen feels the same cue through the
+phone's vibration, with nothing more to do (INPUT-23): the browsers on Android built on Chromium
+have it, Safari and Firefox do not. A phone's motor is only on or off, so a weaker rumble is on for
+less of the time; judge short, strong cues on a real phone. `input.haptics.vibration` scales both.
 
 ## Touch
 

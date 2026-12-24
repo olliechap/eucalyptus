@@ -549,3 +549,36 @@ fn ecs_crowd_members_take_impostor_form_past_the_distance() {
     assert!(ecs_crowds.impostor_members(ecs_mesh).is_empty());
     assert_eq!(by_ecs.device().take_validation_errors(), Vec::new());
 }
+
+#[test]
+fn an_ecs_crowd_members_fade_flags_follow_its_component() {
+    use euc_char_render::{CrowdCharacter, CrowdFrame, CrowdId};
+    use euc_renderer::{FLAG_HIDDEN, FLAG_NEAR_FADE, FLAG_SIGHT_FADE};
+    let Some((mut r, _, crowds, mesh, _, material)) = crowd_setup() else {
+        return;
+    };
+    let mut world = World::new(WorldDesc::default());
+    let entity = world.spawn();
+    let mut body = CrowdCharacter::new(mesh, material);
+    body.fade_flags = FLAG_NEAR_FADE;
+    world.insert(entity, body).unwrap();
+    world
+        .insert(entity, WorldTransform::at(WorldPos::ORIGIN))
+        .unwrap();
+    let still = CrowdFrame {
+        clip_key: 5,
+        phase: 0.0,
+        facing: 0.0,
+    };
+    world.insert(entity, still).unwrap();
+    // As spawned, changed, then turned off.
+    for flags in [FLAG_NEAR_FADE, FLAG_SIGHT_FADE, 0] {
+        world.get_mut::<CrowdCharacter>(entity).unwrap().fade_flags = flags;
+        r.extract(&world);
+        frame(&mut r);
+        let instance = (0..2)
+            .find_map(|k| crowds.instance(CrowdId(k)))
+            .expect("the member");
+        assert_eq!(r.scene().flags(instance), Some(FLAG_HIDDEN | flags));
+    }
+}

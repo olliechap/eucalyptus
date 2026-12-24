@@ -6,6 +6,7 @@
 use euc_input::{ActionMap, PlayerSlot};
 use euc_platform::a11y::A11yRequest;
 use euc_platform::{InputEvent, KeyCode, Modifiers};
+use euc_ui_core::{MenuNarrator, Utterance};
 
 use crate::bridge::{ui_actions, UiInputBridge};
 use crate::geom::Rect;
@@ -91,6 +92,7 @@ pub struct UiDriver {
     map: ActionMap,
     bridge: UiInputBridge,
     frames: u64,
+    narrator: MenuNarrator,
 }
 
 impl UiDriver {
@@ -102,6 +104,7 @@ impl UiDriver {
             map: ActionMap::new(&ui_actions()),
             bridge: UiInputBridge::new(PLAYER),
             frames: 0,
+            narrator: MenuNarrator::new(),
         };
         driver.step(&[]);
         driver
@@ -131,6 +134,12 @@ impl UiDriver {
     /// delivers it (UI-12). Returns the commands the UI sent: the same a key or click makes.
     pub fn a11y(&mut self, request: A11yRequest) -> Vec<UiCommand> {
         self.step_with(&[], vec![request])
+    }
+
+    /// What menu narration says of the tree since the last call (UI-31); the first call says the
+    /// screen that is open. Nothing is spoken.
+    pub fn narrate(&mut self) -> Vec<Utterance> {
+        self.narrator.update(&self.tree)
     }
 
     /// Presses and releases `key` over two frames. Returns the commands the UI sent.

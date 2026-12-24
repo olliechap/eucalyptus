@@ -7,6 +7,8 @@ use euc_agent_surface::{contract_examples, CallContext, Grants, Permission, Regi
 use serde_json::{json, Value};
 
 use super::*;
+use crate::chunked_tests::{options, test_map};
+use crate::{write_chunked, TILE_CHUNKS_EXTENSION};
 use crate::{MapLayer, TileLayer, TileSet, ValueLayer};
 
 const MAP: &str = "content/maps/town.tilemap.ron";
@@ -407,8 +409,25 @@ fn painting_needs_asset_write() {
 #[cfg(unix)]
 #[test]
 fn a_fifo_map_is_refused_without_blocking() {
-    let root = project("fifo");
-    let fifo = "content/maps/pipe.tilemap.ron";
+    fifo_is_refused(
+        "fifo",
+        "content/maps/pipe.tilemap.ron",
+        "not a regular file",
+    );
+}
+
+/// TILE-16: a chunked map is opened the same way.
+#[cfg(unix)]
+#[test]
+fn a_fifo_chunked_map_is_refused_without_blocking() {
+    fifo_is_refused("fifo-chunks", "content/maps/pipe.tilechunks", "not painted");
+}
+
+/// Every tool refuses the FIFO `fifo` within 10 s: the reading ones as not a regular file, and
+/// painting with `paint_error`.
+#[cfg(unix)]
+fn fifo_is_refused(name: &str, fifo: &str, paint_error: &str) {
+    let root = project(name);
     let made = std::process::Command::new("mkfifo")
         .arg(root.join(fifo))
         .status();
@@ -439,7 +458,12 @@ fn a_fifo_map_is_refused_without_blocking() {
             Ok(value) => value.to_string(),
             Err(error) => error,
         };
-        assert!(text.contains("not a regular file"), "{tool}: {text}");
+        let want = if tool == "tilemap_paint" {
+            paint_error
+        } else {
+            "not a regular file"
+        };
+        assert!(text.contains(want), "{tool}: {text}");
     }
     // The listing skips anything but regular files, so it never opens the FIFO.
     let mut registry = registry(&root, Grants::all());
@@ -477,5 +501,218 @@ fn a_link_at_the_temp_name_fails_the_paint_and_spares_its_target() {
         .unwrap()
         .file_type()
         .is_symlink());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+const CHUNKED: &str = "content/maps/world.tilechunks";
+const WHOLE: &str = "content/maps/world.tilemap.ron";
+
+/// A project holding one 75 by 50 map both ways: whole, and cut into 16-cell chunks.
+fn chunked_project(name: &str) -> (PathBuf, TileMapAsset, Vec<u8>) {
+    let root = project(name);
+    let asset = test_map(75, 50, 16);
+    let bytes = write_chunked(&asset, &options(16)).unwrap();
+    fs::write(root.join(CHUNKED), &bytes).unwrap();
+    fs::write(root.join(WHOLE), asset.to_ron()).unwrap();
+    (root, asset, bytes)
+}
+
+#[test]
+fn chunked_maps_are_listed_described_and_validated() {
+    assert_eq!(CHUNKED_MAP_SUFFIX, format!(".{TILE_CHUNKS_EXTENSION}"));
+    let (root, asset, bytes) = chunked_project("chunked-info");
+    let mut registry = registry(&root, Grants::read_only());
+    let list = call(&mut registry, "tilemap_list", json!({})).unwrap();
+    assert_eq!(list["total"], 4);
+    let entry = |map: &str| {
+        let maps = list["maps"].as_array().unwrap();
+        maps.iter().find(|m| m["map"] == map).unwrap().clone()
+    };
+    let mut chunked = entry(CHUNKED);
+    assert_eq!(chunked["streamed_layers"], 3);
+    chunked.as_object_mut().unwrap().remove("streamed_layers");
+    chunked["map"] = json!(WHOLE);
+    assert_eq!(chunked, entry(WHOLE), "the rest as the whole map lists");
+
+    let info = call(&mut registry, "tilemap_info", json!({ "map": CHUNKED })).unwrap();
+    let whole = call(&mut registry, "tilemap_info", json!({ "map": WHOLE })).unwrap();
+    assert_eq!(info["chunk_cells"], 16);
+    assert!(whole.get("chunk_cells").is_none());
+    for same in ["version", "tilesets", "object_layers", "properties"] {
+        assert_eq!(info[same], whole[same], "{same}");
+    }
+    let decoded = ChunkedMap::decode(&bytes).unwrap();
+    let mut data = 0;
+    for (kind, layers) in [("layers", 4), ("value_layers", 1)] {
+        assert_eq!(info[kind].as_array().unwrap().len(), layers);
+        for i in 0..layers {
+            let (got, want) = (&info[kind][i], &whole[kind][i]);
+            assert_eq!((&got["name"], &got["size"]), (&want["name"], &want["size"]));
+            // A layer with cells of its own is described as before.
+            let Some(streamed) = got.get("streamed") else {
+                assert_eq!(got, want);
+                continue;
+            };
+            assert!(got.get("filled_cells").is_none(), "nothing counted them");
+            assert_eq!(got["flipped"], want["flipped"]);
+            assert_eq!(streamed["chunks"], json!([5, 4]));
+            data += streamed["bytes"].as_u64().unwrap();
+        }
+    }
+    let prefix = ChunkedMap::prefix_len(&bytes).unwrap();
+    assert_eq!(data, bytes.len() as u64 - prefix, "every chunk is counted");
+    assert_eq!(decoded.data_end(), bytes.len() as u64);
+    // The ground's 40 by 40 hole leaves its first 2 by 2 chunks with no bytes.
+    let ground = info["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["name"] == "ground")
+        .unwrap();
+    assert_eq!(ground["streamed"]["stored_chunks"], 5 * 4 - 4);
+
+    let ok = call(&mut registry, "tilemap_validate", json!({ "map": CHUNKED })).unwrap();
+    assert_eq!(ok, json!({ "map": CHUNKED, "ok": true }));
+    assert_eq!(asset.map.layers.len(), 4);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn chunked_reads_equal_reads_of_the_whole_map() {
+    use euc_math::{Rng, StreamId};
+    let (root, asset, _) = chunked_project("chunked-read");
+    let mut registry = registry(&root, Grants::read_only());
+    let mut names: Vec<&str> = asset.map.layers.iter().map(|l| l.name.as_str()).collect();
+    names.push("walls");
+    let mut rng = Rng::stream(16, StreamId::from_name("chunked_reads"));
+    let mut flipped = 0;
+    for name in names {
+        let (w, h) = if name == "small" { (4, 4) } else { (75, 50) };
+        for n in 0..12 {
+            // The whole layer first, then rectangles that cross chunk and layer edges.
+            let mut args = json!({ "layer": name });
+            if n > 0 {
+                args["col"] = json!(rng.range_u32(0..w));
+                args["row"] = json!(rng.range_u32(0..h));
+                args["width"] = json!(rng.range_u32(1..60));
+                args["height"] = json!(rng.range_u32(1..60));
+            }
+            let mut read = |map: &str| {
+                args["map"] = json!(map);
+                let mut out = call(&mut registry, "tilemap_read", args.clone()).unwrap();
+                out.as_object_mut().unwrap().remove("map");
+                out
+            };
+            let (chunked, whole) = (read(CHUNKED), read(WHOLE));
+            assert_eq!(chunked, whole, "{name}: {args}");
+            flipped += u32::from(chunked.get("flips").is_some());
+        }
+    }
+    assert!(flipped > 0, "some rectangles hold flips");
+    // The same refusals too.
+    for (args, needle) in [
+        (json!({ "map": CHUNKED, "layer": "sky" }), "ground"),
+        (
+            json!({ "map": CHUNKED, "layer": "ground", "col": 75 }),
+            "outside",
+        ),
+    ] {
+        let err = call(&mut registry, "tilemap_read", args).unwrap_err();
+        assert!(err.to_string().contains(needle), "{err}");
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// A bad cell in one chunk is found by the read over it and by `tilemap_validate`; the meta,
+/// and reads of other chunks, never touch it.
+#[test]
+fn a_chunked_read_reads_only_the_chunks_under_it() {
+    let (root, _, mut bytes) = chunked_project("chunked-part");
+    let map = ChunkedMap::decode(&bytes).unwrap();
+    let layer = map
+        .asset()
+        .map
+        .layers
+        .iter()
+        .position(|l| l.name == "ground")
+        .unwrap();
+    let key = ChunkKey {
+        layer: LayerRef::Tile(layer as u16),
+        chunk: (3, 2),
+    };
+    let (offset, len) = map.chunk_range(key).unwrap();
+    assert!(len > 0);
+    // Tile 64 is past the set's 64 tiles.
+    bytes[offset as usize..offset as usize + 2].copy_from_slice(&64u16.to_le_bytes());
+    fs::write(root.join(CHUNKED), &bytes).unwrap();
+    let mut registry = registry(&root, Grants::read_only());
+    let mut read = |col: u32, row: u32| {
+        call(
+            &mut registry,
+            "tilemap_read",
+            json!({ "map": CHUNKED, "layer": "ground", "col": col, "row": row, "width": 16, "height": 16 }),
+        )
+    };
+    read(32, 32).unwrap();
+    read(48, 16).unwrap();
+    let err = read(47, 31).unwrap_err();
+    assert!(err.to_string().contains("tile 64"), "{err}");
+    call(&mut registry, "tilemap_info", json!({ "map": CHUNKED })).unwrap();
+    let bad = call(&mut registry, "tilemap_validate", json!({ "map": CHUNKED })).unwrap();
+    assert_eq!(bad["ok"], false);
+    assert!(bad["error"].as_str().unwrap().contains("tile 64"), "{bad}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_chunked_map_is_not_painted() {
+    let (root, _, bytes) = chunked_project("chunked-paint");
+    let mut registry = registry(&root, Grants::all());
+    let err = call(
+        &mut registry,
+        "tilemap_paint",
+        json!({ "map": CHUNKED, "layer": "ground", "cells": [{ "col": 0, "row": 0, "tile": 1 }] }),
+    )
+    .unwrap_err();
+    assert!(matches!(err, ToolError::InvalidInput { .. }), "{err:?}");
+    assert!(err.to_string().contains("not painted"), "{err}");
+    assert_eq!(fs::read(root.join(CHUNKED)).unwrap(), bytes);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn damaged_chunked_maps_are_refused_by_every_reading_tool() {
+    let (root, _, bytes) = chunked_project("chunked-bad");
+    let mut registry = registry(&root, Grants::read_only());
+    let mut newer = bytes.clone();
+    newer[4] = 2;
+    // A meta length the file does not have, refused before it is allocated.
+    let mut long = bytes.clone();
+    long[8..12].copy_from_slice(&(60u32 << 20).to_le_bytes());
+    let cases = [
+        (Vec::new(), "shorter"),
+        (bytes[..20].to_vec(), "shorter"),
+        (b"(version: 1)".repeat(4), "MTCH"),
+        (newer, "newer"),
+        (long, "shorter"),
+        (bytes[..bytes.len() - 1].to_vec(), "past the file"),
+    ];
+    for (damaged, needle) in cases {
+        fs::write(root.join(CHUNKED), &damaged).unwrap();
+        for (tool, args) in [
+            ("tilemap_info", json!({ "map": CHUNKED })),
+            ("tilemap_read", json!({ "map": CHUNKED, "layer": "small" })),
+        ] {
+            let err = call(&mut registry, tool, args).unwrap_err();
+            assert!(err.to_string().contains(needle), "{tool} {needle}: {err}");
+        }
+        let said = call(&mut registry, "tilemap_validate", json!({ "map": CHUNKED })).unwrap();
+        assert_eq!(said["ok"], false);
+        assert!(said["error"].as_str().unwrap().contains(needle), "{said}");
+        let list = call(&mut registry, "tilemap_list", json!({})).unwrap();
+        let maps = list["maps"].as_array().unwrap();
+        let entry = maps.iter().find(|m| m["map"] == CHUNKED).unwrap();
+        assert!(entry["error"].as_str().unwrap().contains(needle), "{entry}");
+    }
     fs::remove_dir_all(&root).unwrap();
 }

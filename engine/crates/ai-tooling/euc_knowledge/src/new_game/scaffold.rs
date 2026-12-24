@@ -1090,6 +1090,9 @@ fn window(args: &ClientArgs, kernel: AppDesc) -> Result<(), String> {{
     desc.kernel = kernel;
     desc.input = {scene}::input();
     desc.content = Some(euc_client::content_source(CONTENT_VAR, DEV_CONTENT));
+    // A packaged build loads only content signed with the key it is packed with; run from cargo
+    // there is none.
+    desc.content_key = euc_client::content_key!();
     args.apply(&mut desc);
     let shot = args.shot.clone();
     euc_client::run(desc, |client| Ok({scene}::new(client)?.with_shot(shot)))

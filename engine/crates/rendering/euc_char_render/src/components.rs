@@ -25,6 +25,8 @@ pub struct SkinnedCharacter {
     pub cast_shadow: bool,
     /// 0 solid to 1 gone, as [`crate::Characters::set_fade`].
     pub fade: f32,
+    /// How it fades near the camera or in its way, as [`crate::Characters::set_fade_flags`].
+    pub fade_flags: u32,
 }
 
 impl SkinnedCharacter {
@@ -36,6 +38,7 @@ impl SkinnedCharacter {
             scale: Vec3::ONE,
             cast_shadow: true,
             fade: 0.0,
+            fade_flags: 0,
         }
     }
 }
@@ -79,6 +82,8 @@ pub struct CrowdCharacter {
     /// the row the seed picks, as a crowd body, an impostor and, with a `SkinnedCharacter`, as a
     /// character. A game sets it in its population hook when it spawns the pedestrian.
     pub seed: Option<u64>,
+    /// How it fades near the camera or in its way, as [`crate::Crowds::set_fade_flags`].
+    pub fade_flags: u32,
 }
 
 impl CrowdCharacter {
@@ -90,6 +95,7 @@ impl CrowdCharacter {
             scale: Vec3::ONE,
             cast_shadow: true,
             seed: None,
+            fade_flags: 0,
         }
     }
 }

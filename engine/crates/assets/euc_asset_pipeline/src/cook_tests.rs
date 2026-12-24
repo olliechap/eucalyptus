@@ -749,6 +749,49 @@ fn content_package_reads_decode_on_jobs() {
     assert!(plain_stats.decodes > 0);
 }
 
+/// A glTF that holds only joints and clips, with no mesh and no skin, cooks and loads from the
+/// package with its nodes and clips (ANIM-34).
+#[cfg(mesh)]
+#[test]
+fn a_file_of_only_animation_cooks_and_loads() {
+    use crate::content::{Content, ContentSource};
+
+    let bin: Vec<u8> = [0.0f32, 1.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let json = r#"{"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+  "nodes": [{"name": "hips", "children": [1]}, {"name": "spine", "translation": [0, 1, 0]}],
+  "animations": [{"name": "rise",
+    "channels": [{"sampler": 0, "target": {"node": 1, "path": "translation"}}],
+    "samplers": [{"input": 0, "output": 1}]}],
+  "accessors": [
+    {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+    {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"}],
+  "bufferViews": [{"buffer": 0, "byteLength": 8}, {"buffer": 0, "byteOffset": 8, "byteLength": 24}],
+  "buffers": [{"byteLength": 32}]}"#;
+    let project = Project::new("only-animation");
+    project.write("anims/rise.glb", &crate::make_glb(json.as_bytes(), &bin));
+    let out = project.0.join("out");
+    let mut db = project.db();
+    let target = CookTarget::editor();
+    let cooker = project.cooker();
+    cooker
+        .cook(&mut db, &target, CookMode::Playtest, Some(&out))
+        .unwrap();
+    let folder = Content::open(ContentSource::Folder(project.content())).unwrap();
+    let package = Content::open(ContentSource::at(out.join("editor"))).unwrap();
+    let (a, b) = (
+        folder.scene("anims/rise.glb").unwrap(),
+        package.scene("anims/rise.glb").unwrap(),
+    );
+    assert_eq!(a.nodes, b.nodes);
+    assert!(b.skins.is_empty() && b.meshes.is_empty());
+    let clip = &b.animations[0];
+    assert_eq!((clip.name.as_str(), clip.duration), ("rise", 1.0));
+    assert_eq!(clip.channels[0].node, 1);
+}
+
 /// The same calls load the same content from the project's folder and from the cook's package:
 /// scenes with every part, standalone textures, sounds, data and plain files. The package
 /// carries no source a scene read (a glTF's buffer), and the cook copies the notices.
@@ -5389,7 +5432,9 @@ fn meshes_with_lods_cook_into_levels_that_stream() {
     let mut levels: Vec<Vec<u8>> = Vec::new();
     let run = |streamer: &mut LevelStreamer, x: f64, levels: &mut Vec<Vec<u8>>| {
         streamer.set_sources(&[StreamSource::at([x, 0.0, 0.0])]);
-        for _ in 0..1000 {
+        // Bounded by time, not a count of yields, as in the texture test above.
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(60) {
             streamer.tick(content.io());
             for event in streamer.drain_events() {
                 match event {
@@ -5491,5 +5536,47 @@ fn a_package_carries_tile_chunks() {
                 "{offset}+{len}"
             );
         }
+    }
+}
+
+/// UI-34: a package carries a cooked string table as it is, under its own type, and
+/// `Content::read` gives it from the folder and the package alike. `euc_loc_tools`'
+/// `a_cooked_table_loads_from_a_package` reads a real one back into the string tables, which
+/// this crate cannot see.
+#[test]
+fn a_string_table_is_packed_as_it_is() {
+    use crate::content::{Content, ContentSource};
+
+    const TABLE: &str = "loc/en.mloc";
+    let project = Project::new("loc-table");
+    // Only the start is a table's: the cook does not read the file.
+    let mut bytes = b"MLOC".to_vec();
+    bytes.extend((0..100_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8));
+    project.write(TABLE, &bytes);
+    let mut db = project.db();
+    let out = project.0.join("out");
+    let report = project
+        .cooker()
+        .cook(
+            &mut db,
+            &CookTarget::editor(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let record = db.get(db.by_path(TABLE).expect("a record")).unwrap();
+    assert_eq!(record.type_id, types::LOC_TABLE);
+    assert_eq!(
+        crate::cook::importer_for(TABLE),
+        Some((types::LOC_TABLE, "mloc", crate::LOC_TABLE_IMPORTER_VERSION))
+    );
+    for source in [
+        ContentSource::Folder(project.content()),
+        ContentSource::at(out.join("editor")),
+    ] {
+        let content = Content::open(source).unwrap();
+        assert_eq!(content.read(TABLE).unwrap(), bytes, "packed as it is");
+        assert!(content.sound(TABLE).is_err());
     }
 }

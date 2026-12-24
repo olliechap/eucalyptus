@@ -160,7 +160,13 @@ impl TileCache {
     }
 
     fn tiles_over(&self, lo: (f32, f32), hi: (f32, f32)) -> Vec<(i32, i32)> {
-        let pad = self.profile.radius_m + self.config.voxel_size_m * 2.0;
+        let near = self.profile.radius_m + self.config.voxel_size_m * 2.0;
+        let pad = if self.config.auto_links.climbs {
+            let cs = self.config.voxel_size_m;
+            near.max(crate::border(&self.profile, &self.config, cs) as f32 * cs)
+        } else {
+            near
+        };
         let size = self.config.tile_size_m;
         self.tiles
             .keys()

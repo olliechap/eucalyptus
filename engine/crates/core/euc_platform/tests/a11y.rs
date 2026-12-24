@@ -20,6 +20,7 @@ fn node(id: u64, role: A11yRole, label: &str, children: &[u64]) -> Accessibility
         disabled: false,
         modal: false,
         live: A11yLive::Off,
+        spoken: false,
         bounds: A11yRect {
             x: 10.0,
             y: 20.0,
@@ -141,10 +142,41 @@ fn updates_build_a_valid_accesskit_tree() {
     let dialog = find(&tree, 6).unwrap();
     assert_eq!(dialog.role(), Role::Dialog);
     assert!(dialog.is_modal());
+    let toast = find(&tree, 7).unwrap();
+    assert_eq!(toast.data().live(), Some(accesskit::Live::Polite));
     assert_eq!(
-        find(&tree, 7).unwrap().data().live(),
-        Some(accesskit::Live::Polite)
+        toast.data().value(),
+        Some("Saved"),
+        "AccessKit names static text by its value"
     );
+    assert!(toast.label_comes_from_value());
+}
+
+/// What the platform adapters read and announce for a text node is its value: AccessKit's
+/// `Role::Label` takes its name from there, not from its label.
+#[test]
+fn text_has_a_name_an_adapter_reads() {
+    let full = menu();
+    let mut tree = Tree::new(to_accesskit(&full, "Sample game"), true);
+    let toast = find(&tree, 7).unwrap();
+    assert_eq!(toast.role(), Role::Label);
+    assert!(toast.label_comes_from_value());
+    assert_eq!(toast.value().as_deref(), Some("Saved"));
+
+    // A live text that changes carries its new words.
+    let mut changed = full.node(A11yNodeId(7)).unwrap().clone();
+    changed.label = "Checkpoint reached".into();
+    let partial = A11yUpdate {
+        nodes: vec![changed],
+        full: false,
+        ..full.clone()
+    };
+    tree.update_and_process_changes(
+        to_accesskit(&partial, "Sample game"),
+        &mut Changes(Vec::new()),
+    );
+    let toast = find(&tree, 7).unwrap();
+    assert_eq!(toast.value().as_deref(), Some("Checkpoint reached"));
 }
 
 #[test]

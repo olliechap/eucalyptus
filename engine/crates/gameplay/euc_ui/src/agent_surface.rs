@@ -10,10 +10,11 @@
 
 use std::sync::mpsc;
 use std::thread;
+use std::time::Instant;
 
 use crate::{
-    a11y_audit, sample_hud, sample_menu, A11yRole, ReactiveCx, UiAction, UiCommand, UiDriver,
-    UiKey, UiNodeInfo, UiTree, SAMPLE_HEIGHT, SAMPLE_WIDTH,
+    a11y_audit, sample_hud, sample_menu, A11yRole, LocAuditIssue, LocAuditKind, ReactiveCx,
+    UiAction, UiCommand, UiDriver, UiError, UiKey, UiNodeInfo, UiTree, SAMPLE_HEIGHT, SAMPLE_WIDTH,
 };
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
@@ -180,6 +181,45 @@ impl UiState {
         }))
     }
 
+    /// The open screen's text in a locale, checked by `UiTree::loc_audit` (UI-35). The screen
+    /// is left in the locale it was in.
+    fn loc_audit(&mut self, locale: Option<&str>) -> Result<Value, ToolError> {
+        self.driver()?;
+        let (screen, driver) = self.open.as_mut().expect("opened above");
+        let audit = driver
+            .tree
+            .loc_audit(locale)
+            .map_err(|e| locale_error(e, driver))?;
+        let issues: Vec<Value> = audit
+            .issues
+            .iter()
+            .map(|issue| loc_issue_json(issue, driver))
+            .collect();
+        Ok(json!({
+            "screen": screen,
+            "locale": audit.locale,
+            "locales": driver.tree.strings().locales().collect::<Vec<_>>(),
+            "keys": audit.keys,
+            "issues": issues,
+        }))
+    }
+
+    /// Switches the open screen's locale and runs a frame: `ms` is the time to that frame.
+    fn set_locale(&mut self, locale: &str) -> Result<Value, ToolError> {
+        self.driver()?;
+        let (screen, driver) = self.open.as_mut().expect("opened above");
+        let start = Instant::now();
+        let switched = driver.tree.strings_mut().set_locale(locale);
+        switched.map_err(|e| locale_error(e, driver))?;
+        driver.step(&[]);
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        Ok(json!({
+            "screen": screen,
+            "locale": driver.tree.strings().locale(),
+            "ms": ms,
+        }))
+    }
+
     fn text(&mut self, selector: &str) -> Result<Value, ToolError> {
         let driver = self.driver()?;
         let texts: Vec<Value> = driver
@@ -191,6 +231,42 @@ impl UiState {
             .collect();
         Ok(json!({ "selector": selector, "texts": texts }))
     }
+}
+
+fn locale_error(error: UiError, driver: &UiDriver) -> ToolError {
+    match error {
+        UiError::UnknownLocale(tag) => {
+            let loaded: Vec<&str> = driver.tree.strings().locales().collect();
+            let hint = if loaded.is_empty() {
+                "The open screen has no string tables; the sample menu has.".to_string()
+            } else {
+                format!("The open screen has tables for: {}.", loaded.join(", "))
+            };
+            ToolError::not_found(format!("a string table for locale `{tag}`"), hint)
+        }
+        other => ToolError::failed(other.to_string()),
+    }
+}
+
+fn loc_issue_json(issue: &LocAuditIssue, driver: &UiDriver) -> Value {
+    let mut out = json!({
+        "node": issue.node.index,
+        "id": driver.tree.node_id(issue.node),
+        "key": issue.key,
+        "text": issue.text,
+        "kind": issue.kind.name(),
+    });
+    match &issue.kind {
+        LocAuditKind::MissingKey => {}
+        LocAuditKind::Overflow { need, room } => {
+            out["need"] = json!([need.w, need.h]);
+            out["room"] = json!([room.w, room.h]);
+        }
+        LocAuditKind::MissingGlyphs(chars) => {
+            out["chars"] = json!(chars.iter().collect::<String>());
+        }
+    }
+    out
 }
 
 fn focused(driver: &UiDriver) -> Value {
@@ -238,6 +314,9 @@ fn command_json(c: &UiCommand) -> Value {
         UiAction::Activated => json!("activated"),
         UiAction::Changed(value) => json!({ "changed": format!("{value:?}") }),
         UiAction::Closed => json!("closed"),
+        UiAction::AnimationEnded(name) => json!({ "animation_ended": name }),
+        UiAction::Finished => json!("finished"),
+        other => json!(format!("{other:?}")),
     };
     json!({ "node": c.node.index, "id": c.id, "action": action })
 }
@@ -248,7 +327,7 @@ impl AgentSurface for UiSurface {
     }
 
     fn summary(&self) -> &'static str {
-        "The engine's sample menu and HUD: dump the widget tree, focus a node, press menu keys through the player's input path, read text, audit what a screen reader reads."
+        "The engine's sample menu and HUD: dump the widget tree, focus a node, press menu keys through the player's input path, read text, switch language, audit what a screen reader reads and what a language would show wrong."
     }
 
     fn tools(&self) -> Vec<ToolDesc> {
@@ -258,6 +337,7 @@ impl AgentSurface for UiSurface {
             "required": ["selector"],
             "additionalProperties": false
         });
+        let locale = json!({ "type": "string", "minLength": 1, "description": "A BCP-47 tag, such as `fr` or `pt-BR`." });
         vec![
             ToolDesc::new(
                 "ui_open",
@@ -325,6 +405,33 @@ impl AgentSurface for UiSurface {
             )
             .output(serde_json::json!({"type": "object", "properties": {"focusable": {"type": "integer"}, "issues": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": ["null", "string"]}, "kind": {"type": "string", "enum": ["missing_name", "empty_bounds", "missing_value"]}, "label": {"type": ["null", "string"]}, "node": {"type": ["null", "integer"]}, "role": {"type": ["null", "string"]}}, "required": ["kind"]}}, "nodes": {"type": "integer"}, "screen": {"type": "string"}}, "required": ["focusable", "issues", "nodes", "screen"]}))
             .input(json!({ "type": "object", "properties": {}, "additionalProperties": false })),
+            ToolDesc::new(
+                "ui_loc_audit",
+                "Audit the text in a language",
+                "Lays the open screen out in a language and lists what a player of it would see wrong: a string its tables lack, so the source language's text or the id shows (missing_key), a text bigger than its box, with both sizes in pixels (overflow), and characters no font has (missing_glyphs). The screen stays in the language it was in. Without a locale it audits the current one. `locales` lists the tables the screen has; a language with no table reads its parent's (fr-CA reads fr).",
+                Permission::WorldRead,
+            )
+            .output(serde_json::json!({"type": "object", "properties": {"issues": {"type": "array", "items": {"type": "object", "properties": {"chars": {"type": "string"}, "id": {"type": ["null", "string"]}, "key": {"type": ["null", "string"]}, "kind": {"type": "string", "enum": ["missing_key", "overflow", "missing_glyphs"]}, "need": {"type": "array", "items": {"type": "number"}}, "node": {"type": "integer"}, "room": {"type": "array", "items": {"type": "number"}}, "text": {"type": "string"}}, "required": ["id", "key", "kind", "node", "text"]}}, "keys": {"type": "integer"}, "locale": {"type": "string"}, "locales": {"type": "array", "items": {"type": "string"}}, "screen": {"type": "string"}}, "required": ["issues", "keys", "locale", "locales", "screen"]}))
+            .example("Audit the English text", serde_json::json!({"locale": "en"}))
+            .input(json!({
+                "type": "object",
+                "properties": { "locale": locale.clone() },
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "ui_set_locale",
+                "Switch the language",
+                "Switches the open screen's language, as the ui.locale setting does in a game, and runs a frame. Returns the language's normalised tag and `ms`, the time from the switch to the painted frame. It lasts until another switch or ui_open.",
+                Permission::WorldWrite,
+            )
+            .output(serde_json::json!({"type": "object", "properties": {"locale": {"type": "string"}, "ms": {"type": "number"}, "screen": {"type": "string"}}, "required": ["locale", "ms", "screen"]}))
+            .example("Switch to English", serde_json::json!({"locale": "en"}))
+            .input(json!({
+                "type": "object",
+                "properties": { "locale": locale },
+                "required": ["locale"],
+                "additionalProperties": false
+            })),
         ]
     }
 
@@ -343,6 +450,14 @@ impl AgentSurface for UiSurface {
             }
             "ui_dump" => self.run(UiState::dump),
             "ui_a11y_audit" => self.run(UiState::a11y_audit),
+            "ui_loc_audit" => {
+                let locale = args.str("locale").map(str::to_string);
+                self.run(move |ui| ui.loc_audit(locale.as_deref()))
+            }
+            "ui_set_locale" => {
+                let locale = args.required_str("locale")?.to_string();
+                self.run(move |ui| ui.set_locale(&locale))
+            }
             "ui_focus" => {
                 let selector = args.required_str("selector")?.to_string();
                 self.run(move |ui| ui.focus(&selector))
@@ -444,6 +559,104 @@ mod tests {
         assert!(call(&mut reg, "ui_a11y_audit", json!({ "extra": 1 })).is_err());
     }
 
+    /// A surface whose menu also has a French table: one key short, one label too long for a
+    /// narrow menu, and one in letters the engine font lacks.
+    fn menu_with_french() -> UiSurface {
+        let surface = UiSurface::new();
+        surface
+            .run(|ui| {
+                ui.open("menu".into(), 200, 240)?;
+                let mut fr = crate::StringTable::new("fr");
+                for (id, text) in [
+                    ("sample.menu.title", "Menu"),
+                    ("sample.menu.play", "Commencer une nouvelle partie"),
+                    ("sample.menu.options", "\u{8a2d}\u{5b9a}"),
+                    ("sample.menu.quit", "Quitter"),
+                ] {
+                    fr.insert(id, text).unwrap();
+                }
+                ui.driver()?.tree.strings_mut().add(fr);
+                Ok(Value::Null)
+            })
+            .unwrap();
+        surface
+    }
+
+    #[test]
+    fn ui_loc_audit_reads_the_open_screen() {
+        let mut reg = Registry::new(Grants::only([Permission::WorldRead]));
+        reg.register(menu_with_french()).unwrap();
+        let en = call(&mut reg, "ui_loc_audit", json!({})).unwrap();
+        assert_eq!(en["locale"], "en");
+        assert_eq!(en["locales"], json!(["en", "fr"]));
+        assert_eq!(en["keys"], 5);
+        assert_eq!(en["issues"], json!([]), "{en}");
+
+        let before = call(&mut reg, "ui_dump", json!({})).unwrap();
+        let fr = call(&mut reg, "ui_loc_audit", json!({ "locale": "fr" })).unwrap();
+        assert_eq!(fr["locale"], "fr");
+        let found: Vec<(&str, &str)> = fr["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| (i["id"].as_str().unwrap(), i["kind"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("play", "overflow"),
+                ("options", "missing_glyphs"),
+                ("subtitles", "missing_key")
+            ],
+            "{fr}"
+        );
+        assert_eq!(fr["issues"][0]["key"], "sample.menu.play");
+        assert!(
+            fr["issues"][0]["need"][0].as_f64() > fr["issues"][0]["room"][0].as_f64(),
+            "{fr}"
+        );
+        assert_eq!(fr["issues"][1]["chars"], "\u{8a2d}\u{5b9a}");
+        assert_eq!(fr["issues"][2]["text"], "Subtitles");
+        // A read leaves the screen as it was.
+        assert_eq!(call(&mut reg, "ui_dump", json!({})).unwrap(), before);
+
+        let err = call(&mut reg, "ui_loc_audit", json!({ "locale": "de" })).unwrap_err();
+        assert!(err.to_string().contains("de"), "{err}");
+    }
+
+    #[test]
+    fn ui_loc_audit_reads_the_sample_hud() {
+        let mut reg = Registry::new(Grants::all());
+        reg.register(UiSurface::new()).unwrap();
+        call(&mut reg, "ui_open", json!({ "screen": "hud" })).unwrap();
+        // The sample HUD shows data only: no tables, so no locale and no keys.
+        let hud = call(&mut reg, "ui_loc_audit", json!({})).unwrap();
+        assert_eq!(hud["locale"], "");
+        assert_eq!(hud["keys"], 0);
+        assert_eq!(hud["issues"], json!([]), "{hud}");
+        assert!(call(&mut reg, "ui_loc_audit", json!({ "locale": "en" })).is_err());
+    }
+
+    #[test]
+    fn ui_set_locale_switches_the_open_screen() {
+        let mut reg = Registry::new(Grants::all());
+        reg.register(menu_with_french()).unwrap();
+        let out = call(&mut reg, "ui_set_locale", json!({ "locale": "fr_ca" })).unwrap();
+        assert_eq!(out["screen"], "menu");
+        assert_eq!(out["locale"], "fr-CA");
+        assert!(out["ms"].as_f64().is_some_and(|ms| ms > 0.0), "{out}");
+        let text = call(&mut reg, "ui_text", json!({ "selector": "#quit" })).unwrap();
+        assert_eq!(text["texts"][0]["text"], "Quitter");
+        // An unknown locale changes nothing.
+        assert!(call(&mut reg, "ui_set_locale", json!({ "locale": "de" })).is_err());
+        let text = call(&mut reg, "ui_text", json!({ "selector": "#quit" })).unwrap();
+        assert_eq!(text["texts"][0]["text"], "Quitter");
+        // Opening a screen starts it fresh, in English.
+        call(&mut reg, "ui_open", json!({})).unwrap();
+        let text = call(&mut reg, "ui_text", json!({ "selector": "#quit" })).unwrap();
+        assert_eq!(text["texts"][0]["text"], "Quit");
+    }
+
     #[test]
     fn readers_cannot_press_or_focus() {
         let mut reg = Registry::new(Grants::only([Permission::WorldRead]));
@@ -453,5 +666,7 @@ mod tests {
         assert!(call(&mut reg, "ui_press", json!({ "key": "down" })).is_err());
         assert!(call(&mut reg, "ui_focus", json!({ "selector": "#play" })).is_err());
         assert!(call(&mut reg, "ui_open", json!({})).is_err());
+        assert!(call(&mut reg, "ui_loc_audit", json!({})).is_ok());
+        assert!(call(&mut reg, "ui_set_locale", json!({ "locale": "en" })).is_err());
     }
 }

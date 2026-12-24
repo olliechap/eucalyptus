@@ -91,6 +91,9 @@ pub struct NavLink {
     pub anim_tag: Option<String>,
     /// Door or elevator whose state enables the link.
     pub gate: Option<crate::GateId>,
+    /// How far above its higher end a [`NavLinkKind::Climb`] passes, in metres: over a parapet,
+    /// or over a fence between two floors. Zero for every other kind.
+    pub lip_m: f32,
 }
 
 impl NavLink {
@@ -106,6 +109,22 @@ impl NavLink {
             area: AreaId::WALKABLE,
             anim_tag: None,
             gate: None,
+            lip_m: 0.0,
+        }
+    }
+
+    /// A climb from `start` up to `lip_m` above the higher end, across, and down to `end`, with
+    /// the tag `climb`. Its cost is what that way is longer than the straight line, so searches
+    /// count the metres climbed.
+    pub fn climb(start: WorldPos, end: WorldPos, lip_m: f32, bidirectional: bool) -> Self {
+        let d = end.relative_to(start);
+        let across = (d.x * d.x + d.z * d.z).sqrt();
+        let way = d.y.abs() + 2.0 * lip_m + across;
+        Self {
+            cost: (way - d.length()).max(0.0),
+            anim_tag: Some("climb".into()),
+            lip_m,
+            ..Self::new(NavLinkKind::Climb, start, end, bidirectional)
         }
     }
 
@@ -123,6 +142,18 @@ impl NavLink {
         if usize::from(self.area.0) >= AreaId::COUNT {
             return Err(NavError::Corrupt("link area".into()));
         }
+        if !(self.lip_m.is_finite() && self.lip_m >= 0.0) {
+            return Err(NavError::Corrupt("link lip must be 0 or more".into()));
+        }
+        if self.lip_m > 0.0 && self.kind != NavLinkKind::Climb {
+            return Err(NavError::Corrupt("only a climb link has a lip".into()));
+        }
+        if matches!(self.kind, NavLinkKind::Custom(n) if n > NavLinkKind::MAX_CUSTOM) {
+            return Err(NavError::Corrupt(format!(
+                "custom link kinds go up to {}",
+                NavLinkKind::MAX_CUSTOM
+            )));
+        }
         Ok(())
     }
 }
@@ -138,10 +169,17 @@ pub enum NavLinkKind {
     Elevator,
     VehicleEntry,
     Teleport,
+    /// Up a wall, over its top and, past a parapet or a fence, down the far side. Every filter
+    /// allows it unless told not to ([`crate::QueryFilter::without_link`]).
+    Climb,
+    /// A game's own kind, 0 to [`NavLinkKind::MAX_CUSTOM`].
     Custom(u8),
 }
 
 impl NavLinkKind {
+    /// The highest custom kind; a link with a higher one is refused.
+    pub const MAX_CUSTOM: u8 = 22;
+
     /// The kind's bit in [`crate::QueryFilter::link_mask`].
     pub fn bit(self) -> u32 {
         1 << self.code().min(31)
@@ -157,7 +195,8 @@ impl NavLinkKind {
             Self::Elevator => 5,
             Self::VehicleEntry => 6,
             Self::Teleport => 7,
-            Self::Custom(n) => 8 + u32::from(n % 24),
+            Self::Custom(n) => 8 + u32::from(n.min(Self::MAX_CUSTOM)),
+            Self::Climb => 31,
         }
     }
 
@@ -171,7 +210,8 @@ impl NavLinkKind {
             5 => Self::Elevator,
             6 => Self::VehicleEntry,
             7 => Self::Teleport,
-            8..=31 => Self::Custom((code - 8) as u8),
+            8..=30 => Self::Custom((code - 8) as u8),
+            31 => Self::Climb,
             _ => return None,
         })
     }

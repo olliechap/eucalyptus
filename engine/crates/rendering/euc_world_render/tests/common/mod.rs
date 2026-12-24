@@ -6,8 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use euc_asset_db::{AssetId, ContentHash};
-use euc_asset_pipeline::ir::Submesh;
-use euc_asset_pipeline::{encode_cooked_mesh, optimize_mesh, MeshIr};
+use euc_asset_pipeline::cook::encode_material;
+use euc_asset_pipeline::ir::{Submesh, TextureRef};
+use euc_asset_pipeline::{
+    cook_texture, encode_cooked_mesh, optimize_mesh, Compression, MaterialIr, MeshIr, Pixels,
+    TextureIr, TextureUsage,
+};
 use euc_geometry::{ImpostorFeature, ImpostorId, Impostors};
 use euc_geometry_build::impostor::{
     BakeMaterial, BakeMesh, BakeSection, ImpostorBake, ImpostorSettings,
@@ -28,7 +32,7 @@ use euc_world::{
     WorldManifest,
 };
 use euc_world_cook::{
-    build_hlod, HlodBuild, HlodSettings, HlodSource, ManifestBuilder, NoHlodMaterials,
+    build_hlod, HlodBuild, HlodCooker, HlodMaterialBytes, HlodSettings, HlodSource, ManifestBuilder,
 };
 use euc_world_render::{
     interpolate_opacity, HlodAssets, HlodFeature, HlodProxies, NoHlodAssets, HLOD_DRAW,
@@ -42,6 +46,15 @@ pub const TREE_IMPOSTOR: AssetId = AssetId(202);
 pub const WALLS: AssetId = AssetId(900);
 pub const ROOF: AssetId = AssetId(901);
 pub const LEAVES: AssetId = AssetId(902);
+pub const CHECKER: AssetId = AssetId(903);
+/// The side WPART-45 makes the default of `world.hlod_atlas_px`.
+pub const ATLAS_PX: u16 = 512;
+/// The side the goldens' 80 atlases are baked at, a quarter of [`ATLAS_PX`]'s texels to keep a
+/// debug run short: their 128 x 96 images show an atlas coarser than its texels.
+pub const GOLDEN_ATLAS_PX: u16 = 256;
+/// A side that holds the 96 charts of a level 1 cell of the city, for the tests that need an
+/// atlas and not a picture of one.
+pub const SMALL_ATLAS_PX: u16 = 128;
 pub const BLESS_ENV: &str = "EUC_WORLD_BLESS";
 
 pub fn at(x: f64, y: f64, z: f64) -> WorldPos {
@@ -209,6 +222,90 @@ pub fn tree_impostor() -> euc_geometry_format::impostor::Impostor {
     bake.assemble(frames).unwrap().0
 }
 
+/// `params` as a cooked material, with the constants the renderer draws the content with.
+pub fn cooked_material(params: MaterialParams) -> HlodMaterialBytes {
+    let material = MaterialIr {
+        name: "constant".into(),
+        base_color: params.base_color,
+        metallic: params.metallic,
+        roughness: params.roughness,
+        emissive: params.emissive,
+        ..MaterialIr::default()
+    };
+    HlodMaterialBytes {
+        material: encode_material(&material, &[]),
+        textures: Vec::new(),
+    }
+}
+
+/// The city's materials as the atlas bake reads them.
+pub fn city_materials() -> BTreeMap<AssetId, HlodMaterialBytes> {
+    BTreeMap::from([
+        (WALLS, cooked_material(walls())),
+        (ROOF, cooked_material(roof())),
+        (LEAVES, cooked_material(leaves())),
+    ])
+}
+
+/// Materials that vary over a proxy: walls in a checker of 4 x 4 two-coloured squares a face,
+/// and a rough, partly metallic roof that glows.
+pub fn patterned_materials() -> BTreeMap<AssetId, HlodMaterialBytes> {
+    let side = 64u32;
+    let rgba = (0..side * side)
+        .flat_map(|i| {
+            let (x, y) = (i % side, i / side);
+            if (x / 16 + y / 16) % 2 == 0 {
+                [225, 210, 180, 255]
+            } else {
+                [45, 70, 120, 255]
+            }
+        })
+        .collect();
+    let texture = TextureIr {
+        name: "checker".into(),
+        width: side,
+        height: side,
+        pixels: Pixels::Rgba8(rgba),
+        srgb: true,
+    };
+    let texture = cook_texture(
+        &texture,
+        TextureUsage::Color,
+        Compression::Uncompressed,
+        true,
+    )
+    .unwrap()
+    .encode();
+    let material = MaterialIr {
+        name: "checker".into(),
+        base_color_texture: Some(TextureRef {
+            texture: 0,
+            uv_set: 0,
+        }),
+        metallic: 0.0,
+        roughness: 0.8,
+        ..MaterialIr::default()
+    };
+    let mut materials = city_materials();
+    materials.insert(
+        WALLS,
+        HlodMaterialBytes {
+            material: encode_material(&material, &[CHECKER]),
+            textures: vec![(CHECKER, texture)],
+        },
+    );
+    materials.insert(
+        ROOF,
+        cooked_material(MaterialParams {
+            roughness: 0.4,
+            metallic: 0.5,
+            emissive: [2.0, 1.0, 0.25],
+            ..roof()
+        }),
+    );
+    materials
+}
+
 /// A generated city: in each leaf cell of a square of `side` leaf cells from the origin toward
 /// +X and +Z (inside one cell of every level, as `side` is a power of two), four houses of
 /// different heights and, with `trees`, one tree that has an impostor.
@@ -220,7 +317,30 @@ pub struct City {
 }
 
 pub fn city(side: i32, trees: bool) -> City {
-    let grid = GridDesc::default();
+    city_with(side, trees, 0, &BTreeMap::new())
+}
+
+/// [`city`] with each proxy's material atlas `atlas_px` texels a side, baked from `materials`
+/// (none with 0).
+pub fn city_with(
+    side: i32,
+    trees: bool,
+    atlas_px: u16,
+    materials: &BTreeMap<AssetId, HlodMaterialBytes>,
+) -> City {
+    let hashes = |ids: &[AssetId]| -> Vec<ContentHash> {
+        ids.iter()
+            .filter_map(|id| materials.get(id))
+            .map(HlodMaterialBytes::content_hash)
+            .collect()
+    };
+    // With atlases, no level the tests do not show: a proxy's bake takes seconds in a debug
+    // build.
+    let grid = if atlas_px == 0 {
+        GridDesc::default()
+    } else {
+        GridDesc::new(128.0, if side > 4 { 3 } else { 2 }, 6, 64.0).unwrap()
+    };
     let lib = BTreeMap::from([
         (HOUSE, cooked(&house_mesh([6.0, 5.0, 6.0]))),
         (TREE, cooked(&tree_mesh(6.0, 12))),
@@ -248,7 +368,7 @@ pub fn city(side: i32, trees: bool) -> City {
                     rotation: Quat::from_axis_angle(Vec3::Y, (k as f32) * 0.3),
                     scale: Vec3::new(1.0, h, 1.0),
                     materials: vec![WALLS, ROOF],
-                    material_hashes: Vec::new(),
+                    material_hashes: hashes(&[WALLS, ROOF]),
                     impostor: None,
                 });
             }
@@ -264,21 +384,35 @@ pub fn city(side: i32, trees: bool) -> City {
                     rotation: Quat::IDENTITY,
                     scale: Vec3::ONE,
                     materials: vec![LEAVES],
-                    material_hashes: Vec::new(),
+                    material_hashes: hashes(&[LEAVES]),
                     impostor: Some(TREE_IMPOSTOR),
                 });
             }
         }
     }
-    let build = build_hlod(
-        &grid,
-        WORLD,
-        &sources,
-        &lib,
-        &NoHlodMaterials,
-        &HlodSettings::default(),
-    )
-    .unwrap();
+    let settings = HlodSettings {
+        atlas_px,
+        ..HlodSettings::default()
+    };
+    let build = if atlas_px == 0 {
+        build_hlod(&grid, WORLD, &sources, &lib, materials, &settings).unwrap()
+    } else {
+        // The same proxies on every core, through a scratch cache.
+        let dir = euc_verify_harness::scratch_dir("euc-hlod-city");
+        let ddc = euc_ddc::DerivedDataCache::open(dir.path(), 1 << 30).unwrap();
+        HlodCooker {
+            grid: &grid,
+            world: WORLD,
+            meshes: &lib,
+            materials,
+            settings,
+            runner: &euc_ddc::StepRunner::new(std::sync::Arc::new(ddc)),
+            workers: std::thread::available_parallelism().map_or(1, usize::from),
+        }
+        .cook(&sources)
+        .unwrap()
+        .build
+    };
     let mut builder = ManifestBuilder::new(grid);
     for cell in sources.iter().map(|s| s.cell).collect::<BTreeSet<_>>() {
         builder.add_payload(cell, payload(ENTITIES, content_asset(cell), 4));
@@ -318,6 +452,9 @@ impl City {
                 io.insert(proxy.mesh_id, 0, proxy.mesh.clone());
             }
             io.insert(proxy.desc_id, 0, proxy.desc_bytes.clone());
+            if !proxy.atlas.is_empty() {
+                io.insert(proxy.atlas_id, 0, proxy.atlas.clone());
+            }
         }
         io
     }

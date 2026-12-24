@@ -26,7 +26,7 @@ pub const CRATES: &[&str] = &[
 /// (KERN-19), and its browser connector is in `net` (KERN-45).
 pub const LEAN_CRATES: &[(&str, &str)] = &[("euc_client", "net")];
 
-/// Tests that must run and pass on wasm32: KERN-32's, MEM-18's, RHI-34's, AUD-20's (and
+/// Tests that must run and pass on wasm32: KERN-32's, MEM-18's, MEM-07's, RHI-34's, AUD-20's (and
 /// AUD-22's), TRAN-34's, ONLN-26's, KERN-45's, PLAT-36's, PLAT-38's and PLAT-39's. Others may
 /// run beside them. Node has no WebCodecs, so AUD-20's checks the refusal there; its decode test
 /// runs here too and checks the decode only in a browser that has WebCodecs.
@@ -38,6 +38,7 @@ pub const REQUIRED: &[&str] = &[
     "r#virtual::tests::whole_block_first_allocations_past_a_page_are_aligned",
     "r#virtual::tests::whole_block_a_refused_block_is_refunded_and_retried",
     "r#virtual::tests::whole_block_a_range_never_committed_frees_nothing",
+    "r#virtual::tests::a_whole_block_range_decommits_nothing",
     "profile::tests::auto_picks_web_in_a_browser",
     "profile::tests::builtin_hard_budgets_fit_the_limit_less_headroom",
     "profile::tests::every_builtin_profile_validates",
@@ -71,6 +72,9 @@ pub const REQUIRED: &[&str] = &[
     "page::web_tests::fullscreen_locks_landscape_and_leaving_unlocks",
     "page::web_tests::a_refused_lock_is_caught_and_not_asked_every_frame",
     "page::web_tests::a_page_without_the_api_is_skipped",
+    "page::web_tests::a_refused_pointer_lock_is_heard_with_and_without_a_promise",
+    "vibrate::web_tests::the_page_is_asked_to_vibrate_with_the_pattern",
+    "vibrate::web_tests::a_browser_without_vibration_is_skipped",
 ];
 
 /// What the step needs that this machine lacks, or `None`: node, the wasm32 target and the

@@ -85,3 +85,13 @@ harness = false
 [[test]]
 name = "region_alloc"
 harness = false
+
+# PHYS-12a: a warm cloth step allocates nothing, counted alone.
+[[test]]
+name = "cloth_alloc"
+harness = false
+
+# PHYS-09a: the contact kernel allocates nothing once its scratch is made, counted alone.
+[[test]]
+name = "narrow_alloc"
+harness = false

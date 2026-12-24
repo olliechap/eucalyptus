@@ -470,6 +470,8 @@ pub struct RawInput {
     device_events: Vec<DeviceEvent>,
     next_device: u32,
     sent: Vec<(DeviceId, HapticsCommand)>,
+    /// The last patterns sent to the phone, oldest first (INPUT-23).
+    vibrations: Vec<Vec<u32>>,
     backend: GamepadBackend,
     /// The SDL pad thread's end: its message ring, device descriptions and haptics commands.
     pads: Option<PadLink>,
@@ -500,6 +502,9 @@ pub struct RawInput {
     primary_touch: Option<u64>,
     pointer_kind: PointerKind,
 }
+
+/// How many patterns [`RawInput::sent_vibrations`] keeps.
+const VIBRATIONS_KEPT: usize = 64;
 
 /// Room for this many keys held at once before `keys_held` grows.
 const KEYS_HELD: usize = 16;
@@ -604,6 +609,7 @@ impl RawInput {
             device_events: Vec::new(),
             next_device: DeviceId::FIRST_PAD.0,
             sent: Vec::new(),
+            vibrations: Vec::new(),
             backend: GamepadBackend::Headless,
             pads: None,
             pad_devices: BTreeMap::new(),
@@ -1303,6 +1309,25 @@ impl RawInput {
     /// Haptics commands accepted so far, oldest first. Headless tests read this.
     pub fn sent_haptics(&self) -> &[(DeviceId, HapticsCommand)] {
         &self.sent
+    }
+
+    /// Vibrates the phone the page is open on, where the browser allows it (INPUT-23):
+    /// `pattern_ms` is milliseconds on, off, on and so on, and replaces what was playing. An
+    /// empty pattern stops it. Does nothing but note the pattern natively, and in a browser
+    /// without vibration (Safari, Firefox).
+    pub fn vibrate(&mut self, pattern_ms: &[u32]) {
+        #[cfg(target_arch = "wasm32")]
+        crate::vibrate::vibrate(pattern_ms);
+        if self.vibrations.len() == VIBRATIONS_KEPT {
+            self.vibrations.remove(0);
+        }
+        self.vibrations.push(pattern_ms.to_vec());
+    }
+
+    /// The last 64 patterns given to [`RawInput::vibrate`], oldest first. Headless tests read
+    /// this.
+    pub fn sent_vibrations(&self) -> &[Vec<u32>] {
+        &self.vibrations
     }
 
     /// Forgets the sent-haptics log.

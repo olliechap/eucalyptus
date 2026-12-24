@@ -287,6 +287,48 @@ fn the_cook_matches_the_runtime_with_decals_and_particles() {
     assert_eq!(decal_records(&on), kept);
 }
 
+/// VFX-17: a per-pixel material's second pipeline cooks as the runtime builds it.
+#[test]
+fn the_cook_matches_the_runtime_with_a_pixel_part() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let materials = || {
+        [
+            vertex_colour_particle("test.px", ParticleLighting::LitPerPixel),
+            vertex_colour_particle("test.lit", ParticleLighting::Lit),
+        ]
+    };
+    let mut cook = PsoCook::new(settings());
+    let mut runtime = MaterialRuntime::new(&device, settings()).unwrap();
+    for material in materials() {
+        cook.add_material(material).unwrap();
+    }
+    for material in materials() {
+        runtime.add_material(material).unwrap();
+    }
+    for stage in [
+        common::rig::lit_test_quads(),
+        common::rig::pixel_test_quads(),
+    ] {
+        cook.add_particle_stage(stage.clone()).unwrap();
+        runtime.add_particle_stage(stage).unwrap();
+    }
+    let from_cook = cook.manifest().unwrap();
+    let from_runtime = runtime.pso_manifest().unwrap();
+    assert_eq!(from_cook.to_ron().unwrap(), from_runtime.to_ron().unwrap());
+    let pixel: Vec<&str> = from_cook
+        .records
+        .iter()
+        .map(|r| r.label.as_str())
+        .filter(|l| l.ends_with("_pixel"))
+        .collect();
+    assert_eq!(
+        pixel,
+        ["materials.test.px.particle.test_quads_turned_pixel"]
+    );
+}
+
 /// A Particle material that shades its vertex colour, with `lighting`.
 fn vertex_colour_particle(name: &str, lighting: ParticleLighting) -> Material {
     let mut g = MaterialGraph::new(MaterialDomain::Particle);

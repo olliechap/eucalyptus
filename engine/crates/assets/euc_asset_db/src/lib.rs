@@ -19,14 +19,17 @@
 mod cache;
 mod credits;
 mod db;
+mod fuzzy;
 mod graph;
 mod id;
 mod meta;
+mod postings;
 mod provenance;
 mod record;
 mod registry;
 mod search;
 mod sources;
+mod tokenize;
 mod validate;
 
 pub use cache::{
@@ -53,10 +56,11 @@ pub use registry::{
     EntryFlags, RegistryEntry, RegistryWriter, RuntimeRegistry, MAX_REDIRECT_HOPS, REGISTRY_MAGIC,
     REGISTRY_VERSION,
 };
-pub use search::{tokenize, AssetQuery, QueryPage, Scored, TextIndex};
+pub use search::{AssetQuery, QueryPage, Scored, TextIndex};
 pub use sources::{
     spdx_for_licence_name, vendor_of, SourceFile, SourceImport, SourceList, SOURCE_LIST_FILE,
 };
+pub use tokenize::tokenize;
 pub use validate::{
     builtin_budget_profiles, builtin_rules, edge_word, load_budget_profiles, parse_budget_profiles,
     BudgetProfile, DuplicateContent, Severity, ThirdPartyProvenance, Trigger, TriggerMask,
