@@ -1258,8 +1258,6 @@ within its noise, against the code before: in 4 interleaved runs the city's quer
 by -1.0% to +2.6%, where the no-grid rows, whose code did not change, moved by up to 2.0%; in 10
 interleaved runs recording moved by +1.8% inside a region and +2.3% on a corner, and views and
 rewound rays by -4.9% to +0.8%.
-Provisional on: PHYS-06d
-
 **Where it differs from the steps.**
 - Step 1: a pair across an edge joins a group when its swept boxes meet for the coming tick, not
   from the previous step's pairs, so no contact goes a tick unsolved. The group is simulated in the
@@ -1310,7 +1308,7 @@ reserved. The mover and scene queries do not switch over in any of the three.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | — | review |
+| P4 | L | — | done |
 
 **Goal.** One pure function that says where two convex shapes touch, right in the cases parry gets
 wrong, as exact a kilometre from the region's origin as at it, and with contact points whose ids last
@@ -1396,7 +1394,7 @@ PHYS-09c brings it to 1e-6 m.
 **Review.** A solver-side algorithm, so a person's review (the spec's "Human review required"). That no
 bar hides a wrong normal; that the reference is independent; that ids do not flicker at rest.
 
-**Built (review).** `src/narrow.rs` is the entry, and under `src/narrow/`: `analytic.rs` closed forms,
+**Built.** `src/narrow.rs` is the entry, and under `src/narrow/`: `analytic.rs` closed forms,
 `gjk.rs`, `sat.rs`, `epa.rs`, `manifold.rs` the contact points, `hull.rs`, `shape.rs` and `vec.rs`;
 `probe.rs` runs it for the allocation test and is built only with `test-faults`.
 - **Numbers.** `f32` in and out, `f64` inside, in shape A's own axes about its origin. A pair moved
@@ -1530,11 +1528,13 @@ the best way so far, so a search could miss a lower push further round.
 
 **Spec.** Task slicing step 11.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `0acf5ab3b` (pull request 1162), whose tree is main `142ea5fe1`. Every dependency is `done`.
+
 ### PHYS-09b Midphase pairs
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-09a | review |
+| P4 | L | PHYS-09a | done |
 
 **Goal.** Contacts of triangle meshes, height fields and compounds, on PHYS-09a's kernel: a floor in
 pieces holds a body as one slab does, with nothing to trip on where the pieces meet, and with points
@@ -1589,7 +1589,7 @@ points' names.
 real edge, step or wall is smoothed away with the ghosts; that the limits below are the right ones to
 leave to PHYS-09c.
 
-**Built (review).** Provisional on: PHYS-09a. `contacts` walks A's parts near B, then B's near each, and
+**Built.** `contacts` walks A's parts near B, then B's near each, and
 runs the kernel on every pair.
 - **Surfaces.** A mesh or height field is solid behind its triangles: none pushes backwards, and none
   pushes a shape whose middle is past it. A mesh's corners in the same place are one, so a texture seam
@@ -1675,6 +1675,8 @@ person for, delegated. The design passes.
 - Accepted: 0.54 mm too far in 2 of 100,000, and 211 µs for a cylinder any way round on flush boxes.
 
 **Spec.** Task slicing step 11.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `0acf5ab3b` (pull request 1162), whose tree is main `142ea5fe1`. Every dependency is `done`.
 
 ### PHYS-09c In-house detection in the step
 
@@ -4040,7 +4042,7 @@ row at 20,000 bodies, and `bench_region_queries` must not get slower.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-27 | review |
+| P4 | M | PHYS-27 | done |
 
 **Goal.** Filed by `reviews/vehicles-cloth-ruling.md`, ruling 6. A vehicle's wheel sweeps and rays are
 parry's, which lose precision with the size of the shape: 5 mm on a 200 m tilted box, missed sweeps on
@@ -4097,7 +4099,7 @@ waits for it.
 **Review.** Nothing that did not ask for it takes the exact path. No allocation; only
 `+ − × ÷ sqrt` and conversions. `src/narrow/` is untouched.
 
-**Built (review).** As above. Measured on the rows of PHYS-27, worst of all cases:
+**Built.** As above. Measured on the rows of PHYS-27, worst of all cases:
 
 | Query | Short of the face | Past it | Normal | Missed |
 |---|---|---|---|---|
@@ -4133,6 +4135,8 @@ three findings are carried out.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries); PHYS-27.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `0acf5ab3b` (pull request 1162), whose tree is main `142ea5fe1`. Every dependency is `done`.
+
 ### PHYS-56 A destructible batch is staged in pieces
 
 | Milestone | Size | Depends on | Status |
@@ -4153,7 +4157,7 @@ row, and a batch not marked stays bit for bit as it is. Before DEST-04's gate.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-55, VEH-05 | review |
+| P4 | M | PHYS-55, VEH-05 | done |
 
 **Goal.** Filed by `reviews/exact-sweeps-midphase-ruling.md`, A, ruling 1. A fast body's speculative
 contacts reach 0.5 m (`physics.ccd_swept_speed_mps` times a tick), and the solver takes each one for an
@@ -4214,7 +4218,7 @@ and `cargo run -p xtask -- ci` pass. PHYS-11 runs the same tests on the in-house
 bodies below; the changed golden. All ruled: `reviews/rays-kernel-seams-handling-ruling.md`, C. Reviewed once (`reviews/seams-handling-ruling.md`); steps 5 and 6 changed the proof after it and need
 a fresh review.
 
-**Built (review).** As above. Provisional on: PHYS-55 (review), VEH-05 (review).
+**Built.** As above.
 
 Passes caught, of 6,000 on each road (0, 3, 6, 12 and 20 degrees; 20, 36.7, 60 and 80 m/s; the box 2.1, 5, 10, 28
 and 45 cm up; 60 starts):
@@ -4278,11 +4282,13 @@ Limits:
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (Narrowphase, speculative contacts); VEH-03.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `0acf5ab3b` (pull request 1162), whose tree is main `142ea5fe1`. Every dependency is `done`.
+
 ### PHYS-58 `raycast` misses height fields along cell lines
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-55 | review |
+| P4 | S | PHYS-55 | done |
 
 **Goal.** Filed by `reviews/exact-sweeps-midphase-ruling.md`, A, ruling 2, and changed by
 `reviews/height-field-rays-epa-ruling.md`, B. The backend's ray slips through a height field between two
@@ -4335,7 +4341,7 @@ every exception listed. A 100 m ray over terrain that hits nothing costs at most
 
 **Review.** That the walk's slack covers the `f32` corners; the rule for a start on the field.
 
-**Built (review).** As above. Provisional on: PHYS-55 (review).
+**Built.** As above.
 
 - The backend missed 5,602 of the 58,668 rays, up to 27 % on a field away from the origin whose cells are not a
   power of two. None is missed now.
@@ -4392,6 +4398,8 @@ Limits:
 - A cylinder, a cone and a mesh are met as before; no slip was found on a mesh (PHYS-55's rows).
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries); PHYS-55.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `0acf5ab3b` (pull request 1162), whose tree is main `142ea5fe1`. Every dependency is `done`.
 
 ### PHYS-59 Rays meet the border between two height fields
 
