@@ -351,7 +351,7 @@ mod tests {
         assert_eq!(data.bytes, texels);
     }
 
-    /// RHI-44: a page's device says when the frames it was given are still unfinished, and has room
+    /// RHI-46: a page's device says when the frames it was given are still unfinished, and has room
     /// again once the GPU caught up.
     #[test]
     fn a_page_has_no_room_while_its_frames_are_unfinished() {

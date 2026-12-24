@@ -5298,6 +5298,81 @@ device without the target. Filed by the REND-15 ruling (reviews/rend15-extended-
 
 **Spec.** Materials spec, "4-bit shading models" (a v3 change owned by the renderer).
 
+### REND-59 Fading by view
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | REND-07, GEOM-26, CHAR-20 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine: what comes close to the camera, or
+stands between it and the player, fills the screen, and only a character could be faded, one by one, by
+the game. Afterwards any scene instance can opt in to fading by distance to the camera and by whether it
+hides something the camera follows.
+
+**Scope.** Two instance flags, `FLAG_NEAR_FADE` and `FLAG_SIGHT_FADE`; `View::fade` (`ViewFade`:
+`NearFade`, `SightFade` with up to `MAX_SIGHT_TARGETS` targets), carried in the view uniforms; one test,
+`view_faded_out` in `VIEW_WGSL`, called by every pass that draws scene instances in a main view: the
+default G-buffer and translucent stages, both id rasters, `euc_materials`' raster stages and
+`euc_char_render`'s character stages. The test is per pixel, so a wall opens only where it is in the way
+and nothing is sorted, ray cast or drawn twice. Shadow views fade nothing. Switches:
+`Characters::set_fade_flags`, `SkinnedCharacter::fade_flags`, `Crowds::set_fade_flags`,
+`CrowdCharacter::fade_flags`, `FoliageTypeDraw::fade_flags`,
+`euc_client`'s `SceneOptions::fade_flags` and `Camera::with_fade`. Not in scope: impostors and HLOD
+proxies (never close), ground cover, voxel chunks, terrain, and features' own particles.
+
+**Tests.** `view_fade.rs` (`euc_renderer`): `both_pipelines_fade_the_pixels_the_twin_does`,
+`an_orthographic_view_opens_the_same_hole_its_twin_does`,
+`the_dots_hold_still_without_jitter_and_move_with_it`, `a_translucent_pane_fades_too`; the unit tests of
+`view_fade`; `a_view_fade_takes_the_same_pixels_from_culled_records_and_the_raster` (`euc_geometry`);
+`graph_drawn_surfaces_fade_in_every_domain` (`euc_materials`);
+`a_character_fades_by_the_view_only_with_its_flags`,
+`a_crowd_member_fades_by_the_view_only_with_its_flags` and
+`an_ecs_crowd_members_fade_flags_follow_its_component` (`euc_char_render`).
+
+**Settings.** None: the distances are the game's, a view at a time.
+
+**Done when.** The tests above; `cargo run -p xtask -- ci`.
+
+**Review.** A view that fades nothing pays one uniform read a pixel and no storage read. Every pinned
+shader hash that moved has its reason beside it.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (Views).
+
+**Built (review).** As scoped. The dots hold still unless the view is jittered, when they move every
+frame for temporal anti-aliasing to blend: a game without it, as on a phone, gets steady dots and no
+shimmer. The hole keeps its size on screen wherever the wall stands, since the distance from a target is
+measured where the pixel's ray passes it.
+
+### REND-60 Shapes from code, joined
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | REND-35 | review |
+
+**Goal.** Filed from engine feedback by a game whose maps are built from code when a run starts:
+`MeshData` made a cube and a plane, and nothing joined many small still shapes, so each was a draw.
+
+**Scope.** `MeshData::cylinder`, `cone`, `tapered_cylinder`, `tube` (a path, mitred, open or a loop) and
+`rounded_box` (a ball at its limit), each with outward normals, UVs and tangents; `MeshData::colored`, so
+shapes of several colours share a white material; `MeshData::append`; `MeshJoiner`, which joins by key
+(the material) and by square block of the map, each block with an origin of its own; `JoinedMesh::spawn`
+and `JoinedInstance::despawn`. Not in scope: cutting shapes out of each other, levels of detail for a
+joined mesh, and collision shapes, which stay the game's.
+
+**Tests.** The unit tests of `shapes` (closed surfaces, volumes, facing, UVs, tangents, loops, bad input)
+and `join` (mirroring, missing attributes, refusals, blocks, places far from the world origin);
+`joined_shapes_draw_what_separate_ones_do` (`view_fade.rs`).
+
+**Settings.** None.
+
+**Done when.** The tests above; `cargo run -p xtask -- ci`.
+
+**Review.** The same shapes in the same order give the same meshes; a refused shape changes nothing.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (GPU scene).
+
+**Built (review).** As scoped.
+
 ### REND-61 Ask only for the draws a list holds
 
 | Milestone | Size | Depends on | Status |
@@ -5324,8 +5399,8 @@ not run that culling.
 
 **Tests.** `passes_ask_only_for_the_draws_the_lists_hold`; `web_phone`'s `tests/town.rs` holds every
 phase under 500 indirect draws. `xtask web-3d`'s picture is past its golden's limit (mean 0.01) with or
-without this: 0.0163 before it and 0.0186 with it and RHI-44, on Chrome 159 against a golden from
-Chrome 158. The two differ at edges and in shadow noise. With this alone the run timed out (RHI-44).
+without this: 0.0163 before it and 0.0186 with it and RHI-46, on Chrome 159 against a golden from
+Chrome 158. The two differ at edges and in shadow noise. With this alone the run timed out (RHI-46).
 
 **Ruling (the Decision Maker, 2026-12-24, not Ollie).** Approved, `RenderGraph::set_draw_counts` and
 `EncoderStats::indirect_draws` signed off; the golden does not change here.

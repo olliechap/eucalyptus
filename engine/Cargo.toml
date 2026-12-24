@@ -93,6 +93,7 @@ members = [
     "crates/networking/euc_anticheat_server",
     "crates/gameplay/euc_ui",
     "crates/gameplay/euc_ui_core",
+    "crates/gameplay/euc_loc_tools",
     "crates/gameplay/euc_settings",
     "crates/gameplay/euc_gameplay",
     "crates/gameplay/euc_gameplay_grid",
@@ -105,6 +106,7 @@ members = [
     "crates/gameplay/euc_script/fixtures/plugin",
     "crates/gameplay/euc_script_bindgen",
     "crates/gameplay/euc_script_engine_api",
+    "crates/gameplay/euc_script_wasm",
     "crates/gameplay/euc_narrative",
     "crates/game-ai/euc_nav",
     "crates/game-ai/euc_nav_build",
@@ -218,6 +220,7 @@ euc_anticheat_integrity = { path = "crates/networking/euc_anticheat_integrity" }
 euc_anticheat_server = { path = "crates/networking/euc_anticheat_server" }
 euc_ui = { path = "crates/gameplay/euc_ui" }
 euc_ui_core = { path = "crates/gameplay/euc_ui_core" }
+euc_loc_tools = { path = "crates/gameplay/euc_loc_tools" }
 euc_settings = { path = "crates/gameplay/euc_settings" }
 euc_gameplay = { path = "crates/gameplay/euc_gameplay" }
 euc_gameplay_grid = { path = "crates/gameplay/euc_gameplay_grid" }
@@ -226,9 +229,13 @@ euc_gameplay_stamina = { path = "crates/gameplay/euc_gameplay_stamina" }
 euc_gameplay_camera = { path = "crates/gameplay/euc_gameplay_camera" }
 euc_gameplay_weapons = { path = "crates/gameplay/euc_gameplay_weapons" }
 euc_gameplay_net = { path = "crates/gameplay/euc_gameplay_net" }
-euc_script = { path = "crates/gameplay/euc_script" }
+# The graph interpreter is a development feature a shipped build refuses (SCRIPT-25), so it is off here
+# and each member that runs graphs names it; `euc_script_wasm` links this crate into shipped games
+# (SCRIPT-07).
+euc_script = { path = "crates/gameplay/euc_script", default-features = false }
 euc_script_bindgen = { path = "crates/gameplay/euc_script_bindgen" }
 euc_script_engine_api = { path = "crates/gameplay/euc_script_engine_api" }
+euc_script_wasm = { path = "crates/gameplay/euc_script_wasm" }
 euc_narrative = { path = "crates/gameplay/euc_narrative" }
 euc_nav = { path = "crates/game-ai/euc_nav" }
 euc_nav_build = { path = "crates/game-ai/euc_nav_build" }
@@ -288,6 +295,15 @@ mimalloc = { version = "0.1", default-features = false }
 libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["arena", "extended"] }
 # Virtual memory on Windows for euc_memory (MIT OR Apache-2.0).
 windows-sys = "0.61"
+# The system voices of menu narration (UI-31, reviews/ui31-ruling.md), only through euc_platform's
+# `speech` feature: SAPI on Windows (MIT OR Apache-2.0), AVSpeechSynthesizer on macOS (`objc2` MIT;
+# the framework crates Zlib OR Apache-2.0 OR MIT). Each is the line already in the lock through
+# wgpu, cpal and arboard, so there is one copy; a newer `windows` line would be a second.
+windows = { version = "0.62", default-features = false }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std"] }
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std"] }
 # Every winit default but one: `wayland-csd-adwaita-notitle` draws Wayland decorations without a
 # title, so ab_glyph and the unmaintained ttf-parser (RUSTSEC-2026-0192) and its embedded OFL font
 # are not linked. A game or the studio that wants titled decorations turns `wayland-csd-adwaita`
@@ -298,14 +314,19 @@ wgpu = "31"
 # wayland-data-control (Wayland goes through XWayland's bridge). MIT OR Apache-2.0. Only through
 # euc_platform's `window` feature.
 arboard = { version = "3.7", default-features = false }
+# The system's preferred languages (UI-36, reviews/p5/parallel-batching-ruling.md). MIT OR
+# Apache-2.0, and no crate under it on the desktop. Without its `js` feature: a browser build reads
+# `navigator.languages` through web-sys. Only through euc_platform's `window` feature.
+sys-locale = { version = "0.3", default-features = false }
 # The native Vulkan backend's bindings (RHI-10a), loading the Vulkan library at run time; the same
 # minor line wgpu 31 builds on, so the lock gains no crate.
 ash = "0.38"
 raw-window-handle = "0.6"
 # Screen readers (UI-12, reviews/ui12-ruling.md): AccessKit's tree types (MIT OR Apache-2.0) and its
 # winit adapter (Apache-2.0), used only through euc_platform's `accessibility` feature. The adapter
-# goes without its defaults, so AccessKit's Unix backend (`accesskit_unix`, which needs an async
-# runtime) is never linked; only the Windows and macOS adapters are (deny.toml bans it until UI-28).
+# goes without its defaults: euc_platform turns AccessKit's Unix backend (`accesskit_unix`) on for
+# Linux only, with async-io and never tokio (UI-28, reviews/ui28-ruling.md). An upgrade that brings
+# zbus 6 brings `zruntime`, which needs a new decision.
 accesskit = "0.25"
 accesskit_winit = { version = "0.34", default-features = false, features = ["rwh_06"] }
 # The tests read AccessKit updates back into a checked tree (UI-12), a dev-dependency only.
@@ -379,6 +400,17 @@ icu_locale = { version = "2.4", default-features = false, features = ["compiled_
 # The pixel canvas's built-in debug font (MIT; glyph data public domain; REND-22). Only euc_renderer
 # depends on it (deny.toml enforces it).
 font8x8 = { version = "=0.3.1", default-features = false }
+# The WASM sandbox (SCRIPT-07; reviews/script07-ruling.md): wasmi (MIT OR Apache-2.0), an
+# interpreter, and wasmparser, which checks a module first. Only euc_script_wasm depends on them
+# (deny.toml enforces it, wasmi's features too). `portable-dispatch` is the loop every build runs,
+# debug ones included. Fuel totals and trap points are goldens, so wasmi's pin is exact and a bump is
+# a reviewed change; RustSec does not list its fixes, so read its changelog at each release.
+wasmi = { version = "=2.0.6", default-features = false, features = ["std", "stable", "validate", "deterministic", "portable-dispatch"] }
+wasmparser = { version = "0.264", default-features = false, features = ["std", "validate", "features"] }
+# Tests only: WASM text to bytes, and the reference canonical ABI the host's is held to.
+wat = "1.264"
+wit-parser = "0.264"
+wit-component = { version = "0.264", features = ["dummy-module"] }
 # The reflection derive (MIT OR Apache-2.0).
 syn = "2"
 quote = "1"

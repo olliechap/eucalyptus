@@ -1,13 +1,16 @@
 //! Structured queries ([`AssetQuery`]) and full-text search ([`TextIndex`]).
 //!
-//! The text index is in-house and in memory: BM25 over names, paths, tags, type names and
-//! descriptions, with prefix matching on the last word for search-as-you-type. No model runs
-//! here (README D13); a harness that wants semantic ranking reranks these results itself.
+//! The text index is in-house and in memory: BM25 over names, paths, tags, type names,
+//! descriptions and extracted metadata, split into words by the asset-aware tokenizer
+//! ([`crate::tokenize`]), with prefix matching on the last word for search-as-you-type. No
+//! model runs here (README D13); a harness that wants semantic ranking reranks these results itself.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::id::AssetId;
+use crate::postings::{Posting, Postings};
 use crate::provenance::OriginKind;
+use crate::tokenize::{plain_words, tokenize, Word};
 use crate::validate::Severity;
 
 /// Filters for [`crate::AssetDb::query`]. Empty fields do not filter.
@@ -53,148 +56,168 @@ pub struct Scored {
     pub score: f32,
 }
 
-/// Lower-case words of letters and digits. Splits paths, `snake_case` and `camelCase`.
-pub fn tokenize(text: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let mut prev_lower = false;
-    for c in text.chars() {
-        if c.is_alphanumeric() {
-            if c.is_uppercase() && prev_lower && !word.is_empty() {
-                words.push(std::mem::take(&mut word));
-            }
-            prev_lower = c.is_lowercase() || c.is_ascii_digit();
-            word.extend(c.to_lowercase());
-        } else {
-            prev_lower = false;
-            if !word.is_empty() {
-                words.push(std::mem::take(&mut word));
-            }
-        }
-    }
-    if !word.is_empty() {
-        words.push(word);
-    }
-    words
-}
+/// Okapi BM25's term saturation and length weight.
+const K1: f32 = 1.2;
+const B: f32 = 0.75;
+/// What a match is worth beside an exact one: a longer word the query's last word starts, or a
+/// word of letters and digits found only in its runs.
+const INEXACT: f32 = 0.7;
+
+/// Slots and their scores, in slot order.
+type Scores = Vec<(u32, f32)>;
 
 /// Inverted index with BM25 ranking.
 #[derive(Clone, Debug, Default)]
 pub struct TextIndex {
-    /// word -> (asset -> term frequency)
-    postings: BTreeMap<String, BTreeMap<AssetId, u32>>,
-    /// asset -> (its words, document length)
-    docs: BTreeMap<AssetId, (BTreeSet<String>, u32)>,
-    total_len: u64,
+    words: Postings<Arc<str>>,
 }
 
 impl TextIndex {
     /// Replaces the text indexed for `id`.
     pub fn set(&mut self, id: AssetId, text: &str) {
-        self.remove(id);
-        let words = tokenize(text);
-        if words.is_empty() {
-            return;
-        }
-        let len = words.len() as u32;
-        let mut unique = BTreeSet::new();
-        for word in words {
-            *self
-                .postings
-                .entry(word.clone())
-                .or_default()
-                .entry(id)
-                .or_default() += 1;
-            unique.insert(word);
-        }
-        self.total_len += u64::from(len);
-        self.docs.insert(id, (unique, len));
+        let words = tokenize(text).into_iter().map(Arc::from).collect();
+        self.words.set(id, words);
     }
 
     pub fn remove(&mut self, id: AssetId) {
-        let Some((words, len)) = self.docs.remove(&id) else {
-            return;
-        };
-        self.total_len -= u64::from(len);
-        for word in words {
-            if let Some(posting) = self.postings.get_mut(&word) {
-                posting.remove(&id);
-                if posting.is_empty() {
-                    self.postings.remove(&word);
-                }
-            }
-        }
+        self.words.remove(id);
     }
 
     /// The `k` best matches for `text`, best first; ties by id. Every query word must match
-    /// (the last one as a prefix).
+    /// (the last one as a prefix). A word of letters and digits matches whole or as its runs:
+    /// `lod0` finds `LOD0` first, then `lod_0`.
     pub fn search(&self, text: &str, k: usize, filter: impl Fn(AssetId) -> bool) -> Vec<Scored> {
-        let words = tokenize(text);
-        if words.is_empty() || self.docs.is_empty() {
+        let mut words: Vec<(Word, bool)> = plain_words(text)
+            .into_iter()
+            .map(|word| (word, false))
+            .collect();
+        let Some(last) = words.last_mut() else {
             return Vec::new();
+        };
+        last.1 = true;
+        // The rarest word first, so the common ones are only looked up among its matches.
+        words.sort_by_cached_key(|(word, last)| self.matches(&word.whole, *last));
+        let mut found: Option<Scores> = None;
+        for (word, last) in &words {
+            let scores = self.word_scores(word, *last, found.as_deref());
+            found = Some(match found {
+                Some(found) => both(&found, &scores),
+                None => scores,
+            });
         }
-        let n = self.docs.len() as f32;
-        let avg = (self.total_len as f32 / n).max(1.0);
-        let (k1, b) = (1.2f32, 0.75f32);
-        let mut scores: BTreeMap<AssetId, f32> = BTreeMap::new();
-        for (index, word) in words.iter().enumerate() {
-            let last = index + 1 == words.len();
-            let mut matched: BTreeMap<AssetId, f32> = BTreeMap::new();
-            let terms: Vec<(&String, &BTreeMap<AssetId, u32>)> = if last {
-                self.postings
-                    .range(word.clone()..)
-                    .take_while(|(term, _)| term.starts_with(word.as_str()))
-                    .collect()
-            } else {
-                self.postings.get_key_value(word).into_iter().collect()
-            };
-            for (term, posting) in terms {
-                let df = posting.len() as f32;
-                let idf = ((n - df + 0.5) / (df + 0.5) + 1.0).ln();
-                // An exact word scores above a prefix of a longer one.
-                let exact = if term == word { 1.0 } else { 0.7 };
-                for (id, tf) in posting {
-                    let len = self.docs.get(id).map(|(_, len)| *len).unwrap_or(1) as f32;
-                    let tf = *tf as f32;
-                    let score = idf * tf * (k1 + 1.0) / (tf + k1 * (1.0 - b + b * len / avg));
-                    let entry = matched.entry(*id).or_default();
-                    *entry = entry.max(score * exact);
+        self.words
+            .ranked(found.unwrap_or_default())
+            .filter(|hit| filter(hit.id))
+            .take(k)
+            .collect()
+    }
+
+    /// The indexed words `word` matches: itself, and with `prefix` every word it starts.
+    fn terms<'a>(
+        &'a self,
+        word: &'a str,
+        prefix: bool,
+    ) -> impl Iterator<Item = (&'a Arc<str>, &'a Posting)> {
+        self.words
+            .from(word)
+            .take_while(move |(term, _)| ***term == *word || (prefix && term.starts_with(word)))
+    }
+
+    /// Documents that match `word`, counted once for each word they match it with.
+    fn matches(&self, word: &str, prefix: bool) -> usize {
+        self.terms(word, prefix).map(|(_, p)| p.len()).sum()
+    }
+
+    /// Scores for a query word: whole, or every one of its runs.
+    fn word_scores(&self, word: &Word, last: bool, among: Option<&[(u32, f32)]>) -> Scores {
+        let whole = self.term_scores(&word.whole, last, among);
+        let Some((end, runs)) = word.parts.split_last() else {
+            return whole;
+        };
+        let mut split = self.term_scores(end, last, among);
+        for run in runs {
+            split = both(&split, &self.term_scores(run, false, Some(&split)));
+        }
+        for (_, score) in &mut split {
+            *score *= INEXACT / word.parts.len() as f32;
+        }
+        either(&whole, &split)
+    }
+
+    /// BM25 scores for one indexed word, or with `prefix` the best of those it starts. With
+    /// `among`, slots outside it may be left out.
+    fn term_scores(&self, word: &str, prefix: bool, among: Option<&[(u32, f32)]>) -> Scores {
+        let n = self.words.len() as f32;
+        let average = (self.words.total_len() as f32 / n).max(1.0);
+        let mut one = Vec::new();
+        // The best score by slot, once a second word matches.
+        let mut best: Vec<f32> = Vec::new();
+        for (at, (term, posting)) in self.terms(word, prefix).enumerate() {
+            if at == 1 {
+                best = vec![0.0; self.words.slots()];
+                for (slot, score) in &one {
+                    best[*slot as usize] = *score;
                 }
             }
-            if index == 0 {
-                scores = matched;
-            } else {
-                scores.retain(|id, score| match matched.get(id) {
-                    Some(add) => {
-                        *score += add;
-                        true
-                    }
-                    None => false,
-                });
+            let df = posting.len() as f32;
+            let idf = ((n - df + 0.5) / (df + 0.5) + 1.0).ln();
+            // An exact word scores above a prefix of a longer one.
+            let weight = if **term == *word { idf } else { idf * INEXACT };
+            posting.entries(among).for_each(|(slot, tf)| {
+                let tf = tf as f32;
+                let len = self.words.doc_len(slot) as f32;
+                let score = weight * tf * (K1 + 1.0) / (tf + K1 * (1.0 - B + B * len / average));
+                if at == 0 {
+                    one.push((slot, score));
+                    return;
+                }
+                let best = &mut best[slot as usize];
+                if *best == 0.0 {
+                    one.push((slot, 0.0));
+                }
+                *best = best.max(score);
+            });
+        }
+        if !best.is_empty() {
+            one.sort_unstable_by_key(|(slot, _)| *slot);
+            for (slot, score) in &mut one {
+                *score = best[*slot as usize];
             }
         }
-        let mut out: Vec<Scored> = scores
-            .into_iter()
-            .filter(|(id, _)| filter(*id))
-            .map(|(id, score)| Scored { id, score })
-            .collect();
-        out.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.id.cmp(&b.id)));
-        out.truncate(k);
-        out
+        one
     }
+}
+
+/// The slots in both, with the sum of their scores.
+fn both(a: &[(u32, f32)], b: &[(u32, f32)]) -> Scores {
+    let mut b = b.iter().peekable();
+    a.iter()
+        .filter_map(|(slot, score)| {
+            while b.next_if(|(other, _)| other < slot).is_some() {}
+            b.next_if(|(other, _)| other == slot)
+                .map(|(_, add)| (*slot, score + add))
+        })
+        .collect()
+}
+
+/// The slots in either, with the better of their scores.
+fn either(a: &[(u32, f32)], b: &[(u32, f32)]) -> Scores {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let mut b = b.iter().copied().peekable();
+    for (slot, score) in a.iter().copied() {
+        while let Some(only) = b.next_if(|(other, _)| *other < slot) {
+            out.push(only);
+        }
+        let other = b.next_if(|(other, _)| *other == slot);
+        out.push((slot, other.map_or(score, |(_, other)| score.max(other))));
+    }
+    out.extend(b);
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn tokenizer_splits_paths_and_cases() {
-        assert_eq!(
-            tokenize("art/CraneJib_low.v2.glb"),
-            ["art", "crane", "jib", "low", "v2", "glb"]
-        );
-    }
 
     #[test]
     fn bm25_ranks_and_prefix_matches() {
@@ -217,5 +240,26 @@ mod tests {
         assert!(index.search("splash", 10, |_| true).is_empty());
         index.set(AssetId(1), "renamed");
         assert_eq!(index.search("crane", 10, |_| true).len(), 1);
+    }
+
+    #[test]
+    fn letters_and_digits_match_whole_or_split() {
+        let mut index = TextIndex::default();
+        index.set(AssetId(1), "box_lod_0");
+        index.set(AssetId(2), "BoxLOD0");
+        index.set(AssetId(3), "BoxLOD1");
+        index.set(AssetId(4), "HDRBox_4K");
+        let ids = |text: &str| -> Vec<u128> {
+            let hits = index.search(text, 10, |_| true);
+            hits.iter().map(|hit| hit.id.0).collect()
+        };
+        assert_eq!(ids("lod0"), [2, 1], "the joined form first");
+        assert_eq!(ids("lod0 box").len(), 2);
+        assert_eq!(ids("lod box").len(), 3);
+        assert_eq!(ids("box lod 0").len(), 2);
+        assert_eq!(ids("hdr box"), [4]);
+        assert_eq!(ids("box 4k"), [4]);
+        assert_eq!(ids("4 box"), [0; 0], "a size is one word");
+        assert_eq!(index.search("box", 0, |_| true), []);
     }
 }

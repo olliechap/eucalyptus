@@ -60,6 +60,36 @@ view, use `cam.clamp_to_ground_with(map_lo, map_hi, 0.0, ClampMode::Corners { ov
 (the corners may pass the map by that many metres) or `ClampMode::Centre` (only the view's centre
 stays on the map).
 
+## 3D: fade what gets in the way
+
+A 3D view can fade what is too close to the camera and what stands between it and the player. It
+fades as dots, so nothing is sorted and shadows stay whole. Say how in the camera, each frame:
+
+```rust
+let player = body_middle;                       // a WorldPos, not the feet
+let camera = Camera::looking_at(eye, player, fov)
+    .with_fade(ViewFade::near(0.8, 2.4)         // gone at 0.8 m, solid from 2.4 m
+        .with_sight(SightFade::to(player)));    // a 1 m hole round the player
+```
+
+Nothing fades until it opts in, with `FLAG_NEAR_FADE`, `FLAG_SIGHT_FADE` or both:
+
+| What | How |
+|---|---|
+| A character | `SkinnedCharacter::fade_flags`, or `Characters::set_fade_flags` |
+| A crowd body | `CrowdCharacter::fade_flags`, or `Crowds::set_fade_flags` |
+| A scene file's props | `SceneOptions::fade_flags` |
+| Trees and bushes | `FoliageTypeDraw::fade_flags` |
+| Anything else in the GPU scene | the flags in `InstanceDesc::flags`, or `GpuScene::set_flags` |
+
+- **Leave `FLAG_SIGHT_FADE` off** the player, and off floors: a camera looking down through a floor
+  would open it.
+- **Several players on one screen:** `SightFade::to(a).and(b)`, up to four.
+- **Open the hole over time** by raising `SightFade::amount` from 0. Below 1 a trace of the wall
+  stays.
+- An orthographic view has the hole but no near fade.
+- To fade one character yourself, as for a ghost or a despawn, use `Characters::set_fade`.
+
 ## A fixed room camera
 
 `IsoCamera::fit_box(lo, hi, fill)` picks the whole pixels a metre at which a box (a room

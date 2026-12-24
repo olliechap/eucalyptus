@@ -3012,3 +3012,50 @@ its bodies are boxes on the engine's test skeleton.
 **Built.** As above. The simulation half of the example (`Yard`) links no client type, so its tests
 need no GPU. The level's blocks are one list that collision, the picture and the navmesh are all made
 from. What the pages found missing is in their "Not built yet" lists.
+
+### KERN-54 Posing a spawned scene's own parts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | KERN-30, ANIM-34 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine. A scene spawned by `Client::spawn_scene` could
+not play the animations made on its own nodes, and a node's place in it was private.
+
+**Scope.** `SceneInstance::clips`, `pose`, `set_node`, `reset_pose`, `node_local` and `node_place`,
+over the file's hierarchy kept in `scene_rig.rs`.
+
+**Tests.** `a_spawned_scene_poses_its_own_parts`.
+
+**Done when.** `cargo test -p euc_client --test scene_spawn`; `cargo run -p xtask -- ci`.
+
+**Review.** A scene nothing poses is placed bit for bit as before.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md); KERN-30, ANIM-34.
+
+**Built (review).** As scoped. The game keeps the clip's time; blending and events stay with
+`AnimGraph`.
+
+### KERN-55 The largest reservation fills quickly under Miri
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | KERN-11b, KERN-34 | review |
+
+**Goal.** Filed from BUILD-51's full check. `reserve_clamps_an_impossible_request` reserves the most a
+pool grants, and since KERN-11b that fills an arena of 131,072 job slots. Under Miri the test took about
+20 minutes of a 37-minute step. Containers without Miri skip the step, so most runs did not show it.
+
+**Scope.** `MAX_RESERVED_QUEUE_BYTES` is 64 KiB under Miri (512 jobs, two arena chunks) and stays 16 MiB
+everywhere else.
+
+**Tests.** The existing `reserve_clamps_an_impossible_request`, under Miri and natively.
+
+**Done when.** `cargo run -p xtask -- miri`; `cargo test -p euc_kernel`;
+`cargo run -p xtask -- ci --affected --test-jobs 4`.
+
+**Built (review).** As scoped. The whole Miri step took about 14 minutes, against about 37 before, and
+passes; the three `reserve` tests together take 9 s under Miri. Native `euc_kernel` tests pass, the 114
+library tests in 0.6 s. Ruling: `reviews/validation-layer-ruling.md`, item 5.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (job system).

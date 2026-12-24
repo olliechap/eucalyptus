@@ -63,8 +63,12 @@ pub struct Glyph {
     pub control: Control,
     /// Text for the control, always present: `E`, `Mouse Left`, `South`, `Left Stick`.
     pub label: String,
-    /// The set's image for it, if the set has one.
+    /// The set's image for it, if the set has one. `None` when it takes a shift or a hold to
+    /// reach the control, which one image cannot say: draw `chord`, or the label.
     pub image: Option<String>,
+    /// Under a one-handed layout (INPUT-21), the shift and then `control`, each with its own
+    /// label and image, when the shift must be held with it. Empty otherwise.
+    pub chord: Vec<Glyph>,
 }
 
 /// A short text label for `control`.
@@ -145,18 +149,35 @@ impl InputGlyphs {
     }
 
     /// What a prompt for `action` shows for `player` now: each control bound to it in the
-    /// player's active contexts and current family, in binding order. Empty when the action
-    /// has no binding on that family.
+    /// player's active contexts and current family, in binding order, as the physical control
+    /// that reaches it under the player's remap ([`ActionMap::reached_by`]). Empty when the
+    /// action has no binding on that family.
     pub fn glyphs(&self, map: &ActionMap, player: PlayerSlot, action: ActionId) -> Vec<Glyph> {
         let family = self.family(player);
         let set = self.sets.get(&family);
         map.bindings_for(player, action)
             .into_iter()
             .filter(|c| c.family() == family)
-            .map(|control| Glyph {
-                label: glyph_label(&control),
-                image: set.and_then(|s| s.images.get(&control.to_string()).cloned()),
-                control,
+            .map(|bound| {
+                let one = |control: Control| Glyph {
+                    label: glyph_label(&control),
+                    image: set.and_then(|s| s.images.get(&control.to_string()).cloned()),
+                    control,
+                    chord: Vec::new(),
+                };
+                let reached = map.reached_by(player, &bound);
+                if reached.shift.is_none() && !reached.hold {
+                    return one(reached.control);
+                }
+                Glyph {
+                    label: reached.label(),
+                    image: None,
+                    chord: match reached.shift {
+                        Some(shift) => vec![one(shift), one(reached.control.clone())],
+                        None => Vec::new(),
+                    },
+                    control: reached.control,
+                }
             })
             .collect()
     }

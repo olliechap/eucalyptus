@@ -333,7 +333,7 @@ engine/
 │   ├── gameplay/ (euc_input, euc_gameplay + euc_gameplay_abilities, euc_gameplay_weapons,
 │   │              euc_gameplay_save, euc_gameplay_camera, euc_script + euc_script_hot,
 │   │              euc_script_wasm, euc_script_graph, euc_script_bindgen, euc_ui_core, euc_ui,
-│   │              euc_narrative, euc_settings)
+│   │              euc_loc_tools, euc_narrative, euc_settings)
 │   ├── networking/(euc_transport + euc_transport_quic, euc_net_sim,
 │   │              euc_replication + euc_replication_macros, euc_replication_mesh,
 │   │              euc_netcode + euc_netcode_macros, euc_anticheat + euc_anticheat_integrity,
@@ -450,6 +450,8 @@ CPU prepares frame N+1 while the GPU renders frame N, but input is sampled as la
 | GPU submit | `euc_renderer` (via kernel) | Optional dedicated submission thread |
 | Network IO (server) | `euc_transport` | Batched datagrams through platform `NetSubmit` (PLAT-D8) |
 | Crash watchdog | `euc_platform` | Hang detection from the main thread's heartbeat (`Watchdog`, PLAT-03) |
+| Speech | `euc_platform` | Only while menu narration is on, on Windows and Linux; blocked otherwise (UI-31) |
+| Screen reader (three) | AccessKit, through `euc_platform` | Linux clients only, while `ui.screen_reader` is on: AccessKit's own thread, `async-io`'s reactor and a `blocking` pool thread (the pool can grow). They talk D-Bus and sleep while no screen reader is in use; no engine code runs on them but the bridge's flags and request queue (UI-28) |
 
 ### 8.3 Worlds
 

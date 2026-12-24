@@ -3084,7 +3084,7 @@ impl Device {
     /// Whether the GPU has room for another frame: fewer than `max_frames_in_flight` ended frames
     /// are unfinished. [`Device::end_frame`] waits for that itself, except on a page, where nothing
     /// may wait: a page's loop asks this first and tries again at its next frame callback
-    /// (RHI-44). A lost device always has room, so its owner finds out.
+    /// (RHI-46). A lost device always has room, so its owner finds out.
     pub fn frame_room(&self) -> bool {
         if self.is_lost() {
             return true;
@@ -3113,7 +3113,7 @@ impl Device {
         self.shared.timeline.end_staging_frame();
         // On a page nothing waits: a poll runs the queue's work-done callbacks, which alone move
         // `completed` (RHI-34), and the page's loop asks `frame_room` before its next frame. The
-        // browser's frame callback comes whether or not the GPU keeps up (RHI-44).
+        // browser's frame callback comes whether or not the GPU keeps up (RHI-46).
         if self.page().on_page() {
             if let Ok(mut frames) = self.shared.frame_serials.lock() {
                 frames.push_back(self.shared.timeline.submitted());

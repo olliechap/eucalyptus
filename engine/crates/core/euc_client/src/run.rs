@@ -351,6 +351,9 @@ where
                 if focused {
                     client.focus_gained();
                 }
+                if !focused {
+                    client.stop_narration();
+                }
                 if let Some(audio) = &mut client.audio {
                     audio.engine.set_focused(focused);
                 }
@@ -369,7 +372,7 @@ where
             }
             // The browser asks for frames as fast as the display shows them. While the GPU is still
             // busy with the last ones, drawing another only makes a queue the player waits
-            // behind, so this one is left out and the next request tries again (RHI-44).
+            // behind, so this one is left out and the next request tries again (RHI-46).
             #[cfg(target_arch = "wasm32")]
             WindowEvent::RedrawRequested if !client.frame_room() => {}
             WindowEvent::RedrawRequested => match frame(client, game) {

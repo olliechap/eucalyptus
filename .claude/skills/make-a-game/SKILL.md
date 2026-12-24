@@ -53,15 +53,21 @@ screenshot when the change is visual.
 
 If the game has player-facing text, keep it in `strings/<locale>/` tables and run the engine's
 `cargo run -p xtask -- loc-check --strings <game>/strings --rust <game>/src` among the game's
-checks (guide page `ui.md`, "Translate my game's text"); never write UI text as literals.
+checks (guide page `ui.md`, "Translate my game's text"); never write UI text as literals. For a build that ships, run
+`xtask -- loc-cook` into the game's `content/loc` before `eucalyptus-cook`, and load languages with
+`LocaleSet::switch`; do not commit the cooked files.
 
 For each UI screen, a test asserts `euc_ui::a11y_audit(&ui.accessibility_tree())` is empty, so
 icon-only buttons, meters and meaningful images carry a screen-reader name (guide page `ui.md`,
-"Make menus readable by screen readers").
+"Make menus readable by screen readers"), and give each screen a name, which menu narration says
+as it opens ("Read menus aloud").
 
 For the browser, use `xtask web` (guide page `web.md`): `--smoke`, or `--smoke --no-browser`
 where there is no Chromium. If the game keeps a page of its own, check it with `--page <file>`
-too, not with a script of your own.
+too, not with a script of your own. For a release add `--package <dir>` and, when the game has a
+content package, `--key <file>`, which signs the package and makes the game refuse any other. The
+key file stays outside every repository; a person makes and keeps the release key (guide page
+`web.md`, "Sign the content").
 
 For 3D on phones, leave the Phone preset and automatic quality on, and give the engine the game's own
 steps (`Client::set_quality_ladder`) where it can draw less, such as a smaller crowd (guide page
@@ -74,6 +80,9 @@ checks `ready(area)` before every fixed tick, for the area the tick's `StreamedR
 (its load radius plus the tick's largest move, snapped out to whole regions), and passes that
 area to `update` as a view. While `ready` is false it holds the tick and does not run it. Load
 timing may change only what is drawn; never let the simulation read a chunk that is not in.
+
+If the game changes the map while it runs, write each cell with `set_tile` or `set_value`, and
+the same cell in the collision world with `set_cell`; put `save_edits` in the save.
 
 ## 6. File engine feedback in rounds
 

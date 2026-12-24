@@ -23,6 +23,7 @@ use euc_platform::a11y::ScreenReaderBridge;
 #[cfg(target_arch = "wasm32")]
 use euc_platform::page::{self, PageRequests};
 use euc_platform::page::{MouseLook, PageEvent, PagePause};
+use euc_platform::speech::Speech;
 use euc_platform::{
     canvas_drawing_size, known_dir, monitors, now_ns, window_attributes, window_drawing_size,
     DeviceId, DeviceKind, DisplaySettings, KnownDir, MonitorInfo, PointerKind, RawInputEvent,
@@ -30,7 +31,8 @@ use euc_platform::{
 };
 use euc_reflect::settings::{SettingValue, Tier};
 use euc_renderer::{
-    FrameInput, PipelineKind, Renderer, RendererDesc, RendererSettings, View, ViewId, ViewTarget,
+    FrameInput, PipelineKind, Renderer, RendererDesc, RendererSettings, View, ViewFade, ViewId,
+    ViewTarget,
 };
 use euc_rhi::{
     Device, DeviceDesc, DeviceLostInfo, FallbackLatency, Instance, InstanceDesc, LatencyProvider,
@@ -52,6 +54,7 @@ use crate::audio::Audio;
 use crate::features::{check_pipeline, Features};
 use crate::input::FIXED_STEP_NS;
 use crate::input::{Input, InputDesc, PLAYER};
+use crate::narration::Narration;
 use crate::overlay::Overlay;
 use crate::play::WindowPlay;
 use crate::slow_motion::{SlowedBuses, SlowsWithGame};
@@ -131,6 +134,11 @@ pub struct ClientDesc {
     /// Where the game's content comes from ([`crate::content_source`] finds it). `None` for a
     /// game that loads none.
     pub content: Option<ContentSource>,
+    /// The key the game's content package must be signed with (IO-37):
+    /// `desc.content_key = euc_client::content_key!();`. With one, the game starts only on a
+    /// package signed with it, on every route, and a content folder is refused; nothing at run
+    /// time turns that off. `None`, as in a run from cargo, checks no signature.
+    pub content_key: Option<crate::ContentKey>,
     /// The content paths a browser build fetches before the game starts, when its package is in
     /// range chunks (the `web-client` cook, IO-17): each path comes with everything it needs, as
     /// the cook's dependency index records it, and the rest is fetched as it is read. Empty
@@ -232,6 +240,7 @@ impl ClientDesc {
             input: InputDesc::default(),
             audio: AudioConfig::default(),
             content: None,
+            content_key: None,
             start_content: Vec::new(),
             pipeline: PipelineKind::Deferred,
             canvas: false,
@@ -294,6 +303,9 @@ pub struct Camera {
     pub rotation: Quat,
     /// Vertical field of view in radians.
     pub fov_y: f32,
+    /// How things close to the camera, or between it and the player, fade (REND-59). The
+    /// default fades nothing.
+    pub fade: ViewFade,
 }
 
 impl Camera {
@@ -302,7 +314,14 @@ impl Camera {
             position,
             rotation,
             fov_y,
+            fade: ViewFade::default(),
         }
+    }
+
+    /// The same camera, fading what opted in as `fade` says.
+    pub fn with_fade(mut self, fade: ViewFade) -> Self {
+        self.fade = fade;
+        self
     }
 
     /// A camera at `eye` looking at `target`, with +Y up.
@@ -605,6 +624,8 @@ pub struct Client {
     a11y: A11yTracker,
     /// The bridge's requests, taken each UI frame.
     a11y_requests: Vec<euc_ui::A11yRequest>,
+    /// Menu narration (UI-31): silent, with no voice, until `ui.narration` is on.
+    narration: Narration,
 }
 
 /// A listener [`Client::on_settings_applied`] keeps: it reads the player's settings by key.
@@ -936,10 +957,16 @@ impl Client {
             );
         }
         let jobs = job_pool(&desc.kernel);
+        // A key that does not read stops the game: it is never taken for no key (IO-37).
+        let content_key = desc.content_key.map(|k| k.verifying_key()).transpose()?;
         let content = match desc.content {
             Some(source) => {
-                Content::open_with_jobs(source.clone(), &IoSettings::default(), Arc::clone(&jobs))
-                    .map_err(|e| format!("{source}: {e}"))?
+                let (at, io) = (source.to_string(), IoSettings::default());
+                match &content_key {
+                    Some(key) => Content::open_trusted(source, &io, Some(Arc::clone(&jobs)), key),
+                    None => Content::open_with_jobs(source, &io, Arc::clone(&jobs)),
+                }
+                .map_err(|e| format!("{at}: {e}"))?
             }
             None => Content::empty(),
         };
@@ -1045,6 +1072,7 @@ impl Client {
             screen_reader: ScreenReaderBridge::inactive(),
             a11y: A11yTracker::new(),
             a11y_requests: Vec::new(),
+            narration: Narration::new(!desc.offscreen),
             frames: 0,
             frame_shots: desc.offscreen && !desc.shots.is_empty(),
             shots: desc.shots,
@@ -1340,6 +1368,10 @@ impl Client {
         // A screen reader's requests are frame input, as a key or click is (UI-12).
         self.screen_reader.take_requests(&mut self.a11y_requests);
         input.a11y.append(&mut self.a11y_requests);
+        // Transitions and animations run on this frame's time unless the game moved them (UI-42).
+        if !ui.has_advanced() {
+            ui.advance(dt);
+        }
         self.clipboard.before(ui, &input);
         let out = ui.update(cx, &input);
         self.clipboard.after(ui);
@@ -1352,6 +1384,7 @@ impl Client {
         {
             self.screen_reader.update(update);
         }
+        self.narration.update(ui);
         self.features.ui.submit(ui);
         out
     }
@@ -1361,6 +1394,18 @@ impl Client {
         if let Some(parts) = &self.window {
             self.screen_reader.window_event(&parts.window, event);
         }
+    }
+
+    /// Speaks menu narration through `speech` in place of the system's voice (UI-31): a console's
+    /// voice, or the game's own. It is used while `ui.narration` is on, offscreen too.
+    pub fn set_speech(&mut self, speech: Speech) {
+        let settings = &self.settings;
+        self.narration.set_speech(speech, &|k| settings.value(k));
+    }
+
+    /// Stops what narration is saying: the window lost focus.
+    pub(crate) fn stop_narration(&mut self) {
+        self.narration.stop();
     }
 
     /// The machine's power and thermal state (PLAT-07). Inject a state through
@@ -1572,7 +1617,8 @@ impl Client {
     /// features read, from the module settings files and the player's saved values; the
     /// swapchain's present mode (`rhi.present_mode`), low-latency pacing (`rhi.low_latency`) and the
     /// frame cap (`kernel.pacing`, `kernel.pacing_hz`); the
-    /// mixer's volumes; and input's dead zones, look and rumble strength. A game reads the rest
+    /// mixer's volumes; menu narration and its voice (`ui.narration*`); and input's dead zones, look
+    /// and rumble strength. A game reads the rest
     /// (UI scale, subtitles) from [`Client::settings`] when it needs them.
     pub fn apply_settings(&mut self) {
         let tier = self.settings.quality();
@@ -1643,6 +1689,7 @@ impl Client {
             .runtime
             .map
             .set_touch_tap_secs(euc_input::touch_tap_secs(value));
+        self.narration.apply(&value);
         for listener in &mut self.settings_listeners {
             listener(&value);
         }
@@ -2262,6 +2309,7 @@ impl Client {
                 let mut warm =
                     View::perspective(OFFSCREEN_VIEW, camera.position, camera.fov_y, w, h);
                 warm.rotation = camera.rotation;
+                warm.fade = camera.fade;
                 let result = self.renderer.render(&FrameInput {
                     views: std::slice::from_ref(&warm),
                     time: self.time,
@@ -2277,6 +2325,7 @@ impl Client {
         let (w, h) = self.size();
         let mut view = View::perspective(WINDOW_VIEW, camera.position, camera.fov_y, w, h);
         view.rotation = camera.rotation;
+        view.fade = camera.fade;
         let time = self.time;
         let offscreen = self.offscreen;
         match self.window.as_mut().filter(|_| !offscreen) {

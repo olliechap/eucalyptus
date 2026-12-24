@@ -48,9 +48,10 @@ struct PostParams {
     lens0: vec4<f32>,
     // Flare intensity, flare threshold, dirt intensity, flare ghosts.
     lens1: vec4<f32>,
-    // Bokeh highlight weight, how much of objects' motion blurs, frame number, 0.
+    // Bokeh highlight weight, how much of objects' motion blurs, frame number, 1 to limit colours by render pixel.
     fx: vec4<f32>,
-    // HDR output: paper white in nits, headroom (peak over paper white), 0, 0.
+    // HDR output: paper white in nits, headroom (peak over paper white). The colour limit: steps
+    // between a channel's darkest and brightest shade (0 off), dither (POST-35).
     hdr: vec4<f32>,
 };
 struct ViewFlags {
@@ -808,6 +809,12 @@ fn fs_upscale(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(src_at(render_uv(pos.xy / u_view.output.xy)), 0.0);
 }
 
+// The `nearest` upscale: the render pixel an output pixel's centre lies in, unfiltered.
+@fragment
+fn fs_upscale_nearest(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(hdr_finite(textureLoad(src_tex, render_texel(pos.xy * u_view.output.zw), 0).rgb), 0.0);
+}
+
 @fragment
 fn fs_down_first(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let out_size = vec2<f32>(textureDimensions(src_tex)) * 0.5;
@@ -936,6 +943,18 @@ fn srgb_encode(x: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
 }
 
+fn srgb_decode(x: vec3<f32>) -> vec3<f32> {
+    return select(pow((x + 0.055) / 1.055, vec3<f32>(2.4)), x / 12.92, x <= vec3<f32>(0.04045));
+}
+
+// The 4 by 4 ordered dither's threshold at a pixel, inside 0..1 (`color::dither_threshold`).
+fn dither_threshold(p: vec2<u32>) -> f32 {
+    let q = p & vec2<u32>(3u);
+    let x = q.x ^ q.y;
+    let m = ((x & 1u) << 3u) | ((q.y & 1u) << 2u) | (x & 2u) | (q.y >> 1u);
+    return (f32(m) + 0.5) / 16.0;
+}
+
 // The exposed colour of one texel (edges repeat), squeezed into 0..1 by `x / (1 + x)` for
 // sharpening (`access::sharpen_proxy`).
 fn proxy_at(p: vec2<i32>, gain: f32) -> vec3<f32> {
@@ -1034,6 +1053,15 @@ fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let l = clamp(dot(out, LUMA), 0.0, 1.0);
         let n = grain_noise(vec2<u32>(pos.xy), u32(params.fx.z));
         out = clamp(out + vec3<f32>(n * params.lens0.w * 2.0 * sqrt(l * (1.0 - l))), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    // Fewer colours (`color::ColorLimit::apply`): even steps of the encoded colour, dithered.
+    if (params.hdr.z > 0.0) {
+        var at = vec2<u32>(pos.xy);
+        if (params.fx.w > 0.5) {
+            at = vec2<u32>(render_texel(pos.xy * u_view.output.zw));
+        }
+        let shift = 0.5 + (dither_threshold(at) - 0.5) * params.hdr.w;
+        out = srgb_decode(floor(srgb_encode(out) * params.hdr.z + shift) / params.hdr.z);
     }
     if (params.tone.w == 1.0) {
         // The history length, decoded from TAA's packed alpha (`taa_history_alpha`). TAA keeps a

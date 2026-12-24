@@ -7,8 +7,9 @@ use crate::draw::{ImageId, Occluder};
 use crate::geom::Color;
 use crate::widget::TextSource;
 
-/// List data for the mission HUD widgets, carried by `PropValue::Hud`.
+/// List data for the HUD widgets, carried by `PropValue::Hud`. More are added over time.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum HudData {
     Kills(Vec<KillEntry>),
     Objectives(Vec<Objective>),
@@ -19,6 +20,54 @@ pub enum HudData {
     Touch(euc_input::TouchView),
     /// How the touch layout's buttons look, in its order (`TouchOverlay`'s `buttons`, UI-24).
     TouchButtons(Vec<TouchButtonLook>),
+    /// Numbers popping out of the world (`euc_ui`'s `FloatingNumbers`, UI-41).
+    Pops(Vec<ScreenPop>),
+    /// The strip of a `Reel` (UI-43).
+    Reel(Vec<ReelItem>),
+}
+
+/// A number that popped out of a world point, placed on the screen (UI-41).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScreenPop {
+    /// The world point's pixel.
+    pub x: f32,
+    pub y: f32,
+    /// How far it has risen and drifted from there, in UI pixels.
+    pub offset: (f32, f32),
+    /// The sum so far, unrounded.
+    pub amount: f64,
+    /// The message it is shown in, given the whole number as `n`; `None` shows the number.
+    pub message: Option<euc_reflect::LocKey>,
+    /// Which of the game's looks it has. Without a `color`, look 0 takes the style's `color`
+    /// and the others its `alert-color`.
+    pub look: usize,
+    pub color: Option<Color>,
+    /// Times the style's `font-size`.
+    pub size: f32,
+    /// The pop: times its size, for this frame.
+    pub scale: f32,
+    pub alpha: f32,
+    /// Set to hide it behind the scene, on `ScreenLayer::World`.
+    pub occluder: Option<Occluder>,
+}
+
+/// One item on a `Reel`'s strip (UI-43): an image, a label or both, on a tile.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReelItem {
+    pub label: TextSource,
+    pub image: Option<ImageId>,
+    /// The tile's colour; `None` takes the style's `accent-color`.
+    pub color: Option<Color>,
+}
+
+impl ReelItem {
+    pub fn new(label: impl Into<TextSource>) -> Self {
+        Self {
+            label: label.into(),
+            image: None,
+            color: None,
+        }
+    }
 }
 
 /// How a button of the touch layout looks: its label, and whether the game aims with it

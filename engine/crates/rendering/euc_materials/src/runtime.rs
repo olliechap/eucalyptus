@@ -74,9 +74,9 @@ use crate::pso::{write_payload, PsoManifest, PsoRecord};
 use crate::settings::MaterialSettings;
 use crate::shader::{
     card_capture_pipeline, decal_pipeline, foliage_pipeline, material_layout_desc,
-    material_pipeline, particle_pipeline, post_pipeline, resolve_pipeline, terrain_pipeline,
-    ui_pipeline, volume_material_layout_desc, volume_pipeline, MaterialPass, SceneLayouts,
-    VertexPath,
+    material_pipeline, particle_pipeline, particle_pixel_pipeline, post_pipeline, resolve_pipeline,
+    terrain_pipeline, ui_pipeline, volume_material_layout_desc, volume_pipeline, MaterialPass,
+    SceneLayouts, VertexPath,
 };
 use crate::shading::ShadingModelRegistry;
 use crate::terrain::{self, terrain_module, TerrainDraw, TerrainStage, TerrainStageId};
@@ -379,6 +379,9 @@ struct Module {
     decal: Option<PipelineHandle>,
     /// Particle domain: one pipeline per registered stage.
     particle: BTreeMap<ParticleStageId, StagePipe>,
+    /// Particle domain, LitPerPixel: the per-pixel pipeline of each stage with a pixel part,
+    /// built with the per-vertex one so a tier change compiles nothing (VFX-17).
+    particle_pixel: BTreeMap<ParticleStageId, StagePipe>,
     /// Terrain domain: one pipeline per registered stage.
     terrain: BTreeMap<TerrainStageId, StagePipe>,
     /// PostProcess domain.
@@ -403,6 +406,7 @@ impl Module {
             .chain(self.post)
             .chain(self.ui.iter().map(|(_, p)| *p))
             .chain(self.particle.values().map(|p| p.pipeline))
+            .chain(self.particle_pixel.values().map(|p| p.pipeline))
             .chain(self.terrain.values().map(|p| p.pipeline))
             .chain(self.volume.values().map(|p| p.pipeline))
             .chain(self.foliage.values().map(|p| p.pipeline))
@@ -415,6 +419,7 @@ impl Module {
         let source = self
             .particle
             .values()
+            .chain(self.particle_pixel.values())
             .chain(self.terrain.values())
             .chain(self.volume.values())
             .chain(self.foliage.values())
@@ -1213,7 +1218,11 @@ impl MaterialRuntime {
         }
         let mut diagnostics = Vec::new();
         for switches in permutations {
-            if let Err(err) = material.graph.compile(&self.compile_options(&switches)) {
+            let options = CompileOptions {
+                particle_lighting: material.particle.lighting,
+                ..self.compile_options(&switches)
+            };
+            if let Err(err) = material.graph.compile(&options) {
                 diagnostics.extend(err.diagnostics().iter().cloned());
             }
         }
@@ -1294,12 +1303,11 @@ impl MaterialRuntime {
             .get(material)
             .ok_or_else(|| MaterialError::Unknown(material.into()))?;
         let channels = entry.material.decal.channels;
-        let compiled = Arc::new(
-            entry
-                .material
-                .graph
-                .compile(&self.compile_options(switches))?,
-        );
+        let options = CompileOptions {
+            particle_lighting: entry.material.particle.lighting,
+            ..self.compile_options(switches)
+        };
+        let compiled = Arc::new(entry.material.graph.compile(&options)?);
         self.store.add(&compiled);
         // A volume module's instance is read by a compute stage.
         let layout_desc = if compiled.domain == MaterialDomain::Volume {
@@ -1325,6 +1333,7 @@ impl MaterialRuntime {
             card: None,
             decal: None,
             particle: BTreeMap::new(),
+            particle_pixel: BTreeMap::new(),
             terrain: BTreeMap::new(),
             post: None,
             ui: Vec::new(),
@@ -1424,7 +1433,8 @@ impl MaterialRuntime {
         Ok(pipes)
     }
 
-    /// Completes a particle module for one stage and requests its pipeline.
+    /// Completes a particle module for one stage and requests its pipeline, and a per-pixel lit
+    /// module's second one when the stage has a pixel part.
     fn add_stage_pipe(
         &mut self,
         material: &str,
@@ -1451,7 +1461,16 @@ impl MaterialRuntime {
             &self.layouts,
         );
         let blocking = !self.settings.uber_fallback;
+        let pixel =
+            particle_pixel_pipeline(material, &module.compiled, &entry.stage, &self.layouts);
         let pipeline = self.pso.get(&self.device, &self.store, &record, blocking)?;
+        if let Some(record) = pixel {
+            let pipe = StagePipe {
+                compiled: compiled.clone(),
+                pipeline: self.pso.get(&self.device, &self.store, &record, blocking)?,
+            };
+            module.particle_pixel.insert(id, pipe);
+        }
         module.particle.insert(id, StagePipe { compiled, pipeline });
         Ok(())
     }
@@ -2369,6 +2388,7 @@ impl MaterialRuntime {
                 let pipes: Vec<PipelineHandle> = module
                     .particle
                     .values()
+                    .chain(module.particle_pixel.values())
                     .chain(module.terrain.values())
                     .chain(module.volume.values())
                     .chain(module.foliage.values())
@@ -2957,10 +2977,16 @@ impl MaterialRuntime {
     /// fallback with the instance's lighting and blend options (`mat.uber_fallback`), or `None`:
     /// for a Lit instance the stage's lit fallback when it has a lit entry. `inputs` names the
     /// group 2 the pipeline binds.
+    ///
+    /// `allow_per_pixel` (VFX-17): a LitPerPixel instance on a stage with a pixel part draws
+    /// with its per-pixel pipeline when true and its per-vertex one when false. Both compile
+    /// with the material, so the caller may change its mind any frame. Other instances and
+    /// stages ignore it, and a fallback is always lit per vertex.
     pub fn particle_draw(
         &mut self,
         material: MaterialId,
         stage: ParticleStageId,
+        allow_per_pixel: bool,
     ) -> Option<ParticleDraw> {
         let stage_entry = self.stages.get(stage.0 as usize)?;
         let entry = self.instances.values().find(|i| i.id == Some(material))?;
@@ -2977,15 +3003,26 @@ impl MaterialRuntime {
         if let Some(bound) = &entry.bound
             && let Some(module) = self.instance_module(entry)
             && module.serial == bound.serial
-            && let Some(pipe) = module.particle.get(&stage)
-            && self.device.pipeline_cache().status(pipe.pipeline) == PipelineStatus::Ready
         {
-            return Some(ParticleDraw {
-                pipeline: pipe.pipeline,
-                bind_group: bound.bind_group,
-                fallback: false,
-                inputs,
-            });
+            let pixel = module
+                .particle_pixel
+                .get(&stage)
+                .filter(|_| allow_per_pixel);
+            if let Some(pipe) = pixel.or_else(|| module.particle.get(&stage))
+                && self.device.pipeline_cache().status(pipe.pipeline) == PipelineStatus::Ready
+            {
+                return Some(ParticleDraw {
+                    pipeline: pipe.pipeline,
+                    bind_group: bound.bind_group,
+                    fallback: false,
+                    inputs: if pixel.is_some() {
+                        ParticleInputs::ForwardLit
+                    } else {
+                        inputs
+                    },
+                    per_pixel: pixel.is_some(),
+                });
+            }
         }
         if !self.settings.uber_fallback {
             return None;
@@ -2997,6 +3034,7 @@ impl MaterialRuntime {
             bind_group,
             fallback: true,
             inputs,
+            per_pixel: false,
         })
     }
 
@@ -5105,6 +5143,7 @@ fn compile_options(
         variant: ShaderVariant::Raster,
         shading_models: shading_models.clone(),
         vt_residency: false,
+        particle_lighting: ParticleLighting::default(),
     }
 }
 
@@ -5193,7 +5232,8 @@ fn shadow_record(
 /// each static-switch permutation in every draw bin (both vertex paths, upright and mirrored),
 /// plus the shadow pipelines of masked materials, and with `resolve` the resolve pipeline of
 /// each Surface permutation (not counted against the permutation budgets). Decal materials give one decal pipeline per module and
-/// particle materials one per module and stage, and each stage has its fallback. Shared by
+/// particle materials one per module and stage (two for a LitPerPixel material on a stage with a
+/// pixel part), and each stage has its fallback. Shared by
 /// [`MaterialRuntime::pso_manifest`] and [`PsoCook`], so the two agree. Materials no pass
 /// draws are left out.
 #[allow(clippy::too_many_arguments)]
@@ -5231,7 +5271,15 @@ fn manifest_for<'a>(
         }
         match domain {
             MaterialDomain::Decal => decal += count,
-            MaterialDomain::Particle => particle += count * stages.len() as u32,
+            // A per-pixel lit material has a second pipeline on each stage with a pixel part.
+            MaterialDomain::Particle => {
+                let pixel = if material.particle.lighting == ParticleLighting::LitPerPixel {
+                    stages.iter().filter(|s| s.pixel.is_some()).count()
+                } else {
+                    0
+                };
+                particle += count * (stages.len() + pixel) as u32;
+            }
             MaterialDomain::Terrain => terrain += count * terrain_stages.len() as u32,
             MaterialDomain::PostProcess => post += count,
             MaterialDomain::Ui => ui += count * ui_targets.len() as u32,
@@ -5242,12 +5290,10 @@ fn manifest_for<'a>(
             _ => surface += count,
         }
         for switches in permutations {
-            let compiled = material.graph.compile(&compile_options(
-                settings,
-                includes,
-                shading_models,
-                &switches,
-            ))?;
+            let compiled = material.graph.compile(&CompileOptions {
+                particle_lighting: material.particle.lighting,
+                ..compile_options(settings, includes, shading_models, &switches)
+            })?;
             store.add(&compiled);
             match domain {
                 MaterialDomain::Decal => {
@@ -5288,6 +5334,11 @@ fn manifest_for<'a>(
                             material.particle.lighting,
                             layouts,
                         ));
+                        if let Some(record) =
+                            particle_pixel_pipeline(&material.name, &compiled, stage, layouts)
+                        {
+                            manifest.add(record);
+                        }
                     }
                     continue;
                 }
@@ -5652,6 +5703,7 @@ mod tests {
             entry: "vs_unit".into(),
             lit_entry: None,
             volume_entries: None,
+            pixel: None,
             layout: euc_rhi::BindGroupLayoutDesc::new("unit", Vec::new()),
             topology: euc_rhi::PrimitiveTopology::TriangleList,
             vertex_buffers: Vec::new(),
@@ -5784,6 +5836,63 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// VFX-17: a LitPerPixel material has two pipelines on a stage with a pixel part, and both
+    /// count.
+    #[test]
+    fn per_pixel_particles_count_twice_a_stage_with_a_pixel_part() {
+        let stage = |name: &str, pixel: bool| crate::ParticleVertexStage {
+            name: name.into(),
+            wgsl: "// a stage\n".into(),
+            entry: "vs_unit".into(),
+            lit_entry: Some("vs_lit".into()),
+            volume_entries: None,
+            pixel: pixel.then(|| crate::ParticlePixelStage {
+                wgsl: "// its pixel part\n".into(),
+                entry: "vs_pixel".into(),
+            }),
+            layout: euc_rhi::BindGroupLayoutDesc::new("unit", Vec::new()),
+            topology: euc_rhi::PrimitiveTopology::TriangleList,
+            vertex_buffers: Vec::new(),
+        };
+        let cook = |lighting, stages: &[(&str, bool)]| {
+            let mut cook = PsoCook::new(MaterialSettings {
+                particle_permutation_budget: 8,
+                ..MaterialSettings::default()
+            });
+            // Four permutations.
+            let mut material = switched("p", MaterialDomain::Particle, 2);
+            material.particle.lighting = lighting;
+            cook.add_material(material).unwrap();
+            for (name, pixel) in stages {
+                cook.add_particle_stage(stage(name, *pixel)).unwrap();
+            }
+            cook
+        };
+        let labels = |cook: &PsoCook, label: &str| {
+            let manifest = cook.manifest().unwrap();
+            manifest.records.iter().filter(|r| r.label == label).count()
+        };
+        let per_pixel = ParticleLighting::LitPerPixel;
+        let one = cook(per_pixel, &[("a", true)]);
+        let vertex = labels(&one, "materials.p.particle.a");
+        assert!(vertex > 0);
+        assert_eq!(labels(&one, "materials.p.particle.a_pixel"), vertex);
+        // Eight pipelines fill the budget of eight; another stage of either kind is over.
+        assert_eq!(
+            budget_error(&cook(per_pixel, &[("a", true), ("b", false)])),
+            ("the Particle domain".into(), 12, 8)
+        );
+        assert_eq!(
+            budget_error(&cook(per_pixel, &[("a", true), ("b", true)])),
+            ("the Particle domain".into(), 16, 8)
+        );
+        // Once on a stage without the part, and once for every other lighting.
+        let plain = cook(per_pixel, &[("a", false), ("b", false)]);
+        assert_eq!(labels(&plain, "materials.p.particle.a_pixel"), 0);
+        let lit = cook(ParticleLighting::Lit, &[("a", true), ("b", true)]);
+        assert_eq!(labels(&lit, "materials.p.particle.a_pixel"), 0);
     }
 
     fn foliage_stage(name: &str) -> FoliageStage {

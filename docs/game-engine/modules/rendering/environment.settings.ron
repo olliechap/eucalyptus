@@ -333,7 +333,7 @@
                 (value: "fog_inscatter", name: "Fog in-scatter"),
                 (value: "ocean_cascades", name: "Ocean cascades", phase: 5),
                 (value: "flow_maps", name: "River flow maps", phase: 5),
-                (value: "wetness", name: "Wetness and puddle masks", phase: 5),
+                (value: "wetness", name: "Wetness and puddle masks"),
             ]),
             default: "off",
             scope: Session,

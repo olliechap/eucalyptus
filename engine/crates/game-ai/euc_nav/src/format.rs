@@ -12,7 +12,7 @@ use crate::{
 };
 
 pub const MNAV_EXTENSION: &str = "mnav";
-pub const MNAV_VERSION: u16 = 2;
+pub const MNAV_VERSION: u16 = 3;
 const MAGIC: &[u8; 4] = b"MNAV";
 
 /// `.mnav` bytes of `tiles`, in the order given: what a streamed cell's nav payload holds.
@@ -122,6 +122,7 @@ pub(crate) fn write_tile(tile: &NavTile, out: &mut Vec<u8>) {
             }
             None => out.push(0),
         }
+        f32s(out, &[l.lip_m]);
     }
 }
 
@@ -218,7 +219,7 @@ pub(crate) fn read_mesh(bytes: &[u8]) -> Result<Vec<NavTile>, NavError> {
     // The count is only known to fit in the bytes left: do not reserve by it.
     let mut tiles = Vec::new();
     for _ in 0..count {
-        tiles.push(read_tile(&mut r)?);
+        tiles.push(read_tile(&mut r, version)?);
     }
     if r.at != bytes.len() {
         return Err(NavError::Corrupt("bytes after the last tile".into()));
@@ -226,7 +227,7 @@ pub(crate) fn read_mesh(bytes: &[u8]) -> Result<Vec<NavTile>, NavError> {
     Ok(tiles)
 }
 
-fn read_tile(r: &mut Reader) -> Result<NavTile, NavError> {
+fn read_tile(r: &mut Reader, version: u16) -> Result<NavTile, NavError> {
     let key = NavTileKey {
         x: r.i32()?,
         z: r.i32()?,
@@ -292,6 +293,11 @@ fn read_tile(r: &mut Reader) -> Result<NavTile, NavError> {
     for _ in 0..n {
         let kind = NavLinkKind::from_code(u32::from(r.u8()?))
             .ok_or_else(|| NavError::Corrupt("link kind".into()))?;
+        if version < 3 && kind == NavLinkKind::Climb {
+            return Err(NavError::Corrupt(
+                "a custom link kind 23, which is now the climb link; bake the level again".into(),
+            ));
+        }
         let start = r.pos()?;
         let end = r.pos()?;
         let radius_m = r.f32()?;
@@ -308,6 +314,8 @@ fn read_tile(r: &mut Reader) -> Result<NavTile, NavError> {
         } else {
             None
         };
+        // Version 2 had no climb links, so no lips.
+        let lip_m = if version >= 3 { r.f32()? } else { 0.0 };
         parts.links.push(NavLink {
             kind,
             start,
@@ -318,6 +326,7 @@ fn read_tile(r: &mut Reader) -> Result<NavTile, NavError> {
             area,
             anim_tag,
             gate,
+            lip_m,
         });
     }
     NavTile::from_parts(parts)

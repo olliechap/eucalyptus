@@ -14,7 +14,7 @@
 |---|---|
 | Group | gameplay |
 | Layer | L4 Gameplay |
-| Crate(s) | `euc_script` (host, `ScriptHost`), `euc_script_hot` (Rust dylib hot reload), `euc_script_wasm` (WASM component sandbox), `euc_script_graph` (visual-script compiler and runtime), `euc_script_bindgen` (build-time binding generator) |
+| Crate(s) | `euc_script` (host, `ScriptHost`), `euc_script_hot` (Rust dylib hot reload), `euc_script_wasm` (WASM sandbox), `euc_script_graph` (visual-script compiler and runtime), `euc_script_bindgen` (build-time binding generator) |
 | Depends on | core/* ([ecs](../core/ecs.md), [reflection](../core/reflection.md), [platform](../core/platform.md) `DynLib`, [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [diagnostics](../core/diagnostics.md)), [asset-database](../assets/asset-database.md), [asset-pipeline](../assets/asset-pipeline.md) (graph and WASM cook processors), [io-streaming](../assets/io-streaming.md) (read-only mod mount), [gameplay-framework](gameplay-framework.md) (host API) |
 | Used by | Game crates under `games/*`, mods, graph-tools (studio), editor-shell (studio), [packaging-deployment](../build-ops/packaging-deployment.md) (mod packages), [agent-orchestration](../ai-tooling/agent-orchestration.md) (trial code), [verification](../ai-tooling/verification.md) |
 | Phase first needed | P1 (stub hot reload), v1 visual scripting by P2, v2 by P5, v3 by P7 |
@@ -70,7 +70,9 @@
 
 **Built (calling the script API from an agent, SCRIPT-19, done).** `ScriptSurface::with_call_tool(sessions, registry)` offers `script_call` (`world.write`): `{session, function | id, args}` calls a `#[script_api(call)]` function by path (or a unique last segment) or by id, as `schema_read` lists them, with the session's `World` lent as its context. The function comes from the session's own `Arc<TypeRegistry>` part when a game's session holds one, otherwise from the registry the surface was given (the engine server gives `euc_script_engine_api::engine_registry()`). Arguments are an object by parameter name or an array in order, each built into a `Value` by its parameter's `TypeInfo` (structs from objects, tuple structs from arrays, enums from a variant name or `{variant, payload}`, lists, options from `null`, the integer and float primitives and text); the result comes back as `euc_reflect::patch::to_json` gives it, or `ok: false` with the `CallError`'s kind and message. Only functions marked `call`; `Internal` ones only in a session whose `script.call.allow_internal` (a new `Session` setting) is on. Only the `World` is lent: a context parameter of another type gets `MissingContext`.
 
-**Still to do.** WASM modules, `#[script_api]` items in more engine crates (ECS, physics, audio and others, by their owners), the `HotReload` driver that watches and rebuilds, function-level patching, an agent tool and the studio's graph view over the debugger protocol, tools that reach a running game's script host, and the under-2 s edit-to-running reload on the P1 game, which includes the build.
+**Built (WASM sandbox core, SCRIPT-07, review).** `euc_script_wasm` runs script modules the host does not trust. A guest is a core WASM module that implements bindgen's WIT world `euc:game/mod` through the canonical ABI's standard names (what `wit-bindgen` emits); the world now exports `run-system: func(system: u32, tick: u64, dt: f64)`. `WasmHost::load` checks size (8 MiB), then the bytes with `wasmparser` (WASM 1.0, saturating float-to-int, sign extension, multi-value, bulk memory and reference types; nothing else), compiles them with `wasmi` 2.0.6 (an interpreter), links only functions whose capability group is in both the `ModManifest` and the `CapabilityGrant`, checks exports, and makes an instance under memory, table and instance limits; no guest code runs there. `WasmHost::tick` calls `run-system` once per manifest system, in load order on the calling thread, each call with fresh fuel (`script.wasm.fuel_per_call`; a host call costs 500 plus 1 per byte of error text). Host functions are the registry's `#[script_api(call)]` functions through `FnInfo::call`; every guest pointer goes through one check of alignment, overflow and bounds, floats cross as canonical NaNs, and while a guest runs the caller's context is moved into the guest's store and a spare stands in for it, so there is no `unsafe`. After a fault the instance is dropped and never entered again; `script.fault_policy` decides what follows (`disable_module` counts `trap_limit` faults within `trap_window_s`, in ticks), and a panic in a host function disables the module whatever the policy. Parameters are `bool`, integers but `u64`, floats, `Entity`, unit enums, records and tuples of these, and `Option` of these, up to 16 flat values; returns are the same or `result<T, string>`; the rest are listed by `WasmBindings::refused`. Limits: guest memory is outside the ECS, so it is **not in saves or rollback until SCRIPT-37 and a module must not run in predicted resimulation**; no events, log, random numbers, text or lists (SCRIPT-34); no guest SDK (SCRIPT-33); determinism is checked in debug and release on x86-64 only (SCRIPT-36). **It is not cleared for mods from strangers**: that needs SCRIPT-36, a week of nightly fuzzing with no open finding, and a person's agreement. A panic ends the process, not the module, in a browser, in a build with `panic = "abort"`, and when it starts inside `wasmi`'s own instruction handlers on x86-64, whose C ABI cannot unwind. Ruling: `reviews/script07-ruling.md`. Each loaded version has a `wasmi` engine of its own, because an engine keeps every module it compiled until it drops: a refused, replaced or unloaded module gives its memory back (`reviews/p5/held-batch-questions-ruling.md` point 1).
+
+**Still to do.** WASM events, text and lists (SCRIPT-34), a guest SDK (SCRIPT-33) and batched queries (SCRIPT-08), `#[script_api]` items in more engine crates (ECS, physics, audio and others, by their owners), the `HotReload` driver that watches and rebuilds, function-level patching, an agent tool and the studio's graph view over the debugger protocol, tools that reach a running game's script host, and the under-2 s edit-to-running reload on the P1 game, which includes the build.
 
 ## Purpose and scope
 
@@ -95,7 +97,7 @@ are described as JSON Schema for agents, and are versioned.
 
 - `ScriptHost`: lifecycle of script modules, scheduling script systems into ECS schedules, error isolation and reporting.
 - Rust dylib hot reload with state preservation, type re-registration and migration.
-- WASM component runtime: module loading, WIT interface generation, `HostCapability` grants, resource limits, deterministic configuration, AOT for platforms without runtime code generation.
+- WASM runtime: module loading, WIT interface generation, `HostCapability` grants, resource limits, deterministic configuration, AOT for platforms without runtime code generation.
 - Visual script IR, type checker, interpreter, Rust and WASM back ends, latent (async-like) nodes compiled to state machines, debugger hooks.
 - `ScriptApi` binding generator (`#[script_api]` attributes), API versioning and stability levels.
 - Script debugging: breakpoints and watches for graphs and WASM, logs, profiling spans.
@@ -122,7 +124,7 @@ are described as JSON Schema for agents, and are versioned.
 5. **Function-level hot patching**: for edits that do not change types, patch function bodies via a jump table (subsecond-style) to cut reload to ≤ 500 ms with no snapshot at all.
 6. **State preservation**: snapshot of all components and resources whose types are defined in the reloading dylib, keyed by stable type name + schema hash (`TypeId` changes across builds); `euc_reflect` migrations for changed layouts; rejection with a clear report if migration is missing.
 7. **Stable plugin ABI for dylibs**: a single `extern "C"` entry point returning a versioned vtable (`register(&mut App)`, `unregister`), compiled with the same toolchain and dependency set as the host (enforced by a build fingerprint check).
-8. **WASM runtime wrapper (`WasmModule`)**: load, instantiate, link host functions per granted capability; per-instance memory cap; fuel and epoch-based interruption; trap handling that disables the module and reports.
+8. **WASM runtime wrapper (`WasmHost`)**: load, instantiate, link host functions per granted capability; per-instance memory cap; fuel for every module (a wall-clock limit for client-only modules comes with SCRIPT-34); trap handling that disables the module and reports.
 9. **Capability system (`HostCapability`)**: fine-grained grants (`ecs.read:<component set>`, `ecs.write:<component set>`, `ecs.spawn:<templates>`, `events.emit:<types>`, `ui.widgets`, `audio.play`, `net.rpc:<declared>`, `storage.mod_kv`, `log`), declared in the module manifest, approved by the player/server operator for mods and by policy for AI trial code. No file system, sockets, clock or threads unless granted (most never are).
 10. **Batched ECS access for WASM**: query views that copy matching component columns into guest linear memory in one call (and write back changed rows), so a mod system touching 10k entities makes 2 host calls, not 20k.
 11. **Deterministic WASM mode**: no threads, canonical NaNs, no relaxed SIMD, fuel-based (not wall-clock) limits; required for server-side and predicted mod logic so replays and netcode stay deterministic.
@@ -236,35 +238,50 @@ Full swap protocol (runs at an ECS sync point, world paused):
 
 ```text
 ModPackage / trial module
-  ├─ manifest.ron  {id, version, api: "euc:game@1.4", capabilities: [...], deterministic: true}
-  ├─ module.wasm   (component model, WIT world "euc:game/mod")
+  ├─ manifest.ron  {id, name, version, api: "euc:game@1.4", capabilities: [...], systems: [...]}
+  ├─ module.wasm   (core module, WIT world "euc:game/mod" through the canonical ABI)
   └─ assets/...
 
-Load: verify signature → resolve API version (host supports N and N-1 majors) →
-      capability prompt/policy → compile (JIT on PC dev; AOT artefact on consoles) →
-      instantiate with: memory cap, fuel/epoch config, linked host functions for granted caps only
-Run:  ScriptHost calls exported `run-system(name, tick)` / `on-event(kind, payload)`;
-      guest pulls data through batched query views; writes come back as command buffers
+Load: verify signature (mod loader) → capability prompt/policy → WasmHost::load:
+      size → validate (wasmparser) → compile (wasmi) → resolve API version and link the
+      functions of granted groups only → check exports → instantiate under the memory cap.
+      No guest code runs.
+Run:  WasmHost::tick calls exported `run-system(system, tick, dt)` per manifest system, with
+      fresh fuel each. `on-event(kind, payload)` comes with SCRIPT-34, batched query views and
+      command buffers with SCRIPT-08
 ```
 
-- **Component model + WIT** gives typed interfaces, language-agnostic guests (Rust is primary;
-  any language with component tooling works) and versioned worlds. WIT is generated, never hand-written.
-- **Capabilities** are unforgeable handles: a guest without `ecs.write:Health` simply has no import
-  that can write `Health`. Capability sets are checked at link time, not per call.
+- **A core module built from generated WIT** gives typed interfaces and language-agnostic guests
+  (Rust is primary; any language `wit-bindgen` serves works). It is what `wit-bindgen` emits before
+  `wasm-tools component new` wraps it, so the same source can be wrapped as a component if a
+  component runtime arrives (SCRIPT-35); a component binary is refused with an error that says to
+  supply the core module. WIT is generated, never hand-written.
+- **Capabilities** are unforgeable: a guest that was not granted `ecs-write` simply has no import
+  that writes. A function is linked only when its group is in both the manifest and the grant;
+  nothing is checked per call. A grant covers a whole group today: grants for single components
+  (`EcsWrite(ComponentSetId)`) come with SCRIPT-08's query views.
 - **Batched ECS access**: a guest declares a query (`with: [Transform, Health], write: [Health]`);
   per run, the host copies matching rows into a guest-memory buffer in SoA form (one host call),
   the guest iterates locally, then returns a compact list of changed rows (second call). Structural
   changes go through a guest-side command buffer applied at the next sync point.
-- **Limits**: fuel per call (deterministic, counts instructions) for networked/deterministic
-  modules; epoch interruption (cheaper, wall-clock based) for client-cosmetic modules. Memory cap
-  per instance (default 64 MB, configurable per mod). Exceeding limits traps the call; three traps
-  within 60 s disable the module.
+- **Limits**: fuel per call (deterministic, counts work) for every module. `wasmi` has no epoch
+  interruption; SCRIPT-34 gives client-cosmetic modules a wall-clock limit by running fuel in
+  slices. Memory cap per instance (default 64 MB; a manifest may ask for less, never more), one
+  table of at most 10,000 elements, calls 1,000 deep. Running out of fuel or stack traps the call,
+  and growing past the memory cap returns -1 as WASM defines; three traps within 60 s, counted in
+  ticks, disable the module.
+- **After a trap** the instance is dropped and never entered again: its other systems are skipped
+  that tick and the next tick starts a fresh one with empty memory. World writes made before the
+  trap stay.
 - **Deterministic mode**: threads off, relaxed SIMD off, NaN canonicalisation on, fuel limits only,
-  no clock or random imports (randomness comes from the host's seeded `Rng` stream per module).
-  Server-side mods and any mod that affects predicted state must use it.
+  no clock or random imports (randomness comes from the host's seeded `Rng` stream per module,
+  SCRIPT-34). Server-side mods and any mod that affects predicted state must use it. It is the only
+  mode today: a manifest with `deterministic: false` is refused until SCRIPT-34. Guest memory is
+  outside the ECS, so saves and rollback miss it: until SCRIPT-37 a module must not run in
+  predicted resimulation.
 - **Restricted platforms** (no runtime codegen): WASM is compiled AOT at package time into a
-  signed native artefact for that platform; the runtime maps it like a dylib. Development on those
-  platforms can use an interpreter (`wasmi`-class) at lower speed.
+  signed native artefact for that platform; the runtime maps it like a dylib. Until then `wasmi`,
+  an interpreter, runs there as everywhere, at lower speed.
 - **Isolation per module**: one store/instance per module per world; no shared memory between mods.
 
 ### Visual scripting
@@ -347,7 +364,7 @@ pub struct ModuleInfo {
 pub struct ScriptHost { /* modules, instances, schedules contribution, budgets */ }
 
 impl ScriptHost {
-    pub fn load_wasm(&mut self, bytes: &[u8], manifest: &ModManifest, grant: &CapabilityGrant) -> Result<ScriptModuleId, ScriptError>;
+    // WASM modules load into `WasmHost` (euc_script_wasm), which knows the host context's type.
     pub fn load_graph(&mut self, program: &GraphProgram) -> Result<ScriptModuleId, ScriptError>;
     pub fn unload(&mut self, id: ScriptModuleId) -> Result<(), ScriptError>;
     pub fn modules(&self) -> impl Iterator<Item = &ModuleInfo>;
@@ -398,23 +415,28 @@ impl HotReload {
     pub fn policy(&mut self) -> &mut ReloadPolicy;              // on missing migration: Reject | DefaultInit
 }
 
-// ---------- WASM ----------
-pub struct WasmModule { /* compiled component, AOT artefact or JIT code */ }
+// ---------- WASM (euc_script_wasm; built, SCRIPT-07) ----------
+/// The capability groups allowed to one module.
+pub struct CapabilityGrant(pub BTreeSet<CapabilityGroup>);
 
-impl WasmModule {
-    pub fn compile(bytes: &[u8], cfg: &WasmConfig) -> Result<WasmModule, ScriptError>;
-    /// `AotTarget` is local (os, arch, sandbox rules); packaging maps its `PlatformTarget` onto it.
-    pub fn from_aot(artefact: &[u8], target: AotTarget) -> Result<WasmModule, ScriptError>;
-    pub fn world(&self) -> &WitWorldDesc;          // imports/exports, for capability checks
+/// Host functions guests may link to, from registries, with a pin on each.
+pub struct WasmBindings<C> { /* by group and WIT name */ }
+impl<C: Any> WasmBindings<C> {
+    pub fn new(version: ApiVersion) -> Self;
+    pub fn add_registry(&mut self, registry: &TypeRegistry, lend: LendContext<C>) -> Result<(), WasmError>;
+    pub fn refused(&self) -> &[(String, String)];
 }
 
-#[derive(Clone, Debug, Reflect)]
-pub struct WasmConfig {
-    pub deterministic: bool,
-    pub max_memory_bytes: u64,        // default 64 MiB
-    pub fuel_per_call: Option<u64>,   // required when deterministic
-    pub epoch_deadline_ms: Option<u32>,
-    pub allow_simd: bool,             // relaxed SIMD always off
+pub struct WasmHost<C> { /* modules in load order */ }
+impl<C: Any> WasmHost<C> {
+    pub fn new(settings: WasmSettings, spare: C) -> Self;
+    pub fn load(&mut self, bytes: &[u8], manifest: &ModManifest, grant: &CapabilityGrant, bindings: &WasmBindings<C>) -> Result<ScriptModuleId, WasmError>;
+    pub fn reload(&mut self, id: ScriptModuleId, bytes: &[u8], manifest: &ModManifest, grant: &CapabilityGrant, bindings: &WasmBindings<C>) -> Result<(), WasmError>;
+    pub fn unload(&mut self, id: ScriptModuleId) -> Result<(), WasmError>;
+    pub fn set_enabled(&mut self, id: ScriptModuleId, enabled: bool) -> Result<(), WasmError>;
+    pub fn tick(&mut self, ctx: &mut C, env: &TickEnv<'_>) -> WasmTickReport;
+    pub fn modules(&self) -> impl Iterator<Item = &WasmModuleInfo>;
+    pub fn stats(&self, id: ScriptModuleId) -> Option<&WasmStats>;
 }
 
 // ---------- Capabilities ----------
@@ -430,7 +452,7 @@ pub enum HostCapability {
     NetRpc(RpcSetId),
     ModStorage { quota_bytes: u64 },
     Log,
-    All, // native first-party only; never granted to WASM
+    All, // native first-party only; never granted to WASM (SCRIPT-07 grants whole groups, `CapabilityGroup`)
 }
 
 #[derive(Clone, Debug, Default, Reflect)]
@@ -517,13 +539,14 @@ pub enum ScriptError {
 
 ## Data formats and schemas
 
-- **`ModManifest` (`manifest.ron`)**: `{id, name, version, api: "euc:game@MAJOR.MINOR", kind: Wasm|Graph, capabilities: [..], deterministic: bool, side: Client|Server|Both, depends: [{id, version_req}], load_after: [..], overrides: [asset path prefix]}`. `overrides` lists the base assets the mod may replace; the mod mount refuses any other. Validated against a JSON Schema exported by `euc_reflect`.
+- **`ModManifest` (`manifest.ron`), as built (SCRIPT-07)**: `(id, name, version, api: "euc:game@MAJOR.MINOR", capabilities: ["ecs-read", ..], systems: [1 to 16 unique names; the index is run-system's "system"], memory_mb: optional, deterministic: true)`, at most 64 KiB, unknown fields refused. The mod loader (SCRIPT-09) adds the rest of the design below.
+- **`ModManifest`, full design**: `{id, name, version, api: "euc:game@MAJOR.MINOR", kind: Wasm|Graph, capabilities: [..], deterministic: bool, side: Client|Server|Both, depends: [{id, version_req}], load_after: [..], overrides: [asset path prefix]}`. `overrides` lists the base assets the mod may replace; the mod mount refuses any other. Validated against a JSON Schema exported by `euc_reflect`.
 - **WIT package `euc:game@MAJOR.MINOR`**: generated from `ScriptApi`; one interface per capability group (`ecs-read`, `ecs-write`, `spawn`, `events`, `ui`, `audio`, `net`, `storage`, `log`) so linking only the granted interfaces enforces capabilities. Checked into the repo as a generated artefact for diffing.
 - **Graph asset (`.mgraph`)**: `{nodes: [{id, kind: ApiItemRef|Core, pos, pin_defaults}], edges: [{from: (node, pin), to: (node, pin)}], variables, api_version}` in RON; cooked to `GraphProgram` binary (`euc_reflect` fast binary) by an [asset-pipeline](../assets/asset-pipeline.md) `Processor`.
 - **AOT artefact (`.mwasm-<platform>`)**: header `{magic "MWAOT", runtime_version, wasm_hash: ContentHash, platform, signature}` + native code; produced by the cook farm; signature checked at load.
 - **Hot reload snapshot**: in-memory only; `{type_path, schema_hash, rows: reflect binary}` per type.
 - **Build fingerprint**: blake3 over `rustc -vV`, enabled features, `Cargo.lock` subset of host-shared crates, target triple.
-- **CVars owned**: `script.hot_reload` (dev true), `script.wasm.max_memory_mb` (64), `script.wasm.fuel_per_call` (50M), `script.wasm.epoch_ms` (2), `script.fault_policy` (`DisableModule`), `script.graph.interpret_in_pie` (true), `script.trial.default_caps` (minimal set).
+- **CVars owned**: `script.hot_reload` (dev true), `script.wasm.max_memory_mb` (64), `script.wasm.fuel_per_call` (1M), `script.wasm.epoch_ms` (2), `script.fault_policy` (`DisableModule`), `script.graph.interpret_in_pie` (true), `script.trial.default_caps` (minimal set).
 
 ## Integration points
 
@@ -581,13 +604,18 @@ Console baseline unless stated.
 | Memory per WASM instance (default cap) | ≤ 16 MB typical | 64 MB cap | module stats |
 | Allocations per native or AOT script call on host side | 0 | 0 | allocation-counting tests |
 
+Until SCRIPT-35 the sandbox runs on `wasmi`, an interpreter, which cannot meet the "WASM compute vs
+native Rust" row; the row stays and waits for SCRIPT-35. The WASM rows are measured by SCRIPT-36.
+
 ## Open-source starting points
 
 | Crate / library | Version line | Tier | What we use it for | Limits at our scale | How we improve or replace it, and why |
 |---|---|---|---|---|---|
-| `wasmtime` (Apache-2.0 with LLVM exception) | latest stable (verify at implementation time) | 1 | WASM component model runtime, Cranelift JIT, fuel and epoch interruption, precompiled modules | JIT not allowed on some consoles; per-call overhead for fine-grained calls; component model tooling still evolving | Wrap behind `WasmModule`; batched query views to minimise calls; contribute or fork for console AOT loading and deterministic configuration hardening. Why: it is the most complete and security-audited runtime |
-| `wasmi` (MIT/Apache-2.0) | latest stable | 0 | Interpreter fallback for platforms without runtime codegen during development | 5–20× slower than JIT | Development only; shipping on those platforms uses AOT artefacts |
-| `wit-bindgen`, `wasm-tools`, `cargo-component` | latest stable | 0 | Guest bindings from our generated WIT; component validation | Tooling churn | Pin versions in workspace; our bindgen generates WIT, upstream generates guest code |
+| `wasmtime` (Apache-2.0 WITH LLVM-exception) | current LTS line, decided in SCRIPT-35 | 1 | An optional, faster back end for desktop and servers (Cranelift JIT) | **Not a dependency**: its licence needs a person's decision (SCRIPT-35); about 95 more crates and frequent security updates; JIT not allowed on some consoles | Behind `WasmHost`, with `wasmi` as the reference and the same security suite |
+| `wasmi` (MIT/Apache-2.0) | `=2.0.6` | 0 | The sandbox's runtime everywhere (SCRIPT-07): an interpreter with fuel, no generated code, no async runtime | About 7 to 29 times slower than `wasmtime` in the ruling's rough tests; RustSec does not carry its fixes | Only through `euc_script_wasm`, with `portable-dispatch`; read its changelog at each release; `wasmparser` checks every module first |
+| `wasmparser` | `0.264` | 0 | Checks a module's bytes and features before the runtime sees them | None | Only through `euc_script_wasm` |
+| `wit-parser`, `wit-component`, `wat` | `0.264`, `1.264` | 0, tests only | Hold the host's canonical ABI to the reference one; build test guests | Tooling churn | Pinned in the workspace; never in a shipped build |
+| `wit-bindgen` | decided in SCRIPT-33 | 0 | Guest bindings from our generated WIT | Tooling churn | Our bindgen generates WIT, upstream generates guest code |
 | `subsecond` (Dioxus, MIT/Apache-2.0) | latest stable | 1 | Function-level hot patching via jump tables | Young project; Rust-ABI assumptions; platform coverage | Wrap behind `HotReload`; fork if needed for ECS-aware patch application and our build fingerprint. Why: fastest known approach to sub-second Rust iteration |
 | `hot-lib-reloader` (MIT) | latest stable | Reference | Dylib reload patterns and file watching | No state preservation | Study only; our swap protocol adds reflection snapshots and migrations |
 | `libloading` (via [platform](../core/platform.md) `DynLib`) | latest stable | 0 | Dylib loading | Platform's concern | Keep behind `DynLib` |
@@ -599,7 +627,7 @@ Console baseline unless stated.
 Rejected: embedding Lua (`mlua`) or JavaScript (`rquickjs`, `deno_core`) as the main script
 language. They add a second typing model and runtime, make determinism harder, and duplicate
 what WASM already gives us with stronger sandboxing (D7). Mod authors who want those languages can
-compile them to WASM components.
+compile them to WASM.
 
 ## Everything needed to be fully operational
 
@@ -748,7 +776,7 @@ engine extensions as well, not only mods.
 | SCRIPT-D1 | Three paths (native hot reload, WASM, graphs) over one generated `ScriptApi` | One API surface for code, mods, designers and agents | Separate APIs per path (drift, duplicated docs) |
 | SCRIPT-D2 | Bindings generated from `euc_reflect`, never hand-written | Reflection is the single source of truth (README principle 8) | Hand-written bindings |
 | SCRIPT-D3 | Snapshot reloadable state by type path + schema hash | `TypeId` is unstable across builds | `TypeId` keys; restart-on-reload |
-| SCRIPT-D4 | WASM component model with link-time capability enforcement | Unforgeable capabilities, typed interfaces, language-neutral | Core WASM with ad-hoc imports; runtime per-call permission checks |
+| SCRIPT-D4 | WASM component model with link-time capability enforcement. *Amended by SCRIPT-07 (delegated ruling, 2026-12-23, `reviews/script07-ruling.md` point 2): guests are core modules built from the generated WIT through the canonical ABI, not component binaries; typed imports and link-time capabilities stay* | Unforgeable capabilities, typed interfaces, language-neutral | Core WASM with ad-hoc imports; runtime per-call permission checks |
 | SCRIPT-D5 | Batched query views for guest ECS access | Host-call overhead dominates otherwise | Per-entity host calls |
 | SCRIPT-D6 | Latent graph nodes lowered to explicit state stored in ECS | Snapshot, save, rollback and hot reload friendly | Coroutines/fibers in the interpreter |
 | SCRIPT-D7 | Graphs interpreted in editor, compiled to Rust/WASM for production | Instant iteration and shipping speed | Interpreter in shipping |

@@ -112,6 +112,44 @@ under the package's URL than the page pins. The cause is a rollback, a deploy in
 file uploaded again under its hashed name. Purge the page from the CDN. Never upload different
 bytes under a hashed name.
 
+### Sign the content
+
+Sign a release's content, so the game refuses a package anyone else made. Once per game, make a
+key, outside every repository:
+
+```bash
+cargo run -p euc_package --bin euc-package -- keygen --release --out <folder outside the repository>/<game>.key
+```
+
+Keep that file secret and backed up: whoever has it can sign content your game trusts. A game
+already released trusts only its own key, so a lost key means new content needs a new build.
+Never commit it; the tools refuse a key inside the project.
+
+The game takes the key from its build, with one line where it makes its `ClientDesc` (a new game
+has it already):
+
+```rust
+desc.content_key = euc_client::content_key!();
+```
+
+Then name the key with the content:
+
+```bash
+cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <game>/web --content <content.mpak> --key <game>.key --package <release dir>
+```
+
+`--key` compiles the key's public half into the wasm and signs the built folder's copies of the
+packages; your cooked files are not changed. The release log then says `content signature: checked
+with key <id>`. Without `--key` nothing is signed, and the log and the page's console say the
+signature is not checked.
+
+If the page says a package "is not signed with this game's content key", the package was signed
+with another key or not at all, or was changed after it was signed. Build the wasm and the package
+together with the same `--key`. The game does not start on such a package, and there is no switch
+to turn the check off.
+
+### Deploy
+
 To deploy:
 
 1. Upload every file but `index.html`.
