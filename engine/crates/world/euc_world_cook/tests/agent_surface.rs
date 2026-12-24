@@ -703,7 +703,7 @@ fn every_tool_meets_the_contract_and_its_permission() {
     let host = Host::with(&["s1"]);
     let surface = WorldSurface::new(host.clone() as Arc<dyn SessionAccess>);
     let tools = surface.tools();
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 15);
     for tool in &tools {
         assert_eq!(check_contract(tool), vec![], "{}", tool.name);
         assert!(tool.name.starts_with("world_"));
@@ -719,6 +719,7 @@ fn every_tool_meets_the_contract_and_its_permission() {
         "world_sources",
         "world_streaming_stats",
         "world_timeline",
+        "world_portals",
     ] {
         ok(&mut readers, tool, json!({ "session": "s1" }));
     }
@@ -740,6 +741,10 @@ fn every_tool_meets_the_contract_and_its_permission() {
             "world_set_layer",
             json!({ "session": "s1", "layer": 1, "state": "Active" }),
         ),
+        (
+            "world_set_portal",
+            json!({ "session": "s1", "portal": 1, "sealed": true }),
+        ),
         ("world_run_until", json!({ "session": "s1" })),
     ] {
         let err = call(&mut readers, tool, args).unwrap_err();
@@ -756,4 +761,248 @@ fn every_tool_meets_the_contract_and_its_permission() {
     let mut managers = registry(&host, Grants::only([Permission::SessionManage]));
     let run = ok(&mut managers, "world_run_until", json!({ "session": "s1" }));
     assert_eq!(run["reached"], true);
+}
+
+/// WPART-41: rooms in a generated world, and the tools that list and move their doors.
+#[test]
+fn portals_are_listed_opened_and_sealed() {
+    let (_, mut reg) = world(json!({ "rooms": 4 }));
+    let list = |reg: &mut Registry, args: Value| {
+        let mut args = args;
+        args["session"] = json!("s1");
+        call(reg, "world_portals", args)
+    };
+    let set = |reg: &mut Registry, args: Value| {
+        let mut args = args;
+        args["session"] = json!("s1");
+        call(reg, "world_set_portal", args)
+    };
+    let all = list(&mut reg, json!({})).unwrap();
+    assert_eq!((n(&all["total"]), &all["truncated"]), (4, &json!(false)));
+    let ids: Vec<u64> = all["portals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| n(&p["id"]))
+        .collect();
+    assert_eq!(ids, [1, 2, 3, 4]);
+    // The four cells round the origin, a room each.
+    let hosts: std::collections::BTreeSet<&str> = all["portals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["host"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        hosts.into_iter().collect::<Vec<_>>(),
+        ["0/511/511/0", "0/511/512/0", "0/512/511/0", "0/512/512/0"]
+    );
+    assert_eq!(
+        all["portals"][0],
+        json!({
+            "id": 1, "from": 1, "to": null, "kind": "Door", "door": null,
+            "centre": [-64.0, 1.1, -67.0], "openness": 0.0, "sealed": false,
+            "host": "0/511/511/0", "interior_state": "Unloaded",
+        })
+    );
+    // Filter and limit.
+    let one = list(&mut reg, json!({ "interior": 3 })).unwrap();
+    assert_eq!(n(&one["total"]), 1);
+    assert_eq!(n(&one["portals"][0]["from"]), 3);
+    let cut = list(&mut reg, json!({ "limit": 3 })).unwrap();
+    assert_eq!(cut["portals"].as_array().unwrap().len(), 3);
+    assert_eq!((n(&cut["total"]), &cut["truncated"]), (4, &json!(true)));
+    let err = list(&mut reg, json!({ "interior": 9 })).unwrap_err();
+    assert_eq!(err.code(), "not_found", "{err}");
+
+    // Set, and read back.
+    let row = set(&mut reg, json!({ "portal": 2, "openness": 0.5 })).unwrap();
+    assert_eq!(
+        (&row["openness"], &row["sealed"]),
+        (&json!(0.5), &json!(false))
+    );
+    let row = set(&mut reg, json!({ "portal": 2, "sealed": true })).unwrap();
+    assert_eq!(
+        (&row["openness"], &row["sealed"]),
+        (&json!(0.5), &json!(true))
+    );
+    let row = set(
+        &mut reg,
+        json!({ "portal": 2, "openness": 1, "sealed": false }),
+    )
+    .unwrap();
+    assert_eq!(
+        list(&mut reg, json!({ "interior": 2 })).unwrap()["portals"][0],
+        row
+    );
+    assert_eq!(
+        (&row["openness"], &row["sealed"]),
+        (&json!(1.0), &json!(false))
+    );
+
+    // Refusals change nothing.
+    for (args, code) in [
+        (json!({ "portal": 2 }), "invalid_input"),
+        (json!({ "portal": 2, "openness": 1.5 }), "invalid_input"),
+        (
+            json!({ "portal": 2, "openness": -0.1, "sealed": true }),
+            "invalid_input",
+        ),
+        (json!({ "portal": 9, "openness": 1 }), "not_found"),
+    ] {
+        let err = set(&mut reg, args.clone()).unwrap_err();
+        assert_eq!(err.code(), code, "{args}: {err}");
+    }
+    assert_eq!(
+        list(&mut reg, json!({ "interior": 2 })).unwrap()["portals"][0],
+        row
+    );
+}
+
+/// An `Opening` between two interiors, in a host's own world: it takes `sealed` and no
+/// openness, and is listed for both sides.
+#[test]
+fn an_opening_takes_no_openness() {
+    use euc_ecs::EntityGuid;
+    use euc_math::{DAabb, DVec3, WorldPos};
+    use euc_world::{InteriorId, PortalId, PortalKind, PortalRecord};
+    use euc_world_cook::InteriorDesc;
+
+    let at = |x: f64, y: f64, z: f64| WorldPos(DVec3::new(x, y, z));
+    let mut builder = ManifestBuilder::new(GridDesc::default());
+    for (id, x) in [(1, 10.0), (2, 18.0)] {
+        builder.add_interior(InteriorDesc {
+            id: InteriorId(id),
+            bounds: DAabb {
+                min: at(x, 0.0, 10.0),
+                max: at(x + 8.0, 3.0, 16.0),
+            },
+        });
+    }
+    let door = PortalRecord {
+        id: PortalId(1),
+        from: InteriorId(1),
+        to: None,
+        kind: PortalKind::Door,
+        flags: 0,
+        door: Some(EntityGuid(u64::MAX)),
+        centre: at(14.0, 1.0, 10.0),
+        normal: [0.0, 0.0, -1.0],
+        half_extents: [0.5, 1.0],
+    };
+    builder.add_portal(door);
+    builder.add_portal(PortalRecord {
+        id: PortalId(2),
+        to: Some(InteriorId(2)),
+        kind: PortalKind::Opening,
+        door: None,
+        centre: at(18.0, 1.0, 13.0),
+        normal: [1.0, 0.0, 0.0],
+        ..door
+    });
+    let manifest = WorldManifest::open(builder.finish().unwrap()).unwrap();
+    let partition = WorldPartition::with_settings(
+        manifest,
+        &PartitionSettings::defaults(PartitionRole::Client),
+    )
+    .unwrap();
+    let host = Host::with(&["s1"]);
+    host.on("s1", |s| {
+        assert!(install_partition(
+            &mut s.world,
+            partition,
+            Box::new(ScriptedIo::new(1)),
+            60
+        ));
+    });
+    let mut reg = registry(&host, Grants::all());
+    let all = ok(&mut reg, "world_portals", json!({ "session": "s1" }));
+    assert_eq!(all["portals"][0]["door"], json!(u64::MAX.to_string()));
+    assert_eq!(all["portals"][1]["kind"], "Opening");
+    assert_eq!(all["portals"][1]["to"], 2);
+    assert_eq!(all["portals"][1]["openness"], 1.0);
+    let far = ok(
+        &mut reg,
+        "world_portals",
+        json!({ "session": "s1", "interior": 2 }),
+    );
+    assert_eq!(n(&far["total"]), 1);
+    assert_eq!(n(&far["portals"][0]["id"]), 2);
+    let err = call(
+        &mut reg,
+        "world_set_portal",
+        json!({ "session": "s1", "portal": 2, "openness": 0, "sealed": true }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "invalid_input", "{err}");
+    let row = ok(
+        &mut reg,
+        "world_set_portal",
+        json!({ "session": "s1", "portal": 2, "sealed": true }),
+    );
+    assert_eq!(
+        (&row["openness"], &row["sealed"]),
+        (&json!(1.0), &json!(true))
+    );
+}
+
+#[test]
+fn a_generated_worlds_rooms_stream_and_settle() {
+    let setup = |args: Value| {
+        let host = Host::with(&["s1"]);
+        let mut reg = registry(&host, Grants::all());
+        let mut args = args;
+        args["session"] = json!("s1");
+        let reply = call(&mut reg, "world_setup", args);
+        (reply, reg)
+    };
+    let (none, _) = setup(json!({}));
+    let (zero, mut plain) = setup(json!({ "rooms": 0 }));
+    assert_eq!(none, zero, "no rooms leave the reply as it was");
+    assert!(none.unwrap().get("rooms").is_none());
+    let empty = ok(&mut plain, "world_portals", json!({ "session": "s1" }));
+    assert_eq!(n(&empty["total"]), 0);
+    // One a cell at most, and 64.
+    for bad in [
+        json!({ "rooms": 65 }),
+        json!({ "cells_per_side": 2, "rooms": 5 }),
+    ] {
+        assert!(setup(bad.clone()).0.is_err(), "{bad}");
+    }
+    let (most, _) = setup(json!({ "cells_per_side": 8, "rooms": 64 }));
+    assert_eq!(n(&most.unwrap()["rooms"]), 64);
+
+    let (reply, mut reg) = setup(json!({ "rooms": 4 }));
+    assert_eq!(n(&reply.unwrap()["rooms"]), 4);
+    // Three metres outside the open door of the room round (64, 64), so the source sees in: a
+    // room behind a closed one would load too, but the run does not wait for what nobody sees.
+    let portals = ok(&mut reg, "world_portals", json!({ "session": "s1" }));
+    let door = portals["portals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["host"] == "0/512/512/0")
+        .unwrap()["id"]
+        .clone();
+    ok(
+        &mut reg,
+        "world_set_portal",
+        json!({ "session": "s1", "portal": door, "openness": 1 }),
+    );
+    ok(
+        &mut reg,
+        "world_drive_source",
+        json!({ "session": "s1", "name": "player", "path": [[64, 1, 58]] }),
+    );
+    let run = ok(&mut reg, "world_run_until", json!({ "session": "s1" }));
+    assert_eq!(run["reached"], true);
+    let portals = ok(&mut reg, "world_portals", json!({ "session": "s1" }));
+    let states: Vec<(&Value, &Value)> = portals["portals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (&p["host"], &p["interior_state"]))
+        .filter(|(_, state)| *state != "Unloaded")
+        .collect();
+    assert_eq!(states, [(&json!("0/512/512/0"), &json!("Active"))]);
 }

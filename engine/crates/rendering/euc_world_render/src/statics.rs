@@ -7,6 +7,11 @@
 //! partition's update: it hands the partition's local origin to the renderer and brings the
 //! GPU scene to the staged sets, one renderer static cell per set, every mesh spawned with
 //! `GpuScene::spawn_static` (compact when it fits, full when it does not).
+//!
+//! Interiors (WPART-41): an interior's payload is staged and drawn the same way, as a set of its
+//! own keyed by the interior and placed in its host cell's frame, so it comes and goes while the
+//! host's sets stay as they are. An active interior is drawn like anything else: portals cull
+//! nothing here.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -18,8 +23,8 @@ use euc_renderer::{
     GeometryId, GpuScene, InstanceDesc, InstanceId, MaterialId, Renderer, StaticCellId,
 };
 use euc_world::{
-    CellId, CellPayloadKind, DataLayerId, GridDesc, StaticMesh, StaticMeshes, WorldError,
-    WorldPartition, STATIC_MESHES_NAME,
+    CellId, CellPayloadKind, DataLayerId, GridDesc, InteriorId, StaticMesh, StaticMeshes,
+    WorldError, WorldPartition, STATIC_MESHES_NAME,
 };
 
 /// What the static meshes need from a game's assets.
@@ -65,7 +70,7 @@ pub fn static_cell_frame(cell: CellId, grid: &GridDesc, meshes: &[StaticMesh]) -
         .expect("a valid grid gives finite, positive cell bounds")
 }
 
-/// Counters of [`WorldStatics`].
+/// Counters of [`WorldStatics`], cells' and interiors' sets together.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct StaticCounters {
     /// Decoded sets staged by the payload kind, wanted or not.
@@ -106,12 +111,150 @@ struct Live {
     compact: u32,
 }
 
+/// The staged and the live sets of one kind of key: cells' and layers', or interiors'.
+#[derive(Debug)]
+struct Sets<K> {
+    staged: BTreeMap<K, Staged>,
+    live: BTreeMap<K, Live>,
+}
+
+impl<K> Default for Sets<K> {
+    fn default() -> Self {
+        Self {
+            staged: BTreeMap::new(),
+            live: BTreeMap::new(),
+        }
+    }
+}
+
+impl<K: Copy + Ord> Sets<K> {
+    fn stage(&mut self, key: K, payload: StaticMeshes, generation: u64) {
+        self.staged.insert(
+            key,
+            Staged {
+                payload: Arc::new(payload),
+                wanted: false,
+                generation,
+            },
+        );
+    }
+
+    /// Takes out of `scene` every live set that is no longer wanted or was loaded again.
+    fn remove_stale(&mut self, scene: &mut GpuScene) {
+        let staged = &self.staged;
+        self.live.retain(|key, live| {
+            let keep = staged
+                .get(key)
+                .is_some_and(|s| s.wanted && s.generation == live.generation);
+            if !keep {
+                scene.remove_static_cell(live.cell);
+            }
+            keep
+        });
+    }
+
+    /// Gives every wanted set without one a static cell, in the frame of the cell its payload
+    /// names, and spawns what waits. Returns how many the scene refused.
+    fn spawn(
+        &mut self,
+        scene: &mut GpuScene,
+        grid: &GridDesc,
+        assets: &mut dyn StaticAssets,
+    ) -> u64 {
+        let mut refused = 0;
+        for (key, staged) in &self.staged {
+            if !staged.wanted || self.live.contains_key(key) {
+                continue;
+            }
+            // The payload's header names the cell it was loaded for, or an interior's host.
+            let frame = static_cell_frame(staged.payload.cell, grid, &staged.payload.meshes);
+            let Ok(cell) = scene.add_static_cell(frame) else {
+                // The scene holds as many static cells as it can: try again next time.
+                refused += 1;
+                continue;
+            };
+            self.live.insert(
+                *key,
+                Live {
+                    cell,
+                    generation: staged.generation,
+                    payload: staged.payload.clone(),
+                    pending: (0..staged.payload.meshes.len() as u32).collect(),
+                    instances: Vec::new(),
+                    by_index: vec![None; staged.payload.meshes.len()],
+                    compact: 0,
+                },
+            );
+        }
+        for live in self.live.values_mut() {
+            refused += live.spawn_pending(scene, assets);
+        }
+        refused
+    }
+}
+
+impl Live {
+    /// Spawns the meshes whose assets are loaded; the rest wait. Returns how many the scene
+    /// refused, which wait too.
+    fn spawn_pending(&mut self, scene: &mut GpuScene, assets: &mut dyn StaticAssets) -> u64 {
+        if self.pending.is_empty() {
+            return 0;
+        }
+        let mut refused = 0;
+        let payload = self.payload.clone();
+        let cell = self.cell;
+        let mut spawned = Vec::new();
+        self.pending.retain(|&index| {
+            let mesh = &payload.meshes[index as usize];
+            let (Some(geometry), Some(material)) =
+                (assets.geometry(mesh.mesh), assets.material(mesh.material))
+            else {
+                return true;
+            };
+            let desc = InstanceDesc {
+                position: mesh.position,
+                rotation: mesh.rotation,
+                scale: mesh.scale,
+                geometry,
+                material,
+                flags: mesh.flags,
+            };
+            match scene.spawn_static(cell, desc) {
+                Ok(id) => {
+                    spawned.push((index, id));
+                    false
+                }
+                Err(_) => {
+                    refused += 1;
+                    true
+                }
+            }
+        });
+        for (index, id) in spawned {
+            if scene.is_compact(id) == Some(true) {
+                self.compact += 1;
+            }
+            self.instances.push(id);
+            self.by_index[index as usize] = Some(id);
+        }
+        refused
+    }
+}
+
 #[derive(Debug, Default)]
 struct State {
-    staged: BTreeMap<SetKey, Staged>,
-    live: BTreeMap<SetKey, Live>,
+    cells: Sets<SetKey>,
+    /// Interiors' sets, apart from their hosts' (WPART-41).
+    interiors: Sets<InteriorId>,
     next_generation: u64,
     refused: u64,
+}
+
+impl State {
+    fn next_generation(&mut self) -> u64 {
+        self.next_generation += 1;
+        self.next_generation
+    }
 }
 
 /// A world's static meshes and the GPU scene's static cells they are in. Cloning shares it: the
@@ -163,106 +306,48 @@ impl WorldStatics {
     /// Brings `scene` to the staged sets: a set that is no longer wanted, or was loaded again,
     /// loses its static cell (and every instance in it); a wanted set without one gets one and
     /// spawns its meshes. A mesh whose assets are not loaded, or that the scene refuses, waits
-    /// for the next call. Sets are visited in cell order, then layer order.
+    /// for the next call. Cells' sets are visited in cell order, then layer order, then
+    /// interiors' in id order.
     pub fn apply(&self, scene: &mut GpuScene, grid: &GridDesc, assets: &mut dyn StaticAssets) {
         let mut guard = self.lock();
         let state = &mut *guard;
         // Take out what is gone or stale first, so its slots are free for what comes in.
-        let stale: Vec<SetKey> = state
-            .live
-            .iter()
-            .filter(|(key, live)| {
-                state
-                    .staged
-                    .get(key)
-                    .is_none_or(|s| !s.wanted || s.generation != live.generation)
-            })
-            .map(|(key, _)| *key)
-            .collect();
-        for key in stale {
-            if let Some(live) = state.live.remove(&key) {
-                scene.remove_static_cell(live.cell);
-            }
-        }
-        for (key, staged) in &state.staged {
-            if !staged.wanted || state.live.contains_key(key) {
-                continue;
-            }
-            let frame = static_cell_frame(key.0, grid, &staged.payload.meshes);
-            let Ok(cell) = scene.add_static_cell(frame) else {
-                // The scene holds as many static cells as it can: try again next time.
-                state.refused += 1;
-                continue;
-            };
-            state.live.insert(
-                *key,
-                Live {
-                    cell,
-                    generation: staged.generation,
-                    payload: staged.payload.clone(),
-                    pending: (0..staged.payload.meshes.len() as u32).collect(),
-                    instances: Vec::new(),
-                    by_index: vec![None; staged.payload.meshes.len()],
-                    compact: 0,
-                },
-            );
-        }
-        let mut refused = 0;
-        for live in state.live.values_mut() {
-            if live.pending.is_empty() {
-                continue;
-            }
-            let payload = live.payload.clone();
-            let cell = live.cell;
-            let mut spawned = Vec::new();
-            live.pending.retain(|&index| {
-                let mesh = &payload.meshes[index as usize];
-                let (Some(geometry), Some(material)) =
-                    (assets.geometry(mesh.mesh), assets.material(mesh.material))
-                else {
-                    return true;
-                };
-                let desc = InstanceDesc {
-                    position: mesh.position,
-                    rotation: mesh.rotation,
-                    scale: mesh.scale,
-                    geometry,
-                    material,
-                    flags: mesh.flags,
-                };
-                match scene.spawn_static(cell, desc) {
-                    Ok(id) => {
-                        spawned.push((index, id));
-                        false
-                    }
-                    Err(_) => {
-                        refused += 1;
-                        true
-                    }
-                }
-            });
-            for (index, id) in spawned {
-                if scene.is_compact(id) == Some(true) {
-                    live.compact += 1;
-                }
-                live.instances.push(id);
-                live.by_index[index as usize] = Some(id);
-            }
-        }
+        state.cells.remove_stale(scene);
+        state.interiors.remove_stale(scene);
+        let refused =
+            state.cells.spawn(scene, grid, assets) + state.interiors.spawn(scene, grid, assets);
         state.refused += refused;
     }
 
     /// The scene's static cell for a cell's base meshes (`layer` `None`) or one data layer's,
     /// while it has one.
     pub fn static_cell(&self, cell: CellId, layer: Option<DataLayerId>) -> Option<StaticCellId> {
-        self.lock().live.get(&(cell, layer)).map(|live| live.cell)
+        let state = self.lock();
+        state.cells.live.get(&(cell, layer)).map(|live| live.cell)
     }
 
     /// The instances spawned for a set, in spawn order.
     pub fn instances(&self, cell: CellId, layer: Option<DataLayerId>) -> Vec<InstanceId> {
         self.lock()
+            .cells
             .live
             .get(&(cell, layer))
+            .map(|live| live.instances.clone())
+            .unwrap_or_default()
+    }
+
+    /// The scene's static cell for an interior's meshes, while it has one (WPART-41).
+    pub fn interior_static_cell(&self, interior: InteriorId) -> Option<StaticCellId> {
+        let state = self.lock();
+        state.interiors.live.get(&interior).map(|live| live.cell)
+    }
+
+    /// The instances spawned for an interior, in spawn order.
+    pub fn interior_instances(&self, interior: InteriorId) -> Vec<InstanceId> {
+        self.lock()
+            .interiors
+            .live
+            .get(&interior)
             .map(|live| live.instances.clone())
             .unwrap_or_default()
     }
@@ -277,7 +362,7 @@ impl WorldStatics {
         index: u32,
     ) -> Option<(InstanceId, u64)> {
         let state = self.lock();
-        let live = state.live.get(&(cell, layer))?;
+        let live = state.cells.live.get(&(cell, layer))?;
         live.by_index
             .get(index as usize)
             .copied()
@@ -288,12 +373,13 @@ impl WorldStatics {
     pub fn counters(&self) -> StaticCounters {
         let state = self.lock();
         let mut counters = StaticCounters {
-            staged: state.staged.len() as u32,
-            live_cells: state.live.len() as u32,
+            staged: (state.cells.staged.len() + state.interiors.staged.len()) as u32,
+            live_cells: (state.cells.live.len() + state.interiors.live.len()) as u32,
             refused: state.refused,
             ..StaticCounters::default()
         };
-        for live in state.live.values() {
+        let interiors = state.interiors.live.values();
+        for live in state.cells.live.values().chain(interiors) {
             counters.instances += live.instances.len() as u32;
             counters.compact += live.compact;
             counters.waiting += live.pending.len() as u32;
@@ -312,7 +398,7 @@ pub struct StaticMeshesKind {
 impl StaticMeshesKind {
     fn want(&self, cell: CellId, layer: Option<Option<DataLayerId>>, wanted: bool) {
         let mut state = self.statics.lock();
-        for ((c, l), staged) in state.staged.iter_mut() {
+        for ((c, l), staged) in state.cells.staged.iter_mut() {
             if *c == cell && layer.is_none_or(|layer| layer == *l) {
                 staged.wanted = wanted;
             }
@@ -322,9 +408,36 @@ impl StaticMeshesKind {
     fn drop_sets(&self, cell: CellId, layer: Option<Option<DataLayerId>>) {
         self.statics
             .lock()
+            .cells
             .staged
             .retain(|(c, l), _| !(*c == cell && layer.is_none_or(|layer| layer == *l)));
     }
+
+    fn want_interior(&self, interior: InteriorId, wanted: bool) {
+        if let Some(staged) = self.statics.lock().interiors.staged.get_mut(&interior) {
+            staged.wanted = wanted;
+        }
+    }
+}
+
+/// The payload in `bytes`, which must have been cooked for `cell`.
+fn decode_for(cell: CellId, bytes: &[u8]) -> Result<StaticMeshes, WorldError> {
+    let payload = StaticMeshes::decode(bytes).map_err(|e| match e {
+        WorldError::PayloadDecode { kind, reason, .. } => {
+            WorldError::PayloadDecode { cell, kind, reason }
+        }
+        other => other,
+    })?;
+    // A payload cooked for another cell would draw its meshes in this cell's frame: a cook or
+    // packaging mistake fails the cell, or the interior, instead (WPART-35).
+    if payload.cell != cell {
+        return Err(WorldError::PayloadDecode {
+            cell,
+            kind: STATIC_MESHES_NAME,
+            reason: format!("its header names cell {}, not this cell", payload.cell),
+        });
+    }
+    Ok(payload)
 }
 
 impl CellPayloadKind for StaticMeshesKind {
@@ -343,32 +456,10 @@ impl CellPayloadKind for StaticMeshesKind {
         bytes: &[u8],
         _world: &mut World,
     ) -> Result<(), WorldError> {
-        let payload = StaticMeshes::decode(bytes).map_err(|e| match e {
-            WorldError::PayloadDecode { kind, reason, .. } => {
-                WorldError::PayloadDecode { cell, kind, reason }
-            }
-            other => other,
-        })?;
-        // A payload cooked for another cell would draw its meshes in this cell's frame: a
-        // cook or packaging mistake fails the cell instead (WPART-35).
-        if payload.cell != cell {
-            return Err(WorldError::PayloadDecode {
-                cell,
-                kind: STATIC_MESHES_NAME,
-                reason: format!("its header names cell {}, not this cell", payload.cell),
-            });
-        }
+        let payload = decode_for(cell, bytes)?;
         let mut state = self.statics.lock();
-        state.next_generation += 1;
-        let generation = state.next_generation;
-        state.staged.insert(
-            (cell, layer),
-            Staged {
-                payload: Arc::new(payload),
-                wanted: false,
-                generation,
-            },
-        );
+        let generation = state.next_generation();
+        state.cells.stage((cell, layer), payload, generation);
         Ok(())
     }
 
@@ -394,6 +485,36 @@ impl CellPayloadKind for StaticMeshesKind {
 
     fn on_layer_unloaded(&mut self, cell: CellId, layer: DataLayerId, _world: &mut World) {
         self.drop_sets(cell, Some(Some(layer)));
+    }
+
+    fn supports_interiors(&self) -> bool {
+        true
+    }
+
+    fn on_interior_loaded(
+        &mut self,
+        host: CellId,
+        interior: InteriorId,
+        bytes: &[u8],
+        _world: &mut World,
+    ) -> Result<(), WorldError> {
+        let payload = decode_for(host, bytes)?;
+        let mut state = self.statics.lock();
+        let generation = state.next_generation();
+        state.interiors.stage(interior, payload, generation);
+        Ok(())
+    }
+
+    fn on_interior_activate(&mut self, _host: CellId, interior: InteriorId, _world: &mut World) {
+        self.want_interior(interior, true);
+    }
+
+    fn on_interior_deactivate(&mut self, _host: CellId, interior: InteriorId, _world: &mut World) {
+        self.want_interior(interior, false);
+    }
+
+    fn on_interior_unloaded(&mut self, _host: CellId, interior: InteriorId, _world: &mut World) {
+        self.statics.lock().interiors.staged.remove(&interior);
     }
 }
 
@@ -453,10 +574,10 @@ mod tests {
         assert!(kind.on_loaded(cell, None, b"junk", &mut world).is_err());
         assert_eq!(statics.counters().staged, 2);
         kind.on_activate(cell, &mut world);
-        assert!(statics.lock().staged.values().all(|s| s.wanted));
+        assert!(statics.lock().cells.staged.values().all(|s| s.wanted));
         kind.on_layer_deactivate(cell, layer, &mut world);
-        assert!(!statics.lock().staged[&(cell, Some(layer))].wanted);
-        assert!(statics.lock().staged[&(cell, None)].wanted);
+        assert!(!statics.lock().cells.staged[&(cell, Some(layer))].wanted);
+        assert!(statics.lock().cells.staged[&(cell, None)].wanted);
         kind.on_layer_unloaded(cell, layer, &mut world);
         assert_eq!(statics.counters().staged, 1);
         kind.on_deactivate(cell, &mut world);

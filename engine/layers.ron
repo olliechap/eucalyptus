@@ -464,6 +464,10 @@
         // Depends on and Integration points; materials spec, Used by; ENV-15). Materials never
         // depends on the environment.
         ("euc_env_render", "euc_materials"),
+        // The sea is drawn from the surface `WaterQuery` answers: the renderer takes its waves
+        // and evaluates the same function (environment spec, Water and ENV-D4; ENV-07).
+        // euc_env_water never depends on a renderer (ENV-D5).
+        ("euc_env_render", "euc_env_water"),
         // The ocean's waves are raised by the weather's prevailing wind and kind (environment
         // spec, Depends on; ENV-02). euc_weather never depends on water.
         ("euc_env_water", "euc_weather"),

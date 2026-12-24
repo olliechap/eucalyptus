@@ -3,14 +3,16 @@
 //! quads from the sorted particle entries; a material's fragment shades them. The unlit entry
 //! `vs_vfx_sprite` runs no lighting code. The lit entry `vs_vfx_sprite_lit` lights each corner
 //! from the renderer's forward lighting (the sun through its cascades, the froxel's local
-//! lights, the probes or sky) along a normal bent toward the corner by `normal_bend`.
+//! lights, the probes or sky) along a normal bent toward the corner by `normal_bend`. The
+//! stage's pixel part (VFX-17) hands a LitPerPixel material that normal and the quad's tangent
+//! instead, and the material lights each pixel.
 //!
 //! An effect without a material draws one of [`default_sprite_materials`], VFX's soft dot in
 //! the emitter's blend. [`twin`] is the CPU copy the goldens compare against.
 
 use euc_materials::{
     Material, MaterialDomain, MaterialGraph, NodeId, NodeOp, ParticleBlend, ParticleLighting,
-    ParticleOptions, ParticleVertexStage, ParticleVolumeEntries,
+    ParticleOptions, ParticlePixelStage, ParticleVertexStage, ParticleVolumeEntries,
 };
 use euc_rhi::{
     BindGroupLayoutDesc, BindGroupLayoutEntry, BindingType, PrimitiveTopology, ShaderStages,
@@ -295,6 +297,38 @@ fn vs_vfx_sprite_volume_isotropic(@builtin(vertex_index) v: u32) -> ParticleVary
 }
 "#;
 
+/// The sprite stage's pixel part (VFX-17), appended after [`SPRITE_STAGE_WGSL`] to a
+/// LitPerPixel material's module only.
+pub const SPRITE_PIXEL_WGSL: &str = r#"
+// The tangent of a quad seen from `to_cam`, whose uv.x increases along `du` and uv.y along
+// `dv`: xyz is `du`, and w the sign that makes cross(n, xyz) * w point against `dv` for a
+// normal n toward the camera (mat_perturb_normal's convention).
+fn vfx_quad_tangent(to_cam: vec3<f32>, du: vec3<f32>, dv: vec3<f32>) -> vec4<f32> {
+    return vec4<f32>(normalize(du), select(1.0, -1.0, dot(cross(to_cam, du), dv) > 0.0));
+}
+
+// The lit entry's corner with its bent normal and the quad's tangent, lit by the fragment.
+@vertex
+fn vs_vfx_sprite_pixel(@builtin(vertex_index) v: u32) -> ParticlePixelVarying {
+    let k = vfx_corner(v);
+    var out: ParticlePixelVarying;
+    out.clip = k.out.clip;
+    if (!k.live) { return out; }
+    let to_cam = normalize(u_view.camera_pos.xyz - k.centre);
+    out.uv = k.out.uv;
+    out.color = k.out.color;
+    out.world = k.out.world;
+    out.lighting = k.out.lighting;
+    out.misc = k.out.misc;
+    out.normal = vfx_bent_normal(to_cam, k.right, k.up, k.c, k.bend);
+    out.uv1 = k.out.uv1;
+    out.frame_size = k.out.frame_size;
+    // Every flipbook frame is laid out alike, so both of a blend's samples share the frame.
+    out.tangent = vfx_quad_tangent(to_cam, k.right, -k.up);
+    return out;
+}
+"#;
+
 /// Group 1 of every VFX particle stage: 0 emitter params, 1 particles, 2 sorted entries, 3 page
 /// params (storage, read, VERTEX), 4 draw uniform (VERTEX). Four vertex-visible storage
 /// buffers, so a lit pipeline stays inside WebGPU's default limit of eight.
@@ -315,8 +349,9 @@ pub fn stage_layout() -> BindGroupLayoutDesc {
 
 /// The sprite stage: group 1 is [`stage_layout`]. Entries `vs_vfx_sprite`, lit
 /// `vs_vfx_sprite_lit`, and `vs_vfx_sprite_volume` and `vs_vfx_sprite_volume_isotropic`, which
-/// read the lighting volume (VFX-27); TriangleList; no vertex buffers. Six vertices per particle,
-/// vertex-pulled (entry = vertex_index / 6).
+/// read the lighting volume (VFX-27), and the pixel part's `vs_vfx_sprite_pixel` (VFX-17);
+/// TriangleList; no vertex buffers. Six vertices per particle, vertex-pulled
+/// (entry = vertex_index / 6).
 pub fn sprite_stage() -> ParticleVertexStage {
     ParticleVertexStage {
         name: SPRITE_STAGE.into(),
@@ -326,6 +361,10 @@ pub fn sprite_stage() -> ParticleVertexStage {
         volume_entries: Some(ParticleVolumeEntries {
             irradiance: "vs_vfx_sprite_volume".into(),
             isotropic: "vs_vfx_sprite_volume_isotropic".into(),
+        }),
+        pixel: Some(ParticlePixelStage {
+            wgsl: SPRITE_PIXEL_WGSL.into(),
+            entry: "vs_vfx_sprite_pixel".into(),
         }),
         layout: stage_layout(),
         topology: PrimitiveTopology::TriangleList,
@@ -452,6 +491,50 @@ pub mod twin {
         let (diffuse, _) = direct(light, inputs, n, v, [1.0; 3], 1.0, 0.0);
         let ambient = irradiance_from(light, inputs.probe.as_ref(), n);
         std::array::from_fn(|i| diffuse[i] + ambient[i] / std::f32::consts::PI)
+    }
+
+    /// `vfx_quad_tangent` (VFX-17): the tangent, and the sign that makes `cross(n, tangent)`
+    /// times it point where `uv.y` decreases, of a quad seen from `to_cam` whose `uv.x`
+    /// increases along `du` and `uv.y` along `dv`. A sprite's are the camera's right and down.
+    pub fn quad_tangent(to_cam: Vec3, du: Vec3, dv: Vec3) -> (Vec3, f32) {
+        let sign = if to_cam.cross(du).dot(dv) > 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        (du.normalize_or_zero(), sign)
+    }
+
+    /// The base normal at quad coordinate `c` of a sprite lit at each pixel (VFX-17): the
+    /// corners' [`bent_normal`]s interpolated as the rasteriser does, normalised, or `view_dir`
+    /// where they cancel.
+    pub fn pixel_normal(
+        cam: &SpriteCamera,
+        to_cam: Vec3,
+        bend: f32,
+        c: [f32; 2],
+        view_dir: Vec3,
+    ) -> Vec3 {
+        let normals = CORNERS.map(|q| {
+            let n = bent_normal(to_cam, cam.right, cam.up, q, bend);
+            [n.x, n.y, n.z]
+        });
+        let [x, y, z] = interpolate(normals, c);
+        let n = Vec3::new(x, y, z);
+        if n.dot(n) > 1e-12 {
+            n.normalize_or_zero()
+        } else {
+            view_dir
+        }
+    }
+
+    /// `mat_perturb_normal` with a stored tangent: the material's tangent-space normal `m` in
+    /// the frame of the base normal `n` and [`quad_tangent`]'s `(tangent, sign)`. The light at a
+    /// pixel is then [`corner_lighting`] along it: the same quantity, evaluated there.
+    pub fn perturb_normal(n: Vec3, (tangent, sign): (Vec3, f32), m: [f32; 3]) -> Vec3 {
+        let t = (tangent - n * n.dot(tangent)).normalize_or_zero();
+        let b = n.cross(t) * sign;
+        (t * m[0] + b * m[1] + n * m[2]).normalize_or_zero()
     }
 
     /// The volume entries' lighting at one vertex (VFX-27), given the lighting volume's
@@ -642,6 +725,60 @@ pub(crate) mod tests {
         assert_eq!(
             corner_lighting_volume(&light, &cell, n, true),
             corner_lighting_volume(&light, &cell, n * -1.0, true)
+        );
+    }
+
+    #[test]
+    fn only_the_sprite_stage_has_a_pixel_part_and_it_lights_nothing() {
+        use crate::renderers::{beam_stage, mesh_stage, ribbon_stage};
+        for stage in [ribbon_stage(), beam_stage(), mesh_stage()] {
+            assert_eq!(stage.pixel, None, "{}", stage.name);
+        }
+        let stage = sprite_stage();
+        let pixel = stage.pixel.expect("a pixel part");
+        assert!(pixel
+            .wgsl
+            .contains(&format!("@vertex\nfn {}(", pixel.entry)));
+        assert!(!pixel.wgsl.contains("fwd_"), "the fragment lights it");
+        // Every other material's module is the stage without it.
+        assert!(!stage.wgsl.contains("ParticlePixelVarying"));
+        for name in top_level_names(&pixel.wgsl) {
+            assert!(
+                ["vfx_", "vs_vfx_"].iter().any(|p| name.starts_with(p)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_pixel_twin_keeps_the_material_convention() {
+        let (x, y, z) = (
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        );
+        let close = |a: Vec3, b: Vec3| assert!((a - b).length() < 1e-6, "{a:?} {b:?}");
+        // Seen from +z: upright, a quarter turn, u flipped, and both.
+        for (du, dv) in [(x, y * -1.0), (y, x), (x * -1.0, y * -1.0), (y * -1.0, x)] {
+            let frame = quad_tangent(z, du, dv);
+            close(perturb_normal(z, frame, [1.0, 0.0, 0.0]), du);
+            close(perturb_normal(z, frame, [0.0, 1.0, 0.0]), dv * -1.0);
+            close(perturb_normal(z, frame, [0.0, 0.0, 1.0]), z);
+        }
+        assert_eq!(quad_tangent(z, x, y * -1.0).1, 1.0);
+        assert_eq!(quad_tangent(z, x * -1.0, y * -1.0).1, -1.0);
+        let cam = SpriteCamera {
+            position: z,
+            right: x,
+            up: y,
+        };
+        // A flat card faces the camera; a full bend cancels at the centre and faces the viewer.
+        close(pixel_normal(&cam, z, 0.0, [0.3, -0.7], x), z);
+        assert_eq!(pixel_normal(&cam, z, 1.0, [0.0, 0.0], z), z);
+        // At a corner it is the corner's bent normal.
+        close(
+            pixel_normal(&cam, z, 0.6, CORNERS[2], z),
+            bent_normal(z, x, y, CORNERS[2], 0.6),
         );
     }
 
