@@ -3637,7 +3637,8 @@ and went on only when both had answered. A page's promise gives its answer to on
 pending ever after, so when the poll fell between the two answers the first was dropped and the
 pipeline stayed `Pending`.
 
-**Scope.** `euc_rhi`: `page::Answer` keeps each scope's answer until the other's has come too.
+**Scope.** `euc_rhi`: `page::Answer` keeps each scope's answer until the other's has come too. Its
+one row in `ci/code-pins/allow.ron` replaces the two `Settling` had, in the same class.
 
 **Tests.** `page::tests::an_answer_is_kept_while_another_is_awaited`, on futures that, like a page's
 promise, are ready once.
