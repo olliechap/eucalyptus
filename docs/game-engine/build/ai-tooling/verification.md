@@ -5151,25 +5151,20 @@ measured apart.
 
 **Scope.**
 - Retake `goldens/web/web_3d.png`. The limits do not change.
-- The fixture draws the same frame each run. Runs of one build differed by up to 0.0071, most of the
-  limit, for three reasons: the page moved to the Low preset when its GPU's ranking landed, on
-  another frame each run; the checked frame was counted from the pipelines being ready, while TAA's
-  jitter follows the renderer's own frame number; and the screenshot showed whichever frame was up
-  a moment later. The page now starts on Low (part of VER-62; the native shot keeps its
-  defaults), checks renderer frame 40, and holds that frame on the canvas for the screenshot.
-  `Client::frame_check_pending` says when the checked frame's colours have come.
+- The fixture draws the same frame each run (VER-77). The page starts on the Low preset, which it used
+  to reach on another frame each run, when its GPU's ranking landed (part of VER-62; the native
+  shot keeps its defaults). It holds the checked frame on the canvas for the screenshot, which used to
+  show whichever frame was up a moment later. `Client::frame_check_pending` says when the checked
+  frame's colours have come.
 
 **Tests.** `xtask web-3d` passes; `web_smoke_3d`'s `scene.rs`; `euc_client`'s `frame_check` tests.
 
 **Done when.** `cargo run -p xtask -- web-3d`; `cargo run -p xtask -- ci`.
 
-**Built (review).** As scoped. The new golden against VER-49's: mean 0.0172, p99 0.0603, max 0.156. Runs
-now land on one of two pictures: 0.0013 to 0.0016 apart within one, 0.0082 to 0.0083 (p99 0.046)
-between them, so every run passes, with less room than VER-49 had. Six of nine shots landed on the
-golden's and three on the other. VER-77 looks for the reason. Ruling: `reviews/ver76-ruling.md`
-(Decision Maker, delegated, 2026-12-24), which also lets a golden be retaken for a drawing change a
-ruling has accepted, with the old and new FLIP recorded. On the final code, with
-main at `625b5772e` merged, two runs passed: mean 0.0013, p99 0.0117 and mean 0.0000, p99 0.0010.
+**Built (review).** As scoped, with VER-77's fixture. The new golden against VER-49's: mean 0.0179, p99
+0.0610, max 0.2452. Ruling: `reviews/ver76-ruling.md` (Decision Maker, delegated, 2026-12-24), which also
+lets a golden be retaken for a drawing change a ruling has accepted, with the old and new FLIP recorded.
+FINALRUNS
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Goldens), VER-49, VER-62, ENV-31.
 
@@ -5177,23 +5172,27 @@ main at `625b5772e` merged, two runs passed: mean 0.0013, p99 0.0117 and mean 0.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | VER-76 | todo |
+| P5 | S | VER-76 | review |
 
-**Goal.** Filed by VER-76. With the preset, the frame and the jitter the same, a run of the 3D web
-fixture still settles to one of two pictures, mean 0.0083 apart by FLIP, which is most of the
-golden's 0.01. They differ along object edges and in the contact shadows. A still scene should
-settle to one picture.
+**Goal.** With the preset, the frame and the jitter the same, a run of the 3D web fixture still settled to
+one of two pictures, mean 0.0083 apart by FLIP, which is most of the golden's 0.01. A page that waits
+for its GPU (RHI-46) then drew a third, 0.0089 from the first.
 
-**Scope.** Known so far: the picture does not change while the page holds the frame; one jitter frame
-moves it by 0.0026 only; the same two pictures come back run after run. Not checked: whether the
-number of frames drawn off screen before the pipelines settle (`Client::draw`) picks the picture,
-through a history or a counter that starts on another frame. First run the fixture as
-VER-76 left it on `40b28e248`, which tells whether #1138 brought the two pictures; if it did, it is a
-renderer bug. Find which pass keeps the difference and fix it, in the renderer if a game would see it too.
+**Cause.** The fixture, not the renderer. `Client::draw` draws off screen, into another view with its
+own history, until the renderer's last pipelines have settled, and those frames count in
+`Renderer::frame`. A page that queues frames without waiting drew 33 of them, so the frame checked at
+40 had seven frames of the window's own TAA history; a page that waits had more. The deferred and
+lighting pipelines were the last to settle. With RHI-46's wait and REND-61's draw counts turned off, the
+first picture came back (0.0013), so the merges after `625b5772e` changed the pacing and not the look. That VER-76's
+second picture had the same cause is inferred: no log counts its off-screen frames.
 
-Until this is done, a failure of the golden is never answered with a retake to the other picture or
-with wider limits.
+**Built (review).** The page drops the renderer's and post's histories at renderer frame 38, two cycles
+of TAA's jitter and past the off-screen frames, and checks the frame 23 after it. Runs that waited for
+the GPU and runs that did not are now byte for byte the same (FLIP 0.0000). Dropping them at frame 19 in
+one and 38 in the other left 0.0041: lighting's noise follows the frame number too. The page draws 21
+more frames than before.
 
-**Tests.** Five runs of `xtask web-3d` are within mean 0.003 of each other.
+**Tests.** Five runs of `xtask web-3d` are within mean 0.003 of each other. FIVERUNS The page logs the
+renderer frame it dropped its histories at: later than 38, it draws another picture.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Goldens), VER-76, VER-62.

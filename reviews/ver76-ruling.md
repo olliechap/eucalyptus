@@ -27,3 +27,9 @@ The WPs stay at `review`. The owner may overrule the golden.
 3. **MCP-44 and MCP-45 in the same pull request: accept with conditions,** as their own commit. MCP-44 is no breach of the rule on limits: the budget cuts the step short and is not what those tests judge. Its 2,400-tick steps assert `truncated == false`. MCP-45 keeps the reason of a refusal or a crash when a signal has come too, and its wait for the gateway sees the signal.
 
 After the addendum, main brought its own MCP-44 (the batch 4 ruling's point 6) with the same fix for the same tests. Main's version is kept; this branch adds only the proof of the cause and the budget of one unit test.
+
+## VER-77 and the golden, 2026-12-24 (Decision Maker, delegated; read-only, FLIP recomputed)
+
+1. **Cause and fixture: accept.** `Client::draw` warms the off-screen view, not the window's: 33 such frames left 7 of window history at frame 40. Turning RHI-46 and REND-61 off restored the first picture (0.0013), and two runs with different pacing are byte-identical. No game bug is hidden: a game's window starts like a camera cut, and the fixture uses the camera-cut calls. The old second picture's cause is inferred; VER-77 says so. The run on `40b28e248` is waived.
+2. **Golden: accept, limits unchanged.** FLIP against VER-49's is 0.0179, against the first approval 0.0081. This is no retake to the other picture: the fixture changed, with its cause shown.
+3. **Before merge: accept with conditions.** VER-77 keeps its five-run test: three more runs on the final tree, all within mean 0.003 of each other; if one is not, stop, no retake. The page logs the reset frame. The spec's "holds renderer frame 40" is fixed. Then the full `ci --affected --test-jobs 4` on the final commit.

@@ -5,8 +5,8 @@
 //! mid-morning sun. The camera is fixed and nothing moves, so once the temporal passes settle
 //! the frame is the same on every frame and every machine with the same adapter.
 //!
-//! Once the renderer's pipelines are ready it logs `euc: pipelines ready (frame <n>)`, draws up to
-//! renderer frame [`SETTLE_FRAMES`] so exposure, TAA and the other temporal passes settle, then
+//! Once the renderer's pipelines are ready it logs `euc: pipelines ready (frame <n>)`, drops every
+//! temporal history and draws [`SETTLE_FRAMES`] frames so exposure, TAA and the rest settle, then
 //! checks its own frame (VER-40) at [`CHECK_POINTS`], logging `euc: frame check settled ...`. It
 //! holds that frame on the canvas for [`HOLD_S`] for the screenshot. The browser smoke judges each
 //! point against [`NATIVE_COLOURS`], the colour the same frame has natively on lavapipe
@@ -30,11 +30,22 @@ use euc_renderer::{InstanceDesc, MaterialId, MeshData};
 mod table;
 pub use table::{CHECK_POINTS, COLOUR_TOLERANCE, KNOWN_BAD, NATIVE_COLOURS, SIZE, TIMED_FRAMES};
 
-/// The renderer frame the page checks, so exposure, TAA and the other temporal passes have settled.
-/// It is the renderer's own count, which TAA's jitter follows and which starts when the pipelines
-/// are ready. Frames counted from then instead would leave the jitter to chance: a few of them
-/// may be waits for pipelines the first frame asked for, and draw nothing.
-pub const SETTLE_FRAMES: u32 = 40;
+/// The frames the page draws before the one it checks, so exposure, TAA and the other temporal passes
+/// have settled. They count from the frame the page dropped every history at. A page draws off
+/// screen, into another view with its own history, until every pipeline is ready, and how many
+/// frames that takes depends on how far the GPU is behind; so frames counted from the renderer's
+/// first left the window a history of another length each run, down to seven frames (VER-77).
+pub const SETTLE_FRAMES: u32 = 23;
+/// TAA's jitter follows the renderer's own frame number and repeats after this many frames at the
+/// Low preset's render scale (236 of 360 lines). The page drops its histories at a multiple of it,
+/// so the checked frame has the same jitter and the same history in every run.
+pub const JITTER_PHASES: u32 = 19;
+/// The renderer frame it drops them at, a multiple of [`JITTER_PHASES`]. The lighting's own noise
+/// follows the frame number too, with other periods, so the frame is fixed. The off-screen frames
+/// are over by then (about 33 on a fast page); if they are not, the next multiple is taken.
+pub const RESET_FRAME: u32 = 2 * JITTER_PHASES;
+/// The frames the native shot draws.
+pub const NATIVE_FRAMES: u32 = 40;
 /// How long the checked frame stays on the canvas after its colours are logged, in seconds, so the
 /// smoke's screenshot shows it and not a later one with another jitter: several of the smoke's
 /// looks at the console. The colours arrive once the GPU has drawn the frame, however far behind
@@ -165,6 +176,8 @@ pub struct Fixture {
     drawn: u32,
     /// The renderer's pipelines have been ready.
     ready: bool,
+    /// The renderer frame the page dropped its histories at.
+    settle_from: Option<u32>,
     /// The settled frame has been drawn.
     checked: bool,
     timer: Option<euc_platform::Timer>,
@@ -287,6 +300,7 @@ impl Fixture {
             shot: None,
             drawn: 0,
             ready: false,
+            settle_from: None,
             checked: false,
             timer: None,
             frame_ms: Vec::with_capacity(TIMED_FRAMES),
@@ -337,7 +351,7 @@ impl Game for Fixture {
     fn frame(&mut self, client: &mut Client) -> Result<bool, String> {
         if let Some(path) = self.shot.take() {
             let dt = 1.0 / 60.0;
-            client.shot(&path, SETTLE_FRAMES as usize, dt, |client, capture| {
+            client.shot(&path, NATIVE_FRAMES as usize, dt, |client, capture| {
                 client.render(&camera(), capture)
             })?;
             return Ok(false);
@@ -366,7 +380,23 @@ impl Game for Fixture {
         }
         // The frame the renderer draws next.
         let frame = client.renderer.frame() as u32;
-        let checking = !self.checked && frame >= SETTLE_FRAMES;
+        if self.settle_from.is_none()
+            && client.renderer.settled()
+            && frame >= RESET_FRAME
+            && frame.is_multiple_of(JITTER_PHASES)
+        {
+            client.renderer.reset_history();
+            client.features.world()?.post.reset_history();
+            self.settle_from = Some(frame);
+            // Another frame than `RESET_FRAME` draws another picture, so the log names it.
+            euc_client::console_line(&format!(
+                "euc: histories dropped at renderer frame {frame}"
+            ));
+        }
+        let settle_frames = self
+            .settle_from
+            .map_or(0, |from| frame.saturating_sub(from));
+        let checking = !self.checked && settle_frames >= SETTLE_FRAMES;
         if checking {
             let points = Self::check_points(client.size());
             client.check_frame("settled", &points);
@@ -388,10 +418,8 @@ impl Game for Fixture {
         // shows how far it got and how slowly.
         if self.drawn.is_multiple_of(PROGRESS_EVERY) && !self.checked {
             euc_client::console_line(&format!(
-                "euc: progress frame {}, settle frames {}, last frame {:.0} ms",
-                self.drawn,
-                client.renderer.frame(),
-                self.last_ms
+                "euc: progress frame {}, settle frames {settle_frames}, last frame {:.0} ms",
+                self.drawn, self.last_ms
             ));
         }
         if self.frame_ms.len() == TIMED_FRAMES {
