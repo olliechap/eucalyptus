@@ -2019,35 +2019,32 @@ tests. Reviewed in `reviews/guide-pr1048-starter3-review.md`.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 14: MARK; built in #1048 (`814522069`); reviewed in `reviews/guide-pr1048-starter3-review.md` (its conditions met; security approved there); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
-### MCP-44 Networked session tests on a busy host
+### MCP-44 Long netsim test steps outlast a loaded host
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | XS | MCP-36, MCP-40 | review |
+| P5 | XS | MCP-36 | review |
 
-**Goal.** `a_reconnect_cut_short_resumes_and_replays` failed once with four test suites side by side:
-the resumed reconnect ended at tick 2,192 and the one-call reconnect at 1,728. Neither had reached the
-2,400 ticks the test steps first.
+**Goal.** Filed by `reviews/p5/batch4-ruling.md` (point 6). A replay test in `tests/netsim.rs` failed
+once on a loaded machine with 144 ticks missing. The likely cause: its 2,400-tick `session_step`
+reached the 30 s wall budget, which stops at a multiple of 16 ticks, and the test did not look at
+`truncated`. The test should not depend on how busy the machine is.
 
-**Cause.** A live `session_step` stops at `mcp.netsim_call_budget_s` (30 s) and says `truncated`. The
-tests step 2,400 ticks in one call and did not look, so on a slow host the two sessions were cut at
-different ticks. With the budget set to 1 s the test fails every time at the same line (192 against
-144), and so do `every_side_connects_and_plays` and `the_call_log_replays_to_the_same_hash_on_every_side`.
-The tools behave as designed.
+**Change.** `euc_engine_mcp`: `tests/netsim.rs` and `tests/process.rs` only. The networked test
+projects set `mcp.netsim_call_budget_s` to 600, and every step there asserts that it ran whole. The
+default budget, the test of a budget of 0 and every equality assertion stay.
 
-**Scope.** Tests only. Those that compare ticks or hashes run under a budget of 600 s, the longest a
-project may set, and assert the long step was not truncated. The tests of the budget itself keep
-their 0.
+**Done when.** `cargo test -p euc_engine_mcp --test netsim --test process`.
 
-**Tests.** `cargo test -p euc_engine_mcp --test netsim`; `net_session::tests`;
-`tests/process.rs` `a_plugin_replay_runs_every_logged_tick_in_its_child`.
+**Built (review).** As the text. Provisional on: MCP-36.
 
-**Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+**Cause shown** (2026-12-24, with MCP-45). With the budget set to 1 s,
+`a_reconnect_cut_short_resumes_and_replays` fails every time at the line reported from another busy
+machine (tick 192 against 144; reported 2,192 against 1,728, both short of the 2,400 stepped).
+`net_session::tests::a_replayed_call_runs_without_the_wall_budget` had the same 2,400-tick step and
+now makes its original under 600 s too.
 
-**Built (review).** As scoped: `tests/netsim.rs`'s `project` writes the setting, and the originals of the
-two replay tests (MCP-37, MCP-40) run under it too.
-
-**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-36, MCP-40.
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md); MCP-36.
 
 ### MCP-45 A stop signal ends a UDP soak that is still starting
 

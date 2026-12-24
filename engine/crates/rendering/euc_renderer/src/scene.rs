@@ -50,7 +50,7 @@ use euc_rhi::{
 use crate::deferred::BinPipelines;
 use crate::forward_light::{ForwardBindings, ForwardLight};
 use crate::math::{Mat4, Mat4Ext};
-use crate::mesh::{GeometryId, MeshPool, RangeAllocator};
+use crate::mesh::{GeometryId, MeshHandle, MeshPool, RangeAllocator};
 use crate::shading_model::{ShadingModelDesc, ShadingModelTable};
 use crate::static_instance::{
     cell_entry, StaticInstance, MAX_STATIC_CELLS, NO_CELL, STATIC_CELL_STRIDE,
@@ -100,6 +100,10 @@ pub struct MaskedShadowDraw {
     pub material: MaterialId,
     pub bind_group: BindGroup,
     pub pipelines: [PipelineHandle; 2],
+    /// Moves whenever the material's parameters or bindings are written, so a shadow map kept
+    /// from an earlier frame is drawn again (LGT-60). `None` when what the material cuts can
+    /// change without a write (a virtual texture's pages): its casters are never kept.
+    pub revision: Option<u64>,
 }
 
 /// A material's card-capture pipeline and group 3 (LGT-43), published by the material feature
@@ -371,11 +375,15 @@ struct Instance {
     /// `(palette offset, joints)`.
     skin: Option<(u32, u32)>,
     overrides: InstanceOverrides,
+    /// [`GpuScene::frames`] when its transform or joints last changed, or it joined the full
+    /// layout ([`GpuScene::slot_changed`]).
+    changed: u64,
 }
 
 impl Instance {
-    fn new(slot: u32, cell: u32, pose: Pose) -> Self {
+    fn new(slot: u32, cell: u32, pose: Pose, changed: u64) -> Self {
         Self {
+            changed,
             slot,
             more: Vec::new(),
             cell,
@@ -494,6 +502,8 @@ pub struct GpuScene {
     forward_fallbacks: ForwardBindings,
     shading_models: ShadingModelTable,
     epoch: u64,
+    /// Frames ended ([`Self::end_frame`]).
+    frames: u64,
     stats: SceneStats,
 }
 
@@ -610,6 +620,7 @@ impl GpuScene {
             forward_fallbacks: ForwardBindings::new(device, forward_light_buffer)?,
             shading_models: ShadingModelTable::default(),
             epoch: 0,
+            frames: 1,
             stats: SceneStats::default(),
         };
         scene.palette.resize(INITIAL_JOINTS as usize, IDENTITY_ROWS);
@@ -1051,8 +1062,12 @@ impl GpuScene {
                     rotation: desc.rotation,
                     scale: desc.scale,
                 };
-                self.full
-                    .push(Instance::new(slot, cell.unwrap_or(NO_CELL), pose));
+                self.full.push(Instance::new(
+                    slot,
+                    cell.unwrap_or(NO_CELL),
+                    pose,
+                    self.frames,
+                ));
                 SlotKind::Full(Part {
                     at: self.full.len() as u32 - 1,
                     geometry: desc.geometry,
@@ -1175,6 +1190,9 @@ impl GpuScene {
         };
         let entry = &mut self.full[at];
         let flipped = mirrored_flag(&entry.current) != mirrored_flag(&pose);
+        if entry.current != pose {
+            entry.changed = self.frames;
+        }
         entry.current = pose;
         self.moved_now.push(id.index);
         if flipped {
@@ -1338,8 +1356,14 @@ impl GpuScene {
                 offset
             }
         };
+        let mut bent = false;
         for (i, m) in joints.iter().enumerate() {
-            self.palette[offset as usize + i] = m.to_affine_rows();
+            let rows = m.to_affine_rows();
+            bent |= self.palette[offset as usize + i] != rows;
+            self.palette[offset as usize + i] = rows;
+        }
+        if bent {
+            self.full[at].changed = self.frames;
         }
         self.skinned_now.push(id.index);
         self.palette_dirty = true;
@@ -1348,6 +1372,7 @@ impl GpuScene {
 
     /// Ends a frame: what moved this frame gets its previous transform caught up, so the next frame sees no motion unless it moves again.
     pub fn end_frame(&mut self) {
+        self.frames += 1;
         let moved = std::mem::take(&mut self.moved_now);
         for index in moved {
             let slot = self.ids[index as usize].0;
@@ -1473,6 +1498,29 @@ impl GpuScene {
         let index = self.slots.get(slot as usize)?.id;
         let (_, generation) = *self.ids.get(index as usize)?;
         Some(InstanceId { index, generation })
+    }
+
+    /// The mesh LOD 0 of what `slot` draws. A mesh uploaded in another's place in the pool has
+    /// a handle of its own.
+    pub fn slot_mesh(&self, slot: u32) -> Option<MeshHandle> {
+        let geometry = match self.slots.get(slot as usize)?.kind {
+            SlotKind::Compact(record) => record.geometry(),
+            SlotKind::Full(part) => part.geometry,
+        };
+        Some(self.meshes.geometry(geometry)?.lods.first()?.0)
+    }
+
+    /// Frames this scene has ended: the clock [`Self::slot_changed`] counts in.
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    /// The [`Self::frames`] count when the instance in `slot` last moved, bent its joints or was
+    /// spawned: what it draws has kept its place and shape since. Setting the transform or joints
+    /// it already has is no change. 0 for a compact static instance, which never moves.
+    pub fn slot_changed(&self, slot: u32) -> Option<u64> {
+        self.slots.get(slot as usize)?;
+        Some(self.full_at(slot).map_or(0, |i| i.changed))
     }
 
     /// Replaces this frame's translucent draws. They are kept sorted by material; of two for
@@ -1829,7 +1877,7 @@ impl GpuScene {
                     rotation: desc.rotation,
                     scale: desc.scale,
                 };
-                self.full.push(Instance::new(slot, cell, pose));
+                self.full.push(Instance::new(slot, cell, pose, self.frames));
                 let at = self.full.len() - 1;
                 self.slots[slot as usize].kind = SlotKind::Full(Part {
                     at: at as u32,

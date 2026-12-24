@@ -555,7 +555,7 @@ impl NewGame {
                 .kind
                 .accept(value)
                 .map_err(|err| NewGameError::Data(format!("{reason} sets {key}: {err}")))?;
-            if setting.tiers.is_none() && same_value(setting, &value, &setting.default) {
+            if !setting.follows_preset() && same_value(setting, &value, &setting.default) {
                 continue;
             }
             let live = setting.live
@@ -828,10 +828,10 @@ fn same_value(setting: &Setting, a: &SettingValue, b: &SettingValue) -> bool {
 
 /// What a setting would be without the answer: its value at `preset`, or its default.
 fn instead(setting: &Setting, preset: Tier) -> String {
-    match &setting.tiers {
-        Some(tiers) => format!(
+    match setting.preset_value(preset) {
+        Some(value) => format!(
             "following the preset: {} at {}",
-            setting.display(tiers.get(preset)),
+            setting.display(value),
             preset.label()
         ),
         None => setting.display(&setting.default),

@@ -274,7 +274,7 @@ impl RegionParts {
         projectile_cell(from.relative_to(self.grid.anchor))
     }
 
-    pub(crate) fn raycast(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit> {
+    pub(crate) fn raycast(&self, ray: &Ray, filter: &QueryFilter, exact: bool) -> Option<RayHit> {
         let dir = ray.dir.normalize_or_zero();
         let o = arr(ray.origin);
         let ok = o.iter().all(|c| c.is_finite())
@@ -299,7 +299,7 @@ impl RegionParts {
                 continue;
             };
             let sub = Ray::new(at(ray.origin, d, t0), dir, (t1 - t0) as f32);
-            if let Some(mut hit) = part.query.raycast(&sub, f) {
+            if let Some(mut hit) = part.query.cast_ray(&sub, f, exact) {
                 hit.distance = (t0 + f64::from(hit.distance)) as f32;
                 if hit.distance < nearest {
                     nearest = hit.distance;

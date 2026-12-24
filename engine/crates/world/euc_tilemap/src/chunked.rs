@@ -19,7 +19,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::asset::{MAX_LAYER_CELLS, MAX_MAP_CELLS};
+use crate::asset::{
+    MAX_LAYER_CELLS, MAX_MAP_CELLS, MAX_STREAMED_LAYER_CELLS, MAX_STREAMED_MAP_CELLS,
+};
 use crate::{TileId, TileMapAsset, TilemapError, EMPTY_TILE};
 
 /// The first four bytes of a chunked map.
@@ -35,8 +37,12 @@ const LAYER_ENTRY_BYTES: u64 = 16;
 const CHUNK_ENTRY_BYTES: u64 = 12;
 /// The most streamed layers one map may hold: every tile and value layer of the import's 4096.
 const MAX_STREAMED_LAYERS: u32 = 8192;
-/// The most chunks one map may hold: 64 M cells in one-cell-wide layers of 16-cell chunks.
+/// The most chunks one map may hold, which bounds its tables: 4 G cells in 32-cell chunks.
 const MAX_CHUNK_ENTRIES: u32 = 1 << 22;
+
+/// The largest side, in pixels, of a streamed layer past the import's limit: half of what the
+/// draw's `i32` pixels hold.
+const MAX_STREAMED_SIDE_PX: u64 = 1 << 30;
 
 fn bad(message: impl Into<String>) -> TilemapError {
     TilemapError::Chunks(message.into())
@@ -79,12 +85,38 @@ impl ChunkOptions {
     }
 }
 
+/// Checks a streamed layer's size. A layer the import could not have made (TILE-18) must also
+/// fit the draw's pixels, so what version 1 took before it still takes.
+fn check_streamed_size(
+    layer: LayerRef,
+    (width, height): (u32, u32),
+    (tile_w, tile_h): (u32, u32),
+) -> Result<u64, TilemapError> {
+    let cells = u64::from(width) * u64::from(height);
+    if cells > MAX_STREAMED_LAYER_CELLS {
+        return Err(bad(format!(
+            "{layer:?} has {cells} cells, more than {MAX_STREAMED_LAYER_CELLS}"
+        )));
+    }
+    let (w, h) = (
+        u64::from(width) * u64::from(tile_w),
+        u64::from(height) * u64::from(tile_h),
+    );
+    if cells > MAX_LAYER_CELLS && w.max(h) > MAX_STREAMED_SIDE_PX {
+        return Err(bad(format!(
+            "{layer:?} is {w}x{h} pixels, more than {MAX_STREAMED_SIDE_PX} on a side"
+        )));
+    }
+    Ok(cells)
+}
+
 fn chunk_size_ok(cells: u32) -> bool {
     (16..=256).contains(&cells) && cells.is_power_of_two()
 }
 
-/// A streamed layer: a tile layer by its index in [`TileMap::layers`](crate::TileMap::layers),
-/// or a value layer by its index in [`TileMapAsset::values`]. Tile layers sort first.
+/// A layer of a chunked map, streamed or not: a tile layer by its index in
+/// [`TileMap::layers`](crate::TileMap::layers), or a value layer by its index in
+/// [`TileMapAsset::values`]. Tile layers sort first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum LayerRef {
     Tile(u16),
@@ -136,13 +168,6 @@ impl StreamedLayer {
         ))
     }
 
-    /// Where the layer's cell `col`, `row` is in its chunk, row by row from the chunk's corner.
-    pub(crate) fn cell_index(&self, chunk_cells: u32, col: u32, row: u32) -> u32 {
-        let c = chunk_cells;
-        let w = self.chunk_size(c, (col / c, row / c)).map_or(0, |s| s.0);
-        (row % c) * w + col % c
-    }
-
     /// The bytes one chunk of `cells` cells takes.
     fn chunk_bytes(&self, cells: u64) -> u64 {
         match self.layer {
@@ -150,6 +175,19 @@ impl StreamedLayer {
             LayerRef::Value(_) => cells,
         }
     }
+}
+
+/// The cells across the chunks in column `cx` of a layer `width` cells wide, which that column
+/// is on.
+pub(crate) fn chunk_width(chunk_cells: u32, width: u32, cx: u32) -> u32 {
+    chunk_cells.min(width - cx * chunk_cells)
+}
+
+/// Where cell `col`, `row` of a layer `width` cells wide is in its chunk, row by row from the
+/// chunk's corner.
+pub(crate) fn cell_index(chunk_cells: u32, width: u32, col: u32, row: u32) -> u32 {
+    let c = chunk_cells;
+    (row % c) * chunk_width(c, width, col / c) + col % c
 }
 
 /// The cells of one chunk once read.
@@ -351,16 +389,14 @@ impl ChunkedMap {
                     "layer entry {n} ({layer:?}) is out of order or repeated"
                 )));
             }
-            let cells = u64::from(width) * u64::from(height);
-            if cells > MAX_LAYER_CELLS {
+            cells_total += check_streamed_size(
+                layer,
+                (width, height),
+                (asset.tile_width, asset.tile_height),
+            )?;
+            if cells_total > MAX_STREAMED_MAP_CELLS {
                 return Err(bad(format!(
-                    "{layer:?} has {cells} cells, more than {MAX_LAYER_CELLS}"
-                )));
-            }
-            cells_total += cells;
-            if cells_total > MAX_MAP_CELLS {
-                return Err(bad(format!(
-                    "the streamed layers hold more than {MAX_MAP_CELLS} cells"
+                    "the streamed layers hold more than {MAX_STREAMED_MAP_CELLS} cells"
                 )));
             }
             let (meta_w, meta_h) = match layer {
@@ -560,7 +596,8 @@ impl ChunkedMap {
     }
 
     /// Reads a whole chunked map into the [`TileMapAsset`] it was written from, every chunk
-    /// filled in: for tools and for maps small enough to hold whole.
+    /// filled in: for tools and for maps small enough to hold whole. A map past the import's
+    /// limits is refused before anything is allocated for its cells.
     pub fn load_whole(bytes: &[u8]) -> Result<TileMapAsset, TilemapError> {
         let len = Self::prefix_len(bytes)?;
         let prefix = bytes
@@ -577,6 +614,15 @@ impl ChunkedMap {
                 "the chunks run to byte {}, past the file's {}",
                 map.data_end,
                 bytes.len()
+            )));
+        }
+        let cells = |l: &StreamedLayer| u64::from(l.width) * u64::from(l.height);
+        if map.layers.iter().any(|l| cells(l) > MAX_LAYER_CELLS)
+            || map.layers.iter().map(cells).sum::<u64>() > MAX_MAP_CELLS
+        {
+            return Err(bad(format!(
+                "too large to hold whole: more than {MAX_LAYER_CELLS} cells in a layer or \
+                 {MAX_MAP_CELLS} in all"
             )));
         }
         let mut asset = map.asset.clone();
@@ -656,44 +702,15 @@ pub fn write_chunked(
 ) -> Result<Vec<u8>, TilemapError> {
     options.validate()?;
     asset.validate()?;
-    let c = u32::from(options.chunk_cells);
     let min = u64::from(options.min_layer_cells);
     let mut meta = asset.clone();
-    let mut plan: Vec<StreamedLayer> = Vec::new();
-    let mut next_entry = 0u64;
-    let mut cells_total = 0u64;
-    let mut add =
-        |layer: LayerRef, width: u32, height: u32, flips: bool| -> Result<(), TilemapError> {
-            let chunks = (width.div_ceil(c), height.div_ceil(c));
-            cells_total += u64::from(width) * u64::from(height);
-            if cells_total > MAX_MAP_CELLS {
-                return Err(bad(format!(
-                    "the streamed layers hold more than {MAX_MAP_CELLS} cells"
-                )));
-            }
-            let first_entry = u32::try_from(next_entry).map_err(|_| bad("too many chunks"))?;
-            next_entry += u64::from(chunks.0) * u64::from(chunks.1);
-            plan.push(StreamedLayer {
-                layer,
-                width,
-                height,
-                flips,
-                chunks,
-                first_entry,
-            });
-            Ok(())
-        };
+    let mut streamed = Vec::new();
     for (i, layer) in meta.map.layers.iter_mut().enumerate() {
         let tiles = &mut layer.tiles;
         let cells = u64::from(tiles.width) * u64::from(tiles.height);
         let Ok(index) = u16::try_from(i) else { break };
         if layer.parallax == (1.0, 1.0) && cells >= min {
-            add(
-                LayerRef::Tile(index),
-                tiles.width,
-                tiles.height,
-                !tiles.flips.is_empty(),
-            )?;
+            streamed.push((LayerRef::Tile(index), !tiles.flips.is_empty()));
             tiles.tiles = Vec::new();
             tiles.flips = Vec::new();
         }
@@ -703,77 +720,190 @@ pub fn write_chunked(
         let Ok(index) = u16::try_from(i) else { break };
         let same = (value.cell_width, value.cell_height) == (asset.tile_width, asset.tile_height);
         if same && cells >= min {
-            add(LayerRef::Value(index), value.width, value.height, false)?;
+            streamed.push((LayerRef::Value(index), false));
             value.values = Vec::new();
         }
     }
-    let entries = u32::try_from(next_entry)
+    write_chunked_from(&meta, &streamed, options.chunk_cells, &mut |chunk| {
+        let (w, h) = (chunk.size.0 as usize, chunk.size.1);
+        let rows =
+            |width: u32| (0..h).map(move |dy| ((chunk.at.1 + dy) * width + chunk.at.0) as usize);
+        match chunk.layer {
+            LayerRef::Tile(i) => {
+                let tiles = &asset.map.layers[usize::from(i)].tiles;
+                for (n, from) in rows(tiles.width).enumerate() {
+                    chunk.tiles[n * w..][..w].copy_from_slice(&tiles.tiles[from..from + w]);
+                    if !chunk.flips.is_empty() {
+                        chunk.flips[n * w..][..w].copy_from_slice(&tiles.flips[from..from + w]);
+                    }
+                }
+            }
+            LayerRef::Value(i) => {
+                let values = &asset.values[usize::from(i)];
+                for (n, from) in rows(values.width).enumerate() {
+                    chunk.values[n * w..][..w].copy_from_slice(&values.values[from..from + w]);
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// One chunk [`write_chunked_from`] asks its caller to fill: its layer, its top-left cell in the
+/// layer, its size in cells, and its cells row by row, all empty to begin with. A tile layer has
+/// `tiles`, and `flips` when it stores them; a value layer has `values`.
+pub struct ChunkFill<'a> {
+    pub layer: LayerRef,
+    pub at: (u32, u32),
+    pub size: (u32, u32),
+    pub tiles: &'a mut [TileId],
+    pub flips: &'a mut [u8],
+    pub values: &'a mut [u8],
+}
+
+/// Writes a chunked map whose streamed layers' cells `fill` gives a chunk at a time (TILE-18), so
+/// a layer larger than a [`TileMapAsset`] may hold is never in one piece. `meta` is the map with
+/// each streamed layer's size and no cells; `streamed` names those layers, tile layers first,
+/// each in index order, with whether it stores flips. Every size and every cell filled is checked
+/// as the reader checks it. The same map and cells give the same bytes.
+pub fn write_chunked_from(
+    meta: &TileMapAsset,
+    streamed: &[(LayerRef, bool)],
+    chunk_cells: u16,
+    fill: &mut dyn FnMut(ChunkFill<'_>) -> Result<(), TilemapError>,
+) -> Result<Vec<u8>, TilemapError> {
+    let c = u32::from(chunk_cells);
+    ChunkOptions {
+        chunk_cells,
+        min_layer_cells: 0,
+    }
+    .validate()?;
+    if streamed.windows(2).any(|w| w[0].0 >= w[1].0) {
+        return Err(bad("the streamed layers are out of order or repeated"));
+    }
+    meta.validate_streamed(&|r| streamed.binary_search_by(|s| s.0.cmp(&r)).is_ok())?;
+    let mut plan: Vec<StreamedLayer> = Vec::with_capacity(streamed.len());
+    let mut next_entry = 0u64;
+    let mut cells_total = 0u64;
+    let tile = (meta.tile_width, meta.tile_height);
+    for &(layer, flips) in streamed {
+        let size = match layer {
+            LayerRef::Tile(i) => meta
+                .map
+                .layers
+                .get(usize::from(i))
+                .filter(|l| l.parallax == (1.0, 1.0))
+                .map(|l| (l.tiles.width, l.tiles.height)),
+            LayerRef::Value(i) => meta
+                .values
+                .get(usize::from(i))
+                .filter(|v| !flips && (v.cell_width, v.cell_height) == tile)
+                .map(|v| (v.width, v.height)),
+        };
+        let Some((width, height)) = size else {
+            return Err(bad(format!(
+                "{layer:?} cannot stream: it is not in the map, has parallax, or has cells of \
+                 another size than the map's tiles or flips"
+            )));
+        };
+        cells_total += check_streamed_size(layer, (width, height), tile)?;
+        if cells_total > MAX_STREAMED_MAP_CELLS {
+            return Err(bad(format!(
+                "the streamed layers hold more than {MAX_STREAMED_MAP_CELLS} cells"
+            )));
+        }
+        let chunks = (width.div_ceil(c), height.div_ceil(c));
+        let first_entry = next_entry;
+        next_entry += u64::from(chunks.0) * u64::from(chunks.1);
+        if next_entry > u64::from(MAX_CHUNK_ENTRIES) {
+            return Err(bad(format!(
+                "more than {MAX_CHUNK_ENTRIES} chunks of {c} cells; use larger chunks"
+            )));
+        }
+        plan.push(StreamedLayer {
+            layer,
+            width,
+            height,
+            flips,
+            chunks,
+            first_entry: first_entry as u32,
+        });
+    }
+    let layers = u32::try_from(plan.len())
         .ok()
-        .filter(|&n| n <= MAX_CHUNK_ENTRIES)
-        .ok_or_else(|| {
-            bad(format!(
-                "{next_entry} chunks is more than {MAX_CHUNK_ENTRIES}"
-            ))
-        })?;
+        .filter(|&n| n <= MAX_STREAMED_LAYERS)
+        .ok_or_else(|| bad(format!("more than {MAX_STREAMED_LAYERS} streamed layers")))?;
     let meta_text = meta.to_ron();
     let meta_len = u32::try_from(meta_text.len())
         .ok()
         .filter(|&n| n <= MAX_META_BYTES)
         .ok_or_else(|| bad(format!("a meta of {} bytes is too long", meta_text.len())))?;
     let header = Header {
-        chunk_cells: options.chunk_cells,
+        chunk_cells,
         meta_len,
-        layers: plan.len() as u32,
-        entries,
+        layers,
+        entries: next_entry as u32,
     };
     let prefix = header.prefix_len();
 
     // The chunks' bytes, in table order.
-    let mut table = Vec::with_capacity(entries as usize * CHUNK_ENTRY_BYTES as usize);
+    let mut table = Vec::with_capacity(next_entry as usize * CHUNK_ENTRY_BYTES as usize);
     let mut data = Vec::new();
+    let (mut tiles, mut flips, mut values) = (Vec::new(), Vec::new(), Vec::new());
     for layer in &plan {
+        let count = match layer.layer {
+            LayerRef::Tile(i) => meta
+                .tilesets
+                .get(usize::from(meta.map.layers[usize::from(i)].tileset))
+                .map_or(0, |s| s.count),
+            LayerRef::Value(_) => 0,
+        };
         for cy in 0..layer.chunks.1 {
             for cx in 0..layer.chunks.0 {
-                let (w, h) = layer.chunk_size(c, (cx, cy)).unwrap_or((0, 0));
+                let size = layer.chunk_size(c, (cx, cy)).unwrap_or((0, 0));
+                let cells = (size.0 * size.1) as usize;
+                tiles.clear();
+                flips.clear();
+                values.clear();
+                match layer.layer {
+                    LayerRef::Tile(_) => {
+                        tiles.resize(cells, EMPTY_TILE);
+                        flips.resize(if layer.flips { cells } else { 0 }, 0);
+                    }
+                    LayerRef::Value(_) => values.resize(cells, 0),
+                }
+                fill(ChunkFill {
+                    layer: layer.layer,
+                    at: (cx * c, cy * c),
+                    size,
+                    tiles: &mut tiles,
+                    flips: &mut flips,
+                    values: &mut values,
+                })?;
+                let off = |t: &&TileId| **t != EMPTY_TILE && u32::from(**t) >= count;
+                if let Some(t) = tiles.iter().find(off) {
+                    return Err(bad(format!(
+                        "chunk {cx},{cy} of {:?} holds tile {t}, past the {count} of its set",
+                        layer.layer
+                    )));
+                }
+                if let Some(f) = flips.iter().find(|&&f| f > 7) {
+                    return Err(bad(format!(
+                        "chunk {cx},{cy} of {:?} holds flip {f}, not 0 to 7",
+                        layer.layer
+                    )));
+                }
+                let empty = tiles.iter().all(|&t| t == EMPTY_TILE)
+                    && flips.iter().chain(&values).all(|&b| b == 0);
                 let at = prefix + data.len() as u64;
                 let start = data.len();
-                let cells = (0..h).flat_map(|dy| {
-                    (0..w).map(move |dx| ((cy * c + dy) * layer.width + cx * c + dx) as usize)
-                });
-                let mut empty = true;
-                match layer.layer {
-                    LayerRef::Tile(i) => {
-                        let tiles = &asset.map.layers[usize::from(i)].tiles;
-                        for cell in cells.clone() {
-                            let t = tiles.tiles[cell];
-                            empty &= t == EMPTY_TILE;
-                            data.extend_from_slice(&t.to_le_bytes());
-                        }
-                        if layer.flips {
-                            for cell in cells {
-                                let f = tiles.flips[cell];
-                                empty &= f == 0;
-                                data.push(f);
-                            }
-                        }
-                    }
-                    LayerRef::Value(i) => {
-                        let values = &asset.values[usize::from(i)].values;
-                        for cell in cells {
-                            let v = values[cell];
-                            empty &= v == 0;
-                            data.push(v);
-                        }
-                    }
+                if !empty {
+                    data.extend(tiles.iter().flat_map(|t| t.to_le_bytes()));
+                    data.extend_from_slice(&flips);
+                    data.extend_from_slice(&values);
                 }
-                let len = if empty {
-                    data.truncate(start);
-                    0
-                } else {
-                    (data.len() - start) as u32
-                };
                 table.extend_from_slice(&at.to_le_bytes());
-                table.extend_from_slice(&len.to_le_bytes());
+                table.extend_from_slice(&((data.len() - start) as u32).to_le_bytes());
             }
         }
     }

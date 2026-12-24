@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, review); tyre models (VEH-04, review); wheel contacts, suspension and tyre forces (VEH-03, review); drivetrain and gearbox (VEH-05, review); telemetry and impact events (VEH-07, review) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, review); telemetry and impact events (VEH-07, done) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -13,10 +13,11 @@
 `euc_vehicles` holds the `VehicleDesc` schema (RON and cooked forms, validation, the checked-in
 schema export and four neutral example descriptions), `VehicleInput`, `Fidelity`, the `TyreModel`
 trait and `VehicleError` (VEH-01, done), and the `Vehicle` component, the model registry, the
-spawner and `VehiclesPlugin`, which gives each vehicle its chassis body (VEH-02, review), and the
-three tyre models (VEH-04, review), and the wheel step: contacts, suspension, anti-roll bars and tyre
-forces, with a standstill hold (VEH-03, review), and the drivetrain: wheel spin, engine, clutch,
-gearbox and differentials (VEH-05, review), and telemetry with impact events (VEH-07, review). A
+spawner and `VehiclesPlugin`, which gives each vehicle its chassis body (VEH-02, done), and the
+three tyre models (VEH-04, done), and the wheel step: contacts, suspension, anti-roll bars and tyre
+forces, with a standstill hold (VEH-03, done), and the drivetrain: wheel spin, engine, clutch,
+gearbox and differentials (VEH-05, done), the driver assists, drag and lift (VEH-06, review), and
+telemetry with impact events (VEH-07, done). A
 vehicle drives, brakes, steers and parks, and tells audio and effects about it. The review of VEH-02 to
 VEH-04 (`reviews/vehicles-cloth-ruling.md`) is carried out. The rest are outlines, to be expanded as they
 start. Since 2026-12-23
@@ -24,7 +25,7 @@ start. Since 2026-12-23
 longer wait for the in-house solver. That ruling's conditions hold for every package below: nothing
 here mentions the backend or works around it, gates before PHYS-11 are analytic or plausibility
 ranges, and feel goldens recorded before PHYS-11 are marked provisional. Settings: 14 keys,
-`vehicles.tyre_model` and `vehicles.substeps` live.
+`vehicles.tyre_model`, `vehicles.substeps` and the five `vehicles.assists_default.*` live.
 
 ## Work packages
 
@@ -229,7 +230,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-01 | review |
+| P4 | M | VEH-01 | done |
 
 **Goal.** A vehicle is an entity: a `Vehicle` component and a `WorldTransform` are enough, and the
 plugin gives it the one chassis body its model describes (VEH-D1), keeps the body in step with the
@@ -326,11 +327,13 @@ description's. Nothing names the physics backend.
 
 The chassis frame was accepted (`reviews/vehicles-cloth-ruling.md`, 1; recorded under VEH-01).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
+
 ### VEH-03 Wheel contacts and suspension
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-02, VEH-04 | review |
+| P4 | M | VEH-02, VEH-04 | done |
 
 **Goal.** A vehicle stands on its wheels. Every tick each wheel finds the ground under it, its
 suspension carries the chassis, and its tyre holds it: it rolls downhill, brakes, steers, rides over
@@ -390,7 +393,7 @@ pub const SETTING_KEYS: [&str; 1];       // VehicleError gains InvalidSurfaces(S
 
 **Tests.** `tests/wheels.rs`, on a stepped world: `a_parked_car_stands_on_its_springs`,
 `a_parked_car_does_not_creep_on_a_slope` (the gate: under 1 cm in a minute on 20 degrees at four
-headings; the handbrake alone on 10; the cart on 15), `a_released_car_rolls_down_a_slope`,
+headings, on slopes 20 m and 200 m across; the handbrake alone on 10; the cart on 15), `a_released_car_rolls_down_a_slope`,
 `brakes_stop_a_car_within_what_its_tyres_hold` (and it then stands still),
 `light_braking_is_the_brakes_torque`, `a_bump_is_ridden_over` (the gate: 10 cm at 5, 20 and 42 m/s),
 `a_kerb_does_not_trip_a_wheel`, `a_car_at_80_mps_does_not_pass_through_a_pole` (the ruling's gate:
@@ -421,14 +424,14 @@ a setting: gameplay writes it (VEH-D6).
 backend. No coefficient a designer would tune is in code: the constants in `wheels.rs` say where the
 step's own approximations hold.
 
-**Built (review).** As above. Provisional on: VEH-02 (review), VEH-04 (review). Measured on the
+**Built (review).** As above. Measured on the
 example car at 60 Hz, all again after the review's findings and with VEH-05's spinning wheels:
 
 | What | Measured | Against |
 |---|---|---|
-| Side force of a rolling wheel, 4,760 cases | within 0.7 % of the load at Full, 0.2 % at Reduced | the tyre model; 1 % allowed |
+| Side force of a rolling wheel, 9,520 wheels | within 0.17 % of the load at Full, 0.21 % at Reduced, over a seam every 5 m | the tyre model; 1 % allowed |
 | Load of a parked car | 13,243.56 N | 13,243.50 N of weight |
-| Creep in a minute, 20 degrees | at most 0.25 mm | 10 mm |
+| Creep in a minute, 20 degrees | at most 0.80 mm, on 20 m and on 200 m | 10 mm |
 | Rolling down 10 degrees | 1.5427 m/s² | 1.5429 by hand |
 | A quarter brake | 3.3780 m/s² | 3.3765 by hand |
 | Full brake from 100 km/h, brush | 40.1 m, 0.98 g | peak friction 1.0 |
@@ -436,6 +439,13 @@ example car at 60 Hz, all again after the review's findings and with VEH-05's sp
 | 10 cm bump at 150 km/h | rises 0.45 m, 13 degrees off level, settles | stays upright |
 | 80 m/s into a 10 cm pole, 15 runs | at most 5 mm of the pole inside the chassis' box | 20 mm |
 | One step under power, release, shared cloud machine | Full 8.5 µs, Reduced 2.0 µs | 15 µs for a whole vehicle |
+| The same with PHYS-55's queries, the brush only, median of 8 or 12 paired runs on a busier machine: before → now | slabs: Full 11.9 → 7.2 µs, Reduced 2.2 → 2.3 µs; height field: 65.8 → 13.8, 2.4 → 2.6; mesh: 64.6 → 14.4, 3.3 → 3.1 | 15 and 3 µs |
+| Now with the Magic Formula too, median of 9 runs on that busy machine (load 6 on 4 cores) | slabs: Full 5.0 with the brush and 7.2 µs with the Magic Formula, Reduced 2.3 and 2.5; height field: 10.5 and **16.4**, 2.6 and **3.6**; mesh: 11.1 and 13.5, **3.1** and **3.3** | 15 and 3 µs; in bold, over |
+
+**On terrain the step misses its hard limits here.** The Magic Formula is over at Full on a height field
+and at Reduced on both, and Reduced on a mesh is over 3 µs with the brush as well. Slabs are within them.
+The reference machine decides (VER-20); a hard limit missed there means culling triangles in the exact
+sweep first (`reviews/exact-sweeps-midphase-ruling.md`, A, ruling 4). VEH-06 measures on terrain too.
 
 **Wheels take a dynamic body for fixed ground.** On one they feel none of its velocity, and they put
 no impulse on it: a car on a moving truck's bed is dragged as if the bed stood still, and a plank under
@@ -450,9 +460,8 @@ holds a parked car also acted on a wheel rolling steadily below 2 m/s, for up to
 1 m/s. It now acts on how fast the patch bends, which is 0 for one that rolls steadily.
 
 Test conditions, and why:
-- The slopes are 20 m boxes and the level ground 100 m slabs: wheel sweeps on larger boxes lose
-  precision until PHYS-55. The cornering test stays on one slab, because a sweep over the seam of two
-  is a few millimetres off for one tick.
+- The slopes are boxes of 20 m and, since PHYS-55, 200 m across, with the same creep on both. The
+  cornering test crosses a seam between slabs every 5 m.
 - The cornering test leaves out 80 of its 9,600 wheels, whose brake asks for within 5 % of the most the tyre holds
   at that angle: they take seconds to settle, and a newton decides whether they lock.
 - A Reduced car need not feel the bump at 150 km/h: it moves 0.7 m between rays.
@@ -468,7 +477,7 @@ Choices and differences from the module spec:
   (`reviews/vehicles-cloth-ruling.md`, 2); it amends the table in
   `reviews/physics-vehicles-recut-ruling.md`, which named VEH-02 alone.
 - **A ball, not a cylinder**, for the sweep (the spec allows either). A cylinder's normal on flat
-  ground was off by up to 3 degrees, the ball's by about 0.1.
+  ground was off by up to 3 degrees, the ball's by about 0.1. Since PHYS-55 the ball is exact.
 - **The last pose is in `Wheels`.** A body's velocity at a tick's edge is not its mean over the tick:
   at rest it still holds part of a tick's gravity. Read as slip, that walked a parked car 1.25 m a
   minute along a 20 degree slope. VEH-08 carries the pose and the bends in its net state, or derives
@@ -486,19 +495,22 @@ Still open:
   next one too, so it takes one tick of gravity without its wheels. Nothing holds a body but
   prediction, whose loop does not run the wheels yet; telling the two steps apart needs an accessor in
   physics for "held out of the step that follows" (the review's finding 6).
-- For PHYS-55: sweeps and rays against one very large box lose precision (about 5 mm on a tilted box
-  200 m across, enough to make the light cart hop; some sweeps against an 8 km box missed).
+- Closed by PHYS-57: a fast chassis caught on a seam of a tilted road, on a speculative contact with
+  the end of the next slab, and fell from 37 to between 13 and 31 m/s in one tick.
+  `tests/drivetrain.rs::a_fast_chassis_passes_over_every_seam` holds it.
 - For VEH-16: wheels on dynamic bodies.
 - The review asked for a fresh reviewer on finding 1's fix before this is `done`.
 - For VEH-09: a parked vehicle never sleeps, because its wheels push it every tick.
-- Person check: handling feel, once a vehicle drives (VEH-06). The numbers above are analytic or
+- Handling feel is approved on traces (VEH-06). The numbers above are analytic or
   plausibility gates; the suite is run again on both backends at PHYS-11.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
 
 ### VEH-04 Tyre models
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-01 | review |
+| P4 | M | VEH-01 | done |
 
 **Goal.** What a tyre does with slip: the brush model a game gets by default, the Magic Formula for
 teams that tune against measured curves, and a table baked from either for traffic. All pure
@@ -578,14 +590,16 @@ Choices and differences from the module spec:
   (VEH-03), not a model's.
 
 Still open:
-- Person check: tyre model changes need a person's read (module spec, Human review required); how the
+- Read by delegated review (`reviews/rays-kernel-seams-handling-ruling.md`, E); how the
   tyres feel is judged once a vehicle drives (VEH-06).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
 
 ### VEH-05 Drivetrain and gearbox
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VEH-03, VEH-04 | review |
+| P4 | L | VEH-03, VEH-04 | done |
 
 **Goal.** A vehicle drives. Its wheels have a spin of their own; an engine or an electric motor turns
 them through a clutch, a gearbox and differentials; and the tyre's force on the ground is what the
@@ -642,7 +656,7 @@ hand), `airborne_wheels_are_stable` (the gate: 18 cases with 0.05 kg m² wheels)
 `a_centre_differential_shares_between_the_axles`, `a_car_pulls_away_and_shifts_up`,
 `the_engine_idles_and_keeps_to_its_redline`, `a_shift_cuts_the_drive_for_its_time`, `a_shift_does_not_jerk_the_car_back`,
 `an_automatic_shifts_by_speed_and_throttle_without_hunting`,
-`a_climb_does_not_make_an_automatic_hunt` (9 climbs), `gears_are_asked_for_and_refused`, `a_gear_asked_for_during_a_shift_comes_after_it`,
+`a_climb_does_not_make_an_automatic_hunt` (9 climbs, on slabs 100 m long since PHYS-57), `gears_are_asked_for_and_refused`, `a_gear_asked_for_during_a_shift_comes_after_it`,
 `reverse_drives_backwards`, `a_closed_throttle_brakes_by_the_engine` (by hand),
 `the_clutch_pedal_lets_go`, `an_electric_motor_pulls_from_standstill`,
 `a_cart_has_wheels_and_no_engine`, `the_answer_does_not_hang_on_the_substeps`,
@@ -658,7 +672,7 @@ tests with the throttle and the gears in use, and `tests/wheels_alloc.rs` its 20
 **Review.** `Wheels` and the chassis hold all that a step carries over. No number a designer would
 tune is in code: what a description leaves open is derived from it, and `drivetrain.rs` says how.
 
-**Built (review).** As above. Provisional on: VEH-03 (review), VEH-04 (review). Measured, on the
+**Built (review).** As above. Measured, on the
 example car at 60 Hz:
 
 | What | Measured | Against |
@@ -669,7 +683,7 @@ example car at 60 Hz:
 | Most a shift at full throttle slows the car | 0.40 m/s², for a tick | 0.11 of it is rolling resistance |
 | 0 to 100 km/h, no air drag yet | 7.4 s, each gear once | 5 to 9 s, plausible |
 | Speed after 8 s at 0.6 throttle, by substeps, tyre and fidelity | within 0.2 % of 16 substeps | 2 % |
-| Creep in a minute | at most 0.25 mm, as in VEH-03 | 10 mm |
+| Creep in a minute | at most 0.80 mm, as in VEH-03 | 10 mm |
 | One step under power, release, shared cloud machine | Full 8.5 µs, Reduced 2.0 µs; Magic Formula 9.8 and 2.1 µs | 15 and 3 µs hard, 10 and 2 µs target |
 
 Choices and differences from the module spec:
@@ -698,32 +712,272 @@ Choices and differences from the module spec:
   inside the counted window.
 
 Still open:
-- For VEH-06: nothing limits wheelspin or locking yet, and with no air drag the top speed is the
-  redline in top gear.
-- For the Decision Maker: `clutch_torque_nm` in the description's schema.
-- Person check: how the shifts, the launch and the engine braking feel (VEH-06, module rule 3).
+- Wheelspin, locking and the air's drag are VEH-06's.
+- The shifts, the launch and the engine braking are approved on traces, not driven (VEH-06).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
 
 ### VEH-06 Assists and aero
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-05 | todo |
+| P4 | M | VEH-05 | review |
 
-**Scope.** ABS, traction control, stability assist, downforce and drag. Gate: braking and skid-pad
-plausibility, and handling feel on traces: the method and bounds in
-`reviews/physics-vehicles-ruling-2.md`, "Handling feel". Write the design targets before tuning.
+**Goal.** A driver can use all of a vehicle's grip without fighting it: brakes that do not lock, drive
+that does not spin the wheels, a car that does not swap ends, and air that slows it. How that handles
+is judged on traces against targets written before anything was tuned.
 
-**Spec.** Task slicing step 6.
+**Design targets, written before the assists were built and before any number was tuned.** They come
+from each vehicle's class and from paper, not from runs. Known when they were written: VEH-05's 7.4 s
+to 100 km/h without air drag, and VEH-03's stops (40.1 m with the brush, 56.7 m locked on the Magic
+Formula). A bound not in this table is the starting bound of `reviews/physics-vehicles-ruling-2.md`,
+"Handling feel", as it stands. A target is met within 5 %, on both tyre models and on both grounds.
+
+| Example car: a 135 kW rear-driven saloon of 1,350 kg | Target | Why |
+|---|---|---|
+| 0 to 100 km/h | 7.5 s | 100 W/kg; road cars of this power and weight take 7 to 8 s |
+| 100 to 0 km/h | 40 m | 0.98 g: tyres of peak 1.0 used well, and the air's help |
+| Skid-pad, 40 m radius | 0.93 g | peak 1.0 less the load transfer's cost, by hand 0.94 |
+| Top speed | 235 km/h | 135 kW against 0.40 v³ of drag and 160 N of rolling resistance, by hand 238 |
+| Understeer gradient, body roll | 2 and 4 degrees a g | the middle of the ruling's ranges |
+
+| Example gravity cart: 45 kg, no engine, rear brakes, no assists | Target or bound | Why |
+|---|---|---|
+| 40 to 0 km/h, full brake | 17 m | 0.37 g is all a rear axle holds as the weight goes forward; it has no ABS, so its full brake must not lock the wheels |
+| Skid-pad, 10 m radius, coasting | 0.95 g | peak 0.9, more at its light wheels' load |
+| Let go on 10 degrees, final speed | 50 km/h | drag 0.33 v² and 2 % rolling resistance, by hand 51 |
+| Step steer, 30 km/h to 0.4 g | the ruling's | |
+| Understeer gradient | the ruling's, 1 to 4 degrees a g | |
+| Body roll | at most 2 degrees a g | 20 cm from the ground and stiff |
+| Half brake in a 0.5 g turn at 30 km/h | yaw rate rises at most 20 %, sideslip under 15 degrees | nothing assists it |
+| Slalom, 9 m at 30 km/h | the ruling's | |
+| Straight, 40 km/h for 60 s down a slope | the ruling's | |
+| 3 cm bump, 0.3 m drop | the ruling's | a tenth and a third of a car's |
+
+| Example motorbike and boat | Target | Judged by |
+|---|---|---|
+| Motorbike 0 to 100, 100 to 0 km/h | 4.0 s, 45 m without lifting a wheel for good | VEH-10: nothing balances it yet |
+| Motorbike steady cornering | 45 degrees of lean, 1.0 g | VEH-10 |
+| Boat top speed, 0 to 40 km/h | 60 km/h, 6 s | VEH-13: nothing floats yet |
+
+**How each trace is measured, also written before.** 60 Hz; assists as the description has them; the
+manoeuvre starts after the vehicle settled. The bot is one fixed driver: it steers at a point ahead of
+it on a line, and holds a speed with the throttle and a light brake.
+
+| Trace | Manoeuvre and measure |
+|---|---|
+| First response | Rolling at 60 km/h, one control steps to 0.5 (steer 0.1). Ticks until the acceleration along the car, or in yaw, has moved by 0.05 (m/s², rad/s²) |
+| 0 to 100, top speed | Full throttle from rest; time; speed after 90 s |
+| Launch | The same run. Greatest slip of a driven wheel from 0.5 s to 100 km/h |
+| 100 to 0 | Full brake. Distance to 0.1 m/s; every wheel's slip from 0.3 s until 10 km/h, below which it stops by locking; greatest way sideways. µ is the tyres' `peak_mu` times the ground's grip |
+| Skid-pad | On the circle the speed rises by 0.25 m/s each second until the bot is 1 m off its line; the greatest acceleration across, averaged over 1 s |
+| Understeer, roll | On a circle of 60 m (cart 10 m) as the speed rises: road-wheel angle, and body roll, against acceleration across. Gradients fitted from 0.1 to 0.4 g; sign checked in every 0.1 g up to 0.8 (cart 0.7) |
+| Step steer | The steer that settles at 0.4 g, found by bisection, put on in one tick. Settled: within 5 % of the last half second's mean of 4 s |
+| Lift-off, braking in a turn | Settled at 0.6 g and 80 km/h, steer held; the throttle closes, or closes with brake 0.4. Rise of the yaw rate over its value before; sideslip at the centre of mass. Recovered: after 1.5 s the yaw rate is no higher than before and sideslip is within 2 degrees of it |
+| Sine with dwell | FMVSS 126's: coasting from 80 km/h, 0.7 Hz with 0.5 s held at the second peak, at 1.5 to 6.5 times the steer for 0.3 g, every amplitude. Yaw rate against its second peak |
+| Slalom | Ten cones; the bot passes each on its side with its middle at least 1.1 m away (cart 0.6) and asks for less than full steer |
+| Straight | Steer 0, 60 s. The yaw rate's swing in the last 10 s is no more than in the first 10 after a second, or under 0.001 rad/s |
+| Bump, drop | At 50 km/h (cart 20). A bob is a swing of the body more than 5 mm above its rest after all wheels are down. Settled: within 5 mm and half a degree |
+| Shifts | Full throttle to 100 km/h, a lift, 0.5 throttle, then braking to a stop |
+| Small changes | Grip ±10 %, speed ±5 %, and steering noise of ±0.01 at every tick. 0 to 100, skid-pad g over the grip, stopping distance over v²/(2 µ g), step steer's 90 % time and its peak over its end value, understeer and roll gradients each move by at most 10 %; the stop and the skid-pad are taken over what physics makes of the change, because v² alone moves by 10.25 %. The rest must still pass |
+| Catch | Assists off, 60 km/h, 0.6 g turn, then full throttle, or a lift. Sideslip passes 10 degrees, and a bot that steers where the car goes brings it under 3 degrees within 3 s |
+
+The two level grounds are slabs and a height field in cells of 1 m.
+
+**Checks corrected and drives added after the review** (`reviews/seams-handling-ruling.md`, B and C),
+written and committed before any of them was run. Where a row here differs from the one above, this one holds;
+a miss from here on is the vehicle's.
+
+| Trace | Now |
+|---|---|
+| Lift-off, braking in a turn: recovered | 1.5 s after: the yaw rate is at most 105 % of before; its best line from 1 to 1.5 s does not rise; speed times yaw rate is no higher than before; sideslip is within 2 degrees |
+| Understeer | The target binds on the brush, the default tyre; the range of 1 to 4 on both |
+| Stop, cart | It has no ABS, so its brakes' torque stops it and not the grip: small changes compare distance over v² |
+| Slalom, small changes to the car | It needs 0.95 g at 60 km/h and the car holds 0.96. Grip ±10 % is driven at 60 km/h times the root of the grip, and speed ±5 % round 57 km/h; every bound holds. The same changes at 60 km/h itself may fail, but gently: sideslip under 8 degrees, and within 0.5 m of the axis 3 s after the last cone |
+| Slalom of 20 cones | At 57 km/h (cart 30). The slalom's bounds, and the greatest distance from the axis near each of the last three cones is within 10 % of the mean at cones 3 to 5; their steer is recorded. A 21st cone stands after them and is not measured, because the way back to the axis swings wider whatever the vehicle |
+| Power slide | Entered at 0.6 g times the grip. With 10 % more grip, second gear lacks the force: the first of full throttle, a lift and a handbrake of 0.5 s that passes 10 degrees counts. Caught in 3 s, as before |
+| Straight, steering noise | The bot holds the line: drift under 0.5 m, and the RMS yaw rate of the last 30 s is at most 1.25 times that of the first 30 |
+| Step steer and lift-off, steering noise | The mean drive of 16 seeds, tick by tick, meets the usual bounds; every seed reaches 90 % of the mean's settled yaw rate in 0.35 s |
+| Sine with dwell at 6.5 times | By itself: yaw rate left, sideslip (recorded), and FMVSS 126's way sideways, at least 1.83 m 1.07 s after the steer starts |
+| Rolling ground | A height field with waves 0.2 m high, 50 m long along the way and 33 m across it |
+| Tilted seams | Slabs of 10 m end to end over hills of 6 m: slopes of 0, 2, 4, 6, 6, 6, 6, 4, 2, 0 degrees and down again. Between two of one slope is a tilted seam; at the others the road bends by 2 degrees |
+| Drives on those two | 20 s straight at the step steer's speed with the bot (drift under 0.5 m, sideslip under the turn's bound, no more than 0.5 m/s lost in a tick); the slalom at 57 km/h (cart 30); lift-off and braking in a turn with the steer found on level ground (rise at most 20 % and the sideslip bound: what the ground does after that is not the vehicle's); the stop (0.3 m sideways, slip at most 0.25, and on rolling ground 1.10 times v²/(2 µ g)) |
+
+**Read first.** Module spec: What to build items 7 and 8, invariants 1 to 7, Performance budget, Task
+slicing step 6. `reviews/physics-vehicles-ruling-2.md`, "Handling feel". VEH-05's implicit solve
+(`drivetrain.rs`): ABS and traction control are limits inside it.
+
+**Change.** `euc_vehicles`: new `src/assists.rs`, `tests/assists.rs` and `tests/handling/` (the trace
+harness); `src/drivetrain.rs` (a brake with a slowest speed, a clutch and an engine with a most),
+`src/wheels.rs` (the assists and the air in the step; a relaxation length for each direction),
+`src/desc.rs` (four `AssistDesc` fields) and the checked-in schema, `src/plugin.rs` (five settings),
+`src/telemetry.rs` (the steered angle), `descs/car.vehicle.ron` and `descs/gravity_cart.vehicle.ron`
+(tuned). No new dependency and no physics API change.
+
+**API.**
+
+```rust
+// AssistDesc gains, with defaults: stability_slip_rad 0.1, stability_gain 8, stability_yaw_rad_s 0.03,
+//   stability_yaw_gain 10. WheelState and WheelTelemetry gain steer_rad: f32.
+// WheelStepContext and VehicleSettings gain assists: AssistMask. SETTING_KEYS: [&str; 7].
+// VehicleInput::assists_override decides when it is there; else the description and the setting both must allow.
+// ChassisForces::impulses() ends with the air's, when there is wind.
+```
+
+**Steps.**
+1. ABS: in the implicit solve a braked wheel has a speed its brake does not take it below, the one of
+   its slip target. The brake is then exactly as strong as that allows: nothing pulses. Under 2 m/s it
+   may lock, so a car stops and parks. The handbrake is not ABS's.
+2. Traction control: the same from above. The clutch carries, and the engine turns, no more than
+   brings the driven wheels to that slip, in reverse too.
+3. The slip target is `target_slip_ratio`, less where the ground holds less and as the tyre also
+   corners.
+4. Steering assist: the steered wheels stay within the angle to their way over the ground at which
+   their tyres hold the most. Slowly driven, that is full lock.
+5. Stability assist: past `stability_slip_rad` of slide at the rear axle it brakes the outer front
+   wheel and closes the throttle. It also brakes that wheel as the vehicle yaws faster than its steer
+   asks for: the steady turn of a bicycle model made from the description, reached with the lag the
+   description's own weights and tyres give. That yaw rate is one number of state in `Wheels`.
+6. Counter-steer: adds the rear's slide past the same angle, never past the way the wheels go.
+7. Air: drag against the motion, implicit, so it never turns a vehicle round; lift from
+   `lift_by_speed` at right angles to the motion, so it does no work. Both at `centre_of_pressure`.
+
+**Tests.** `tests/assists.rs`: `abs_holds_the_slip_on_any_surface`, `a_car_steers_while_it_brakes`,
+`abs_leaves_the_handbrake_and_a_standstill_alone`,
+`traction_control_holds_the_slip_forwards_and_in_reverse`,
+`the_stability_assists_keep_the_ends_from_swapping`,
+`steering_assist_gives_full_lock_at_rest_and_the_best_angle_at_speed`,
+`an_input_decides_then_a_setting_and_the_description`, `drag_and_downforce_are_the_descriptions` (by
+hand), `the_air_gives_no_energy` (500 cases), `a_step_with_the_assists_is_pure_and_finite` (5,000
+seeded steps). `tests/handling`: every trace on slabs for both vehicles and both tyres, against a
+pinned list of known misses, so a new miss fails and so does a mended one; and `record`, ignored, which writes
+them all for a reviewer. `tests/wheels_alloc.rs` steps with every assist and the wind.
+
+**Settings.** The five `vehicles.assists_default.*` become live.
+
+**Done when.** `cargo test -p euc_vehicles`, `xtask check-settings`, `check-deps`, `check-server`,
+`check-plan` and `cargo run -p xtask -- ci` pass, and the traces are recorded.
+
+**Review.** The targets were committed first and none was moved since. No number a designer would tune
+is in code. A miss is in the list below with its number.
+
+**Built (review).** As above. Provisional on: PHYS-57 (review). The traces are recorded on
+the branch that holds its last fixes, with `EUC_TRACES=<folder> cargo test --release -p euc_vehicles --test
+handling -- --ignored record`. **Approved on traces; not driven by a person** (`reviews/rays-kernel-seams-handling-ruling.md`, D).
+
+Every measure meets its bound, on slabs, level terrain, rolling ground and the road of tilted seams and
+under every small change, but for one, in bold below. "Before" is the car as first reviewed, on the brush:
+
+| Trace | Before | Brush | Magic Formula | Target or bound |
+|---|---|---|---|---|
+| Car, 0 to 100 km/h; top speed | 7.63 s; 232 km/h | 7.43 s; 233 km/h | 7.38 s; 234 km/h | 7.5 s; 235 km/h, 5 % |
+| Car, 100 to 0 km/h; over v²/(2 µ g) | 39.2 m; 1.046 | 39.0 m; 1.041 | 38.3 m; 1.022 | 40 m, 5 %; 1.05 |
+| The same with 10 % more grip | **1.079** | 1.049 | 1.030 | 1.05 |
+| Car, slip while braking; greatest in the launch | 0.10 to 0.12; 0.12 | 0.08 to 0.12; 0.12 | 0.06 to 0.12; 0.12 | 0.05 to 0.25; 0.20 |
+| Car, skid-pad | 0.961 g | 0.972 g | 0.943 g | 0.93 g, 5 % |
+| Car, understeer; roll, degrees a g | 2.08; 4.15 | 2.03; 4.10 | 1.82; 4.10 | 2 on the brush, 1 to 4 on both; 4, 5 % |
+| Car, step steer: 90 %, overshoot | 0.14 s, 7.4 % | 0.13 s, 7.5 % | 0.13 s, 6.9 % | 0.35 s, 15 % |
+| Car, lift-off in a turn: rise; yaw rate and acceleration across after 1.5 s | 4.0 %; 102.6 %, 96.1 % | 3.1 %; 101.8 %, 95.3 % | 2.7 %; 101.5 %, 94.6 % | 20 %; 105 %, 100 % |
+| Car, braking in a turn: rise; on tilted seams | 13.1 %; **21.5 %** | 11.2 %; 19.5 % | 10.8 %; 19.2 % | 20 % |
+| Car, slalom: nearest cone; lowest speed | 1.20 m; 96.7 % | 1.17 m; 97.1 % | 1.15 m; 97.2 % | 1.1 m; 95 % |
+| Car, 20 cones at 57 km/h: last swings; their steer | 0.9 %; 4.2 % | 0.9 %; 2.8 % | 0.3 %; 2.4 % | within 10 % |
+| Car, slalom with 10 % more grip, 62.9 km/h: lowest speed | **91.2 %** | 96.6 % | 96.8 % | 95 % |
+| Car, slalom on tilted seams, 57 km/h: nearest cone; lowest speed | 1.17 m; **94.9 %** | 1.12 m; **94.8 %** | 1.11 m; 95.1 % | 1.1 m; 95 % |
+| Car, sine with dwell at 6.5: yaw rate left after 1 s; sideslip; sideways | 0.2 %; 3.3 degrees; 3.09 m | 0.1 %; 3.0 degrees; 3.15 m | 0.3 %; 3.1 degrees; 3.12 m | 35 %; none set; 1.83 m |
+| Car, power slide without assists: reached; caught in | 12.0 degrees; 0.35 s | 12.3 degrees; 0.35 s | 12.0 degrees; 0.35 s | 10 degrees; 3 s |
+| Cart, 40 to 0 km/h; skid-pad | 17.1 m; 0.954 g | 17.1 m; 0.954 g | 17.1 m; 0.957 g | 17 m; 0.95 g, 5 % |
+| Cart, understeer; braking in a turn: rise | 2.52; 7.0 % | 2.52; 7.0 % | 2.19; 5.9 % | 1 to 4; 20 % |
+| Cart, slalom; let go on 10 degrees | 0.635 m; 51.6 km/h | 0.635 m; 51.6 km/h | 0.624 m; 51.6 km/h | 0.6 m; 50 km/h, 5 % |
+| Cart, 0.3 m drop: how high it hops | 14 cm | 1.9 cm | 1.9 cm | two bobs |
+
+**The miss.** Through the slalom over the hills the car on the brush falls to 94.85 % of 57 km/h, against 95 %.
+Where the slope changes under a turning car the stability assist brakes its outer front wheel. Near the
+limit that assist expects up to 15 % less yaw rate than the car settles at. With the exact steady turn of its
+brush tyres instead, the speed holds, but braking in a turn then raises the yaw rate by up to 27 %, over
+the bound of 20 %; the assist is left as it was. Ruled: accepted as a recorded miss, and the bound stays.
+
+**What was wrong, and what was done.**
+- **The stop with 10 % more grip.** The slip target now rises with grip: 1.079 became 1.053. More front brake torque
+  (2,200 and 2,400 N m) left it at 1.053, since the torque does not limit it; a target of 0.124 instead of 0.12 does the rest.
+- **The slalom.** The front tyres worked at their limit, and scrubbed speed off. Stiffer tyres reach their grip at a
+  smaller angle.
+- **Little grip.** Steering assist's angle and the expected yaw rate use the grip the wheels stood on after the
+  last step. Flicked or on the handbrake at grip 0.3 the car slides by at most 0.22 rad with the assists, and swaps ends
+  without them. Steering assist turns the car's way 28 % further there than no assist.
+- **The air.** Lift held for a whole step speeds a body up by a trace, so at least the drag that takes it back is always
+  there. The energy test now counts this and an offset centre of pressure, 2,000 cases.
+- **The cart's hop after a drop** was the tick's fault, not the springs': in steps of a microsecond its wheels
+  never leave the ground. The spring threw the light corner up within one tick, before the damper had
+  felt it move. Past three times the corner's weight the force now fits the end of the tick; below that
+  nothing changes.
+- **The car over a 10 cm bump** meets the same rule. Its body now rises 5.2 cm and dips 1.9 cm, where it rose 3.6 and
+  dipped 1.1; worked out in fine steps it is 4.3 and 1.3. It was about as far under as it is over now. Its wheels are off the ground for 7 ticks, and were for none.
+- **The cart's hop over a 3 cm bump is its own.** The step is as high as its whole travel, and it meets it in one
+  tick at 20 km/h. Worked out in fine steps a corner rises 6 to 8 cm and stays off the ground for 0.18 to
+  0.22 s; the drive shows 6 cm.
+- **Braking in a turn** dips the yaw rate, now by 17 %, within 4 ticks, then lifts it 11 % over at 12. The front tyres
+  take up the brakes in a tick or two and hold 15 % less across at once. The weight needs 0.15 s to come
+  forward; then the front holds more and the rear less, until the stability assist brakes the outer front
+  wheel. The dip comes from a full step of the pedal: pressed over 0.2 s it is 1.6 %, and the rise 9.4 %.
+- **After braking in a turn** the outer front wheel's slip flickers between about 0.05 and 0.11 for 0.4 s, as its
+  stability assist lets go, and the yaw rate ripples by 0.3 degrees a second. Harmless.
+- **A locked wheel** pushed a little to one side, because a tyre bends over a length of its own along and across. It
+  now pushes straight against its slide.
+
+**Small changes.** All hold (`small_changes.csv`). Slaloms at 60 km/h itself with less grip or more speed do miss
+cones, as the method allows, but gently: sideslip at most 3.7 degrees, and back within 1 cm of the axis.
+
+One step, release, on a shared cloud machine (load 1 on 4 cores): median of 5 paired runs of 15 samples, as first
+reviewed and now, in µs; the dearest of pulling, braking and sliding with every assist on:
+
+| Ground | Full, brush | Full, Magic Formula | Reduced, brush | Reduced, Magic Formula |
+|---|---|---|---|---|
+| Slabs | 5.3 → 5.4 | 7.7 → 7.7 | 2.6 → 2.7 | 2.8 → 2.8 |
+| Height field | 10.8 → 10.8 | 12.9 → 13.3 | 2.8 → 2.9 | 2.7 → 3.1 |
+| Mesh | 11.4 → 11.5 | 13.9 → 13.9 | **3.4 → 3.5** | **3.6 → 3.7** |
+
+Full is within its hard 15 µs. **Reduced misses its hard 3 µs on a mesh, by 0.5 to 0.7 µs**, and on a height field with
+the Magic Formula by 0.1. Of the 3.5 µs on a mesh with the brush the four rays take 1.5, the assists 0.15 and the
+wheels, tyres and drivetrain 1.8; on slabs the rays take 0.7 and the rest is the same. The limit stays, and
+the reference machine decides (VER-20); a miss there means culling triangles first. 200 warm steps
+allocate nothing.
+
+Choices and differences from the module spec and from the method above:
+- **The assists hold a slip, they do not chase it.** Inside VEH-05's implicit solve a slip limit is a
+  bound on a speed, so there is no controller to tune and no pulsing.
+- **`expected_rad_s` joins the state in `Wheels`**: VEH-08 must carry it.
+- **Steering assist limits by slip angle, not by a curve over speed**: nothing to tune, and it lets a driver
+  steer into a slide.
+- **A tyre's relaxation length is its own along and across.** A stiffer rear tyre across had lengthened
+  the one they shared, and a shift then slowed the car by 0.66 m/s² for a tick; it is under 0.5 again.
+- **Tuned**: the car's centre of mass is 0.19 m lower than VEH-01's, its tyres stiffer across (52,000 and 86,000 N/rad),
+  peak grip 1.05, brakes 2,350 and 950 N m, slip target 0.124, softer anti-roll bars, 10 N m more torque in the
+  middle, a tighter stability assist, and a lateral Magic Formula curve closer to the brush's; the cart's front tyres softer, its rear
+  ones stiffer, its brake 11 N m from 120.
+- The harness was settled once during the first tuning, the same for every vehicle: how far ahead the bot looks,
+  how fast it comes back to its line, and an aim 0.3 m wider than the cones ask.
+- Top speed is read after 70 s, not 90: 90 s takes the car past the 4,096 m that one physics frame reaches.
+- The cart has no engine, so where the method holds or raises a speed it is pushed at its centre of mass.
+- The slalom has a bound the method lacks: at least 95 % of the speed asked, or a car could pass by braking.
+- The rolling ground and the road of tilted seams are the same on both sides of the line driven straight, so on them the
+  straight run's drift, roll and yaw rate are exactly 0 and those bounds test nothing. The turns do cross the waves.
+- The two runs down a slope use one tilted piece. Traces are at Full only.
+- Older tests follow the example car: they switch its assists and air off where they measure something
+  else, read its centre of mass and understeer from it, and give a brake that only just locks a wheel the time to;
+  `a_rolling_wheel_corners_as_its_tyre_says` has brake torques of its own.
+  The last starts of `a_fast_chassis_passes_over_every_seam` keep the centre of mass the fault was found
+  with.
+- The motorbike and the boat have targets and no traces (VEH-10, VEH-13).
 
 Still open:
-- The handling-feel check waits for PHYS-55 (`reviews/vehicles-cloth-ruling.md`, 6).
-- Person check: VEH-01: read the example descriptions' numbers before a game copies them; they are plausible, not tuned, and nothing has driven them (handling feel is a person's call, module rule 3).
+- The P4 blind feel test, which needs people: not run.
+- Person check: read the example descriptions' numbers before a game copies them (from VEH-01).
 
 ### VEH-07 Telemetry and events
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VEH-05 | review |
+| P4 | S | VEH-05 | done |
 
 **Goal.** Audio, effects, the HUD, haptics and AI can read how every vehicle drives and what it hit,
 without this crate knowing any of them, and reading changes nothing.
@@ -774,7 +1028,7 @@ pair), `two_cars_that_collide_tell_one_impact_each`,
 **Review.** Nothing in the simulation reads telemetry. No threshold for a sound or an effect is in
 this crate.
 
-**Built (review).** As above. Provisional on: VEH-05 (review). Measured, again after the review of VEH-03: a car at 10 m/s into a wall
+**Built (review).** As above. Measured, again after the review of VEH-03: a car at 10 m/s into a wall
 tells one impact of 13,698 N s, against 13,500 of momentum. Differences from the module spec:
 - **The gate's consumer is a stand-in in the test**, not the engine's audio and VFX crates: they may
   not be linked from here (no crate edge), and the bridge is a game's. Nothing was heard or seen.
@@ -791,6 +1045,8 @@ Still open:
 - For VEH-08: a client that re-simulates raises impacts again; prediction decides which are first.
 - For VEH-10 to VEH-13: haptics' hints are the slip, load and compression here; no curve is given.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
+
 ### VEH-08 Net state and pure step
 
 | Milestone | Size | Depends on | Status |
@@ -804,6 +1060,9 @@ re-simulation and round-trip drift tests. Report the step's own cost apart from 
 first step (NETC-22) must have its wheels in the step after. `vehicles.simulate` passes a body over while
 `PhysicsWorld::is_held` says so, which lasts one step too long; ask physics for the bodies held out of
 the step that follows, and test that a held vehicle's second step is a normal one's first.
+
+**From VEH-06.** The state has one more number, `Wheels`' `expected_rad_s`, the yaw rate the stability
+assist expects by now.
 
 **Spec.** Task slicing step 8.
 
@@ -856,7 +1115,8 @@ including `run_manoeuvre`; the panel itself is a world-editor WP.
 | P5 | L | VEH-09, ENV-02 | todo |
 
 **Scope.** Boats on `WaterQuery` (floats at the waterline ±2 cm), the launch vehicle list, pursuit inputs,
-400 active vehicles.
+400 active vehicles. Clamp the water's speed relative to the hull before it pushes the hull, since a water
+level moved in 0 ticks (ENV-37) reads as its whole speed for one tick.
 
 **Spec.** Task slicing step 10; Evolution path v1 (P5).
 

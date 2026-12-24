@@ -10,7 +10,28 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+# `eucalyptus-cook tilemap` (TILE-18).
+[[bin]]
+name = "eucalyptus-cook-tilemap"
+path = "src/bin/eucalyptus-cook-tilemap.rs"
+required-features = ["command"]
+
+[[test]]
+name = "command"
+required-features = ["command"]
+
+[features]
+default = ["command"]
+# The cook command: it opens the project's cache as the asset cook does, which the import and
+# the cook steps do not need.
+command = ["dep:euc_asset_db", "dep:euc_asset_pipeline", "dep:euc_io"]
+
 [dependencies]
+# The command writes its output as the engine's tools do, reads only files under the content
+# folder, and takes the project's cook settings and cache, local and shared (TILE-18).
+euc_asset_db = { workspace = true, optional = true }
+euc_asset_pipeline = { workspace = true, optional = true, default-features = false, features = ["remote"] }
+euc_io = { workspace = true, optional = true }
 # Tile data compressed with zstd, only through euc_compress (IO-05).
 euc_compress = { workspace = true }
 # The import is a cached cook step (APIPE-09).

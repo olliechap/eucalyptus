@@ -4345,6 +4345,7 @@ impl MaterialRuntime {
                             material: id,
                             bind_group: bound.bind_group,
                             pipelines,
+                            revision: (!virtual_textures).then_some(bound.written),
                         });
                     }
                     self.drawn += 1;

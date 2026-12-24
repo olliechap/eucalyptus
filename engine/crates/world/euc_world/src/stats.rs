@@ -3,8 +3,9 @@
 //! [`StreamingStats`] is what the partition knows about itself each tick: how many cells are
 //! in each state, how many bytes are in flight, and the counts the phase gates are written
 //! against: **pop-ins** (content cells in range of a source and not active), **holes** (pop-ins
-//! with no proxy on screen either) and **deadlines** (cells that became active by the tick
-//! the planner said they were needed). [`StreamingStats::publish`] writes them to the engine's
+//! with no proxy on screen either) and **deadlines** (cells active by the tick a source was
+//! predicted to bring them inside their load radius, and interiors staged by the tick a source was predicted
+//! to reach their activate radius). [`StreamingStats::publish`] writes them to the engine's
 //! metrics under `world.*`.
 
 use euc_diagnostics::{BudgetMonitor, MetricDesc, Metrics};
@@ -31,6 +32,8 @@ pub struct StreamingStats {
     pub held: u32,
     pub proxies_resident: u32,
     pub proxies_shown: u32,
+    /// Proxies in range of a source and not resident, this tick (WPART-49).
+    pub late_proxies_now: u32,
     /// Entities cells have spawned and not despawned.
     pub live_entities: u32,
     /// Live cells with an arena, and what their arenas hold: bytes handed out and bytes
@@ -49,10 +52,17 @@ pub struct StreamingStats {
     pub pop_in_events: u64,
     /// Cell-ticks of holes: `holes_now` summed over every tick.
     pub hole_cell_ticks: u64,
-    /// Cells that became active by their due tick.
+    /// Wants of content cells active by the tick a source was predicted to bring the cell
+    /// inside its load radius (WPART-48), and interior wants staged by the tick a source was
+    /// predicted to reach the activate radius (WPART-47). Each want is judged once.
     pub deadlines_met: u64,
-    /// Cells that became active after their due tick.
+    /// Wants of cells and of interiors that were later than that tick, or were let go after it
+    /// without being met (WPART-49).
     pub deadlines_missed: u64,
+    /// Proxy-ticks of late proxies: `late_proxies_now` summed over every tick.
+    pub late_proxy_ticks: u64,
+    /// Times a proxy came into range of a source while not resident.
+    pub late_proxy_events: u64,
     pub requests: u64,
     pub read_failures: u64,
     pub timeouts: u64,
@@ -83,6 +93,9 @@ pub struct StreamingStats {
     pub interior_pop_in_events: u64,
     /// Interior-ticks a source stood in an interior that was not active.
     pub interior_hole_ticks: u64,
+    /// The interiors' share of `deadlines_met` and `deadlines_missed` (WPART-47).
+    pub interior_deadlines_met: u64,
+    pub interior_deadlines_missed: u64,
 }
 
 /// Where `state` is in [`StreamingStats::cells`].
@@ -111,7 +124,7 @@ pub const CELL_STATES: [CellState; 7] = [
 
 /// The metrics [`StreamingStats::publish`] writes. Register them once with the engine's
 /// registry.
-pub const WORLD_METRICS: [MetricDesc; 14] = [
+pub const WORLD_METRICS: [MetricDesc; 15] = [
     MetricDesc::gauge("euc.world.cells_active", "count", "Cells that are active."),
     MetricDesc::gauge(
         "euc.world.cells_resident",
@@ -136,7 +149,7 @@ pub const WORLD_METRICS: [MetricDesc; 14] = [
     MetricDesc::gauge(
         "euc.world.deadline_hit_ratio",
         "permille",
-        "Share of cells that became active by the tick they were needed.",
+        "Share of cells active, and interiors staged, by the tick they were needed.",
     ),
     MetricDesc::counter(
         "euc.world.pop_in",
@@ -156,7 +169,12 @@ pub const WORLD_METRICS: [MetricDesc; 14] = [
     MetricDesc::counter(
         "euc.world.deadline_miss",
         "count",
-        "Cells that became active after the tick they were needed.",
+        "Cells active, interiors staged, or either let go, after the tick they were needed.",
+    ),
+    MetricDesc::counter(
+        "euc.world.late_proxy",
+        "count",
+        "Proxy-ticks an HLOD proxy in range of a source was not resident.",
     ),
     MetricDesc::counter(
         "euc.world.cells_failed",
@@ -186,7 +204,7 @@ impl StreamingStats {
         self.cells[state_index(state)]
     }
 
-    /// The share of cells with a due tick that became active by it; 1 when none has yet.
+    /// The share of deadlines met, of cells and of interiors; 1 when none has been judged yet.
     pub fn deadline_hit_ratio(&self) -> f64 {
         let total = self.deadlines_met + self.deadlines_missed;
         if total == 0 {
@@ -238,6 +256,11 @@ impl StreamingStats {
             "euc.world.deadline_miss",
             self.deadlines_missed,
             previous.deadlines_missed,
+        );
+        count(
+            "euc.world.late_proxy",
+            self.late_proxy_ticks,
+            previous.late_proxy_ticks,
         );
         count(
             "euc.world.cells_failed",

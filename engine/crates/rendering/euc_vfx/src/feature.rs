@@ -1986,7 +1986,8 @@ impl RenderFeature for VfxFeature {
     }
 
     /// Blends particles over the lit HDR, through the renderer's translucency queue (VFX-26),
-    /// so it builds before the queue is drawn.
+    /// so it builds before the queue is drawn. The simulation collides with the G-buffer as
+    /// lighting leaves it, so it builds after what draws there, such as the sea (VFX-29).
     fn uses(&self) -> Vec<ResourceUse> {
         vec![
             ResourceUse::new(InsertionPoint::Translucency, SCENE_HDR, UseKind::Modify),
@@ -1995,6 +1996,8 @@ impl RenderFeature for VfxFeature {
                 TRANSLUCENT_QUEUE,
                 UseKind::Modify,
             ),
+            ResourceUse::new(InsertionPoint::Lighting, GBUFFER_DEPTH, UseKind::Read),
+            ResourceUse::new(InsertionPoint::Lighting, GBUFFER_NORMAL, UseKind::Read),
         ]
     }
 

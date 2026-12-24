@@ -55,6 +55,7 @@ mod entities;
 mod grid;
 mod hlod;
 mod hlod_runtime;
+mod indoors;
 mod instance;
 mod layers;
 pub mod manifest;
@@ -70,6 +71,7 @@ mod static_mesh;
 mod stats;
 mod stream;
 mod types;
+mod view;
 
 pub use activate::{
     Activation, ActivationCounters, CellLayerActivated, CellLayerDeactivated, CellMemoryRow,
@@ -130,8 +132,8 @@ pub use settings::{
     PartitionSettings, ACTIVATE_SLICE_SETTING, CELL_ARENA_COMMIT_SETTING,
     CELL_ARENA_RESERVE_SETTING, HLOD_HYSTERESIS_SETTING, INTERIOR_ACTIVATE_RADIUS_SETTING,
     INTERIOR_STREAM_RADIUS_SETTING, LOAD_RADIUS_SETTINGS, LOOKAHEAD_SETTING,
-    MAX_RESIDENT_CELLS_SETTING, REBASE_DISTANCE_SETTING, STREAM_INFLIGHT_SETTING,
-    WEB_CELL_ARENA_RESERVE_SETTING,
+    MAX_RESIDENT_CELLS_SETTING, PORTAL_VIEW_MARGIN_SETTING, REBASE_DISTANCE_SETTING,
+    STREAM_INFLIGHT_SETTING, WEB_CELL_ARENA_RESERVE_SETTING,
 };
 pub use spatial::{
     distance_squared_to_bounds, CellRayHit, QueryMask, SpatialEntry, SpatialIndex,

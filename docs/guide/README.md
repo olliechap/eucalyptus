@@ -24,7 +24,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Read menus aloud for players without a screen reader | [UI](ui.md#read-menus-aloud) |
 | Read keys, pads, the mouse, clicks and touch | [Input](input.md) |
 | Walk a character, collide, walk to a clicked point | [Movement](movement.md) |
-| Make 3D ground slippery or slow; rivers, wind, bounce pads, knockback | [Surfaces and pushes](surfaces.md) |
+| Make 3D ground slippery or slow; rivers, wind, bounce pads, knockback; swimming and diving | [Surfaces and pushes](surfaces.md) |
 | Aim a character's arms, spine and head at a target | [Aiming](aiming.md) |
 | Make many characters walk a navmesh, a horde chase the player, or enemies climb walls | [Crowds and hordes](crowds.md) |
 | Make enemies fly: hover over the player, go round walls, swoop | [Flying enemies](flying.md) |
@@ -44,7 +44,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Shade an isometric pixel scene: ramps, dither, shadows, light, sway | [Isometric style](iso-style.md) |
 | Run conversations with choices, barks and voice lines; cutscenes that switch data layers | [Dialogue and scenes](dialogue.md) |
 | Play music and sound effects | [Audio](audio.md) |
-| Ask where the water is for boats and swimming, draw the sea, and how many waves to use | [Water and waves](water.md) |
+| Draw a lake, a pool or the sea, colour it, raise or drain it, put lamps in it, and ask where the water is for boats and swimming | [Water and waves](water.md) |
 | Build for the browser and package a release | [Web build](web.md) |
 | Check frames without a person looking: screenshots, replays, CPU frames | [Checking frames](checking-frames.md) |
 | Tell the engine team what is missing | [Engine feedback](engine-feedback.md) |

@@ -8,8 +8,8 @@ use euc_ecs::Component;
 use euc_gameplay_stamina::{Stamina, StaminaParams};
 use euc_math::{det, Quat, Transform, Vec3, WorldPos};
 use euc_physics::{
-    move_and_slide, serde_math, BodyHandle, CharacterShape, Collider, MoveResult, OverlapHit,
-    QueryFilter, Ray, SceneQuery, ShapeRef,
+    move_and_slide, serde_math, BodyHandle, CharacterShape, Collider, MoveResult, MoveSettings,
+    OverlapHit, QueryFilter, Ray, SceneQuery, ShapeRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +27,15 @@ const LADDER_EXIT_SLACK: f64 = 2e-3;
 /// The slowest rebound a bouncy surface makes, m/s.
 const MIN_BOUNCE_MPS: f32 = 1.0;
 
+/// The share of the depth swimming starts at below which it ends.
+const SWIM_LEAVE: f32 = 0.9;
+/// A diver this close to its floating depth is at the surface.
+const SWIM_SURFACE_M: f32 = 0.05;
+/// A swimmer this close to its floating depth can climb out.
+const SWIM_OUT_M: f32 = 0.3;
+/// How soon a swimmer reaches its floating depth.
+const SWIM_FLOAT_S: f32 = 0.2;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MovementMode {
     Walking,
@@ -43,9 +52,18 @@ pub enum MovementMode {
     /// the ground body so a hand-back does not carry the pawn twice; the owner writes the pawn's
     /// transform and sets the next mode when it hands the pawn back.
     External,
+    /// At the surface of deep water, floating at [`MovementParams::swim_float`].
+    Swimming,
+    /// Under water: the pawn goes where it looks.
+    Diving,
 }
 
 impl MovementMode {
+    /// Swimming or diving.
+    pub fn is_in_water(self) -> bool {
+        matches!(self, Self::Swimming | Self::Diving)
+    }
+
     pub fn is_grounded(self) -> bool {
         matches!(
             self,
@@ -167,6 +185,24 @@ pub struct CharacterMovement {
     /// reads as a discontinuity; saves leave it out.
     #[serde(skip)]
     pub moved_by_surroundings: bool,
+    /// Seconds left of the last throw ([`MovementVolume::carry_s`](crate::MovementVolume),
+    /// [`MovementPush::carry_s`](crate::MovementPush)): until then the pawn changes its velocity
+    /// by no more than [`MovementParams::thrown_accel`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub thrown_left: f32,
+    /// The part of `velocity` that is the flow the pawn is in, less what a wall stops. What it does itself is
+    /// [`Self::own_velocity`], which animation and footsteps read. A report; saves leave it out.
+    #[serde(skip)]
+    pub carried: Vec3,
+    /// How far the feet are below the surface of water a pawn can swim in, metres; 0 out of it.
+    /// A report; saves leave it out, an `External` pawn has 0, and so has one a client does not
+    /// own, since nothing sends it.
+    #[serde(skip)]
+    pub water_depth: f32,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 impl Component for CharacterMovement {}
@@ -205,14 +241,20 @@ impl SprintStamina {
     }
 
     /// One fixed tick for a pawn in state `m` with `intent`: the meter is used while the intent
-    /// would sprint on the ground (sprint held, moving, standing, walking or sprinting), and the
-    /// returned intent keeps `sprint` only when the meter granted it.
+    /// would sprint (sprint held, moving, and walking or sprinting upright, or in the water), and
+    /// the returned intent keeps `sprint` only when the meter granted it.
     pub fn gate(&mut self, m: &CharacterMovement, intent: &MoveIntent, dt: f32) -> MoveIntent {
         let mut intent = *intent;
         let sprinting = intent.sprint
             && intent.move_axis.length() > 1e-3
             && !m.crouched
-            && matches!(m.mode, MovementMode::Walking | MovementMode::Sprinting);
+            && matches!(
+                m.mode,
+                MovementMode::Walking
+                    | MovementMode::Sprinting
+                    | MovementMode::Swimming
+                    | MovementMode::Diving
+            );
         let granted = self.meter.step(&self.params, sprinting, dt);
         if sprinting && !granted {
             intent.sprint = false;
@@ -270,7 +312,15 @@ impl CharacterMovement {
             steep_pushed_out: Vec3::ZERO,
             pushed_by_mover: false,
             moved_by_surroundings: false,
+            thrown_left: 0.0,
+            carried: Vec3::ZERO,
+            water_depth: 0.0,
         }
+    }
+
+    /// The pawn's velocity relative to what carries it: zero for one that stands in a river.
+    pub fn own_velocity(&self) -> Vec3 {
+        in_flow(self.velocity, self.carried)
     }
 
     /// Adds one move's pushes out of characters and movers.
@@ -384,18 +434,28 @@ pub fn step_movement(
         feet
     };
     // The surface and volumes act where the pawn stands once the ground has carried it.
-    let felt = if m.mode.is_grounded() || m.mode == MovementMode::Falling {
+    let felt = if m.mode.is_grounded() || m.mode == MovementMode::Falling || m.mode.is_in_water() {
         Felt::at(s, &s.params.shape(m.crouched), feet, m.mode.is_grounded())
-    } else {
+    } else if m.mode == MovementMode::External {
         Felt::NOTHING
+    } else {
+        // Nothing moves a pawn on a wall, a ladder or a ledge, but it can still be under water.
+        Felt {
+            water: Felt::at(s, &s.params.shape(m.crouched), feet, false).water,
+            ..Felt::NOTHING
+        }
     };
-    let flying_on = m.moved_by_surroundings && m.mode == MovementMode::Falling;
+    let flying_on =
+        m.moved_by_surroundings && (m.mode == MovementMode::Falling || m.thrown_left > 0.0);
     m.moved_by_surroundings = felt.adds_speed() || flying_on;
     let s = &Step { pawn: s, felt };
-    if felt.jump <= 0.0 {
+    if felt.jump <= 0.0 && !m.mode.is_in_water() {
         m.jump_buffer_left = 0.0;
     }
     throw(s, m, feet);
+    m.carried = felt.flow;
+    m.water_depth = felt.water.unwrap_or(0.0).max(0.0);
+    enter_or_leave_water(s, m, feet, &intent);
     let pos = match m.mode {
         MovementMode::Walking | MovementMode::Sprinting | MovementMode::Crouching => {
             ground_tick(s, m, feet, &intent, edges, rm)
@@ -409,7 +469,9 @@ pub fn step_movement(
             m.ground_body = None;
             feet
         }
+        MovementMode::Swimming | MovementMode::Diving => swim_tick(s, m, feet, &intent, rm),
     };
+    m.thrown_left = (m.thrown_left - s.dt).max(0.0);
     if m.mode == before {
         m.mode_time += s.dt;
     } else {
@@ -431,11 +493,18 @@ fn throw(s: &Step, m: &mut CharacterMovement, feet: WorldPos) {
         return;
     }
     let mut v = m.velocity + felt.impulse;
+    // One straight up leaves air control as it was.
+    if flat(felt.impulse) != Vec3::ZERO {
+        m.thrown_left = m.thrown_left.max(s.push.carry());
+    }
     if speed > 0.0 {
         // At least the launch speed along the launch, so a pad throws every pawn as far however
         // it came in, and the ticks a pawn takes to leave the pad add nothing.
         let along = felt.launch * (1.0 / speed);
         v += along * (speed - v.dot(along)).max(0.0);
+        if flat(felt.launch) != Vec3::ZERO {
+            m.thrown_left = m.thrown_left.max(felt.carry_s);
+        }
     }
     if m.mode.is_grounded() && (v.y > 0.0 || felt.gravity < 0.0) {
         v += body_velocity(s, m.ground_body, feet);
@@ -499,6 +568,15 @@ struct Edges {
 
 fn finite(v: Vec3) -> bool {
     v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
+
+/// `rate`, within what a pawn still in a throw can do.
+fn after_throw(s: &Step, m: &CharacterMovement, rate: f32) -> f32 {
+    if m.thrown_left > 0.0 {
+        rate.min(s.params.thrown_accel)
+    } else {
+        rate
+    }
 }
 
 fn flat(v: Vec3) -> Vec3 {
@@ -659,7 +737,8 @@ fn ground_tick(
         rate(2.0 * p.sprint_speed, p.turn_time)
     } else {
         rate(p.sprint_speed, p.accel_time)
-    }) * dt;
+    });
+    let step = after_throw(s, m, step) * dt;
     m.velocity = with_flow(approach(own, target, step), s.felt.flow);
     if intent.wish().length() > 1e-3 {
         m.facing_yaw = yaw_of(intent.wish());
@@ -674,6 +753,7 @@ fn ground_tick(
     );
     m.add_pushes(&r);
     m.velocity = flat(clip_velocity(m.velocity, &r));
+    m.carried = flat(clip_velocity(m.carried, &r));
     after_ground_move(s, m, &r, intent)
 }
 
@@ -757,7 +837,7 @@ fn air_move(
     let dt = s.dt;
     let h = flat(m.velocity);
     let wish = intent.wish();
-    let air_rate = p.air_control * rate(p.sprint_speed, p.accel_time);
+    let air_rate = after_throw(s, m, p.air_control * rate(p.sprint_speed, p.accel_time));
     let own = in_flow(h, s.felt.flow);
     // A thick medium holds the pawn to its speed; otherwise a fast pawn keeps its own.
     let top = p.walk_speed * s.felt.speed;
@@ -791,6 +871,7 @@ fn air_move(
     );
     m.add_pushes(&r);
     m.velocity = clip_velocity(m.velocity, &r);
+    m.carried = flat(clip_velocity(m.carried, &r));
     if try_grab(s, m, &r, intent) {
         return r.position;
     }
@@ -870,7 +951,182 @@ fn slide_tick(
     );
     m.add_pushes(&r);
     m.velocity = flat(clip_velocity(m.velocity, &r));
+    m.carried = flat(clip_velocity(m.carried, &r));
     after_ground_move(s, m, &r, intent)
+}
+
+/// Starts swimming where the water is deep enough, and stands or falls where it no longer is.
+/// The depth to leave at is a little less than the depth to start at, so a pawn at the edge does
+/// not flicker between the two.
+fn enter_or_leave_water(s: &Step, m: &mut CharacterMovement, feet: WorldPos, intent: &MoveIntent) {
+    let p = s.params;
+    let deep = p.standing_height() * p.swim_depth;
+    let depth = s.felt.water.unwrap_or(f32::NEG_INFINITY);
+    if m.mode.is_in_water() {
+        if depth >= deep * SWIM_LEAVE {
+            return;
+        }
+        m.mode = MovementMode::Falling;
+        // On a beach the pawn stands up at once, with no tick of falling.
+        let r = move_and_slide(
+            s.query,
+            &p.shape(m.crouched),
+            feet,
+            Vec3::ZERO,
+            &p.ground_settings(),
+            &s.filter,
+        );
+        if m.velocity.y <= p.swim_speed
+            && let Some(g) = r.grounded
+        {
+            m.velocity = flat(m.velocity);
+            m.grounded = true;
+            m.ground_normal = g.normal;
+            m.ground_body = Some(g.body);
+            m.mode = ground_mode(m, intent);
+        }
+        return;
+    }
+    let grounded = m.mode.is_grounded();
+    // A pawn on its way up, from a jump or a geyser, finishes the flight first.
+    let falls_in = m.mode == MovementMode::Falling && m.velocity.y <= p.swim_speed;
+    if depth < deep || !(grounded || falls_in) {
+        return;
+    }
+    if grounded {
+        m.velocity += body_velocity(s, m.ground_body, feet);
+    }
+    m.mode = MovementMode::Swimming;
+    m.grounded = false;
+    m.ground_body = None;
+    m.coyote_left = 0.0;
+    m.jump_buffer_left = 0.0;
+}
+
+/// Swimming and diving. At the surface the pawn swims level and floats up or down to its
+/// floating depth. Crouch dives; under water it swims the way it looks, jump rises, crouch
+/// sinks, and with no input it stays where it is.
+fn swim_tick(
+    s: &Step,
+    m: &mut CharacterMovement,
+    feet: WorldPos,
+    intent: &MoveIntent,
+    rm: Vec3,
+) -> WorldPos {
+    let p = s.params;
+    let dt = s.dt;
+    let depth = s.felt.water.unwrap_or(0.0);
+    // How far the pawn is below where it floats.
+    let under = depth - p.standing_height() * p.swim_float;
+    if m.crouched && headroom(s, feet) {
+        m.crouched = false;
+    }
+    if m.jump_buffer_left > 0.0 && under < SWIM_OUT_M && !m.crouched {
+        let dir = if intent.wish().length() > 1e-3 {
+            intent.wish()
+        } else {
+            intent.forward()
+        };
+        // A bank or a hull is met at the water line; a dock's edge hangs above it.
+        let plan = [-0.1, 0.15].into_iter().find_map(|above| {
+            let low = (depth + above).max(0.05);
+            plan_ledge(s, feet, dir, Ledge::OutOfWater { low })
+        });
+        if let Some(plan) = plan {
+            return start_mantle(s, m, plan, dir);
+        }
+    }
+    let diving = intent.crouch || (m.mode == MovementMode::Diving && under > SWIM_SURFACE_M);
+    m.mode = if diving {
+        MovementMode::Diving
+    } else {
+        MovementMode::Swimming
+    };
+    let moving = intent.move_axis.length() > 1e-3;
+    let speed = if intent.sprint && moving {
+        p.swim_sprint_speed
+    } else {
+        p.swim_speed
+    } * s.felt.speed;
+    let to_float = under / SWIM_FLOAT_S;
+    let target = if diving {
+        let ahead = intent.move_axis.y;
+        let (sin, cos) = (det::sin(intent.look_pitch), det::cos(intent.look_pitch));
+        let lift = f32::from(u8::from(intent.jump)) - f32::from(u8::from(intent.crouch));
+        let w =
+            intent.wish() + intent.forward() * (ahead * (cos - 1.0)) + UP * (sin * ahead + lift);
+        let w = w * (1.0 / w.length().max(1.0)) * speed;
+        // Never up past where it floats.
+        Vec3::new(w.x, w.y.min(to_float.max(0.0)), w.z)
+    } else {
+        let w = intent.wish() * speed;
+        Vec3::new(w.x, to_float.clamp(-p.swim_speed, p.swim_speed), w.z)
+    };
+    let own = in_flow(m.velocity, s.felt.flow);
+    // Water resists harder the faster the pawn moves through it, so a plunge from high up ends
+    // within a few metres.
+    let hard = (own - target).length() / p.swim_sprint_speed.max(0.1);
+    let own = approach(
+        own,
+        target,
+        after_throw(s, m, p.swim_accel * hard.max(1.0)) * dt,
+    );
+    m.velocity = with_flow(own, s.felt.flow);
+    if moving {
+        m.facing_yaw = yaw_of(intent.wish());
+    }
+    let r = move_and_slide(
+        s.query,
+        &p.shape(m.crouched),
+        feet,
+        m.velocity * dt + rm,
+        &p.free_settings(),
+        &s.filter,
+    );
+    if !diving && let Some(up) = step_out(s, feet, flat(m.velocity * dt), &r) {
+        // Further in one tick than a swimmer moves, so its motion record is stamped.
+        m.moved_by_surroundings = true;
+        return up;
+    }
+    m.add_pushes(&r);
+    m.velocity = clip_velocity(m.velocity, &r);
+    m.carried = flat(clip_velocity(m.carried, &r));
+    m.grounded = false;
+    try_grab(s, m, &r, intent);
+    r.position
+}
+
+/// The step under water that stopped a swimmer at the surface, climbed as a walker would climb
+/// it, so stairs and rocks lead out of the water. The controller itself steps only from ground.
+fn step_out(s: &Step, feet: WorldPos, along: Vec3, r: &MoveResult) -> Option<WorldPos> {
+    let p = s.params;
+    let len = along.length();
+    let dir = along.normalize_or_zero();
+    let gone = |to: WorldPos| to.relative_to(feet).dot(dir);
+    if len < 1e-4 || gone(r.position) > len * 0.5 {
+        return None;
+    }
+    let shape = p.shape(false);
+    // Down in one straight move, so the capsule's round foot rests on the edge it meets and does
+    // not slide back off it.
+    let slide = |from: WorldPos, delta: Vec3, max_iterations: u8| {
+        let settings = MoveSettings {
+            max_iterations,
+            ..p.free_settings()
+        };
+        move_and_slide(s.query, &shape, from, delta, &settings, &s.filter)
+    };
+    let raised = feet.offset(UP * p.step_height_m);
+    if !path_clear(s, &shape, feet, raised) {
+        return None;
+    }
+    // Far enough over the edge for the foot to stand on it.
+    let over = slide(raised, dir * len.max(p.radius * 0.5), 4);
+    if gone(over.position) <= len * 0.5 {
+        return None;
+    }
+    let down = slide(over.position, DOWN * p.step_height_m, 1);
+    down.grounded.map(|_| down.position)
 }
 
 /// Starts climbing or a ladder if this move touched one and the input points at it.
@@ -1154,12 +1410,14 @@ fn ladder_tick(
     r.position
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Ledge {
     /// A jump into a low obstacle: over it when thin, onto it when deep.
     Vault,
     /// Over the top edge of a climb wall or off the top of a ladder.
     Over,
+    /// Out of the water onto a bank, a dock or a boat whose side is met `low` above the feet.
+    OutOfWater { low: f32 },
 }
 
 /// Plans a path over or onto the obstacle ahead along `dir`, or `None` when there is no
@@ -1177,9 +1435,13 @@ fn plan_ledge(s: &PawnStep, feet: WorldPos, dir: Vec3, use_: Ledge) -> Option<Ma
             p.vault_max_height,
             p.vault_probe_distance,
         ),
-        Ledge::Over => (0.0, shape.height() + 0.3, 1.0),
+        Ledge::Over | Ledge::OutOfWater { .. } => (0.0, shape.height() + 0.3, 1.0),
     };
-    let low = feet.offset(UP * (min_rise * 0.5).max(0.05));
+    let low = match use_ {
+        Ledge::OutOfWater { low } => low,
+        _ => (min_rise * 0.5).max(0.05),
+    };
+    let low = feet.offset(UP * low);
     let face = s
         .query
         .raycast(&Ray::new(low, dir, p.radius + p.skin + probe), &s.filter)?;

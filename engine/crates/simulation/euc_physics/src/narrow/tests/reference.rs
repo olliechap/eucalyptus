@@ -5,7 +5,8 @@
 //!   apart, so it is no less.
 //! - Overlapping: any direction's push parts the shapes, so the kernel's is checked to be a push of
 //!   that size, and the least push is found by trying every face normal and every pair of edges of two
-//!   flat-sided cores, or, with a cylinder, by searching the sphere of directions.
+//!   flat-sided cores, every piece of the boundary of a cylinder with another core, or, with two
+//!   cylinders, by searching the sphere of directions.
 
 use euc_math::{Quat, Vec3};
 
@@ -309,6 +310,60 @@ pub(super) fn least_push(a: &Ref, b: &Ref) -> (f64, V) {
     best
 }
 
+/// The least push between a cylinder and a core of corners and edges, by every way out there can be.
+/// The boundary of the two's difference is made of pieces that each fix the way out or leave it one
+/// turn: a face of the flat one, an end of the cylinder, a corner against the cylinder's side (square to
+/// its axis), or an edge against a rim (square to the edge). Each turn is scanned and its low points
+/// closed in on, so nothing here depends on where a search starts. `None` without a cylinder. Of two
+/// cylinders it leaves out a rim against a rim, which has two turns.
+pub(super) fn least_push_by_pieces(a: &Ref, b: &Ref) -> Option<f64> {
+    let (round, flat) = match (&a.kind, &b.kind) {
+        (Kind::Cylinder(..), _) => (a, b),
+        (_, Kind::Cylinder(..)) => (b, a),
+        _ => return None,
+    };
+    let two = matches!(flat.kind, Kind::Cylinder(..));
+    let either = |n: V| push(a, b, n).min(push(a, b, -n));
+    let [x, axis, z] =
+        [v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0)].map(|e| turn(round.q, e));
+    let other = two.then(|| turn(flat.q, v(0.0, 1.0, 0.0)));
+    let mut least = either(axis).min(other.map_or(f64::INFINITY, either));
+    for n in &flat.normals {
+        least = least.min(either(*n));
+    }
+    const STEPS: usize = 256;
+    let step = std::f64::consts::PI / STEPS as f64;
+    let mut scan = |u: V, w: V| {
+        let at = |t: f64| either(u * t.cos() + w * t.sin());
+        let row: Vec<f64> = (0..STEPS).map(|i| at(i as f64 * step)).collect();
+        for i in 0..STEPS {
+            let (before, after) = (row[(i + STEPS - 1) % STEPS], row[(i + 1) % STEPS]);
+            // No low point round one well over the best can come below it.
+            if row[i] > before || row[i] > after || row[i] > least + 0.05 {
+                continue;
+            }
+            let (mut lo, mut hi) = ((i as f64 - 1.0) * step, (i as f64 + 1.0) * step);
+            for _ in 0..60 {
+                let (p, q) = (lo + (hi - lo) * 0.382, lo + (hi - lo) * 0.618);
+                let (f, g) = (at(p), at(q));
+                least = least.min(f).min(g);
+                if f <= g {
+                    hi = q;
+                } else {
+                    lo = p;
+                }
+            }
+        }
+    };
+    // Half a turn is enough, since each way is tried both ways round.
+    scan(x, z);
+    for e in flat.edges.iter().chain(&other) {
+        let u = e.any_perpendicular();
+        scan(u, cross(*e, u));
+    }
+    Some(least)
+}
+
 /// How wrong a contact is.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Judged {
@@ -344,7 +399,22 @@ pub(super) fn judge(a: &Ref, b: &Ref, c: &Contact) -> Judged {
     } else {
         // A push the size of the gap must part them, and there must be none smaller.
         out.too_wide = (gap - held).max(0.0);
-        out.too_narrow = (-gap - least_push(a, b).0.max(0.0)).max(0.0);
+        let two = matches!((&a.kind, &b.kind), (Kind::Cylinder(..), Kind::Cylinder(..)));
+        let pieces = least_push_by_pieces(a, b);
+        // The pieces are every way out of a cylinder whose core the other's core is in, but for the
+        // rims of two. While only the radii overlap the points show the gap to be the least.
+        if let Some(least) = pieces.filter(|_| !two && -held > a.radius + b.radius) {
+            assert!(
+                -held >= least - 1e-9,
+                "the reference is over a push that parts them: {least:e}, {held:e}"
+            );
+        }
+        let least = match pieces {
+            Some(least) if two => least.min(least_push(a, b).0),
+            Some(least) => least,
+            None => least_push(a, b).0,
+        };
+        out.too_narrow = (-gap - least.max(0.0)).max(0.0);
     }
     // Between two flat-sided shapes a point is on both surfaces, so it is no more inside than out.
     // A round one's outline is a polygon inside it, and its points with it.

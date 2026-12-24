@@ -370,6 +370,11 @@ where
                     event_loop.exit();
                 }
             }
+            // The browser asks for frames as fast as the display shows them. While the GPU is still
+            // busy with the last ones, drawing another only makes a queue the player waits
+            // behind, so this one is left out and the next request tries again (RHI-46).
+            #[cfg(target_arch = "wasm32")]
+            WindowEvent::RedrawRequested if !client.frame_room() => {}
             WindowEvent::RedrawRequested => match frame(client, game) {
                 Ok(true) => {
                     // The game draws from the first frame its renderer is ready for (REND-47).

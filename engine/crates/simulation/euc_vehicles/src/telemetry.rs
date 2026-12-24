@@ -21,6 +21,8 @@ pub struct WheelTelemetry {
     pub surface: SurfaceType,
     /// How fast it turns, positive when it rolls forward.
     pub spin_rad_s: f32,
+    /// How far it is steered, to the right.
+    pub steer_rad: f32,
     /// 0 rolling freely, positive under drive, -1 locked.
     pub slip_ratio: f32,
     /// In radians, positive when it travels to the right of where it points.
@@ -44,6 +46,7 @@ impl WheelTelemetry {
             grounded: wheel.grounded,
             surface: wheel.surface,
             spin_rad_s: wheel.spin_rad_s,
+            steer_rad: wheel.steer_rad,
             slip_ratio: wheel.slip[0],
             slip_angle: det::atan2(wheel.slip[1], 1.0),
             load_n: wheel.load_n,

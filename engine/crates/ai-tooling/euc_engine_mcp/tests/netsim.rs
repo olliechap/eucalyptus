@@ -30,8 +30,8 @@ fn project(name: &str) -> Project {
         .join(format!("euc_mcp_netsim_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("config")).unwrap();
-    // These tests compare ticks and hashes, so a busy host must not cut a step short: the
-    // longest wall budget a project may set (MCP-44).
+    // A step cut at the wall budget ends on another tick on every run. A loaded machine can take
+    // longer than the default 30 s over the long ones here (MCP-44).
     std::fs::write(
         root.join("config/engine-mcp.ron"),
         "{ \"mcp.netsim_call_budget_s\": 600 }",
@@ -41,10 +41,15 @@ fn project(name: &str) -> Project {
 }
 
 fn call(registry: &mut Registry, tool: &str, args: Value) -> Result<Value, String> {
-    registry
+    let value = registry
         .call(tool, &args, &CallContext::new("test"))
         .map(|output| output.value)
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    // Only a networked session's step has a wall budget and says whether it was cut.
+    if tool == "session_step" {
+        assert_ne!(value["truncated"], true, "a step was cut short: {value}");
+    }
+    Ok(value)
 }
 
 fn x_of(observed: &Value, pawn: usize) -> f64 {
@@ -204,13 +209,12 @@ fn a_client_drops_and_comes_back() {
     let twice = call(&mut registry, "netsim_disconnect", args.clone()).unwrap_err();
     assert!(twice.contains("not connected"), "{twice}");
     // Long enough that the first token has expired: the client needs a new one.
-    let stepped = call(
+    call(
         &mut registry,
         "session_step",
         json!({ "session": "n1", "ticks": 2400 }),
     )
     .unwrap();
-    assert_eq!(stepped["truncated"], false, "{stepped}");
     let back = call(&mut registry, "netsim_reconnect", args.clone()).unwrap();
     assert!(back["ticks_run"].as_u64().unwrap() > 0, "{back}");
     assert_eq!(on(&mut registry), (true, true, 2));
@@ -232,13 +236,12 @@ fn a_reconnect_cut_short_resumes_and_replays() {
             json!({ "session": id, "client": 1 }),
         )
         .unwrap();
-        let stepped = call(
+        call(
             registry,
             "session_step",
             json!({ "session": id, "ticks": 2400 }),
         )
         .unwrap();
-        assert_eq!(stepped["truncated"], false, "{stepped}");
     };
     // In one call, as before.
     let whole = call(

@@ -298,7 +298,7 @@ impl SettingsSurface {
         let game = self.game(args)?;
         let preview = match args.str("preset") {
             Some(name) => Some(Tier::parse(name).ok_or_else(|| {
-                ToolError::invalid("/preset", "expected low, medium, high or ultra")
+                ToolError::invalid("/preset", "expected phone, low, medium, high or ultra")
             })?),
             None => None,
         };
@@ -439,7 +439,7 @@ impl SettingsSurface {
         };
         // A value equal to the default is removed, so the file holds only what differs. A
         // setting that follows the quality preset keeps it: at another preset it differs.
-        let stored = value.filter(|value| setting.tiers.is_some() || value != &setting.default);
+        let stored = value.filter(|value| setting.follows_preset() || value != &setting.default);
         let path = save_value(&self.root.join(&dir), &catalogue, key, stored.clone())
             .map_err(|err| ToolError::failed(format!("saving {key}: {err}")))?;
         let resolved = catalogue.resolve(&self.saved(&catalogue, game.as_deref()), None);
@@ -503,10 +503,10 @@ fn declaration(setting: &Setting) -> Value {
         "options": options,
         "unit": setting.unit,
         "default": setting.default.to_json(),
-        "tiers": setting.tiers.as_ref().map(|tiers| {
+        "tiers": setting.follows_preset().then(|| {
             Tier::ALL
                 .iter()
-                .map(|tier| (tier.as_str().to_string(), tiers.get(*tier).to_json()))
+                .map(|tier| (tier.as_str().to_string(), setting.at_tier(*tier).to_json()))
                 .collect::<serde_json::Map<_, _>>()
         }),
         "scope": setting.scope.as_str(),
@@ -597,7 +597,7 @@ impl AgentSurface for SettingsSurface {
                     "keys": { "type": "array", "items": { "type": "string" }, "maxItems": 200 },
                     "module": { "type": "string" },
                     "game": game.clone(),
-                    "preset": { "type": "string", "enum": ["low", "medium", "high", "ultra"] }
+                    "preset": { "type": "string", "enum": ["phone", "low", "medium", "high", "ultra"] }
                 },
                 "additionalProperties": false
             })),
@@ -794,6 +794,7 @@ mod tests {
             name: "Quality preset",
             help: "Sets every setting that scales with quality.",
             kind: Choice([
+                (value: "phone", name: "Phone"),
                 (value: "low", name: "Low"),
                 (value: "medium", name: "Medium"),
                 (value: "high", name: "High"),

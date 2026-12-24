@@ -193,7 +193,7 @@ needs! {
 }
 
 needs! {
-    commands;
+    compute;
     #[test]
     fn the_error_log_keeps_at_most_256_but_counts_all() {
         let Some(device) = device() else { return };

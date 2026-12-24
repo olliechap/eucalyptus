@@ -779,6 +779,53 @@ fn static_plugin_registers_and_swaps_keeping_state() {
     assert_eq!((native.kind, native.version), (ModuleKind::Native, 2));
 }
 
+struct OwnedBy;
+impl euc_ecs::RelationKind for OwnedBy {
+    const NAME: &'static str = "OwnedBy";
+    const ON_DESPAWN: euc_ecs::DespawnPolicy = euc_ecs::DespawnPolicy::Cascade;
+}
+
+/// `known` registers the relation kind, as a plugin whose code relates entities does.
+struct RelatingGame {
+    known: bool,
+}
+
+impl GamePlugin for RelatingGame {
+    fn name(&self) -> &'static str {
+        "relating_game"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn register(&self, world: &mut World) {
+        if self.known {
+            world.register_relation::<OwnedBy>();
+        }
+    }
+}
+
+/// ECS-43: a swap rebuilds the world from its snapshot, relations included.
+#[test]
+fn a_swap_keeps_relations_of_kinds_the_new_plugin_registers() {
+    let mut host = ScriptHost::new();
+    let mut world = World::new(WorldDesc::default());
+    let relating = |known| Box::new(RelatingGame { known });
+    host.add_plugin(relating(true), &mut world).unwrap();
+    let owner = world.spawn();
+    let item = world.spawn();
+    world
+        .insert(item, euc_ecs::Relation::<OwnedBy>::new(owner))
+        .unwrap();
+    let report = host.add_plugin(relating(true), &mut world).unwrap();
+    assert_eq!((report.types_restored, report.types_dropped.len()), (1, 0));
+    assert_eq!(world.sources::<OwnedBy>(owner), &[item]);
+    // A plugin without the kind loses it, and the report says so.
+    let report = host.add_plugin(relating(false), &mut world).unwrap();
+    assert_eq!(report.types_dropped, ["OwnedBy"]);
+    assert_eq!(world.target::<OwnedBy>(item), None);
+    assert!(world.is_alive(item));
+}
+
 #[test]
 fn panicking_register_keeps_the_old_plugin_running() {
     let mut host = ScriptHost::new();

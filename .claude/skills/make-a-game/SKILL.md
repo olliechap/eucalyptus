@@ -27,7 +27,8 @@ isometric games only.
 ## 2. Check before you write
 
 Before writing any system of your own (UI, input handling, a camera, pathing, scene or place
-handling, a shading or post pass, sound, a page or build script, a screenshot tool):
+handling, a shading or post pass, lakes, pools or a sea (guide page `water.md`), sound, a page or
+build script, a screenshot tool):
 
 1. Search the guide and `what-to-use.md` for it.
 2. Search the engine's crates at the pin: `grep -rn "pub fn\|pub struct" <checkout>/engine/crates/<area>/`.
@@ -68,6 +69,10 @@ too, not with a script of your own. For a release add `--package <dir>` and, whe
 content package, `--key <file>`, which signs the package and makes the game refuse any other. The
 key file stays outside every repository; a person makes and keeps the release key (guide page
 `web.md`, "Sign the content").
+
+For 3D on phones, leave the Phone preset and automatic quality on, and give the engine the game's own
+steps (`Client::set_quality_ladder`) where it can draw less, such as a smaller crowd (guide page
+`web.md`, "3D on a phone").
 
 ## 5. Hold the tick on a streamed map
 

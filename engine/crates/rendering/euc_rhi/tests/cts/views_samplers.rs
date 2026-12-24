@@ -2,8 +2,7 @@
 //! cube and depth-aspect views, and sampler filtering, addressing and comparison as the GPU
 //! applies them.
 
-use euc_rhi::*;
-
+use crate::target::*;
 use crate::util::*;
 
 const USAGE: TextureUsage = TextureUsage::SAMPLED
@@ -83,81 +82,90 @@ fn views_past_the_last_mip_or_layer_are_errors() {
         .is_ok());
 }
 
-#[test]
-fn a_mip_view_as_render_target_writes_only_that_mip() {
-    let Some(device) = device() else { return };
-    let texture = device
-        .create_texture(&TextureDesc::d2("cts.mips", 4, 4, Format::Rgba8Unorm, USAGE).with_mips(2))
-        .unwrap();
-    let view = device
-        .create_texture_view(texture, &TextureViewDesc::single(1, 0))
-        .unwrap();
-    clear(&device, view, [0.0, 1.0, 0.0, 1.0]);
-    assert_eq!(
-        device.read_texture(texture, 1, 0).unwrap().bytes,
-        [0, 255, 0, 255].repeat(4)
-    );
-    assert_eq!(
-        device.read_texture(texture, 0, 0).unwrap().bytes,
-        vec![0; 64]
-    );
-    no_errors(&device);
+needs! {
+    commands;
+    #[test]
+    fn a_mip_view_as_render_target_writes_only_that_mip() {
+        let Some(device) = device() else { return };
+        let texture = device
+            .create_texture(&TextureDesc::d2("cts.mips", 4, 4, Format::Rgba8Unorm, USAGE).with_mips(2))
+            .unwrap();
+        let view = device
+            .create_texture_view(texture, &TextureViewDesc::single(1, 0))
+            .unwrap();
+        clear(&device, view, [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(
+            device.read_texture(texture, 1, 0).unwrap().bytes,
+            [0, 255, 0, 255].repeat(4)
+        );
+        assert_eq!(
+            device.read_texture(texture, 0, 0).unwrap().bytes,
+            vec![0; 64]
+        );
+        no_errors(&device);
+    }
 }
 
-#[test]
-fn view_ref_mip_targets_one_layer() {
-    let Some(device) = device() else { return };
-    let texture = device
-        .create_texture(
-            &TextureDesc::d2("cts.layers", 2, 2, Format::Rgba8Unorm, USAGE).with_layers(3),
-        )
-        .unwrap();
-    clear(
-        &device,
-        ViewRef::Mip {
-            texture,
-            mip: 0,
-            layer: 2,
-        },
-        [0.0, 0.0, 1.0, 1.0],
-    );
-    assert_eq!(
-        device.read_texture(texture, 0, 2).unwrap().bytes,
-        [0, 0, 255, 255].repeat(4)
-    );
-    assert_eq!(
-        device.read_texture(texture, 0, 0).unwrap().bytes,
-        vec![0; 16]
-    );
-    assert_eq!(
-        device.read_texture(texture, 0, 1).unwrap().bytes,
-        vec![0; 16]
-    );
+needs! {
+    commands;
+    #[test]
+    fn view_ref_mip_targets_one_layer() {
+        let Some(device) = device() else { return };
+        let texture = device
+            .create_texture(
+                &TextureDesc::d2("cts.layers", 2, 2, Format::Rgba8Unorm, USAGE).with_layers(3),
+            )
+            .unwrap();
+        clear(
+            &device,
+            ViewRef::Mip {
+                texture,
+                mip: 0,
+                layer: 2,
+            },
+            [0.0, 0.0, 1.0, 1.0],
+        );
+        assert_eq!(
+            device.read_texture(texture, 0, 2).unwrap().bytes,
+            [0, 0, 255, 255].repeat(4)
+        );
+        assert_eq!(
+            device.read_texture(texture, 0, 0).unwrap().bytes,
+            vec![0; 16]
+        );
+        assert_eq!(
+            device.read_texture(texture, 0, 1).unwrap().bytes,
+            vec![0; 16]
+        );
+    }
 }
 
-#[test]
-fn view_ref_texture_is_mip_zero_layer_zero() {
-    let Some(device) = device() else { return };
-    let texture = device
-        .create_texture(
-            &TextureDesc::d2("cts.layers", 2, 2, Format::Rgba8Unorm, USAGE)
-                .with_mips(2)
-                .with_layers(2),
-        )
-        .unwrap();
-    clear(&device, ViewRef::Texture(texture), [1.0, 1.0, 0.0, 1.0]);
-    assert_eq!(
-        device.read_texture(texture, 0, 0).unwrap().bytes,
-        [255, 255, 0, 255].repeat(4)
-    );
-    assert_eq!(
-        device.read_texture(texture, 0, 1).unwrap().bytes,
-        vec![0; 16]
-    );
-    assert_eq!(
-        device.read_texture(texture, 1, 0).unwrap().bytes,
-        vec![0; 4]
-    );
+needs! {
+    commands;
+    #[test]
+    fn view_ref_texture_is_mip_zero_layer_zero() {
+        let Some(device) = device() else { return };
+        let texture = device
+            .create_texture(
+                &TextureDesc::d2("cts.layers", 2, 2, Format::Rgba8Unorm, USAGE)
+                    .with_mips(2)
+                    .with_layers(2),
+            )
+            .unwrap();
+        clear(&device, ViewRef::Texture(texture), [1.0, 1.0, 0.0, 1.0]);
+        assert_eq!(
+            device.read_texture(texture, 0, 0).unwrap().bytes,
+            [255, 255, 0, 255].repeat(4)
+        );
+        assert_eq!(
+            device.read_texture(texture, 0, 1).unwrap().bytes,
+            vec![0; 16]
+        );
+        assert_eq!(
+            device.read_texture(texture, 1, 0).unwrap().bytes,
+            vec![0; 4]
+        );
+    }
 }
 
 /// Layers of 2×2 `R32Uint`, layer `k` filled with `k * 10 + 1`.
@@ -404,59 +412,62 @@ fn cube_views_sample_faces_in_axis_order() {
     assert_eq!(read_words(&device, out, 6), [10, 50, 90, 130, 170, 210]);
 }
 
-#[test]
-fn depth_only_views_of_depth_stencil_bind_their_depth() {
-    let Some(device) = device() else { return };
-    let library = ShaderLibrary::new();
-    let depth = device
-        .create_texture(&TextureDesc::d2(
-            "cts.ds",
-            2,
-            2,
-            Format::Depth24PlusStencil8,
-            TextureUsage::DEPTH_STENCIL | TextureUsage::SAMPLED,
-        ))
-        .unwrap();
-    submit(&device, |encoder| {
-        encoder.begin_render_pass(&RenderPassDesc {
-            label: "cts.ds".into(),
-            depth: Some(DepthAttachment {
-                stencil: Some((LoadOp::Clear(7), StoreOp::Store)),
-                ..DepthAttachment::clear(depth, 0.5)
-            }),
-            ..RenderPassDesc::default()
+needs! {
+    commands;
+    #[test]
+    fn depth_only_views_of_depth_stencil_bind_their_depth() {
+        let Some(device) = device() else { return };
+        let library = ShaderLibrary::new();
+        let depth = device
+            .create_texture(&TextureDesc::d2(
+                "cts.ds",
+                2,
+                2,
+                Format::Depth24PlusStencil8,
+                TextureUsage::DEPTH_STENCIL | TextureUsage::SAMPLED,
+            ))
+            .unwrap();
+        submit(&device, |encoder| {
+            encoder.begin_render_pass(&RenderPassDesc {
+                label: "cts.ds".into(),
+                depth: Some(DepthAttachment {
+                    stencil: Some((LoadOp::Clear(7), StoreOp::Store)),
+                    ..DepthAttachment::clear(depth, 0.5)
+                }),
+                ..RenderPassDesc::default()
+            });
+            encoder.end_render_pass();
         });
-        encoder.end_render_pass();
-    });
-    let view = device
-        .create_texture_view(
-            depth,
-            &TextureViewDesc {
-                aspect: TextureAspect::DepthOnly,
-                ..TextureViewDesc::default()
-            },
-        )
-        .unwrap();
-    let layout = layout(&device, &[BindingType::DEPTH_2D, BindingType::STORAGE_RW]);
-    let pipeline = compute(
-        &device,
-        &library,
-        r#"
-@group(0) @binding(0) var tex: texture_depth_2d;
-@group(0) @binding(1) var<storage, read_write> out: array<f32>;
-@compute @workgroup_size(1) fn main() { out[0] = textureLoad(tex, vec2<i32>(1, 1), 0); }"#,
-        vec![layout],
-    );
-    let out = storage(&device, 4);
-    let group = group(
-        &device,
-        layout,
-        vec![BindingResource::View(view), BindingResource::buffer(out)],
-    );
-    dispatch(&device, pipeline, &[group], [1, 1, 1]);
-    let value = floats(&device.read_buffer(out, 0, 4).unwrap())[0];
-    assert!((value - 0.5).abs() < 1e-4, "{value}");
-    no_errors(&device);
+        let view = device
+            .create_texture_view(
+                depth,
+                &TextureViewDesc {
+                    aspect: TextureAspect::DepthOnly,
+                    ..TextureViewDesc::default()
+                },
+            )
+            .unwrap();
+        let layout = layout(&device, &[BindingType::DEPTH_2D, BindingType::STORAGE_RW]);
+        let pipeline = compute(
+            &device,
+            &library,
+            r#"
+    @group(0) @binding(0) var tex: texture_depth_2d;
+    @group(0) @binding(1) var<storage, read_write> out: array<f32>;
+    @compute @workgroup_size(1) fn main() { out[0] = textureLoad(tex, vec2<i32>(1, 1), 0); }"#,
+            vec![layout],
+        );
+        let out = storage(&device, 4);
+        let group = group(
+            &device,
+            layout,
+            vec![BindingResource::View(view), BindingResource::buffer(out)],
+        );
+        dispatch(&device, pipeline, &[group], [1, 1, 1]);
+        let value = floats(&device.read_buffer(out, 0, 4).unwrap())[0];
+        assert!((value - 0.5).abs() < 1e-4, "{value}");
+        no_errors(&device);
+    }
 }
 
 #[test]
@@ -614,64 +625,67 @@ fn mirror_repeat_reflects_coordinates() {
     assert_eq!(sample_row(&device, &desc, &[1.1, 1.4, 2.1]), [40, 30, 10]);
 }
 
-#[test]
-fn comparison_samplers_compare_against_depth() {
-    let Some(device) = device() else { return };
-    let library = ShaderLibrary::new();
-    let depth = device
-        .create_texture(&TextureDesc::d2(
-            "cts.shadow",
-            2,
-            2,
-            Format::Depth32Float,
-            TextureUsage::DEPTH_STENCIL | TextureUsage::SAMPLED,
-        ))
-        .unwrap();
-    submit(&device, |encoder| {
-        encoder.begin_render_pass(&RenderPassDesc {
-            label: "cts.shadow".into(),
-            depth: Some(DepthAttachment::clear(depth, 0.5)),
-            ..RenderPassDesc::default()
+needs! {
+    commands;
+    #[test]
+    fn comparison_samplers_compare_against_depth() {
+        let Some(device) = device() else { return };
+        let library = ShaderLibrary::new();
+        let depth = device
+            .create_texture(&TextureDesc::d2(
+                "cts.shadow",
+                2,
+                2,
+                Format::Depth32Float,
+                TextureUsage::DEPTH_STENCIL | TextureUsage::SAMPLED,
+            ))
+            .unwrap();
+        submit(&device, |encoder| {
+            encoder.begin_render_pass(&RenderPassDesc {
+                label: "cts.shadow".into(),
+                depth: Some(DepthAttachment::clear(depth, 0.5)),
+                ..RenderPassDesc::default()
+            });
+            encoder.end_render_pass();
         });
-        encoder.end_render_pass();
-    });
-    let sampler = device
-        .create_sampler(&SamplerDesc {
-            compare: Some(CompareFunction::Less),
-            ..SamplerDesc::nearest("cts.shadow")
-        })
-        .unwrap();
-    let layout = layout(
-        &device,
-        &[
-            BindingType::DEPTH_2D,
-            BindingType::Sampler(SamplerKind::Comparison),
-            BindingType::STORAGE_RW,
-        ],
-    );
-    let pipeline = compute(
-        &device,
-        &library,
-        r#"
-@group(0) @binding(0) var tex: texture_depth_2d;
-@group(0) @binding(1) var smp: sampler_comparison;
-@group(0) @binding(2) var<storage, read_write> out: array<f32>;
-@compute @workgroup_size(1) fn main() {
-    out[0] = textureSampleCompareLevel(tex, smp, vec2<f32>(0.5, 0.5), 0.25);
-    out[1] = textureSampleCompareLevel(tex, smp, vec2<f32>(0.5, 0.5), 0.75);
-}"#,
-        vec![layout],
-    );
-    let out = storage(&device, 8);
-    let group = group(
-        &device,
-        layout,
-        vec![
-            BindingResource::Texture(depth),
-            BindingResource::Sampler(sampler),
-            BindingResource::buffer(out),
-        ],
-    );
-    dispatch(&device, pipeline, &[group], [1, 1, 1]);
-    assert_eq!(floats(&device.read_buffer(out, 0, 8).unwrap()), [1.0, 0.0]);
+        let sampler = device
+            .create_sampler(&SamplerDesc {
+                compare: Some(CompareFunction::Less),
+                ..SamplerDesc::nearest("cts.shadow")
+            })
+            .unwrap();
+        let layout = layout(
+            &device,
+            &[
+                BindingType::DEPTH_2D,
+                BindingType::Sampler(SamplerKind::Comparison),
+                BindingType::STORAGE_RW,
+            ],
+        );
+        let pipeline = compute(
+            &device,
+            &library,
+            r#"
+    @group(0) @binding(0) var tex: texture_depth_2d;
+    @group(0) @binding(1) var smp: sampler_comparison;
+    @group(0) @binding(2) var<storage, read_write> out: array<f32>;
+    @compute @workgroup_size(1) fn main() {
+        out[0] = textureSampleCompareLevel(tex, smp, vec2<f32>(0.5, 0.5), 0.25);
+        out[1] = textureSampleCompareLevel(tex, smp, vec2<f32>(0.5, 0.5), 0.75);
+    }"#,
+            vec![layout],
+        );
+        let out = storage(&device, 8);
+        let group = group(
+            &device,
+            layout,
+            vec![
+                BindingResource::Texture(depth),
+                BindingResource::Sampler(sampler),
+                BindingResource::buffer(out),
+            ],
+        );
+        dispatch(&device, pipeline, &[group], [1, 1, 1]);
+        assert_eq!(floats(&device.read_buffer(out, 0, 8).unwrap()), [1.0, 0.0]);
+    }
 }
