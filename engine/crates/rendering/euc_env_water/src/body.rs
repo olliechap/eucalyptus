@@ -437,15 +437,18 @@ impl CompiledStill {
     }
 }
 
-/// One cut point of a river's curve.
-#[derive(Clone, Copy, Debug)]
-struct RiverSample {
-    x: f64,
-    y: f64,
-    z: f64,
-    half_width: f64,
-    depth_m: f32,
-    speed_mps: f32,
+/// One cut point of a river's curve: what the river is between two of them runs straight.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct RiverSection {
+    /// On the centre line, at the authored surface, in world metres.
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub half_width_m: f64,
+    /// On the centre line. Toward the banks the depth and the current fall off as `1 - a^2`,
+    /// `a` running from 0 on the centre line to 1 at a bank.
+    pub depth_m: f32,
+    pub speed_mps: f32,
 }
 
 /// Metres per cell of a river's segment index.
@@ -455,7 +458,7 @@ const RIVER_CELL_M: f64 = 32.0;
 /// that reach them.
 #[derive(Clone, Debug)]
 pub(crate) struct CompiledRiver {
-    samples: Vec<RiverSample>,
+    samples: Arc<[RiverSection]>,
     cells: BTreeMap<(i64, i64), Vec<u32>>,
 }
 
@@ -480,11 +483,11 @@ impl CompiledRiver {
             let f = s - k as f32;
             let lerp = |a: f32, b: f32| a + (b - a) * f;
             let (a, b) = (&points[k], &points[k + 1]);
-            samples.push(RiverSample {
+            samples.push(RiverSection {
                 x: p.0.x,
                 y: p.0.y,
                 z: p.0.z,
-                half_width: f64::from(lerp(a.width_m, b.width_m)) * 0.5,
+                half_width_m: f64::from(lerp(a.width_m, b.width_m)) * 0.5,
                 depth_m: lerp(a.depth_m, b.depth_m),
                 speed_mps: lerp(a.speed_mps, b.speed_mps),
             });
@@ -496,7 +499,7 @@ impl CompiledRiver {
         }
         let mut cells: BTreeMap<(i64, i64), Vec<u32>> = BTreeMap::new();
         for (i, pair) in samples.windows(2).enumerate() {
-            let reach = pair[0].half_width.max(pair[1].half_width);
+            let reach = pair[0].half_width_m.max(pair[1].half_width_m);
             let (lo_x, hi_x) = (
                 pair[0].x.min(pair[1].x) - reach,
                 pair[0].x.max(pair[1].x) + reach,
@@ -511,7 +514,10 @@ impl CompiledRiver {
                 }
             }
         }
-        Ok(CompiledRiver { samples, cells })
+        Ok(CompiledRiver {
+            samples: samples.into(),
+            cells,
+        })
     }
 
     fn hit(&self, x: f64, z: f64) -> Option<BodyHit> {
@@ -538,7 +544,7 @@ impl CompiledRiver {
             return None;
         }
         let (a, b) = (&self.samples[i], &self.samples[i + 1]);
-        let half = a.half_width + (b.half_width - a.half_width) * u;
+        let half = a.half_width_m + (b.half_width_m - a.half_width_m) * u;
         if dist > half {
             return None;
         }
@@ -614,6 +620,17 @@ impl Compiled {
         (!dry).then(|| (still.outline.clone(), still.level_m + rise_m))
     }
 
+    /// A river's sections, as authored. `None` for other bodies and for a river that has fallen
+    /// `rise_m` to its authored bed everywhere, as [`BodyHit::raised`].
+    pub fn river(&self, rise_m: f64) -> Option<Arc<[RiverSection]>> {
+        let Compiled::River(river) = self else {
+            return None;
+        };
+        let deepest = river.samples.iter().fold(0.0, |d: f32, s| d.max(s.depth_m));
+        let dry = rise_m < 0.0 && f64::from(deepest) + rise_m <= 0.0;
+        (!dry).then(|| river.samples.clone())
+    }
+
     /// Bounds of a still body or river, from the bed to the surface. `None` for the ocean.
     pub fn bounds(&self) -> Option<DAabb> {
         let at = |x, y, z| WorldPos(DVec3::new(x, y, z));
@@ -633,16 +650,16 @@ impl Compiled {
             Compiled::River(r) => {
                 let mut lo = [f64::MAX; 3];
                 let mut hi = [f64::MIN; 3];
-                for s in &r.samples {
+                for s in r.samples.iter() {
                     lo = [
-                        lo[0].min(s.x - s.half_width),
+                        lo[0].min(s.x - s.half_width_m),
                         lo[1].min(s.y - f64::from(s.depth_m)),
-                        lo[2].min(s.z - s.half_width),
+                        lo[2].min(s.z - s.half_width_m),
                     ];
                     hi = [
-                        hi[0].max(s.x + s.half_width),
+                        hi[0].max(s.x + s.half_width_m),
                         hi[1].max(s.y),
-                        hi[2].max(s.z + s.half_width),
+                        hi[2].max(s.z + s.half_width_m),
                     ];
                 }
                 Some(DAabb {

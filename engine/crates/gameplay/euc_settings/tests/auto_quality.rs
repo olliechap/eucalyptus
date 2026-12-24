@@ -92,9 +92,12 @@ fn it_is_on_for_phones_and_follows_the_frame_cap_and_the_game() {
 
     let s = open(&[], Tier::Phone);
     let target = |hz| AutoQuality::target_s(&s.values(), hz);
-    assert_eq!(target(None), 1.0 / 60.0);
-    assert_eq!(target(Some(144.0)), 1.0 / 60.0);
-    assert_eq!(target(Some(50.0)), 1.0 / 50.0);
+    for hz in [None, Some(144.0), Some(50.0)] {
+        assert_eq!(target(hz), 1.0 / 45.0);
+    }
+    assert_eq!(target(Some(30.0)), 1.0 / 30.0);
+    let s = open(&[], Tier::High);
+    assert_eq!(AutoQuality::target_s(&s.values(), None), 1.0 / 60.0);
 }
 
 #[test]

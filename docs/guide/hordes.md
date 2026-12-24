@@ -52,6 +52,23 @@ dissolving across a band (`r.char.crowd_fade_pct`) instead of popping (CHAR-08, 
 pedestrian moves between a full character and a crowd member with `CrowdCharacter` and
 `CrowdFrame`, keeping its look.
 
+### Change their animation
+
+Blend to the next clip instead of cutting, on the entity's `PhaseOnly` (ANIM-27):
+
+```rust
+if attack_started {
+    phase.crossfade_to(attack.clone(), 0.0, 0.2);  // over 0.2 seconds, from the attack's start
+    phase.rate = 1.0;                              // the new clip's speed; the old one keeps its own
+}
+```
+
+Both clips must be in the crowd mesh's atlas. Call it only when the clip changes: asking for the clip
+already playing starts it again (ANIM-36). At most 32 bodies of one atlas blend in a frame and the rest
+cut, so spread a big horde's changes over a few ticks (CHAR-45). `set_clip` still cuts. If you drive
+`Crowds` yourself, call `set_fade_from` after `set_frame` each frame, with a weight that falls from 1
+to 0.
+
 ## Not built yet
 
 - Crowd atlases baked by the cook (CHAR-27); bake them at load for now.

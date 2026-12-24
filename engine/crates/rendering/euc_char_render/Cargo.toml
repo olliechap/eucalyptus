@@ -32,6 +32,8 @@ ron = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]
+# tests/cloth_alloc.rs counts allocations (CHAR-11).
+euc_memory = { workspace = true }
 # The skin tests light characters and read the G-buffer back (CHAR-02).
 euc_lighting = { workspace = true }
 # The normal-mapped character golden (CHAR-16): PNG goldens compared with FLIP.
@@ -41,6 +43,11 @@ euc_verify_harness = { workspace = true }
 # Crowd impostors baked in tests (CHAR-08).
 euc_geometry_build = { workspace = true }
 euc_geometry_format = { workspace = true }
+
+# CHAR-11: a warm garment allocates nothing, counted alone.
+[[test]]
+name = "cloth_alloc"
+harness = false
 
 [lints.rust]
 unsafe_code = "forbid"

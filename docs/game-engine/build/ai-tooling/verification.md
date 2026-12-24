@@ -2499,8 +2499,8 @@ Still open:
 - Person check: RHI-10b: on a discrete GPU, once with a 256 MiB BAR window and once with ReBAR, run `cargo test -p euc_rhi_vulkan` with the Khronos layer; record the memory type and block size chosen for each `MemoryLocation`.
 - Person check: RHI-10c: on a discrete GPU with dedicated compute and transfer families, the same run (it has synchronisation validation on), for the uploads' family rule and the cross-queue wait; and with ReBAR, the in-place write tests.
 - Person check: RHI-10d: the Vulkan CTS on such a GPU (the cross-queue wait before a read, the host barrier, cached readback memory), and on one whose readback memory is not coherent if one can be found.
-- Person check: RHI-11a: on a discrete GPU, `cargo test -p euc_rhi_vulkan` with the Khronos layer: lavapipe ignores image layouts, so this is the first run where a wrong one, a wrong discard, a split barrier or an aliased texture's layout move could show in the texels.
-- Person check: RHI-12a: on the same GPU, the same run: descriptors, sampled and storage layouts, and the barriers between dispatches and copies, none of which lavapipe can get wrong; and one compute pipeline on each vendor's driver, since the SPIR-V is the engine's own translation.
+- Person check: RHI-11a: on a discrete GPU, `cargo test -p euc_rhi_vulkan` with the Khronos layer: lavapipe ignores image layouts, so this is the first run where a wrong one, a wrong discard, a split barrier or an aliased texture's layout move could show in the texels. Also: images with compression; a copy from an array into a volume; event reuse; two queues of the graphics family once RHI-11b is done; and record the GPU, driver and layer version.
+- Person check: RHI-12a: on the same GPU, the same run: descriptors, sampled and storage layouts, and the barriers between dispatches and copies, none of which lavapipe can get wrong; and one compute pipeline on each vendor's driver, since the SPIR-V is the engine's own translation. Also: loads past an edge and at a missing mip; `bindless` and the descriptor pool limit as that adapter reports them; and the split-barrier case (T6) on layer 1.4.304 or newer.
 - Person check: MEM-07: `cargo test -p euc_memory` on Windows, for `MEM_DECOMMIT`; the same run as MEM-06's. Carried by `reviews/done-sweep/sweep11-ruling.md`.
 - Person check: WPART-16: resident bytes of the proxies and atlases in a real session (`reviews/wpart16-ruling.md` D7), with WPART-42. Carried by `reviews/done-sweep/sweep11-ruling.md`.
 - Person check: TERR-10: look at trails and flattened grass in a lit scene on real hardware: the 80 degree lay, and how mesh plants respond. Carried by `reviews/done-sweep/sweep11-ruling.md`.
@@ -5111,11 +5111,35 @@ at Phone, before and after REND-61:
 | Moving things | 126 | 96 |
 | Almost everything | 62 | 11 |
 
-REND-61 cut the empty draws behind the 62 ms. RHI-46, LGT-61 and POST-36 followed.
+REND-61 cut the empty draws behind the 62 ms. RHI-46, LGT-61 and POST-36 followed, and took the frame to
+44 ms (Ollie, 2026-12-24). In that build:
+
+| Change | Median ms | Frames a second |
+|---|---|---|
+| None | 44.4 | 21.6 |
+| The whole resolve, not LGT-61's | 66.7 | 14.3 |
+| The full bloom, not POST-36's | 66.6 | 14.3 |
+| No lighting | 22.1 | 50.6 |
+| No bloom | 33.4 | 26.5 |
+| No TAA | 44.4 | 21.6 |
+| Canvas half the size on each side | 12.6 | 60.3 |
+| Almost everything left out, at that size | 11.1 | 89.9 |
+
+The screen refreshes at 90 Hz, so a median is a whole number of 11.1 ms. Drawing the canvas at 1.75 pixels
+a point (PLAT-44) then gave 22.1 ms, 45.7 frames a second. With automatic quality aiming for 60 it took
+all eight steps for 59.5; Phone now aims for 45 (SET-22). The page as it stands, later that day:
+
+| Phase | Frames a second | Median ms | Slowest 5% ms | Render scale |
+|---|---|---|---|---|
+| Phone | 42.2 | 22.2 | 33.3 | 0.50 |
+| Phone, every shadow redrawn | 43.6 | 22.2 | 33.1 | 0.50 |
+| Low | 6.5 | 155 | 166.2 | 0.66 |
+| Medium | 5.3 | 183.4 | 200.1 | 0.66 |
+| Phone, automatic quality | 41.8 | 22.2 | 33.3 | 0.50, at step 3 of 8 |
 
 **Still open.**
-- Find and cut the GPU cost that keeps the Pixel 6 slow: 8 frames a second at first, about 10.6 with
-  REND-61.
+- The page repeats plain Phone at the end and logs when each step was taken, so a run shows drift and
+  whether a step helps.
 - Person check: whether the shadows and the picture look right on the Pixel 6.
 - Person check: the same on a real iPhone in Safari (iOS 26 or newer).
 

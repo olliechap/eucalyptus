@@ -1,4 +1,5 @@
-//! Water on the GPU (ENV-07, ENV-38): how any water is shaded, and the lakes and pools.
+//! Water on the GPU (ENV-07, ENV-38): how any water is shaded, and the lakes and pools. Rivers
+//! (`river_gpu.rs`, ENV-08) are drawn in the lakes' pass.
 //!
 //! After lighting's resolve and before the sky, the fog and the clouds, so all of them see water
 //! as a surface: `env.ocean_copy` keeps what lies under it (`scene.hdr` and the depth) once a
@@ -9,10 +10,10 @@
 //! renderer's forward lighting binds.
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use euc_env_water::{OceanSurface, StillSurface, WaterBodyId};
+use euc_env_water::{OceanSurface, RiverSurface, StillSurface, WaterBodyId, WaterBodyKind};
 use euc_lighting::{SkyCubemap, SUN};
 use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, FULLSCREEN_WGSL, VIEW_WGSL};
@@ -30,13 +31,16 @@ use euc_rhi::{
     VertexStepMode, ViewDimension,
 };
 
-use crate::atmosphere_gpu::ENV_PARAMS_WGSL;
+use crate::atmosphere_gpu::{ENV_FOG_WGSL, ENV_PARAMS_WGSL};
 use crate::feature::ANALYTIC_SKY_WGSL;
-use crate::ocean::{anchor, OceanLook};
+use crate::ocean::{anchor, extent, OceanLook};
 use crate::ocean_gpu::Ocean;
+use crate::river::{join, Lakes, Sea};
+use crate::river_gpu::Rivers;
+use crate::settings::WaterQuality;
 use crate::water::{
-    body_uniform, by_precedence, drawn_levels, seen_from, Overlaps, Shape, WaterLook, MAX_BODIES,
-    RIPPLES, STILL_UNIFORM_BYTES,
+    body_uniform, by_precedence, drawn_levels, screen_part, seen_from, stood, Overlaps, Shape,
+    Stood, WaterLook, MAX_BODIES, RIPPLES, STILL_UNIFORM_BYTES,
 };
 
 /// Copies the lit scene and its depth, once a view, for the water to refract.
@@ -102,6 +106,12 @@ struct SunUniform {
 @group(1) @binding(3) var scene_tex: texture_2d<f32>;
 @group(1) @binding(4) var scene_depth: texture_2d<f32>;
 @group(1) @binding(5) var sky_cube: texture_cube<f32>;
+
+// The scene behind the water at texel `px`. Some devices store a light too bright for a half as
+// infinity.
+fn water_scene(px: vec2<i32>) -> vec3<f32> {
+    return min(textureLoad(scene_tex, px, 0).rgb, vec3<f32>(65504.0));
+}
 "#;
 
 /// How any water is shaded, whatever its surface: the sky and the lights off it, and the
@@ -181,6 +191,10 @@ fn water_to_eye(p: vec3<f32>) -> vec3<f32> {
     return normalize(u_view.camera_pos.xyz - p);
 }
 
+"#;
+
+/// The scene under the water, whichever way it is sought.
+const WATER_BED_WGSL: &str = r#"
 // The scene under the water at a pixel, from the scene origin; w is 0 where nothing was drawn.
 fn water_bed(px: vec2<i32>) -> vec4<f32> {
     let depth = textureLoad(scene_depth, px, 0).r;
@@ -198,7 +212,11 @@ struct WaterSeen {
     path: f32,
     found: bool,
 };
+"#;
 
+/// `water_through` from `medium` up: the bent look is followed to the bed. It and the sun's
+/// shadow in the water are what `low` leaves out ([`WATER_THROUGH_LOW_WGSL`]).
+const WATER_THROUGH_WGSL: &str = r#"
 // The way `t` of a look bent at the surface, on the screen: the point `s` metres on is at
 // `origin + s * along` in clip space.
 struct WaterTrack {
@@ -362,7 +380,7 @@ fn water_through(p: vec3<f32>, t: vec3<f32>, pos: vec4<f32>) -> WaterSeen {
     var out: WaterSeen;
     out.found = bed.w > 0.0;
     out.path = NO_BED_M;
-    out.color = textureLoad(scene_tex, px, 0).rgb;
+    out.color = water_scene(px);
     if (!out.found) {
         return out;
     }
@@ -472,13 +490,418 @@ fn water_through(p: vec3<f32>, t: vec3<f32>, pos: vec4<f32>) -> WaterSeen {
         let on = select(near.x, out.path, n == 0 && (found || near.x >= leaves));
         let shown = water_shown(pos.xy, water_place(track, on));
         if (water_under(track, shown)) {
-            out.color = textureLoad(scene_tex, render_texel(shown), 0).rgb;
+            out.color = water_scene(render_texel(shown));
             break;
         }
     }
     return out;
 }
 
+// How much of the sun reaches the water at `p`.
+fn water_sun(p: vec3<f32>, up: vec3<f32>, l: vec3<f32>, depth: f32, phi: f32) -> f32 {
+    return fwd_sun_shadow(p, up, l, depth, phi) * fwd_sun_occlusion(p) * fwd_probe_sun(p);
+}
+"#;
+
+/// `water_through` and `water_sun` on phones: one look, straight on. What is behind the pixel
+/// gives the colour, and the bed is taken to be flat at its height, so the way to it is exact over
+/// a flat bed. The copy need not reach past the water.
+const WATER_THROUGH_LOW_WGSL: &str = r#"
+fn water_through(p: vec3<f32>, t: vec3<f32>, pos: vec4<f32>) -> WaterSeen {
+    let px = vec2<i32>(pos.xy);
+    let bed = water_bed(px);
+    var out: WaterSeen;
+    out.found = bed.w > 0.0;
+    out.path = NO_BED_M;
+    out.color = water_scene(px);
+    if (out.found) {
+        let straight = distance(bed.xyz, p);
+        let drop = (bed.y - p.y) * sign(t.y);
+        out.path = select(straight, min(drop / max(abs(t.y), 0.05), straight), drop > 0.0);
+    }
+    return out;
+}
+
+// The cascades' shadow is left out. The far shadow map and the probes are not: they are cheap,
+// and keep the day out of a pool under a roof.
+fn water_sun(p: vec3<f32>, up: vec3<f32>, l: vec3<f32>, depth: f32, phi: f32) -> f32 {
+    return fwd_sun_occlusion(p) * fwd_probe_sun(p);
+}
+"#;
+
+/// What water mirrors when it does not look for the scene: the sky.
+const WATER_MIRROR_SKY_WGSL: &str = r#"
+fn water_mirror(p: vec3<f32>, plain: vec3<f32>, r: vec3<f32>, roughness: f32, pos: vec4<f32>) -> vec3<f32> {
+    return water_sky(p, r, roughness);
+}
+"#;
+
+/// What still water mirrors at `high`: the scene, as far as it is in the picture, and the sky where
+/// it is not (ENV-39).
+const WATER_MIRROR_WGSL: &str = r#"
+// Places looked at along the mirrored ray, and then halvings of the step it goes behind the scene in.
+const MIRROR_STEPS: i32 = 24;
+const MIRROR_HALVINGS: i32 = 4;
+// How thick what is seen is taken to be, in metres and by the metre from the eye.
+const MIRROR_THICK_M: f32 = 0.5;
+const MIRROR_THICK_SHARE: f32 = 0.02;
+// How much of the picture's height the scene fades out over at its top and bottom, and how far
+// past its sides, where half its width is 1.
+const MIRROR_EDGE: f32 = 0.1;
+const MIRROR_PAST: f32 = 0.1;
+// The roughnesses it fades out between.
+const MIRROR_ROUGH: vec2<f32> = vec2<f32>(0.25, 0.4);
+// Places the light is taken from where the water is rough.
+const MIRROR_TAPS: i32 = 8;
+// A thing thinner than this share of the picture's height is mirrored at most this many times as
+// bright as what is about it, or as the sky.
+const MIRROR_LAMP: f32 = 0.008;
+const MIRROR_LAMP_OVER: f32 = 4.0;
+
+// A ray on the screen, where it is straight in depth too: `start` to `to` in normalised device
+// coordinates.
+struct MirrorRay {
+    start: vec3<f32>,
+    to: vec3<f32>,
+};
+
+// Metres along the view to what has the depth `z`; over the horizon where nothing is.
+fn mirror_reach(z: f32) -> f32 {
+    let m = u_view.proj;
+    return (m[3].z - z * m[3].w) / max(m[2].z - z * m[2].w, 1e-9);
+}
+
+fn mirror_pixel(at: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(0.5 + 0.5 * at.x, 0.5 - 0.5 * at.y) * u_view.viewport.xy;
+}
+
+// The depth seen where the ray is at `at`.
+fn mirror_seen(at: vec3<f32>) -> f32 {
+    return textureLoad(scene_depth, render_texel(mirror_pixel(at.xy)), 0).r;
+}
+
+// How much of what is seen at `at` counts: all of it in the picture, less toward its top and
+// bottom. Past a side the picture's last column stands in, for as long as this is over 0. A ray off
+// still water runs all but straight up the picture, and by a side it leaves by a few pixels only:
+// a fade inside the picture would take the shore out of the water there, and a cut would show.
+fn mirror_inside(at: vec2<f32>) -> f32 {
+    let out = max(abs(at.x) - 1.0, 0.0);
+    let inside = 0.5 - 0.5 * abs(at.y);
+    return clamp(1.0 - out / MIRROR_PAST, 0.0, 1.0) * clamp(inside / MIRROR_EDGE, 0.0, 1.0);
+}
+
+// How far along the ray leaves the view, a little past its sides.
+fn mirror_leaves(o: vec4<f32>, d: vec4<f32>) -> f32 {
+    let wide = vec2<f32>(1.0 + MIRROR_PAST, 1.0);
+    let inside = vec4<f32>(wide * o.w - o.xy, wide * o.w + o.xy);
+    let along = vec4<f32>(wide * d.w - d.xy, wide * d.w + d.xy);
+    let s = max(inside, vec4<f32>(0.0)) / max(-along, vec4<f32>(1e-9));
+    return min(min(min(s.x, s.y), min(s.z, s.w)), 1e6);
+}
+
+// The height of what is seen where the ray is at `at` and has the depth `z`.
+fn mirror_height(at: vec2<f32>, z: f32) -> f32 {
+    // At the middle of the pixel read, where that depth is.
+    let px = vec2<f32>(render_texel(mirror_pixel(at))) + vec2<f32>(0.5);
+    let ndc = vec2<f32>(2.0, -2.0) * px * u_view.viewport.zw + vec2<f32>(-1.0, 1.0);
+    let row = u_view.inv_view_proj * vec4<f32>(ndc, z, 1.0);
+    return row.y / row.w;
+}
+
+// Whether what has the depth `zb` at `b` is what has `za` at `a`, a pixel or so before it, run on
+// away from the eye. A deck, a roof or a pontoon seen from just over it goes metres further off
+// from one pixel to the next, as the step to another thing does. But it keeps its height, where
+// that step runs along the look.
+fn mirror_runs_on(a: vec2<f32>, za: f32, b: vec2<f32>, zb: f32) -> bool {
+    let near = mirror_reach(za);
+    if (mirror_reach(zb) - near <= MIRROR_THICK_M + MIRROR_THICK_SHARE * near) {
+        return true;
+    }
+    let height = mirror_height(b, zb);
+    return abs(height - mirror_height(a, za)) < 0.5 * abs(height - mirror_height(b, za));
+}
+
+// Where the ray goes behind what is seen, as the share of its way, or -1.
+fn mirror_march(ray: MirrorRay, level: f32) -> f32 {
+    let pixels = length((ray.to.xy - ray.start.xy) * 0.5 * u_view.viewport.xy);
+    if (pixels < 1.0) {
+        return -1.0;
+    }
+    // The last place where the ray was before all that is seen, and how far off what is seen there
+    // is.
+    var clear = 0.0;
+    var ahead = 1e9;
+    var last = 0.0;
+    var hidden = false;
+    // How far off that is which the ray is behind, and its depth.
+    var cover = 0.0;
+    var cover_z = 0.0;
+    // Where it last went out of sight, and how far off the scenery it was before stood there. If it
+    // never comes out, or comes out further off than that scenery, it met it out of sight: the bank
+    // behind a tree, where the sky would be a hole.
+    var gone = -1.0;
+    var beyond = 0.0;
+    for (var i = 1; i <= MIRROR_STEPS; i = i + 1) {
+        // Closer together near the water, where what stands in it is mirrored.
+        let u = f32(i) / f32(MIRROR_STEPS);
+        var s = u * (0.5 + 0.5 * u);
+        var at = mix(ray.start, ray.to, s);
+        if (at.z <= 0.0) {
+            break;
+        }
+        var z = mirror_seen(at);
+        if (at.z >= z) {
+            let reach = mirror_reach(at.z);
+            if (gone >= 0.0 && reach > beyond) {
+                return gone;
+            }
+            // Before all again, but by now further off than what it was before a step ago: it went
+            // over the top of that, or behind it just under the top. Look at the top itself.
+            var under = false;
+            if (!hidden && ahead < reach) {
+                var low = clear;
+                var high = s;
+                for (var n = 0; n < MIRROR_HALVINGS && !under; n = n + 1) {
+                    let mid = 0.5 * (low + high);
+                    let there = mix(ray.start, ray.to, mid);
+                    let zm = mirror_seen(there);
+                    if (zm <= 0.0 || mirror_reach(zm) > reach) {
+                        high = mid;
+                    } else if (there.z >= zm) {
+                        low = mid;
+                    } else {
+                        under = true;
+                        s = mid;
+                        at = there;
+                        z = zm;
+                    }
+                }
+            }
+            if (!under) {
+                ahead = mirror_reach(z);
+                gone = -1.0;
+                clear = s;
+                last = s;
+                hidden = false;
+                continue;
+            }
+        }
+        if (!hidden) {
+            var behind = s;
+            for (var n = 0; n < MIRROR_HALVINGS; n = n + 1) {
+                let mid = 0.5 * (clear + behind);
+                let there = mix(ray.start, ray.to, mid);
+                if (there.z >= mirror_seen(there)) {
+                    clear = mid;
+                } else {
+                    behind = mid;
+                }
+            }
+            let a = mix(ray.start, ray.to, clear);
+            let b = mix(ray.start, ray.to, behind);
+            let zb = mirror_seen(b);
+            cover = mirror_reach(zb);
+            cover_z = zb;
+            let za = mirror_seen(a);
+            let thick = MIRROR_THICK_M + MIRROR_THICK_SHARE * cover;
+            if (mirror_reach(a.z) - cover <= thick) {
+                // It met this. Where both ends see the one surface, the line between finds it.
+                if (mirror_reach(za) - cover > thick) {
+                    return behind;
+                }
+                let before = a.z - za;
+                let share = before / max(before + zb - b.z, 1e-30);
+                return mix(clear, behind, clamp(share, 0.0, 1.0));
+            }
+            // It passes behind something nearer to the eye.
+            // Scenery, and not the bed: that is seen through the water, and no ray off it goes there.
+            let row = u_view.inv_view_proj * vec4<f32>(a.xy, za, 1.0);
+            if (za > 0.0 && row.y > level * row.w) {
+                gone = clear;
+                beyond = mirror_reach(za);
+            }
+            hidden = true;
+            last = behind;
+        }
+        let far = mirror_reach(z);
+        let slack = MIRROR_THICK_M + MIRROR_THICK_SHARE * cover;
+        if (far > cover + slack) {
+            // Past the edge of what hid it, it is behind the next thing too, which it met out of
+            // sight. The nearest of that to be seen stands in, or a gap would show the sky.
+            var behind = s;
+            var behind_z = z;
+            for (var n = 0; n < MIRROR_HALVINGS; n = n + 1) {
+                let mid = 0.5 * (last + behind);
+                let there = mix(ray.start, ray.to, mid);
+                let zm = mirror_seen(there);
+                if (zm > there.z && mirror_reach(zm) > cover + slack) {
+                    behind = mid;
+                    behind_z = zm;
+                } else {
+                    last = mid;
+                    if (zm > there.z) {
+                        cover_z = zm;
+                    }
+                }
+            }
+            let a = mix(ray.start.xy, ray.to.xy, last);
+            let b = mix(ray.start.xy, ray.to.xy, behind);
+            if (!mirror_runs_on(a, cover_z, b, behind_z)) {
+                return behind;
+            }
+        }
+        cover = far;
+        cover_z = z;
+        last = s;
+    }
+    return select(-1.0, gone, mirror_reach(max(ray.to.z, 0.0)) > beyond);
+}
+
+fn mirror_luma(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// The light at the pixel `px` of the picture. A bulb a few pixels wide would leave single white
+// pixels that jump as the ripples move, and lighting draws the glint of its lamp already: what is
+// brighter than `enough` is held to what it has about it. A window has itself there.
+fn mirror_light(px: vec2<f32>, enough: f32) -> vec3<f32> {
+    let here = floor(px) + vec2<f32>(0.5);
+    let light = water_scene(render_texel(here));
+    let bright = mirror_luma(light);
+    if (bright <= enough) {
+        return light;
+    }
+    let off = ceil(MIRROR_LAMP * u_view.viewport.y);
+    var about = 0.0;
+    for (var i = 0; i < 4; i = i + 1) {
+        let way = vec2<f32>(f32(i & 1), f32(1 - (i & 1))) * select(off, -off, i > 1);
+        about = max(about, mirror_luma(water_scene(render_texel(here + way))));
+    }
+    return light * min(max(enough, MIRROR_LAMP_OVER * about) / bright, 1.0);
+}
+
+// The fog between the water at `p` and what is `s` metres on along `d`, as an optical depth: the
+// height fog's profile and the distance haze, as the sky's pass has them. The eye's own way to the
+// water is that pass's.
+fn mirror_fog(p: vec3<f32>, d: vec3<f32>, s: f32) -> f32 {
+    if (params.flags.y < 0.5) {
+        return 0.0;
+    }
+    let origin = bitcast<f32>(still.counts.y);
+    let eye = distance(p, u_view.camera_pos.xyz);
+    let way = clamp(params.extra.x - eye, 0.0, s);
+    let floor = params.fog.y + params.fog2.x * (u_view.camera_pos.y + origin);
+    let start = p.y + origin - floor;
+    let rise = d.y * way;
+    var depth = max(params.fog.x, 0.0) * way / (1.0 + abs(start + 0.5 * rise));
+    if (abs(rise) >= 1e-3) {
+        depth = max(params.fog.x, 0.0) * (log_profile(start + rise) - log_profile(start)) / d.y;
+    }
+    return depth + haze_depth(eye + s, 0.0, false) - haze_depth(eye, 0.0, false);
+}
+
+// What the water at `p` mirrors: the scene along `plain`, the look off the surface itself, where
+// the picture has it, and the sky along `r` where it does not.
+fn water_mirror(p: vec3<f32>, plain: vec3<f32>, r: vec3<f32>, roughness: f32, pos: vec4<f32>) -> vec3<f32> {
+    let sky = water_sky(p, r, roughness);
+    let smooth_share = clamp((MIRROR_ROUGH.y - roughness) / (MIRROR_ROUGH.y - MIRROR_ROUGH.x), 0.0, 1.0);
+    if (smooth_share <= 0.0) {
+        return sky;
+    }
+    // The slopes too fine for the pixel turn the ray up and down by twice their own lean: this is
+    // the root mean square of that. A ray turned into the water comes back up off it.
+    let spread = 1.41421356 * roughness * roughness;
+    let flat_way = normalize(vec3<f32>(plain.x, 0.0, plain.z) + vec3<f32>(1e-6, 0.0, 0.0));
+    // A rough pixel sees more than its middle does: look for the scene a little under it, so the
+    // top of a bank does not end in a line.
+    let lift = max(abs(plain.y) - max(1.2 * spread - 0.012, 0.0), min(abs(plain.y), 1e-3));
+    let d = vec3<f32>(flat_way.x, 0.0, flat_way.z) * sqrt(max(1.0 - lift * lift, 0.0)) + vec3<f32>(0.0, lift, 0.0);
+    let start = u_view.view_proj * vec4<f32>(p, 1.0);
+    let along = u_view.view_proj * vec4<f32>(d, 0.0);
+    let leaves = mirror_leaves(start, along);
+    let to = start + 0.9999 * leaves * along;
+    let ray = MirrorRay(start.xyz / max(start.w, 1e-6), to.xyz / max(to.w, 1e-6));
+    let met = mirror_march(ray, p.y);
+    if (met < 0.0) {
+        return sky;
+    }
+    let at = mix(ray.start, ray.to, met);
+    let h = u_view.inv_view_proj * vec4<f32>(at, 1.0);
+    let s = distance(h.xyz / h.w, p);
+    let reach = mirror_reach(at.z);
+    let nearest = reach - 2.0 * (MIRROR_THICK_M + MIRROR_THICK_SHARE * reach);
+    // How high on the picture the spread is there.
+    let e = u_view.view_proj * vec4<f32>(p + s * d + vec3<f32>(0.0, s * spread, 0.0), 1.0);
+    let tall = length((e.xy / max(e.w, 1e-6) - at.xy) * 0.5 * u_view.viewport.xy);
+    var light = vec3<f32>(0.0);
+    var seen = 0.0;
+    var all = 0.0;
+    var lost = 0.0;
+    let enough = MIRROR_LAMP_OVER * mirror_luma(sky);
+    if (tall < 1.0) {
+        // The four pixels about the place.
+        let px = mirror_pixel(at.xy) - vec2<f32>(0.5);
+        let corner = floor(px);
+        let w = px - corner;
+        let inside = mirror_inside(at.xy);
+        for (var i = 0; i < 4; i = i + 1) {
+            let o = vec2<f32>(f32(i & 1), f32(i >> 1u));
+            let place = corner + o + vec2<f32>(0.5);
+            let texel = render_texel(place);
+            let z = textureLoad(scene_depth, texel, 0).r;
+            let share = abs(1.0 - o.x - w.x) * abs(1.0 - o.y - w.y);
+            if (z > 0.0 && mirror_reach(z) < nearest) {
+                lost = lost + share;
+                continue;
+            }
+            all = all + share;
+            if (z > 0.0) {
+                seen = seen + share * inside;
+                light = light + share * inside * mirror_light(place, enough);
+            }
+        }
+    } else {
+        // Each pixel takes its own places in the spread, so eight do not show as eight. Where
+        // temporal anti-aliasing runs, which the jitter tells, they are others each frame, moved on
+        // as lighting's are (`fwd_ign`), for it to blend. Without it they stay, or they would crawl.
+        let jittered = any(u_view.jitter.xy != vec2<f32>(0.0));
+        let cell = floor(pos.xy) + vec2<f32>(5.588238 * select(0.0, u_view.params.w, jittered));
+        let noise = fract(52.9829189 * fract(dot(cell, vec2<f32>(0.06711056, 0.00583715))));
+        for (var i = 0; i < MIRROR_TAPS; i = i + 1) {
+            let u = (f32(i) + noise) / f32(MIRROR_TAPS);
+            let lean = log(max(u, 0.01) / max(1.0 - u, 0.01)) / 1.702;
+            let y = min(abs(abs(plain.y) + spread * lean), 1.0);
+            let way = vec3<f32>(flat_way.x, 0.0, flat_way.z) * sqrt(1.0 - y * y) + vec3<f32>(0.0, y, 0.0);
+            let q = u_view.view_proj * vec4<f32>(p + s * way, 1.0);
+            let there = q.xy / max(q.w, 1e-6);
+            let texel = render_texel(mirror_pixel(there));
+            let z = textureLoad(scene_depth, texel, 0).r;
+            if (z > 0.0 && mirror_reach(z) < nearest) {
+                lost = lost + 1.0;
+                continue;
+            }
+            all = all + 1.0;
+            if (z > 0.0) {
+                let inside = mirror_inside(there);
+                seen = seen + inside;
+                light = light + inside * mirror_light(mirror_pixel(there), enough);
+            }
+        }
+    }
+    if (lost > 0.0) {
+        // What stands before it hides these: the place itself stands in for them.
+        let share = lost * mirror_inside(at.xy);
+        all = all + lost;
+        seen = seen + share;
+        light = light + share * mirror_light(mirror_pixel(at.xy), enough);
+    }
+    let share = smooth_share * exp(-mirror_fog(p, d, s)) / all;
+    return sky * (1.0 - share * seen) + light * share;
+}
+"#;
+
+/// The light scattered in the water, and what leaves a point of its surface.
+const WATER_LIGHT_WGSL: &str = r#"
 // The integral of exp(-sigma c t) over `path` metres.
 fn water_span(sigma: vec3<f32>, c: f32, path: f32) -> vec3<f32> {
     let k = max(sigma * c, vec3<f32>(1e-7));
@@ -502,7 +925,7 @@ fn water_scatter(p: vec3<f32>, down: f32, path: f32, pixel: vec2<f32>) -> vec3<f
         }
         var lit = 1.0 - fwd_env_brdf(vec3<f32>(WATER_F0), medium.roughness, l.y).x;
         if (i == 0u) {
-            lit = lit * fwd_sun_shadow(p, up, l, depth, phi) * fwd_sun_occlusion(p) * fwd_probe_sun(p);
+            lit = lit * water_sun(p, up, l, depth, phi);
         }
         // The light's own way down, bent at the surface.
         let mu = sqrt(1.0 - (1.0 - l.y * l.y) / (WATER_IOR * WATER_IOR));
@@ -536,7 +959,8 @@ fn water_shade(p: vec3<f32>, up: vec3<f32>, lost: f32, above: bool, pos: vec4<f3
     let roughness = clamp(sqrt(sqrt(smooth_alpha * smooth_alpha + lost)), 0.02, 1.0);
     let f0 = vec3<f32>(WATER_F0);
     var color: vec3<f32>;
-    var r = reflect(-v, n);
+    let plain = reflect(-v, n);
+    var r = plain;
     if (above) {
         let fresnel = fwd_env_brdf(f0, roughness, nv).x;
         // The slopes that widened the highlight turn every ray up, never into the sea: ask the
@@ -550,7 +974,7 @@ fn water_shade(p: vec3<f32>, up: vec3<f32>, lost: f32, above: bool, pos: vec4<f3
         if (medium.shore_m > 0.0) {
             shore = clamp(-t.y * seen.path / medium.shore_m, 0.0, 1.0);
         }
-        color = water_sky(p, r, roughness) * (fresnel * shore);
+        color = water_mirror(p, plain, r, roughness, pos) * (fresnel * shore);
         color = color + fwd_direct(p, n, v, pos.xy, f0, roughness, 1.0).specular * shore;
         let sigma = medium.absorption + medium.scattering;
         let through = seen.color * exp(-sigma * seen.path);
@@ -602,7 +1026,7 @@ struct StillBody {
     waves: array<vec4<f32>, 16>,
 };
 struct StillView {
-    // The sky the water mirrors (`SKY_FROM_*`).
+    // The sky the water mirrors (`SKY_FROM_*`), and the bits of the scene origin's height.
     counts: vec4<u32>,
     bodies: array<StillBody, 64>,
 };
@@ -700,10 +1124,23 @@ impl MirroredSky {
 
 /// The shader of a water surface: `surface` declares its uniform at group 1 binding 0 and its
 /// vertex and pixel stages, which end in `water_shade`.
-pub(crate) fn surface_wgsl(surface: &str) -> String {
+///
+/// The tiers differ in the text and not by a branch, so a phone compiles nothing it does not run.
+/// `mirrors_scene` is whether the surface may mirror the scene, at `high`: the sea does not.
+pub(crate) fn surface_wgsl(surface: &str, quality: WaterQuality, mirrors_scene: bool) -> String {
+    let through = match quality {
+        WaterQuality::Low => WATER_THROUGH_LOW_WGSL,
+        WaterQuality::Medium | WaterQuality::High => WATER_THROUGH_WGSL,
+    };
+    let mirror = if mirrors_scene && quality == WaterQuality::High {
+        format!("{ENV_FOG_WGSL}{WATER_MIRROR_WGSL}")
+    } else {
+        WATER_MIRROR_SKY_WGSL.to_string()
+    };
     format!(
         "{VIEW_WGSL}{ENV_PARAMS_WGSL}{WATER_HEAD_WGSL}{ANALYTIC_SKY_WGSL}\
-         {FORWARD_LIGHT_WGSL}{WATER_SHADE_WGSL}{surface}"
+         {FORWARD_LIGHT_WGSL}{WATER_SHADE_WGSL}{WATER_BED_WGSL}{through}{mirror}\
+         {WATER_LIGHT_WGSL}{surface}"
     )
 }
 
@@ -725,15 +1162,20 @@ pub(crate) struct SurfaceMesh {
     pub count: u32,
 }
 
-/// One surface's draw in one view.
+/// One pass's draw in one view.
 pub(crate) struct SurfaceDraw {
     pub pass: &'static str,
-    pub pipeline: PipelineHandle,
-    /// The surface's uniform and what to write to it.
-    pub uniform: (Buffer, Vec<u8>),
     pub sky: MirroredSky,
     /// The analytic sky's `params`, and its sun for when lighting has none.
     pub env: (Buffer, Buffer),
+    pub parts: Vec<SurfacePart>,
+}
+
+/// What a pass draws with one pipeline and one uniform.
+pub(crate) struct SurfacePart {
+    pub pipeline: PipelineHandle,
+    /// The surface's uniform and what to write to it.
+    pub uniform: (Buffer, Vec<u8>),
     /// What is drawn, each with its place in the list as its instance index.
     pub meshes: Vec<SurfaceMesh>,
 }
@@ -832,7 +1274,14 @@ impl WaterShared {
     }
 
     /// `env.ocean_copy`, once a view: the lit scene and its depth, for every surface to refract.
-    fn add_copy(&self, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+    /// `part` is the only part of the picture a surface reads, `[x, y, width, height]` in pixels;
+    /// `None` is all of it. Outside it the copy is as if nothing had been drawn.
+    pub fn add_copy(
+        &self,
+        graph: &mut RenderGraph,
+        ctx: &BuildContext<'_>,
+        part: Option<[u32; 4]>,
+    ) {
         let hdr = graph.texture(SCENE_HDR).and_then(|t| graph.texture_desc(t));
         let (Some(hdr), None) = (hdr, graph.texture(WATER_SCENE)) else {
             return;
@@ -870,6 +1319,9 @@ impl WaterShared {
                     };
                     if ctx.begin_render_pass() {
                         ctx.encoder.set_pipeline(pipeline);
+                        if let Some([x, y, width, height]) = part {
+                            ctx.encoder.set_scissor(x, y, width, height);
+                        }
                         ctx.bind_sequential(
                             0,
                             "env.view",
@@ -895,7 +1347,7 @@ impl WaterShared {
 
     /// One surface over the lit scene, its depth, normals and motion.
     pub fn add_draw(&self, graph: &mut RenderGraph, ctx: &BuildContext<'_>, draw: SurfaceDraw) {
-        self.add_copy(graph, ctx);
+        self.add_copy(graph, ctx, None);
         let view_layout = ctx.view_layout;
         let (layout, forward_layout) = (self.draw_layout, self.forward_layout);
         let cube = match draw.sky {
@@ -932,12 +1384,17 @@ impl WaterShared {
                     ) else {
                         return;
                     };
-                    let (uniform, bytes) = &draw.uniform;
                     let (params, own_sun) = draw.env;
                     let sun = lit_sun.and_then(|b| ctx.buffer(b)).unwrap_or(own_sun);
-                    ctx.encoder.update_buffer(*uniform, 0, bytes);
-                    if ctx.begin_render_pass() {
-                        ctx.encoder.set_pipeline(draw.pipeline);
+                    for part in &draw.parts {
+                        let (uniform, bytes) = &part.uniform;
+                        ctx.encoder.update_buffer(*uniform, 0, bytes);
+                    }
+                    if !ctx.begin_render_pass() {
+                        return;
+                    }
+                    for part in &draw.parts {
+                        ctx.encoder.set_pipeline(part.pipeline);
                         ctx.bind_sequential(
                             0,
                             "env.view",
@@ -949,7 +1406,7 @@ impl WaterShared {
                             draw.pass,
                             layout,
                             [
-                                BindingResource::buffer(*uniform),
+                                BindingResource::buffer(part.uniform.0),
                                 BindingResource::buffer(params),
                                 BindingResource::buffer(sun),
                                 BindingResource::Texture(scene),
@@ -959,7 +1416,7 @@ impl WaterShared {
                         );
                         let entries = forward.bind_entries(ctx, &bindings);
                         ctx.bind(2, "env.water_forward", forward_layout, entries);
-                        for (instance, mesh) in draw.meshes.iter().enumerate() {
+                        for (instance, mesh) in part.meshes.iter().enumerate() {
                             if let Some(points) = mesh.points {
                                 ctx.encoder.set_vertex_buffer(0, points, 0);
                             }
@@ -968,8 +1425,8 @@ impl WaterShared {
                             ctx.encoder
                                 .draw_indexed(mesh.count, 1, 0, 0, instance as u32);
                         }
-                        ctx.end_render_pass();
                     }
+                    ctx.end_render_pass();
                 })
             },
         );
@@ -979,6 +1436,19 @@ impl WaterShared {
     pub fn destroy(self, device: &Device) {
         device.destroy_texture(self.no_cube);
     }
+}
+
+/// A buffer of a mesh.
+pub(crate) fn filled_buffer(
+    device: &Device,
+    label: &str,
+    bytes: Vec<u8>,
+    usage: BufferUsage,
+) -> Result<Buffer, RenderError> {
+    let desc = BufferDesc::new(label, bytes.len() as u64, usage | BufferUsage::COPY_DST);
+    let buffer = device.create_buffer(&desc)?;
+    device.write_buffer(buffer, 0, &bytes)?;
+    Ok(buffer)
 }
 
 /// A body's triangles, or why there are none.
@@ -996,12 +1466,7 @@ struct MeshBuffers {
 
 impl Mesh {
     fn new(device: &Device, outline: Arc<[[f64; 2]]>) -> Result<Self, RenderError> {
-        let buffer = |label: &str, bytes: Vec<u8>, usage| {
-            let desc = BufferDesc::new(label, bytes.len() as u64, usage | BufferUsage::COPY_DST);
-            let buffer = device.create_buffer(&desc)?;
-            device.write_buffer(buffer, 0, &bytes)?;
-            Ok::<_, RenderError>(buffer)
-        };
+        let buffer = |label, bytes, usage| filled_buffer(device, label, bytes, usage);
         let made = match Shape::new(&outline) {
             Err(why) => Err(why),
             Ok(shape) => {
@@ -1039,13 +1504,15 @@ const CROWDED: &str = "more than 64 bodies are in view and nearer";
 /// The feature's lakes and pools: a mesh a body, and a uniform a view.
 #[derive(Default)]
 struct Still {
-    pipeline: Option<PipelineHandle>,
+    pipeline: Option<(WaterQuality, PipelineHandle)>,
     meshes: HashMap<WaterBodyId, Mesh>,
-    /// Whether two bodies overlap in plan, once asked. Emptied when a mesh changes.
+    /// Whether two bodies overlap in plan, once asked. A body's go with its mesh.
     overlaps: Overlaps,
     /// The bodies last set apart, by priority and level, and the heights they are drawn at.
     /// Emptied when a mesh changes.
-    settled: (Vec<(WaterBodyId, i16, f64)>, Vec<f64>),
+    settled: (Vec<Stood>, Vec<f64>),
+    /// The bodies whose mesh went since the rivers last looked.
+    changed: Vec<WaterBodyId>,
     views: HashMap<ViewId, Buffer>,
     frame: Vec<Drawn>,
     time_s: f64,
@@ -1054,12 +1521,13 @@ struct Still {
 impl Still {
     /// Takes the frame's bodies: makes the meshes of new outlines, frees those of bodies that
     /// are not in the world any more, and says which cannot be drawn. `in_world` has the ids of
-    /// all bodies that are, also of those that are hidden or drained: they may come back.
+    /// all bodies that are, also of those that are hidden or drained: they may come back. A river
+    /// in a lake's place is not that lake.
     fn set(
         &mut self,
         device: &Device,
         mut surfaces: Vec<(StillSurface, WaterLook)>,
-        in_world: &HashSet<WaterBodyId>,
+        in_world: &HashMap<WaterBodyId, WaterBodyKind>,
         time_s: f64,
     ) -> Result<Vec<(WaterBodyId, &'static str)>, RenderError> {
         surfaces.retain(|(_, look)| look.visible);
@@ -1068,11 +1536,13 @@ impl Still {
             let same = Arc::ptr_eq(&s.outline, &mesh.outline) || s.outline == mesh.outline;
             (!same).then_some(s.id)
         });
-        let left = self.meshes.keys().filter(|id| !in_world.contains(id));
+        let still = |id: &WaterBodyId| in_world.get(id).is_some_and(|k| *k != WaterBodyKind::River);
+        let left = self.meshes.keys().filter(|id| !still(id));
         let gone: Vec<WaterBodyId> = changed.chain(left.copied()).collect();
         for id in gone {
-            self.overlaps.clear();
+            self.overlaps.retain(|(a, b), _| *a != id && *b != id);
             self.settled.0.clear();
+            self.changed.push(id);
             if let Some(mesh) = self.meshes.remove(&id) {
                 mesh.destroy(device);
             }
@@ -1092,11 +1562,12 @@ impl Still {
         surfaces.sort_by(|a, b| by_precedence(&a.0, &b.0));
         let (surfaces, looks): (Vec<_>, Vec<_>) = surfaces.into_iter().unzip();
         // While no level moves there is nothing to do.
-        let asked = surfaces.iter().map(|s| (s.id, s.priority, s.level_m));
+        let asked = surfaces.iter().map(stood);
         if !asked.clone().eq(self.settled.0.iter().copied()) {
             let shapes: Vec<_> = surfaces.iter().filter_map(|s| shape(&s.id)).collect();
-            let levels = drawn_levels(&surfaces, &shapes, &mut self.overlaps);
-            self.settled = (asked.collect(), levels);
+            let asked: Vec<Stood> = asked.collect();
+            let levels = drawn_levels(&asked, &shapes, &mut self.overlaps);
+            self.settled = (asked, levels);
         }
         self.frame = (surfaces.iter().zip(looks).zip(&self.settled.1))
             .map(|((s, look), level_m)| Drawn {
@@ -1114,12 +1585,16 @@ impl Still {
         Ok(undrawn)
     }
 
-    fn make(&mut self, ctx: &PrepareContext<'_>, water: &WaterShared) -> Result<(), RenderError> {
+    fn make(
+        &mut self,
+        ctx: &PrepareContext<'_>,
+        water: &WaterShared,
+        quality: WaterQuality,
+    ) -> Result<(), RenderError> {
         const _: () = assert!(RIPPLES == 16 && MAX_BODIES == 64, "StillView");
-        if self.pipeline.is_none() {
-            let source = surface_wgsl(&format!(
-                "{WATER_SIN_COS_WGSL}{STILL_WGSL}{STILL_DRAW_WGSL}"
-            ));
+        if self.pipeline.is_none_or(|(made, _)| made != quality) {
+            let surface = format!("{WATER_SIN_COS_WGSL}{STILL_WGSL}{STILL_DRAW_WGSL}");
+            let source = surface_wgsl(&surface, quality, true);
             let points = VertexBufferLayout {
                 stride: 8,
                 step: VertexStepMode::Vertex,
@@ -1131,20 +1606,24 @@ impl Still {
             };
             let stages = ["vs_still", "fs_still"];
             let pipeline = water.pipeline(ctx, WATER_PASS, &source, stages, vec![points])?;
-            self.pipeline = Some(pipeline);
+            self.pipeline = Some((quality, pipeline));
         }
         Ok(())
     }
 
-    /// `env.water` for a view that has bodies in it, the nearest first. Returns those left out.
+    /// `env.water` for a view that has bodies in it, the nearest first and the rivers after the
+    /// lakes. Returns those left out.
+    #[allow(clippy::too_many_arguments)]
     fn build(
         &mut self,
+        rivers: &mut Rivers,
         water: &WaterShared,
         view: &View,
         graph: &mut RenderGraph,
         ctx: &BuildContext<'_>,
         sky: MirroredSky,
         env: (Buffer, Buffer),
+        quality: WaterQuality,
     ) -> Vec<WaterBodyId> {
         let mut seen: Vec<(f64, &Drawn, &MeshBuffers)> = self
             .frame
@@ -1156,13 +1635,26 @@ impl Still {
             })
             .collect();
         seen.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
-        let left_out = seen.split_off(seen.len().min(MAX_BODIES));
-        let left_out = left_out.iter().map(|(_, drawn, _)| drawn.id).collect();
-        let Some(pipeline) = self.pipeline.filter(|_| !seen.is_empty()) else {
-            return left_out;
-        };
+        // The nearest of the lakes and the rivers together.
+        let mut nearest = rivers.seen(view);
+        let mut flowing: Vec<WaterBodyId> = nearest.iter().map(|(_, id)| *id).collect();
+        nearest.extend(seen.iter().map(|(far, drawn, _)| (*far, drawn.id)));
+        nearest.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let left_out = nearest.split_off(nearest.len().min(MAX_BODIES));
+        let left_out: Vec<_> = left_out.into_iter().map(|(_, id)| id).collect();
+        seen.retain(|(_, drawn, _)| !left_out.contains(&drawn.id));
+        flowing.retain(|id| !left_out.contains(id));
+
         let (anchor, origin) = (anchor(view.position), ctx.scene.origin());
-        let mut lanes = vec![[sky.code(), 0, 0, 0].map(f32::from_bits)];
+        let head = [f32::from_bits(sky.code()), origin.0.y as f32, 0.0, 0.0];
+        let river = rivers.part(ctx.device, view, &flowing, head, anchor, origin);
+        let (river, river_covers) = river.unzip();
+        let mut parts: Vec<SurfacePart> = river.into_iter().collect();
+        let pipeline = self.pipeline.filter(|_| !seen.is_empty());
+        if pipeline.is_none() && parts.is_empty() {
+            return left_out;
+        }
+        let mut lanes = vec![head];
         for (_, drawn, mesh) in &seen {
             let (level, look) = (drawn.level_m, &drawn.look);
             let body = body_uniform(&mesh.shape, level, look, self.time_s, anchor, origin);
@@ -1181,17 +1673,34 @@ impl Still {
                 count: m.shape.indices.len() as u32,
             })
             .collect();
-        let Some(uniform) = view_buffer(&mut self.views, ctx.device, view.id) else {
-            return left_out;
-        };
+        if let Some((_, pipeline)) = pipeline {
+            let label = "env.water_view";
+            let views = &mut self.views;
+            if let Some(uniform) =
+                view_buffer(views, ctx.device, view.id, label, STILL_UNIFORM_BYTES)
+            {
+                let still = SurfacePart {
+                    pipeline,
+                    uniform: (uniform, bytes),
+                    meshes,
+                };
+                parts.insert(0, still);
+            }
+        }
         let draw = SurfaceDraw {
             pass: WATER_PASS,
-            pipeline,
-            uniform: (uniform, bytes),
             sky,
             env,
-            meshes,
+            parts,
         };
+        if quality == WaterQuality::Low {
+            // At `low` a pixel of water reads the copy at its own place only. The sea's pass has
+            // copied everything already when there is one.
+            let seen = seen.iter();
+            let parts = seen.filter_map(|(_, d, m)| screen_part(view, &m.shape, d.level_m));
+            let part = parts.chain(river_covers.flatten()).reduce(join);
+            water.add_copy(graph, ctx, part);
+        }
         water.add_draw(graph, ctx, draw);
         left_out
     }
@@ -1203,19 +1712,21 @@ impl Still {
     }
 }
 
-/// The view's uniform for its lakes and pools.
-fn view_buffer(
+/// The view's uniform for its lakes and pools, or for its rivers.
+pub(crate) fn view_buffer(
     views: &mut HashMap<ViewId, Buffer>,
     device: &Device,
     view: ViewId,
+    label: &str,
+    bytes: u64,
 ) -> Option<Buffer> {
     if let Some(buffer) = views.get(&view) {
         return Some(*buffer);
     }
     let buffer = device
         .create_buffer(&BufferDesc::new(
-            format!("env.water_view{}", view.0),
-            STILL_UNIFORM_BYTES,
+            format!("{label}{}", view.0),
+            bytes,
             BufferUsage::UNIFORM | BufferUsage::COPY_DST,
         ))
         .ok()?;
@@ -1229,6 +1740,8 @@ pub(crate) struct Water {
     shared: Option<WaterShared>,
     ocean: Ocean,
     still: Still,
+    rivers: Rivers,
+    quality: WaterQuality,
 }
 
 /// The water to draw this frame.
@@ -1236,9 +1749,11 @@ pub(crate) struct WaterFrame {
     pub ocean: Option<OceanSurface>,
     pub ocean_look: OceanLook,
     pub still: Vec<(StillSurface, WaterLook)>,
-    /// Every body in the world, drawn or not.
-    pub in_world: HashSet<WaterBodyId>,
+    pub rivers: Vec<(RiverSurface, WaterLook)>,
+    /// Every body in the world, drawn or not, and its kind.
+    pub in_world: HashMap<WaterBodyId, WaterBodyKind>,
     pub time_s: f64,
+    pub quality: WaterQuality,
 }
 
 impl Water {
@@ -1256,24 +1771,80 @@ impl Water {
         ctx: &PrepareContext<'_>,
         frame: WaterFrame,
     ) -> Result<Vec<(WaterBodyId, &'static str)>, RenderError> {
+        let sea = frame.ocean.as_ref().map(|sea| {
+            let look = frame.ocean_look;
+            let look = WaterLook {
+                absorption_per_m: look.absorption_per_m,
+                scattering_per_m: look.scattering_per_m,
+                roughness: look.roughness,
+                ..WaterLook::river()
+            };
+            let [_, highest_m] = extent(sea);
+            Sea {
+                level_m: sea.now.sea_level_m,
+                highest_m,
+                look,
+            }
+        });
         self.ocean.set(ctx.device, frame.ocean, frame.ocean_look);
         let undrawn = self
             .still
             .set(ctx.device, frame.still, &frame.in_world, frame.time_s)?;
+        self.set_rivers(ctx.device, frame.rivers, &frame.in_world, sea, frame.time_s)?;
+        self.quality = frame.quality;
         let (sea, still) = (self.ocean.has_sea(), !self.still.frame.is_empty());
-        if sea || still {
+        let rivers = !self.rivers.is_empty();
+        if sea || still || rivers {
             let shared = match &mut self.shared {
                 Some(shared) => shared,
                 none => none.insert(WaterShared::new(ctx)?),
             };
             if sea {
-                self.ocean.make(ctx, shared)?;
+                self.ocean.make(ctx, shared, frame.quality)?;
             }
             if still {
-                self.still.make(ctx, shared)?;
+                self.still.make(ctx, shared, frame.quality)?;
+            }
+            if rivers {
+                self.rivers.make(ctx, shared, frame.quality)?;
             }
         }
         Ok(undrawn)
+    }
+
+    /// Takes the frame's rivers, once the lakes are set, and sets apart the lakes that come within
+    /// 2 cm of one.
+    fn set_rivers(
+        &mut self,
+        device: &Device,
+        flowing: Vec<(RiverSurface, WaterLook)>,
+        in_world: &HashMap<WaterBodyId, WaterBodyKind>,
+        sea: Option<Sea>,
+        time_s: f64,
+    ) -> Result<(), RenderError> {
+        let still = &mut self.still;
+        let rivers = &mut self.rivers;
+        rivers.forget_meetings(&std::mem::take(&mut still.changed));
+        // `settled` has the bodies of `frame`, in its order.
+        let (frame, meshes) = (&still.frame, &still.meshes);
+        let shape = |i: usize| -> &Shape {
+            let made = meshes.get(&frame[i].id).and_then(|m| m.made.as_ref().ok());
+            &made.expect("a body of the frame has a mesh").shape
+        };
+        let lakes = Lakes {
+            stood: &still.settled.0,
+            levels: &still.settled.1,
+            look: &|i| frame[i].look,
+            shape: &shape,
+        };
+        let known = &mut still.overlaps;
+        let levels = rivers.set(device, flowing, in_world, lakes, known, sea, time_s)?;
+        if let Some(levels) = levels {
+            for (drawn, level_m) in still.frame.iter_mut().zip(levels) {
+                drawn.level_m = *level_m;
+            }
+        }
+        Ok(())
     }
 
     /// The water's passes for one view. `env` is the analytic sky's uniforms. Returns the bodies
@@ -1293,16 +1864,21 @@ impl Water {
             return Vec::new();
         }
         self.ocean.build(shared, view, graph, ctx, sky, env);
-        let left_out = self.still.build(shared, view, graph, ctx, sky, env);
+        let rivers = &mut self.rivers;
+        let quality = self.quality;
+        let still = &mut self.still;
+        let left_out = still.build(rivers, shared, view, graph, ctx, sky, env, quality);
         left_out.into_iter().map(|id| (id, CROWDED)).collect()
     }
 
     pub fn views(&self) -> impl Iterator<Item = &ViewId> {
-        self.ocean.views().chain(self.still.views.keys())
+        let still = self.still.views.keys().chain(self.rivers.views());
+        self.ocean.views().chain(still)
     }
 
     pub fn forget_view(&mut self, device: &Device, view: ViewId) {
         self.ocean.forget_view(device, view);
+        self.rivers.forget_view(device, view);
         if let Some(buffer) = self.still.views.remove(&view) {
             device.destroy_buffer(buffer);
         }
@@ -1312,6 +1888,7 @@ impl Water {
     pub fn destroy(&mut self, device: &Device) {
         self.ocean.destroy(device);
         self.still.destroy(device);
+        self.rivers.destroy(device);
         if let Some(shared) = self.shared.take() {
             shared.destroy(device);
         }

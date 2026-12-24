@@ -2372,8 +2372,10 @@ const CONTACT_SAME_SURFACE_M: f32 = 0.002;
 const CONTACT_SAME_SURFACE_PX: f32 = 1.0;
 // A ray that ends behind the camera has no length on screen: longer than any step count.
 const CONTACT_MAX_SPAN: f32 = 1024.0;
-// Where a hit is checked again, in steps either side of it.
-const CONTACT_AROUND: array<f32, 4> = array<f32, 4>(-0.5, -0.25, 0.25, 0.5);
+// How far past one step a stretch behind a surface runs, in steps, before it darkens fully.
+const CONTACT_RAMP: f32 = 0.25;
+// Halvings of the step in which a stretch starts or ends: to a 32nd of a step.
+const CONTACT_HALVINGS: i32 = 5;
 
 // Whether the ray at `q` is just behind a drawn surface that is not the receiver's own `plane`:
 // 1 or 0, or -1 where the ray has left the screen or passed the near plane.
@@ -2404,14 +2406,31 @@ fn contact_hit(q: vec3<f32>, near: f32, start: vec2<i32>, plane: ScreenPlane) ->
     return select(0.0, 1.0, gap > 0.0 && gap < max(CONTACT_THICKNESS_M, CONTACT_THICKNESS_SCALE * sd));
 }
 
+// Where, in steps along the ray, a stretch behind a surface starts or ends: between `off`, which
+// is not behind one, and `on`, which is.
+fn contact_edge(origin: vec3<f32>, stride: vec3<f32>, off: f32, on: f32, near: f32, start: vec2<i32>, plane: ScreenPlane) -> f32 {
+    var a = off;
+    var b = on;
+    for (var i = 0; i < CONTACT_HALVINGS; i = i + 1) {
+        let m = 0.5 * (a + b);
+        if (contact_hit(origin + stride * m, near, start, plane) > 0.0) {
+            b = m;
+        } else {
+            a = m;
+        }
+    }
+    return 0.5 * (a + b);
+}
+
 // Visibility along a short screen-space ray from view-space point `pv` (shading normal `nv`)
 // toward the light (`lv`), up to `max_len` metres: 0 where it runs behind the depth buffer, past
-// the receiver's own `plane`, for as long as a step.
-// The steps are jittered per pixel, so a stretch behind a surface shorter than a step (the edge
-// of any shadow, the whole of a thin hem's) is found by some pixels and missed by the next: a
-// dotted line. So a hit counts by how much of the step around it is behind the surface too
-// (LGT-57), and a lone sample leaves its pixel lit.
-fn contact_shadow(pv: vec3<f32>, nv: vec3<f32>, plane: ScreenPlane, lv: vec3<f32>, max_len: f32, pixel: vec2<f32>, salt: f32) -> f32 {
+// the receiver's own `plane`, for a step and a quarter or more.
+// Steps that catch a stretch behind a surface in one pixel and miss it in the next draw dots: the
+// edge of any shadow, a thin hem, the ground a ray leaves to pass behind a raised shoe. So every
+// pixel steps at the same places (no jitter), and only a stretch of a step or more, which no
+// ray can step over, darkens: by its length, measured to its ends so the steps draw no bands
+// (LGT-62).
+fn contact_shadow(pv: vec3<f32>, nv: vec3<f32>, plane: ScreenPlane, lv: vec3<f32>, max_len: f32, pixel: vec2<f32>) -> f32 {
     let d = -pv.z;
     let near = max(u_view.params.x, 1e-3);
     let origin = pv + nv * max(CONTACT_NORMAL_OFFSET_M, CONTACT_NORMAL_OFFSET_SCALE * d);
@@ -2425,29 +2444,49 @@ fn contact_shadow(pv: vec3<f32>, nv: vec3<f32>, plane: ScreenPlane, lv: vec3<f32
     }
     // No more steps than the pixels the ray crosses.
     let steps = clamp(u32(ceil(min(span, CONTACT_MAX_SPAN))), 1u, max(u32(lighting.sun_bias.w), 1u));
-    let jitter = ign(pixel, salt);
     let start = vec2<i32>(pixel);
     let stride = lv * (max_len / f32(steps));
     var dark = 0.0;
-    for (var k = 0u; k < steps; k = k + 1u) {
-        let t = f32(k) + jitter;
-        let hit = contact_hit(origin + stride * t, near, start, plane);
-        if (hit < 0.0) {
-            break;
+    // The stretch the march is in: its first and last samples behind a surface, and the clear
+    // sample before it.
+    var inside = false;
+    var first = 0.0;
+    var last = 0.0;
+    var before = 0.0;
+    var clear = 0.0;
+    // One step past the end closes a stretch the ray ends in.
+    for (var k = 0u; k <= steps; k = k + 1u) {
+        let t = min(f32(k) + 0.5, f32(steps));
+        var hit = -1.0;
+        if (k < steps) {
+            hit = contact_hit(origin + stride * t, near, start, plane);
         }
         if (hit > 0.0) {
-            var around = 0.0;
-            for (var j = 0; j < 4; j = j + 1) {
-                let at = t + CONTACT_AROUND[j];
-                if (at > 0.0 && at <= f32(steps)) {
-                    around = around + max(contact_hit(origin + stride * at, near, start, plane), 0.0);
-                }
+            if (!inside) {
+                inside = true;
+                first = t;
+                before = clear;
             }
-            dark = max(dark, 0.25 * around);
-            if (dark >= 1.0) {
-                break;
+            last = t;
+            // Long enough already, wherever its ends are.
+            if (last - first >= 1.0 + CONTACT_RAMP) {
+                return 0.0;
             }
+            continue;
         }
+        if (inside) {
+            inside = false;
+            let from_t = contact_edge(origin, stride, before, first, near, start, plane);
+            var to_t = t;
+            if (k < steps || contact_hit(origin + stride * t, near, start, plane) <= 0.0) {
+                to_t = contact_edge(origin, stride, t, last, near, start, plane);
+            }
+            dark = max(dark, clamp((to_t - from_t - 1.0) / CONTACT_RAMP, 0.0, 1.0));
+        }
+        if (hit < 0.0 || dark >= 1.0) {
+            break;
+        }
+        clear = t;
     }
     return 1.0 - dark;
 }
@@ -2571,7 +2610,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
                 plane = screen_plane(pv, geometric_normal(depth_tex, pos.xy, pv, n_view));
                 plane_ready = true;
             }
-            sun_contact = contact_shadow(pv, n_view, plane, dir_to_view(l), lighting.sun_bias.z, pos.xy, 53.0);
+            sun_contact = contact_shadow(pv, n_view, plane, dir_to_view(l), lighting.sun_bias.z, pos.xy);
             shadow = min(shadow, sun_contact);
         }
         if (i == 0u) {
@@ -2619,7 +2658,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
                     plane = screen_plane(pv, geometric_normal(depth_tex, pos.xy, pv, n_view));
                     plane_ready = true;
                 }
-                shadow = min(shadow, contact_shadow(pv, n_view, plane, dir_to_view(l_c), len, pos.xy, 59.0 + f32(i)));
+                shadow = min(shadow, contact_shadow(pv, n_view, plane, dir_to_view(l_c), len, pos.xy));
             }
             if (shadow <= 0.0) {
                 continue;
@@ -2664,7 +2703,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
                 plane = screen_plane(pv, geometric_normal(depth_tex, pos.xy, pv, n_view));
                 plane_ready = true;
             }
-            shadow = min(shadow, contact_shadow(pv, n_view, plane, dir_to_view(l), len, pos.xy, 59.0 + f32(i)));
+            shadow = min(shadow, contact_shadow(pv, n_view, plane, dir_to_view(l), len, pos.xy));
         }
         direct = direct + model_cos(model, model_param, nm.w, n, v, l, base, roughness, metallic) * light.color.rgb * (attenuation * shadow);
     }

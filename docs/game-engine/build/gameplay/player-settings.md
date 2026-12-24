@@ -795,7 +795,7 @@ back up slowly once they recover, which a game can fill in.
 - A step takes a setting under a session lock no lower than the lock allows, and a hidden row a step
   changed reads as the preset's value once the step is given back.
 - `settings.auto_quality` (a player row; on at Phone, off elsewhere) and `settings.auto_quality_fps`
-  (60). The target is never above the display's rate or the player's frame cap.
+  (60, and 45 at Phone since SET-22). The target is never above the display's rate or the player's frame cap.
 - The client applies the steps as a layer over the player's settings: nothing is saved, and changing
   the preset starts again. `Client::auto_quality()` says what is taken, and every step calls the
   `on_settings_applied` listeners.
@@ -806,5 +806,38 @@ back up slowly once they recover, which a game can fill in.
 
 **Decided (the Decision Maker, 2026-12-23, not Ollie).** On at Phone only; the standard steps and
 their order; the governor's numbers.
+
+**Spec.** [player-settings.md](../../modules/gameplay/player-settings.md) (Practice, Presets).
+
+### SET-22 Automatic quality falls faster when a game is far too slow
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | SET-21 | review |
+
+**Goal.** Each step took three seconds whatever the speed, so a Pixel 6 at 22 frames a second was
+nearly at the end of a 15 second test when the last step landed.
+
+**Built (review).** The first step still needs two slow windows. After it, one window whose mean is past
+1.4 times the target is enough for the next, so such a game loses a step about every two seconds. A game
+only a little slow, one that has just been given a step back, and one with no step left, wait as before.
+
+**Tests.** `auto_quality`'s `a_game_far_too_slow_steps_down_sooner` and
+`at_45_whole_refreshes_are_clearly_slow_or_clearly_not`.
+
+**Decided (the Decision Maker, 2026-12-24, not Ollie).**
+- 1.4 times, not the 1.5 first built, which falls exactly on 30 frames a second at a target of 45.
+- `settings.auto_quality_fps` is 45 at Phone. At 60 a Pixel 6 took all eight steps, for 59.5 uneven frames
+  a second and a blocky picture. 45 is two refreshes at 90 Hz, and no whole refresh of a 60, 90 or
+  120 Hz screen lies near where a frame counts as late. On a 60 Hz screen a phone at 43 to 60 may mix
+  one and two refreshes; that is accepted for the picture.
+
+**Measured on a Pixel 6** (Ollie, 2026-12-24): 41.8 frames a second over 20 s, ending at step 3 of 8. Only
+one of the three changes anything at Phone, "shadow distance", and the render scale stayed at 0.5. Whether
+that step made frames any faster is not known. The Decision Maker accepted this and asked to see it again if plain Phone falls
+below 40 there or the steps reach "resolution".
+
+**Before `done`.** `r.post.drs_target_ms` still aims for 60 at Phone, which
+matters only on a phone whose browser gives GPU times; measure one first.
 
 **Spec.** [player-settings.md](../../modules/gameplay/player-settings.md) (Practice, Presets).

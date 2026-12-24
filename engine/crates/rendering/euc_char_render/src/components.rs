@@ -62,6 +62,9 @@ pub struct CharacterMorphWeights(pub Vec<f32>);
 
 /// Draws a [`SkinnedCharacter`] with the skin shading model and this profile, as
 /// [`crate::Characters::set_skin`]. Without one the character uses the standard model.
+///
+/// On an entity with a [`CrowdCharacter`], its crowd body's first part draws with this profile
+/// too (CHAR-33).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CharacterSkin(pub SkinProfile);
 
@@ -104,6 +107,8 @@ impl CrowdCharacter {
 /// `crowd_clip_key`, found in the mesh's atlas with [`crate::AnimTexture::clip`]), the phase in
 /// 0..1, and the model's turn about +Y in radians. The game client writes it from animation's
 /// `PhaseOnly` (`euc_client::install_crowd_frames`); a key the atlas lacks draws the bind pose.
+/// While the PhaseOnly crossfades, a [`CrowdClipFade`] beside it names the clip it fades out of
+/// (ANIM-27).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CrowdFrame {
     pub clip_key: u64,
@@ -111,9 +116,21 @@ pub struct CrowdFrame {
     pub facing: f32,
 }
 
+/// The clip a [`CrowdCharacter`] with a [`CrowdFrame`] is fading out of (ANIM-27), by its key,
+/// as [`crate::Crowds::set_fade_from`] takes it: its phase and its share (1 draws it alone, 0
+/// is no fade). The game client writes it from animation's `PhaseOnly`
+/// (`euc_client::install_crowd_frames`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrowdClipFade {
+    pub clip_key: u64,
+    pub phase: f32,
+    pub weight: f32,
+}
+
 impl Component for SkinnedCharacter {}
 impl Component for CrowdCharacter {}
 impl Component for CrowdFrame {}
+impl Component for CrowdClipFade {}
 /// An entity with a [`SkinnedCharacter`] or a [`CrowdCharacter`] takes the LOD table row of its
 /// `CharacterTier` component, and `Active` without one (CHAR-29). The game writes `Player` on its
 /// player's pawn; `euc_client::install_population_tiers` writes population members' tiers.
