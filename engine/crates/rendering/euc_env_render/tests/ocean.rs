@@ -7,348 +7,28 @@
 //! After a deliberate change to the look, rewrite the goldens on the software driver with
 //! `EUC_ENV_BLESS=1 cargo test -p euc_env_render --test ocean golden` and review the PNGs.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+mod common;
+
+use common::*;
 
 use euc_env_render::{
-    composite, AnalyticSky, AtmosphereLuts, AtmosphereSky, EnvironmentFeature, EnvironmentHandle,
-    FogSettings, HeightFog, OceanLook, SkyBrightness, SkyGradient, SkyInputs, Sun, OCEAN_COPY_PASS,
-    OCEAN_PASS,
+    composite, AnalyticSky, FogSettings, HeightFog, OceanLook, SkyBrightness, Sun,
 };
 use euc_env_water::{
     GerstnerWave, OceanSettings, OceanSurface, OceanWaves, OceanWind, WaterBody, WaterBodyId,
     WaterQuery, WaterShape, WaterWorld, MAX_WAVES,
 };
 use euc_geometry::CullingFeature;
-use euc_lighting::{LightDesc, LightingFeature, LightingHandle};
-use euc_math::{DVec3, Quat, Vec2, Vec3, Vec4, WorldPos};
-use euc_renderer::deferred::gbuffer_uses;
+use euc_lighting::LightDesc;
+use euc_materials::{MaterialFeature, MaterialRuntime, MaterialSettings};
+use euc_math::{Quat, Vec2, Vec3, Vec4, WorldPos};
 use euc_renderer::forward_light::twin::env_brdf;
 use euc_renderer::{
-    BuildContext, FrameInput, FrameReport, GeometryId, InsertionPoint, InstanceDesc, InstanceId,
-    MaterialId, MaterialParams, MeshData, PassKind, Projection, RenderFeature, RenderGraph,
-    Renderer, RendererDesc, ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind,
-    GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
-    VIEW_KEEP_FRAMES,
+    FrameInput, MaterialParams, Projection, RenderFeature, View, ViewId, VIEW_KEEP_FRAMES,
 };
-use euc_rhi::{Device, Texture, TextureDesc, TextureRegion, TextureUsage};
-use euc_verify::image::{flip, Image, DEFAULT_PPD};
-
-const SIZE: u32 = 128;
-const BLESS_ENV: &str = "EUC_ENV_BLESS";
-/// Water's reflectance facing it, as the shader has it.
-const WATER_F0: f32 = 0.0204;
-
-fn at(x: f64, y: f64, z: f64) -> WorldPos {
-    WorldPos(DVec3::new(x, y, z))
-}
-
-// ----- the frame, read back -----
-
-const CAPTURED: [&str; 6] = [
-    GBUFFER_ALBEDO,
-    GBUFFER_NORMAL,
-    GBUFFER_MOTION,
-    GBUFFER_IDS,
-    GBUFFER_DEPTH,
-    SCENE_HDR,
-];
-
-/// A view, a target, and the size it was copied at.
-type Copies = BTreeMap<(ViewId, &'static str), Texture>;
-
-/// Copies every view's G-buffer and lit image out after the environment's passes.
-#[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Copies>>);
-
-impl RenderFeature for Capture {
-    fn name(&self) -> &'static str {
-        "test.capture"
-    }
-
-    fn uses(&self) -> Vec<ResourceUse> {
-        let mut uses = gbuffer_uses(InsertionPoint::PostOpaque, UseKind::Read);
-        uses.push(ResourceUse::new(
-            InsertionPoint::PostOpaque,
-            SCENE_HDR,
-            UseKind::Read,
-        ));
-        uses
-    }
-
-    fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
-        if view.kind == ViewKind::Shadow {
-            return;
-        }
-        let mut targets = Vec::new();
-        for name in CAPTURED {
-            let Some(desc) = graph.texture(name).and_then(|t| graph.texture_desc(t)) else {
-                continue;
-            };
-            let size = [desc.width, desc.height];
-            let mut copies = self.0.lock().unwrap();
-            let texture = *copies.entry((view.id, name)).or_insert_with(|| {
-                ctx.device
-                    .create_texture(&TextureDesc::d2(
-                        format!("test.capture.{name}"),
-                        size[0],
-                        size[1],
-                        desc.format,
-                        TextureUsage::COPY_DST | TextureUsage::COPY_SRC,
-                    ))
-                    .expect("capture texture")
-            });
-            targets.push((name, texture, size));
-        }
-        graph.add_pass(
-            "test.capture",
-            InsertionPoint::PostOpaque,
-            PassKind::Copy,
-            move |pass| {
-                pass.side_effect();
-                let copies: Vec<_> = targets
-                    .into_iter()
-                    .map(|(name, dst, size)| {
-                        let src = pass
-                            .texture(name)
-                            .map(|t| pass.read_texture(t, TextureRead::Copy));
-                        (src, dst, size)
-                    })
-                    .collect();
-                Box::new(move |ctx| {
-                    for (src, dst, [w, h]) in copies {
-                        if let Some(src) = src.and_then(|t| ctx.texture(t)) {
-                            let region = TextureRegion::full(w, h);
-                            ctx.encoder.copy_texture(src, &region, dst, &region);
-                        }
-                    }
-                })
-            },
-        );
-    }
-}
-
-/// One view's frame.
-struct Frame {
-    /// Every target's bytes, in [`CAPTURED`]'s order.
-    bytes: Vec<Vec<u8>>,
-    motion: Vec<[f32; 4]>,
-    depth: Vec<f32>,
-    hdr: Vec<[f32; 4]>,
-}
-
-// ----- the renderer -----
-
-struct Rig {
-    r: Renderer,
-    env: EnvironmentHandle,
-    lighting: LightingHandle,
-    capture: Capture,
-    cube: GeometryId,
-}
-
-impl Rig {
-    /// The environment and lighting, with no fog, no light and a black sky.
-    fn new() -> Option<Self> {
-        Self::with(Vec::new())
-    }
-
-    fn with(extra: Vec<Box<dyn RenderFeature>>) -> Option<Self> {
-        let device = Device::headless_for_test()?;
-        let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
-        let lighting = LightingFeature::new();
-        let lights = lighting.handle();
-        let env = EnvironmentFeature::new().with_lighting(lights.clone());
-        let handle = env.handle();
-        r.add_feature(Box::new(lighting)).expect("lighting");
-        r.add_feature(Box::new(env)).expect("environment");
-        for feature in extra {
-            r.add_feature(feature).expect("feature");
-        }
-        let capture = Capture::default();
-        r.add_feature(Box::new(capture.clone())).expect("capture");
-        let mesh = r
-            .scene_mut()
-            .meshes_mut()
-            .upload(&device, &MeshData::cube(0.5))
-            .expect("mesh");
-        let cube = r.scene_mut().meshes_mut().single(mesh).expect("geometry");
-        handle.set_fog(FogSettings {
-            enabled: false,
-            ..FogSettings::default()
-        });
-        let mut rig = Self {
-            r,
-            env: handle,
-            lighting: lights,
-            capture,
-            cube,
-        };
-        rig.even_sky([0.0; 3]);
-        Some(rig)
-    }
-
-    /// A sky of one radiance, in nits, in every direction above the horizon.
-    fn even_sky(&mut self, nits: [f32; 3]) {
-        let shape = if nits == [0.0; 3] { 0.0 } else { 1.0 };
-        self.env.set_sky(AnalyticSky {
-            brightness: SkyBrightness::Hemispheres {
-                upper: nits,
-                lower: nits,
-            },
-            ambient: Some(SkyBrightness::Hemispheres {
-                upper: nits,
-                lower: nits,
-            }),
-            sun_disc: false,
-            gradient: Some(SkyGradient {
-                zenith: [shape; 3],
-                horizon: [shape; 3],
-                horizon_sun: [shape; 3],
-                glow: 0.0,
-                ..SkyGradient::default()
-            }),
-            ..AnalyticSky::default()
-        });
-    }
-
-    fn material(&mut self, params: MaterialParams) -> MaterialId {
-        self.r.scene_mut().add_material(params)
-    }
-
-    /// Matt black that gives off `nits`.
-    fn glowing(&mut self, nits: [f32; 3]) -> MaterialId {
-        self.material(MaterialParams {
-            base_color: [0.0, 0.0, 0.0, 1.0],
-            emissive: nits,
-            ..MaterialParams::default()
-        })
-    }
-
-    fn add_box(&mut self, centre: WorldPos, size: Vec3, material: MaterialId) -> InstanceId {
-        self.add_turned_box(centre, size, Quat::IDENTITY, material)
-    }
-
-    fn add_turned_box(
-        &mut self,
-        centre: WorldPos,
-        size: Vec3,
-        rotation: Quat,
-        material: MaterialId,
-    ) -> InstanceId {
-        let mut desc = InstanceDesc::new(self.cube, centre);
-        desc.scale = size;
-        desc.rotation = rotation;
-        desc.material = material;
-        self.r.scene_mut().spawn(desc).expect("instance")
-    }
-
-    fn frame(&mut self, views: &[View]) -> FrameReport {
-        self.r
-            .render(&FrameInput { views, time: 0.0 })
-            .expect("frame")
-            .clone()
-    }
-
-    /// Three frames of `view`; the last is read.
-    fn settle(&mut self, view: &View) -> Frame {
-        for _ in 0..3 {
-            self.frame(std::slice::from_ref(view));
-        }
-        self.no_errors();
-        self.read(view.id)
-    }
-
-    fn read(&self, view: ViewId) -> Frame {
-        let copies = self.capture.0.lock().unwrap();
-        let data: Vec<_> = CAPTURED
-            .iter()
-            .map(|name| {
-                let texture = copies[&(view, *name)];
-                self.r.device().read_texture(texture, 0, 0).expect("read")
-            })
-            .collect();
-        let floats = |i: usize| data[i].to_f32().expect("texels");
-        Frame {
-            motion: floats(2),
-            depth: data[4]
-                .bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|b| f32::from_le_bytes(*b))
-                .collect(),
-            hdr: floats(5),
-            bytes: data.into_iter().map(|d| d.bytes).collect(),
-        }
-    }
-
-    fn no_errors(&self) {
-        assert_eq!(self.r.device().take_validation_errors(), Vec::new());
-    }
-}
-
-/// The ocean passes that ran in `view`.
-fn ocean_passes(report: &FrameReport, view: ViewId) -> usize {
-    [OCEAN_COPY_PASS, OCEAN_PASS]
-        .iter()
-        .filter(|p| report.passes.contains(&format!("view{}/{p}", view.0)))
-        .count()
-}
-
-fn camera(position: WorldPos, target: WorldPos) -> View {
-    View::perspective(ViewId(0), position, 1.0, SIZE, SIZE).looking_at(target)
-}
-
-/// Straight down on `(x, z)`.
-fn down_from(x: f64, y: f64, z: f64) -> View {
-    let mut view = camera(at(x, y, z), at(x, y, z - 1.0));
-    view.rotation = Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), -std::f32::consts::FRAC_PI_2);
-    view
-}
-
-/// From the eye to what pixel `i` of `view` drew, in metres; `None` for the sky.
-fn seen_at(view: &View, frame: &Frame, i: usize) -> Option<[f64; 3]> {
-    let depth = frame.depth[i];
-    if depth <= 0.0 {
-        return None;
-    }
-    let (x, y) = (i as u32 % view.width, i as u32 / view.width);
-    let inv = view.view_proj(view.position).inverse().expect("invertible");
-    let ndc_x = (x as f32 + 0.5) / view.width as f32 * 2.0 - 1.0;
-    let ndc_y = 1.0 - (y as f32 + 0.5) / view.height as f32 * 2.0;
-    let h = inv.mul_vec4(Vec4::new(ndc_x, ndc_y, depth, 1.0));
-    Some([h.x / h.w, h.y / h.w, h.z / h.w].map(f64::from))
-}
-
-/// Unit direction through the centre of pixel `i`.
-fn pixel_dir(view: &View, i: usize) -> Vec3 {
-    let (x, y) = (i as u32 % view.width, i as u32 / view.width);
-    let p = view.projection_matrix();
-    let ndc_x = (x as f32 + 0.5) / view.width as f32 * 2.0 - 1.0;
-    let ndc_y = 1.0 - (y as f32 + 0.5) / view.height as f32 * 2.0;
-    view.rotation
-        .rotate(Vec3::new(ndc_x / p.at(0, 0), ndc_y / p.at(1, 1), -1.0))
-        .normalize_or_zero()
-}
-
-fn length(v: [f64; 3]) -> f64 {
-    v.iter().map(|c| c * c).sum::<f64>().sqrt()
-}
-
-fn centre(view: &View) -> usize {
-    ((view.height / 2) * view.width + view.width / 2) as usize
-}
-
-fn luma(c: [f32; 4]) -> f32 {
-    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
-}
-
-fn mean(values: impl Iterator<Item = f32>) -> f32 {
-    let (sum, n) = values.fold((0.0f64, 0u32), |(s, n), v| (s + f64::from(v), n + 1));
-    assert!(n > 0, "nothing to average");
-    (sum / f64::from(n)) as f32
-}
+use euc_rhi::Device;
+use euc_verify::image::{flip, DEFAULT_PPD};
+use euc_vfx::{SpawnVfx, VfxFeature, VfxSeed, VfxSystem};
 
 // ----- the water -----
 
@@ -566,13 +246,6 @@ fn flat_water_follows_beer_lambert() {
         });
         println!("{depth_m} m of water: transmitted light off by {through:?}");
     }
-}
-
-/// The exact reflectance of a dielectric of index `n` at the cosine `c`, unpolarised.
-fn dielectric(n: f32, c: f32) -> f32 {
-    let t = (1.0 - (1.0 - c * c) / (n * n)).sqrt();
-    let (s, p) = ((c - n * t) / (c + n * t), (n * c - t) / (n * c + t));
-    0.5 * (s * s + p * p)
 }
 
 #[test]
@@ -908,54 +581,198 @@ fn the_bed_is_not_culled_by_the_sea_over_it() {
     rig.no_errors();
 }
 
-// ----- goldens -----
+// ----- how much water a pixel looks through (ENV-36) -----
 
-const SHOT: [u32; 2] = [256, 160];
-
-/// Nits to display at `exposure`: a soft shoulder, then the sRGB curve.
-fn tonemap(view: &View, radiance: &[[f32; 4]], exposure: f32) -> Image {
-    let shown = |c: f32| {
-        let v = 1.0 - (-c.max(0.0) * exposure * 1.5).exp();
-        let srgb = if v <= 0.003_130_8 {
-            v * 12.92
-        } else {
-            1.055 * v.powf(1.0 / 2.4) - 0.055
-        };
-        (srgb.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+/// Holds the way through the water at every pixel of `view` within 10% of the exact one, over at
+/// least 10 cm of water and `near_far` metres from the eye.
+fn assert_paths(name: &str, basin: &Basin, view: &View, near_far: [f64; 2]) {
+    let Some(mut rig) = Rig::new() else {
+        return;
     };
-    let rgba = radiance
-        .iter()
-        .flat_map(|px| [shown(px[0]), shown(px[1]), shown(px[2]), 255])
-        .collect();
-    Image::new(view.width, view.height, rgba).expect("image")
+    let glow = rig.glowing([1_000.0; 3]);
+    basin.build(&mut rig, glow);
+    rig.env.set_ocean_look(ruler());
+    rig.env.set_ocean(calm(0.0));
+    let frame = rig.settle(view);
+    let eye = view.position.0;
+    let (mut checked, mut wrong, mut worst) = (0, 0, (0.0f64, String::new()));
+    for i in 0..frame.depth.len() {
+        let Some(q) = seen_at(view, &frame, i) else {
+            continue;
+        };
+        let d = pixel_dir(view, i);
+        if d.y >= 0.0 || !(near_far[0]..=near_far[1]).contains(&length(q)) {
+            continue;
+        }
+        let far = eye.y / f64::from(-d.y);
+        let p = [
+            eye.x + f64::from(d.x) * far,
+            0.0,
+            eye.z + f64::from(d.z) * far,
+        ];
+        // The water, not the bank before it.
+        if basin.bed(p[0], p[2]) > -0.1 || (q[1] + eye.y).abs() > 0.02 {
+            continue;
+        }
+        checked += 1;
+        let want = basin.reach(p, bent_down(d));
+        let got = ruled(frame.hdr[i]);
+        let off = (got / want - 1.0).abs();
+        wrong += u32::from(off.is_nan() || off > 0.1);
+        if off.is_nan() || off > worst.0 {
+            let (x, y) = (i as u32 % view.width, i as u32 / view.width);
+            worst = (
+                off,
+                format!("at ({x}, {y}), {far:.1} m away: {got:.3} m for {want:.3} m"),
+            );
+        }
+    }
+    println!(
+        "{name}: {checked} pixels, {wrong} over 10%, the worst {:.2}% {}",
+        100.0 * worst.0,
+        worst.1
+    );
+    assert!(checked > 10_000, "{name}: {checked} pixels of water");
+    assert_eq!(wrong, 0, "{name}: {:.2}% {}", 100.0 * worst.0, worst.1);
 }
 
-/// On a software driver, compares `image` with golden `name`, or writes it when blessing.
-fn against_golden(device: &Device, name: &str, image: &Image) {
-    if !device.info().is_software() {
-        eprintln!("{name}: not a software driver, golden skipped");
-        return;
-    }
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/goldens")
-        .join(format!("{name}.png"));
-    if std::env::var_os(BLESS_ENV).is_some() {
-        image.save_png(&path).unwrap();
-        eprintln!("{name}: wrote {}", path.display());
-        return;
-    }
-    let golden = Image::load_png(&path)
-        .unwrap_or_else(|e| panic!("{}: {e}; bless it with {BLESS_ENV}=1", path.display()));
-    let result = flip(&golden, image, DEFAULT_PPD, &[]).expect("flip");
-    println!("{name}: FLIP mean {}", result.mean);
-    assert!(
-        result.mean <= 0.01,
-        "{name}: FLIP mean {} against the golden (p99 {}, max {})",
-        result.mean,
-        result.p99,
-        result.max
-    );
+/// `rows` high, from `eye` toward `target`.
+fn wide(rows: u32, eye: WorldPos, target: WorldPos) -> View {
+    View::perspective(ViewId(0), eye, 0.9, rows * 16 / 9, rows).looking_at(target)
 }
+
+#[test]
+fn a_shelving_sea_bed_is_as_far_as_it_is() {
+    // The golden's shore: through height 0 at z 0, down 1 in 8 toward -z, level at 14 m.
+    let shore = Basin(vec![(0.0, [0.0, 0.125]), (-14.0, [0.0; 2])]);
+    for rows in [160, 720] {
+        let view = wide(rows, at(0.0, 9.0, 11.0), at(0.0, 0.0, -30.0));
+        assert_paths(&format!("shore, {rows} rows"), &shore, &view, [20.0, 150.0]);
+    }
+}
+
+#[test]
+fn a_60_m_pond_is_as_deep_as_it_is() {
+    let view = wide(720, at(0.0, 1.7, 30.0), at(0.0, 0.0, 0.0));
+    assert_paths("60 m pond", &Basin::pond(60.0, 4.0, 3.0), &view, [0.0, 1e3]);
+}
+
+#[test]
+fn a_200_m_pond_is_as_deep_as_it_is() {
+    let view = wide(720, at(0.0, 1.7, 100.0), at(0.0, 0.0, 0.0));
+    let pond = Basin::pond(200.0, 3.0, 6.0);
+    assert_paths("200 m pond", &pond, &view, [0.0, 1e3]);
+}
+
+#[test]
+fn water_with_no_bed_to_find_is_no_longer_than_the_straight_way() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    // A post in water with no bottom, whose face is seen bent. A look bent under its foot meets
+    // nothing, so no try lands, while the plane of its face goes on down, further along the look
+    // than the face behind.
+    let glow = rig.glowing([1_000.0; 3]);
+    rig.add_box(at(0.0, -0.5, -11.0), Vec3::new(8.0, 3.0, 2.0), glow);
+    rig.env.set_ocean_look(ruler());
+    rig.env.set_ocean(calm(0.0));
+    let view = View::perspective(ViewId(0), at(0.0, 9.0, 0.0), 0.4, SIZE, SIZE)
+        .looking_at(at(0.0, -1.0, -10.0));
+    let frame = rig.settle(&view);
+    let mut checked = [0; 2];
+    for y in 0..SIZE {
+        let i = (y * SIZE + SIZE / 2) as usize;
+        let d = pixel_dir(&view, i);
+        // Where the look meets the water, and the face straight on from there and bent.
+        let (dx, dy, dz) = (f64::from(d.x), f64::from(d.y), f64::from(d.z));
+        let far = 9.0 / -dy;
+        let left = 10.0 + dz * far;
+        let straight = left / -dz;
+        let t = bent_down(d);
+        let bent = left / -t[2];
+        // Clear of the foot, at 2 m, by a quarter of a metre: the bent look meets the face, or it
+        // passes under the foot while the straight one meets the face.
+        let foot = bent * -t[1];
+        let (case, want) = if left > 0.05 && foot < 1.75 {
+            (0, bent)
+        } else if left > 0.05 && foot > 2.25 && straight * -dy < 1.75 {
+            (1, straight)
+        } else {
+            continue;
+        };
+        assert!((dx * far).abs() < 1.0);
+        checked[case] += 1;
+        let got = ruled(frame.hdr[i]);
+        println!("row {y}: {got:.3} m, straight {straight:.3} m, bent {bent:.3} m");
+        assert!((got / want - 1.0).abs() < 0.02, "{got} for {want}");
+    }
+    assert!(checked.iter().all(|c| *c >= 3), "{checked:?} rows");
+}
+
+#[test]
+fn particles_rest_on_the_sea_whichever_feature_is_added_first() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let system = VfxSystem::from_ron(
+        "(version: 1, name: \"fall\", category: Weather, bounds_m: 20.0, emitters: [(name: \"e\", \
+         max_particles: 64, modules: [SpawnBurst(at_s: 0.0, count: 50), \
+         Lifetime(min_s: 30.0, max_s: 30.0), ShapeBox(half_extents_m: (1.5, 0.5, 1.5)), \
+         VelocityCone(direction: (0.0, -1.0, 0.0), angle_deg: 0.0, min_mps: 2.0, max_mps: 2.0), \
+         Gravity(acceleration: (0.0, -9.81, 0.0)), CollideDepth(bounce: 0.0, friction: 1.0), \
+         Sprite(blend: Alpha, soft_m: 0.0)])])",
+    )
+    .expect("effect");
+    for vfx_first in [false, true] {
+        // The bed is 5 m under the sea; without one the particles fall to it.
+        for (sea, rest) in [(calm(0.0), 0.0), (None, -5.0)] {
+            let runtime = MaterialRuntime::new(&device, MaterialSettings::default())
+                .expect("materials")
+                .shared();
+            let feature = VfxFeature::new(runtime.clone());
+            let vfx = feature.vfx();
+            let features: Vec<Box<dyn RenderFeature>> = vec![
+                Box::new(MaterialFeature::new(runtime.clone())),
+                Box::new(feature),
+            ];
+            let mut rig = if vfx_first {
+                Rig::around(&device, features, Vec::new())
+            } else {
+                Rig::around(&device, Vec::new(), features)
+            };
+            let bed = rig.glowing([1_000.0; 3]);
+            rig.add_box(at(0.0, -6.0, 0.0), Vec3::new(60.0, 2.0, 60.0), bed);
+            rig.env.set_ocean(sea);
+            let system = vfx.load(&system).expect("load");
+            let id = vfx
+                .spawn(SpawnVfx::new(system, at(0.0, 2.0, 0.0), VfxSeed(5)))
+                .expect("spawn");
+            let view = camera(at(0.0, 9.0, 9.0), at(0.0, -1.0, 0.0));
+            for k in 0..=45u32 {
+                let input = FrameInput {
+                    views: std::slice::from_ref(&view),
+                    time: f64::from(k * 4) as f32 / 60.0,
+                };
+                rig.r.render(&input).expect("frame");
+            }
+            rig.no_errors();
+            let origin = rig.r.scene().origin();
+            let heights: Vec<f64> = vfx
+                .read_particles(&device, id)
+                .expect("particles")
+                .into_iter()
+                .filter(|p| p.age < p.lifetime)
+                .map(|p| origin.0.y + f64::from(p.position.y))
+                .collect();
+            assert_eq!(heights.len(), 50);
+            let off = heights.iter().map(|y| (y - rest).abs()).fold(0.0, f64::max);
+            println!("vfx first {vfx_first}: all within {off:.4} m of {rest} m");
+            assert!(off < 0.1, "vfx first {vfx_first}, {rest} m: {heights:?}");
+        }
+    }
+}
+
+// ----- goldens -----
 
 /// [`wind_sea`] drawn from as many waves as a sea can have.
 fn choppy_sea(speed_mps: f32) -> OceanSurface {
@@ -964,50 +781,6 @@ fn choppy_sea(speed_mps: f32) -> OceanSurface {
         *count = MAX_WAVES as _;
     }
     surface(sea, TICK)
-}
-
-/// A day at sea: the physical sky with its cubemap captured, the sun `elevation_deg` up toward
-/// `-z`, turned by `azimuth_deg`, and the light it gives at the ground.
-fn under_the_sky(rig: &mut Rig, elevation_deg: f32, azimuth_deg: f32) -> Vec3 {
-    let (e, a) = (elevation_deg.to_radians(), azimuth_deg.to_radians());
-    let to_sun = Vec3::new(e.cos() * a.sin(), e.sin(), -e.cos() * a.cos());
-    let sky = AtmosphereSky {
-        star_brightness: 0.0,
-        ..AtmosphereSky::default()
-    };
-    rig.env.set_atmosphere(Some(sky));
-    rig.env.set_sky_inputs(SkyInputs {
-        to_sun,
-        to_moon: Vec3::new(0.3, -0.8, 0.5).normalize_or_zero(),
-        ..SkyInputs::default()
-    });
-    rig.env.set_sky_capture(true);
-    let through =
-        AtmosphereLuts::build(&sky.params).transmittance(sky.params.planet_radius_km, e.sin());
-    let light = [0, 1, 2].map(|c| sky.sun_illuminance_lux * sky.sun_color[c] * through[c]);
-    let lux = 0.2126 * light[0] + 0.7152 * light[1] + 0.0722 * light[2];
-    let mut sun = LightDesc::directional(to_sun * -1.0, lux);
-    sun.color = light.map(|c| c / lux);
-    rig.lighting.set_light(1, sun);
-    to_sun
-}
-
-/// Renders until the sky's cubemap is whole, then reads the frame.
-fn shoot(rig: &mut Rig, view: &View) -> Frame {
-    for _ in 0..12 {
-        rig.frame(std::slice::from_ref(view));
-    }
-    assert!(rig.env.sky_cubemap().is_some(), "the sky is captured");
-    rig.settle(view)
-}
-
-fn shot_from(eye: WorldPos, target: WorldPos) -> View {
-    View::perspective(ViewId(0), eye, 0.9, SHOT[0], SHOT[1]).looking_at(target)
-}
-
-/// The mean over `pixels` of `value`.
-fn mean_of(frame: &Frame, pixels: &[usize], value: impl Fn([f32; 4]) -> f32) -> f32 {
-    mean(pixels.iter().map(|i| value(frame.hdr[*i])))
 }
 
 #[test]
@@ -1048,11 +821,6 @@ fn a_sea_does_not_reflect_the_sky_captured_before_capture_went_off() {
         "{night} at night against {noon} at noon"
     );
     assert!((night - never_captured).abs() <= 0.02 * never_captured.max(1e-3));
-}
-
-/// The pixel in the middle of a [`shot_from`] frame.
-fn centre_of_shot() -> usize {
-    (SHOT[1] / 2 * SHOT[0] + SHOT[0] / 2) as usize
 }
 
 #[test]
