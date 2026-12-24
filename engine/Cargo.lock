@@ -1546,6 +1546,8 @@ dependencies = [
  "euc_asset_pipeline",
  "euc_ecs",
  "euc_geometry",
+ "euc_geometry_build",
+ "euc_geometry_format",
  "euc_lighting",
  "euc_math",
  "euc_physics",
@@ -1554,6 +1556,8 @@ dependencies = [
  "euc_rhi",
  "euc_verify",
  "euc_verify_harness",
+ "ron",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -1589,6 +1593,7 @@ dependencies = [
  "euc_package",
  "euc_physics",
  "euc_platform",
+ "euc_population",
  "euc_post",
  "euc_reflect",
  "euc_renderer",
@@ -1601,6 +1606,7 @@ dependencies = [
  "euc_ui",
  "euc_verify",
  "euc_vfx",
+ "euc_world",
  "js-sys",
  "serde_json",
  "thiserror 2.0.21",
@@ -2653,6 +2659,7 @@ dependencies = [
  "ash",
  "euc_diagnostics",
  "euc_rhi",
+ "naga",
  "serde_json",
 ]
 
@@ -7813,6 +7820,23 @@ dependencies = [
  "euc_server",
  "euc_telemetry",
  "euc_transport",
+]
+
+[[package]]
+name = "web_phone"
+version = "0.1.0"
+dependencies = [
+ "euc_char_render",
+ "euc_client",
+ "euc_lighting",
+ "euc_materials",
+ "euc_math",
+ "euc_platform",
+ "euc_reflect",
+ "euc_renderer",
+ "euc_settings",
+ "serde_json",
+ "web_smoke_3d",
 ]
 
 [[package]]

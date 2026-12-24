@@ -103,7 +103,7 @@ fn slip(params: &TyreParams, ctx: &TyreContext) -> Option<Slip> {
 
 /// The brush's force as a share of the limit: the patch sticks at its front and slides at its
 /// back, under a parabolic pressure.
-fn brush_share(rho: f32) -> f32 {
+pub(crate) fn brush_share(rho: f32) -> f32 {
     if rho >= FULL_SLIDE {
         1.0
     } else {

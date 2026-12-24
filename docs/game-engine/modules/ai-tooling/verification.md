@@ -123,6 +123,8 @@
 
 **Done (a touch page for the phone checks, VER-60, done).** `engine/xtask/fixtures/web_touch` runs as a page and natively: the touch controls over `thumb_layout`, a monospace panel of what they read, a tap marker, a quiet chip tune and `euc: touch ...` log lines, through `TouchUi` and `update_ui` or `TouchCanvas`; without its `ui` feature only the canvas path is linked, which takes 21.6% off the release wasm. `xtask web` gains `--features`, `--no-default-features` and `--serve`'s opt-in `--listen <address>` for a phone on the same network.
 
+**Done (a page that times 3D on a phone, VER-75, review).** `xtask web-phone` builds one folder that a phone opens; a tap runs a small 3D town through five quality phases and shows the frames a second for each. `--smoke` plays it in headless Chromium as a phone. No real phone has been measured yet.
+
 ## Purpose and scope
 
 Verification is the quality bar for everything agents produce. "Gates, not trust" (README §4.2)

@@ -24,7 +24,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Read menus aloud for players without a screen reader | [UI](ui.md#read-menus-aloud) |
 | Read keys, pads, the mouse, clicks and touch | [Input](input.md) |
 | Walk a character, collide, walk to a clicked point | [Movement](movement.md) |
-| Make 3D ground slippery or slow; rivers, wind, bounce pads, knockback | [Surfaces and pushes](surfaces.md) |
+| Make 3D ground slippery or slow; rivers, wind, bounce pads, knockback; swimming and diving | [Surfaces and pushes](surfaces.md) |
 | Aim a character's arms, spine and head at a target | [Aiming](aiming.md) |
 | Make many characters walk a navmesh, a horde chase the player, or enemies climb walls | [Crowds and hordes](crowds.md) |
 | Make enemies fly: hover over the player, go round walls, swoop | [Flying enemies](flying.md) |

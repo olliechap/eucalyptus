@@ -751,7 +751,13 @@ fn mirrored_movement(
     let pawn = world.get::<NetPawn>(e)?;
     let motion = world.get::<NetPawnMotion>(e);
     let params = world.get::<MovementParams>(e).or(fallback)?;
-    Some(load_movement(pawn, motion, params))
+    let mut m = load_movement(pawn, motion, params);
+    // What the pawn's last step, or `follow_pawns` for one this side does not step, worked out.
+    if let Some(at) = world.get::<euc_gameplay::CharacterMovement>(e) {
+        m.carried = at.carried;
+        m.water_depth = at.water_depth;
+    }
+    Some(m)
 }
 
 /// Both sides: a networked pawn's graph reads its movement as its mirrors hold it, on the

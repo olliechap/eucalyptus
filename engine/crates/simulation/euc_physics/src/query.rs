@@ -11,13 +11,16 @@ use std::sync::{Arc, LazyLock};
 
 use euc_ecs::Entity;
 use euc_kernel::JobSystem;
-use euc_math::{Quat, Vec3, WorldPos};
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy, TraversalAction};
-use rapier3d::parry::query::{self as pq, Ray as PRay, RayCast, ShapeCastOptions, ShapeCastStatus};
+use rapier3d::parry::query::{
+    self as pq, Ray as PRay, RayCast as _, ShapeCastOptions, ShapeCastStatus,
+};
 use rapier3d::parry::shape::{Capsule, FeatureId, Shape, SharedShape};
 
+use crate::ball_cast::{cast_field_ray, cast_ray, RayCast, RayTouch};
 use crate::capsule_pair;
 use crate::convert::{m3, pose, v3};
 use crate::types::{
@@ -242,6 +245,19 @@ fn capsule_pairs() -> bool {
     #[cfg(feature = "test-faults")]
     {
         !crate::faults::capsule_pair_off()
+    }
+    #[cfg(not(feature = "test-faults"))]
+    {
+        true
+    }
+}
+
+/// Whether every ray meets a height field by the exact ray, not parry's (PHYS-58). Off only under
+/// the `test-faults` switch that shows what parry finds.
+fn exact_field_rays() -> bool {
+    #[cfg(feature = "test-faults")]
+    {
+        !crate::faults::exact_field_rays_off()
     }
     #[cfg(not(feature = "test-faults"))]
     {
@@ -1661,7 +1677,7 @@ pub(crate) struct SweepOptions {
     /// Only static colliders (NETC-46's extrapolation sweep).
     pub statics_only: bool,
     /// A ball swept exactly in `f64` (PHYS-27, `ball_cast`) where the target's shape allows:
-    /// projectile sweeps only.
+    /// projectile sweeps and [`SceneQuery::sweep_ball`] only.
     pub exact_ball: bool,
 }
 
@@ -1759,7 +1775,67 @@ impl SceneQuery {
         Some((PRay::new(self.local(ray.origin), v3(dir)), ray.max_dist))
     }
 
+    /// [`Self::ray_hit`] in `f64` (PHYS-55, `ball_cast`) where the shape allows.
+    fn exact_ray_hit(&self, e: &QueryEntry, ray: &PRay, max: f32) -> Option<RayHit> {
+        if !crate::ball_cast::exact_balls() {
+            return self.ray_hit(e, ray, max);
+        }
+        let hit = match cast_ray(ray.origin, ray.dir, max, &e.pose, &*e.shape) {
+            RayCast::Hit(hit) => hit,
+            RayCast::Miss => return None,
+            RayCast::Unsupported => return self.ray_hit(e, ray, max),
+        };
+        Some(if e.shape.as_heightfield().is_some() {
+            self.field_hit(e, ray, max, &hit)
+        } else {
+            self.exact_hit(e, ray, max, &hit)
+        })
+    }
+
+    /// [`Self::exact_hit`] with its point in `f64`: a distance's `f32` rounding would put it off the
+    /// field after a long ray, and a ray cast on from there would not start on the field (PHYS-58).
+    fn field_hit(&self, e: &QueryEntry, ray: &PRay, max: f32, hit: &RayTouch) -> RayHit {
+        let v = DVec3::new(ray.dir.x.into(), ray.dir.y.into(), ray.dir.z.into());
+        let along = hit.t / v.length();
+        let from = self.world(ray.origin).0;
+        RayHit {
+            position: WorldPos(DVec3::new(
+                from.x + v.x * along,
+                from.y + v.y * along,
+                from.z + v.z * along,
+            )),
+            ..self.exact_hit(e, ray, max, hit)
+        }
+    }
+
+    fn exact_hit(&self, e: &QueryEntry, ray: &PRay, max: f32, hit: &RayTouch) -> RayHit {
+        let (feature, material) = if e.shape.as_trimesh().is_some() {
+            (hit.sub, e.material_of(hit.sub))
+        } else {
+            (hit.feature, e.material)
+        };
+        let distance = (hit.t as f32).min(max);
+        RayHit {
+            position: self.world(ray.point_at(distance)),
+            normal: Vec3::new(hit.n[0] as f32, hit.n[1] as f32, hit.n[2] as f32),
+            distance,
+            body: e.body,
+            collider: e.collider,
+            entity: e.entity,
+            material,
+            feature,
+            user_tag: e.user_tag,
+            part: e.part,
+        }
+    }
+
+    /// parry's ray, but for a height field, which every ray meets by the exact one (PHYS-58):
+    /// parry's slips between two cells or triangles.
     fn ray_hit(&self, e: &QueryEntry, ray: &PRay, max: f32) -> Option<RayHit> {
+        if let Some(field) = e.shape.as_heightfield().filter(|_| exact_field_rays()) {
+            let hit = cast_field_ray(ray.origin, ray.dir, max, &e.pose, field)?;
+            return Some(self.field_hit(e, ray, max, &hit));
+        }
         let hit = e.shape.cast_ray_and_get_normal(&e.pose, ray, max, true)?;
         // A mesh reports the triangle it hit; other shapes their face, edge or vertex.
         let (feature, material) = if e.shape.as_trimesh().is_some() {
@@ -1786,9 +1862,30 @@ impl SceneQuery {
     }
 
     /// The closest hit along the ray. Ties go to the lower collider handle.
+    ///
+    /// A height field is met in closed form in `f64`, the lines between its cells and triangles
+    /// included (PHYS-58). A ray that starts on its top, such as at the [`RayHit::position`] of
+    /// another, and leaves it is not stopped where it starts. "On its top" reaches a millionth of
+    /// the start's largest coordinate, 2 mm at 2 km from the origin (of the region, in a world with
+    /// regions): a ray up from that little under the surface passes through it too. Whether a ray
+    /// down from the surface itself meets it at 0 m or not at all is unspecified: start it above.
     pub fn raycast(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit> {
+        self.cast_ray(ray, filter, false)
+    }
+
+    /// [`Self::raycast`] exact on a shape of any size (PHYS-55): a box, hull, ball, capsule, mesh,
+    /// height field or compound of those is met in closed form in `f64`, where [`Self::raycast`]
+    /// loses precision with the shape's size. A cylinder or cone is met as `raycast` meets it. Ties
+    /// go to the lower collider handle. Allocates nothing. Costs more than `raycast` on a mesh, more
+    /// so the longer the ray's way over it; it is for short rays that carry something, such as a
+    /// wheel's. A height field is met as `raycast` meets it, a start on it included.
+    pub fn raycast_exact(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit> {
+        self.cast_ray(ray, filter, true)
+    }
+
+    pub(crate) fn cast_ray(&self, ray: &Ray, filter: &QueryFilter, exact: bool) -> Option<RayHit> {
         if let Some(parts) = &self.regions {
-            return parts.raycast(ray, filter);
+            return parts.raycast(ray, filter, exact);
         }
         let (r, max) = self.local_ray(ray)?;
         let mut best: Option<RayHit> = None;
@@ -1796,7 +1893,12 @@ impl SceneQuery {
             if !filter.passes(e) {
                 return;
             }
-            if let Some(hit) = self.ray_hit(e, &r, max) {
+            let hit = if exact {
+                self.exact_ray_hit(e, &r, max)
+            } else {
+                self.ray_hit(e, &r, max)
+            };
+            if let Some(hit) = hit {
                 let better = match best {
                     None => true,
                     Some(b) => {
@@ -2086,16 +2188,34 @@ impl SceneQuery {
                 penetrating: hit.distance <= 0.0,
             });
         }
-        let ball = rapier3d::parry::shape::Ball::new(p.radius);
+        self.sweep_ball(p.radius, p.from, dir, dist, filter)
+    }
+
+    /// Moves a ball from `from` along `dir` up to `dist` and reports its first hit, exact on a
+    /// shape of any size (PHYS-55): what [`Self::sweep_projectile`] does for a move given as a
+    /// direction and a length. [`Self::sweep`] of a sphere loses precision with the size of the
+    /// shape it meets. A ball that starts touching is a hit at 0, `penetrating`, along the way out
+    /// of the nearest point. A cylinder, a cone or a compound with one is met as `sweep` meets it.
+    /// Allocates nothing.
+    pub fn sweep_ball(
+        &self,
+        radius: f32,
+        from: WorldPos,
+        dir: Vec3,
+        dist: f32,
+        filter: &QueryFilter,
+    ) -> Option<SweepHit> {
+        if !(radius.is_finite() && radius > 0.0) {
+            return None;
+        }
+        let ball = rapier3d::parry::shape::Ball::new(radius);
         let options = SweepOptions {
             exact_ball: true,
             ..SweepOptions::default()
         };
-        if let Some(parts) = &self.regions {
-            return parts.sweep(&ball, p.from, Quat::IDENTITY, dir, dist, filter, options);
-        }
-        let start = pose(p.from.relative_to(self.origin), Quat::IDENTITY);
-        self.sweep_local(&ball, &start, v3(dir), dist, filter, options)
+        self.sweep_shape(&ball, from, Quat::IDENTITY, dir, dist, filter, options)
+            .ok()
+            .flatten()
     }
 
     /// Moves `shape` from `from` along `dir` up to `dist` and reports the first hit. A sphere
@@ -2252,7 +2372,7 @@ impl SceneQuery {
             }
         }
         let mut best: Option<(f32, ColliderHandle, SweepHit)> = None;
-        // PHYS-27: a projectile's ball is swept exactly where the target's shape allows.
+        // PHYS-27, PHYS-55: a ball swept exactly where the target's shape allows.
         let exact = options
             .exact_ball
             .then(|| shape.as_ball())

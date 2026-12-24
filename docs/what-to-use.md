@@ -39,6 +39,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | NPC sight cone, hearing and reaction delay | `euc_gameplay_topdown::Perception`, `SoundEvent`, `heard_by` |
 | 3D ground that is slippery, slow or bouncy | `euc_gameplay::SurfaceMovement`, by physics `SurfaceType` (GAME-67) |
 | Rivers, wind, bounce pads, low gravity, knockback on a 3D pawn | `euc_gameplay::MovementVolume` on a sensor, `MovementPush` on the pawn (GAME-68) |
+| Swimming, diving and breath on a 3D pawn | `MovementVolume { swim: true, .. }` or `MovementPush::water`, and `Breath` (GAME-69) |
 | A 3D character's arms, spine and head aimed at a target | `euc_animation::AimLayers` (ANIM-35) |
 | A camera that follows with a dead zone | `euc_gameplay_topdown::FollowCamera2d` (any units, so projected pixels work too) |
 | A 3D camera behind the shoulder or in the eyes, with shake, kick, landing dip, smoothed steps and a wider view at speed | `euc_gameplay::camera::CameraRig` with `CameraParams::feel`; `ShakeTriggers::on` and `kick_on` (guide: [Camera](guide/camera.md)) |
@@ -87,7 +88,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Depth-tested boxes, roofs, spheres, capsules, cylinders and sprites on the CPU | `euc_iso::IsoFrame` with `Draw` and `Prim`; `draw_parallel` over the job pool |
 | Shading ramps, dither, sun shadows, edges, ambient occlusion | `euc_iso::Ramp`, `Palette`, `IsoFrame::shade`, `shadows`, `edges`, `ambient_occlusion` |
 | Edges that darken or warm an object's own colour, never on the ground | `EdgeStyle::tinted()` with `outline_tint`, `behind_tint`, `rim_toward`, `rim_mix`; `skip_ground`, `with_ground_slope(proj)` |
-| Hundreds of animated background people in a 3D world | `euc_char_render`'s `CrowdCharacter` and `Crowds` (atlas from `euc_client::bake_crowd_atlas`, frames from `euc_client::install_crowd_frames`) with `euc_animation::CrowdAnim` (CHAR-07) |
+| Hundreds of animated background people in a 3D world | `euc_char_render`'s `CrowdCharacter` and `Crowds` (atlas from `euc_client::bake_crowd_atlas`, frames from `euc_client::install_crowd_frames`) with `euc_animation::CrowdAnim` (CHAR-07); past 80 m or the LOD2 cap they draw as geometry's impostors: `Crowds::use_impostors` and `set_impostor`, baked from `crowd_posed_mesh` (CHAR-08); they cast shadows as characters do (`CrowdCharacter::cast_shadow`, true by default), and their impostors' shadows reach lighting's maps when lighting takes the same table (`LightingFeature::with_impostors`) (CHAR-25); they dissolve into their impostors over a band past 80 m (`r.char.crowd_fade_pct`) and keep their place under the cap by a margin (`r.char.lod2_cap_margin_pct`) (CHAR-28); one the cap turns or whose tier makes it an impostor fades over `r.char.crowd_switch_frames` frames (CHAR-31); each wears a variant of its archetype picked by its seed: a `CrowdVariantTable` (RON) registered with `Crowds::add_variants` and bound with `set_variants`, the seed in `CrowdCharacter::seed` from `PopulationMember::appearance_seed` in the game's `MemberHooks::spawned`, the mesh's impostor baked white; the promoted character wears it too (CHAR-26); with population, `euc_client::install_population_tiers` gives each pedestrian its LOD table row from `PopulationMember.tier` (a game marks its pawn `CharacterTier::Player`, and pins Minimal pedestrians with `AnimLodPin(AnimLod::PhaseOnly)` in its `MemberHooks` so they stay crowd bodies) (CHAR-29) |
 | A 3D character whose locomotion is picked from a large set of clips (motion matching) | `euc_animation`'s `MotionDatabase`, `MotionMatcher` and `MotionGoal`, played by `anim.motion_match` (ANIM-10) |
 | Figures posed from bones, with keyed clips and notifies on a frame | `euc_iso::Rig`, `FigureClip`, `ClipPlayer` (`advance` returns the clip's `FigureNotify` ids) |
 | Baked static scenery per chunk | `euc_iso::ChunkCache` (`update`, `compose`) |
@@ -199,6 +200,9 @@ Start from [Start a 3D game](guide/start-3d.md) and its example,
 | No zoom, scroll, pull to refresh or long-press menu on the web page | Nothing: the page `xtask web` writes blocks them (UI-23) |
 | A web game that stops while its tab is hidden | Nothing: the client pauses its sound and holds its clock (`ClientDesc::pause_when_hidden`, on by default) and the first frame back is one step; `Client::page_hidden()` says whether the page is hidden |
 | A right-button hold or long press in a browser without the page's menu | Nothing: the menu is cancelled over the canvas (`ClientDesc::canvas_context_menu` lets it open) |
+| Lighter 3D on phones and tablets | Nothing: a first launch there starts on the Phone preset (SET-20) |
+| Lower quality while frames run slow, and back when they recover | `settings.auto_quality` (on at Phone); `Client::set_quality_ladder` with your own `QualityStep`s, and `Client::auto_quality().is_on(name)` for what only the game can lower (SET-21) |
+| Cheap shadows on a map made while playing | `r.shadow.keep_still` (on at Phone): still things are drawn into the shadow maps once (LGT-60) |
 | A phone page that stays in landscape | `ClientDesc::lock_landscape`: the screen is held in landscape while the page is fullscreen; where a browser cannot (Safari on iPhone), the touch controls' turn-your-phone prompt stays |
 
 ## Saving and files

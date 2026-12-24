@@ -20,9 +20,9 @@ use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::create_pipeline;
 use euc_renderer::{
-    BufferWrite, BuildContext, FrameInput, InsertionPoint, InstanceDesc, Mat4Ext, MaterialId,
-    MeshData, PassKind, PrepareContext, Projection, RenderError, RenderFeature, RenderGraph,
-    Renderer, RendererDesc, View, ViewId, FLAG_CAST_SHADOW,
+    BufferWrite, BuildContext, DebugView, FrameInput, InsertionPoint, InstanceDesc, Mat4Ext,
+    MaterialId, MeshData, PassKind, PrepareContext, Projection, RenderError, RenderFeature,
+    RenderGraph, Renderer, RendererDesc, View, ViewId, FLAG_CAST_SHADOW,
 };
 use euc_rhi::{
     AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
@@ -2193,5 +2193,107 @@ fn measure_impostor_cpu_decode() {
             "{name} impostor, 2048 atlas, three planes: decode median {:.3} s",
             times[1]
         );
+    }
+}
+
+// Group tints (CHAR-26).
+
+/// The linear value of an sRGB-encoded byte.
+fn srgb_to_linear(byte: u8) -> f64 {
+    let c = f64::from(byte) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+impl Rig {
+    fn debug_image(&mut self, view: &View, debug: DebugView) -> Vec<u8> {
+        self.r.set_debug_view(debug);
+        let image = self.image(view);
+        self.r.set_debug_view(DebugView::None);
+        image
+    }
+}
+
+/// `Albedo`, `Normals` and `Depth` of the main view.
+fn tint_captures(rig: &mut Rig, view: &View) -> [Vec<u8>; 3] {
+    [
+        rig.debug_image(view, DebugView::Albedo),
+        rig.debug_image(view, DebugView::Normals),
+        rig.debug_image(view, DebugView::Depth),
+    ]
+}
+
+#[test]
+fn a_group_tint_multiplies_its_albedo_and_nothing_else() {
+    for gpu in [false, true] {
+        let Some((mut rig, _)) = rig_with(
+            |f| f.with_gpu_cull_min(if gpu { 1 } else { u32::MAX }),
+            false,
+        ) else {
+            return;
+        };
+        let mesh = slab([0.9, 0.9, 0.9]);
+        let impostor = rig
+            .impostors
+            .register(bake(&mesh, ImpostorLayout::Sphere))
+            .unwrap();
+        let position = at(0.0, 0.0, -8.0);
+        let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 0.4, SIZE, SIZE);
+        let shadow = shadow_view(position, Vec3::new(-0.3, -1.0, -0.2), 15.0);
+        let background = rig.debug_image(&view, DebugView::Albedo);
+        // Errors: a key not set, and components that are not finite or are negative.
+        assert!(rig.impostors.set_tint(5, [1.0; 3]).is_err());
+        assert_eq!(rig.impostors.tint(5), None);
+        let placements = vec![
+            ImpostorPlacement::new(impostor, position),
+            ImpostorPlacement::new(impostor, at(1.5, 0.5, -9.0)),
+        ];
+        rig.impostors.set_group(5, placements.clone()).unwrap();
+        assert_eq!(rig.impostors.tint(5), Some([1.0; 3]));
+        assert!(rig.impostors.set_tint(5, [f32::NAN, 1.0, 1.0]).is_err());
+        assert!(rig.impostors.set_tint(5, [1.0, -0.5, 1.0]).is_err());
+        let plain = tint_captures(&mut rig, &view);
+        let plain_shadow = rig.shadow_depths(&shadow);
+        // White is bit-identical to no call.
+        rig.impostors.set_tint(5, [1.0; 3]).unwrap();
+        assert_eq!(tint_captures(&mut rig, &view), plain, "gpu {gpu}");
+        assert_eq!(rig.shadow_depths(&shadow), plain_shadow, "gpu {gpu}");
+        // A colour: the same pixels, normals, depth and shadow; the albedo times the tint.
+        let tint = [0.5, 0.25, 1.0];
+        rig.impostors.set_tint(5, tint).unwrap();
+        assert_eq!(rig.impostors.tint(5), Some(tint));
+        let tinted = tint_captures(&mut rig, &view);
+        assert_eq!(tinted[1], plain[1], "normals, gpu {gpu}");
+        assert_eq!(tinted[2], plain[2], "depth, gpu {gpu}");
+        assert_eq!(rig.shadow_depths(&shadow), plain_shadow, "gpu {gpu}");
+        let (a, b) = (
+            covered(&plain[0], &background),
+            covered(&tinted[0], &background),
+        );
+        assert_eq!(a, b, "covered pixels, gpu {gpu}");
+        let n = a.iter().filter(|c| **c).count();
+        assert!(n > 500, "{n}");
+        for (c, t) in tint.iter().enumerate() {
+            let mean = |image: &[u8]| {
+                a.iter()
+                    .enumerate()
+                    .filter(|(_, c)| **c)
+                    .map(|(k, _)| srgb_to_linear(image[k * 4 + c]))
+                    .sum::<f64>()
+                    / n as f64
+            };
+            let (was, got) = (mean(&plain[0]), mean(&tinted[0]));
+            println!("gpu {gpu}, channel {c}: {was:.4} to {got:.4} at tint {t}");
+            assert!(
+                (got - was * f64::from(*t)).abs() <= 1.0 / 255.0,
+                "channel {c}: {got} against {was} × {t}, gpu {gpu}"
+            );
+        }
+        // A new set_group keeps the tint.
+        rig.impostors.set_group(5, placements).unwrap();
+        assert_eq!(rig.impostors.tint(5), Some(tint));
     }
 }

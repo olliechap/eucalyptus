@@ -75,7 +75,7 @@ fn gait_radius(mode: MovementMode, p: &MovementParams) -> Option<f32> {
 /// and moving faster than [`MOVING_MPS`] horizontally, else 0. The server records it each tick
 /// (`ServerMotion::noise_radius_m`), so a walker is heard continuously between its footsteps.
 pub fn movement_noise_radius(movement: &CharacterMovement, params: &MovementParams) -> f32 {
-    let v = movement.velocity;
+    let v = movement.own_velocity();
     if !movement.mode.is_grounded() || Vec3::new(v.x, 0.0, v.z).length() <= MOVING_MPS {
         return 0.0;
     }
@@ -142,7 +142,8 @@ pub(crate) fn loudness(world: &mut World) {
                 noise = Some((LoudnessKind::Impact, p.landing_m));
             }
         } else if let Some(radius) = now.grounded.then(|| gait_radius(m.mode, &p)).flatten() {
-            let speed = Vec3::new(m.velocity.x, 0.0, m.velocity.z).length();
+            let own = m.own_velocity();
+            let speed = Vec3::new(own.x, 0.0, own.z).length();
             next.travelled += speed * dt;
             if next.travelled >= p.stride_m {
                 next.travelled -= p.stride_m;

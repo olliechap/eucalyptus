@@ -63,6 +63,32 @@ cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <game>/web/pkg
 Keep the page out of the `--out` folder (xtask writes its own `index.html` there), and name
 files by literal paths: a URL built at run time is not followed.
 
+## 3D on a phone
+
+3D needs WebGPU: a current Chrome on Android, or iOS 26 on an iPhone. A page on a phone or tablet
+starts on the **Phone** preset by itself, with automatic quality on. Do not write a phone mode,
+a frame-rate watcher or a resolution switch of your own.
+
+- **Your own steps.** When frames run slow the engine takes quality away in steps, and gives it back
+  slowly. Give it your game's list, in the order you would miss things least:
+
+```rust
+client.set_quality_ladder(QualityLadder::new([
+    QualityStep::new("smaller crowd"),
+    QualityStep::new("near shadows").times("r.shadow.distance_m", 0.6),
+    QualityStep::new("softer picture").times("r.post.scale", 0.8),
+]))?;
+```
+
+  A step with only a name is yours to act on: ask `client.auto_quality().is_on("smaller crowd")`.
+  `QualityLadder::standard()` is the list you get without one, and its `steps` can be added to.
+- **Maps made while playing.** `r.shadow.keep_still` (on at Phone) draws the shadows of things that
+  stand still once. Do not call `set_transform` on things that have not moved, and spawn a map's
+  still parts once.
+- **Measure.** `cargo run -p xtask -- web-phone --serve` builds and serves a page that times a small
+  3D town at each quality level; `client.auto_quality().level()` and
+  `LightingStats::shadow_maps_idle` say what your own game is doing.
+
 ## Package a release
 
 ```bash

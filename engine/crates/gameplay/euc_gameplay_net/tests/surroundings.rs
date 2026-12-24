@@ -7,7 +7,9 @@ mod common;
 use common::*;
 use euc_ecs::{Entity, With, World};
 use euc_gameplay::harness::wp;
-use euc_gameplay::{MovementPush, MovementVolume, SurfaceMovement, SurfaceResponse};
+use euc_gameplay::{
+    CharacterMovement, MovementPush, MovementVolume, SurfaceMovement, SurfaceResponse,
+};
 use euc_gameplay_net::{NetMode, NetPawn, NetSide};
 use euc_math::{Vec3, WorldPos};
 use euc_netcode::{Predicted, PredictedComponent, Prediction, ServerMotion};
@@ -219,4 +221,81 @@ fn a_wind_set_for_each_tick_is_predicted_through_a_rollback() {
         assert!(NetPawn::matches(cp, sp), "tick {tick}: {cp:?} {sp:?}");
     }
     assert!(shared.iter().any(|(_, _, s)| s.0.vz.abs() > 0.8), "no wind");
+}
+
+/// Deep water over the lane from x = 3 on, with a current.
+fn sea(world: &mut World) {
+    volume(
+        world,
+        wp(3.0, -1.0, -20.0),
+        wp(60.0, 3.0, 30.0),
+        MovementVolume {
+            swim: true,
+            flow: Vec3::new(0.0, 0.0, -0.5),
+            ..MovementVolume::default()
+        },
+    );
+}
+
+fn server_sea(world: &mut World, _: &ReplicationRegistry, _: &[Entity]) {
+    sea(world);
+}
+
+fn swim(t: u64) -> &'static [&'static str] {
+    match t {
+        0..150 => &["move_forward"],
+        150..210 => &["move_forward", "crouch"],
+        210..260 => &["jump"],
+        _ => &[],
+    }
+}
+
+#[test]
+fn an_owner_predicts_swimming_diving_and_a_level_throw() {
+    let mut scene = Scene::with(
+        2,
+        CLEAN,
+        false,
+        Setup {
+            script: swim,
+            server: server_sea,
+            client: sea,
+            ..Setup::pawn()
+        },
+    );
+    scene.connect_and_own();
+    let start = script_start(&scene);
+    scene.frames(300);
+    assert_eq!(scene.rollbacks(0), 0, "a clean link mispredicts nothing");
+    let modes: Vec<NetMode> = scene
+        .shared_ticks(0)
+        .iter()
+        .filter(|(tick, ..)| *tick >= start)
+        .map(|(_, c, s)| {
+            assert_eq!(c.0.mode, s.0.mode);
+            s.0.mode
+        })
+        .collect();
+    assert!(modes.contains(&NetMode::Swimming) && modes.contains(&NetMode::Diving));
+    // The other client takes the current off a pawn it does not predict.
+    {
+        let own = scene.own_pawn(1).unwrap();
+        let mut w = scene.clients[1].world.lock().unwrap();
+        let carried: Vec<Vec3> = w
+            .query::<(Entity, &CharacterMovement)>()
+            .iter(&w)
+            .filter(|(e, _)| *e != own)
+            .map(|(_, m)| m.carried)
+            .collect();
+        assert_eq!(carried, [Vec3::new(0.0, 0.0, -0.5)]);
+    }
+    // A level throw from the server: one correction, then the owner predicts the rest of it.
+    let push = MovementPush {
+        impulse: Vec3::new(6.0, 0.0, 0.0),
+        ..MovementPush::default()
+    };
+    let p = scene.pawns[0];
+    scene.server_world.lock().unwrap().insert(p, push).unwrap();
+    scene.frames(60);
+    assert_eq!(scene.rollbacks(0), 1);
 }

@@ -17,6 +17,8 @@ euc_rhi = { workspace = true }
 # Vulkan bindings. `loaded` opens the Vulkan loader at run time, so a machine without Vulkan
 # builds and runs, and finds no adapter.
 ash = { workspace = true }
+# Shaders arrive as WGSL and leave as SPIR-V (RHI-12a).
+naga = { workspace = true }
 
 [dev-dependencies]
 # The CTS's own files (included from euc_rhi's tests/cts) parse the JSON reports.

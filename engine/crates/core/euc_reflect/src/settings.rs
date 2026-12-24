@@ -310,6 +310,9 @@ impl Cost {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tier {
+    /// Below Low: what a phone or tablet starts on (SET-20). A setting gives it a value of its
+    /// own in [`Setting::phone`]; the rest take their Low value.
+    Phone,
     Low,
     Medium,
     High,
@@ -317,10 +320,17 @@ pub enum Tier {
 }
 
 impl Tier {
-    pub const ALL: [Tier; 4] = [Tier::Low, Tier::Medium, Tier::High, Tier::Ultra];
+    pub const ALL: [Tier; 5] = [
+        Tier::Phone,
+        Tier::Low,
+        Tier::Medium,
+        Tier::High,
+        Tier::Ultra,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Tier::Phone => "phone",
             Tier::Low => "low",
             Tier::Medium => "medium",
             Tier::High => "high",
@@ -330,6 +340,7 @@ impl Tier {
 
     pub fn label(self) -> &'static str {
         match self {
+            Tier::Phone => "Phone",
             Tier::Low => "Low",
             Tier::Medium => "Medium",
             Tier::High => "High",
@@ -342,7 +353,7 @@ impl Tier {
     }
 }
 
-/// A setting's value at each quality preset.
+/// A setting's value at each quality preset from Low up. Phone's is [`Setting::phone`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tiers {
@@ -353,9 +364,10 @@ pub struct Tiers {
 }
 
 impl Tiers {
+    /// The value at `tier`, Low's at Phone. [`Setting::at_tier`] also knows [`Setting::phone`].
     pub fn get(&self, tier: Tier) -> &SettingValue {
         match tier {
-            Tier::Low => &self.low,
+            Tier::Phone | Tier::Low => &self.low,
             Tier::Medium => &self.medium,
             Tier::High => &self.high,
             Tier::Ultra => &self.ultra,
@@ -382,6 +394,10 @@ pub struct Setting {
     /// The value at each quality preset, for settings that scale with quality.
     #[serde(default)]
     pub tiers: Option<Tiers>,
+    /// The value at the Phone preset, where Low's (or the default, without `tiers`) is still too
+    /// much for a phone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<SettingValue>,
     /// `ms`, `Hz`, `m`, `MB`, `%`.
     #[serde(default)]
     pub unit: Option<String>,
@@ -445,10 +461,18 @@ impl Setting {
 impl Setting {
     /// The value at `tier`, or the default when the setting does not scale with quality.
     pub fn at_tier(&self, tier: Tier) -> &SettingValue {
-        self.tiers
-            .as_ref()
-            .map(|tiers| tiers.get(tier))
-            .unwrap_or(&self.default)
+        self.preset_value(tier).unwrap_or(&self.default)
+    }
+
+    /// The value the preset `tier` gives, or `None` when it leaves the default.
+    pub fn preset_value(&self, tier: Tier) -> Option<&SettingValue> {
+        let phone = self.phone.as_ref().filter(|_| tier == Tier::Phone);
+        phone.or_else(|| self.tiers.as_ref().map(|tiers| tiers.get(tier)))
+    }
+
+    /// Whether any preset gives this setting a value.
+    pub fn follows_preset(&self) -> bool {
+        self.tiers.is_some() || self.phone.is_some()
     }
 
     /// The value as a person reads it: a choice's name, `on`, `16 ms`.
@@ -983,7 +1007,7 @@ impl Catalogue {
                     }
                 }
                 if let Some(tiers) = &setting.tiers {
-                    for tier in Tier::ALL {
+                    for tier in Tier::ALL.into_iter().filter(|t| *t != Tier::Phone) {
                         if let Err(err) = setting.kind.accept(tiers.get(tier)) {
                             report(key, format!("{} tier: {err}", tier.as_str()));
                         }
@@ -997,6 +1021,19 @@ impl Catalogue {
                                 "default must equal the {} tier, the default preset",
                                 tier.as_str()
                             ),
+                        );
+                    }
+                }
+                if let Some(phone) = &setting.phone {
+                    let without = setting.tiers.as_ref().map_or(&setting.default, |t| &t.low);
+                    if let Err(err) = setting.kind.accept(phone) {
+                        report(key, format!("phone: {err}"));
+                    } else if setting.player.is_none() && same(phone, without) {
+                        // A player row's is worth giving: a game that hides the row leaves its
+                        // owner on a default of its own, which may differ.
+                        report(
+                            key,
+                            "phone is the value it would have anyway, so it does nothing".into(),
                         );
                     }
                 }
@@ -1034,7 +1071,8 @@ impl Catalogue {
                         .map(|m| m.module.clone())
                         .unwrap_or_default(),
                     key: Some(PRESET_KEY.into()),
-                    message: "the preset's choices must be low, medium, high and ultra".into(),
+                    message: "the preset's choices must be phone, low, medium, high and ultra"
+                        .into(),
                 });
             }
         }
@@ -1177,13 +1215,14 @@ impl Catalogue {
         });
         let mut values = BTreeMap::new();
         for (_, setting) in self.settings() {
-            let (value, source) = match (saved.get(&setting.key), &setting.tiers, tier) {
-                (Some(value), _, _) => match setting.kind.accept(value) {
+            let preset = tier.and_then(|tier| Some((setting.preset_value(tier)?, tier)));
+            let (value, source) = match (saved.get(&setting.key), preset) {
+                (Some(value), _) => match setting.kind.accept(value) {
                     Ok(value) => (value, Source::Saved),
                     Err(_) => (setting.default.clone(), Source::Default),
                 },
-                (None, Some(tiers), Some(tier)) => (tiers.get(tier).clone(), Source::Preset(tier)),
-                (None, _, _) => (setting.default.clone(), Source::Default),
+                (None, Some((value, tier))) => (value.clone(), Source::Preset(tier)),
+                (None, None) => (setting.default.clone(), Source::Default),
             };
             values.insert(setting.key.clone(), (value, source));
         }
@@ -1542,6 +1581,7 @@ mod tests {
             name: "Quality preset",
             help: "Sets every setting that scales with quality.",
             kind: Choice([
+                (value: "phone", name: "Phone"),
                 (value: "low", name: "Low"),
                 (value: "medium", name: "Medium"),
                 (value: "high", name: "High"),
@@ -1805,6 +1845,43 @@ mod tests {
             preview.get(PRESET_KEY),
             Some(&SettingValue::Text("ultra".into()))
         );
+    }
+
+    #[test]
+    fn a_phone_takes_its_own_value_else_lows_else_the_default() {
+        let mut modules: Vec<ModuleSettings> = [RHI, LIGHT, SETTINGS]
+            .iter()
+            .map(|text| ModuleSettings::from_ron(text).unwrap())
+            .collect();
+        modules[0].settings[1].phone = Some(SettingValue::Int(1));
+        let catalogue = Catalogue::new(modules.clone());
+        assert_eq!(catalogue.problems(), Vec::new());
+        let phone = catalogue.resolve(&Values::new(), Some(Tier::Phone));
+        let low = catalogue.resolve(&Values::new(), Some(Tier::Low));
+        let frames = "rhi.frames_in_flight";
+        assert_eq!(phone.get(frames), Some(&SettingValue::Int(1)));
+        assert_eq!(phone.source(frames), Some(Source::Preset(Tier::Phone)));
+        assert_eq!(low.get(frames), Some(&SettingValue::Int(2)));
+        assert_eq!(phone.get("r.gi.method"), low.get("r.gi.method"));
+        assert_eq!(phone.source("r.gi.probe_spacing"), Some(Source::Default));
+        let mut saved = Values::new();
+        saved.set(frames, SettingValue::Int(3));
+        let saved = catalogue.resolve(&saved, Some(Tier::Phone));
+        assert_eq!(saved.get(frames), Some(&SettingValue::Int(3)));
+
+        // A player row may give its default again; a row the player never sees has no need to.
+        modules[0].settings[0].phone = Some(SettingValue::Bool(false));
+        assert_eq!(Catalogue::new(modules.clone()).problems(), Vec::new());
+        modules[0].settings[0].player = None;
+        modules[0].settings[1].phone = Some(SettingValue::Int(9));
+        let messages: Vec<String> = Catalogue::new(modules)
+            .problems()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert!(messages[0].contains("phone is the value it would have anyway"));
+        assert!(messages[1].contains("phone: "), "{messages:?}");
     }
 
     #[test]
