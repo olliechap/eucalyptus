@@ -58,6 +58,8 @@
 - Crowd clip crossfades (ANIM-27, review): a fading crowd body draws the mix of its two clips'
   palettes, blended once a frame into rows its atlas reserves and read as a one-frame clip; no
   shader change.
+- Clip fades for a whole horde (CHAR-45, review): an atlas's fade rows grow to every body fading in a
+  view or a shadow, where ANIM-27 stopped at 32; no shader change.
 - Blob shadows (CHAR-37, review): a soft round shadow under crowd members, characters and points a
   game places (`char.blob_mask`, `char.blob_apply` at `MaterialResolve`), with no light or shadow
   map.
@@ -5051,7 +5053,7 @@ changed, so the cut pipelines re-cook again (CHAR-39 already re-cooked them; one
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | ANIM-27 | todo |
+| P5 | S | ANIM-27 | review |
 
 **Goal.** ANIM-27 blends at most `CROWD_CLIP_FADE_ROWS` (32) bodies an atlas a frame, and the rest cut.
 A horde that changes animation together still mostly cuts, which is what the game that asked for the
@@ -5073,8 +5075,46 @@ with lower ids start theirs.
 
 **Done when.** `cargo test -p euc_char_render`; `cargo run -p xtask -- ci`.
 
+**Built (review).** In `euc_char_render`'s `crowd.rs` and the one call in `feature.rs`; no shader,
+pipeline, layout, setting or public name changes.
+- **Rows grow to the fades.** An atlas starts with ANIM-27's 32 rows a half. When more of its bodies
+  fade at once it is made again with the next power of two that holds them, last frame's blended rows
+  included, so motion goes on across the change; it never shrinks. A crowd
+  that rarely fades keeps ANIM-27's memory. `r.char.lod2_cap` bounds the bodies in view that have an
+  impostor to turn into; it does not bound members without one, or bodies out of view that a shadow
+  map draws, and each of those that fades takes a row too. The limit left is `MAX_ANIMTEX_DIM` (8,192 rows with the atlas's own).
+- **Only drawn bodies take a row:** in a view, a shadow view, or one of the shadow maps lighting drew
+  last frame, as characters are found. `fading` less the other counts is the bodies nothing draws. One
+  first seen in the middle of its fade has no motion from its clip on that frame.
+- **No jump mid-fade.** Where an atlas cannot grow, bodies that had a row keep it, and one left out
+  draws its frame's clip until its fade ends, even if a row comes free.
+
+Measured in a release build on a shared cloud processor, 200 bodies of a 60-joint atlas all fading:
+0.25 to 0.35 ms a frame for the whole step, 1.6 ms on the frame the atlas grows (61 rows of its own),
+and 1.47 MB of
+reserve (256 rows a half) against the 1.2 MB estimated for 200 exactly. The rows uploaded are 576 KB
+a frame while all 200 fade. Growing makes and uploads the whole atlas again, so its cost follows the
+atlas's size, and fades that start over several frames can grow it more than once (64, 128, 256).
+
+Tests (`tests/crowd_clip_fades.rs`): `a_horde_that_changes_clip_together_blends_to_the_last_body` (200
+bodies of one atlas, growing with 20 already fading, bit for bit the normals, depth and motion of the
+same bodies over ten atlases that never grow), `a_fading_body_nothing_draws_takes_no_row` and
+`a_body_keeps_its_row_until_its_fade_ends`; the unit test `fade_reserve_fits_the_texture_limit` covers
+the sizes. `fades_over_the_rows_draw_their_frame_s_clip` lost its 34-body case, which now blends, and
+checks the same thing on an atlas that cannot grow. The unit test
+`fades_leave_nothing_behind` covers two older faults the review found: rows uploaded every frame
+after the last fading bodies were despawned, and one frame of wrong motion when an impostor became a
+body in the middle of a fade. Each new rule was removed in turn and a test failed.
+
+Provisional on ANIM-27. Ruling: `reviews/engine-feedback-3-ruling.md`.
+
 Still open:
 - Person check: a horde changing between idle, walk and attack over 0.2 s, on a real GPU.
+- A body out of every view that a shadow map first reaches in the middle of its fade casts its frame's
+  clip for one frame, as the maps are last frame's.
+- Not measured: 1,000 or more bodies fading that only shadow maps draw. That decides whether bodies
+  out of view need a cap, and whether bodies in view should take rows first where an atlas is full.
+- A game cannot reserve rows at load to avoid the frame an atlas grows on; to add if one asks.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), Crowds; ANIM-27.
 
