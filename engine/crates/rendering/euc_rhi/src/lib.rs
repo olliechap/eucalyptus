@@ -40,6 +40,7 @@ mod lost;
 mod page;
 mod pass_timer;
 mod pipeline;
+pub mod pipeline_core;
 mod placed;
 mod pso_disk;
 mod query;

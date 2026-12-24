@@ -187,7 +187,16 @@ pub struct StreamReport {
     pub pop_in_cell_ticks: u64,
     /// Cell-ticks with neither content nor a proxy on screen.
     pub hole_cell_ticks: u64,
+    /// Proxy-ticks an HLOD proxy in range of a source was not resident, whatever else stood in
+    /// for its region, and the times one came into range so (WPART-49).
+    #[serde(default)]
+    pub late_proxy_ticks: u64,
+    #[serde(default)]
+    pub late_proxy_events: u64,
+    /// Cells active, and interiors staged, by the tick a source was predicted to need them
+    /// (WPART-48, WPART-47).
     pub deadlines_met: u64,
+    /// Those that were later, and those let go after that tick without being met (WPART-49).
     pub deadlines_missed: u64,
     pub cells_activated: u64,
     pub cells_failed: u64,
@@ -221,6 +230,11 @@ pub struct StreamReport {
     /// Interior-ticks a source stood in an interior that was not active.
     #[serde(default)]
     pub interior_hole_ticks: u64,
+    /// The interiors' share of `deadlines_met` and `deadlines_missed`.
+    #[serde(default)]
+    pub interior_deadlines_met: u64,
+    #[serde(default)]
+    pub interior_deadlines_missed: u64,
     /// Interiors not back to unloaded after the source is removed and the world drains.
     #[serde(default)]
     pub interiors_leaked: u32,
@@ -240,6 +254,28 @@ impl StreamReport {
     /// Interior pop-in events scaled to ten minutes of the run.
     pub fn interior_pop_ins_per_10_min(&self) -> f64 {
         self.per_10_min(self.interior_pop_in_events)
+    }
+
+    /// The share of the interiors' deadlines met; 1 when there were none (WPART-47).
+    pub fn interior_deadline_hit_ratio(&self) -> f64 {
+        hit_ratio(self.interior_deadlines_met, self.interior_deadlines_missed)
+    }
+
+    /// The share of the cells' deadlines met, without the interiors'; 1 when there were none
+    /// (WPART-48).
+    pub fn cell_deadline_hit_ratio(&self) -> f64 {
+        let (met, missed) = self.cell_deadlines();
+        hit_ratio(met, missed)
+    }
+
+    /// The cells' share of `deadlines_met` and `deadlines_missed`.
+    pub fn cell_deadlines(&self) -> (u64, u64) {
+        (
+            self.deadlines_met
+                .saturating_sub(self.interior_deadlines_met),
+            self.deadlines_missed
+                .saturating_sub(self.interior_deadlines_missed),
+        )
     }
 
     fn per_10_min(&self, events: u64) -> f64 {
@@ -267,6 +303,12 @@ impl StreamReport {
                 self.hole_cell_ticks, limits.max_hole_cell_ticks
             ));
         }
+        if self.late_proxy_ticks > limits.max_late_proxy_ticks {
+            fail(format!(
+                "{} proxy-ticks with a proxy in range and not resident ({} times), limit {}",
+                self.late_proxy_ticks, self.late_proxy_events, limits.max_late_proxy_ticks
+            ));
+        }
         let pop_ins = self.interior_pop_ins_per_10_min();
         if pop_ins > limits.max_interior_pop_ins_per_10_min {
             fail(format!(
@@ -279,6 +321,19 @@ impl StreamReport {
                 "{} interior-ticks with an interior hole, limit {}",
                 self.interior_hole_ticks, limits.max_interior_hole_ticks
             ));
+        }
+        // Cells and interiors apart, so that many of one never hide the other's misses.
+        let interiors = (self.interior_deadlines_met, self.interior_deadlines_missed);
+        for (what, (met, missed)) in [("cell", self.cell_deadlines()), ("interior", interiors)] {
+            let ratio = hit_ratio(met, missed);
+            if ratio < limits.min_deadline_hit_ratio || limits.min_deadline_hit_ratio.is_nan() {
+                fail(format!(
+                    "{:.2}% of {what} deadlines met ({met} of {}), limit {:.1}%",
+                    ratio * 100.0,
+                    met + missed,
+                    limits.min_deadline_hit_ratio * 100.0
+                ));
+            }
         }
         if self.max_spawned_in_tick > limits.max_spawned_in_tick {
             fail(format!(
@@ -332,6 +387,15 @@ impl StreamReport {
     }
 }
 
+/// `met` of all; 1 when there were none.
+fn hit_ratio(met: u64, missed: u64) -> f64 {
+    if met + missed == 0 {
+        1.0
+    } else {
+        met as f64 / (met + missed) as f64
+    }
+}
+
 /// A report judged against both columns of world partition's budget table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamVerdict {
@@ -377,6 +441,9 @@ impl StreamReport {
 pub struct StreamLimits {
     pub max_pop_ins_per_10_min: f64,
     pub max_hole_cell_ticks: u64,
+    /// The HLOD gap row again, for proxies in range that are not resident (WPART-49).
+    #[serde(default)]
+    pub max_late_proxy_ticks: u64,
     /// The activation slice: no tick spawns more.
     pub max_spawned_in_tick: u32,
     pub max_teleport_wait_ticks: u32,
@@ -388,30 +455,44 @@ pub struct StreamLimits {
     /// The hole row again, for interiors.
     #[serde(default)]
     pub max_interior_hole_ticks: u64,
+    /// The time-to-need row: the least share of deadlines met, held by the cells and by the
+    /// interiors each on their own (WPART-48).
+    #[serde(default = "target_deadline_hit_ratio")]
+    pub min_deadline_hit_ratio: f64,
 }
+
+/// The time-to-need row's target, and its hard limit.
+fn target_deadline_hit_ratio() -> f64 {
+    0.995
+}
+const HARD_DEADLINE_HIT_RATIO: f64 = 0.98;
 
 impl StreamLimits {
     /// World partition's Target column: no pop-in and no hole, of cells or interiors, a
-    /// teleport ready in 1.5 s, no growth past 1% after warm-up. `activate_slice` is `world.activate_slice_entities`.
+    /// teleport ready in 1.5 s, no growth past 1% after warm-up, 99.5% of deadlines met.
+    /// `activate_slice` is `world.activate_slice_entities`.
     pub fn target(activate_slice: u32) -> Self {
         Self {
             max_pop_ins_per_10_min: 0.0,
             max_hole_cell_ticks: 0,
+            max_late_proxy_ticks: 0,
             max_spawned_in_tick: activate_slice,
             max_teleport_wait_ticks: STREAM_TICK_HZ * 3 / 2,
             max_lap_growth: 0.01,
             max_interior_pop_ins_per_10_min: 0.0,
             max_interior_hole_ticks: 0,
+            min_deadline_hit_ratio: target_deadline_hit_ratio(),
         }
     }
 
     /// The Hard limit column: 3 pop-ins per 10 minutes, of cells and of interiors, a teleport
-    /// ready in 3 s.
+    /// ready in 3 s, 98% of deadlines met.
     pub fn hard(activate_slice: u32) -> Self {
         Self {
             max_pop_ins_per_10_min: 3.0,
             max_teleport_wait_ticks: STREAM_TICK_HZ * 3,
             max_interior_pop_ins_per_10_min: 3.0,
+            min_deadline_hit_ratio: HARD_DEADLINE_HIT_RATIO,
             ..Self::target(activate_slice)
         }
     }
@@ -990,6 +1071,7 @@ fn run_case_inner(
         settings.interiors = InteriorConfig {
             stream_radius_m: f64::from(stream),
             activate_radius_m: f64::from(activate),
+            ..InteriorConfig::default()
         };
     }
     let walk = match &case.route {
@@ -1040,6 +1122,8 @@ fn run_case_inner(
             pop_in_events: 0,
             pop_in_cell_ticks: 0,
             hole_cell_ticks: 0,
+            late_proxy_ticks: 0,
+            late_proxy_events: 0,
             deadlines_met: 0,
             deadlines_missed: 0,
             cells_activated: 0,
@@ -1061,6 +1145,8 @@ fn run_case_inner(
             interior_pop_in_events: 0,
             interior_pop_in_ticks: 0,
             interior_hole_ticks: 0,
+            interior_deadlines_met: 0,
+            interior_deadlines_missed: 0,
             interiors_leaked: 0,
             timeline_hash: 0,
             proxies_hash: 0xCBF2_9CE4_8422_2325,
@@ -1112,6 +1198,8 @@ fn run_case_inner(
     report.pop_in_events = after.pop_in_events - before.pop_in_events;
     report.pop_in_cell_ticks = after.pop_in_cell_ticks - before.pop_in_cell_ticks;
     report.hole_cell_ticks = after.hole_cell_ticks - before.hole_cell_ticks;
+    report.late_proxy_ticks = after.late_proxy_ticks - before.late_proxy_ticks;
+    report.late_proxy_events = after.late_proxy_events - before.late_proxy_events;
     report.deadlines_met = after.deadlines_met - before.deadlines_met;
     report.deadlines_missed = after.deadlines_missed - before.deadlines_missed;
     report.cells_activated = after.cells_activated - before.cells_activated;
@@ -1121,6 +1209,9 @@ fn run_case_inner(
     report.interior_pop_in_events = after.interior_pop_in_events - before.interior_pop_in_events;
     report.interior_pop_in_ticks = after.interior_pop_in_ticks - before.interior_pop_in_ticks;
     report.interior_hole_ticks = after.interior_hole_ticks - before.interior_hole_ticks;
+    report.interior_deadlines_met = after.interior_deadlines_met - before.interior_deadlines_met;
+    report.interior_deadlines_missed =
+        after.interior_deadlines_missed - before.interior_deadlines_missed;
     // Drain: with the source gone, everything must go.
     run.world
         .despawn(run.source)

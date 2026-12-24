@@ -1,6 +1,6 @@
 // Asset database settings. Format: docs/game-engine/settings.md.
 //
-// These are the four cvars in "Data formats and schemas". They tune the editor's and agents'
+// These are the cvars in "Data formats and schemas". They tune the editor's and agents'
 // tools, so they are Project settings. Shipping builds hold only the read-only `.mreg`.
 (
     module: "asset-database",
@@ -74,6 +74,21 @@
             default: "warning",
             scope: Project,
             phase: 4,
+            live: true,
+            spec: "Data formats and schemas",
+        ),
+        (
+            // ADB-12: a branch switch changes thousands of files at once. A watcher's poll of
+            // more changes than this updates the database once, from the list of paths.
+            key: "assetdb.watch_storm_paths",
+            name: "Bulk change size",
+            help: "When more files than this change at once, as in a branch switch, the asset database updates from all of them together instead of one at a time.",
+            section: "Index",
+            kind: Int(min: 1, max: 1000000),
+            default: 5000,
+            unit: "files",
+            scope: Project,
+            phase: 5,
             live: true,
             spec: "Data formats and schemas",
         ),

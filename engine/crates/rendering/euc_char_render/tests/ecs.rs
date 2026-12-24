@@ -418,6 +418,138 @@ fn an_entity_draws_as_a_crowd_member_or_a_character_never_both() {
     assert_eq!(r.device().take_validation_errors(), Vec::new());
 }
 
+/// The one-joint cube's impostor, baked from its crowd pose at `phase` (CHAR-08).
+fn cube_impostor(phase: f32) -> euc_geometry_format::impostor::Impostor {
+    use euc_geometry_build::impostor::{
+        bake_impostor, BakeMaterial, BakeMesh, BakeSection, ImpostorSettings,
+    };
+    let mut atlas = euc_char_render::AnimTexture::new(1, 30.0).unwrap();
+    let frames: Vec<[f32; 12]> = (0..4).map(|f| rows(0.1 * f as f32)[0]).collect();
+    atlas.add_clip(5, 4.0 / 30.0, 4, &frames).unwrap();
+    let mut cube = MeshData::cube(0.5);
+    cube.joints = vec![[0, 0, 0, 0]; cube.positions.len()];
+    cube.weights = vec![[1.0, 0.0, 0.0, 0.0]; cube.positions.len()];
+    let posed = euc_char_render::crowd_posed_mesh(&cube, &atlas, atlas.clip(5), phase).unwrap();
+    let sections = [BakeSection {
+        first_index: 0,
+        index_count: posed.indices.len() as u32,
+        material: 0,
+    }];
+    let mesh = BakeMesh {
+        positions: &posed.positions,
+        normals: &posed.normals,
+        indices: &posed.indices,
+        sections: &sections,
+        ..BakeMesh::default()
+    };
+    let material = BakeMaterial {
+        base_color: [0.6, 0.5, 0.4, 1.0],
+        ..BakeMaterial::default()
+    };
+    let settings = ImpostorSettings {
+        frames: 8,
+        atlas_px: 512,
+        ..ImpostorSettings::default()
+    };
+    bake_impostor(&mesh, &[material], &settings).unwrap().0
+}
+
+#[test]
+fn ecs_crowd_members_take_impostor_form_past_the_distance() {
+    use euc_char_render::{CrowdCharacter, CrowdClip, CrowdDesc, CrowdForm, CrowdFrame};
+    use euc_geometry::{ImpostorFeature, Impostors};
+    // Two renderers, one driven by the handle and one by ECS, each with geometry's impostor
+    // feature on its own table and the impostor column moved to 3 m, so the camera's 4 m is past
+    // it and a member drawn at 2 m is inside.
+    let Some((mut by_handle, handle_chars, crowds, mesh, _, material)) = crowd_setup() else {
+        return;
+    };
+    let (mut by_ecs, ecs_chars, ecs_crowds, ecs_mesh, _, _) = crowd_setup().unwrap();
+    for (r, characters, crowds, mesh) in [
+        (&mut by_handle, &handle_chars, &crowds, mesh),
+        (&mut by_ecs, &ecs_chars, &ecs_crowds, ecs_mesh),
+    ] {
+        let impostors = Impostors::new();
+        r.add_feature(Box::new(ImpostorFeature::new(impostors.clone())))
+            .expect("impostor feature");
+        let id = impostors.register(cube_impostor(0.5)).unwrap();
+        crowds.use_impostors(impostors.clone());
+        crowds.set_impostor(mesh, Some(id)).unwrap();
+        let mut chain = characters.lod_chain();
+        chain.distances_m = [1.0, 2.0, 3.0];
+        characters.set_lod_chain(chain);
+        r.set_debug_view(DebugView::Albedo);
+    }
+    let facing = 0.4f32;
+    let turn = |q: Quat| q * Quat::from_axis_angle(Vec3::Y, facing);
+
+    let mut desc = CrowdDesc::new(mesh, material, WorldPos::ORIGIN);
+    desc.rotation = turn(turned());
+    let id = crowds.spawn(by_handle.scene_mut(), desc).unwrap();
+    crowds.set_frame(id, Some(CrowdClip(0)), 0.5).unwrap();
+
+    let mut world = World::new(WorldDesc::default());
+    let entity: Entity = world.spawn();
+    world
+        .insert(entity, CrowdCharacter::new(mesh, material))
+        .unwrap();
+    world
+        .insert(
+            entity,
+            WorldTransform {
+                position: WorldPos::ORIGIN,
+                rotation: turned(),
+            },
+        )
+        .unwrap();
+    world
+        .insert(
+            entity,
+            CrowdFrame {
+                clip_key: 5,
+                phase: 0.5,
+                facing,
+            },
+        )
+        .unwrap();
+    // The first frame keeps the view the next one decides the form from.
+    frame(&mut by_handle);
+    by_ecs.extract(&world);
+    frame(&mut by_ecs);
+    by_ecs.extract(&world);
+    frame(&mut by_ecs);
+    let golden = frame(&mut by_handle);
+    assert_eq!(crowds.form(id), Some(CrowdForm::Impostor));
+    let members = ecs_crowds.impostor_members(ecs_mesh);
+    assert_eq!(members.len(), 1, "the entity's member is an impostor");
+    assert!(golden.chunks(4).any(|p| p[0] > 0), "the impostor shows");
+    by_ecs.extract(&world);
+    assert_eq!(
+        frame(&mut by_ecs),
+        golden,
+        "a placement at the drawn transform, turned by the facing"
+    );
+
+    // Moved inside the impostor distance, it is a body again.
+    world.get_mut::<WorldTransform>(entity).unwrap().position = at(0.0, 0.0, 2.5);
+    by_ecs.extract(&world);
+    frame(&mut by_ecs);
+    assert!(ecs_crowds.impostor_members(ecs_mesh).is_empty());
+    assert_eq!(ecs_crowds.form(members[0]), Some(CrowdForm::Body));
+
+    // Back out, then gone: the placement goes on the next frame.
+    world.get_mut::<WorldTransform>(entity).unwrap().position = WorldPos::ORIGIN;
+    by_ecs.extract(&world);
+    frame(&mut by_ecs);
+    assert_eq!(ecs_crowds.impostor_members(ecs_mesh).len(), 1);
+    world.despawn(entity).unwrap();
+    by_ecs.extract(&world);
+    frame(&mut by_ecs);
+    assert!(ecs_crowds.is_empty());
+    assert!(ecs_crowds.impostor_members(ecs_mesh).is_empty());
+    assert_eq!(by_ecs.device().take_validation_errors(), Vec::new());
+}
+
 #[test]
 fn an_ecs_crowd_members_fade_flags_follow_its_component() {
     use euc_char_render::{CrowdCharacter, CrowdFrame, CrowdId};

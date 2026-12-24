@@ -227,3 +227,52 @@ fn chunked_cook_equals_import_then_write_chunked() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// TILE-18: the world cook is a cached step keyed on every map and tile set the world reads, and
+/// two cooks give the same bytes.
+#[test]
+fn world_cook_is_cached_and_double_cooks() {
+    let (runner, dir) = runner("world");
+    let cooker = MapCooker::new(&runner);
+    let files = Files::new();
+    files.set(
+        "maps/all.world",
+        r#"{"maps": [{"fileName": "m.tmx", "x": 0, "y": 0}, {"fileName": "m.tmx", "x": 16, "y": 8}]}"#,
+    );
+    let read = |p: &str| files.read(p);
+    let (options, chunks) = (ImportOptions::default(), chunk_options());
+    let cook = || cooker.cook_world("maps/all.world", None, &options, &chunks, &read);
+    let first = cook().unwrap();
+    assert!(!first.cache_hit);
+    assert!(first
+        .warnings
+        .iter()
+        .any(|w| w.starts_with("maps/m.tmx: image layer")));
+    let asset = ChunkedMap::load_whole(&first.bytes).unwrap();
+    assert_eq!((asset.width, asset.height), (4, 2));
+    let again = cook().unwrap();
+    assert!(again.cache_hit);
+    assert_eq!(
+        (again.bytes, again.warnings),
+        (first.bytes.clone(), first.warnings)
+    );
+    assert!(cooker
+        .double_cook_world("maps/all.world", None, &options, &chunks, &read)
+        .unwrap());
+    // A map's tile set is two files away from the world, and still part of the key.
+    files.set("maps/t.tsx", &SET.replace("t.png", "u.png"));
+    let changed = cook().unwrap();
+    assert!(!changed.cache_hit);
+    assert_ne!(changed.bytes, first.bytes);
+    // The map cooks take one map.
+    for err in [
+        cooker.cook("maps/all.world", None, &options, &read),
+        cooker.cook_chunked("maps/all.world", None, &options, &chunks, &read),
+    ] {
+        assert!(err.unwrap_err().to_string().contains("cooks as a world"));
+    }
+    assert!(cooker
+        .cook_world("maps/m.tmx", None, &options, &chunks, &read)
+        .is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}

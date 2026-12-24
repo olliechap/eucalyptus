@@ -5,7 +5,7 @@
 | Module spec | [assets/asset-database.md](../../modules/assets/asset-database.md) |
 | Crates | `euc_asset_db` (L1); `euc_asset_db_index` is specified, not built |
 | Level now | v1 |
-| Next level | v2 at scale (P5): cycle upkeep and 5M graph and registry budgets (ADB-07, done); tokenizer and fuzzy search (ADB-11, review); branch switch, whole-database budgets and registry lookup at 5M (ADB-12 to ADB-14) |
+| Next level | v2 at scale (P5): cycle upkeep and 5M graph and registry budgets (ADB-07, done); tokenizer and fuzzy search (ADB-11, review); branch switch (ADB-12, review); extracted metadata in the index cache (ADB-15, review); whole-database budgets and registry lookup at 5M (ADB-13, ADB-14) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -35,9 +35,14 @@
   `postings.rs` is the slot-ordered inverted index under `TextIndex` and the trigram name index
   (`fuzzy.rs`, `AssetDb::search_fuzzy`); extracted metadata is searchable; `tests/search.rs` holds
   1,000 labelled queries and `bench_search_text`.
+- ADB-12 (review): `db/refresh.rs` updates an open database from a list of changed paths
+  (`refresh_paths`); `ContentWatch::poll_db` hands a storm to one
+  refresh.
+- ADB-15 (review): the index cache (format 3) keeps the metadata a cook extracted with the hash of
+  the bytes it came from; `save_index` writes it after a cook.
 - **Missing:** placeholders by asset id, semantic search, the rest of the agent surface (moves, merges, redirects, closure, licence report, schema). `credits.rs` and
   `eucalyptus-cook provenance credits` write `CREDITS.md` from the database (ADB-04, done).
-  Settings: 5 keys, 3 live.
+  Settings: 6 keys, 4 live.
 
 ## Work packages
 
@@ -611,7 +616,8 @@ rebuild target is met; the bench for that row, `bench_rebuild_1m`, does not exis
 
 Still open:
 - Extracted metadata is not saved in the index cache, so only a database a cook has filled finds
-  `2048px` by metadata: `asset_search`, which opens the folder fresh, does not (ADB-15).
+  `2048px` by metadata: `asset_search`, which opens the folder fresh, does not. Fixed by ADB-15
+  (review).
 - A mistake in a word of five letters or fewer, typed alone, can leave too few trigrams to match.
 - The command palette is the studio's; nothing in this repository calls `search_fuzzy` yet.
 - Person check: samples for the `bench_search_text` row on the reference runner (VER-20).
@@ -625,25 +631,117 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | ADB-07 | todo |
+| P5 | M | ADB-07 | review |
 
-**Goal.** Filed by the ADB-07 ruling (`reviews/adb07-ruling.md`). A branch switch or a storm of
-file changes updates the database from the list of changed paths, without walking the folders.
+**Ruling.** Filed by the ADB-07 ruling (`reviews/adb07-ruling.md`).
+`reviews/p5/batch2-ruling.md` point 8 approves one new row in `verify/baselines`, on the exact diff.
 
-**Scope.**
-- `AssetDb::refresh_paths(&mut self, changed: &[String]) -> RefreshStats`: re-reads only the
-  listed sidecars and sources (added, changed or removed), applies records, paths, text, the hash
-  index and the edges in one graph batch (ADB-07), and writes both caches once.
-- The caller supplies the list: the studio's VCS feed, a `git diff --name-only`, or the watcher.
-  The engine never runs git.
-- Skipped: the folder walk and its stats, unchanged sidecars, a full cycle pass, and rehashing
-  unchanged sources.
-- `ContentWatch` hands a poll of more than `assetdb.watch_storm_paths` changes (a new setting,
-  default 5,000, live in this WP) to one refresh.
-- ADB-07's corpus is written out as `.meta` files; `bench_incremental_1k` on 100,000 sidecars.
-- A test that a 1,000-path switch in a 100,000-asset folder equals a fresh open (records, edges,
-  cycles, caches).
-- A branch-switch row with the spec's 10 s as its hard limit.
+**Goal.** A branch switch or a storm of file changes updates the database from the list of changed
+paths, without walking the folders, and gives what a fresh open gives.
+
+**Read first.** Module spec: Sources of truth, Identity rules, Performance budgets, Testing (branch
+switch), Open-source starting points (`notify`). `db.rs` (`open_with`, `refresh_source_hashes`,
+`commit`), `cache.rs` (the stamp rules), `graph.rs` (batches), `euc_asset_pipeline`'s
+`hot_reload.rs`, `tests/support/corpus.rs`.
+
+**Change.**
+- `db/refresh.rs` (new): `refresh_paths`. The caller makes the list (the studio's version-control
+  feed, a `git diff --name-only`, the watcher); the engine never runs git.
+  1. Keep the paths a scan would reach, as source paths. A path outside the folder, under a
+     skipped or linked folder, is left out.
+  2. Read their sidecars. One that claims an id a record at another path has brings that path in
+     too, so a rename works when only one side is listed.
+  3. Settle an id two sidecars claim as an open does: the first path in name order keeps it.
+  4. In one graph batch: take out what is gone, with its sub-assets; free every touched path; put
+     each sidecar in. What the pipeline extracted stays with its id.
+  5. Hash the listed sources. A source that is not listed keeps the cached hash its stamp matches.
+  6. Write both caches once.
+- `cache.rs`: both caches hold a list of entries with lengths in front, the sidecar still as RON
+  text inside its entry, so a refresh carries the unchanged ones over without parsing them. Both
+  versions go to 2; an older cache is rebuilt. An entry that was racy when its cache was written is
+  dropped before the cache is written again.
+- `db.rs`: `DbSettings::watch_storm_paths`; each problem remembers its path.
+- `euc_asset_pipeline`: `ContentWatch` watches sidecars too and gets `poll_db`; `HotReload` uses it.
+- No new crate, dependency or layer edge. The `.meta` and `.mreg` formats do not change.
+
+**API.**
+
+```rust
+impl AssetDb {
+    pub fn refresh_paths(&mut self, changed: &[String]) -> RefreshStats;
+}
+pub struct RefreshStats {
+    pub added: usize, pub changed: usize, pub removed: usize, pub unchanged: usize,
+    pub sidecars_read: usize, pub sources_hashed: usize, pub upkeep: CycleUpkeep,
+}
+pub struct DbSettings { /* … */ pub watch_storm_paths: usize }
+// euc_asset_pipeline
+impl ContentWatch { pub fn poll_db(&mut self, db: &mut AssetDb, now: Instant) -> WatchPoll; }
+pub struct WatchPoll {
+    pub changes: Vec<(String, ChangeKind)>, pub refresh: Option<RefreshStats>,
+    pub removed: BTreeMap<String, AssetId>,
+}
+```
+
+**Tests.** In `tests/branch_switch.rs`:
+- `a_switch_equals_a_fresh_open`: 1,000 changed paths (tags, references that close and open cook
+  cycles, source bytes, removals, additions, renames) give the records, edges, cycles, duplicates,
+  problems, search results and cache bytes of an open with no cache. 20,000 assets here; both
+  benches make the same check at 100,000.
+- `random_switches_equal_a_fresh_open`: 150 small switches with copied ids, sidecars that do not
+  parse, sidecars and sources without each other, and files that swap names.
+- `extracted_data_follows_the_asset`, `a_refresh_reaches_only_what_an_open_reaches` (skipped and
+  linked folders, a read-only database), `a_refresh_does_not_settle_a_racy_entry`.
+- `euc_asset_pipeline`: `a_storm_goes_to_one_refresh` (the watcher, then `HotReload`).
+- Benches (`#[ignore]`d, run by `gate.perf`): `bench_incremental_1k` (1,000 paths) and
+  `bench_branch_switch` (10,000 paths), each in a folder of 100,000 assets.
+
+**Settings.** `assetdb.watch_storm_paths` (Int 1 to 1,000,000, default 5,000, files, Project, phase
+5, live).
+
+**Done when.**
+- `cargo test -p euc_asset_db -p euc_asset_pipeline`.
+- `cargo test --release -p euc_asset_db --test branch_switch -- --ignored --nocapture
+  --test-threads=1`.
+- `cargo run -p xtask -- budgets-sync --check`, `check-plan` and `check-settings`.
+
+**Review.** A refresh never gives what an open would not; no path in the list reaches outside the
+content folder; `verify/baselines` gains one row and nothing else.
+
+**Built (review).** As above.
+
+Provisional on: ADB-07 (`review`).
+
+Choices made here, and why:
+- **The caches' format changed.** With one RON text for the whole cache, a refresh parsed and wrote
+  all 100,000 entries for 1,000 changes, and took 1.8 s against a 1 s target.
+- **Extracted data stays when the bytes change**, as it does for a hot reload: the next cook
+  replaces it. ADB-15 then drops metadata whose source hash differs.
+- **A rename leaves no path redirect**, since a fresh open has none.
+- **The watcher's threshold counts sidecars and files still settling**, so a switch seen over
+  several polls is one storm. The rest of a storm is refreshed as it settles.
+
+**Measured.** The shared 4-core, 15 GB build container, release, medians of 15 samples, other builds
+running, 100,000 assets (200,000 files), two runs of the built one:
+
+| Bench | One RON text | Built | Target / hard limit |
+|---|---|---|---|
+| `bench_incremental_1k` | 1,787 ms | 301 ms, then 282 ms | 1 s / 3 s |
+| `bench_branch_switch` (10,000 paths) | 2,227 ms | 825 ms, then 1,043 ms | 3 s / 10 s |
+
+Still open:
+- A poll at or below the threshold is handled one change at a time, as before. Files that came with
+  their own `.meta` and have no record go through one refresh first, at any poll size, so a small
+  `git pull` keeps its ids; a `.meta` that does not parse is reported for its file and left alone
+  (follow-up, `reviews/p5/batch3-ruling.md` point 7). Since ADB-16 other sidecar edits go through a
+  refresh at any poll size too, and no caller of `ensure_source` writes over an unread `.meta`.
+- A storm still re-cooks its sources one change at a time in `HotReload`.
+- A database opened read-only that gave a copied id a fresh one in memory keeps it when the first
+  holder goes; a new open gives the id back.
+- Nothing in this repository gives the database a version-control list yet; the studio's feed is
+  the caller.
+- Person check: samples for the two rows on the reference runner (VER-20).
+- Person check: the new row's 3 s target is a first guess; its 10 s hard limit is the spec's.
 
 **Spec.** [Sources of truth](../../modules/assets/asset-database.md#sources-of-truth); Testing
 (branch switch); Open-source starting points (`notify`);
@@ -711,13 +809,270 @@ runtime registry stays within its budget at 5M assets.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | ADB-11, ADB-12 | todo |
+| P5 | S | ADB-11, ADB-12 | review |
 
-**Scope.** Filed by `reviews/p5/batch2-ruling.md` (point 6). Save extracted metadata in the index cache with
-the source hash it came from, drop it when that hash differs, and index it when the database opens.
-Test that `asset_search` finds `2048px` in a fresh process after a cook.
+**Scope.** Filed by `reviews/p5/batch2-ruling.md` (point 6). Save extracted metadata in the index
+cache with the source hash it came from, drop it when that hash differs, and index it when the
+database opens. Test that `asset_search` finds `2048px` in a fresh process after a cook.
+
+**Goal.** What a cook learns about a source (sizes, counts, lengths) is there, and searchable, for
+every process that opens the folder afterwards, for as long as the source has the same bytes.
+
+**Read first.** Module spec: Sources of truth ("Derived data never goes in `.meta`"), Index layout.
+`cache.rs`, `db.rs` (`open_with`, `set_source_hash`, `set_metadata`), `db/refresh.rs`,
+`euc_asset_pipeline`'s `cook.rs` (`register_source`, `cook_sources`, `cook`).
+
+**Change.**
+- `cache.rs`: an index-cache entry also holds the source's metadata, the hash it came from, and
+  the source's size and time while it had that hash. The version goes to 3; an older cache is
+  rebuilt. A source that changed less than 2 s before it was hashed is saved without a stamp, so
+  the next open hashes it.
+- `db.rs`:
+  - An open uses the metadata when the source's stamp matches, or when its hash (from the
+    source-hash cache, else read) does. A sidecar that changed keeps it, unless its id or its
+    importer (name, version or settings) changed.
+  - Recording another source hash drops the metadata extracted from the old bytes.
+  - `hash_source_file` hashes a source and remembers its stamp; `save_index` writes the cache again
+    after a cook, and writes nothing when nothing changed.
+- `db/refresh.rs`: a refresh keeps, drops and saves metadata by the same rules.
+- `euc_asset_pipeline`: `register_source` uses `hash_source_file`; `Cooker::cook` ends with
+  `save_index`; the `asset_search` description names the metadata, and the catalogue follows.
+
+**API.**
+
+```rust
+impl AssetDb {
+    pub fn hash_source_file(&mut self, id: AssetId, file: &Path) -> std::io::Result<ContentHash>;
+    pub fn save_index(&self);
+}
+```
+
+**Tests.**
+- `euc_asset_db`: `extracted_metadata_is_cached_until_its_source_changes` (a touched, an edited, a
+  retagged, a re-imported and a just-written source; in one session, across a rename and a refresh;
+  metadata from unknown bytes is not saved).
+- `euc_asset_pipeline`, `tests/fresh_search.rs`: `asset_search_finds_what_another_process_cooked`,
+  which cooks with the `eucalyptus-cook` binary and searches from the test's process.
+
+**Settings.** none.
+
+**Done when.** `cargo test -p euc_asset_db -p euc_asset_pipeline --features
+euc_asset_pipeline/tools`; `cargo test -p euc_engine_mcp_client --test catalogue`;
+`cargo test -p euc_verify --test doc_freshness --test surface_contract`.
+
+**Review.** No metadata outlives the bytes it came from; a read-only open writes nothing; nothing
+extracted goes into a `.meta`.
+
+**Built (review).** As above.
+
+Provisional on: ADB-11 and ADB-12 (both `review`).
+
+Choices made here, and why:
+- **Metadata goes as soon as the hash changes, in memory too.** Before, a source whose cook failed
+  kept the numbers of its old bytes. The cook sets them again.
+- **Only a whole cook saves.** A hot reload does not, since saving walks every record; its metadata
+  is dropped at the next open and comes back with the next cook.
+- **Every reader has the metadata, not only search.** `asset_get` shows it, and `asset_validate` now
+  checks budget classes on a folder opened fresh.
+
+Still open:
+- A read-only open hashes a source that changed since the last cook, each time, until a database
+  opened for writing saves what it found.
+- Sub-asset records are not in the cache, so a fresh open finds a glTF by its counts and not its
+  parts.
+- A rename made with no database open drops the metadata until the next cook.
+- Metadata that depends on another file (a glTF's `.bin`) is tied to the source's own bytes only.
 
 **Spec.** [Index layout](../../modules/assets/asset-database.md#index-layout); ADB-11.
+
+### ADB-16 Never write over an unread sidecar
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ADB-12 | review |
+
+**Goal.** A `.meta` holds the id every other file knows its source by. No write replaces one the
+database has not read, and nobody has to find out from a broken reference that one was not read.
+
+**Scope.** Filed by `reviews/p5/batch3-ruling.md` (point 7). `ensure_source`, `record_write` and
+`WriteTxn::create` adopt an existing `.meta` that has no record, or refuse with its path if it does
+not parse. A cook names every such file. Sidecar edits below the storm threshold reach the database.
+
+**Read first.** `AssetDb::refresh_paths` (`src/db/refresh.rs`), `ensure_source`, `record_write` and
+`WriteTxn` in `src/db.rs`; `ContentWatch::poll_db` and `HotReload::poll`; `Cooker::register_sources`
+and `generate::run`; `reviews/p5/batch3-ruling.md` point 7.
+
+**API.**
+
+```rust
+impl AssetDb {
+    /// The source at `path` has a `.meta` on disk and no record made from one.
+    pub fn has_unread_sidecar(&self, path: &str) -> bool;
+    /// The database holds what the `.meta` of `path` says now.
+    pub fn sidecar_is_current(&self, path: &str) -> bool;
+    /// Takes the unread sidecars of `paths` in, in one refresh; gives those it could not, and why.
+    pub fn adopt_sidecars(&mut self, paths: &[String]) -> BTreeMap<String, AssetDbError>;
+}
+// AssetDbError::SidecarUnread { path, reason }: a write refused, naming the `.meta`.
+pub struct RegisteredSources { pub ids: Vec<AssetId>, pub unread: Vec<String> }
+// Cooker::register_sources returns it; CookReport gains `unread: Vec<String>`, part of `errors()`.
+```
+
+**Change.**
+- `src/db/adopt.rs`: the three calls above. A sidecar in a folder no open enters (hidden, `target`,
+  linked inside the content) is read on its own, since a refresh passes it over.
+- `ensure_source` and `record_write` adopt first. `WriteTxn::create` adopts at once and returns the
+  sidecar's id; the commit adds the new tags and provenance to it, and the description and budget
+  where it has none. A `.meta` that cannot be read refuses the whole transaction. A move to a path
+  with an unread `.meta` is refused too. A source-list import adopts its files first.
+- `Cooker::register_sources` takes in every `.meta` that arrived since the open, in one refresh, and
+  returns the unreadable ones. A development cook goes on and lists them as errors, a packaged cook
+  is refused, and `validate` and `double-cook` print them. Source generation adopts its outputs'
+  sidecars before it checks for hand edits, and writes nothing while one cannot be read.
+- `ContentWatch::poll_db` sends sidecars that differ from their records to a refresh at any poll
+  size; the database's own writes are told apart by content and cost no refresh.
+
+**Tests.** `euc_asset_db`: `writes_adopt_a_sidecar_that_arrived_after_the_open`,
+`writes_refuse_a_sidecar_that_does_not_parse`, `a_sidecar_outside_the_scan_keeps_its_id`.
+`euc_asset_pipeline`: `a_cook_names_every_unread_sidecar_and_writes_over_none`,
+`a_small_sidecar_edit_reaches_the_database`, `an_unread_sidecar_of_an_output_is_taken_in_or_refused`;
+`a_storm_goes_to_one_refresh` now expects the lone sidecar edit to arrive at once.
+
+**Done when.**
+- `cargo test -p euc_asset_db -p euc_asset_pipeline`.
+- `cargo test --release -p euc_asset_db --test branch_switch -- --ignored --nocapture
+  --test-threads=1`: neither row moves.
+
+**Review.** No path writes a `.meta` whose bytes the database has not read; every refusal names the
+`.meta`; a small poll with only the database's own writes makes no refresh.
+
+**Built (review).** As above.
+
+Provisional on: ADB-12 (`review`).
+
+Choices made here, and why:
+- **A development cook goes on without the file.** It was cooked before under a new id that broke
+  every reference to it, so an error for that file alone says more and costs nothing else.
+- **A buffer or image with an unreadable `.meta` does not fail the source that reads it.** Its bytes
+  were read; only its id is missing. The source gets a warning and the file is an error of its own.
+- **A sidecar that stops parsing drops its record at any poll size**, as an open and a storm do.
+  Hot reload reports the `.meta` itself, since no source changed.
+- **`register_sources` returns a struct.** Leaving the files out of the old list without a word would
+  have hidden them from its callers.
+
+Still open:
+- A `.meta` whose record the database does hold is not read again before a write. An outside edit
+  the watcher has not delivered yet, or one made where nothing watches, is still written over by
+  `set_tags`, `append_provenance` and the other changes to that asset: ADB-17 (review).
+- A sidecar edit reaches the database and does not cook its source again, so new importer settings
+  wait for the next cook, as they do after a storm: ADB-17 (review).
+- An asset that lost its record to a conflict comes back when the `.meta` parses, without its
+  sub-assets and cooked entries until the next cook.
+
+**Spec.** [Sources of truth](../../modules/assets/asset-database.md#sources-of-truth); ADB-12.
+
+### ADB-17 Outside sidecar edits are kept and cooked
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ADB-16 | review |
+
+**Goal.** A person, a merge or another process can edit a `.meta` while a database is open. No write
+loses that edit, and new importer settings show without anyone touching the source.
+
+**Scope.** Filed by `reviews/p5/batch4-ruling.md` (point 2). Before it replaces a `.meta`, a commit
+compares the file with what the record holds. If it differs, the commit takes the edit in and
+applies its change on top, or refuses if the file does not parse. A sidecar edit that changes
+importer settings cooks its source again; the database's own writes do not.
+
+**Read first.** `src/db/adopt.rs`, `WriteTxn::commit` and `record_write` in `src/db.rs`,
+`apply_meta` in `src/db/refresh.rs`; `ContentWatch::poll_db`, `HotReload::poll`,
+`Cooker::register_sources` and `generate::run`; ADB-16's `Built`.
+
+**API.**
+
+```rust
+impl AssetDb {
+    /// Sources whose outside sidecar edits ask for another import, since the last call.
+    pub fn take_reimports(&mut self) -> Vec<AssetId>;
+}
+// adopt_sidecars also takes in the edited sidecars of sources that have a record.
+// AssetDbError::SidecarUnread is also a commit's refusal for a `.meta` that names another asset.
+```
+
+**Change.**
+- `src/db/adopt.rs`: one comparison of a record with its `.meta`. It compares the file with the text
+  the database would write and parses it only when they differ. `sidecar_is_current`,
+  `adopt_sidecars` and `take_edits`, which a commit calls before it stages anything, share it.
+- `WriteTxn::commit` takes in the edits of every asset it changes, moves or deletes, then stages.
+  It refuses with nothing written when one does not parse, is a link, or has another id; in the
+  last case the database takes the new asset in. `record_write` does the same by path first, so it
+  sees the provenance the file has now. A source-list import and source generation get it through
+  `adopt_sidecars`.
+- `apply_meta` notes a record whose importer, version or settings changed, a refresh notes a path
+  whose sidecar names another asset, and `take_reimports` gives both. The importer of a record
+  dropped by a conflict is remembered, so a conflict mended with other settings counts.
+- `HotReload::poll` cooks those sources and what depends on them, unless a change in the same poll
+  did, and reports each under its `.meta`'s path.
+- `Cooker::register_sources` compares every sidecar, so a cook in a process that watches nothing
+  uses the edited settings.
+
+**Tests.** `euc_asset_db`: `a_commit_keeps_what_was_edited_outside`,
+`a_commit_refuses_a_sidecar_it_cannot_apply_to`, `an_edit_is_not_taken_in_through_a_link`,
+`only_outside_importer_edits_ask_for_a_reimport`. `euc_asset_pipeline`:
+`a_sidecar_edit_of_import_settings_cooks_the_source_again`,
+`an_edited_sidecar_of_an_output_is_taken_in_or_refused`.
+
+**Done when.** `cargo test -p euc_asset_db -p euc_asset_pipeline`.
+
+**Review.** Every path that replaces or removes a `.meta` compares it first; a poll that finds only
+the database's own writes cooks nothing; ADB-16's tests are unchanged.
+
+**Built (review).** As above.
+
+Provisional on: ADB-16 (`review`).
+
+Choices made here, and why:
+- **The last writer wins a field, not the file.** `set_tags` replaces tags edited outside, because
+  the caller asked for those tags; everything else in the file stays.
+- **A `.meta` that is gone is written again**, as before: there is no edit to lose.
+- **A changed id refuses the commit.** The caller chose its change for another asset. The next call
+  finds the new one by path.
+- **A refused commit keeps the record**, so the same call works once the file is mended. A refresh,
+  a cook and `record_write` drop the record of a file that does not parse, as ADB-16 decided.
+- **A delete is refused too** when the `.meta` does not parse, since it would remove a file nobody
+  has read.
+- **`create` sorts its tags in the record**, as the file has them. Unsorted ones made the database's
+  own write look like an outside edit.
+
+**Measured.** No bench covers a commit. Once, in release, on the shared 4-core container with other
+builds running: comparing 10,000 sidecars took 90 to 154 ms, about 9 to 15 µs each. One commit of
+10,000 changed assets on a memory file system took 401 to 643 ms, against 323 to 563 ms before. On
+the container's disk the same commit took 0.6 to 24 s with and without the change, so the
+comparison is lost in the noise there.
+
+Still open:
+- A commit compares its files once, at its start. An edit made while it is writing is written over:
+  ADB-18.
+- A source renamed or removed outside with its `.meta` keeps its record until a refresh; a change to
+  it before then writes a `.meta` at the old path, as it did before.
+- A cook leaves the reimports it covered for the next hot reload poll, which cooks them again from
+  the derived-data cache.
+
+**Spec.** [Sources of truth](../../modules/assets/asset-database.md#sources-of-truth); ADB-16.
+
+### ADB-18 Sidecar commits closed to late and unknown edits
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ADB-17 | todo |
+
+**Scope.** Filed by `reviews/p5/batch5-ruling.md`. A `.meta` with a field the database does not know
+is refused by the field's name, not read and lost at the next write. A commit writes its temporary
+files first, compares every `.meta` again, then renames. `HotReload::poll` keeps the reimports it did
+not finish when one fails. The spec says that comments in a `.meta` are not kept.
+
+**Spec.** [Sources of truth](../../modules/assets/asset-database.md#sources-of-truth); ADB-17.
 
 ## Module rules for implementers
 

@@ -5,9 +5,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
 use euc_ecs::{
-    ChildOf, Commands, Component, ComponentId, DespawnPolicy, EcsError, Entity, ExecutorMode,
-    Query, Related, Relation, RelationKind, Res, ResMut, Resource, SpawnCommands, With, Without,
-    World, WorldDesc, WorldRollbackSet,
+    ChildOf, Commands, Component, ComponentId, DespawnPolicy, EcsError, Entity, EntityGuid,
+    ExecutorMode, Query, Related, Relation, RelationKind, Res, ResMut, Resource, SpawnCommands,
+    With, Without, World, WorldDesc, WorldRollbackSet,
 };
 use euc_kernel::JobSystem;
 use serde::{Deserialize, Serialize};
@@ -750,23 +750,270 @@ fn world_rollback_restores_relations() {
     assert_eq!(world.target::<Follows>(e[3]), None);
 }
 
-#[test]
-fn snapshot_restore_leaves_no_relations() {
+/// `Mark` in snapshots and three kinds known, as a game's setup registers them. The kinds come
+/// in the order given, which no snapshot may show.
+fn setup(name_order: bool) -> World {
     let mut world = world();
-    let owner = world.spawn();
-    let item = world.spawn();
-    relate::<OwnedBy>(&mut world, item, owner);
-    let bytes = world.snapshot_binary().unwrap();
+    world.register_reflected::<Mark>("Mark");
+    if name_order {
+        world.register_relation::<Follows>();
+        world.register_relation::<OwnedBy>();
+        world.register_relation::<PinnedTo>();
+    } else {
+        world.register_relation::<PinnedTo>();
+        world.register_relation::<OwnedBy>();
+        world.register_relation::<Follows>();
+    }
+    world
+}
+
+/// Six marked entities, relations of three kinds (a cycle of two included), a parent, a guid
+/// and a reused slot, so ids carry a generation.
+fn related_world() -> (World, Vec<Entity>) {
+    let mut world = setup(false);
+    let mut ents = spawn_marked(&mut world, 6);
+    world.despawn(ents[2]).unwrap();
+    ents[2] = world.spawn();
+    world.insert(ents[2], Mark(20)).unwrap();
+    world.assign_guid(ents[0], EntityGuid(7)).unwrap();
+    world.insert(ents[1], ChildOf(ents[0])).unwrap();
+    // Linked out of index order: a restore rebuilds the sorted list.
+    relate::<OwnedBy>(&mut world, ents[5], ents[2]);
+    relate::<OwnedBy>(&mut world, ents[3], ents[2]);
+    relate::<OwnedBy>(&mut world, ents[4], ents[2]);
+    relate::<Follows>(&mut world, ents[2], ents[5]);
+    relate::<Follows>(&mut world, ents[5], ents[2]);
+    relate::<PinnedTo>(&mut world, ents[0], ents[1]);
+    (world, ents)
+}
+
+/// Every relation of every entity, both ways, `ChildOf` included.
+type Relations = Vec<(
+    Vec<(&'static str, Entity)>,
+    Vec<(&'static str, Vec<Entity>)>,
+)>;
+
+fn relations(world: &World, ents: &[Entity]) -> Relations {
+    ents.iter()
+        .map(|entity| {
+            (
+                world.relations_of(*entity).collect(),
+                world
+                    .relations_to(*entity)
+                    .map(|(name, sources)| (name, sources.to_vec()))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn snapshot_error(outcome: Result<(), EcsError>) -> String {
+    match outcome {
+        Err(EcsError::Snapshot(what)) => what,
+        other => panic!("expected a snapshot error, got {other:?}"),
+    }
+}
+
+#[test]
+fn relations_survive_every_restore() {
+    let (mut world, ents) = related_world();
     let ron = world.snapshot_ron().unwrap();
-    world.restore_binary(&bytes).unwrap();
-    assert!(world.is_alive(owner) && world.is_alive(item));
-    assert_eq!(world.target::<OwnedBy>(item), None);
-    assert!(world.get::<Related<OwnedBy>>(owner).is_none());
-    assert_eq!(world.relations_to(owner).count(), 0);
-    relate::<OwnedBy>(&mut world, item, owner);
+    let binary = world.snapshot_binary().unwrap();
+    let want = relations(&world, &ents);
+
+    let mut from_ron = setup(true);
+    from_ron.restore_ron(&ron).unwrap();
+    let mut from_binary = setup(true);
+    from_binary.restore_binary(&binary).unwrap();
+    let mut known = setup(true);
+    // `EntityGuid`, `ChildOf`, three kinds and `Mark`.
+    assert_eq!(known.restore_ron_known(&ron).unwrap(), (6, Vec::new()));
+    // Its own world, whose relations changed since.
+    world.remove::<Relation<OwnedBy>>(ents[3]).unwrap();
+    relate::<Follows>(&mut world, ents[3], ents[4]);
     world.restore_ron(&ron).unwrap();
-    assert!(world.sources::<OwnedBy>(owner).is_empty());
-    // The kind is still known: relating again works.
-    relate::<OwnedBy>(&mut world, item, owner);
-    assert_eq!(world.sources::<OwnedBy>(owner), &[item]);
+
+    for mut restored in [from_ron, from_binary, known, world] {
+        assert_eq!(relations(&restored, &ents), want);
+        assert_eq!(restored.snapshot_ron().unwrap(), ron);
+        // The kinds' hooks run again: a retarget moves the source, a cascade reaches it.
+        relate::<OwnedBy>(&mut restored, ents[4], ents[3]);
+        assert_eq!(
+            restored.sources::<OwnedBy>(ents[2]),
+            &[ents[3], ents[5]],
+            "sorted by index"
+        );
+        assert!(matches!(
+            restored.despawn(ents[1]),
+            Err(EcsError::DespawnForbidden { .. })
+        ));
+        restored.despawn(ents[2]).unwrap();
+        for gone in [2, 3, 4, 5] {
+            assert!(!restored.is_alive(ents[gone]));
+        }
+        assert!(restored.is_alive(ents[0]) && restored.is_alive(ents[1]));
+    }
+}
+
+/// The columns' order and rows, by hand: after `EntityGuid` and `ChildOf`, before the
+/// registered components, in `NAME` order whatever order the world met the kinds in.
+#[test]
+fn relation_columns_are_in_name_order_before_components() {
+    let (world, ents) = related_world();
+    let ron = world.snapshot_ron().unwrap();
+    let at = |name: &str| {
+        ron.find(&format!("(type_name:\"{name}\""))
+            .unwrap_or_else(|| panic!("no {name} column in {ron}"))
+    };
+    let order = [
+        "EntityGuid",
+        "ChildOf",
+        "Follows",
+        "OwnedBy",
+        "PinnedTo",
+        "Mark",
+    ]
+    .map(at);
+    assert!(order.is_sorted(), "{order:?}");
+    let to = format!("Some(\"{:016x}\")", ents[2].to_bits());
+    assert!(
+        ron.contains(&format!(
+            "(type_name:\"OwnedBy\",rows:[None,None,None,{to},{to},{to}])"
+        )),
+        "{ron}"
+    );
+}
+
+/// The blake3 of the MSNP of a world with a guid, a parent and a component and no relation,
+/// taken before ECS-43.
+const WITHOUT_RELATIONS_MSNP: &str =
+    "7eac8d2ce4dcaff4f45cc2cb6d7b84bb1533e5736ad87bb82aa1e918a5b34e46";
+
+#[test]
+fn world_without_relations_snapshots_as_before() {
+    let build = |kinds: bool| {
+        let mut world = world();
+        world.register_reflected::<Mark>("Mark");
+        let ents = spawn_marked(&mut world, 3);
+        world.assign_guid(ents[0], EntityGuid(7)).unwrap();
+        world.insert(ents[1], ChildOf(ents[0])).unwrap();
+        if kinds {
+            world.register_relation::<PinnedTo>();
+            relate::<OwnedBy>(&mut world, ents[2], ents[0]);
+            world.remove::<Relation<OwnedBy>>(ents[2]).unwrap();
+        }
+        world.snapshot_binary().unwrap()
+    };
+    let plain = build(false);
+    assert_eq!(
+        blake3::hash(&plain).to_hex().as_str(),
+        WITHOUT_RELATIONS_MSNP,
+        "a world without relations snapshots byte for byte as before"
+    );
+    assert_eq!(
+        build(true),
+        plain,
+        "a known kind, and relations that were all removed, leave no trace"
+    );
+}
+
+#[test]
+fn state_hash_and_schema_hash_see_relations() {
+    // The header's schema hash, after the magic and the version.
+    let schema = |world: &World| world.snapshot_binary().unwrap()[6..14].to_vec();
+    let mut world = setup(true);
+    let ents = spawn_marked(&mut world, 3);
+    let (plain, plain_schema) = (world.state_hash().unwrap(), schema(&world));
+    relate::<OwnedBy>(&mut world, ents[2], ents[0]);
+    let (to_first, one_kind) = (world.state_hash().unwrap(), schema(&world));
+    relate::<OwnedBy>(&mut world, ents[2], ents[1]);
+    let to_second = world.state_hash().unwrap();
+    assert!(plain != to_first && to_first != to_second && plain != to_second);
+    assert!(world.state_view_ron().unwrap().contains("\"OwnedBy\""));
+    assert_ne!(one_kind, plain_schema);
+    assert_eq!(schema(&world), one_kind, "targets are not the schema");
+    world.remove::<Relation<OwnedBy>>(ents[2]).unwrap();
+    assert_eq!(world.state_hash().unwrap(), plain);
+    assert_eq!(schema(&world), plain_schema);
+}
+
+#[test]
+fn restore_refuses_bad_relation_columns() {
+    let mut world = setup(true);
+    let ents = spawn_marked(&mut world, 3);
+    relate::<OwnedBy>(&mut world, ents[1], ents[0]);
+    world.despawn(ents[2]).unwrap();
+    let good = world.snapshot_ron().unwrap();
+    let bits = |entity: Entity| format!("{:016x}", entity.to_bits());
+    let row = format!("Some(\"{}\")", bits(ents[0]));
+    let with = |text: &str| good.replace(&row, &format!("Some(\"{text}\")"));
+    // The live entity's slot at a generation the header does not have.
+    let stale = format!("{:016x}", ents[0].to_bits() + (1 << 32));
+    let past_the_end = good.replace(&row, &format!("{row},None,Some(\"{}\")", bits(ents[0])));
+    for (bad, says) in [
+        (with(&bits(ents[2])), "dead target"),
+        (with(&stale), "dead target"),
+        (with(&bits(ents[1])), "its own target"),
+        (with("12"), "bad target"),
+        (with("zzzzzzzzzzzzzzzz"), "bad target"),
+        (with("0000000000000000"), "bad target"),
+        (past_the_end, "row past entities"),
+    ] {
+        assert_ne!(bad, good);
+        let mut target = setup(true);
+        let keep = spawn_marked(&mut target, 2);
+        relate::<Follows>(&mut target, keep[0], keep[1]);
+        let before = target.snapshot_ron().unwrap();
+        for outcome in [
+            target.restore_ron(&bad),
+            target.restore_ron_known(&bad).map(|_| ()),
+        ] {
+            let what = snapshot_error(outcome);
+            assert!(what.contains("OwnedBy") && what.contains(says), "{what}");
+        }
+        assert_eq!(target.snapshot_ron().unwrap(), before);
+        assert_eq!(target.sources::<Follows>(keep[1]), &[keep[0]]);
+    }
+}
+
+#[test]
+fn an_unregistered_kind_is_refused_or_skipped_by_name() {
+    let (world, ents) = related_world();
+    let ron = world.snapshot_ron().unwrap();
+    let binary = world.snapshot_binary().unwrap();
+    let mut fresh = self::world();
+    fresh.register_reflected::<Mark>("Mark");
+    fresh.register_relation::<OwnedBy>();
+    let keep = spawn_marked(&mut fresh, 1);
+    let before = fresh.snapshot_ron().unwrap();
+    for outcome in [fresh.restore_ron(&ron), fresh.restore_binary(&binary)] {
+        assert!(snapshot_error(outcome).contains("unknown Follows"));
+    }
+    assert_eq!(fresh.snapshot_ron().unwrap(), before, "world unchanged");
+    assert!(fresh.is_alive(keep[0]));
+
+    let (restored, skipped) = fresh.restore_ron_known(&ron).unwrap();
+    assert_eq!(restored, 4, "EntityGuid, ChildOf, OwnedBy and Mark");
+    assert_eq!(skipped, ["Follows", "PinnedTo"]);
+    assert_eq!(fresh.target::<OwnedBy>(ents[3]), Some(ents[2]));
+    assert_eq!(fresh.target::<Follows>(ents[5]), None);
+}
+
+/// A column has one owner, whichever of a kind and a component comes first.
+#[test]
+fn a_kind_cannot_share_a_components_column() {
+    let kind_first = catch_unwind(AssertUnwindSafe(|| {
+        let mut world = world();
+        world.register_relation::<OwnedBy>();
+        world.register_reflected::<Mark>("OwnedBy");
+    }));
+    let component_first = catch_unwind(AssertUnwindSafe(|| {
+        let mut world = world();
+        world.register_reflected::<Mark>("OwnedBy");
+        world.register_relation::<OwnedBy>();
+    }));
+    for outcome in [kind_first, component_first] {
+        let message = *outcome.unwrap_err().downcast::<String>().unwrap();
+        assert!(message.contains("`OwnedBy` is taken"), "{message}");
+    }
 }

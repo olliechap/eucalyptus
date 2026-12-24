@@ -71,13 +71,16 @@ use euc_rhi::{
     VertexFormat, VertexStepMode,
 };
 
-use crate::casters::{self, CharacterCasters, MapDraw, MapFrame, MapPipelines, MapShared, Planes};
+use crate::casters::{
+    self, CharacterCasters, CrowdMapFrame, MapDraw, MapFrame, MapPipelines, MapShared, Planes,
+};
 use crate::components::{
     CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter, CrowdFrame,
     SkinnedCharacter,
 };
 use crate::crowd::{
-    crowd_vertex_layout, crowd_wgsl, CrowdDesc, CrowdId, Crowds, CROWD_PASS, CROWD_WORDS,
+    crowd_vertex_layout, crowd_wgsl, CrowdDesc, CrowdId, CrowdLook, CrowdMeshId, Crowds,
+    CROWD_PASS, CROWD_SHADOW_PASS, CROWD_WORDS,
 };
 use crate::eye::{EyeProfile, EYE_MODEL_ID, EYE_SURFACE_WGSL, IRIS_DEPTH_MAX_MM};
 use crate::lod::{screen_distance, CharacterLod, CharacterLodChain, CharacterTier};
@@ -210,6 +213,11 @@ fn fs_character(in: CharOut, @builtin(front_facing) front: bool) -> GBufferOut {
     let coverage = textureSample(char_coverage_tex, char_normal_sampler, in.uv).a;
     let map_strength = bitcast<f32>(in.normal_map.x);
     if (in.fade > 0.0 && fade_noise(in.clip.xy) < in.fade) {
+        discard;
+    }
+    // A crowd body in its cross-fade band (CHAR-28) keeps the pixels its impostor drops; every
+    // other draw has a share of 0.
+    if (mesh_faded_out(in.clip.xy, in.ids.y >> 8u)) {
         discard;
     }
     // Close to the camera, or in the way of what it follows (REND-59).
@@ -1274,7 +1282,8 @@ impl Characters {
     }
 
     /// Sets which row of the LOD table the character uses. Characters start
-    /// [`CharacterTier::Active`].
+    /// [`CharacterTier::Active`]. On an ECS entity's character it holds until the entity's
+    /// `CharacterTier` component changes or its form switches (CHAR-29).
     pub fn set_tier(&self, id: CharacterId, tier: CharacterTier) -> Result<(), CharacterError> {
         self.lock()
             .characters
@@ -1525,6 +1534,8 @@ struct Gpu {
     crowd: PipelineHandle,
     crowd_layout: BindGroupLayout,
     crowd_words: Option<(Buffer, u32)>,
+    /// Crowd bodies into the renderer's shadow views, depth only (CHAR-25).
+    crowd_depth: PipelineHandle,
     /// Every mesh's vertex curvature, in mesh order.
     curvature: Option<(Buffer, u32)>,
     /// The skin table, made when the first skinned character is drawn.
@@ -1553,6 +1564,17 @@ pub struct CharacterFeature {
     crowds: Crowds,
     crowd_timings: PassTimings,
     crowd_timed_frame: Option<u64>,
+    /// Set once a crowd body cast into a shadow view or a map: the crowd shadow counters then
+    /// stay (CHAR-25).
+    crowd_shadow_latch: std::sync::atomic::AtomicBool,
+    /// Set once a crowd member faded or the cap margin kept a body: the cross-fade counters
+    /// then stay (CHAR-28).
+    crowd_band_latch: std::sync::atomic::AtomicBool,
+    /// Set once a crowd member switched on its timer, waited or had its out-fade cut: the
+    /// switch counters then stay (CHAR-31).
+    crowd_switch_latch: std::sync::atomic::AtomicBool,
+    /// The last prepared frame, for the map counter.
+    prepared_frame: u64,
     /// Crowd members spawned for ECS entities, by entity bits.
     ecs_crowds: BTreeMap<u64, EcsCrowd>,
     /// Each crowd member's own overrides while a debug view colours it.
@@ -1620,6 +1642,10 @@ const KEYS: &[&str] = &[
     "r.char.debug_view",
     "r.char.lod_distances_m",
     "r.char.hero_cap",
+    "r.char.lod2_cap",
+    "r.char.crowd_fade_pct",
+    "r.char.lod2_cap_margin_pct",
+    "r.char.crowd_switch_frames",
     "r.char.near_cap",
     "geo.skinning_method",
 ];
@@ -1637,6 +1663,11 @@ struct ExtractedCharacter {
     /// `euc_physics::drawn_snaps`: a change since the last extract draws the new pose with
     /// no motion (REND-28).
     snaps: u32,
+    /// Its `CharacterTier` component, `Active` without one (CHAR-29).
+    tier: CharacterTier,
+    /// The crowd mesh and seed of its `CrowdCharacter`, when it has one with a seed: its
+    /// character form wears the same look (CHAR-26).
+    appearance: Option<(CrowdMeshId, u64)>,
 }
 
 /// One ECS crowd body as extract copied it.
@@ -1649,6 +1680,8 @@ struct ExtractedCrowd {
     rotation: Quat,
     frame: CrowdFrame,
     snaps: u32,
+    /// Its `CharacterTier` component, `Active` without one (CHAR-29).
+    tier: CharacterTier,
 }
 
 /// The feature's slot of the render world.
@@ -1668,6 +1701,8 @@ struct EcsCrowd {
 struct EcsCharacter {
     id: CharacterId,
     last: ExtractedCharacter,
+    /// The look last applied (CHAR-26).
+    look: Option<CrowdLook>,
 }
 
 impl CharacterFeature {
@@ -1721,6 +1756,15 @@ impl CharacterFeature {
                         let _ = crowds.set_fade_flags(scene, id, c.fade_flags);
                     }
                     let _ = crowds.set_frame(id, clip, x.frame.phase);
+                    if was.crowd.cast_shadow != c.cast_shadow {
+                        let _ = crowds.set_cast_shadow(id, c.cast_shadow);
+                    }
+                    if was.crowd.seed != c.seed {
+                        let _ = crowds.set_seed(scene, id, c.seed);
+                    }
+                    if was.tier != x.tier {
+                        let _ = crowds.set_tier(id, x.tier);
+                    }
                     // A snap (a teleport, a respawn) is no motion on the frame that draws it.
                     if was.snaps != x.snaps {
                         let _ = crowds.teleport(scene, id, x.position, x.rotation, c.scale);
@@ -1741,12 +1785,15 @@ impl CharacterFeature {
                 position: x.position,
                 rotation: x.rotation,
                 scale: c.scale,
+                cast_shadow: c.cast_shadow,
+                seed: c.seed,
             };
             let Ok(id) = crowds.spawn(scene, desc) else {
                 continue;
             };
             let _ = crowds.set_fade_flags(scene, id, c.fade_flags);
             let _ = crowds.set_frame(id, clip, x.frame.phase);
+            let _ = crowds.set_tier(id, x.tier);
             self.ecs_crowds.insert(x.entity, EcsCrowd { id, last: *x });
         }
         // `extracted` is sorted by entity.
@@ -1770,10 +1817,12 @@ impl CharacterFeature {
             self.debug_view,
             CharacterDebugView::Off | CharacterDebugView::Profile
         ) {
-            for (instance, overrides) in
-                std::mem::take(&mut self.saved_crowd_overrides).into_values()
-            {
-                let _ = scene.set_overrides(instance, overrides);
+            let state = self.crowds.lock();
+            for (id, (instance, overrides)) in std::mem::take(&mut self.saved_crowd_overrides) {
+                // A look's tint is its current one, even if the seed changed under the view
+                // (CHAR-26).
+                let tint = state.look_tint(id).unwrap_or(overrides.tint);
+                let _ = scene.set_overrides(instance, InstanceOverrides { tint, ..overrides });
             }
             return;
         }
@@ -1868,7 +1917,13 @@ impl CharacterFeature {
                     let Some(instance) = characters.instance(id) else {
                         continue;
                     };
-                    if was.material != c.material {
+                    let look = x
+                        .appearance
+                        .and_then(|(mesh, seed)| self.crowds.look(mesh, seed));
+                    if look != entry.look {
+                        apply_character_look(scene, instance, look, c.material);
+                        entry.look = look;
+                    } else if was.material != c.material && look.is_none() {
                         let _ = scene.set_material(instance, c.material);
                     }
                     if entry.last.rows != x.rows {
@@ -1904,6 +1959,9 @@ impl CharacterFeature {
                     if entry.last.skin != x.skin {
                         let _ = characters.set_skin(id, x.skin);
                     }
+                    if entry.last.tier != x.tier {
+                        let _ = characters.set_tier(id, x.tier);
+                    }
                     entry.last = x.clone();
                     continue;
                 }
@@ -1930,11 +1988,19 @@ impl CharacterFeature {
             let _ = characters.set_fade(id, c.fade);
             let _ = characters.set_fade_flags(scene, id, c.fade_flags);
             let _ = characters.set_skin(id, x.skin);
+            let _ = characters.set_tier(id, x.tier);
+            let look = x
+                .appearance
+                .and_then(|(mesh, seed)| self.crowds.look(mesh, seed));
+            if let (Some(instance), Some(_)) = (characters.instance(id), look) {
+                apply_character_look(scene, instance, look, c.material);
+            }
             self.ecs.insert(
                 x.entity,
                 EcsCharacter {
                     id,
                     last: x.clone(),
+                    look,
                 },
             );
         }
@@ -1956,8 +2022,15 @@ impl CharacterFeature {
     /// when the view is turned off.
     fn apply_debug_view(&mut self, scene: &mut GpuScene, state: &State) {
         if self.debug_view == CharacterDebugView::Off {
-            for (instance, overrides) in std::mem::take(&mut self.saved_overrides).into_values() {
-                let _ = scene.set_overrides(instance, overrides);
+            for (id, (instance, overrides)) in std::mem::take(&mut self.saved_overrides) {
+                // An ECS character's look puts back the tint it last applied (CHAR-26).
+                let tint = self
+                    .ecs
+                    .values()
+                    .find(|e| e.id.0 == id)
+                    .and_then(|e| e.look)
+                    .map_or(overrides.tint, |l| l.tint);
+                let _ = scene.set_overrides(instance, InstanceOverrides { tint, ..overrides });
             }
             return;
         }
@@ -1979,6 +2052,25 @@ impl CharacterFeature {
                 let _ = scene.set_overrides(entry.instance, tinted);
             }
         }
+    }
+}
+
+/// Puts a character's instance in `look`, or back in `material` with a tint of 1 (CHAR-26),
+/// keeping its other overrides.
+fn apply_character_look(
+    scene: &mut GpuScene,
+    instance: InstanceId,
+    look: Option<CrowdLook>,
+    material: MaterialId,
+) {
+    let (material, tint) = look.map_or((material, [1.0; 4]), |l| (l.material, l.tint));
+    if scene.material_of(instance) != Some(material) {
+        let _ = scene.set_material(instance, material);
+    }
+    if let Some(own) = scene.overrides(instance)
+        && own.tint != tint
+    {
+        let _ = scene.set_overrides(instance, InstanceOverrides { tint, ..own });
     }
 }
 
@@ -2383,11 +2475,15 @@ impl CharacterFeature {
     }
 
     /// Crowd bodies in `view` (CHAR-07): one instanced draw per batch, in the timed
-    /// `char.crowd` pass after `char.gbuffer`, only when a batch exists. Shadow views draw none
-    /// (CHAR-25).
+    /// `char.crowd` pass after `char.gbuffer`, only when a batch exists. A shadow view draws its
+    /// own list of casting bodies depth only (CHAR-25).
     fn build_crowd(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
         let Some(gpu) = &self.gpu else { return };
-        if view.kind == ViewKind::Shadow || graph.texture(GBUFFER_ALBEDO).is_none() {
+        if view.kind == ViewKind::Shadow {
+            self.build_crowd_shadow(view, graph, ctx);
+            return;
+        }
+        if graph.texture(GBUFFER_ALBEDO).is_none() {
             return;
         }
         let Some((words, _)) = gpu.crowd_words else {
@@ -2493,6 +2589,82 @@ impl CharacterFeature {
                         timings.end(ctx.encoder, CROWD_PASS);
                         timings.resolve(ctx.encoder, CROWD_PASS);
                     }
+                })
+            },
+        );
+    }
+}
+
+impl CharacterFeature {
+    /// Casting crowd bodies in shadow view `view` (CHAR-25): `char.crowd_shadow`, depth only
+    /// into the shadow depth, one instanced draw per batch of the view's own list.
+    fn build_crowd_shadow(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let Some(gpu) = &self.gpu else { return };
+        if graph.texture(SHADOW_DEPTH).is_none() {
+            return;
+        }
+        let Some((words, _)) = gpu.crowd_words else {
+            return;
+        };
+        let draws = self.crowds.lock().shadow_draws_of(view.id).to_vec();
+        if draws.is_empty() {
+            return;
+        }
+        let scene_group = ctx.scene_group;
+        let view_layout = ctx.view_layout;
+        let vertices = ctx.scene.meshes().skinned_vertices();
+        let indices = ctx.scene.meshes().indices();
+        let (pipeline, layout) = (gpu.crowd_depth, gpu.crowd_layout);
+        graph.add_pass(
+            CROWD_SHADOW_PASS,
+            InsertionPoint::VisibilityBuffer,
+            PassKind::Raster,
+            move |pass| {
+                if let Some(depth) = pass.texture(SHADOW_DEPTH) {
+                    pass.depth_target(depth, LoadOp::Load, StoreOp::Store);
+                }
+                Box::new(move |ctx| {
+                    let Some(view) = ctx.view_uniforms() else {
+                        return;
+                    };
+                    if !ctx.begin_render_pass() {
+                        return;
+                    }
+                    ctx.encoder.set_pipeline(pipeline);
+                    ctx.bind_sequential(
+                        0,
+                        "renderer.view",
+                        view_layout,
+                        [BindingResource::buffer(view)],
+                    );
+                    ctx.encoder.set_bind_group(1, scene_group);
+                    ctx.encoder.set_vertex_buffer(0, vertices, 0);
+                    ctx.encoder.set_index_buffer(indices, 0, IndexFormat::U32);
+                    for draw in &draws {
+                        ctx.bind(
+                            2,
+                            "char.crowd",
+                            layout,
+                            [
+                                BindGroupEntry {
+                                    binding: 0,
+                                    resource: BindingResource::buffer(words),
+                                },
+                                BindGroupEntry {
+                                    binding: 2,
+                                    resource: BindingResource::Texture(draw.texture),
+                                },
+                            ],
+                        );
+                        ctx.encoder.draw_indexed(
+                            draw.index_count,
+                            draw.batch.instances,
+                            draw.first_index,
+                            draw.base_vertex,
+                            draw.batch.first_instance,
+                        );
+                    }
+                    ctx.end_render_pass();
                 })
             },
         );
@@ -2732,6 +2904,32 @@ impl RenderFeature for CharacterFeature {
             };
             create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?
         };
+        // Crowd bodies depth only (CHAR-25): into the renderer's shadow views with no bias, as
+        // `char.depth`, and into lighting's maps with the shadow raster bias, as `char.map_depth`.
+        let make_crowd_depth = |label: &str, bias: bool| {
+            let mut desc = GraphicsPipelineDesc::new(
+                label,
+                ctx.shaders.stage(&crowd_source, "vs_crowd_depth"),
+            );
+            desc.vertex_buffers = vec![crowd_vertex_layout()];
+            desc.layouts = vec![ctx.view_layout, scene_layout, crowd_layout];
+            desc.depth = Some(if bias {
+                DepthState {
+                    bias: -SHADOW_CONSTANT_BIAS,
+                    bias_slope_scale: -SHADOW_SLOPE_BIAS,
+                    ..DepthState::reverse_z(Format::Depth32Float, true)
+                }
+            } else {
+                DepthState::reverse_z(Format::Depth32Float, true)
+            });
+            desc.raster = RasterState {
+                cull: CullMode::None,
+                ..RasterState::default()
+            };
+            create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
+        };
+        let crowd_depth = make_crowd_depth("char.crowd_depth", false)?;
+        let crowd_map_depth = make_crowd_depth("char.crowd_map_depth", true)?;
         self.crowd_timings.create(device, &[CROWD_PASS]);
         self.timings.create(device, &[GBUFFER_PASS]);
         casters::lock(&self.map).pipelines = Some(MapPipelines {
@@ -2741,6 +2939,8 @@ impl RenderFeature for CharacterFeature {
             normal_layout,
             normal_sampler,
             flat_normal,
+            crowd_depth: crowd_map_depth,
+            crowd_layout,
         });
         self.gpu = Some(Gpu {
             gbuffer,
@@ -2757,6 +2957,7 @@ impl RenderFeature for CharacterFeature {
             crowd,
             crowd_layout,
             crowd_words: None,
+            crowd_depth,
             curvature: None,
             lut: None,
             lut_layers: [None; SKIN_LUT_FAMILIES as usize],
@@ -2773,36 +2974,47 @@ impl RenderFeature for CharacterFeature {
                 Option<&CharacterPose>,
                 Option<&CharacterMorphWeights>,
                 Option<&CharacterSkin>,
+                Option<&CharacterTier>,
+                Option<&CrowdCharacter>,
             ),
             Without<CrowdFrame>,
         >::new(world);
         let mut characters: Vec<ExtractedCharacter> = query
             .iter(world)
-            .map(|(entity, character, transform, pose, morphs, skin)| {
-                // The drawn pose, as every presentation reader takes it: between the
-                // tick's two poses at the frame's alpha (REND-17), plus the render-only
-                // offset of the nearest of the entity and its ancestors (NETC-13, NETC-15).
-                let drawn = drawn_transform(world, entity).unwrap_or(*transform);
-                ExtractedCharacter {
-                    entity: entity.to_bits(),
-                    character: *character,
-                    position: drawn.position,
-                    rotation: drawn.rotation,
-                    rows: pose.map(|p| p.rows.clone()),
-                    morph_weights: morphs.map(|m| m.0.clone()),
-                    skin: skin.map(|s| s.0),
-                    snaps: drawn_snaps(world, entity),
-                }
-            })
+            .map(
+                |(entity, character, transform, pose, morphs, skin, tier, crowd)| {
+                    // The drawn pose, as every presentation reader takes it: between the
+                    // tick's two poses at the frame's alpha (REND-17), plus the render-only
+                    // offset of the nearest of the entity and its ancestors (NETC-13, NETC-15).
+                    let drawn = drawn_transform(world, entity).unwrap_or(*transform);
+                    ExtractedCharacter {
+                        entity: entity.to_bits(),
+                        character: *character,
+                        position: drawn.position,
+                        rotation: drawn.rotation,
+                        rows: pose.map(|p| p.rows.clone()),
+                        morph_weights: morphs.map(|m| m.0.clone()),
+                        skin: skin.map(|s| s.0),
+                        snaps: drawn_snaps(world, entity),
+                        tier: tier.copied().unwrap_or_default(),
+                        appearance: crowd.and_then(|c| Some((c.mesh, c.seed?))),
+                    }
+                },
+            )
             .collect();
         characters.sort_by_key(|c| c.entity);
         // Crowd bodies (CHAR-07): an entity with a `CrowdFrame` draws as one, and not as a
         // character (the `Without` above), so it is never drawn by both paths.
-        let mut query =
-            QueryState::<(Entity, &CrowdCharacter, &WorldTransform, &CrowdFrame)>::new(world);
+        let mut query = QueryState::<(
+            Entity,
+            &CrowdCharacter,
+            &WorldTransform,
+            &CrowdFrame,
+            Option<&CharacterTier>,
+        )>::new(world);
         let mut crowds: Vec<ExtractedCrowd> = query
             .iter(world)
-            .map(|(entity, crowd, transform, frame)| {
+            .map(|(entity, crowd, transform, frame, tier)| {
                 let drawn = drawn_transform(world, entity).unwrap_or(*transform);
                 ExtractedCrowd {
                     entity: entity.to_bits(),
@@ -2811,6 +3023,7 @@ impl RenderFeature for CharacterFeature {
                     rotation: drawn.rotation * Quat::from_axis_angle(Vec3::Y, frame.facing),
                     frame: *frame,
                     snaps: drawn_snaps(world, entity),
+                    tier: tier.copied().unwrap_or_default(),
                 }
             })
             .collect();
@@ -2824,6 +3037,11 @@ impl RenderFeature for CharacterFeature {
             .map_or((&[][..], &[][..]), |x| (&x.characters[..], &x.crowds[..]));
         self.sync_ecs(scene, extracted);
         self.sync_crowds(scene, crowds);
+        // Crowd members' forms for this frame, from the last frame's main view (CHAR-08):
+        // decided before any feature prepares, so geometry's impostor feature sees the groups
+        // whatever order the two prepare in.
+        let chain = self.shared.lock().chain;
+        self.crowds.lock().decide(scene, &chain);
         self.apply_crowd_debug_view(scene);
         let shared = self.shared.clone();
         let mut state = shared.lock();
@@ -2856,11 +3074,13 @@ impl RenderFeature for CharacterFeature {
         };
         let device = ctx.device;
         let skinning = self.shared.skinning();
+        self.prepared_frame = ctx.frame;
         // Last frame's lighting maps, and nothing for the hook until this frame's draws are
         // made (CHAR-21).
         let maps = {
             let mut map = casters::lock(&self.map);
             map.frame = None;
+            map.crowd = None;
             map.last_planes(ctx.frame, ctx.scene.origin())
         };
         // Characters whose instance was despawned behind the handle's back are dropped.
@@ -3045,6 +3265,22 @@ impl RenderFeature for CharacterFeature {
                 )?;
                 device.write_buffer(buffer, 0, &crowd.words)?;
             }
+            // Casting bodies for lighting's maps (CHAR-25), before the return for no
+            // character draws, so a crowd-only scene casts.
+            if !crowd.map_members.is_empty() {
+                casters::lock(&self.map).crowd = Some(CrowdMapFrame {
+                    frame: ctx.frame,
+                    origin: ctx.scene.origin(),
+                    members: crowd.map_members.clone(),
+                    meshes: crowd.map_meshes.clone(),
+                    vertices: ctx.scene.meshes().skinned_vertices(),
+                    indices: ctx.scene.meshes().indices(),
+                });
+            }
+            if crowd.shadow_stats.shadow_drawn > 0 {
+                self.crowd_shadow_latch
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
         }
         if self.draws.is_empty() {
             return Ok(());
@@ -3097,6 +3333,22 @@ impl RenderFeature for CharacterFeature {
                 self.shared.lock().chain.hero_cap = *cap as u32;
                 true
             }
+            ("r.char.lod2_cap", SettingValue::Int(cap)) if (0..=2000).contains(cap) => {
+                self.crowds.lock().lod2_cap = *cap as u32;
+                true
+            }
+            ("r.char.crowd_fade_pct", SettingValue::Int(pct)) if (0..=50).contains(pct) => {
+                self.crowds.lock().fade_pct = *pct as u32;
+                true
+            }
+            ("r.char.lod2_cap_margin_pct", SettingValue::Int(pct)) if (0..=50).contains(pct) => {
+                self.crowds.lock().cap_margin_pct = *pct as u32;
+                true
+            }
+            ("r.char.crowd_switch_frames", SettingValue::Int(n)) if (0..=60).contains(n) => {
+                self.crowds.lock().switch_frames = *n as u32;
+                true
+            }
             ("r.char.near_cap", SettingValue::Int(cap)) if (0..=1000).contains(cap) => {
                 self.shared.lock().chain.near_cap = *cap as u32;
                 true
@@ -3126,6 +3378,58 @@ impl RenderFeature for CharacterFeature {
                 ("crowd_drawn", crowd.drawn as u64),
                 ("crowd_batches", crowd.batches as u64),
                 ("crowd_unbaked", crowd.unbaked as u64),
+            ]);
+        }
+        // Crowd impostors' counters (CHAR-08), once a game has given the crowd a table.
+        if self.crowds.has_impostors() {
+            let split = self.crowds.impostor_stats();
+            counters.extend([
+                ("crowd_impostors", split.impostors as u64),
+                ("crowd_over_cap", split.over_cap as u64),
+                ("crowd_no_impostor", split.no_impostor as u64),
+            ]);
+        }
+        // Crowd shadows' counters (CHAR-25), once a crowd body has cast into a shadow view or a
+        // lighting map: a scene that never draws one reports what it did before.
+        let map_drawn = casters::lock(&self.map).crowd_drawn(self.prepared_frame);
+        let latch = &self.crowd_shadow_latch;
+        if map_drawn > 0 {
+            latch.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if latch.load(std::sync::atomic::Ordering::Relaxed) {
+            counters.extend([
+                (
+                    "crowd_shadow_drawn",
+                    self.crowds.shadow_stats().shadow_drawn as u64,
+                ),
+                ("crowd_map_drawn", map_drawn),
+            ]);
+        }
+        // The crowd cross-fade's counters (CHAR-28), once a member has faded or the cap margin
+        // has kept a body: a scene that never does reports what it did before.
+        let band = self.crowds.band_stats();
+        let band_latch = &self.crowd_band_latch;
+        if band.fading > 0 || band.held > 0 {
+            band_latch.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if band_latch.load(std::sync::atomic::Ordering::Relaxed) {
+            counters.extend([
+                ("crowd_fading", band.fading as u64),
+                ("crowd_cap_held", band.held as u64),
+            ]);
+        }
+        // The crowd switch fade's counters (CHAR-31), once a member has switched on its timer,
+        // waited or had its out-fade cut: a scene that never does reports what it did before.
+        let switches = self.crowds.switch_stats();
+        let switch_latch = &self.crowd_switch_latch;
+        if switches.switching > 0 || switches.waiting > 0 || switches.cut > 0 {
+            switch_latch.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if switch_latch.load(std::sync::atomic::Ordering::Relaxed) {
+            counters.extend([
+                ("crowd_switching", switches.switching as u64),
+                ("crowd_switch_waiting", switches.waiting as u64),
+                ("crowd_switch_cut", switches.cut as u64),
             ]);
         }
         counters
@@ -3169,6 +3473,122 @@ mod tests {
         assert_eq!(find(smoothed).position, drawn.position);
         assert_eq!(find(smoothed).rotation, drawn.rotation);
         assert!((find(smoothed).rotation.y - turn.y).abs() < 1e-6);
+    }
+
+    /// Extraction reads each entity's `CharacterTier`, `Active` without one, as a character and
+    /// as a crowd body (CHAR-29).
+    #[test]
+    fn extraction_reads_the_tier() {
+        use euc_ecs::WorldDesc;
+        use euc_math::DVec3;
+        let mut world = World::new(WorldDesc::default());
+        let at = |x: f64| WorldPos(DVec3::new(x, 0.0, 0.0));
+        let character = SkinnedCharacter::new(CharacterMeshId(0), MaterialId(0));
+        let crowd = CrowdCharacter::new(crate::CrowdMeshId(0), MaterialId(0));
+        let frame = CrowdFrame {
+            clip_key: 1,
+            phase: 0.0,
+            facing: 0.0,
+        };
+        let spawn = |world: &mut World, x: f64, tier: Option<CharacterTier>, as_crowd: bool| {
+            let e = world.spawn();
+            world.insert(e, WorldTransform::at(at(x))).unwrap();
+            world.insert(e, character).unwrap();
+            if as_crowd {
+                world.insert(e, crowd).unwrap();
+                world.insert(e, frame).unwrap();
+            }
+            if let Some(t) = tier {
+                world.insert(e, t).unwrap();
+            }
+            e
+        };
+        let plain = spawn(&mut world, 1.0, None, false);
+        let minimal = spawn(&mut world, 2.0, Some(CharacterTier::Minimal), false);
+        let plain_crowd = spawn(&mut world, 3.0, None, true);
+        let minimal_crowd = spawn(&mut world, 4.0, Some(CharacterTier::Minimal), true);
+        let mut out = RenderWorld::new();
+        CharacterFeature::new().extract(&world, &mut out);
+        let got = out.get::<CharacterExtract>().unwrap();
+        let character_tier = |e: Entity| {
+            got.characters
+                .iter()
+                .find(|c| c.entity == e.to_bits())
+                .map(|c| c.tier)
+        };
+        let crowd_tier = |e: Entity| {
+            got.crowds
+                .iter()
+                .find(|c| c.entity == e.to_bits())
+                .map(|c| c.tier)
+        };
+        assert_eq!(character_tier(plain), Some(CharacterTier::Active));
+        assert_eq!(character_tier(minimal), Some(CharacterTier::Minimal));
+        assert_eq!(crowd_tier(plain_crowd), Some(CharacterTier::Active));
+        assert_eq!(crowd_tier(minimal_crowd), Some(CharacterTier::Minimal));
+        // An entity with a `CrowdFrame` is only in the crowd list.
+        assert_eq!(character_tier(minimal_crowd), None);
+        assert_eq!(got.characters.len(), 2);
+        assert_eq!(got.crowds.len(), 2);
+    }
+
+    /// A character with a seeded `CrowdCharacter` extracts its crowd mesh and seed, so its
+    /// character form wears the crowd body's look (CHAR-26).
+    #[test]
+    fn extraction_reads_the_seed() {
+        use euc_ecs::WorldDesc;
+        use euc_math::DVec3;
+        let mut world = World::new(WorldDesc::default());
+        let character = SkinnedCharacter::new(CharacterMeshId(0), MaterialId(0));
+        let mesh = crate::CrowdMeshId(3);
+        let seeded = CrowdCharacter {
+            seed: Some(77),
+            ..CrowdCharacter::new(mesh, MaterialId(0))
+        };
+        let frame = CrowdFrame {
+            clip_key: 1,
+            phase: 0.0,
+            facing: 0.0,
+        };
+        let spawn = |world: &mut World, x: f64, crowd: Option<CrowdCharacter>| {
+            let e = world.spawn();
+            world
+                .insert(e, WorldTransform::at(WorldPos(DVec3::new(x, 0.0, 0.0))))
+                .unwrap();
+            world.insert(e, character).unwrap();
+            if let Some(c) = crowd {
+                world.insert(e, c).unwrap();
+            }
+            e
+        };
+        let promoted = spawn(&mut world, 1.0, Some(seeded));
+        let body = spawn(&mut world, 2.0, Some(seeded));
+        world.insert(body, frame).unwrap();
+        let seedless = spawn(
+            &mut world,
+            3.0,
+            Some(CrowdCharacter::new(mesh, MaterialId(0))),
+        );
+        let plain = spawn(&mut world, 4.0, None);
+        let mut out = RenderWorld::new();
+        CharacterFeature::new().extract(&world, &mut out);
+        let got = out.get::<CharacterExtract>().unwrap();
+        let appearance = |e: Entity| {
+            got.characters
+                .iter()
+                .find(|c| c.entity == e.to_bits())
+                .map(|c| c.appearance)
+        };
+        assert_eq!(appearance(promoted), Some(Some((mesh, 77))));
+        assert_eq!(appearance(seedless), Some(None));
+        assert_eq!(appearance(plain), Some(None));
+        assert_eq!(appearance(body), None);
+        let crowd = got
+            .crowds
+            .iter()
+            .find(|c| c.entity == body.to_bits())
+            .unwrap();
+        assert_eq!(crowd.crowd.seed, Some(77));
     }
 
     /// Extraction draws a tracked character between its tick's two poses at the frame's alpha
