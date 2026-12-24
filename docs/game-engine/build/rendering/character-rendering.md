@@ -3211,7 +3211,7 @@ maps to `Minimal`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | CHAR-25, GEOM-33 | blocked: GEOM-33 |
+| P5 | S | CHAR-25, GEOM-34 | blocked: GEOM-34 |
 
 **Scope.** Filed by `reviews/p5/next-wp-after-char08-ruling.md` (R2). `euc_client`'s lighting
 takes the character hook but not geometry's impostor table, so in a client game crowd
@@ -3227,7 +3227,7 @@ still starts.
 Stopped (2026-12-18) under `reviews/p5/char30-coverage-ruling.md` R4. The client wiring is
 built and kept on the local branch `local/char-30-wip` (86ab1b54). The member's cascade shadow
 never drops, but its impostor's averages 0.738 of the body's at 2048 texels and 0.784 at 4096,
-against the bound [0.8, 1.25]. GEOM-33 locates and fixes that first. A person may instead
+against the bound [0.8, 1.25]. GEOM-34 locates and fixes that first. A person may instead
 accept another bound (Human review), which removes the dependency. Ruling:
 `reviews/p5/next-wp-after-char31-ruling.md` (R14).
 
@@ -3663,7 +3663,7 @@ say so in the PR.
        - "outfit roughness and metallic on crowd impostors" becomes "outfit roughness and
          metallic on crowd impostors without their own bake";
        - "crowd impostors' shadows in the client's lighting maps (CHAR-30)" becomes "...
-         (CHAR-30, after GEOM-33)".
+         (CHAR-30, after GEOM-34)".
 
      Do not edit the LOD table, "Risks and open questions", Design decisions, Human review
      required, Data formats or the Definition of done boxes.
@@ -3676,7 +3676,7 @@ say so in the PR.
      - in "Missing", "crowd meshes with parts (CHAR-32)" becomes "alpha-cut crowd parts
        (CHAR-35)";
      - the Level now row gains "crowd parts (CHAR-32)";
-     - CHAR-35 and GEOM-33 filed and CHAR-30's row changed, as the ruling lists.
+     - CHAR-35 and GEOM-34 filed and CHAR-30's row changed, as the ruling lists.
    - `progress.md` and `docs/what-to-use.md`, as the ruling's list says.
 
 **Tests.** Generated neutral data only: CHAR-07's bar and CHAR-28's tube, split into parts by

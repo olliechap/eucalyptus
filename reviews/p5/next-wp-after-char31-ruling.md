@@ -117,8 +117,8 @@ P4 streams change `euc_geometry` on `main` now. A fix in the shadow path would c
 of every impostor user (HLOD, terrain, foliage), and a golden that moves needs a person. It is
 buildable here, since it is coverage counts on lavapipe, but it does not belong in stream A's
 order. R14 therefore rules:
-- **file it as GEOM-33**, an outline whose first step locates the cause;
-- **make CHAR-30 depend on it**, with status `blocked: GEOM-33`, so `plan --ready` stops offering
+- **file it as GEOM-34**, an outline whose first step locates the cause;
+- **make CHAR-30 depend on it**, with status `blocked: GEOM-34`, so `plan --ready` stops offering
   CHAR-30.
 
 This supersedes the coverage ruling's R8 line "a person decides whether to file it", under the
@@ -143,8 +143,8 @@ If DEST-02 goes first, CHAR-35, CHAR-33 and ANIM-27 follow it, and batch 4 is th
 
 ### Why not the others
 
-- **CHAR-30 (S).** It is stopped. R14 blocks it on GEOM-33.
-- **GEOM-33 now.** Not stream A's (above).
+- **CHAR-30 (S).** It is stopped. R14 blocks it on GEOM-34.
+- **GEOM-34 now.** Not stream A's (above).
 - **DEST-02 (L).** DEST-01 is unreviewed in batch 1, and this batch must not depend on that.
 - **CHAR-33 (M)** needs CHAR-32. **CHAR-34 (S)** needs CHAR-10, a `todo` XL. **CHAR-27 (M)** is
   cook tooling whose crate is still to be chosen, and it is not on the gate. **CHAR-11 (M)** has no
@@ -406,7 +406,7 @@ budget row or setting.
 
   No LOD table entry, distance, cap or bias changes.
 
-**R14. The CHAR-30 deficit: GEOM-33, and CHAR-30 blocked on it.** The same PR files the GEOM-33
+**R14. The CHAR-30 deficit: GEOM-34, and CHAR-30 blocked on it.** The same PR files the GEOM-34
 outline and changes CHAR-30's row (under "Changes to existing WPs"). These are docs only, and
 nothing of CHAR-30's parked code comes into this branch.
 
@@ -549,7 +549,7 @@ say so in the PR.
        - "outfit roughness and metallic on crowd impostors" becomes "outfit roughness and
          metallic on crowd impostors without their own bake";
        - "crowd impostors' shadows in the client's lighting maps (CHAR-30)" becomes "...
-         (CHAR-30, after GEOM-33)".
+         (CHAR-30, after GEOM-34)".
 
      Do not edit the LOD table, "Risks and open questions", Design decisions, Human review
      required, Data formats or the Definition of done boxes.
@@ -562,7 +562,7 @@ say so in the PR.
      - in "Missing", "crowd meshes with parts (CHAR-32)" becomes "alpha-cut crowd parts
        (CHAR-35)";
      - the Level now row gains "crowd parts (CHAR-32)";
-     - CHAR-35 and GEOM-33 filed and CHAR-30's row changed, as the ruling lists.
+     - CHAR-35 and GEOM-34 filed and CHAR-30's row changed, as the ruling lists.
    - `progress.md` and `docs/what-to-use.md`, as the ruling's list says.
 
 **Tests.** Generated neutral data only: CHAR-07's bar and CHAR-28's tube, split into parts by
@@ -720,7 +720,7 @@ Data formats: the variant table; Implementation status: part materials).
   Implementation status: part domains).
   ```
 
-- **CHAR-30**: its metadata row becomes `| P5 | S | CHAR-25, GEOM-33 | blocked: GEOM-33 |`. If
+- **CHAR-30**: its metadata row becomes `| P5 | S | CHAR-25, GEOM-34 | blocked: GEOM-34 |`. If
   `xtask check-plan` does not accept that status with a dependency, the status stays `todo`: the
   dependency alone keeps it out of `plan --ready`. Say so in the PR. One paragraph is appended to
   its Scope:
@@ -728,15 +728,15 @@ Data formats: the variant table; Implementation status: part materials).
   > Stopped (2026-12-18) under `reviews/p5/char30-coverage-ruling.md` R4. The client wiring is
   > built and kept on the local branch `local/char-30-wip` (86ab1b54). The member's cascade shadow
   > never drops, but its impostor's averages 0.738 of the body's at 2048 texels and 0.784 at 4096,
-  > against the bound [0.8, 1.25]. GEOM-33 locates and fixes that first. A person may instead
+  > against the bound [0.8, 1.25]. GEOM-34 locates and fixes that first. A person may instead
   > accept another bound (Human review), which removes the dependency. Ruling:
   > `reviews/p5/next-wp-after-char31-ruling.md` (R14).
 
-- **GEOM-33** is filed at the end of `docs/game-engine/build/rendering/geometry.md`, after the
+- **GEOM-34** is filed at the end of `docs/game-engine/build/rendering/geometry.md`, after the
   last WP there:
 
   ```markdown
-  ### GEOM-33 Impostor shadows of thin casters keep their area
+  ### GEOM-34 Impostor shadows of thin casters keep their area
 
   | Milestone | Size | Depends on | Status |
   |---|---|---|---|
@@ -779,9 +779,9 @@ Data formats: the variant table; Implementation status: part materials).
 | File | Change |
 |---|---|
 | `docs/game-engine/build/rendering/character-rendering.md` | CHAR-32 replaced by the full WP (status `doing`, then `review` with `Built`). "Where the code stands": Step 8's bullet; "Missing": "crowd meshes with parts (CHAR-32)" becomes "alpha-cut crowd parts (CHAR-35)". The Level now row gains "crowd parts (CHAR-32)". CHAR-35 filed after CHAR-34. CHAR-30's row and Scope paragraph as above |
-| `docs/game-engine/build/rendering/geometry.md` | GEOM-33 filed at the end, as above. Nothing else |
+| `docs/game-engine/build/rendering/geometry.md` | GEOM-34 filed at the end, as above. Nothing else |
 | `docs/game-engine/modules/rendering/character-rendering.md` | Implementation status: the new paragraph after CHAR-31's, with the measured numbers, the person checks and R13's records. "Still to do" as Step 8 says. Not the LOD table, "Risks and open questions", Design decisions, Human review required, Data formats or the Definition of done boxes |
-| `progress.md` | Status row 19: append ", crowd parts: a crowd mesh's submeshes draw with a material per part from the pedestrian's outfit on bodies, promoted characters and impostors baked per outfit (CHAR-32, review)". In its last cell, "crowd parts (CHAR-32)" becomes "alpha-cut crowd parts (CHAR-35)", and "client impostor shadows (CHAR-30)" becomes "client impostor shadows (CHAR-30, after GEOM-33)". Section 19: a Done bullet saying the same, with the measured numbers (the twins' worst share and channel, the per-part colour checks per form, the batch counts). In the P5 To do line, "crowd meshes with parts (CHAR-32)" becomes "alpha-cut crowd parts (CHAR-35)", and CHAR-30 gains "after GEOM-33". Row 17 (geometry): its last cell gains "thin impostor shadows (GEOM-33)" in its P5 list, or in a P5 list added to the cell if it has none |
+| `progress.md` | Status row 19: append ", crowd parts: a crowd mesh's submeshes draw with a material per part from the pedestrian's outfit on bodies, promoted characters and impostors baked per outfit (CHAR-32, review)". In its last cell, "crowd parts (CHAR-32)" becomes "alpha-cut crowd parts (CHAR-35)", and "client impostor shadows (CHAR-30)" becomes "client impostor shadows (CHAR-30, after GEOM-34)". Section 19: a Done bullet saying the same, with the measured numbers (the twins' worst share and channel, the per-part colour checks per form, the batch counts). In the P5 To do line, "crowd meshes with parts (CHAR-32)" becomes "alpha-cut crowd parts (CHAR-35)", and CHAR-30 gains "after GEOM-34". Row 17 (geometry): its last cell gains "thin impostor shadows (GEOM-34)" in its P5 list, or in a P5 list added to the cell if it has none |
 | `docs/what-to-use.md` | In the "Hundreds of animated background people in a 3D world" row, after the CHAR-31 clause, add: "; a crowd mesh with parts draws each part in the material its outfit gives (`Crowds::add_part_variants`), and an outfit can have its own impostor bake (`set_outfit_impostor`) (CHAR-32)" |
 | `docs/guide/*`, `.claude/skills/make-a-game/SKILL.md` | Unchanged: no guide page covers 3D crowds |
 
@@ -834,13 +834,13 @@ Stop and report it on the board and in the PR, rather than working around it, if
   `scene.material(m)` base colour, roughness and metallic. Bake once per outfit, not per row.
 - **Commit and PR.** One commit, `CHAR-32 Crowd meshes with parts`, first in stream A's batch 4, on
   top of 1705eb1b (`stream-a-pr-batching-ruling.md`: at most six WPs a batch, one commit a WP).
-  The CHAR-35 and GEOM-33 outlines and CHAR-30's row change ride in this commit, as earlier
+  The CHAR-35 and GEOM-34 outlines and CHAR-30's row change ride in this commit, as earlier
   rulings filed WPs in the WP that found them. The PR section's first lines say:
   - the WP is provisional on CHAR-26 and CHAR-31, and through them on CHAR-07, CHAR-08, CHAR-25,
     CHAR-28, CHAR-29 and ANIM-11;
   - R13's person checks and records;
   - that no existing test was edited;
-  - that CHAR-30 is now blocked on GEOM-33 (R14).
+  - that CHAR-30 is now blocked on GEOM-34 (R14).
 - **The board.** Set CHAR-32 to `in_progress`, then `review`, and add a note on CHAR-30 that
   points to R14. If the eucalyptus MCP server does not connect in the container, say so in the PR.
   The reviewer then updates the board.

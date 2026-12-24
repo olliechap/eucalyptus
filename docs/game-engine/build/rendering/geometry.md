@@ -2651,7 +2651,7 @@ Person check:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 2; record `reviews/done-sweep/GEOM-27.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Carried to VER-23: see its Person-check lines.
 
-### GEOM-33 Impostor shadows of thin casters keep their area
+### GEOM-34 Impostor shadows of thin casters keep their area
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
