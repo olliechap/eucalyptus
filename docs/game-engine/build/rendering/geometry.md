@@ -60,6 +60,8 @@
 - The mesh and impostor cross-fade (GEOM-25, done; GEOM-26, done): over `geo.imposter_fade_m`
   past the impostor distance both draw, split by one screen door, in main views, shadow views
   and the `visbuffer` id raster.
+- Water culls nothing under it (GEOM-33, review): the pyramid for the next frame is built at
+  `PostGeometry`, before the sea and the lakes write the depth.
 - **Missing:** two-pass occlusion for meshlets, mesh shading, software
   raster, streamed pages, per-cell instance ranges (GEOM-09), the
   other `geo.debug_view` values, the agent surface. Settings: 16 keys, 6 live, 2 more read.
@@ -1333,7 +1335,7 @@ GEOM-30 twin), with an empty validation log. `cargo test -p euc_geometry` passes
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | GEOM-03, GEOM-23, ENV-07, ENV-38 | todo |
+| P5 | S | GEOM-03, GEOM-23, ENV-07, ENV-38 | review |
 
 **Goal.** Nothing under a sea or a lake disappears because of the water over it: meshes, impostors and meshlets, with
 `geo.two_pass_occlusion` on or off, under `deferred` and `visbuffer`, natively and in a browser. A frame with no water is the same bits.
@@ -1396,6 +1398,35 @@ under water; move `geometry.hzb_early`; rename or weaken `the_bed_is_not_culled_
 the G-buffer at `PostGeometry`.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (Culling); [renderer.md](../../modules/rendering/renderer.md) (Render feature API).
+
+**Built.** `InsertionPoint::PostGeometry`, and `geometry.hzb` at it. No copy, pipeline, binding, setting or
+feature order changed, and no source file of `euc_env_render`.
+
+The tests came first. Run on the old point, `what_lies_under_water_is_drawn` failed from frame 2 in all
+eight runs (a sea and a lake, both pipelines, the setting on and off): 256 of 256 placements, both switched
+slabs and all 6 facing meshlets were occlusion culled, and with the setting off the other two instances too.
+The moving, orthographic and pass order tests failed as well; `the_seabed_still_hides` passed before and
+after. The sea draws under `visbuffer` with no fault of its own.
+
+Now every frame under water has the dry run's counts, albedo and ids, in all of them. The counts are the
+ruling's: 4 tested, 3 visible, 2 handed to impostors, 0 occlusion culled, 0 late; 256 placements tested and
+256 drawn. The group covers 5,339 pixels, not the 3,900 worked out by hand, which left out the sides of the
+cubes that a perspective view shows (at least 1,000 asked). `under_water` passes natively and with
+`EUC_RHI_WEB_PROFILE=1`, where only the comparison with the dry run is asked, with an empty validation log.
+The late G-buffer pass `renderer.gbuffer_late` exists under `deferred` alone, so the pass order test runs there.
+
+No water, same bits: every test and golden of `euc_renderer` (343), `euc_geometry` (101), `euc_materials` (213),
+`euc_terrain_render` (96), `euc_env_render` (226) and `euc_client` (109) passes with `EUC_REQUIRE_GPU=1`,
+none edited but for the assertions this WP adds.
+By hand, the shared scene with culling, lighting and the environment gave byte-equal albedo, normal, motion,
+ids, depth and `scene.hdr` over 4 frames on the parent commit and on this one, under both pipelines with the
+setting on and off (96 targets).
+
+Still open:
+- Person check: (Delegated, Decision Maker, 2026-12-23: met in advance, reviews/p5/geom33-ruling.md.) The insertion point.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 9.) Culling conservativeness.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23 and VER-20.) A real GPU, and the time of drawing a deep bed.
+- The full `xtask ci` and `web-storage --update` have not run for this WP alone; they run once for the batch.
 
 ## Module rules for implementers
 

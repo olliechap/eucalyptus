@@ -1345,3 +1345,116 @@ fn the_still_surfaces_are_what_a_sample_reads() {
     world.set_level(LAKE, 1.0, 300, 60).unwrap();
     assert_eq!(still(&world, 360, 0.0).len(), 1);
 }
+
+#[test]
+fn the_river_surfaces_are_what_a_sample_reads() {
+    const RIVER: WaterBodyId = WaterBodyId(3);
+    let mut world = mixed_world();
+    let count = |world: &WaterWorld| {
+        let rivers = world.bodies();
+        rivers
+            .filter(|(_, b)| b.kind() == WaterBodyKind::River)
+            .count()
+    };
+    assert_eq!(world.river_surfaces(0, 0.0).count(), count(&world));
+
+    world = WaterWorld::new(HZ).unwrap();
+    world
+        .insert(RIVER, WaterBody::new(straight_river()))
+        .unwrap();
+    let first = world.river_surfaces(0, 0.0).next().unwrap();
+    assert_eq!((first.id, first.priority, first.rise_m), (RIVER, 2, 0.0));
+    let ends = [first.sections[0], first.sections[first.sections.len() - 1]];
+    assert_eq!(ends.map(|s| [s.x, s.y]), [[0.0, 12.0], [200.0, 10.0]]);
+    assert_eq!(ends[0].half_width_m, 10.0);
+    world.set_rise(RIVER, 1.5, 100, 7).unwrap();
+    for tick in 95..115 {
+        let s = world.river_surfaces(tick, 0.0).next().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&s.sections, &first.sections));
+        // On the first section the centre line has that section's height and depth.
+        let section = &s.sections[0];
+        let sampled = world.sample(at(section.x, 0.0, section.z), tick).unwrap();
+        assert_eq!(section.y + s.rise_m, sampled.surface_height_m);
+        let next = world.river_surfaces(tick + 1, 0.0).next().unwrap().rise_m;
+        let half = world.river_surfaces(tick, 0.5).next().unwrap().rise_m;
+        assert!((half - 0.5 * (s.rise_m + next)).abs() < 1e-12);
+    }
+    // Gone from the tick no sample finds any of it: 3 m deep on its centre line.
+    world.set_rise(RIVER, -5.0, 200, 60).unwrap();
+    for tick in 195..270 {
+        let wet = world.sample(at(50.0, 0.0, 0.0), tick).is_some();
+        let drawn = world.river_surfaces(tick, 0.0).count();
+        assert_eq!(drawn, usize::from(wet), "{tick}");
+    }
+}
+
+#[test]
+fn a_float_drifts_down_the_river() {
+    // 200 m of a bend that starts 20 m in radius and opens by 10 m a turn, so that the river, 6 m
+    // wide, never meets itself.
+    let mut points = Vec::new();
+    let (mut turn, mut run) = (0.0f64, 0.0f64);
+    let radius = |turn: f64| 20.0 + 10.0 * turn / std::f64::consts::TAU;
+    while run <= 210.0 {
+        let r = radius(turn);
+        points.push(RiverPoint {
+            pos: at(r * turn.cos(), 0.0, r * turn.sin()),
+            width_m: 6.0,
+            depth_m: 2.0,
+            speed_mps: 2.0,
+        });
+        turn += 4.0 / r;
+        run += 4.0;
+    }
+    let mut world = WaterWorld::new(HZ).unwrap();
+    world
+        .insert(WaterBodyId(1), WaterBody::new(WaterShape::River { points }))
+        .unwrap();
+    let river = world.river_surfaces(0, 0.0).next().unwrap();
+    // How far off the centre line a point is, and how far down it.
+    let place = |x: f64, z: f64| {
+        let (mut best, mut before) = ((f64::INFINITY, 0.0), 0.0);
+        for pair in river.sections.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let (ex, ez) = (b.x - a.x, b.z - a.z);
+            let long = ex.hypot(ez);
+            let u = (((x - a.x) * ex + (z - a.z) * ez) / (long * long)).clamp(0.0, 1.0);
+            let off = (a.x + ex * u - x).hypot(a.z + ez * u - z);
+            if off < best.0 {
+                best = (off, before + u * long);
+            }
+            before += long;
+        }
+        best
+    };
+    let drift = || {
+        let (mut x, mut z) = (river.sections[1].x, river.sections[1].z);
+        let began = place(x, z).1;
+        let (mut summed, mut gone, mut worst) = (0.0f64, 0.0f64, 0.0f64);
+        let mut bits = Vec::new();
+        for tick in 0.. {
+            let s = world.sample(at(x, 0.0, z), tick).expect("never ashore");
+            let step = s.flow_mps * (1.0 / HZ as f32);
+            summed += f64::from(s.flow_mps.length()) / f64::from(HZ);
+            let before = [x, z];
+            x += f64::from(step.x);
+            z += f64::from(step.z);
+            gone += (x - before[0]).hypot(z - before[1]);
+            let (off, down) = place(x, z);
+            worst = worst.max(off);
+            bits.extend([x.to_bits(), z.to_bits()]);
+            if down - began >= 200.0 {
+                println!(
+                    "{tick} ticks: {worst:.3} m off the line, {gone:.3} m gone, {summed:.3} m \
+                     summed, {:.3} m of the line",
+                    down - began
+                );
+                break;
+            }
+        }
+        assert!(worst <= 0.25, "{worst} m off its line");
+        assert!((gone / summed - 1.0).abs() <= 1e-3, "{gone} for {summed}");
+        bits
+    };
+    assert_eq!(drift(), drift());
+}

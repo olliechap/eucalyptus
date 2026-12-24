@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use euc_math::{DAabb, Vec3, WorldPos};
 
-use crate::body::{Compiled, Rise, RiseKey, WaterBody, WaterBodyId, WaterBodyKind, WaterShape};
+use crate::body::{
+    Compiled, Rise, RiseKey, RiverSection, WaterBody, WaterBodyId, WaterBodyKind, WaterShape,
+};
 use crate::kernel::BLOCK;
 use crate::waves::{GerstnerWave, OceanSettings, Phases, SurfacePoint, WaveSet};
 use crate::{WaterError, WaterQuery, WaterSample};
@@ -90,6 +92,21 @@ pub struct StillSurface {
     pub outline: Arc<[[f64; 2]]>,
     /// World height of the surface, its rise included.
     pub level_m: f64,
+}
+
+/// A river as a renderer draws it: level across, straight between its sections, `rise_m` above
+/// where they stand. [`WaterWorld::river_surfaces`] makes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RiverSurface {
+    pub id: WaterBodyId,
+    /// [`WaterBody::priority`].
+    pub priority: i16,
+    /// The cut points of its curve, in the order its points run, as authored. The same
+    /// allocation for as long as the body is in the world.
+    pub sections: Arc<[RiverSection]>,
+    /// Metres the surface stands above its sections. Below 0 the water has left the banks, where
+    /// the depth across falls to nothing.
+    pub rise_m: f64,
 }
 
 /// The ocean's answer at a point: surface height, normal, flow and depth.
@@ -467,6 +484,21 @@ impl WaterWorld {
                 priority: entry.body.priority,
                 outline,
                 level_m,
+            })
+        })
+    }
+
+    /// The rivers that hold water, by id, for a renderer: `tick` and `alpha` as
+    /// [`WaterWorld::still_surfaces`] has them. One that has fallen to its bed everywhere is left
+    /// out.
+    pub fn river_surfaces(&self, tick: u64, alpha: f64) -> impl Iterator<Item = RiverSurface> + '_ {
+        self.bodies.iter().filter_map(move |entry| {
+            let rise_m = entry.rise.between(tick, alpha);
+            Some(RiverSurface {
+                id: entry.id,
+                priority: entry.body.priority,
+                sections: entry.compiled.river(rise_m)?,
+                rise_m,
             })
         })
     }
