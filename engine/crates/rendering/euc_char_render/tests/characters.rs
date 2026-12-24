@@ -1010,3 +1010,63 @@ fn a_two_material_character_is_skinned_once_and_draws_both() {
     assert!(characters.part_instances(id).is_empty());
     assert_eq!(device.take_validation_errors(), Vec::new());
 }
+
+/// REND-59: a character with the flags fades by the view's distances, beside its own fade; one
+/// without them, or in a view that fades nothing, is whole.
+#[test]
+fn a_character_fades_by_the_view_only_with_its_flags() {
+    use euc_renderer::{ViewFade, FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_NEAR_FADE, FLAG_SIGHT_FADE};
+    let Some((mut r, characters, _)) = setup() else {
+        return;
+    };
+    let device = r.device().clone();
+    let mut cube = MeshData::cube(0.5);
+    cube.joints = vec![[0, 0, 0, 0]; cube.positions.len()];
+    cube.weights = vec![[1.0, 0.0, 0.0, 0.0]; cube.positions.len()];
+    cube.submeshes = vec![0..18, 18..36];
+    let mesh = characters.add_mesh(&device, r.scene_mut(), &cube).unwrap();
+    let material = r
+        .scene_mut()
+        .add_material(SkinProfile::with_albedo([0.8, 0.8, 0.8]).standard_material());
+    let desc = CharacterDesc::new(mesh, material, WorldPos::ORIGIN);
+    let id = characters.spawn(r.scene_mut(), desc).unwrap();
+    characters
+        .set_fade_flags(r.scene_mut(), id, FLAG_NEAR_FADE | 1 << 20)
+        .unwrap();
+    // A part made after the flags were set has them too, and nothing else is changed.
+    characters
+        .set_part_materials(r.scene_mut(), id, &[material, material])
+        .unwrap();
+    let own = characters.instance(id).unwrap();
+    let part = characters.part_instances(id)[0];
+    let flags = |r: &Renderer, i| r.scene().flags(i).unwrap();
+    assert_eq!(
+        flags(&r, own),
+        FLAG_HIDDEN | FLAG_CAST_SHADOW | FLAG_NEAR_FADE
+    );
+    assert_eq!(flags(&r, part), FLAG_HIDDEN | FLAG_NEAR_FADE);
+    r.set_debug_view(DebugView::Albedo);
+    let drawn = |r: &mut Renderer, fade: ViewFade| {
+        let image = r
+            .render_and_capture(&[camera().with_fade(fade)], ViewId(0))
+            .unwrap()
+            .to_rgba8()
+            .unwrap();
+        image.chunks(4).filter(|p| p[0] > 0).count()
+    };
+    let solid = drawn(&mut r, ViewFade::default());
+    assert!(solid > 100, "{solid} pixels");
+    // Its front face is 3.5 m away: half way through this ramp, then past its end.
+    let half = drawn(&mut r, ViewFade::near(2.5, 4.5));
+    let share = half as f32 / solid as f32;
+    assert!((0.35..0.65).contains(&share), "{half} of {solid} pixels");
+    assert_eq!(drawn(&mut r, ViewFade::near(8.0, 9.0)), 0);
+    characters
+        .set_fade_flags(r.scene_mut(), id, FLAG_SIGHT_FADE)
+        .unwrap();
+    assert_eq!(flags(&r, part), FLAG_HIDDEN | FLAG_SIGHT_FADE);
+    assert_eq!(drawn(&mut r, ViewFade::near(8.0, 9.0)), solid);
+    characters.despawn(r.scene_mut(), id);
+    assert!(characters.set_fade_flags(r.scene_mut(), id, 0).is_err());
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}

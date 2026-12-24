@@ -241,6 +241,19 @@ impl Mat3x4 {
         Mat3x4 { rows: out }
     }
 
+    /// The matrix that undoes this one, or `None` when it flattens space or is not finite.
+    pub fn inverse(&self) -> Option<Mat3x4> {
+        let col = |c: usize| Vec3::new(self.rows[0][c], self.rows[1][c], self.rows[2][c]);
+        let (a, b, c, t) = (col(0), col(1), col(2), col(3));
+        let det = a.dot(b.cross(c));
+        let rows = [b.cross(c), c.cross(a), a.cross(b)].map(|r| {
+            let r = r * (1.0 / det);
+            [r.x, r.y, r.z, -r.dot(t)]
+        });
+        let out = Mat3x4 { rows };
+        (det != 0.0 && out.is_finite()).then_some(out)
+    }
+
     pub fn transform_point(&self, p: Vec3) -> Vec3 {
         let r = &self.rows;
         Vec3::new(

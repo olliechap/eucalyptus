@@ -22,7 +22,7 @@
   `FrameArena::virtual_backed` (MEM-03); `VirtualRange::decommit_to` gives pages back from the
   top, `Arena::virtual_backed` bumps through a tagged range as frame arenas do, `Arena::trim`
   gives pages back, and a frame arena trims itself to its 95th percentile every 600 frames
-  (MEM-07, review).
+  (MEM-07, done).
 - Pressure with hysteresis, subscribers, a report of every tag and pool guards (MEM-04).
 - `src/leak.rs`: `LeakTracker`, sampled call sites in a fixed live-set table, marks and diffs;
   `EucAllocator` feeds it behind the `leak-sampling` feature (MEM-05, done). Diagnostics' JSON
@@ -875,7 +875,7 @@ Architect sign-off (delegated, Decision Maker, 2026-11-29, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | MEM-06 | review |
+| P5 | M | MEM-06 | done |
 
 **Goal.** An `Arena` reserves address space once, commits pages as it fills and charges its tag, as
 frame and cell arenas do; any virtual range can give pages back; a frame arena trims itself after a
@@ -1006,6 +1006,8 @@ Still open:
 - The full `cargo run -p xtask -- ci` (Done when).
 - `xtask wasm-test`'s `REQUIRED` list does not name `a_whole_block_range_decommits_nothing`
   (xtask is outside this WP's Change); it runs there but a lost attribute would not fail the step.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/done-sweep/sweep11-ruling.md`. The protected-area sign-off (delegated): tested on Linux, the Windows code read only. The Windows run is carried to VER-23 and `bench_arena` to VER-20. `xtask wasm-test` now requires `a_whole_block_range_decommits_nothing`. Base: main `b7a0eda19`, gated as `73a1cd775` (same tree, `7a5468ad`). Every dependency is `done`.
 
 ### MEM-08 v3 predictive pressure
 

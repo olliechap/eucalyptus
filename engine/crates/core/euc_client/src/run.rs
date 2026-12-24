@@ -325,6 +325,16 @@ where
         if crate::web::is_gesture(&event) {
             client.page_gesture();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(
+            event,
+            WindowEvent::MouseInput {
+                state: winit::event::ElementState::Pressed,
+                ..
+            }
+        ) {
+            client.retry_capture();
+        }
         match event {
             // A touch's end lets a browser's sound start, as a key press or click does.
             WindowEvent::Touch(touch) if touch.phase == TouchPhase::Ended => {
@@ -332,10 +342,18 @@ where
                     audio.gesture();
                 }
             }
+            WindowEvent::CursorLeft { .. } => client.cursor_left(),
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => client.resize(size.width, size.height),
             WindowEvent::Focused(focused) => {
                 client.input.raw.set_window_focused(focused);
+                #[cfg(not(target_arch = "wasm32"))]
+                if focused {
+                    client.focus_gained();
+                }
+                if !focused {
+                    client.stop_narration();
+                }
                 if let Some(audio) = &mut client.audio {
                     audio.engine.set_focused(focused);
                 }
@@ -352,6 +370,11 @@ where
                     event_loop.exit();
                 }
             }
+            // The browser asks for frames as fast as the display shows them. While the GPU is still
+            // busy with the last ones, drawing another only makes a queue the player waits
+            // behind, so this one is left out and the next request tries again (RHI-46).
+            #[cfg(target_arch = "wasm32")]
+            WindowEvent::RedrawRequested if !client.frame_room() => {}
             WindowEvent::RedrawRequested => match frame(client, game) {
                 Ok(true) => {
                     // The game draws from the first frame its renderer is ready for (REND-47).

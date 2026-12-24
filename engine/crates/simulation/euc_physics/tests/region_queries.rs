@@ -224,6 +224,11 @@ fn ray_across_three_regions_matches_one_region_world() {
         let (a, b) = (qa.raycast(&ray, &filter), qb.raycast(&ray, &filter));
         hits += usize::from(a.is_some());
         same_ray(&p, a, b, &format!("ray {i}"));
+        let (a, b) = (
+            qa.raycast_exact(&ray, &filter),
+            qb.raycast_exact(&ray, &filter),
+        );
+        same_ray(&p, a, b, &format!("exact ray {i}"));
         if i % 10 == 0 {
             qa.raycast_all(&ray, &filter, &mut all_a);
             qb.raycast_all(&ray, &filter, &mut all_b);
@@ -607,4 +612,49 @@ fn a_dropped_region_keeps_its_past_in_rewound_views() {
         .unwrap();
     assert!(after.raycast(&ray, &filter).is_none());
     assert!(live.raycast(&ray, &filter).is_none());
+}
+
+/// A hitbox removed inside the window and another made in its slot: the backend and the engine
+/// both reuse the slot's index with a new generation, so a view of the past must name the old
+/// handles and the live query the new ones.
+#[test]
+fn a_reused_slot_names_the_old_body_in_the_past_and_the_new_one_live() {
+    let jobs = JobSystem::new(0);
+    let mut p = Pair::new(16);
+    let hitbox = ColliderDesc {
+        hit_relevant: true,
+        ..ColliderDesc::new(ShapeRef::cuboid(Vec3::new(0.5, 0.5, 0.5)))
+    };
+    let desc = BodyDesc::new(BodyKind::Kinematic, c(5.0, 1.0, 5.0));
+    let (old, old_c) = p.add(&desc, &hitbox);
+    // Keeps the region alive between the two.
+    p.add(
+        &BodyDesc::new(BodyKind::Kinematic, c(50.0, 1.0, 50.0)),
+        &hitbox,
+    );
+    for _ in 0..4 {
+        p.step(&jobs);
+    }
+    p.grid.destroy_body(old).unwrap();
+    p.step(&jobs);
+    let (new, new_c) = p.add(&desc, &hitbox);
+    for _ in 0..3 {
+        p.step(&jobs);
+    }
+    assert_eq!(old.index(), new.index(), "the slot is reused");
+    assert_eq!(old_c.index(), new_c.index());
+    assert_ne!(old, new);
+    let ray = Ray::new(c(5.0, 5.0, 5.0), Vec3::new(0.0, -1.0, 0.0), 10.0);
+    let filter = QueryFilter::default();
+    let (rewind, live) = (p.grid.rewind().unwrap(), p.grid.query());
+    let named = |q: &SceneQuery| q.raycast(&ray, &filter).map(|h| (h.body, h.collider));
+    assert_eq!(named(&live), Some((new, new_c)));
+    let view = |tick| rewind.view_at(&live, TickTime::new(tick, 0.0)).unwrap();
+    assert_eq!(named(&view(3)), Some((old, old_c)));
+    assert_eq!(named(&view(rewind.newest_tick())), Some((new, new_c)));
+    // Leaving the new body out of a query leaves the old one, in the same slot, in it.
+    let without = filter.exclude_body(new);
+    assert!(live.raycast(&ray, &without).is_none());
+    let past = view(3).raycast(&ray, &without).map(|h| h.body);
+    assert_eq!(past, Some(old));
 }

@@ -241,6 +241,10 @@ impl AssetDb {
                 reason: problems.join("; "),
             });
         }
+        // A file whose `.meta` arrived after the open keeps its id (ADB-16), and an outside
+        // edit of a known one counts in the comparison below (ADB-17).
+        let paths: Vec<String> = planned.iter().map(|(file, _)| file.path.clone()).collect();
+        self.adopt_sidecars(&paths);
         let existing: Vec<Option<(AssetId, Vec<ProvenanceEntry>)>> = planned
             .iter()
             .map(|(file, _)| {

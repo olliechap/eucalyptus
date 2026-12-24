@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use euc_math::{Rng, StreamId};
 
 use crate::{
-    write_chunked, ChunkKey, ChunkOptions, ChunkedMap, LayerRef, MapLayer, TileLayer, TileMapAsset,
-    TileSet, TilemapError, ValueLayer, EMPTY_TILE, TILE_CHUNKS_VERSION,
+    write_chunked, write_chunked_from, ChunkFill, ChunkKey, ChunkOptions, ChunkedMap, LayerRef,
+    MapLayer, TileLayer, TileMapAsset, TileSet, TilemapError, ValueLayer, EMPTY_TILE,
+    TILE_CHUNKS_VERSION,
 };
 
 /// A map of `w` by `h` cells of 16 px: a ground layer with a hole of empty cells, a flipped
@@ -378,4 +379,124 @@ fn hostile_headers_and_tables_are_refused() {
         }
         let _ = ChunkedMap::decode(&b);
     }
+}
+
+/// `asset` with the cells of its streamed layers taken out, and which they are.
+fn emptied(asset: &TileMapAsset, written: &[u8]) -> (TileMapAsset, Vec<(LayerRef, bool)>) {
+    let map = ChunkedMap::decode(written).unwrap();
+    let streamed = map.streamed().map(|l| (l.layer, l.flips)).collect();
+    assert_eq!(map.asset().map.layers.len(), asset.map.layers.len());
+    (map.asset().clone(), streamed)
+}
+
+/// TILE-18: a map whose cells are given a chunk at a time is the file the whole map writes.
+#[test]
+fn cells_given_a_chunk_at_a_time_write_the_same_file() {
+    let asset = test_map(75, 50, 8);
+    let bytes = write_chunked(&asset, &options(16)).unwrap();
+    let (meta, streamed) = emptied(&asset, &bytes);
+    assert_eq!(streamed.len(), 3);
+    let mut asked = 0;
+    let given = write_chunked_from(&meta, &streamed, 16, &mut |chunk| {
+        asked += 1;
+        let ((x0, y0), (w, h)) = (chunk.at, chunk.size);
+        for i in 0..w * h {
+            let (x, y) = ((x0 + i % w) as i32, (y0 + i / w) as i32);
+            let i = i as usize;
+            match chunk.layer {
+                LayerRef::Tile(l) => {
+                    let tiles = &asset.map.layers[usize::from(l)].tiles;
+                    chunk.tiles[i] = tiles.get(x, y).unwrap();
+                    if let Some(flip) = chunk.flips.get_mut(i) {
+                        *flip = tiles.flip(x, y);
+                    }
+                }
+                LayerRef::Value(l) => {
+                    chunk.values[i] = asset.values[usize::from(l)].get(x, y).unwrap();
+                }
+            }
+        }
+        Ok(())
+    });
+    assert_eq!(given.unwrap(), bytes);
+    assert_eq!(
+        asked,
+        3 * 5 * 4,
+        "every chunk of every streamed layer, once"
+    );
+}
+
+/// TILE-18: what the writer is given is checked as the reader checks it.
+#[test]
+fn bad_chunk_cells_and_layers_are_refused() {
+    let asset = test_map(75, 50, 9);
+    let bytes = write_chunked(&asset, &options(16)).unwrap();
+    let (meta, streamed) = emptied(&asset, &bytes);
+    let refused = |streamed: &[(LayerRef, bool)], fill: &mut dyn FnMut(ChunkFill<'_>), why| {
+        let err = write_chunked_from(&meta, streamed, 16, &mut |chunk| {
+            fill(chunk);
+            Ok(())
+        });
+        let err = err.unwrap_err().to_string();
+        assert!(err.contains(why), "{why}: {err}");
+    };
+    let empty = &mut |_: ChunkFill<'_>| {};
+    let backwards: Vec<_> = streamed.iter().rev().copied().collect();
+    refused(&backwards, empty, "out of order");
+    refused(&streamed[1..], empty, "0 tiles");
+    let flipped_value = [streamed[0], streamed[1], (streamed[2].0, true)];
+    refused(&flipped_value, empty, "cannot stream");
+    let tile = &mut |c: ChunkFill<'_>| {
+        if let Some(t) = c.tiles.last_mut() {
+            *t = 64;
+        }
+    };
+    refused(&streamed, tile, "past the 64");
+    let flip = &mut |c: ChunkFill<'_>| {
+        if let Some(f) = c.flips.last_mut() {
+            *f = 8;
+        }
+    };
+    refused(&streamed, flip, "flip 8");
+}
+
+/// A map of one streamed layer of `w` by `h` cells of `tile` px, every chunk empty.
+fn empty_layer(w: u32, h: u32, tile: u32) -> Result<Vec<u8>, TilemapError> {
+    let mut asset = TileMapAsset::new(tile, tile, w, h);
+    let mut tiles = TileLayer::filled(0, 0, EMPTY_TILE);
+    (tiles.width, tiles.height) = (w, h);
+    asset.map.push(MapLayer::new("wide", tiles, 0));
+    write_chunked_from(&asset, &[(LayerRef::Tile(0), false)], 256, &mut |_| Ok(()))
+}
+
+/// TILE-18: a streamed layer may pass the import's 16 M cells, up to 1 G and what the draw's
+/// pixels hold; a layer version 1 took before is still taken, however wide its tiles.
+#[test]
+fn streamed_layers_have_their_own_size_limits() {
+    let past = empty_layer(5000, 5000, 16).unwrap();
+    assert_eq!(ChunkedMap::decode(&past).unwrap().streamed().count(), 1);
+    let err = ChunkedMap::load_whole(&past).unwrap_err();
+    assert!(err.to_string().contains("too large to hold whole"), "{err}");
+    let err = empty_layer(40_000, 40_000, 16).unwrap_err();
+    assert!(err.to_string().contains("1600000000 cells"), "{err}");
+    let err = empty_layer(17 << 20, 1, 128).unwrap_err();
+    assert!(err.to_string().contains("pixels"), "{err}");
+    let before = empty_layer(1 << 24, 1, 128).unwrap();
+    assert!(ChunkedMap::decode(&before).is_ok());
+
+    // The reader has the same limits: the table and the meta agree on a layer past them.
+    let meta_len = u32::from_le_bytes(past[8..12].try_into().unwrap()) as usize;
+    let text = std::str::from_utf8(&past[32..32 + meta_len]).unwrap();
+    let wider = text
+        .replace("width:5000", "width:9999")
+        .replace("height:5000", "height:999999");
+    let mut hostile = past[..32].to_vec();
+    hostile[8..12].copy_from_slice(&(wider.len() as u32).to_le_bytes());
+    hostile.extend_from_slice(wider.as_bytes());
+    hostile.extend_from_slice(&past[32 + meta_len..]);
+    let layer = 32 + wider.len();
+    let hostile = poke(&hostile, layer + 4, &9999u32.to_le_bytes());
+    let hostile = poke(&hostile, layer + 8, &999_999u32.to_le_bytes());
+    let err = ChunkedMap::decode(&hostile).unwrap_err();
+    assert!(err.to_string().contains("more than 1073741824"), "{err}");
 }

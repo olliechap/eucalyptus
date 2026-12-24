@@ -99,7 +99,7 @@ impl Instance {
     /// timeline semaphores, `synchronization2` and dynamic rendering). A machine with no loader,
     /// or a preference for another backend, gives an instance with no adapters, as `euc_rhi`'s
     /// does. With [`InstanceDesc::api_validation`] the Khronos validation layer is turned on
-    /// when it is installed, and never required.
+    /// when it is installed, with its synchronisation checks, and never required.
     pub fn new(desc: &InstanceDesc) -> Result<Instance, RhiError> {
         let empty = Instance {
             shared: None,
@@ -131,10 +131,22 @@ impl Instance {
                 .iter()
                 .any(|l| l.layer_name_as_c_str() == Ok(VALIDATION_LAYER));
         let debug_utils = validation_layer && has_extension(ash::ext::debug_utils::NAME);
+        // The layer's own extension, which its synchronisation checks are asked for with (RHI-11a).
+        let sync_validation = validation_layer
+            // SAFETY: a global command, on a layer the loader just listed.
+            && unsafe { entry.enumerate_instance_extension_properties(Some(VALIDATION_LAYER)) }
+                .unwrap_or_default()
+                .iter()
+                .any(|e| {
+                    e.extension_name_as_c_str() == Ok(ash::ext::validation_features::NAME)
+                });
         let portability = has_extension(ash::khr::portability_enumeration::NAME);
         let mut enabled_extensions = Vec::new();
         if debug_utils {
             enabled_extensions.push(ash::ext::debug_utils::NAME.as_ptr());
+        }
+        if sync_validation {
+            enabled_extensions.push(ash::ext::validation_features::NAME.as_ptr());
         }
         if portability {
             enabled_extensions.push(ash::khr::portability_enumeration::NAME.as_ptr());
@@ -172,9 +184,16 @@ impl Instance {
             // Also catches errors in instance creation and destruction themselves.
             create_info = create_info.push_next(&mut messenger_info);
         }
+        let checks = [vk::ValidationFeatureEnableEXT::SYNCHRONIZATION_VALIDATION];
+        let mut features =
+            vk::ValidationFeaturesEXT::default().enabled_validation_features(&checks);
+        if sync_validation {
+            create_info = create_info.push_next(&mut features);
+        }
         // SAFETY: every name pointer is a `'static` C string from ash or this module; the layer
         // and extensions were listed by the loader above (VUID-vkCreateInstance-ppEnabledLayerNames
-        // and -ppEnabledExtensionNames); the chained messenger info's user data outlives the
+        // and -ppEnabledExtensionNames), or by the layer itself; the validation features struct is
+        // chained only with its extension on; the chained messenger info's user data outlives the
         // instance (freed in `InstanceShared::drop`).
         let raw = match unsafe { entry.create_instance(&create_info, None) } {
             Ok(raw) => raw,

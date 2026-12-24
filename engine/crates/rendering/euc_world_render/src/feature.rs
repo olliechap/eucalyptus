@@ -1,11 +1,14 @@
 //! [`HlodFeature`]: draws the proxy meshes of [`HlodProxies`] into the G-buffer.
 //!
-//! Each proxy mesh is uploaded once (positions and normals, 32-bit indices) and freed when its
-//! proxy is dropped. Every main view culls each proxy's bounds against its frustum on the CPU
-//! and draws each submesh of the rest as one indexed draw at `VisibilityBuffer`, after the
+//! Each proxy mesh is uploaded once (positions, normals and atlas UVs, 32-bit indices) with its
+//! material atlas, and both are freed when its proxy is dropped. Every main view culls each
+//! proxy's bounds against its frustum on the CPU and draws each submesh of the rest as one indexed draw at `VisibilityBuffer`, after the
 //! G-buffer's opaque draws, as geometry's impostors do. A proxy writes the standard model:
 //! its material's base colour, the world normal, roughness and metallic, the motion of a
-//! static surface and id 0 (no GPU scene instance). Below opacity 1 it drops pixels with the
+//! static surface and id 0 (no GPU scene instance). A proxy with a baked material atlas (WPART-42)
+//! writes the atlas's samples instead: its record's constants are ones and the emissive scale,
+//! multiplied by the textures, and its normal is the atlas's. A proxy without one multiplies
+//! its materials' constants by white. Below opacity 1 it drops pixels with the
 //! impostors' screen-door threshold, so a proxy and its impostors fade as one.
 //!
 //! Shadows (WPART-31): [`HlodFeature::casters`] is the proxy meshes' hook into lighting's
@@ -26,18 +29,19 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{create_pipeline, gbuffer_uses};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BuildContext, InsertionPoint, Mat4Ext, PassKind, PrepareContext, RenderError, RenderFeature,
-    RenderGraph, ResourceUse, UseKind, View, ViewKind, GBUFFER_ALBEDO, GBUFFER_COLORS,
-    GBUFFER_DEPTH, SHADOW_CONSTANT_BIAS, SHADOW_SLOPE_BIAS,
+    upload_cooked_texture, BuildContext, InsertionPoint, Mat4Ext, MaterialParams, PassKind,
+    PrepareContext, RenderError, RenderFeature, RenderGraph, ResourceUse, UseKind, View, ViewKind,
+    GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH, SHADOW_CONSTANT_BIAS, SHADOW_SLOPE_BIAS,
 };
 use euc_rhi::{
-    BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
-    Buffer, BufferDesc, BufferUsage, ColorTarget, CullMode, DepthState, Format,
-    GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc, PipelineHandle, RasterState,
-    ShaderStages, StoreOp, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
+    BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
+    BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, CullMode,
+    DepthState, Format, GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc, PipelineHandle,
+    RasterState, Sampler, SamplerDesc, SamplerKind, ShaderStages, StoreOp, Texture, TextureDesc,
+    TextureUsage, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
-use crate::proxies::{Entry, HlodProxies, ProxyMesh};
+use crate::proxies::{Entry, HlodProxies, ProxyAtlas, ProxyMesh};
 
 /// The setting that turns proxy drawing on (live): proxy meshes and their impostors.
 pub const HLOD_DRAW: &str = "world.hlod_draw";
@@ -47,22 +51,30 @@ pub const HLOD_SHADOWS: &str = "world.hlod_shadows";
 pub const HLOD_PASS: &str = "world.hlod";
 /// Bytes of one draw record: place and opacity, base colour, surface, emission.
 const DRAW_STRIDE: u64 = 64;
-const VERTEX_STRIDE: u64 = 24;
+const VERTEX_STRIDE: u64 = 32;
 
 const HLOD_WGSL: &str = r#"
 struct ProxyDraw {
     // The HLOD origin from the scene origin, and the drawn opacity.
     place: vec4<f32>,
     base_color: vec4<f32>,
-    // roughness, metallic, occlusion
+    // roughness, metallic, occlusion, and 1 where the normal is the atlas's
     surface: vec4<f32>,
     emissive: vec4<f32>,
 };
 @group(2) @binding(0) var<storage, read> proxy_draws: array<ProxyDraw>;
 
+// The proxy's baked material atlas; 1x1 white where it has none.
+@group(3) @binding(0) var atlas_albedo: texture_2d<f32>;
+@group(3) @binding(1) var atlas_normal: texture_2d<f32>;
+@group(3) @binding(2) var atlas_orm: texture_2d<f32>;
+@group(3) @binding(3) var atlas_emissive: texture_2d<f32>;
+@group(3) @binding(4) var atlas_sampler: sampler;
+
 struct ProxyIn {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
     @builtin(instance_index) draw: u32,
 };
 
@@ -71,6 +83,7 @@ struct ProxyOut {
     @location(0) normal: vec3<f32>,
     @location(1) world: vec3<f32>,
     @location(2) @interpolate(flat) draw: u32,
+    @location(3) uv: vec2<f32>,
 };
 
 @vertex
@@ -82,6 +95,7 @@ fn vs_proxy(v: ProxyIn) -> ProxyOut {
     out.normal = v.normal;
     out.world = world;
     out.draw = v.draw;
+    out.uv = v.uv;
     return out;
 }
 
@@ -101,11 +115,20 @@ struct ProxyGBuffer {
 @fragment
 fn fs_proxy(in: ProxyOut, @builtin(front_facing) front: bool) -> ProxyGBuffer {
     let d = proxy_draws[in.draw];
+    // Before the screen door drops a pixel, so every pixel has its mip.
+    let albedo = textureSample(atlas_albedo, atlas_sampler, in.uv).rgb;
+    let baked = textureSample(atlas_normal, atlas_sampler, in.uv).xyz * 2.0 - 1.0;
+    let orm = textureSample(atlas_orm, atlas_sampler, in.uv).rgb;
+    let glow = textureSample(atlas_emissive, atlas_sampler, in.uv).rgb;
     let opacity = d.place.w;
     if (opacity < 1.0 && opacity <= proxy_door(in.clip.xy)) {
         discard;
     }
     var n = in.normal;
+    // The atlas's normal is in the proxy's space, which is the world's orientation.
+    if (d.surface.w > 0.5 && dot(baked, baked) > 1e-4) {
+        n = baked;
+    }
     if (dot(n, n) < 1e-12) {
         n = vec3<f32>(0.0, 1.0, 0.0);
     }
@@ -116,10 +139,10 @@ fn fs_proxy(in: ProxyOut, @builtin(front_facing) front: bool) -> ProxyGBuffer {
     let clip = u_view.view_proj * vec4<f32>(in.world, 1.0);
     let prev = u_view.prev_view_proj * vec4<f32>(in.world, 1.0);
     var out: ProxyGBuffer;
-    out.albedo = vec4<f32>(d.base_color.rgb, d.surface.z);
-    out.normal_material = vec4<f32>(oct_encode(n), d.surface.x, d.surface.y);
+    out.albedo = vec4<f32>(d.base_color.rgb * albedo, d.surface.z * orm.r);
+    out.normal_material = vec4<f32>(oct_encode(n), d.surface.x * orm.g, d.surface.y * orm.b);
     // The standard model (word 0).
-    out.emissive = vec4<f32>(d.emissive.rgb, 0.0);
+    out.emissive = vec4<f32>(d.emissive.rgb * glow, 0.0);
     out.motion = (clip.xy / clip.w - prev.xy / prev.w) * vec2<f32>(0.5, -0.5);
     // No GPU scene instance: 0, as other feature-drawn surfaces write.
     out.ids = 0u;
@@ -140,6 +163,171 @@ fn fs_proxy_shadow(in: ProxyOut) {
 struct GpuMesh {
     vertices: Buffer,
     indices: Buffer,
+    /// `None` when the proxy is drawn untextured.
+    atlas: Option<GpuAtlas>,
+}
+
+impl GpuMesh {
+    fn destroy(self, device: &euc_rhi::Device) {
+        device.destroy_buffer(self.vertices);
+        device.destroy_buffer(self.indices);
+        if let Some(atlas) = self.atlas {
+            atlas.destroy(device);
+        }
+    }
+}
+
+/// A proxy's uploaded material atlas.
+struct GpuAtlas {
+    textures: Vec<Texture>,
+    group: BindGroup,
+    emissive_scale: f32,
+    /// What its textures take on the GPU, over every level.
+    bytes: u64,
+}
+
+impl GpuAtlas {
+    fn destroy(self, device: &euc_rhi::Device) {
+        device.destroy_bind_group(self.group);
+        for texture in self.textures {
+            device.destroy_texture(texture);
+        }
+    }
+}
+
+/// What every proxy's textures are bound with: the layout, the sampler, and the 1x1 white
+/// texture and its bind group for what a proxy does not have.
+struct AtlasBinding {
+    layout: BindGroupLayout,
+    sampler: Sampler,
+    white: Texture,
+    untextured: BindGroup,
+}
+
+impl AtlasBinding {
+    fn new(device: &euc_rhi::Device) -> Result<Self, RenderError> {
+        let texture = |binding| {
+            BindGroupLayoutEntry::new(binding, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D)
+        };
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "world.hlod.atlas",
+            vec![
+                texture(0),
+                texture(1),
+                texture(2),
+                texture(3),
+                BindGroupLayoutEntry::new(
+                    4,
+                    ShaderStages::FRAGMENT,
+                    BindingType::Sampler(SamplerKind::Filtering),
+                ),
+            ],
+        ))?;
+        // Trilinear over the levels an atlas is drawn with, clamped to the edge.
+        let sampler = device.create_sampler(&SamplerDesc::linear("world.hlod.atlas"))?;
+        let white = device.create_texture_with_levels(
+            &TextureDesc::d2(
+                "world.hlod.white",
+                1,
+                1,
+                Format::Rgba8Unorm,
+                TextureUsage::SAMPLED,
+            ),
+            &[&[255; 4]],
+        )?;
+        let untextured = Self::group(device, layout, sampler, [white; 4])?;
+        Ok(Self {
+            layout,
+            sampler,
+            white,
+            untextured,
+        })
+    }
+
+    fn group(
+        device: &euc_rhi::Device,
+        layout: BindGroupLayout,
+        sampler: Sampler,
+        [albedo, normal, orm, emissive]: [Texture; 4],
+    ) -> Result<BindGroup, RenderError> {
+        Ok(device.create_bind_group(&BindGroupDesc::sequential(
+            "world.hlod.atlas",
+            layout,
+            vec![
+                BindingResource::Texture(albedo),
+                BindingResource::Texture(normal),
+                BindingResource::Texture(orm),
+                BindingResource::Texture(emissive),
+                BindingResource::Sampler(sampler),
+            ],
+        ))?)
+    }
+
+    /// Uploads `atlas`; nothing is left behind when a part of it fails.
+    fn upload(
+        &self,
+        device: &euc_rhi::Device,
+        atlas: &ProxyAtlas,
+    ) -> Result<GpuAtlas, RenderError> {
+        let mut textures = Vec::with_capacity(4);
+        let mut bytes = 0u64;
+        let parts = [
+            Some(("world.hlod.albedo", &atlas.albedo)),
+            Some(("world.hlod.normal", &atlas.normal)),
+            Some(("world.hlod.orm", &atlas.orm)),
+            atlas.emissive.as_ref().map(|e| ("world.hlod.emissive", e)),
+        ];
+        let mut result = Ok(());
+        for (label, cooked) in parts.into_iter().flatten() {
+            match upload_cooked_texture(device, label, cooked, TextureUsage::empty()) {
+                Ok(up) => {
+                    textures.push(up.texture);
+                    bytes += if up.cpu_decoded {
+                        // RGBA8 where the adapter has no block compression.
+                        (0..cooked.mips.len())
+                            .map(|level| cooked.level_size(level))
+                            .map(|(w, h)| u64::from(w) * u64::from(h) * 4)
+                            .sum::<u64>()
+                    } else {
+                        cooked.mips.iter().map(|mip| mip.len() as u64).sum()
+                    };
+                }
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        let group = result.and_then(|()| {
+            let emissive = textures.get(3).copied().unwrap_or(self.white);
+            Self::group(
+                device,
+                self.layout,
+                self.sampler,
+                [textures[0], textures[1], textures[2], emissive],
+            )
+        });
+        match group {
+            Ok(group) => Ok(GpuAtlas {
+                textures,
+                group,
+                emissive_scale: atlas.emissive_scale,
+                bytes,
+            }),
+            Err(e) => {
+                for texture in textures {
+                    device.destroy_texture(texture);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn destroy(self, device: &euc_rhi::Device) {
+        device.destroy_bind_group(self.untextured);
+        device.destroy_texture(self.white);
+        device.destroy_sampler(self.sampler);
+    }
 }
 
 /// What the shadow hook shares with the feature: its depth pipelines, layout and uploaded
@@ -180,12 +368,13 @@ fn proxy_sphere(entry: &Entry, origin: WorldPos) -> (Vec3, f32) {
 struct Gpu {
     pipeline: PipelineHandle,
     layout: BindGroupLayout,
+    atlas: AtlasBinding,
     meshes: BTreeMap<u64, GpuMesh>,
     /// This frame's draw records over every view, grown when a frame needs more.
     records: Option<(Buffer, u64)>,
 }
 
-/// Counts from the frames so far.
+/// Counts from the frames so far, and what the proxies hold now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HlodFeatureCounters {
     /// Proxies drawn, summed over views and frames.
@@ -196,8 +385,11 @@ pub struct HlodFeatureCounters {
     pub draws: u64,
     /// Proxy meshes uploaded.
     pub uploads: u64,
-    /// Proxy meshes that failed to upload.
+    /// Proxy meshes that failed to upload, and atlases that did; a proxy whose atlas did is
+    /// drawn untextured.
     pub upload_failures: u64,
+    /// Bytes the proxies' material atlases take on the GPU now, over every level.
+    pub atlas_bytes: u64,
 }
 
 /// Draws [`HlodProxies`]' proxy meshes into each main view's G-buffer.
@@ -251,8 +443,9 @@ impl HlodFeature {
 
     fn upload(device: &euc_rhi::Device, mesh: &ProxyMesh) -> Result<GpuMesh, RenderError> {
         let mut vertices = Vec::with_capacity(mesh.vertices.len() * VERTEX_STRIDE as usize);
-        for v in &mesh.vertices {
-            for c in v {
+        for (i, v) in mesh.vertices.iter().enumerate() {
+            let uv = mesh.uv0.get(i).copied().unwrap_or([0.0; 2]);
+            for c in v.iter().chain(&uv) {
                 vertices.extend(c.to_le_bytes());
             }
         }
@@ -284,6 +477,7 @@ impl HlodFeature {
         Ok(GpuMesh {
             vertices: vb,
             indices: ib,
+            atlas: None,
         })
     }
 }
@@ -295,6 +489,7 @@ struct Draw {
     first_index: u32,
     index_count: u32,
     record: u32,
+    atlas: BindGroup,
 }
 
 impl RenderFeature for HlodFeature {
@@ -302,14 +497,14 @@ impl RenderFeature for HlodFeature {
         Self::NAME
     }
 
-    /// Frees the uploaded proxy meshes and the record buffer, and forgets the shadow hook's
-    /// copies of the meshes (REND-55).
+    /// Frees the uploaded proxy meshes and atlases and the record buffer, and forgets the
+    /// shadow hook's copies of the meshes (REND-55).
     fn destroy(&mut self, device: &euc_rhi::Device) {
         if let Some(gpu) = self.gpu.take() {
             for (_, mesh) in gpu.meshes {
-                device.destroy_buffer(mesh.vertices);
-                device.destroy_buffer(mesh.indices);
+                mesh.destroy(device);
             }
+            gpu.atlas.destroy(device);
             if let Some((records, _)) = gpu.records {
                 device.destroy_buffer(records);
             }
@@ -333,6 +528,7 @@ impl RenderFeature for HlodFeature {
                 BindingType::STORAGE_READ,
             )],
         ))?;
+        let atlas = AtlasBinding::new(device)?;
         let source = format!("{VIEW_WGSL}{SCENE_WGSL}{HLOD_WGSL}");
         let mut desc = GraphicsPipelineDesc::new(HLOD_PASS, ctx.shaders.stage(&source, "vs_proxy"));
         desc.fragment = Some(ctx.shaders.stage(&source, "fs_proxy"));
@@ -350,6 +546,11 @@ impl RenderFeature for HlodFeature {
                     format: VertexFormat::Float32x3,
                     offset: 12,
                 },
+                VertexAttribute {
+                    location: 2,
+                    format: VertexFormat::Float32x2,
+                    offset: 24,
+                },
             ],
         }];
         desc.color_targets = vec![
@@ -366,7 +567,9 @@ impl RenderFeature for HlodFeature {
             ..RasterState::default()
         };
         desc.layouts = vec![ctx.view_layout, ctx.scene.layout(), layout];
+        // The shadow pipelines read no atlas.
         let mut shadow = desc.clone();
+        desc.layouts.push(atlas.layout);
         let pipeline = create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
         // Depth only into lighting's maps, with the renderer's shadow raster bias (reverse-Z:
         // negative pushes the caster away from the light).
@@ -387,6 +590,7 @@ impl RenderFeature for HlodFeature {
         self.gpu = Some(Gpu {
             pipeline,
             layout,
+            atlas,
             meshes: BTreeMap::new(),
             records: None,
         });
@@ -399,34 +603,44 @@ impl RenderFeature for HlodFeature {
         };
         let device = ctx.device;
         let table = self.proxies.lock();
-        let live: BTreeMap<u64, Arc<ProxyMesh>> = table
+        let live: BTreeMap<u64, (Arc<ProxyMesh>, Option<Arc<ProxyAtlas>>)> = table
             .entries
             .values()
-            .filter_map(|e| e.mesh.clone())
+            .filter_map(|e| {
+                let (id, mesh) = e.mesh.clone()?;
+                Some((id, (mesh, e.atlas.clone())))
+            })
             .collect();
-        let submeshes: u64 = live.values().map(|m| m.submeshes.len() as u64).sum();
+        let submeshes: u64 = live.values().map(|(m, _)| m.submeshes.len() as u64).sum();
         drop(table);
         // Meshes of dropped proxies let go; new ones uploaded.
-        gpu.meshes.retain(|id, mesh| {
-            let keep = live.contains_key(id);
-            if !keep {
-                device.destroy_buffer(mesh.vertices);
-                device.destroy_buffer(mesh.indices);
-            }
-            keep
-        });
-        for (id, mesh) in &live {
+        for (_, mesh) in gpu.meshes.extract_if(.., |id, _| !live.contains_key(id)) {
+            mesh.destroy(device);
+        }
+        for (id, (mesh, atlas)) in &live {
             if gpu.meshes.contains_key(id) {
                 continue;
             }
             match Self::upload(device, mesh) {
-                Ok(m) => {
+                Ok(mut m) => {
+                    if let Some(atlas) = atlas {
+                        match gpu.atlas.upload(device, atlas) {
+                            Ok(atlas) => m.atlas = Some(atlas),
+                            Err(_) => self.counters.upload_failures += 1,
+                        }
+                    }
                     gpu.meshes.insert(*id, m);
                     self.counters.uploads += 1;
                 }
                 Err(_) => self.counters.upload_failures += 1,
             }
         }
+        self.counters.atlas_bytes = gpu
+            .meshes
+            .values()
+            .filter_map(|m| m.atlas.as_ref())
+            .map(|a| a.bytes)
+            .sum();
         // Room for every submesh in two views, or what the last frame asked for.
         let wanted = self
             .wanted
@@ -496,7 +710,21 @@ impl RenderFeature for HlodFeature {
             drawn += 1;
             for sub in &mesh.submeshes {
                 let record = ((self.cursor + bytes.len() as u64) / DRAW_STRIDE) as u32;
-                let m = sub.material;
+                // An atlas proxy's materials are in its textures: the constants they multiply
+                // are ones and the emissive scale.
+                let (m, textured) = match &gpu_mesh.atlas {
+                    Some(atlas) => (
+                        MaterialParams {
+                            base_color: [1.0; 4],
+                            emissive: [atlas.emissive_scale; 3],
+                            roughness: 1.0,
+                            metallic: 1.0,
+                            occlusion: 1.0,
+                        },
+                        1.0,
+                    ),
+                    None => (sub.material, 0.0),
+                };
                 for v in [
                     place.x,
                     place.y,
@@ -509,7 +737,7 @@ impl RenderFeature for HlodFeature {
                     m.roughness,
                     m.metallic,
                     m.occlusion,
-                    0.0,
+                    textured,
                     m.emissive[0],
                     m.emissive[1],
                     m.emissive[2],
@@ -523,6 +751,10 @@ impl RenderFeature for HlodFeature {
                     first_index: sub.first_index,
                     index_count: sub.index_count,
                     record,
+                    atlas: gpu_mesh
+                        .atlas
+                        .as_ref()
+                        .map_or(gpu.atlas.untextured, |a| a.group),
                 });
             }
         }
@@ -575,6 +807,7 @@ impl RenderFeature for HlodFeature {
                     ctx.encoder.set_bind_group(1, scene_group);
                     ctx.bind_sequential(2, HLOD_PASS, layout, [BindingResource::buffer(records)]);
                     for d in draws {
+                        ctx.encoder.set_bind_group(3, d.atlas);
                         ctx.encoder.set_vertex_buffer(0, d.vertices, 0);
                         ctx.encoder.set_index_buffer(d.indices, 0, IndexFormat::U32);
                         ctx.encoder
@@ -617,6 +850,7 @@ impl RenderFeature for HlodFeature {
             ("hlod.draws", self.counters.draws),
             ("hlod.uploads", self.counters.uploads),
             ("hlod.upload_failures", self.counters.upload_failures),
+            ("hlod.atlas_bytes", self.counters.atlas_bytes),
         ]
     }
 }
@@ -707,6 +941,12 @@ impl MapCasters for ProxyCasters {
 impl MapCasterDraws for ProxyDraws {
     fn casters(&self) -> u32 {
         self.casters
+    }
+
+    fn casts_in(&self, map: usize) -> bool {
+        self.maps
+            .get(map)
+            .is_some_and(|lists| lists.iter().any(|l| !l.is_empty()))
     }
 
     fn record(&self, pass: &mut MapCasterPass<'_, '_>) {

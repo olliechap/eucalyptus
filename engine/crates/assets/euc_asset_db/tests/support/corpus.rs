@@ -1,7 +1,7 @@
 //! The seeded corpus generator (module spec, What to build item 21): a dependency graph and a
 //! runtime registry of any size, the same from one seed on every machine, for the scale tests
-//! and the 5M-asset benches (ADB-07). No `.meta` file is written; that corpus is ADB-12's and
-//! ADB-13's.
+//! and the 5M-asset benches (ADB-07). [`write_files`] writes it out as sources and `.meta` files
+//! (ADB-12).
 //!
 //! The mix, of `sources` assets:
 //! - textures 50%, with no edges;
@@ -18,8 +18,13 @@
 #![allow(dead_code)] // Each test binary uses part of it.
 
 use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
 
-use euc_asset_db::{AssetId, DependencyGraph, EdgeKind, EdgeMask, EntryFlags, RegistryWriter};
+use euc_asset_db::{
+    meta_path_for, types, AssetId, DeclaredRef, DependencyGraph, EdgeKind, EdgeMask, EntryFlags,
+    ImporterMeta, MetaFile, RegistryWriter,
+};
 
 /// The one package the corpus registry lists.
 pub const PACKAGE: u128 = 0x0adb_0700_0000_0000_0000_0000_0000_0001;
@@ -281,4 +286,59 @@ pub fn corpus(sources: usize, seed: u64) -> Corpus {
         scenes,
         cells,
     }
+}
+
+/// Writes `bytes` at `path`, last changed `secs` seconds after the epoch, so a cache written
+/// later trusts its stamp.
+pub fn write_aged(path: &Path, bytes: &[u8], secs: u64) {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path).expect("creates a file");
+    file.write_all(bytes).expect("writes a file");
+    file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+        .expect("sets the time");
+}
+
+/// Writes the corpus under `root` as one small source and its sidecar per asset, 1,000 assets
+/// to a folder, each edge a declared reference. Returns the source paths, in the order of
+/// [`Corpus::all`].
+pub fn write_files(one: &Corpus, root: &Path) -> Vec<String> {
+    let kinds = [
+        (&one.textures, "textures", "png", types::TEXTURE),
+        (&one.materials, "materials", "ron", types::MATERIAL),
+        (&one.meshes, "meshes", "glb", types::SCENE),
+        (&one.scenes, "scenes", "ron", types::DATA),
+        (&one.cells, "cells", "ron", types::DATA),
+    ];
+    let mut paths = Vec::with_capacity(one.len());
+    for (ids, folder, extension, type_id) in kinds {
+        for (i, id) in ids.iter().enumerate() {
+            let dir = format!("{folder}/{:03}", i / 1_000);
+            if i % 1_000 == 0 {
+                std::fs::create_dir_all(root.join(&dir)).expect("makes a folder");
+            }
+            let rel = format!("{dir}/{folder}_{i:06}.{extension}");
+            let source = root.join(&rel);
+            write_aged(&source, format!("source {id}").as_bytes(), 1_000);
+            let mut meta = MetaFile::new(
+                *id,
+                type_id,
+                ImporterMeta {
+                    name: extension.into(),
+                    version: 1,
+                    ..ImporterMeta::default()
+                },
+            );
+            meta.tags = vec![folder.to_string()];
+            meta.references = one
+                .graph
+                .edges(*id)
+                .into_iter()
+                .map(|(id, kind)| DeclaredRef { id, kind })
+                .collect();
+            let text = meta.to_text().expect("a sidecar");
+            write_aged(&meta_path_for(&source), text.as_bytes(), 1_000);
+            paths.push(rel);
+        }
+    }
+    paths
 }

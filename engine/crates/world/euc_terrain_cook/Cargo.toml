@@ -34,6 +34,8 @@ euc_asset_db = { workspace = true }
 euc_math = { workspace = true }
 euc_world = { workspace = true }
 euc_terrain = { workspace = true }
+# The shelter mask is weather's type and layout; the cook fills it in (TERR-39).
+euc_weather = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

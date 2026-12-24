@@ -922,6 +922,8 @@ pub struct SceneDraw {
     visible: Option<GraphBuffer>,
     /// Draws a bin has room for ([`draw_stride`]).
     stride: u32,
+    /// The draws in each bin, when the lists' maker knows them ([`RenderGraph::set_draw_counts`]).
+    known: Option<[u32; DRAW_BINS as usize]>,
     /// Bins the lists hold: [`DRAW_BINS`], or more for a debug view's culled bins or a shadow
     /// view's fading bins.
     bins: u32,
@@ -965,6 +967,17 @@ impl SceneDraw {
             return;
         };
         for bin in bins {
+            let draws = match &self.known {
+                Some(known) => known
+                    .get(bin as usize)
+                    .copied()
+                    .unwrap_or(0)
+                    .min(self.stride),
+                None => self.stride,
+            };
+            if draws == 0 {
+                continue;
+            }
             ctx.encoder.set_pipeline(pipeline(bin));
             ctx.bind_sequential(
                 0,
@@ -988,7 +1001,7 @@ impl SceneDraw {
                 bin as u64 * self.stride as u64 * DRAW_ARGS_STRIDE,
                 counts,
                 bin as u64 * 4,
-                self.stride,
+                draws,
             );
         }
     }
@@ -1147,7 +1160,8 @@ impl RenderFeature for DirectDrawFeature {
 
     fn build(&mut self, _view: &View, graph: &mut RenderGraph, _ctx: &BuildContext<'_>) {
         if let Some((args, counts, visible)) = self.buffers {
-            graph.import_buffer(DRAW_ARGS, args, AccessScope::COPY_DST);
+            let args = graph.import_buffer(DRAW_ARGS, args, AccessScope::COPY_DST);
+            graph.set_draw_counts(args, self.draws);
             graph.import_buffer(DRAW_COUNTS, counts, AccessScope::COPY_DST);
             graph.import_buffer(DRAW_VISIBLE, visible, AccessScope::COPY_DST);
         }
@@ -2025,6 +2039,7 @@ impl DrawTemplate {
             .buffer(names[0])
             .and_then(|b| pass.buffer_desc(b))
             .map_or(self.capacity, |d| draw_stride(d.size, bins));
+        let known = pass.buffer(names[0]).and_then(|b| pass.draw_counts(b));
         let mut read =
             |name: &str, usage: BufferRead| pass.buffer(name).map(|b| pass.read_buffer(b, usage));
         SceneDraw {
@@ -2032,6 +2047,7 @@ impl DrawTemplate {
             counts: read(names[1], BufferRead::Indirect),
             visible: read(names[2], BufferRead::Storage),
             stride,
+            known,
             bins,
             vertices: self.vertices,
             indices: self.indices,

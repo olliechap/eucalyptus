@@ -3,8 +3,8 @@
 //! functions in [`sky`] are its CPU references. With
 //! [`EnvironmentHandle::set_atmosphere`] it draws the physically based atmosphere instead: the
 //! Hillaire sky from LUTs, aerial perspective, the sun and moon discs and the stars, with
-//! [`atmosphere`] and [`stars`] as the CPU references. Clouds, water, and hero shots are not
-//! authored here.
+//! [`atmosphere`] and [`stars`] as the CPU references. With [`EnvironmentHandle::draw_water`]
+//! it draws the sea, the lakes and the pools `euc_env_water` answers for (ENV-07, ENV-38).
 
 #![forbid(unsafe_code)]
 
@@ -17,9 +17,15 @@ mod feature;
 pub mod fog;
 mod fog_gpu;
 pub mod noise_set;
+mod ocean;
+mod ocean_gpu;
 pub mod settings;
 pub mod sky;
 pub mod stars;
+mod water;
+mod water_gpu;
+mod wetness;
+mod wetness_gpu;
 mod wind;
 mod wind_gpu;
 
@@ -65,6 +71,8 @@ pub use noise_set::{
     CloudNoiseError, CloudNoiseSet, CloudNoiseVolume, CLOUD_NOISE_GENERATOR_VERSION,
     CLOUD_NOISE_MAGIC, CLOUD_NOISE_VERSION,
 };
+pub use ocean::OceanLook;
+pub use ocean_gpu::OCEAN_PASS;
 pub use settings::{CloudMode, EnvDebugView, EnvSettings};
 pub use sky::{
     composite, fog_amount_ray, fog_inscatter, fog_optical_depth, sky_ambient, sky_light_sh,
@@ -75,6 +83,10 @@ pub use sky::{
 pub use stars::{
     star_basis, star_color, star_direction, star_illuminance_lux, Star, StarCatalogue, StarError,
 };
+pub use water::{Ripples, WaterLook};
+pub use water_gpu::{OCEAN_COPY_PASS, WATER_PASS};
+pub use wetness::{follow_wetness, WetnessParams};
+pub use wetness_gpu::{SURFACE_COPY_PASS, SURFACE_WEATHER_PASS, WETNESS_DEBUG_PASS};
 pub use wind::WindTexture;
 pub use wind_gpu::WIND_PASS;
 

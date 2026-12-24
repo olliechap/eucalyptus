@@ -1,5 +1,6 @@
 //! WTHR-09: the shelter mask (`SHLT`), the `"shelter"` cell payload, and the exposure classes
-//! that keep roofs dry.
+//! that keep roofs dry. WTHR-16: a data layer's mask in place of the base one. WTHR-17: several layers'
+//! masks combined.
 
 use euc_asset_db::AssetId;
 use euc_ecs::{World, WorldDesc};
@@ -12,7 +13,8 @@ use euc_weather::{
 };
 use euc_world::{
     payload_kind_hash, Activation, CellId, CellPayloadKind, CellState, CellStreamer, DataLayerId,
-    GridDesc, PartitionRole, PayloadRecord, ScriptedIo, StreamConfig, WorldManifest,
+    DataLayerKind, GridDesc, LayerState, ManifestLayer, PartitionRole, PayloadRecord, ScriptedIo,
+    StreamConfig, WorldManifest,
 };
 use euc_world_cook::ManifestBuilder;
 
@@ -278,15 +280,41 @@ struct Rig {
 
 impl Rig {
     fn new(payloads: &[(CellId, Vec<u8>)], role: PartitionRole, server_relevant: bool) -> Rig {
+        let payloads: Vec<_> = payloads
+            .iter()
+            .map(|(c, bytes)| (*c, None, bytes.clone()))
+            .collect();
+        Self::layered(&payloads, &[], role, server_relevant)
+    }
+
+    /// A world with these data layers, each given to the kind as the manifest lists it.
+    fn layered(
+        payloads: &[(CellId, Option<DataLayerId>, Vec<u8>)],
+        layers: &[(DataLayerId, i16)],
+        role: PartitionRole,
+        server_relevant: bool,
+    ) -> Rig {
         let mut builder = ManifestBuilder::new(grid());
+        for &(id, priority) in layers {
+            builder.add_layer(ManifestLayer {
+                id,
+                kind: DataLayerKind::DestructionState,
+                priority,
+                replicated: false,
+            });
+        }
         let mut io = ScriptedIo::new(3);
-        for (c, bytes) in payloads {
-            let id = AssetId((u128::from(SHELTER) << 65) | (u128::from(c.to_bits()) << 1) | 1);
+        for (c, layer, bytes) in payloads {
+            let id = AssetId(
+                (u128::from(SHELTER) << 65) ^ (u128::from(layer.map_or(0, |l| l.0)) << 100)
+                    | (u128::from(c.to_bits()) << 1)
+                    | 1,
+            );
             builder.add_payload(
                 *c,
                 PayloadRecord {
                     kind: SHELTER,
-                    layer: None,
+                    layer: *layer,
                     asset: id,
                     level: 0,
                     stored_bytes: bytes.len() as u32,
@@ -297,9 +325,12 @@ impl Rig {
         }
         let manifest = WorldManifest::open(builder.finish().unwrap()).unwrap();
         let mut activation = Activation::new(role);
-        activation
-            .register_payload_kind(Box::new(ShelterKind::new(grid(), server_relevant)))
-            .unwrap();
+        let mut kind = ShelterKind::new(grid(), server_relevant);
+        for layer in manifest.layers() {
+            activation.set_layer_priority(layer.id, layer.priority);
+            kind.set_layer_priority(layer.id, layer.priority);
+        }
+        activation.register_payload_kind(Box::new(kind)).unwrap();
         Rig {
             streamer: CellStreamer::new(manifest, StreamConfig::default()),
             io,
@@ -364,38 +395,476 @@ fn the_shelter_kind_follows_cells_in_and_out() {
     assert_eq!(rig.activation.counters().unknown_kind_payloads, 0);
 }
 
+/// A mask of cell (0, 0) whose every texel has this exposure.
+fn flat(exposure: u8) -> ShelterMask {
+    mask(cell(0, 0), |_, _| [exposure, 255])
+}
+
+/// The exposure byte at the middle of cell (0, 0); `None` with no mask resident.
+fn resident(world: &World) -> Option<u8> {
+    let e = world
+        .resource::<ShelterMap>()?
+        .exposure_at(at(64.0, 64.0))?;
+    Some((e * 255.0).round() as u8)
+}
+
+fn revision(world: &World) -> u64 {
+    world
+        .resource::<ShelterMap>()
+        .map_or(0, ShelterMap::revision)
+}
+
 #[test]
-fn a_layer_shelter_payload_is_counted_not_applied() {
+fn a_layers_mask_replaces_the_base_while_it_is_active() {
     let mut kind = ShelterKind::new(grid(), true);
     let mut world = World::new(WorldDesc::default());
+    let (c, layer) = (cell(0, 0), DataLayerId(4));
+    kind.on_loaded(c, None, &roofed().encode(), &mut world)
+        .unwrap();
+    assert_eq!((kind.staged(), resident(&world)), (1, None));
+    kind.on_activate(c, &mut world);
+    let under_the_roof = |world: &World| {
+        let map = world.resource::<ShelterMap>().unwrap();
+        assert_eq!(map.len(), 1);
+        (
+            map.exposure_at(at(10.0, 10.0)).unwrap(),
+            map.capacity_at(at(10.0, 10.0)).unwrap(),
+        )
+    };
+    assert_eq!(under_the_roof(&world), (0.0, 1.0));
+    assert_eq!((kind.staged(), revision(&world)), (0, 1));
+    // The roof is gone, and the rubble under it sheds water. Loaded, it changes nothing.
+    let broken = mask(c, |_, _| [255, 0]);
+    kind.on_loaded(c, Some(layer), &broken.encode(), &mut world)
+        .unwrap();
+    assert_eq!(under_the_roof(&world), (0.0, 1.0));
+    assert_eq!((kind.staged(), revision(&world)), (1, 1));
+    kind.on_layer_activate(c, layer, &mut world);
+    assert_eq!(under_the_roof(&world), (1.0, 0.0));
+    assert_eq!((kind.staged(), revision(&world)), (0, 2));
+    // Switched off, the base mask is back whole, in one change.
+    kind.on_layer_deactivate(c, layer, &mut world);
+    kind.on_layer_unloaded(c, layer, &mut world);
+    assert_eq!(under_the_roof(&world), (0.0, 1.0));
+    assert_eq!((kind.staged(), revision(&world)), (0, 3));
+    // The cell goes with the layer on: nothing is left of either.
+    kind.on_loaded(c, Some(layer), &broken.encode(), &mut world)
+        .unwrap();
+    kind.on_layer_activate(c, layer, &mut world);
+    kind.on_deactivate(c, &mut world);
+    kind.on_unloaded(c, &mut world);
+    assert!(world.resource::<ShelterMap>().unwrap().is_empty());
+    assert_eq!(kind.staged(), 0);
+}
+
+#[test]
+fn a_layer_shelters_a_cell_without_a_base_mask() {
+    let mut kind = ShelterKind::new(grid(), true);
+    let mut world = World::new(WorldDesc::default());
+    let (c, layer) = (cell(0, 0), DataLayerId(4));
+    kind.on_loaded(c, Some(layer), &flat(7).encode(), &mut world)
+        .unwrap();
+    kind.on_layer_activate(c, layer, &mut world);
+    assert_eq!(resident(&world), Some(7));
+    kind.on_layer_deactivate(c, layer, &mut world);
+    kind.on_layer_unloaded(c, layer, &mut world);
+    assert_eq!(resident(&world), None);
+    assert!(world.resource::<ShelterMap>().unwrap().is_empty());
+}
+
+#[test]
+fn layers_over_one_cell_follow_the_override_order() {
     let c = cell(0, 0);
+    // Id, priority, exposure: the priority decides, then the id; one below 0 still wins over
+    // the base.
+    let (low, high, tied) = (DataLayerId(9), DataLayerId(2), DataLayerId(5));
+    let layers = [(low, -3i16, 10u8), (high, 20, 20), (tied, 20, 30)];
+    let mut kind = ShelterKind::new(grid(), true);
+    let mut world = World::new(WorldDesc::default());
+    kind.on_loaded(c, None, &flat(255).encode(), &mut world)
+        .unwrap();
+    for (layer, priority, exposure) in layers {
+        kind.set_layer_priority(layer, priority);
+        kind.on_loaded(c, Some(layer), &flat(exposure).encode(), &mut world)
+            .unwrap();
+    }
+    kind.on_activate(c, &mut world);
+    // Every layer that came with the cell is active: the tie goes to the greater id.
+    assert_eq!((resident(&world), revision(&world)), (Some(30), 1));
+    kind.on_layer_deactivate(c, tied, &mut world);
+    assert_eq!(resident(&world), Some(20));
+    // The lowest going changes nothing, and nothing is told to refresh.
+    let before = revision(&world);
+    kind.on_layer_deactivate(c, low, &mut world);
+    assert_eq!((resident(&world), revision(&world)), (Some(20), before));
+    kind.on_layer_deactivate(c, high, &mut world);
+    assert_eq!(resident(&world), Some(255));
+    kind.on_layer_activate(c, low, &mut world);
+    assert_eq!(resident(&world), Some(10));
+    kind.on_layer_activate(c, tied, &mut world);
+    kind.on_layer_activate(c, high, &mut world);
+    assert_eq!(resident(&world), Some(30));
+}
+
+#[test]
+fn the_resident_mask_depends_only_on_the_active_layers() {
+    let c = cell(0, 0);
+    let layers = [
+        (DataLayerId(1), 5i16, 40u8),
+        (DataLayerId(2), 0, 80),
+        (DataLayerId(3), 5, 120),
+        (DataLayerId(8), -1, 160),
+    ];
+    let run = |seed: u64| {
+        let mut rng = Rng::stream(seed, StreamId::from_name("euc_weather.tests.layers"));
+        let mut kind = ShelterKind::new(grid(), true);
+        let mut world = World::new(WorldDesc::default());
+        for (layer, priority, _) in layers {
+            kind.set_layer_priority(layer, priority);
+        }
+        kind.on_loaded(c, None, &flat(200).encode(), &mut world)
+            .unwrap();
+        kind.on_activate(c, &mut world);
+        let mut on = [false; 4];
+        let mut seen = Vec::new();
+        for _ in 0..200 {
+            let i = rng.next_u32() as usize % layers.len();
+            let (layer, _, exposure) = layers[i];
+            on[i] = !on[i];
+            if on[i] {
+                kind.on_loaded(c, Some(layer), &flat(exposure).encode(), &mut world)
+                    .unwrap();
+                kind.on_layer_activate(c, layer, &mut world);
+            } else {
+                kind.on_layer_deactivate(c, layer, &mut world);
+                kind.on_layer_unloaded(c, layer, &mut world);
+            }
+            // The greatest (priority, id) of what is on, whatever the history.
+            let expected = (0..4)
+                .filter(|i| on[*i])
+                .max_by_key(|i| (layers[*i].1, layers[*i].0 .0))
+                .map_or(200, |i| layers[i].2);
+            assert_eq!(resident(&world), Some(expected), "{on:?}");
+            seen.push((expected, revision(&world)));
+        }
+        seen
+    };
+    // The same switches give the same masks and the same revisions.
+    assert_eq!(run(1), run(1));
+    assert_ne!(run(1), run(2));
+}
+
+/// A kind and a world where cell (0, 0) is active with `base` and has `layers`, each an id, a
+/// priority and a mask, loaded and off.
+fn layered(
+    base: Option<&ShelterMask>,
+    layers: &[(DataLayerId, i16, ShelterMask)],
+) -> (ShelterKind, World) {
+    let c = cell(0, 0);
+    let mut kind = ShelterKind::new(grid(), true);
+    let mut world = World::new(WorldDesc::default());
+    if let Some(base) = base {
+        kind.on_loaded(c, None, &base.encode(), &mut world).unwrap();
+    }
+    kind.on_activate(c, &mut world);
+    for (layer, priority, mask) in layers {
+        kind.set_layer_priority(*layer, *priority);
+        kind.on_loaded(c, Some(*layer), &mask.encode(), &mut world)
+            .unwrap();
+    }
+    (kind, world)
+}
+
+/// The `[exposure, capacity]` bytes the map reads at the middle of each of cell (0, 0)'s
+/// `side²` texels; `None` with no mask resident.
+fn texels(world: &World, side: usize) -> Option<Vec<[u8; 2]>> {
+    let map = world.resource::<ShelterMap>()?;
+    let byte = |v: f32| (v * 255.0).round() as u8;
+    let mid = |v: usize| (v as f64 + 0.5) * 128.0 / side as f64;
+    (0..side * side)
+        .map(|i| {
+            let p = at(mid(i % side), mid(i / side));
+            Some([byte(map.exposure_at(p)?), byte(map.capacity_at(p)?)])
+        })
+        .collect()
+}
+
+#[test]
+fn two_broken_roofs_in_one_cell_both_show() {
+    let c = cell(0, 0);
+    let (west, east) = (DataLayerId(4), DataLayerId(6));
+    // Two houses. Each layer is the whole cell with one of them gone, as TERR-39 cooks it.
+    let town = |west_stands: bool, east_stands: bool| {
+        mask(c, |x, z| match (x, z) {
+            (10..20, 10..20) if west_stands => [0, 255],
+            (60..80, 10..20) if east_stands => [0, 255],
+            _ => [255, 255],
+        })
+    };
+    let (mut kind, mut world) = layered(
+        Some(&town(true, true)),
+        &[(west, 0, town(false, true)), (east, 0, town(true, false))],
+    );
+    let roofs = |world: &World| {
+        let map = world.resource::<ShelterMap>().unwrap();
+        [15.0, 70.0].map(|x| map.exposure_at(at(x, 15.0)).unwrap())
+    };
+    assert_eq!(roofs(&world), [0.0, 0.0]);
+    kind.on_layer_activate(c, east, &mut world);
+    assert_eq!(roofs(&world), [0.0, 1.0]);
+    kind.on_layer_activate(c, west, &mut world);
+    assert_eq!(roofs(&world), [1.0, 1.0]);
+    // The 4 m means the clipmap reads are the combined mask's too: the map is the one that has
+    // the cell's mask with both gone.
+    let whole = map_with([town(false, false)]);
+    let map = world.resource::<ShelterMap>().unwrap();
+    assert_eq!(map.heap_bytes(), whole.heap_bytes());
+    assert_eq!((map.len(), map.revision()), (1, 3));
+    // One mended, the other still broken; then both stand.
+    kind.on_layer_deactivate(c, east, &mut world);
+    assert_eq!(roofs(&world), [1.0, 0.0]);
+    kind.on_layer_deactivate(c, west, &mut world);
+    assert_eq!(roofs(&world), [0.0, 0.0]);
+    assert_eq!(revision(&world), 5);
+}
+
+#[test]
+fn each_texel_is_the_highest_layers_that_differs_from_the_base() {
+    let c = cell(0, 0);
+    let (low, high) = (DataLayerId(9), DataLayerId(2));
+    // By column: which layer says something other than the base's [100, 50].
+    let base = mask(c, |_, _| [100, 50]);
+    let below = mask(c, |x, _| match x % 4 {
+        1 => [10, 50],
+        2 => [20, 60],
+        _ => [100, 50],
+    });
+    let above = mask(c, |x, _| match x % 4 {
+        // Only the capacity differs: the texel is still the higher layer's, both bytes.
+        2 => [100, 70],
+        3 => [30, 50],
+        _ => [100, 50],
+    });
+    let (mut kind, mut world) = layered(Some(&base), &[(low, -1, below), (high, 3, above)]);
+    let row = |world: &World| texels(world, 128).unwrap()[..4].to_vec();
+    kind.on_layer_activate(c, high, &mut world);
+    assert_eq!(row(&world), [[100, 50], [100, 50], [100, 70], [30, 50]]);
+    kind.on_layer_activate(c, low, &mut world);
+    assert_eq!(row(&world), [[100, 50], [10, 50], [100, 70], [30, 50]]);
+    kind.on_layer_deactivate(c, high, &mut world);
+    assert_eq!(row(&world), [[100, 50], [10, 50], [20, 60], [100, 50]]);
+}
+
+#[test]
+fn layers_combine_over_open_sky_without_a_base() {
+    let c = cell(0, 0);
+    let (a, b) = (DataLayerId(1), DataLayerId(2));
+    let tent = |from: usize| {
+        mask(c, move |x, _| match x {
+            x if (from..from + 8).contains(&x) => [0, 255],
+            _ => [255, 255],
+        })
+    };
+    let (mut kind, mut world) = layered(None, &[(a, 0, tent(0)), (b, 0, tent(64))]);
+    kind.on_layer_activate(c, a, &mut world);
+    kind.on_layer_activate(c, b, &mut world);
+    let row = texels(&world, 128).unwrap();
+    assert_eq!([row[4][0], row[32][0], row[68][0]], [0, 255, 0]);
+    kind.on_layer_deactivate(c, a, &mut world);
+    kind.on_layer_deactivate(c, b, &mut world);
+    assert!(world.resource::<ShelterMap>().unwrap().is_empty());
+}
+
+#[test]
+fn masks_of_several_resolutions_combine_at_the_finest() {
+    let c = cell(0, 0);
+    let (coarse, fine) = (DataLayerId(1), DataLayerId(2));
+    let mut two_metre = ShelterMask::open(c, 2.0, 64);
+    two_metre.exposure[5] = 0;
+    let mut half_metre = ShelterMask::open(c, 0.5, 256);
+    half_metre.exposure[100] = 9;
+    let base = ShelterMask::open(c, 1.0, 128);
+    let (mut kind, mut world) = layered(
+        Some(&base),
+        &[(coarse, 0, two_metre), (fine, 0, half_metre)],
+    );
+    kind.on_layer_activate(c, fine, &mut world);
+    kind.on_layer_activate(c, coarse, &mut world);
+    let texels = texels(&world, 256).unwrap();
+    for (i, [exposure, _]) in texels.into_iter().enumerate() {
+        // The 2 m texel from x = 10 m is four of 0.5 m a side; the fine one is itself.
+        let expected = match (i % 256, i / 256) {
+            (20..24, 0..4) => 0,
+            (100, 0) => 9,
+            _ => 255,
+        };
+        assert_eq!(exposure, expected, "{i}");
+    }
+}
+
+#[test]
+fn combined_masks_depend_only_on_the_active_layers() {
+    let c = cell(0, 0);
+    let run = |seed: u64| {
+        let mut rng = Rng::stream(seed, StreamId::from_name("euc_weather.tests.combined"));
+        let base = mask(c, |x, z| [(x * z) as u8, (x + z) as u8]);
+        // Each layer changes a square of the cell; the squares overlap. The last changes
+        // nothing.
+        let ids = [(1, 5i16), (2, 0), (3, 5), (8, -1), (9, 2)];
+        let layers: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(n, &(id, priority))| {
+                let mut m = base.clone();
+                let (x0, z0) = (rng.range_u32(0..64) as usize, rng.range_u32(0..64) as usize);
+                for i in 0..if n == 4 { 0 } else { 64 * 64 } {
+                    let i = (z0 + i / 64) * 128 + x0 + i % 64;
+                    m.exposure[i] = rng.range_u32(0..4) as u8 * 80;
+                    m.puddle_capacity[i] = rng.range_u32(0..4) as u8 * 80;
+                }
+                (DataLayerId(id), priority, m)
+            })
+            .collect();
+        let (mut kind, mut world) = layered(Some(&base), &layers);
+        // The masks from the lowest to the highest.
+        let mut order = [0, 1, 2, 3, 4];
+        order.sort_by_key(|&i| (layers[i].1, layers[i].0 .0));
+        let planes = |m: &ShelterMask| -> Vec<[u8; 2]> {
+            let both = m.exposure.iter().zip(&m.puddle_capacity);
+            both.map(|(e, p)| [*e, *p]).collect()
+        };
+        let ground = planes(&base);
+        let mut on = [false; 5];
+        let mut last = (ground.clone(), revision(&world));
+        for _ in 0..30 {
+            let i = rng.range_u32(0..5) as usize;
+            on[i] = !on[i];
+            if on[i] {
+                kind.on_layer_activate(c, layers[i].0, &mut world);
+            } else {
+                kind.on_layer_deactivate(c, layers[i].0, &mut world);
+            }
+            let mut expected = ground.clone();
+            for &i in order.iter().filter(|&&i| on[i]) {
+                let layer = planes(&layers[i].2);
+                for ((out, new), under) in expected.iter_mut().zip(layer).zip(&ground) {
+                    if new != *under {
+                        *out = new;
+                    }
+                }
+            }
+            assert_eq!(texels(&world, 128).unwrap(), expected, "{on:?}");
+            // The revision moves when the resident mask changes, and only then.
+            let moved = u64::from(expected != last.0);
+            assert_eq!(revision(&world), last.1 + moved, "{on:?}");
+            last = (expected, last.1 + moved);
+        }
+        last
+    };
+    assert_eq!(run(1), run(1));
+    assert_ne!(run(1), run(2));
+}
+
+#[test]
+fn destruction_layers_stream_in_and_out_over_a_live_cell() {
+    let (a, b) = (cell(0, 0), cell(1, 0));
+    let (holed, gone) = (DataLayerId(7), DataLayerId(3));
+    let layers = [(holed, 1), (gone, 2)];
+    let payloads = [
+        (a, None, flat(0).encode()),
+        (a, Some(holed), flat(100).encode()),
+        (a, Some(gone), flat(255).encode()),
+        (b, None, mask(b, |_, _| [50, 255]).encode()),
+        // A layer whose mask names another cell fails alone.
+        (b, Some(gone), flat(255).encode()),
+    ];
+    let run = || {
+        let mut rig = Rig::layered(&payloads, &layers, PartitionRole::Client, false);
+        let mut seen = Vec::new();
+        rig.streamer.set_wanted(a, true, None);
+        rig.streamer.set_wanted(b, true, None);
+        rig.run(12);
+        seen.push((resident(&rig.world), revision(&rig.world)));
+        for (layer, state) in [
+            (gone, LayerState::Active),
+            (holed, LayerState::Active),
+            (gone, LayerState::Loaded),
+            (holed, LayerState::Inactive),
+            (gone, LayerState::Active),
+        ] {
+            rig.streamer.set_layer_state(layer, state);
+            rig.run(60);
+            assert!(rig.streamer.layers_settled());
+            assert_eq!(rig.streamer.state(a), CellState::Active);
+            seen.push((resident(&rig.world), revision(&rig.world)));
+        }
+        let masks: Vec<_> = seen.iter().map(|(mask, _)| mask.unwrap()).collect();
+        // Base, gone, gone over holed, holed alone, base, gone.
+        assert_eq!(masks, [0, 255, 255, 100, 0, 255]);
+        assert_eq!(rig.streamer.state(b), CellState::Active);
+        assert!(rig
+            .streamer
+            .layer_failure(b, gone)
+            .unwrap()
+            .contains("another cell"));
+        let map = rig.map().unwrap();
+        assert_eq!(map.exposure_at(at(150.0, 10.0)), Some(50.0 / 255.0));
+        // The cell goes and comes back with the layer on: it arrives in one change.
+        rig.streamer.set_wanted(a, false, None);
+        rig.run(12);
+        assert_eq!(resident(&rig.world), None);
+        let before = revision(&rig.world);
+        rig.streamer.set_wanted(a, true, None);
+        rig.run(12);
+        assert_eq!(resident(&rig.world), Some(255));
+        assert_eq!(revision(&rig.world), before + 1);
+        seen
+    };
+    assert_eq!(run(), run());
+}
+
+#[test]
+fn a_lost_roof_lets_the_rain_in() {
+    let mut world = world(storm(), 60.0, 2);
+    let mut kind = ShelterKind::new(grid(), false);
+    let (c, layer) = (cell(0, 0), DataLayerId(4));
+    kind.on_loaded(c, None, &roofed().encode(), &mut world)
+        .unwrap();
+    kind.on_activate(c, &mut world);
+    let mut clipmap = WetnessClipmap::new();
+    clipmap.set_centre(at(64.0, 64.0));
+    world.insert_resource(clipmap);
+    tick(&mut world, 7_200);
+    let floor = |world: &World| {
+        let map = world.resource::<ShelterMap>().unwrap();
+        wetness(world).sample_sheltered(at(10.5, 10.5), map).wetness
+    };
+    // The clipmap's 1 m texel over the same spot.
+    let texel = |world: &World| {
+        let level = world
+            .resource::<WetnessClipmap>()
+            .unwrap()
+            .level(0)
+            .unwrap();
+        level.texels[10 * 256 + 10][0]
+    };
+    assert_eq!((floor(&world), texel(&world)), (0.0, 0));
     kind.on_loaded(
         c,
-        None,
+        Some(layer),
         &ShelterMask::open(c, 1.0, 128).encode(),
         &mut world,
     )
     .unwrap();
-    kind.on_activate(c, &mut world);
-    let layer = DataLayerId(4);
-    // A destruction state's roofless mask: counted and left out, not even decoded.
-    kind.on_loaded(c, Some(layer), &roofed().encode(), &mut world)
-        .unwrap();
-    kind.on_loaded(c, Some(layer), b"not a mask", &mut world)
-        .unwrap();
     kind.on_layer_activate(c, layer, &mut world);
-    assert_eq!(kind.ignored_layer_payloads(), 2);
-    assert_eq!(kind.staged(), 0);
-    let map = world.resource::<ShelterMap>().unwrap();
-    assert_eq!(map.len(), 1);
-    assert_eq!(map.exposure_at(at(10.0, 10.0)), Some(1.0));
-    assert_eq!(map.revision(), 1);
+    // The clipmap hears of it, as of any mask that comes: a pass of its rows takes 30 ticks.
+    tick(&mut world, 60);
+    assert!(floor(&world) > 0.9, "{}", floor(&world));
+    assert!(texel(&world) > 220, "{}", texel(&world));
     kind.on_layer_deactivate(c, layer, &mut world);
     kind.on_layer_unloaded(c, layer, &mut world);
-    assert_eq!(world.resource::<ShelterMap>().unwrap().len(), 1);
-    kind.on_deactivate(c, &mut world);
-    kind.on_unloaded(c, &mut world);
-    assert!(world.resource::<ShelterMap>().unwrap().is_empty());
+    tick(&mut world, 60);
+    assert_eq!((floor(&world), texel(&world)), (0.0, 0));
 }
 
 #[test]

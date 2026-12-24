@@ -16,7 +16,9 @@ use euc_platform::{
     DisplaySettings, MonitorInfo, Side, WindowMode, MONITOR_KEY, REFRESH_KEY, RESOLUTION_KEY,
     WINDOW_MODE_KEY,
 };
-use euc_reflect::settings::{Catalogue, Kind, ModuleSettings, SettingValue, Tier};
+use euc_reflect::settings::{
+    Catalogue, Kind, ModuleSettings, Resolved, Setting, SettingValue, Tier,
+};
 use euc_reflect::{CVarRegistry, LocKey};
 use euc_rhi::Device;
 use euc_ui::{LocArg, SubtitleSettings, TextSource, UiSettings};
@@ -135,10 +137,57 @@ pub fn known_facts(facts: AdapterFacts) -> Option<AdapterFacts> {
 /// The renderer's quality tier for a preset.
 pub fn renderer_tier(tier: Tier) -> euc_renderer::QualityTier {
     match tier {
-        Tier::Low => euc_renderer::QualityTier::Low,
+        // The renderer has no tier below Low; Phone's own values reach it as settings
+        // ([`PlayerSettings::value`]).
+        Tier::Phone | Tier::Low => euc_renderer::QualityTier::Low,
         Tier::Medium => euc_renderer::QualityTier::Medium,
         Tier::High => euc_renderer::QualityTier::High,
         Tier::Ultra => euc_renderer::QualityTier::Ultra,
+    }
+}
+
+/// The settings in force at one moment ([`PlayerSettings::values`]).
+pub struct PlayerValues<'a> {
+    settings: &'a PlayerSettings,
+    resolved: Resolved,
+}
+
+impl PlayerValues<'_> {
+    /// [`PlayerSettings::value`].
+    pub fn get(&self, key: &str) -> Option<SettingValue> {
+        let setting = self.setting(key)?;
+        if setting.phone.is_some() && self.resolved.tier == Some(Tier::Phone) {
+            self.give(key);
+        }
+        (setting.player.is_none() || self.settings.honours(key) || self.settings.given(key))
+            .then(|| self.in_force(key))
+            .flatten()
+    }
+
+    /// Notes that the owner of `key`, a row the game may not show, was given a value: from now on
+    /// it always gets one ([`PlayerSettings::value`]).
+    pub(crate) fn give(&self, key: &str) {
+        if !self.settings.honours(key) && !self.settings.given(key) {
+            let mut given = self
+                .settings
+                .given
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            given.insert(key.into());
+        }
+    }
+
+    pub(crate) fn locks(&self) -> &crate::SessionLocks {
+        self.settings.store.locks()
+    }
+
+    /// The value of a row whether or not the game shows it: what its owner runs on.
+    pub fn in_force(&self, key: &str) -> Option<SettingValue> {
+        self.resolved.get(key).cloned()
+    }
+
+    pub(crate) fn setting(&self, key: &str) -> Option<&Setting> {
+        self.settings.store.catalogue().setting(key)
     }
 }
 
@@ -367,6 +416,9 @@ pub struct PlayerSettings {
     cvars: CVarRegistry,
     pub(crate) rebinding: Option<crate::controls::Rebinding>,
     display_hdr: bool,
+    /// Rows the game does not show that their owners were given values for, by the Phone preset
+    /// or an automatic quality step. A lock because reading a value adds to it.
+    given: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl PlayerSettings {
@@ -389,6 +441,7 @@ impl PlayerSettings {
                 cvars: CVarRegistry::new(),
                 rebinding: None,
                 display_hdr: false,
+                given: Default::default(),
             },
             report,
         )
@@ -397,6 +450,12 @@ impl PlayerSettings {
     /// The rows the game honours; empty means every live player row.
     pub fn rows(&self) -> &[String] {
         &self.rows
+    }
+
+    /// Whether a row the game does not show has been given a value ([`PlayerValues::give`]).
+    fn given(&self, key: &str) -> bool {
+        let given = self.given.lock().unwrap_or_else(|e| e.into_inner());
+        given.contains(key)
     }
 
     fn honours(&self, key: &str) -> bool {
@@ -466,17 +525,20 @@ impl PlayerSettings {
     /// The value of a row the game honours. Player rows it does not show read as unset, so
     /// their owners keep their own defaults. A row with no player scope is not a row of the
     /// Settings screen: it reads as the game's saved value, else its default, whether or not
-    /// the game lists it (SET-11). Pass `|k| settings.value(k)` to a module's `from_settings`
-    /// or `apply_settings`.
+    /// the game lists it (SET-11). At the Phone preset a hidden row with a phone value reads as
+    /// that value, since no owner has defaults for a phone (SET-20); it reads as the preset's
+    /// from then on, because an owner given no value keeps the one it has. Pass
+    /// `|k| settings.value(k)` to a module's `from_settings` or `apply_settings`.
     pub fn value(&self, key: &str) -> Option<SettingValue> {
-        let fixed = self
-            .store
-            .catalogue()
-            .setting(key)
-            .is_some_and(|s| s.player.is_none());
-        (fixed || self.honours(key))
-            .then(|| self.store.get(key))
-            .flatten()
+        self.values().get(key)
+    }
+
+    /// Every value of [`PlayerSettings::value`] worked out once, for reading many.
+    pub fn values(&self) -> PlayerValues<'_> {
+        PlayerValues {
+            settings: self,
+            resolved: self.store.resolved(),
+        }
     }
 
     /// The preset in effect (its base when rows were edited).

@@ -42,6 +42,8 @@ fn timeline_semaphore(raw: &ash::Device, initial: u64) -> Result<vk::Semaphore, 
 pub(crate) struct PhysQueue {
     raw: Mutex<vk::Queue>,
     pub family: u32,
+    /// The pipeline stages its family has, of those the engine uses.
+    pub stages: vk::PipelineStageFlags2,
     semaphore: vk::Semaphore,
     state: Mutex<QueueState>,
     /// Treated as a queue of a family other than graphics, which no driver here has.
@@ -113,10 +115,12 @@ impl PhysQueue {
         raw: &ash::Device,
         queue: vk::Queue,
         family: u32,
+        stages: vk::PipelineStageFlags2,
     ) -> Result<Self, vk::Result> {
         Ok(Self {
             raw: Mutex::new(queue),
             family,
+            stages,
             semaphore: timeline_semaphore(raw, 0)?,
             state: Mutex::new(QueueState::default()),
             #[cfg(test)]
@@ -152,7 +156,7 @@ pub(crate) struct Timeline {
     max_difference: u64,
     /// The next submit fails as a lost device's would, since no driver here loses one.
     #[cfg(test)]
-    lose_next_submit: AtomicBool,
+    pub(crate) lose_next_submit: AtomicBool,
     /// The next submit is refused before the driver sees it, as one out of host memory is.
     #[cfg(test)]
     pub(crate) refuse_next_submit: AtomicBool,
@@ -819,20 +823,6 @@ impl Queue {
                 "submit inside a staging fill closure".into(),
             );
         }
-        let frame = shared.staging.frame();
-        for list in &lists {
-            if let Some(copied) = list.staging_frame
-                && copied != frame
-            {
-                return refuse(
-                    ValidationKind::EncoderState,
-                    format!(
-                        "command list copies a staging slice from frame {copied}; the ring is at \
-                         frame {frame}"
-                    ),
-                );
-            }
-        }
         if waits
             .iter()
             .chain(signals)
@@ -897,6 +887,23 @@ impl Queue {
         // serial must not be taken twice.
         if let Some(lost) = shared.timeline.lost_error() {
             return Err(lost);
+        }
+        // Under the submit lock, which `end_frame` advances the frame under: a slice valid here stays
+        // so until this submit has its serial, and the frame's end tags the chunk with that or a
+        // newer one.
+        let frame = shared.staging.frame();
+        for list in &lists {
+            if let Some(copied) = list.staging_frame
+                && copied != frame
+            {
+                return refuse(
+                    ValidationKind::EncoderState,
+                    format!(
+                        "command list copies a staging slice from frame {copied}; the ring is at \
+                         frame {frame}"
+                    ),
+                );
+            }
         }
         // Under the submit lock: a destroy tags its resource with a serial read through this lock,
         // so one that comes after this check waits for this submit.
@@ -1023,6 +1030,12 @@ impl Queue {
         let mut read_list = reads
             .as_ref()
             .map(|reads| crate::copy::record_reads(&self.device, self.kind, &reads.pending));
+        // Images a list needs in another state than they will be in are moved right before it.
+        let mut moves = crate::barriers::plan_moves(
+            &self.device,
+            self.kind,
+            uploads.iter().chain(read_list.iter()).chain(lists.iter()),
+        );
         let mut wait_pairs: Vec<(vk::Semaphore, u64)> = waits
             .iter()
             .map(|(fence, value)| (fence.inner.semaphore, *value))
@@ -1048,11 +1061,9 @@ impl Queue {
                     .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
             })
             .collect();
-        let buffer_infos: Vec<vk::CommandBufferSubmitInfo> = uploads
-            .iter()
-            .chain(read_list.iter())
-            .chain(lists.iter())
-            .filter_map(CommandList::raw)
+        let buffer_infos: Vec<vk::CommandBufferSubmitInfo> = moves
+            .buffers(uploads.iter().chain(read_list.iter()).chain(lists.iter()))
+            .into_iter()
             .map(|buffer| vk::CommandBufferSubmitInfo::default().command_buffer(buffer))
             .collect();
         let signal_infos: Vec<vk::SemaphoreSubmitInfo> = std::iter::once((queue.semaphore, serial))
@@ -1082,7 +1093,14 @@ impl Queue {
             // buffer or texture destroyed before this submit (checked above; one destroyed later
             // waits for its serial). The staging ring's pending list, then the readback ring's,
             // come first in the batch: both were just recorded from pools of this queue's family,
-            // and every chunk the uploads read was closed with no fill still writing it.
+            // and every chunk the uploads read was closed with no fill still writing it. A list of
+            // layout moves, recorded just now likewise, runs before each list that needs its
+            // images in other states, so each image is in the layout every barrier and copy names
+            // when it runs (VUID-VkImageMemoryBarrier2-oldLayout-01197,
+            // VUID-vkCmdCopyImage-srcImageLayout-00128 and the rules like it). That holds for
+            // lists on one queue, or on queues of the graphics family the caller ordered with a
+            // fence: states follow the order of submits, and `queue_waits` does not yet order two
+            // queues whose lists only read one image but in different states (RHI-11b).
             //
             // Each signalled value is above the semaphore's current value and lands after every
             // value pending on it (VUID-VkSubmitInfo2-semaphore-03882): a queue's serials rise
@@ -1107,9 +1125,9 @@ impl Queue {
                     .queue_submit2(*raw_queue, &[submit], vk::Fence::null())
             }
         };
-        // Later uses rely on the pending list's layout moves, so a batch goes without it only if
-        // it is empty.
-        let unrecorded = uploads.as_ref().is_some_and(|list| list.raw().is_none());
+        // A batch goes without its pending uploads or its layout moves only if there are none.
+        let unrecorded =
+            moves.unrecorded || uploads.as_ref().is_some_and(|list| list.raw().is_none());
         #[cfg(test)]
         let unrecorded = {
             if shared.timeline.lose_while_recording.load(Ordering::Relaxed) {
@@ -1156,13 +1174,16 @@ impl Queue {
                 {
                     list.retire(serial);
                 }
+                moves.retire(serial);
                 if closing.is_some() {
                     shared.staging.after_submit(serial);
                 }
                 return Err(lost);
             }
-            // Nothing ran: the closed chunks take the newest serial before this one, and the
-            // pending uploads are dropped (and said so), but for new images' first layout moves.
+            // Nothing ran: the closed chunks take the newest serial before this one, the pending
+            // uploads are dropped (and said so), and every image rests in the state it did. Their
+            // own list goes first, as it names the chunks and holds no pin.
+            drop(uploads.take());
             if closing.is_some() {
                 shared.staging.after_submit(*submitted);
             }
@@ -1173,27 +1194,23 @@ impl Queue {
                 Some(reads) => shared.readback.reads_dropped(*submitted, reads),
                 None => shared.readback.after_submit(*submitted, std::iter::empty()),
             }
-            if let Some(closing) = &closing {
-                shared.staging.put_back_inits(shared, &closing.pending);
-            }
-            if closing.as_ref().is_some_and(|c| {
-                c.pending
-                    .iter()
-                    .any(|p| !matches!(p, crate::staging::Pending::Init { .. }))
-            }) {
+            if closing.as_ref().is_some_and(|c| !c.pending.is_empty()) {
                 shared.errors.report(
                     ValidationKind::Backend,
                     "pending uploads were dropped with a failed submit",
                 );
             }
             let what = if unrecorded {
-                "no command buffer for the pending uploads, so the submit was not made"
+                "no command buffer for the pending uploads or layout moves, so the submit was not \
+                 made"
             } else {
                 "vkQueueSubmit2"
             };
             return refuse(ValidationKind::Backend, format!("{what}: {err}"));
         }
         *submitted = serial;
+        moves.commit();
+        moves.retire(serial);
         if closing.is_some() || reads.is_some() {
             shared.resources.pending_carried(serial);
         }

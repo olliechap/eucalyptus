@@ -100,7 +100,8 @@ euc_physics = { workspace = true, optional = true }
 # materials' pipelines), a peer at L5 (runtime-kernel spec, "Game client").
 euc_package = { workspace = true }
 # SDL3 gamepads (PLAT-10). `gamepads-gilrs` links gilrs on macOS only, until PLAT-13 (PLAT-11).
-euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs"] }
+# `speech` is menu narration's system voice, in a browser too (UI-31).
+euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs", "speech"] }
 euc_post = { workspace = true, optional = true }
 euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
@@ -116,10 +117,10 @@ euc_vfx = { workspace = true, optional = true }
 thiserror = { workspace = true }
 winit = { workspace = true }
 
-# Screen readers (UI-12): AccessKit's bridge on Windows and macOS, for every native game. The
-# browser has no AccessKit backend; its bridge is UI-29.
+# Screen readers (UI-12): AccessKit's bridge on Windows, macOS and Linux (UI-28), for every native
+# game. The browser has no AccessKit backend; its bridge is UI-29.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs", "accessibility"] }
+euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs", "speech", "accessibility"] }
 # Population tiers on characters and crowd bodies (`install_population_tiers`, CHAR-29):
 # population is shared and character rendering client only, so this client crate joins them.
 # Native only: `euc_population` does not build for wasm32, and a browser game has no population.
@@ -131,9 +132,12 @@ euc_population = { workspace = true, optional = true }
 js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
-web-sys = { workspace = true, features = ["CanvasRenderingContext2d", "console", "CssStyleDeclaration", "Document", "Element", "Headers", "HtmlCanvasElement", "HtmlElement", "ImageData", "Node", "ReadableStream", "ReadableStreamDefaultReader", "RequestInit", "Response", "Window"] }
+web-sys = { workspace = true, features = ["CanvasRenderingContext2d", "console", "CssStyleDeclaration", "Document", "Element", "Headers", "HtmlCanvasElement", "HtmlElement", "ImageData", "MediaQueryList", "Node", "ReadableStream", "ReadableStreamDefaultReader", "RequestInit", "Response", "Window"] }
 
 [dev-dependencies]
+# content.rs and client_2d.rs sign test packages with keys made on the spot (IO-37). For every
+# target: the browser's library tests compile content.rs's too (`xtask wasm-test`).
+ed25519-dalek = { workspace = true }
 
 # The browser tests (KERN-45), on a stand-in WebTransport in node (`xtask wasm-test`, which builds
 # this crate lean: no default features, `net`).
@@ -150,6 +154,11 @@ euc_audio_codec = { workspace = true }
 euc_transport = { workspace = true }
 # smoke.rs draws a networked smoke on a client of the gameplay-net scene (GAME-44).
 euc_gameplay_net = { workspace = true, features = ["tools"] }
+# examples/third_person.rs is a small 3D game: gameplay's pawns and camera, and an enemy that
+# paths over a navmesh baked from the level's colliders (KERN-53).
+euc_gameplay = { workspace = true }
+euc_nav = { workspace = true }
+euc_nav_build = { workspace = true, features = ["physics"] }
 euc_math = { workspace = true }
 euc_physics = { workspace = true }
 euc_replication = { workspace = true }
@@ -164,6 +173,12 @@ euc_verify = { workspace = true }
 euc_rhi = { workspace = true, features = ["test-support"] }
 # population_tiers.rs installs population on a grid (CHAR-29).
 euc_world = { workspace = true }
+
+# The 3D guide's game (docs/guide/start-3d.md), with its own tests.
+[[example]]
+name = "third_person"
+required-features = ["world"]
+test = true
 
 # The networked loop and the dedicated-server host (euc_server) over loopback (KERN-35, KERN-38).
 [[test]]

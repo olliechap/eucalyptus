@@ -48,15 +48,16 @@ struct PostParams {
     lens0: vec4<f32>,
     // Flare intensity, flare threshold, dirt intensity, flare ghosts.
     lens1: vec4<f32>,
-    // Bokeh highlight weight, how much of objects' motion blurs, frame number, 0.
+    // Bokeh highlight weight, how much of objects' motion blurs, frame number, 1 to limit colours by render pixel.
     fx: vec4<f32>,
-    // HDR output: paper white in nits, headroom (peak over paper white), 0, 0.
+    // HDR output: paper white in nits, headroom (peak over paper white). The colour limit: steps
+    // between a channel's darkest and brightest shade (0 off), dither (POST-35).
     hdr: vec4<f32>,
 };
 struct ViewFlags {
     // History valid (TAA: bit 1 also when last frame's thin-feature lock is valid, bit 2 when
     // the colour history is the compact `Rg11b10Ufloat`), exposure snap, reactive mask bound,
-    // bloom levels.
+    // bloom levels: those the first level holds, and in bits 8 up those the lens's level holds.
     flags: vec4<u32>,
 };
 
@@ -808,10 +809,37 @@ fn fs_upscale(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(src_at(render_uv(pos.xy / u_view.output.xy)), 0.0);
 }
 
+// The `nearest` upscale: the render pixel an output pixel's centre lies in, unfiltered.
+@fragment
+fn fs_upscale_nearest(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(hdr_finite(textureLoad(src_tex, render_texel(pos.xy * u_view.output.zw), 0).rgb), 0.0);
+}
+
 @fragment
 fn fs_down_first(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let out_size = vec2<f32>(textureDimensions(src_tex)) * 0.5;
-    var c = downsample13(pos.xy / max(floor(out_size), vec2<f32>(1.0)));
+    return first_level(downsample13(pos.xy / max(floor(out_size), vec2<f32>(1.0))));
+}
+
+// The light bloom's first level, a quarter of the output on each axis (POST-36): a tent over 8 by 8
+// source pixels, in 16 taps of 2 by 2, so a small highlight's glow holds as it moves.
+@fragment
+fn fs_down_first_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(src_tex));
+    let uv = pos.xy / max(floor(size * 0.25), vec2<f32>(1.0));
+    let at = array<f32, 4>(-3.0, -1.0, 1.0, 3.0);
+    let weight = array<f32, 4>(0.125, 0.375, 0.375, 0.125);
+    var c = vec3<f32>(0.0);
+    for (var y = 0u; y < 4u; y = y + 1u) {
+        for (var x = 0u; x < 4u; x = x + 1u) {
+            c = c + src_at(uv + vec2<f32>(at[x], at[y]) / size) * (weight[x] * weight[y]);
+        }
+    }
+    return first_level(c);
+}
+
+fn first_level(blurred: vec3<f32>) -> vec4<f32> {
+    var c = blurred;
     let threshold = params.bloom.x;
     if (threshold > 0.0) {
         // Soft knee on exposed luminance.
@@ -873,8 +901,23 @@ fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         + src_at(uv + vec2<f32>(0.0, -t.y)) + src_at(uv + vec2<f32>(0.0, t.y))) * 2.0;
     b = b + src_at(uv - t) + src_at(uv + t) + src_at(uv + vec2<f32>(-t.x, t.y))
         + src_at(uv + vec2<f32>(t.x, -t.y));
+    return blend_bloom(scene, b / 16.0);
+}
+
+// Four bilinear samples of the chain a pixel, half a texel out (POST-36).
+@fragment
+fn fs_composite_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let scene = hdr_finite4(textureLoad(scene_tex, vec2<i32>(pos.xy), 0));
+    let uv = pos.xy / u_view.output.xy;
+    let h = 0.5 / vec2<f32>(textureDimensions(src_tex));
+    let b = src_at(uv - h) + src_at(uv + h) + src_at(uv + vec2<f32>(h.x, -h.y))
+        + src_at(uv + vec2<f32>(-h.x, h.y));
+    return blend_bloom(scene, b * 0.25);
+}
+
+fn blend_bloom(scene: vec4<f32>, b: vec3<f32>) -> vec4<f32> {
     // Out of the chain's scale (POST-31).
-    let bloom = b / (16.0 * BLOOM_CHAIN_SCALE * max(f32(view_flags.flags.w), 1.0));
+    let bloom = b / (BLOOM_CHAIN_SCALE * max(f32(view_flags.flags.w & 0xffu), 1.0));
     let intensity = params.bloom.z;
     var c = scene.rgb + bloom * intensity;
     if (params.bloom.x <= 0.0) {
@@ -898,6 +941,18 @@ const LUT_MAX_EV: f32 = 6.5;
 fn srgb_encode(x: vec3<f32>) -> vec3<f32> {
     let c = clamp(x, vec3<f32>(0.0), vec3<f32>(1.0));
     return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+}
+
+fn srgb_decode(x: vec3<f32>) -> vec3<f32> {
+    return select(pow((x + 0.055) / 1.055, vec3<f32>(2.4)), x / 12.92, x <= vec3<f32>(0.04045));
+}
+
+// The 4 by 4 ordered dither's threshold at a pixel, inside 0..1 (`color::dither_threshold`).
+fn dither_threshold(p: vec2<u32>) -> f32 {
+    let q = p & vec2<u32>(3u);
+    let x = q.x ^ q.y;
+    let m = ((x & 1u) << 3u) | ((q.y & 1u) << 2u) | (x & 2u) | (q.y >> 1u);
+    return (f32(m) + 0.5) / 16.0;
 }
 
 // The exposed colour of one texel (edges repeat), squeezed into 0..1 by `x / (1 + x)` for
@@ -998,6 +1053,15 @@ fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let l = clamp(dot(out, LUMA), 0.0, 1.0);
         let n = grain_noise(vec2<u32>(pos.xy), u32(params.fx.z));
         out = clamp(out + vec3<f32>(n * params.lens0.w * 2.0 * sqrt(l * (1.0 - l))), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    // Fewer colours (`color::ColorLimit::apply`): even steps of the encoded colour, dithered.
+    if (params.hdr.z > 0.0) {
+        var at = vec2<u32>(pos.xy);
+        if (params.fx.w > 0.5) {
+            at = vec2<u32>(render_texel(pos.xy * u_view.output.zw));
+        }
+        let shift = 0.5 + (dither_threshold(at) - 0.5) * params.hdr.w;
+        out = srgb_decode(floor(srgb_encode(out) * params.hdr.z + shift) / params.hdr.z);
     }
     if (params.tone.w == 1.0) {
         // The history length, decoded from TAA's packed alpha (`taa_history_alpha`). TAA keeps a
@@ -1325,8 +1389,8 @@ pub const LENS_WGSL: &str = r#"
 
 // The part of the blurred image whose exposed luminance is over the flare threshold.
 fn bright_at(uv: vec2<f32>) -> vec3<f32> {
-    // The chain's second level holds the sum of the levels below it.
-    let levels = max(f32(view_flags.flags.w) - 1.0, 1.0);
+    // The chain's quarter-size level holds the sum of itself and the levels below it.
+    let levels = max(f32(view_flags.flags.w >> 8u), 1.0);
     // Out of the chain's scale (POST-31).
     let s = hdr_finite(textureSampleLevel(bright_tex, lin, uv, 0.0).rgb) / (levels * BLOOM_CHAIN_SCALE);
     let l = dot(s, LUMA) * max(state.exposure, 1e-12);

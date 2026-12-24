@@ -9,8 +9,15 @@
 //! only when it passes, through a temporary file so a failed write leaves the old map. Each
 //! paint returns the cells it changed as they were, so painting them back undoes it. Nothing
 //! here draws or needs a GPU.
+//!
+//! The reading tools also read chunked maps (`.tilechunks`, TILE-05; TILE-16) without holding
+//! one whole: `tilemap_list` and `tilemap_info` read the meta and tables, `tilemap_read` also the
+//! chunks under its rectangle, and `tilemap_validate` every chunk, one at a time. A chunked map
+//! is cook output, so painting is refused: paint its source and cook it again.
 
+use std::collections::BTreeMap;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 use euc_agent_surface::{
@@ -18,10 +25,14 @@ use euc_agent_surface::{
 };
 use serde_json::{json, Value};
 
-use crate::{TileId, TileMapAsset, EMPTY_TILE};
+use crate::chunked::{ChunkCells, StreamedLayer};
+use crate::{ChunkKey, ChunkedMap, LayerRef, TileId, TileMapAsset, EMPTY_TILE};
 
 /// The ending a cooked map's file name has, for these tools.
 pub const MAP_SUFFIX: &str = ".tilemap.ron";
+/// The ending a chunked map's file name has: a dot and
+/// [`TILE_CHUNKS_EXTENSION`](crate::TILE_CHUNKS_EXTENSION).
+pub const CHUNKED_MAP_SUFFIX: &str = ".tilechunks";
 /// The folder `tilemap_list` searches, from the project root.
 pub const MAPS_DIR: &str = "content";
 /// The most cells one `tilemap_read` returns.
@@ -30,7 +41,8 @@ pub const MAX_READ_CELLS: u64 = 4096;
 pub const MAX_PAINT_CELLS: u64 = 65_536;
 /// The most changed cells a paint returns as they were; past this, `previous` is cut short.
 pub const MAX_PREVIOUS: usize = 4096;
-/// The largest map file the tools read (64 MiB).
+/// The largest `.tilemap.ron` file the tools read (64 MiB). A chunked map is read in parts,
+/// each bounded by its format, so its file may be larger.
 const MAX_MAP_BYTES: u64 = 64 << 20;
 /// The most files `tilemap_list` looks at.
 const MAX_LIST_FILES: usize = 4096;
@@ -50,6 +62,15 @@ enum LayerKind {
 }
 
 impl LayerKind {
+    /// The layer as a chunked map names it.
+    fn streamed(self, map: &ChunkedMap) -> Option<&StreamedLayer> {
+        let layer = match self {
+            LayerKind::Tiles(i) => LayerRef::Tile(u16::try_from(i).ok()?),
+            LayerKind::Values(i) => LayerRef::Value(u16::try_from(i).ok()?),
+        };
+        map.streamed_layer(layer)
+    }
+
     fn name(self) -> &'static str {
         match self {
             LayerKind::Tiles(_) => "tiles",
@@ -65,6 +86,68 @@ struct Rect {
     row: u32,
     width: u32,
     height: u32,
+}
+
+/// A map opened to read: whole, or a chunked map's meta and tables with the file its chunks are
+/// read from.
+enum OpenMap {
+    Whole(TileMapAsset),
+    Chunked { map: ChunkedMap, file: fs::File },
+}
+
+impl OpenMap {
+    /// Opens the map at `path`, a canonical path whose name ends in one of the two suffixes.
+    fn open(path: &Path) -> Result<Self, String> {
+        if is_chunked(path) {
+            open_chunked(path).map(|(map, file)| OpenMap::Chunked { map, file })
+        } else {
+            read_map(path).map(OpenMap::Whole)
+        }
+    }
+
+    /// The map; a chunked map's streamed layers have their sizes and no cells.
+    fn asset(&self) -> &TileMapAsset {
+        match self {
+            OpenMap::Whole(asset) => asset,
+            OpenMap::Chunked { map, .. } => map.asset(),
+        }
+    }
+
+    fn chunked(&self) -> Option<&ChunkedMap> {
+        match self {
+            OpenMap::Whole(_) => None,
+            OpenMap::Chunked { map, .. } => Some(map),
+        }
+    }
+
+    /// The chunks of layer `kind` under `rect`, by column and row: none for a layer held whole.
+    fn chunks_under(
+        &mut self,
+        kind: LayerKind,
+        rect: Rect,
+    ) -> Result<BTreeMap<(u32, u32), ChunkCells>, String> {
+        let mut out = BTreeMap::new();
+        let OpenMap::Chunked { map, file } = self else {
+            return Ok(out);
+        };
+        let Some(layer) = kind.streamed(map).copied() else {
+            return Ok(out);
+        };
+        if rect.width == 0 || rect.height == 0 {
+            return Ok(out);
+        }
+        let c = map.chunk_cells();
+        for cy in rect.row / c..=(rect.row + rect.height - 1) / c {
+            for cx in rect.col / c..=(rect.col + rect.width - 1) / c {
+                let key = ChunkKey {
+                    layer: layer.layer,
+                    chunk: (cx, cy),
+                };
+                out.insert(key.chunk, read_chunk(map, file, key)?);
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// One cell to paint: a tile (or `None` for empty) or a value, and a flip.
@@ -92,17 +175,17 @@ impl TilemapSurface {
                 "use a path relative to the project root, without `..`",
             ));
         }
-        if !relative.ends_with(MAP_SUFFIX) {
+        if !relative.ends_with(MAP_SUFFIX) && !relative.ends_with(CHUNKED_MAP_SUFFIX) {
             return Err(ToolError::invalid(
                 pointer,
-                format!("a map's file name ends in `{MAP_SUFFIX}`"),
+                format!("a map's file name ends in `{MAP_SUFFIX}` or `{CHUNKED_MAP_SUFFIX}`"),
             ));
         }
         let full = self.root.join(relative);
         let (Ok(real), Ok(root)) = (full.canonicalize(), self.root.canonicalize()) else {
             return Err(ToolError::not_found(
                 format!("map `{relative}`"),
-                "Maps are `.tilemap.ron` files under the project root; tilemap_list lists them.",
+                "Maps are `.tilemap.ron` and `.tilechunks` files under the project root; tilemap_list lists them.",
             ));
         };
         if !real.starts_with(&root) {
@@ -111,11 +194,32 @@ impl TilemapSurface {
                 "the path leaves the project root",
             ));
         }
+        // The canonical path has the name the file is read by, whatever a link was called.
+        if is_chunked(&real) != relative.ends_with(CHUNKED_MAP_SUFFIX) {
+            return Err(ToolError::invalid(
+                pointer,
+                "the path links to a file of another kind; name the map itself",
+            ));
+        }
         Ok(real)
     }
 
+    fn open(&self, relative: &str) -> Result<OpenMap, ToolError> {
+        let path = self.resolve(relative, "/map")?;
+        OpenMap::open(&path).map_err(ToolError::failed)
+    }
+
+    /// The whole map to paint, and where to write it back.
     fn load(&self, relative: &str) -> Result<(PathBuf, TileMapAsset), ToolError> {
         let path = self.resolve(relative, "/map")?;
+        if is_chunked(&path) {
+            return Err(ToolError::invalid(
+                "/map",
+                format!(
+                    "a `{CHUNKED_MAP_SUFFIX}` map is cook output and is not painted; paint its `{MAP_SUFFIX}` source and cook it again"
+                ),
+            ));
+        }
         let asset = read_map(&path).map_err(ToolError::failed)?;
         Ok((path, asset))
     }
@@ -147,7 +251,7 @@ impl TilemapSurface {
                     && path
                         .file_name()
                         .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.ends_with(MAP_SUFFIX))
+                        .is_some_and(|n| n.ends_with(MAP_SUFFIX) || n.ends_with(CHUNKED_MAP_SUFFIX))
                 {
                     files.push(path);
                 }
@@ -158,16 +262,23 @@ impl TilemapSurface {
             .iter()
             .map(|path| {
                 let rel = relative_to(&self.root, path);
-                match read_map(path) {
-                    Ok(map) => json!({
-                        "map": rel,
-                        "width": map.width,
-                        "height": map.height,
-                        "tile_size": [map.tile_width, map.tile_height],
-                        "layers": map.map.layers.len(),
-                        "value_layers": map.values.len(),
-                        "object_layers": map.map.objects.len(),
-                    }),
+                match OpenMap::open(path) {
+                    Ok(open) => {
+                        let map = open.asset();
+                        let mut entry = json!({
+                            "map": rel,
+                            "width": map.width,
+                            "height": map.height,
+                            "tile_size": [map.tile_width, map.tile_height],
+                            "layers": map.map.layers.len(),
+                            "value_layers": map.values.len(),
+                            "object_layers": map.map.objects.len(),
+                        });
+                        if let Some(chunked) = open.chunked() {
+                            entry["streamed_layers"] = json!(chunked.streamed().count());
+                        }
+                        entry
+                    }
                     Err(error) => json!({ "map": rel, "error": error }),
                 }
             })
@@ -181,7 +292,13 @@ impl TilemapSurface {
     }
 
     fn info(&self, relative: &str) -> Result<Value, ToolError> {
-        let (_, map) = self.load(relative)?;
+        let open = self.open(relative)?;
+        let map = open.asset();
+        // A streamed layer's chunks come from the tables: nothing counts its cells.
+        let streamed = |kind: LayerKind| {
+            let chunked = open.chunked()?;
+            Some(streamed_json(chunked, kind.streamed(chunked)?))
+        };
         let tilesets: Vec<Value> = map
             .tilesets
             .iter()
@@ -201,14 +318,9 @@ impl TilemapSurface {
             .map
             .layers
             .iter()
-            .map(|layer| {
-                let used = layer
-                    .tiles
-                    .tiles
-                    .iter()
-                    .filter(|&&t| t != EMPTY_TILE)
-                    .count();
-                json!({
+            .enumerate()
+            .map(|(index, layer)| {
+                let mut entry = json!({
                     "name": layer.name,
                     "size": [layer.tiles.width, layer.tiles.height],
                     "order": layer.order,
@@ -216,22 +328,35 @@ impl TilemapSurface {
                     "offset": [layer.offset.0, layer.offset.1],
                     "parallax": [layer.parallax.0, layer.parallax.1],
                     "hidden": layer.hidden,
-                    "filled_cells": used,
                     "flipped": !layer.tiles.flips.is_empty(),
-                })
+                });
+                if let Some((chunks, flips)) = streamed(LayerKind::Tiles(index)) {
+                    entry["flipped"] = json!(flips);
+                    entry["streamed"] = chunks;
+                } else {
+                    let tiles = &layer.tiles.tiles;
+                    entry["filled_cells"] =
+                        json!(tiles.iter().filter(|&&t| t != EMPTY_TILE).count());
+                }
+                entry
             })
             .collect();
         let values: Vec<Value> = map
             .values
             .iter()
-            .map(|layer| {
-                json!({
+            .enumerate()
+            .map(|(index, layer)| {
+                let mut entry = json!({
                     "name": layer.name,
                     "size": [layer.width, layer.height],
                     "cell_size": [layer.cell_width, layer.cell_height],
                     "offset": [layer.offset.0, layer.offset.1],
                     "hidden": layer.hidden,
-                })
+                });
+                if let Some((chunks, _)) = streamed(LayerKind::Values(index)) {
+                    entry["streamed"] = chunks;
+                }
+                entry
             })
             .collect();
         let objects: Vec<Value> = map
@@ -240,7 +365,7 @@ impl TilemapSurface {
             .iter()
             .map(|layer| json!({ "name": layer.name, "objects": layer.objects.len() }))
             .collect();
-        Ok(json!({
+        let mut out = json!({
             "map": relative,
             "version": map.version,
             "width": map.width,
@@ -251,15 +376,19 @@ impl TilemapSurface {
             "value_layers": values,
             "object_layers": objects,
             "properties": map.properties.keys().collect::<Vec<_>>(),
-        }))
+        });
+        if let Some(chunked) = open.chunked() {
+            out["chunk_cells"] = json!(chunked.chunk_cells());
+        }
+        Ok(out)
     }
 
     fn read(&self, args: &Args<'_>) -> Result<Value, ToolError> {
         let relative = args.required_str("map")?;
-        let (_, map) = self.load(relative)?;
+        let mut open = self.open(relative)?;
         let name = args.required_str("layer")?;
-        let kind = find_layer(&map, name)?;
-        let (width, height) = layer_size(&map, kind);
+        let kind = find_layer(open.asset(), name)?;
+        let (width, height) = layer_size(open.asset(), kind);
         let rect = rect_arg(args, width, height)?;
         let cells = u64::from(rect.width) * u64::from(rect.height);
         if cells > MAX_READ_CELLS {
@@ -271,6 +400,17 @@ impl TilemapSurface {
                 ),
             ));
         }
+        let chunks = open.chunks_under(kind, rect).map_err(ToolError::failed)?;
+        // The cell's chunk and its place in it, for a streamed layer.
+        let streamed = open.chunked().and_then(|map| {
+            let (layer, c) = (*kind.streamed(map)?, map.chunk_cells());
+            Some(move |col: u32, row: u32| {
+                let at = (col / c, row / c);
+                let across = layer.chunk_size(c, at).map_or(0, |size| size.0);
+                (at, (row % c * across + col % c) as usize)
+            })
+        });
+        let map = open.asset();
         let mut rows = Vec::with_capacity(rect.height as usize);
         let mut flips = Vec::new();
         let mut any_flip = false;
@@ -279,16 +419,28 @@ impl TilemapSurface {
             let mut flip_line = Vec::new();
             for col in rect.col..rect.col + rect.width {
                 let (c, r) = (col as i32, row as i32);
+                let chunk = streamed.as_ref().and_then(|find| {
+                    let (at, cell) = find(col, row);
+                    Some((chunks.get(&at)?, cell))
+                });
                 match kind {
                     LayerKind::Tiles(i) => {
-                        let tiles = &map.map.layers[i].tiles;
-                        line.push(tile_json(tiles.get(c, r).unwrap_or(EMPTY_TILE)));
-                        let flip = tiles.flip(c, r);
+                        let (tile, flip) = match chunk {
+                            Some((cells, at)) => (cells.tile(at), cells.flip(at)),
+                            None => {
+                                let tiles = &map.map.layers[i].tiles;
+                                (tiles.get(c, r).unwrap_or(EMPTY_TILE), tiles.flip(c, r))
+                            }
+                        };
+                        line.push(tile_json(tile));
                         any_flip |= flip != 0;
                         flip_line.push(flip);
                     }
                     LayerKind::Values(i) => {
-                        line.push(json!(map.values[i].get(c, r).unwrap_or(0)));
+                        line.push(json!(match chunk {
+                            Some((cells, at)) => cells.value(at),
+                            None => map.values[i].get(c, r).unwrap_or(0),
+                        }));
                     }
                 }
             }
@@ -408,8 +560,12 @@ impl TilemapSurface {
 
     fn validate(&self, relative: &str) -> Result<Value, ToolError> {
         let path = self.resolve(relative, "/map")?;
-        Ok(match read_map(&path) {
-            Ok(_) => json!({ "map": relative, "ok": true }),
+        let checked = OpenMap::open(&path).and_then(|open| match open {
+            OpenMap::Whole(_) => Ok(()),
+            OpenMap::Chunked { map, mut file } => check_chunks(&map, &mut file),
+        });
+        Ok(match checked {
+            Ok(()) => json!({ "map": relative, "ok": true }),
             Err(error) => json!({ "map": relative, "ok": false, "error": error }),
         })
     }
@@ -424,13 +580,104 @@ fn relative_to(root: &Path, path: &Path) -> String {
         .join("/")
 }
 
-/// A map at `path`, a canonical path (no links left in it), read only if it is a regular file
-/// of at most [`MAX_MAP_BYTES`] (TILE-13, as VOX-15's `read_regular`). The type and size are
-/// checked on the opened handle, so the check and the read are of the same file. On unix the
+fn is_chunked(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(CHUNKED_MAP_SUFFIX))
+}
+
+/// A streamed layer's chunks across and down, how many hold cells and their bytes, and whether
+/// it stores flips.
+fn streamed_json(map: &ChunkedMap, layer: &StreamedLayer) -> (Value, bool) {
+    let (mut stored, mut bytes) = (0u64, 0u64);
+    for key in layer_keys(layer) {
+        if let Some((_, len)) = map.chunk_range(key).filter(|r| r.1 != 0) {
+            stored += 1;
+            bytes += u64::from(len);
+        }
+    }
+    let chunks = json!({
+        "chunks": [layer.chunks.0, layer.chunks.1],
+        "stored_chunks": stored,
+        "bytes": bytes,
+    });
+    (chunks, layer.flips)
+}
+
+fn layer_keys(layer: &StreamedLayer) -> impl Iterator<Item = ChunkKey> {
+    let (layer, (across, down)) = (layer.layer, layer.chunks);
+    (0..down).flat_map(move |cy| {
+        (0..across).map(move |cx| ChunkKey {
+            layer,
+            chunk: (cx, cy),
+        })
+    })
+}
+
+/// The chunked map at `path` (canonical, as [`open_regular`] needs): its meta and tables, read
+/// in the format's two steps, and the open file. The length the header announces is checked
+/// against the file's before anything is allocated for it, and the file must reach the end of
+/// its last chunk.
+fn open_chunked(path: &Path) -> Result<(ChunkedMap, fs::File), String> {
+    let (mut file, len) = open_regular(path)?;
+    let mut head = Vec::new();
+    (&mut file)
+        .take(ChunkedMap::HEADER_BYTES as u64)
+        .read_to_end(&mut head)
+        .map_err(|e| e.to_string())?;
+    let prefix_len = ChunkedMap::prefix_len(&head).map_err(|e| e.to_string())?;
+    if prefix_len > len {
+        return Err(format!(
+            "the file's {len} bytes are shorter than the {prefix_len} its header and tables take"
+        ));
+    }
+    let prefix = read_range(&mut file, 0, prefix_len)?;
+    let map = ChunkedMap::decode(&prefix).map_err(|e| e.to_string())?;
+    if map.data_end() > len {
+        return Err(format!(
+            "the chunks run to byte {}, past the file's {len}",
+            map.data_end()
+        ));
+    }
+    Ok((map, file))
+}
+
+/// `len` bytes at `offset`; the caller has checked `len` against the file or the format.
+fn read_range(file: &mut fs::File, offset: u64, len: u64) -> Result<Vec<u8>, String> {
+    let mut bytes = vec![0; usize::try_from(len).map_err(|e| e.to_string())?];
+    file.seek(SeekFrom::Start(offset))
+        .and_then(|_| file.read_exact(&mut bytes))
+        .map_err(|e| format!("{len} bytes at {offset}: {e}"))?;
+    Ok(bytes)
+}
+
+fn read_chunk(map: &ChunkedMap, file: &mut fs::File, key: ChunkKey) -> Result<ChunkCells, String> {
+    match map.chunk_range(key) {
+        None => Err(format!("{key:?} is past its layer")),
+        Some((_, 0)) => Ok(ChunkCells::Empty),
+        Some((offset, len)) => {
+            let bytes = read_range(file, offset, u64::from(len))?;
+            map.decode_chunk(key, &bytes).map_err(|e| e.to_string())
+        }
+    }
+}
+
+/// Checks every chunk's cells, holding one chunk at a time.
+fn check_chunks(map: &ChunkedMap, file: &mut fs::File) -> Result<(), String> {
+    for layer in map.streamed() {
+        for key in layer_keys(&layer) {
+            read_chunk(map, file, key)?;
+        }
+    }
+    Ok(())
+}
+
+/// Opens the file at `path`, a canonical path (no links left in it), only if it is a regular
+/// file, and gives its length (TILE-13, as VOX-15's `read_regular`). The type and length are
+/// read from the opened handle, so the checks and the reads are of the same file. On unix the
 /// open neither follows a link (`O_NOFOLLOW`) nor waits for a FIFO's writer (`O_NONBLOCK`), so a
 /// FIFO is opened without blocking and refused by the handle check.
-fn read_map(path: &Path) -> Result<TileMapAsset, String> {
-    use std::io::Read;
+fn open_regular(path: &Path) -> Result<(fs::File, u64), String> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -439,7 +686,6 @@ fn read_map(path: &Path) -> Result<TileMapAsset, String> {
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let not_regular = || "the map is not a regular file".to_string();
-    let too_large = || format!("the file is more than the {MAX_MAP_BYTES} bytes these tools read");
     let file = match options.open(path) {
         Ok(file) => file,
         // A link where the canonical path had none: it was swapped after the path resolved.
@@ -451,7 +697,15 @@ fn read_map(path: &Path) -> Result<TileMapAsset, String> {
     if !meta.file_type().is_file() {
         return Err(not_regular());
     }
-    if meta.len() > MAX_MAP_BYTES {
+    Ok((file, meta.len()))
+}
+
+/// The whole map at `path` (canonical, as [`open_regular`] needs), of at most
+/// [`MAX_MAP_BYTES`].
+fn read_map(path: &Path) -> Result<TileMapAsset, String> {
+    let too_large = || format!("the file is more than the {MAX_MAP_BYTES} bytes these tools read");
+    let (file, len) = open_regular(path)?;
+    if len > MAX_MAP_BYTES {
         return Err(too_large());
     }
     let mut bytes = Vec::new();
@@ -650,11 +904,12 @@ impl AgentSurface for TilemapSurface {
     }
 
     fn summary(&self) -> &'static str {
-        "The project's cooked 2D maps (.tilemap.ron): list them, read tile sets, layers and cells, paint tile and value layers, and validate."
+        "The project's cooked 2D maps (.tilemap.ron, and .tilechunks for streamed maps): list them, read tile sets, layers and cells, paint .tilemap.ron tile and value layers, and validate."
     }
 
     fn tools(&self) -> Vec<ToolDesc> {
-        let map = json!({ "type": "string", "minLength": 1, "description": "A map's path from the project root, ending in .tilemap.ron." });
+        let map = json!({ "type": "string", "minLength": 1, "description": "A map's path from the project root, ending in .tilemap.ron or .tilechunks." });
+        let paint_map = json!({ "type": "string", "minLength": 1, "description": "A map's path from the project root, ending in .tilemap.ron. A .tilechunks map is cook output and is not painted." });
         let layer = json!({ "type": "string", "minLength": 1, "description": "A tile layer's or value layer's name." });
         let cell = json!({ "type": "integer", "minimum": 0 });
         let tile = json!({ "type": ["integer", "null"], "minimum": 0, "maximum": 65534, "description": "A tile id in the layer's tile set, null for an empty cell; on a value layer, 0 to 255." });
@@ -663,7 +918,7 @@ impl AgentSurface for TilemapSurface {
             ToolDesc::new(
                 "tilemap_list",
                 "List maps",
-                "Every .tilemap.ron file under content/, with its size in cells, tile size and layer counts, or why it does not load.",
+                "Every .tilemap.ron and .tilechunks file under content/, with its size in cells, tile size and layer counts (and, for .tilechunks, how many layers stream), or why it does not load.",
                 Permission::AssetRead,
             )
             .output(json!({"type": "object", "properties": {"dir": {"type": "string"}, "total": {"type": "integer"}, "truncated": {"type": "boolean"}, "maps": {"type": "array"}}, "required": ["dir", "total", "truncated", "maps"]}))
@@ -671,10 +926,10 @@ impl AgentSurface for TilemapSurface {
             ToolDesc::new(
                 "tilemap_info",
                 "Describe a map",
-                "A map's grid, its tile sets (index, name, image, tile count, tile size), its tile layers (size, draw order, tile set, offset, parallax, hidden, filled cells), value layers, object layers and property names.",
+                "A map's grid, its tile sets (index, name, image, tile count, tile size), its tile layers (size, draw order, tile set, offset, parallax, hidden, filled cells), value layers, object layers and property names. Of a .tilechunks map, read from its meta and tables: `chunk_cells`, and on each streamed layer `streamed` (chunks across and down, how many hold cells, their bytes) in place of the filled cells.",
                 Permission::AssetRead,
             )
-            .output(json!({"type": "object", "properties": {"map": {"type": "string"}, "version": {"type": "integer"}, "width": {"type": "integer"}, "height": {"type": "integer"}, "tile_size": {"type": "array"}, "tilesets": {"type": "array"}, "layers": {"type": "array"}, "value_layers": {"type": "array"}, "object_layers": {"type": "array"}, "properties": {"type": "array"}}, "required": ["map", "width", "height", "tile_size", "tilesets", "layers", "value_layers", "object_layers"]}))
+            .output(json!({"type": "object", "properties": {"map": {"type": "string"}, "version": {"type": "integer"}, "chunk_cells": {"type": "integer"}, "width": {"type": "integer"}, "height": {"type": "integer"}, "tile_size": {"type": "array"}, "tilesets": {"type": "array"}, "layers": {"type": "array"}, "value_layers": {"type": "array"}, "object_layers": {"type": "array"}, "properties": {"type": "array"}}, "required": ["map", "width", "height", "tile_size", "tilesets", "layers", "value_layers", "object_layers"]}))
             .example("A town map", json!({ "map": "content/maps/town.tilemap.ron" }))
             .input(json!({
                 "type": "object",
@@ -685,10 +940,11 @@ impl AgentSurface for TilemapSurface {
             ToolDesc::new(
                 "tilemap_read",
                 "Read a layer's cells",
-                "A rectangle of a tile or value layer, row by row from its top-left cell: tile ids (null for empty) and, when any is flipped, their flips; or values. At most 4096 cells; the whole layer when no rectangle is given and it fits.",
+                "A rectangle of a tile or value layer, row by row from its top-left cell: tile ids (null for empty) and, when any is flipped, their flips; or values. At most 4096 cells; the whole layer when no rectangle is given and it fits. Of a .tilechunks map, only the chunks under the rectangle are read.",
                 Permission::AssetRead,
             )
             .output(json!({"type": "object", "properties": {"map": {"type": "string"}, "layer": {"type": "string"}, "kind": {"enum": ["tiles", "values"]}, "col": {"type": "integer"}, "row": {"type": "integer"}, "width": {"type": "integer"}, "height": {"type": "integer"}, "rows": {"type": "array"}, "flips": {"type": "array"}}, "required": ["map", "layer", "kind", "col", "row", "width", "height", "rows"]}))
+            .example("Part of a streamed map", json!({ "map": "content/maps/world.tilechunks", "layer": "ground", "col": 512, "row": 256, "width": 32, "height": 32 }))
             .example("The top-left 16 by 16 of the ground", json!({ "map": "content/maps/town.tilemap.ron", "layer": "ground", "col": 0, "row": 0, "width": 16, "height": 16 }))
             .input(json!({
                 "type": "object",
@@ -715,7 +971,7 @@ impl AgentSurface for TilemapSurface {
             .input(json!({
                 "type": "object",
                 "properties": {
-                    "map": map,
+                    "map": paint_map,
                     "layer": layer,
                     "cells": {
                         "type": "array",
@@ -748,7 +1004,7 @@ impl AgentSurface for TilemapSurface {
             ToolDesc::new(
                 "tilemap_validate",
                 "Validate a map",
-                "Loads a map and checks every tile set, layer and object as the game would: ok, or the first problem.",
+                "Loads a map and checks every tile set, layer and object as the game would, and every chunk of a .tilechunks map: ok, or the first problem.",
                 Permission::AssetRead,
             )
             .output(json!({"type": "object", "properties": {"map": {"type": "string"}, "ok": {"type": "boolean"}, "error": {"type": "string"}}, "required": ["map", "ok"]}))

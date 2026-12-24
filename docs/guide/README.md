@@ -17,14 +17,26 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | I want to… | Page |
 |---|---|
 | Start a game, run it, test it | [Start a game](start.md) |
+| Start a 3D third-person game: a character, a follow camera, an enemy | [Start a 3D game](start-3d.md) |
 | Draw menus, panels and text at screen resolution over a pixel canvas | [UI](ui.md) |
 | Translate the game's text: plurals, numbers, language switching, the missing-key check | [UI](ui.md#translate-my-games-text) |
 | Make menus readable by screen readers (labels, the audit) | [UI](ui.md#make-menus-readable-by-screen-readers) |
+| Read menus aloud for players without a screen reader | [UI](ui.md#read-menus-aloud) |
 | Read keys, pads, the mouse, clicks and touch | [Input](input.md) |
 | Walk a character, collide, walk to a clicked point | [Movement](movement.md) |
-| Make many characters walk a navmesh, or a horde chase the player | [Crowds and hordes](crowds.md) |
+| Make 3D ground slippery or slow; rivers, wind, bounce pads, knockback; swimming and diving | [Surfaces and pushes](surfaces.md) |
+| Aim a character's arms, spine and head at a target | [Aiming](aiming.md) |
+| Make many characters walk a navmesh, a horde chase the player, or enemies climb walls | [Crowds and hordes](crowds.md) |
+| Make enemies fly: hover over the player, go round walls, swoop | [Flying enemies](flying.md) |
 | Draw hundreds of 3D characters: a lighter mesh by distance | [Hordes](hordes.md) |
-| Follow the player with the camera, top-down or isometric | [Camera](camera.md) |
+| Follow the player with the camera: top-down, isometric, or 3D with shake, kick and landing dip | [Camera](camera.md) |
+| Fade what is close to the camera or hides the player, in 3D | [Camera](camera.md#3d-fade-what-gets-in-the-way) |
+| Build props and maps from code, and draw them in a few draws | [Shapes from code](shapes.md) |
+| Follow, aim, shake and cut the camera in 3D; first person | [3D camera](camera-3d.md) |
+| Load a 3D character, animate it, change how it walks, jumps and climbs | [3D characters](characters-3d.md) |
+| Light a 3D scene; sky, fog, exposure, shadows | [3D lighting](lighting-3d.md) |
+| Path an enemy or a crowd round a 3D level | [3D navigation](navigation-3d.md) |
+| Slow motion, a freeze on a big hit, a pause that eases back | [Slow motion and hit stop](time.md) |
 | Have several places or rooms and move between them | [Places and rooms](places.md) |
 | Pick up, carry, equip and use items; roll loot | [Items, inventory and loot](items.md) |
 | Give a character abilities with costs, cooldowns and timed steps | [Abilities](abilities.md) |
@@ -33,7 +45,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Run conversations with choices, barks and voice lines; cutscenes that switch data layers | [Dialogue and scenes](dialogue.md) |
 | Draw hundreds of background people in 3D: looks, shadows, animation blends; textures on a modelled character | [Draw a crowd](draw-a-crowd.md) |
 | Play music and sound effects | [Audio](audio.md) |
-| Ask where the water is for boats and swimming, and how many waves to use | [Water and waves](water.md) |
+| Draw a lake, a pool or the sea, colour it, raise or drain it, put lamps in it, and ask where the water is for boats and swimming | [Water and waves](water.md) |
 | Build for the browser and package a release | [Web build](web.md) |
 | Check frames without a person looking: screenshots, replays, CPU frames | [Checking frames](checking-frames.md) |
 | Tell the engine team what is missing | [Engine feedback](engine-feedback.md) |
@@ -42,6 +54,10 @@ The [2D starter's `examples/tour.rs`](https://github.com/olliechap/eucalyptus-2d
 is a small game that uses most of these the way the pages describe: a pixel canvas, a `euc_ui`
 pause menu, keys and click-to-walk, the follow camera, a chip sound and headless tests. Every game
 made from the 2D top-down template gets a copy in its own `examples/`.
+
+The 3D pages are written round [`third_person.rs`](../../engine/crates/core/euc_client/examples/third_person.rs),
+a small 3D game in the engine repository: `cargo run --release -p euc_client --example third_person`
+from `engine/`.
 
 ## Three rules
 

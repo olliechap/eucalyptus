@@ -70,9 +70,9 @@ pub use cook::{
     check_texture_usage, cook_memory_estimate, decode_audio, decode_material, decode_skeleton,
     importer_for, is_notice_file, texture_preview, texture_usage, texture_usage_in, Artifact,
     CookMode, CookReport, CookTarget, CookedScene, CookedSceneTexture, Cooker, GateStats,
-    MemoryGate, MemoryPermit, SourceCook, COOKED_DIR, COOK_MANIFEST_FILE, LICENCE_REPORT_JSON,
-    LICENCE_REPORT_MD, NOTICES_DIR, PACKAGE_FILE, REGISTRY_FILE, TILE_CHUNKS_IMPORTER_VERSION,
-    VOXEL_BAKED_IMPORTER_VERSION,
+    MemoryGate, MemoryPermit, RegisteredSources, SourceCook, COOKED_DIR, COOK_MANIFEST_FILE,
+    LICENCE_REPORT_JSON, LICENCE_REPORT_MD, LOC_TABLE_IMPORTER_VERSION, NOTICES_DIR, PACKAGE_FILE,
+    REGISTRY_FILE, TILE_CHUNKS_IMPORTER_VERSION, VOXEL_BAKED_IMPORTER_VERSION,
 };
 pub use cook::{open_prunable_cache, shared_lifecycle_rule};
 pub use ddc::{
@@ -94,7 +94,7 @@ pub use generate::{GenerateCtx, GenerateReport, GeneratedFile, GeneratedSource, 
 #[cfg(mesh)]
 pub use gltf_import::{encode_base64, import_gltf_scene, import_gltf_scene_within, make_glb};
 pub use heightmap::{decode_heightmap, Heightmap, MAX_HEIGHTMAP_SIDE};
-pub use hot_reload::{AssetChanged, ChangeKind, ContentWatch, HotReload};
+pub use hot_reload::{AssetChanged, ChangeKind, ContentWatch, HotReload, WatchPoll};
 pub use image_import::{
     decode_data_texture, decode_jpeg_texture, decode_ktx2, decode_pixel_texture, decode_texture,
     encode_jpeg, encode_ktx2, is_jpeg, is_ktx2,
@@ -578,10 +578,12 @@ pub enum AssetFormat {
     VoxelBaked,
     /// `.tilechunks`: a chunked tilemap (`MTCH`, tilemap), packed as it is (TILE-05).
     TileChunks,
+    /// `.mloc`: one locale's cooked strings (`MLOC`, ui-runtime), packed as it is (UI-34).
+    LocTable,
 }
 
 impl AssetFormat {
-    pub const ALL: [AssetFormat; 26] = [
+    pub const ALL: [AssetFormat; 27] = [
         AssetFormat::Png,
         AssetFormat::Wav,
         AssetFormat::Gltf,
@@ -608,6 +610,7 @@ impl AssetFormat {
         AssetFormat::SheetManifest,
         AssetFormat::VoxelBaked,
         AssetFormat::TileChunks,
+        AssetFormat::LocTable,
     ];
 
     /// The format for a file's extension, ignoring case. `.sheet.json` is a sprite sheet, and
@@ -659,6 +662,7 @@ impl AssetFormat {
             AssetFormat::SheetManifest => "msheet",
             AssetFormat::VoxelBaked => "voxbaked",
             AssetFormat::TileChunks => "tilechunks",
+            AssetFormat::LocTable => "mloc",
         }
     }
 
@@ -738,6 +742,7 @@ impl AssetFormat {
             AssetFormat::SheetManifest => "Sprite sheet manifest",
             AssetFormat::VoxelBaked => "Baked voxel field",
             AssetFormat::TileChunks => "Chunked tilemap",
+            AssetFormat::LocTable => "String table",
         }
     }
 }

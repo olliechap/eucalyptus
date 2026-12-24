@@ -18,7 +18,8 @@
 //! before the queue's, gathers live particles keyed by run and distance, sorts them with a
 //! bitonic sort and writes each run's indirect draw; the queue's pass then draws each span with
 //! one indirect draw into `scene.hdr` with premultiplied blending. Lit materials light each
-//! sprite corner from the renderer's forward lighting; a view with no lit run reads none of it.
+//! sprite corner from the renderer's forward lighting (LitPerPixel ones each pixel, except on
+//! `vfx.tier` Low); a view with no lit run reads none of it.
 //! Sprites fade near opaque depth (soft particles) and hide behind it: they sample the scene
 //! depth, which the queue's pass also holds as its read-only depth attachment.
 //!
@@ -899,6 +900,7 @@ struct DrawCounters {
     runs: u64,
     lit_runs: u64,
     volume_runs: u64,
+    pixel_lit_runs: u64,
     dropped: u64,
     collapsed: u64,
 }
@@ -1675,8 +1677,10 @@ impl VfxFeature {
 
     fn resolve_draws(&mut self) {
         type Live = (u32, Option<String>, SpriteBlend, VfxRenderer);
-        let emitters: Vec<Live> = {
+        // A LitPerPixel material is lit per vertex on Low (VFX-17); both pipelines are built.
+        let (emitters, per_pixel): (Vec<Live>, bool) = {
             let mut state = self.lock();
+            let per_pixel = state.world.settings().tier != VfxTier::Low;
             let live: Vec<_> = state
                 .world
                 .live_emitters()
@@ -1693,7 +1697,8 @@ impl VfxFeature {
                 state.emitter_local_bounds[*i as usize] = *bounds;
                 state.emitter_media[*i as usize] = *medium;
             }
-            live.into_iter().map(|(draw, _)| draw).collect()
+            let emitters = live.into_iter().map(|(draw, _)| draw).collect();
+            (emitters, per_pixel)
         };
         let mut draws = vec![None; emitters.last().map_or(0, |(i, ..)| *i as usize + 1)];
         let mut unlit_draws = draws.clone();
@@ -1718,15 +1723,18 @@ impl VfxFeature {
                     pipeline: d.pipeline,
                     group: d.bind_group,
                     inputs: d.inputs,
+                    per_pixel: d.per_pixel,
                     renderer: *renderer,
                     chain: 0,
                     occluding: false,
                 };
-                let draw = id.and_then(|id| runtime.particle_draw(id, stage)).map(key);
+                let draw = id
+                    .and_then(|id| runtime.particle_draw(id, stage, per_pixel))
+                    .map(key);
                 if draw.is_some_and(|d| d.inputs.reads_forward_light()) {
                     unlit_draws[*index as usize] = runtime
                         .material_id(&default_instance_name(*renderer, *blend))
-                        .and_then(|id| runtime.particle_draw(id, stage))
+                        .and_then(|id| runtime.particle_draw(id, stage, false))
                         .map(key);
                 }
                 draws[*index as usize] = draw;
@@ -1978,7 +1986,8 @@ impl RenderFeature for VfxFeature {
     }
 
     /// Blends particles over the lit HDR, through the renderer's translucency queue (VFX-26),
-    /// so it builds before the queue is drawn.
+    /// so it builds before the queue is drawn. The simulation collides with the G-buffer as
+    /// lighting leaves it, so it builds after what draws there, such as the sea (VFX-29).
     fn uses(&self) -> Vec<ResourceUse> {
         vec![
             ResourceUse::new(InsertionPoint::Translucency, SCENE_HDR, UseKind::Modify),
@@ -1987,6 +1996,8 @@ impl RenderFeature for VfxFeature {
                 TRANSLUCENT_QUEUE,
                 UseKind::Modify,
             ),
+            ResourceUse::new(InsertionPoint::Lighting, GBUFFER_DEPTH, UseKind::Read),
+            ResourceUse::new(InsertionPoint::Lighting, GBUFFER_NORMAL, UseKind::Read),
         ]
     }
 
@@ -2887,6 +2898,11 @@ impl RenderFeature for VfxFeature {
                         .iter()
                         .filter(|k| !k.occluding && k.inputs == ParticleInputs::ForwardVolume)
                         .count() as u64;
+                    c.pixel_lit_runs += plan
+                        .runs
+                        .iter()
+                        .filter(|k| !k.occluding && k.per_pixel)
+                        .count() as u64;
                     c.dropped += plan.dropped as u64;
                     c.collapsed += plan.collapsed as u64;
                     let n = total.next_power_of_two().max(2);
@@ -3240,6 +3256,7 @@ impl RenderFeature for VfxFeature {
             ("draw_runs", state.counters.runs),
             ("lit_runs", state.counters.lit_runs),
             ("volume_runs", state.counters.volume_runs),
+            ("pixel_lit_runs", state.counters.pixel_lit_runs),
             ("draw_runs_dropped", state.counters.dropped),
             ("draw_runs_collapsed", state.counters.collapsed),
             ("scene_field_rays", state.field_rays as u64),

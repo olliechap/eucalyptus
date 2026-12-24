@@ -11,6 +11,8 @@ use euc_rhi::{
 };
 use euc_rhi_vulkan::{CommandEncoder, Device, Instance};
 
+pub use crate::shaders::*;
+
 /// How long a test waits for the GPU before it calls it a failure.
 pub const WAIT: Duration = Duration::from_secs(60);
 

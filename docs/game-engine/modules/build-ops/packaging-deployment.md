@@ -56,7 +56,7 @@
 
 **Done (the warm-up bar keeps its buffers, and a game can leave it off, PKG-28, done).** `WarmupBar` makes its atlas and vertex buffer once and writes the buffer only when the fill changes, drawing through `SpriteRenderer::record_kept`, so a boot walk of many frames creates no texture or buffer. `ClientDesc::warmup_overlay` (on by default) leaves the bar off a later launch's frames for a game that draws `Client::warmup_progress` itself; the first launch's loading screen keeps its bar. `LaunchWarmup::boot_bar` decides whether a later launch makes a bar and `LaunchWarmup::overlay` draws it while the boot walk runs. Tests: `tests/prewarm.rs` `the_boot_bar_keeps_its_buffers_and_can_be_left_off` on lavapipe, and the RHI CTS case `a_kept_buffer_rewritten_between_submits_draws_each_frames_quad`.
 
-**Done (a web release for static hosts, PKG-24, done).** `euc-package package --target web --site <folder> --out <dir> --manifest-path <game>/Cargo.toml` (or `xtask package` with the same arguments, or `xtask web --package <dir>` after the build) turns the folder `xtask web` wrote into a folder any static host serves with no server code. `web::pack_web` takes only what `xtask web` writes (`index.html`, `game.js`, `game_bg.wasm`, an optional `content.mpak` and wasm-bindgen's `snippets/`; anything else or a link is refused by name) and writes into a `.part` folder it renames, refusing an `--out` that exists. binaryen's `wasm-opt -Oz` runs when it can be started (`wasm-opt` on `PATH`, or `EUC_WASM_OPT`) and its `--version` is binaryen `WASM_OPT_MIN_VERSION` (110) or newer, with the wasm features Rust turns on for wasm32, and its output is kept when no larger; when it is not installed the report says so and how to install it, and nothing is downloaded (`--no-wasm-opt` skips it). The wasm must then fit `package.web_max_wasm_mb` (1 MB is 1,000,000 bytes) or the pack fails before writing anything. The wasm, the module and the package are renamed `<stem>.<first 16 hex digits of their blake3>.<ext>`: the module's one `game_bg.wasm` (wasm-bindgen's default path) names the hashed wasm before the module is hashed, the page's one `"./game.js"` names the hashed module, and the page names the hashed package in `<meta name="euc-content" content="...">`, which the browser client fetches instead of `content.mpak`; a page or module of another shape fails the pack rather than being guessed at. Every file gets a `.br` (brotli quality 11, window 22) and a `.gz` (miniz_oxide deflate level 10 in a gzip frame with no time or name) beside it when smaller. `_headers` gives hosts that read one (Netlify, Cloudflare Pages) `no-cache` for the page, the notices and `/`, a year and `immutable` for each hashed file and `application/wasm` for the wasm. `NOTICES.txt` and `notices.json` come from the game's browser build (`cargo metadata --filter-platform wasm32-unknown-unknown`) and `--content-licences`. The same site gives the same release bytes. The setting is read from the game's repository (`config/packaging-deployment.ron`). `xtask web`'s loopback server sends a file's `.br` or `.gz` when the request accepts it, so `xtask web --smoke --package` plays the fixture's release with the precompressed files Chromium takes over plain HTTP, and `xtask ci` runs that as `browser smoke package` (VER-70, review). The smoke fails when a file with a precompressed copy is loaded whole and uncompressed; a range request is answered from the file itself (IO-17) and is not held to that. `brotli` (9.1, BSD-3-Clause AND MIT) is used only here under `tools`. An older `wasm-opt`, or one whose version cannot be read, is not run and the report names the one found and the one needed (`WasmOptOutcome::TooOld`), since binaryen 108 and 109 write a wasm that fails in `__wbindgen_init_externref_table` (PKG-27, done). The page pins each package it ships (IO-24, review): `pack_web` opens each package, refuses one that does not open, has no block hash table ("re-cook it for web-client") or fails `verify_all`, before anything is written, and writes `<meta name="euc-content-digests" content="<url> <64 hex>; ...">` (`web::CONTENT_DIGESTS_META`) with each package's digest (`euc_io::package::PackageDigest`) under the URL the page names, one entry a URL, replacing any digests meta the site's page had; the browser client refuses any other package on every route. `WebRelease::packages` holds each package's path, digest and build id, and the report prints them, so the release log records what it pins. `_headers` is unchanged: hashed files stay immutable and the page `no-cache`. Ruling: `reviews/io24-ruling.md`. The patcher refusing an older signed build is PKG-33; Subresource Integrity on the module and wasm is PKG-34.
+**Done (a web release for static hosts, PKG-24, done).** `euc-package package --target web --site <folder> --out <dir> --manifest-path <game>/Cargo.toml` (or `xtask package` with the same arguments, or `xtask web --package <dir>` after the build) turns the folder `xtask web` wrote into a folder any static host serves with no server code. `web::pack_web` takes only what `xtask web` writes (`index.html`, `game.js`, `game_bg.wasm`, an optional `content.mpak` and wasm-bindgen's `snippets/`; anything else or a link is refused by name) and writes into a `.part` folder it renames, refusing an `--out` that exists. binaryen's `wasm-opt -Oz` runs when it can be started (`wasm-opt` on `PATH`, or `EUC_WASM_OPT`) and its `--version` is binaryen `WASM_OPT_MIN_VERSION` (110) or newer, with the wasm features Rust turns on for wasm32, and its output is kept when no larger; when it is not installed the report says so and how to install it, and nothing is downloaded (`--no-wasm-opt` skips it). The wasm must then fit `package.web_max_wasm_mb` (1 MB is 1,000,000 bytes) or the pack fails before writing anything. The wasm, the module and the package are renamed `<stem>.<first 16 hex digits of their blake3>.<ext>`: the module's one `game_bg.wasm` (wasm-bindgen's default path) names the hashed wasm before the module is hashed, the page's one `"./game.js"` names the hashed module, and the page names the hashed package in `<meta name="euc-content" content="...">`, which the browser client fetches instead of `content.mpak`; a page or module of another shape fails the pack rather than being guessed at. Every file gets a `.br` (brotli quality 11, window 22) and a `.gz` (miniz_oxide deflate level 10 in a gzip frame with no time or name) beside it when smaller. `_headers` gives hosts that read one (Netlify, Cloudflare Pages) `no-cache` for the page, the notices and `/`, a year and `immutable` for each hashed file and `application/wasm` for the wasm. `NOTICES.txt` and `notices.json` come from the game's browser build (`cargo metadata --filter-platform wasm32-unknown-unknown`) and `--content-licences`. The same site gives the same release bytes. The setting is read from the game's repository (`config/packaging-deployment.ron`). `xtask web`'s loopback server sends a file's `.br` or `.gz` when the request accepts it, so `xtask web --smoke --package` plays the fixture's release with the precompressed files Chromium takes over plain HTTP, and `xtask ci` runs that as `browser smoke package` (VER-70, review). The smoke fails when a file with a precompressed copy is loaded whole and uncompressed; a range request is answered from the file itself (IO-17) and is not held to that. `brotli` (9.1, BSD-3-Clause AND MIT) is used only here under `tools`. An older `wasm-opt`, or one whose version cannot be read, is not run and the report names the one found and the one needed (`WasmOptOutcome::TooOld`), since binaryen 108 and 109 write a wasm that fails in `__wbindgen_init_externref_table` (PKG-27, done). The page pins each package it ships (IO-24, done): `pack_web` opens each package, refuses one that does not open, has no block hash table ("re-cook it for web-client") or fails `verify_all`, before anything is written, and writes `<meta name="euc-content-digests" content="<url> <64 hex>; ...">` (`web::CONTENT_DIGESTS_META`) with each package's digest (`euc_io::package::PackageDigest`) under the URL the page names, one entry a URL, replacing any digests meta the site's page had; the browser client refuses any other package on every route. `WebRelease::packages` holds each package's path, digest and build id, and the report prints them, so the release log records what it pins. `_headers` is unchanged: hashed files stay immutable and the page `no-cache`. Ruling: `reviews/io24-ruling.md`. The patcher refusing an older signed build is PKG-33; Subresource Integrity on the module and wasm is PKG-34.
 
 **Done (the packer checks its own build's features, PKG-29, done).** `euc-package package` run directly checks the build it is about to make before it builds anything: `build_release` runs build-system's shipping rule, `euc_build::check_shipped_features`, over the game's workspace (its own `Cargo.lock` read with `--locked` when there is one) for the pack's target and `--features`, and refuses a dev-only or test-only feature of an engine or workspace crate by name and by what turned it on (the game, a game feature, or `--features`). The server image's feature proof reads `euc_build::is_test_only_feature`; its own copy of the rule and xtask's test that pinned the copy are gone. `euc_package` depends on `euc_build` only under `tools`, a same-layer edge at L5 in `engine/layers.ron`'s peers (build-system spec, Used by). Test: `tests/ship_features.rs`, on a game workspace the test writes.
 
@@ -66,7 +66,11 @@
 
 **Done (one release id at run time, PKG-14, done).** A running game's release id is its installed manifest's `build_id`: `installed_release(executable)` reads it from the manifest above the executable (hash checked, `None` outside an install), and the game client hands it to diagnostics (`set_release_id`), the crash hook and telemetry at start, so crash reports, telemetry events and the symbol store's `builds/<release id>.json` name a release the same way. The compile-time `EUC_BUILD_ID` stamp is retired; a run with no installed manifest reports `dev` and its binary's GNU build-id in the report's modules.
 
-**Still to do.** The first-launch hitch gate on the reference GPU (not run: it needs a person with that GPU). The first-launch warm-up checks file hashes but not the signature, since a playtest build is signed with a key thrown away on the runner. Real code signing, notarisation and store upload have only run against stand-in tools; they need a person with the certificates and store accounts. The Epic adapter. Live patch apply with a mount swap at a cell boundary, and an applicator a game links without the packer (PKG-09); `bench_plan`, `bench_apply` and the golden `PatchPlan` corpus. DLC entitlements, the mod packer, console targets, certification reports, and streaming hosts. For server images: assembling a dynamically linked server onto `package.server_base_image` (a registry fetch, or crane or buildah), deterministic layer compression, pushing to a registry, and building the binary from the `server-ship` profile inside the command rather than taking it with `--binary`; until then `FeatureProof` attests the cargo closure of `--game` with its features, not the bytes passed with `--binary`. TLS roots for a scratch server: link the PEM roots on Linux server builds, as the plan review rules, since `rustls-platform-verifier` finds no system store on an empty filesystem.
+**Done (a build trusts only its own content, IO-37, review).** `euc-package package` builds the game with `EUC_CONTENT_KEY` set to the public half of `--key`, which `euc_client::content_key!()` compiles in, and the same key signs the manifest and every `.mpak`. A desktop pack reads the content key back from the staged executable (`find_content_keys`) and refuses one that trusts another key or two, one with a key and no `.mpak`, and, with `--shipping`, one with packages and no key; `PackedImage::content_key` and the command's report name the key. A web release does the same on the wasm it ships, after `wasm-opt`: when the wasm carries a key, each package must be signed with it or nothing is written, and the report has a `content signature:` line, which without a key says it is not checked (`WebRelease::content_key`). Two commands serve builds packaging does not make itself: `euc-package content-key --key <secret key or .pub>` prints the variable's value for a `--binary` build, and `euc-package sign-content --key <file> --project <dir> <package.mpak>...` signs cooked packages, refusing a key inside the project; `xtask web --key <file>` uses both, on its own copies of the packages. The secret key is read only by `euc-package` and never printed. Tests: `content_keys_are_found_whole_in_a_binary`, `the_pack_build_sets_the_content_key`, `signing_content_refuses_a_key_in_the_project`, `a_pack_refuses_a_binary_that_trusts_another_key`, `a_shipping_pack_with_packages_needs_a_content_key`, `a_keyed_binary_without_a_package_is_refused`, `a_web_release_ships_only_packages_its_wasm_trusts`. Ruling: `reviews/io37-ruling.md`.
+
+**Built (the release checklist report, PKG-07, review).** `euc-package cert report` says whether one built package is ready to release, and `euc-package cert check` checks the checklists against the gate registry. The engine's own checklists are `cert/pc.ron`, `cert/dedicated-server.ron` and `cert/web.ron` (34 rows: 10 `Auto`, 24 `Manual`), protected for the qa-lead, in the engine's own ids and words; there is no console checklist and nothing from a platform holder. `euc_package::cert` (behind `tools`) reads verification's gate files and `report.json` as data, through structs of its own. An `Auto` row passes by its gate alone, from a report of the stated engine commit, a clean tree and the whole workspace, the worse of two results counting; a gate that is not in the registry fails the checklist, and one that was skipped or did not run fails its row and cannot be waived. A `Manual` row waits for a person's sign-off for that exact build key. The package is checked first (`verify_install` or `verify_archive` under the strict policy and a shipping manifest; the server image's blobs, descriptor and labels; the web page's pins and hashed files), and one that fails gives no report. A checklist from outside the project makes the report confidential, and it is not written inside the project. `cert-report.json` and `cert-report.md` hold no time, so the same inputs give the same bytes. EUC-PC-05 and EUC-SRV-04 are `Manual`, not `Auto` on `gate.fuzz` as ruled, because `gate.fuzz` fuzzes no networking crate's decoder (VER-71). The package does not record its engine commit, so the report says the caller stated it (PKG-35). Ruling: `reviews/pkg07-ruling.md`. Tests: `tests/cert.rs`, and `euc_verify`'s `tests/cert_report.rs`, which holds the two formats together.
+
+**Still to do.** The first-launch hitch gate on the reference GPU (not run: it needs a person with that GPU). The first-launch warm-up checks file hashes but not the signature, since a playtest build is signed with a key thrown away on the runner. Real code signing, notarisation and store upload have only run against stand-in tools; they need a person with the certificates and store accounts. The Epic adapter. Live patch apply with a mount swap at a cell boundary, and an applicator a game links without the packer (PKG-09); `bench_plan`, `bench_apply` and the golden `PatchPlan` corpus. DLC entitlements, the mod packer, console targets with their checklist (PKG-10), and streaming hosts. A release upload does not need a `Ready` report yet (PKG-36). For server images: assembling a dynamically linked server onto `package.server_base_image` (a registry fetch, or crane or buildah), deterministic layer compression, pushing to a registry, and building the binary from the `server-ship` profile inside the command rather than taking it with `--binary`; until then `FeatureProof` attests the cargo closure of `--game` with its features, not the bytes passed with `--binary`. TLS roots for a scratch server: link the PEM roots on Linux server builds, as the plan review rules, since `rustls-platform-verifier` finds no system store on an empty filesystem.
 
 ## Purpose and scope
 
@@ -84,7 +88,7 @@ which platform they target.
 - DLC and live content as extra mounts, ordered the way io-streaming already resolves them (patch, then DLC, then base).
 - Install-time shader/PSO payload: copy the materials manifest into the install and record that the installer must run prewarm.
 - `ModPackage`: WASM (and AOT artefacts), graph programs, assets, and the scripting `ModManifest`, signed per platform.
-- Certification checklists as data (console TRC clause IDs and an automated-or-manual flag). Not copies of confidential TRC documents.
+- Release checklists as data: the engine's own requirements, each judged by a verification gate or by a person. A platform holder's requirements, by id, text or paraphrase, stay outside the repository.
 - Dedicated server container image descriptors (OCI), consumed by online-services allocations.
 - UGC distribution metadata (identity, version, hash, capabilities) handed to online-services, which owns the UGC catalogue.
 - A notices file in every package: code dependency licences from `cargo metadata` plus the asset attribution list from [asset-database](../assets/asset-database.md).
@@ -111,7 +115,7 @@ which platform they target.
 8. **PSO install payload**: stores the materials PSO manifest and compiled blobs beside the game and emits an installer step `prewarm_pso` with a progress callback. Hitch-free first launch is the acceptance test, not a goal written only here.
 9. **`ModPackage` packer**: directory or archive containing `manifest.ron` (scripting's `ModManifest`), WASM bytes, optional `.mwasm-<platform>` AOT artefacts, cooked mod assets, and a platform signature. Rejects a mod whose API version is outside the game's supported range.
 10. **Signature and trust**: package and mod signatures use the key io-streaming already verifies (`SigningKeyRef`). Platform stores may wrap that with their own ticket; both must pass.
-11. **Certification checklist**: RON items `{id, trc_clause, platform, kind: Auto|Manual, gate_id: Option<String>, owner}`. `Auto` rows must name a verification gate. Manual rows are human sign-off records. Clause text is a studio paraphrase plus the vendor clause ID, never a paste of the confidential document.
+11. **Certification checklist**: a RON file per platform of rows `{id, text, kind: Auto(gate) | Manual, owner, evidence, waivable, clause}`. An `Auto` row names a verification gate and says in `evidence` what that gate checks for it. A `Manual` row needs a person's sign-off for the exact build. `cert/` holds the engine's own ids and words only: the repository is public, so `clause`, a platform holder's id, is accepted only in a file outside the project.
 12. **Server image descriptor**: OCI image built from the `server-ship` profile output, non-root user, health check on the transport port, digest published for `ServerAllocation`. No editor, no tools.
 13. **Store upload adapters**: thin trait per PC store (Steam-class, Epic-class, first-party) that takes a manifest and a patch plan. Console submission stays a checklist plus an exported package, because the vendor tools are external.
 14. **Cloud-streaming target (v3)**: a `PlatformTarget::StreamingHost` image that runs the client-ship binary headless-of-display plus a capture sink. Pixel transport is not this crate.
@@ -182,9 +186,23 @@ config carries no sysctls, and Kubernetes does not treat these two as pod-settab
 4 MiB (4,194,304 bytes) at the default, per socket (TRAN-27, D2). Below that the kernel grants smaller socket buffers, the server warns at bind, and
 `SocketInfo::os_dropped` counts the datagrams it costs.
 
-Certification export is a report: each checklist row is `Pass` (named gate green on this
-build), `ManualPending`, or `Fail`. Release is blocked while any row for that `PlatformTarget`
-is `Fail` or `ManualPending`.
+Certification export is a report on one built package (PKG-07, `reviews/pkg07-ruling.md`): each
+checklist row is `Pass`, `Fail`, `ManualPending`, `SignedOff` or `Waived`, and the verdict is
+`Ready` only while no row is `Fail` or `ManualPending`.
+
+- **Gates.** A row's gate id matches one in `verify/gates/*.ron` exactly, or the checklist is
+  invalid. Results come from `euc-verify` reports of the stated engine commit, a clean tree and
+  the whole workspace. The worse of two results counts. A gate that was skipped or did not run is
+  a `Fail` nobody can waive: a result can be waived, the absence of one cannot.
+- **Sign-offs and waivers.** A person writes them, in a file given with `--signoffs`; no tool, no
+  agent and no delegated ruling does. Each is for one row and one exact build key and never
+  carries over. A waiver needs its reason and a row that allows one. Once `agents/people.ron`
+  gives a role to people, only they sign its rows. The engine repository holds no such file.
+- **Build key.** A PC package's or server image's `build_id`; for a web release, the first 32 hex
+  digits of a blake3 over the path and blake3 of every file in it, in path order, so a changed
+  snippet or notice is another build. `.br` and `.gz` copies are held to their originals instead.
+- **Outside checklists.** `--checklist` adds rows and never replaces one. A report that used a
+  file from outside the project is confidential and is written outside it.
 
 ### Threading
 
@@ -294,17 +312,26 @@ impl ModPackage {
     pub fn verify(&self, key: &SigningKeyRef) -> Result<ModInfo, PackageError>;
 }
 
-#[derive(Clone, Debug, Reflect)]
-pub struct CertItem {
+pub enum CertKind { Auto { gate: String }, Manual } // an exact verification gate id
+
+pub struct CertItem {                     // euc_package::cert
     pub id: String,
-    pub platform: PlatformTarget,
-    pub trc_clause: String,               // vendor clause id only
-    pub kind: CertKind,                   // Auto | Manual
-    pub gate_id: Option<String>,          // required when Auto; opaque verification gate id
-    pub owner: String,
+    pub text: String,                     // what must be true, in our words
+    pub kind: CertKind,
+    pub owner: String,                    // a role, or a person's name
+    pub evidence: Option<String>,         // what the gate checks for this row; required when Auto
+    pub waivable: bool,                   // default true
+    pub clause: Option<String>,           // a platform holder's id; only in a file outside the project
 }
 
-pub struct CertReport { pub items: Vec<CertItemStatus> } // Pass | Fail | ManualPending
+pub struct Checklist { pub platform: CertPlatform, pub items: Vec<CertItem> }
+
+/// Pure: no files, no clock.
+impl CertReport {
+    pub fn evaluate(build: CertBuild, checklists: &[Checklist], confidential: bool,
+        gates: &BTreeSet<String>, evidence: &[GateEvidence], signoffs: &[SignOff],
+        people: &BTreeMap<String, Vec<String>>) -> Result<Self, PackageError>;
+}
 
 #[derive(Clone, Debug, Reflect)]
 pub struct ServerImage {
@@ -345,7 +372,8 @@ pub enum PackageError {
 - **PSO payload**: opaque directory referenced by hash. File names come from the materials cook artefact. This module does not parse `PipelineDesc`.
 - **`ModPackage` archive** (`.mmod`, zip): the tree in "Mods". `manifest.ron` must match scripting's `ModManifest` schema. AOT header magic `"MWAOT"` is checked, not rewritten.
 - **Notices** (`NOTICES.txt` at the package root, plus `notices.json` with `{crate, version, licence, text_hash}` and `{asset, licence, attribution}` rows): generated, never hand-edited.
-- **Checklist** (`cert/<platform>.ron`): `CertItem` list. Vendor documents stay outside the repo.
+- **Checklist** (`cert/pc.ron`, `cert/dedicated-server.ron`, `cert/web.ron`): a platform and its `CertItem` rows, in the engine's own ids (`EUC-PC-01`) and words. A platform holder's documents, ids and paraphrases stay outside the repo.
+- **Certification report** (`cert-report.json`, schema `euc_package.cert_report.v1`, and `cert-report.md`): the build key, the stated engine commit, each gate report's name, `run_id` and blake3, and every row with its status. Written by `euc-package cert report`.
 - **OCI descriptor** (`images/server.json`): `ServerImage` plus a lock to the base image digest.
   Resolution (delegated review, 2026-11-09): `ServerImage` keeps `digest` as the blake3 `ContentHash` of the manifest bytes, the engine's own content address, and adds `oci_digest: "sha256:<hex>"` of the same bytes, the digest registries and runtimes use. The base is `base: Option<BaseImage>` with `needs_base`, and the descriptor also records `user` and `entrypoint`.
 - **Web release** (PKG-24): a folder for a static host. `index.html` keeps its name; `game.<hash>.js`, `game_bg.<hash>.wasm` and `content.<hash>.mpak` carry the first 16 hex digits of their blake3, and the page names the package in `<meta name="euc-content">` and pins it by its digest in `<meta name="euc-content-digests">` (IO-24); `<file>.br` and `<file>.gz` beside each file; `_headers`; `NOTICES.txt` and `notices.json`.
@@ -362,7 +390,7 @@ pub enum PackageError {
 | [materials-shaders](../rendering/materials-shaders.md) | PSO manifest artefact and compiled blobs (opaque) | Install-time `prewarm_pso` step and the shipped payload |
 | [scripting](../gameplay/scripting.md) | `ModManifest` schema, AOT artefact layout (`MWAOT`), `AotTarget` key strings | `ModPackage` on disk, platform signatures |
 | [online-services](../networking/online-services.md) | Entitlement ID strings, `ServerAllocation` image field | `ServerImage` digest, UGC metadata `{mod_id, version, hash, capabilities}` for its UGC catalogue |
-| [verification](../ai-tooling/verification.md) | Gate results named by checklist `gate_id` | Patch and install fixtures, certification report input |
+| [verification](../ai-tooling/verification.md) | Gate ids and `report.json`, read as data for each `Auto` checklist row | Patch and install fixtures, certification report input |
 | [platform](../core/platform.md) | Store installer hooks where the OS provides them | Sideload archives and store payloads |
 
 **Interface requests**
@@ -435,7 +463,7 @@ P3: `ServerImage` builds from `server-ship` and a local runtime starts it with t
 
 P4: FastCDC `PatchPlan` between two cooks of the P4 game; download size within the hard limit on the fixture corpus.
 
-P5: console `PlatformTarget` exports a package and a checklist report; console mods have AOT artefacts or the pack fails.
+P5: a checklist report for PC, dedicated server and web packages (PKG-07). Console `PlatformTarget` exports a package and a checklist report (PKG-10); console mods have AOT artefacts or the pack fails.
 
 v2 (P6)
 
@@ -459,7 +487,7 @@ v3 (P7): flagship 80 GB install budget, streaming-host target, UGC catalogue met
 | Golden | `PatchPlan` JSON for the fixture corpus | Human approval on diffs |
 | Perf | Chunk and plan benches | Hard limits block the release pipeline |
 | Soak | Apply a P6-sized patch while a headless server is on the previous build ID | Server refuses the mismatched client; after both move, health check passes |
-| Cert | Every `Auto` row's gate ID exists in the verify registry | Missing gate fails the packaging step |
+| Cert | Every `Auto` row's gate id exists in the verify registry | An unknown gate fails the checklist; one that did not run fails the report |
 
 
 ## Implementing with AI
@@ -480,7 +508,8 @@ v3 (P7): flagship 80 GB install budget, streaming-host target, UGC catalogue met
 ### Context to give agents
 
 This doc, io-streaming's package format section, scripting's `ModManifest` schema, and the
-fixture cooks. Do not give agents proprietary SDK headers or TRC PDFs.
+fixture cooks. Do not give agents proprietary SDK headers or a platform holder's requirement
+documents.
 
 ### Invariants to put in every prompt
 
@@ -489,7 +518,7 @@ fixture cooks. Do not give agents proprietary SDK headers or TRC PDFs.
 3. A shipping manifest never contains dev-only assets (pipeline validation ship-blockers are fatal).
 4. Console mods without an AOT artefact do not pack.
 5. Server images are built from `server-ship` and record `editor` and `tools` as off.
-6. Certification files contain clause IDs and studio paraphrases, not vendor document text.
+6. Certification files in this repository hold the engine's own ids and words. A vendor's clause ids, text or paraphrases live outside it.
 7. `#![forbid(unsafe_code)]`.
 8. Signing keys and store credentials are not read from the repo.
 
@@ -499,7 +528,7 @@ fixture cooks. Do not give agents proprietary SDK headers or TRC PDFs.
 - Changing the FastCDC gear table or average size inside a "cleanup" change, which invalidates every shipping chunk.
 - Treating DLC as a file overwrite instead of a higher-priority mount.
 - Copying console SDK samples that use `unsafe` or a banned licence into the crate.
-- Marking a checklist row `Auto` without a real gate ID.
+- Marking a checklist row `Auto` without a real gate ID, or with `evidence` the gate does not run.
 
 ### Human review required
 
@@ -554,7 +583,7 @@ Roadmap alignment: spike at P1, v1 at P2, patching deepens through P4, consoles 
 | PKG-D2 | `.mpak` layout stays in `euc_io` | One container for dev and ship, already specified | A second ship-only archive format |
 | PKG-D3 | DLC and patches are mounts with priority, not overwrites | Matches the VFS rule and unmounts cleanly when an entitlement ends | Copying DLC bytes over the base package |
 | PKG-D4 | Mods are scripting's manifest plus a signature, not a new mod format | One loader, one capability model | A parallel plugin system |
-| PKG-D5 | Certification data is clause IDs plus gates | Vendor TRC text is confidential and not ours to republish | Checking the TRC PDF into the repo |
+| PKG-D5 | Certification data is clause IDs plus gates. 2026-12-23: in this public repository, the engine's own ids plus gates; a vendor's clause ids stay outside it too (`reviews/pkg07-ruling.md`, point 3) | A platform holder's requirement text is confidential and not ours to republish | Checking the vendor's document into the repo |
 | PKG-D6 | Server images carry a feature proof | Shipping a tools-enabled server is a common agent mistake | Trusting the CI profile name alone |
 | PKG-D7 | `#![forbid(unsafe_code)]` | Not on the unsafe allow-list | Vendor SDK bindings compiled into this crate |
 

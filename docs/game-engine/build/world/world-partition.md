@@ -29,12 +29,12 @@ manifest. `HlodCooker` (WPART-19, done) cooks the same proxies through the deriv
 cache, one step per proxy, so an edit rebuilds only the proxies above it. From level 2 up an object
 with an impostor asset is placed in the descriptor, not merged (WPART-20, done); geometry's
 baker (GEOM-05, done) makes that asset, and nothing in this cook calls it yet. With
-`world.hlod_atlas_px` above 0 (it ships 0) the cook merges a proxy's materials before
-simplifying and bakes it a CPU material atlas (albedo, normal, orm, emissive; `MHLD` v3, the
-`hlod_atlas` payload in `MHAT`), which the runtime reads with the proxy (WPART-16, review);
-nothing draws it yet (WPART-42). The HLOD runtime (WPART-09, done) keeps the proxies near the
-sources resident, shows one for each region whose content is not live, and holds a released cell
-until its proxy is on screen; a render feature to draw them is not built. `WorldPartition` reads
+`HlodSettings::atlas_px` above 0 (`world.hlod_atlas_px` ships 0, and no cook reads it until
+WPART-45) the cook merges a proxy's materials before simplifying and bakes it a CPU material
+atlas (albedo, normal, orm, emissive; `MHLD` v3, the `hlod_atlas` payload in `MHAT`), which the
+runtime reads with the proxy (WPART-16, done) and `euc_world_render` draws it with (WPART-42,
+review). The HLOD runtime (WPART-09, done) keeps the proxies near the sources resident, shows one
+for each region whose content is not live, and holds a released cell until its proxy is on screen; `euc_world_render` draws them (WPART-27, done). `WorldPartition` reads
 its settings, moves the origin, counts cells, pop-ins, holes and deadlines, keeps a timeline, and
 runs from the kernel's tick through `WorldPartitionPlugin` (WPART-14, done). A region can
 be pinned, and the `world_*` agent surface in `euc_world_cook` gives a headless session a
@@ -45,12 +45,19 @@ which wants a profile before the P4 world. Memory's cell arenas (MEM-06, review)
 cell's data in one is WPART-22. Nav tiles stream as the `nav` payload kind from `euc_nav_world`
 (NAV-07, done). Interiors and portals (WPART-15, review) are in the manifest (version 2), searched per source
 through a `PortalGraph` with door state, and streamed and activated as a diff on their active
-host; their gate, `interior_hop`, is WPART-39. The
+host; their gate, `interior_hop` (WPART-39, review), walks 88 doors of a generated street. A world
+file can list interiors and portals, and `WorldStatics` draws the meshes inside (WPART-41, review). Each
+want of a cell or an interior is judged once against when a source was predicted to need it, and
+the streaming gates hold the time-to-need row (WPART-47 and WPART-48, review). Proxies are read ahead
+of a source and with a pinned region, and one in range and not resident is counted and held to the
+HLOD gap row (WPART-49, review). What a source sees
+through portals decides which rooms are live at a distance and, from deep inside, which exterior
+cells stay in full (WPART-40, review). The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.
 
-Settings: 28 keys, 14 live. Each WP makes the keys it reads live.
+Settings: 29 keys, 15 live. Each WP makes the keys it reads live.
 
 ## Work packages
 
@@ -3250,13 +3257,16 @@ manifest golden `GRID_TEST_HASH` and the fuzz seed `fuzz/seeds/world_manifest/em
 bytes.
 
 Still open:
-- WPART-39: the generated city with at least 50 doors and the `interior_hop` gate.
-- Person check: the MWMF v2 interior and portal tables (module "Human review required";
-  delegated to review by the ruling).
+- Its gate, `interior_hop` over a generated city with 88 doors, is WPART-39 (review).
+- Person check, met (delegated, `reviews/done-sweep/sweep11-ruling.md` and
+  `reviews/p5/rendering-batch-signoffs.md` 4): the MWMF v2 interior and
+  portal tables (module "Human review required"). WPART-15 is marked once WPART-39 is at review or
+  done (D9); the format needs no second read unless its bytes change.
 - Carried to VER-20: the `euc.world.activate` span through the full `interior_hop` on the
   reference machine (WPART-39).
-- Not built here, filed: portal frusta and HLOD inside (WPART-40); interiors from the world file,
-  drawn by `WorldStatics`, and the `world_portals` and `world_set_portal` tools (WPART-41).
+- Not built here, filed: portal frusta and HLOD inside (WPART-40, review); interiors from the world file,
+  drawn by `WorldStatics`, and the `world_portals` and `world_set_portal` tools (WPART-41,
+  review).
   `SpatialQuery` does not carry `interior_at`, `portals` or `portal_openness` until the partition
   implements it (D7); audio's AUD-07 reads `PortalGraph`.
 
@@ -3273,7 +3283,7 @@ review): the MWMF v2 interior and portal tables.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | WPART-09, WPART-20, WPART-28, LGT-20, GEOM-05 | review |
+| P5 | L | WPART-09, WPART-20, WPART-28, LGT-20, GEOM-05 | done |
 
 **Ruling.** Expanded from the outline "In-house spatial index and scene-aware HLOD" by
 `reviews/wpart16-ruling.md` (Decision Maker, delegated, 2026-12-18). D1 splits it: this WP is
@@ -3429,10 +3439,13 @@ leaves to keep a debug run short.
 
 Still open:
 - Person check (delegated to review): MHLD v3 and MHAT v1.
-- Nothing draws an atlas yet (WPART-42), so `world.hlod_atlas_px` ships 0; the night mask is
-  WPART-43.
+- Nothing drew an atlas at this WP, so `world.hlod_atlas_px` shipped 0. Atlases are drawn (WPART-42,
+  review); the setting stays 0 until WPART-45. The night mask is WPART-43.
+- Charts under a texel bake nothing and no error says so (WPART-45).
 - Cook time on the reference machine and resident bytes on real content: VER-20 and VER-23
   (D7).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/done-sweep/sweep11-ruling.md`. MHLD v3 and MHAT v1 approved. Cook time carried to VER-20, resident bytes to VER-23. Base: main `b7a0eda19`, gated as `73a1cd775` (same tree, `7a5468ad`). Every dependency is `done`.
 
 ### WPART-17 Batched server cell membership
 
@@ -3782,7 +3795,7 @@ both draw; at opacity 0.5 a proxy and its impostors cover 324 of 655 pixels.
 
 Still open:
 - Shadows from proxy meshes. A proxy's impostors cast shadows through geometry since GEOM-22. (WPART-31, review: both cast in lighting's maps.)
-- Textured proxies: the cook's baked material atlas (v2), and the night emissive mask.
+- Textured proxies: the cook's baked material atlas (v2), and the night emissive mask. (WPART-42, review: atlases are drawn; the mask is WPART-43.)
 - Proxies as GPU scene instances, culled on the GPU, once the scene has a per-instance dither fade.
 - The 20-camera goldens on the P4 game's own dense city, which belong to the game.
 - Person check (delegated, Decision Maker, 2026-11-29): carried to VER-23, reviews/done-sweep/batch31-ruling.md P1. WPART-09 (carried): look at proxies fading in a viewport now that this feature draws them.
@@ -4426,13 +4439,17 @@ hard-coded reserve fails it; `cargo test -p euc_world` passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WPART-15, VER-06 | todo |
+| P5 | M | WPART-15, VER-06 | review |
 
 **Goal.** Filed by `reviews/wpart15-ruling.md` (D9). A streaming case walks a source through at
 least 50 doors of a generated city and fails on any interior pop-in, interior hole, spawn spike or
 leak. It is the gate for WPART-15 and the module's v2 "50 doors".
 
-**Change.** `euc_verify_bots/src/streaming.rs`, `tests/streaming.rs`.
+**Read first.** `reviews/wpart15-ruling.md` (D6, D9); WPART-15's `Built`; module spec "Interiors
+and portals" and Testing; `euc_verify_bots/src/streaming.rs` and `tests/streaming.rs` (VER-06).
+
+**Change.** `euc_verify_bots/src/streaming.rs`, `tests/streaming.rs`. Docs: Implementation status
+here and in verification's spec, `progress.md`.
 
 **API.** `StreamWorld` gains `interiors: u32` and `interior_entities: u32` (`#[serde(default)]`,
 0 keeps today's cases byte-identical); `StreamWorld::interior_city()`: 2 km of the current city
@@ -4446,17 +4463,65 @@ gains `interior_radii_m: Option<(f32, f32)>`. `StreamReport` gains `doors_passed
 `StreamLimits` gains `max_interior_pop_ins_per_10_min`, `max_interior_hole_ticks` (D6 values).
 `pub fn interior_hop() -> StreamCase` (64 doors at 5 m/s), added to `cases()`.
 
+Also, if `manifest.rs` is touched: the MWMF v2 reader accepts -0.0, where the format promises one
+encoding; refuse it (`reviews/done-sweep/sweep11-ruling.md`, WPART-15).
+
+**Steps.**
+1. The street: buildings from `interiors`, in one place for the manifest and the walk.
+2. The walk: doors opened before the tick's update, so the tick a door opens is counted.
+3. The report, the limits and the drain; interior state changes in the timeline hash.
+4. The case and its tests.
+
 **Tests.** `interior_hop_meets_the_target` (16 doors, debug); the ignored
 `the_full_length_cases_meet_the_target` adds `interior_hop()` and asserts `doors_passed >= 50`, so
 `gate.streaming_full` runs it nightly with no protected file changed;
 `the_gates_fail_when_streaming_is_made_worse` adds a slow disk with radii cut to (3, 2) m,
 failing on interior pop-ins by name; the round-trip and run-twice tests cover the new case.
 
+**Settings.** None: the case runs on the engine's defaults (40 m and 15 m).
+
 **Done when.** `cargo test -p euc_verify_bots`; `cargo run -p xtask -- ci`.
 
 **Review.** Limits are D6's spec rows, not a run's numbers. Person check, carried to VER-20 at
 done: the `euc.world.activate` span ≤ 1.0 ms (hard) through the full `interior_hop` on the
 reference machine.
+
+**Built (review).** As the text. Provisional on: WPART-15 (review); VER-06 is done. Choices made here:
+
+- *The street.* It runs along the middle of the row of cells north of the origin, centred on it:
+  buildings 32 m apart on both sides, 8 to a cell, front rooms 20 × 12 m and back rooms
+  20 × 8 m, so no room crosses a cell's edge. The 96 rooms are 64 street doorways (16 doors that
+  start open, 40 that start closed, 8 openings) and 32 inner doors, all closed. An `interiors`
+  the city's street cannot hold is an error.
+- *What counts.* `InteriorHop::doors` is street doorways visited, so 64 is every building.
+  `doors_passed` counts only doors, not openings, each once on the way in: 56 street doors and 32
+  inner ones, 88, so the assertion of 50 does not lean on openings or on walking back out.
+- *Doors.* The door ahead opens within `open_within_m` of its centre, before the tick's update.
+  A door closes once the walker is 2 m past it on the way out, one that started open too; it
+  stays open while the walker is inside.
+- *Hash.* `timeline_hash` also covers interior state changes, so the run-twice test sees them. A
+  world without interiors has none: its reports are the same to the bit (the eight reports the
+  VER-06 tests print were compared before and after), and its case is written to RON without the
+  new fields.
+- *Drain.* The world drains until no cell and no interior is left; what stays is
+  `interiors_leaked`, a broken limit of its own.
+- *Radii.* `interior_radii_m` is (stream, activate), refused when activate is above stream. The
+  made-worse case's (3, 2) m is below the settings' minimums on purpose.
+
+**Measured.** The full-length test once, in release on a 4-core cloud container (Xeon @
+2.10 GHz), 97 s in all: every case meets the target. `interior_hop`: 38,977 ticks (10.8 minutes),
+88 doors, no interior or cell pop-in, no hole, at most 1,202 entities spawned in a tick against
+the slice of 2,000, nothing leaked, the partition's update 0.44 ms a tick (p99 0.67 ms, not
+judged).
+
+Still open:
+- Person check, carried to VER-20 at done: the `euc.world.activate` span ≤ 1.0 ms (hard) through
+  the full `interior_hop` on the reference machine.
+- Noticed, outside this WP (WPART-15's planner): every interior counts as a missed deadline (0
+  met, 248 missed in the full run). An active want is due on the tick it is first wanted, and a
+  staged interior takes a tick to start activating, so it cannot be met. No limit reads interior
+  deadlines, and no interior was late to be seen. Filed as WPART-47.
+- `xtask ci` was not run for this WP.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) ("Interiors and portals",
 Testing); `reviews/wpart15-ruling.md`.
@@ -4465,11 +4530,99 @@ Testing); `reviews/wpart15-ruling.md`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WPART-15, WPART-09 | todo |
+| P5 | M | WPART-15, WPART-09 | review |
 
-**Scope.** Filed by `reviews/wpart15-ruling.md`. A source's view through an open portal activates
-what it sees, and exterior cells beyond the portal frustum drop to HLOD while a source is inside
-(module spec "Interiors and portals"), keeping invariant 2.
+**Goal.** Filed by `reviews/wpart15-ruling.md`. A source's view through open portals makes live
+what it sees, and while a source is inside, the exterior cells its portals do not show drop to
+their HLOD proxies, keeping invariant 2. They are back before the source is out.
+
+**Read first.** `reviews/wpart15-ruling.md` (D5, D6, Follow-ups); module spec "Interiors and
+portals"; WPART-15's and WPART-48's `Built`; `euc_world`'s `portal.rs`, `planner.rs`,
+`hlod_runtime.rs` (`select`, `holds`) and `partition.rs` (`observe`).
+
+**Change.** `euc_world`: `src/view.rs` (new: the geometry), `src/indoors.rs` (new: what an indoor
+source needs), `src/portal.rs`, `src/planner.rs`, `src/partition.rs`, `src/hlod_runtime.rs`,
+`src/settings.rs`, `src/spatial.rs`, `src/lib.rs`, `tests/portal_views.rs` (new),
+`tests/interiors.rs`; `euc_verify_bots/src/streaming.rs` (the new field's default). Docs: the
+setting, Implementation status, `progress.md`.
+
+**API.** `InteriorConfig::view_margin_m: f64` (4) and `PORTAL_VIEW_MARGIN_SETTING`;
+`PlanStats::out_of_sight: u32`; `StreamingPlanner::is_out_of_sight(CellId) -> bool`.
+`StreamingPlanner::plan` keeps its signature and leaves no cell out; the partition's own plan
+tells the planner which proxies are resident.
+
+**Steps.**
+1. *Sight.* From a source, follow every line of portals: each portal's rectangle, clipped by what
+   the ones before it show, gives the volume behind it. The view may start anywhere within the
+   margin of the source, and errs outwards. At most 8 portals in a line and 128 looked at; past
+   that everything counts as seen.
+2. *Interiors.* One between the activate and stream radii goes live when a source sees into it
+   through open portals, not for an open path alone. Within the activate radius plus the view
+   margin an open path is enough, so a room round a corner is live before the source is near.
+   Once live it stays while the path is open, as before.
+3. *Exterior.* For an indoor source: within the stream radius of a way out by path, or within what
+   the source is predicted to go in its look-ahead, everything is wanted, as outside. Past that, to the keep margin, nothing new is asked for. Further in, a cell
+   is wanted when it is in sight through unsealed portals, open or closed; one in sight from twice
+   the margin is kept; the rest goes to its proxy.
+4. *Proxies.* A cell goes only with everything below its nearest resident proxy, and never what is
+   under the source or beside a wanted interior's host. The HLOD runtime holds it until the proxy
+   has faded in, as it does any released cell.
+5. *Counts.* A cell left to its proxy is no pop-in and has no deadline. One asked for on the way
+   out is needed when the source could be out or could see it, and is a pop-in from then.
+
+**Tests.** `src/view.rs`: a door, a second door out of line, a hatch, and 20,000 random lines
+through one and two portals that must never be left out. `src/portal.rs`:
+`a_look_goes_through_open_doors_in_line_as_far_as_its_limit`,
+`a_look_out_goes_through_closed_doors_and_never_a_sealed_one`,
+`a_look_with_too_many_doors_takes_everything_as_seen`. `tests/interiors.rs`:
+`an_open_path_out_of_sight_stays_staged_until_it_is_seen`,
+`an_open_room_round_a_corner_is_live_before_the_source_is_near`. `tests/portal_views.rs`, a 180 m
+hall in a 2 km city, checking invariant 2 on every tick:
+`deep_inside_what_the_gate_does_not_show_drops_to_its_proxies`,
+`walking_out_finds_the_exterior_back_in_time` (and a slow disk does not),
+`a_fast_way_out_finds_the_exterior_back_in_time` (300 km/h at the gate, a 0.6 s disk),
+`a_fast_source_drops_nothing_unless_there_is_no_way_out`,
+`a_sealed_gate_shows_nothing_and_a_closed_one_what_it_would`,
+`nothing_drops_without_a_proxy_to_stand_for_it`,
+`a_source_outside_keeps_what_one_inside_would_drop`, `pacing_inside_moves_no_cell_in_or_out`,
+`the_same_visit_gives_the_same_timeline`.
+
+**Settings.** `world.portal_view_margin_m` (Int 0 to 20, default 4, m, Game, phase 5, live).
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook -p euc_verify_bots`;
+`cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** No hash container in the look. WPART-15's tests unchanged. A world without interiors
+or without proxies plans as before.
+
+**Built (review).** As the text. Provisional on: WPART-15 and WPART-48 (review); WPART-09 is done.
+Choices made here:
+
+- *Only deep inside.* Nothing drops within 40 m of a way out by path, nor within what the source
+  could go in its look-ahead (`reviews/p5/batch4-ruling.md` point 4: at 300 km/h, 40 m is half a
+  second), so a shop's visitor keeps the
+  whole street and only large interiors free memory. Dropping it sooner would bring 384 m of cells
+  back in the time a player takes to reach the door.
+- *Closed doors show the exterior.* A door may open on any tick, so what is behind it is kept.
+  Interiors behind a closed door still wait for it, as WPART-15 rules.
+- *No direction.* A source has a place and no view direction, so it sees through every portal at
+  once.
+- *Servers keep everything.* A server has no proxies, so nothing drops there: it simulates what is
+  outside a player's walls.
+- *Whole proxy regions.* A proxy is drawn over its whole region, so dropping one cell of four would
+  draw it over the live three. This keeps more than the frustum alone would.
+- *Windows.* A window shows the exterior in full only if the world lists it as a portal (an
+  opening); otherwise it shows proxies from deep inside.
+
+**Measured.** The full-length streaming test, release, 4-core cloud container: every case meets the
+target. `interior_hop`: 88 doors, no pop-in, 348 of 348 deadlines, 0.38 ms a tick (0.42 before; its
+rooms are at most 20 m deep, so nothing drops there). In the test hall 150 m in, over a third of
+the content cells in range are left to proxies.
+
+Still open:
+- No streaming case in `euc_verify_bots` walks a deep interior; the hall is in `euc_world`'s tests.
+- The planner's budget row was not measured on the reference machine with an indoor source.
+- `xtask ci` was not run for this WP.
 
 **Spec.** "Interiors and portals"; `reviews/wpart15-ruling.md`.
 
@@ -4477,28 +4630,160 @@ what it sees, and exterior cells beyond the portal frustum drop to HLOD while a 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WPART-15, WPART-35 | todo |
+| P5 | M | WPART-15, WPART-35 | review |
 
-**Scope.** Filed by `reviews/wpart15-ruling.md`. `interiors` and `portals` in `eucalyptus-cook
-world`'s file, per-interior `static_meshes`, `WorldStatics` supporting interiors, and
-`world_portals`/`world_set_portal` tools.
+**Goal.** A world file can describe rooms and the doors into them; the cook writes them; a client
+streams and draws their meshes; an agent can list and move the doors.
 
-**Spec.** "Interiors and portals"; `reviews/wpart15-ruling.md`.
+**Read first.** Module spec: "Interiors and portals", Agent surface, Human review required.
+`reviews/wpart15-ruling.md` D1 to D6. `reviews/p5/wpart41-ruling.md`.
+`euc_world_cook/src/{world_command,statics,manifest,agent_surface}.rs`,
+`euc_world/src/activate/interiors.rs`, `euc_world_render/src/statics.rs`.
+
+**Change.** Cook: `world_command.rs`, `statics.rs`. Draw: `euc_world_render/src/statics.rs`. Tools:
+`agent_surface.rs`, the regenerated `euc_engine_mcp_client/catalogue.json`, `verify/surface_contract.ron`.
+Docs: module spec (Implementation status, Agent surface), `docs/agents.md`'s tool table, `progress.md`,
+and wherever the world file format is described.
+
+**API.**
+
+```rust
+// euc_world_cook
+pub struct InteriorStaticMesh { pub interior: InteriorId, pub mesh: StaticMeshObject }
+/// Host cells come from `GridDesc::assign`. `StaticMeshObject::cell` must be that host.
+pub fn build_interior_static_meshes(
+    grid: &GridDesc, world: AssetId, interiors: &[InteriorDesc], objects: &[InteriorStaticMesh],
+) -> Result<InteriorStaticBuild, StaticMeshError>;
+impl InteriorStaticBuild { pub fn add_to_manifest(&self, builder: &mut ManifestBuilder); }
+pub fn interior_static_meshes_asset_id(world: AssetId, interior: InteriorId) -> AssetId;
+
+// euc_world_render
+impl WorldStatics {
+    pub fn interior_static_cell(&self, interior: InteriorId) -> Option<StaticCellId>;
+    pub fn interior_instances(&self, interior: InteriorId) -> Vec<InstanceId>;
+}
+```
+
+Match the signatures beside them where these differ in detail (argument types, error variants).
+
+Tools: `world_portals { interior?, limit? }` returns, for each portal in id order, `id`, `from`, `to`,
+`kind`, `door`, `centre`, `openness`, `sealed`, `host` and `interior_state`, with the total when cut.
+`world_set_portal { portal, openness?, sealed? }` needs one of the two, refuses an openness outside
+0 to 1 and an openness for an `Opening`, answers `not_found` for an unknown portal, and returns the
+portal's row.
+
+**Steps.**
+1. Parse and refuse (D1 to D3), with tests on small files.
+2. Build the payloads and add interiors and portals to the manifest (D4, D5, D9).
+3. Interior sets in `WorldStatics` (D6).
+4. The end-to-end test: cook, stream, draw.
+5. Tools and `rooms` (D10); regenerate the catalogue; review the surface contract's diff by hand.
+6. Docs, then the gate.
+
+**Tests.** Bounds come from the format, not from a run.
+- Cook: two cooks of one file are byte-identical; reordering `interiors`, `portals` and `objects`
+  changes no byte; a file with no interiors gives the manifest it gave before (compare with one built
+  through `ManifestBuilder` directly); one case for each refusal in D3, and one `finish` refusal passed on.
+- HLOD: the same exterior with and without rooms has equal proxies, keys and record.
+- Placement: each streamed instance is within `CellFrame::max_error_m` of its bit depth, plus 1e-9 m,
+  of the file's `f64` position. The test asks the frame for the bound and types no number.
+- Life: no interior instance exists before the interior is `Active`; closing the door and leaving takes
+  exactly the interior's instances; the host's `InstanceId`s are the same before and after; a host that
+  leaves takes both; a layer switched on the host does not touch the interior's set.
+- Drawing (lavapipe): a room's meshes as an interior, and the same meshes as base content of the same
+  host, give bit-identical HDR frames. Control: with the interior not active the frame differs.
+- A payload with another cell's header fails the interior and leaves its host `Active`.
+- End to end: a cooked file with two rooms and an interior-to-interior portal streams from disk bytes;
+  opening the door makes the far room `Active`; `interior_pop_ins_now` ends at 0.
+- Tools: list, filter and limit; set and read back; each refusal; `rooms: 0` leaves `world_setup`'s
+  reply unchanged; `rooms: 4` then `world_run_until` settles.
+
+**Settings.** None. The radii are WPART-15's `world.interior_*`.
+
+**Goldens.** None added or re-blessed. If an existing golden moves, this WP has a bug.
+
+**Done when.** `cargo test -p euc_world_cook -p euc_world_render -p euc_world`, the `euc_engine_mcp`
+and surface contract tests, and `xtask ci` pass; status `review`.
+
+**Review.**
+- Provisional on: WPART-15 (`review`). Its open Person check on the version 2 manifest's interior and
+  portal tables applies here too, and this WP is not `done` before it.
+- Person check: the world source file's new `interiors`, `portals` and `interior` fields, and `cell`
+  becoming optional (module spec, "Human review required": source file format changes).
+- Real-GPU run: carried to VER-23.
+
+**Built.** The ruling is `reviews/p5/wpart41-ruling.md`.
+- *World file* (`world_command.rs`). `interiors`, `portals` and each object's `interior`, as D1 gives
+  them; `cell` is optional and still written without `Some`. What the file alone shows is refused
+  before anything is cooked: a guid listed twice, `cell` and `interior` both or neither, an
+  `impostor` inside, an unknown interior. A pivot outside its interior and a `layer` inside are
+  refused by `build_interior_static_meshes`, by the object's guid. `ManifestBuilder::finish`'s
+  refusals are passed on, without `--out` too when the world has interiors or portals, and now
+  before the cook record or any file is written.
+- *Payloads* (`statics.rs`). `InteriorStaticMesh`, `build_interior_static_meshes`,
+  `InteriorStaticBuild`, `InteriorStaticPayload` and `interior_static_meshes_asset_id`.
+  `StaticMeshError` gains `UnknownInterior`, `PivotOutsideInterior`, `NotTheHost` and
+  `LayerInInterior`. An interior's objects skip the HLOD sources and their materials. With
+  interiors the report has the line D9 gives. `euc_world_cook` now depends on `euc_ecs` without the
+  `tools` feature, for a portal's `EntityGuid`; it already did through `euc_world`.
+- *Drawing* (`euc_world_render/src/statics.rs`). Cells' and interiors' sets are two maps of one
+  type, so staging, spawning and removal are one code; `StaticMeshesKind` implements the four
+  interior hooks, and `interior_static_cell` and `interior_instances` read an interior's set.
+- *Tools*. `world_portals` and `world_set_portal`; `world_setup`'s `rooms`, one in the middle of each of
+  the cells nearest the origin, at most one a cell; `world_run_until` waits for
+  `interior_pop_ins_now` to be 0. That counts interiors a source sees through open portals or
+  stands in, so a run does not wait for a room behind a closed door. `door` is the guid as text,
+  since a JSON number cannot hold 64 bits.
+- Provisional on: WPART-15 (`review`: the version 2 manifest's interior and portal tables,
+  `PortalGraph` and the interior hooks, which this writes and implements).
+
+Tests: `euc_world_cook` `statics` unit test
+`an_interiors_meshes_are_one_payload_in_its_hosts_frame`; `tests/world_command.rs`
+`a_world_files_interiors_and_portals_are_cooked`,
+`a_world_with_rooms_cooks_to_the_same_bytes_in_any_order`, `a_world_without_rooms_keeps_its_manifest`
+(against a `ManifestBuilder` handed the proxies and static meshes directly),
+`rooms_leave_the_hlod_as_it_is` and `a_bad_room_fails_the_command_with_its_name` (each D3 refusal and
+`finish`'s "has no portal"); `tests/agent_surface.rs` `portals_are_listed_opened_and_sealed`,
+`an_opening_takes_no_openness` and `a_generated_worlds_rooms_stream_and_settle`.
+`euc_world_render` `tests/interiors.rs` (lavapipe):
+`a_rooms_meshes_come_and_go_with_it_and_leave_its_host_alone` (life and placement, 100 km from the
+world origin), `a_room_draws_what_the_same_meshes_outside_draw` (HDR frames bit for bit, sunlit; the
+control differs), `a_room_with_another_cells_payload_fails_and_its_host_does_not` and
+`a_world_files_rooms_stream_from_disk_and_the_inner_door_shows_the_far_one` (the command's files,
+read back from disk).
+
+Ran for this WP (debug, lavapipe): the tests of `euc_world_cook` (with `tools` too), `euc_world_render`
+and `euc_world`; `euc_engine_mcp`'s `world`, `io` and `contract` tests, `euc_engine_mcp_client`'s, and
+`euc_verify`'s `surface_contract` and `doc_freshness`; clippy on the changed crates; and the plan,
+settings, dependency, code pin, budget and server checks. No golden moved. The full `xtask ci` has not
+run on it.
+
+Still open:
+- Person check: (Delegated, Decision Maker, 2026-12-23: met,
+  reviews/p5/rendering-batch-signoffs.md 4.) The MWMF v2 interior and portal tables,
+  WPART-15's, which apply here too.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met,
+  reviews/p5/rendering-batch-signoffs.md 4.) The world source file's `interiors`, `portals` and `interior`, and `cell` becoming
+  optional (module spec, "Human review required").
+- Carried to VER-23: the real-GPU run.
+- WPART-46: baked lighting inside interiors. Its payload kind still refuses interiors.
+
 ### WPART-42 Textured HLOD proxies
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WPART-16, WPART-31 | todo |
+| P5 | M | WPART-16, WPART-31 | review |
 
 **Goal.** Filed by `reviews/wpart16-ruling.md` D1. `euc_world_render` draws atlas proxies
-textured; atlases become the default.
+textured; WPART-45 makes atlases the default.
 
 **Change.** `proxies.rs`: `ProxyMesh` gains `uv0`; `sync` reads `atlas_bytes`,
 `HlodAtlas::parse`, `CookedTexture::decode`, checks side and formats; one that fails is counted
 and drawn untextured. `feature.rs`: `upload_cooked_texture`, a bind group a proxy, trilinear
 clamp; WGSL multiplies the record's constants by the samples, normal from the atlas; a proxy
 without one binds 1×1 white; shadows unchanged. `HlodDrawCounters::{atlases, atlas_failures}`,
-`HlodFeatureCounters::atlas_bytes`; `world.hlod_atlas_px` default 512.
+`HlodFeatureCounters::atlas_bytes`; `world.hlod_atlas_px` stays 0
+(`reviews/p5/wpart42-ruling.md` D1).
 
 **Tests.** CPU decode and counters; lavapipe `a_textured_proxy_writes_its_atlas_into_the_gbuffer`
 (FLIP mean ≤ 0.01 against the atlas sampled on the CPU), WPART-27's IoU test with atlases (1.000,
@@ -4506,8 +4791,77 @@ mean ≤ 2/255), the eight goldens re-blessed.
 
 **Done when.** `cargo test -p euc_world_render`; `xtask ci`.
 
-**Still open:** Person check: the goldens (qa-lead, delegable); carried to VER-23: the real-GPU
-run and resident bytes on real content.
+**Built.** `proxies.rs`: `ProxyMesh::uv0` (empty when the cooked mesh has no UV for every
+vertex). `sync` decodes a new proxy's atlas beside its mesh: `atlas_bytes`, `HlodAtlas::parse`,
+then each texture with `CookedTexture::decode`, which must be the descriptor's side, square, with
+every mip, and BC7 sRGB (albedo, emissive) or BC7 linear (normal, orm). `HlodDrawCounters::atlases`
+counts the good ones; one that fails is counted in `atlas_failures` and its proxy keeps its mesh,
+drawn with the default material (an atlas descriptor names none). `feature.rs`: the vertex gains
+the UV (32 bytes); the textures go up through `upload_cooked_texture`, with one bind group a proxy
+in group 3 and one trilinear, clamped sampler; a 1×1 white texture stands for the emissive an atlas
+lacks and, in one shared group, for every texture of a proxy without an atlas. The WGSL multiplies
+the record's constants by the samples: for an atlas proxy they are ones and the emissive scale, and
+a flag in the record takes the normal from the atlas. An atlas that fails to upload is counted in
+`upload_failures` and drawn untextured. The shadow pipelines keep their three groups and depths.
+`HlodFeatureCounters::atlas_bytes` (`hlod.atlas_bytes`) is what the atlases on the GPU take now;
+`destroy` frees them.
+- Provisional on: WPART-16 (review: `MHLD` v3, `MHAT` v1 and `HlodRuntime::atlas_bytes`, which this
+  reads).
+- **Only the first three levels are drawn** (`HLOD_ATLAS_LEVELS`, 512 to 128 texels), D3 of
+  the ruling. The cook pads charts by 4 texels, so from the fourth level neighbouring charts
+  filter into one another, normals included. The WP's bound of 2/255 against the scene instances
+  shows it: 1.02, 1.01 and 1.02 with one, two and three levels, 2.75 with four, 4.11 with five and
+  5.49 with every level. The cost is a proxy minified past its third level, which can alias; the
+  goldens are 128 × 96 and show no trouble, a moving camera has not been looked at.
+- Decoded textures stay in the proxy table with the mesh while the proxy is in it, so a feature
+  made again can upload them: about 1 MB a drawn proxy at 512 on the CPU, beside the runtime's
+  bytes and the GPU's.
+
+Tests (`tests/hlod.rs`, lavapipe): `a_textured_proxy_writes_its_atlas_into_the_gbuffer` rasterises
+the proxy on the CPU and samples its 512 atlas (checkered walls, glowing part-metal roofs, and a
+normal texture of tilted tiles put in for the baked one, since a flat face's is the mesh's own): FLIP
+mean 0.0016 over the albedo with 1,820 pixels covered, normals 0.10° off, roughness, metallic and
+emission within 0.0002 on average; it also checks `atlas_bytes` and that it returns to 0. It fails with the
+albedo, the normal or the metallic left out of the WGSL.
+`an_atlas_proxy_is_lit_like_the_meshes_it_stands_for` is WPART-27's test with a 512 atlas: IoU 1.000
+over 597 pixels, mean 1.02/255 (WPART-27's own, unchanged, 0.23). `an_atlas_is_decoded_once_with_its_proxys_mesh`,
+`an_atlas_that_cannot_be_used_is_counted_and_its_proxy_keeps_its_mesh` (undecodable, wrong side,
+wrong format, missing mips) and `a_proxy_whose_atlas_cannot_be_used_is_drawn_untextured`.
+
+The eight goldens are re-blessed with every proxy drawn from its atlas. They are baked at 256, not
+512, to keep a debug run near two minutes (it was seconds; at 512 it took over seven). The
+outlines, sun side and colours are the same in all eight by eye; what changed is scattered pixels on
+houses, mostly by a few codes: at most 10 pixels an image move by more than 16/255 (47 the most), and
+the largest patch is 32 pixels (`hlod_edge_outward`). FLIP against the old image, and the
+pixels that moved by more than 2/255 of 12,288; the last column is the committed 256 image against
+one drawn at 512:
+
+| Golden | Mean | p99 | Max | Pixels | 256 against 512, mean |
+|---|---|---|---|---|---|
+| `hlod_edge_outward` | 0.0065 | 0.0723 | 0.1082 | 140 | 0.0020 |
+| `hlod_far_overview` | 0.0046 | 0.0281 | 0.0860 | 63 | 0.0022 |
+| `hlod_high_over` | 0.0066 | 0.0407 | 0.1814 | 129 | 0.0033 |
+| `hlod_outside_south` | 0.0045 | 0.0622 | 0.1006 | 116 | 0.0018 |
+| `hlod_roof_diagonal` | 0.0028 | 0.0400 | 0.0862 | 46 | 0.0011 |
+| `hlod_street_east` | 0.0010 | 0.0178 | 0.1932 | 5 | 0.0004 |
+| `hlod_street_north` | 0.0013 | 0.0386 | 0.0719 | 5 | 0.0004 |
+| `hlod_street_south_west` | 0.0024 | 0.0523 | 0.2020 | 84 | 0.0013 |
+
+Every mean is inside the goldens' own 0.01 bound, so the old images passed too: the city's materials
+are constant, and it is the G-buffer test that shows an atlas is drawn, not the goldens.
+
+The tests of `euc_world_render` and `euc_world_cook`, clippy on both and the plan, settings,
+dependency, code pin and budget checks ran for this WP. The full `xtask ci` has not run on it.
+
+Still open:
+- Goldens looked at, delegated: `reviews/p5/wpart42-ruling.md` D4. Approved by Ollie, 2026-12-23.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23.) A moving camera over
+  distant atlas proxies, for shimmer.
+- Carried to VER-23: the real-GPU run and resident bytes on real content.
+- WPART-45: the fallback for charts that do not fit, the atlases that bake empty, and the default.
+- From WPART-16's done ruling (`reviews/done-sweep/sweep11-ruling.md`), which asked for both here: a v2
+  descriptor under 96 bytes is refused as shorter than its header, not as another version, and nothing at
+  runtime checks that a non-zero emissive scale has an emissive texture. Not taken in yet.
 
 ### WPART-43 HLOD night emissive masks
 
@@ -4525,7 +4879,7 @@ reach the skyline unloaded.
 **Change.** `HlodSource::night: bool` (never merged; lights the mask); world file
 `hlod_night_layer: Option<u32>` (a `TimeOfDay` layer; its objects become night sources);
 `orm.a` the mask; `HlodDesc` v4 `night_radiance: [f32; 3]` (Σ emission / Σ mask; zero without
-night sources); parents carry children's masks; step version 4. `HlodProxies::set_night(on:
+night sources); parents carry children's masks; the next step version. `HlodProxies::set_night(on:
 bool)` once a tick, ramped over `HlodConfig::fade_ticks`, interpolated in `set_alpha`; WGSL adds
 `orm.a × night_radiance × level`.
 
@@ -4551,6 +4905,358 @@ size-over-distance test stays the rule for what is shown. Servers run no HLOD; s
 never networked (WORLD-D8). Trigger: the P5 game's numbers show occluded cells costing budget.
 
 **Spec.** Evolution path v2 (GPU-assisted desirability).
+
+### WPART-47 Interior deadlines that can be met
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | WPART-39 | review |
+
+**Goal.** Filed by `reviews/p5/batch2-ruling.md` (point 4). An active want is due on the tick it is
+made, but staging takes longer, so every interior counted as missed, which lowers
+`deadline_hit_ratio` (hard limit 98%). An interior deadline is one that a disk in time meets and a
+slow one misses.
+
+**Read first.** `reviews/p5/batch2-ruling.md` (point 4); `reviews/wpart15-ruling.md` (D5);
+WPART-39's `Built`; `euc_world`'s `planner.rs` (`plan_interiors`), `partition.rs` (`observe`) and
+`stream/interiors.rs`.
+
+**Change.** `euc_world`: `src/planner.rs`, `src/partition.rs`, `src/stats.rs`,
+`tests/interiors.rs`. `euc_verify_bots`: `src/streaming.rs`, `tests/streaming.rs`. Docs:
+Implementation status here and in verification's spec, `progress.md`.
+
+**API.** `StreamingStats` and `StreamReport` gain `interior_deadlines_met` and
+`interior_deadlines_missed`, the interiors' share of `deadlines_met` and `deadlines_missed`;
+`StreamReport::interior_deadline_hit_ratio() -> f64`.
+
+**Steps.**
+1. The planner keeps, for each want not judged yet, the earliest tick a source was predicted to
+   reach the activate radius: when the want is made, and sooner if a later plan says so, as a
+   cell's due tick does. At once for a source already inside.
+2. When the interior reaches `Loaded`, the want is judged against that tick, once. Lateness after
+   that is a pop-in. A want let go first is not judged; one that only a pinned region made has no
+   deadline.
+3. IO due ticks and the order of work do not change: `interior_due_tick` is what it was.
+
+**Tests.** `euc_world/tests/interiors.rs`:
+`an_interior_deadline_is_when_the_source_reaches_the_activate_radius` (6, 200 and 310 ticks a
+read), `an_interior_wanted_from_inside_the_activate_radius_is_due_at_once`,
+`an_interior_seen_from_afar_is_still_due_at_the_activate_radius`,
+`each_interior_want_is_judged_once`,
+`a_source_that_speeds_up_brings_the_interior_deadline_forward`,
+`a_pinned_interior_has_no_deadline`. `euc_verify_bots/tests/streaming.rs`:
+`interior_hop_meets_the_target` and the ignored full-length test assert 99.5% of the interiors'
+deadlines; `the_gates_fail_when_streaming_is_made_worse` asserts that its slow disk is under 98%.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_world -p euc_verify_bots`; `cargo run -p xtask -- ci`.
+
+**Review.** No due tick given to the streamer or the IO changes.
+
+**Built (review).** As the text. Provisional on: WPART-39 (review). Choices made here:
+
+- *What a want is.* A live interior that goes back to staged is read again, so that is a want of
+  its own with a new deadline. A staged one that goes live is the same want.
+- *Seen through an open door.* Such an interior is wanted live from the stream radius, but its
+  deadline is still when the source reaches the activate radius: that is where a pop-in starts.
+- *Failures.* An interior that never stages is not judged; it is in `InteriorCounters::failed`,
+  as a failed cell is in `cells_failed`.
+- *Separate counts.* The interiors' share has its own two counters, because the cells of a walk
+  miss for a reason of their own (Still open).
+
+**Measured.** `interior_hop` with 16 buildings: 65 interior deadlines, all met (before: none), no
+pop-in. The slow disk (3 m and 2 m radii, 40 ticks a read): 8 missed, none met.
+
+The full-length test, in release on a 4-core cloud container (Xeon @ 2.10 GHz), meets the target
+in every case. `interior_hop`: 38,977 ticks and 88 doors as before, 272 interior deadlines, all met
+(before: 248 missed, none met), no interior pop-in.
+
+Still open:
+- Noticed, outside this WP: in `interior_hop` every one of the 30 cells that load on the walk misses its
+  deadline (96 at full length), so the case's whole `deadline_hit_ratio` is 65 of 95 (272 of 368). The walker is a `Ground` source at
+  5 m/s, which looks ahead one sample, and a cell first reached at a sample is due at the one before
+  it, here the current tick. None is late to be seen. An interior's host, wanted for the interior
+  alone, is due at once too. Filed as WPART-48.
+- `StreamLimits` has no deadline ratio, for cells or interiors, so only the tests above judge it (WPART-48). At
+  full length `drive_300`'s cells meet 95.7% of theirs (5,207 of 5,441), under the row's hard 98%.
+- `xtask ci` was not run for this WP.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) ("Interiors and portals"); WPART-39.
+
+### WPART-45 HLOD atlases on by default
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | WPART-42, WPART-50 | todo |
+
+**Goal.** Filed by `reviews/p5/wpart42-ruling.md`. `eucalyptus-cook world hlod` bakes a 512 atlas for
+every proxy with a mesh, and no world the settings allow fails or bakes an empty atlas for its charts.
+
+**Change.** `euc_world_cook`:
+- `hlod_atlas.rs`, `bake`: for each side from `px`, doubling to 4,096, and each padding of 4, 2, 1, call
+  `layout_charts`; take the first that fits. Only `ChartError::DoNotFit` goes on; past the last it is
+  `HlodError::Atlas`, naming the cell and `world.hlod_max_triangles`. Dilate by the padding taken.
+- `bake`: a triangle with area that claimed no texel bakes the texel its UV centroid is in, at its
+  centroid, unless one is claimed there.
+- `bake`: cook full mips, then keep the first `1 + log2(padding)`. `MHAT` v1 and `MHLD` v3 are unchanged.
+- `Sampler::Atlas` keeps its child's level count, and `shade` samples no coarser level than the last.
+- `BakedAtlas` returns `px` and `padding`; `desc.atlas_px` is that side. `HlodProxyStats` gains
+  `atlas_padding: u32` (0 without one), packed (`PACK_HEADER` 48). `HLOD_STEP_VERSION` goes up by one.
+- `hlod.rs`: `pub const HLOD_ATLAS_PX_DEFAULT: u16 = 512`; `HlodSettings::from_values(&Values)` and
+  `load(project)` (`CONFIG_PATH` `config/world-partition.ron`), as `ImpostorCookSettings` has them. They
+  read all five cook keys; a value outside its range keeps the default; an unset atlas key is 512; a side
+  that is no power of two is passed on, so the cook refuses it. `Default` keeps `atlas_px` 0, for callers
+  with no materials, and its doc says so. The binary calls `load(&project)`.
+- `WorldHlodReport::lines` adds one line when any atlas has padding under 4 or a side above the asked one.
+
+`euc_world_render/src/proxies.rs`: a texture may have 1 to all of its levels; the first
+`HLOD_ATLAS_LEVELS` at most are drawn. In `unusable_atlases` "a texture with one level" becomes one with
+a level more than its side has.
+
+**Settings and docs.** The five cook keys gain `live: true`; `world.hlod_atlas_px` defaults to 512 and its
+help adds that a crowded proxy gets thinner padding, then a larger side. Specs, `progress.md` row 11.
+
+**Tests.** `euc_world_cook/tests/hlod_atlas.rs`, n × n boxes of five sizes and four colours in one level 1
+cell: `crowded_charts_take_thinner_padding_then_a_larger_side` (side 256: n 11 gives padding 4, n 12
+gives 2, n 22 gives 1; n 36 gives side 512, padding 2; levels 3, 2, 1, 2) and `every_chart_is_baked`
+(the same four: mean albedo error ≤ 2/255 over the triangles by area, ≤ 1% of area off by more than 20/255,
+normals ≤ 2° on average; n 11 fails before the change). `a_parent_samples_no_level_its_child_does_not_have`.
+`tests/world_command.rs`: `the_command_bakes_atlases_at_the_projects_setting` (no file: 512; 64 in the
+file: 64; 0: none; 300: refused) and `the_cook_defaults_are_the_settings_files` (`from_values` of nothing
+against the settings file, read with `ModuleSettings::from_ron(include_str!(..))`).
+`euc_world_render`: the IoU test again at padding 1 (IoU ≥ 0.9995, mean ≤ 2/255). WPART-16's
+`atlas_px_zero_builds_todays_proxies` and every golden unchanged.
+
+**Done when.** `cargo test -p euc_world_cook -p euc_world_render`; `xtask check-settings`; `xtask ci`.
+**Still open:** cook time on the reference machine: VER-20 (0.7 to 1.2 s a 512 atlas in release here).
+
+### WPART-46 Baked lighting inside interiors
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | WPART-41, LGT-37 | todo |
+
+**Scope.** Outline, filed by `reviews/p5/wpart41-ruling.md`; expand before starting. The baked-lighting
+payload kind supports interiors, and its receivers are found by interior as well as by cell and layer.
+
+**Spec.** "Interiors and portals"; `reviews/p5/wpart41-ruling.md`.
+
+### WPART-48 Cell deadlines that can be met
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | WPART-47 | review |
+
+**Goal.** Filed by `reviews/p5/batch3-ruling.md` (point 3). A cell first reached at a look-ahead
+sample is due at the sample before, which for a slow source is now, so it always misses. A cell's
+deadline is when its source is predicted to bring it inside the load radius: a disk in time meets
+it and a slow one misses it. The streaming gates hold the time-to-need row: 99.5% target, 98% hard.
+
+**Read first.** `reviews/p5/batch3-ruling.md` (point 3); WPART-47's `Built`; `euc_world`'s
+`planner.rs` (`lookahead_samples`, `plan`, `visit`) and `partition.rs` (`observe`);
+`euc_verify_bots/src/streaming.rs` (`check`, `StreamLimits`).
+
+**Change.** `euc_world`: `src/planner.rs`, `src/partition.rs`, `src/stats.rs`, `tests/runtime.rs`,
+`tests/interiors.rs`. `euc_verify_bots`: `src/streaming.rs`, `tests/streaming.rs`. Docs:
+Implementation status here and in verification's spec, `progress.md`.
+
+**API.** `StreamLimits::min_deadline_hit_ratio` (0.995 target, 0.98 hard; a limits file without it
+takes the target); `StreamReport::cell_deadlines() -> (u64, u64)` and
+`cell_deadline_hit_ratio() -> f64`. No field of a report or of `StreamingStats` is added.
+
+**Steps.**
+1. The planner keeps, for each cell want not judged yet, the earliest tick a source was predicted
+   to bring the cell inside its load radius: 0 ticks on for a cell inside it now, else the crossing
+   between the sample before and the first one in reach, found on the motion model itself.
+2. A host wanted for an interior takes the tick a source reaches that interior's activate radius,
+   or its own crossing if that is sooner.
+3. When the cell becomes `Active` the want is judged against that tick, once. A want let go first
+   is not judged; one that no source made has no deadline.
+4. `check` holds the cells' share and the interiors' share to the ratio, each on its own.
+5. Find why a case is still under the row, and fix the planner.
+
+IO due ticks and the order of work do not change.
+
+**Tests.** `euc_world/src/planner.rs`:
+`the_time_to_reach_a_cell_is_when_the_motion_brings_it_into_range` (launch, braking, a turning
+aircraft, scripted). `tests/runtime.rs`:
+`a_slow_sources_cells_are_due_when_it_brings_them_into_range` (6, 230 and 250 ticks a read against
+4 s of look-ahead), `each_cell_want_is_judged_once_and_a_live_cell_has_no_deadline`,
+`a_source_that_speeds_up_brings_the_cell_deadline_forward`,
+`a_row_of_cells_exactly_at_the_radius_is_seen_ahead_of_from_either_side`. `tests/interiors.rs`: the
+host's deadline in the WPART-47 tests. `euc_verify_bots/tests/streaming.rs`: every case against the
+limits, and `the_gates_fail_when_streaming_is_made_worse` with two slow disks that break the row by
+name and a report whose cells must not hide its interiors.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook -p euc_verify_bots`; the ignored
+full-length test in release; `cargo run -p xtask -- ci`.
+
+**Review.** The limits are the row's, not a run's. No due tick given to the streamer changes.
+
+**Built (review).** As the text. Provisional on: WPART-47 (review). Choices made here:
+
+- *Cells without content are not judged.* A cell that carries only proxies has nothing of its own
+  to read (the HLOD runtime reads the proxy), and the row counts requests; pop-ins leave the same
+  cells out. Before, they were in the ratio: `teleport_random` judged 1,321 of them, all late, and
+  the drives counted them as met.
+- *A pinned region.* A cell that only a pin wants has no deadline. One that a source also needs has.
+- *Still active.* A cell wanted again before it went down is there already, and is not judged.
+- *Failures.* A cell that never becomes active is in `cells_failed`, as before.
+- *The planner fault.* With deadlines judged right, `drive_300` at full length still missed 31 of
+  3,274 (99.05%: inside the hard limit, under the target). On its last row the car runs exactly
+  384 m from a row of cells. `GridDesc::cell_range` gives a cell its lower edges and not its upper
+  ones, so look-ahead did not find that row and it was asked for only once in range, by the keep
+  radius's wider box; the pop-in count used the same box and did not see it either. Both boxes now
+  reach 1 mm further, and the distance decides. A row on the other side was always found.
+
+**Measured.** Full length, release, 4-core cloud container. Cell deadlines met of all judged, and
+interiors':
+
+| Case | Cells | Interiors |
+|---|---|---|
+| `drive_300` | 3,277 of 3,277 | none |
+| `fly_500` | 5,232 of 5,232 | none |
+| `circuit` | 1,014 of 1,014 | none |
+| `interior_hop` | 76 of 76 | 272 of 272 |
+| `teleport_random` | none: every content cell comes with the pin | none |
+
+No case has a pop-in or a hole. Look-ahead off, or a read as long as the look-ahead (4 s), at
+300 km/h breaks the hard limit.
+
+Still open:
+- A want let go before its cell is active is not judged, late or not, and a late proxy has no
+  measure of its own: WPART-49.
+- `teleport_random` has no deadline to judge; what a teleport waits is its own row.
+- `xtask ci` was not run for this WP.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (Performance budgets, Testing); WPART-47.
+
+### WPART-49 Late proxies and abandoned wants
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | WPART-48 | review |
+
+**Goal.** Filed by `reviews/p5/batch4-ruling.md` (point 3). Two misses get a measure: a proxy in range
+that is not resident, teleports included, held to the HLOD gap row (0, hard 0), and a want let go
+after its deadline has passed. A proxy exactly at its radius is found on either side of the source.
+
+**Read first.** `reviews/p5/batch4-ruling.md` (point 3); WPART-48's `Built`; `euc_world`'s
+`hlod_runtime.rs` (`find_in_range`, `load_and_drop`, `select`), `planner.rs` (`lookahead_samples`,
+the release steps of `plan` and `plan_interiors`) and `partition.rs` (`update_with_sources`,
+`is_region_ready`); `euc_verify_bots/src/streaming.rs` (`check`, `StreamLimits`).
+
+**Change.** `euc_world`: `src/hlod_runtime.rs`, `src/planner.rs`, `src/partition.rs`, `src/stats.rs`,
+`tests/late_proxies.rs` (new), `tests/runtime.rs`, `tests/interiors.rs`. `euc_verify_bots`:
+`src/streaming.rs`, `tests/streaming.rs`. Docs: Implementation status here and in verification's
+spec, `progress.md`.
+
+**API.** `HlodCounters::{late_proxy_ticks, late_proxy_events}`, `HlodRuntime::late_proxies()`;
+`PlanStats::let_go_late`, `InteriorPlanStats::let_go_late`; `StreamingStats::{late_proxies_now,
+late_proxy_ticks, late_proxy_events}` and the metric `euc.world.late_proxy`; `StreamReport::{
+late_proxy_ticks, late_proxy_events}`, `StreamLimits::max_late_proxy_ticks` (0 in both columns, and in
+a limits file without it). `HlodRuntime::update` keeps its signature and reads nothing ahead.
+
+**Steps.**
+1. *Late proxies.* Each tick, count every proxy within its level's radius of a source that is not
+   resident, whatever else stands in for its region.
+2. *Abandoned wants.* A want, of a cell or an interior, let go before it was judged is a miss when the
+   tick it was needed by has passed. One let go on that tick or before is not judged.
+3. *The edge.* The proxy search box reaches `EDGE_PAD_M` further; the distance decides.
+4. *Gate.* `check` holds late proxies to the hole row. Abandoned wants are in the cells' and the
+   interiors' deadlines, which it holds already.
+5. Fix what the measures show, where that is small.
+
+**Tests.** `tests/late_proxies.rs`: `a_proxy_exactly_at_its_radius_is_found_on_either_side`,
+`proxies_are_read_ahead_of_a_moving_source_and_round_turns`,
+`a_turn_finds_the_proxies_beside_the_road_there`,
+`a_cut_finds_its_proxies_there_and_none_of_those_between`, `late_proxies_are_counted_and_published`,
+`a_pinned_region_is_ready_with_the_proxies_a_source_in_it_has_in_range`,
+`a_proxy_that_fails_to_load_does_not_hold_a_region_back`,
+`memory_pressure_halts_the_look_ahead_for_proxies`. `tests/runtime.rs`:
+`a_cell_want_let_go_is_a_miss_only_once_its_deadline_has_passed`,
+`the_tick_a_want_is_due_is_not_past_its_deadline`, and the let-go steps of
+`each_cell_want_is_judged_once_and_a_live_cell_has_no_deadline`. `tests/interiors.rs`: the same in
+`each_interior_want_is_judged_once`. `euc_verify_bots/tests/streaming.rs`: every case against the
+limits, and `drive_300_blind` breaks the new one by name.
+
+**Settings.** None. Proxies are read as far ahead as cells are (`world.lookahead_s`,
+`world.lookahead_air_s`).
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook -p euc_verify_bots`; the ignored
+full-length test in release; `cargo run -p xtask -- ci`.
+
+**Review.** The limit is the row's, 0 and 0. Nothing in range is left out of the count.
+
+**Built (review).** As the text. Provisional on: WPART-48 (review). The new count showed a fault:
+the HLOD runtime asked for a proxy only once it was in range, so with a disk that takes any time every
+proxy was late. No hole came of it, because a coarser proxy stood in. Fixed here:
+
+- *Look-ahead.* `WorldPartition` has the runtime read the proxies in range at each of a source's
+  look-ahead samples, as the planner does cells. They are shown, and content is held for them, only
+  once they are in range.
+- *Turns.* It also reads what the source could reach in 1 s at its speed whichever way it went.
+  Without that, 8 proxies in `drive_300` and 5 in `fly_500` were late, each just after one of the
+  routes' instant right-angled turns.
+- *Pins.* A pinned region's proxies, those a source anywhere in it would have in range, are read with
+  its cells and kept while it is pinned. `is_region_ready` waits for them too, for bounds inside a
+  pinned region. A proxy whose read has failed is not waited for.
+- *Pressure.* At Hard and above look-ahead asks for no new proxy, as for cells.
+
+Choices made here:
+
+- *Every proxy in range counts,* also one that live cells or a coarser proxy cover: the ruling asks for
+  the proxies in range, and one that fails to load counts on every tick.
+- *A want let go on its due tick* is not judged: the deadline has not passed.
+- *A cell that fails* never becomes active, so its want is a miss once it is let go late. It is in
+  `cells_failed` as before.
+- *An older test changed.* `each_cell_want_is_judged_once_and_a_live_cell_has_no_deadline` let go of
+  cells that were due at once and expected no judgement; they are misses now.
+
+**Measured.** Full length, release, 4-core cloud container. Proxies late, as times and proxy-ticks:
+
+| Case | Before the fix | After |
+|---|---|---|
+| `drive_300` | 3,512 (35,540) | 0 |
+| `fly_500` | 2,544 (25,788) | 0 |
+| `teleport_random` | 4,815 (48,796) | 0 |
+| `circuit` | 1,207 (12,249) | 0 |
+| `interior_hop` | 0 | 0 |
+
+No want was let go late in any case, before or after, and every deadline is still met: 3,275, 5,232
+and 1,014 cells, and 76 cells and 272 interiors in `interior_hop`. No case has a pop-in or a hole, and
+the longest teleport wait is still 15 ticks. `drive_300` had 3,277 cells before: proxies come sooner,
+so released cells are held for less time. World partition's update costs 6.3% more
+instructions on `bench_partition_update`'s run (callgrind, whole run: 2.948 G to 3.135 G), which holds
+the proxies of two places while a teleport waits; that bench has no baseline row.
+
+Still open:
+- A want past its deadline and not let go when a case ends is not judged. Its cell is a pop-in by then
+  if the source has it in range.
+- Proxy reads carry no due tick, ahead of time or not, so a disk that orders by deadline reads them
+  after the cells: WPART-50.
+- A cinematic's source that waits on `is_region_ready` without a pin (`euc_narrative`) does not wait
+  for proxies: WPART-50.
+- `xtask ci` was not run for this WP.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (Performance budgets); WPART-48.
+
+### WPART-50 Proxy reads with a due tick and a byte count
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | WPART-49 | todo |
+
+**Scope.** Filed by `reviews/p5/batch5-ruling.md`. Look-ahead proxy reads carry the tick they are
+needed by. `StreamingStats` reports the proxy bytes resident and in flight, and the teleport case
+records its peak against the resident payload row. A cinematic that waits without a pin gets its
+proxies too. It comes before `world.hlod_atlas_px` ships above 0 (WPART-45): at 512 px an atlas adds
+about 1 MB a proxy.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (Performance budgets); WPART-49.
 
 ## Module rules for implementers
 

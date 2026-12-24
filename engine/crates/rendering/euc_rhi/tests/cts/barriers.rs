@@ -2,8 +2,7 @@
 //! and aliasing barriers, the `rhi.validate` switch, stable error codes, and misuse logged or
 //! returned as an error, never a panic.
 
-use euc_rhi::*;
-
+use crate::target::*;
 use crate::util::*;
 
 fn texture_barrier(
@@ -523,16 +522,19 @@ fn validation_codes_are_distinct_and_carried() {
     }
 }
 
-#[test]
-fn logged_errors_carry_their_kinds_code() {
-    let Some(device) = device() else { return };
-    let mut encoder = device.encoder(QueueKind::Graphics);
-    encoder.draw(1, 1, 0, 0);
-    encoder.end_marker();
-    drop(encoder.finish());
-    for error in device.take_validation_errors() {
-        assert_eq!(error.code, error.kind.code());
-        assert!(!error.message.is_empty());
+needs! {
+    commands;
+    #[test]
+    fn logged_errors_carry_their_kinds_code() {
+        let Some(device) = device() else { return };
+        let mut encoder = device.encoder(QueueKind::Graphics);
+        encoder.draw(1, 1, 0, 0);
+        encoder.end_marker();
+        drop(encoder.finish());
+        for error in device.take_validation_errors() {
+            assert_eq!(error.code, error.kind.code());
+            assert!(!error.message.is_empty());
+        }
     }
 }
 
@@ -546,72 +548,75 @@ fn errors_display_their_message() {
     assert!(!RhiError::NoAdapter.to_string().is_empty());
 }
 
-#[test]
-fn random_command_streams_never_panic() {
-    let Some(device) = device() else { return };
-    let library = ShaderLibrary::new();
-    let points = points_pipeline(&device, &library);
-    let fill = compute(
-        &device,
-        &library,
-        "@compute @workgroup_size(1) fn main() {}",
-        Vec::new(),
-    );
-    let target = target(&device, 8, 8, Format::Rgba8Unorm);
-    let live = storage(&device, 64);
-    let dead = storage(&device, 64);
-    let dead_texture = mipped(&device, 1);
-    device.destroy_buffer(dead);
-    device.destroy_texture(dead_texture);
-    let buffers = [live, dead];
-    let textures = [target, dead_texture];
-    let mut rng = Rng(0x5eed);
-    for round in 0..20 {
-        let mut encoder = device.encoder(QueueKind::Graphics);
-        for _ in 0..40 {
-            let buffer = buffers[rng.below(2) as usize];
-            let texture = textures[rng.below(2) as usize];
-            let n = rng.below(5) as u32;
-            match rng.below(16) {
-                0 => encoder.begin_render_pass(&RenderPassDesc {
-                    label: "cts.fuzz".into(),
-                    color: vec![ColorAttachment::clear(texture, [0.0; 4])],
-                    ..RenderPassDesc::default()
-                }),
-                1 => encoder.end_render_pass(),
-                2 => encoder.begin_compute_pass(&ComputePassDesc::new("cts.fuzz")),
-                3 => encoder.end_compute_pass(),
-                4 => encoder.set_pipeline(points),
-                5 => encoder.set_pipeline(fill),
-                6 => encoder.draw(n, 1, 0, 0),
-                7 => encoder.dispatch(n, 1, 1),
-                8 => encoder.copy_buffer(buffer, 0, live, 0, 16),
-                9 => encoder.clear_buffer(buffer, 0, None),
-                10 => encoder.begin_marker("cts.fuzz"),
-                11 => encoder.end_marker(),
-                12 => encoder.set_vertex_buffer(0, buffer, 0),
-                13 => encoder.barriers(&[texture_barrier(
-                    texture,
-                    SubresourceRange::mip(n),
-                    TextureState::Undefined,
-                    TextureState::CopyDst,
-                )]),
-                14 => encoder.push_constants(&vec![0; n as usize * 40]),
-                _ => encoder.update_buffer(buffer, u64::from(n) * 4, &[1; 8]),
+needs! {
+    commands, pipelines;
+    #[test]
+    fn random_command_streams_never_panic() {
+        let Some(device) = device() else { return };
+        let library = ShaderLibrary::new();
+        let points = points_pipeline(&device, &library);
+        let fill = compute(
+            &device,
+            &library,
+            "@compute @workgroup_size(1) fn main() {}",
+            Vec::new(),
+        );
+        let target = target(&device, 8, 8, Format::Rgba8Unorm);
+        let live = storage(&device, 64);
+        let dead = storage(&device, 64);
+        let dead_texture = mipped(&device, 1);
+        device.destroy_buffer(dead);
+        device.destroy_texture(dead_texture);
+        let buffers = [live, dead];
+        let textures = [target, dead_texture];
+        let mut rng = Rng(0x5eed);
+        for round in 0..20 {
+            let mut encoder = device.encoder(QueueKind::Graphics);
+            for _ in 0..40 {
+                let buffer = buffers[rng.below(2) as usize];
+                let texture = textures[rng.below(2) as usize];
+                let n = rng.below(5) as u32;
+                match rng.below(16) {
+                    0 => encoder.begin_render_pass(&RenderPassDesc {
+                        label: "cts.fuzz".into(),
+                        color: vec![ColorAttachment::clear(texture, [0.0; 4])],
+                        ..RenderPassDesc::default()
+                    }),
+                    1 => encoder.end_render_pass(),
+                    2 => encoder.begin_compute_pass(&ComputePassDesc::new("cts.fuzz")),
+                    3 => encoder.end_compute_pass(),
+                    4 => encoder.set_pipeline(points),
+                    5 => encoder.set_pipeline(fill),
+                    6 => encoder.draw(n, 1, 0, 0),
+                    7 => encoder.dispatch(n, 1, 1),
+                    8 => encoder.copy_buffer(buffer, 0, live, 0, 16),
+                    9 => encoder.clear_buffer(buffer, 0, None),
+                    10 => encoder.begin_marker("cts.fuzz"),
+                    11 => encoder.end_marker(),
+                    12 => encoder.set_vertex_buffer(0, buffer, 0),
+                    13 => encoder.barriers(&[texture_barrier(
+                        texture,
+                        SubresourceRange::mip(n),
+                        TextureState::Undefined,
+                        TextureState::CopyDst,
+                    )]),
+                    14 => encoder.push_constants(&vec![0; n as usize * 40]),
+                    _ => encoder.update_buffer(buffer, u64::from(n) * 4, &[1; 8]),
+                }
+            }
+            let list = encoder.finish();
+            let _ = device
+                .queue(QueueKind::Graphics)
+                .submit(vec![list], &[], &[]);
+            if round % 5 == 4 {
+                device.wait_idle().unwrap();
             }
         }
-        let list = encoder.finish();
-        let _ = device
-            .queue(QueueKind::Graphics)
-            .submit(vec![list], &[], &[]);
-        if round % 5 == 4 {
-            device.wait_idle().unwrap();
-        }
+        device.wait_idle().unwrap();
+        device.take_validation_errors();
+        // The device still works afterwards.
+        device.write_buffer(live, 0, &[4; 64]).unwrap();
+        assert_eq!(device.read_buffer(live, 0, 64).unwrap(), vec![4; 64]);
+        assert!(!device.is_lost());
     }
-    device.wait_idle().unwrap();
-    device.take_validation_errors();
-    // The device still works afterwards.
-    device.write_buffer(live, 0, &[4; 64]).unwrap();
-    assert_eq!(device.read_buffer(live, 0, 64).unwrap(), vec![4; 64]);
-    assert!(!device.is_lost());
 }

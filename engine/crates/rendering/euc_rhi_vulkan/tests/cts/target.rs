@@ -6,8 +6,8 @@
 
 pub use euc_rhi::*;
 pub use euc_rhi_vulkan::{
-    probe, CommandEncoder, CommandList, Device, Fence, Instance, Queue, Readback, StagingRing,
-    TextureReadback,
+    probe, CommandEncoder, CommandList, Device, Fence, Instance, PipelineCache, Queue, Readback,
+    StagingRing, TextureReadback,
 };
 
 /// A native backend keeps none of the `wgpu`-only promises.
@@ -16,15 +16,17 @@ macro_rules! wgpu_only {
 }
 
 /// Instance, device, queues, memory (RHI-10b), staging (RHI-10c), readback and the copy commands
-/// (RHI-10d) are built: an item that needs only those is kept. Passes and timestamps (`commands`)
-/// and `pipelines` (RHI-11, RHI-12) drop their tests. As a slice lands, its area joins the kept
-/// ones.
+/// (RHI-10d), barriers (RHI-11a), and pipelines and compute passes (RHI-12a) are built: an item that
+/// needs only those is kept. Render passes, markers and timestamps (`commands`, RHI-12b and RHI-12c)
+/// drop their tests. As a slice lands, its area joins the kept ones.
 macro_rules! needs {
     (; $($item:item)*) => { $($item)* };
     (memory $(, $area:ident)*; $($item:item)*) => { needs! { $($area),*; $($item)* } };
     (staging $(, $area:ident)*; $($item:item)*) => { needs! { $($area),*; $($item)* } };
     (readback $(, $area:ident)*; $($item:item)*) => { needs! { $($area),*; $($item)* } };
     (copies $(, $area:ident)*; $($item:item)*) => { needs! { $($area),*; $($item)* } };
+    (pipelines $(, $area:ident)*; $($item:item)*) => { needs! { $($area),*; $($item)* } };
+    (compute $(, $area:ident)*; $($item:item)*) => { needs! { $($area),*; $($item)* } };
     ($($area:ident),+; $($item:item)*) => {};
 }
 

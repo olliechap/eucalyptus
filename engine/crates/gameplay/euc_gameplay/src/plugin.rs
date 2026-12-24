@@ -24,14 +24,14 @@ use euc_physics::{
 };
 
 use crate::anim;
-use crate::camera::{CameraPose, CameraRig, CameraView};
+use crate::camera::{CameraFrame, CameraMotion, CameraPose, CameraRig, CameraView};
 use crate::present::CameraPresentation;
 use crate::{
     eye_of, pawn_capsule, shoulder_pose, step_movement, ActiveGameMode, AimRig, AimStance,
     CharacterMovement, Checkpoint, CheckpointReached, ControllerInput, ExternalStep, FreeRoam,
-    GameplayError, MovementMode, MovementParams, Pawn, PawnEye, PawnInput, PawnStep, Persistent,
-    PlayerController, RespawnPoint, RespawnRequest, RespawnRules, Respawned, RootMotion, Saves,
-    SetSprintMeter, SprintStamina,
+    GameplayError, MoveEnvironment, MovementMode, MovementParams, MovementPush, Pawn, PawnEye,
+    PawnInput, PawnStep, Persistent, PlayerController, RespawnPoint, RespawnRequest, RespawnRules,
+    Respawned, RootMotion, Saves, SetSprintMeter, SprintStamina,
 };
 
 pub const CONTROLLERS: &str = "gameplay.controllers";
@@ -42,7 +42,8 @@ pub const CAMERA: &str = "gameplay.camera";
 /// Footsteps and landings as `GameplayLoudness`, after `gameplay.respawn` and before
 /// `gameplay.camera` (GAME-42).
 pub const LOUDNESS: &str = "gameplay.loudness";
-/// Starts the shakes the game's [`ShakeTriggers`](crate::ShakeTriggers) map last tick's events to.
+/// Starts the shakes and gives the kicks the game's [`ShakeTriggers`](crate::ShakeTriggers) map last
+/// tick's events to.
 pub const CAMERA_SHAKE: &str = "gameplay.camera_shake";
 /// The active view's choice among `ViewCandidate`s, after `gameplay.camera` (GAME-23). It does
 /// nothing without a `ViewArbiter` resource.
@@ -76,6 +77,9 @@ impl GameplayPlugin {
         }
         world.register_reflected::<CharacterMovement>("euc_gameplay::CharacterMovement");
         world.register_reflected::<MovementParams>("euc_gameplay::MovementParams");
+        world.register_reflected::<crate::MovementVolume>("euc_gameplay::MovementVolume");
+        world.register_reflected::<MovementPush>("euc_gameplay::MovementPush");
+        world.register_reflected::<crate::Breath>("euc_gameplay::Breath");
         world.register_reflected::<PlayerController>("euc_gameplay::PlayerController");
         world.register_reflected::<ControllerInput>("euc_gameplay::ControllerInput");
         world.register_reflected::<Pawn>("euc_gameplay::Pawn");
@@ -133,7 +137,11 @@ impl GameplayPlugin {
             crate::riding::riders,
         );
         world.add_system_before(RESPAWN, desc(CHECKPOINTS), checkpoints);
-        world.add_system_before(CAMERA, desc(RESPAWN), respawn);
+        // Breath (GAME-69) follows the movement and the respawns it reads.
+        world.add_system_before(CAMERA, desc(RESPAWN), |world: &mut World| {
+            respawn(world);
+            crate::breath::breath(world);
+        });
         world.add_system_between(RESPAWN, CAMERA, desc(LOUDNESS), crate::loudness::loudness);
         // After everything that moves this tick and before behaviour perceives (GAME-32), unless
         // `BotsPlugin` added it first.
@@ -285,6 +293,7 @@ struct Job {
     feet: WorldPos,
     input: PawnInput,
     root: Vec3,
+    push: MovementPush,
     body: Option<BodyHandle>,
     sprint: Option<SprintStamina>,
 }
@@ -298,7 +307,7 @@ struct Done {
     params: MovementParams,
 }
 
-fn run_job(query: &SceneQuery, dt: f32, job: Job) -> Done {
+fn run_job(query: &SceneQuery, env: &MoveEnvironment, dt: f32, job: Job) -> Done {
     let mut filter = QueryFilter::default();
     if let Some(body) = job.body {
         filter = filter.exclude_body(body);
@@ -308,6 +317,8 @@ fn run_job(query: &SceneQuery, dt: f32, job: Job) -> Done {
         params: &job.params,
         filter,
         dt,
+        env,
+        push: job.push,
     };
     let mut movement = job.movement;
     let was = movement.crouched;
@@ -369,6 +380,7 @@ fn movement(world: &mut World) {
     };
     let query = physics.query();
     let dt = physics.desc().tick_dt();
+    let env = MoveEnvironment::gather(world);
     let jobs: Vec<Job> = sorted(world.entities_with::<CharacterMovement>())
         .into_iter()
         .filter(|&entity| stepped_by_movement(world, entity))
@@ -385,6 +397,10 @@ fn movement(world: &mut World) {
                 root: world
                     .get::<RootMotion>(entity)
                     .map_or(Vec3::ZERO, |r| r.displacement),
+                push: world
+                    .get::<MovementPush>(entity)
+                    .copied()
+                    .unwrap_or_default(),
                 body: physics.body_of(entity),
                 sprint: world.get::<SprintStamina>(entity).copied(),
             })
@@ -397,7 +413,7 @@ fn movement(world: &mut World) {
     let done = pool.for_each_chunk(jobs, 4, true, move |chunk| {
         chunk
             .into_iter()
-            .map(|job| run_job(&query, dt, job))
+            .map(|job| run_job(&query, &env, dt, job))
             .collect()
     });
     for mut d in done {
@@ -422,6 +438,9 @@ fn movement(world: &mut World) {
         }
         if let Some(r) = world.get_mut::<RootMotion>(d.entity) {
             *r = RootMotion::default();
+        }
+        if let Some(push) = world.get_mut::<MovementPush>(d.entity) {
+            push.impulse = Vec3::ZERO;
         }
     }
 }
@@ -589,8 +608,15 @@ pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, 
     if rig.cuts != cuts {
         rig.started = false;
     }
-    let shake = rig.shake_at(crate::shake::clock(world), crate::shake::scale(world));
-    let view = rig.update_shaken(&query, &follow.filter, &follow.pose, dt, &shake);
+    let scale = crate::shake::scale(world);
+    let frame = CameraFrame {
+        dt,
+        shake: rig.shake_at(crate::shake::clock(world), scale),
+        motion: Some(follow.motion),
+        aspect: world.resource::<crate::ViewAspect>().map(|a| a.0),
+        motion_scale: scale,
+    };
+    let view = rig.update_frame(&query, &follow.filter, &follow.pose, &frame);
     if let Some(slot) = world.get_mut::<CameraRig>(e) {
         *slot = rig;
     }
@@ -604,6 +630,8 @@ pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, 
 pub(crate) struct FollowPose {
     pub target: Entity,
     pub pose: CameraPose,
+    /// How the target moves, its feet where it is drawn (GAME-70).
+    pub motion: CameraMotion,
     pub filter: QueryFilter,
     /// The target teleported this tick or is not the one the rig framed last: the rig cuts.
     pub cut: bool,
@@ -711,8 +739,22 @@ pub(crate) fn follow_pose(
     // still leave from the simulated eye (`eye_of`).
     let drawn = euc_physics::drawn_transform(world, target)
         .map_or(Vec3::ZERO, |drawn| drawn.position.relative_to(t.position));
+    // A pawn's own motion; anything else followed (a vehicle) has its body's speed and no feet.
+    let (velocity, grounded) = match world.get::<CharacterMovement>(target) {
+        Some(movement) => (movement.velocity, movement.grounded),
+        None => {
+            let physics = world.resource::<PhysicsWorld>();
+            let velocity = physics.and_then(|p| p.body_velocity(p.body_of(target)?));
+            (velocity.map_or(Vec3::ZERO, |(linear, _)| linear), false)
+        }
+    };
     Some(FollowPose {
         target,
+        motion: CameraMotion {
+            feet_y: t.position.0.y + f64::from(drawn.y),
+            velocity,
+            grounded,
+        },
         pose: CameraPose {
             shoulder: pose.shoulder.offset(drawn),
             eye: eye.offset(drawn),

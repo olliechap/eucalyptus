@@ -52,7 +52,7 @@ pub struct ShadowMap {
 }
 
 /// A rotation whose −Z is `forward`.
-fn facing(forward: Vec3) -> Quat {
+pub(crate) fn facing(forward: Vec3) -> Quat {
     let forward = forward.normalize_or_zero();
     let up = if forward.y.abs() > 0.99 {
         Vec3::Z
@@ -172,6 +172,7 @@ fn perspective_map(
         alloc_height: res,
         jitter: [0.0; 2],
         target: Default::default(),
+        fade: Default::default(),
     };
     let view_proj = view.view_proj(origin);
     let p = position.relative_to(origin);

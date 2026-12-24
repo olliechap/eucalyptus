@@ -132,6 +132,34 @@ fn project(name: &str) -> Project {
     Project(root)
 }
 
+/// Gives a project's networked calls the longest wall budget, so that a loaded machine does not
+/// cut a step short at a tick of its own (MCP-44).
+fn with_long_calls(root: &Path) {
+    std::fs::write(
+        root.join("config/engine-mcp.ron"),
+        "{ \"mcp.netsim_call_budget_s\": 600 }",
+    )
+    .unwrap();
+}
+
+/// Steps a networked session by all of `ticks`.
+fn step_whole(registry: &mut Registry, id: &Value, ticks: u64) {
+    let stepped = call(
+        registry,
+        "session_step",
+        json!({ "session": id, "ticks": ticks }),
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            stepped["ticks_run"].as_u64(),
+            stepped["truncated"].as_bool()
+        ),
+        (Some(ticks), Some(false)),
+        "a step was cut short: {stepped}"
+    );
+}
+
 fn server(root: &Path, pool_size: usize) -> Registry {
     let (exe, _) = built();
     let mut config = ProcessConfig::load(root, exe.clone());
@@ -484,6 +512,7 @@ fn a_process_session_receives_its_settings() {
 #[test]
 fn a_networked_session_runs_in_a_child_and_replays_in_process() {
     let root = project("netsim");
+    with_long_calls(&root);
     let mut registry = server(&root, 0);
     // No mode: a server that runs process sessions puts a networked one in a child.
     let open = json!({ "clients": 2, "seed": 5, "link": { "latency_ms": 30, "loss_pct": 2 } });
@@ -492,24 +521,14 @@ fn a_networked_session_runs_in_a_child_and_replays_in_process() {
     assert!(id.starts_with('p'), "{opened}");
     let pid = opened["process"]["pid"].as_u64().unwrap();
     assert!(alive(pid));
-    call(
-        &mut registry,
-        "session_step",
-        json!({ "session": id, "ticks": 90 }),
-    )
-    .unwrap();
+    step_whole(&mut registry, &json!(id), 90);
     call(
         &mut registry,
         "netsim_link_set",
         json!({ "session": id, "client": 0, "link": { "latency_ms": 60 } }),
     )
     .unwrap();
-    call(
-        &mut registry,
-        "session_step",
-        json!({ "session": id, "ticks": 90 }),
-    )
-    .unwrap();
+    step_whole(&mut registry, &json!(id), 90);
     let stats = call(&mut registry, "netsim_stats", json!({ "session": id })).unwrap();
     assert_eq!(stats["server"]["connections"], 2, "{stats}");
     let log = call(&mut registry, "session_call_log", json!({ "session": id })).unwrap();
@@ -586,12 +605,13 @@ fn a_networked_session_runs_in_a_child_and_replays_in_process() {
 
 /// MCP-40: `eucalyptus-mcp replay --plugin` runs a networked session's logged calls in its child
 /// in a replay context. Under a project budget of 0 a live step through a child stops at the
-/// first check, but the plugin replay of a log made under the normal budget runs every logged
+/// first check, but the plugin replay of a log made under a budget it stays within runs every logged
 /// tick, a reconnect past the first check included, to the same hash on every side.
 #[test]
 fn a_plugin_replay_runs_every_logged_tick_in_its_child() {
-    // The original, in a child under the normal budget.
+    // The original, in a child under a budget it stays within.
     let root = project("replay_budget_original");
+    with_long_calls(&root);
     let mut original = server(&root, 0);
     let opened = call(
         &mut original,
@@ -601,12 +621,7 @@ fn a_plugin_replay_runs_every_logged_tick_in_its_child() {
     .unwrap();
     let id = opened["session"].clone();
     assert!(id.as_str().unwrap().starts_with('p'), "{opened}");
-    call(
-        &mut original,
-        "session_step",
-        json!({ "session": id, "ticks": 120 }),
-    )
-    .unwrap();
+    step_whole(&mut original, &id, 120);
     // A slow link, so the reconnect runs past the first check's 16 ticks.
     call(
         &mut original,
@@ -620,12 +635,7 @@ fn a_plugin_replay_runs_every_logged_tick_in_its_child() {
         json!({ "session": id, "client": 1 }),
     )
     .unwrap();
-    call(
-        &mut original,
-        "session_step",
-        json!({ "session": id, "ticks": 2400 }),
-    )
-    .unwrap();
+    step_whole(&mut original, &id, 2400);
     let back = call(
         &mut original,
         "netsim_reconnect",

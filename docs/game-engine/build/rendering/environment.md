@@ -34,7 +34,8 @@
 - Water surface queries (ENV-02): `euc_env_water`, a shared crate a server links, with lakes,
   pools, rivers (also from terrain's river splines) and a Gerstner ocean drawn from a wind-sea
   spectrum under the weather's wind, `WaterWorld` answering `WaterQuery`, the bed from terrain
-  through `WaterOverBed`, and `Underwater`; the ocean is summed in `f32` lanes after an `f64`
+  through `WaterOverBed`, and `Underwater`; a lake, pool or river moves up and down from the tick
+  alone (`set_rise`, `set_level`, ENV-37); the ocean is summed in `f32` lanes after an `f64`
   phase anchor, a block of 16 points at a time in a batch (ENV-20), about 3.5 times ENV-02's
   speed, still over the hard limits on the 2.1 GHz container.
 - Fog on translucent surfaces and particles (ENV-19): the integrated volume is published as the
@@ -60,10 +61,17 @@
   the renderer's forward lighting (binding 16), and `fwd_direct` multiplies the sun by it.
 - Cloud goldens and the density view (ENV-25): six goldens on the software driver and the
   `cloud_density` view of `r.env.debug_view`.
+- Wetness, puddles and snow (ENV-09): `follow_wetness` keeps the World's `WetnessClipmap` about
+  the camera, `env.wetness` holds it on the GPU, and `env.surface_copy` and `env.surface_weather`
+  rewrite the G-buffer at the end of `MaterialResolve`; no pass in a dry world. The functions
+  and their twins are `euc_renderer::surface_weather`.
+- The ocean, drawn (ENV-07): `WaterWorld::ocean_surface` hands over the waves a query sums, and
+  `env.ocean_copy` and `env.ocean` draw them on a projected grid before the sky and the fog
+  (`ocean.rs`, `ocean_gpu.rs`); no pass without a sea.
 - **Missing:** fly-through (ENV-24),
   light pollution, the height fog and aerial perspective on
-  translucents, drawing water (ENV-07, ENV-08), the water query's hard limits on the
-  reference runner (ENV-20, a Person check), the water agent surface, weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
+  translucents, drawing rivers (ENV-08), reflections of the scene in water (ENV-39), the ocean's cascades (ENV-32, ENV-33), the water query's hard limits on the
+  reference runner (ENV-20, a Person check), the water agent surface, the rain occlusion map (ENV-34), ripples, porosity and snow height (ENV-35), `env_wind()` in shaders, the rest of the `r.env.*` surface.
   Settings: 21 keys, 14 live.
 
 ## Work packages
@@ -3279,49 +3287,313 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed and clear (`reviews/done-sweep/retro-ENV-26.md`); the contract change approved (P6); carry: a real GPU run to VER-20 (P7); record `reviews/done-sweep/ENV-26.md`, on the full ci at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`, "ci ok"; the commits since touch none of its crates, per the ruling). Every dependency is `done`.
 
-### ENV-07 Ocean
+### ENV-07 Ocean: the queried sea, drawn
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | ENV-02 | todo |
+| P5 | L | ENV-02 | review |
 
-**Scope.** GPU FFT ocean on a projected grid, with shading, over ENV-02's Gerstner swell
-(`OceanSettings::waves`). The matching CPU cascade in `euc_env_water` as a per-tick grid that
-`WaterQuery` samples by lookup, with `r.env.water.cpu_fft_res`. Gate: GPU and CPU agree.
-Bringing `bench_water_sample` to its budget is no longer here: ENV-20 (P4) took it, by making
-the Gerstner evaluator cheap rather than by a grid, which ENV-02's sea cannot use (ENV-20,
-Built); the cascade's lookups must keep within ENV-20's numbers.
+**Goal.** A client draws the sea its `WaterWorld` answers: the same height at the same tick, on a
+projected grid to the horizon, lit by the scene's lights and sky, with fog over it.
 
-**Spec.** Task slicing step 6.
+**Read first.** `reviews/p5/env07-ruling.md`; module spec "Water", "Threading", Invariants, Budgets,
+Human review required; `euc_env_water/src/{waves,kernel,world}.rs`;
+`euc_env_render/src/{feature,clouds_gpu,atmosphere_gpu}.rs`; `ForwardLightReads` in `euc_renderer`.
 
-### ENV-08 Rivers and lakes
+**Change.** `euc_env_water`: `world.rs`, `waves.rs`, `lib.rs` (the accessor). `euc_env_render`:
+`ocean.rs` (new: look, uniform data, CPU twin), `ocean_gpu.rs` (new: WGSL, pipelines, targets),
+`feature.rs` (hooks), `lib.rs`, `Cargo.toml`, `tests/ocean.rs` (new), `tests/goldens/` (new files
+only). `engine/layers.ron` (one edge). `engine/ci/web-storage-targets.ron` through
+`xtask web-storage --update` if it asks. No change in `euc_renderer`, `euc_lighting`,
+`euc_materials` or `euc_post`.
+
+**API** (binding names).
+```rust
+// euc_env_water
+/// The sea at one tick, for a renderer: what `sample` evaluates, before it is evaluated.
+pub struct OceanSurface { pub now: OceanWaveState, pub from: Option<(OceanWaveState, f64)> } // share of `from`
+pub struct OceanWaveState { pub sea_level_m: f64, pub waves: Vec<GerstnerWave>, pub time_s: f64 }
+impl WaterWorld { pub fn ocean_surface(&self, tick: u64, alpha: f64) -> Option<OceanSurface> }
+// `waves` is the list the set was built from. None without an Ocean body.
+// alpha 0 is `tick`; up to 1 is the way to the next tick, clamped.
+// euc_env_render
+pub struct OceanLook { pub absorption_per_m: [f32; 3], pub scattering_per_m: [f32; 3], pub roughness: f32 }
+impl EnvironmentHandle { pub fn set_ocean(&self, surface: Option<OceanSurface>);
+    pub fn set_ocean_look(&self, look: OceanLook); }
+```
+`OceanLook::default()` is clear sea water: absorption 0.34, 0.0565, 0.0092 per metre (pure water
+near 650, 550 and 450 nm), scattering 0.002, 0.003, 0.004, roughness 0.05. Non-finite or negative
+values are clamped to 0; roughness to 0.02..=1. A sea with non-finite numbers is not drawn.
+
+**Steps.**
+1. The accessor, with tests, and the layer edge.
+2. `ocean.rs`: phases anchored in `f64`, the uniform block, and a CPU twin of the shader.
+3. The WGSL surface function, proved by a compute test before anything is drawn.
+4. The copy pass, the grid, depth, normal and motion.
+5. Shading, then the goldens. Free per-view state in `forget_view` and all of it in `destroy`.
+
+**Tests.** `euc_env_water`: `the_ocean_surface_is_what_a_sample_reads` (evaluating the returned waves
+gives `sample`'s height to the bit at `alpha` 0, during a blend too); `no_ocean_body_no_surface`;
+every existing test unedited.
+`euc_env_render/tests/ocean.rs`:
+- `the_shader_sea_is_the_queried_sea`: a fully developed 10 m/s sea, 10,000 seeded points within
+  1 km of the anchor, waves not faded: `|GPU - WaterQuery| <= 1e-3 m x
+  (1 + sum of amplitudes)`. Basis: its shortest wave is about 12 m, so phases stay under 1,000 rad, where `f32` rounds to 6e-5 rad; a few roundings and
+  the Newton steps' gain of at most `1 / (1 - 0.9)` stay under 1e-3 rad.
+- `the_drawn_sea_is_the_queried_sea`: read back depth from an eye 20 m up, pixels within 60 m:
+  height error 0.15 m at p99 and 0.25 m at most (the spec's row). Basis: rows are about 1 m apart
+  there, so the chord error of a wave is under `A k^2 / 8`.
+- `a_blending_sea_agrees_too`: the first test, half way through a change.
+- `the_sea_at_90_km_is_the_sea_at_the_origin`: the same view, waves given phases that match: FLIP mean at
+  most 0.01, heights within 1e-3 m.
+- `no_ocean_draws_the_same_bits`: image bit for bit, and no `env.ocean*` pass, with none set.
+- `flat_water_follows_beer_lambert`: a calm sea over an emissive bed at 1, 5 and 20 m seen straight
+  down: transmitted light within 2% of `(1 - F) x exp(-(a + s) x path)`.
+- `grazing_water_reflects_and_steep_water_does_not`: Fresnel at 0 and 85 degrees within 0.02 of the exact
+  dielectric value for the flat sea under a uniform sky (allowing `fwd_env_brdf`'s fit: assert
+  against that function's CPU twin, and record its gap from the exact value in `Built`).
+- `the_sea_hides_and_is_hidden`: a box above the surface shows; one below shows only through it; depth
+  and motion hold the sea's; a crest hides the trough behind it.
+- `fog_covers_the_sea`: with height fog, a sea pixel at 2 km differs from the no-fog one by the CPU
+  fog twin's amount within 2%.
+- `an_eye_under_water_draws_without_a_hole_or_a_nan`; `an_orthographic_view_draws_no_sea`;
+  `forgotten_views_free_the_sea` (counts return to the start).
+
+**Goldens.** Three new files only, in `euc_env_render/tests/goldens/`: `ocean_noon.png`,
+`ocean_sunset.png`, `ocean_shore.png` (a sloping bed), written with `EUC_ENV_BLESS=1` and compared at
+FLIP mean 0.01 on the software driver, like the sky's. Each has a check that holds on any GPU: noon,
+the sun's glitter is the brightest part of the sea; sunset, the sea under the sun is redder than the
+sea away from it; shore, blue over red rises with depth. **No existing golden may be re-blessed.** If
+one moves, the no-ocean path is wrong: fix the code.
+
+**Settings.** None. `r.env.ocean_cascades` is ENV-32's and `r.env.water.cpu_fft_res` is ENV-33's;
+both stay without `live: true`.
+
+**Docs.** Spec: Implementation status, "Still to do", the "Everything needed" order line;
+`progress.md` row 21; `docs/guide/water.md` (how to draw the sea; its FFT note now names ENV-33);
+ENV-30's route that names "ENV-07's cascade" now names ENV-33.
+
+**Done when.** `cargo test -p euc_env_water -p euc_env_render`; `cargo run -p xtask -- ci`.
+
+**Review.** `git diff` on `kernel.rs` and `sample*` is empty. The shader's sine is the kernel's
+polynomial. No storage buffer in the new stages. No golden changed but the three added.
+**Built (review).** As above, with the binding names. `euc_env_water::WaveSet::from_waves` builds a set
+from a list of waves, so the accessor's test evaluates what it returned. Choices the text leaves open:
+- The sea's own uniform is the `OceanView` block; the two passes add no storage buffer. `env.ocean` binds
+  the renderer's forward-lighting group, which `fwd_direct` needs and which holds four read-only ones.
+- Pipelines and the index buffer are made the first time a sea is set.
+- Rays off a rough sea ask the sky at the root mean square height the lost slopes give them. Without it
+  the far sea mirrored the ground half of the cubemap, a brown band under the horizon.
+- The refracted look is one read of the scene. Where to look comes from up to three tries at the bed's
+  plane in the depth copy: from the straight depth alone, a shelving bed showed a hard line where the
+  look was rejected. A fainter line stayed where a shelving bed is seen low, until ENV-36.
+- `the_shader_sea_is_the_queried_sea` and `a_blending_sea_agrees_too` are unit tests in `ocean_gpu.rs`,
+  not `tests/ocean.rs`: the WGSL and its uniform are private. `the_bed_is_not_culled_by_the_sea_over_it`
+  is an extra test.
+- The analytic sky's WGSL is its own constant in `feature.rs`, so both passes include it; the source of
+  `env.sky_fog` is unchanged.
+
+Measured on lavapipe (bounds in brackets): the shader's height is within 1.5e-5 m of `WaterQuery`
+(3.4e-3 m), 90 km out too, and within 9.7e-6 m half way through a change; the drawn height is off by
+0.0014 m at p99 and 0.0036 m at most over three views (0.15, 0.25). At 90 km the image is the origin's at
+FLIP mean 8.1e-6 (0.01) and the heights within 7.6e-6 m (1e-3). Transmitted light is within 0.07% of
+Beer-Lambert at 1, 5 and 20 m (2%). Reflectance is 0.0252 at 0 degrees and 0.5610 at 85, on
+`fwd_env_brdf`'s twin (0.0252, 0.5612); the exact dielectric values are 0.0204 and 0.5687, so the fit is
+0.005 over and 0.008 under (0.02). Fog on a sea pixel at 1,993 m matches the CPU's amount within 0.5% (2%).
+Each golden's FLIP mean is 0 on a second run (0.01).
+
+Ran: every test of `euc_env_water`, `euc_env_render`, `euc_env_render_cook`, `euc_client` and
+`euc_terrain_render`, no existing golden moving; clippy with `-D warnings` on the two changed crates;
+`cargo fmt --all`; `check-plan`, `check-settings`, `check-deps`, `check-server`, `check-code-pins` and
+`budgets-sync --check`. The full `xtask ci` and `web-storage --update` have not run, nor has anything on
+a real GPU.
+
+Still open:
+- Person check: (Delegated, Decision Maker, 2026-12-23: met,
+  reviews/p5/rendering-batch-signoffs.md 1.) Approve `ocean_noon.png`, `ocean_sunset.png` and `ocean_shore.png`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met,
+  reviews/p5/rendering-batch-signoffs.md 2 and 3.) The new edge in `engine/layers.ron`, `("euc_env_render", "euc_env_water")`, and the web
+  storage targets once `web-storage --update` adds `env.ocean_copy` and `env.ocean`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23.) The sea on a real GPU. Water shading time is VER-20's.
+- Culling's pyramid holds the sea, so what lies under it can vanish: mesh instances with
+  `geo.two_pass_occlusion` off, and at any setting impostors culled on the GPU, instances past their
+  impostor distance, and `visbuffer` meshlets (GEOM-33).
+- Particles collided with the sea only when the environment was built before VFX, until VFX-29 (review).
+
+### ENV-08 Rivers, drawn
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | ENV-07 | todo |
+| P5 | L | ENV-37, ENV-38, ENV-39 | todo |
 
-**Scope.** Flow maps (cook processor and runtime). Gate: goldens, boat drift test.
+**Goal.** Every river in the `WaterWorld` is drawn at its
+queried height, its ripples moving with the queried current, rising and falling as the game says, and joining the water it runs into.
 
-**Spec.** Task slicing step 7.
+**Read first.** `reviews/p5/env08-ruling.md` D3, D11 to D13; `CompiledRiver` in `body.rs`; `water_gpu.rs`. **Change.** `euc_env_water`: `body.rs`, `world.rs`,
+`lib.rs` (accessor). `euc_env_render`: `water.rs`, `water_gpu.rs`, `tests/water.rs`, two goldens. No cook crate, no terrain change.
+
+**API.**
+```rust
+pub struct RiverSection { pub x: f64, pub y: f64, pub z: f64, pub half_width_m: f64, pub depth_m: f32, pub speed_mps: f32 }
+pub struct RiverSurface { pub id: WaterBodyId, pub priority: i16, pub sections: Arc<[RiverSection]>, pub rise_m: f64 }
+impl WaterWorld { pub fn river_surfaces(&self, tick: u64, alpha: f64) -> impl Iterator<Item = RiverSurface> + '_ }
+impl WaterLook { pub fn river() -> Self }   // tinted([0.14, 0.17, 0.12], 2.0), ripples 0.07 and 1 m
+```
+
+**Steps.** 1. Accessor; the drift test. 2. The strip: three vertices a section (banks and centre), joints mitred to at most twice the
+half width. 3. Flowing ripples and twin (D13); reset offsets from a table of eight, so neighbours differ. Ripple slope times `1 + 4 *
+surface slope`, at most 3. 4. Dry edges of a fallen river cut per pixel. 5. The mouth: over its last two widths a river takes the look
+of the body its end stands in, and its ripples slow to that body's. 6. Goldens, docs.
+
+**Tests.**
+- `a_float_drifts_down_the_river`: a float moved by `flow_mps` at 60 Hz, 2 m/s, 200 m of a 20 m bend: off its line by at most 0.25 m
+  (forward Euler gives `length * v * dt / 2R` = 0.17 m), as far as the summed speed within 0.1%, never ashore, the same bits twice.
+- `the_drawn_river_is_the_queried_river`: height 0.15 m at p99 and 0.25 m at most (the spec's row), falling 1 in 10 through a bend twice
+  as wide in radius as the river; also risen 1 m, at 90 km, and fallen (cut within a pixel).
+- `ripples_move_with_the_current`: between resets a pattern moves by `flow * dt` within 1e-3 m; the drawn current is the query's within
+  5% wherever it is over a tenth of the river's speed.
+- `the_flow_does_not_pulse`: mean square slope over a level river within 5% of nominal at 64 moments of four periods; stretch at most
+  0.6 where `T` is over its floor; neither pattern jumps while its weight is over 0.01.
+- `a_river_meets_a_lake`: across the mouth, neighbouring pixel columns differ by at most twice what they do in the lake alone.
+
+**Goldens.** Two new: `river_bend.png`, `river_mouth.png`. **Settings.** None.
+
+**Done when.** Both crates' tests, `xtask ci`; status `review`. **Review.** Person checks: the goldens; the accessor; VER-23, VER-20.
 
 ### ENV-09 Wetness, puddles and snow
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WTHR-09, MAT-10 | todo |
+| P5 | M | WTHR-09, MAT-10 | review |
 
-**Scope.** Surface shader functions with materials. Gate: the city rain golden. Publishes the top-down rain occlusion depth map VFX-23 reads, and `WetnessParams`' rain and snow rates; until then a game fills VFX-12's `WeatherDrive` itself. Inserts, centres and uploads `euc_weather`'s `WetnessClipmap` (WTHR-09), whose puddle byte already carries the `SHLT` capacity: the shaders must not multiply puddles by the shelter mask again (reviews/wthr09-ruling.md).
+**Goal.** Rain wets every opaque surface, fills puddles where `SurfaceWetness` says they lie, and
+snow covers what faces up, with no work per material; a dry world draws the same bits as before.
 
-**Spec.** Task slicing step 8.
+**Read first.** `reviews/p5/env09-ruling.md`; `reviews/wthr09-ruling.md`; module spec "Weather on
+surfaces", What to build 12, ENV-D6 and ENV-D8; `euc_weather/src/{clipmap,wetness,grid}.rs`;
+`euc_renderer/src/{deferred,media}.rs`; the decal passes in `euc_materials/src/feature.rs`.
 
-### ENV-10 Deterministic FFT, ripples, underwater and caustics
+**Change.** `euc_renderer`: `surface_weather.rs` (new), `lib.rs`. `euc_env_render`: `wetness.rs` (new:
+params, follow, row diff), `wetness_gpu.rs` (new: texture, copy and surface passes), `feature.rs`
+(hooks, `uses`), `settings.rs` (debug view), `lib.rs`, `tests/wetness.rs` (new), `tests/goldens/`
+(new files only). `engine/ci/web-storage-targets.ron` through `xtask web-storage --update` if it
+asks. No new crate edge, and no change in `euc_materials`, `euc_terrain_render` or `euc_weather`.
+
+**API** (binding names).
+```rust
+// euc_renderer
+pub const SURFACE_WEATHER_WGSL: &str; // env_wetness(), env_snow(), env_puddle_cover(); no bindings
+pub struct SurfacePixel { pub albedo: [f32; 3], pub normal: [f32; 3], pub roughness: f32, pub metallic: f32 }
+pub struct SurfaceWeather { pub wetness: f32, pub puddle: f32, pub snow: f32 }
+pub fn env_wetness(p: SurfacePixel, w: SurfaceWeather, puddle_threshold: f32, xz: [f64; 2]) -> SurfacePixel;
+pub fn env_snow(p: SurfacePixel, w: SurfaceWeather) -> SurfacePixel; // the CPU twins
+// euc_env_render
+pub struct WetnessParams { pub global: f32, pub puddle_threshold: f32, pub rain_rate_mmph: f32,
+    pub snow_rate_mmph: f32, pub snow_cover: f32 }
+/// Call each frame before the simulation ticks, on a client. Inserts the clipmap when the World
+/// has `SurfaceWetness`, and centres it. Never call it on a server.
+pub fn follow_wetness(world: &mut World, eye: WorldPos);
+impl EnvironmentHandle { pub fn wetness(&self) -> WetnessParams;
+    pub fn set_surface_weather(&self, on: bool); // default on; needs a clipmap to draw
+    pub fn set_puddle_threshold(&self, t: f32); } // 0..=1, default 0.4; NaN is ignored
+```
+
+**Steps.**
+1. `surface_weather.rs`: WGSL, twin and their agreement test.
+2. `follow_wetness`; `extract` copies the changed rows and the open-sky sample at the eye.
+3. The texture and the upload rule of D5.
+4. `env.surface_copy` (albedo and normal to transients) and `env.surface_weather` (raster, both
+   targets, `discard` on dry, sky and non-standard pixels), last in `MaterialResolve`.
+5. The `wetness` debug view: red wetness, green puddle, blue snow, for opaque pixels.
+6. Goldens, docs. Free everything in `destroy` and per-view state in `forget_view`.
+
+**Tests.** `euc_renderer`: `the_wgsl_matches_the_twin` (10,000 seeded inputs in a compute pass, within
+1e-4; the noise is formed from an integer anchor and a fraction, so world position costs no bits);
+`dry_is_the_identity` (exact bits); `a_soaked_rough_dielectric_keeps_a_fifth_of_its_albedo` (r 0.9, up 1:
+0.2 within 1e-6) and `metal_does_not_darken`; `a_puddle_is_flat_and_smooth`; `no_puddle_on_a_slope`
+(none at or below `up` 0.90, about 26 degrees); `snow_lies_on_what_faces_up` (none at `up` 0.5, full
+at 0.8); `outputs_stay_in_range_for_any_input`.
+`euc_env_render/tests/wetness.rs`:
+- `a_dry_world_draws_the_same_bits`: image and G-buffer equal bit for bit, and no pass added, in each case:
+  no clipmap, an all-zero clipmap, the handle off.
+- `every_kind_of_surface_gets_wet`: a graph material, a terrain tile and a decal darken in one frame, to
+  the twin within 1.5/255 in stored albedo and 1/1024 in roughness.
+- `the_gpu_reads_the_texel_the_cpu_wrote`: 1,000 points on all three levels, across the toroidal seam, at
+  negative coordinates and 90 km out, within 1/255 of the level's texel.
+- `a_moved_clipmap_never_shows_another_place`: centre moved with no refresh: the old picture stays; after
+  the refresh, the new texels, at every point.
+- `only_changed_rows_upload`: 26 changed rows upload 26 rows; a still clipmap uploads none.
+- `the_puddle_byte_is_final`: a shelter map of capacity 128 with full coarse puddles gives the cover of
+  puddle 128/255, not of its square.
+- `skin_and_sky_are_left_alone`; `captures_and_shadows_are_left_alone`;
+  `occlusion_emissive_and_depth_keep_their_bits`.
+- `the_surface_pass_runs_after_every_gbuffer_writer`: over the client's feature set in any add order.
+- `wetness_params_follow_the_weather`: rain above `snow_below_c`, snow at it, zeros in clear air.
+- `forgotten_views_free_the_wetness_targets`.
+
+**Goldens.** Three new files only, in `euc_env_render/tests/goldens/`: `city_rain.png` (the gate: a
+street, kerbs and boxes made in the test, soaked, with puddles), `city_snow.png` and
+`wetness_debug.png`. Written with `EUC_ENV_BLESS=1`, compared at FLIP mean 0.01 on the software driver.
+Each has a check that holds on any GPU: rain, the street's mean luma is lower than in the dry frame and
+the puddle pixels mirror the sky; snow, roofs are brighter than walls; debug, the channels are the
+twin's. **No existing golden in any crate may be re-blessed**; one that moves means D4 is broken.
+
+**Settings.** No new key. `r.env.debug_view`'s `wetness` value starts to draw, so its `phase: 5`
+mark goes, as the values that already draw have none. `puddle_threshold` is the game's.
+
+**Docs.** Spec: Implementation status (with D2's departure), "Still to do"; `progress.md` row 21; the
+known limits in the Findings' last bullet. No guide page covers weather.
+
+**Done when.** `cargo test -p euc_renderer -p euc_env_render`; `cargo run -p xtask -- ci`.
+
+**Review.** No shelter or exposure input in the shader. Module hashes in `compile.rs` unchanged. The dry
+test compares bits. No storage buffer in the new render stages.
+
+**Built (review).** Provisional on: WTHR-09 (review). As expanded above, with the binding names and
+formulas. `euc_renderer::surface_weather` holds the WGSL and its twins; `euc_env_render` has
+`wetness.rs` (params, `follow_wetness`, the row copy), `wetness_gpu.rs` (`env.wetness`,
+`env.surface_copy`, `env.surface_weather`, `env.wetness_debug`) and small blocks in `feature.rs`.
+Choices the text above leaves open:
+- Texels are read with `textureLoad`, unfiltered, so a puddle's 1 m texel edge can show. A level
+  not refreshed yet is skipped for the next, and past the last for the open-sky sample.
+- The debug view draws at `PostOpaque`, after the sky and fog, which would cover it earlier. The
+  counter `env.wetness_rows` reports the rows uploaded.
+- A clipmap put in place of another at the same revision is seen only at its next refresh, within
+  half a second, because D5 compares a level only when its revision moves.
+- `euc_env_render`'s tests take new dev-dependencies: `euc_char_render`, `euc_geometry`, `euc_post`,
+  `euc_terrain`, `euc_terrain_render`, `euc_vfx` and `euc_world`. No normal dependency changed.
+- `ci/web-storage-targets.ron` gained three tests, written by `web-storage --update`.
+
+Measured on lavapipe (bounds in brackets): the WGSL is within 1.2e-7 of its twin over 10,000 inputs
+(1e-4); a graph material, terrain and a decal are within 0.72/255 in stored albedo (1.5/255) and
+0.00046 in roughness (1/1024); clipmap reads are within 0.0005 (1/255), 90 km out and across the seam
+too; the goldens' FLIP mean is 0 on a second run (0.01). In the rain golden the road's mean luma falls
+from 596 to 343 nits, and when the sky doubles a puddle gains 354 nits against the wet road's 189.
+
+Ran: every test of `euc_renderer` and `euc_env_render`, no existing golden moving; the tests of
+`euc_client`, `euc_terrain_render` and `euc_env_render_cook`; clippy with `-D warnings` on the two
+changed crates; `cargo fmt --all`; `check-plan`, `check-settings`, `check-deps`, `check-server`,
+`check-code-pins`, `budgets-sync --check` and `web-storage --update`. The full `xtask ci` has not run,
+nor has anything on a real GPU.
+
+Still open:
+- Person check: (Approved by Ollie, 2026-12-23: met.) Approve `city_rain.png`, `city_snow.png` and `wetness_debug.png`.
+  `city_rain.png` and `city_snow.png` were re-blessed after LGT-56 and LGT-57 (Delegated, Decision Maker,
+  2026-12-23: met, `reviews/p5/rendering-batch-signoffs.md` 10).
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23.) A wet city at night on a
+  real GPU. Pass time is VER-20's.
+- Until ENV-35, translucent and forward surfaces and shading models other than standard stay dry.
+- Until TERR-39 cooks `SHLT`, covered floors are as wet as the open; with a mask, a roof's top is as
+  dry as the ground under it until ENV-34.
+
+### ENV-10 Ripples, underwater and caustics
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | L | ENV-08 | todo |
+| P6 | L | ENV-08, ENV-33 | todo |
 
-**Scope.** In-house deterministic CPU FFT for networked boats; wakes, underwater, caustics, a third
-cloud layer.
+**Scope.** Wakes, underwater, caustics, a third cloud layer. The deterministic CPU FFT is ENV-33's
+(`reviews/p5/env07-ruling.md`).
 
 **Spec.** Task slicing step 9; Evolution path v2.
 
@@ -3614,7 +3886,7 @@ counts return to their starting values.
 - a per-target x86-64-v3 build of the kernel, if the build module allows it;
 - the rotation pass for the third Newton step, with its bound restated;
 - a documented wave-count budget for games;
-- ENV-07's cascade carrying the wind sea.
+- ENV-33's cascade carrying the wind sea.
 
 **Done when.** VER-20's run of ENV-02's water line, recorded, under the hard limits, or a person's ruling on the budget rows.
 
@@ -3622,13 +3894,442 @@ counts return to their starting values.
 from a shared-container number. ENV-30 stays open, moves to P4m and depends on VER-20's reference-runner run,
 which picks the next step: if the sample is over, the rotation pass for the third Newton step
 with its bound restated (measured, not widened to pass); if the batch is over on an x86-64-v3
-build (BUILD-47), the wind sea moves to ENV-07's cascade; only if both still miss does a person
+build (BUILD-47), the wind sea moves to ENV-33's cascade; only if both still miss does a person
 restate the rows. Runtime dispatch is out (it needs `unsafe`). Done now: the 12-wave budget in
 the module spec and in `docs/guide/water.md`, and `bench_water_batch_by_waves` (printed, not
 recorded) at 6, 12 and 24 waves: 6.29, 7.87 and 12.59 µs a 64-point batch here (4-vCPU container
 under load; the 12-wave batch 7.86 µs and the sample 200 ns in the same run).
 
 **Spec.** [environment.md](../../modules/rendering/environment.md), ENV-20.
+
+### ENV-32 Ocean detail cascades and foam
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | ENV-07 | todo |
+
+**Scope.** In-house Stockham compute FFT, 256², tiles of 250 m, 37 m and 5 m, for waves shorter than the
+Gerstner and ENV-33 sea carries, so none is drawn twice. Clamped to 0.15 m in total. Drawn only: a test
+holds `WaterQuery`'s bits with it on and off. Foam where the Jacobian folds. Within 8 storage buffers
+a stage. Makes `r.env.ocean_cascades` live and
+draws the `ocean_cascades` debug view. Gates: the GPU transform against a direct DFT on the CPU,
+relative error at most 1e-5 RMS; Parseval; height never past the clamp. Re-blesses only ENV-07's
+three goldens, each a Person check. Timing: VER-20.
+**Spec.** What to build 6; Budgets "Ocean FFT". Decisions: `reviews/p5/env07-ruling.md` D9, D11.
+
+### ENV-33 The wind sea's CPU cascade
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ENV-07 | todo |
+
+**Scope.** `reviews/p5/env07-ruling.md` D10 in full: the opt-in 64² cascade on the queried surface,
+identical bits on every target, the per-tick ring, and the renderer reading the same table. Makes
+`r.env.water.cpu_fft_res` live (16, 32, 64, 128 or 256; other values are refused). Corrects the
+spec's `rustfft` rows. Gates: forced bit hashes of the table and samples, the same on x86-64 and
+wasm32; a cold tick equals a prepared one bit for bit; the drawn-sea test of ENV-07 with the cascade
+on; D10's cost rule. Person check: the change to what `WaterQuery` answers when it is on, and
+ocean determinism (module "Human review required"), before a game turns it on.
+**Spec.** "Water"; Budgets "Server water update"; Evolution path v2.
+
+### ENV-34 Rain occlusion map
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ENV-09 | todo |
+
+**Scope.** `reviews/p5/env09-ruling.md` D10 in full. Gates: `rain_covered` agrees with a CPU ray cast up
+through box scenes everywhere but within one texel (0.125 m) of an edge; a roof's top is wet and the
+floor under it is not covered-wet; no extra view and no texture in dry weather, and the dry frame keeps its
+bits; moving the eye 31 m draws no new map, 33 m draws one; a reader with no publisher builds. Memory is
+16 MB while it rains, reported. Re-blesses at most ENV-09's `city_rain.png` and `city_snow.png` (roof
+tops), each a Person check.
+**Spec.** "Weather on surfaces" (2k, 256 m, on demand); [vfx.md](../../modules/rendering/vfx.md) item 13.
+
+### ENV-35 Rain ripples, porosity and snow height
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ENV-34 | todo |
+
+**Scope.** Ripples in puddles and streaks on walls, by rain rate; porosity per material and terrain's
+`accepts_wetness` and `accepts_snow` per layer, carried to the surface pass; models other than standard;
+translucent and forward surfaces through `SURFACE_WEATHER_WGSL`; snow height. The flag channel in the
+G-buffer is a renderer decision to take first, not here.
+**Spec.** What to build 12; [terrain-foliage.md](../../modules/world/terrain-foliage.md) Interface requests.
+
+### ENV-36 No line where a shelving bed is seen low
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ENV-07 | review |
+
+**Scope.** Filed by `reviews/p5/rendering-batch-signoffs.md` 8a. In `ocean_through`'s tries, a plane is no
+longer refused for being further than its own bed pixel; the check that the bed is seen where the plane puts
+it stays. Gates: a calm sea over a bed falling 1 in 8 to 14 m, seen from 9 m up, has a water path within 10%
+of the exact one at every pixel from 20 to 150 m; ENV-07's other tests pass unedited. Re-blesses
+`ocean_shore.png` only, a new check.
+From `reviews/p5/env08-ruling.md`: if no try lands, the path is held to the straight distance. Gates also:
+ponds of 60 m (sides 1 in 4, 3 m deep) and 200 m (1 in 3, 6 m), seen from 1.7 m up, within 10% of the exact
+path at every pixel over at least 10 cm of water in a view 720 rows high (at 128 rows there are too few
+pixels to find a far bed's plane).
+**Spec.** [environment.md](../../modules/rendering/environment.md), "Water".
+
+**Built (review).** `ocean_through`, `ocean_reach` and `ocean_pixel` in `ocean_gpu.rs`. A plane further than
+its own bed pixel is no longer refused, and if no try lands the path is at most the straight distance.
+Without the limit alone the gates still failed (31% of the pixels of the 200 m pond, 833 pixels of the 60 m
+one), for reasons a model of one column of the picture does not show, so three things more changed:
+- **The check is made along the look through the pixel that is read.** It compared the bed there with the
+  exact point, and a pixel that sees a bed at 4 degrees covers metres of it, so right planes were refused.
+  Now it asks where that pixel's own look meets the plane, and holds it to a tenth of the path instead of a
+  quarter.
+- **A point past the view's edge.** Near the bottom and the sides the bent look meets the bed outside the
+  picture. The bed at the nearest edge pixel is used there, and it may only shorten the path.
+- **The next try goes where the refused plane is**, when that is nearer than the last guess, and otherwise
+  half as far as before. A second slope that cuts the first one off is found this way.
+
+There are still at most three tries, and no new texel read in a try. No other water shading changed.
+
+Measured on lavapipe, before and after (every pixel within 10%):
+
+| Gate | Pixels | Over 10% before | Worst before | Over 10% now | Worst now |
+|---|---|---|---|---|---|
+| Shore, 9 m up, 160 rows, 20 to 150 m | 21,792 | 824 | 61% at 94 m | 0 | 0.55% |
+| Shore, 720 rows | 441,966 | 14,007 | 37% at 82 m | 0 | 0.38% |
+| Pond of 60 m, 1.7 m up, 720 rows | 483,462 | 51,598 | 109% | 0 | 4.4% |
+| Pond of 200 m, 1.7 m up, 720 rows | 467,426 | 197,504 | 236% | 0 | 0.95% |
+
+The tests read the path from the colour: a bed of one brightness under water that only absorbs. The ponds
+are square, and the eye is over the middle of one shore, looking across. The distance is from the eye.
+`water_with_no_bed_to_find_is_no_longer_than_the_straight_way` holds the last fallback: on a post in
+bottomless water the path is the bent one on its face, and the straight one below, both within 2%.
+
+`ocean_shore.png` is re-blessed (FLIP mean 0.0071 from the old one). The step from green to blue across the
+far water is now a gradual change over the same five rows. The sides of the three rocks under water are one
+to three rows shorter and bluer at the foot, as their faces are now seen bent too. The rest is unchanged,
+and `ocean_noon.png` and `ocean_sunset.png` pass at FLIP mean 0.
+
+Ran: every test of `euc_env_render`; clippy with `-D warnings`; `cargo fmt --all --check`; `check-plan`,
+`check-settings`, `check-deps` and `check-code-pins`. The full `xtask ci` and `web-storage` have not run, nor
+has anything on a real GPU.
+
+Still open:
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 1.) Approve the new `ocean_shore.png`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23 and VER-20.) The sea on a real GPU and its shading time.
+- ENV-38 replaced this search with one along the look's track, and its **Built** note has the gates' new
+  numbers. What follows was measured before that.
+- The bed is only known where the picture shows it, so other views than the gates' can still miss. In the
+  200 m pond with the eye turned 35 degrees along the shore, 9% of the water's pixels, in one lower corner,
+  take the floor's path (up to 8.3 m for 2.7 m), as the near side they should meet is out of the picture. A
+  line can show where that corner begins. It was 26% before. From 6 m up the lowest 50 rows are up to 28%
+  long. Two more views of that pond keep 2 stray pixels each. A 60 m pond has none over 10% in seven other
+  views, 5.7% off at worst. These views are not tests.
+
+### ENV-37 A water level the game can move
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ENV-02 | review |
+
+**Goal.** A game raises or lowers a lake, pool or river while playing, and every
+machine agrees at each tick.
+
+**Read first.** `reviews/p5/env08-ruling.md` D3, D4; `euc_env_water/src/{lib,body,world}.rs`; module spec "Water", Human review required.
+
+**Change.** Those files and `tests/water.rs` (new tests only); docs.
+
+**API.**
+```rust
+// One move: straight from `from_m` at `from_tick` to `to_m` at `to_tick`, held until the next key begins.
+pub struct RiseKey { pub from_tick: u64, pub from_m: f64, pub to_tick: u64, pub to_m: f64 }
+impl WaterBody { pub fn lake(outline: Vec<[f64; 2]>, level_m: f64, depth_m: f32) -> Self; pub fn pool(..same..) -> Self; }
+impl WaterWorld {
+    // From the rise at `at_tick`, straight to `rise_m` over `over_ticks` (0: at once). Later keys go.
+    pub fn set_rise(&mut self, id: WaterBodyId, rise_m: f64, at_tick: u64, over_ticks: u32) -> Result<(), WaterError>;
+    pub fn set_level(..the same, level_m..);                          // to a world height; lakes and pools
+    pub fn rise_m(&self, id: WaterBodyId, tick: u64, alpha: f64) -> Option<f64>;
+    pub fn rise_keys(&self, id: WaterBodyId) -> &[RiseKey];           // for saves and late joiners
+    pub fn set_rise_keys(&mut self, id: WaterBodyId, keys: &[RiseKey]) -> Result<(), WaterError>;
+}
+// WaterError gains UnknownBody(id), CannotMove(id) (the ocean; a river's `set_level`), BadRise.
+```
+
+**Steps.** Keys and `rise_m`; the hit and bounds; tests; docs.
+
+**Tests.** Every existing test and bench unedited, and:
+- `an_unmoved_body_gives_the_same_bits`, also after moving away and back to a rise of 0.
+- `a_level_moves_in_a_straight_line`: each tick is the formula's bits; the last tick is the target within 1e-12 m; `alpha` equals the
+  mix of the two ticks within 1e-12 m and is clamped; `flow_mps.y` is rise over time.
+- `a_rollback_reads_what_it_read`: `set_rise` every tick for 1,000 ticks; the last 64 ticks re-read, then replayed with the same calls,
+  give the same bits, by `sample` and `sample_batch`.
+- `a_late_joiner_agrees`: a second world given `rise_keys` answers every kept tick alike.
+- `a_drained_body_is_dry`, and a falling river narrows to where its authored depth exceeds the fall. `has_water` is never false where a
+  sample at a kept tick finds water. Each refusal: an unknown body, the ocean, a number that is not finite, keys out of order or over
+  128.
+
+**Settings.** None. **Done when.** `cargo test -p euc_env_water`, `xtask ci`; status `review`. **Review.** Person check: the semantics,
+met in advance by D4 if its terms hold. The sign-off confirms them.
+**Built (review).** As above, with `MAX_RISE_KEYS` (128) and `MAX_RISE_M` (1,000 km, so that no sum
+overflows; past it is `BadRise`). `kernel.rs`, `waves.rs`, the ocean's path and both `hit` functions are
+unchanged: the rise is applied to the hit, and only for a body that has keys. Choices the text leaves
+open:
+- **A key carries its own line, not the ruling's (tick, rise) pair.** Review found the pair wrong. Cutting a
+  line short and rounding it again changes ticks already read, so the first build wrote those ticks out as
+  keys, up to 128 of them, and the limit of 128 then dropped the start of the line. A lake rising 10 m over
+  3,600 ticks jumped from 0.556 to 2.706 m at tick 200 when a call was made for tick 1,100. Now a call drops
+  the keys from `at_tick` on and adds one. The key before it is untouched, so every earlier tick keeps its
+  bits, and 128 keys are 128 calls.
+- Each key begins at a later tick than the one before. A move at once at tick T is a key from T to T whose
+  `from_m` is the rise at T - 1, and `alpha` is always the mix of two ticks. One case takes two keys: a body
+  with no older key moves at once and, at the same tick, moves on over some ticks. The first of the two
+  holds the rise from before.
+- `flow_mps.y` gains `(rise(tick) - rise(tick - 1)) * tick_hz`. Looking back, a call at T cannot change what
+  T - 1 answered. The first tick of a move has no speed yet and its last tick has; a move at once has its
+  whole speed for one tick (1 m at 60 Hz is 60 m/s).
+- Past 128 keys the oldest goes, and the ticks before the oldest one kept hold the rise it starts from.
+- An end past the last `u64` tick is `BadRise`. `remove` drops the rise, as it returns only the body.
+- A moved body's bounds go from its authored bed to 1 mm over the highest rise its keys give at any tick.
+
+Measured: a line's ticks are the formula's bits, its last tick is within 1e-12 m of the target and `alpha`
+within 1e-12 m of the mix; 1,000 ticks of calls on a lake, river and pool read back over the last 100 and
+replay over the last 64 with no bit changed; 1,800 moves cut short at random, also past tick 2^53, change no
+bit of the 125 ticks before them. A call 60 to 900 ticks ahead of a line that runs, and cuts of the later
+legs of three planned ones, change no bit of any earlier tick (`a_call_far_ahead_keeps_the_line_that_runs`
+and `cutting_a_planned_leg_keeps_the_ones_before_it`, which fail on the (tick, rise) keys). With a call
+every tick the last 126 ticks read back to the bit. The benches read bodies that never moved, and for those
+nothing changes: with the (tick, rise) keys and with these, a 64-point batch took 10.93 and 10.96 us and one
+sample 256 and 256 ns, medians of three alternating runs on the shared container, whose single runs were 200
+to 283 ns a sample either way. What a moved body's keys add to a query is not measured.
+
+Ran: every test of `euc_env_water`, the existing ones unedited but for the test file's import list; clippy
+with `-D warnings` on it; `cargo check --all-targets` of `euc_env_render`, its only direct user;
+`cargo fmt --all`; `check-plan`, `check-settings`, `check-deps` and `check-code-pins`. The full `xtask ci`
+has not run.
+
+Still open:
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 2.) The changed `WaterQuery` semantics,
+  against the terms of D4.
+
+### ENV-38 Lakes and pools, drawn
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ENV-07, ENV-36, ENV-37 | review |
+
+**Goal.** Every lake and pool in a `WaterWorld` is on screen at
+its queried height, with its colour, ripples, the sky and lamps in it, in any 3D game, native or browser.
+
+**Read first.** `reviews/p5/env08-ruling.md` D2, D5 to D11, D14; ENV-07's `Built`; `euc_env_render/src/{ocean,ocean_gpu,feature}.rs`;
+`forward_light::twin`; `docs/guide/water.md`.
+
+**Change.** `euc_env_water`: `body.rs`, `world.rs`, `lib.rs` (accessor; the outline becomes an `Arc`). `euc_env_render`: `water.rs`
+(look, ripples, triangulation, uniform, CPU twin), `water_gpu.rs` (shared shading, pass), `ocean_gpu.rs` (uses the shared text),
+`feature.rs` (short hooks), `lib.rs`, `tests/water.rs`, two goldens; `web-storage-targets.ron` by its tool. Nothing in `euc_renderer`,
+`euc_lighting` or `euc_client`.
+
+**API.**
+```rust
+// euc_env_water
+pub struct StillSurface { pub id: WaterBodyId, pub kind: WaterBodyKind, pub priority: i16,
+    pub outline: Arc<[[f64; 2]]>, pub level_m: f64 }
+impl WaterWorld { pub fn still_surfaces(&self, tick: u64, alpha: f64) -> impl Iterator<Item = StillSurface> + '_ }
+// euc_env_render
+pub struct Ripples { pub slope: f32 /* rms, 0 to 0.2 */, pub length_m: f32 /* longest */, pub toward: Vec2 }
+pub struct WaterLook { pub absorption_per_m: [f32; 3], pub scattering_per_m: [f32; 3], pub roughness: f32,
+    pub ripples: Ripples, pub sky: f32 /* 0 to 1 */, pub visible: bool }
+impl WaterLook { pub fn lake() -> Self; pub fn pool() -> Self; pub fn tinted(color: [f32; 3], clarity_m: f32) -> Self; }
+impl EnvironmentHandle {
+    pub fn draw_water(&self, water: &WaterWorld, tick: u64, alpha: f64);
+    pub fn stop_drawing_water(&self);
+    pub fn set_water_look(&self, id: WaterBodyId, look: Option<WaterLook>); // None: its kind's; the sea has its own
+    pub fn undrawn_water(&self) -> Vec<(WaterBodyId, &'static str)>;  // and why
+}
+```
+`lake()` is `tinted([0.10, 0.20, 0.16], 4.0)`, ripples 0.05 and 2 m; `pool()` is `tinted([0.15, 0.40, 0.45], 25.0)`,
+0.02 and 0.8 m; both roughness 0.05, sky 1. Bad numbers are cleaned as `OceanLook`'s are. An outline that crosses itself is answered but
+not drawn, and `undrawn_water` says so. A lake's own reflection fades in over its first 2 cm of water, so the shore is not a hard line.
+
+**Steps.** 1. Shared shading text, the sea's goldens and tests passing before anything else is added. 2. Accessor, triangulation. 3.
+Ripples and their twin. 4. The pass, both projections. 5. Sky order and lamps. 6. Goldens, guide.
+
+**Tests.**
+- Triangulation, seeded outlines of 3 to 4,096 points, both windings, concave: triangle areas sum to the outline's within 1e-9 of it, no
+  vertex is added, all face up. 65,536 points: at most 64 containment tests a point (a count, not a time).
+- `the_drawn_lake_is_the_queried_lake`: depth against `WaterQuery` within 60 m, 1e-3 m at most, still, half way through a rise at
+  `alpha` 0.5, and at 90 km. Drawn or not agrees with `sample` but within one pixel of the outline.
+- `ripples_keep_their_slope`: over 100,000 points the rms slope is the asked one within 2%; kept plus lost variance is the whole within
+  1e-4 at any pixel size; shader within 1e-3 of the twin.
+- `ripples_do_not_repeat`: `mean cos(k . d)` at most 0.85 for shifts of 4 `L` to 200 m, 5 cm by 1 m apart.
+- `the_far_lake_is_still`: beyond 200 m from 1.7 m up, two frames a third of a second apart differ by at most 0.5%.
+- ENV-07's Beer-Lambert (2%) and Fresnel (0.002 of the fit) checks on a lake with ripples 0, in both projections. Deep, seen straight
+  down and less the reflection, tinted water keeps `C`'s channel ratios within 2%.
+- `a_lamp_glints_where_it_should`: dark sky, ripples 0: brightest pixel within 1.5 of the mirror point, pixels within 2% of
+  `twin::local`; none past the lamp's range. With ripples 0.05, seen 10 degrees low, the streak is at least twice as long as it is wide.
+- Sky: gradient and plain analytic; sky off gives lighting's hemisphere within 2%; a game's cubemap is mirrored; `sky: 0` takes none;
+  ENV-07's stale-capture test unedited. The sky-off and cubemap cases on the sea too.
+- Two lakes 1 m apart in height, two within 2 cm (no pixel changes winner over 30 frames), 100 bodies draw the nearest 64, an eye below,
+  `no_water_draws_the_same_bits`, and every buffer freed by `forget_view`, `remove` and `destroy`.
+
+**Goldens.** Two new: `lake_day.png` (analytic sky, 1.7 m up, a bed cutting the outline) and `lake_lamps.png` (night, three lamps). FLIP
+mean 0.01. No existing one is re-blessed. **Settings.** None. **Done when.** Both crates' tests, `cargo check` of the client for wasm32,
+`xtask ci`; status `review`.
+
+**Review.** Person checks: the two goldens; `WaterWorld`'s accessor; web storage targets (pair `env.water`, at most 4 storage buffers);
+a real GPU (VER-23); shading time (VER-20).
+
+**Built (review).** As above. `water.rs` has the look, the ripples, the triangles, the 2 cm rule and the
+uniform; `water_gpu.rs` the text both surfaces share, `env.ocean_copy` and `env.water`; `ocean_gpu.rs` keeps
+the sea's surface alone. The GPU tests' rig moved from `tests/ocean.rs` to `tests/common/mod.rs`, and the
+sea's test functions are unedited. Where it differs from the text, or the text leaves it open:
+- **The search for what lies beneath is new, for the sea too.** ENV-36's tries drew ragged patches and
+  lines over an uneven bed seen from 1.7 m up. Now the bent look's track is followed in clip space, where
+  the gap to a flat bed falls in a straight line. Four depths are mixed at each sample, but only where they
+  lie on one surface, so a thing's edge is never mixed with the bed behind it. At the picture's edge the
+  fall over the last twentieth of the picture's height goes on, so what is guessed there meets what is
+  found. Where the gap falls three times faster than over a flat bed, the look passes behind something, and
+  the bed goes on from before it; without that rule every rock has a bright halo. It takes at most 12
+  samples, against 3 tries before; over an even bed it is one or two.
+- **A look that leaves the picture also reads along its edge.** Up to six more planes, of four depths each,
+  are read farther along the edge, and the nearest one that closes the hollow is kept. That finds the side
+  of a pond that is in the picture elsewhere. The guess is held between nothing and the straight way.
+- **The colour's place eases off toward the picture's edge.** From two thirds of the way out, the place the
+  bed's colour is read from nears the edge without reaching it, on both axes. Before, every look that left
+  the picture read its last row, which drew long smears up from it. Now what lies there is stretched, up to
+  about three times.
+- **A ripple seen square to the look fades too.** Only by the ruling's rule, the few ripples whose crests
+  run away from the eye stayed past 200 m, as spokes, and changed a pixel by 0.53% (0.5% allowed). A pixel
+  now counts as at least a tenth of its longer side wide.
+- **The uniform** is 320 bytes a body, 20,496 in all; the ruling estimated 592 and 37,888.
+- **Rivers** are named by `undrawn_water` until ENV-08.
+- A drained body, or one out of view, makes no pass. It keeps its triangles, as does a hidden one, until the
+  body leaves the world. A new outline is cut when the body is next shown.
+- **The 2 cm rule** compares only bodies whose bounds meet, found by a sweep along the axis they are spread
+  furthest on, and does nothing while no level moves.
+
+Measured on lavapipe:
+
+| Gate | Allowed | Measured |
+|---|---|---|
+| Triangles' area; containment tests a point at 65,536 points | 1e-9; 64 | within 1e-9; 18.5 (a noisy shore), 0.7 (a comb), 0.9 (a smooth ring), 5.1 (a smooth ring in a ring), 36.7 (a smooth spiral) |
+| The 2 cm rule over 1,024 separate pools: pairs looked at; pairs kept | 64 a pool; none | 15.5 a pool; none |
+| Drawn height against the query, still, mid-rise and 90 km out | 1e-3 m | 1.2e-5 m |
+| Rms slope; kept plus lost variance; shader against twin | 2%; 1e-4; 1e-3 | 0.3%; within 1e-4; 2.3e-8 |
+| Ripples like themselves, 4 `L` to 200 m | 0.85 | 0.821 at 2 m, 0.778 at 0.8 m |
+| Two frames a third of a second apart, past 200 m | 0.5% | 0.10% |
+| Beer-Lambert, both projections | 2% | 0.09% |
+| Reflectance against the fit, 0 and 85 degrees, both projections | 0.002 | 0.0002 |
+| Deep tint's channel ratios | 2% | 0.08% |
+| Lamp: brightest pixel; against `twin::local`; past its range | 1.5 px; 2%; none | 0.6 px; 0.12%; none |
+| Lamp's streak, length over width | 2 | 3.7 |
+| Sky: gradient, plain, off, a game's cubemap, no share, half | 2% | 0.4%; the sea's cases 0.4% |
+| The shore's fade at 0.5, 1, 1.5 and 2.5 cm deep, share of the reflection | 0.01 | 0.2500, 0.5000, 0.7498, 1.0000 |
+| Motion vectors against the camera's move, share of the screen | 1e-4 | 6.1e-5 |
+| A bar at the picture's lower edge: rows covered, against without water | 4 times | 21 against 7 (62 before the colour's place eased) |
+| Goldens, second run | FLIP 0.01 | 0 |
+
+ENV-36's gates over the new search, every pixel within 10%: the shore 1.13% at worst at 160 rows and 0.47% at
+720 (0.55% and 0.38% before), the 60 m pond 1.7% (4.4%), the 200 m pond 3.1% (0.95%). The post's two paths hold
+within 2%. `ocean_noon.png` and `ocean_sunset.png` are at FLIP mean 0 and `ocean_shore.png` at 0.0010; none is
+re-blessed.
+
+`no_line_shows_where_the_bent_look_leaves_the_view` turns the camera through 13 directions at two heights
+over a hollow with an uneven bed. How far off the path is changes by at most 4.7% from a pixel to the next
+(6% allowed); with ENV-36's search it was 87%. The path is over 10% wrong at 0.9% of the lower water from
+1.7 m up (4.6% before) and at none from 6 m up. That test measures the length of the path only. It does not
+judge the colour, which is stretched near the edge.
+
+`a_side_out_of_the_picture_is_still_found` turns the eye 20, 35 and 50 degrees along the shore of the 200 m
+pond from 1.7 m up, and 35 degrees from 6 m up: no pixel is over 10% wrong (0.5% allowed), where 14% of
+them were at 1.7 m before the planes along the edge.
+
+On the CPU, optimised: the 2 cm rule takes 0.05 ms for 1,000 separate pools and 0.15 ms for 2,000. Cutting
+an outline of 16,384 points takes 4 to 23 ms and one of 65,536 points 19 to 113 ms, by its shape, once.
+
+Ran: every test of `euc_env_water`, `euc_env_render` and `euc_client`; the lake's tests again with
+`EUC_RHI_WEB_PROFILE=1`; clippy with `-D warnings` on the two changed crates; `cargo check` of the client for
+wasm32 as the browser builds it, and of `euc_terrain_render` and `euc_env_render_cook`;
+`cargo fmt --all --check`; `check-plan`, `check-settings`, `check-deps`, `check-server` and
+`check-code-pins`. After the review's fixes, which touch `euc_env_render` only, its tests ran again, the
+lake's with the web profile too, with clippy, format, the checks above and `cargo check` of the crate for
+wasm32 and of its three users; the tests of `euc_env_water` and `euc_client` did not. The full `xtask ci` and
+`web-storage --update` have not run, nor has anything on a real GPU.
+
+Still open:
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 3.) Approve `lake_day.png` and `lake_lamps.png`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 4 to 6.) `WaterWorld::still_surfaces` and
+  `StillSurface`, the sea's changed search, and the limits near the picture's lower edge.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met in advance on the terms of reviews/p5/env08-signoffs.md 7.) The web storage
+  targets once `web-storage --update` adds `env.water`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23 and VER-20.) Lakes on a real GPU, and their shading
+  time, with the longer search.
+- The bed out of the picture is still a guess where the picture shows it nowhere. In the 200 m pond, looking
+  straight out from 6 m up, the near side is out of the picture and 9% of the water's pixels are over 10%
+  wrong, down to a fifth of the true path at worst.
+- Near the lower edge what lies under the water is drawn stretched, so rocks and shadows there bend, and a
+  crease in the bed can show as a faint line away from its place. They move as the camera turns. A rock
+  about to leave the picture can have a thin bright outline, and faint short streaks on its steep face.
+- Beside a thing standing in the water, single pixels along its outline can still be off.
+
+### ENV-39 The shore in the water, and water for phones
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ENV-38 | todo |
+
+**Goal.** Lakes mirror the bank, trees and lit windows; a phone gets a cheaper
+lake that is still a lake.
+
+**Read first.** `reviews/p5/env08-ruling.md` D8, D14; `settings.md`; `euc_env_render/src/settings.rs`. **Change.** `water_gpu.rs`, `settings.rs`,
+`environment.settings.ron`, `feature.rs`, tests, docs.
+
+**Settings.** `r.env.water_quality`, live, Game scope, player row, default `high`, tiers low, medium, high, high:
+- `low`: one straight look, no tries, the sun's shadow left out of the scattering, and the copy held to the lakes' screen rectangle (all
+  the bed seen through water lies in it). Sky, sixteen ripples and lamps stay.
+- `medium`: ENV-38's picture. The key also sets the sea's tries.
+- `high`: 24 steps along the reflected ray through the scene and depth copies already bound, then 4 halvings; a hit is within 0.5 m plus
+  2% of the distance; fades over the last 10% of the screen and from roughness 0.25 to 0.4; a miss is the sky. Lakes and pools only: the
+  sea's look does not change.
+
+**Steps.** The setting; low; the march; golden and docs.
+
+**Tests.** A glowing box on the far bank of still water shows within 1.5 pixels of its mirror place, at Fresnel times its light within
+5%; one off screen gives the sky and no NaN. `medium` is ENV-38's frame to the bit. `low` keeps Beer-Lambert (2%) over a flat bed and
+the lamp test, and its rectangle changes no water pixel. Every tier parses.
+
+**Goldens.** One new, `lake_far_shore.png`. ENV-38's two are drawn at `medium`, set in the test, and not re-blessed. **Done when.**
+Crate tests, `check-settings`, `xtask ci`; status `review`. **Review.** Person checks: the golden; a phone and a real GPU (VER-23,
+VER-20).
+
+### ENV-40 White water
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ENV-08 | todo |
+
+**Scope.** Outline, filed by `reviews/p5/env08-ruling.md`; expand before starting. Foam on steep, fast and
+shallow water and at the foot of a fall, drawn only.
+**Spec.** [environment.md](../../modules/rendering/environment.md), "Water".
+
+### ENV-41 Cooked flow maps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | L | ENV-08, TERR-07 | todo |
+
+**Scope.** Outline, filed by `reviews/p5/env08-ruling.md`; expand before starting. Currents round rocks and
+shores, 2 m texels, read by `WaterQuery` and the drawing alike. Opt-in; a change to the query, so a ruling
+first.
+**Spec.** [environment.md](../../modules/rendering/environment.md), "Water".
+
+### ENV-42 The queried body is the one drawn
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | ENV-08 | todo |
+
+**Scope.** Outline, filed by `reviews/p5/env08-ruling.md`; expand before starting. A plan mask cuts a losing
+body out where another wins.
+**Spec.** [environment.md](../../modules/rendering/environment.md), "Water".
 
 ## Module rules for implementers
 

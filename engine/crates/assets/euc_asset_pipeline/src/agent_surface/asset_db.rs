@@ -82,7 +82,7 @@ pub(crate) fn tools() -> Vec<ToolDesc> {
         ToolDesc::new(
             "asset_search",
             "Search assets",
-            "Full-text BM25 search over asset names, paths, types, tags and descriptions, with prefix matching on the last word. Ranking by meaning is the caller's job.",
+            "Full-text BM25 search over asset names, paths, types, tags, descriptions and what the last cook extracted from each source (a texture's `2048px`, `1200 triangles`, `12s`), with prefix matching on the last word. Ranking by meaning is the caller's job.",
             Permission::AssetRead,
         )
         .example("Meshes named box", serde_json::json!({"text": "box"}))

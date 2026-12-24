@@ -2,8 +2,7 @@
 //! storage-texture and per-mip bindings, transient groups, bindless texture arrays where the
 //! caps allow them, and bad groups refused as errors.
 
-use euc_rhi::*;
-
+use crate::target::*;
 use crate::util::*;
 
 #[test]

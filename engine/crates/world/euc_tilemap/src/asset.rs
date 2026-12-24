@@ -18,9 +18,30 @@ pub const MAP_ASSET_VERSION: u16 = 1;
 
 /// The most cells one layer of a cooked map may hold (16 M).
 pub(crate) const MAX_LAYER_CELLS: u64 = 1 << 24;
-/// The most cells the streamed layers of one chunked map may hold together (64 M), the import's
-/// limit for a whole map (TILE-05).
+/// The most cells the streamed layers of a chunked map read back whole may hold together (64 M),
+/// the import's limit for a whole map (TILE-05).
 pub(crate) const MAX_MAP_CELLS: u64 = 1 << 26;
+/// The most cells one streamed layer may hold (1 G, 32,768 on each side; TILE-18).
+pub(crate) const MAX_STREAMED_LAYER_CELLS: u64 = 1 << 30;
+/// The most cells the streamed layers of one chunked map may hold together (4 G; TILE-18).
+pub(crate) const MAX_STREAMED_MAP_CELLS: u64 = 1 << 32;
+
+/// The object layer a map assembled from a world (TILE-18) lists the maps it was made of on: a
+/// rectangle a map, named as the world names it, of kind [`WORLD_MAP_KIND`] and with that map's
+/// properties. The layer's `x` and `y` properties are where the map's top-left corner is in the
+/// world's own pixels.
+pub const WORLD_MAPS_LAYER: &str = "world_maps";
+/// The kind of the objects on [`WORLD_MAPS_LAYER`].
+pub const WORLD_MAP_KIND: &str = "world_map";
+
+/// The most cells a layer may hold: whole, or in chunks.
+fn max_cells(streamed: bool) -> u64 {
+    if streamed {
+        MAX_STREAMED_LAYER_CELLS
+    } else {
+        MAX_LAYER_CELLS
+    }
+}
 
 /// A grid of small values beside the tiles (LDtk's IntGrid): which cells are walls, water or
 /// spawn zones, in the game's numbering. [`to_cell_grid`](Self::to_cell_grid) makes the
@@ -77,8 +98,11 @@ impl ValueLayer {
             )))
         };
         let cells = u64::from(self.width) * u64::from(self.height);
-        if cells > MAX_LAYER_CELLS {
-            return err(format!("{cells} cells is more than {MAX_LAYER_CELLS}"));
+        if cells > max_cells(streamed) {
+            return err(format!(
+                "{cells} cells is more than {}",
+                max_cells(streamed)
+            ));
         }
         let held = if streamed { 0 } else { cells };
         if self.values.len() as u64 != held {
@@ -157,10 +181,13 @@ impl TileMapAsset {
             let err = |m: String| Err(TilemapError::Layer(format!("layer {}: {m}", layer.name)));
             let tiles = &layer.tiles;
             let cells = u64::from(tiles.width) * u64::from(tiles.height);
-            if cells > MAX_LAYER_CELLS {
-                return err(format!("{cells} cells is more than {MAX_LAYER_CELLS}"));
-            }
             let is_streamed = u16::try_from(index).is_ok_and(|i| streamed(LayerRef::Tile(i)));
+            if cells > max_cells(is_streamed) {
+                return err(format!(
+                    "{cells} cells is more than {}",
+                    max_cells(is_streamed)
+                ));
+            }
             if is_streamed {
                 if !tiles.tiles.is_empty() || !tiles.flips.is_empty() {
                     return err("a streamed layer holds its tiles in chunks, not here".into());

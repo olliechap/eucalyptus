@@ -112,11 +112,39 @@ fn pile() -> (PhysicsWorld, BodyHandle) {
     (world, mover)
 }
 
-/// The values below were taken from this scene on the code before PHYS-06a (main at
-/// 34833eb): the state hashes of 200 ticks folded, the last state hash, and the MPSN bytes of a
-/// full snapshot and of a moving-bodies snapshot.
+/// What a run of the pile came to: the state hashes of 200 ticks folded, the last state hash, and
+/// the length and hash of the MPSN bytes of a full snapshot and of a moving-bodies snapshot.
+type PileRun = (u64, u64, (usize, u64), (usize, u64));
+
+/// This scene on the code before PHYS-06a (main at 34833eb).
+const BEFORE_PHYS_57: PileRun = (
+    0x415a_fc10_59ca_6776,
+    0x2d35_6141_1334_837b,
+    (4179, 0xaeb2_d5dd_b103_d364),
+    (4084, 0xac53_49be_edbd_f669),
+);
+
+/// And since PHYS-57, which drops some contacts between boxes and balls that fall past each
+/// other's edges at more than 1.2 m/s. With that one change off the step still gives the values
+/// above, so nothing else has moved.
+const NOW: PileRun = (
+    0x4a40_3712_f15b_7cf1,
+    0x15fb_f1c5_7110_b079,
+    (4179, 0x872f_82ad_11a4_2a52),
+    (4084, 0xa13a_61b3_aead_99ff),
+);
+
 #[test]
 fn no_grid_world_is_unchanged() {
+    for (kept, golden) in [(true, BEFORE_PHYS_57), (false, NOW)] {
+        let was = faults::set_unreached_kept(kept);
+        let run = pile_run();
+        faults::set_unreached_kept(was);
+        assert_eq!(run, golden, "with every speculative contact kept: {kept}");
+    }
+}
+
+fn pile_run() -> PileRun {
     let (mut world, mover) = pile();
     let jobs = JobSystem::new(0);
     let mut fold = 0u64;
@@ -131,25 +159,23 @@ fn no_grid_world_is_unchanged() {
         world.step(&jobs, 1.0 / 60.0);
         fold = fold.rotate_left(7) ^ world.state_hash();
     }
-    assert_eq!(fold, 0x415a_fc10_59ca_6776);
-    assert_eq!(world.state_hash(), 0x2d35_6141_1334_837b);
     let full = world.snapshot().to_bytes();
     assert_eq!(
         u16::from_le_bytes([full[4], full[5]]),
         1,
         "written as version 1"
     );
-    assert_eq!((full.len(), fnv(&full)), (4179, 0xaeb2_d5dd_b103_d364));
     let moving = world
         .snapshot_filtered(&PhysicsSnapshotFilter::moving())
         .unwrap()
         .to_bytes();
-    assert_eq!((moving.len(), fnv(&moving)), (4084, 0xac53_49be_edbd_f669));
     assert_eq!(world.region_grid(), None);
     assert_eq!(world.regions().collect::<Vec<_>>(), [RegionId::ZERO]);
     assert_eq!(world.body_region(mover), Some(RegionId::ZERO));
     let stats = world.stats();
     assert_eq!((stats.regions, stats.beyond_margin), (1, 0));
+    let sized = |bytes: &[u8]| (bytes.len(), fnv(bytes));
+    (fold, world.state_hash(), sized(&full), sized(&moving))
 }
 
 #[test]
@@ -273,16 +299,18 @@ fn bodies_go_to_the_region_holding_them() {
         (stats.regions, stats.dynamic, stats.beyond_margin),
         (9, 9, 0)
     );
-    // A joint across regions waits for PHYS-06e.
+    // A joint brings its second body into the first's region (PHYS-06e).
     let bodies = world.bodies();
-    assert!(matches!(
-        world.create_joint(&JointDesc::new(
+    let home = world.body_region(bodies[0]);
+    assert_ne!(home, world.body_region(bodies[1]));
+    world
+        .create_joint(&JointDesc::new(
             bodies[0],
             Some(bodies[1]),
-            JointKind::Fixed
-        )),
-        Err(PhysicsError::InvalidValue(_))
-    ));
+            JointKind::Distance { max: 5_000.0 },
+        ))
+        .unwrap();
+    assert_eq!(world.body_region(bodies[1]), home);
 }
 
 /// 16 regions, 150 km out: a floor and a stack of `per_region` boxes and balls per region, and

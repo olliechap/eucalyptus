@@ -27,6 +27,8 @@ pub const REBASE_DISTANCE_SETTING: &str = "world.rebase_distance_m";
 /// The interior radii (WPART-15).
 pub const INTERIOR_STREAM_RADIUS_SETTING: &str = "world.interior_stream_radius_m";
 pub const INTERIOR_ACTIVATE_RADIUS_SETTING: &str = "world.interior_activate_radius_m";
+/// How far from a source its view through portals may start (WPART-40).
+pub const PORTAL_VIEW_MARGIN_SETTING: &str = "world.portal_view_margin_m";
 /// Memory's keys for the cell arenas the partition keeps (WPART-22).
 pub use euc_memory::{
     CELL_ARENA_COMMIT_SETTING, CELL_ARENA_RESERVE_SETTING, WEB_CELL_ARENA_RESERVE_SETTING,
@@ -44,7 +46,7 @@ pub struct PartitionSettings {
     /// `mem.cell_arena_reserve_mb` and `mem.cell_arena_commit_kb` (WPART-22), capped in a browser
     /// build by `mem.web_cell_arena_reserve_mb` (WPART-34).
     pub cell_arenas: CellArenaConfig,
-    /// The interior stream and activate radii (WPART-15).
+    /// The interior stream and activate radii (WPART-15) and the view margin (WPART-40).
     pub interiors: InteriorConfig,
 }
 
@@ -140,6 +142,9 @@ impl PartitionSettings {
         }
         if let Some(metres) = number(INTERIOR_ACTIVATE_RADIUS_SETTING, 2.0, 100.0)? {
             settings.interiors.activate_radius_m = metres;
+        }
+        if let Some(metres) = number(PORTAL_VIEW_MARGIN_SETTING, 0.0, 20.0)? {
+            settings.interiors.view_margin_m = metres;
         }
         // An interior is live within the activate radius, so it must be loaded there too.
         if settings.interiors.activate_radius_m > settings.interiors.stream_radius_m {

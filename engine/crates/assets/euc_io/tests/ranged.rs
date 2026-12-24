@@ -397,7 +397,7 @@ fn a_verified_ranged_mount_refuses_a_package_it_cannot_check() {
     old[FLAGS_AT..FLAGS_AT + 2].copy_from_slice(&flags.to_le_bytes());
     old[94..158].fill(0x5a);
     let error = refused(&old, &trusted);
-    assert!(error.contains("re-cook it for web-client"), "{error}");
+    assert!(error.contains("no block hash table: re-cook it"), "{error}");
     // Unverified, both mount.
     Vfs::new().mount_package_ranged(ranged(&old).0).unwrap();
     Vfs::new()

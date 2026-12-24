@@ -1,0 +1,113 @@
+//! Compounds: convex pieces fixed together.
+
+use std::sync::Arc;
+
+use euc_math::Vec3;
+
+use super::hull::Hull;
+use super::shape::{Convex, Solid};
+use super::surface::SurfaceError;
+use super::tree::{Bounds, Tree};
+use super::vec::{Frame, V};
+use super::Placement;
+
+/// A convex shape a compound keeps. Hulls are shared, so a thousand of one prop hold one.
+#[derive(Clone, Debug)]
+pub(crate) enum Piece {
+    Sphere { radius: f32 },
+    Capsule { half_height: f32, radius: f32 },
+    Box { half_extents: Vec3 },
+    Cylinder { half_height: f32, radius: f32 },
+    Hull(Arc<Hull>),
+}
+
+impl Piece {
+    pub fn convex(&self) -> Convex<'_> {
+        match self {
+            Piece::Sphere { radius } => Convex::Sphere { radius: *radius },
+            Piece::Capsule {
+                half_height,
+                radius,
+            } => Convex::Capsule {
+                half_height: *half_height,
+                radius: *radius,
+            },
+            Piece::Box { half_extents } => Convex::Box {
+                half_extents: *half_extents,
+            },
+            Piece::Cylinder {
+                half_height,
+                radius,
+            } => Convex::Cylinder {
+                half_height: *half_height,
+                radius: *radius,
+            },
+            Piece::Hull(hull) => Convex::Hull(hull),
+        }
+    }
+}
+
+/// Pieces and where each is in the compound's frame. A piece's index is its place in the list.
+#[derive(Clone, Debug)]
+pub(crate) struct Compound {
+    pieces: Vec<(Frame, Piece)>,
+    tree: Tree,
+    bounds: Bounds,
+}
+
+impl Compound {
+    pub fn new(pieces: Vec<(Placement, Piece)>) -> Result<Compound, SurfaceError> {
+        if pieces.is_empty() {
+            return Err(SurfaceError::Count);
+        }
+        if u32::try_from(pieces.len()).is_err() {
+            return Err(SurfaceError::Length);
+        }
+        let pieces = pieces
+            .into_iter()
+            .map(|(at, piece)| {
+                let frame = Frame {
+                    cols: Frame::rotation(at.rotation)?,
+                    at: V::of(at.position),
+                };
+                Solid::new(&piece.convex(), frame)
+                    .is_valid()
+                    .then_some((frame, piece))
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or(SurfaceError::NotFinite)?;
+        let boxes: Vec<Bounds> = pieces
+            .iter()
+            .map(|(at, piece)| Solid::new(&piece.convex(), *at).bounds())
+            .collect();
+        Ok(Compound {
+            tree: Tree::new(&boxes),
+            bounds: Bounds::of(boxes.iter().flat_map(|b| [b.low, b.high])),
+            pieces,
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.pieces.len()
+    }
+
+    pub fn bounds(&self) -> Bounds {
+        self.bounds
+    }
+
+    pub fn walk(&self, bounds: &Bounds, each: &mut impl FnMut(u32)) {
+        self.tree.walk(bounds, each);
+    }
+
+    /// Piece `i`, in the frame the compound itself has the frame `at` in.
+    pub fn solid(&self, i: u32, at: &Frame) -> Solid<'_> {
+        let (own, piece) = &self.pieces[i as usize];
+        Solid::new(
+            &piece.convex(),
+            Frame {
+                cols: own.cols.map(|c| at.dir(c)),
+                at: at.point(own.at),
+            },
+        )
+    }
+}

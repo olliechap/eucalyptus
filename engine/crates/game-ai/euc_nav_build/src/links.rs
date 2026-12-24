@@ -1,6 +1,6 @@
 //! The automatic link pass: scans wall edges for drops to lower ground (up to the drop limit),
 //! mantles up onto ledges (up to the mantle limit) and jumps over gaps (up to the gap limit),
-//! checking the way is clear in the heightfield.
+//! checking the way is clear in the heightfield. A second pass finds climbs over walls.
 
 use euc_math::Vec3;
 use euc_nav::{AgentProfile, NavLink, NavLinkKind, TileParts};
@@ -8,8 +8,8 @@ use euc_nav::{AgentProfile, NavLink, NavLinkKind, TileParts};
 use crate::raster::Compact;
 use crate::AutoLinkConfig;
 
-/// How far past a wall edge the mantle search looks for the ledge's walkable top.
-const MANTLE_REACH_M: f32 = 1.5;
+/// How far past a wall edge mantles and climbs look for somewhere to stand.
+pub(crate) const LEDGE_REACH_M: f32 = 1.5;
 
 fn dist_xz(a: Vec3, b: Vec3) -> f32 {
     {
@@ -99,7 +99,7 @@ pub(crate) fn find(
                     // and with headroom all the way over.
                     let mut d = profile.radius_m * 2.0 + s.cs;
                     let mut ledge = None;
-                    while ledge.is_none() && d <= profile.radius_m * 2.0 + MANTLE_REACH_M {
+                    while ledge.is_none() && d <= profile.radius_m * 2.0 + LEDGE_REACH_M {
                         let q = p + out_dir * d;
                         ledge = floors(q)
                             .filter(|&(c, y)| {
@@ -147,6 +147,156 @@ pub(crate) fn find(
                         d += s.cs;
                     }
                 }
+            }
+        }
+    }
+    if cfg.climbs {
+        out.extend(climbs(grid, parts, cfg, profile));
+    }
+    out
+}
+
+/// Climbs over the walls at the mesh's edges. They keep their own spacing, so that turning them
+/// on takes no other link away, and it counts height and direction, so each storey of a building and each side of a fence has its own.
+fn climbs(
+    grid: &Compact,
+    parts: &TileParts,
+    cfg: &AutoLinkConfig,
+    profile: &AgentProfile,
+) -> Vec<NavLink> {
+    let s = grid.spec;
+    let col = |v: f32| (v / s.cs).floor() as i32 + s.border;
+    let world_y = |v: i32| s.min.y + v as f32 * s.ch;
+    let step = profile.max_step_m + 0.05;
+    let (radius, height) = (profile.radius_m, profile.height_m);
+    // The solid parts of the column at `p`, in metres; `None` past the grid.
+    let solids = |p: Vec3| {
+        let (gx, gz) = (col(p.x), col(p.z));
+        (gx >= 0 && gz >= 0 && gx < s.w && gz < s.d).then(|| {
+            grid.solids[(gz * s.w + gx) as usize]
+                .iter()
+                .map(move |&(lo, hi)| (world_y(lo), world_y(hi)))
+        })
+    };
+    // Nothing solid at `p` above a step over `low` and below `high`.
+    let open = |p: Vec3, low: f32, high: f32| {
+        solids(p).is_some_and(|mut c| c.all(|(lo, hi)| hi <= low + step || lo >= high))
+    };
+    let mut out = Vec::new();
+    let mut placed: Vec<(Vec3, Vec3)> = Vec::new();
+    let spacing = cfg.spacing_m.max(s.cs);
+    for poly in &parts.polys {
+        let n = usize::from(poly.vert_count);
+        for e in 0..n {
+            if poly.neis[e] != 0 {
+                continue;
+            }
+            let v = |i: usize| {
+                let p = parts.verts[usize::from(poly.verts[i % n])];
+                Vec3::new(p[0], p[1], p[2])
+            };
+            let (a, b) = (v(e), v(e + 1));
+            let len = dist_xz(a, b);
+            if len < radius {
+                continue;
+            }
+            let along = Vec3::new(b.x - a.x, 0.0, b.z - a.z).normalize_or_zero();
+            let out_dir = Vec3::new(-along.z, 0.0, along.x);
+            let samples = (len / spacing).floor().max(1.0) as usize;
+            for k in 0..samples {
+                let p = a.lerp(b, (k as f32 + 0.5) / samples as f32);
+                if placed.iter().any(|(q, way)| {
+                    dist_xz(*q, p) < spacing * 0.9
+                        && (q.y - p.y).abs() < height
+                        && way.dot(out_dir) > 0.5
+                }) {
+                    continue;
+                }
+                let mut d = radius * 2.0 + s.cs;
+                let mut found = None;
+                while found.is_none() && d <= radius * 2.0 + LEDGE_REACH_M {
+                    let q = p + out_dir * d;
+                    let columns = (d / (s.cs * 0.5)).ceil() as usize;
+                    let between = |k: usize| p.lerp(q, k as f32 / columns as f32);
+                    // The highest point the way over to `land` passes, if the wall can be
+                    // climbed there.
+                    let top_to = |land: f32| -> Option<f32> {
+                        let foot = p.y.min(land);
+                        let mut top = p.y.max(land);
+                        loop {
+                            let mut over = top;
+                            for k in 0..=columns {
+                                for (lo, hi) in solids(between(k))? {
+                                    if lo < top + height && hi > top + step {
+                                        over = over.max(hi);
+                                    }
+                                }
+                            }
+                            if over - foot > cfg.max_climb_m {
+                                return None;
+                            }
+                            if over == top {
+                                break;
+                            }
+                            top = over;
+                        }
+                        if top - p.y <= step {
+                            return None;
+                        }
+                        // Room for the body on the way up, eaves included, and on the way down.
+                        let sides = [Vec3::ZERO, along * radius, along * -radius];
+                        let up = sides
+                            .iter()
+                            .chain(&[out_dir * (radius * 0.5)])
+                            .all(|o| open(p + *o, p.y, top + height));
+                        let down = sides.iter().all(|o| open(q + *o, land, top + height));
+                        if !(up && down) {
+                            return None;
+                        }
+                        // A wall to hold on to: no opening in it taller than the agent.
+                        let mut wall: Vec<(f32, f32)> = Vec::new();
+                        for k in 0..=columns {
+                            wall.extend(solids(between(k))?);
+                        }
+                        wall.sort_by(|a, b| a.0.total_cmp(&b.0));
+                        let mut held = p.y;
+                        for (lo, hi) in wall {
+                            if lo - held > height {
+                                break;
+                            }
+                            held = held.max(hi);
+                        }
+                        (top - held <= height).then_some(top)
+                    };
+                    let mut floors: Vec<f32> = grid
+                        .column(col(q.x), col(q.z))
+                        .filter(|&c| grid.alive(c))
+                        .map(|c| world_y(grid.cells[c as usize].floor))
+                        .collect();
+                    floors.sort_by(f32::total_cmp);
+                    found = floors.into_iter().find_map(|y| {
+                        let top = top_to(y)?;
+                        Some((Vec3::new(q.x, y, q.z), top))
+                    });
+                    d += s.cs;
+                }
+                let Some((land, top)) = found else {
+                    continue;
+                };
+                let lip = top - p.y.max(land.y);
+                if cfg.mantles && lip <= 0.0 && land.y - p.y <= cfg.max_mantle_m {
+                    continue;
+                }
+                let start = p - out_dir * 0.1;
+                let mut l = NavLink::climb(
+                    parts.origin.offset(start),
+                    parts.origin.offset(land),
+                    lip,
+                    false,
+                );
+                l.radius_m = 0.6;
+                out.push(l);
+                placed.push((p, out_dir));
             }
         }
     }

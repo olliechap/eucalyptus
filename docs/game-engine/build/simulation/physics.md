@@ -33,10 +33,14 @@
   over contacts and joints) as kinematic proxies whose MPSN state is written back; a proxy that was
   asleep wakes on the next step. Events only for listed pairs, no joint breaks. 32 calls among 300
   sleeping bodies take about 0.75 ms; rapier steps every awake body (PHYS-18, done).
-- **Missing:** regions and seams (PHYS-06a to PHYS-06e),
+- Region grid with bodies, joints, queries and rewind across edges (PHYS-06a, PHYS-06b, done;
+  PHYS-06d, PHYS-06e, done).
+- Cloth: `ClothSim`, XPBD, stepped by the caller after the rigid step (PHYS-12a, done).
+- Ragdoll drives and a local pose to blend out of, on any world (PHYS-12b, done).
+- **Missing:** cell streaming of static colliders (PHYS-06c),
   cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
-  queries, Morton-ordered batch rays, cloth, vehicle and destruction hooks, most of the agent
-  surface. `physics.backend` defaults to `rapier`, the only backend built. Settings: 23 keys, 17 live.
+  queries, Morton-ordered batch rays, soft bodies, vehicle and destruction hooks, most of the agent
+  surface. `physics.backend` defaults to `rapier`, the only backend built. Settings: 24 keys, 20 live.
 
 ## Work packages
 
@@ -575,7 +579,7 @@ with `EUC_VERIFY_PERF_SAMPLES=301` over three runs: `bench_snapshot_restore` 0.1
 `bench_snapshot_restore_bytes`, the same two states through reused byte buffers, 0.50 to 0.74 ms
 (about 0.7 ms before); `bench_full_snapshot_restore` 1.05 to 1.15 ms (it clones the whole backend
 state, which this WP leaves alone). The rest of the changed-state cost is mostly `set_position`'s
-world mass-property update, which is backend work for PHYS-09. Tests:
+world mass-property update, which is backend work for the in-house solver (PHYS-10). Tests:
 `the_binary_format_is_unchanged` (hand-written `MPSN` bytes, which the PHYS-07 code also reads and
 writes back unchanged), `into_variants_match_and_refuse_cleanly` and
 `snapshot_filtered_into_reuses_its_buffers`.
@@ -597,7 +601,7 @@ region), PHYS-06b (static collider batches inserted as prebuilt subtrees, which 
 height-field tiles use), PHYS-06c (the `static_colliders` cell payload, cooked and streamed),
 PHYS-06d (queries and rewind across regions) and PHYS-06e (bodies crossing a region edge, seams,
 and the seam property test). A sixth, PHYS-06f (moving a live world's origin), was dropped by
-Ollie's ruling below; its id is not reused. PHYS-09 now depends on PHYS-06e and TERR-03 on
+Ollie's ruling below; its id is not reused. PHYS-09 (now PHYS-09c) depends on PHYS-06e and TERR-03 on
 PHYS-06b. The outline's sizing was low: the five come to about 18 agent-days.
 
 What the code is today, which the split is written against: one `rapier3d` pipeline and one set
@@ -1001,7 +1005,7 @@ dependency on physics. No staging work on the tick thread.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-06a | review |
+| P4 | L | PHYS-06a | done |
 
 **Goal.** Every scene query (ray, batch ray, sweep, projectile sweep, overlap, closest point,
 the character mover's queries) and every rewound view answers across regions as it does in one:
@@ -1084,17 +1088,48 @@ one-region world's over 60 moves, with the same ground and hits each move. Bucke
 start region (step 3) was not needed: each ray is cast whole and written to its own slot, so the
 batch keeps input order on any worker count without it.
 
-**Still open.** The release `bench_*` rows against a one-region run are not logged yet. The
-mover's merged view at a seam is built for each move there (it allocates); a cache of it per tick
-would make moves at a seam allocation-free too.
+**Speed against a one-region run.** `tests/bench_region_queries.rs` (ignored) times each row on three
+worlds with their samples interleaved: no grid, the scene inside one region of a grid, and the scene
+on the corner where four regions meet. The first run found grid worlds up to 57% slower, so handles are
+now translated through a dense table per region where they went through ordered maps, a step no longer
+copies the handle maps, a filter that names no body is not copied, a segment wholly inside a region's
+box is not clipped, and empty trees are shared. Release, 4-core cloud container, 201 rounds, medians
+in ms, with the median of the per-round ratios to the first column (runs repeat within 1 to 2 points):
 
-**Held by delegated review** (Decision Maker, 2026-12-19), `reviews/done-sweep/sweep9-ruling.md` row 8: the release query and rewind `bench_*` rows against a one-region run are not logged. Stays `review`.
+| Row (`bench_region_…`) | One region | Inside a grid's region | On the corner | Before, inside / corner |
+|---|---|---|---|---|
+| `rays_10k` | 8.20 | 8.40 (+2.5%) | 8.06 (−1.7%) | +15.2% / +9.3% |
+| `projectiles_2k`, serial | 1.128 | 1.189 (+5.4%) | 1.187 (+5.6%) | +35.6% / +34.6% |
+| `sweeps_2k`, 0.3 m ball | 4.37 | 4.39 (+0.4%) | 4.48 (+2.5%) | +5.5% / +6.8% |
+| `overlaps_2k`, 3 m ball | 0.767 | 0.842 (+10.1%) | 0.859 (+12.3%) | +52.6% / +57.4% |
+| `closest_2k` | 1.091 | 1.116 (+2.5%) | 1.129 (+3.6%) | +16.8% / +21.4% |
+| `moves_1k`, whole city | 12.89 | 12.95 (+0.3%) | 13.36 (+3.6%) | +0.7% / +4.4% |
+| `moves_at_centre_1k` | 5.88 | 5.92 (+0.8%) | 7.94 (+35.3%) | +0.9% / +46.5% |
+| `record_16_x10`, step and record | 1.151 | 1.164 (+1.3%) | 1.218 (+6.1%) | +9.2% / +16.8% |
+| `rewind_views_100` | 0.047 | 0.068 (+45.3%) | 0.147 (+212.5%) | +65.7% / +245.2% |
+| `rewind_rays_500`, 150 players, serial | 0.252 | 0.275 (+8.0%) | 0.281 (+14.4%) | +13.5% / +22.2% |
+
+The rows still over 5% are accepted (`reviews/physics-vehicles-recut-ruling.md`, 1): what is left is 30 to 46 ns a
+query, 0.2 to 1 µs a view, and 2 µs for a move whose reach meets two regions. The rewound rays are
+under the 0.3 ms hard limit and over the 0.15 ms target, as they are without a grid (PHYS-19).
+Added test: `a_reused_slot_names_the_old_body_in_the_past_and_the_new_one_live`. A projectile batch's
+order key is measured from the grid's anchor, the one place a world position becomes `f32` outside a
+region's frame; it sets the order a batch runs in and never a result.
+
+**Still open.**
+- A move at a seam builds its merged view each time and allocates: PHYS-52.
+- Carried to VER-20 (the region rows on the reference machine) and NETC-10 (views at 150 players).
+
+**Held by delegated review** (Decision Maker, 2026-12-19), `reviews/done-sweep/sweep9-ruling.md` row 8,
+until the rows above were logged.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
 
 ### PHYS-06e Bodies across region edges, seams and the seam gate
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-06b, PHYS-06d | todo |
+| P4 | L | PHYS-06b, PHYS-06d | done |
 
 **Goal.** Bodies move freely across region edges in a live world: a body leaving a region is
 moved to its neighbour in the same tick with its pose re-based through `f64`; bodies in contact or
@@ -1142,15 +1177,22 @@ pub struct PhysicsStats { /* … */ pub transfers: u64, pub seam_groups: u32, pu
 
 **Tests** (`tests/seams.rs`, scenes at 150 km).
 - `seam_property_ballistic`: 10,000 seeded bodies in free flight (gravity, no contact) crossing
-  region edges and corners at up to 100 m/s keep their pose within 1e-5 m of an `f64` reference
-  integration of the same tick rule, over 600 ticks (the spec's Property row; zero violations).
+  region edges and corners at up to 100 m/s have exactly the pose of a reference with the same tick
+  rule that stores its position as `f32` in the frame of the region holding it, over 600 ticks (the
+  spec's Property row; zero violations), and stay within 2 cm on 256 m regions and 15 cm on 2,048 m
+  of a position kept in `f64` (`reviews/phys06e-ruling.md`, ruling 2).
 - `seam_crossing_at_200_kmh`: a box sliding on a batch floor across a seam at 55.6 m/s: no
   tunnelling, no impulse spike above the same run with no seam (rows of contact impulse per tick
-  within 1%), and the same trajectory within 1e-4 m as a one-region run at a local origin.
+  within 1%), and the same trajectory within 1e-4 m as a one-region run at a local origin on 256 m
+  regions; on 2,048 m within the same slide as far from its origin with no seam, and 4e-4 m (ruling 4).
 - `stack_straddling_a_seam_settles`: a 10-box stack centred on a seam drifts under 1 cm in 10 s
   and sleeps, as it does away from the seam.
 - `joint_across_a_seam_keeps_both_bodies_together`.
-- `group_too_large_for_a_margin_splits_and_is_counted`.
+- `group_too_large_for_a_margin_splits_and_is_counted`, and
+  `loads_across_a_cut_sink_and_recover_without_being_thrown` (ruling 3).
+- The tests of the ruling's point 5: a body on a static hook crossing both ways; a joint to a static
+  of the next region; filters in views from before a crossing; crates on a long kinematic platform
+  over a seam; a group that fits only another member's home; a restore under a sleeping pile.
 - `seam_worlds_are_deterministic`: 2,000 bodies over a 4 × 4 region block, 1,000 ticks,
   identical hashes on 0, 1, 2 and 4 workers; snapshot at tick 300, restore, re-simulate:
   bit-identical (the Rollback row).
@@ -1165,16 +1207,547 @@ the seam tests 20 times in a row; `cargo run -p xtask -- determinism`; `cargo ru
 two regions in one tick (read the ghost filter). The `f64` re-base rounds once. Seam rules in the
 spec are proposed text, not marked Decided.
 
-### PHYS-09 In-house narrowphase
+**Built (review).** `src/world/seams.rs` (new) holds membership, transfers, ghosts and the merge of
+events; `src/world/grid.rs` steps a grid world as "settle seams, step the regions in parallel,
+finish"; `src/rewind.rs` ends a body's entry in one region and starts it in the next with no jump.
+`create_joint` across regions moves the second body, `step_subset` works on a grid world, and
+`PhysicsStats` has `transfers`, `seam_groups`, `split_groups` and `ghosts`. PHYS-06a's assertion that
+a joint across regions is refused became one that the joint moves the second body. Tests: the seven
+listed, and `events_across_a_seam_are_those_of_one_region`,
+`a_loose_floor_holds_bodies_of_the_next_region`, `a_crossing_body_rewinds_without_a_jump` and
+`a_body_state_restore_undoes_a_crossing`. The debug suite runs the property test with 1,000 bodies
+and the determinism test with 200 bodies for 150 ticks (snapshot at 45); the listed sizes are the
+ignored release tests `seam_property_ballistic_at_full_size` and
+`seam_worlds_are_deterministic_at_full_size`, which pass. `euc_verify_scenes` lists no physics
+scene, so no `region seam crossing` scene was added.
+
+**Built (the review's fixes, `reviews/phys06e-ruling.md`).** Findings 1 to 6, each with a test that
+fails on the code before it (run on that code; the third column is what it said):
+
+| Finding | Fix | Test, and how it failed |
+|---|---|---|
+| 1, 2 | A static never moves for a joint. The joint lives in the other body's region and holds on to the static's copy there; `put_joints` hangs it again when the copy is remade or the static teleports, and `destroy_body` of the static takes it along | `a_body_on_a_static_hook_crosses_both_ways` (panic, "joined bodies move together"); `a_joint_never_moves_a_static` (the static had changed region) |
+| 3 | `HandleMaps` keeps a region's former handles by engine body, and a past view's part picks the one that is in the view | `filters_name_a_crossed_body_in_a_rewound_view` (the excluded body was hit) |
+| 4 | Kinematic bodies link nothing by touch and their copies are solid, in every region whose bodies they can touch; one that moves wakes such a region; `step_subset` holds what the copy can reach | `crates_ride_a_long_platform_over_a_seam` (a crate sank into the platform). `a_pusher_wakes_a_sleeping_crate_of_the_next_region` guards the new rule: the old code passed it by linking |
+| 5 | Every member's home is tried, in handle order | `a_group_goes_to_whichever_members_region_fits` (split) |
+| 6 | A restore queues a static only when it moves it | `a_restore_leaves_a_pile_asleep_on_a_static_of_the_next_region` (the pile woke) |
+
+`hooks_and_platforms_are_deterministic` runs hooks and a sliding platform on 0 and 2 workers and
+through a full restore. Findings 7 to 9 and rulings 1 to 4 are in the module spec ("The group rule"
+and its limits, the Property row) and in the tests above.
+
+**The step bench** (`tests/bench_seam_step.rs`; `cargo test --release -p euc_physics --test
+bench_seam_step -- --ignored --nocapture`; medians a step of interleaved samples, no workers, on a
+shared 4-vCPU 2.1 GHz Xeon). Findings 10 to 12 showed and were fixed: links are looked for by cell on
+x and z and from awake bodies, a sleeping body no awake one can meet seeds no search, joints and
+touching pairs are found by body, and a contact known to be over the impact threshold is not looked
+up again.
+
+| Scene | No grid | Grid before | Grid now |
+|---|---|---|---|
+| `field_4k`: 4,000 awake bodies, few near the edge | 8.40 ms | 8.98 ms (+14%) | 8.87 ms (+9%) |
+| `crossings`: that, 1,000 joints, 64 balls flying to and fro over the edge (about 7 crossings a step) | 10.54 ms | 13.93 ms (+33%) | 13.64 ms (+26%) |
+| `sleeping_pile`: 2,000 bodies asleep in a wall on the edge, one awake | 0.027 ms | 8.04 ms | 0.19 ms |
+| `line_2k`: 2,000 awake bodies along an x edge | 6.75 ms | 16.29 ms (+145%) | 9.45 ms (+39%) |
+
+The percentages are medians of each round's ratio, "before" against that run's own no-grid times.
+What is left in `line_2k` and `crossings` is mostly the regions' own step with 2,000 and 1,517 copies
+in it. All transfers of a step in `crossings` take about 0.12 ms, the copy of the handle maps
+included (the one part of finding 12 that stays: PHYS-54). `bench_region_queries` is no slower,
+within its noise, against the code before: in 4 interleaved runs the city's queries and moves moved
+by -1.0% to +2.6%, where the no-grid rows, whose code did not change, moved by up to 2.0%; in 10
+interleaved runs recording moved by +1.8% inside a region and +2.3% on a corner, and views and
+rewound rays by -4.9% to +0.8%.
+Provisional on: PHYS-06d
+
+**Where it differs from the steps.**
+- Step 1: a pair across an edge joins a group when its swept boxes meet for the coming tick, not
+  from the previous step's pairs, so no contact goes a tick unsolved. The group is simulated in the
+  region that holds all its centres when there is one, and otherwise by the ruling's order; a
+  wholly sleeping group is not moved.
+- Step 2: a split group's contacts across the cut stay unsolved for as long as it is split, not for
+  one tick. Joined bodies are never cut apart, so a jointed cluster longer than the margin stays
+  whole and counts in `beyond_margin`.
+- Step 3: the backend's warm-start impulses and its sleep timer are private to it and are not
+  carried; a body may sleep up to `sleep_time_s` later after a crossing.
+- Step 4: a kinematic body's copies are solid (ruling 1b). Loose static bodies are also copied,
+  solid, into the neighbours they reach. Without that a body in a group past the edge has no floor.
+
+**Measured against the test list.**
+- `seam_property_ballistic`: exactly 0.0 m against a reference with the same tick rule that stores its
+  position as the world does, `f32` in the frame of the region that holds it (10,000 bodies, 600
+  ticks; 22,948 crossings on 256 m regions, 2,465 on 2,048 m). Against a position kept in `f64` the
+  end differs by 1.3 cm and 10.3 cm. One tick alone differs by up to 2.2e-4 m with no crossing, and
+  one `f32` step 1 km out is 6e-5 m, so 1e-5 m cannot hold against an `f64` position.
+- `seam_crossing_at_200_kmh`: impulse per tick within 0.55% (bound 1%). The path is within 9.73e-5 m
+  over the first 100 ticks on 256 m regions, 31 m past the seam, where the test holds the listed
+  1e-4 m; over all 150 ticks it is 1.41e-4 m (held to 2e-4 m). On 2,048 m regions it is 2.67e-4 m,
+  and the test holds it to the same slide as far from the origin with no seam (3.89e-4 m) and to
+  4e-4 m.
+- `loads_across_a_cut_sink_and_recover_without_being_thrown`: a crate on a slab of its own region
+  sinks 1.7 mm. One on a slab the other region holds sinks 0.20 m in 12 ticks and is back on top, to
+  0.5 mm, once the row fits one region, never faster than 0.22 m/s. In 120 ticks it goes down the
+  slab's whole 1 m to the floor and does **not** come back up: the slab ends up resting on it, with
+  nothing faster than 1.25 m/s and everything at rest. PHYS-53 owns it.
+- `stack_straddling_a_seam_settles`: 5.5 mm sideways, 5.7 mm away from the seam. The stack also
+  settles about 2.4 cm downwards in its first second, on and off the seam alike; the 1 cm bound is
+  held on the sideways drift and on all movement after that second.
+
+**Still open** (the group rule, the Property row and unsolved contacts across a cut are ruled:
+`reviews/phys06e-ruling.md`, 1 to 3):
+- Contacts across a cut, and joined clusters longer than the margin: PHYS-53.
+- A moving ghost can wake a sleeping body beside it when their layers do not collide.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
+
+### In-house narrowphase, split (was PHYS-09)
+
+PHYS-09 (P4, XL) was split on 2026-12-23 (`reviews/physics-vehicles-recut-ruling.md`, 4) into PHYS-09a,
+PHYS-09b and PHYS-09c. `MPSN` version 3, the warm-start section, moved to PHYS-10; the number stays
+reserved. The mover and scene queries do not switch over in any of the three.
+
+### PHYS-09a Narrowphase kernel
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | PHYS-06e | todo |
+| P4 | L | — | review |
 
-**Scope.** GJK, EPA, SAT, specialised pairs and manifolds. Gate: shape-matrix tests against `parry3d`.
-Manifold warm-start state exportable into an optional `MPSN` section (format version 3, since
-PHYS-06a takes version 2 for region ids), so a body-state restore is bit-exact in contact and
-independent of the world's state at restore; a version 3 reader still reads versions 1 and 2.
+**Goal.** One pure function that says where two convex shapes touch, right in the cases parry gets
+wrong, as exact a kilometre from the region's origin as at it, and with contact points whose ids last
+from tick to tick, so PHYS-09b and PHYS-09c have something to build on.
+
+**Read first.** [physics.md](../../modules/simulation/physics.md): "Collision detection", "Determinism",
+and PHYS-22, 24, 26, 30, 31 and 32 under Implementation status, which say where parry's answers are
+wrong. `reviews/physics-vehicles-recut-ruling.md`, 4. PHYS-09b and PHYS-09c, the callers.
+
+**Change.** New files only: `src/narrow.rs`, `src/narrow/` and `tests/narrow_alloc.rs`. `lib.rs` names
+the module and `Cargo.toml` the test. Nothing in the step, the queries or the mover calls it.
+
+**API.** All crate-private: `contact(&Convex, &Placement, &Convex, &Placement, prediction, &mut Scratch)
+-> Option<Contact>`; `Convex::{Sphere, Capsule, Box, Cylinder, Triangle, Hull}`; `Hull::new(vertices,
+triangles)`; `Contact { normal, points() }`; `ContactPoint { on_a, on_b, gap, feature }`; `FeatureId`.
+No parry or rapier type in it.
+
+**Steps.**
+1. Shapes as a sharp core and a radius. A ball is a point and a capsule a segment, so a rounded shape
+   needs no overlap search until its core is reached.
+2. Closed forms: a ball against anything but a hull, and two capsules.
+3. GJK between cores that are apart, with a proof of its error each step.
+4. Overlapping cores: separating axes for segments, triangles and boxes, EPA for cylinders and hulls.
+5. Contact points: clip the two parts that face each other along the normal, name each point by the
+   feature of each shape, and keep four.
+6. A hull's triangles merged into flat faces when it is made.
+
+**Tests.** In `src/narrow/tests/` unless named:
+- `matrix.rs`, against an `f64` reference that shares none of the kernel's searches, seven kinds of shape
+  both ways round: `every_pair_matches_the_reference`,
+  `every_pair_with_a_flat_or_cooked_shape_matches_the_reference`,
+  `every_pair_a_kilometre_out_matches_the_reference`,
+  `every_flat_or_cooked_pair_a_kilometre_out_matches_the_reference`,
+  `a_shape_deep_inside_another_is_pushed_all_the_way_out`. `EUC_NARROW_CASES` sets the cases a
+  pair (100 by default). Where the kernel finds no contact the deep test has the reference find the two
+  apart, and it asks for a least count of overlaps. Points between two flat-sided shapes are held to
+  their surfaces from both sides. Every pair of kinds has a random stream of its own, so more cases always
+  include fewer. A guard bounds how many overlap searches end before their bounds meet ("Done when"), and a wrong
+  answer is reported before that is. `a_corner_near_a_cylinders_axis_takes_the_shortest_way_out` is the
+  case that showed the search at fault. `near_a_cylinders_axis_the_push_is_the_least_there_is` puts every
+  kind and regular prisms of 3 to 20 sides 1e-7 to 0.02 m off a cylinder's axis and 1e-6 to 0.3 rad off
+  parallel with it, both ways round.
+- `parry.rs`: `where_parry_disagrees_the_reference_sides_with_the_kernel`.
+- `closed_forms.rs`: `level_capsules_part_sideways` (PHYS-22),
+  `a_capsules_skin_over_an_edge_or_corner_is_pushed_straight_off_it` (PHYS-24, 30, 31),
+  `a_capsule_in_an_upright_pillar_takes_the_shortest_way_out` (PHYS-26),
+  `balls_touch_along_the_line_between_them`, `crossed_capsules_part_square_to_both`,
+  `upright_cylinders_part_by_their_sides_ends_or_rims`, `a_cylinder_on_its_side_and_a_ball_on_its_rim`,
+  `a_leaning_cylinders_rim_against_the_ground`, `boxes_part_by_face_edge_and_corner`,
+  `a_small_box_on_five_kilometres_of_ground`,
+  `triangles_side_by_side_crossing_and_flat_on_each_other`.
+- `points.rs`: `a_face_on_a_face_is_held_at_the_corners_of_what_they_share`,
+  `a_cylinders_end_is_held_by_four_points_of_its_rim`,
+  `only_points_within_the_prediction_are_kept_and_the_nearest_always_is`,
+  `ids_last_while_the_same_parts_touch`, `the_answer_does_not_depend_on_where_the_pair_is`,
+  `either_order_finds_the_same_gap_and_the_opposite_normal`, `a_used_scratch_changes_nothing`,
+  `the_bits_are_the_golden_ones`, `degenerate_shapes_and_places_answer_or_refuse`.
+- `hulls.rs`: `a_boxs_triangles_merge_into_six_faces`, `turned_and_rounded_corners_still_merge`,
+  `bad_hulls_are_refused`, `a_box_and_its_hull_have_the_same_contacts`.
+- `tests/narrow_alloc.rs`: every pair allocates nothing once the scratch is made; with
+  `EUC_NARROW_BENCH=1` it times them.
+
+**Settings.** None. The prediction distance is the caller's.
+
+**Done when.** The tests pass. The gap is held to 1e-6 m and the points to 1e-5 m, the queries' own bar,
+for every pair, deep in each other or not, but for the gap of a cylinder with a cylinder or capsule near its
+axis: 1e-5 m (`reviews/height-field-rays-epa-ruling.md`, A2). An overlap search that ends before its bounds meet
+is held to the same bars. How many do is bounded by a **regression guard over the random matrices**
+(`reviews/exact-sweeps-midphase-ruling.md`, B5), set by what those matrices did:
+
+| Pair | Shapes | Searches, of `n` cases a pair | Bounds apart |
+|---|---|---|---|
+| cylinder with cylinder or capsule | near touching | 1 + n/2,000 | 1e-3 m |
+| cylinder with cylinder or capsule | one inside the other | 1 + n/10 | 5e-3 m |
+| cylinder with triangle | one inside the other | 1 + n/2,000 | 1e-3 m |
+| any other, in these matrices | either | none | — |
+
+It says nothing of other cases. Any shape with a corner or many sides near a cylinder's axis may end early, as
+prisms and triangles do in the near-axis rows. **Limit:** a hull of more than 20 sides within 5 cm of a cylinder's
+axis may be pushed out up to 1e-4 m further than the least; the rows hold prisms of 21 to 127 sides to that, and
+PHYS-09c brings it to 1e-6 m.
+
+**Review.** A solver-side algorithm, so a person's review (the spec's "Human review required"). That no
+bar hides a wrong normal; that the reference is independent; that ids do not flicker at rest.
+
+**Built (review).** `src/narrow.rs` is the entry, and under `src/narrow/`: `analytic.rs` closed forms,
+`gjk.rs`, `sat.rs`, `epa.rs`, `manifold.rs` the contact points, `hull.rs`, `shape.rs` and `vec.rs`;
+`probe.rs` runs it for the allocation test and is built only with `test-faults`.
+- **Numbers.** `f32` in and out, `f64` inside, in shape A's own axes about its origin. A pair moved
+  1.5 km by a whole number of steps gives the same bits. Points come back in each shape's own frame, so
+  they lose nothing far out. Only `+ - * /`, comparisons and `sqrt`; debug and release give one golden.
+- **Accuracy.** Release, 5,000 random contacts of each of the 49 ordered pairs at the region's origin
+  and again 1.4 km out, 490,000 in all, resting, turned, a hair off parallel, up to 0.4 m deep: the gap
+  is within 5e-7 m of the truth, that worst being two boxes, where a face is preferred to an edge
+  direction by 5e-7 m, and within 2.1e-7 m for every other pair. A point is within 6.2e-6 m of its
+  shapes and its gap for cylinders and 2e-7 m for the rest. An overlap's push is the least there is to
+  the same bar.
+- **parry.** 67,488 contacts within 0.1 m, called a disagreement past 1e-4 m of gap or 1e-2 of normal.
+  parry differs in 2,163, and the reference sides with the kernel in every one. In the table, "none" is
+  no contact found, "wrong" is off the truth by more than 1e-4 m in its gap or in what its normal
+  parts, and "tie" is another way out as short. Pairs not listed agree everywhere.
+
+  | Pair | Contacts | None | Wrong | Tie | parry's worst error (m) |
+  |---|---|---|---|---|---|
+  | capsule, capsule | 2,284 | 2 | 400 | 38 | 0.98 |
+  | capsule, box | 2,173 | 1 | 98 | 42 | 1.20 |
+  | box, box | 2,034 | 0 | 29 | 0 | 0.03 |
+  | capsule, cylinder | 2,573 | 0 | 250 | 28 | 1.50 |
+  | box, cylinder | 2,218 | 1 | 47 | 17 | 1.60 |
+  | cylinder, cylinder | 2,620 | 2 | 141 | 35 | 1.80 |
+  | capsule, triangle | 1,643 | 0 | 182 | 75 | 0.0097 |
+  | cylinder, triangle | 2,149 | 0 | 102 | 47 | 0.0075 |
+  | ball, hull | 3,643 | 0 | 2 | 0 | 0.0006 |
+  | capsule, hull | 2,389 | 0 | 120 | 87 | 0.0087 |
+  | box, hull | 2,292 | 0 | 1 | 0 | 0.0042 |
+  | cylinder, hull | 2,808 | 1 | 69 | 34 | 0.0057 |
+  | ball, box hull | 2,839 | 0 | 0 | 1 | — |
+  | capsule, box hull | 2,213 | 0 | 92 | 35 | 3.40 |
+  | box, box hull | 1,973 | 0 | 32 | 0 | 3.10 |
+  | cylinder, box hull | 2,318 | 1 | 42 | 24 | 2.00 |
+  | box hull, box hull | 2,017 | 0 | 85 | 0 | 1.80 |
+- **Cost.** The same VM (family 6 model 207 stepping 2, 2.1 GHz, shared, load 3), one thread, median of
+  21 rounds, resting flat and lying any way round: box on box 0.71 and 0.78 µs; capsule on box 0.31 and
+  0.61; ball on box 0.21 and 0.19; box on triangle 0.51 and 0.77; box on an 8-corner hull 2.8 and 4.7;
+  two 40-corner hulls 9.1 and 12; cylinder on box 3.3 and 13; two cylinders 4.2 and 28. No row asks for
+  these; PHYS-09c's step does.
+- **What had to be fixed on the way.** Runs of 100,000 contacts and more found GJK stalling on a cylinder's
+  rim, a handful of contacts up to 7.5 cm off, because its corners there are nearly one point: it now
+  carries on from the point it has. Two capsules whose cores all but cross took their direction from
+  rounding, 4e-5 m off: they now part square to both. EPA's surface stopped being closed on slivers and grew without end: a step now removes
+  one connected patch, and ends the search if the surface is not closed.
+
+**Where it differs from the scope.**
+- It reuses none of the capsule or precise-contact code: both speak parry's types, and the mover's proofs
+  need what the kernel does not give.
+- `euc_math::det` is not called, since nothing here needs a transcendental.
+- `Triangle` is two-sided. Which side of a mesh is solid, and internal edges, are PHYS-09b's.
+- A shape with no size (a flat box, a triangle with no area) is no contact.
+
+Limits: a cylinder's end is clipped as a 16-sided outline, so its points span up to 2% of the radius
+less than the real one, though each is on it, and which four are kept may change as it rocks. What is
+near a cylinder's axis, another round shape on nearly the same one above all, has almost the same way out
+all round, so the search uses up its 256 steps and does not prove its answer. That answer is held to the bars by
+the tests, not by a proof. Such a search takes 0.5 to 0.8 ms (below). EPA starts afresh every
+call; keeping last tick's normal is PHYS-09c's to add.
+
+**The algorithms review** (`reviews/destruction-kernel-ruling.md`, C) is the one the module spec asks a
+person for, delegated. Findings 1 to 4 are carried out, and finding 5 is PHYS-09c's:
+- An overlap search that ends before its bounds meet is counted, with the widest they were apart
+  (`Scratch::unproven`); `narrow_alloc` prints it. No arithmetic changed, and the golden bits are the same.
+- The release matrix run again, 5,000 cases a pair, every bar held; the second review below replaces its
+  numbers for overlaps deep inside. 490,000 contacts near touching: the
+  gap within 4.6e-7 m, a point within 6.2e-6 m, no search unproven. 245,000 deep cases, 235,994 of them
+  overlaps and the rest shown apart by the reference: outside the nested round pairs the push is within
+  4.9e-7 m, a point within 2e-7 m, and no search is unproven. The nested ones have 1,043 unproven of
+  15,000, their bounds up to 2.8e-3 m apart, though the push itself is within 8.3e-6 m of the reference's.
+
+**The searches that end early** (`reviews/exact-sweeps-midphase-ruling.md`, B5). That "no search is
+unproven" near touching held at 5,000 cases a pair and not at 3,000, since one random stream was shared by
+all pairs, so another count drew other shapes.
+- **At 3,000 cases** on 564a23e5d and on PHYS-09b alike three searches failed the test. All three stopped at
+  the step limit, on axes parallel to within 7e-4 rad; "over the least" is by a scan of the ways round the
+  cylinder that uses neither the kernel's search nor the reference's:
+
+  | Pair | Overlap | Bounds apart | Push over the least |
+  |---|---|---|---|
+  | capsule, cylinder | 0.338 m | 1.3e-6 m | 6.0e-9 m |
+  | cylinder, cylinder | 0.333 m | 4.0e-4 m | under 1.5e-8 m |
+  | capsule, cylinder | 0.224 m | 8.3e-5 m | under 1e-8 m |
+
+  At 5,000 none ended early on either.
+- **With a stream a pair** one search ends early at 3,000 and at 5,000 cases a pair and nine at 20,000, of
+  1,960,000 contacts, all cylinders with cylinders or capsules, at most three to a pair, their bounds up to
+  2.3e-4 m apart and their pushes within 1.5e-8 m of the least.
+- **Deep inside, the search was at fault.** A triangle with a corner 5 mm off a cylinder's axis was pushed
+  1.1e-6 m over the least, past the bar. At 20,000 cases a pair two nested cylinders were pushed up to
+  2.8e-5 m over it, past even the 1e-5 m they were allowed. The 128 steps went evenly round the cylinder,
+  which leaves the best way tried up to a fortieth of a radian from the best there is.
+- **The fix, which changes the kernel's arithmetic.** A search that uses up its 128 steps takes up to 128
+  more, on the faces within 0.1 rad of the best way so far. Every other search, and every golden bit, is as
+  it was. Over 840,000 deep cases of the pairs with a cylinder no push is over 2e-7 m more than one with
+  400 steps more finds. 48 steps left one 2.0e-6 m over.
+- **Release, on the fix.** Near touching, 1,960,000 contacts: the gap within 4.9e-7 m, a point within
+  3.9e-6 m. Deep, 5,000 a pair, 245,000 cases: every pair's gap within 5.0e-7 m and its points within
+  2.0e-7 m, nested round pairs, which had points up to 5.4e-4 m off, included. At 20,000 a pair, 980,000 cases, they are within 5.4e-7 m and 2.0e-7 m. The looser bars for those
+  pairs are gone. 1,044 of the 5,000-case searches end early, 1,042 of them nested round pairs, their bounds
+  up to 2.7e-3 m apart.
+
+**The least push elsewhere** (`reviews/height-field-rays-epa-ruling.md`, A). The last 128 steps looked only near
+the best way so far, so a search could miss a lower push further round.
+- **The fix, which changes the kernel's arithmetic** for searches that use up their first 128 steps, and no other;
+  every golden bit is the same. When the least near one way is found, or nothing near it can be better, the
+  steps go on to the next-best way tried, within the same 128. That mended the prisms but not triangles with a
+  corner near the axis (up to 2.1e-5 m over the least): their push has one shallow low point, which facets are too
+  slow to follow. So, **beyond the ruling's text**, each way tried is first followed down the cylinder's side in
+  closed form (`down_the_side`): straight from the axis through the last point to leave, or square to the edge
+  between two that leave together.
+- **The reference was short too.** Its search over every direction stopped up to 5.3 mm above the least push for a
+  cylinder and a flat-sided shape, which hides a kernel push that is as far over. For a cylinder with anything else it
+  now goes through every piece of the boundary of the two's difference, each a scan of one turn
+  (`least_push_by_pieces`). Two cylinders have those pieces and the old search, since a rim against a rim has two
+  turns.
+- **Near an axis, release.** 10,000 cases a row for capsules, boxes, hulls, triangles and prisms, 5,000 for the rest, both
+  ways round: the gap within 6.4e-7 m for a capsule, 3.4e-7 m for any other, a point within 6.6e-6 m. Of 5,000 a row, about 3,300
+  capsules, 2,800 cylinders, 1,200 triangles and 400 prisms end early, bounds up to 3.4e-3 m apart, and no
+  ball, box or random hull does. On the kernel before, 60 cases a row had 8 over the bar, prisms by up to 2.5e-5 m.
+- **The random matrices again, release**, on the stronger reference:
+
+  | Matrix | Cases | Gap within | Points within | End early |
+  |---|---|---|---|---|
+  | near touching, 5,000 a pair | 490,000 | 4.6e-7 m | 3.9e-6 m | 1 |
+  | near touching, 20,000 a pair | 1,960,000 | 4.9e-7 m | 3.9e-6 m | 9 |
+  | deep, 5,000 a pair | 245,000 | 5.0e-7 m | 2.0e-7 m | 1,044 |
+  | deep, 20,000 a pair | 980,000 | 5.4e-7 m | 2.0e-7 m | 4,324 |
+- **Cost** of a search that ends early, median, before and now in turn on the shared VM: a capsule 0.45 to 0.52 ms, a cylinder
+  0.60 to 0.78 ms, a triangle 0.57 to 0.60 ms, a prism 0.28 to 0.52 ms. One that proves its answer costs what it did.
+
+**Spec.** Task slicing step 11.
+
+### PHYS-09b Midphase pairs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | PHYS-09a | review |
+
+**Goal.** Contacts of triangle meshes, height fields and compounds, on PHYS-09a's kernel: a floor in
+pieces holds a body as one slab does, with nothing to trip on where the pieces meet, and with points
+whose names last from tick to tick.
+
+**Read first.** PHYS-09a above, its Built and its limits. "Collision detection" in
+[physics.md](../../modules/simulation/physics.md). `reviews/physics-vehicles-recut-ruling.md`, 4, and
+`reviews/destruction-kernel-ruling.md`, C.
+
+**Change.** New files under `src/narrow/`: `tree.rs`, `surface.rs`, `compound.rs`, `facing.rs`,
+`midphase.rs`. `manifold.rs` and `shape.rs` gain what those need and `narrow.rs` the exports; the kernel's
+arithmetic and golden bits stay. `probe.rs` and `tests/narrow_alloc.rs` gain the composites. Nothing in
+the step, the queries or the mover calls it.
+
+**API.** All crate-private: `contacts(&Shape, &Placement, &Shape, &Placement, prediction, &mut Scratch)
+-> &[Patch]`; `Shape::{Convex, Mesh, Field, Compound}`; `Mesh::new(vertices, triangles)`;
+`Field::new(rows, cols, heights, size, holes)`; `Compound::new(pieces)` with `Piece`; `SurfaceError`;
+`Patch { normal, points() }`; `PatchPoint { point, parts }`. A point's name is its two parts and two
+features.
+
+**Steps.**
+1. A box tree over triangles and pieces; a height field's cells by their place, with the least and
+   greatest height of each block of 16 by 16 cells.
+2. The kernel on each pair of parts whose boxes meet.
+3. One-sided surfaces, and which ways an edge or corner may push, given what lies beside it.
+4. Compound pieces that meet flush.
+5. Contacts on one flat gathered into one patch of at most four points.
+
+**Tests.** In `src/narrow/tests/` unless named; `EUC_NARROW_CASES` sets the count.
+- `composites.rs`: `a_closed_mesh_touches_as_the_solid_it_bounds`, `a_box_in_pieces_touches_as_one`,
+  `a_height_field_is_the_mesh_of_its_triangles`,
+  `every_composite_pair_finds_the_nearest_of_its_parts` (the shape matrix's composite rows).
+- `edges.rs`: `a_floor_in_pieces_is_as_smooth_as_a_slab`, `a_step_is_felt_by_its_riser`,
+  `a_wall_and_a_lip_of_a_compound_are_felt`, `the_bottom_of_a_valley_is_two_slopes`,
+  `surfaces_push_out_of_their_fronts_only`, `a_ball_crosses_from_tile_to_tile`,
+  `a_box_over_two_tiles_is_held_as_by_one_field`, `what_sinks_into_the_ground_is_pushed_up`,
+  `names_last_while_the_same_parts_touch`.
+- `composite_bits.rs`: `the_composite_bits_are_the_golden_ones` (also 1.5 km out, and with a used
+  scratch), `two_convex_shapes_are_the_kernels`, `bad_surfaces_and_compounds_are_refused`,
+  `degenerate_triangles_and_places_give_nothing`.
+- `tests/narrow_alloc.rs`: five grounds under nine shapes allocate nothing once warm, and nor does a flat
+  box 2, 5, 10 or 15 m wide on each, which is over up to 1,900 triangles; with `EUC_NARROW_BENCH=1` it
+  times them.
+
+**Settings.** None. The prediction distance is the caller's.
+
+**Done when.** The tests pass: no contact on an inner edge of a flat floor tilts by more than 1e-3 or is
+off by more than 1e-4 m, a composite's gap is that of its nearest part, and a body at rest keeps its
+points' names.
+
+**Review.** A solver-side algorithm, so a person's review (the spec's "Human review required"). That no
+real edge, step or wall is smoothed away with the ghosts; that the limits below are the right ones to
+leave to PHYS-09c.
+
+**Built (review).** Provisional on: PHYS-09a. `contacts` walks A's parts near B, then B's near each, and
+runs the kernel on every pair.
+- **Surfaces.** A mesh or height field is solid behind its triangles: none pushes backwards, and none
+  pushes a shape whose middle is past it. A mesh's corners in the same place are one, so a texture seam
+  is no edge. Along the way the kernel would push, the triangles round that edge or corner are looked at:
+  if one rises farther that way, the contact is taken again along the least push that nothing beside it
+  stands in, and dropped if a neighbour's contact clears it.
+- **Borders.** A mesh's open rim and a height field's holes are real edges. A height field's outer border
+  is taken to go on level, so two tiles side by side have no ghost between them.
+- **Compounds.** A contact that pushes into the piece beside it is taken again off a flat of either piece,
+  a neighbour's way, or a pair of edges, if that is no more than twice the deepest push.
+- **Patches.** Contacts with normals within 1e-4 on planes within 1e-4 m are one patch of up to four
+  points, chosen from its corners, which do not flicker as the deepest point does.
+- **No ghosts.** Release, 3,000 places of each of six shapes on a height field, a mesh and flush tiles,
+  54,000 in all, from 15 mm deep to 20 mm clear, half of them near a line between cells, the floor turned
+  any way: always one patch, tilted by at most 1.0e-5 on surfaces and 4.5e-5 on tiles, its gap within
+  1.0e-5 m of one slab's.
+- **Against solids.** Release, 100,000 a shape: a closed mesh, to 5 cm deep, and a box of eight flush
+  boxes, to 1 cm deep, have the solid's gap within 1.0e-5 m, but for 2 cases of the cut box against box
+  hulls, pushed up to 0.54 mm more than the whole box is. A height field and the mesh of its triangles,
+  with and without holes, agree in all but 478 of 95,320, where an `f32` corner decides between edges as
+  near.
+- **Composite rows.** 50 ordered pairs of a mesh, height field or compound with each convex shape and each
+  other, at least 300 touching in each: the gap is within 4.5e-6 m of the nearest part's.
+- **Names.** Cubes and box hulls rocking by 1e-4 rad keep every name for 100 ticks on a height field, a
+  mesh and tiles, and by 1e-5 rad over a table's rim. No two points have one name.
+- **Bits.** One golden in debug and release, the same 1.5 km out and with a used scratch. No allocation
+  once warm, in 45 pairs of ground and shape. No `unsafe`.
+- **Cost.** The VM of PHYS-09a (shared, load 2), one thread, median of 21 rounds, resting flat and any way
+  round, in µs, on cells of half a metre, so a one-metre box is over up to 18 triangles:
+
+  | On | Ball | Box | Cylinder | 40-corner hull |
+  |---|---|---|---|---|
+  | rough height field | 3.0, 3.1 | 15, 30 | 45, 156 | 44, 213 |
+  | rough mesh | 5.6, 4.3 | 26, 39 | 60, 195 | 61, 262 |
+  | flush boxes | 5.2, 12 | 41, 143 | 59, 211 | 94, 252 |
+
+  No row asks for these; PHYS-09c's step does.
+- **Cost of a wide body.** The same VM and run, a flat box of each width resting level, in µs. The time
+  grows faster than the contacts, towards their square, since `gather_patches` and `is_cleared` hold each
+  against the rest: from 10 m to 15 m is 2.25 times the ground and up to 3.9 times the time. PHYS-09c
+  mends it.
+
+  | On half-metre cells | 2 m | 5 m | 10 m | 15 m |
+  |---|---|---|---|---|
+  | level height field | 47 | 259 | 1,396 | 4,722 |
+  | rough height field | 41 | 224 | 1,171 | 3,878 |
+  | level mesh | 50 | 260 | 1,387 | 4,663 |
+  | rough mesh | 43 | 216 | 1,059 | 4,137 |
+  | flush boxes | 113 | 601 | 2,367 | 5,574 |
+
+**Where it differs from the spec's text.**
+- The trees are binary, unquantised and built when a shape is made, not the cooked 4-wide, 16-byte ones,
+  so format version 2's midphase sections are not added. A height field has one level of blocks in place
+  of a quadtree. Both change speed and loading, not contacts.
+- parry's meshes are two-sided and these are not. A mesh wound inside out, or a wall of one sheet hit from
+  behind, stops holding when PHYS-09c switches over. A sheet with both windings holds from both sides.
+- With a surface on a surface, A's is the solid and B's triangles are two-sided sheets. Two height fields
+  never touch. B is judged by the middle of its box, as nothing says where a sheet is, so a mesh ring
+  round a mesh post loses its overlap: that middle is inside the post. PHYS-09c refuses a mesh on a
+  dynamic body, so no moving ring is one.
+
+Limits:
+- Only parts of one shape know each other. Flush pieces that are separate colliders, two meshes side by
+  side, and a mesh whose triangles meet part way along an edge can still trip a body.
+- Two height field tiles that meet at a ridge push along their own slopes, not off the ridge: over a ridge
+  of 17° a side a box is pushed up to 1.2 mm more than one field would. A ball or capsule is not.
+- Something deep is pushed out some way, but not always the shortest. Over level ground, a ridge and a
+  hollow a box, a capsule and a ball are pushed back up from 16 cm. In a closed mesh deeper than about
+  8 cm the triangle it should leave by may not be reached, and its contact may be missing.
+- Where the outlines of two flats share more than four corners, which four are kept may change as the body
+  rocks, as in PHYS-09a.
+- A corner shared by several triangles moves between them, and so changes its name, as a body slides from
+  one to the next.
+
+**The algorithm review** (`reviews/exact-sweeps-midphase-ruling.md`, B) is the one the module spec asks a
+person for, delegated. The design passes.
+- Finding 1 is measured above, and its fix is PHYS-09c's. Finding 2: the sorts are unstable with every tie
+  broken, so more than about 1,000 contacts allocate nothing; the 15 m box failed before. Finding 3 is
+  stated above. Finding 4 is PHYS-09a's test, which now reports wrong answers before early ends. The
+  golden bits are unchanged.
+- Both questions are ruled: two-sided meshes are PHYS-09c's first step, and seams between separate
+  colliders are PHYS-09d.
+- Accepted: 0.54 mm too far in 2 of 100,000, and 211 µs for a cylinder any way round on flush boxes.
+
+**Spec.** Task slicing step 11.
+
+### PHYS-09c In-house detection in the step
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | PHYS-06e, PHYS-09a, PHYS-09b | todo |
+
+**Scope.** The step's contacts come from PHYS-09a and PHYS-09b, per region, with persistent
+manifolds, behind an internal switch for tests and A/B runs. `physics.backend` keeps `rapier` as its
+only live value until PHYS-10 and PHYS-11 land. Any dead-code allowance PHYS-09a needed goes.
+
+**Ruled** (`reviews/destruction-kernel-ruling.md`, C):
+- **Hulls.** `euc_physics` builds `narrow::Hull` once, at registration, shared by content hash: a cooked
+  hull from its stored triangles, bare points from the hull the backend already built. A hull it refuses
+  is refused at registration. PHYS-11 names a replacement for the backend's hull builder before the
+  backend goes.
+- **Warm start.** Last tick's normal is one extra seed direction for EPA, kept in the manifold and in full
+  snapshots. A full restore gives the same bits. A warm answer is within 1e-6 m of a cold one, and for nested
+  round pairs within 1e-5 m; the normals may differ. Points are matched by position when ids differ, and points already held are
+  preferred.
+
+**Ruled** (`reviews/exact-sweeps-midphase-ruling.md`, B):
+1. **Two-sided meshes, the first step.** A closed mesh wound outwards is one-sided. Any other gets both
+   windings, so an open sheet or one wound inside out holds from both sides, as the backend's does. Content
+   may opt in to one-sided. Height fields stay solid below.
+2. **Seams between separate colliders** are PHYS-09d's, not this package's.
+3. **A mesh on a mesh** keeps A solid and B two-sided. A mesh on a dynamic body is refused, with an error
+   that points to compounds.
+4. **Limits.**
+   - A closed mesh always has a contact that pushes a body out while the body's middle is in front of it.
+     PHYS-09b may miss the triangle to leave by past about 8 cm; that must be fixed here.
+   - Names over a rim change as a body rocks, so impulses are carried by position; a test rocks bodies over
+     one at 1e-3 rad.
+   - `bench_city_step` is measured with in-house detection, the contacts of pairs that have not moved are
+     used again, and the numbers are reported before PHYS-10 starts.
+   - From finding 1, `gather_patches` and `is_cleared` stop growing with the square of the contacts. The
+     measure is PHYS-09b's table of wide bodies: a 10 m box on half-metre cells takes 1.1 to 2.4 ms.
+
+**Ruled** (`reviews/height-field-rays-epa-ruling.md`, A5). Measure a step with 20 round bodies nested in cylinders,
+cold and warm, and try ending the overlap search when its bounds are 1e-6 m apart. The warm start's bars above
+hold either way.
+
+**Ruled** (`reviews/rays-kernel-seams-handling-ruling.md`, A). For a hull near a cylinder's axis the overlap search
+tries every edge of the hull's outline seen along that axis. Then the 1e-4 m bar of prisms with 21 to 127 sides
+comes down to 1e-6 m. With 20 bodies nested in cylinders, hulls of 32 sides among them, detection adds at most
+2 ms a warm step; the cold step is reported too.
+
+**Finding 5 of `reviews/destruction-kernel-ruling.md`, C.** Equal boxes stacked corner on corner can swap
+point ids on 1e-8 m of jitter. Matching by position must carry their impulses through it; a test stacks
+them so.
+
+**Also.** Count what `Scratch::unproven` counts in the step's diagnostics.
+
+**Spec.** Task slicing step 11.
+
+### PHYS-09d Seams between separate colliders
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-09c | todo |
+
+**Scope.** Filed by `reviews/exact-sweeps-midphase-ruling.md`, B, ruling 2. PHYS-09b smooths the inner edges
+of one shape, and knows nothing of the collider beside it: flush boxes, two meshes side by side and terrain
+tiles that meet at a ridge can still trip a body. The step's detection sees every collider a body is near, so
+it weighs their contacts together as PHYS-09b weighs one shape's parts. It covers static colliders in one
+batch, in two, and on either side of a region's edge. Real steps, walls and lips stay.
+
+**Gate.** `a_floor_in_pieces_is_as_smooth_as_a_slab` with the pieces as separate colliders, across batches
+and across region edges, and two terrain tiles that meet at a ridge. `a_step_is_felt_by_its_riser` and
+`a_wall_and_a_lip_of_a_compound_are_felt` with separate colliders. Before PHYS-11's vehicle suite.
+And, from PHYS-57 (`reviews/seams-handling-ruling.md`, A2), what a fast box closer than 2 cm still catches on:
+`a_fast_box_passes_over_every_seam` (`tests/unreached.rs`) at 0, 0.5, 1 and 1.9 cm above the road and
+sliding on its belly, on all five kinds of road, tilted 0 to 20 degrees, at 20 to 80 m/s: 0 of 60 starts caught.
 
 **Spec.** Task slicing step 11.
 
@@ -1182,9 +1755,12 @@ independent of the world's state at restore; a version 3 reader still reads vers
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | PHYS-09 | todo |
+| P4 | XL | PHYS-09c | todo |
 
-**Scope.** Scalar TGS soft-step solver, then SIMD in `euc_physics_simd` (allowed `unsafe`). Gate:
+**Scope.** Split this WP before it starts (README, sizes). Manifold warm-start state in an optional
+`MPSN` section (format version 3, moved here from PHYS-09), so a body-state restore is bit-exact in
+contact whatever the world's state at restore; a version 3 reader still reads versions 1 and 2. Scalar
+TGS soft-step solver, then SIMD in `euc_physics_simd` (allowed `unsafe`). Gate:
 stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deterministic mode. `step_subset` solves only the islands of listed bodies, with statics and kinematic proxies, and `bench_step_subset` meets `bench_resim_window`'s physics share.
 
 **Spec.** Task slicing step 12.
@@ -1193,29 +1769,390 @@ stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deter
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-10 | todo |
+| P4 | L | PHYS-09d, PHYS-10 | todo |
 
-**Scope.** Speculative and swept CCD in the in-house solver; D6 joints for vehicles and props.
+**Scope.** Speculative and swept CCD in the in-house solver; D6 joints for ragdolls, props and off-road
+vehicles. Name what builds hulls from bare points once the backend goes (PHYS-09c). PHYS-57's gate (`tests/unreached.rs`, and `a_fast_chassis_passes_over_every_seam` of `euc_vehicles`) runs on it too, and so does its harness of bodies turned aside within a tick (`tests/unreached.rs`, `thrown_about`), with none deeper by over 1 cm allowed at any speed (`reviews/seams-handling-ruling.md`, A1). Run the whole vehicle suite on both backends and record its feel goldens again; the default
+backend changes only when a person approves the feel (`reviews/physics-vehicles-recut-ruling.md`, 2).
 
 **Spec.** Task slicing step 13.
 
-### PHYS-12 Cloth and v2 ragdolls
+### Cloth, ragdolls and destruction calls, split (was PHYS-12 and PHYS-13)
+
+Split on 2026-12-23 (`reviews/physics-vehicles-recut-ruling.md`, 3), so that what does not need the in-house
+solver does not wait for it.
+
+### PHYS-12a XPBD cloth
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | XL | PHYS-10 | todo |
+| P5 | L | — | done |
 
-**Scope.** XPBD cloth and ragdolls on the in-house solver. Gate: cloth gallery golden, perf.
+**Goal.** Capes, flags and banners that move with their owner, hang, blow in the wind and stay outside
+the bodies near them, inside the `bench_cloth_40` row, with the same bits on every run. CHAR-11 draws
+them.
+
+**Read first.** [physics.md](../../modules/simulation/physics.md): "Cloth and soft bodies", the
+`ClothSim` sketch under "API sketch", the step pipeline's cloth row, the cloth budget row, PHYS-D3 and
+PHYS-D10. `reviews/physics-vehicles-recut-ruling.md`, 3. `ClothDeformSource` in
+[geometry.md](../../modules/rendering/geometry.md), which reads the result.
+
+**Change.** New files only, `src/cloth.rs` and `src/cloth/` in `euc_physics`, and their exports. Cloth
+shares nothing with the rigid backend and works on either.
+
+**API.** `ClothMesh`, `ClothAttachment`, `ClothDesc`, `ClothSim::{new, step, positions, set_frame,
+set_attachment, teleport, reset, set_quality}`, `ClothCollider`, `ClothShape::{Sphere, Capsule,
+Convex}`, `ClothPlane`, `ClothQuality`, and the limits as constants.
+
+**Steps.**
+1. Build: weld vertices at one position, find edges, folds and masses, and tether each particle to its
+   nearest attachments along the edges. Refuse a mesh, compliance or attachment that is not finite or
+   out of range.
+2. Step: per substep predict, project stretch, folds and tethers with compliance, push out of the
+   colliders, find velocities. Wind once a tick. No allocation, no `unsafe`, no transcendental.
+3. Moving frames: attachments and colliders reach their end-of-tick poses evenly over the substeps; the
+   origin follows the frame; a teleport carries the cloth.
+4. `physics.cloth_quality` scales the substeps.
+5. The gallery, its golden, and `bench_cloth_40`.
+
+**Tests.** In `tests/cloth.rs` unless named:
+- Shape: `a_new_cloth_is_its_mesh_in_authored_order`, `a_hanging_sheet_settles_without_stretching`,
+  `compliance_makes_cloth_stretchier_and_stiffer_to_fold`, `a_creased_rest_shape_keeps_its_crease`,
+  `long_range_attachments_hold_a_cape_in_a_violent_move`, `seam_vertices_at_one_place_move_as_one`,
+  `both_sides_of_a_seam_may_be_attached`.
+- Contact: `cloth_stays_outside_every_shape`, `a_moving_collider_pushes_and_drags_but_does_not_throw`,
+  `a_struck_scrap_goes_no_faster_than_what_struck_it`, `friction_carries_a_sheet_on_a_moving_plate`,
+  `a_draped_sheet_does_not_pass_through_itself`.
+- Air: `wind_lifts_a_flag_and_no_wind_blows_it_apart`,
+  `free_cloth_falls_no_faster_than_the_air_lets_it`.
+- Frames: `attachments_reach_their_targets_and_can_be_moved`,
+  `the_origin_follows_the_frame_and_changes_nothing`, `a_teleport_carries_the_cloth_as_it_hangs`.
+- Refusals: `bad_input_is_an_error_and_moves_nothing`.
+- Settings: `quality_scales_the_authored_substeps`.
+- Determinism: `forty_capes_are_the_same_bits_on_any_number_of_workers` (serial, 0, 1, 3, 13),
+  `a_clone_steps_on_as_the_original_does`, `cloth_gallery_matches_its_golden`.
+- `src/cloth/build.rs`: `no_block_has_a_particle_twice`.
+- `src/cloth/contact.rs`: `a_push_apart_adds_no_speed_and_keeps_momentum`,
+  `parting_particles_keep_their_speed`, `the_buckets_find_what_a_search_of_every_pair_finds`.
+- `tests/cloth_alloc.rs`: a warm step allocates nothing.
+- `bench_cloth_40` (ignored).
+
+**Settings.** `physics.cloth_quality` becomes live.
+
+**Done when.** The tests pass and a person has approved the gallery. `bench_cloth_40` on the reference
+machine is carried to VER-20 (`reviews/vehicles-cloth-ruling.md`, B7): over 1.0 ms there reopens this
+package, and between 0.6 and 1.0 ms is a budget question for a person.
+
+**Review.** No NaN gets past the boundary; the block packing never puts one particle in two lanes of a
+block; contacts do not add speed; nothing depends on the worker count.
 
 **Spec.** Task slicing step 14.
 
-### PHYS-13 Destruction bulk APIs
+**Built (review).** `src/cloth.rs` is the API, `src/cloth/build.rs` makes the constraints,
+`src/cloth/solve.rs` steps them, `src/cloth/collide.rs` is contact with colliders and
+`src/cloth/contact.rs` the cloth's contact with itself. Only `lib.rs` and `Cargo.toml`
+changed besides.
+- **Solver.** One projection of each constraint per substep, 8 substeps authored by default. Links and
+  folds are packed eight to a block with no particle twice in a block. The arithmetic is `+ - * /` and
+  square roots, and debug and release builds give the same golden.
+- **Folds.** Bending holds the point where the edge crosses the line between the far corners, a linear
+  sum of the four particles. The usual distance between the far corners was built first and dropped: at
+  the flat pose it has no resistance to first order, and a held 0.3 m sheet drooped 0.245 m with a
+  1e-4 m/N fold against 0.262 m for a limp one.
+- **Contact.** A collider carries its velocity, and each substep sees it on its way to its final pose.
+  A particle pushed out takes the collider's velocity plus what friction leaves of its slide, so it is
+  never thrown.
+- **Self-contact.** `ClothDesc::self_collision`, off by default. Once a tick a hashed grid lists the
+  pairs of particles that may meet, and each substep keeps every pair 0.55 of the longest edge apart
+  (or their rest distance, if that is less), which is nearer than a particle needs to slip through a
+  triangle. The first gallery had none, and a person turned it down: the sheets' corners and the
+  curtain's edge had folded through themselves, 122, 50 and 32 crossings of an edge and a triangle.
+  Now they have none at any tenth tick (the test looks at every thirtieth). The draped 28 × 28 sheet takes 0.61 ms a tick on one thread
+  against 0.25 ms without. Only the pair list can grow in a step, and only past 24 pairs a particle.
+- **Stiffness.** `bend_compliance` defaults to 0.5 m/N, from 1.0, against small crinkles.
+- **Budget.** `bench_cloth_40`, release: 40 walking capes of 20 × 30 particles at Medium (4 of 8
+  substeps), 7 colliders and wind each, one job a cape. Eight rounds of 200 ticks with 3 workers and
+  the caller on a shared 4-vCPU host (family 6 model 207 stepping 2, load 1.4 to 2.0): medians 1.00 to
+  1.28 ms. **That host is over the 1.0 ms hard limit and the 0.6 ms target.** One thread takes 3.27 to
+  3.98 ms (`measure_cloth_40_serial`), 82 to 100 µs a cape, so 14 workers should need about 0.3 ms:
+  an estimate, not a measurement. By instruction count about a third of a tick is folds, a fifth
+  stretch and a tenth each tethers and wind; the loops are vectorised for the baseline target
+  (SSE2).
+- **Gallery.** Six scenes: a pleated curtain, a flag in 8 m/s of wind, a cape walking and running, a
+  sheet over a sphere and one over a box. `tests/golden/cloth_gallery.txt` holds the hash of each
+  scene's final bits, its worst edge stretch and its box; `EUC_CLOTH_GALLERY_DUMP=<dir>` writes the
+  meshes as OBJ. The curtain is drawn along its hooks over a second; the first one moved them in one
+  tick, which stretched an edge 1.54 times against 1.04 now.
+
+Differences from the sketch:
+- `mesh` is the plain `ClothMesh` (the recut ruling), and `ClothDesc` also has `max_stretch`, density,
+  thickness, friction, damping, drag and gravity.
+- `step` returns a `Result`: the caller's wind and colliders are checked, and an error moves nothing.
+- The frame, attachment and teleport calls are new, since the sketch had no way to move a cape's
+  owner.
+- `ClothDesc::self_collision` is new.
+- Shear has no compliance of its own; a triangle's edges resist it.
+
+Limits: with self-collision folds stay a little over half an edge apart, so a coarse mesh folds
+thickly, and layers closing faster than about twice that a tick (2 m/s for 3 cm edges) still pass
+through; without it they always do; a creased rest shape keeps the size of a crease
+and not its side, so one pushed through flat rests reversed; a frame that moves over 16 m in a tick
+carries the cloth instead of dragging it; a collider's turn within a tick
+is not followed, only its move; contact is per vertex, so a shape smaller than a triangle can poke
+through; an edge stretches for a few ticks when contact or a hard start pulls on it (worst in the
+gallery 1.25 times, the running cape). Soft bodies are not in this package.
+
+Still open:
+- Person check: done. A person approved the gallery on 2026-12-23
+  (`physics-vehicles/cloth-gallery-2.png` on the project mount), after turning the first one down (see
+  Self-contact).
+- Carried to VER-20: `bench_cloth_40` on the reference machine (14 workers) against 0.6 ms and the 1.0 ms
+  hard limit.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E, the cloth gallery approved by a person; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
+
+### PHYS-12b Ragdoll drives
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | PHYS-10 | todo |
+| P5 | M | PHYS-05 | done |
 
-**Scope.** Compound swaps and bulk debris creation and removal for destruction; debris LOD.
+**Goal.** A ragdoll that follows an animated pose with a chosen strength, goes limp, comes back, and can
+be read out in the same space, so ANIM-12 can blend both ways. On the current backend, with or without a
+region grid.
+
+**Read first.** [physics.md](../../modules/simulation/physics.md): "Ragdolls" under "API sketch", feature
+17 and the animation row of the integration table. `reviews/physics-vehicles-recut-ruling.md`, 3. PHYS-05
+and PHYS-06e here. "Physical animation" in [animation.md](../../modules/simulation/animation.md), the
+caller.
+
+**Change.** `src/ragdoll.rs`; a new `src/world/drives.rs` for the backend's side; exports.
+
+**API.** `RagdollDrive { frequency_hz, damping_ratio }` as `RagdollDesc::drive`; `RagdollPose { position,
+rotations }`; `PhysicsWorld::set_ragdoll_drive_targets(&Ragdoll, &[Quat], strength)` and
+`ragdoll_local_pose(&Ragdoll, &mut RagdollPose)`; `Ragdoll` keeps its `parents`, `drive` and
+`joint_inertias`; `MAX_RAGDOLL_DRIVE_HZ`.
+
+**Steps.**
+1. Turn a target (a bone's rotation in its parent bone's space) into the backend's three angular motors,
+   inside the joint's limits.
+2. Scale each spring to what the joint carries, so the frequency and damping ratio mean what they say.
+3. Wake the bodies only on a change. Refuse bad targets, counts, strengths and stale handles, changing
+   nothing.
+4. Read the pose back as local rotations.
+5. Route each joint to its region. Check that a drive crosses an edge with its joint.
+6. Check determinism before anything else is kept: if the motors fail it, stop and fold into PHYS-12c.
+
+**Tests.** In `tests/ragdoll_drive.rs`. A tolerance is the angle of the worst joint from its target.
+- Tracking: `a_driven_ragdoll_holds_a_pose_against_gravity` (0.05 rad from 0.5 s on),
+  `a_driven_ragdoll_follows_a_moving_pose` (0.25 rad at one swing a second),
+  `strength_sets_how_far_a_ragdoll_sags_and_zero_is_limp`, `drives_add_no_momentum`,
+  `a_target_outside_the_limits_rests_at_them` (0.03 rad at rest, 0.25 rad past on the way).
+- Blending out: `a_limp_ragdoll_is_driven_back_to_an_animated_pose_without_a_jump` (0.06 rad at the end,
+  no joint over 0.2 rad in a tick), `a_ragdolls_own_pose_as_targets_holds_it`.
+- Sleep: `a_held_pose_sleeps_and_a_new_one_wakes_it`, with and without a grid.
+- Refusals: `bad_drives_are_refused_and_change_nothing`.
+- Determinism: `driven_ragdolls_replay_bit_for_bit` (six in a heap, 0, 1 and 3 workers, and after a
+  restore, with and without a grid over a seam), `a_full_snapshot_restores_the_drive`,
+  `resimulation_from_a_body_state_replays_when_given_its_targets_again`.
+- Regions: `a_driven_ragdoll_follows_its_pose_over_a_seam`, `a_ragdoll_hung_on_a_seam_holds_its_pose`,
+  `targets_given_once_cross_a_seam_with_the_ragdoll`.
+
+**Settings.** None. The drive is content, in the ragdoll's description.
+
+**Done when.** The tests pass, and debug and release builds print the same hashes from
+`driven_ragdolls_replay_bit_for_bit`.
+
+**Review.** A refusal changes nothing; an unchanged target wakes nothing; no motor state lives outside the
+backend's joint; the target is reached exactly, not one axis at a time.
+
+**Spec.** Task slicing step 9; [animation.md](../../modules/simulation/animation.md) task slicing step 10.
+
+**Built.**
+- **The motors are deterministic**, so this does not fold into PHYS-12c. The heap gives the same bits with
+  every worker count, after a restore, and in debug and release builds, with a grid and without. Nothing
+  here compares platforms.
+- **Exact targets.** The backend measures each axis as twice the arcsine of that component of the relative
+  rotation. The target is given in that measure, so the three springs rest together at the target. In
+  free flight the worst joint ends 4e-6 rad from it.
+- **Scaled springs.** The backend can scale a motor to the two bodies it joins, but not to what hangs from
+  them. Built that way first, a 12 Hz, critically damped thigh swung past and was still 0.10 rad off after
+  0.5 s. Each spring now has the inertia about its joint of the lighter side of the ragdoll at rest, found
+  at spawn, and the same check reads 0.022 rad.
+- **Limits.** A target outside a joint's limits moves to them. Springs toward the raw target took a thigh
+  0.54 rad past its limit; now 0.17 rad for a few ticks and 0.02 rad at rest. What is left is the
+  backend's: its limits give at speed with 4 substeps, driven or not (0.43 rad for an undriven kick,
+  0.11 rad with 16).
+- **Measured at the default 12 Hz.** 0.022 rad holding a pose under gravity, 0.12 rad behind a pose
+  swinging at up to 5.7 rad/s, joints open by at most 1.2 mm. Coming back from limp over half a second:
+  0.72 rad to 0.013 rad, at most 0.08 rad in a tick.
+- **Regions.** A drive lives in the backend's joint, so PHYS-06e's transfer carries it and `seams.rs`
+  needed no change. Thrown over a seam at 20 m/s, a ragdoll tracks as in one region to 1e-5 rad and stays
+  within 0.07 mm of its path.
+- **Snapshots.** A full snapshot keeps the drive. A body-state snapshot does not; the caller gives the
+  targets again each tick. With its own bones not colliding, a ragdoll then replays bit for bit.
+
+Not here: nothing drives the first bone, so balance and moving the ragdoll about are the caller's. A pose
+snapped by about 0.6 rad at full strength can swing up to 0.2 rad past before it settles, in about
+0.3 s; raise the strength over some ticks instead. Blending into a `Pose` is ANIM-12.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
+
+### PHYS-12c Ragdolls on the in-house solver
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-11, PHYS-12b | todo |
+
+**Scope.** The same ragdoll API on the in-house solver's D6 joints. Gate: ragdoll pile stability, and
+a hard snap passes a joint limit by at most 0.05 rad (0.17 on the backend PHYS-12b uses).
+
+**Spec.** Task slicing steps 9 and 12.
+
+### PHYS-13a Destruction bulk API
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | PHYS-06e | done |
+
+**Goal.** What DEST-04 asks of physics: a static turns into chunks, chunks come off as bodies, and many
+bodies are made, removed, frozen and let go in one call. The static may be one part of a cell's batch. In
+a grid world too, with pieces made on either side of a region edge.
+
+**Read first.** [physics.md](../../modules/simulation/physics.md): "API sketch" and "Evolution path".
+`reviews/physics-vehicles-recut-ruling.md`, 3. PHYS-06b, PHYS-06e, PHYS-08 and PHYS-20 here. "Runtime
+activation", "Debris lifecycle" and "Performance budgets" in
+[destruction.md](../../modules/simulation/destruction.md), the caller.
+
+**Change.** New `src/world/bulk.rs` (one region) and `src/world/bulk_grid.rs` (routing). Parts taken out
+of a batch in `src/world/batches.rs` and `src/static_batch.rs`; query trees that lose entries in
+`src/query.rs`; cover by the list in `src/rewind.rs`. Small hooks in `src/world.rs`.
+
+**API.** On `PhysicsWorld`, each returning a `Result`:
+- `replace_static_with_compound(collider, children)`, `replace_statics_with_compounds(swaps)`: the
+  children's handles, in order.
+- `detach_children(children, body)`, `detach_groups(groups)`, `create_bodies(list)`: a
+  `BodyParts { body, colliders }` each.
+- `remove_children(children)`, `destroy_bodies(bodies)`.
+- `freeze_to_count(bodies, keep)`, `unfreeze_bodies(bodies, most)`: which bodies turned; `is_frozen(body)`.
+- `PreparedStaticBatch::prepare_part_removal()`, on any thread.
+
+**Steps.**
+1. Cut a batch's backend compound into pieces of at most 64 children the first time a part is taken, or
+   ahead of time. A later part rebuilds one piece.
+2. Take entries out of a query tree without building it again. Give a compound a tree of its own, so
+   the loose statics' tree stands.
+3. Swap, detach, create and remove, each checked whole before anything changes.
+4. Freeze by count, sleeping bodies first, in the caller's order of importance. No clock decides.
+5. Put what is taken into the rewind window's cover, and raise `GeometryChanged`.
+6. Route by region: a piece starts in the region its position is in, whatever region its wall was in, and
+   ghosts and seam copies follow.
+
+**Tests.** In `tests/destruction_bulk.rs`, each on a world without a grid and on one whose edge runs
+through the scene, except where a name says otherwise.
+- Swaps: `a_part_of_a_batch_becomes_a_compound`, `the_backend_loses_exactly_the_parts_taken`,
+  `cooked_parts_can_be_taken`, `a_loose_static_keeps_its_body_and_entity`,
+  `a_later_break_wakes_only_what_is_near`, `contact_events_follow_the_chunks`.
+- Chunks: `chunks_let_go_keep_their_place_and_weight`, `pieces_fly_over_a_region_edge`,
+  `a_piece_of_one_region_rests_on_a_compound_of_the_other` (grid only).
+- Bodies: `many_at_once_is_the_same_as_one_by_one`, `slots_come_back_to_the_pool`,
+  `destroying_joined_bodies_takes_their_joints`, `freezing_goes_by_count_and_holds_weight`,
+  `a_compounds_joints_go_with_its_last_chunk` (the joint in the compound's region and in the other).
+- Rewind: `a_rewound_view_sees_the_wall_that_stood`, `a_rewound_view_sees_a_crate_through_its_freeze`.
+- Refusals: `a_refused_call_changes_nothing`, `a_refusal_leaves_an_entity_its_body`,
+  `a_part_past_the_range_is_refused_whole`.
+- Cost by count: `a_break_builds_no_tree_over_the_other_statics`,
+  `an_unprepared_first_cut_is_logged_in_development`.
+- Determinism: `any_order_of_calls_replays_and_leaves_queries_right` (six seeds, 0, 1 and 3 workers, a
+  restore half way; the bodies' hash, what queries find and how far probes reach, every turn),
+  `a_restore_brings_a_broken_batch_back`.
+- `bench_destruction_bulk` logs `bench_activate_chunks_40` and `bench_let_go_chunks_200`, the two rows
+  of physics' own (`reviews/destruction-kernel-ruling.md`, B). The rest is printed only.
+
+**Settings.** None. Counts are the caller's (`destruction.max_active_debris`).
+
+**Done when.** The tests pass, and the bench is recorded here beside DEST's rows.
+
+**Review.** A refusal changes nothing; no collider is in two query trees; a snapshot holds a broken batch
+whole; nothing depends on the time a step took.
+
+**Spec.** Evolution path v2; [destruction.md](../../modules/simulation/destruction.md).
+
+**Built.**
+- **Batches break part by part.** Queries lose the part at once. The backend's one compound for a layer
+  and material stays until a part of it is first taken, so cells that nothing breaks are as PHYS-06b left
+  them, bit for bit. The first cut wakes what touches the batch; a later one wakes only what touches its
+  piece. Each piece has a fixed backend body of its own, because the backend takes every collider of a
+  body that gains one for changed, and woke what touched any of them.
+- **New handles.** A detached chunk gets a new collider handle, returned in order, so an old handle never
+  names something that moves. A compound made for a batch part has a body of its own, which goes with its
+  last chunk. A loose static's children go on its body, which stays.
+- **Frozen is static**, not kinematic as destruction.md had it: a frozen body holds weight, rests in the
+  static query tree and costs a step nothing once it has slept. Frozen while awake it stays on the
+  backend's active list until it is let go or removed: about 0.26 us a step each, against 1.6 us awake.
+  PHYS-13b removes that.
+  It cannot be teleported. Joined, held, kinematic and static bodies are refused.
+- **The pool is the backend's slots.** Bodies removed give their slots to the next ones made; no dormant
+  bodies are kept.
+- **A static compound has no mass** (`mass` reads 0); its chunks weigh what their materials say once let go.
+- A body-state snapshot from before a freeze does not bring that body back; a full snapshot does.
+- **Refused while planning.** Every body's description is checked before the first is made. A batch's
+  part past the 4,096 m range of the world that would hold its compound is `OutOfRegion`.
+- **An unprepared first cut warns** in the log of a development build, once a batch.
+
+Medians of 15 on a shared 4-core cloud container, one job worker, to the end of the next `query()`; the
+edge column has the region edge through the middle. `cargo test --release -p euc_physics --test
+bench_destruction_bulk -- --ignored --nocapture`.
+
+| What | One region | On a region edge | DEST's row |
+|---|---|---|---|
+| 40-chunk activation in a 5,000-part cell | 0.061 ms | 0.111 ms | 0.04 ms, hard 0.1 ms |
+| The cell's first, with `prepare_part_removal` | 0.134 ms | 0.327 ms | the same |
+| The cell's first, without | 1.58 ms | 1.76 ms | the same |
+| 200 chunks let go as 200 bodies | 0.52 ms | 0.89 ms | 0.5 ms, hard 1.0 ms |
+| 500 parts swapped for 8 chunks each | 6.5 ms | 11.0 ms | 0.3 ms, hard 1 ms |
+| 1,000 bodies made together (one by one) | 0.87 ms (3.3 ms) | 1.75 ms (9.6 ms) | |
+| 1,000 bodies removed together (one by one) | 0.47 ms (2.3 ms) | 1.22 ms (24 ms) | |
+| 1,000 bodies frozen | 0.97 ms | 1.23 ms | |
+| A step with 1,000 awake, asleep, frozen | 1.56, 0.010, 0.008 ms | 2.72, 0.180, 0.008 ms | |
+
+- **Short of physics' rows** (`reviews/destruction-kernel-ruling.md`, B, ruling 3), each judged on the
+  reference machine at the worse of one region and an edge, and carried to VER-20. Both are missed here,
+  on the edge, by the table above and by the logged medians of a run beside other builds:
+
+  | Row | Target | Hard limit | Table | Logged |
+  |---|---|---|---|---|
+  | `bench_activate_chunks_40`, a later cut | 0.03 ms | 0.075 ms | 0.111 ms | 0.089 ms |
+  | `bench_activate_chunks_40`, the cell's first | 0.03 ms | 0.075 ms | 0.327 ms | 0.258 ms |
+  | `bench_let_go_chunks_200` | 0.35 ms | 0.70 ms | 0.89 ms | 0.749 ms |
+
+  The bench logs the slower of the first cut and a later one. The first gets no looser row: PHYS-56. In
+  one region a later cut is inside the hard limit (0.048 to 0.061 ms) and so are the 200 chunks (0.52 to
+  0.59 ms). An unprepared cut has no row.
+- **Short of DEST's rows.** They are the whole module's, on the console baseline, and this is physics
+  alone on that container, so they decide nothing yet. A 40-chunk activation misses the 0.04 ms target in
+  one region and the 0.1 ms hard limit on a region edge; a cell's first misses the hard limit in both,
+  even prepared. 200 chunks are at the target in one region and near the hard limit on an edge (worst
+  1.04 ms). 500 damaged props swapped as a cell streams in miss the hard limit 6 to 11 times over: about
+  1.6 us a chunk, much of it the backend's own insert. They go through batch staging instead, off the
+  thread: the chunks of props already damaged are parts of the cell's batch, which costs one insert and
+  no swap (0.04 ms for 5,000 parts, PHYS-06b). Accepted (ruling 2); its conditions are in DEST-04 and
+  DEST-08, and those on frozen debris (ruling 1) in DEST-07.
+- `bench_cell_insert` still reads 0.024 ms against its 0.2 ms row.
+
+Not here: debris LOD and `bench_debris_20k` (PHYS-13b). Nothing calls this yet (DEST-04).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
+
+### PHYS-13b Debris at scale
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-13a, PHYS-10, PHYS-53 | todo |
+
+**Scope.** A body frozen while awake leaves the solver's active list at once (it costs about 0.26 us a
+step until then, PHYS-13a). `bench_debris_20k` and debris LOD on the in-house solver. A step-time trigger for the
+LOD is client-only and cosmetic; authoritative freezing uses counts.
 
 **Spec.** Evolution path v2.
 
@@ -1223,7 +2160,7 @@ stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deter
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P7 | XL | PHYS-13 | todo |
+| P7 | XL | PHYS-13b | todo |
 
 **Scope.** Reduced-coordinate articulations, GPU cosmetic debris, cross-shard body handoff,
 cross-platform deterministic rollback.
@@ -3042,6 +3979,55 @@ off-origin figures come from the ignored `cell_insert_off_the_default_origin`, w
 **Tests.** `tests/static_batch.rs`: `insert_cost_does_not_grow_with_loaded_batches` has the
 off-origin case, and `a_batch_prepared_for_a_far_origin_matches_loose_colliders`.
 
+### PHYS-52 Moves at a seam allocate nothing
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-06d | todo |
+
+**Scope.** Filed by `reviews/physics-vehicles-recut-ruling.md`, 1. Near a seam the character mover runs on a view merged
+from the regions its reach touches, built for each move, so it allocates and costs about 2 µs more
+than a move away from the seam (physics invariant 1). Keep the merged view for the tick or build it in
+kept buffers. `tests/region_alloc.rs` counts a mover on a seam at 0 allocations when warm, and
+`bench_region_moves` logs the new cost. Done before the P4 gate; nothing waits on it.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover; invariant 1); PHYS-06d.
+
+### PHYS-53 Contacts across a split group, and joined clusters longer than the margin
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | PHYS-10 | todo |
+
+**Scope.** Filed by `reviews/phys06e-ruling.md`, 3. A group of touching bodies that fits no region's
+core plus the 64 m margin is cut at the edge, and contacts between two dynamic bodies across the cut
+are detected but not solved: a crate on a slab the other region holds sinks 0.20 m in 12 ticks and
+through the slab in 120. A joined cluster longer than the margin is never cut, so its far bodies lose
+the ground, which is copied only as far as core plus margin. PHYS-10's split leaves room to solve one
+island across two regions; use it for both. Then `loads_across_a_cut_sink_and_recover_without_being_thrown`
+becomes a test that loads across a cut stand as they do without regions, a joined chain longer than
+the margin rests on the ground along its whole length, and results stay bit-identical on any worker
+count. Until it is done no vehicle or destruction gate relies on a split group. PHYS-13b waits for it.
+Also: of two touching bodies left asleep in different regions, one that is struck moves a tick into
+the other before they are linked (`reviews/physics-vehicles-ruling-2.md`, A1).
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) ("The group rule" and its limits); PHYS-06e.
+
+### PHYS-54 A crossing copies only the handle maps it changes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PHYS-06e | todo |
+
+**Scope.** What is left of finding 12 of `reviews/phys06e-ruling.md`. The engine's handle maps
+(`HandleMaps`) are shared with the published queries, so the first body to cross in a tick copies
+both route tables and the tables of the two regions, whose size grows with the world's bodies. With
+6,064 bodies all of a step's transfers, the copy included, take about 0.12 ms. Keep the routes in
+shared pages, so a crossing copies the pages it changes. `bench_seam_crossings` logs the cost, with a
+row at 20,000 bodies, and `bench_region_queries` must not get slower.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (world, regions and coordinates); PHYS-06e.
+
 ## Module rules for implementers
 
 1. Deterministic mode stays bit-identical across worker counts; every WP keeps the determinism tests.
@@ -3049,6 +4035,399 @@ off-origin case, and `a_batch_prepared_for_a_far_origin_matches_loose_colliders`
 3. Queries run on snapshots and never block the step.
 4. `unsafe` only in `euc_physics_simd`.
 5. `euc_physics` never depends on `euc_physics_cook`; cooked data reaches it as `.mphys` bytes.
+
+### PHYS-55 Exact ball sweeps and rays on large shapes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-27 | review |
+
+**Goal.** Filed by `reviews/vehicles-cloth-ruling.md`, ruling 6. A vehicle's wheel sweeps and rays are
+parry's, which lose precision with the size of the shape: 5 mm on a 200 m tilted box, missed sweeps on
+an 8 km one, and PHYS-27 measured 1.5 cm and up to 31° on 200 m walls, meshes included. A game asks
+for an exact ball or ray by name, and the wheels do.
+
+**Read first.** PHYS-27; `ball_cast.rs`; `query.rs` (`raycast`, `sweep_local`) and
+`query_regions.rs`; `tests/entry_points.rs`; `euc_vehicles`' `wheels.rs` (`contact`).
+
+**Change.** `euc_physics`: new `src/ball_cast/ray.rs`; `ball_cast.rs`, `query.rs`, `query_regions.rs`,
+`faults.rs`; `tests/entry_points.rs`, `region_queries.rs`, `region_alloc.rs`. `euc_vehicles`:
+`src/wheels.rs`; `tests/wheels.rs`, `cornering.rs`, `drivetrain.rs`.
+
+**API.**
+
+```rust
+impl SceneQuery {
+    pub fn sweep_ball(&self, radius: f32, from: WorldPos, dir: Vec3, dist: f32,
+                      filter: &QueryFilter) -> Option<SweepHit>;
+    pub fn raycast_exact(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit>;
+}
+```
+
+**Steps.**
+1. `sweep_ball` is `sweep_projectile`'s ball for a direction and a length; `sweep_projectile` calls it.
+2. A ray is not a ball of radius 0, because rounding would open the seam of two triangles. A triangle
+   is met by the signs of its edges, which its neighbour computes to the same bits negated; a sign
+   within rounding of 0 counts for both. A box and a hull are clipped by their planes; a ball, a
+   capsule and a round form are their core with the ball sweep's radius.
+3. Opt-in: `sweep`, `raycast` and all that use them (cameras, characters, netcode) are untouched.
+4. A mesh or height field is walked only where the query passes its box, so a long query costs nothing
+   beyond it.
+5. The wheels use the two.
+
+**Tests.** `tests/entry_points.rs`: `a_query_ball_and_ray_are_exact_on_a_large_surface` (the rows
+PHYS-27 measured, with wheels' radii added: 0.1 mm and 0.1°, none missed),
+`a_ball_and_a_ray_find_a_tilted_slab_of_any_size` (200 m and 8 km),
+`plain_sweeps_and_rays_do_not_take_the_exact_path`, `an_exact_ray_reports_what_a_ray_reports` (eight
+shapes, a cooked compound among them, 16,000 rays: the same distance, normal, feature, material and body as `raycast` on shapes 2 m
+across; filters, bad input, a length of `f32::MAX`). `ball_cast::ray::tests`: a box, a hull and a
+compound agree; `a_ray_into_a_rounded_shape_meets_its_surface` (8,000 rays at a round box and a round hull,
+which no `ShapeRef` makes: within 1e-6 m, where parry is up to 0.1 mm off);
+`no_ray_slips_between_triangles` (6,084 rays at the vertices and edges of an uneven mesh).
+`region_queries.rs` compares 5,000 exact rays across four regions with one region's, and
+`region_alloc.rs` counts both at 0 allocations when warm. `euc_vehicles`: the slope tests on a 20 m and
+a 200 m box, and `a_rolling_wheel_corners_as_its_tyre_says` over a seam every 5 m.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles`, `xtask check-plan`, `check-deps`,
+`check-server` and `cargo run -p xtask -- ci` pass, before the P4 gate. VEH-06's handling-feel check
+waits for it.
+
+**Review.** Nothing that did not ask for it takes the exact path. No allocation; only
+`+ − × ÷ sqrt` and conversions. `src/narrow/` is untouched.
+
+**Built (review).** As above. Measured on the rows of PHYS-27, worst of all cases:
+
+| Query | Short of the face | Past it | Normal | Missed |
+|---|---|---|---|---|
+| `sweep_ball`, balls of 2 to 50 cm | 1e-7 m | 2.3e-6 m | 0.02° | 0 of 2,370 |
+| `sweep`, the same | 3.4 cm | 5.1 cm | 62° | 15 of 2,370 |
+| `raycast_exact` | 1e-7 m | 2.2e-6 m | 0.02° | 0 of 474 |
+| `raycast` | 2e-7 m | 2.7e-6 m | 0.03° | 78 of 474, all on the height field |
+
+- On a tilted box 200 m across both are within 4.3e-6 m; on one 8 km across within 1.6e-4 m, which is
+  `f32` coordinates 4 km out.
+- parry's `raycast` is already precise on a large box, hull and mesh. What it does wrong is slip through a
+  height field on the line between two cells: the rows' rays run along such a line, and on the two turned
+  fields nearly all fall through. A ray that crosses cells elsewhere is found (3,600 of 3,600). That is
+  `raycast`'s own fault and is not changed here.
+- A wheel's cost is in VEH-03's table. A projectile batch is not slower for the shared code
+  (`bench_projectile_sweeps`: the same 1,578 hits).
+- `sweep_projectile`'s hits are as they were: the walk of a mesh starts where the ball meets its box, and
+  the first touch and its triangle do not depend on where a piece begins.
+- The `test-faults` token `phys27` puts parry back under both, for the paired rows.
+
+Limits: a cylinder, a cone or a compound with one is met as `sweep` and `raycast` meet it. Both queries
+take `f32` coordinates from the world's or the region's origin, as every query does.
+
+Still open:
+- A chassis can catch on a seam of a tilted road, which is a fault of contacts and not of queries:
+  closed by PHYS-57.
+- `raycast` can fall through a height field between two cells (above), and so could `raycast_exact` on fields
+  whose cells are not a power of two: both closed by PHYS-58.
+- The wheel step on terrain is over its hard limits on this machine (VEH-03's table): VER-20.
+
+**Review.** Read by delegated review (`reviews/exact-sweeps-midphase-ruling.md`, A): the code passes, and its
+three findings are carried out.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries); PHYS-27.
+
+### PHYS-56 A destructible batch is staged in pieces
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PHYS-13a | todo |
+
+**Scope.** Filed by `reviews/destruction-kernel-ruling.md`, B, ruling 3. The first part taken from a
+batch replaces its whole backend compound with PHYS-13a's pieces on the tick: 0.13 ms in one region and
+0.33 ms on a region edge for 5,000 parts, even prepared, against `bench_activate_chunks_40`'s 0.03 ms
+target and 0.075 ms hard limit, which the first cut is held to as well. A batch marked destructible when it
+is prepared goes in as its pieces from the start, so its first cut costs what a later one does, and wakes
+only what is near the part. What the pieces add to the batch's insert is held to `bench_cell_insert`'s
+row, and a batch not marked stays bit for bit as it is. Before DEST-04's gate.
+
+**Spec.** PHYS-13a; [physics.md](../../modules/simulation/physics.md) (Performance budgets).
+
+### PHYS-57 A fast chassis catches on a tilted seam between slabs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-55, VEH-05 | review |
+
+**Goal.** Filed by `reviews/exact-sweeps-midphase-ruling.md`, A, ruling 1. A fast body's speculative
+contacts reach 0.5 m (`physics.ccd_swept_speed_mps` times a tick), and the solver takes each one for an
+endless plane. On a road of slabs that slopes, a car's box 0.28 m above the surface so met the end of the next
+slab, and fell from 37 to between 13 and 31 m/s in one tick, from 12 or more of 60 starts. The reach stays,
+since it is what stops a fast body in front of a thin wall; a speculative contact that the body's motion
+does not reach within the tick is dropped. Before VEH-06's traces are recorded.
+
+**Read first.** The ruling; `world.rs` (`Hooks`, `insert_ready`, `advance`); the backend's
+`modify_solver_contacts`.
+
+**Change.** `euc_physics`: new `src/unreached.rs`; `world.rs`, `faults.rs`; new `tests/unreached.rs`;
+`tests/regions.rs`. `euc_vehicles`: two tests in `tests/drivetrain.rs`.
+
+**API.** None. The `test-faults` token `phys57` and `faults::set_unreached_kept` keep every contact, for
+the paired rows.
+
+**Steps.**
+1. The colliders of a dynamic body whose `Ccd` is not `Off` ask for the backend's hook on solver contacts. A
+   contact within the prediction distance (2 cm), which any body has, is never looked at.
+2. A contact further off is dropped only when one direction proves that the two shapes stay more than
+   the solver's allowed error (5 mm) apart for the whole tick: the path with gravity and applied force, the
+   turn to first order, and a bound on what that leaves out and on rounding. A turn over 0.5 rad proves nothing.
+3. GJK between the shape swept along its path and the other proposes the direction, and so do the two
+   faces nearest to it. The proof is the engine's own arithmetic, so a poor direction can only keep a contact.
+4. A contact whose own normal is that direction is a true plane between the two and stays. Resting, stacks
+   and flat floors so keep the contacts they had.
+5. Of a mesh, a compound or a height field, every part whose box holds the contact's point has to be proven,
+   and then every part that the box swept by the other shape over the tick meets. The backend merges the contacts
+   of triangles that face within 5 degrees of each other and keeps only the deepest of those over 2 cm off, so
+   that one stands for others (finding 1 of `reviews/seams-handling-ruling.md`).
+6. A kinematic body moves from its pose to its next one. Its velocity is the last tick's when the hook runs
+   (finding 2), so one that starts, stops, or is held by `step_subset` would be proven with the wrong motion.
+
+**Tests.** `tests/unreached.rs`: `a_fast_box_passes_over_every_seam` (the gate, 6,000 passes on each of five
+kinds of road), `a_slab_may_be_kilometres_long`, `a_seam_on_a_region_edge_is_passed_too`,
+`nothing_goes_deeper_into_a_wall_than_it_did`, `a_fast_box_goes_no_deeper_into_a_pole_than_it_did`,
+`a_body_turned_aside_within_a_tick_is_hardly_ever_deeper`,
+`two_fast_bodies_go_no_deeper_into_each_other_than_they_did` (each tick taken twice from one snapshot, with
+the change and without), `stacks_are_bit_for_bit_what_they_were`, and the ignored `bench_unreached_contacts`.
+From the ruling, paired the same way: `nothing_goes_deeper_into_ground_in_small_cells_than_it_did` (flat and rough
+meshes and fields in cells of 0.25 and 0.5 m, 5 to 90 m/s), `a_ball_goes_no_deeper_into_a_kinematic_box_that_starts_or_stops`,
+`a_ball_goes_no_deeper_into_a_box_that_a_subset_step_holds`, `a_body_turned_aside_within_a_tick_is_hardly_ever_deeper`
+(A1's harness up to 29 m/s, and jointed pairs at 60 to 90), and the ignored
+`a_body_turned_aside_at_60_to_90_mps_meets_the_reviews_bounds`, which fails.
+`euc_vehicles`' `tests/drivetrain.rs`: `a_fast_chassis_passes_over_every_seam` in place of
+`canary_a_fast_chassis_catches_on_a_tilted_seam`, and `a_climb_does_not_make_an_automatic_hunt` on slabs
+100 m long.
+
+**Settings.** None.
+
+**Done when.** A car over two slabs laid end to end, level and tilted up to 20 degrees, at 20 to 80 m/s, at
+several ride heights, from at least 60 starts each: none catches. The test of a car at 80 m/s into a 10 cm
+pole passes. `cargo test -p euc_physics -p euc_vehicles`, `xtask check-plan`, `check-deps`, `check-server`
+and `cargo run -p xtask -- ci` pass. PHYS-11 runs the same tests on the in-house backend.
+
+**Review.** That the proof holds for the whole tick; the 1 cm bound of the paired tests and the thrown
+bodies below; the changed golden. All ruled: `reviews/rays-kernel-seams-handling-ruling.md`, C. Reviewed once (`reviews/seams-handling-ruling.md`); steps 5 and 6 changed the proof after it and need
+a fresh review.
+
+**Built (review).** As above. Provisional on: PHYS-55 (review), VEH-05 (review).
+
+Passes caught, of 6,000 on each road (0, 3, 6, 12 and 20 degrees; 20, 36.7, 60 and 80 m/s; the box 2.1, 5, 10, 28
+and 45 cm up; 60 starts):
+
+| Road | Before | Now |
+|---|---|---|
+| Boxes | 1,888 | 0 |
+| Hulls | 2,120 | 0 |
+| Meshes | 1,083 | 0 |
+| One static batch | 1,881 | 0 |
+| Height fields | 1,591 | 0 |
+
+- A whole car loses at most 0.125 m/s in a tick, which is the slope and its drag. The climbs come out on
+  slabs of 100 m as on one slab (515.7 m the furthest).
+- **Nothing tunnels that did not.** In a room of walls and a mesh, 23,040 body-ticks a row, the count more
+  than 2 cm deep never rises (29, 58, 73, 123 as before, and 176 now 175). No body-tick is deeper up to
+  29 m/s; at 60 and 90 m/s the worst is deeper by 5.0 and 5.6 mm. None is deeper into a pole at 20 to
+  80 m/s, nor into another fast body.
+- **Small cells (finding 1).** The first proof failed its paired test: on height fields, flat ones too, a body
+  went up to 8.1 cm deeper in a tick at 29 to 90 m/s, and never over 5 mm on meshes. With every part in the swept box
+  proven, none of 46,080 body-ticks is deeper at all. The test has one body to a world. With 24 in one,
+  another body's dropped contact changes the order in which the backend solves, and moved a body that had lost none
+  by 9 cm.
+- **Kinematic bodies (finding 2).** On the first proof, already at 5 m/s, balls went up to 6.5 cm deeper into boxes that start, stop and
+  turn back, and 5.5 cm into boxes a subset step holds; now none of 41,600 body-ticks each is deeper.
+- **Bodies turned aside within the tick.** The proof takes the motion the body has when the tick starts. One that
+  strikes something and is turned aside in that tick can meet a surface whose contact was dropped. With velocities set
+  at random every 6 ticks, half the rooms with walls of boxes 4 cm thick and half with a mesh:
+
+  | Speed, m/s | Body-ticks | Over 1 cm deeper | Worst | Through a wall, without and with |
+  |---|---|---|---|---|
+  | 3 to 29 | 100,800 | 0 | 1.2 mm | 1 and 1 |
+  | 60 to 90 | 100,800 | 9 | 41 cm | 148 and 149 |
+  | 60 to 90, jointed pairs | 100,800 | 2 | 3.1 cm | 61 and 61 |
+
+  "Through" is the body's middle past the wall's far face. Over a million body-ticks a row, and with the middle past the
+  inner face alone: 3 to 29 m/s 33 without and 34 with, 30 to 60 m/s 739 and 741, 60 to 90 m/s 1,618 and 1,634; deeper
+  by over 1 cm by the change 2, 17 and 56, and by its absence 0, 3 and 39. So the backend alone lets fast bodies through a
+  thin wall, and the change adds 1 %. In rooms of mesh none is deeper. 8 of the 9 start within 5 mm of a wall. Ruled:
+  accepted (`reviews/rays-kernel-seams-handling-ruling.md`, C); the test holds it there, and PHYS-11 runs it with none
+  allowed.
+- **One golden changed:** `regions.rs::no_grid_world_is_unchanged`. Its pile has boxes, balls and capsules
+  that fall past each other's edges faster than 1.2 m/s. The first contact dropped is in tick 15, between bodies 11
+  and 12: 2.06 cm apart across a level normal, while one falls straight down at 2.45 m/s past the other. The
+  test now runs twice: with the change off it still gives the old values, so nothing else moved.
+
+Cost: in release the step's time is within noise of what it was (40 cars at 40 m/s: 0.093 to 0.091 ms on boxes,
+0.141 to 0.142 on meshes, 0.148 to 0.146 on fields; a pile of 1,000: 1.47 to 1.48 ms). With every part in the
+swept box asked, 40 cars over cells of 0.25 m take 20.8 to 21.0 ms on a mesh and 20.7 to 20.6 on a field, nearly all
+of it the backend's own contacts. By instructions counted
+over a whole run, `bench_seam_field_4k` is up 0.6 % and `bench_seam_line_2k` 0.7 %. No allocation.
+
+Limits:
+- A box less than 2 cm above the road has ordinary contacts, which stay (A2: it may wait for PHYS-09d, which has the gate). At 1 cm up to 7 of 60 starts are still
+  caught on boxes (20 to 50 before) and about 15 on fields; one that slides on its belly is as it was. Seams
+  between separate colliders are PHYS-09d's.
+- A world with regions reads the fault switch on the threads that step them, so there only the environment
+  variable compares before and after.
+- A kinematic body that starts to move at speed has no contact beyond 2 cm in its first tick, unless the other body is
+  fast: the backend looks ahead by the last tick's velocity. That is as it was before.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (Narrowphase, speculative contacts); VEH-03.
+
+### PHYS-58 `raycast` misses height fields along cell lines
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-55 | review |
+
+**Goal.** Filed by `reviews/exact-sweeps-midphase-ruling.md`, A, ruling 2, and changed by
+`reviews/height-field-rays-epa-ruling.md`, B. The backend's ray slips through a height field between two
+cells or triangles (PHYS-55 measured it). Hitscan, lag compensation, line of sight, cover and movement use
+these rays: every one of them meets the field there, by the exact ray in place of the backend's. Before
+the P4 gate.
+
+**Read first.** PHYS-55; `query.rs` (`ray_hit`, `cast_ray`), `rewind.rs` (`by_ray`), `query_regions.rs`,
+`ball_cast.rs` (`pieces`) and `ball_cast/ray.rs`.
+
+**Change.** `euc_physics`: `src/ball_cast/ray.rs`, `ball_cast.rs`, `query.rs`, `faults.rs`;
+`tests/region_alloc.rs`; new `tests/height_field_rays.rs`.
+
+**API.** None. The `test-faults` token `phys58` and `faults::set_exact_field_rays_off` bring the backend's ray
+back, for the paired rows; `raycast_exact` stays exact.
+
+**Steps.**
+1. On a height field the exact ray replaces the backend's in `ray_hit`, for every ray. Every road goes
+   through it: `raycast`, `raycast_all`, the batches, a projectile without a radius, rewound views, static
+   batches and regions.
+2. The exact ray walks a field's cells itself, wide enough to take the cells on both sides of a line,
+   and leaves out those it passes above or below by their four heights. It asks the triangles whose
+   corners neighbours share to the bit.
+3. A ray that starts on the field's top and leaves it is not stopped where it starts, in any ray,
+   `raycast_exact` included: a triangle met from below is passed over when the start is within a millionth of
+   its largest coordinate (2 mm at 2 km) of the field, and no more under that triangle's plane.
+   `RayHit::position` on a height field is worked out in `f64`, so a ray cast on from it does start there.
+
+**Tests.** `tests/height_field_rays.rs`: `a_ray_at_a_line_between_cells_meets_the_field` (58,668 rays, up, down
+and slanted, at the corners, sides and diagonals of six unturned fields: none missed, the same bits from
+`raycast`, `raycast_all`, `batch_raycast` and `raycast_exact`, and a projectile there too; the backend's hits held
+to the bar below, the exceptions listed), `every_kind_of_world_closes_the_lines` (a rewound view of a field that
+stands and of one since taken away, the corner of four regions, a static batch),
+`what_a_ray_hit_before_it_hits_still` (72,000 rays anywhere at the six fields, turned and not, and 4,000 among
+other shapes, whose bits stay), `a_ricochet_is_not_stopped_where_it_starts` (65,538 on eight fields, turned, 2 km
+out, from up to 600 m away and in a world of regions),
+`a_start_on_the_field_is_one_within_two_millimetres_at_two_kilometres`,
+`a_ray_at_the_border_of_two_tiles_meets_one` (level and sloped tiles, rays down and slanted, eight places out to
+2 km), and the ignored `bench_height_field_rays`.
+`ball_cast::ray::tests::a_height_field_by_cells_equals_every_triangle` (9,000 rays, fields with holes, cells of
+7 mm to 80 m). `region_alloc.rs` counts it at 0 allocations when warm.
+
+**Settings.** None.
+
+**Done when.** Against the backend's hits: within 1e-4 m along the ray on clear hits (17 degrees or more off the
+surface; nearer to it, 1e-4 m off the plane), from the same side, with the same `feature` and material,
+every exception listed. A 100 m ray over terrain that hits nothing costs at most 5 µs.
+`cargo test -p euc_physics -p euc_vehicles`, the movement, behaviour and netcode tests, `xtask check-plan`,
+`check-deps`, `check-server` and `cargo run -p xtask -- ci` pass, before the P4 gate.
+
+**Review.** That the walk's slack covers the `f32` corners; the rule for a start on the field.
+
+**Built (review).** As above. Provisional on: PHYS-55 (review).
+
+- The backend missed 5,602 of the 58,668 rays, up to 27 % on a field away from the origin whose cells are not a
+  power of two. None is missed now.
+- **`raycast_exact` missed some too, which PHYS-55 did not see.** Its rows and tests had fields whose corners
+  come out the same from either cell. parry's `map_elements_in_local_aabb` works a cell's far side out from its
+  near one, so on most other fields a gap of `f32` rounding was left before the next. The walk in step 2
+  closes it. `sweep_ball` still asks parry for the triangles: a ball is wider than the gap.
+- **What moved.** Of the 53,066 rays at lines that the backend hit, three are another hit now: one it let
+  through a line and stopped 0.11 mm on by the inside of the hill, one it stopped 0.2 mm early on the triangle
+  beside, on a field of 1 km, and one it let through a slope and stopped 10.6 m on by the next. Of 15,904 hits
+  anywhere, clear ones are within 1e-4 m but for four on that field, turned, 1.1e-4 to 1.5e-4 m apart, 230 to
+  290 m along the ray, where parry's `f32` is that coarse. No ray lost its hit. **No golden moved** in
+  `euc_physics` or any crate below, so none was recorded again.
+- **A start on the field.** parry stops about half of the ricochets at 0 m (30,298 of 65,538); none is now, by any
+  ray. One meets the slope beside its own within 1 mm, from above, which is right.
+
+Cost, release, a shared cloud machine at load 2.5, medians, a ray over 256 m of hills in cells of 1 m, by the backend's
+ray and by the exact one in turn in one process:
+
+| Ray | Backend's | Now | |
+|---|---|---|---|
+| 100 m, down into the hills, 87 % hit | 1.92 µs | 1.18 µs | × 0.61 |
+| 100 m, level between them, 65 % hit | 3.66 µs | 1.89 µs | × 0.52 |
+| 100 m, level just over them, 3 % hit | 5.91 µs | 2.79 µs | × 0.47 |
+| 100 m, over them, none hit (at most 5 µs) | 5.72 µs | 2.72 µs | × 0.48 |
+| 20 m, up from the ground, 8 % hit | 0.28 µs | 0.26 µs | × 0.94 |
+| 20 m, straight down, all hit | 0.18 µs | 0.22 µs | × 1.27 |
+
+The older ray rows have no height field. Ten paired runs against the binaries before this change:
+`bench_region_rays_10k` × 0.98 to 0.99, `bench_region_projectiles_2k` × 1.01 to 1.03, `bench_rewind_rays` × 1.04,
+serial × 0.96, `bench_rewind_rays_16` × 0.97, `bench_region_rewind_rays_500` × 0.97 to 1.02.
+
+Limits:
+- **Between two tiles**, each a collider of its own, `f32` puts the two sides of a border up to a rounding
+  apart, and a ray at that gap slips through. Of 32,000 rays a row aimed at the border to the bit, and as many
+  within 5 mm of it, over eight places out to 2 km:
+
+  | Tiles | Slope | At the border | Within 5 mm |
+  |---|---|---|---|
+  | 64 m, at whole metres | level | 34 (0.1 %) | 0 |
+  | 64 m, at whole metres | 0.35 | 0 | 0 |
+  | 64 m, anywhere | level | 535 (1.7 %) | 0 |
+  | 64 m, anywhere | 0.35 | 499 (1.6 %) | 0 |
+  | 73.3 m, 50 cells | level | 9,674 (30 %) | 94 (0.3 %) |
+  | 73.3 m, 50 cells | 0.35 | 8,880 (28 %) | 93 (0.3 %) |
+
+  Only slanted rays slip at level tiles at whole metres, and none at sloped ones: the likely cause is the
+  query tree, which tests a box without height in `f32`. Tiles whose size and place `f32` holds exactly are the way
+  to have none. The backend's ray slips there as often: 143, 633 and 8,936 on sloped tiles and 124, 620 and
+  9,678 on level ones, in the rows' order. PHYS-59 closes it.
+- A ray up from less than the 2 mm at 2 km under the surface passes through it, and whether a ray down from the
+  surface itself meets it is unspecified; `raycast`'s API doc says both.
+- Straight down over a short way costs 0.05 µs more than the backend's.
+- A cylinder, a cone and a mesh are met as before; no slip was found on a mesh (PHYS-55's rows).
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries); PHYS-55.
+
+### PHYS-59 Rays meet the border between two height fields
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-58 | todo |
+
+**Goal.** Filed by `reviews/rays-kernel-seams-handling-ruling.md`, B. Two height fields side by side are colliders of
+their own, and `f32` can leave a gap of a rounding between them. With tiles of 73.3 m about 30 % of rays aimed at the
+border slip through, straight down ones too, so a wheel's ray or a foot's probe that follows a border could lose
+the ground for many ticks. The backend's ray slips as often (PHYS-58's table). Before the P4 gate. Tiles
+whose size and place `f32` holds exactly, such as cells of 128 m sampled every metre, should not be touched by it.
+
+**Read first.** PHYS-58; `ball_cast/ray.rs`, `ball_cast.rs` (`pieces`), `query.rs` (`ray_hit`).
+
+**Change.** `euc_physics`: the exact ray, the query tree's box of a height field, `tests/height_field_rays.rs`.
+
+**API.** None.
+
+**Steps.**
+1. A ray meets a field's outer edge up to 4e-7 of the largest coordinate past it, in that triangle's own
+   plane. The edges of holes and the lines inside stay as they are.
+2. The box of a height field in the query tree grows by the same on every axis, which mends level tiles.
+
+**Tests.** The six rows of `a_ray_at_the_border_of_two_tiles_meets_one` with no slip; the same where four tiles meet,
+across a region's edge, in a static batch and in a rewound view. Every ray query agrees to the bit. A ray 5 mm past
+the outermost edge still misses. A ricochet at a border is not stopped where it starts.
+
+**Settings.** None.
+
+**Done when.** The tests pass, the bits of hits away from borders are unchanged, PHYS-58's cost rows are at most
+1.03 times what they were, and `xtask check-plan`, `check-deps`, `check-server` and `cargo run -p xtask -- ci` pass.
+
+**Review.** That the grown edge cannot stop a ray that passes beside the whole terrain.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries); PHYS-58.
 
 ### PHYS-38 Hull vertex budget below six
 
@@ -3175,3 +4554,18 @@ the `f32` inputs; that the `phys39` token gives main's moves.
 **Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover), PHYS-25.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-c-ruling.md` row 18: MARK WITH CARRY (VER-20); built in #1011 (`5f06a5e0c`); retro read in the ruling (no review named #1011); absolute bars carried to VER-20; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"), and at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok"). Every dependency is `done`.
+
+### PHYS-60 A walker climbs steps as high as its step height
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | — | todo |
+
+**Scope.** Found by GAME-69. With `step_height` 0.45 m, a 0.35 m radius capsule on flat ground is
+stopped by a 0.25 m step at walking and at sprinting speed, and by a 0.2 m step at walking speed;
+0.15 m is climbed. `step_up` moves the raised capsule only as far as the tick's movement, a few
+centimetres, so its round foot meets the step's edge on a normal steeper than the slope limit and
+the step is refused. Climb every step up to `step_height` at any speed, with the character suite's
+goldens and the mover's cost bars judged again.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover).
