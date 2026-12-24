@@ -2184,6 +2184,33 @@ Still open:
   rig: raising and lowering, a swing between targets, both arms on opposite targets, the outward
   limit, straight up and down, and walking while aiming. The WP is not `done` before it passes.
 
+### ANIM-36 Crowd crossfades a game can call at any time
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ANIM-27 | todo |
+
+**Goal.** Three cases where `PhaseOnly::crossfade_to` (ANIM-27) surprises a game. Filed by
+`reviews/engine-feedback-3-ruling.md`, which changes R4 of ANIM-27's own ruling
+(`reviews/p5/anim27-expansion-ruling.md`).
+
+**Scope.**
+- Asking for the clip already playing does nothing. In ANIM-27 it restarts the clip, so a game that
+  asks every tick freezes the body.
+- A third clip in the middle of a fade fades out of whichever of the two clips shows more. ANIM-27
+  always drops the oldest, which early in a fade is nearly a full cut.
+- Going back to the old clip on the tick after a fade ended is a new fade, from the phase asked for.
+
+**Tests.** In `euc_animation/tests/crowd_clip_fades.rs`: the clip already playing, asked for every tick,
+advances as if it was not asked for; a third clip at an outgoing weight of 0.75 and of 0.25 fades out
+of the clip that shows more each time; going back mid-fade turns the fade round, and going back once
+it has ended starts from the phase given.
+
+**Done when.** `cargo test -p euc_animation`; `cargo run -p xtask -- ci`. Then `docs/guide/hordes.md`
+drops its warning about calling it only on a change.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (Crowds).
+
 ## Module rules for implementers
 
 1. `evaluate` is pure and allocation-free; hashes match across worker counts.

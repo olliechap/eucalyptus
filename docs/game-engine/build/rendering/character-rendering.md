@@ -4837,6 +4837,37 @@ CHAR-25 to CHAR-35 are taken by the crowd packages that follow CHAR-07.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), LOD selection.
 
+### CHAR-45 Clip fades for a whole horde
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ANIM-27 | todo |
+
+**Goal.** ANIM-27 blends at most `CROWD_CLIP_FADE_ROWS` (32) bodies an atlas a frame, and the rest cut.
+A horde that changes animation together still mostly cuts, which is what the game that asked for the
+blend saw. Filed by `reviews/engine-feedback-3-ruling.md`.
+
+**Scope.**
+- Rows for every body `r.char.lod2_cap` lets through, not 32 an atlas. The ruling puts 200 bodies of
+  60 joints at about 1.2 MB; measure it.
+- Rows only for bodies drawn in a view or a shadow. Culled ones take rows in ANIM-27.
+- A body keeps its row until its fade ends. In ANIM-27 rows go in id order each frame, so a lower id
+  that starts a fade can take another body's row and make it jump mid-fade.
+- Measure `prepare`'s CPU cost with 200 bodies fading.
+
+No shader change is expected.
+
+**Tests.** 200 bodies of one atlas start a fade on the same frame and all of them blend; a fading body
+out of every view and shadow takes no row; a body in the middle of its fade keeps blending when bodies
+with lower ids start theirs.
+
+**Done when.** `cargo test -p euc_char_render`; `cargo run -p xtask -- ci`.
+
+Still open:
+- Person check: a horde changing between idle, walk and attack over 0.2 s, on a real GPU.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), Crowds; ANIM-27.
+
 ## Module rules for implementers
 
 1. Characters go through the standard material and lighting paths; no private lighting.

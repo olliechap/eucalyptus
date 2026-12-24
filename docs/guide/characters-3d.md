@@ -54,6 +54,17 @@ let mut materials = world.materials.lock().map_err(|e| e.to_string())?;
 let material = materials.add_instance(client.renderer.scene_mut(), paint).map_err(|e| e.to_string())?;
 ```
 
+Clips can also live in files of their own, with joints but no mesh or skin. Import that file and read
+its clips onto the character's skeleton, by joint name (ANIM-34):
+
+```rust
+let walk = AnimClip::from_scene(&moves, "walk", &skeleton).map_err(|e| e.to_string())?;
+```
+
+`Skeleton::matched_to(&moves)` gives the matched skeleton itself, for `AnimClip::from_ir` or
+`cook_clip`. `Skeleton::from_scene(&moves, 0)` also loads such a file with no character at hand: it
+builds the skeleton from the nodes the clips move.
+
 `mesh_data_from_ir` is `euc_client`'s and `PbrMaterialData` is `euc_materials`'s. Upload the mesh once and
 share it between everyone who wears it.
 
@@ -114,8 +125,6 @@ Set your own with `AnimGraphInstance::set_float` and `set_bool`. A `BlendSpace1D
 - One call that loads a character file: a game writes the code above.
 - A pawn's `SkinnedCharacter` draws the whole mesh in one material. A model with several needs
   `Characters::spawn_parts`, and the game then poses and moves it itself.
-- A skeleton from a file that holds only animation: `Skeleton::from_scene` needs a skin, so keep the
-  clips in the character's file.
 - Colour, roughness and normal textures on characters from their material (CHAR-39, CHAR-23), hair (CHAR-10), a cape that
   animation steps for you (CHAR-41; until then a game steps `CharacterCloth` itself, once a tick),
   and motion matching inside a graph (ANIM-29); `MotionMatcher` alone plays a character with no graph.

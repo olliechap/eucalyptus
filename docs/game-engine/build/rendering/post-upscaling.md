@@ -2725,3 +2725,28 @@ slowly moving small highlight, for Ollie or a delegate to judge; if it visibly p
 it off.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md), "Implementation status".
+
+### POST-37 A look the player's settings cannot undo
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | POST-35 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine: `upscale.upscaler` and
+`color_limit` set on the post stack while a game starts were put back when the client applied the
+player's settings, with no word, while `force_render_scale` stayed.
+
+**Scope.** `PostHandle::force_upscaler` and `PostHandle::force_color_limit`, beside
+`force_render_scale`, and a row in `docs/what-to-use.md` that names `Client::on_settings_applied` for a
+style that should follow the settings.
+
+**Tests.** `a_forced_look_outlives_the_players_settings`.
+
+**Done when.** `cargo test -p euc_post`; `cargo run -p xtask -- ci`.
+
+**Review.** With nothing forced, every view draws what it drew. A game that forces a look leaves the
+matching rows out of its Settings screen, since they no longer do anything.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md); POST-35, KERN-29.
+
+**Built (review).** As scoped.
