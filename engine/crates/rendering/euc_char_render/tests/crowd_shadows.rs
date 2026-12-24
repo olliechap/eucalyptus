@@ -16,6 +16,7 @@ use euc_geometry_build::impostor::{
     bake_impostor, BakeMaterial, BakeMesh, BakeSection, ImpostorSettings,
 };
 use euc_geometry_format::impostor::ImpostorLayout;
+use euc_lighting::shadow_keep::KeepSettings;
 use euc_lighting::{
     AoMethod, GiMethod, LightDesc, LightingFeature, LightingHandle, LightingSettings,
     CASCADE_SHADOWS,
@@ -913,4 +914,77 @@ fn the_crowd_cast_setting_turns_crowd_shadows_off_and_back() {
     settle(&mut rig);
     assert_eq!(rig.crowds.shadow_stats().casting, 0);
     assert_eq!(rig.crowds.cast_shadow(body), Some(false));
+}
+
+/// Lighting's settings on `rig` with still casters kept (`r.shadow.keep_still`), a caster
+/// counting as still after `after_frames` frames without a change.
+fn keep_still(rig: &Rig, after_frames: u32) {
+    let lighting = rig.lighting.as_ref().unwrap();
+    lighting.set_settings(LightingSettings {
+        keep_still: true,
+        keep: KeepSettings {
+            margin: 0.25,
+            after_frames,
+            sun_deg: 0.25,
+        },
+        ..lighting.settings()
+    });
+}
+
+#[test]
+fn a_crowd_casts_into_kept_maps_as_into_redrawn_ones() {
+    // Two rigs with `r.shadow.keep_still`: one keeps its maps once nothing in the scene moves,
+    // the other never counts a caster as still and draws every map each frame. The crowd
+    // member is drawn through the character hook, so a kept map must still take it.
+    let Some(mut kept) = rig(Lighting::Hook, false, 12.0) else {
+        return;
+    };
+    let mut whole = rig(Lighting::Hook, false, 12.0).expect("the same adapter");
+    keep_still(&kept, 2);
+    keep_still(&whole, 600);
+    let view = high_camera();
+    let ids: Vec<CrowdId> = [&mut kept, &mut whole]
+        .into_iter()
+        .map(|rig| rig.member(WorldPos::ORIGIN, 0.0))
+        .collect();
+    let mut first: Option<Vec<bool>> = None;
+    let mut compare = |kept: &mut Rig, whole: &mut Rig, what: &str| {
+        kept.frame(std::slice::from_ref(&view));
+        whole.frame(std::slice::from_ref(&view));
+        let a = kept.cascade(&view);
+        let b = whole.cascade(&view);
+        let shadow = covered(&a);
+        assert!(count(&shadow) > 100, "{what}: {} texels", count(&shadow));
+        let worst = a
+            .iter()
+            .zip(&b)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        assert!(worst == 0.0, "{what}: the kept cascade differs by {worst}");
+        first.get_or_insert(shadow).clone()
+    };
+    // The scene settles: the kept rig keeps its map, and the member is drawn over it.
+    for frame in 0..6 {
+        compare(&mut kept, &mut whole, &format!("settling {frame}"));
+    }
+    let stats = kept.lighting.as_ref().unwrap().stats();
+    assert!(stats.shadow_maps_kept > 0, "{stats:?}");
+    assert!(stats.shadow_feature_casters > 0, "{stats:?}");
+    // The member walks: its shadow follows it in the kept maps too.
+    for step in 1..=4 {
+        for (rig, id) in [&mut kept, &mut whole].into_iter().zip(&ids) {
+            let at = at(0.3 * f64::from(step), 0.0, 0.0);
+            rig.crowds
+                .set_transform(rig.r.scene_mut(), *id, at, Quat::IDENTITY, Vec3::ONE)
+                .unwrap();
+        }
+        let start = compare(&mut kept, &mut whole, &format!("walking {step}"));
+        let now = covered(&kept.cascade(&view));
+        assert_ne!(now, start, "walking {step}: the shadow moved");
+    }
+    // It stops, and stays cast while the maps are kept.
+    for frame in 0..4 {
+        compare(&mut kept, &mut whole, &format!("stopped {frame}"));
+    }
+    assert!(kept.counter("crowd_map_drawn").unwrap_or(0) >= 1);
 }
