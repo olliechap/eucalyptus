@@ -2708,20 +2708,41 @@ output's size, and reads about 15 samples for each of its two million pixels.
 
 **Built.** `r.post.bloom_light`, on at the Phone preset only. The chain starts at a quarter of the
 output on each axis instead of a half, with one level fewer. Its first level is a tent over 8 by 8
-pixels in 16 taps, and the composite reads it with four bilinear samples instead of nine: about 6
-samples a pixel. The widest level is the same; the glow loses its finest one. The flare and the dirt
-read the first level, also a quarter of the output, and divide by the levels it holds.
+pixels in 16 taps, each texel over exactly 4 by 4 of them whatever the output's size. One pass of four
+bilinear samples (`post.bloom.soften`) then blurs it, the smaller levels are added to that, and the
+composite reads it with four samples instead of nine: about 6 samples a pixel. The widest level is the
+same; the glow loses its finest one. The flare and the dirt read the same blurred level, a quarter of the
+output, and divide by the levels it holds.
 
 A first version used the full chain's 13 taps and one composite sample, about 3 samples a pixel. The
-review found that a small highlight's glow then swung by 40% to 180% as it moved by whole pixels. A
-model of the shaders gives at most 21% now, before `intensity` (0.04) scales it.
+review found that a small highlight's glow then swung by 40% to 180% as it moved by whole pixels. The
+second stretched the first level over the whole output, so where 4 did not divide a side the taps
+drifted off the pixels' corners and the glow around a tiny light still swung by up to 1.8 times; it also
+had no `soften` pass, and such a light had a faint square around it.
 
 **Tests.** `light_bloom_spreads_a_bright_pixel` holds its energy and falloff to the bounds of the full
-one; `light_bloom_holds_as_a_highlight_moves`; `light_bloom_leaves_the_flare_as_bright`.
+one; `light_bloom_holds_as_a_highlight_moves` and `light_bloom_holds_on_a_canvas_4_does_not_divide`;
+`light_bloom_leaves_the_flare_as_bright`.
 
-**Ruling (the Decision Maker, 2026-12-24, not Ollie).** Approved to merge with the two fixes above, both made.
-The look is not approved yet. Before `done`: full and light bloom side by side at Phone, a still and a
-slowly moving small highlight, for Ollie or a delegate to judge; if it visibly pulses, fix it or turn
-it off.
+**Ruling (the Decision Maker, 2026-12-24, not Ollie).** Approved to merge once the flare's
+brightness and the first version's swing were fixed; both are.
+
+**The look (the Decision Maker, 2026-12-24, not Ollie).** Approved with the alignment and the `soften` pass, once the same
+pictures met three limits, which they do: a night town at 721 x 1339 and render scale 0.5, a highlight
+about 5 pixels wide moving slowly for 32 frames across, then down at 720 x 1339, on a software GPU. In
+levels of 255 added by the glow:
+
+| | Full | Light before | Light now |
+|---|---|---|---|
+| Largest change in one frame 4 to 9 pixels out, across | 5.9 | 10.1 | 6.1 |
+| The same, down | 3.5 | not taken | 3.5 |
+| Steepest drop a pixel outside the light, across (up, right) | 10.7, 15.0 | 18.3, 23.7 | 8.0, 8.7 |
+| The same, down (up, right) | 10.0, 11.7 | not taken | 8.3, 8.0 |
+
+No square shows at twice the size.
+
+**Before `done`.** One Pixel 6 run of the Phone phase with the added pass: the median stays at 22.2 ms and
+the rate at 40 or more. If it does not, the pass goes, the alignment stays, and the square goes back to the
+Decision Maker.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md), "Implementation status".

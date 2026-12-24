@@ -32,6 +32,7 @@ type Image = Arc<Mutex<Option<Vec<[f32; 4]>>>>;
 struct HdrSource {
     image: Image,
     texture: Option<Texture>,
+    size: [u32; 2],
 }
 
 impl RenderFeature for HdrSource {
@@ -42,8 +43,8 @@ impl RenderFeature for HdrSource {
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         self.texture = Some(ctx.device.create_texture(&TextureDesc::d2(
             "test.hdr_source",
-            SIZE,
-            SIZE,
+            self.size[0],
+            self.size[1],
             Format::Rgba16Float,
             TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::SAMPLED,
         ))?);
@@ -53,18 +54,20 @@ impl RenderFeature for HdrSource {
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         let pending = self.image.lock().ok().and_then(|mut i| i.take());
         if let (Some(texels), Some(texture)) = (pending, self.texture) {
+            let [w, h] = self.size;
             let bytes: Vec<u8> = texels
                 .iter()
                 .flat_map(|t| t.iter().flat_map(|v| euc_rhi::f32_to_f16(*v).to_le_bytes()))
                 .collect();
             ctx.device
-                .write_texture(texture, &TextureRegion::full(SIZE, SIZE), &bytes, None)?;
+                .write_texture(texture, &TextureRegion::full(w, h), &bytes, None)?;
         }
         Ok(())
     }
 
     fn build(&mut self, _view: &View, graph: &mut RenderGraph, _ctx: &BuildContext<'_>) {
         let Some(source) = self.texture else { return };
+        let [w, h] = self.size;
         graph.add_pass(
             "test.hdr_source",
             InsertionPoint::PostOpaque,
@@ -75,7 +78,7 @@ impl RenderFeature for HdrSource {
                     .map(|t| pass.write_texture(t, TextureWrite::Copy));
                 Box::new(move |ctx| {
                     if let Some(dst) = target.and_then(|t| ctx.texture(t)) {
-                        let region = TextureRegion::full(SIZE, SIZE);
+                        let region = TextureRegion::full(w, h);
                         ctx.encoder.copy_texture(source, &region, dst, &region);
                     }
                 })
@@ -238,6 +241,7 @@ impl Rig {
             r.add_feature(Box::new(HdrSource {
                 image: image.clone(),
                 texture: None,
+                size: [SIZE, SIZE],
             }))
             .expect("source");
         }
@@ -568,6 +572,62 @@ fn light_bloom_holds_as_a_highlight_moves() {
             .iter()
             .fold((f32::MAX, 0.0f32), |(l, h), p| (l.min(*p), h.max(*p)));
         assert!(low > 0.0 && high / low < 1.3, "size {size}: {peaks:?}");
+    }
+}
+
+/// POST-36: the glow around a small highlight also holds on a canvas whose sides 4 does not divide,
+/// far from its top left corner, as the highlight moves by whole pixels either way. (Stretching the
+/// first level over the whole canvas let its taps drift off the pixels' corners there.)
+#[test]
+fn light_bloom_holds_on_a_canvas_4_does_not_divide() {
+    const W: u32 = 183;
+    const H: u32 = 203;
+    let mut stack = manual(3.0);
+    stack.bloom.enabled = true;
+    stack.bloom.light = true;
+    stack.bloom.intensity = 1.0;
+    let image: Image = Arc::default();
+    let source = HdrSource {
+        image: image.clone(),
+        texture: None,
+        size: [W, H],
+    };
+    let Some(mut rig) = Rig::with_features(false, stack, vec![Box::new(source)], Vec::new()) else {
+        return;
+    };
+    let view =
+        View::perspective(ViewId(0), at(0.0, 0.0, 0.0), 1.0, W, H).looking_at(at(0.0, 0.0, -1.0));
+    // The mean glow from 4 to 9 pixels out of a 3 by 3 highlight at `x`, `y`.
+    let mut glow = |x: u32, y: u32| {
+        let lit = |px: u32, py: u32| (x..x + 3).contains(&px) && (y..y + 3).contains(&py);
+        let texel = |i: u32| match lit(i % W, i / W) {
+            true => [500.0, 500.0, 500.0, 1.0],
+            false => [0.0, 0.0, 0.0, 1.0],
+        };
+        *image.lock().unwrap() = Some((0..W * H).map(texel).collect());
+        rig.render_view(&view, 1, 1.0 / 60.0);
+        let read = rig.read(Stage::PreGrade);
+        let (mut sum, mut count) = (0.0f32, 0);
+        for i in 0..W * H {
+            let (dx, dy) = (
+                (i % W) as f32 - (x + 1) as f32,
+                (i / W) as f32 - (y + 1) as f32,
+            );
+            if (4.0..9.0).contains(&dx.hypot(dy)) {
+                sum += read[i as usize][1];
+                count += 1;
+            }
+        }
+        sum / count as f32
+    };
+    let (x, y) = (W - 40, H - 40);
+    let across: Vec<f32> = (0..8).map(|step| glow(x + step, y)).collect();
+    let down: Vec<f32> = (0..8).map(|step| glow(x, y + step)).collect();
+    for glows in [across, down] {
+        let (low, high) = glows
+            .iter()
+            .fold((f32::MAX, 0.0f32), |(l, h), g| (l.min(*g), h.max(*g)));
+        assert!(low > 0.0 && high / low < 1.1, "{glows:?}");
     }
 }
 
