@@ -368,6 +368,7 @@ impl PostHandle {
     /// a game whose look is a low-resolution picture sets it once, at start. A change to the stack
     /// ([`Self::update`]) is instead replaced when the client next applies the player's settings,
     /// which it does after the game starts. [`Self::stack`] still gives the player's choice.
+    /// A name with no such upscaler draws with TAAU, as it does in the setting.
     pub fn force_upscaler(&self, name: Option<&str>) {
         self.lock().forced_upscaler = name.map(str::to_owned);
     }

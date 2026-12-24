@@ -242,7 +242,8 @@ impl PhaseOnly {
     /// - The clip fading out: the fade turns round from where it is, at that clip's own phase and
     ///   rate; `phase` is not used.
     /// - A third clip in the middle of a fade: it fades out of whichever of the two shows more,
-    ///   and the other is dropped at once.
+    ///   and the other is dropped at once: a jump of at most half the way between their poses, in
+    ///   the middle of the fade, and less towards its ends.
     pub fn fade_to(&mut self, clip: Arc<AnimClip>, phase: f32, seconds: f32) {
         if !(seconds.is_finite() && seconds > 0.0) {
             self.set_clip(clip, phase);
@@ -256,7 +257,8 @@ impl PhaseOnly {
         let (mut left, mut last_left) = (1.0, 1.0);
         let old = self.fade.take();
         let (next_phase, next_step, next_rate) = match &old {
-            Some(f) if f.key == key => {
+            // One that ended last tick is only kept for the frames before that tick.
+            Some(f) if f.key == key && f.left > 0.0 => {
                 (left, last_left) = (1.0 - f.left, 1.0 - f.last_left);
                 (f.phase, f.step, f.rate)
             }

@@ -1573,7 +1573,8 @@ plays on at its own rate; `drawn_fade(alpha)` gives its key, phase and weight be
 (`DrawnFade`), `is_fading` says whether one is left, and `sample_pose` blends as the CPU reference.
 The weight falls smoothly (3t² - 2t³). Asking for the clip already playing changes nothing, so a game
 may ask every tick; asking for the clip fading out turns the fade round where it is; a third clip
-fades out of whichever of the two shows more and drops the other at once. `set_clip` still cuts. A
+fades out of whichever of the two shows more and drops the other at once, a jump of at most half the
+way between their poses in the middle of the fade. `set_clip` still cuts. A
 character due a graph in the middle of a fade gets it when the fade ends, counted in
 `crowd_promotions_deferred`; a demotion starts no fade. Drawing it is CHAR-45. A game picks the clip
 and calls `fade_to`: who should choose clips stays the spec's Open question.

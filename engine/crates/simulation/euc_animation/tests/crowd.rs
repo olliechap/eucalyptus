@@ -808,6 +808,13 @@ fn a_fade_turns_round_and_takes_a_third_clip() {
         !p.is_fading(),
         "a third of the way back takes a third of the time"
     );
+    // Once the fade has ended, going back is a new fade, from the phase asked for.
+    let mut p = faded(12);
+    assert!(!p.is_fading());
+    p.fade_to(Arc::clone(&walk), 0.0, 0.2);
+    assert_eq!((p.phase, p.rate), (0.0, 1.0));
+    let fade = p.drawn_fade(1.0).unwrap();
+    assert_eq!((fade.clip_key, fade.weight), (was.clip_key(), 1.0));
     // A third clip fades out of the one that shows more.
     for (ticks, shows) in [(3, &walk), (9, &run)] {
         let mut p = faded(ticks);

@@ -8027,10 +8027,12 @@ their bounds.
 
 **Done when.** `cargo test -p euc_lighting --test screen_space`; `cargo run -p xtask -- ci`.
 
-**Review.** The trade: a stretch behind a surface of up to a step (2.5 cm at the defaults) casts no
-contact shadow, where it used to cast a dotted part of one; the shadow map still has it. A march
-costs a depth read a step, plus ten for each stretch shorter than a step and a half and none for a
-longer one, which ends the march; LGT-57's took four more for every hit.
+**Review.** The trade: a stretch behind a surface of up to a step casts no contact shadow, where it
+used to cast a dotted part of one; the shadow map still has it. A step is the ray's length over its
+steps: at 0.3 m, 2.5 cm at High (12 steps), 3.75 cm at Medium (8), and longer with fewer steps, a
+longer ray, or a ray that crosses fewer pixels than its steps. A march costs a depth read a step,
+plus ten to measure each stretch that ends within two samples; three samples in a row behind a
+surface end the march with no more. LGT-57's took four more for every hit.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (contact shadows); LGT-57.
 
