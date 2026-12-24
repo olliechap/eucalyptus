@@ -72,7 +72,8 @@ crowds.set_blob_shadow(mesh, Some(BlobShadow::new(0.45)))?; // radius in metres;
 `PhaseOnly::crossfade_to(clip, phase, seconds)` instead (about 0.25 s suits most changes): every
 crowd form, its shadows included, draws the blend. Who changes a crowd person's clip is the
 game's call today; the engine does not change it for you. Known steps: a promotion during a fade
-drops the fade, a third clip during a fade drops the oldest, and a demotion starts on its clip
+drops the fade, a third clip during a fade drops whichever of the two shows less (a jump of up to
+half their difference), and a demotion starts on its clip
 without a fade.
 
 ## Textures on a modelled character

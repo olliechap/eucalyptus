@@ -8114,3 +8114,51 @@ seven directions, three heel heights) gives 92% less added speckle than LGT-57's
 Still open:
 - Person check: the character demo with contact shadows on, walking under a low sun; and the cost of
   `lighting.resolve` on a real GPU, with VER-20's run.
+
+### LGT-63 Contact shadows draw no lines where light passes behind a shoe
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | LGT-62 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine: after LGT-62 a walking character
+still gets a few thin specks and lines on the pavement behind the raised shoe, with the sun low and
+the default settings. Some frames are clean with contact shadows off, and one keeps a little speckle.
+
+**Scope.** How deep the march in the resolve (`contact_shadow`) assumes a surface to be. No new
+setting; the length and step settings keep their keys and defaults.
+
+**Tests.** `contact_shadows_draw_no_lines_where_light_passes_behind_a_shoe` (28.2, 17.4 and 11.0 of
+added speckle before, against a bound of 7); `contact_shadows_draw_no_dots_behind_a_raised_shoe`, its
+third bound down from 22 to 4; `contact_shadows_draw_no_dots_around_thin_sheets`,
+`contact_shadows_match_the_reference` and `contact_shadows_leave_open_ground_lit_under_jitter` keep
+their bounds; `screen_space_effects_toggle_by_settings`, its bound on the lamp's contact shadow from
+0.189 to 0.181.
+
+**Done when.** `cargo test -p euc_lighting --test screen_space`; `cargo run -p xtask -- ci`.
+
+**Review.** The trade, and the lowered bound. The path-traced reference's floor by the lamp is 0.161
+nits darker than with contact shadows off; this change's is 0.197 darker, still past the reference but
+nearer to it than before. FLIP falls in both reference scenes.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (contact shadows); LGT-62.
+
+**Built (review).** The depth is a step and a half of the march, from 3 to 10 cm, or 1% of the view
+depth if that is more: 3.75 cm at High (12 steps of a 0.3 m ray), 5.6 cm at Medium (8). It was 10 cm,
+or 2%. A ray straight away from the camera has to run a step and a quarter behind a surface to darken
+fully. The depth is more than that until the 10 cm limit applies: once a step passes 8 cm (a 0.5 m ray
+in five steps, or a ray that crosses few pixels) such a ray loses some or all of its darkening. Within
+5 m that is as before; beyond it, the halved share of view depth loses a little more. The limit stays,
+because a deeper guess darkens lit ground. On a CPU model of the march over 84 views of the shoe,
+added speckle falls from 308 to 91, and wrongly darkened lit ground by 92%. The darkening of ground
+that is truly in shadow falls by 61%: contact shadows reach less deep there. The shadow map draws
+that part except within its bias of the contact, where nothing does. Ruling: `reviews/engine-feedback-4-ruling.md`.
+
+With contact shadows off, 33 of those views were drawn by the engine and checked (the other 51 were
+not): open lit ground had next to no speckle in any of them. What was left
+was grain along soft shadow edges, from the shadow map's filter turning per pixel, which temporal
+anti-aliasing averages. That may be what the feedback's one frame keeps; it was not reproduced there.
+
+Still open:
+- Person check: the character demo with contact shadows on, walking under a low sun.
+- The tests run at High. The gain at Medium and Ultra is not measured.

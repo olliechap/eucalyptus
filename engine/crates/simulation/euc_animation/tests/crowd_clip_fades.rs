@@ -224,17 +224,110 @@ fn crossfade_cases() {
         (key(&b), b_phase.to_bits(), 1.0)
     );
 
-    // To B while playing B: it fades from B at its phase.
-    let mut p = PhaseOnly::new(Arc::clone(&b), 0.3, 1.0);
-    p.advance(DT64);
-    let phase = p.phase;
-    p.crossfade_to(Arc::clone(&b), 0.0, FADE_S);
+    // A cut in the middle of a fade, to a third clip or back to the outgoing one, clears it.
+    for to in [&c, &a] {
+        let mut p = start();
+        p.crossfade_to(Arc::clone(&b), 0.4, FADE_S);
+        p.advance(DT64);
+        p.crossfade_to(Arc::clone(to), 0.2, 0.0);
+        assert_eq!((p.clip_key(), p.phase), (key(to), 0.2));
+        assert!(p.drawn_fade(1.0).is_none());
+    }
+
+    // To a third clip right after turning round at 0.75: A shows more, and is the clip played.
+    let mut p = start();
+    p.crossfade_to(Arc::clone(&b), 0.4, FADE_S);
+    for _ in 0..4 {
+        p.advance(DT64);
+    }
+    p.crossfade_to(Arc::clone(&a), 0.0, FADE_S);
+    let a_phase = p.phase;
+    p.crossfade_to(Arc::clone(&c), 0.1, FADE_S);
     let fade = p.drawn_fade(1.0).unwrap();
     assert_eq!(
         (fade.clip_key, fade.phase.to_bits(), fade.weight),
-        (key(&b), phase.to_bits(), 1.0)
+        (key(&a), a_phase.to_bits(), 1.0)
     );
-    assert_eq!((p.clip_key(), p.phase), (key(&b), 0.0));
+
+    // set_clip restarts the clip it plays.
+    let mut p = start();
+    p.set_clip(Arc::clone(&a), 0.0);
+    assert_eq!((p.clip_key(), p.phase), (key(&a), 0.0));
+}
+
+/// ANIM-36: a game may ask for the clip it wants every tick.
+#[test]
+fn asking_every_tick_for_the_clip_it_plays_changes_nothing() {
+    let (a, b) = (clip_a(), clip_b());
+    for time in [FADE_S, 0.0] {
+        let mut asked = PhaseOnly::new(Arc::clone(&a), 0.3, 1.0);
+        let mut twin = asked.clone();
+        for tick in 0..60 {
+            // It asks for A, and from tick 10 for B: the first ask starts a fade, which runs
+            // and ends as if B was asked for once.
+            if tick == 10 {
+                twin.crossfade_to(Arc::clone(&b), 0.4, FADE_S);
+                asked.crossfade_to(Arc::clone(&b), 0.4, FADE_S);
+            }
+            let want = if tick < 10 { &a } else { &b };
+            asked.crossfade_to(Arc::clone(want), 0.4, time);
+            asked.advance(DT64);
+            twin.advance(DT64);
+            assert!(same(&asked, &twin), "tick {tick}, time {time}");
+        }
+        assert!(asked.fade_clip().is_none());
+    }
+}
+
+/// ANIM-36: a third clip mid-fade fades out of whichever clip shows more.
+#[test]
+fn a_third_clip_fades_out_of_the_clip_that_shows_more() {
+    let (a, b, c) = (clip_a(), clip_b(), clip_c());
+    for (ticks, share, from_a) in [(4, 0.75, true), (12, 0.25, false)] {
+        let mut p = PhaseOnly::new(Arc::clone(&a), 0.3, 1.5);
+        p.crossfade_to(Arc::clone(&b), 0.4, FADE_S);
+        p.rate = 0.5;
+        for _ in 0..ticks {
+            p.advance(DT64);
+        }
+        assert_eq!(p.fade_weight(), share);
+        // What it fades out of, playing on alone at its own rate.
+        let mut twin = match from_a {
+            true => PhaseOnly::new(Arc::clone(&a), p.drawn_fade(1.0).unwrap().phase, 1.5),
+            false => PhaseOnly::new(Arc::clone(&b), p.phase, 0.5),
+        };
+        p.crossfade_to(Arc::clone(&c), 0.1, 2.0 * FADE_S);
+        assert_eq!((p.clip_key(), p.phase), (key(&c), 0.1));
+        for tick in 0..=32 {
+            let fade = p.drawn_fade(1.0).unwrap();
+            assert_eq!(fade.clip_key, twin.clip_key(), "share {share}");
+            assert_eq!(fade.phase.to_bits(), twin.phase.to_bits(), "tick {tick}");
+            assert_eq!(fade.weight, 1.0 - tick as f32 / 32.0, "tick {tick}");
+            p.advance(DT64);
+            twin.advance(DT64);
+        }
+        assert!(p.fade_clip().is_none());
+    }
+}
+
+/// ANIM-36: on the tick a fade's share reaches 0, going back is a new fade.
+#[test]
+fn going_back_once_a_fade_has_ended_starts_from_the_phase_given() {
+    let (a, b) = (clip_a(), clip_b());
+    let mut p = PhaseOnly::new(Arc::clone(&a), 0.3, 1.0);
+    p.crossfade_to(Arc::clone(&b), 0.4, FADE_S);
+    for _ in 0..16 {
+        p.advance(DT64);
+    }
+    assert_eq!(p.drawn_fade(1.0).unwrap().weight, 0.0);
+    let b_phase = p.phase;
+    p.crossfade_to(Arc::clone(&a), 0.9, FADE_S);
+    assert_eq!((p.clip_key(), p.phase), (key(&a), 0.9));
+    let fade = p.drawn_fade(1.0).unwrap();
+    assert_eq!(
+        (fade.clip_key, fade.phase.to_bits(), fade.weight),
+        (key(&b), b_phase.to_bits(), 1.0)
+    );
 }
 
 fn at(x: f64, z: f64) -> WorldTransform {

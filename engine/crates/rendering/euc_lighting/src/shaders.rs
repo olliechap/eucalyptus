@@ -2360,9 +2360,16 @@ fn capture_at(d: vec3<f32>, slot: u32, lod: f32) -> vec3<f32> {
 // Contact rays start off their surface: a floor, plus a share of view depth as precision falls.
 const CONTACT_NORMAL_OFFSET_M: f32 = 0.005;
 const CONTACT_NORMAL_OFFSET_SCALE: f32 = 0.001;
-// How deep a depth-buffer surface is assumed to be, so a ray passing behind it stays lit.
-const CONTACT_THICKNESS_M: f32 = 0.1;
-const CONTACT_THICKNESS_SCALE: f32 = 0.02;
+// How deep a depth-buffer surface is assumed to be, so a ray passing behind it stays lit: this
+// many steps, within these bounds, or a share of view depth. A deeper guess darkens ground that
+// light reaches behind a raised shoe, and does it by chance where the ray runs about that deep
+// (LGT-63). A ray straight away from the camera has to run a step and a quarter behind a surface
+// to darken fully, so a shallower guess loses its shadow; the upper bound does that once a step
+// passes 8 cm (a long ray in few steps), and is kept because a deeper guess darkens lit ground.
+const CONTACT_THICKNESS_STEPS: f32 = 1.5;
+const CONTACT_THICKNESS_MIN_M: f32 = 0.03;
+const CONTACT_THICKNESS_MAX_M: f32 = 0.1;
+const CONTACT_THICKNESS_SCALE: f32 = 0.01;
 // A sample at or behind the receiver's own plane, less this tolerance, is the receiver itself:
 // depth is one value per pixel, so a low ray over a plane would otherwise find the plane in
 // front of it by up to half a pixel's depth step. A floor above the error of reverse-Z depth
@@ -2379,7 +2386,7 @@ const CONTACT_HALVINGS: i32 = 5;
 
 // Whether the ray at `q` is just behind a drawn surface that is not the receiver's own `plane`:
 // 1 or 0, or -1 where the ray has left the screen or passed the near plane.
-fn contact_hit(q: vec3<f32>, near: f32, start: vec2<i32>, plane: ScreenPlane) -> f32 {
+fn contact_hit(q: vec3<f32>, near: f32, start: vec2<i32>, plane: ScreenPlane, thickness: f32) -> f32 {
     if (-q.z <= near) {
         return -1.0;
     }
@@ -2403,17 +2410,17 @@ fn contact_hit(q: vec3<f32>, near: f32, start: vec2<i32>, plane: ScreenPlane) ->
         return 0.0;
     }
     let gap = -q.z - sd;
-    return select(0.0, 1.0, gap > 0.0 && gap < max(CONTACT_THICKNESS_M, CONTACT_THICKNESS_SCALE * sd));
+    return select(0.0, 1.0, gap > 0.0 && gap < max(thickness, CONTACT_THICKNESS_SCALE * sd));
 }
 
 // Where, in steps along the ray, a stretch behind a surface starts or ends: between `off`, which
 // is not behind one, and `on`, which is.
-fn contact_edge(origin: vec3<f32>, stride: vec3<f32>, off: f32, on: f32, near: f32, start: vec2<i32>, plane: ScreenPlane) -> f32 {
+fn contact_edge(origin: vec3<f32>, stride: vec3<f32>, off: f32, on: f32, near: f32, start: vec2<i32>, plane: ScreenPlane, thickness: f32) -> f32 {
     var a = off;
     var b = on;
     for (var i = 0; i < CONTACT_HALVINGS; i = i + 1) {
         let m = 0.5 * (a + b);
-        if (contact_hit(origin + stride * m, near, start, plane) > 0.0) {
+        if (contact_hit(origin + stride * m, near, start, plane, thickness) > 0.0) {
             b = m;
         } else {
             a = m;
@@ -2446,6 +2453,7 @@ fn contact_shadow(pv: vec3<f32>, nv: vec3<f32>, plane: ScreenPlane, lv: vec3<f32
     let steps = clamp(u32(ceil(min(span, CONTACT_MAX_SPAN))), 1u, max(u32(lighting.sun_bias.w), 1u));
     let start = vec2<i32>(pixel);
     let stride = lv * (max_len / f32(steps));
+    let thickness = clamp(CONTACT_THICKNESS_STEPS * max_len / f32(steps), CONTACT_THICKNESS_MIN_M, CONTACT_THICKNESS_MAX_M);
     var dark = 0.0;
     // The stretch the march is in: its first and last samples behind a surface, and the clear
     // sample before it.
@@ -2459,7 +2467,7 @@ fn contact_shadow(pv: vec3<f32>, nv: vec3<f32>, plane: ScreenPlane, lv: vec3<f32
         let t = min(f32(k) + 0.5, f32(steps));
         var hit = -1.0;
         if (k < steps) {
-            hit = contact_hit(origin + stride * t, near, start, plane);
+            hit = contact_hit(origin + stride * t, near, start, plane, thickness);
         }
         if (hit > 0.0) {
             if (!inside) {
@@ -2476,10 +2484,10 @@ fn contact_shadow(pv: vec3<f32>, nv: vec3<f32>, plane: ScreenPlane, lv: vec3<f32
         }
         if (inside) {
             inside = false;
-            let from_t = contact_edge(origin, stride, before, first, near, start, plane);
+            let from_t = contact_edge(origin, stride, before, first, near, start, plane, thickness);
             var to_t = t;
-            if (k < steps || contact_hit(origin + stride * t, near, start, plane) <= 0.0) {
-                to_t = contact_edge(origin, stride, t, last, near, start, plane);
+            if (k < steps || contact_hit(origin + stride * t, near, start, plane, thickness) <= 0.0) {
+                to_t = contact_edge(origin, stride, t, last, near, start, plane, thickness);
             }
             dark = max(dark, clamp((to_t - from_t - 1.0) / CONTACT_RAMP, 0.0, 1.0));
         }

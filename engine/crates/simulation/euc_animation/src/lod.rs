@@ -230,18 +230,28 @@ impl PhaseOnly {
     /// on the same skeleton (not checked, as [`Self::set_clip`]). A `time_s` that is not finite
     /// and above 0 cuts, as `set_clip`.
     ///
-    /// During a fade: back to the outgoing clip (the same key) reverses it, the two swapping
-    /// with their phases, rates and steps and the share becoming `1 − share`, and `phase` is
-    /// ignored so the drawn mix does not jump; to a third clip drops the oldest, the clip it plays
-    /// fading out from share 1. Who calls it is the module spec's Open question on who changes a
-    /// crowd clip: nothing in the engine does.
+    /// Asking for the clip it plays (the same key: name and skeleton) does nothing, whatever the
+    /// phase and time, so a caller may ask every tick (ANIM-36); `set_clip` restarts it, or
+    /// replaces it by another clip of that name.
+    ///
+    /// During a fade: back to the outgoing clip reverses it, the two swapping with their phases,
+    /// rates and steps and the share becoming `1 − share`, and `phase` is ignored so the drawn mix
+    /// does not jump; once the share has reached 0 it is a new fade, from `phase`. To a third clip
+    /// drops whichever of the two shows less, and the other fades out from share 1.
+    ///
+    /// Who calls it is the module spec's Open question on who changes a crowd clip: nothing in the
+    /// engine does.
     pub fn crossfade_to(&mut self, clip: Arc<AnimClip>, phase: f32, time_s: f32) {
+        let key = crowd_clip_key(&clip.name, clip.skeleton);
+        if key == self.key {
+            return;
+        }
         if !(time_s.is_finite() && time_s > 0.0) {
             self.set_clip(clip, phase);
             return;
         }
-        let key = crowd_clip_key(&clip.name, clip.skeleton);
-        if let Some(fade) = self.fade.as_mut().filter(|f| f.key == key) {
+        let running = self.fade.as_mut().filter(|f| f.weight > 0.0);
+        if let Some(fade) = running.filter(|f| f.key == key) {
             // Back to the outgoing clip: the two swap.
             std::mem::swap(&mut self.clip, &mut fade.clip);
             std::mem::swap(&mut self.key, &mut fade.key);
@@ -254,18 +264,30 @@ impl PhaseOnly {
             fade.elapsed_s = time_s * (1.0 - fade.weight);
             return;
         }
-        let outgoing = ClipFade {
-            clip: std::mem::replace(&mut self.clip, clip),
-            key: std::mem::replace(&mut self.key, key),
-            phase: self.phase,
-            rate: self.rate,
-            step: self.step,
+        let playing = std::mem::replace(&mut self.clip, clip);
+        let playing_key = std::mem::replace(&mut self.key, key);
+        // A third clip mid-fade: the outgoing clip goes on fading out if it shows more.
+        let outgoing = match self.fade.take() {
+            Some(fade) if fade.weight > 0.5 => fade,
+            _ => ClipFade {
+                clip: playing,
+                key: playing_key,
+                phase: self.phase,
+                rate: self.rate,
+                step: self.step,
+                elapsed_s: 0.0,
+                time_s,
+                weight: 1.0,
+                weight_step: 0.0,
+            },
+        };
+        self.fade = Some(ClipFade {
             elapsed_s: 0.0,
             time_s,
             weight: 1.0,
             weight_step: 0.0,
-        };
-        self.fade = Some(outgoing);
+            ..outgoing
+        });
         self.phase = phase;
         self.step = 0.0;
     }
