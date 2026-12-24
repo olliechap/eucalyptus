@@ -277,15 +277,15 @@ pub(crate) fn grid(view: &View, low: f64, high: f64, anchor: [f64; 2]) -> Option
     ])
 }
 
-/// The `OceanView` uniform of `surface` for a view: `origin` is the scene's, and `sky_mips` the
-/// levels of the sky cubemap that reflections read, 0 for the analytic sky.
+/// The `OceanView` uniform of `surface` for a view: `origin` is the scene's, and `sky` which sky
+/// it mirrors (`MirroredSky::code`).
 pub(crate) fn ocean_uniform(
     surface: &OceanSurface,
     look: &OceanLook,
     corners: &GridCorners,
     anchor: [f64; 2],
     origin: WorldPos,
-    sky_mips: u32,
+    sky: u32,
 ) -> Vec<u8> {
     let [low, high] = extent(surface);
     let plane = 0.5 * (low + high);
@@ -310,7 +310,7 @@ pub(crate) fn ocean_uniform(
             share,
             0.0,
         ],
-        [now.len() as u32, from.len() as u32, sky_mips, 0].map(f32::from_bits),
+        [now.len() as u32, from.len() as u32, sky, 0].map(f32::from_bits),
         [ar, ag, ab, look.roughness],
         [sr, sg, sb, 0.0],
     ];
@@ -344,7 +344,7 @@ pub(crate) mod twin {
         pub lost: f32,
     }
 
-    /// `ocean_sin_cos`: the water kernel's polynomials.
+    /// `water_sin_cos`: the water kernel's polynomials.
     pub fn sin_cos(x: f32) -> [f32; 2] {
         let q = (x * std::f32::consts::FRAC_2_PI).round_ties_even();
         let r = (x - q * 1.570_312_5) - q * 4.838_268e-4;

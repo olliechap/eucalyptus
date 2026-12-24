@@ -1942,13 +1942,33 @@ the ribbon, beam and mesh stages, and lighting-volume modes evaluated at the pix
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | XS | ENV-07 | todo |
+| P5 | XS | ENV-07 | review |
 
 **Scope.** Filed by `reviews/p5/rendering-batch-signoffs.md` 7. `VfxFeature::uses` also declares
 `UseKind::Read` of `GBUFFER_DEPTH` and `GBUFFER_NORMAL` at `InsertionPoint::Lighting`. Gates: with the
 environment and VFX added in either order, a falling particle with depth collision rests on a calm sea and
 not on the bed 5 m below; the client's features still order without a contradiction; no golden moves.
 **Spec.** [vfx.md](../../modules/rendering/vfx.md), What to build 16.
+
+**Built (review).** The two declared reads, in `VfxFeature::uses`. The renderer builds a reader after what
+modifies the same target at the same point, so the simulation now reads the depth and the normals with the
+sea in them, whatever order a game adds its features in.
+
+- `particles_rest_on_the_sea_whichever_feature_is_added_first` is in `euc_env_render/tests/ocean.rs`, which
+  already has both crates. 50 particles with `CollideDepth` fall for 3 s onto a calm sea over a bed 5 m
+  down. All rest within 0.038 m of the sea in both orders. Without a sea they rest within 0.049 m of the
+  bed. The test's bound is 0.1 m. Before the change, with VFX added first, all fell to the bed.
+- The client's features still order: `the_surface_pass_runs_after_every_gbuffer_writer`, unedited, orders
+  the client's set and the world's G-buffer writers in 500 shuffled orders, VFX among them.
+- No golden moved.
+
+Ran on lavapipe: every test of `euc_vfx` with all features, `tests/ocean.rs` and `tests/wetness.rs` of
+`euc_env_render`, and `tests/client.rs` and `tests/look.rs` of `euc_client`; clippy with `-D warnings` on
+`euc_vfx` and `euc_env_render`; `cargo fmt --all --check`; `check-plan`, `check-settings`, `check-deps` and
+`check-code-pins`. The full `xtask ci` and `web-storage` have not run.
+
+Still open:
+- Person check: particles on the sea on a real GPU (carried to VER-23).
 
 ## Module rules for implementers
 

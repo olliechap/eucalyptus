@@ -44,7 +44,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Shade an isometric pixel scene: ramps, dither, shadows, light, sway | [Isometric style](iso-style.md) |
 | Run conversations with choices, barks and voice lines; cutscenes that switch data layers | [Dialogue and scenes](dialogue.md) |
 | Play music and sound effects | [Audio](audio.md) |
-| Ask where the water is for boats and swimming, draw the sea, and how many waves to use | [Water and waves](water.md) |
+| Draw a lake, a pool or the sea, colour it, raise or drain it, put lamps in it, and ask where the water is for boats and swimming | [Water and waves](water.md) |
 | Build for the browser and package a release | [Web build](web.md) |
 | Check frames without a person looking: screenshots, replays, CPU frames | [Checking frames](checking-frames.md) |
 | Tell the engine team what is missing | [Engine feedback](engine-feedback.md) |

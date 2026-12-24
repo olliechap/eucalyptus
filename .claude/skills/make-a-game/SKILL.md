@@ -27,7 +27,8 @@ isometric games only.
 ## 2. Check before you write
 
 Before writing any system of your own (UI, input handling, a camera, pathing, scene or place
-handling, a shading or post pass, sound, a page or build script, a screenshot tool):
+handling, a shading or post pass, lakes, pools or a sea (guide page `water.md`), sound, a page or
+build script, a screenshot tool):
 
 1. Search the guide and `what-to-use.md` for it.
 2. Search the engine's crates at the pin: `grep -rn "pub fn\|pub struct" <checkout>/engine/crates/<area>/`.
