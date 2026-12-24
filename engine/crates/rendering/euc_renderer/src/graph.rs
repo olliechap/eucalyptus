@@ -703,7 +703,7 @@ impl RenderGraph {
     }
 
     /// Says how many draws each bin of the draw arguments `args` holds, for lists made on the CPU
-    /// (REND-59). Without the count feature a pass must otherwise ask for every draw the list has
+    /// (REND-61). Without the count feature a pass must otherwise ask for every draw the list has
     /// room for, and a browser pays for each one, empty or not.
     pub fn set_draw_counts(&mut self, args: GraphBuffer, counts: [u32; crate::DRAW_BINS as usize]) {
         self.draw_counts.retain(|(id, _)| *id != args.id);

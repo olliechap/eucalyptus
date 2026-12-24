@@ -148,7 +148,7 @@ pub struct BloomSettings {
     /// Most downsample levels; the chain also stops at 8 pixels.
     pub max_levels: u32,
     /// Starts the chain at a quarter of the output on each axis instead of a half, and reads it back
-    /// with four samples a pixel instead of nine (POST-35). The glow loses its finest level.
+    /// with four samples a pixel instead of nine (POST-36). The glow loses its finest level.
     pub light: bool,
 }
 

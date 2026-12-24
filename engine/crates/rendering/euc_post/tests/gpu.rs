@@ -531,13 +531,13 @@ fn bloom_spreads_a_bright_pixel() {
     a_bright_pixel_spreads(false);
 }
 
-/// POST-35: a phone's bloom keeps the energy and the falloff, from a chain a level shorter.
+/// POST-36: a phone's bloom keeps the energy and the falloff, from a chain a level shorter.
 #[test]
 fn light_bloom_spreads_a_bright_pixel() {
     a_bright_pixel_spreads(true);
 }
 
-/// POST-35: the glow of a small highlight holds its brightness as the highlight moves, so it does not
+/// POST-36: the glow of a small highlight holds its brightness as the highlight moves, so it does not
 /// pulse. (A 13-tap first level and one composite tap swung by up to 180%.)
 #[test]
 fn light_bloom_holds_as_a_highlight_moves() {
@@ -571,7 +571,7 @@ fn light_bloom_holds_as_a_highlight_moves() {
     }
 }
 
-/// POST-35: the flare is as bright from a light chain as from a full one, to the difference in the
+/// POST-36: the flare is as bright from a light chain as from a full one, to the difference in the
 /// two blurs' shapes. Dividing the light chain by the full one's levels would double it here.
 #[test]
 fn light_bloom_leaves_the_flare_as_bright() {

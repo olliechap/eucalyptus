@@ -2670,7 +2670,7 @@ Still open:
 
 **Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1123. Its bounds are lavapipe measurements; the real GPU run is carried to VER-23. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
-### POST-35 A light bloom for phones
+### POST-36 A light bloom for phones
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|

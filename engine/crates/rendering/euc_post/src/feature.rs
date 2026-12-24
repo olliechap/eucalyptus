@@ -477,7 +477,7 @@ struct Gpu {
     taa_compact: bool,
     taa_layout: BindGroupLayout,
     down_first: PipelineHandle,
-    /// The light bloom's first level and composite (POST-35).
+    /// The light bloom's first level and composite (POST-36).
     bloom_light: [PipelineHandle; 2],
     down: PipelineHandle,
     up: PipelineHandle,

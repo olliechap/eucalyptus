@@ -5055,7 +5055,7 @@ person holding the phone.
 
 Phone is too slow to play there. The CPU's part is small, and keeping still shadows made no
 difference. A build that left out one part at a time then found where the time went. Median ms a frame
-at Phone, before and after REND-59:
+at Phone, before and after REND-61:
 
 | Left out | Before | After |
 |---|---|---|
@@ -5067,11 +5067,11 @@ at Phone, before and after REND-59:
 | Moving things | 126 | 96 |
 | Almost everything | 62 | 11 |
 
-REND-59 cut the empty draws behind the 62 ms. RHI-44, LGT-61 and POST-35 followed.
+REND-61 cut the empty draws behind the 62 ms. RHI-44, LGT-61 and POST-36 followed.
 
 **Still open.**
 - Find and cut the GPU cost that keeps the Pixel 6 slow: 8 frames a second at first, about 10.6 with
-  REND-59.
+  REND-61.
 - Person check: whether the shadows and the picture look right on the Pixel 6.
 - Person check: the same on a real iPhone in Safari (iOS 26 or newer).
 

@@ -3618,7 +3618,7 @@ error, or the upstream issue and a person's recorded decision.
 | P5 | S | RHI-34 | review |
 
 **Goal.** A page had no limit on the frames it queued: `end_frame` cannot wait there (RHI-34), and the
-browser's frame callback comes whether or not the GPU keeps up. The 73,728 draws REND-59 removed had
+browser's frame callback comes whether or not the GPU keeps up. The 73,728 draws REND-61 removed had
 slowed the page enough to hide it. Without them `xtask web-3d` queued 30 frames of 4 s each and ran
 out of time. It is also the likely cause of VER-75's first two phases on the Pixel 6 falling to 0.7 and
 0.3 frames a second; the next run there tells.
@@ -3631,7 +3631,7 @@ out of time. It is also the likely cause of VER-75's first two phases on the Pix
   native frame waits.
 
 **Tests.** `a_page_has_no_room_while_its_frames_are_unfinished`; `xtask web --smoke` passes on WebGL2
-and WebGPU; `xtask web-3d` settles again, though its picture is still past its golden's limit (REND-59).
+and WebGPU; `xtask web-3d` settles again, though its picture is still past its golden's limit (REND-61).
 
 **Ruling (the Decision Maker, 2026-12-24, not Ollie).** Approved; the `euc_rhi` change is signed off.
 Before `done`: frames a second with and without the wait on a light WebGL2 page and a light WebGPU

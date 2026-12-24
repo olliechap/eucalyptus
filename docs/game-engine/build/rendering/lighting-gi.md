@@ -8070,7 +8070,7 @@ is not measured yet.
 
 **Tests.** `the_lean_resolve_lights_as_the_whole_one_does` holds the two to the same picture;
 `the_lean_resolve_leaves_out_what_it_says`; `web_phone`'s `tests/town.rs` checks that Phone uses it. `xtask web-3d`'s picture is 0.0187 from its golden, as before
-this (REND-59 has the figures).
+this (REND-61 has the figures).
 
 **Ruling (the Decision Maker, 2026-12-24, not Ollie).** Approved, the source substitution and the choice
 included. Before `done`: the Pixel 6's frame time and startup time, and the picture test with the sky's

@@ -83,7 +83,7 @@
 
 **Done (TAAU at 33% and the upscalers compared, POST-34, done).** Tests only, no shader, setting or default changed. On lavapipe against the 16x supersampled reference (mean FLIP; TAAU, FSR 1, bilinear): thin wires 0.0159 / 0.0178 / 0.0375 at 67%, 0.0246 / 0.0336 / 0.0552 at 50% and TAAU 0.0434 against bilinear 0.0876 at 33%; pan 0.0289 / 0.0298 / 0.0396, 0.0332 / 0.0404 / 0.0540, and 0.0422 against 0.0781 at 33%. Every moving-wire ghost share is under 1%; at 33% TAAU matches bilinear on the moving wire (0.0087 against 0.0085), the thin-feature limit, and FSR 1 at 50% is worse than bilinear there (0.0129 against 0.0084). FSR asked for 33% draws at its 50% floor. Tests: `taau_quality_at_33_percent`, `upscalers_compared_on_the_quality_scenes`; the bounds are these measurements plus about 30%, for a real GPU to confirm (VER-23).
 
-**Review (a light bloom, POST-35, review).** `r.post.bloom_light` (on at Phone) starts the bloom chain at a quarter of the output on each axis, a level shorter, and composites it with four bilinear samples a pixel instead of nine. Its look is not approved yet.
+**Review (a light bloom, POST-36, review).** `r.post.bloom_light` (on at Phone) starts the bloom chain at a quarter of the output on each axis, a level shorter, and composites it with four bilinear samples a pixel instead of nine. Its look is not approved yet.
 
 ## Purpose and scope
 

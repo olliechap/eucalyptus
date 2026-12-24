@@ -5298,7 +5298,7 @@ device without the target. Filed by the REND-15 ruling (reviews/rend15-extended-
 
 **Spec.** Materials spec, "4-bit shading models" (a v3 change owned by the renderer).
 
-### REND-59 Ask only for the draws a list holds
+### REND-61 Ask only for the draws a list holds
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
@@ -5319,7 +5319,7 @@ nothing drawn.
 
 VER-75's town now asks for 27 a frame.
 
-**Not covered (REND-60).** Lists the GPU culls: only the GPU knows their counts. The web client does
+**Not covered (REND-62).** Lists the GPU culls: only the GPU knows their counts. The web client does
 not run that culling.
 
 **Tests.** `passes_ask_only_for_the_draws_the_lists_hold`; `web_phone`'s `tests/town.rs` holds every
@@ -5332,16 +5332,16 @@ Chrome 158. The two differ at edges and in shadow noise. With this alone the run
 
 **Spec.** Renderer spec, "Implementation status".
 
-### REND-60 Fewer empty draws after GPU culling without a count buffer
+### REND-62 Fewer empty draws after GPU culling without a count buffer
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P7 | S | REND-59 | todo |
+| P7 | S | REND-61 | todo |
 
 **Scope.** On a device without `MULTI_DRAW_INDIRECT_COUNT`, a pass over lists the GPU culled still asks
 for every draw a bin has room for. Bound it by what the CPU knows before culling, such as the
 instances or meshes in each bin. It matters once a page runs `euc_geometry`'s culling; no page does
-yet. Filed by REND-59.
+yet. Filed by REND-61.
 
 **Spec.** Renderer spec, "Implementation status".
 

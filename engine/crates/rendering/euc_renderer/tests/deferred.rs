@@ -358,7 +358,7 @@ fn instances_of_one_mesh_draw_as_one_instanced_draw() {
     assert_eq!(colours.len(), 5, "{colours:?}");
 }
 
-/// REND-59: a browser runs every indirect draw a pass asks for as a call of its own, empty or not,
+/// REND-61: a browser runs every indirect draw a pass asks for as a call of its own, empty or not,
 /// so a pass over lists the CPU made asks for the draws they hold, never for all they have room for.
 #[test]
 fn passes_ask_only_for_the_draws_the_lists_hold() {

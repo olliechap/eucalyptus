@@ -119,7 +119,7 @@ pub struct FrameReport {
     /// Command lists the frame was recorded into: more than one with `r.graph.parallel_record`.
     pub command_lists: usize,
     /// Indirect draws the frame asked for, at most ([`euc_rhi::EncoderStats::indirect_draws`]).
-    /// A browser pays for each, empty or not (REND-59).
+    /// A browser pays for each, empty or not (REND-61).
     pub indirect_draws: u32,
     /// Translucency queue items no pass drew (REND-14): submitted by a feature that builds after
     /// the queue is drawn, or in a view that draws no queue, such as a shadow view.

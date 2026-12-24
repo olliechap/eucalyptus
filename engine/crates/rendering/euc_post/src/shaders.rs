@@ -814,7 +814,7 @@ fn fs_down_first(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return first_level(downsample13(pos.xy / max(floor(out_size), vec2<f32>(1.0))));
 }
 
-// The light bloom's first level, a quarter of the output on each axis (POST-35): a tent over 8 by 8
+// The light bloom's first level, a quarter of the output on each axis (POST-36): a tent over 8 by 8
 // source pixels, in 16 taps of 2 by 2, so a small highlight's glow holds as it moves.
 @fragment
 fn fs_down_first_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
@@ -897,7 +897,7 @@ fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return blend_bloom(scene, b / 16.0);
 }
 
-// Four bilinear samples of the chain a pixel, half a texel out (POST-35).
+// Four bilinear samples of the chain a pixel, half a texel out (POST-36).
 @fragment
 fn fs_composite_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let scene = hdr_finite4(textureLoad(scene_tex, vec2<i32>(pos.xy), 0));

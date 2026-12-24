@@ -364,7 +364,7 @@ pub struct EncoderStats {
     pub compute_passes: u32,
     pub draws: u32,
     /// Indirect draws asked for, at most: the `max` of each multi-draw. A browser runs each as a
-    /// call of its own, empty or not (REND-59).
+    /// call of its own, empty or not (REND-61).
     pub indirect_draws: u32,
     pub dispatches: u32,
     pub copies: u32,
