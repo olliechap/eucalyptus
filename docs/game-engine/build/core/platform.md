@@ -2582,3 +2582,48 @@ Person check:
 
 - A game in another site's iframe without `allow="pointer-lock"`, in Chrome, Firefox and Safari: the
   first click turns the mouse free, and the default edge speed is comfortable.
+
+### PLAT-44 A 3D page draws fewer pixels on a phone
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PLAT-26, SET-20 | review |
+
+**Goal.** A phone's screen has two to three and a half pixels a point, and every pass at the canvas's
+full size (glow, smoothing, tone mapping, the interface) pays for all of them. On a Pixel 6 the test
+town took 44 ms a frame at 1080 by 2008 and 13 ms at half that on each side. Let a page draw its
+canvas smaller and have the browser enlarge it.
+
+**Built (review).**
+- `plat.max_pixel_ratio`: the most pixels a point a 3D page draws at; 0, the default, is no limit, and
+  Phone's is 1.75. `capped_pixel_ratio` applies it and `window_drawing_size` takes it.
+- The client applies it only where it has a 3D world: a game with none keeps every pixel for its text
+  and pixel art. A game with both (`ClientDesc::two_d_with_world`) is limited, and can set it to 0. It does nothing outside a browser, where a swapchain must match its window.
+- `Client::scale_factor` and `ui_scale` follow it, so text and controls keep their size, and the
+  cursor and fingers are moved onto the smaller drawing as they are for a canvas fitted to the GPU's
+  largest texture.
+
+**Tests.** `euc_platform`'s `a_pixel_ratio_is_capped_only_above_the_cap`; the phone page (VER-75) in a
+browser.
+
+**Measured on a Pixel 6** (Ollie, 2026-12-24; 412 by 915 points at 2.625, 90 Hz):
+
+| Limit | Render scale | Canvas | Frames a second | Median ms | Slowest 5% ms |
+|---|---|---|---|---|---|
+| None | 0.5 | 1080 x 2008 | 23.5 | 44.2 | 44.7 |
+| 1.75 | 0.5 | 720 x 1339 | 45.7 | 22.1 | 22.8 |
+| 1.75 | 0.5, a later run | 720 x 1339 | 42.2 | 22.2 | 33.3 |
+| 1.75 | 0.6 | 720 x 1339 | 36.8 | 22.4 | 33.4 |
+| 2 | 0.5 | 823 x 1530 | 38.0 | 22.3 | 33.3 |
+| 1.5 | 0.67 | 617 x 1147 | 40.9 | 22.2 | 33.4 |
+
+**Decided (the Decision Maker, 2026-12-24, not Ollie).** 1.75 with render scale 0.5: the fastest
+of these, and close to the unlimited picture. It gave 42 to 46 frames a second over two runs, evenly
+paced in the first and with about one frame in seven a refresh late in the second. Why they differ is not
+known; heat was not measured. The values were kept after the second run. Ollie noticed no blur on the phone. The
+rules above stand.
+
+**Before `done`.** An iPhone measured at 1.75 and 2: it has 3 pixels a point, so the value is
+provisional there.
+
+**Spec.** [platform.md](../../modules/core/platform.md).

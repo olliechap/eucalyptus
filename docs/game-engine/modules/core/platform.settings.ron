@@ -72,6 +72,22 @@
             spec: "What to build",
         ),
         (
+            // The spec has no such row. 0 keeps what every page did before it.
+            key: "plat.max_pixel_ratio",
+            name: "Sharpest canvas",
+            help: "The most pixels per point a 3D game's page draws its final picture and interface at; the browser enlarges it to the screen. Phones have 2 to 3.5 pixels per point. 0 uses them all.",
+            section: "Display",
+            kind: Float(min: 0, max: 4),
+            default: 0.0,
+            // Every pass at the full screen's size costs a phone most: a Pixel 6 has 2.625.
+            phone: 1.75,
+            scope: Game,
+            cost: [Gpu],
+            phase: 5,
+            live: true,
+            spec: "What to build",
+        ),
+        (
             key: "plat.pump_budget_ms",
             name: "Event pump budget",
             help: "Longest time the OS event pump may run in one frame. Events left over wait for the next frame.",

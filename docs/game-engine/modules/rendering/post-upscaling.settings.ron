@@ -42,7 +42,7 @@
             section: "Upscaling",
             kind: Float(min: 0.33, max: 1),
             default: 0.67,
-            // Half of a phone screen's two or three pixels per point is one or more.
+            // Of the 1.75 pixels a point a phone's page draws at (`plat.max_pixel_ratio`), 0.875.
             phone: 0.5,
             scope: Game,
             player: Machine,
