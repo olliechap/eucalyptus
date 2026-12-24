@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/world-partition.md](../../modules/world/world-partition.md) |
 | Crates | `euc_world`, `euc_world_cook` |
-| Level now | interiors and portals (WPART-15, review); the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, done); the spatial index and queries (WPART-12, done); data layers and level instances (WPART-10 and WPART-11, done); persistence hooks (WPART-13, done); HLOD proxies as merged meshes and impostor placements, cached per cell (WPART-08, WPART-19 and WPART-20, done) |
+| Level now | interiors and portals (WPART-15, done); the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, done); the spatial index and queries (WPART-12, done); data layers and level instances (WPART-10 and WPART-11, done); persistence hooks (WPART-13, done); HLOD proxies as merged meshes and impostor placements, cached per cell (WPART-08, WPART-19 and WPART-20, done) |
 | Next level | v1 (P4), interiors and in-house index (P5), batched server membership (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -43,7 +43,7 @@ generated world to stream, steer and read (WPART-21, done). Verification's strea
 pass the Target limits; in a release build the partition's update cost about 2.7 ms a tick there,
 which wants a profile before the P4 world. Memory's cell arenas (MEM-06, review) exist; staging a
 cell's data in one is WPART-22. Nav tiles stream as the `nav` payload kind from `euc_nav_world`
-(NAV-07, done). Interiors and portals (WPART-15, review) are in the manifest (version 2), searched per source
+(NAV-07, done). Interiors and portals (WPART-15, done) are in the manifest (version 2), searched per source
 through a `PortalGraph` with door state, and streamed and activated as a diff on their active
 host; their gate, `interior_hop` (WPART-39, review), walks 88 doors of a generated street. A world
 file can list interiors and portals, and `WorldStatics` draws the meshes inside (WPART-41, review). Each
@@ -3148,7 +3148,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | WPART-11, WPART-13, WPART-14 | review |
+| P5 | L | WPART-11, WPART-13, WPART-14 | done |
 
 **Ruling.** Expanded by delegated ruling (Decision Maker, 2026-12-18):
 `reviews/wpart15-ruling.md`, D1 to D10. An interior is keyed to one exterior host cell (the cell
@@ -3260,8 +3260,8 @@ Still open:
 - Its gate, `interior_hop` over a generated city with 88 doors, is WPART-39 (review).
 - Person check, met (delegated, `reviews/done-sweep/sweep11-ruling.md` and
   `reviews/p5/rendering-batch-signoffs.md` 4): the MWMF v2 interior and
-  portal tables (module "Human review required"). WPART-15 is marked once WPART-39 is at review or
-  done (D9); the format needs no second read unless its bytes change.
+  portal tables (module "Human review required"). The format needs no second read
+  unless its bytes change.
 - Carried to VER-20: the `euc.world.activate` span through the full `interior_hop` on the
   reference machine (WPART-39).
 - Not built here, filed: portal frusta and HLOD inside (WPART-40, review); interiors from the world file,
@@ -3278,6 +3278,8 @@ bump caught by the schema hash. A failing test for each D3 refusal. Person check
 review): the MWMF v2 interior and portal tables.
 
 **Spec.** Task slicing step 12; What to build item 13; Evolution path v2; "Interiors and portals".
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-24): `reviews/done-sweep/sweep11-ruling.md` approved the MWMF v2 format, whose reader and writer have not changed since, and held the package only until WPART-39 was at review or done (`reviews/wpart15-ruling.md` D9). WPART-39 is at review. The activate span on the reference machine is WPART-39's, for VER-20. Base: main `142ea5fe1`, which passed the full `xtask ci` as `0acf5ab3b` (same tree, `08375a092`; layer 1.3.275 on, no message from it). Every dependency is `done`.
 
 ### WPART-16 Scene-aware HLOD: baked material atlases
 
@@ -4486,7 +4488,7 @@ failing on interior pop-ins by name; the round-trip and run-twice tests cover th
 done: the `euc.world.activate` span ≤ 1.0 ms (hard) through the full `interior_hop` on the
 reference machine.
 
-**Built (review).** As the text. Provisional on: WPART-15 (review); VER-06 is done. Choices made here:
+**Built (review).** As the text. Provisional on: WPART-15 (done); VER-06 is done. Choices made here:
 
 - *The street.* It runs along the middle of the row of cells north of the origin, centred on it:
   buildings 32 m apart on both sides, 8 to a cell, front rooms 20 × 12 m and back rooms
@@ -4595,7 +4597,7 @@ hall in a 2 km city, checking invariant 2 on every tick:
 **Review.** No hash container in the look. WPART-15's tests unchanged. A world without interiors
 or without proxies plans as before.
 
-**Built (review).** As the text. Provisional on: WPART-15 and WPART-48 (review); WPART-09 is done.
+**Built (review).** As the text. Provisional on: WPART-48 (review); WPART-15 is done; WPART-09 is done.
 Choices made here:
 
 - *Only deep inside.* Nothing drops within 40 m of a way out by path, nor within what the source

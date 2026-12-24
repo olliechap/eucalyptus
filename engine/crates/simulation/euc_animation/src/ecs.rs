@@ -135,6 +135,12 @@ pub struct AnimStats {
     pub motion_switches: u32,
     /// Matched characters due a search but over the cap; they wait.
     pub motion_queries_deferred: u32,
+    /// PhaseOnly characters (with or without a [`crate::CrowdAnim`]) crossfading after this
+    /// tick's advance ([`crate::PhaseOnly::crossfade_to`], ANIM-27).
+    pub crowd_fading: u32,
+    /// Crowd characters promoted this tick while their PhaseOnly crossfaded: the fade goes with
+    /// the PhaseOnly (ANIM-27).
+    pub crowd_fades_dropped: u32,
 }
 
 impl Resource for AnimStats {}

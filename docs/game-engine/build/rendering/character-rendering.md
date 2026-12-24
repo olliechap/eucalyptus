@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/character-rendering.md](../../modules/rendering/character-rendering.md) |
 | Crates | `euc_char_render` (L3) |
-| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26); crowd switch fade (CHAR-31); a lighter mesh per LOD (CHAR-36) |
+| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26); crowd switch fade (CHAR-31); crowd parts (CHAR-32); alpha-cut crowd parts (CHAR-35); skin on crowd bodies (CHAR-33); a lighter mesh per LOD (CHAR-36) |
 | Next level | v1 for the 3D slice's cast (P3a), skin, hair and crowds (P5), 150-participant LOD (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -46,13 +46,24 @@
 - Crowd switch fade (CHAR-31, review): a crowd member the cap turns or whose tier makes it an
   impostor dissolves over `r.char.crowd_switch_frames` frames with CHAR-28's screen door, and an
   incoming body waits as its impostor so the cap stays hard.
+- Crowd parts (CHAR-32, review): a crowd mesh's submeshes draw one instanced draw a part with the
+  materials its outfit gives, on bodies, promoted characters and impostors baked per outfit;
+  shadows draw the whole mesh.
+- Alpha-cut crowd parts (CHAR-35, review): a crowd mesh part with a coverage
+  (`Crowds::set_part_coverage`) is cut in `char.crowd`, the renderer's shadow views and
+  lighting's maps, on the promoted character and in a masked impostor bake.
+- Skin on crowd bodies (CHAR-33, review): a crowd member with a skin profile
+  (`Crowds::set_skin`, or its entity's `CharacterSkin`) draws its first part with skin model 1,
+  its family and its bind-pose curvature, as its promoted character does.
+- Crowd clip crossfades (ANIM-27, review): a fading crowd body draws the mix of its two clips'
+  palettes, blended once a frame into rows its atlas reserves and read as a one-frame clip; no
+  shader change.
 - A lighter mesh per LOD (CHAR-36, review): `Characters::set_mesh_lods` gives a mesh's
   characters a lighter near and crowd mesh on the same skeleton, with `r.char.near_cap`.
 - Garments (CHAR-11, in review): `CharacterCloth` steps a `ClothSim` for one submesh, which is drawn
   where the simulation put it, with rebuilt normals, through geometry's `set_deformed`.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
-  skipping unseen skinning, `CharacterLodChain`, crowd meshes with parts
-  (CHAR-32), skin on crowd bodies (CHAR-33), variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, the cloth sheen model (CHAR-44), the `r.char.*`
+  skipping unseen skinning, `CharacterLodChain`, variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, the cloth sheen model (CHAR-44), the `r.char.*`
   settings other than the debug view, the `char.*` surface. Settings: 13 keys, 7 live
   (`r.char.lod_distances_m`, `r.char.hero_cap`, `r.char.near_cap`, `r.char.lod2_cap`, `r.char.crowd_fade_pct`,
   `r.char.lod2_cap_margin_pct`, `r.char.crowd_switch_frames`): `r.char.debug_view` is read, but it is a
@@ -1867,7 +1878,7 @@ characters and the renderer's own skinned bin read the material's normal map, an
 `set_normal_map` becomes a shim. The unpacking and frame already match materials', so the switch
 is invisible in the image. The part coverage CHAR-20 holds on the character
 (`set_part_coverage`: the alpha-cut texture and cutoff) is read from the material too, so
-`set_part_coverage` becomes a shim (added by the CHAR-20 done ruling, `reviews/done-sweep/batch31-ruling.md` F2).
+`set_part_coverage` becomes a shim (added by the CHAR-20 done ruling, `reviews/done-sweep/batch31-ruling.md` F2). The crowd's part coverage (CHAR-35: `Crowds::set_part_coverage`, held per crowd mesh part) is read from each outfit's part material too, which also gives a coverage per outfit (`reviews/p5/char35-expansion-ruling.md` R15).
 
 The material's base colour, metallic-roughness and emissive textures are read the same way (added by
 KERN-53). Today `fs_character` takes only the scene entry's factors, so a model painted by a texture
@@ -3328,7 +3339,7 @@ maps to `Minimal`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | CHAR-25 | todo |
+| P5 | S | CHAR-25, GEOM-34 | blocked: GEOM-34 |
 
 **Scope.** Filed by `reviews/p5/next-wp-after-char08-ruling.md` (R2). `euc_client`'s lighting
 takes the character hook but not geometry's impostor table, so in a client game crowd
@@ -3340,6 +3351,13 @@ way to take one impostor table for the impostor feature and for lighting
 this is expanded. Gate: in a client game with crowd impostors, a member walking out through
 80 m keeps its cascade shadow on every frame, and a game that adds its own impostor feature
 still starts.
+
+Stopped (2026-12-18) under `reviews/p5/char30-coverage-ruling.md` R4. The client wiring is
+built and kept on the local branch `local/char-30-wip` (86ab1b54). The member's cascade shadow
+never drops, but its impostor's averages 0.738 of the body's at 2048 texels and 0.784 at 4096,
+against the bound [0.8, 1.25]. GEOM-34 locates and fixes that first. A person may instead
+accept another bound (Human review), which removes the dependency. Ruling:
+`reviews/p5/next-wp-after-char31-ruling.md` (R14).
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds;
 Integration points: geometry, lighting-gi).
@@ -3649,19 +3667,335 @@ selection; Crowds).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-26 | todo |
+| P5 | M | CHAR-26, CHAR-31 | review |
 
-**Scope.** Filed by `reviews/p5/char26-expansion-ruling.md` (R2). A crowd mesh draws one material
-for all its triangles, so a pedestrian's skin, clothes and hair cannot differ, and its variant
-recolours the whole body. Draw each of a crowd mesh's submeshes (REND-37) with its own material,
-as CHAR-19's characters do: one instanced draw a mesh and part. The variant table gains an outfit
-per part. Alpha-cut parts are cut in `char.crowd` and the crowd shadow pipelines with CHAR-20's
-coverage. Translucent parts go through the translucency queue or are refused, which is chosen when
-this is expanded. Their shadows are the "Still to do" item CHAR-25 left. How parts reach the
-impostor is chosen when this is expanded: one group tint colours a whole impostor, so per-part
-colour needs a part mask in the bake or a bake per outfit set. Gate: a two-part crowd member draws
-like its two-part character twin (CHAR-07's twin bounds); a promoted pedestrian keeps each part's
-outfit; a cut part's holes show in its shadow; and with one part, frames are CHAR-26's.
+**Goal.** A crowd mesh with submeshes draws each part with its own material, one instanced draw
+a part. A variant's outfit gives a material per part, worn by the body, the band, the promoted
+character and an impostor baked for that outfit. Shadows, one-part meshes and the table's format
+are unchanged. Alpha-cut parts are CHAR-35. Ruling: `reviews/p5/next-wp-after-char31-ruling.md`
+(R1 to R15).
+
+**Read first.** The ruling. Module spec:
+- Implementation status: part materials (CHAR-19), part domains (CHAR-20), CHAR-22, CHAR-25,
+  CHAR-26, CHAR-28 and CHAR-31;
+- Crowds; What to build 14 to 16; Data formats (the variant table); Known traps; Human review
+  required.
+
+CHAR-19, CHAR-22, CHAR-26 and CHAR-31 in this build spec, with their `Built` paragraphs, and
+`reviews/p5/char26-expansion-ruling.md` R6 to R9. Code:
+- `euc_char_render`:
+  - `src/crowd.rs`: `vs_crowd`, `CrowdRenderBatch`, `BatchDraw`, `MeshEntry`, `Member`,
+    `add_mesh`, `spawn`, `despawn`, `set_impostor`, `add_variants`, `set_variants`, `look_of`,
+    `apply_look`, `variant_colour`, `prepare`, `entry_words`, `push_entry`, `batch_of`, `decide`
+    (where a slot reaches `band_share` and CHAR-31's untimed rule), `crowd_posed_mesh`;
+  - `src/feature.rs`: `set_part_materials`, the per-part draw loop, the ECS syncs,
+    `apply_character_look`;
+  - `tests/crowds.rs`, `tests/crowd_variants.rs`, `tests/crowd_fade.rs`,
+    `tests/crowd_shadows.rs`;
+- `euc_renderer`: `MeshData::parts`, `GpuScene::spawn_part` (REND-38), `shaders.rs`
+  (`draw_entry`, `DRAW_FADE_MAX_SLOT`, `mesh_faded_out`);
+- `euc_geometry_build::impostor` (`BakeMesh::sections`, `BakeMaterial`).
+
+**Change.**
+- `euc_char_render`:
+  - `src/crowd.rs`:
+    - `MAX_CROWD_PARTS`; `MeshEntry`'s part ranges; `Member`'s part instances;
+    - `add_mesh` (the part limit), `spawn` and `despawn` (models of n parts) (R4);
+    - `prepare`'s G-buffer list part by part, and `CrowdRenderBatch::part` (R3);
+    - the largest part slot in the fade limit (R4);
+    - outfit lists, `add_part_variants`, `look_parts`, and `apply_look` per part (R6);
+    - `set_outfit_impostor`, `outfit_impostor`, the member's impostor and the group tint (R5);
+    - `parts`, `part_instances`;
+    - the rustdoc of `CrowdStats::batches`, `CrowdRenderBatch`, `set_variants`, `look`,
+      `set_impostor` and `crowd_posed_mesh`.
+  - `src/feature.rs`: the promoted character's parts (R7).
+  - `src/lib.rs`: exports, and the crate doc's list of what is built.
+- Tests: new `euc_char_render/tests/crowd_parts.rs`. No existing test changes.
+- Docs as Step 8 lists.
+
+No `Cargo.toml`, WGSL, pipeline, crate, third-party dependency, setting, golden, baseline or
+budget row changes. `euc_geometry`, `euc_geometry_build`, `euc_renderer`, `euc_rhi`,
+`euc_lighting`, `euc_animation`, `euc_population` and `euc_client` are not changed.
+
+**API.**
+
+```rust
+// euc_char_render::crowd
+/// Most parts a crowd mesh has (CHAR-32): each is one instanced draw a view and one scene slot a
+/// member.
+pub const MAX_CROWD_PARTS: usize = 8;
+
+pub struct CrowdRenderBatch {
+    pub mesh: CrowdMeshId,
+    pub atlas: CrowdAtlasId,
+    /// The mesh part this batch draws; 0 for a one-part mesh (CHAR-32).
+    pub part: u32,
+    pub first_instance: u32,
+    pub instances: u32,
+}
+
+impl Crowds {
+    /// A crowd mesh's part count; `None` for an unknown mesh.
+    pub fn parts(&self, mesh: CrowdMeshId) -> Option<u32>;
+    /// The scene instances of a member's later parts, after `instance`'s, in part order.
+    pub fn part_instances(&self, id: CrowdId) -> Vec<InstanceId>;
+    /// `add_variants` with a material per part for each outfit (1 to `MAX_CROWD_PARTS`; one
+    /// material covers every part).
+    pub fn add_part_variants(
+        &self,
+        scene: &GpuScene,
+        table: &CrowdVariantTable,
+        outfits: &[Vec<MaterialId>],
+    ) -> Result<CrowdVariantsId, CharacterError>;
+    /// One material a part of `mesh` for a pedestrian seeded `seed`; `None` when `look` is.
+    pub fn look_parts(&self, mesh: CrowdMeshId, seed: u64) -> Option<Vec<MaterialId>>;
+    /// The impostor, baked in outfit `outfit`'s part materials, for the members wearing it.
+    pub fn set_outfit_impostor(
+        &self,
+        mesh: CrowdMeshId,
+        outfit: u16,
+        impostor: Option<ImpostorId>,
+    ) -> Result<(), CharacterError>;
+    pub fn outfit_impostor(&self, mesh: CrowdMeshId, outfit: u16) -> Option<ImpostorId>;
+}
+```
+
+If a name or signature must differ to fit the code, change the spelling, not the meaning, and
+say so in the PR.
+
+**Steps.**
+1. **Parts and models.** Add the part ranges, `MAX_CROWD_PARTS`, `spawn` and `despawn` as models,
+   `parts` and `part_instances`, and the per-part G-buffer list and batches. Then run
+   `cargo test -p euc_char_render`. Every existing test must pass unchanged (R12).
+2. **Outfit lists** (R6) and the promoted character (R7). Run `cargo test -p euc_char_render`.
+3. **Outfit impostors** (R5), and the fade limit on the largest part slot (R4).
+4. **Tests**: `part_outfits_bind_by_part_count`,
+   `a_two_part_crowd_member_draws_like_its_two_part_character_twin` and
+   `parts_draw_one_batch_a_part_and_shadows_stay_whole`.
+5. **The look on every form**: `each_part_wears_its_outfit_on_every_form`,
+   `outfits_without_their_own_impostor_keep_char_26_s_tint` and
+   `a_parted_member_fades_with_no_hole_or_extra`.
+6. **Promotion and one part**: `a_promoted_pedestrian_keeps_each_part_s_outfit` and
+   `one_material_outfits_on_parts_draw_as_one_part`.
+7. **Checks**: every command under Done when, the web profile run included.
+8. **Docs** (R13, R14):
+   - Module spec:
+     - a new Implementation status paragraph after CHAR-31's: "Done (crowd meshes with parts,
+       CHAR-32, in review)", in the terms above. It carries the measured numbers, R13's person
+       checks and records, and "Provisional on CHAR-26 and CHAR-31 (and CHAR-07, CHAR-08,
+       CHAR-25, CHAR-28, CHAR-29 and ANIM-11), all in review";
+     - "Still to do":
+       - replace "crowd meshes with parts, alpha-cut and translucent ones and their shadows
+         among them (CHAR-32)" with "alpha-cut crowd parts and their shadows (CHAR-35),
+         translucent crowd parts, a tint per crowd part";
+       - "outfit roughness and metallic on crowd impostors" becomes "outfit roughness and
+         metallic on crowd impostors without their own bake";
+       - "crowd impostors' shadows in the client's lighting maps (CHAR-30)" becomes "...
+         (CHAR-30, after GEOM-34)".
+
+     Do not edit the LOD table, "Risks and open questions", Design decisions, Human review
+     required, Data formats or the Definition of done boxes.
+   - Build spec:
+     - this WP's Status and its `Built` paragraph;
+     - "Where the code stands": a bullet after CHAR-31's, "Crowd parts (CHAR-32, review): a
+       crowd mesh's submeshes draw one instanced draw a part with the materials its outfit
+       gives, on bodies, promoted characters and impostors baked per outfit; shadows draw the
+       whole mesh";
+     - in "Missing", "crowd meshes with parts (CHAR-32)" becomes "alpha-cut crowd parts
+       (CHAR-35)";
+     - the Level now row gains "crowd parts (CHAR-32)";
+     - CHAR-35 and GEOM-34 filed and CHAR-30's row changed, as the ruling lists.
+   - `progress.md` and `docs/what-to-use.md`, as the ruling's list says.
+
+**Tests.** Generated neutral data only: CHAR-07's bar and CHAR-28's tube, split into parts by
+height, grey and plain coloured materials, and no names from any game. GPU tests return early with
+no adapter, and ran on lavapipe here.
+- "Split by height": part 0 is the triangles whose vertices' mean height is below the joint
+  (1 m), and part 1 is the rest. A three-part split uses thirds of the height.
+- Outfit A is `[grey (0.5, 0.5, 0.5), red (0.7, 0.2, 0.2)]` and outfit B is
+  `[grey, blue (0.2, 0.3, 0.7)]`. Row 0 is (A, tint 1) and row 1 is (B, tint (0.9, 0.9, 1.0)).
+- "A part's interior" is the pixels at least 2 pixels (Chebyshev) from the silhouette and from the
+  other part in the body twin's capture. Every interior used in a colour check has at least
+  1,000 pixels; the test asserts that before it checks a colour. If a part's interior is smaller,
+  move the member nearer or use a view of up to 512 × 512. That is not a loosening.
+
+`euc_char_render/tests/crowd_parts.rs` (GPU):
+- `part_outfits_bind_by_part_count`:
+  - `add_part_variants` refuses an empty list, a list of nine, an unknown material and a
+    translucent one;
+  - `set_variants` refuses a three-material outfit on a two-part mesh, and takes one-material
+    and two-material outfits;
+  - `look_parts` gives the outfit's list, or its one material twice;
+  - `add_mesh` refuses a nine-part mesh;
+  - a one-part member has no part instances, and a two-part member has one;
+  - after `despawn`, `scene.slot` of every part is `None`;
+  - `set_outfit_impostor` is refused with no table, for an outfit past the table's, and for an
+    unknown mesh. It reads back, and `set_variants` clears it.
+- `a_two_part_crowd_member_draws_like_its_two_part_character_twin`. CHAR-07's four
+  `(phase, facing)` poses of the split bar. The crowd member wears row 0, and its twin character
+  is spawned with `spawn_parts([grey, red])` and the same tint:
+  - CHAR-07's `assert_twins` on the normals and depth, within 1% and 2/255;
+  - the same `compare` on the Albedo captures, within 1% and 2/255;
+  - the worst share and channel are printed.
+- `parts_draw_one_batch_a_part_and_shadows_stay_whole`. Ten members of the three-part bar in
+  view:
+  - `batches()` has three entries for the mesh, parts 0, 1 and 2 in that order, each with
+    `instances == 10` and consecutive `first_instance` (0, 10, 20);
+  - `stats().batches == 3` and `stats().drawn == 10`;
+  - in CHAR-25's renderer shadow view and in its lighting cascade rig, a three-part member's
+    depth equals, texel for texel, that of a member of the same mesh without submeshes;
+  - `shadow_stats()` is equal for the two.
+- `each_part_wears_its_outfit_on_every_form`. The split tube at a distance where each part's
+  interior is at least 1,000 pixels. Outfit A and outfit B each have an impostor baked as R5
+  says, with sections per part. Seeds wear row 0 and row 1. The forms are:
+  - body (tier `Player`);
+  - band (CHAR-28's share 8, by distance);
+  - switch (CHAR-31's share 8, from a tier toggle);
+  - impostor (tier `Minimal`);
+  - promoted character (ECS, as `ten_thousand_seeds_keep_their_variant_through_promotion`
+    promotes).
+
+  For body, band, switch and character, every pixel of each part's interior is within 1/255 of
+  that part's colour (its outfit material's base colour times the tint), with `look_bytes` as
+  CHAR-26 measures. For the impostor:
+  - each part's median over its interior is within 1/255 of that colour;
+  - at least 98% of the interior's pixels are nearer to their own part's colour than to the
+    other part's.
+
+  The worst values are printed per form and part.
+- `outfits_without_their_own_impostor_keep_char_26_s_tint`. On the split tube with a white mesh
+  bake:
+  - with no outfit impostor, a row-1 impostor member's group places the mesh's impostor, and
+    `Impostors::tint(group)` equals grey times row 1's tint, component by component (CHAR-26's
+    rule, part 0's colour). Both parts' interiors show that colour within 1/255;
+  - after `set_outfit_impostor(mesh, 1, Some(b))`, the group places `b`, and its tint equals row
+    1's tint exactly;
+  - after `set_outfit_impostor(mesh, 1, None)`, it is back to the mesh's impostor.
+- `a_parted_member_fades_with_no_hole_or_extra`. CHAR-28's twins (body: tier `Player`; impostor:
+  tier `Minimal`) for a split-tube member wearing outfit A with its own impostor:
+  - a walk through the band, and a CHAR-31 tier switch at 40 m;
+  - CHAR-28's `holes_and_extras` is (0, 0) on every frame;
+  - every part's entry carries the member's share: each part's pixels split with the impostor's.
+- `a_promoted_pedestrian_keeps_each_part_s_outfit`. ECS crowd entities on the two-part tube with
+  a two-part character mesh, 64 seeds over a four-row table of two outfits:
+  - as crowd bodies, `instance` and `part_instances` have the materials `look_parts` gives;
+  - promoted (CHAR-26's mechanism), the character's `instance` and `part_instances` have the
+    same materials, and the tint is the look's;
+  - demoted again, the crowd body has them again. 0 mismatches;
+  - on one seed, each part's interior albedo on the last crowd frame and the first character
+    frame differs by at most 1/255;
+  - with a three-part character mesh, parts 0 and 1 take the look and part 2 keeps part 0's
+    material;
+  - a seed of `None` puts every character part back to `SkinnedCharacter::material`.
+- `one_material_outfits_on_parts_draw_as_one_part`:
+  - the split bar wearing a v1 table (`add_variants`, one material) is bit-identical in the
+    Albedo, Normal and Depth captures to the same bar without submeshes;
+  - so is the split bar with no table;
+  - the Id capture is not compared (R9).
+
+Existing tests: none changes (R12).
+
+**Settings.** None. `cargo run -p xtask -- check-settings` passes unchanged.
+
+**Done when.**
+- `cargo test -p euc_char_render` (unit, `crowd_parts`, `crowds`, `crowd_variants`,
+  `crowd_fade`, `crowd_switch`, `crowd_impostors`, `crowd_shadows`, `ecs_tiers`, `ecs`, `parts`,
+  `map_shadows`, and every existing test)
+- `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test crowd_parts --test crowds`
+- `cargo test -p euc_char_render --features tools`
+- `cargo test -p euc_geometry --test impostor` (unchanged)
+- `cargo test -p euc_client --test crowd_frames --test population_tiers` (unchanged)
+- `cargo run -p xtask -- check-settings`, `check-deps`, `check-server`, `check-plan`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - no existing test changed;
+  - no `Cargo.toml`, WGSL text or settings file changed;
+  - no file changed in `euc_geometry`, `euc_geometry_build`, `euc_renderer`, `euc_rhi`,
+    `euc_lighting`, `euc_animation`, `euc_population` or `euc_client`;
+  - no golden, baseline, budget row or protected path changed.
+
+**Review.**
+- A one-part mesh takes exactly the old path: one entry a member, one batch, `part` 0, no part
+  instance.
+- Shadows draw one whole-mesh entry a member from part 0's slot. No part is in a shadow list.
+- Every part's entry carries the member's share. A member with any part slot over
+  `DRAW_FADE_MAX_SLOT` switches hard, whole.
+- A group's impostor is the outfit's or the mesh's. The tint is the row's tint with the outfit's
+  bake, and CHAR-26's colour otherwise.
+- The variant table's format, pick, pinned values and canonical text are unchanged, and
+  `CrowdLook` is unchanged.
+- A promoted character's parts take `look_parts`, and return to its own material without a look.
+- Nothing is allocated per member per frame in `prepare`.
+
+
+**Built.** Provisional on: CHAR-26 and CHAR-31 (`review`), and through them CHAR-07, CHAR-08,
+CHAR-25, CHAR-28, CHAR-29 (`review`) and ANIM-11 (`review`). As the Change list says:
+- `euc_char_render`: in `crowd.rs` `MAX_CROWD_PARTS`, `CrowdRenderBatch::part`, the part ranges on
+  `MeshEntry` and its outfit impostors, `Member`'s part instances, `add_mesh`'s part limit,
+  `spawn` and `despawn` as models of n parts (rolled back on an error), `add_part_variants`
+  (`add_variants` now calls it), the outfit lists kept beside each table's rows, `set_variants`'
+  part-count check and its clearing of outfit impostors, `look_parts`, `parts`,
+  `part_instances`, `set_outfit_impostor` and `outfit_impostor`, the member's impostor (its
+  outfit's, else its mesh's) wherever `decide` asks whether it has one and which its group
+  places, the group tint (the row's tint alone over an outfit's bake), the largest part slot in
+  the fade limit, `apply_look` per part, and `prepare`'s G-buffer list mesh by mesh and part by
+  part with batches split on (mesh, part); the shadow lists still push one whole-mesh entry from
+  part 0's slot. In `feature.rs` the promoted character's parts (`apply_character_parts`, after
+  `apply_character_look` in both ECS syncs). The export in `lib.rs`.
+- Tests: `tests/crowd_parts.rs` (8 GPU tests). No existing test was edited or pinned: every
+  existing `euc_char_render` test passes unchanged (R12).
+
+Measured on lavapipe:
+- the two-part bar against its two-part character twin, CHAR-07's four poses: 0.0000 of covered
+  pixels differ and channels by at most 2 in the Normals, Depth and Albedo captures;
+- ten members of the three-part bar: batches (part, first, count) (0, 0, 10), (1, 10, 10),
+  (2, 20, 10), `stats().batches` 3 and `drawn` 10; a three-part member's shadow against the same
+  mesh without submeshes, 0 of 1,844 texels differ in the renderer's shadow view and 0 of 822 in
+  lighting's cascade, with equal `shadow_stats`;
+- each part's interior (1,837 to 3,152 pixels at 512 × 512) on the body, the band at share 8, the
+  switch at share 8 and the promoted character, for rows 0 and 1: worst 0.5/255; on the impostor
+  with its outfit's bake: median within 0.5/255 and 100% of pixels nearer their own part's colour;
+- without an outfit bake, a row-1 impostor's group is tinted grey times the row's tint
+  exactly, and both parts' medians are within 0.5/255 of it; with B's bake the tint is the row's
+  tint exactly and each part shows its own colour; unset, it goes back;
+- a two-part member walking through the band and switching at 40 m: no hole or extra pixel on 105
+  frames, and each part's body share of the common pixels within 0.0108 of its sixteenths (142
+  part splits);
+- 64 seeds over a four-row table through crowd, character and crowd again: 192 forms, 0
+  mismatches of part materials or tint; on one seed the last crowd frame and the first character
+  frame differ by 0/255 in each part's interior; a three-part character takes the look on parts 0
+  and 1 and part 0's material on part 2, and a seed of `None` puts every part back;
+- the split bar with one-material outfits, and with no table, against the same bar without
+  submeshes: 0 differing pixels in Albedo, Normals and Depth.
+
+Readings, recorded for a person:
+- The tests' bakes use `atlas_px` 2048 (R5's stop condition allows up to 2048). At 1024 the
+  switch form at 5 m showed a part pixel 1.52/255 from its colour, where the bake's texels blend
+  the two parts across the 2-pixel interior margin.
+- `apply_character_parts` gives a character part past the look the look's part 0, and with no
+  look every part `SkinnedCharacter::material`, as R7 says; it runs only for character meshes of
+  more than one part, so one-part characters are CHAR-26's path.
+- The colour-test tiers follow CHAR-28's and CHAR-31's rigs (column at 6 m): the band and
+  impostor forms at 6.3 m, the switch at 5 m; the 40 m switch uses a column at 60 m, and its
+  check captures twice a decision, so it runs `r.char.crowd_switch_frames` at 32.
+- The board (the eucalyptus MCP server) is not reachable from this container, so CHAR-32's
+  board status and the CHAR-30 note are left for the reviewer.
+
+Still open:
+- Person check (VER-23): on a real GPU with real parted crowd content, outfits read per part on
+  bodies, the promoted character and impostors with their own bake, and impostor colours match
+  bodies through the band and a cap switch.
+- Person check (VER-20): `bench_crowd_p5` with a three-part mesh, on a GPU with timestamps,
+  against the LOD2 bone-texture row (≤ 0.20 ms, hard limit 0.40 ms). Parts make n draws and n×
+  entries.
+- The person checks of CHAR-07, CHAR-08, CHAR-25, CHAR-28, CHAR-29, CHAR-26 and CHAR-31 carry
+  forward.
+- Recorded for a person, not decided (R13): `MAX_CROWD_PARTS` is 8; n parts cost n draws a view,
+  n slots a member and n entries in the crowd list; one bake an outfit, about three atlases each
+  at the sizes CHAR-08 bakes; outfits without a bake fall back to the mesh's white bake, tinted as
+  part 0; the row's tint multiplies every part; a character mesh with fewer parts than the crowd
+  mesh takes the first ones; later parts have their own instance ids; translucent crowd parts are
+  refused or drawn opaque, and alpha-cut ones wait for CHAR-35.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds;
 Data formats: the variant table; Implementation status: part materials).
@@ -3670,21 +4004,363 @@ Data formats: the variant table; Implementation status: part materials).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-32, CHAR-02 | todo |
+| P5 | M | CHAR-32, CHAR-35, CHAR-02 | review |
 
-**Scope.** Filed by `reviews/p5/char26-expansion-ruling.md` (R2). Crowd bodies draw the standard
-model, so a pedestrian's face and hands lose the pre-integrated skin its promoted character has.
-Shade a crowd mesh's skin part with model 1:
-- the model word with a family, from the mesh part or the variant, chosen when this is expanded;
-- the bind-pose curvature per vertex reaching `vs_crowd`;
-- the `SkinProfile` the character form uses.
+**Goal.** Crowd bodies draw the standard model, so a pedestrian's face and hands lose the
+pre-integrated skin its promoted character has. Give a crowd member a `SkinProfile`
+(`Crowds::set_skin`, or its entity's `CharacterSkin`, the component its character form reads). Draw
+its first mesh part with skin model 1:
+- the model word with the profile's family;
+- the bind-pose curvature per vertex, reaching the crowd vertex stage through a curvature vertex
+  buffer;
+- the family's layer of the one skin table, handed to lighting for crowd-only scenes too.
 
-`r.char.debug_view` `profile` then colours crowd bodies by family, as it colours characters.
-Gate: a crowd body's skin part matches its character twin under the skin model's CPU twin, and a
-promoted pedestrian keeps its family.
+`r.char.debug_view` `profile` then colours a crowd body's skin part by family. Members without a
+profile keep CHAR-35's exact path and bytes. Ruling: `reviews/p5/char33-expansion-ruling.md` (R1
+to R17).
+
+**Read first.**
+- The ruling, and `reviews/p5/char35-expansion-ruling.md` (R3, R4, R7 and R11).
+- Module spec: Implementation status (CHAR-02's skin paragraph, part materials (CHAR-19), CHAR-32,
+  CHAR-35); How it works: Skin (the G-buffer layout) and Crowds; Known traps; Human review
+  required.
+- CHAR-02, CHAR-14, CHAR-32 and CHAR-35 in this build spec, with their `Built` paragraphs.
+- Code:
+  - `euc_char_render`:
+    - `src/skin.rs`, `src/lut.rs`, `src/components.rs`;
+    - `src/feature.rs`: `DRAW_WGSL` (`CharOut`, `vs_deformed`, `fs_character`), `Characters`
+      (`add_mesh`, `set_skin`, `wait_for_skin_lut`), `CharacterFeature` (constructors),
+      `extract`, `sync_crowds`, `prepare` (`any_skin`, `write_skin_lut`, the crowd block),
+      `build_characters` (the table import), `build_crowd`, `register`, `destroy`;
+    - `src/crowd.rs`: `VS_CROWD_WGSL`, `CROWD_CUT_WGSL`, `crowd_vertex_layout`, `CrowdRenderBatch`,
+      `BatchDraw`, `MeshEntry`, `Member`, `add_mesh`, `prepare`, `push_entry`, and the unit test
+      `crowd_cut_vertex_is_vs_crowd_but_its_cutoff`;
+    - `tests/skin.rs` (all of it), `tests/crowds.rs` (`compare`, `assert_twins`),
+      `tests/crowd_cut_parts.rs` (rigs, coverage texels, promotion helpers);
+  - `euc_renderer`: `mesh.rs` (`SKINNED_STRIDE`, `SKINNED_UV1_OFFSET`), `deferred::model_word`;
+  - `euc_rhi`: `set_vertex_buffer`, `draw_indexed`, `BufferUsage::VERTEX`.
+
+**Change.**
+- `euc_char_render`:
+  - `src/crowd.rs`:
+    - the member's profile, `set_skin` and `skin` (R2, R4), and the link to the feature's
+      `Characters` for the family (R8);
+    - each `MeshEntry`'s curvature and its first element in the curvature buffer, computed in
+      `add_mesh` (R6);
+    - the part-0 G-buffer entry's skin word, `CrowdRenderBatch::skin`, and `BatchDraw`'s
+      curvature offset (R5, R6);
+    - `CROWD_SKIN_MODEL_WGSL` (`vs_crowd_skin_model`, `vs_crowd_skin_model_cut`) and the
+      curvature vertex layout (R6, R7);
+    - the rustdoc of `set_skin`, `skin`, `CrowdRenderBatch` and the module doc.
+  - `src/feature.rs`:
+    - `Characters::set_skin`'s family tail as one `pub(crate)` function both handles call, and the
+      link in every `CharacterFeature` constructor (R8);
+    - `ExtractedCrowd`'s profile, the crowd query and `sync_crowds` (R9);
+    - the `char.crowd_curvature` buffer (written in `prepare` when a mesh was added, freed in
+      `destroy`);
+    - the pipelines `char.crowd_skin_model` and `char.crowd_skin_model_cut` (R7);
+    - `build_crowd`'s pipeline choice, vertex buffers and table import (R6, R7, R8);
+    - `prepare`'s table write for crowd skin (R8).
+  - `src/components.rs`: `CharacterSkin`'s rustdoc (R4).
+  - `src/lib.rs`: the crate doc's list of what is built.
+- Tests:
+  - new: `euc_char_render/tests/crowd_skin.rs`;
+  - new unit test in `src/crowd.rs`.
+
+  No existing test changes.
+- Docs as Step 8 lists.
+
+No `Cargo.toml`, settings file, crate, third-party dependency, golden, baseline or budget row
+changes. No existing WGSL text, bind group layout or pipeline changes: `VS_CROWD_WGSL`,
+`CROWD_SKIN_WGSL`, `CROWD_CUT_WGSL`, `DRAW_WGSL` and `COVERAGE_WGSL` are byte for byte the same.
+`euc_renderer`, `euc_rhi`, `euc_lighting`, `euc_materials`, `euc_geometry`, `euc_geometry_build`,
+`euc_animation`, `euc_population` and `euc_client` are not changed.
+
+**API.**
+
+```rust
+// euc_char_render::crowd
+pub struct CrowdRenderBatch {
+    pub mesh: CrowdMeshId,
+    pub atlas: CrowdAtlasId,
+    pub part: u32,
+    pub first_instance: u32,
+    pub instances: u32,
+    pub cut: bool,
+    /// The batch draws part 0 and at least one of its members has a skin profile (CHAR-33).
+    pub skin: bool,
+}
+
+impl Crowds {
+    /// Draws the member's first mesh part with the skin model and `profile`, or the standard
+    /// model for `None`, as `Characters::set_skin` draws a character's first part. Refuses, in
+    /// order: a path that is not finite and positive (`InvalidSkin`), an unknown member
+    /// (`UnknownCrowd`).
+    pub fn set_skin(&self, id: CrowdId, profile: Option<SkinProfile>) -> Result<(), CharacterError>;
+    pub fn skin(&self, id: CrowdId) -> Option<SkinProfile>;
+}
+```
+
+An ECS crowd body takes its entity's `CharacterSkin`. If a name or signature must differ to fit the
+code, change the spelling, not the meaning, and say so in the PR.
+
+**Steps.**
+1. **The profile** (R2, R4, R8): `set_skin`, `skin`, the member state, the family function and the
+   link. Run `cargo test -p euc_char_render`. Every existing test must pass unchanged.
+2. **The word and the batches** (R5): the part-0 G-buffer word and `CrowdRenderBatch::skin`.
+3. **The curvature and the pipelines** (R6, R7): curvature in `add_mesh`, `char.crowd_curvature`,
+   `CROWD_SKIN_MODEL_WGSL`, the two pipelines, `build_crowd`. Then
+   `crowd_skin_model_vertex_is_vs_crowd_but_its_curvature`,
+   `crowd_skin_is_validated_and_kept_per_member` and
+   `a_crowd_skin_part_writes_its_character_twin_s_word_and_curvature`. If the offset draw is
+   refused, take the ruling's R6 fallback and say so.
+4. **The table** (R8): the write and the import. Then `a_lit_crowd_face_matches_the_skin_model_twin`.
+5. **Bytes and cuts** (R10, R11): `crowd_skin_leaves_every_other_byte_alone` and
+   `a_cut_skin_part_keeps_its_cut_and_its_word`. Run `cargo test -p euc_char_render`.
+6. **ECS, promotion and `profile`** (R5, R9): `a_promoted_pedestrian_keeps_its_family` and
+   `profile_colours_crowd_skin_by_family`.
+7. **Checks**: every command under Done when, the web profile run included.
+8. **Docs** (R16, R17):
+   - Module spec:
+     - a new Implementation status paragraph after CHAR-35's: "Done (skin on crowd bodies,
+       CHAR-33, in review)", in the terms above. It carries:
+       - the measured numbers;
+       - the PSO change;
+       - R16's person checks and records;
+       - "Provisional on CHAR-32 and CHAR-35 (and CHAR-07, CHAR-08, CHAR-25, CHAR-26, CHAR-28,
+         CHAR-29, CHAR-31 and ANIM-11), all in review".
+     - "Still to do":
+       - drop "skin on crowd bodies and their `profile` colours (CHAR-33), ";
+       - after "a crowd part coverage per outfit rather than per mesh part", add ", skin on a
+         part other than a mesh's first (characters and crowds), skin shading on crowd
+         impostors, crowd members in the skin family conflict report".
+
+     Do not edit CHAR-02's or any other existing paragraph, the LOD table, "Risks and open
+     questions", Design decisions, Human review required, Known traps, Invariants, Data formats,
+     the Public API sketch or the Definition of done boxes.
+   - Build spec:
+     - this WP's Status and its `Built` paragraph, with the PSO change;
+     - "Where the code stands": a bullet after CHAR-35's, "Skin on crowd bodies (CHAR-33,
+       review): a crowd member with a skin profile (`Crowds::set_skin`, or its entity's
+       `CharacterSkin`) draws its first part with skin model 1, its family and its bind-pose
+       curvature, as its promoted character does";
+     - in "Missing", drop "skin on crowd bodies (CHAR-33), ";
+     - the Level now row gains "; skin on crowd bodies (CHAR-33)".
+   - `progress.md` and `docs/what-to-use.md`, as the ruling's table says.
+
+**Tests.** Generated neutral data only: `tests/skin.rs`'s spheres and face, CHAR-07's bar,
+CHAR-35's checker, and grey and plain coloured materials. No names from any game. GPU tests return
+early with no adapter, and ran on lavapipe here. The rig is `tests/skin.rs`'s (characters, crowds
+and lighting with a sun and a black sky, captures of `LIT_HDR`, `GBUFFER_ALBEDO`, `GBUFFER_NORMAL`
+and `GBUFFER_EMISSIVE`, the skin model registered), with a crowd atlas added.
+
+The test data:
+- **"The headed bar"**:
+  - part 0 is a sphere of radius 0.09 m (`tests/skin.rs`'s `uv_sphere`, not welded to the bar),
+    its centre 0.1 m above the bar's top, every vertex weighted 1.0 to the bar's upper joint;
+  - part 1 is CHAR-07's bar.
+
+  Its crowd form takes CHAR-07's two-joint atlas. Its character twin is the same `MeshData` added
+  with `Characters::add_mesh`, spawned with `spawn_parts([skin, grey])`, posed with the atlas's
+  rows (`sample_rows`) and given the same profile with `Characters::set_skin`. `skin` is
+  `SkinProfile::with_albedo([0.75, 0.5, 0.4]).standard_material()`, and grey is (0.5, 0.5, 0.5).
+- **"The face"** is `tests/skin.rs`'s `lit_face` head (a head, a nose and two ears in family 2,
+  path [1.2, 0.5, 0.3] mm). As a crowd mesh it has one joint, with an atlas whose only clip is the
+  bind row.
+- **"The head"** is the pixels whose decoded word is skin in the character twin's capture. Every
+  head used has more than 400 pixels; the test asserts that first. If it is smaller, move the
+  member nearer or use a view of up to 256 × 256. That is not a loosening.
+
+`euc_char_render` unit test (a new function in `crowd.rs`'s test module):
+- `crowd_skin_model_vertex_is_vs_crowd_but_its_curvature`:
+  - `vs_crowd_skin_model`'s text is `vs_crowd`'s with only three changes: the name, the added
+    parameter `@location(6) curvature: f32,` after the tangent's, and `word, 0.0, world` for
+    `word, curvature, world`;
+  - `vs_crowd_skin_model_cut`'s is `vs_crowd_cut`'s with the same three.
+
+`euc_char_render/tests/crowd_skin.rs` (GPU):
+- `crowd_skin_is_validated_and_kept_per_member`:
+  - **refusals**: a path with NaN, 0 or −1 gives `InvalidSkin` (for an unknown member too, so the
+    order holds); an unknown member gives `UnknownCrowd`;
+  - **read-back**: `skin` reads back, and `None` removes it. A despawned member's id is refused;
+  - **batches**: with members of the headed bar in view, one with a profile, part 0's batch has
+    `skin: true` and part 1's `false`. With no profile, every batch is `false`. `stats().batches`
+    and every batch's part, first instance, count and `cut` equal the run with no profile;
+  - **the table**: after `Crowds::set_skin` with a family's new path, `Characters::wait_for_skin_lut`
+    returns and `skin_lut_pending()` is 0.
+- `a_crowd_skin_part_writes_its_character_twin_s_word_and_curvature`. CHAR-07's four
+  `(phase, facing)` poses of the headed bar, crowd member and twin both in family 5:
+  - CHAR-07's `compare` on Albedo, Normals and Depth: at most 1% of covered pixels differ, and
+    channels by at most 2/255;
+  - the decoded model words are equal on all but at most 1% of the pixels both cover. Head pixels
+    are `(SKIN_MODEL_ID, 5)` and bar pixels `(0, 0)`, in both;
+  - on every head pixel of both, the slot (`GBUFFER_NORMAL` w) is within one f16 step of
+    `curvature_slot(1.0 / 0.09)`, as `skin_word_carries_family_and_curvature` checks a
+    character's;
+  - the worst share, channel and slot error are printed.
+- `a_lit_crowd_face_matches_the_skin_model_twin`. The face as a crowd body, **with no character in
+  the scene**, lit by the sun alone. `Characters::wait_for_skin_lut` is called right after
+  `Crowds::set_skin`, before any frame:
+  - every skin pixel is within `FACE_RELATIVE` × expected + `FACE_FLOOR` of `tests/skin.rs`'s CPU
+    twin (`skin_lut_layer`, `skin_lut_sample`, the dielectric `brdf_cos`), in every channel;
+  - there are more than 400 skin pixels, and more than 5 lit past the terminator;
+  - the same face as a character, in a run of its own, has the same skin pixel count within 1%.
+  - The worst relative error is printed.
+- `crowd_skin_leaves_every_other_byte_alone`. **First**, the headed bar with no profile, in two
+  runs: never given a profile, and given one then `None`. Each run is checked with
+  `r.char.debug_view` `off` and with `profile`:
+  - the Albedo, Normals, Depth, Emissive and InstanceIds captures, a renderer shadow view and
+    CHAR-25's cascade are bit-identical to the first run's;
+  - `batches()` and `shadow_stats()` are equal, with every `skin` false.
+
+  **Then** two members of the headed bar side by side, A and B, and C, a member of CHAR-32's
+  split bar (a second mesh) apart. Two runs, A with a profile and A without:
+  - every pixel outside A's, and every shadow and cascade texel, is bit-identical between the two
+    runs. B shares A's skin batch in the first run;
+  - C's batches are equal in the two runs.
+- `a_cut_skin_part_keeps_its_cut_and_its_word`. The headed bar, part 0 with CHAR-35's checker
+  coverage at cutoff 0.5, crowd member and twin both in family 5 (the twin's part 0 cut with
+  `Characters::set_part_coverage`):
+  - CHAR-07's `compare` on Albedo, Normals and Depth: at most 1% and 2/255;
+  - in both, the cut keeps 30 to 70% of the head's pixels;
+  - every kept head pixel decodes `(SKIN_MODEL_ID, 5)`, with its slot within one f16 step of
+    `curvature_slot(1.0 / 0.09)`;
+  - the batch is `{ cut: true, skin: true }`.
+- `a_promoted_pedestrian_keeps_its_family`. ECS entities of the headed bar in a row, as
+  CHAR-32's promotion test promotes them (CHAR-26's mechanism), each with a `CrowdCharacter`, a
+  `SkinnedCharacter` of the twin mesh and a `CharacterSkin`. There are four, in families 3, 7, 11
+  and 15, and a fifth with no `CharacterSkin`. Steps: crowd, character, crowd, character, crowd:
+  - at each step, each entity's head centre decodes `(SKIN_MODEL_ID, family)`, and the fifth's
+    `(0, 0)`. Every entity is promoted twice, and there are 0 mismatches;
+  - on the family-7 entity, the head pixels of the last crowd frame and the first character frame
+    are each within the CPU twin's bound (`FACE_RELATIVE`, `FACE_FLOOR`);
+  - changing its `CharacterSkin` to family 9 while it is a crowd body shows `(1, 9)` the next
+    frame. Removing the component shows `(0, 0)` the next frame.
+- `profile_colours_crowd_skin_by_family`. Under `r.char.debug_view` `profile`: crowd members of
+  the headed bar in families 2 and 9 and one without a profile, and a character twin in family 2:
+  - the family-2 crowd head's albedo equals the family-2 character head's within 2/255, and
+    differs from the family-9 head's;
+  - the head of the member without a profile is grey (188 ± 2), as `profile_debug_view_colours_by_family`
+    has a character without skin;
+  - turning the view `off` restores each crowd body's own albedo, byte for byte.
+
+Existing tests: none changes (R14).
+
+**Settings.** None. `cargo run -p xtask -- check-settings` passes unchanged.
+
+**Done when.**
+- `cargo test -p euc_char_render`: unit tests, `crowd_skin`, `skin`, `crowd_cut_parts`,
+  `crowd_parts`, `crowds`, `crowd_variants`, `crowd_fade`, `crowd_switch`, `crowd_impostors`,
+  `crowd_shadows`, `ecs_tiers`, `ecs`, `parts`, `map_shadows`, and every existing test.
+- `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test crowd_skin --test skin --test crowd_cut_parts`
+- `cargo test -p euc_char_render --features tools`
+- `cargo test -p euc_client --test crowd_frames --test population_tiers` (unchanged)
+- `cargo run -p xtask -- check-settings`, `check-deps`, `check-server`, `check-plan`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - no existing test changed;
+  - no `Cargo.toml` or settings file changed;
+  - no existing WGSL text, bind group layout or pipeline changed;
+  - no file changed in `euc_renderer`, `euc_rhi`, `euc_lighting`, `euc_materials`,
+    `euc_geometry`, `euc_geometry_build`, `euc_animation`, `euc_population` or `euc_client`;
+  - no golden, baseline, budget row or protected path changed.
+
+**Review.**
+- A frame with no profile takes exactly CHAR-35's path: the same words, batches, lists, runs and
+  draws, and no skin-model pipeline or slot 1 bind, with `profile` on or off.
+- Only a member's part-0 G-buffer entry carries the skin word. Shadow and map entries carry the
+  frame's word, as before.
+- A skin batch draws with `base_vertex` 0, slot 0 at the mesh, and slot 1 at the mesh's
+  curvature. The next batch restores slot 0. (With the R6 fallback: one buffer, and the PR says
+  so.)
+- The family's layer follows the last profile set through either handle. No lock is held across
+  the two handles.
+- A crowd-only scene hands `char.skin_lut` to lighting.
+- A promoted pedestrian's family comes from its one `CharacterSkin` in both forms.
+- Nothing is allocated per member per frame in `prepare`.
+
+
+**Built.** Provisional on: CHAR-32 and CHAR-35 (`review`), and through them CHAR-07, CHAR-08,
+CHAR-25, CHAR-26, CHAR-28, CHAR-29, CHAR-31 (`review`) and ANIM-11 (`review`). As the Change list
+says:
+- `euc_char_render`: in `crowd.rs` `Crowds::set_skin` and `skin`, the member's profile, the
+  link to the feature's `Characters` (set by `CharacterFeature::new` and `with_characters`, and
+  by `crowds()` for a feature made by `Default`; profiles set before the link are recorded when
+  it is made), each mesh's bind-pose curvature computed in `add_mesh`, the part-0 G-buffer word
+  with the family, `CrowdRenderBatch::skin`, `BatchDraw`'s first curvature,
+  `CROWD_SKIN_MODEL_WGSL` and `CROWD_SKIN_MODEL_CUT_WGSL` (`vs_crowd_skin_model` and
+  `vs_crowd_skin_model_cut`, copies of `vs_crowd` and `vs_crowd_cut` with the curvature at
+  location 6), and the curvature vertex layout. In `feature.rs` `Characters::record_skin_family`
+  (the family tail of `set_skin`, which `Crowds::set_skin` calls with the crowd lock released),
+  the `char.crowd_curvature` vertex buffer (written when a skin batch draws and a mesh was added,
+  freed with the feature's buffers), the pipelines `char.crowd_skin_model` and
+  `char.crowd_skin_model_cut`, `build_crowd` picking the pipeline by `(cut, skin)` and drawing a
+  skin batch with `base_vertex` 0 and the pool bound at its mesh, the skin table written when a
+  crowd skin batch draws and imported by `build_crowd` when no character has, and the crowd
+  extract reading `CharacterSkin`. `CharacterSkin`'s rustdoc and the crate doc.
+- Tests: `tests/crowd_skin.rs` (7 GPU tests) and the unit test
+  `crowd_skin_model_vertex_is_vs_crowd_but_its_curvature`. No existing test, WGSL text, bind
+  group layout, `Cargo.toml`, settings file or other crate changed: every existing
+  `euc_char_render` test passes unchanged (R14). The R6 fallback was not needed: the offset draw
+  passes on lavapipe and under the web profile with no validation error.
+
+Measured on lavapipe:
+- the headed bar against its character twin in family 5, CHAR-07's four poses (a 128 × 128 view
+  0.9 m from the posed head): 0.0000 of covered pixels differ and channels by at most 2 in
+  Albedo, Normals and Depth; the words differ on 0.0000 of the pixels both cover; every head
+  pixel's slot is within 0.00 f16 steps of `curvature_slot(1 / 0.09)`;
+- the face as a crowd body with no character in the scene: worst relative error 0.00235 against
+  the skin model's CPU twin (bound 0.0034), 602 skin pixels, 44 lit past the terminator; the same
+  face as a character has 602;
+- bytes: no profile, never given and given then `None`, with `r.char.debug_view` `off` and
+  `profile`: Albedo, Normals, Depth, Emissive and InstanceIds, the G-buffer's words and slots, a
+  shadow view and the cascade are bit-identical; with A's profile, 45 pixels change word and 0
+  pixels or texels change outside them, and the split bar's batches are equal;
+- the head cut by the checker: the crowd and the twin each keep 0.500 of the head, every kept
+  pixel `(1, 5)` with its slot, the batch `{ cut: true, skin: true }`;
+- five ECS pedestrians in families 3, 7, 11, 15 and none, crowd, character, crowd, character,
+  crowd: 10 promotions and 0 family mismatches; the family-7 head (314 pixels) is within the CPU
+  twin's bound on the last crowd frame and the first character frame; family 9 and no component
+  show the next frame;
+- `profile`: the family-2 crowd head [255, 225, 25] equals the family-2 character's, family 9 is
+  [250, 190, 212], a member without a profile is grey [187, 187, 187], and `off` restores the
+  crowd's albedo byte for byte.
+
+**⚠ PSO change.** Two new pipelines, `char.crowd_skin_model` and `char.crowd_skin_model_cut`,
+with a new vertex buffer layout (the curvature at slot 1, location 6). No new bind group layout.
+Every existing pipeline's shader text, layouts and states are unchanged. Character PSOs need a
+one-time re-cook (R16).
+
+Readings, recorded for a person:
+- `CharacterFeature` derives `Default`, so the link is made in `new`, `with_characters` and the
+  first `crowds()` call rather than in `Default` itself; a `Crowds` handle is only reachable
+  through `crowds()`, so every handle game code holds is linked.
+- The board (the eucalyptus MCP server) is not reachable from this container, so CHAR-33's board
+  status is left for the reviewer.
+
+Still open:
+- Person check (VER-23): on a real GPU with real crowd content, pedestrians' faces and hands read
+  as skin, as the promoted character's do. A promotion and a demotion show no shading pop on the
+  skin. The dissolve into the impostor (whose skin is its bake's) is not noticed at 80 m.
+- Person check (VER-20): `bench_crowd_p5` with skin on part 0 of a three-part mesh, on a GPU with
+  timestamps, against the LOD2 bone-texture row (≤ 0.20 ms, hard limit 0.40 ms). A skin batch
+  fetches one more vertex attribute.
+- The person checks of CHAR-07, CHAR-08, CHAR-25, CHAR-26, CHAR-28, CHAR-29, CHAR-31, CHAR-32 and
+  CHAR-35 carry forward.
+- Recorded for a person, not decided (R16): the PSO change above; the profile is the
+  pedestrian's (`CharacterSkin` or `Crowds::set_skin`), not the variant table's or the mesh's, so
+  a game that wants skin to follow the seed picks it in its hook; skin goes on the first part
+  only, as for characters; crowd impostors shade skin parts with the bake's albedo, with no
+  pre-integrated falloff; under `profile`, a crowd body's later parts and members without skin
+  stay grey, while a character's later parts show their material; `Characters::skin_family_conflicts`
+  does not count crowd members; curvature is the bind pose's, in mesh units, so a scaled member
+  keeps its unscaled curvature; skin batches draw with `base_vertex` 0 and the pool bound at the
+  mesh; `vs_crowd` now has three pinned copies (`vs_crowd_cut`, `vs_crowd_skin_model`,
+  `vs_crowd_skin_model_cut`), which ANIM-27 must change with it or fold into one function at the
+  cost of a re-cook.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Skin;
-Crowds; What to build 4 and 19).
+Crowds; What to build 4 and 19; Implementation status: CHAR-02, CHAR-32, CHAR-35).
 
 ### CHAR-34 Variant hair cards and face presets
 
@@ -3704,6 +4380,388 @@ load.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (What to build
 16; Data formats: the variant table).
+
+### CHAR-35 Alpha-cut crowd parts and their shadows
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-32, CHAR-20, CHAR-25 | review |
+
+**Goal.** CHAR-32 draws every crowd part opaque, so hair cards, lace and foliage on gear show
+their whole quads. Give a crowd mesh's part CHAR-20's coverage (`Crowds::set_part_coverage`), and
+cut its pixels in every place the part draws:
+- `char.crowd`;
+- the renderer's shadow views (`char.crowd_shadow`);
+- lighting's maps through the character hook;
+- the promoted character;
+- the impostor, through a masked bake.
+
+One-part meshes and uncut parts keep CHAR-32's exact path and bytes. Ruling:
+`reviews/p5/char35-expansion-ruling.md` (R1 to R16).
+
+**Read first.**
+- The ruling, and `reviews/p5/next-wp-after-char31-ruling.md` (R3, R5 and R8).
+- Module spec: Implementation status (part domains (CHAR-20), CHAR-21, CHAR-25, CHAR-28, CHAR-32);
+  Crowds; Known traps; Human review required.
+- CHAR-20, CHAR-21, CHAR-25 and CHAR-32 in this build spec, with their `Built` paragraphs.
+- Code:
+  - `euc_char_render`:
+    - `src/parts.rs`;
+    - `src/crowd.rs`: `VS_CROWD_WGSL`, `crowd_wgsl`, `CrowdRenderBatch`, `BatchDraw`,
+      `MeshEntry`, `prepare`, `entry_words`, `push_entry`, `set_outfit_impostor`,
+      `crowd_posed_mesh`;
+    - `src/feature.rs`: `DRAW_WGSL` (`CharOut`, `fs_char_cut_depth`, `fs_character`),
+      `set_part_coverage`, `register` (`make`, the crowd pipelines), `build_crowd`,
+      `build_crowd_shadow`, `sync_ecs`, `apply_character_parts`, `destroy`;
+    - `src/casters.rs` (all of it, and its unit tests);
+    - `tests/parts.rs` (`coverage_map`, `checker`), `tests/crowd_parts.rs`,
+      `tests/crowd_shadows.rs`, `tests/map_shadows.rs`;
+  - `euc_renderer`: `shaders.rs` (`finish`, `mesh_faded_out`);
+  - `euc_rhi::binding` (`UniformBuffer`, buffer ranges);
+  - `euc_geometry_build::impostor` (`BakeAlpha::Mask`, `BakeMaterial::base_color_texture`,
+    `BakeTexture`, `BakeMesh::uv0`).
+
+**Change.**
+- `euc_char_render`:
+  - `src/crowd.rs`:
+    - a coverage per mesh part on `MeshEntry`;
+    - `set_part_coverage`, `part_coverage` and `part_domain` (R2), and a `pub(crate)` coverage
+      counter (R8);
+    - `CrowdRenderBatch::cut`, and `BatchDraw`'s coverage and record (R4);
+    - the shadow lists' split for meshes with cut parts (R5);
+    - the map frame's cut entries, cut draws and uncut ranges (R6);
+    - `CROWD_CUT_WGSL` (`vs_crowd_cut` and the cutoff uniform) (R3);
+    - the rustdoc of `set_part_coverage`, `set_impostor`, `set_outfit_impostor`, `look_parts` and
+      `crowd_posed_mesh` (R8, R9).
+  - `src/casters.rs`: cut runs, `record_crowd`'s per-part and cut draws, and `MapPipelines`'
+    additions (R6).
+  - `src/feature.rs`:
+    - the `char.crowd_cut` layout and the `char.crowd_cuts` buffer (written in `prepare`, freed
+      in `destroy`);
+    - the pipelines `char.crowd_cut`, `char.crowd_depth_cut` and `char.crowd_map_depth_cut`;
+    - `build_crowd` and `build_crowd_shadow` (R4, R5);
+    - the promoted character's coverage in `sync_ecs` (R8).
+  - `src/lib.rs`: the crate doc's list of what is built.
+- Tests:
+  - new: `euc_char_render/tests/crowd_cut_parts.rs`;
+  - new unit tests in `src/crowd.rs` and `src/casters.rs`.
+
+  No existing test changes.
+- Docs as Step 8 lists.
+
+No `Cargo.toml`, settings file, crate, third-party dependency, golden, baseline or budget row
+changes. No existing WGSL text changes: `VS_CROWD_WGSL`, `CROWD_SKIN_WGSL`, `DRAW_WGSL` and
+`COVERAGE_WGSL` are byte for byte the same, and `CROWD_CUT_WGSL` is new. `euc_renderer`,
+`euc_rhi`, `euc_lighting`, `euc_geometry`, `euc_geometry_build`, `euc_animation`,
+`euc_population` and `euc_client` are not changed.
+
+**API.**
+
+```rust
+// euc_char_render::crowd
+pub struct CrowdRenderBatch {
+    pub mesh: CrowdMeshId,
+    pub atlas: CrowdAtlasId,
+    pub part: u32,
+    pub first_instance: u32,
+    pub instances: u32,
+    /// The batch's part is alpha-cut (CHAR-35).
+    pub cut: bool,
+}
+
+impl Crowds {
+    /// CHAR-20's coverage on part `part` of `mesh`, for every member; `None` removes it.
+    /// Refuses, in order: an invalid cutoff (`InvalidCoverage`), an unknown mesh
+    /// (`UnknownCrowdMesh`), a part past the mesh's parts (`UnknownPart`).
+    pub fn set_part_coverage(
+        &self,
+        mesh: CrowdMeshId,
+        part: u32,
+        coverage: Option<PartCoverage>,
+    ) -> Result<(), CharacterError>;
+    pub fn part_coverage(&self, mesh: CrowdMeshId, part: u32) -> Option<PartCoverage>;
+    /// `AlphaCut` or `Opaque` (`parts::part_domain(0, coverage)`); `None` for an unknown mesh or
+    /// part.
+    pub fn part_domain(&self, mesh: CrowdMeshId, part: u32) -> Option<PartDomain>;
+}
+```
+
+If a name or signature must differ to fit the code, change the spelling, not the meaning, and
+say so in the PR.
+
+**Steps.**
+1. **Coverage on mesh parts** (R2): the API, the domain, `CrowdRenderBatch::cut` and the counter.
+   Run `cargo test -p euc_char_render`. Every existing test must pass unchanged.
+2. **The G-buffer cut** (R3, R4): the layout, the buffer, `CROWD_CUT_WGSL`, `char.crowd_cut` and
+   `build_crowd`. Then `crowd_part_coverage_is_validated_and_kept_per_mesh_part` and
+   `a_cut_crowd_part_draws_like_its_cut_character_twin`.
+3. **Shadow views** (R5): the split lists and `char.crowd_depth_cut`. **Maps** (R6): the cut
+   entries and draws, `record_crowd` and `char.crowd_map_depth_cut`. Then
+   `a_cut_crowd_part_casts_its_holes_like_its_character_twin`, and the unit tests
+   `cut_parts_add_map_entries_but_count_members` and `crowd_cut_vertex_is_vs_crowd_but_its_cutoff`.
+4. **Bytes** (R10): `uncut_crowd_parts_keep_char_32_s_bytes`. Run `cargo test -p euc_char_render`.
+5. **Forms** (R7, R9): `each_form_of_a_cut_member_keeps_its_holes`,
+   `a_cut_member_fades_with_no_hole_or_extra` and `a_cut_member_s_impostor_casts_its_holes`.
+6. **Promotion** (R8): `a_promoted_pedestrian_keeps_its_cut_parts`.
+7. **Checks**: every command under Done when, the web profile run included.
+8. **Docs** (R15, R16):
+   - Module spec:
+     - a new Implementation status paragraph after CHAR-32's: "Done (alpha-cut crowd parts,
+       CHAR-35, in review)", in the terms above. It carries:
+       - the measured numbers;
+       - the PSO change;
+       - R15's person checks and records;
+       - "Provisional on CHAR-32 and CHAR-25 (and CHAR-07, CHAR-08, CHAR-26, CHAR-28, CHAR-29,
+         CHAR-31 and ANIM-11), all in review".
+     - In CHAR-32's paragraph, "alpha-cut ones wait for CHAR-35" becomes "alpha-cut ones wait for
+       CHAR-35 (below)".
+     - "Still to do":
+       - drop "alpha-cut crowd parts and their shadows (CHAR-35), ";
+       - after "a tint per crowd part", add ", a crowd part coverage per outfit rather than per
+         mesh part".
+
+     Do not edit the LOD table, "Risks and open questions", Design decisions, Human review
+     required, Known traps, Invariants, Data formats or the Definition of done boxes.
+   - Build spec:
+     - this WP's Status and its `Built` paragraph, with the PSO change;
+     - "Where the code stands": a bullet after CHAR-32's, "Alpha-cut crowd parts (CHAR-35,
+       review): a crowd mesh part with a coverage (`Crowds::set_part_coverage`) is cut in
+       `char.crowd`, the renderer's shadow views and lighting's maps, on the promoted character
+       and in a masked impostor bake";
+     - in "Missing", drop "alpha-cut crowd parts (CHAR-35), ";
+     - the Level now row gains "; alpha-cut crowd parts (CHAR-35)";
+     - CHAR-23's Scope sentence, as the ruling's "Changes to existing WPs" gives it.
+   - `progress.md` and `docs/what-to-use.md`, as the ruling's table says.
+
+**Tests.** Generated neutral data only: CHAR-07's bar, CHAR-28's tube, CHAR-20's coverage maps,
+and grey, green and plain materials. No names from any game. GPU tests return early with no
+adapter, and ran on lavapipe here.
+
+The test data:
+- **"The carded bar"**:
+  - part 0 is CHAR-07's bar;
+  - part 1 is a card: a 0.6 m × 0.6 m quad beside the bar's upper half, facing the camera,
+    UVs (0, 0) to (1, 1), every vertex weighted 1.0 to the bar's upper joint, so it bends with
+    it;
+  - the card is placed so that its region and the bar's are disjoint in every capture a test
+    measures. The test asserts that from a bar-only capture.
+- **"The carded tube"** is the same card on CHAR-28's tube.
+- **"The checker"** is CHAR-20's 4 × 4 checker coverage map at cutoff 0.5. **"All below"** is
+  CHAR-20's map whose every texel is below the cutoff. Each test that needs the texels on the CPU
+  builds them with the same function it uploads them from.
+- **"R"** is the card's region: the pixels the uncut card covers that the bar-only capture does
+  not. Every R used has at least 1,500 pixels, and each checker cell spans at least 8 pixels a
+  side. The test asserts both before it checks. If they are smaller, move the member nearer, use
+  a view of up to 512 × 512, or grow the card up to 1 m. That is not a loosening.
+- **"The card's shadow region"** is the same in a shadow capture. It has at least 1,000 texels,
+  with cells of at least 8 texels a side.
+
+`euc_char_render` unit tests (new functions in the existing test modules):
+- `crowd.rs`, `crowd_cut_vertex_is_vs_crowd_but_its_cutoff`: `vs_crowd_cut`'s text is
+  `vs_crowd`'s with only its name and its cutoff argument (`crowd_cut.x` for `0.0`) replaced.
+- `casters.rs`, `cut_parts_add_map_entries_but_count_members`:
+  - cut entries packed after the members' runs keep their words and their cut-draw grouping;
+  - the members' runs and bytes are those of the same call without cut entries;
+  - `instances` counts members only.
+
+`euc_char_render/tests/crowd_cut_parts.rs` (GPU):
+- `crowd_part_coverage_is_validated_and_kept_per_mesh_part`:
+  - **refusals**: a cutoff of NaN, -0.1 or 1.1 gives `InvalidCoverage` (on an unknown mesh too, so
+    the order holds); an unknown mesh gives `UnknownCrowdMesh`; part 2 of a two-part mesh gives
+    `UnknownPart { part: 2, parts: 2 }`;
+  - **read-back**: `part_coverage` reads back, and `None` removes it;
+  - **domains**: `part_domain` is `Opaque` with none, `AlphaCut` with the checker at 0.5, `Opaque`
+    with a texture and cutoff 0, and `None` for an unknown part. A one-part mesh takes a coverage
+    on part 0;
+  - **independence**: two meshes keep their coverages apart;
+  - **batches**: with members in view, the cut part's batch has `cut: true` and every other batch
+    `false`. `stats().batches` and the batches' parts, first instances and counts equal the run
+    with no coverage.
+- `a_cut_crowd_part_draws_like_its_cut_character_twin`. CHAR-07's four `(phase, facing)` poses of
+  the carded bar. The crowd member's part 1 has the checker. Its twin character is spawned with
+  `spawn_parts([grey, green])`, with the same coverage on part 1 through
+  `Characters::set_part_coverage`:
+  - CHAR-07's `compare` on Albedo, Normals and Depth: at most 1% of covered pixels differ, and
+    channels by at most 2/255;
+  - in both, the cut keeps 30 to 70% of R;
+  - with all-below, both keep none of R. With no coverage, both keep all of it;
+  - the worst share and channel, and each kept share, are printed.
+- `a_cut_crowd_part_casts_its_holes_like_its_character_twin`. The same member and twin, frozen at
+  one pose. First CHAR-25's `View::shadow`, sized so the card spans at least 32 texels. Then
+  `tests/map_shadows.rs`'s cascade rig (one cascade, 1024 texels, the character hook):
+  - crowd against twin: coverage IoU at least 0.995, and depths within 1e-4 where both cover;
+  - the card's shadow region keeps 30 to 70% of its texels with the checker, none with all-below,
+    and all with no coverage, for both;
+  - `shadow_stats()` is `{ casting: 1, shadow_drawn: 1 }` with and without the cut;
+  - `shadow_feature_casters` is 1 for the crowd run, and the `crowd_map_drawn` counter is 1 a
+    frame. Part entries do not count;
+  - the measured IoU and depth difference are printed.
+- `uncut_crowd_parts_keep_char_32_s_bytes`. **First**, the carded bar in three runs:
+  - never given a coverage;
+  - given the checker and then `None`;
+  - given a texture with cutoff 0.
+
+  For each run, the Albedo, Normals, Depth and InstanceIds captures, a shadow view and the cascade
+  are bit-identical to the first run's. `batches()` are equal, with every `cut` false, and so is
+  `shadow_stats()`.
+
+  **Then** two meshes side by side and apart: A, the carded bar, and B, CHAR-32's two-part split
+  bar, with no coverage. Two runs, A's card cut and A's card uncut:
+  - every pixel outside A's R, and every shadow and cascade texel outside A's card shadow region,
+    is bit-identical between the two runs;
+  - B's batches are equal in the two runs.
+- `each_form_of_a_cut_member_keeps_its_holes`. The carded tube, card cut by the checker, at
+  CHAR-32's distances. Its outfit has an impostor baked as R9 says (the card's section
+  `BakeAlpha::Mask(0.5)` with the checker texels, `uv0` set, `atlas_px` 2048). The forms are:
+  - body (`Player`);
+  - band (CHAR-28's share 8);
+  - switch (CHAR-31's share 8);
+  - impostor (`Minimal`);
+  - promoted character (ECS, as CHAR-32's promotion test promotes).
+
+  For each, the share of R covered is measured, and the bounds are:
+  - **character**: at most 1% of R's pixels differ in coverage from the body's;
+  - **band, switch and impostor**: the covered share is within 0.10 of the body's;
+  - **impostor**: in addition, at least 80% of R's pixels agree with the body's (both covered or
+    both not).
+
+  All forms keep at least 0.25 and at most 0.75 of R. Per form, the covered share and the
+  agreement are printed.
+- `a_cut_member_fades_with_no_hole_or_extra`. CHAR-28's twins (body `Player`, impostor `Minimal`)
+  for a carded-tube member with the checker cut and its masked outfit bake, through a walk
+  through the band and a CHAR-31 tier switch at 40 m. CHAR-28's `holes_and_extras` is (0, 0) on
+  every frame. The frame count is printed.
+- `a_cut_member_s_impostor_casts_its_holes`. In a renderer shadow view, the carded-tube member is
+  `Minimal`, first with the masked bake and then with the same bake unmasked (`Opaque`):
+  - the masked bake's shadow covers 30 to 70% of the card's shadow region that the unmasked bake
+    covers;
+  - the masked impostor's covered share of that region is within 0.10 of the cut body's (the same
+    member as `Player`).
+
+  Lighting's cascade is not asserted for impostors (CHAR-30).
+- `a_promoted_pedestrian_keeps_its_cut_parts`. ECS crowd entities on the carded tube, part 1 cut,
+  over a two-row table, with 16 seeds. Two-part and three-part character meshes. The steps run
+  crowd, then character, then crowd:
+  - promoted, each character's `part_coverage(id, k)` equals `crowds.part_coverage(mesh, k)` for
+    k below min(n, m), and part 2 of a three-part character has `None`;
+  - demoted and promoted again, there are 0 mismatches;
+  - on one seed, R's coverage on the last crowd frame and on the first character frame differs in
+    at most 1% of R's pixels;
+  - `set_part_coverage(mesh, 1, None)` while promoted reaches every character's part 1 on the
+    next frame;
+  - a seed of `None` sets every crowd-given coverage back to `None`.
+
+Existing tests: none changes (R13).
+
+**Settings.** None. `cargo run -p xtask -- check-settings` passes unchanged.
+
+**Done when.**
+- `cargo test -p euc_char_render`: unit tests, `crowd_cut_parts`, `crowd_parts`, `crowds`,
+  `crowd_variants`, `crowd_fade`, `crowd_switch`, `crowd_impostors`, `crowd_shadows`, `ecs_tiers`,
+  `ecs`, `parts`, `map_shadows`, and every existing test.
+- `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test crowd_cut_parts --test crowd_parts --test crowd_shadows`
+- `cargo test -p euc_char_render --features tools`
+- `cargo test -p euc_geometry --test impostor` (unchanged)
+- `cargo test -p euc_client --test crowd_frames --test population_tiers` (unchanged)
+- `cargo run -p xtask -- check-settings`, `check-deps`, `check-server`, `check-plan`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - no existing test changed;
+  - no `Cargo.toml` or settings file changed;
+  - no existing WGSL text changed;
+  - no file changed in `euc_renderer`, `euc_rhi`, `euc_lighting`, `euc_geometry`,
+    `euc_geometry_build`, `euc_animation`, `euc_population` or `euc_client`;
+  - no golden, baseline, budget row or protected path changed.
+
+**Review.**
+- A mesh with no part cut takes exactly CHAR-32's path: the same words, batches, shadow lists, map
+  runs and draws, and no `char.crowd_cut` bind.
+- A cut batch is CHAR-32's batch with `cut: true`, `char.crowd_cut` and its part's coverage and
+  record. The G-buffer list is unchanged.
+- The shadow views and maps of a mesh with cut parts:
+  - each member's part-0 entry draws every uncut part;
+  - each cut part adds its own entries with that part's slot, drawn with the cut pipeline;
+  - the counters count members.
+- `CrowdMapMember` and `crowd_runs` are unchanged.
+- Every cut part's entry carries the member's share. The impostor's bake is masked by the game,
+  as the rustdoc says.
+- A promoted character takes the mesh's coverage on parts below min(n, m) with its look, and
+  loses it with the look.
+- Nothing is allocated per member per frame in `prepare`.
+
+
+**Built.** Provisional on: CHAR-32 and CHAR-25 (`review`), and through them CHAR-07, CHAR-08,
+CHAR-26, CHAR-28, CHAR-29, CHAR-31 (`review`) and ANIM-11 (`review`). As the Change list says:
+- `euc_char_render`: in `crowd.rs` a coverage per mesh part on `MeshEntry`, `set_part_coverage`,
+  `part_coverage`, `part_domain` and the `pub(crate)` coverage counter, `CrowdRenderBatch::cut`,
+  `BatchDraw`'s cut draw (its coverage and its 256-byte record in `char.crowd_cuts`),
+  `CROWD_CUT_WGSL` (`vs_crowd_cut`, a copy of `vs_crowd` reading the cutoff from
+  `crowd_cut.x`), the shadow lists split per part for meshes with a cut part (one draw a part
+  for the uncut parts, then one entry a cut part), and the map frame's cut entries, cut draws and
+  uncut ranges. In `casters.rs` the cut runs (members only in `instances`), `record_crowd`'s
+  uncut ranges for split meshes and `record_crowd_cuts`, and `MapPipelines`' cut pipeline,
+  layout and white coverage. In `feature.rs` the `char.crowd_cut` layout, the `char.crowd_cuts`
+  buffer (written in `prepare` when the records change, freed in `destroy`), the pipelines
+  `char.crowd_cut`, `char.crowd_depth_cut` and `char.crowd_map_depth_cut`, `build_crowd` and
+  `build_crowd_shadow` switching pipeline and group 3 a cut draw, and the promoted character's
+  crowd-given coverage (applied on a look change and on spawn, and again when the counter moves).
+  The crate doc and the rustdoc of the coverage API (with the masked bake recipe).
+- Tests: `tests/crowd_cut_parts.rs` (8 GPU tests), and the unit tests
+  `crowd_cut_vertex_is_vs_crowd_but_its_cutoff` and
+  `cut_parts_add_map_entries_but_count_members`. No existing test, WGSL text, `Cargo.toml`,
+  settings file or other crate changed: every existing `euc_char_render` test passes unchanged
+  (R13).
+
+Measured on lavapipe:
+- the carded bar against its cut character twin, CHAR-07's four poses: 0.0000 of covered pixels
+  differ and channels by at most 2 in Albedo, Normals and Depth; with the checker both keep
+  0.500 to 0.510 of R (5,590 to 15,655 pixels), with all-below 0.000 and with no coverage 1.000;
+- its shadow against the twin's: IoU 1.0000 and depth gap 0 in the renderer's shadow view (card
+  shadow region 2,280 texels) and in lighting's cascade (1,587 texels), uncut, checker and
+  all-below; the region keeps 1.000, 0.500 and 0.000 in both;
+- bytes: never cut, cut then `None`, and a cutoff of 0 are bit-identical in Albedo, Normals,
+  Depth, InstanceIds, a shadow view and the cascade; with a second mesh beside it, cutting the
+  card changes 423 pixels, all inside R, and 0 texels outside the card's shadow region in the
+  shadow view and the cascade;
+- each form of a cut member at 6.3 m (R 4,991 pixels; the switch at 5 m, 7,960): body 0.501,
+  band 0.501 (agreement 0.996), switch 0.500 (0.997), impostor 0.499 (0.992) and promoted
+  character 0.501 (1.000);
+- no hole or extra pixel through the band and a 40 m switch on 105 frames;
+- the masked impostor's shadow keeps 0.503 of the unmasked bake's card shadow region (2,314
+  texels), against the cut body's 0.497;
+- 16 seeds through crowd, character and crowd again: 32 promotions, 0 coverage mismatches; on one
+  seed the last crowd frame and the first character frame differ in 0 of R's 4,014 pixels.
+
+**⚠ PSO change.** Three new pipelines: `char.crowd_cut`, `char.crowd_depth_cut` and
+`char.crowd_map_depth_cut`, and one new layout, `char.crowd_cut`. Every existing pipeline's
+shader text, layouts and states are unchanged. Character PSOs need a one-time re-cook (R15).
+
+Readings, recorded for a person:
+- The twin test draws at 512 × 512, the ruling's largest view: at 256 the pose (0.3, 2.2) left R
+  at 1,398 pixels, under the 1,500 floor. The bakes use `atlas_px` 2048 and `supersample` 2.
+- The board (the eucalyptus MCP server) is not reachable from this container, so CHAR-35's board
+  status is left for the reviewer.
+
+Still open:
+- Person check (VER-23): on a real GPU with real crowd content (hair cards, lace), cut parts read
+  as cut on bodies, the band and switch, the promoted character and outfit impostors, with the
+  holes in shadows under a low sun. A cut part at 80 m does not shimmer more than its impostor.
+- Person check (VER-20): `bench_crowd_p5` with one cut part on a three-part mesh, on a GPU with
+  timestamps, against the LOD2 bone-texture row (≤ 0.20 ms, hard limit 0.40 ms). A cut batch
+  discards in the fragment stage, which loses early depth.
+- The person checks of CHAR-07, CHAR-08, CHAR-25, CHAR-26, CHAR-28, CHAR-29, CHAR-31 and CHAR-32
+  carry forward.
+- Recorded for a person, not decided (R15): the PSO change above; the coverage belongs to the
+  crowd mesh part, not the outfit, so every outfit of a mesh shares a part's cut (CHAR-23 is the
+  long-term fix); a mesh with u uncut and c cut parts draws u + c shadow draws a view and holds
+  1 + c shadow entries a casting member; the impostor's holes are only as fine as its bake, and
+  the game passes the coverage texels to the bake; a promoted character's crowd-given coverage is
+  owned by the feature while the look applies and follows the look; a coverage with cutoff 0 does
+  nothing on a crowd part; cut parts cull back faces in the G-buffer and cast both faces, as
+  characters' cut parts do; crowd impostors' holes reach lighting's maps only with CHAR-30.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds;
+Implementation status: part domains, CHAR-32).
 
 ### CHAR-41 Garments driven by animation
 

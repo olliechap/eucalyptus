@@ -2681,3 +2681,37 @@ Person check:
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (Culling).
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 2; record `reviews/done-sweep/GEOM-27.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Carried to VER-23: see its Person-check lines.
+
+### GEOM-34 Impostor shadows of thin casters keep their area
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GEOM-22 | todo |
+
+**Scope.** Filed by `reviews/p5/next-wp-after-char31-ruling.md` (R14) for CHAR-30. A crowd
+impostor about 0.5 m wide in lighting's sun cascade (one cascade over 120 m, 60° camera) casts
+a shadow smaller than its mesh's by a steady fraction, not by a fixed rim:
+
+| Cascade texels | Body mean (texels) | Per-frame ratio | Impostor mean / body |
+|---|---|---|---|
+| 2048 | 35.3 | 0.708 to 1.133 | 0.738 |
+| 4096 | 142.0 | 0.768 to 1.056 | 0.784 |
+
+The only bounds that cover this case are lighting's IoU > 0.95 above 1,000 mesh texels and
+CHAR-25's IoU ≥ 0.85, and neither rules out a shrink this size.
+
+First locate it, with the same posed tube and bake (`local/char-30-wip`,
+`euc_client/tests/crowd_impostor_shadows.rs`), in geometry's and lighting's own paths: a group
+placement cast through `GroupCasters`, and a GPU scene instance past its impostor distance
+through `CasterSwitch`, in a renderer shadow view and in lighting's cascade, at 2048 and 4096,
+against the mesh. Then:
+- **If geometry's paths reproduce it**, fix it in the shadow path only: the level choice in
+  shadow views, the three-frame blend or the coverage test in `fs_impostor_shadow`. G-buffer
+  frames stay bit-identical. A shadow golden that moves (HLOD, terrain, foliage) is Human
+  review, so stop and report it.
+- **If they do not**, the cause is the crowd's placement. Report it, and file a CHAR WP instead.
+
+Gate: at 4096 texels a thin impostor's cascade coverage averages within [0.8, 1.25] of its
+mesh's, the existing GEOM-22 and LGT-19 tests pass, and CHAR-30's walk can then pass its R3.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md) (Imposters).

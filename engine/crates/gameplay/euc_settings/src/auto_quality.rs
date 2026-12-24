@@ -11,7 +11,8 @@
 //! resolution could not fix. It reads no clock: the same intervals always give the same steps.
 //!
 //! - **Down:** two seconds in a row with a quarter of their frames late and too long on average
-//!   (a 90 Hz phone held to 60 shows long and short frames in turn, which is not slow).
+//!   (a 90 Hz phone held to 60 shows long and short frames in turn, which is not slow). Once a
+//!   step is taken, one second past 1.4 times the target is enough for the next (SET-22).
 //! - **Up:** ten good seconds in a row, one step. A step up that has to be taken back doubles
 //!   that wait, to two minutes at most, so quality does not swing.
 //! - **Hitches** (one long frame, a hidden page) are not counted.
@@ -44,6 +45,11 @@ const SLOW_SHARE: f32 = 0.25;
 const GOOD_SHARE: f32 = 0.05;
 /// Slow windows in a row before a step down.
 const SLOW_WINDOWS: u32 = 2;
+/// Once a step is taken, one window past this many times the target is enough for the next: a
+/// game that far behind would otherwise spend most of a minute on its way down. At the targets of
+/// 45 and 60 it lies between two whole refreshes of a 60, 90 or 120 Hz screen, so jitter does not
+/// decide it.
+const VERY_SLOW_MEAN: f32 = 1.4;
 /// Good windows before a step up: at first, and at most after steps up that did not hold.
 const GOOD_WINDOWS: u32 = 10;
 const MAX_GOOD_WINDOWS: u32 = 120;
@@ -456,7 +462,10 @@ impl AutoQuality {
         if late >= SLOW_SHARE && mean > target_s * SLOW_MEAN {
             self.good_run = 0;
             self.slow_run += 1;
-            if self.slow_run >= SLOW_WINDOWS {
+            // Giving every step back, once none is left, still waits for the second window.
+            let falling =
+                self.level > 0 && self.risen.is_none() && self.counts[self.level..].contains(&true);
+            if self.slow_run >= SLOW_WINDOWS || falling && mean > target_s * VERY_SLOW_MEAN {
                 self.step_down(mean);
             }
         } else if late <= GOOD_SHARE && !resolution_at_floor {
@@ -588,6 +597,19 @@ mod tests {
     }
 
     #[test]
+    fn a_game_far_too_slow_steps_down_sooner() {
+        // Seconds from the first step to the fourth, at 22 and at 46 frames a second.
+        let down = |interval| {
+            let moves = run(&mut governor(4), 20.0, |_| interval);
+            assert!(moves[0].0 >= 2, "{moves:?}");
+            moves[3].0 - moves[0].0
+        };
+        assert!((5..=7).contains(&down(1.0 / 22.0)));
+        // Late frames only just past the target take their time.
+        assert!((8..=10).contains(&down(1.0 / 46.0)));
+    }
+
+    #[test]
     fn recovery_steps_up_slowly_and_waits_longer_each_time_it_was_wrong() {
         let mut q = governor(5);
         run(&mut q, 8.0, |_| SLOW);
@@ -655,6 +677,36 @@ mod tests {
             };
             assert_eq!(q.frame(frame), None);
         }
+    }
+
+    #[test]
+    fn at_45_whole_refreshes_are_clearly_slow_or_clearly_not() {
+        // The seconds at which it stepped, over a minute at Phone's target.
+        let steps = |interval: &dyn Fn(usize) -> f32| {
+            let (mut q, mut t, mut at) = (governor(4), 0.0, Vec::new());
+            for i in 0.. {
+                if t >= 60.0 || at.len() == 4 {
+                    break;
+                }
+                let interval_s = interval(i);
+                t += interval_s;
+                let level = q.frame(FrameTime {
+                    interval_s,
+                    target_s: 1.0 / 45.0,
+                    resolution_at_floor: false,
+                });
+                at.extend(level.map(|_| t));
+            }
+            at
+        };
+        let jitter = |i: usize| [-0.0007, 0.0007, 0.0][i % 3];
+        // Two refreshes of a 90 Hz screen each frame, and one and two in turn.
+        assert!(steps(&|i| 2.0 / 90.0 + jitter(i)).is_empty());
+        assert!(steps(&|i| (1 + i % 2) as f32 / 90.0).is_empty());
+        // Three refreshes: quickly down, whatever the jitter.
+        let at = steps(&|i| 3.0 / 90.0 + jitter(i));
+        assert_eq!(at.len(), 4);
+        assert!(at[3] - at[0] < 7.0, "{at:?}");
     }
 
     #[test]

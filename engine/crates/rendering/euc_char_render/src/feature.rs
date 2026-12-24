@@ -67,20 +67,21 @@ use euc_rhi::{
     BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget,
     CullMode, DepthState, Device, Format, GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc,
     PipelineHandle, RasterState, Sampler, SamplerDesc, SamplerKind, ShaderStages, StoreOp, Texture,
-    TextureDesc, TextureRegion, TextureState, TextureUsage, VertexAttribute, VertexBufferLayout,
-    VertexFormat, VertexStepMode,
+    TextureAspect, TextureDesc, TextureRegion, TextureState, TextureUsage, VertexAttribute,
+    VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
 use crate::casters::{
     self, CharacterCasters, CrowdMapFrame, MapDraw, MapFrame, MapPipelines, MapShared, Planes,
 };
 use crate::components::{
-    CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter, CrowdFrame,
+    CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter, CrowdClipFade, CrowdFrame,
     SkinnedCharacter,
 };
 use crate::crowd::{
-    crowd_vertex_layout, crowd_wgsl, CrowdDesc, CrowdId, CrowdLook, CrowdMeshId, Crowds,
-    CROWD_PASS, CROWD_SHADOW_PASS, CROWD_WORDS,
+    crowd_curvature_layout, crowd_cut_wgsl, crowd_skin_model_cut_wgsl, crowd_skin_model_wgsl,
+    crowd_vertex_layout, crowd_wgsl, CrowdDesc, CrowdFadeFrom, CrowdId, CrowdLook, CrowdMeshId,
+    Crowds, CROWD_CUT_RECORD, CROWD_PASS, CROWD_SHADOW_PASS, CROWD_WORDS,
 };
 use crate::eye::{EyeProfile, EYE_MODEL_ID, EYE_SURFACE_WGSL, IRIS_DEPTH_MAX_MM};
 use crate::lod::{screen_distance, CharacterLod, CharacterLodChain, CharacterTier};
@@ -556,6 +557,28 @@ impl State {
     }
 }
 
+/// A `CrowdClipFade`'s fade for a member of `mesh`, its key found as the frame's is (ANIM-27).
+fn fade_from(
+    crowds: &Crowds,
+    mesh: CrowdMeshId,
+    fade: Option<CrowdClipFade>,
+) -> Option<CrowdFadeFrom> {
+    fade.map(|f| CrowdFadeFrom {
+        clip: crowds.clip(mesh, f.clip_key),
+        phase: f.phase,
+        weight: f.weight,
+    })
+}
+
+/// Sets `profile`'s family's mean free path and asks for its table layer and the default
+/// slot's.
+fn record_family(state: &mut State, profile: SkinProfile) {
+    let family = usize::from(profile.family & 15);
+    state.families[family] = Some(profile.mean_free_path_mm);
+    state.lut.request(family, profile.mean_free_path_mm);
+    state.lut.request(DEFAULT_SLOT, default_mean_free_path());
+}
+
 /// The handle game code uses to make and pose characters. Changes go straight into the GPU
 /// scene, so they show in the next rendered frame. Clone it before adding the feature.
 #[derive(Clone, Default)]
@@ -968,6 +991,16 @@ impl Characters {
         self.lock().parts.get(&id.0).cloned().unwrap_or_default()
     }
 
+    /// The part count of a character's mesh (CHAR-32).
+    pub(crate) fn part_count(&self, id: CharacterId) -> usize {
+        let state = self.lock();
+        state
+            .characters
+            .get(&id.0)
+            .and_then(|c| state.meshes.get(c.mesh.0 as usize))
+            .map_or(0, |m| m.parts.len())
+    }
+
     /// Gives part `part` (0 is the character's own) a coverage ([`PartCoverage`]): a texture
     /// whose alpha multiplies the part's opacity, and a cutoff that makes an opaque part
     /// alpha-cut. `None` removes it. Refuses an unknown character, a part past its mesh's parts
@@ -1156,12 +1189,16 @@ impl Characters {
             entry.teeth = None;
         }
         if let Some(profile) = profile {
-            let family = usize::from(profile.family & 15);
-            state.families[family] = Some(profile.mean_free_path_mm);
-            state.lut.request(family, profile.mean_free_path_mm);
-            state.lut.request(DEFAULT_SLOT, default_mean_free_path());
+            record_family(&mut state, profile);
         }
         Ok(())
+    }
+
+    /// Records `profile`'s family for the skin table: its layer is made from this mean free
+    /// path, and the default slot's too. `Characters::set_skin` and `Crowds::set_skin` (CHAR-33)
+    /// both come here.
+    pub(crate) fn record_skin_family(&self, profile: SkinProfile) {
+        record_family(&mut self.lock(), profile);
     }
 
     /// Blocks until every skin table layer asked for so far is made, so the next frame draws
@@ -1544,6 +1581,19 @@ struct Gpu {
     crowd_words: Option<(Buffer, u32)>,
     /// Crowd bodies into the renderer's shadow views, depth only (CHAR-25).
     crowd_depth: PipelineHandle,
+    /// Alpha-cut crowd parts (CHAR-35): `char.crowd_cut` and `char.crowd_depth_cut`, their
+    /// group 3 (`char.crowd_cut`: the normal map's three bindings and the cutoff record), the
+    /// cutoff records (`char.crowd_cuts`) and the bytes last written there.
+    crowd_cut: PipelineHandle,
+    crowd_depth_cut: PipelineHandle,
+    crowd_cut_layout: BindGroupLayout,
+    crowd_cuts: Option<(Buffer, u32)>,
+    crowd_cut_bytes: Vec<u8>,
+    /// Skin on crowd bodies (CHAR-33): `char.crowd_skin_model` and `char.crowd_skin_model_cut`,
+    /// and every crowd mesh's bind-pose curvature (`char.crowd_curvature`, a vertex buffer).
+    crowd_skin_model: PipelineHandle,
+    crowd_skin_model_cut: PipelineHandle,
+    crowd_curvature: Option<(Buffer, u32)>,
     /// Every mesh's vertex curvature, in mesh order.
     curvature: Option<(Buffer, u32)>,
     /// The skin table, made when the first skinned character is drawn.
@@ -1570,6 +1620,8 @@ pub struct CharacterFeature {
     map: Arc<Mutex<MapShared>>,
     /// Crowd bodies (CHAR-07).
     crowds: Crowds,
+    /// The crowd's coverage count promoted characters last took (CHAR-35).
+    crowd_coverage_epoch: u64,
     crowd_timings: PassTimings,
     crowd_timed_frame: Option<u64>,
     /// Set once a crowd body cast into a shadow view or a map: the crowd shadow counters then
@@ -1690,6 +1742,10 @@ struct ExtractedCrowd {
     snaps: u32,
     /// Its `CharacterTier` component, `Active` without one (CHAR-29).
     tier: CharacterTier,
+    /// Its `CharacterSkin` component, the one its promoted character reads (CHAR-33).
+    skin: Option<SkinProfile>,
+    /// Its `CrowdClipFade` component (ANIM-27).
+    fade: Option<CrowdClipFade>,
 }
 
 /// The feature's slot of the render world.
@@ -1711,21 +1767,27 @@ struct EcsCharacter {
     last: ExtractedCharacter,
     /// The look last applied (CHAR-26).
     look: Option<CrowdLook>,
+    /// The crowd mesh whose part coverage it took with that look (CHAR-35).
+    coverage: Option<CrowdMeshId>,
 }
 
 impl CharacterFeature {
     pub const NAME: &'static str = "char.characters";
 
     pub fn new() -> Self {
-        Self::default()
+        let feature = Self::default();
+        feature.crowds.link_characters(&feature.shared);
+        feature
     }
 
     /// A feature over `characters`, such as ones made with [`Characters::with_skinning`].
     pub fn with_characters(characters: Characters) -> Self {
-        Self {
+        let feature = Self {
             shared: characters,
             ..Self::default()
-        }
+        };
+        feature.crowds.link_characters(&feature.shared);
+        feature
     }
 
     /// The handle to make and pose characters with after the feature is added.
@@ -1735,6 +1797,10 @@ impl CharacterFeature {
 
     /// The handle to make and move crowd bodies with after the feature is added (CHAR-07).
     pub fn crowds(&self) -> Crowds {
+        // A feature made by `Default` links here, before game code can set a skin (CHAR-33).
+        if !self.crowds.linked() {
+            self.crowds.link_characters(&self.shared);
+        }
         self.crowds.clone()
     }
 
@@ -1773,6 +1839,12 @@ impl CharacterFeature {
                     if was.tier != x.tier {
                         let _ = crowds.set_tier(id, x.tier);
                     }
+                    if was.skin != x.skin {
+                        let _ = crowds.set_skin(id, x.skin);
+                    }
+                    if was.fade != x.fade || was.crowd.mesh != c.mesh {
+                        let _ = crowds.set_fade_from(id, fade_from(&crowds, c.mesh, x.fade));
+                    }
                     // A snap (a teleport, a respawn) is no motion on the frame that draws it.
                     if was.snaps != x.snaps {
                         let _ = crowds.teleport(scene, id, x.position, x.rotation, c.scale);
@@ -1802,6 +1874,12 @@ impl CharacterFeature {
             let _ = crowds.set_fade_flags(scene, id, c.fade_flags);
             let _ = crowds.set_frame(id, clip, x.frame.phase);
             let _ = crowds.set_tier(id, x.tier);
+            if x.skin.is_some() {
+                let _ = crowds.set_skin(id, x.skin);
+            }
+            if x.fade.is_some() {
+                let _ = crowds.set_fade_from(id, fade_from(&crowds, c.mesh, x.fade));
+            }
             self.ecs_crowds.insert(x.entity, EcsCrowd { id, last: *x });
         }
         // `extracted` is sorted by entity.
@@ -1914,6 +1992,23 @@ impl CharacterFeature {
     /// extract. An entity whose mesh is unknown is skipped.
     fn sync_ecs(&mut self, scene: &mut GpuScene, extracted: &[ExtractedCharacter]) {
         let characters = self.shared.clone();
+        // A crowd mesh's part coverage changed (CHAR-35): every promoted character wearing a
+        // look takes it again.
+        let epoch = self.crowds.coverage_epoch();
+        if epoch != self.crowd_coverage_epoch {
+            self.crowd_coverage_epoch = epoch;
+            for entry in self.ecs.values() {
+                if entry.coverage.is_some() {
+                    apply_character_coverage(
+                        &characters,
+                        &self.crowds,
+                        entry.id,
+                        entry.coverage,
+                        entry.coverage,
+                    );
+                }
+            }
+        }
         let mut seen = Vec::with_capacity(extracted.len());
         for x in extracted {
             seen.push(x.entity);
@@ -1930,6 +2025,13 @@ impl CharacterFeature {
                         .and_then(|(mesh, seed)| self.crowds.look(mesh, seed));
                     if look != entry.look {
                         apply_character_look(scene, instance, look, c.material);
+                        let parts = x
+                            .appearance
+                            .and_then(|(mesh, seed)| self.crowds.look_parts(mesh, seed));
+                        apply_character_parts(&characters, scene, id, parts, c.material);
+                        let to = look.and(x.appearance.map(|(mesh, _)| mesh));
+                        apply_character_coverage(&characters, &self.crowds, id, entry.coverage, to);
+                        entry.coverage = to;
                         entry.look = look;
                     } else if was.material != c.material && look.is_none() {
                         let _ = scene.set_material(instance, c.material);
@@ -2000,8 +2102,15 @@ impl CharacterFeature {
             let look = x
                 .appearance
                 .and_then(|(mesh, seed)| self.crowds.look(mesh, seed));
+            let mut coverage = None;
             if let (Some(instance), Some(_)) = (characters.instance(id), look) {
                 apply_character_look(scene, instance, look, c.material);
+                let parts = x
+                    .appearance
+                    .and_then(|(mesh, seed)| self.crowds.look_parts(mesh, seed));
+                apply_character_parts(&characters, scene, id, parts, c.material);
+                coverage = x.appearance.map(|(mesh, _)| mesh);
+                apply_character_coverage(&characters, &self.crowds, id, None, coverage);
             }
             self.ecs.insert(
                 x.entity,
@@ -2009,6 +2118,7 @@ impl CharacterFeature {
                     id,
                     last: x.clone(),
                     look,
+                    coverage,
                 },
             );
         }
@@ -2079,6 +2189,51 @@ fn apply_character_look(
         && own.tint != tint
     {
         let _ = scene.set_overrides(instance, InstanceOverrides { tint, ..own });
+    }
+}
+
+/// Puts a character's later parts in a crowd look's part materials (CHAR-32): the first
+/// `min(n, m)` of the crowd mesh's n and the character mesh's m parts, a character part past them
+/// in the look's part 0 material; without a look every part goes back to `material`. A one-part
+/// character mesh has nothing to set.
+fn apply_character_parts(
+    characters: &Characters,
+    scene: &mut GpuScene,
+    id: CharacterId,
+    parts: Option<Vec<MaterialId>>,
+    material: MaterialId,
+) {
+    let m = characters.part_count(id);
+    if m < 2 {
+        return;
+    }
+    let list: Vec<MaterialId> = match parts {
+        Some(p) if !p.is_empty() => (0..m).map(|k| *p.get(k).unwrap_or(&p[0])).collect(),
+        _ => vec![material; m],
+    };
+    let _ = characters.set_part_materials(scene, id, &list);
+}
+
+/// A promoted character's part coverage from its crowd mesh (CHAR-35): parts below the smaller
+/// part count take crowd mesh `to`'s coverage, `None` included; the parts crowd mesh `from` gave
+/// one go back to `None` when the mesh changes or the look goes away.
+fn apply_character_coverage(
+    characters: &Characters,
+    crowds: &Crowds,
+    id: CharacterId,
+    from: Option<CrowdMeshId>,
+    to: Option<CrowdMeshId>,
+) {
+    let m = characters.part_count(id) as u32;
+    if let Some(from) = from.filter(|f| Some(*f) != to) {
+        for k in 0..crowds.parts(from).unwrap_or(0).min(m) {
+            let _ = characters.set_part_coverage(id, k, None);
+        }
+    }
+    if let Some(to) = to {
+        for k in 0..crowds.parts(to).unwrap_or(0).min(m) {
+            let _ = characters.set_part_coverage(id, k, crowds.part_coverage(to, k));
+        }
     }
 }
 
@@ -2517,6 +2672,21 @@ impl CharacterFeature {
             gpu.flat_normal,
             gpu.white,
         );
+        // Alpha-cut parts (CHAR-35).
+        let (cut_pipeline, cut_layout) = (gpu.crowd_cut, gpu.crowd_cut_layout);
+        let records = gpu.crowd_cuts.map(|(b, _)| b);
+        // Skin parts (CHAR-33): their pipelines and the curvature buffer, and lighting gets the
+        // skin table even when no character draws.
+        let (skin_pipeline, skin_cut_pipeline) = (gpu.crowd_skin_model, gpu.crowd_skin_model_cut);
+        let curvature = gpu.crowd_curvature.map(|(b, _)| b);
+        if let (true, true, true, Some(lut)) = (
+            draws.iter().any(|d| d.batch.skin),
+            gpu.lut_layers.iter().all(Option::is_some),
+            graph.texture(SKIN_LUT).is_none(),
+            gpu.lut,
+        ) {
+            graph.import_texture(SKIN_LUT, lut, TextureState::ShaderRead);
+        }
         graph.add_pass(
             CROWD_PASS,
             InsertionPoint::VisibilityBuffer,
@@ -2568,7 +2738,57 @@ impl CharacterFeature {
                     );
                     ctx.encoder.set_vertex_buffer(0, vertices, 0);
                     ctx.encoder.set_index_buffer(indices, 0, IndexFormat::U32);
+                    // The bound pipeline as (cut, skin), and whether slot 0 is bound at a skin
+                    // batch's mesh (CHAR-33).
+                    let mut bound = (false, false);
+                    let mut at_mesh = false;
                     for draw in &draws {
+                        let cut = draw.cut.zip(records);
+                        let skin = curvature.filter(|_| draw.batch.skin);
+                        let want = (cut.is_some(), skin.is_some());
+                        if want != bound {
+                            ctx.encoder.set_pipeline(match want {
+                                (false, false) => pipeline,
+                                (true, false) => cut_pipeline,
+                                (false, true) => skin_pipeline,
+                                (true, true) => skin_cut_pipeline,
+                            });
+                        }
+                        // An alpha-cut part (CHAR-35): its coverage and cutoff record in group 3;
+                        // back to the stand-ins after.
+                        match cut {
+                            Some((cut, records)) => {
+                                ctx.bind_sequential(
+                                    3,
+                                    "char.crowd_cut",
+                                    cut_layout,
+                                    [
+                                        BindingResource::Texture(flat_normal),
+                                        BindingResource::Sampler(normal_sampler),
+                                        BindingResource::Texture(cut.coverage.unwrap_or(white)),
+                                        BindingResource::Buffer {
+                                            buffer: records,
+                                            offset: u64::from(cut.offset),
+                                            size: Some(16),
+                                        },
+                                    ],
+                                );
+                            }
+                            None if bound.0 => {
+                                ctx.bind_sequential(
+                                    3,
+                                    "char.normal_map",
+                                    normal_layout,
+                                    [
+                                        BindingResource::Texture(flat_normal),
+                                        BindingResource::Sampler(normal_sampler),
+                                        BindingResource::Texture(white),
+                                    ],
+                                );
+                            }
+                            None => {}
+                        }
+                        bound = want;
                         ctx.bind(
                             2,
                             "char.crowd",
@@ -2584,6 +2804,34 @@ impl CharacterFeature {
                                 },
                             ],
                         );
+                        // A skin batch (CHAR-33) draws with the pool bound at its mesh and the
+                        // curvature at the mesh's first vertex, so both are fetched by the
+                        // mesh-relative index; the next batch binds the pool whole again.
+                        if let Some(curvature) = skin {
+                            ctx.encoder.set_vertex_buffer(
+                                0,
+                                vertices,
+                                draw.base_vertex.max(0) as u64 * euc_renderer::mesh::SKINNED_STRIDE,
+                            );
+                            ctx.encoder.set_vertex_buffer(
+                                1,
+                                curvature,
+                                u64::from(draw.curvature) * 4,
+                            );
+                            at_mesh = true;
+                            ctx.encoder.draw_indexed(
+                                draw.index_count,
+                                draw.batch.instances,
+                                draw.first_index,
+                                0,
+                                draw.batch.first_instance,
+                            );
+                            continue;
+                        }
+                        if at_mesh {
+                            ctx.encoder.set_vertex_buffer(0, vertices, 0);
+                            at_mesh = false;
+                        }
                         ctx.encoder.draw_indexed(
                             draw.index_count,
                             draw.batch.instances,
@@ -2623,6 +2871,10 @@ impl CharacterFeature {
         let vertices = ctx.scene.meshes().skinned_vertices();
         let indices = ctx.scene.meshes().indices();
         let (pipeline, layout) = (gpu.crowd_depth, gpu.crowd_layout);
+        // Alpha-cut parts (CHAR-35).
+        let (cut_pipeline, cut_layout) = (gpu.crowd_depth_cut, gpu.crowd_cut_layout);
+        let records = gpu.crowd_cuts.map(|(b, _)| b);
+        let (normal_sampler, flat_normal, white) = (gpu.normal_sampler, gpu.flat_normal, gpu.white);
         graph.add_pass(
             CROWD_SHADOW_PASS,
             InsertionPoint::VisibilityBuffer,
@@ -2648,7 +2900,37 @@ impl CharacterFeature {
                     ctx.encoder.set_bind_group(1, scene_group);
                     ctx.encoder.set_vertex_buffer(0, vertices, 0);
                     ctx.encoder.set_index_buffer(indices, 0, IndexFormat::U32);
+                    let mut cutting = false;
                     for draw in &draws {
+                        // An alpha-cut part's own entries (CHAR-35): `char.crowd_depth_cut`.
+                        match (draw.cut, records) {
+                            (Some(cut), Some(records)) => {
+                                if !cutting {
+                                    ctx.encoder.set_pipeline(cut_pipeline);
+                                    cutting = true;
+                                }
+                                ctx.bind_sequential(
+                                    3,
+                                    "char.crowd_cut",
+                                    cut_layout,
+                                    [
+                                        BindingResource::Texture(flat_normal),
+                                        BindingResource::Sampler(normal_sampler),
+                                        BindingResource::Texture(cut.coverage.unwrap_or(white)),
+                                        BindingResource::Buffer {
+                                            buffer: records,
+                                            offset: u64::from(cut.offset),
+                                            size: Some(16),
+                                        },
+                                    ],
+                                );
+                            }
+                            _ if cutting => {
+                                ctx.encoder.set_pipeline(pipeline);
+                                cutting = false;
+                            }
+                            _ => {}
+                        }
                         ctx.bind(
                             2,
                             "char.crowd",
@@ -2695,7 +2977,7 @@ impl RenderFeature for CharacterFeature {
             {
                 device.destroy_texture(texture);
             }
-            for (buffer, _) in [gpu.visible, gpu.curvature, gpu.crowd_words]
+            for (buffer, _) in [gpu.visible, gpu.curvature, gpu.crowd_words, gpu.crowd_cuts]
                 .into_iter()
                 .flatten()
             {
@@ -2938,6 +3220,115 @@ impl RenderFeature for CharacterFeature {
         };
         let crowd_depth = make_crowd_depth("char.crowd_depth", false)?;
         let crowd_map_depth = make_crowd_depth("char.crowd_map_depth", true)?;
+        // Alpha-cut crowd parts (CHAR-35): group 3 is the normal map's three bindings and the
+        // part's cutoff record, a uniform range read by `vs_crowd_cut`. Only these three
+        // pipelines are made from `vs_crowd_cut`'s source.
+        let crowd_cut_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "char.crowd_cut",
+            vec![
+                BindGroupLayoutEntry::new(0, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D),
+                BindGroupLayoutEntry::new(
+                    1,
+                    ShaderStages::FRAGMENT,
+                    BindingType::Sampler(SamplerKind::Filtering),
+                ),
+                BindGroupLayoutEntry::new(2, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D),
+                BindGroupLayoutEntry::new(3, ShaderStages::VERTEX, BindingType::UniformBuffer),
+            ],
+        ))?;
+        let crowd_cut_source = format!("{draw_source}{}", crowd_cut_wgsl());
+        let crowd_cut = {
+            let mut desc = GraphicsPipelineDesc::new(
+                "char.crowd_cut",
+                ctx.shaders.stage(&crowd_cut_source, "vs_crowd_cut"),
+            );
+            desc.vertex_buffers = vec![crowd_vertex_layout()];
+            desc.layouts = vec![
+                ctx.view_layout,
+                scene_layout,
+                crowd_layout,
+                crowd_cut_layout,
+            ];
+            desc.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
+            desc.fragment = Some(ctx.shaders.stage(&crowd_cut_source, "fs_character"));
+            desc.color_targets = vec![
+                ColorTarget::new(Format::Rgba8UnormSrgb),
+                ColorTarget::new(Format::Rgba16Float),
+                ColorTarget::new(Format::Rgba16Float),
+                ColorTarget::new(Format::Rg16Float),
+                ColorTarget::new(Format::R32Uint),
+            ];
+            desc.raster = RasterState {
+                cull: CullMode::Back,
+                ..RasterState::default()
+            };
+            create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?
+        };
+        // Their depth with the cut: both faces, as `char.depth_cut` and `char.map_depth_cut`.
+        let make_crowd_depth_cut = |label: &str, bias: bool| {
+            let mut desc = GraphicsPipelineDesc::new(
+                label,
+                ctx.shaders.stage(&crowd_cut_source, "vs_crowd_cut"),
+            );
+            desc.vertex_buffers = vec![crowd_vertex_layout()];
+            desc.layouts = vec![
+                ctx.view_layout,
+                scene_layout,
+                crowd_layout,
+                crowd_cut_layout,
+            ];
+            desc.depth = Some(if bias {
+                DepthState {
+                    bias: -SHADOW_CONSTANT_BIAS,
+                    bias_slope_scale: -SHADOW_SLOPE_BIAS,
+                    ..DepthState::reverse_z(Format::Depth32Float, true)
+                }
+            } else {
+                DepthState::reverse_z(Format::Depth32Float, true)
+            });
+            desc.fragment = Some(ctx.shaders.stage(&crowd_cut_source, "fs_char_cut_depth"));
+            desc.raster = RasterState {
+                cull: CullMode::None,
+                ..RasterState::default()
+            };
+            create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
+        };
+        let crowd_depth_cut = make_crowd_depth_cut("char.crowd_depth_cut", false)?;
+        let crowd_map_depth_cut = make_crowd_depth_cut("char.crowd_map_depth_cut", true)?;
+        // Skin on crowd bodies (CHAR-33): `char.crowd` and `char.crowd_cut` with the mesh's
+        // curvature as a second vertex buffer. Only these two pipelines are made from the skin
+        // stages' sources.
+        let make_crowd_skin_model = |label: &str, source: &str, entry: &str, group3| {
+            let mut desc = GraphicsPipelineDesc::new(label, ctx.shaders.stage(source, entry));
+            desc.vertex_buffers = vec![crowd_vertex_layout(), crowd_curvature_layout()];
+            desc.layouts = vec![ctx.view_layout, scene_layout, crowd_layout, group3];
+            desc.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
+            desc.fragment = Some(ctx.shaders.stage(source, "fs_character"));
+            desc.color_targets = vec![
+                ColorTarget::new(Format::Rgba8UnormSrgb),
+                ColorTarget::new(Format::Rgba16Float),
+                ColorTarget::new(Format::Rgba16Float),
+                ColorTarget::new(Format::Rg16Float),
+                ColorTarget::new(Format::R32Uint),
+            ];
+            desc.raster = RasterState {
+                cull: CullMode::Back,
+                ..RasterState::default()
+            };
+            create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
+        };
+        let crowd_skin_model = make_crowd_skin_model(
+            "char.crowd_skin_model",
+            &format!("{draw_source}{}", crowd_skin_model_wgsl()),
+            "vs_crowd_skin_model",
+            normal_layout,
+        )?;
+        let crowd_skin_model_cut = make_crowd_skin_model(
+            "char.crowd_skin_model_cut",
+            &format!("{draw_source}{}", crowd_skin_model_cut_wgsl()),
+            "vs_crowd_skin_model_cut",
+            crowd_cut_layout,
+        )?;
         self.crowd_timings.create(device, &[CROWD_PASS]);
         self.timings.create(device, &[GBUFFER_PASS]);
         casters::lock(&self.map).pipelines = Some(MapPipelines {
@@ -2949,6 +3340,9 @@ impl RenderFeature for CharacterFeature {
             flat_normal,
             crowd_depth: crowd_map_depth,
             crowd_layout,
+            crowd_depth_cut: crowd_map_depth_cut,
+            crowd_cut_layout,
+            white,
         });
         self.gpu = Some(Gpu {
             gbuffer,
@@ -2966,6 +3360,14 @@ impl RenderFeature for CharacterFeature {
             crowd_layout,
             crowd_words: None,
             crowd_depth,
+            crowd_cut,
+            crowd_depth_cut,
+            crowd_cut_layout,
+            crowd_cuts: None,
+            crowd_cut_bytes: Vec::new(),
+            crowd_skin_model,
+            crowd_skin_model_cut,
+            crowd_curvature: None,
             curvature: None,
             lut: None,
             lut_layers: [None; SKIN_LUT_FAMILIES as usize],
@@ -3019,10 +3421,12 @@ impl RenderFeature for CharacterFeature {
             &WorldTransform,
             &CrowdFrame,
             Option<&CharacterTier>,
+            Option<&CharacterSkin>,
+            Option<&CrowdClipFade>,
         )>::new(world);
         let mut crowds: Vec<ExtractedCrowd> = query
             .iter(world)
-            .map(|(entity, crowd, transform, frame, tier)| {
+            .map(|(entity, crowd, transform, frame, tier, skin, fade)| {
                 let drawn = drawn_transform(world, entity).unwrap_or(*transform);
                 ExtractedCrowd {
                     entity: entity.to_bits(),
@@ -3032,6 +3436,8 @@ impl RenderFeature for CharacterFeature {
                     frame: *frame,
                     snaps: drawn_snaps(world, entity),
                     tier: tier.copied().unwrap_or_default(),
+                    skin: skin.map(|s| s.0),
+                    fade: fade.copied(),
                 }
             })
             .collect();
@@ -3233,12 +3639,13 @@ impl RenderFeature for CharacterFeature {
                     .collect()
             });
         state.curvature_dirty = false;
-        let lut = any_skin.then(|| {
+        // Written when a drawn character or a crowd skin batch (CHAR-33) has skin.
+        let lut = {
             let wanted = state
                 .families
                 .map(|f| f.unwrap_or_else(default_mean_free_path));
             (wanted, state.lut.clone())
-        });
+        };
         drop(state);
         skinning.prepare(ctx)?;
         let usage = BufferUsage::STORAGE | BufferUsage::COPY_DST;
@@ -3256,14 +3663,26 @@ impl RenderFeature for CharacterFeature {
                 device.write_buffer(buffer, 0, &bytes)?;
             }
         }
-        if let Some((wanted, jobs)) = lut {
-            write_skin_lut(device, gpu, &wanted, &jobs)?;
-        }
+        let crowd_skin;
         // Crowd bodies (CHAR-07): culled, sorted and batched once a frame, into the crowd list.
         {
             let model_word = if profile_debug { PROFILE_DEBUG_BIT } else { 0 };
             let mut crowd = self.crowds.lock();
             crowd.prepare(ctx.scene, ctx.views, model_word);
+            // Clip fades (ANIM-27): each atlas's blended rows, in this frame's half.
+            for (texture, width, row, rows, texels) in crowd.fade_uploads() {
+                device.write_texture(
+                    texture,
+                    &TextureRegion {
+                        mip: 0,
+                        origin: [0, row, 0],
+                        extent: [width, rows, 1],
+                        aspect: TextureAspect::All,
+                    },
+                    texels,
+                    None,
+                )?;
+            }
             if !crowd.words.is_empty() {
                 let entries = (crowd.words.len() / (CROWD_WORDS * 4)) as u32;
                 let buffer = grow(
@@ -3276,6 +3695,23 @@ impl RenderFeature for CharacterFeature {
                 )?;
                 device.write_buffer(buffer, 0, &crowd.words)?;
             }
+            // Alpha-cut parts' cutoff records (CHAR-35), written when they change.
+            if !crowd.cut_records.is_empty() {
+                let records = (crowd.cut_records.len() / CROWD_CUT_RECORD) as u32;
+                let fresh = gpu.crowd_cuts.is_none_or(|(_, c)| c < records);
+                let buffer = grow(
+                    device,
+                    &mut gpu.crowd_cuts,
+                    "char.crowd_cuts",
+                    records,
+                    CROWD_CUT_RECORD as u64,
+                    BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+                )?;
+                if fresh || gpu.crowd_cut_bytes != crowd.cut_records {
+                    device.write_buffer(buffer, 0, &crowd.cut_records)?;
+                    gpu.crowd_cut_bytes.clone_from(&crowd.cut_records);
+                }
+            }
             // Casting bodies for lighting's maps (CHAR-25), before the return for no
             // character draws, so a crowd-only scene casts.
             if !crowd.map_members.is_empty() {
@@ -3284,6 +3720,12 @@ impl RenderFeature for CharacterFeature {
                     origin: ctx.scene.origin(),
                     members: crowd.map_members.clone(),
                     meshes: crowd.map_meshes.clone(),
+                    cut_members: crowd.map_cut_members.clone(),
+                    cuts: crowd.map_cuts.clone(),
+                    cut_buffer: gpu
+                        .crowd_cuts
+                        .filter(|_| !crowd.cut_records.is_empty())
+                        .map(|(b, _)| b),
                     vertices: ctx.scene.meshes().skinned_vertices(),
                     indices: ctx.scene.meshes().indices(),
                 });
@@ -3292,6 +3734,33 @@ impl RenderFeature for CharacterFeature {
                 self.crowd_shadow_latch
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             }
+            // Skin on crowd bodies (CHAR-33): every crowd mesh's curvature, written when a skin
+            // batch draws and a mesh was added since the last write.
+            crowd_skin = crowd.batches.iter().any(|b| b.skin);
+            if crowd_skin && (crowd.curvature_dirty || gpu.crowd_curvature.is_none()) {
+                let entries = crowd.curvature.len().max(1) as u32;
+                let buffer = grow(
+                    device,
+                    &mut gpu.crowd_curvature,
+                    "char.crowd_curvature",
+                    entries,
+                    4,
+                    BufferUsage::VERTEX | BufferUsage::COPY_DST,
+                )?;
+                if !crowd.curvature.is_empty() {
+                    let bytes: Vec<u8> = crowd
+                        .curvature
+                        .iter()
+                        .flat_map(|k| k.to_le_bytes())
+                        .collect();
+                    device.write_buffer(buffer, 0, &bytes)?;
+                }
+                crowd.curvature_dirty = false;
+            }
+        }
+        if any_skin || crowd_skin {
+            let (wanted, jobs) = lut;
+            write_skin_lut(device, gpu, &wanted, &jobs)?;
         }
         if self.draws.is_empty() {
             return Ok(());

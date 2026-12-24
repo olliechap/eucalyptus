@@ -37,6 +37,20 @@
 //! over a band past the impostor distance (CHAR-28, `r.char.crowd_fade_pct`), and over
 //! `r.char.crowd_switch_frames` frames when `r.char.lod2_cap` or its tier turns it (CHAR-31),
 //! the cap staying a hard count ([`Crowds::switch_stats`]).
+//!
+//! A crowd mesh with submeshes (up to [`MAX_CROWD_PARTS`]) draws one instanced draw a part, each
+//! in the material its pedestrian's outfit gives ([`Crowds::add_part_variants`],
+//! [`Crowds::look_parts`]), and an outfit may have its own impostor bake
+//! ([`Crowds::set_outfit_impostor`]); shadows draw the whole mesh (CHAR-32), split per part
+//! when a part is alpha-cut. A crowd mesh's part can take CHAR-20's coverage
+//! ([`Crowds::set_part_coverage`]): it is cut on bodies, in the renderer's shadow views and
+//! lighting's maps, on the promoted character, and in an impostor baked masked (CHAR-35). A
+//! member with a skin profile ([`Crowds::set_skin`], or its entity's [`CharacterSkin`]) draws
+//! its first part with the skin model, its family and its mesh's bind-pose curvature, as its
+//! promoted character does (CHAR-33).
+//! A member fading out of a clip ([`Crowds::set_fade_from`], or its entity's [`CrowdClipFade`])
+//! draws the mix of its two clips' palettes, blended once a frame into rows its atlas reserves
+//! and read as a one-frame clip, with no shader change (ANIM-27).
 
 #![forbid(unsafe_code)]
 
@@ -68,15 +82,15 @@ pub use appearance::{
     VARIANT_TABLE_VERSION,
 };
 pub use components::{
-    CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter, CrowdFrame,
+    CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter, CrowdClipFade, CrowdFrame,
     SkinnedCharacter,
 };
 pub use crowd::{
-    crowd_posed_mesh, crowd_skin_wgsl, CrowdAtlasId, CrowdBandStats, CrowdDesc, CrowdForm, CrowdId,
-    CrowdImpostorStats, CrowdLook, CrowdMeshId, CrowdRenderBatch, CrowdShadowStats, CrowdStats,
-    CrowdSwitchStats, CrowdVariantsId, Crowds, CROWD_GROUP_FADE_SHIFT, CROWD_GROUP_NO_SHADOW,
-    CROWD_GROUP_VARIANT_SHIFT, CROWD_IMPOSTOR_SCOPE, CROWD_PASS, CROWD_SHADOW_PASS,
-    CROWD_SKIN_WGSL,
+    crowd_posed_mesh, crowd_skin_wgsl, CrowdAtlasId, CrowdBandStats, CrowdClipFadeStats, CrowdDesc,
+    CrowdFadeFrom, CrowdForm, CrowdId, CrowdImpostorStats, CrowdLook, CrowdMeshId,
+    CrowdRenderBatch, CrowdShadowStats, CrowdStats, CrowdSwitchStats, CrowdVariantsId, Crowds,
+    CROWD_CLIP_FADE_ROWS, CROWD_GROUP_FADE_SHIFT, CROWD_GROUP_NO_SHADOW, CROWD_GROUP_VARIANT_SHIFT,
+    CROWD_IMPOSTOR_SCOPE, CROWD_PASS, CROWD_SHADOW_PASS, CROWD_SKIN_WGSL, MAX_CROWD_PARTS,
 };
 pub use euc_geometry::{
     morph_point, skin_normal, skin_normal_dq, skin_point, skin_point_dq, MorphTarget, MorphTargets,

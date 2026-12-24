@@ -11,7 +11,9 @@
 //!   [`CrowdCharacter`] entity exactly while it has a `PhaseOnly`. The character feature draws
 //!   an entity with a `CrowdFrame` as a crowd body and skips it as a character, so a pedestrian
 //!   with both components is drawn by one path on every frame: the GPU skinning path while
-//!   animation runs its graph, the crowd path while it runs a phase.
+//!   animation runs its graph, the crowd path while it runs a phase. Beside it the same system
+//!   keeps a [`CrowdClipFade`] exactly while the `PhaseOnly` crossfades out of a clip (ANIM-27),
+//!   so the crowd path draws both clips' rows mixed by the fade's weight.
 //!
 //! **Facing lives on the instance.** The atlas is baked in skeleton space with no facing, and
 //! `CrowdFrame::facing` carries `ModelFacing`, which the character feature applies to the
@@ -23,7 +25,7 @@ use euc_animation::{
     crowd_clip_key, AnimClip, AnimError, ModelFacing, PhaseOnly, Placement, Pose, Skeleton,
     SkinningPalette, PALETTE,
 };
-use euc_char_render::{AnimTexture, AnimTextureError, CrowdCharacter, CrowdFrame};
+use euc_char_render::{AnimTexture, AnimTextureError, CrowdCharacter, CrowdClipFade, CrowdFrame};
 use euc_ecs::{Entity, IntoSystem, QueryState, ScheduleLabel, With, World};
 use euc_math::{Quat, WorldPos};
 use euc_physics::TickAlpha;
@@ -136,7 +138,9 @@ pub struct CrowdFrameScratch {
 /// clip's key, [`PhaseOnly::drawn_phase`] at the frame's alpha, and the entity's `ModelFacing`
 /// (0 without one). Removes the `CrowdFrame` of every other `CrowdCharacter` entity, so the
 /// character feature draws it as a crowd body exactly while animation runs it as a phase.
-/// Returns how many it wrote.
+/// Beside each `CrowdFrame` it writes a [`CrowdClipFade`] from [`PhaseOnly::drawn_fade`] at the
+/// same alpha while the `PhaseOnly` fades out of a clip, and removes it otherwise. Returns how
+/// many `CrowdFrame`s it wrote.
 pub fn write_crowd_frames(world: &mut World, scratch: &mut CrowdFrameScratch) -> u32 {
     scratch.entities.clear();
     scratch
@@ -146,28 +150,54 @@ pub fn write_crowd_frames(world: &mut World, scratch: &mut CrowdFrameScratch) ->
     let alpha = crowd_alpha(world);
     let mut written = 0;
     for &entity in &scratch.entities {
-        let frame = world.get::<PhaseOnly>(entity).map(|p| CrowdFrame {
-            clip_key: p.clip_key(),
-            phase: p.drawn_phase(alpha),
-            facing: world.get::<ModelFacing>(entity).map_or(0.0, |f| f.0),
+        let frame = world.get::<PhaseOnly>(entity).map(|p| {
+            let frame = CrowdFrame {
+                clip_key: p.clip_key(),
+                phase: p.drawn_phase(alpha),
+                facing: world.get::<ModelFacing>(entity).map_or(0.0, |f| f.0),
+            };
+            let fade = p.drawn_fade(alpha).map(|f| CrowdClipFade {
+                clip_key: f.clip_key,
+                phase: f.phase,
+                weight: f.weight,
+            });
+            (frame, fade)
         });
         match frame {
-            Some(frame) => {
+            Some((frame, fade)) => {
                 if let Some(old) = world.get_mut::<CrowdFrame>(entity) {
                     *old = frame;
                 } else if world.insert(entity, frame).is_err() {
                     continue;
                 }
                 written += 1;
+                match fade {
+                    Some(fade) => {
+                        if let Some(old) = world.get_mut::<CrowdClipFade>(entity) {
+                            *old = fade;
+                        } else {
+                            let _ = world.insert(entity, fade);
+                        }
+                    }
+                    None => remove_fade(world, entity),
+                }
             }
             None => {
                 if world.get::<CrowdFrame>(entity).is_some() {
                     let _ = world.remove::<CrowdFrame>(entity);
                 }
+                remove_fade(world, entity);
             }
         }
     }
     written
+}
+
+/// Removes `entity`'s [`CrowdClipFade`] if it has one.
+fn remove_fade(world: &mut World, entity: Entity) {
+    if world.get::<CrowdClipFade>(entity).is_some() {
+        let _ = world.remove::<CrowdClipFade>(entity);
+    }
 }
 
 /// Adds [`CROWD_FRAMES`] to `Extract`, after `anim.palette` and before the renderer's extract

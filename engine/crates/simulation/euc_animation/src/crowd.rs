@@ -23,6 +23,10 @@
 //! the node's phase plus the time a reduced-rate character still owes, and this tick's time, so
 //! it continues where a full-rate twin would be. Once a character has a graph its rate follows
 //! the LOD policy (Full, Half or Quarter by distance or pin).
+//!
+//! Both phase loops advance a [`PhaseOnly`]'s clip fade with its phase and count it in
+//! `AnimStats::crowd_fading` (ANIM-27). A demotion starts no fade, and a promotion drops one,
+//! counted in `AnimStats::crowd_fades_dropped`.
 
 use std::sync::Arc;
 
@@ -197,6 +201,8 @@ struct Candidate {
     bits: u64,
     entity: Entity,
     phase: f32,
+    /// Its PhaseOnly crossfades after this tick's advance (ANIM-27).
+    fading: bool,
 }
 
 /// Crowd characters in their phase form, read and advanced in one pass.
@@ -280,6 +286,7 @@ impl CrowdStep {
         for p in plain.iter_mut(world) {
             p.advance(dt);
             lods += 1;
+            stats.crowd_fading += u32::from(p.fading());
         }
 
         // A crowd character with neither form starts as a phase at 0.
@@ -339,10 +346,18 @@ impl CrowdStep {
                     bits: entity.to_bits(),
                     entity,
                     phase: p.phase,
+                    fading: false,
                 });
             }
             p.advance(dt);
             lods += 1;
+            // Fades after this tick's advance (ANIM-27); a promotion below drops one.
+            if p.fading() {
+                stats.crowd_fading += 1;
+                if let Some(c) = self.candidates.last_mut().filter(|c| c.entity == entity) {
+                    c.fading = true;
+                }
+            }
         }
 
         // Promotions: nearest first, up to the cap, from the phase before this tick's advance.
@@ -355,6 +370,11 @@ impl CrowdStep {
             } else if promote(world, c.entity, c.phase) {
                 stats.crowd_promoted += 1;
                 lods -= 1;
+                // The fade goes with the PhaseOnly (ANIM-27).
+                if c.fading {
+                    stats.crowd_fades_dropped += 1;
+                    stats.crowd_fading -= 1;
+                }
             }
         }
         stats.lods[AnimLod::PhaseOnly.index()] += lods;
