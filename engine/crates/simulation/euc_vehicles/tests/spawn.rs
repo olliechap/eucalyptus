@@ -22,9 +22,17 @@ fn world_with(desc: PhysicsWorldDesc) -> World {
     VehiclesPlugin.install(&mut world).unwrap();
     let models = world.resource_mut::<VehicleModels>().unwrap();
     for (id, desc) in [(CAR, examples::car()), (CART, examples::gravity_cart())] {
-        models.insert(id, VehicleModel::new(desc.unwrap()).unwrap());
+        models.insert(id, VehicleModel::new(in_vacuum(desc)).unwrap());
     }
     world
+}
+
+/// A description without air drag: nothing here is about slowing down either.
+fn in_vacuum(desc: Result<VehicleDesc, VehicleError>) -> VehicleDesc {
+    let mut desc = desc.unwrap();
+    desc.aero.drag_coefficient = 0.0;
+    desc.aero.lift_by_speed.clear();
+    desc
 }
 
 /// No gravity: nothing here is about falling.
@@ -293,7 +301,7 @@ fn reloading_a_model_keeps_its_vehicles_moving() {
         world.run_schedule();
     }
     let before = world.get::<WorldTransform>(car).unwrap().position;
-    let mut desc = examples::car().unwrap();
+    let mut desc = in_vacuum(examples::car());
     desc.chassis.mass_kg = 2000.0;
     desc.chassis.half_extents_m = [1.0, 0.7, 2.5];
     let model = VehicleModel::new(desc).unwrap();

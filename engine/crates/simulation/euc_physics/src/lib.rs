@@ -35,11 +35,7 @@ pub mod faults;
 mod local_frame;
 #[cfg_attr(
     not(any(test, feature = "test-faults")),
-    expect(
-        dead_code,
-        unused_imports,
-        reason = "PHYS-09b and PHYS-09c are the callers"
-    )
+    expect(dead_code, unused_imports, reason = "PHYS-09c is the caller")
 )]
 mod narrow;
 pub mod planar;
@@ -53,6 +49,7 @@ pub mod snapshot;
 mod static_batch;
 mod tick_interp;
 mod types;
+mod unreached;
 mod world;
 
 /// Whether this build of `euc_physics` has the `test-faults` feature: the shipped-build cost bin

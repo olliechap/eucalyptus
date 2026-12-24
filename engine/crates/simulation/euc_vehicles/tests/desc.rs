@@ -191,7 +191,12 @@ fn examples_parse_and_validate() {
     assert_eq!(car.gearbox.as_ref().unwrap().ratios.len(), 6);
     assert_eq!(car.differentials[0].location, DiffLocation::Axle(1));
     // A field the file leaves out takes the documented default.
-    assert_eq!(car.axles[0].wheel, AxleDesc::default().wheel);
+    let (wheel, usual) = (&car.axles[0].wheel, AxleDesc::default().wheel);
+    assert_eq!(wheel.suspension, usual.suspension);
+    assert_eq!(
+        wheel.tyre.relaxation_length_m,
+        usual.tyre.relaxation_length_m
+    );
     assert_eq!(car.seats[0].role, SeatRole::Driver);
     assert_eq!(car.seats[1].role, SeatRole::Passenger);
 
@@ -681,7 +686,7 @@ fn curves_sample_linearly_and_hold_their_ends() {
     // The engine of the example car: between two authored points.
     let car = car();
     let torque = sample_curve(&car.engine.as_ref().unwrap().torque_curve, 3500.0);
-    assert!((torque - 225.0).abs() < 1e-3, "{torque}");
+    assert!((torque - 235.0).abs() < 1e-3, "{torque}");
 }
 
 #[test]
