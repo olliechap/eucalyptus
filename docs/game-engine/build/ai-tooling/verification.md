@@ -5109,11 +5109,35 @@ at Phone, before and after REND-61:
 | Moving things | 126 | 96 |
 | Almost everything | 62 | 11 |
 
-REND-61 cut the empty draws behind the 62 ms. RHI-46, LGT-61 and POST-36 followed.
+REND-61 cut the empty draws behind the 62 ms. RHI-46, LGT-61 and POST-36 followed, and took the frame to
+44 ms (Ollie, 2026-12-24). In that build:
+
+| Change | Median ms | Frames a second |
+|---|---|---|
+| None | 44.4 | 21.6 |
+| The whole resolve, not LGT-61's | 66.7 | 14.3 |
+| The full bloom, not POST-36's | 66.6 | 14.3 |
+| No lighting | 22.1 | 50.6 |
+| No bloom | 33.4 | 26.5 |
+| No TAA | 44.4 | 21.6 |
+| Canvas half the size on each side | 12.6 | 60.3 |
+| Almost everything left out, at that size | 11.1 | 89.9 |
+
+The screen refreshes at 90 Hz, so a median is a whole number of 11.1 ms. Drawing the canvas at 1.75 pixels
+a point (PLAT-44) then gave 22.1 ms, 45.7 frames a second. With automatic quality aiming for 60 it took
+all eight steps for 59.5; Phone now aims for 45 (SET-22). The page as it stands, later that day:
+
+| Phase | Frames a second | Median ms | Slowest 5% ms | Render scale |
+|---|---|---|---|---|
+| Phone | 42.2 | 22.2 | 33.3 | 0.50 |
+| Phone, every shadow redrawn | 43.6 | 22.2 | 33.1 | 0.50 |
+| Low | 6.5 | 155 | 166.2 | 0.66 |
+| Medium | 5.3 | 183.4 | 200.1 | 0.66 |
+| Phone, automatic quality | 41.8 | 22.2 | 33.3 | 0.50, at step 3 of 8 |
 
 **Still open.**
-- Find and cut the GPU cost that keeps the Pixel 6 slow: 8 frames a second at first, about 10.6 with
-  REND-61.
+- The page repeats plain Phone at the end and logs when each step was taken, so a run shows drift and
+  whether a step helps.
 - Person check: whether the shadows and the picture look right on the Pixel 6.
 - Person check: the same on a real iPhone in Safari (iOS 26 or newer).
 

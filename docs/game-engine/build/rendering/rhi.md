@@ -3854,7 +3854,8 @@ and WebGPU; `xtask web-3d` settles again, though its picture is still past its g
 
 **Ruling (the Decision Maker, 2026-12-24, not Ollie).** Approved; the `euc_rhi` change is signed off.
 Before `done`: frames a second with and without the wait on a light WebGL2 page and a light WebGPU
-page, showing no loss, and the Pixel 6 run again.
+page, showing no loss, and the Pixel 6 run again. It has been, three times, and no phase stalled
+(VER-75).
 
 **Review.** Rendering; a change to `euc_rhi` is a protected path and needs its sign-off.
 

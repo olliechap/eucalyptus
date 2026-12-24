@@ -8074,6 +8074,7 @@ this (REND-61 has the figures).
 
 **Ruling (the Decision Maker, 2026-12-24, not Ollie).** Approved, the source substitution and the choice
 included. Before `done`: the Pixel 6's frame time and startup time, and the picture test with the sky's
-SH and cubemap and the sun occlusion map.
+SH and cubemap and the sun occlusion map. The frame time is measured (VER-75): 44 ms with it, 67 with
+the whole resolve.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md), "Implementation status".
