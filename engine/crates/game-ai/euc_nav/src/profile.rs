@@ -27,7 +27,7 @@ pub struct AgentProfileAsset {
     #[serde(default)]
     pub areas_allowed: Option<Vec<u8>>,
     /// Link costs by kind name (`jump`, `drop`, `vault`, `ladder`, `door`, `elevator`,
-    /// `vehicle_entry`, `teleport`, `custom`); kinds left out keep the `Human` costs.
+    /// `vehicle_entry`, `teleport`, `climb`, `custom`); kinds left out keep the `Human` costs.
     #[serde(default)]
     pub links: BTreeMap<String, LinkCostAsset>,
 }
@@ -52,6 +52,7 @@ fn link_kind(name: &str) -> Option<NavLinkKind> {
         "elevator" => NavLinkKind::Elevator,
         "vehicle_entry" => NavLinkKind::VehicleEntry,
         "teleport" => NavLinkKind::Teleport,
+        "climb" => NavLinkKind::Climb,
         "custom" => NavLinkKind::Custom(0),
         _ => return None,
     })

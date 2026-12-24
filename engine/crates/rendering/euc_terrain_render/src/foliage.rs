@@ -42,7 +42,8 @@ use euc_math::{CellFrame, DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
     BuildContext, GeometryId, GpuScene, MaterialId, PrepareContext, RenderError, RenderFeature,
-    RenderGraph, RenderWorld, StaticCellId, View, FLAG_CAST_SHADOW,
+    RenderGraph, RenderWorld, StaticCellId, View, FLAG_CAST_SHADOW, FLAG_NEAR_FADE,
+    FLAG_SIGHT_FADE,
 };
 use euc_terrain::{FoliageCellData, FoliageInstance, FoliageInstances, FoliageType, ShadowMode};
 use euc_world::{CellId, GridDesc};
@@ -65,6 +66,10 @@ pub struct FoliageTypeDraw {
     /// Not drawn from this distance on, in metres; 0 is no limit.
     pub cull_distance_m: f32,
     pub cast_shadows: bool,
+    /// [`FLAG_NEAR_FADE`] and [`FLAG_SIGHT_FADE`], or 0: how the type fades near the camera or
+    /// in its way ([`View::fade`]). Other bits are ignored. Set it on trees and bushes a camera
+    /// can end up inside.
+    pub fade_flags: u32,
 }
 
 impl FoliageTypeDraw {
@@ -83,6 +88,7 @@ impl FoliageTypeDraw {
             impostor,
             cull_distance_m: ty.cull_distance_m,
             cast_shadows: ty.shadows != ShadowMode::None,
+            fade_flags: 0,
         }
     }
 }
@@ -377,11 +383,10 @@ impl FoliageFeature {
             };
             let transforms: Vec<BatchTransform> =
                 run.iter().map(|i| transform(origin, i)).collect();
-            let flags = if draw.cast_shadows {
-                FLAG_CAST_SHADOW
-            } else {
-                0
-            };
+            let mut flags = draw.fade_flags & (FLAG_NEAR_FADE | FLAG_SIGHT_FADE);
+            if draw.cast_shadows {
+                flags |= FLAG_CAST_SHADOW;
+            }
             let cull = foliage_cull(&draw, self.impostor_distance_m);
             let culling = Some((&self.culling, cull));
             let spawned = match static_cell {
@@ -535,6 +540,7 @@ mod tests {
             impostor: impostor.then_some(ImpostorId(0)),
             cull_distance_m: cull,
             cast_shadows: true,
+            fade_flags: 0,
         }
     }
 

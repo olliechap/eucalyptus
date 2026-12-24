@@ -6,7 +6,8 @@ Use the engine's `games_create` tool (the engine MCP server, [agents.md](../agen
 studio's New game page. For a 2D game pick the `2d_top_down` template: the game starts as a copy
 of [eucalyptus-2d-starter](https://github.com/olliechap/eucalyptus-2d-starter), pinned to the
 engine commit the starter pins, with its `Cargo.lock`, the lean client features and a working
-window, test and screenshot. Read the starter's README for what each file does.
+window, test and screenshot. Read the starter's README for what each file does. For a 3D game, read
+this page and then [Start a 3D game](start-3d.md).
 
 Making the repository by hand is in [Games in their own repositories](../games.md): one `rev` on
 every engine line, the engine's `Cargo.lock` and toolchain at that `rev`, `default-features =
@@ -48,6 +49,16 @@ or pin several with `world.chain(ScheduleLabel::Tick, &[..])` (names a world lac
 Use `world.allow_ambiguity(a, b)` only where the order really does not matter.
 `world.check_schedule(label)` gives the same error without running. The engine's own gameplay
 systems run in the order in `euc_gameplay`'s plugin doc.
+
+A game made before the engine had content keys adds one line where it makes its `ClientDesc`:
+
+```rust
+desc.content_key = euc_client::content_key!();
+```
+
+It changes nothing when the game runs from cargo. In a packaged build the game then loads only
+content signed with the key it was packed with ([Web](web.md), "Sign the content"), and a shipping
+desktop pack that holds a content package is refused without it.
 
 ## Test without a window
 

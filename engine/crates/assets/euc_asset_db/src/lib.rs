@@ -19,14 +19,17 @@
 mod cache;
 mod credits;
 mod db;
+mod fuzzy;
 mod graph;
 mod id;
 mod meta;
+mod postings;
 mod provenance;
 mod record;
 mod registry;
 mod search;
 mod sources;
+mod tokenize;
 mod validate;
 
 pub use cache::{
@@ -35,7 +38,7 @@ pub use cache::{
 pub use credits::{credits, credits_markdown, Credit, CREDITS_FILE};
 pub use db::{
     relative, AssetDb, AssetRecordChanged, CommitInfo, DbSettings, DeletePolicy, DuplicateGroup,
-    HashStats, NewAsset, SubAssetIdPolicy, ValidationIssue, WriteTxn,
+    HashStats, NewAsset, RefreshStats, SubAssetIdPolicy, ValidationIssue, WriteTxn,
 };
 pub use graph::{CycleError, CycleUpkeep, DependencyGraph, EdgeKind, EdgeMask, FULL_PASS_MIN};
 pub use id::{AssetId, ContentHash, ContentHasher, UserId};
@@ -53,10 +56,11 @@ pub use registry::{
     EntryFlags, RegistryEntry, RegistryWriter, RuntimeRegistry, MAX_REDIRECT_HOPS, REGISTRY_MAGIC,
     REGISTRY_VERSION,
 };
-pub use search::{tokenize, AssetQuery, QueryPage, Scored, TextIndex};
+pub use search::{AssetQuery, QueryPage, Scored, TextIndex};
 pub use sources::{
     spdx_for_licence_name, vendor_of, SourceFile, SourceImport, SourceList, SOURCE_LIST_FILE,
 };
+pub use tokenize::tokenize;
 pub use validate::{
     builtin_budget_profiles, builtin_rules, edge_word, load_budget_profiles, parse_budget_profiles,
     BudgetProfile, DuplicateContent, Severity, ThirdPartyProvenance, Trigger, TriggerMask,
@@ -87,6 +91,11 @@ pub enum AssetDbError {
     /// to a folder outside, or over a link (ADB-10).
     #[error("{path}: {reason}")]
     WriteRefused { path: String, reason: String },
+    /// A write would have replaced a `.meta` that says something the database does not hold: it
+    /// cannot be read (ADB-16), or it now names another asset (ADB-17). `path` is the `.meta`'s
+    /// content path.
+    #[error("{path} was not written over: {reason}")]
+    SidecarUnread { path: String, reason: String },
 }
 
 #[cfg(test)]

@@ -19,7 +19,9 @@ pub const MIN_FOLIAGE_SCALE: f32 = 0.0625;
 pub const MAX_FOLIAGE_SCALE: f32 = 15.9;
 
 /// What one kind of tree, bush or rock is. A world's types are a table; an instance names its
-/// type by index in it.
+/// type by index in it. Once a world has shipped, its table is append-only: a save names a felled
+/// tree by that index ([`crate::FoliageKey`]), so inserting, removing or reordering a type brings
+/// back the felled trees of every type it renumbers. Add new types at the end.
 #[derive(Clone, PartialEq, Debug)]
 pub struct FoliageType {
     pub name: String,

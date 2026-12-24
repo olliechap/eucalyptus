@@ -118,25 +118,31 @@ impl WorldFrustum {
     /// side of one plane. This is the usual conservative test, so a box just outside a corner
     /// of the volume can pass; no box that touches the volume fails.
     pub fn intersects(&self, bounds: DAabb) -> bool {
-        self.planes.iter().all(|plane| {
-            // The corner of the box furthest along the normal.
-            let pick = |n: f64, lo: f64, hi: f64| if n >= 0.0 { hi } else { lo };
-            let n = plane.normal;
-            let corner = DVec3::new(
-                pick(n.x, bounds.min.0.x, bounds.max.0.x),
-                pick(n.y, bounds.min.0.y, bounds.max.0.y),
-                pick(n.z, bounds.min.0.z, bounds.max.0.z),
-            );
-            dot(n, corner) + plane.d >= 0.0
-        })
+        box_touches(&self.planes, bounds)
     }
 }
 
-fn dot(a: DVec3, b: DVec3) -> f64 {
+/// Whether `bounds` may touch the volume inside `planes`: false only when the whole box is on
+/// the outer side of one of them.
+pub(crate) fn box_touches(planes: &[WorldPlane], bounds: DAabb) -> bool {
+    planes.iter().all(|plane| {
+        // The corner of the box furthest along the normal.
+        let pick = |n: f64, lo: f64, hi: f64| if n >= 0.0 { hi } else { lo };
+        let n = plane.normal;
+        let corner = DVec3::new(
+            pick(n.x, bounds.min.0.x, bounds.max.0.x),
+            pick(n.y, bounds.min.0.y, bounds.max.0.y),
+            pick(n.z, bounds.min.0.z, bounds.max.0.z),
+        );
+        dot(n, corner) + plane.d >= 0.0
+    })
+}
+
+pub(crate) fn dot(a: DVec3, b: DVec3) -> f64 {
     a.x * b.x + a.y * b.y + a.z * b.z
 }
 
-fn cross(a: DVec3, b: DVec3) -> DVec3 {
+pub(crate) fn cross(a: DVec3, b: DVec3) -> DVec3 {
     DVec3::new(
         a.y * b.z - a.z * b.y,
         a.z * b.x - a.x * b.z,
@@ -144,11 +150,11 @@ fn cross(a: DVec3, b: DVec3) -> DVec3 {
     )
 }
 
-fn add(a: DVec3, b: DVec3) -> DVec3 {
+pub(crate) fn add(a: DVec3, b: DVec3) -> DVec3 {
     DVec3::new(a.x + b.x, a.y + b.y, a.z + b.z)
 }
 
-fn scale(a: DVec3, s: f64) -> DVec3 {
+pub(crate) fn scale(a: DVec3, s: f64) -> DVec3 {
     DVec3::new(a.x * s, a.y * s, a.z * s)
 }
 

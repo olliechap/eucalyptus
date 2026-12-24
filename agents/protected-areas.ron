@@ -53,6 +53,11 @@
             why: "Approved golden images, sounds and state hashes.",
         ),
         (
+            path: "cert",
+            owners: ["qa-lead"],
+            why: "Release checklists: what must be true before a build ships.",
+        ),
+        (
             path: ".github/workflows",
             owners: ["architect", "qa-lead"],
             why: "CI: which checks run before a change merges.",

@@ -15,6 +15,10 @@
 //! competitive mix, direct-path occlusion from the game's raycasts ([`AcousticQuery`]), a
 //! speed-of-sound delay past 50 m, and the `euc.audio.event_to_device` latency marker.
 //!
+//! Music that follows the game is a [`MusicSet`]: states made of segments, segments made of layers
+//! that an intensity fades in and out, changes on the next beat or bar, and stingers. The game
+//! drives it through [`AudioEngine::music_mut`].
+//!
 //! Toss, call, and crowd samples are game content and do not live here.
 
 #![deny(unsafe_code)]
@@ -26,6 +30,7 @@ mod codec;
 mod cue;
 mod engine;
 mod event;
+mod music;
 mod ring;
 mod rt;
 mod spatial;
@@ -53,14 +58,18 @@ pub use cue::{
 };
 pub use engine::{
     AudioEngine, AudioStats, BankHandle, CaptionCue, MediaId, MixSettings, OcclusionTimer,
-    OutputInfo, PlayOptions, VoiceInfo, OCCLUSION_HARD_LIMIT_S, OCCLUSION_RAY_BUDGET,
-    OCCLUSION_TARGET_S, STANDARD_BUSES, STEAL_FADE_MS,
+    OutputInfo, PlayOptions, VoiceInfo, MUSIC_SCORE_BUS, MUSIC_STINGER_BUS, OCCLUSION_HARD_LIMIT_S,
+    OCCLUSION_RAY_BUDGET, OCCLUSION_TARGET_S, STANDARD_BUSES, STEAL_FADE_MS,
 };
-pub use euc_audio_types::{GameplayLoudness, LoudnessKind};
+pub use euc_audio_types::{GameplayLoudness, LoudnessKind, MusicStateId, StingerId};
 pub use event::{
     AttenuationCurve, AttenuationShape, ContainerNode, InstanceLimits, ParamBinding, ParamDesc,
     ParamId, ParamTarget, SoundBank, SoundCone, SoundEvent, SoundEventId, SpatialMode, StealPolicy,
     SwitchId, VoicePriority, BANK_VERSION,
+};
+pub use music::{
+    MusicEnd, MusicLayer, MusicPosition, MusicSegment, MusicSet, MusicState, MusicStateDef,
+    MusicTransition, Quantise, Stinger, TempoChange, TempoMap, MUSIC_SET_VERSION,
 };
 pub use rt::{AudioRenderer, BLOCK, MAX_BUSES};
 pub use spatial::{
@@ -117,7 +126,13 @@ pub struct Bus {
     pub volume_db: f32,
     /// The bus's echo, set with [`AudioEngine::set_bus_echo`] (AUD-24).
     pub echo: Option<Echo>,
+    /// How fast the bus's voices play, 1 for normal, set with [`AudioEngine::set_bus_speed`]
+    /// (KERN-52).
+    pub speed: f32,
 }
+
+/// The slowest and fastest a bus plays ([`AudioEngine::set_bus_speed`]); at 0 it holds.
+pub const BUS_SPEED_RANGE: std::ops::RangeInclusive<f32> = 0.0625..=4.0;
 
 /// Longest echo delay a bus takes, in seconds.
 pub const MAX_ECHO_DELAY_S: f32 = 2.0;

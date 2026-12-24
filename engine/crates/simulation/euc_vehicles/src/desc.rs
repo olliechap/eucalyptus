@@ -5,9 +5,10 @@
 //! changes handling is in it (module invariant 7), and a description that could put a NaN into
 //! the simulation is refused when it is loaded ([`VehicleDesc::validate`], invariant 6).
 //!
-//! Frames and units: positions are in the chassis frame in metres, +X right, +Y up, +Z forward,
-//! measured from the chassis body's origin. Angles are radians, forces newtons, torques newton
-//! metres, masses kilograms, speeds metres per second.
+//! Frames and units: positions are in the chassis frame in metres, measured from the chassis
+//! body's origin: +X right, +Y up, −Z forward, the engine's frame everywhere (math module).
+//! Angles are radians, forces newtons, torques newton metres, masses kilograms, speeds metres
+//! per second.
 
 use euc_asset_db::AssetId;
 use euc_reflect::{FromReflect, Reflect, Value};
@@ -183,8 +184,41 @@ impl Default for SuspensionDesc {
     }
 }
 
-/// What the tyre models read (vehicles spec, Tyre model). The brush model uses the
-/// stiffnesses, the peak, the load sensitivity and the relaxation length.
+/// The shape of the Magic Formula's curves ([`crate::MagicFormulaTyre`]). The stiffnesses and the
+/// peak are [`TyreParams`]', so a tyre fitted to measured data and a tyre tuned by hand share
+/// them; the brush model reads none of these.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[reflect(path = "euc_vehicles::MagicFormulaParams")]
+#[serde(default)]
+pub struct MagicFormulaParams {
+    /// Longitudinal shape factor (Pacejka's C): 1 never falls after the peak, 2 falls to nothing.
+    #[reflect(hint(range(min = 1, max = 2)))]
+    pub longitudinal_shape: f32,
+    /// Lateral shape factor.
+    #[reflect(hint(range(min = 1, max = 2)))]
+    pub lateral_shape: f32,
+    /// Longitudinal curvature factor (Pacejka's E), at most 1: lower gives a sharper peak.
+    #[reflect(hint(range(min = -10, max = 1)))]
+    pub longitudinal_curvature: f32,
+    /// Lateral curvature factor.
+    #[reflect(hint(range(min = -10, max = 1)))]
+    pub lateral_curvature: f32,
+}
+
+impl Default for MagicFormulaParams {
+    fn default() -> Self {
+        Self {
+            longitudinal_shape: 1.65,
+            lateral_shape: 1.3,
+            longitudinal_curvature: 0.3,
+            lateral_curvature: -0.5,
+        }
+    }
+}
+
+/// What the tyre models read (vehicles spec, Tyre model). The stiffnesses, the peak, the load
+/// sensitivity and the trail mean the same to every model; the relaxation length and the rolling
+/// resistance are the wheel step's.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[reflect(path = "euc_vehicles::TyreParams")]
 #[serde(default)]
@@ -197,7 +231,8 @@ pub struct TyreParams {
     pub cornering_stiffness: f32,
     /// Peak friction coefficient at the nominal load on a surface of grip 1.
     pub peak_mu: f32,
-    /// How much of the peak is lost per doubling of load: 0 keeps the peak at every load.
+    /// How much of `peak_mu` is lost per doubling of load above the nominal, and gained per
+    /// halving below it: 0 keeps the peak at every load.
     #[reflect(hint(range(min = 0, max = 1)))]
     pub load_sensitivity: f32,
     /// The load the stiffnesses and the peak are given at.
@@ -208,6 +243,11 @@ pub struct TyreParams {
     pub relaxation_length_m: f32,
     /// Rolling resistance as a fraction of the load.
     pub rolling_resistance: f32,
+    /// How far behind the middle of the contact patch the lateral force acts at small slip. It
+    /// makes the self-aligning torque, which fades as the patch slides.
+    #[reflect(hint(unit = "m"))]
+    pub pneumatic_trail_m: f32,
+    pub magic_formula: MagicFormulaParams,
 }
 
 impl Default for TyreParams {
@@ -220,6 +260,8 @@ impl Default for TyreParams {
             nominal_load_n: 3_500.0,
             relaxation_length_m: 0.3,
             rolling_resistance: 0.012,
+            pneumatic_trail_m: 0.03,
+            magic_formula: MagicFormulaParams::default(),
         }
     }
 }
@@ -370,14 +412,23 @@ pub struct GearboxDesc {
     /// How long a shift takes; drive torque is cut for that long.
     #[reflect(hint(unit = "s"))]
     pub shift_time_s: f32,
-    /// True when the gearbox shifts by itself.
+    /// The most torque the clutch carries, at the engine's side; 0 for half as much again as the
+    /// engine's peak. An electric motor has no clutch.
+    #[reflect(hint(unit = "N m"))]
+    pub clutch_torque_nm: f32,
+    /// True when the gearbox shifts by itself. It leaves neutral with the throttle, so it does not
+    /// rev in neutral.
     pub automatic: bool,
-    /// An automatic shifts up above this engine speed at full throttle.
+    /// An automatic shifts up above this engine speed at full throttle, and earlier with less.
     #[reflect(hint(unit = "rpm"))]
     pub upshift_rpm: f32,
-    /// An automatic shifts down below this engine speed.
+    /// An automatic shifts down below this engine speed. The clutch of any gearbox is fully
+    /// closed from it up, and open at idle.
     #[reflect(hint(unit = "rpm"))]
     pub downshift_rpm: f32,
+    /// How far an automatic keeps its gentlest shift up from the shift down that would follow, as
+    /// a ratio of engine speeds above 1. Nearer 1 it shifts up earlier and hunts sooner.
+    pub shift_gap: f32,
 }
 
 impl Default for GearboxDesc {
@@ -387,9 +438,11 @@ impl Default for GearboxDesc {
             reverse_ratio: 3.2,
             final_drive: 3.9,
             shift_time_s: 0.25,
+            clutch_torque_nm: 0.0,
             automatic: true,
             upshift_rpm: 5_800.0,
             downshift_rpm: 2_200.0,
+            shift_gap: 1.15,
         }
     }
 }
@@ -501,7 +554,7 @@ impl Default for HullDesc {
             planing_speed_mps: 8.0,
             planing_lift: 0.4,
             max_thrust_n: 6_000.0,
-            propeller_position: [0.0, -0.3, -2.0],
+            propeller_position: [0.0, -0.3, 2.0],
             max_rudder_rad: 0.5,
         }
     }
@@ -611,12 +664,28 @@ pub struct AssistDesc {
     pub abs: bool,
     pub tcs: bool,
     pub esc: bool,
-    /// Limits steering lock with speed.
+    /// Keeps the steered wheels within the angle at which their tyres hold the most, so full lock
+    /// is there for parking and less the faster the vehicle goes.
     pub steering: bool,
-    /// Steers into a slide.
+    /// Turns the steered wheels the way the vehicle goes as its rear slides.
     pub countersteer: bool,
-    /// ABS and TCS hold the slip ratio near this.
+    /// ABS and TCS hold the slip ratio near this on a surface of grip 1; in proportion to the grip
+    /// on others, and under it as the tyre also corners.
     pub target_slip_ratio: f32,
+    /// How far the rear axle may slide sideways before ESC and the counter-steer helper act.
+    #[reflect(hint(unit = "rad"))]
+    pub stability_slip_rad: f32,
+    /// How hard ESC then acts: the share of the outer front brake, and of the throttle taken
+    /// away, for each radian past it.
+    #[reflect(hint(unit = "1/rad"))]
+    pub stability_gain: f32,
+    /// How much faster than its steer asks for the vehicle may turn before ESC brakes the outer
+    /// front wheel.
+    #[reflect(hint(unit = "rad/s"))]
+    pub stability_yaw_rad_s: f32,
+    /// The share of that brake for each radian per second past it.
+    #[reflect(hint(unit = "s/rad"))]
+    pub stability_yaw_gain: f32,
     /// Two-wheelers: how hard the rider-balance controller holds the lean, 0 for none.
     #[reflect(hint(range(min = 0, max = 1)))]
     pub balance: f32,
@@ -631,6 +700,10 @@ impl Default for AssistDesc {
             steering: true,
             countersteer: true,
             target_slip_ratio: 0.12,
+            stability_slip_rad: 0.1,
+            stability_gain: 8.0,
+            stability_yaw_rad_s: 0.03,
+            stability_yaw_gain: 10.0,
             balance: 1.0,
         }
     }
@@ -755,7 +828,7 @@ pub struct VehicleDesc {
     pub name: String,
     pub class: VehicleClass,
     pub chassis: ChassisDesc,
-    /// Axles, front first.
+    /// Axles, front first (the front is −Z).
     pub axles: Vec<AxleDesc>,
     /// `None` for a vehicle nothing powers (a gravity cart, a glider, a mount).
     pub engine: Option<EngineDesc>,
@@ -1015,6 +1088,26 @@ impl VehicleDesc {
                 tyre.relaxation_length_m,
             )?;
             not_negative(&format!("{t}.rolling_resistance"), tyre.rolling_resistance)?;
+            not_negative(&format!("{t}.pneumatic_trail_m"), tyre.pneumatic_trail_m)?;
+            let magic = &tyre.magic_formula;
+            let m = format!("{t}.magic_formula");
+            for (name, value, min, max) in [
+                ("longitudinal_shape", magic.longitudinal_shape, 1.0, 2.0),
+                ("lateral_shape", magic.lateral_shape, 1.0, 2.0),
+                (
+                    "longitudinal_curvature",
+                    magic.longitudinal_curvature,
+                    -10.0,
+                    1.0,
+                ),
+                ("lateral_curvature", magic.lateral_curvature, -10.0, 1.0),
+            ] {
+                if !(min..=max).contains(&value) {
+                    return invalid(format!(
+                        "{m}.{name} is {value}; it must be from {min} to {max}"
+                    ));
+                }
+            }
         }
         // The shares are authored decimals: a third each over three axles does not add up to 1
         // exactly.
@@ -1069,7 +1162,15 @@ impl VehicleDesc {
             not_negative("gearbox.reverse_ratio", gearbox.reverse_ratio)?;
             positive("gearbox.final_drive", gearbox.final_drive)?;
             not_negative("gearbox.shift_time_s", gearbox.shift_time_s)?;
+            not_negative("gearbox.clutch_torque_nm", gearbox.clutch_torque_nm)?;
             not_negative("gearbox.downshift_rpm", gearbox.downshift_rpm)?;
+            positive("gearbox.shift_gap", gearbox.shift_gap)?;
+            if gearbox.shift_gap <= 1.0 {
+                return invalid(format!(
+                    "gearbox.shift_gap is {}, not above 1; an automatic would hunt between gears",
+                    gearbox.shift_gap
+                ));
+            }
             if gearbox.automatic && gearbox.upshift_rpm <= gearbox.downshift_rpm {
                 return invalid(format!(
                     "gearbox.upshift_rpm is {}, not above downshift_rpm ({}); an automatic would \
@@ -1177,6 +1278,19 @@ impl VehicleDesc {
             curve(&format!("{at}.drag_curve"), &wing.drag_curve)?;
         }
         not_negative("assists.target_slip_ratio", self.assists.target_slip_ratio)?;
+        not_negative(
+            "assists.stability_slip_rad",
+            self.assists.stability_slip_rad,
+        )?;
+        not_negative("assists.stability_gain", self.assists.stability_gain)?;
+        not_negative(
+            "assists.stability_yaw_rad_s",
+            self.assists.stability_yaw_rad_s,
+        )?;
+        not_negative(
+            "assists.stability_yaw_gain",
+            self.assists.stability_yaw_gain,
+        )?;
         unit("assists.balance", self.assists.balance)
     }
 

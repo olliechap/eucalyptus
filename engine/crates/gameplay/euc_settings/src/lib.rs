@@ -69,6 +69,7 @@
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+mod auto_quality;
 mod controls;
 mod document;
 #[cfg(feature = "tools")]
@@ -86,6 +87,10 @@ mod store;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::SettingsSurface;
+pub use auto_quality::{
+    AutoQuality, FrameTime, QualityLadder, QualityStep, StepChange, AUTO_QUALITY_FPS_KEY,
+    AUTO_QUALITY_KEY,
+};
 pub use controls::{
     BindingCell, BindingRow, BindingSlot, RebindProgress, BINDINGS_LOCK_KEY, GAMEPAD_SLOTS,
     KEYBOARD_SLOTS,
@@ -115,10 +120,12 @@ pub use menu::{
 };
 pub use player::{
     db_to_percent, device_facts, engine_modules, known_facts, percent_to_db, renderer_tier,
-    FrameCap, PlayerSettings, PlayerSettingsDesc, RowControl, RowInput, ScreenEffect,
+    FrameCap, PlayerSettings, PlayerSettingsDesc, PlayerValues, RowControl, RowInput, ScreenEffect,
     SettingsApplied, SettingsView, ViewRow, ENGINE_SETTINGS, HDR_KEYS,
 };
-pub use probe::{recommend, timed_tier, AdapterCaps, AdapterFacts, AdapterKind, VENDOR_APPLE};
+pub use probe::{
+    is_phone, recommend, timed_tier, AdapterCaps, AdapterFacts, AdapterKind, VENDOR_APPLE,
+};
 pub use screen::{
     ScreenCommand, ScreenState, ScreenStyle, SettingsScreen, BACK_ID, KEEP_ID, REVERT_ID,
     SCREEN_STRINGS, SCREEN_STYLE,

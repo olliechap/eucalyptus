@@ -58,9 +58,9 @@ use euc_renderer::{
     MaterialId, MeshData, PassBuilder, PassContext, PassKind, PrepareContext, RenderError,
     RenderFeature, RenderGraph, RenderWorld, ResourceUse, SortView, TranslucentItem,
     TranslucentLayer, TranslucentRecorder, TranslucentSetup, UseKind, View, ViewId, ViewKind,
-    FLAG_CAST_SHADOW, FLAG_HIDDEN, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS,
-    GBUFFER_MOTION, GBUFFER_NORMAL, MATERIAL_FLAG_TWO_SIDED, SCENE_HDR, SHADOW_CONSTANT_BIAS,
-    SHADOW_DEPTH, SHADOW_SLOPE_BIAS, TRANSLUCENT_QUEUE,
+    FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_NEAR_FADE, FLAG_SIGHT_FADE, GBUFFER_ALBEDO, GBUFFER_DEPTH,
+    GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, MATERIAL_FLAG_TWO_SIDED,
+    SCENE_HDR, SHADOW_CONSTANT_BIAS, SHADOW_DEPTH, SHADOW_SLOPE_BIAS, TRANSLUCENT_QUEUE,
 };
 use euc_rhi::{
     AddressMode, BindGroupEntry, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
@@ -107,6 +107,8 @@ const TRANSLUCENT_SOURCE: &str = "char.translucent";
 
 /// Words per draw in the visible list.
 const DRAW_WORDS: usize = 9;
+/// The instance flags [`Characters::set_fade_flags`] and [`Crowds::set_fade_flags`] set.
+pub(crate) const FADES: u32 = FLAG_NEAR_FADE | FLAG_SIGHT_FADE;
 /// Bit of a draw's model word that turns on the profile debug view's colours.
 const PROFILE_DEBUG_BIT: u32 = 1 << 16;
 
@@ -217,6 +219,10 @@ fn fs_character(in: CharOut, @builtin(front_facing) front: bool) -> GBufferOut {
     // A crowd body in its cross-fade band (CHAR-28) keeps the pixels its impostor drops; every
     // other draw has a share of 0.
     if (mesh_faded_out(in.clip.xy, in.ids.y >> 8u)) {
+        discard;
+    }
+    // Close to the camera, or in the way of what it follows (REND-59).
+    if (view_fades() && view_faded_out(in.clip, instance_flags(in.ids.x))) {
         discard;
     }
     // An alpha-cut part (CHAR-20) drops what is below its cutoff; every other draw has 0.
@@ -941,6 +947,8 @@ impl Characters {
         };
         scene.set_material(entry.instance, first)?;
         let geometry = state.meshes[entry.mesh.0 as usize].geometry;
+        // A new part fades as the character does (REND-59).
+        let flags = FLAG_HIDDEN | (scene.flags(entry.instance).unwrap_or(0) & FADES);
         let parts = state.parts.entry(id.0).or_default();
         for (k, &material) in rest.iter().enumerate() {
             match parts.get(k) {
@@ -948,9 +956,7 @@ impl Characters {
                 // A part of the character's model (REND-38): it shares the character's
                 // transform, previous transform, overrides and joint palette, so the character
                 // moves, snaps and tints with one call and uploads one transform (CHAR-22).
-                None => {
-                    parts.push(scene.spawn_part(entry.instance, geometry, material, FLAG_HIDDEN)?)
-                }
+                None => parts.push(scene.spawn_part(entry.instance, geometry, material, flags)?),
             }
         }
         Ok(())
@@ -1126,6 +1132,27 @@ impl Characters {
         } else {
             fade.clamp(0.0, 1.0)
         };
+        Ok(())
+    }
+
+    /// Sets which of the view's fades ([`euc_renderer::View::fade`], REND-59) a character takes:
+    /// [`FLAG_NEAR_FADE`] near the camera, [`FLAG_SIGHT_FADE`] where it hides a sight target, or
+    /// 0 for none. Other bits are ignored. They act on every part, beside [`Self::set_fade`], and
+    /// its shadow stays whole.
+    pub fn set_fade_flags(
+        &self,
+        scene: &mut GpuScene,
+        id: CharacterId,
+        flags: u32,
+    ) -> Result<(), CharacterError> {
+        let instance = self
+            .instance(id)
+            .ok_or(CharacterError::UnknownCharacter(id))?;
+        for part in std::iter::once(instance).chain(self.part_instances(id)) {
+            if let Some(was) = scene.flags(part) {
+                scene.set_flags(part, (was & !FADES) | (flags & FADES))?;
+            }
+        }
         Ok(())
     }
 
@@ -1791,6 +1818,9 @@ impl CharacterFeature {
                     if was.crowd.material != c.material {
                         let _ = scene.set_material(instance, c.material);
                     }
+                    if was.crowd.fade_flags != c.fade_flags {
+                        let _ = crowds.set_fade_flags(scene, id, c.fade_flags);
+                    }
                     let _ = crowds.set_frame(id, clip, x.frame.phase);
                     if was.crowd.cast_shadow != c.cast_shadow {
                         let _ = crowds.set_cast_shadow(id, c.cast_shadow);
@@ -1833,6 +1863,7 @@ impl CharacterFeature {
             let Ok(id) = crowds.spawn(scene, desc) else {
                 continue;
             };
+            let _ = crowds.set_fade_flags(scene, id, c.fade_flags);
             let _ = crowds.set_frame(id, clip, x.frame.phase);
             let _ = crowds.set_tier(id, x.tier);
             if x.skin.is_some() {
@@ -2020,6 +2051,9 @@ impl CharacterFeature {
                     if was.fade != c.fade {
                         let _ = characters.set_fade(id, c.fade);
                     }
+                    if was.fade_flags != c.fade_flags {
+                        let _ = characters.set_fade_flags(scene, id, c.fade_flags);
+                    }
                     if entry.last.morph_weights != x.morph_weights {
                         let _ = characters
                             .set_morph_weights(id, x.morph_weights.as_deref().unwrap_or(&[]));
@@ -2054,6 +2088,7 @@ impl CharacterFeature {
                 let _ = characters.set_morph_weights(id, weights);
             }
             let _ = characters.set_fade(id, c.fade);
+            let _ = characters.set_fade_flags(scene, id, c.fade_flags);
             let _ = characters.set_skin(id, x.skin);
             let _ = characters.set_tier(id, x.tier);
             let look = x

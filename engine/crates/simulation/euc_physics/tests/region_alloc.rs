@@ -48,6 +48,20 @@ fn main() {
         )
         .unwrap();
     }
+    // Level terrain on one side, whose cells' lines a ray slips through (PHYS-58).
+    let terrain = w
+        .create_body(&BodyDesc::fixed(c(30.0, -20.0, 0.0)))
+        .unwrap();
+    w.attach_collider(
+        terrain,
+        &ColliderDesc::new(ShapeRef::HeightField {
+            rows: 31,
+            cols: 31,
+            heights: vec![0.0; 31 * 31],
+            scale: Vec3::new(50.0, 1.0, 50.0),
+        }),
+    )
+    .unwrap();
     // A static batch of posts on each side of the seam (PHYS-06b).
     for side in [-1.0, 1.0] {
         let at = c(side * 10.0, 1.0, 10.0);
@@ -117,6 +131,20 @@ fn main() {
         .collect();
     let shape = CharacterShape::default();
     let settings = MoveSettings::default();
+    // Down at the terrain's corners, under the floors.
+    let corners: Vec<Ray> = (0..31 * 31)
+        .map(|k| [k % 31, k / 31].map(|k| f64::from((-0.5 + (1.0 / 30.0) * k as f32) * 50.0)))
+        .filter(|at| at.iter().all(|x| x.abs() < 24.0))
+        .map(|[x, z]| Ray::new(c(30.0 + x, -10.0, z), -Vec3::Y, 20.0))
+        .collect();
+    let slipped = {
+        let was = euc_physics::faults::set_exact_field_rays_off(true);
+        let through = |r: &&Ray| q.raycast(r, &filter).is_none();
+        let n = corners.iter().filter(through).count();
+        euc_physics::faults::set_exact_field_rays_off(was);
+        n
+    };
+    assert!(slipped > 0, "the terrain's lines are asked again");
     let (mut all, mut swept) = (Vec::new(), Vec::new());
     let mut run = || {
         let mut hits = 0;
@@ -130,7 +158,16 @@ fn main() {
                 q.sweep(&s, r.origin, Quat::IDENTITY, r.dir, r.max_dist, &filter)
                     .is_some(),
             );
+            hits += usize::from(q.raycast_exact(r, &filter).is_some());
+            hits += usize::from(
+                q.sweep_ball(0.3, r.origin, r.dir, r.max_dist, &filter)
+                    .is_some(),
+            );
             hits += usize::from(q.closest_point(r.origin, 3.0, &filter).is_some());
+        }
+        for r in &corners {
+            assert!(q.raycast(r, &filter).is_some());
+            assert!(view.raycast(r, &filter).is_some());
         }
         q.sweep_projectiles(&shots, &filter, &mut swept);
         hits += swept.iter().flatten().count();

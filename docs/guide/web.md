@@ -63,6 +63,32 @@ cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <game>/web/pkg
 Keep the page out of the `--out` folder (xtask writes its own `index.html` there), and name
 files by literal paths: a URL built at run time is not followed.
 
+## 3D on a phone
+
+3D needs WebGPU: a current Chrome on Android, or iOS 26 on an iPhone. A page on a phone or tablet
+starts on the **Phone** preset by itself, with automatic quality on. Do not write a phone mode,
+a frame-rate watcher or a resolution switch of your own.
+
+- **Your own steps.** When frames run slow the engine takes quality away in steps, and gives it back
+  slowly. Give it your game's list, in the order you would miss things least:
+
+```rust
+client.set_quality_ladder(QualityLadder::new([
+    QualityStep::new("smaller crowd"),
+    QualityStep::new("near shadows").times("r.shadow.distance_m", 0.6),
+    QualityStep::new("softer picture").times("r.post.scale", 0.8),
+]))?;
+```
+
+  A step with only a name is yours to act on: ask `client.auto_quality().is_on("smaller crowd")`.
+  `QualityLadder::standard()` is the list you get without one, and its `steps` can be added to.
+- **Maps made while playing.** `r.shadow.keep_still` (on at Phone) draws the shadows of things that
+  stand still once. Do not call `set_transform` on things that have not moved, and spawn a map's
+  still parts once.
+- **Measure.** `cargo run -p xtask -- web-phone --serve` builds and serves a page that times a small
+  3D town at each quality level; `client.auto_quality().level()` and
+  `LightingStats::shadow_maps_idle` say what your own game is doing.
+
 ## Package a release
 
 ```bash
@@ -85,6 +111,44 @@ If the page says a package "is not the package this build expects", the server s
 under the package's URL than the page pins. The cause is a rollback, a deploy in progress, or a
 file uploaded again under its hashed name. Purge the page from the CDN. Never upload different
 bytes under a hashed name.
+
+### Sign the content
+
+Sign a release's content, so the game refuses a package anyone else made. Once per game, make a
+key, outside every repository:
+
+```bash
+cargo run -p euc_package --bin euc-package -- keygen --release --out <folder outside the repository>/<game>.key
+```
+
+Keep that file secret and backed up: whoever has it can sign content your game trusts. A game
+already released trusts only its own key, so a lost key means new content needs a new build.
+Never commit it; the tools refuse a key inside the project.
+
+The game takes the key from its build, with one line where it makes its `ClientDesc` (a new game
+has it already):
+
+```rust
+desc.content_key = euc_client::content_key!();
+```
+
+Then name the key with the content:
+
+```bash
+cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <game>/web --content <content.mpak> --key <game>.key --package <release dir>
+```
+
+`--key` compiles the key's public half into the wasm and signs the built folder's copies of the
+packages; your cooked files are not changed. The release log then says `content signature: checked
+with key <id>`. Without `--key` nothing is signed, and the log and the page's console say the
+signature is not checked.
+
+If the page says a package "is not signed with this game's content key", the package was signed
+with another key or not at all, or was changed after it was signed. Build the wasm and the package
+together with the same `--key`. The game does not start on such a package, and there is no switch
+to turn the check off.
+
+### Deploy
 
 To deploy:
 

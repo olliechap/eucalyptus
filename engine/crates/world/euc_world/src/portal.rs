@@ -22,13 +22,20 @@
 //! never crossed; nothing past the limit is settled. Order is by distance (`f64::total_cmp`),
 //! then [`PortalId`]; no hash container is used, so the same graph and source give the same
 //! result on every machine, on a client and a server alike.
+//!
+//! # Sight
+//!
+//! What a source sees goes through portals in line with each other, not along the shortest path:
+//! [`PortalGraph::look`] follows every line of portals from a source and gives the interiors it
+//! sees into and what it sees of the exterior (WPART-40).
 
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use euc_ecs::EntityGuid;
 use euc_math::{DAabb, DVec3, WorldPos};
 
+use crate::view::SightVolume;
 use crate::{CellId, GridDesc, InteriorId, PortalId, WorldManifest};
 
 /// What a portal is.
@@ -114,22 +121,26 @@ pub struct PortalLink {
 }
 
 /// The interior streaming radii (`world.interior_stream_radius_m` and
-/// `world.interior_activate_radius_m`).
+/// `world.interior_activate_radius_m`) and the view margin (`world.portal_view_margin_m`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct InteriorConfig {
     /// An interior reached within this path distance of a source is loaded (staged).
     pub stream_radius_m: f64,
-    /// Within this path distance an interior is made live; along a path of open portals it is
-    /// live from the stream radius.
+    /// Within this path distance an interior is made live; one that a source sees through open
+    /// portals is live from the stream radius.
     pub activate_radius_m: f64,
+    /// How far from a source its view may start (WPART-40): the camera's distance from the
+    /// pawn, and how far the source may go before what comes into view through a portal is read.
+    pub view_margin_m: f64,
 }
 
 impl Default for InteriorConfig {
-    /// 40 m and 15 m: the module spec's radii.
+    /// 40 m and 15 m, the module spec's radii, and a 4 m view margin.
     fn default() -> Self {
         Self {
             stream_radius_m: 40.0,
             activate_radius_m: 15.0,
+            view_margin_m: 4.0,
         }
     }
 }
@@ -212,11 +223,50 @@ pub(crate) struct Reach {
     pub(crate) inside: bool,
 }
 
+/// What one [`PortalGraph::search`] found besides the interiors.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub(crate) struct Searched {
+    /// How many portals it looked at.
+    pub(crate) examined: u32,
+    /// The source stands in an interior.
+    pub(crate) indoors: bool,
+    /// From inside: the path distance to the nearest unsealed portal to the exterior, if one is
+    /// within the limit.
+    pub(crate) way_out: Option<f64>,
+}
+
+/// Which portals a [`PortalGraph::look`] sees through.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Look {
+    /// The open ones, each no further than this along the line of portals: into interiors.
+    Open { limit_m: f64 },
+    /// Every unsealed one, open or not, however far, until the line is outside: at the exterior.
+    Out,
+}
+
+/// What a [`PortalGraph::look`] saw.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Sight {
+    /// The interiors behind some line of portals.
+    pub(crate) interiors: BTreeSet<InteriorId>,
+    /// What each line of portals that leads outside shows of the exterior.
+    pub(crate) outside: Vec<SightVolume>,
+    /// There were too many lines of portals to follow: take everything as seen.
+    pub(crate) whole: bool,
+    /// How many portals were looked at.
+    pub(crate) examined: u32,
+}
+
+/// Portals in one line of sight, and portals one look examines, before it gives up and takes
+/// everything as seen.
+const MAX_SIGHT_DEPTH: usize = 8;
+const MAX_SIGHT_PORTALS: u32 = 128;
+
 /// What a search keeps between calls, so a warm planner allocates nothing.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SearchScratch {
     best: BTreeMap<u32, (Dist, Space, bool)>,
-    settled: std::collections::BTreeSet<u32>,
+    settled: BTreeSet<u32>,
     queue: BinaryHeap<Reverse<(Dist, PortalId, u32)>>,
     reached: BTreeMap<u32, (f64, bool)>,
 }
@@ -540,49 +590,154 @@ impl PortalGraph {
                 scratch.queue.push(Reverse((Dist(d), portal.record.id, p)));
             }
         };
+        self.portals_near(space, at, limit - distance, |p| offer(p, scratch));
+        examined
+    }
+
+    /// Hands `each` the portals of `space`: all of an interior's, and the exterior's in the
+    /// leaf cells within `reach` metres of `at`.
+    fn portals_near(&self, space: Space, at: WorldPos, reach: f64, mut each: impl FnMut(u32)) {
         match space {
             Space::Interior(i) => {
                 for &p in &self.interiors[i as usize].portals {
-                    offer(p, scratch);
+                    each(p);
                 }
             }
             Space::Exterior => {
-                let reach = limit - distance;
                 if reach.is_nan() || reach < 0.0 {
-                    return 0;
+                    return;
                 }
                 let query = DAabb::from_center_half_extents(at, DVec3::new(reach, 0.0, reach));
                 for leaf in self.grid.cell_range(0, query) {
                     for &p in self.exterior.get(&leaf).into_iter().flatten() {
-                        offer(p, scratch);
+                        each(p);
                     }
                 }
             }
         }
-        examined
+    }
+
+    /// The space a source at `pos` is in.
+    fn space_at(&self, pos: WorldPos) -> Space {
+        self.interior_index_at(pos)
+            .map_or(Space::Exterior, Space::Interior)
+    }
+
+    /// What a view from within `margin_m` of `eye` sees through portals in line with each
+    /// other. The interior or the exterior `eye` is in is not listed for that alone.
+    pub(crate) fn look(&self, eye: WorldPos, margin_m: f64, look: Look) -> Sight {
+        let mut sight = Sight::default();
+        if !(eye.0.x.is_finite() && eye.0.y.is_finite() && eye.0.z.is_finite()) {
+            return sight;
+        }
+        let from = Line {
+            eye,
+            margin_m,
+            look,
+        };
+        let start = self.space_at(eye);
+        let mut passed = Vec::new();
+        self.follow(
+            &from,
+            (start, eye, 0.0),
+            &SightVolume::default(),
+            &mut passed,
+            &mut sight,
+        );
+        if sight.whole {
+            sight.outside = vec![SightVolume::default()];
+        }
+        sight
+    }
+
+    /// Follows the lines of sight on from `space`, seen through the portals `passed` as
+    /// `volume`, the last of them at a place and a path distance.
+    fn follow(
+        &self,
+        from: &Line,
+        (space, at, distance): (Space, WorldPos, f64),
+        volume: &SightVolume,
+        passed: &mut Vec<u32>,
+        sight: &mut Sight,
+    ) {
+        let limit = match from.look {
+            Look::Open { limit_m } => limit_m,
+            Look::Out => f64::INFINITY,
+        };
+        let mut next = Vec::new();
+        self.portals_near(space, at, limit - distance, |p| next.push(p));
+        for p in next {
+            if sight.whole {
+                return;
+            }
+            if passed.contains(&p) {
+                continue;
+            }
+            sight.examined += 1;
+            if sight.examined > MAX_SIGHT_PORTALS {
+                sight.whole = true;
+                return;
+            }
+            let portal = &self.portals[p as usize];
+            let clear = match from.look {
+                Look::Open { .. } => portal.is_open(),
+                Look::Out => !portal.sealed,
+            };
+            let d = distance + at.distance(portal.record.centre);
+            if !clear || d.is_nan() || d > limit {
+                continue;
+            }
+            let Some(beyond) = volume.through(&portal.record, from.eye, from.margin_m) else {
+                continue;
+            };
+            let other = self.across(p, space);
+            match other {
+                Space::Interior(i) => {
+                    sight.interiors.insert(self.interiors[i as usize].id);
+                }
+                Space::Exterior => {
+                    sight.outside.push(beyond.clone());
+                    // Back in through another door is no more of the exterior.
+                    if from.look == Look::Out {
+                        continue;
+                    }
+                }
+            }
+            if passed.len() + 1 == MAX_SIGHT_DEPTH {
+                sight.whole = true;
+                return;
+            }
+            passed.push(p);
+            self.follow(
+                from,
+                (other, portal.record.centre, d),
+                &beyond,
+                passed,
+                sight,
+            );
+            passed.pop();
+        }
     }
 
     /// The interiors reachable from `source` within `limit` metres of path, ascending by id,
-    /// into `out` (cleared first). Returns how many portals the search looked at.
+    /// into `out` (cleared first).
     pub(crate) fn search(
         &self,
         source: WorldPos,
         limit: f64,
         scratch: &mut SearchScratch,
         out: &mut Vec<Reach>,
-    ) -> u32 {
+    ) -> Searched {
         out.clear();
         scratch.best.clear();
         scratch.settled.clear();
         scratch.queue.clear();
         scratch.reached.clear();
         if !(source.0.x.is_finite() && source.0.y.is_finite() && source.0.z.is_finite()) {
-            return 0;
+            return Searched::default();
         }
-        let start = match self.interior_index_at(source) {
-            Some(at) => Space::Interior(at),
-            None => Space::Exterior,
-        };
+        let start = self.space_at(source);
+        let mut way_out = None;
         if let Space::Interior(at) = start {
             scratch.reached.insert(at, (0.0, true));
         }
@@ -600,6 +755,10 @@ impl PortalGraph {
             }
             let open = open && portal.is_open();
             let other = self.across(p, from);
+            if other == Space::Exterior && start != Space::Exterior && way_out.is_none() {
+                // Portals settle nearest first.
+                way_out = Some(d);
+            }
             if let Space::Interior(i) = other {
                 let entry = scratch.reached.entry(i).or_insert((d, open));
                 if d < entry.0 {
@@ -633,8 +792,19 @@ impl PortalGraph {
                 }),
         );
         out.sort_unstable_by_key(|r| r.interior);
-        examined
+        Searched {
+            examined,
+            indoors: inside.is_some(),
+            way_out,
+        }
     }
+}
+
+/// The start of a [`PortalGraph::look`].
+struct Line {
+    eye: WorldPos,
+    margin_m: f64,
+    look: Look,
 }
 
 #[cfg(test)]
@@ -750,6 +920,80 @@ mod tests {
         assert!(g.set_portal_sealed(PortalId(10), true));
         assert_eq!(g.portal_sealed(PortalId(10)), Some(true));
         assert!(!g.set_portal_sealed(PortalId(11), true));
+    }
+
+    /// Three rooms in a row along x, 10 m each, doors in line at z = 5: 1 opens outside at x = 0,
+    /// 1 to 2 at x = 10, 2 to 3 at x = 20.
+    fn row() -> PortalGraph {
+        let room = |id: u32| {
+            let x = f64::from(id - 1) * 10.0;
+            interior(id - 1, id, [x, 0.0, 0.0], [x + 10.0, 4.0, 10.0])
+        };
+        let portals = [
+            door(1, 1, None, None, pos(0.0, 1.0, 5.0)),
+            door(2, 2, Some(1), None, pos(10.0, 1.0, 5.0)),
+            door(3, 3, Some(2), None, pos(20.0, 1.0, 5.0)),
+        ];
+        PortalGraph::from_records(
+            GridDesc::default(),
+            [room(1), room(2), room(3)].into_iter(),
+            portals.into_iter(),
+        )
+    }
+
+    #[test]
+    fn a_look_goes_through_open_doors_in_line_as_far_as_its_limit() {
+        let mut g = row();
+        let ids = |sight: &Sight| sight.interiors.iter().map(|id| id.0).collect::<Vec<_>>();
+        let eye = pos(-5.0, 1.0, 5.0);
+        let open = |limit_m: f64| Look::Open { limit_m };
+        assert_eq!(ids(&g.look(eye, 0.0, open(40.0))), [0u32; 0]);
+        for id in 1..=3 {
+            g.set_portal_openness(PortalId(id), 1.0);
+        }
+        let sight = g.look(eye, 0.0, open(40.0));
+        assert_eq!(ids(&sight), [1, 2, 3]);
+        assert!(!sight.whole && sight.outside.is_empty());
+        // 5 m to the first door, 15 to the second.
+        assert_eq!(ids(&g.look(eye, 0.0, open(16.0))), [1, 2]);
+        // Off to the side the second door is out of line.
+        assert_eq!(ids(&g.look(pos(-5.0, 1.0, 9.0), 0.0, open(40.0))), [1]);
+        assert_eq!(
+            ids(&g.look(pos(f64::NAN, 0.0, 0.0), 0.0, open(40.0))),
+            [0; 0]
+        );
+    }
+
+    #[test]
+    fn a_look_out_goes_through_closed_doors_and_never_a_sealed_one() {
+        let mut g = row();
+        let eye = pos(29.0, 1.0, 5.0);
+        let leaf = |x: f64, z: f64| {
+            DAabb::from_center_half_extents(pos(x, 1.0, z), DVec3::new(1.0, 1.0, 1.0))
+        };
+        let sight = g.look(eye, 0.0, Look::Out);
+        assert_eq!(sight.outside.len(), 1);
+        assert!(sight.outside[0].touches(leaf(-100.0, 5.0)));
+        assert!(!sight.outside[0].touches(leaf(-100.0, 20.0)));
+        assert!(!sight.outside[0].touches(leaf(100.0, 5.0)));
+        g.set_portal_sealed(PortalId(2), true);
+        assert!(g.look(eye, 0.0, Look::Out).outside.is_empty());
+    }
+
+    #[test]
+    fn a_look_with_too_many_doors_takes_everything_as_seen() {
+        // A hall with 200 doors to the street along one wall.
+        let doors =
+            (0..200u32).map(|i| door(i + 1, 1, None, None, pos(f64::from(i) * 2.0, 1.0, 0.0)));
+        let hall = interior(0, 1, [0.0, 0.0, 0.0], [400.0, 5.0, 50.0]);
+        let g = PortalGraph::from_records(GridDesc::default(), [hall].into_iter(), doors);
+        let sight = g.look(pos(200.0, 1.0, 45.0), 0.0, Look::Out);
+        assert!(sight.whole && sight.examined <= MAX_SIGHT_PORTALS + 1);
+        assert_eq!(sight.outside.len(), 1);
+        assert!(sight.outside[0].touches(DAabb::from_center_half_extents(
+            pos(200.0, 1.0, 900.0),
+            DVec3::new(1.0, 1.0, 1.0)
+        )));
     }
 
     #[test]

@@ -57,6 +57,7 @@ fn gpu(name: &str, vram_mb: u64) -> AdapterFacts {
         vram_mb,
         caps: AdapterCaps::default(),
         handheld: false,
+        phone: false,
         pass_us: None,
     }
 }
@@ -416,8 +417,10 @@ fn menu_lists_live_player_rows_and_draws_with_ui_widgets() {
         .unwrap();
     match &layout.widget {
         RowWidget::Choice(options) => {
-            let one_handed = options.iter().find(|o| o.value == "one_handed").unwrap();
-            assert!(!one_handed.available, "a phase 5 option is greyed");
+            assert!(
+                options.iter().all(|o| o.value != "one_handed"),
+                "one-handed layouts are `input.access.one_handed` (INPUT-21)"
+            );
             assert!(options.iter().filter(|o| o.available).count() == 3);
         }
         other => panic!("expected a choice, got {other:?}"),
@@ -626,6 +629,7 @@ fn a_preset_set_before_the_ranking_lands_survives_it() {
         vram_mb: 12_288,
         caps: Default::default(),
         handheld: false,
+        phone: false,
         pass_us: Some(2_000),
     };
     let mut store = SettingsStore::new(catalogue());

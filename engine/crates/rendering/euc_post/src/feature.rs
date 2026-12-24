@@ -49,7 +49,8 @@ use crate::shaders::{
 use crate::stack::{jitter, jitter_phases, PostDebug, PostStack, MAX_POST_MATERIALS, SETTINGS};
 use crate::timing::GpuTimer;
 use crate::upscaler::{
-    select, UpscaleCaps, UpscaleInputs, Upscaler, UpscalerInfo, TAAU, TAAU_CAPS,
+    plain, select, UpscaleCaps, UpscaleInputs, Upscaler, UpscalerInfo, BILINEAR, NEAREST,
+    PLAIN_CAPS, TAAU, TAAU_CAPS,
 };
 use crate::volume::{blend_volumes, PostOverrides, PostVolume};
 use crate::PostError;
@@ -226,7 +227,17 @@ impl Shared {
 
     /// The caps of the selected upscaler.
     fn selected_caps(&self) -> UpscaleCaps {
-        self.selected().map_or(TAAU_CAPS, |(_, caps)| caps)
+        let own = if self.plain().is_some() {
+            PLAIN_CAPS
+        } else {
+            TAAU_CAPS
+        };
+        self.selected().map_or(own, |(_, caps)| caps)
+    }
+
+    /// The built-in upscaler that only enlarges, when `r.post.upscaler` names one.
+    fn plain(&self) -> Option<&'static str> {
+        plain(&self.stack.upscale.upscaler)
     }
 
     /// The scale main and editor views draw at: the forced one, dynamic resolution's while it
@@ -322,7 +333,9 @@ impl PostHandle {
     /// Draws main and editor views at `scale` (a share of the output on each axis, within what
     /// the selected upscaler takes), ignoring `r.post.scale` and dynamic resolution, until it
     /// is cleared with `None`. An offscreen client forces 1 so its screenshots are drawn at
-    /// full resolution whatever the player's settings and the GPU's speed.
+    /// full resolution whatever the player's settings and the GPU's speed. A game with a fixed
+    /// picture height forces `height / output height`, which a whole-number division (a half, a
+    /// third, a quarter) turns into even blocks with the `nearest` upscaler.
     pub fn force_render_scale(&self, scale: Option<f32>) {
         self.lock().forced_scale = scale.filter(|s| s.is_finite() && *s > 0.0);
     }
@@ -353,14 +366,20 @@ impl PostHandle {
         self.lock().drs_hint = hint;
     }
 
-    /// Post's TAAU and every plugin, with whether it can run on this device
+    /// Post's TAAU, `nearest` and `bilinear`, and every plugin, with whether it can run on this device
     /// (`post.list_upscalers`). Plugins are listed once the feature is added to a renderer.
     pub fn upscalers(&self) -> Vec<UpscalerInfo> {
         let s = self.lock();
-        std::iter::once(UpscalerInfo {
-            name: TAAU,
+        [
+            (TAAU, TAAU_CAPS),
+            (NEAREST, PLAIN_CAPS),
+            (BILINEAR, PLAIN_CAPS),
+        ]
+        .into_iter()
+        .map(|(name, caps)| UpscalerInfo {
+            name,
             available: true,
-            caps: Some(TAAU_CAPS),
+            caps: Some(caps),
         })
         .chain(s.upscalers.iter().map(|(name, caps)| UpscalerInfo {
             name,
@@ -382,6 +401,13 @@ impl PostHandle {
     }
 
     /// Dynamic resolution's recent scales and GPU times.
+    /// Whether dynamic resolution is held at its lowest scale by GPU times
+    /// ([`DynamicResolution::at_floor`]).
+    pub fn drs_at_floor(&self) -> bool {
+        let s = self.lock();
+        s.drs_steers() && s.drs.at_floor()
+    }
+
     pub fn drs_report(&self) -> DrsReport {
         self.lock().drs.report()
     }
@@ -470,9 +496,12 @@ struct Gpu {
     taa_compact: bool,
     taa_layout: BindGroupLayout,
     down_first: PipelineHandle,
+    /// The light bloom's first level and composite (POST-36).
+    bloom_light: [PipelineHandle; 2],
     down: PipelineHandle,
     up: PipelineHandle,
     upscale: PipelineHandle,
+    upscale_nearest: PipelineHandle,
     bloom_layout: BindGroupLayout,
     composite: PipelineHandle,
     composite_layout: BindGroupLayout,
@@ -709,13 +738,15 @@ impl PostFeature {
 
     /// `PostParams` for a view drawn with stack `s` and a LUT of `lut_size` texels a side. With
     /// `taa_at_render` TAA resolves at the render size (a spatial upscaler follows); with
-    /// `upscaler_sharpens` post's own sharpening steps back.
+    /// `no_sharpen` post's own sharpening steps back. With `limit_at_render` the colour limit
+    /// dithers by render pixel, so each block of a `nearest` upscale is one colour.
     fn params_bytes(
         &self,
         s: &PostStack,
         lut_size: u32,
         taa_at_render: bool,
-        upscaler_sharpens: bool,
+        no_sharpen: bool,
+        limit_at_render: bool,
     ) -> Vec<u8> {
         let e = &s.exposure;
         let (min_ev, max_ev, up, down) = match e.mode {
@@ -776,7 +807,7 @@ impl PostFeature {
             0.5 / lut,
             encoding,
             debug,
-            if upscaler_sharpens { 0.0 } else { a.sharpen },
+            if no_sharpen { 0.0 } else { a.sharpen },
             if a.flash_limiter { FLASH_MAX_RISE } else { 0.0 },
             if a.filters() { 1.0 } else { 0.0 },
             FLASH_MIN_CHANGE,
@@ -827,11 +858,11 @@ impl PostFeature {
             },
             blur.object_scale.clamp(0.0, 1.0),
             (self.frame & 0x00ff_ffff) as f32,
-            0.0,
+            if limit_at_render { 1.0 } else { 0.0 },
             s.output.paper_white(),
             s.output.headroom(),
-            0.0,
-            0.0,
+            s.color_limit.steps(),
+            s.color_limit.dither.clamp(0.0, 1.0),
         ];
         values.iter().flat_map(|v| v.to_le_bytes()).collect()
     }
@@ -1427,6 +1458,26 @@ impl RenderFeature for PostFeature {
             taa_nolock_full: taa_pipe(false, false)?,
             taa_compact,
             taa_layout,
+            bloom_light: [
+                fullscreen(
+                    ctx,
+                    "post.bloom.prefilter_light",
+                    BLOOM_WGSL,
+                    "fs_down_first_light",
+                    bloom_layout,
+                    hdr,
+                    &[],
+                )?,
+                fullscreen(
+                    ctx,
+                    "post.bloom.composite_light",
+                    COMPOSITE_WGSL,
+                    "fs_composite_light",
+                    composite_layout,
+                    hdr,
+                    &[],
+                )?,
+            ],
             down_first: fullscreen(
                 ctx,
                 "post.bloom.prefilter",
@@ -1459,6 +1510,15 @@ impl RenderFeature for PostFeature {
                 "post.upscale",
                 BLOOM_WGSL,
                 "fs_upscale",
+                bloom_layout,
+                hdr,
+                &[],
+            )?,
+            upscale_nearest: fullscreen(
+                ctx,
+                "post.upscale_nearest",
+                BLOOM_WGSL,
+                "fs_upscale_nearest",
                 bloom_layout,
                 hdr,
                 &[],
@@ -1661,10 +1721,13 @@ impl RenderFeature for PostFeature {
     }
 
     fn jitter(&mut self, view: &View, frame: u64) -> Option<[f32; 2]> {
-        let (taa, selected) = {
+        let (taa, selected, plain) = {
             let s = self.shared.lock();
-            (s.stack.taa, s.selected())
+            (s.stack.taa, s.selected(), s.plain())
         };
+        if plain.is_some() {
+            return None;
+        }
         let ratio = view.render_ratio()[0].min(view.render_ratio()[1]);
         let scaled = ratio < 1.0;
         let camera = matches!(view.kind, ViewKind::Main | ViewKind::Editor);
@@ -1700,8 +1763,15 @@ impl RenderFeature for PostFeature {
         } else {
             None
         };
+        // `nearest` or `bilinear`: no TAA and no sharpening either, whatever the scale (POST-35).
+        let plain = if camera_view {
+            self.shared.lock().plain()
+        } else {
+            None
+        };
+        let nearest = scaled && plain == Some(NEAREST);
         let taa_at_render = plugin.is_some_and(|(_, caps)| !caps.temporal);
-        let plugin_sharpens = plugin.is_some_and(|(_, caps)| caps.sharpens);
+        let no_sharpen = plain.is_some() || plugin.is_some_and(|(_, caps)| caps.sharpens);
         let stack = if camera_view && (!self.frame_volumes.is_empty() || overrides.is_some()) {
             blend_volumes(
                 &self.frame_stack,
@@ -1731,7 +1801,7 @@ impl RenderFeature for PostFeature {
             .write_buffer(
                 params,
                 0,
-                &self.params_bytes(&stack, lut_size, taa_at_render, plugin_sharpens),
+                &self.params_bytes(&stack, lut_size, taa_at_render, no_sharpen, nearest),
             )
             .is_err()
         {
@@ -1786,8 +1856,9 @@ impl RenderFeature for PostFeature {
         };
         let shared = self.shared.clone();
         let timer = shared.lock().timer.clone();
-        // Post's TAA, unless a temporal plugin takes its place.
+        // Post's TAA, unless a temporal plugin takes its place or a plain upscaler drops it.
         let temporal = stack.taa.enabled
+            && plain.is_none()
             && !plugin.is_some_and(|(_, caps)| caps.temporal)
             && matches!(view.kind, ViewKind::Main | ViewKind::Editor)
             && graph.texture(GBUFFER_DEPTH).is_some()
@@ -1808,11 +1879,23 @@ impl RenderFeature for PostFeature {
         let bloom_on = stack.bloom.enabled && stack.bloom.intensity > 0.0;
         let bloom_levels = if bloom_on || (lens_on && stack.lens.needs_blur()) {
             let fit = (ow.min(oh) / 8).max(1).ilog2();
-            stack.bloom.max_levels.min(fit).min(BLOOM_MAX_LEVELS)
+            let levels = stack.bloom.max_levels.min(fit).min(BLOOM_MAX_LEVELS);
+            // The light chain is the same one without its first level.
+            if stack.bloom.light {
+                levels.saturating_sub(1).max(1)
+            } else {
+                levels
+            }
         } else {
             0
         };
         shared.lock().stats.bloom_levels = bloom_levels;
+        // The levels the quarter-size one holds: all of a light chain, all but the first of a full one.
+        let lens_levels = if stack.bloom.light {
+            bloom_levels
+        } else {
+            bloom_levels.saturating_sub(1)
+        };
 
         // Exposure: histogram, then metering and adaptation.
         graph.create_buffer(
@@ -1884,10 +1967,11 @@ impl RenderFeature for PostFeature {
                     ) else {
                         return;
                     };
-                    let words: Vec<u8> = [0u32, u32::from(reset), 0, bloom_levels]
-                        .iter()
-                        .flat_map(|v| v.to_le_bytes())
-                        .collect();
+                    let words: Vec<u8> =
+                        [0u32, u32::from(reset), 0, bloom_levels | lens_levels << 8]
+                            .iter()
+                            .flat_map(|v| v.to_le_bytes())
+                            .collect();
                     ctx.encoder.update_buffer(env.flags, 0, &words);
                     let slot = {
                         let name = ctx.pass_name().to_string();
@@ -2067,7 +2151,15 @@ impl RenderFeature for PostFeature {
             color_source = UPSCALED.to_string();
         } else if !temporal && (w, h) != (ow, oh) {
             graph.create_texture(UPSCALED, GraphTextureDesc::new(ow, oh, Format::Rgba16Float));
-            let (pipe, layout) = (gpu.upscale, gpu.bloom_layout);
+            let pipe = if nearest {
+                gpu.upscale_nearest
+            } else {
+                gpu.upscale
+            };
+            let layout = gpu.bloom_layout;
+            if let Some(name) = plain {
+                shared.lock().active_upscaler = name;
+            }
             let t = timer.clone();
             graph.add_pass(
                 "post.upscale",
@@ -2240,16 +2332,25 @@ impl RenderFeature for PostFeature {
         let mut graded_source = color_source.clone();
         let mut blur_source = None;
         if bloom_levels > 0 {
+            let light = stack.bloom.light;
+            let first_shift = if light { 2 } else { 1 };
             let names: Vec<String> = (0..bloom_levels)
                 .map(|i| format!("post.bloom.{i}"))
                 .collect();
             for (i, name) in names.iter().enumerate() {
-                let (lw, lh) = ((ow >> (i + 1)).max(1), (oh >> (i + 1)).max(1));
+                let down = i + first_shift;
+                let (lw, lh) = ((ow >> down).max(1), (oh >> down).max(1));
                 graph.create_texture(name, GraphTextureDesc::new(lw, lh, Format::Rgba16Float));
             }
-            // The second level, where there is one, is the blur the flare and the dirt read.
-            blur_source = Some(names[names.len().min(2) - 1].clone());
-            let (layout, pipes) = (gpu.bloom_layout, (gpu.down_first, gpu.down, gpu.up));
+            // The quarter-size level, where there is one, is the blur the flare and the dirt read.
+            let quarter = if light { 0 } else { names.len().min(2) - 1 };
+            blur_source = Some(names[quarter].clone());
+            let first = if light {
+                gpu.bloom_light[0]
+            } else {
+                gpu.down_first
+            };
+            let (layout, pipes) = (gpu.bloom_layout, (first, gpu.down, gpu.up));
             let mut steps: Vec<(String, String, String, PipelineHandle, bool)> = Vec::new();
             for i in 0..bloom_levels as usize {
                 let src = if i == 0 {
@@ -2324,7 +2425,12 @@ impl RenderFeature for PostFeature {
                 POST_COLOR,
                 GraphTextureDesc::new(ow, oh, Format::Rgba16Float),
             );
-            let (composite, composite_layout) = (gpu.composite, gpu.composite_layout);
+            let composite = if stack.bloom.light {
+                gpu.bloom_light[1]
+            } else {
+                gpu.composite
+            };
+            let composite_layout = gpu.composite_layout;
             let scene_name = color_source.clone();
             let first = names[0].clone();
             let t = timer.clone();

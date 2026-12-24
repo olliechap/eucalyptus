@@ -2,6 +2,8 @@
 //! `.tmj`, with `.tsx` and `.tsj` tile sets) and levels of LDtk projects (`.ldtk`, with
 //! `.ldtkl` level files) into `euc_tilemap`'s cooked [`TileMapAsset`] (TILE-03), and runs the
 //! import as a cached, double-cookable step through the derived-data cache ([`MapCooker`]).
+//! A Tiled `.world` file or a whole LDtk world is joined into one chunked map, larger than one
+//! map may be ([`assemble_world`], TILE-18). `eucalyptus-cook tilemap` runs the cooks.
 //!
 //! The engine reads no property and names no class: which tiles carry which flags, which
 //! objects are solid and which layers draw above sprites are the game's **marks**, handed in
@@ -20,6 +22,7 @@ mod data;
 mod ldtk;
 mod props;
 mod tiled;
+mod world;
 mod xml;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,9 +33,11 @@ use thiserror::Error;
 
 pub use cook::{
     CookedMap, MapCooker, CHUNKS_STEP, CHUNKS_STEP_VERSION, IMPORT_STEP, IMPORT_STEP_VERSION,
+    WORLD_STEP, WORLD_STEP_VERSION,
 };
 pub use ldtk::{import_ldtk, ldtk_levels};
 pub use tiled::import_tiled;
+pub use world::{assemble_world, AssembledWorld, MAX_WORLD_CELLS, MAX_WORLD_MAPS};
 
 /// The largest file the import reads (64 MiB).
 pub const MAX_FILE_BYTES: usize = 64 << 20;
@@ -58,6 +63,8 @@ pub enum MapFormat {
     Tmj,
     /// An LDtk project.
     Ldtk,
+    /// Tiled's list of maps and where each is in a world (TILE-18).
+    World,
 }
 
 impl MapFormat {
@@ -68,6 +75,7 @@ impl MapFormat {
             "tmx" => Some(Self::Tmx),
             "tmj" => Some(Self::Tmj),
             "ldtk" => Some(Self::Ldtk),
+            "world" => Some(Self::World),
             _ => None,
         }
     }
@@ -75,6 +83,7 @@ impl MapFormat {
 
 /// The game's marks and the tick rate, the only choices an import takes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ImportOptions {
     /// Flag bits a tile gets for each mark it carries, ORed together.
     #[serde(default)]
@@ -142,7 +151,8 @@ impl ImportError {
 }
 
 /// The other files a map needs, as content paths: a Tiled map's external tile sets, or the
-/// `.ldtkl` file of an LDtk level saved apart from its project (`level` names it).
+/// `.ldtkl` file of an LDtk level saved apart from its project (`level` names it). A `.world`
+/// file's are the maps it lists, whose own files are theirs to name.
 pub fn dependencies(
     format: MapFormat,
     path: &str,
@@ -152,6 +162,7 @@ pub fn dependencies(
     check_size(path, bytes)?;
     match format {
         MapFormat::Tmx | MapFormat::Tmj => tiled::dependencies(format, path, bytes),
+        MapFormat::World => world::listed_maps(path, bytes),
         MapFormat::Ldtk => {
             let level =
                 level.ok_or_else(|| ImportError::new(path, "an LDtk import names a level"))?;
@@ -339,6 +350,7 @@ mod tests {
         assert_eq!(MapFormat::from_path("a/b.TMX"), Some(MapFormat::Tmx));
         assert_eq!(MapFormat::from_path("b.tmj"), Some(MapFormat::Tmj));
         assert_eq!(MapFormat::from_path("w.ldtk"), Some(MapFormat::Ldtk));
+        assert_eq!(MapFormat::from_path("a.world"), Some(MapFormat::World));
         assert_eq!(MapFormat::from_path("b.tsx"), None);
     }
 }

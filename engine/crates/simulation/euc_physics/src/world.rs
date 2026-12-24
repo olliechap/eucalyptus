@@ -6,7 +6,14 @@
 //! (PHYS-06a, in `world/grid.rs`).
 
 mod batches;
+mod bulk;
+mod bulk_grid;
+mod drives;
 mod grid;
+mod seams;
+
+pub use bulk::BodyParts;
+pub(crate) use drives::JointDrive;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -35,6 +42,8 @@ use crate::types::{
     StaticBatchId,
 };
 use rapier3d::parry::shape::SharedShape;
+
+use crate::unreached::{stays_apart, turn_between, Moving};
 
 /// The most ticks of rewind history (`physics.rewind_ticks`' range).
 pub const MAX_REWIND_TICKS: u16 = 64;
@@ -327,9 +336,19 @@ pub struct PhysicsStats {
     pub regions: u32,
     /// Regions the last step stepped (PHYS-06a).
     pub regions_active: u32,
-    /// Bodies outside their region's core and seam margin. They stay in their region until
-    /// PHYS-06e moves them.
+    /// Bodies outside their region's core and seam margin: only bodies held together by joints
+    /// that reach further than the margin (PHYS-06e), or a body teleported since the last step.
     pub beyond_margin: u32,
+    /// Bodies moved to another region at the start of a step since the world was made
+    /// (PHYS-06e); 0 for a world without a grid, as are the three counts below.
+    pub transfers: u64,
+    /// Groups in the last step whose bodies touch or are joined and sit across a region edge,
+    /// each simulated in one region.
+    pub seam_groups: u32,
+    /// Of those, the groups too large for one region's margin, cut at the edge for the step.
+    pub split_groups: u32,
+    /// Kinematic copies of a neighbour's bodies in the regions the last step stepped.
+    pub ghosts: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -339,6 +358,15 @@ struct BodyMeta {
     explicit_mass: bool,
     entity: Option<Entity>,
     sleeping: bool,
+    /// The farthest any collider attached so far reaches from the body's origin (PHYS-06e).
+    radius: f32,
+}
+
+/// A collider checked and ready to insert.
+struct ReadyCollider {
+    shape: SharedShape,
+    triangle_materials: Option<Arc<[PhysicsMaterialId]>>,
+    local: Pose,
 }
 
 #[derive(Clone, Debug)]
@@ -395,6 +423,10 @@ struct State {
     /// Changes with every batch insert or remove, from a counter outside the state, so a
     /// restore to another set of batches never matches the layer a query keeps.
     batch_epoch: u64,
+    /// Static groups, compounds and frozen bodies (PHYS-13a).
+    bulk: bulk::BulkState,
+    /// A region's part of the seams (PHYS-06e); unused without a grid.
+    seam: seams::RegionSeam,
 }
 
 /// A copy of a world's mutable state, for rollback, replays and tests: either everything
@@ -644,6 +676,8 @@ pub struct PhysicsWorld {
     geometry_changes: Vec<GeometryChanged>,
     /// One backend shape per cooked content hash, alive while a collider (or a snapshot) holds it.
     cooked_shapes: BTreeMap<[u8; 32], Weak<dyn rapier3d::parry::shape::Shape>>,
+    /// How many of them there may be before the unused ones are looked for.
+    cooked_sweep: usize,
     /// Outside [`State`], so snapshots, hashes and restores never copy it.
     rewind: Option<RewindBuffer>,
     /// Bodies teleported or restored since the last rewind slot: their next entries do not
@@ -670,6 +704,11 @@ pub struct PhysicsWorld {
     /// The regions of a world built with a [`RegionGrid`] (PHYS-06a); `None` for a world
     /// without one, whose own `state` holds everything.
     grid: Option<Box<grid::Grid>>,
+    /// In a region of a grid world: the last step's contact events, for the grid to report.
+    /// `None` in every other world.
+    region_events: Option<Box<seams::RawEvents>>,
+    /// In a region of a grid world: whether the current step runs this region.
+    stepping: bool,
 }
 
 /// What one `step_subset` call swaps and puts back.
@@ -690,6 +729,11 @@ struct SubsetScratch {
     ccd: Vec<bool>,
     /// Each proxy collider's own active collision types.
     types: Vec<(rp::ColliderHandle, rp::ActiveCollisionTypes)>,
+    /// In a region: bodies the grid wants held as proxies if they are not listed, since their
+    /// contacts are not in this region's pairs yet (PHYS-06e).
+    forced: Vec<BodyHandle>,
+    /// In a region: the bodies of the call's list that are in it.
+    here: Vec<BodyHandle>,
 }
 
 fn lock(m: &Mutex<Published>) -> MutexGuard<'_, Published> {
@@ -735,9 +779,48 @@ fn combine(mode: CombineMode) -> rp::CoefficientCombineRule {
 /// Layer filtering through the collision matrix. The layer lives in the collider's user data.
 struct Hooks<'a> {
     matrix: &'a CollisionMatrix,
+    gravity: Vector,
+    dt: f32,
+    /// Up to this distance a contact is one of any body's, fast or not.
+    prediction: f32,
+    /// Shapes that stay further apart than this do not meet.
+    apart: f32,
 }
 
 impl Hooks<'_> {
+    /// A collider of a pair as its body moves this tick, before the solver.
+    fn moving<'c>(
+        &self,
+        collider: &'c rp::Collider,
+        body: Option<&rp::RigidBody>,
+        point: Vector,
+    ) -> Moving<'c> {
+        let still = (Vector::ZERO, Vector::ZERO, Vector::ZERO);
+        let (center, path, turn) = body.map_or(still, |rb| {
+            let center = rb.center_of_mass();
+            if rb.body_type() == rp::RigidBodyType::KinematicPositionBased {
+                // Its velocity is still the last tick's: the backend works it out after this.
+                let (from, to) = (rb.position(), rb.next_position());
+                let path = *to * from.inverse_transform_point(center) - center;
+                return (center, path, turn_between(from, to));
+            }
+            let mut v = rb.linvel();
+            if rb.is_dynamic() {
+                v += self.gravity * (rb.gravity_scale() * self.dt);
+                v += rb.user_force() * (rb.mass_properties().local_mprops.inv_mass * self.dt);
+            }
+            (center, v * self.dt, rb.angvel() * self.dt)
+        });
+        Moving {
+            shape: collider.shape(),
+            pose: *collider.position(),
+            center,
+            path,
+            turn,
+            point,
+        }
+    }
+
     fn allowed(&self, ctx: &rp::PairFilterContext) -> bool {
         let layer = |h: rp::ColliderHandle| {
             ctx.colliders
@@ -748,16 +831,92 @@ impl Hooks<'_> {
         self.matrix
             .collides(layer(ctx.collider1), layer(ctx.collider2))
     }
+
+    fn solid_ghost(&self, ctx: &rp::PairFilterContext) -> bool {
+        [ctx.collider1, ctx.collider2].into_iter().any(|h| {
+            ctx.colliders
+                .get(h)
+                .is_some_and(|c| c.user_data & seams::SOLID != 0)
+        })
+    }
+
+    /// Whether either collider is a ghost's (PHYS-06e), and if so whether the pair is detected:
+    /// a ghost only meets the region's own moving bodies. A pair of two ghosts is their own
+    /// region's, and a ghost on static geometry is seen where the body is.
+    fn ghost(&self, ctx: &rp::PairFilterContext) -> Option<bool> {
+        let ghost = |h: rp::ColliderHandle| {
+            ctx.colliders
+                .get(h)
+                .is_some_and(|c| c.user_data & seams::GHOST != 0)
+        };
+        let (a, b) = (ghost(ctx.collider1), ghost(ctx.collider2));
+        if !a && !b {
+            return None;
+        }
+        let fixed = |h: Option<rp::RigidBodyHandle>| {
+            h.and_then(|h| ctx.bodies.get(h))
+                .is_none_or(|rb| rb.is_fixed())
+        };
+        Some(!(a && b) && !fixed(ctx.rigid_body1) && !fixed(ctx.rigid_body2))
+    }
 }
 
 impl rp::PhysicsHooks for Hooks<'_> {
     fn filter_contact_pair(&self, ctx: &rp::PairFilterContext) -> Option<rp::SolverFlags> {
-        self.allowed(ctx)
-            .then_some(rp::SolverFlags::COMPUTE_RIGID_IMPULSES)
+        if !self.allowed(ctx) {
+            return None;
+        }
+        match self.ghost(ctx) {
+            None => Some(rp::SolverFlags::COMPUTE_RIGID_IMPULSES),
+            // A kinematic body's copy pushes as the body does.
+            Some(true) if self.solid_ghost(ctx) => Some(rp::SolverFlags::COMPUTE_RIGID_IMPULSES),
+            // Detected, never solved.
+            Some(true) => Some(rp::SolverFlags::empty()),
+            Some(false) => None,
+        }
     }
 
     fn filter_intersection_pair(&self, ctx: &rp::PairFilterContext) -> bool {
-        self.allowed(ctx)
+        self.allowed(ctx) && self.ghost(ctx) != Some(false)
+    }
+
+    /// Drops the speculative contacts that the bodies' motion does not reach (PHYS-57). Only
+    /// colliders of dynamic bodies with speculative contacts ask for it.
+    fn modify_solver_contacts(&self, ctx: &mut rp::ContactModificationContext) {
+        #[cfg(feature = "test-faults")]
+        if crate::faults::unreached_kept() {
+            return;
+        }
+        // Nearly every manifold of a body at rest or slow.
+        let near = |m: &rp::ModifiableManifold| {
+            let mut contacts = m.solver_contacts.iter();
+            contacts.all(|contact| contact.dist <= self.prediction)
+        };
+        if ctx.rigid().is_none_or(near) {
+            return;
+        }
+        let of = |c, rb: Option<rp::RigidBodyHandle>| {
+            Some((ctx.colliders.get(c)?, rb.and_then(|rb| ctx.bodies.get(rb))))
+        };
+        let (Some((c1, rb1)), Some((c2, rb2))) = (
+            of(ctx.collider1, ctx.rigid_body1),
+            of(ctx.collider2, ctx.rigid_body2),
+        ) else {
+            return;
+        };
+        let Some(manifold) = ctx.rigid_mut() else {
+            return;
+        };
+        let normal = *manifold.normal;
+        manifold.solver_contacts.retain(|contact| {
+            contact.dist <= self.prediction
+                || !stays_apart(
+                    &self.moving(c1, rb1, contact.anchor1),
+                    &self.moving(c2, rb2, contact.anchor2),
+                    normal,
+                    self.apart,
+                )
+        });
     }
 }
 
@@ -864,6 +1023,53 @@ impl Fnv {
     }
 }
 
+/// `p` from a world's `origin`, or why it is out of the world's range.
+fn local_from(origin: WorldPos, name: &str, p: WorldPos) -> Result<Vec3, PhysicsError> {
+    finite_pos(name, p)?;
+    let distance = p.distance(origin);
+    let limit = f64::from(WorldPos::MAX_LOCAL_RANGE);
+    if distance > limit {
+        return Err(PhysicsError::OutOfRegion { distance, limit });
+    }
+    Ok(p.relative_to(origin))
+}
+
+/// Everything a body's description can be refused for in a world whose origin is `origin`, with
+/// nothing changed. Gives the body's pose from there.
+fn check_body(desc: &BodyDesc, origin: WorldPos) -> Result<Pose, PhysicsError> {
+    let local = local_from(origin, "position", desc.position)?;
+    let rotation = unit_quat("rotation", desc.rotation)?;
+    finite_vec("linear_velocity", desc.linear_velocity)?;
+    finite_vec("angular_velocity", desc.angular_velocity)?;
+    for (name, v) in [
+        ("linear_damping", desc.linear_damping),
+        ("angular_damping", desc.angular_damping),
+    ] {
+        if finite(name, v)? < 0.0 {
+            return Err(PhysicsError::InvalidValue(format!("{name} is {v}")));
+        }
+    }
+    finite("gravity_scale", desc.gravity_scale)?;
+    if let MassProps::Explicit {
+        mass,
+        center_of_mass,
+        inertia,
+    } = desc.mass
+    {
+        if !(mass.is_finite() && mass > 0.0) {
+            return Err(PhysicsError::InvalidValue(format!("mass is {mass}")));
+        }
+        finite_vec("center_of_mass", center_of_mass)?;
+        finite_vec("inertia", inertia)?;
+        if inertia.x < 0.0 || inertia.y < 0.0 || inertia.z < 0.0 {
+            return Err(PhysicsError::InvalidValue(format!(
+                "inertia is {inertia:?}"
+            )));
+        }
+    }
+    Ok(pose(local, rotation))
+}
+
 impl PhysicsWorld {
     pub fn new(desc: PhysicsWorldDesc) -> Result<Self, PhysicsError> {
         desc.validate()?;
@@ -898,6 +1104,8 @@ impl PhysicsWorld {
                 batches: BTreeMap::new(),
                 batch_slots: crate::region::Slots::default(),
                 batch_epoch: 0,
+                bulk: bulk::BulkState::default(),
+                seam: seams::RegionSeam::default(),
             },
             rewind: (desc.rewind_ticks > 0).then(|| {
                 RewindBuffer::new(desc.rewind_ticks, desc.rewind_max_colliders, desc.origin, 0)
@@ -917,7 +1125,10 @@ impl PhysicsWorld {
             events: Vec::new(),
             geometry_changes: Vec::new(),
             cooked_shapes: BTreeMap::new(),
+            cooked_sweep: 32,
             grid: None,
+            region_events: None,
+            stepping: false,
         }
         .with_grid_of_desc())
     }
@@ -1061,27 +1272,7 @@ impl PhysicsWorld {
             .collider_meta
             .iter()
             .filter(|(h, m)| m.body == body && only.is_none_or(|o| o == **h))
-            .filter_map(|(h, m)| {
-                let c = self.state.colliders.get(raw_collider(*h))?;
-                let pose = self.parent_pose(c);
-                Some(QueryEntry {
-                    collider: *h,
-                    body,
-                    kind,
-                    entity: m.entity,
-                    shape: c.shared_shape().clone(),
-                    pose,
-                    aabb: c.shape().compute_aabb(&pose),
-                    layer: m.layer,
-                    sensor: m.sensor,
-                    user_tag: m.user_tag,
-                    material: m.material,
-                    triangle_materials: m.triangle_materials.clone(),
-                    hit_relevant: m.hit_relevant,
-                    character: m.character,
-                    part: NO_PART,
-                })
-            })
+            .filter_map(|(h, m)| self.query_entry(*h, m, kind))
             .collect()
     }
 
@@ -1129,13 +1320,7 @@ impl PhysicsWorld {
     }
 
     fn local(&self, name: &str, p: WorldPos) -> Result<Vec3, PhysicsError> {
-        finite_pos(name, p)?;
-        let distance = p.distance(self.desc.origin);
-        let limit = f64::from(WorldPos::MAX_LOCAL_RANGE);
-        if distance > limit {
-            return Err(PhysicsError::OutOfRegion { distance, limit });
-        }
-        Ok(p.relative_to(self.desc.origin))
+        local_from(self.desc.origin, name, p)
     }
 
     fn world_pos(&self, v: Vector) -> WorldPos {
@@ -1173,32 +1358,26 @@ impl PhysicsWorld {
         if self.grid.is_some() {
             return self.lent(|w| w.grid_create_body(desc));
         }
-        let local = self.local("position", desc.position)?;
-        let rotation = unit_quat("rotation", desc.rotation)?;
-        finite_vec("linear_velocity", desc.linear_velocity)?;
-        finite_vec("angular_velocity", desc.angular_velocity)?;
-        for (name, v) in [
-            ("linear_damping", desc.linear_damping),
-            ("angular_damping", desc.angular_damping),
-        ] {
-            if finite(name, v)? < 0.0 {
-                return Err(PhysicsError::InvalidValue(format!("{name} is {v}")));
-            }
-        }
-        finite("gravity_scale", desc.gravity_scale)?;
-        if desc.kind == BodyKind::Dynamic {
-            let limit = self.desc.max_active_bodies;
-            if self.active_bodies() >= limit as usize {
-                return Err(PhysicsError::TooManyBodies { limit });
-            }
-        }
+        self.room_for(usize::from(desc.kind == BodyKind::Dynamic))?;
+        self.insert_body(desc)
+    }
+
+    /// [`PhysicsWorld::create_body`] in a world without a grid, without the count of awake
+    /// bodies.
+    fn insert_body(&mut self, desc: &BodyDesc) -> Result<BodyHandle, PhysicsError> {
+        let at = check_body(desc, self.desc.origin)?;
+        Ok(self.place_body(desc, at))
+    }
+
+    /// Makes the body of a description that [`check_body`] has passed for this world's origin.
+    fn place_body(&mut self, desc: &BodyDesc, at: Pose) -> BodyHandle {
         let builder = match desc.kind {
             BodyKind::Dynamic => rp::RigidBodyBuilder::dynamic(),
             BodyKind::Kinematic => rp::RigidBodyBuilder::kinematic_position_based(),
             BodyKind::Static => rp::RigidBodyBuilder::fixed(),
         };
         let mut builder = builder
-            .pose(pose(local, rotation))
+            .pose(at)
             .linvel(v3(desc.linear_velocity))
             .angvel(v3(desc.angular_velocity))
             .linear_damping(desc.linear_damping)
@@ -1217,16 +1396,6 @@ impl PhysicsWorld {
             inertia,
         } = desc.mass
         {
-            if !(mass.is_finite() && mass > 0.0) {
-                return Err(PhysicsError::InvalidValue(format!("mass is {mass}")));
-            }
-            finite_vec("center_of_mass", center_of_mass)?;
-            finite_vec("inertia", inertia)?;
-            if inertia.x < 0.0 || inertia.y < 0.0 || inertia.z < 0.0 {
-                return Err(PhysicsError::InvalidValue(format!(
-                    "inertia is {inertia:?}"
-                )));
-            }
             builder = builder.additional_mass_properties(rp::MassProperties::new(
                 v3(center_of_mass),
                 mass,
@@ -1249,13 +1418,15 @@ impl PhysicsWorld {
                 explicit_mass,
                 entity: desc.entity,
                 sleeping: false,
+                radius: 0.0,
             },
         );
         if let Some(entity) = desc.entity {
             self.state.entity_bodies.insert(entity.to_bits(), handle);
         }
-        self.invalidate(desc.kind == BodyKind::Static);
-        Ok(handle)
+        // It has no collider yet, so the statics' tree stands.
+        self.invalidate(false);
+        handle
     }
 
     /// Removes a body with its colliders and joints.
@@ -1265,6 +1436,7 @@ impl PhysicsWorld {
         }
         let meta = *self.meta(body)?;
         let cover = self.cover_entries(body, None);
+        self.forget_bulk(body);
         let st = &mut self.state;
         let had_static_colliders =
             meta.kind == BodyKind::Static && st.collider_meta.values().any(|c| c.body == body);
@@ -1515,6 +1687,7 @@ impl PhysicsWorld {
         if self.grid.is_some() {
             return self.lent(|w| w.grid_teleport_body(body, position, rotation));
         }
+        self.not_frozen(body)?;
         let kind = self.meta(body)?.kind;
         let local = self.local("position", position)?;
         let rotation = unit_quat("rotation", rotation)?;
@@ -1525,6 +1698,7 @@ impl PhysicsWorld {
         let moved: Vec<ColliderHandle> = cover.iter().map(|e| e.collider).collect();
         self.keep_cover(cover);
         self.keep_changed(body, &moved, false);
+        self.ungroup(body);
         if kind != BodyKind::Static && self.rewind.is_some() {
             self.rewind_jumps.insert(body);
         }
@@ -1547,7 +1721,39 @@ impl PhysicsWorld {
         if self.grid.is_some() {
             return self.lent(|w| w.grid_attach_collider(body, desc));
         }
+        self.ungroup(body);
         let meta = *self.meta(body)?;
+        let ready = self.ready_collider(Some(body), desc)?;
+        let raw = self.insert_ready(body, &meta, desc, ready);
+        let handle = collider_handle(raw);
+        let st = &mut self.state;
+        if let Some(rb) = st.bodies.get_mut(raw_body(body)) {
+            rb.recompute_mass_properties_from_colliders(&st.colliders);
+        }
+        if meta.kind == BodyKind::Static
+            && let Some(c) = self.state.colliders.get(raw)
+        {
+            let aabb = self.parent_aabb(c);
+            self.geometry_changes.push(GeometryChanged {
+                min: self.world_pos(aabb.0),
+                max: self.world_pos(aabb.1),
+                layers: desc.layer.mask(),
+                tick: self.state.tick,
+            });
+        }
+        if meta.kind == BodyKind::Static {
+            self.keep_changed(body, &[handle], true);
+        }
+        self.invalidate(meta.kind == BodyKind::Static);
+        Ok(handle)
+    }
+
+    /// What a collider for `body` is made of, or why it is refused.
+    fn ready_collider(
+        &mut self,
+        body: Option<BodyHandle>,
+        desc: &ColliderDesc,
+    ) -> Result<ReadyCollider, PhysicsError> {
         desc.validate_triangle_materials()?;
         let shape = match &desc.shape {
             ShapeRef::Cooked(cooked) => self.cooked_shape(cooked)?,
@@ -1555,7 +1761,10 @@ impl PhysicsWorld {
         };
         // PHYS-24 and PHYS-29: a hull or triangle over its cap is refused, logged with the same
         // text, naming the entity and the body.
-        let whose = || format!("entity {:?}, body {:?}", desc.entity, body);
+        let whose = || match body {
+            Some(body) => format!("entity {:?}, body {:?}", desc.entity, body),
+            None => format!("entity {:?}, a body to come", desc.entity),
+        };
         if let Err(e) = crate::convert::check_caps(&*shape) {
             let why = format!("{}: {e}", whose());
             tracing::warn!("physics refused a collider: {why}");
@@ -1571,10 +1780,36 @@ impl PhysicsWorld {
             });
         finite_vec("local.translation", desc.local.translation)?;
         let local_rot = unit_quat("local.rotation", desc.local.rotation)?;
+        Ok(ReadyCollider {
+            shape,
+            triangle_materials,
+            local: pose(desc.local.translation, local_rot),
+        })
+    }
+
+    /// Puts a checked collider on `body`, whose metadata is `meta`. The caller recomputes the
+    /// body's mass, publishes, and notes the change of a static one.
+    fn insert_ready(
+        &mut self,
+        body: BodyHandle,
+        meta: &BodyMeta,
+        desc: &ColliderDesc,
+        ready: ReadyCollider,
+    ) -> rp::ColliderHandle {
+        let ReadyCollider {
+            shape,
+            triangle_materials,
+            local,
+        } = ready;
         let mat = self.desc.materials.get(desc.material).clone();
         let dt = self.desc.tick_dt();
+        let mut hooks =
+            rp::ActiveHooks::FILTER_CONTACT_PAIRS | rp::ActiveHooks::FILTER_INTERSECTION_PAIR;
+        if meta.kind == BodyKind::Dynamic && meta.ccd != Ccd::Off {
+            hooks |= rp::ActiveHooks::MODIFY_SOLVER_CONTACTS;
+        }
         let mut builder = rp::ColliderBuilder::new(shape)
-            .position(pose(desc.local.translation, local_rot))
+            .position(local)
             .friction(mat.dynamic_friction)
             .restitution(mat.restitution)
             .friction_combine_rule(combine(mat.friction_combine))
@@ -1586,9 +1821,7 @@ impl PhysicsWorld {
             })
             .sensor(desc.sensor)
             .user_data(u128::from(desc.layer.index()))
-            .active_hooks(
-                rp::ActiveHooks::FILTER_CONTACT_PAIRS | rp::ActiveHooks::FILTER_INTERSECTION_PAIR,
-            );
+            .active_hooks(hooks);
         if desc.sensor {
             // Kinematic characters must be able to enter static triggers.
             builder = builder
@@ -1609,16 +1842,16 @@ impl PhysicsWorld {
         let raw = st
             .colliders
             .insert_with_parent(builder, raw_body(body), &mut st.bodies);
-        if let Some(rb) = st.bodies.get_mut(raw_body(body)) {
-            rb.recompute_mass_properties_from_colliders(&st.colliders);
-        }
         let handle = collider_handle(raw);
+        self.grow_radius(body, raw);
+        let st = &mut self.state;
         if let Some(c) = st.colliders.get(raw)
             && crate::convert::beyond_world_extent(&c.compute_aabb())
         {
             tracing::warn!(
-                "physics: a collider ({}) reaches past {} m from the physics origin, where contacts are not measured (S8)",
-                whose(),
+                "physics: a collider (entity {:?}, body {:?}) reaches past {} m from the physics origin, where contacts are not measured (S8)",
+                desc.entity,
+                body,
                 crate::convert::WORLD_EXTENT_M
             );
         }
@@ -1639,22 +1872,22 @@ impl PhysicsWorld {
                 triangle_materials,
             },
         );
-        if meta.kind == BodyKind::Static
-            && let Some(c) = self.state.colliders.get(raw)
+        raw
+    }
+
+    /// Notes how far a collider new on `body` reaches from the body's origin.
+    fn grow_radius(&mut self, body: BodyHandle, raw: rp::ColliderHandle) {
+        let st = &mut self.state;
+        if let Some(c) = st.colliders.get(raw)
+            && let Some(m) = st.body_meta.get_mut(&body)
         {
-            let aabb = self.parent_aabb(c);
-            self.geometry_changes.push(GeometryChanged {
-                min: self.world_pos(aabb.0),
-                max: self.world_pos(aabb.1),
-                layers: desc.layer.mask(),
-                tick: self.state.tick,
-            });
+            let local = c
+                .shape()
+                .compute_aabb(&c.position_wrt_parent().copied().unwrap_or_default());
+            m.radius = m
+                .radius
+                .max(local.mins.abs().max(local.maxs.abs()).length());
         }
-        if meta.kind == BodyKind::Static {
-            self.keep_changed(body, &[handle], true);
-        }
-        self.invalidate(meta.kind == BodyKind::Static);
-        Ok(handle)
     }
 
     /// The backend shape for a cooked shape: the one already built for its content hash while
@@ -1665,7 +1898,11 @@ impl PhysicsWorld {
             return Ok(SharedShape(shape));
         }
         let shape = crate::cooked::backend_shape(cooked)?;
-        self.cooked_shapes.retain(|_, w| w.strong_count() > 0);
+        // Looking at every shape for each new one would cost the shapes held times the new.
+        if self.cooked_shapes.len() >= self.cooked_sweep {
+            self.cooked_shapes.retain(|_, w| w.strong_count() > 0);
+            self.cooked_sweep = (2 * self.cooked_shapes.len()).max(32);
+        }
         self.cooked_shapes.insert(hash, Arc::downgrade(&shape.0));
         Ok(shape)
     }
@@ -1706,6 +1943,7 @@ impl PhysicsWorld {
             .cloned()
             .ok_or(PhysicsError::StaleHandle(collider.to_bits()))?;
         let kind = self.meta(meta.body).map(|m| m.kind).unwrap_or_default();
+        self.ungroup(meta.body);
         let cover = self.cover_entries(meta.body, Some(collider));
         self.keep_cover(cover);
         let st = &mut self.state;
@@ -1767,16 +2005,35 @@ impl PhysicsWorld {
 
     pub fn create_joint(&mut self, desc: &JointDesc) -> Result<JointHandle, PhysicsError> {
         if self.grid.is_some() {
-            return self.grid_create_joint(desc);
+            return self.lent(|w| w.grid_create_joint(desc));
         }
-        self.meta(desc.body_a)?;
+        self.joinable(desc.body_a)?;
         let body_b = match desc.body_b {
             Some(b) => {
-                self.meta(b)?;
+                self.joinable(b)?;
                 b
             }
             None => self.world_anchor()?,
         };
+        let joint = Self::joint_of(desc)?;
+        let raw =
+            self.state
+                .impulse_joints
+                .insert(raw_body(desc.body_a), raw_body(body_b), joint, true);
+        let handle = joint_handle(raw);
+        self.state.joint_meta.insert(
+            handle,
+            JointMeta {
+                entity: desc.entity,
+                break_force: desc.break_force,
+                break_torque: desc.break_torque,
+            },
+        );
+        Ok(handle)
+    }
+
+    /// The backend's joint for a description, or why it is refused.
+    fn joint_of(desc: &JointDesc) -> Result<rp::GenericJoint, PhysicsError> {
         if desc.body_b == Some(desc.body_a) {
             return Err(PhysicsError::InvalidJoint(
                 "a body cannot join itself".into(),
@@ -1871,20 +2128,7 @@ impl PhysicsWorld {
                     .into()
             }
         };
-        let raw =
-            self.state
-                .impulse_joints
-                .insert(raw_body(desc.body_a), raw_body(body_b), joint, true);
-        let handle = joint_handle(raw);
-        self.state.joint_meta.insert(
-            handle,
-            JointMeta {
-                entity: desc.entity,
-                break_force: desc.break_force,
-                break_torque: desc.break_torque,
-            },
-        );
-        Ok(handle)
+        Ok(joint)
     }
 
     fn world_anchor(&mut self) -> Result<BodyHandle, PhysicsError> {
@@ -1932,6 +2176,7 @@ impl PhysicsWorld {
         }
         let _ = jobs;
         let dt = self.tick_dt(dt);
+        self.state.seam.unsettled = false;
         self.rested.clear();
         self.update_swept_ccd(None);
         let collector = self.advance(dt);
@@ -1986,15 +2231,14 @@ impl PhysicsWorld {
         bodies: &[BodyHandle],
     ) -> Result<(), PhysicsError> {
         if self.grid.is_some() {
-            return Err(PhysicsError::InvalidValue(
-                "step_subset on a world with a region grid comes with PHYS-06e".into(),
-            ));
+            return self.lent(|w| w.grid_step_subset(jobs, dt, bodies));
         }
         let _ = jobs;
         let mut scratch = std::mem::take(&mut self.subset);
         let checked = self.check_subset(bodies, &mut scratch.listed);
         if checked.is_ok() {
             let dt = self.tick_dt(dt);
+            self.state.seam.unsettled = false;
             self.rested.clear();
             self.choose_proxies(dt, &mut scratch);
             self.swap_in(&mut scratch);
@@ -2159,6 +2403,10 @@ impl PhysicsWorld {
         let collector = Collector::default();
         let hooks = Hooks {
             matrix: &self.desc.matrix,
+            gravity: v3(self.desc.gravity),
+            dt,
+            prediction: self.state.params.prediction_distance(),
+            apart: self.state.params.allowed_linear_error(),
         };
         let st = &mut self.state;
         self.pipeline.step(
@@ -2277,15 +2525,14 @@ impl PhysicsWorld {
                     .push(aabb.loosened(v + w * far.length() + c.contact_skin() + margin));
             }
         }
-        for (h, meta) in &st.body_meta {
-            if meta.kind != BodyKind::Kinematic {
-                continue;
-            }
-            let Some(rb) = st.bodies.get(raw_body(*h)) else {
+        let own = st.body_meta.iter();
+        let own = own.filter(|(_, m)| m.kind == BodyKind::Kinematic);
+        for (h, new) in own.map(|(h, _)| (*h, false)).chain(st.seam.solid_ghosts()) {
+            let Some(rb) = st.bodies.get(raw_body(h)) else {
                 continue;
             };
             let (now, next) = (*rb.position(), *rb.next_position());
-            if now == next {
+            if now == next && !new {
                 continue;
             }
             let dot = now.rotation.dot(next.rotation).abs().min(1.0);
@@ -2311,6 +2558,15 @@ impl PhysicsWorld {
                 Self::choose(s, h);
             }
         }
+        // Seeds: what the grid asked for.
+        let forced = std::mem::take(&mut s.forced);
+        for h in &forced {
+            if s.listed.binary_search(h).is_err() {
+                Self::choose(s, *h);
+            }
+        }
+        s.forced = forced;
+        s.forced.clear();
         // Seeds: awake bodies and sleeping bodies in reach.
         for (h, meta) in &st.body_meta {
             if meta.kind != BodyKind::Dynamic || s.listed.binary_search(h).is_ok() {
@@ -2345,6 +2601,15 @@ impl PhysicsWorld {
             };
             if moving {
                 self.choose_neighbours(*h, s);
+            }
+        }
+        for (h, _) in st.seam.solid_ghosts() {
+            if st
+                .bodies
+                .get(raw_body(h))
+                .is_some_and(|rb| rb.position() != rb.next_position())
+            {
+                self.choose_neighbours(h, s);
             }
         }
         // Closure over contact pairs and joints.
@@ -2569,6 +2834,10 @@ impl PhysicsWorld {
     /// Turns the backend's events into ours. With `only`, keeps those of pairs with a listed
     /// body and leaves the impact memory of every other pair as it was.
     fn collect_events(&mut self, collector: Collector, only: Option<&[BodyHandle]>) {
+        if let Some(raw) = self.region_events.as_mut() {
+            raw.take(collector);
+            return;
+        }
         let listed = |body: BodyHandle| only.is_none_or(|l| l.binary_search(&body).is_ok());
         let collisions = collector
             .collisions
@@ -2784,36 +3053,46 @@ impl PhysicsWorld {
             let Some(body) = self.state.body_meta.get(&m.body) else {
                 continue;
             };
-            if (body.kind == BodyKind::Static) != statics {
+            if (body.kind == BodyKind::Static) != statics
+                || (statics && self.state.bulk.group_of.contains_key(&m.body))
+            {
                 continue;
             }
             // A held body is in no query until the step after its hold starts (NETC-22).
             if self.is_held(m.body) {
                 continue;
             }
-            let Some(c) = self.state.colliders.get(raw_collider(*h)) else {
-                continue;
-            };
-            let pose = self.parent_pose(c);
-            out.push(QueryEntry {
-                collider: *h,
-                body: m.body,
-                kind: body.kind,
-                entity: m.entity,
-                shape: c.shared_shape().clone(),
-                pose,
-                aabb: c.shape().compute_aabb(&pose),
-                layer: m.layer,
-                sensor: m.sensor,
-                user_tag: m.user_tag,
-                material: m.material,
-                triangle_materials: m.triangle_materials.clone(),
-                hit_relevant: m.hit_relevant,
-                character: m.character,
-                part: NO_PART,
-            });
+            out.extend(self.query_entry(*h, m, body.kind));
         }
         out
+    }
+
+    /// A collider as queries see it, on a body of kind `kind`, at its current pose.
+    fn query_entry(
+        &self,
+        h: ColliderHandle,
+        m: &ColliderMeta,
+        kind: BodyKind,
+    ) -> Option<QueryEntry> {
+        let c = self.state.colliders.get(raw_collider(h))?;
+        let pose = self.parent_pose(c);
+        Some(QueryEntry {
+            collider: h,
+            body: m.body,
+            kind,
+            entity: m.entity,
+            shape: c.shared_shape().clone(),
+            pose,
+            aabb: c.shape().compute_aabb(&pose),
+            layer: m.layer,
+            sensor: m.sensor,
+            user_tag: m.user_tag,
+            material: m.material,
+            triangle_materials: m.triangle_materials.clone(),
+            hit_relevant: m.hit_relevant,
+            character: m.character,
+            part: NO_PART,
+        })
     }
 
     // ------------------------------------------------- snapshots and hashes
@@ -3054,6 +3333,13 @@ impl PhysicsWorld {
                 if distance > limit {
                     return Err(PhysicsError::OutOfRegion { distance, limit });
                 }
+            }
+        }
+        // A static one the restore moves goes back to the tree the restore has rebuilt.
+        for s in states.bodies.iter().filter(|s| s.kind == BodyKind::Static) {
+            let now = self.state.bodies.get(raw_body(s.handle));
+            if now.is_some_and(|rb| *rb.position() != pose(s.translation, s.rotation)) {
+                self.ungroup(s.handle);
             }
         }
         let st = &mut self.state;

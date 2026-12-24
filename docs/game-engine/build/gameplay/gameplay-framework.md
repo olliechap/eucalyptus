@@ -3221,3 +3221,284 @@ ability task (a `SceneQuery` ray or sweep from the owner's eye) that sets or rep
 activation's target, with the reach, filter and miss behaviour as data.
 
 **Spec.** Gameplay-framework Abilities, effects and attributes (ability tasks).
+
+### GAME-67 Ground that is slippery, slow or bouncy
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | — | review |
+
+**Goal.** Each surface type can have its own grip, speed, jump and bounce, so ice is slippery and
+mud is slow without a game writing its own movement. Asked for by a game's feedback (entry 24):
+physics knew the surface under a pawn and movement ignored it.
+
+**Read first.** Module spec Movement; `euc_physics` `SurfaceType` and `PhysicsMaterial`;
+`euc_gameplay/src/movement.rs`.
+
+**Change.** `euc_gameplay/src/surroundings.rs` (new), `movement.rs`, `plugin.rs`;
+`euc_gameplay_net/src/plugin.rs`.
+
+**API.** `SurfaceMovement` (a resource, by `SurfaceType`; `set`, `get`, `from_ron`) of
+`SurfaceResponse { speed, grip, jump, bounce }`; `MoveEnvironment::gather(world)`, which
+`PawnStep::env` borrows.
+
+**Steps.** 1. The table and its validation. 2. The surface under the feet, read from the position.
+3. Grip as a limit on the change of velocity, in walking, stopping and sliding. 4. Speed, jump and
+bounce. 5. The networked stepper gathers the same environment.
+
+**Tests.** `euc_gameplay/tests/surroundings.rs`: ice is slow to start and to stop, grip holds a
+pawn whose `stop_time` is 0, a slide runs further on ice, mud slows and holds down jumps, the
+surface changes where the pawn walks, bounces get lower and come to rest, bad numbers are refused,
+and surroundings that change nothing move a pawn bit for bit as before.
+`euc_gameplay_net/tests/surroundings.rs`: an owner predicts ice and bounces with no rollback.
+
+**Settings.** None: the values are level and game data.
+
+**Done when.** The tests above pass; `cargo run -p xtask -- ci`.
+
+**Review.** `PawnStep`'s new fields, grip as a limit in m/s² rather than a factor, the slide fix.
+
+**Built (review).** As in the API. Choices:
+- **Grip is a limit in m/s², not a factor.** A factor on `stop_time` does nothing to a pawn that
+  stops at once. The limit slows starting, stopping and turning alike, whatever the pawn's params.
+- **No new state and nothing on the wire.** The step finds the surface from the pawn's position, so
+  a re-simulated tick finds the same one. The server and its clients must hold the same table and
+  the same level.
+- **`PawnStep` has two new public fields**, `env` and `push`. Code that builds one by literal adds
+  `env: &MoveEnvironment::NONE, push: MovementPush::default()` to keep what it had.
+- **A bug fixed on the way.** Going into a slide did not restart `mode_time`, so a slide after a
+  sprint longer than `slide_max_time` (1 s) ended on its first tick. It restarts now, and
+  `a_long_sprint_still_ends_in_a_slide` holds it. This changes movement traces with such a slide.
+
+Still open:
+- A slope does not pull a pawn down it, however low the grip.
+- The footing of the moment is not reported to animation, so a slipping clip is the game's to choose.
+- `euc_gameplay_topdown`'s walker takes a ground's speed from its `CellClass` but has no grip.
+
+### GAME-68 Water, wind and pads that move the player
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-67 | review |
+
+**Goal.** An outside push adds to normal movement: a river carries, wind blows, a pad launches, a
+blast knocks back, and a zone changes gravity. Asked for by a game's feedback (entry 24).
+
+**Read first.** GAME-67; `euc_physics` sensors and `SceneQuery::overlap`; `gameplay_net.pawn`;
+ACHT's motion records (`euc_gameplay_net/src/record.rs`).
+
+**Change.** The files of GAME-67 and `euc_gameplay_net/src/record.rs`.
+
+**API.** `MovementVolume { flow, speed, grip, jump, gravity, drag, launch, full_depth_m }` on an
+entity with a sensor collider; `MovementPush { flow, impulse }` on the pawn;
+`CharacterMovement::moved_by_surroundings`.
+
+**Steps.** 1. The volumes a pawn's capsule is in, combined in entity order. 2. Flow as a moving
+frame the pawn's own movement is relative to. 3. Launches and impulses lift the pawn. 4. The server
+consumes an impulse, a client drops its own. 5. Anti-cheat's record is stamped.
+
+**Tests.** `euc_gameplay/tests/surroundings.rs`: a river carries a pawn that stands and one that
+walks, a turned volume flows the way it is turned, shallow water acts in part, a wall stops what
+the water carries, deep water floats a pawn at its surface, a pad throws every pawn as high, an
+impulse lands once, a steady push carries until cleared. `euc_gameplay_net/tests/surroundings.rs`:
+an owner predicts rivers and pads with no rollback; a server's impulse corrects its owner, a
+client's own does nothing, and the flight is stamped as a discontinuity.
+
+**Settings.** None: level and game data.
+
+**Done when.** The tests above pass; `cargo run -p xtask -- ci`.
+
+**Review.** Client authority over pushes; the discontinuity stamp; volume order.
+
+**Built (review).** As in the API. Choices:
+- **Flow is a frame, not a force.** A pawn that swims against a 2 m/s river at 4 m/s makes 2 m/s,
+  and one that stands drifts at the river's speed.
+- **The engine does not link water or weather to movement.** A game copies `WaterSample::flow_mps`
+  or `WindSample::velocity_m_s` into `MovementPush::flow`, as strongly as its design wants, and
+  `euc_gameplay` gains no crate edge.
+- **A client cannot push itself.** An impulse set on a client's own pawn is dropped. A push the
+  server alone knows arrives as a correction.
+- **Anti-cheat.** While something that can add speed (a flow, a launch, an impulse, a bounce, a
+  speed or jump factor above 1, gravity below 0) acts on a pawn, and through the fall it causes,
+  its motion record is stamped as a discontinuity, so speed checks do not flag a river. They do
+  not check the pawn there either. Ice, mud and other things that only hold a pawn back stamp
+  nothing.
+- **A flow that changes is set from a prediction system**, because `MovementPush` keeps no
+  history: a rollback would otherwise re-simulate old ticks with today's wind
+  (`a_wind_set_for_each_tick_is_predicted_through_a_rollback`).
+
+Still open:
+- Flow is level only. An updraft is a volume with `gravity` below 0.
+- Climbing, vaulting, warped and seated pawns are not moved; an impulse that arrives then is lost.
+- Anti-cheat could bound a carried pawn by the flow it is in rather than skip it. It has to before
+  any movement mode a client has authority over.
+
+**Ruling.** Decision Maker, 2026-12-23, on this WP, GAME-67 and ANIM-35: the design, the public
+API and the slide fix approved, with seven fixes, all made: what stamps a discontinuity, how a
+changing flow is predicted, the guide's example, the docs of level launches, the arm limits at a
+low spine share, numbers that panicked, and the note on carried pawns above.
+The Decision Maker, by the owner's delegation, also approved three rows in the protected
+`engine/ci/code-pins/allow.ron`: `AimLayers::step` (call-only), `Setup.before_predict` and
+`fn prediction` in the net harness (host-only); `pending_max` stays 197.
+
+### GAME-69 Swimming and diving
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | GAME-68, GAME-71 | review |
+
+**Goal.** A pawn swims in deep water, dives where it looks, comes up, and climbs out. Asked for by
+a game's feedback (entry 24).
+
+**Read first.** GAME-68; `movement.rs`; `mirror.rs`; environment's `WaterQuery`.
+
+**Change.** `euc_gameplay`: `movement.rs`, `surroundings.rs`, `params.rs`, `anim.rs`, `breath.rs`.
+`euc_gameplay_net`: `mirror.rs`, `validation.rs`, `plugin.rs`.
+
+**API.** `MovementMode::{Swimming, Diving}`; `MovementVolume::swim`; `MovementPush::water`, the
+world height of a surface; `MovementParams::{swim_speed, swim_sprint_speed, swim_accel, swim_depth,
+swim_float}`; `CharacterMovement::water_depth`; `Breath`; animation parameters `swimming`,
+`diving` and `water_depth`, and `mode` 9 and 10.
+
+**Steps.** 1. How deep the feet are, from the volumes and the push. 2. Into the water and out of it,
+at two depths. 3. The surface: floating and swimming level. 4. Under it: the look decides, jump
+rises, crouch sinks. 5. Out over a bank, a dock or steps. 6. Breath. 7. The mirrors and the
+validator's envelopes.
+
+**Tests.** `euc_gameplay/tests/surroundings.rs`: deep water is swum and shallow water waded, a diver
+goes where it looks and comes up, a fall slows and comes back up, a swimmer climbs onto a dock and
+wades up steps, a current carries a swimmer and a sea needs no volume, breath runs out and comes
+back. `euc_gameplay_net/tests/surroundings.rs`: an owner predicts swimming, diving and a level
+throw.
+
+**Settings.** None: `MovementParams` are game data, as its other speeds are.
+
+**Done when.** The tests above pass; `cargo run -p xtask -- ci`.
+
+**Review.** The wire change; leaving the water; the envelopes.
+
+**Built (review).** As in the API. Choices:
+- **Where the water is comes from the game or the level.** A `swim` volume's surface is the top of
+  its bounds. A sea has no volume: the game copies `WaterSample::surface_height_m` into
+  `MovementPush::water`, so `euc_gameplay` gains no crate edge.
+- **Depths are shares of standing height**, so a small creature swims where a tall one wades.
+  Swimming starts at `swim_depth` and ends at nine tenths of it, so an edge does not flicker.
+- **Water resists harder the faster the pawn moves**, so a high dive ends within a few metres.
+- **Under water a pawn that does nothing stays where it is.** Sinking and floating are the game's
+  to add, with jump and crouch or a flow.
+- **`Breath` only counts.** What happens at zero is the game's. Nothing is sent: both sides count
+  from the same movement.
+- **The standing capsule is kept.** A swimmer that walked in crouched stands up when it has room.
+- **Wire.** Two modes at the end of `NetMode`, which still fits its bits, and the new params in
+  `NetMovementParams`: the schema hash changes, so a client and a server must be the same build.
+
+Still open:
+- A diver does not fit where only a crouched pawn does.
+- Swimming makes no noise that bots hear.
+- A walker stops at steps higher than about 0.15 m, though `step_height_m` is 0.45 m: PHYS-60. A
+  swimmer at the surface climbs out over the full height.
+- Vaulting, climbing and weapons in the water are not limited; a game decides.
+
+### GAME-71 Throws that carry, and carried pawns that stand still
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-68 | review |
+
+**Goal.** A sideways launch or a level knockback goes somewhere, and a pawn that stands in a river
+does not look or sound as if it walks. Filed by GAME-68's ruling.
+
+**Read first.** GAME-68; `anim.rs`; `loudness.rs`; `follow_pawns` in `euc_gameplay_net`.
+
+**Change.** The files of GAME-69 and `loudness.rs`.
+
+**API.** `carry_s` on `MovementVolume` (its launch) and `MovementPush` (its impulse), 0.4 s;
+`MovementParams::thrown_accel`, 6 m/s²; `CharacterMovement::{thrown_left, carried}` and
+`own_velocity()`; `NetCarried`.
+
+**Steps.** 1. A throw sets the time left; until then the pawn changes its velocity by no more than
+`thrown_accel`. 2. The flow is kept beside the velocity, and what reads the pawn's own movement
+takes it off. 3. The time left is predicted; the flow goes to other clients.
+
+**Tests.** `euc_gameplay/tests/surroundings.rs`: a level throw carries and then lets go, a carried
+pawn stands still to itself. `euc_gameplay_net/tests/surroundings.rs`: a level throw is one
+correction, and another client has the current of a pawn it does not predict.
+
+**Settings.** None: game data.
+
+**Done when.** The tests above pass; `cargo run -p xtask -- ci`.
+
+**Review.** That a pawn nothing throws moves as before; the wire change.
+
+**Built (review).** As in the API. Choices:
+- **A limit, not a factor.** A pawn that stops at once has no rate to scale, so `thrown_accel` is
+  the most any pawn can do while it is thrown. At the defaults a level 6 m/s throw goes about 2 m.
+- **`thrown_left` is predicted state** in `NetPawnMotion`, sent to the owner only. Saves leave it
+  out while it is 0, so old saves keep their bytes.
+- **`NetCarried` exists only on a carried pawn**, is written only when the flow changes, and is
+  never predicted.
+- **A changed default.** A launch or an impulse with a sideways part now carries. `carry_s: 0.0`
+  gives GAME-68's behaviour, and one straight up is as it was.
+- **A flow that holds a pawn against a wall is not its own movement**: `carried` is clipped by what
+  the move met, as the velocity is.
+
+**Ruling.** Decision Maker, 2026-12-23, on this WP and GAME-69: approved with six fixes, all made
+with tests: animation on networked pawns takes the flow off, a pawn pinned to a wall is still and
+silent, anti-cheat's hearing uses the pawn's own movement, stepping out of water is stamped so the
+validator does not flag it, a ladder under water uses up breath, and four sentences in the docs.
+PHYS-60 is filed rather than fixed here.
+
+**Spec.** Gameplay-framework Movement.
+
+### GAME-70 Shooter feel on the follow camera
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-12, GAME-28, GAME-30 | review |
+
+**Goal.** Filed from game feedback (round 2, entry 27). A `CameraRig` can smooth steps, dip on a
+landing, kick when a gun fires, widen with speed and reframe for a tall screen. Each is an option,
+off until a game turns it on.
+
+**Read first.** `euc_gameplay_camera/src/lib.rs` and `shake.rs`; `euc_gameplay/src/plugin.rs`
+(`frame_rig`, `follow_pose`); `euc_gameplay/src/shake.rs`.
+
+**Change.** `euc_gameplay_camera` (`src/feel.rs`, `CameraRig`), `euc_gameplay` (the followed pawn's
+motion, `ShakeTriggers::kick_on`, `ViewAspect`), `docs/guide/camera.md`.
+
+**API.**
+
+```rust
+pub struct CameraFeel { pub steps: Option<StepSmoothing>, pub landing: Option<LandingDip>,
+    pub kick: Option<KickFeel>, pub speed_fov: Option<SpeedFov>, pub tall_screen: Option<TallScreen> }
+pub struct CameraMotion { pub feet_y: f64, pub velocity: Vec3, pub grounded: bool }
+pub struct Kick { pub pitch_deg: f32, pub yaw_deg: f32, pub back_m: f32 }
+pub struct CameraFrame { pub dt: f32, pub shake: ShakeOffset, pub motion: Option<CameraMotion>,
+    pub aspect: Option<f32>, pub motion_scale: f32 }
+impl CameraRig { pub fn kick(&mut self, kick: Kick);
+    pub fn update_frame(&mut self, query: &SceneQuery, filter: &QueryFilter, pose: &CameraPose,
+        frame: &CameraFrame) -> CameraView; }
+```
+
+**Tests.** A default rig's view is bit-for-bit what it was; each effect alone; the same path at 30
+and 240 frames a second; no effect moves the rig's yaw and pitch or `PawnInput`; the camera stays out
+of walls; reduced motion stops the dip, the kick and the widening; a cut drops them all; a frame
+allocates nothing.
+
+**Settings.** None new: `gameplay.camera.shake_scale` and `ui.reduced_motion` scale the dip, the
+kick and the widening.
+
+**Done when.** `cargo test -p euc_gameplay_camera -p euc_gameplay`; `xtask ci`.
+
+**Review.** Cosmetic only: nothing authoritative reads any of it.
+
+**Built (review).** As specified, with the kick's trigger on the existing `ShakeTriggers` (`kick_on`)
+rather than a second resource. A rig following something that is not a pawn reads its body's velocity,
+so speed widens the view of a vehicle too; it has no feet, so it neither smooths steps nor dips. A
+rise further than `StepSmoothing::max_step_m` in one frame is followed at once. The Decision Maker
+approved `CameraFeel::shooter()`'s defaults as a starting point, and the code pin rows: `ShakeTriggers::on`
+and `kick_on` are world-owned, which corrects the class `on` had.
+
+Person check:
+
+- The defaults of `CameraFeel::shooter()` in a real game, on a monitor and on a phone held upright.

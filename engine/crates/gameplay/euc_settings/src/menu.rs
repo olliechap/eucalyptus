@@ -61,12 +61,15 @@ impl Page {
 
     /// The page a setting belongs on.
     pub fn of(key: &str) -> Page {
-        const ACCESS: [&str; 7] = [
+        const ACCESS: [&str; 10] = [
             "ui.text_scale",
             "ui.color_vision",
             "ui.high_contrast",
             "ui.reduced_motion",
+            "ui.screen_reader",
             "ui.narration",
+            "ui.narration_rate",
+            "ui.narration_volume",
             "r.post.flash_limiter",
             "r.post.colorblind_filter",
         ];

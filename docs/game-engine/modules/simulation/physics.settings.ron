@@ -201,7 +201,7 @@
         (
             key: "physics.cloth_quality",
             name: "Cloth quality",
-            help: "How much work cloth and soft body simulation does for capes, flags and banners. Lower settings cost less CPU.",
+            help: "How much work cloth simulation does for capes, flags and banners. Lower settings cost less CPU and look softer in fast motion.",
             section: "Cloth",
             kind: Choice([
                 (value: "low", name: "Low"),
@@ -214,6 +214,7 @@
             scope: Game,
             cost: [Cpu],
             phase: 5,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

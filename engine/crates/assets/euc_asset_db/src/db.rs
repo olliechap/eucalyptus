@@ -1,11 +1,13 @@
 //! [`AssetDb`]: records, paths, edges, search and validation over a content folder.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use euc_reflect::settings::{SettingValue, Values};
 
-use crate::cache::{Entry, IndexCache, OpenStats, SourceEntry, SourceHashCache, Stamp};
+use crate::cache::{Entry, Extracted, IndexCache, OpenStats, SourceEntry, SourceHashCache, Stamp};
+use crate::fuzzy::NameIndex;
 use crate::graph::{DependencyGraph, EdgeKind, EdgeMask};
 use crate::id::{AssetId, ContentHash, UserId};
 use crate::meta::{
@@ -13,13 +15,18 @@ use crate::meta::{
     MetaFile, META_EXTENSION, META_FORMAT,
 };
 use crate::provenance::{now_unix_ms, Origin, ProvenanceEntry};
-use crate::record::{types, AssetRecord, CookedEntry, ImporterMeta, MetadataMap};
+use crate::record::{metrics, types, AssetRecord, CookedEntry, ImporterMeta, MetadataMap};
 use crate::search::{AssetQuery, QueryPage, Scored, TextIndex};
 use crate::validate::{
     builtin_rules, cycle_members, BudgetProfile, Severity, Trigger, ValidationCtx,
     ValidationReport, ValidationResult, ValidationRule,
 };
 use crate::AssetDbError;
+
+mod adopt;
+mod refresh;
+
+pub use refresh::RefreshStats;
 
 /// How sub-asset ids are derived. `assetdb.sub_asset_id_policy`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,6 +58,9 @@ pub struct DbSettings {
     pub validate_on_save: bool,
     /// What `content.duplicate` reports a duplicate source as (ADB-06).
     pub duplicate_severity: Severity,
+    /// A content watcher's poll of more changes than this goes to one
+    /// [`AssetDb::refresh_paths`] (ADB-12).
+    pub watch_storm_paths: usize,
 }
 
 impl Default for DbSettings {
@@ -59,6 +69,7 @@ impl Default for DbSettings {
             sub_asset_id_policy: SubAssetIdPolicy::NodeName,
             validate_on_save: true,
             duplicate_severity: Severity::Warning,
+            watch_storm_paths: 5_000,
         }
     }
 }
@@ -67,6 +78,7 @@ impl DbSettings {
     pub const SUB_ASSET_ID_POLICY: &'static str = "assetdb.sub_asset_id_policy";
     pub const VALIDATE_ON_SAVE: &'static str = "assetdb.validate_on_save";
     pub const DUPLICATE_SEVERITY: &'static str = "assetdb.duplicate_severity";
+    pub const WATCH_STORM_PATHS: &'static str = "assetdb.watch_storm_paths";
     /// The project's saved values for this module, relative to the project root.
     pub const CONFIG_PATH: &'static str = "config/asset-database.ron";
 
@@ -97,6 +109,12 @@ impl DbSettings {
                 "error" => Severity::Error,
                 _ => Severity::Warning,
             };
+        }
+        if let Some(paths) = values
+            .get(Self::WATCH_STORM_PATHS)
+            .and_then(SettingValue::as_f64)
+        {
+            out.watch_storm_paths = paths.max(1.0) as usize;
         }
         out
     }
@@ -175,16 +193,36 @@ pub struct AssetDb {
     declared: BTreeMap<AssetId, Vec<DeclaredRef>>,
     graph: DependencyGraph,
     text: TextIndex,
+    /// Asset names, for [`AssetDb::search_fuzzy`].
+    names: NameIndex,
     pub(crate) settings: DbSettings,
     profiles: Vec<BudgetProfile>,
     /// Source records by their current bytes (ADB-06): every source with a `source_hash`.
     by_hash: BTreeMap<ContentHash, BTreeSet<AssetId>>,
+    /// What is known of each source file's bytes, for saving the metadata extracted from them.
+    sources: BTreeMap<AssetId, KnownSource>,
     /// Opened with [`AssetDb::open_read_only`]: no cache or `.meta` is written.
     read_only: bool,
     rules: Vec<Box<dyn ValidationRule>>,
     changes: Vec<AssetRecordChanged>,
     problems: Vec<String>,
+    /// The source path each of `problems` is about, in the same order.
+    problem_paths: Vec<String>,
+    /// What [`AssetDb::take_reimports`] gives next.
+    reimports: BTreeSet<AssetId>,
+    /// The importers of records dropped because their sidecar stopped parsing.
+    unparsed: BTreeMap<AssetId, ImporterMeta>,
     open_stats: OpenStats,
+}
+
+/// The bytes a source file had when it was last hashed.
+#[derive(Clone, Copy, Debug)]
+struct KnownSource {
+    hash: ContentHash,
+    /// The file's stamp while it had them, once it can be trusted ([`Stamp::settled`]).
+    stamp: Option<Stamp>,
+    /// The record's metadata was extracted from them.
+    extracted: bool,
 }
 
 impl std::fmt::Debug for AssetDb {
@@ -196,6 +234,8 @@ impl std::fmt::Debug for AssetDb {
     }
 }
 
+/// What an open reports a sidecar that claimed another asset's id as.
+const DUPLICATE_ID_RULE: &str = "ids.duplicate";
 /// Folders a `.meta` scan never enters.
 const SKIPPED_DIRS: [&str; 2] = ["target", "node_modules"];
 /// A `.meta` scan stops after this many folder entries.
@@ -239,13 +279,15 @@ impl AssetDb {
         let mut metas = Vec::new();
         collect_metas(content_root, &mut metas, &mut 0);
         metas.sort();
-        let (cache, cache_valid) = IndexCache::load(content_root);
+        let (mut cache, cache_valid) = IndexCache::load(content_root);
         let mut fresh = BTreeMap::new();
         let mut stats = OpenStats {
             cache_valid,
             ..OpenStats::default()
         };
         let mut duplicates = Vec::new();
+        // The source-hash cache, read only when a source with metadata changed.
+        let hashes = OnceCell::new();
         // Every sidecar's edges go in as one batch, and the cook cycles come from one full
         // pass at the end rather than upkeep per sidecar.
         db.graph.begin_batch();
@@ -255,24 +297,34 @@ impl AssetDb {
                 continue;
             };
             if !source.is_file() {
-                db.problems
-                    .push(format!("{rel}.{META_EXTENSION} has no source file"));
+                db.problem(&rel, format!("{rel}.{META_EXTENSION} has no source file"));
                 continue;
             }
             let meta_rel = format!("{rel}.{META_EXTENSION}");
             let mut stamp = Stamp::of(&meta_path);
-            let cached = stamp.and_then(|s| cache.get(&meta_rel, s)).cloned();
-            let mut meta = match cached {
-                Some(meta) => {
+            let old = cache
+                .entries
+                .remove(&meta_rel)
+                .and_then(|entry| Some((entry.meta()?, entry)));
+            // A sidecar that changed keeps its source's metadata while its id and importer are
+            // the same.
+            let mut extracted = None;
+            let cached = old.and_then(|(meta, mut entry)| {
+                let from = (meta.id, meta.importer.clone());
+                extracted = entry.extracted.take().map(|extracted| (from, extracted));
+                cache.is_current(&entry, stamp).then_some((meta, entry))
+            });
+            let (mut meta, mut entry) = match cached {
+                Some((meta, entry)) => {
                     stats.cached += 1;
-                    meta
+                    (meta, Some(entry))
                 }
                 None => {
                     stats.read += 1;
                     match MetaFile::read(&meta_path) {
-                        Ok(meta) => meta,
+                        Ok(meta) => (meta, None),
                         Err(err) => {
-                            db.problems.push(err.to_string());
+                            db.problem(&rel, err.to_string());
                             continue;
                         }
                     }
@@ -282,21 +334,24 @@ impl AssetDb {
                 let first = existing.source_path.clone().unwrap_or_default();
                 duplicates.push((meta.id, first, rel.clone()));
                 meta.id = AssetId::new_v7();
+                entry = None;
                 if write {
                     write_meta_under(&meta, content_root, &meta_path)?;
                     stamp = Stamp::of(&meta_path);
                 }
             }
-            if let Some(stamp) = stamp {
-                fresh.insert(
-                    meta_rel,
-                    Entry {
-                        stamp,
-                        meta: meta.clone(),
-                    },
-                );
+            let extracted = extracted
+                .filter(|((id, importer), _)| *id == meta.id && *importer == meta.importer)
+                .and_then(|(_, extracted)| {
+                    let metadata = extracted.metadata()?;
+                    Some((metadata, vouch(extracted, content_root, &rel, &hashes)?))
+                });
+            let entry = entry.or_else(|| Entry::new(stamp?, &meta));
+            if let Some(mut entry) = entry.filter(|_| write) {
+                entry.extracted = extracted.as_ref().map(|(_, extracted)| extracted.clone());
+                fresh.insert(meta_rel, entry);
             }
-            db.insert_from_meta(&rel, meta);
+            db.insert_from_meta(&rel, meta, extracted);
         }
         db.graph.end_batch_full();
         if write {
@@ -304,28 +359,15 @@ impl AssetDb {
         }
         db.open_stats = stats;
         for (old, first, second) in duplicates {
-            if let Some(id) = db.by_path.get(&second).copied() {
-                db.problems.push(format!(
-                    "{second} claimed id {old} that {first} already has; it now has {id}"
-                ));
-                if let Some(record) = db.records.get_mut(&id) {
-                    record.validation.push(ValidationResult::new(
-                        id,
-                        "ids.duplicate",
-                        Severity::Warning,
-                        format!(
-                            "this file claimed {old}, which {first} has; it was given a new id"
-                        ),
-                    ));
-                }
-            }
+            db.report_duplicate(old, &first, &second);
         }
         db.changes.clear();
         Ok(db)
     }
 
-    fn insert_from_meta(&mut self, rel: &str, meta: MetaFile) {
-        let record = AssetRecord {
+    /// The record a sidecar at `rel` makes; its declared references go in `declared`.
+    fn record_from_meta(rel: &str, meta: MetaFile) -> AssetRecord {
+        AssetRecord {
             id: meta.id,
             type_id: meta.type_id,
             name: file_name(rel),
@@ -338,9 +380,30 @@ impl AssetDb {
                 entries: meta.provenance,
             },
             ..AssetRecord::default()
-        };
-        if !meta.references.is_empty() {
-            self.declared.insert(record.id, meta.references);
+        }
+    }
+
+    fn insert_from_meta(
+        &mut self,
+        rel: &str,
+        mut meta: MetaFile,
+        extracted: Option<(MetadataMap, Extracted)>,
+    ) {
+        let references = std::mem::take(&mut meta.references);
+        let mut record = Self::record_from_meta(rel, meta);
+        if let Some((metadata, from)) = extracted {
+            record.metadata = metadata;
+            self.sources.insert(
+                record.id,
+                KnownSource {
+                    hash: from.source_hash,
+                    stamp: from.source,
+                    extracted: true,
+                },
+            );
+        }
+        if !references.is_empty() {
+            self.declared.insert(record.id, references);
         }
         let id = record.id;
         self.by_path.insert(rel.to_string(), id);
@@ -348,6 +411,38 @@ impl AssetDb {
         self.rebuild_edges(id);
         self.refresh(id);
         self.changes.push(AssetRecordChanged::Created(id));
+    }
+
+    fn problem(&mut self, rel: &str, problem: String) {
+        self.problems.push(problem);
+        self.problem_paths.push(rel.to_string());
+    }
+
+    /// Drops the problems about the source paths `about` picks.
+    fn forget_problems(&mut self, about: impl Fn(&str) -> bool) {
+        let mut paths = self.problem_paths.iter();
+        self.problems
+            .retain(|_| !paths.next().is_some_and(|rel| about(rel)));
+        self.problem_paths.retain(|rel| !about(rel));
+    }
+
+    /// Lists that `second` claimed the id `old`, which `first` keeps, and got a fresh one.
+    fn report_duplicate(&mut self, old: AssetId, first: &str, second: &str) {
+        let Some(id) = self.by_path.get(second).copied() else {
+            return;
+        };
+        self.problem(
+            second,
+            format!("{second} claimed id {old} that {first} already has; it now has {id}"),
+        );
+        if let Some(record) = self.records.get_mut(&id) {
+            record.validation.push(ValidationResult::new(
+                id,
+                DUPLICATE_ID_RULE,
+                Severity::Warning,
+                format!("this file claimed {old}, which {first} has; it was given a new id"),
+            ));
+        }
     }
 
     /// How the last [`AssetDb::open`] used the index cache.
@@ -531,7 +626,38 @@ impl AssetDb {
         self.graph.set_edges(id, &all);
     }
 
+    /// Records the hash of `id`'s source bytes. Metadata extracted from other bytes goes
+    /// (ADB-15).
     pub fn set_source_hash(&mut self, id: AssetId, hash: ContentHash) {
+        self.set_known_source(id, hash, None);
+    }
+
+    /// Reads `file`, the source of `id`, and records the hash of its bytes, as
+    /// [`Self::set_source_hash`] does, and the file's size and time with it, so a later open
+    /// can tell that the source has not changed without reading it.
+    pub fn hash_source_file(&mut self, id: AssetId, file: &Path) -> std::io::Result<ContentHash> {
+        let stamp = Stamp::of(file).and_then(Stamp::settled);
+        let hash = ContentHash::of(&std::fs::read(file)?);
+        self.set_known_source(id, hash, stamp);
+        Ok(hash)
+    }
+
+    fn set_known_source(&mut self, id: AssetId, hash: ContentHash, stamp: Option<Stamp>) {
+        let known = self.sources.get(&id).copied();
+        let same = known.filter(|known| known.hash == hash);
+        if self.records.contains_key(&id) {
+            self.sources.insert(
+                id,
+                KnownSource {
+                    hash,
+                    stamp: stamp.or(same.and_then(|known| known.stamp)),
+                    extracted: same.is_some_and(|known| known.extracted),
+                },
+            );
+        }
+        if same.is_none() && known.is_some_and(|known| known.extracted) {
+            self.drop_metadata(id);
+        }
         if let Some(record) = self.records.get_mut(&id) {
             let old = record.source_hash.replace(hash);
             let source = record.parent.is_none();
@@ -541,6 +667,34 @@ impl AssetDb {
             if source {
                 self.by_hash.entry(hash).or_default().insert(id);
             }
+        }
+    }
+
+    /// Drops extracted metadata that no longer describes its source.
+    fn drop_metadata(&mut self, id: AssetId) {
+        if let Some(known) = self.sources.get_mut(&id) {
+            known.extracted = false;
+        }
+        if let Some(record) = self.records.get_mut(&id) {
+            record.metadata.clear();
+            self.refresh(id);
+            self.changes.push(AssetRecordChanged::MetadataChanged(id));
+        }
+    }
+
+    /// `id`'s metadata as the index cache keeps it, when the bytes it came from are known.
+    fn extracted_for_cache(&self, id: AssetId) -> Option<Extracted> {
+        let known = self.sources.get(&id).filter(|known| known.extracted)?;
+        Extracted::new(known.hash, known.stamp, &self.records.get(&id)?.metadata)
+    }
+
+    fn clear_source_hash(&mut self, id: AssetId) {
+        if let Some(old) = self
+            .records
+            .get_mut(&id)
+            .and_then(|record| record.source_hash.take())
+        {
+            self.unindex_hash(old, id);
         }
     }
 
@@ -574,6 +728,7 @@ impl AssetDb {
         for (id, rel) in sources {
             let file = root.join(&rel);
             let stamp = Stamp::of(&file);
+            let settled = stamp.and_then(Stamp::settled);
             let cached = stamp.and_then(|s| cache.get(&rel, s));
             let hash = match cached {
                 Some(hash) => {
@@ -590,17 +745,14 @@ impl AssetDb {
             };
             match hash {
                 Some(hash) => {
-                    self.set_source_hash(id, hash);
+                    self.set_known_source(id, hash, settled);
                     if let Some(stamp) = stamp {
                         fresh.insert(rel, SourceEntry { stamp, hash });
                     }
                 }
                 None => {
                     stats.missing += 1;
-                    if let Some(old) = self.records.get_mut(&id).and_then(|r| r.source_hash.take())
-                    {
-                        self.unindex_hash(old, id);
-                    }
+                    self.clear_source_hash(id);
                 }
             }
         }
@@ -644,13 +796,55 @@ impl AssetDb {
             .unwrap_or_default()
     }
 
-    /// Replaces the extracted metadata (triangle counts, sizes, durations).
+    /// Replaces the extracted metadata (triangle counts, sizes, durations). For a source, it
+    /// counts as extracted from the bytes the last [`Self::set_source_hash`] recorded, and
+    /// [`Self::save_index`] saves it with that hash.
     pub fn set_metadata(&mut self, id: AssetId, metadata: MetadataMap) {
+        if let Some(known) = self.sources.get_mut(&id) {
+            known.extracted = true;
+        }
         if let Some(record) = self.records.get_mut(&id)
             && record.metadata != metadata
         {
             record.metadata = metadata;
+            self.refresh(id);
             self.changes.push(AssetRecordChanged::MetadataChanged(id));
+        }
+    }
+
+    /// Writes the index cache ([`crate::CACHE_PATH`]) again, with every sidecar as it is now
+    /// and the metadata the pipeline extracted, so the next open has both (ADB-15). A cook
+    /// calls it when it is done. Nothing is written when the cache already says all of it, by
+    /// a read-only database, or without a folder.
+    pub fn save_index(&self) {
+        let Some(root) = self.root.as_deref().filter(|_| !self.read_only) else {
+            return;
+        };
+        let (mut cache, _) = IndexCache::load(root);
+        cache.keep_settled();
+        let mut fresh = BTreeMap::new();
+        for record in self.records.values() {
+            let (Some(rel), Some(_)) = (&record.source_path, &record.importer) else {
+                continue;
+            };
+            let meta_rel = format!("{rel}.{META_EXTENSION}");
+            let path = root.join(&meta_rel);
+            let stamp = Stamp::of(&path);
+            let cached = cache.entries.get(&meta_rel);
+            let entry = match cached.filter(|entry| Some(entry.stamp) == stamp) {
+                Some(entry) => Some(entry.clone()),
+                None => MetaFile::read(&path)
+                    .ok()
+                    .filter(|meta| meta.id == record.id)
+                    .and_then(|meta| Entry::new(stamp?, &meta)),
+            };
+            if let Some(mut entry) = entry {
+                entry.extracted = self.extracted_for_cache(record.id);
+                fresh.insert(meta_rel, entry);
+            }
+        }
+        if fresh != cache.entries {
+            IndexCache::save(root, &fresh);
         }
     }
 
@@ -715,10 +909,13 @@ impl AssetDb {
             if let Some(path) = record.source_path {
                 self.by_path.remove(&path);
             }
+            self.sources.remove(&id);
+            self.reimports.remove(&id);
             self.extracted.remove(&id);
             self.declared.remove(&id);
             self.graph.remove(id);
             self.text.remove(id);
+            self.names.remove(id);
             self.changes.push(AssetRecordChanged::Deleted(id));
         }
     }
@@ -742,6 +939,11 @@ impl AssetDb {
             text.push(' ');
             text.push_str(description);
         }
+        for word in metadata_words(&record.metadata) {
+            text.push(' ');
+            text.push_str(&word);
+        }
+        self.names.set(id, &record.name);
         self.text.set(id, &text);
     }
 
@@ -832,13 +1034,29 @@ impl AssetDb {
         true
     }
 
-    /// Full-text search over names, paths, types, tags and descriptions, filtered by `filter`.
+    /// Full-text search over names, paths, types, tags, descriptions and extracted metadata
+    /// (texture sizes, counts and lengths), filtered by `filter`.
     pub fn search_text(&self, text: &str, filter: &AssetQuery, k: usize) -> Vec<Scored> {
         self.text.search(text, k, |id| {
             self.records
                 .get(&id)
                 .is_some_and(|record| self.matches(record, filter))
         })
+    }
+
+    /// The `k` assets whose names are nearest `text`, best first, filtered by `filter`: the
+    /// command palette's search. It forgives typos, missing separators and word order, which
+    /// [`AssetDb::search_text`] does not; a score is at most 1, for the same name.
+    pub fn search_fuzzy(&self, text: &str, filter: &AssetQuery, k: usize) -> Vec<Scored> {
+        self.names
+            .search(text)
+            .filter(|hit| {
+                self.records
+                    .get(&hit.id)
+                    .is_some_and(|record| self.matches(record, filter))
+            })
+            .take(k)
+            .collect()
     }
 
     // ---------- Validation ----------
@@ -912,7 +1130,9 @@ impl AssetDb {
         }
     }
 
-    /// The id of the source at `path`, creating its record and `.meta` when it has none.
+    /// The id of the source at `path`, creating its record and `.meta` when it has none. A
+    /// `.meta` the database has not read is taken in with its id, or refused with
+    /// [`AssetDbError::SidecarUnread`] when it cannot be read; it is never written over.
     pub fn ensure_source(
         &mut self,
         path: &str,
@@ -924,6 +1144,9 @@ impl AssetDb {
             if record.importer.is_some() {
                 return Ok(id);
             }
+        }
+        if let Some(id) = self.adopt_sidecar(path)? {
+            return Ok(id);
         }
         let mut txn = self.write();
         let id = txn.create(NewAsset {
@@ -939,8 +1162,9 @@ impl AssetDb {
     /// Records who wrote the bytes `produced` of the source at `asset.path`: creates its
     /// record and `.meta` with that provenance entry when it has none, else appends the entry.
     /// Bytes the record already has an entry for add nothing. Returns the id and whether an
-    /// entry was added. Approval stays a person's action ([`WriteTxn::approve`]); this never
-    /// sets it.
+    /// entry was added. A `.meta` the database has not read, or that was edited since, is taken
+    /// in first, and refused as [`AssetDb::ensure_source`] does. Approval stays a person's action
+    /// ([`WriteTxn::approve`]); this never sets it.
     pub fn record_write(
         &mut self,
         asset: NewAsset,
@@ -949,6 +1173,10 @@ impl AssetDb {
         licence: &str,
     ) -> Result<(AssetId, bool), AssetDbError> {
         let entry = ProvenanceEntry::new(produced, origin, licence);
+        let path = std::slice::from_ref(&asset.path);
+        if let Some(err) = self.adopt_sidecars(path).remove(&asset.path) {
+            return Err(err);
+        }
         let existing = self.by_path.get(&asset.path).copied();
         let mut txn = self.write();
         let id = match existing {
@@ -998,6 +1226,10 @@ pub struct NewAsset {
 
 enum Op {
     Create(AssetId, NewAsset),
+    /// A create at a path whose sidecar the database had not read.
+    Adopt(AssetId, NewAsset),
+    /// A create at a path whose sidecar cannot be read.
+    Refuse(AssetId, AssetDbError),
     Move(AssetId, String),
     SetTags(AssetId, Vec<String>),
     SetDescription(AssetId, Option<String>),
@@ -1006,6 +1238,24 @@ enum Op {
     AppendProvenance(AssetId, ProvenanceEntry),
     Approve(AssetId, ContentHash, UserId),
     Delete(AssetId, DeletePolicy),
+}
+
+impl Op {
+    fn id(&self) -> AssetId {
+        match self {
+            Op::Create(id, _)
+            | Op::Adopt(id, _)
+            | Op::Refuse(id, _)
+            | Op::Move(id, _)
+            | Op::SetTags(id, _)
+            | Op::SetDescription(id, _)
+            | Op::SetBudget(id, _)
+            | Op::SetReferences(id, _)
+            | Op::AppendProvenance(id, _)
+            | Op::Approve(id, _, _)
+            | Op::Delete(id, _) => *id,
+        }
+    }
 }
 
 /// What [`WriteTxn::delete`] does when other assets still reference the asset.
@@ -1033,7 +1283,24 @@ pub struct WriteTxn<'a> {
 
 impl WriteTxn<'_> {
     /// Adds a new source asset with a fresh UUIDv7 id and returns that id.
+    ///
+    /// When the path has a `.meta` the database has not read, that is taken in at once and its
+    /// id returned. The commit then adds `desc`'s tags and provenance to it, and `desc`'s
+    /// description and budget where it has none; its type, importer and references stay. When
+    /// the `.meta` cannot be read, the commit refuses with [`AssetDbError::SidecarUnread`].
     pub fn create(&mut self, desc: NewAsset) -> AssetId {
+        match self.db.adopt_sidecar(&desc.path) {
+            Ok(None) => {}
+            Ok(Some(id)) => {
+                self.ops.push(Op::Adopt(id, desc));
+                return id;
+            }
+            Err(err) => {
+                let id = AssetId::new_v7();
+                self.ops.push(Op::Refuse(id, err));
+                return id;
+            }
+        }
         let id = AssetId::new_v7();
         self.ops.push(Op::Create(id, desc));
         id
@@ -1082,6 +1349,11 @@ impl WriteTxn<'_> {
     }
 
     /// Checks every op, writes the `.meta` files, then updates the index.
+    ///
+    /// A `.meta` edited outside since the database read it is taken in first and the ops apply
+    /// on top, so the edit is kept (ADB-17). When one cannot be read, or now names another
+    /// asset, nothing is written and the error is [`AssetDbError::SidecarUnread`]. The files
+    /// are compared once, at the start: an edit made while a commit is writing is not seen.
     pub fn commit(self) -> Result<CommitInfo, AssetDbError> {
         let WriteTxn { db, ops } = self;
         // Stage changed records so a failing op leaves the database as it was.
@@ -1095,20 +1367,22 @@ impl WriteTxn<'_> {
         for op in &ops {
             if let Op::Create(_, NewAsset { path, .. }) | Op::Move(_, path) = op {
                 check_content_path(path)?;
+                // A move does not take another asset's sidecar in, and a create did if there
+                // was one then.
+                if db.has_unread_sidecar(path) {
+                    return Err(adopt::unread(
+                        path,
+                        "the path already has a .meta of its own".to_string(),
+                    ));
+                }
+            }
+            if let Op::Refuse(_, err) = op {
+                return Err(err.clone());
             }
         }
+        db.take_edits(&ops.iter().map(Op::id).collect())?;
         for op in ops {
-            let id = match &op {
-                Op::Create(id, _)
-                | Op::Move(id, _)
-                | Op::SetTags(id, _)
-                | Op::SetDescription(id, _)
-                | Op::SetBudget(id, _)
-                | Op::SetReferences(id, _)
-                | Op::AppendProvenance(id, _)
-                | Op::Approve(id, _, _)
-                | Op::Delete(id, _) => *id,
-            };
+            let id = op.id();
             if let Op::Create(_, desc) = &op {
                 let existing = db.by_path.get(&desc.path).copied();
                 if existing.is_some_and(|old| db.records[&old].importer.is_some())
@@ -1120,12 +1394,16 @@ impl WriteTxn<'_> {
                     return Err(AssetDbError::PathTaken(String::new()));
                 }
                 taken.insert(desc.path.clone());
+                // As the `.meta` has them, so the record and its file say the same.
+                let mut tags = desc.tags.clone();
+                tags.sort();
+                tags.dedup();
                 let record = AssetRecord {
                     id,
                     type_id: desc.type_id.clone(),
                     name: file_name(&desc.path),
                     source_path: Some(desc.path.clone()),
-                    tags: desc.tags.clone(),
+                    tags,
                     description: desc.description.clone(),
                     budget: desc.budget.clone(),
                     importer: Some(desc.importer.clone()),
@@ -1152,7 +1430,19 @@ impl WriteTxn<'_> {
             }
             let mut record = current;
             match op {
-                Op::Create(..) => {}
+                Op::Create(..) | Op::Refuse(..) => {}
+                Op::Adopt(_, desc) => {
+                    record.tags.extend(desc.tags);
+                    record.tags.sort();
+                    record.tags.dedup();
+                    record.description = record.description.or(desc.description);
+                    record.budget = record.budget.or(desc.budget);
+                    for entry in desc.provenance {
+                        if record.provenance.for_hash(entry.produced).is_none() {
+                            record.provenance.entries.push(entry);
+                        }
+                    }
+                }
                 Op::Move(_, to) => {
                     if db.by_path.contains_key(&to) || taken.contains(&to) || to.is_empty() {
                         return Err(AssetDbError::PathTaken(to));
@@ -1305,7 +1595,9 @@ impl WriteTxn<'_> {
                         if let Some(hash) = db.records.remove(&old_id).and_then(|r| r.source_hash) {
                             db.unindex_hash(hash, old_id);
                         }
+                        db.sources.remove(&old_id);
                         db.text.remove(old_id);
+                        db.names.remove(old_id);
                     }
                     if let Some(path) = &record.source_path {
                         db.by_path.insert(path.clone(), id);
@@ -1346,6 +1638,30 @@ impl WriteTxn<'_> {
     }
 }
 
+/// `extracted` when the source at `rel` still has the bytes it came from, with the file's stamp
+/// brought up to date. A file whose stamp differs is hashed, unless the source-hash cache
+/// knows it.
+fn vouch(
+    mut extracted: Extracted,
+    root: &Path,
+    rel: &str,
+    hashes: &OnceCell<SourceHashCache>,
+) -> Option<Extracted> {
+    let file = root.join(rel);
+    let stamp = Stamp::of(&file)?;
+    if extracted.source == Some(stamp) {
+        return Some(extracted);
+    }
+    let settled = stamp.settled();
+    let hashes = hashes.get_or_init(|| SourceHashCache::load(root));
+    let hash = match hashes.get(rel, stamp) {
+        Some(hash) => hash,
+        None => ContentHash::of(&std::fs::read(file).ok()?),
+    };
+    extracted.source = settled;
+    (hash == extracted.source_hash).then_some(extracted)
+}
+
 fn collect_metas(dir: &Path, out: &mut Vec<PathBuf>, seen: &mut usize) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -1380,6 +1696,46 @@ pub fn relative(root: &Path, path: &Path) -> Option<String> {
         .map(|part| part.as_os_str().to_string_lossy().into_owned())
         .collect();
     (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// The words extracted metadata adds to an asset's text: a texture's sizes (`2048px`, `2k`,
+/// `2048x1024`), counts with their names (`triangles 1200`), lengths in whole seconds (`12s`),
+/// text values as they are, and the names of flags that are on. Byte counts and other numbers
+/// say nothing a person would search for.
+fn metadata_words(metadata: &MetadataMap) -> Vec<String> {
+    let whole = |value: &SettingValue| {
+        let value = value.as_f64()?.round();
+        (1.0..=u32::MAX as f64)
+            .contains(&value)
+            .then_some(value as u32)
+    };
+    let mut words = Vec::new();
+    for (key, value) in metadata {
+        match (key.as_str(), value) {
+            (_, SettingValue::Text(text)) => words.push(text.clone()),
+            (_, SettingValue::Bool(on)) => words.extend(on.then(|| key.clone())),
+            (metrics::TEXTURE_PX, value) => {
+                if let Some(px) = whole(value) {
+                    words.push(format!("{px}px"));
+                    if px % 1024 == 0 {
+                        words.push(format!("{}k", px / 1024));
+                    }
+                }
+            }
+            (metrics::TRIANGLES | metrics::VERTICES | metrics::BONES, value) => {
+                words.extend(whole(value).map(|count| format!("{key} {count}")));
+            }
+            (metrics::AUDIO_SECONDS | metrics::CLIP_SECONDS, value) => {
+                words.extend(whole(value).map(|seconds| format!("{seconds}s")));
+            }
+            _ => {}
+        }
+    }
+    let side = |key: &str| metadata.get(key).and_then(whole);
+    if let (Some(width), Some(height)) = (side(metrics::WIDTH), side(metrics::HEIGHT)) {
+        words.push(format!("{width}x{height}"));
+    }
+    words
 }
 
 fn file_name(path: &str) -> String {

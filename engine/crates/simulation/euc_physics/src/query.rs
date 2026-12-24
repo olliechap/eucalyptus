@@ -5,24 +5,27 @@
 //! first step and never see a half-finished step. Static colliders live in their own tree, which
 //! is rebuilt only when statics change.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use euc_ecs::Entity;
 use euc_kernel::JobSystem;
-use euc_math::{Quat, Vec3, WorldPos};
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy, TraversalAction};
-use rapier3d::parry::query::{self as pq, Ray as PRay, RayCast, ShapeCastOptions, ShapeCastStatus};
+use rapier3d::parry::query::{
+    self as pq, Ray as PRay, RayCast as _, ShapeCastOptions, ShapeCastStatus,
+};
 use rapier3d::parry::shape::{Capsule, FeatureId, Shape, SharedShape};
 
+use crate::ball_cast::{cast_field_ray, cast_ray, RayCast, RayTouch};
 use crate::capsule_pair;
 use crate::convert::{m3, pose, v3};
 use crate::types::{
     BodyHandle, BodyKind, ColliderHandle, CollisionLayer, LayerMask, PhysicsError,
-    PhysicsMaterialId, ShapeRef,
+    PhysicsMaterialId, ShapeRef, StaticBatchId,
 };
 
 /// A ray in world space. `dir` need not be unit length; it is normalised.
@@ -242,6 +245,19 @@ fn capsule_pairs() -> bool {
     #[cfg(feature = "test-faults")]
     {
         !crate::faults::capsule_pair_off()
+    }
+    #[cfg(not(feature = "test-faults"))]
+    {
+        true
+    }
+}
+
+/// Whether every ray meets a height field by the exact ray, not parry's (PHYS-58). Off only under
+/// the `test-faults` switch that shows what parry finds.
+fn exact_field_rays() -> bool {
+    #[cfg(feature = "test-faults")]
+    {
+        !crate::faults::exact_field_rays_off()
     }
     #[cfg(not(feature = "test-faults"))]
     {
@@ -886,6 +902,16 @@ pub(crate) struct QueryTree {
     /// A rewound view's statics: the live static tree less the colliders changed after the view
     /// time, sorted (PHYS-20).
     masked: Option<(Arc<QueryTree>, Vec<ColliderHandle>)>,
+    /// A plain tree less the entries taken out of it (PHYS-13a), whose hierarchy this tree
+    /// shares in `bvh`; `entries` is empty.
+    pruned: Option<Pruned>,
+}
+
+/// The plain tree a pruned tree shows, and a bit per entry that is gone from it.
+struct Pruned {
+    base: Arc<QueryTree>,
+    gone: Vec<u64>,
+    count: usize,
 }
 
 /// Entries per leaf, for a coarse tree whose leaf bounds several entries (a rewind interval's
@@ -953,7 +979,67 @@ impl QueryTree {
             layered: None,
             rewound: None,
             masked: None,
+            pruned: None,
         }
+    }
+
+    /// The entries the tree's hierarchy names, gone ones included, and what says which are gone.
+    fn stored(&self) -> (&[QueryEntry], Option<&Pruned>) {
+        match &self.pruned {
+            None => (&self.entries, None),
+            Some(p) => (&p.base.entries, Some(p)),
+        }
+    }
+
+    /// Entry `i` of the tree's own hierarchy, unless it is gone.
+    #[inline]
+    fn entry(&self, i: u32) -> Option<&QueryEntry> {
+        match &self.pruned {
+            None => self.entries.get(i as usize),
+            Some(p) => {
+                let gone = p.gone[i as usize / 64] >> (i % 64) & 1 == 1;
+                (!gone).then(|| p.base.entries.get(i as usize)).flatten()
+            }
+        }
+    }
+
+    /// This tree's own live entries, in handle order.
+    pub(crate) fn live(&self) -> impl Iterator<Item = &QueryEntry> + '_ {
+        (0..self.stored().0.len() as u32).filter_map(|i| self.entry(i))
+    }
+
+    /// A plain or pruned tree without `colliders` (PHYS-13a): one bit per entry is copied and
+    /// the hierarchy is shared, so it costs far less than a new tree. With `rebuild`, a tree
+    /// that has lost more than half its entries is built again without them.
+    pub(crate) fn without(self: &Arc<Self>, colliders: &[ColliderHandle], rebuild: bool) -> Self {
+        let (base, mut gone, mut count) = match &self.pruned {
+            None => (self, vec![0; self.entries.len().div_ceil(64)], 0),
+            Some(p) => (&p.base, p.gone.clone(), p.count),
+        };
+        for c in colliders {
+            if let Ok(i) = base.entries.binary_search_by_key(c, |e| e.collider)
+                && gone[i / 64] >> (i % 64) & 1 == 0
+            {
+                gone[i / 64] |= 1 << (i % 64);
+                count += 1;
+            }
+        }
+        let pruned = Self {
+            entries: Vec::new(),
+            bvh: base.bvh.clone(),
+            layered: None,
+            rewound: None,
+            masked: None,
+            pruned: Some(Pruned {
+                base: Arc::clone(base),
+                gone,
+                count,
+            }),
+        };
+        if rebuild && count * 2 > base.entries.len() {
+            return Self::new(pruned.live().cloned().collect());
+        }
+        pruned
     }
 
     /// `base`, a plain tree, without the colliders in `hidden` (sorted).
@@ -964,6 +1050,7 @@ impl QueryTree {
             layered: None,
             rewound: None,
             masked: Some((base, hidden)),
+            pruned: None,
         }
     }
 
@@ -976,6 +1063,7 @@ impl QueryTree {
             layered: Some(Layered { loose, batches }),
             rewound: None,
             masked: None,
+            pruned: None,
         }
     }
 
@@ -1043,7 +1131,7 @@ impl QueryTree {
         self.bvh
             .iter()
             .flat_map(move |bvh| bvh.intersect_aabb(aabb))
-            .filter_map(move |i| self.entries.get(i as usize))
+            .filter_map(move |i| self.entry(i))
     }
 
     fn own_by_ray<'a>(
@@ -1054,7 +1142,7 @@ impl QueryTree {
         self.bvh
             .iter()
             .flat_map(move |bvh| bvh.leaves(move |node| node.cast_ray(ray, max) <= max))
-            .filter_map(move |i| self.entries.get(i as usize))
+            .filter_map(move |i| self.entry(i))
     }
 
     /// A plain or layered tree's entries in `aabb`: its own, then the loose statics', then each
@@ -1092,6 +1180,7 @@ impl QueryTree {
             layered: None,
             rewound: Some(entries),
             masked: None,
+            pruned: None,
         }
     }
 
@@ -1133,7 +1222,7 @@ impl QueryTree {
         let mut own = |t: &'a QueryTree| {
             if let Some(bvh) = &t.bvh {
                 for i in bvh.intersect_aabb(aabb) {
-                    if let Some(e) = t.entries.get(i as usize)
+                    if let Some(e) = t.entry(i)
                         && !Self::hides(hidden, e.collider)
                     {
                         out.push(e);
@@ -1183,22 +1272,24 @@ impl QueryTree {
         if let Some(r) = &self.rewound {
             return r.find(collider);
         }
-        let own = |t: &'_ QueryTree| -> Option<usize> {
-            t.entries
+        fn own(t: &QueryTree, collider: ColliderHandle) -> Option<&QueryEntry> {
+            let i = t
+                .stored()
+                .0
                 .binary_search_by_key(&collider, |e| e.collider)
-                .ok()
-        };
-        if let Some(i) = own(self) {
-            return Some(&self.entries[i]);
+                .ok()?;
+            t.entry(i as u32)
+        }
+        if let Some(e) = own(self, collider) {
+            return Some(e);
         }
         let l = self.layered.as_ref()?;
-        if let Some(i) = own(&l.loose) {
-            return Some(&l.loose.entries[i]);
-        }
         // A batch's parts share their handles' index, so it finds the batch.
-        l.batches
-            .with_index(collider.index())
-            .find_map(|b| own(b).map(|i| &b.entries[i]))
+        own(&l.loose, collider).or_else(|| {
+            l.batches
+                .with_index(collider.index())
+                .find_map(|b| own(b, collider))
+        })
     }
 
     /// The entries a query can see. On a masked tree it does a `find` per hidden collider: for
@@ -1211,7 +1302,8 @@ impl QueryTree {
         match &self.rewound {
             Some(r) => r.len(),
             None => {
-                self.entries.len()
+                let (own, pruned) = self.stored();
+                own.len() - pruned.map_or(0, |p| p.count)
                     + self
                         .layered
                         .as_ref()
@@ -1227,79 +1319,98 @@ struct Layered {
     batches: Arc<BatchLayer>,
 }
 
-/// A world's static batches' trees under one top-level tree over their bounds (PHYS-06b). A
-/// world keeps it between queries and adds or takes away one leaf per batch, so an insert
-/// builds no tree over the other batches or over any batch's parts.
+/// What a leaf of a [`BatchLayer`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum LeafKey {
+    /// A static batch (PHYS-06b).
+    Batch(StaticBatchId),
+    /// Loose static colliders with a tree of their own (PHYS-13a), by the world's number for it.
+    Group(u32),
+}
+
+/// A world's static batches' trees, and its static groups' (PHYS-13a), under one top-level tree
+/// over their bounds (PHYS-06b). A world keeps it between queries and adds or takes away one
+/// leaf per batch, so an insert builds no tree over the other batches or over any batch's parts.
 #[derive(Clone, Default)]
 pub(crate) struct BatchLayer {
     /// By leaf; a removed batch's leaf is reused, last freed first.
     trees: Vec<Option<Arc<QueryTree>>>,
     free: Vec<u32>,
     top: Bvh,
-    /// Each batch's handle index (its parts share it) with its leaf, sorted.
-    by_index: Vec<(u32, u32)>,
+    leaves: BTreeMap<LeafKey, u32>,
+    /// The handle indices in each leaf with the leaf: a batch's one, which its parts share, and
+    /// every collider's of a group.
+    by_index: BTreeSet<(u32, u32)>,
     parts: usize,
     /// The world's batch epoch this layer shows.
     pub epoch: u64,
 }
 
 impl BatchLayer {
-    /// Adds a batch's tree as one leaf and returns the leaf.
-    pub(crate) fn insert(&mut self, tree: Arc<QueryTree>) -> u32 {
+    /// The handle indices to find `tree`'s entries by.
+    fn indices(key: LeafKey, tree: &QueryTree) -> impl Iterator<Item = u32> + '_ {
+        let most = match key {
+            LeafKey::Batch(_) => 1,
+            LeafKey::Group(_) => usize::MAX,
+        };
+        tree.stored()
+            .0
+            .iter()
+            .take(most)
+            .map(|e| e.collider.index())
+    }
+
+    /// Adds a tree as one leaf.
+    pub(crate) fn insert(&mut self, key: LeafKey, tree: Arc<QueryTree>) {
         let aabb = tree
             .bounds()
             .unwrap_or_else(|| Aabb::new(Vector::ZERO, Vector::ZERO));
-        let index = tree.entries.first().map_or(0, |e| e.collider.index());
         self.parts += tree.len();
-        let leaf = match self.free.pop() {
-            Some(l) => {
-                self.trees[l as usize] = Some(tree);
-                l
-            }
-            None => {
-                self.trees.push(Some(tree));
-                (self.trees.len() - 1) as u32
-            }
-        };
+        let leaf = self.free.pop().unwrap_or(self.trees.len() as u32);
+        self.by_index
+            .extend(Self::indices(key, &tree).map(|i| (i, leaf)));
+        if leaf as usize == self.trees.len() {
+            self.trees.push(Some(tree));
+        } else {
+            self.trees[leaf as usize] = Some(tree);
+        }
         self.top.insert(aabb, leaf);
         count_leaves(1);
-        let at = self.by_index.partition_point(|k| *k < (index, leaf));
-        self.by_index.insert(at, (index, leaf));
-        leaf
+        self.leaves.insert(key, leaf);
     }
 
-    /// Takes a batch's leaf away.
-    pub(crate) fn remove(&mut self, leaf: u32) {
+    /// Takes a leaf away.
+    pub(crate) fn remove(&mut self, key: LeafKey) {
+        let Some(leaf) = self.leaves.remove(&key) else {
+            return;
+        };
         let Some(tree) = self.trees.get_mut(leaf as usize).and_then(Option::take) else {
             return;
         };
         self.parts -= tree.len();
         self.top.remove(leaf);
         self.free.push(leaf);
-        self.by_index.retain(|(_, l)| *l != leaf);
+        for i in Self::indices(key, &tree) {
+            self.by_index.remove(&(i, leaf));
+        }
     }
 
-    /// Takes away the leaf that holds `tree`.
-    pub(crate) fn remove_tree(&mut self, tree: &Arc<QueryTree>) {
-        let index = tree.entries.first().map_or(0, |e| e.collider.index());
-        let from = self.by_index.partition_point(|(i, _)| *i < index);
-        let leaf = self.by_index[from..]
-            .iter()
-            .take_while(|(i, _)| *i == index)
-            .map(|(_, l)| *l)
-            .find(|l| {
-                self.trees
-                    .get(*l as usize)
-                    .and_then(Option::as_ref)
-                    .is_some_and(|t| Arc::ptr_eq(t, tree))
-            });
-        if let Some(leaf) = leaf {
-            self.remove(leaf);
+    /// Puts `tree`, the leaf's own tree [`QueryTree::without`] some entries, in the place of the
+    /// leaf's. One built again gets a leaf of its own size.
+    pub(crate) fn prune(&mut self, key: LeafKey, tree: Arc<QueryTree>) {
+        if tree.pruned.is_none() {
+            self.remove(key);
+            self.insert(key, tree);
+        } else if let Some(leaf) = self.leaves.get(&key)
+            && let Some(old) = self.trees.get_mut(*leaf as usize).and_then(Option::as_mut)
+        {
+            self.parts = self.parts + tree.len() - old.len();
+            *old = tree;
         }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.by_index.is_empty()
+        self.leaves.is_empty()
     }
 
     fn parts(&self) -> usize {
@@ -1340,10 +1451,8 @@ impl BatchLayer {
     }
 
     fn with_index(&self, index: u32) -> impl Iterator<Item = &QueryTree> + '_ {
-        let from = self.by_index.partition_point(|(i, _)| *i < index);
-        self.by_index[from..]
-            .iter()
-            .take_while(move |(i, _)| *i == index)
+        self.by_index
+            .range((index, 0)..=(index, u32::MAX))
             .filter_map(move |(_, l)| self.tree(*l))
     }
 }
@@ -1422,6 +1531,12 @@ impl BodyMove {
             angle
         }
     }
+}
+
+/// The moves of a query with none, shared by every such query.
+pub(crate) fn no_moves() -> Arc<BTreeMap<BodyHandle, BodyMove>> {
+    static NONE: LazyLock<Arc<BTreeMap<BodyHandle, BodyMove>>> = LazyLock::new(Arc::default);
+    Arc::clone(&NONE)
 }
 
 /// A projectile's start as a Morton key of 1 m cells, for the batch order.
@@ -1562,7 +1677,7 @@ pub(crate) struct SweepOptions {
     /// Only static colliders (NETC-46's extrapolation sweep).
     pub statics_only: bool,
     /// A ball swept exactly in `f64` (PHYS-27, `ball_cast`) where the target's shape allows:
-    /// projectile sweeps only.
+    /// projectile sweeps and [`SceneQuery::sweep_ball`] only.
     pub exact_ball: bool,
 }
 
@@ -1612,6 +1727,14 @@ impl SceneQuery {
         self.origin.offset(m3(v))
     }
 
+    /// Whether a rewound view's hitboxes or removed cover have a collider of `body`.
+    pub(crate) fn holds_past_body(&self, body: BodyHandle) -> bool {
+        self.dynamics
+            .rewound
+            .as_ref()
+            .is_some_and(|r| r.holds_body(body))
+    }
+
     pub(crate) fn trees(&self) -> [&QueryTree; 2] {
         [&self.statics, &self.dynamics]
     }
@@ -1652,7 +1775,67 @@ impl SceneQuery {
         Some((PRay::new(self.local(ray.origin), v3(dir)), ray.max_dist))
     }
 
+    /// [`Self::ray_hit`] in `f64` (PHYS-55, `ball_cast`) where the shape allows.
+    fn exact_ray_hit(&self, e: &QueryEntry, ray: &PRay, max: f32) -> Option<RayHit> {
+        if !crate::ball_cast::exact_balls() {
+            return self.ray_hit(e, ray, max);
+        }
+        let hit = match cast_ray(ray.origin, ray.dir, max, &e.pose, &*e.shape) {
+            RayCast::Hit(hit) => hit,
+            RayCast::Miss => return None,
+            RayCast::Unsupported => return self.ray_hit(e, ray, max),
+        };
+        Some(if e.shape.as_heightfield().is_some() {
+            self.field_hit(e, ray, max, &hit)
+        } else {
+            self.exact_hit(e, ray, max, &hit)
+        })
+    }
+
+    /// [`Self::exact_hit`] with its point in `f64`: a distance's `f32` rounding would put it off the
+    /// field after a long ray, and a ray cast on from there would not start on the field (PHYS-58).
+    fn field_hit(&self, e: &QueryEntry, ray: &PRay, max: f32, hit: &RayTouch) -> RayHit {
+        let v = DVec3::new(ray.dir.x.into(), ray.dir.y.into(), ray.dir.z.into());
+        let along = hit.t / v.length();
+        let from = self.world(ray.origin).0;
+        RayHit {
+            position: WorldPos(DVec3::new(
+                from.x + v.x * along,
+                from.y + v.y * along,
+                from.z + v.z * along,
+            )),
+            ..self.exact_hit(e, ray, max, hit)
+        }
+    }
+
+    fn exact_hit(&self, e: &QueryEntry, ray: &PRay, max: f32, hit: &RayTouch) -> RayHit {
+        let (feature, material) = if e.shape.as_trimesh().is_some() {
+            (hit.sub, e.material_of(hit.sub))
+        } else {
+            (hit.feature, e.material)
+        };
+        let distance = (hit.t as f32).min(max);
+        RayHit {
+            position: self.world(ray.point_at(distance)),
+            normal: Vec3::new(hit.n[0] as f32, hit.n[1] as f32, hit.n[2] as f32),
+            distance,
+            body: e.body,
+            collider: e.collider,
+            entity: e.entity,
+            material,
+            feature,
+            user_tag: e.user_tag,
+            part: e.part,
+        }
+    }
+
+    /// parry's ray, but for a height field, which every ray meets by the exact one (PHYS-58):
+    /// parry's slips between two cells or triangles.
     fn ray_hit(&self, e: &QueryEntry, ray: &PRay, max: f32) -> Option<RayHit> {
+        if let Some(field) = e.shape.as_heightfield().filter(|_| exact_field_rays()) {
+            let hit = cast_field_ray(ray.origin, ray.dir, max, &e.pose, field)?;
+            return Some(self.field_hit(e, ray, max, &hit));
+        }
         let hit = e.shape.cast_ray_and_get_normal(&e.pose, ray, max, true)?;
         // A mesh reports the triangle it hit; other shapes their face, edge or vertex.
         let (feature, material) = if e.shape.as_trimesh().is_some() {
@@ -1679,9 +1862,30 @@ impl SceneQuery {
     }
 
     /// The closest hit along the ray. Ties go to the lower collider handle.
+    ///
+    /// A height field is met in closed form in `f64`, the lines between its cells and triangles
+    /// included (PHYS-58). A ray that starts on its top, such as at the [`RayHit::position`] of
+    /// another, and leaves it is not stopped where it starts. "On its top" reaches a millionth of
+    /// the start's largest coordinate, 2 mm at 2 km from the origin (of the region, in a world with
+    /// regions): a ray up from that little under the surface passes through it too. Whether a ray
+    /// down from the surface itself meets it at 0 m or not at all is unspecified: start it above.
     pub fn raycast(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit> {
+        self.cast_ray(ray, filter, false)
+    }
+
+    /// [`Self::raycast`] exact on a shape of any size (PHYS-55): a box, hull, ball, capsule, mesh,
+    /// height field or compound of those is met in closed form in `f64`, where [`Self::raycast`]
+    /// loses precision with the shape's size. A cylinder or cone is met as `raycast` meets it. Ties
+    /// go to the lower collider handle. Allocates nothing. Costs more than `raycast` on a mesh, more
+    /// so the longer the ray's way over it; it is for short rays that carry something, such as a
+    /// wheel's. A height field is met as `raycast` meets it, a start on it included.
+    pub fn raycast_exact(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit> {
+        self.cast_ray(ray, filter, true)
+    }
+
+    pub(crate) fn cast_ray(&self, ray: &Ray, filter: &QueryFilter, exact: bool) -> Option<RayHit> {
         if let Some(parts) = &self.regions {
-            return parts.raycast(ray, filter);
+            return parts.raycast(ray, filter, exact);
         }
         let (r, max) = self.local_ray(ray)?;
         let mut best: Option<RayHit> = None;
@@ -1689,7 +1893,12 @@ impl SceneQuery {
             if !filter.passes(e) {
                 return;
             }
-            if let Some(hit) = self.ray_hit(e, &r, max) {
+            let hit = if exact {
+                self.exact_ray_hit(e, &r, max)
+            } else {
+                self.ray_hit(e, &r, max)
+            };
+            if let Some(hit) = hit {
                 let better = match best {
                     None => true,
                     Some(b) => {
@@ -1742,7 +1951,7 @@ impl SceneQuery {
                         return TraversalAction::Prune;
                     }
                 }
-                if let Some(e) = node.leaf_data().and_then(|i| tree.entries.get(i as usize)) {
+                if let Some(e) = node.leaf_data().and_then(|i| tree.entry(i)) {
                     consider(e, best);
                 }
                 TraversalAction::Continue
@@ -1916,8 +2125,9 @@ impl SceneQuery {
         });
     }
 
-    /// The Morton key a projectile batch is ordered by: its start's cell in the frame of the
-    /// region it starts in, after that region's own key on a grid world.
+    /// The Morton key a projectile batch is ordered by: its start's cell from the world's origin,
+    /// or on a grid world from the grid's anchor. It sets the order a batch runs in and never a
+    /// result.
     fn projectile_key(&self, from: WorldPos) -> u64 {
         match &self.regions {
             Some(parts) => parts.projectile_key(from),
@@ -1925,15 +2135,18 @@ impl SceneQuery {
         }
     }
 
-    /// An empty query at `origin`: no colliders.
+    /// An empty query at `origin`: no colliders. The empty tree and moves are the process's own,
+    /// so it allocates nothing.
     pub(crate) fn empty(origin: WorldPos, tick: u64, batch_bucket: usize) -> Self {
-        let none = Arc::new(QueryTree::new(Vec::new()));
+        static NONE: LazyLock<Arc<QueryTree>> =
+            LazyLock::new(|| Arc::new(QueryTree::new(Vec::new())));
+        let none = Arc::clone(&NONE);
         SceneQuery {
             origin,
             tick,
             statics: Arc::clone(&none),
             dynamics: none,
-            moves: Arc::new(BTreeMap::new()),
+            moves: no_moves(),
             batch_bucket,
             regions: None,
         }
@@ -1975,16 +2188,34 @@ impl SceneQuery {
                 penetrating: hit.distance <= 0.0,
             });
         }
-        let ball = rapier3d::parry::shape::Ball::new(p.radius);
+        self.sweep_ball(p.radius, p.from, dir, dist, filter)
+    }
+
+    /// Moves a ball from `from` along `dir` up to `dist` and reports its first hit, exact on a
+    /// shape of any size (PHYS-55): what [`Self::sweep_projectile`] does for a move given as a
+    /// direction and a length. [`Self::sweep`] of a sphere loses precision with the size of the
+    /// shape it meets. A ball that starts touching is a hit at 0, `penetrating`, along the way out
+    /// of the nearest point. A cylinder, a cone or a compound with one is met as `sweep` meets it.
+    /// Allocates nothing.
+    pub fn sweep_ball(
+        &self,
+        radius: f32,
+        from: WorldPos,
+        dir: Vec3,
+        dist: f32,
+        filter: &QueryFilter,
+    ) -> Option<SweepHit> {
+        if !(radius.is_finite() && radius > 0.0) {
+            return None;
+        }
+        let ball = rapier3d::parry::shape::Ball::new(radius);
         let options = SweepOptions {
             exact_ball: true,
             ..SweepOptions::default()
         };
-        if let Some(parts) = &self.regions {
-            return parts.sweep(&ball, p.from, Quat::IDENTITY, dir, dist, filter, options);
-        }
-        let start = pose(p.from.relative_to(self.origin), Quat::IDENTITY);
-        self.sweep_local(&ball, &start, v3(dir), dist, filter, options)
+        self.sweep_shape(&ball, from, Quat::IDENTITY, dir, dist, filter, options)
+            .ok()
+            .flatten()
     }
 
     /// Moves `shape` from `from` along `dir` up to `dist` and reports the first hit. A sphere
@@ -2141,7 +2372,7 @@ impl SceneQuery {
             }
         }
         let mut best: Option<(f32, ColliderHandle, SweepHit)> = None;
-        // PHYS-27: a projectile's ball is swept exactly where the target's shape allows.
+        // PHYS-27, PHYS-55: a ball swept exactly where the target's shape allows.
         let exact = options
             .exact_ball
             .then(|| shape.as_ball())

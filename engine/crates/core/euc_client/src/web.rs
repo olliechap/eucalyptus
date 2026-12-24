@@ -52,6 +52,19 @@ pub(crate) async fn adapter_line(info: &euc_rhi::AdapterInfo) -> String {
     }
 }
 
+/// Whether the page runs on a phone or tablet ([`euc_settings::is_phone`]).
+pub(crate) fn on_phone() -> bool {
+    web_sys::window().is_some_and(|window| {
+        let navigator = window.navigator();
+        let touch = navigator.max_touch_points().max(0) as u32;
+        let coarse = window.match_media("(pointer: coarse)").ok().flatten();
+        let coarse = coarse.is_some_and(|query| query.matches());
+        navigator
+            .user_agent()
+            .is_ok_and(|agent| euc_settings::is_phone(&agent, touch, coarse))
+    })
+}
+
 /// The vendor, architecture and description of the adapter `navigator.gpu` gives, when it
 /// gives one with any of them.
 async fn browser_adapter() -> Option<String> {
@@ -386,6 +399,12 @@ pub(crate) fn set_status(text: &str) {
 /// a malformed meta, or a meta that does not pin the chosen URL stops loading: nothing falls
 /// back to another URL, variant or route, or to an unpinned mount. Without the meta the package
 /// loads unpinned, with one console warning.
+///
+/// A build that carries a content key (`ClientDesc::content_key`, IO-37) also has the package's
+/// signature checked on every route, after the pin: over HTTP from the tables before any chunk
+/// past them is fetched, and whole before it is mounted. A package that is not signed with that
+/// key stops loading in the same way, whether or not the page pins it. A build without a key
+/// says so once in the console, as information.
 pub(crate) fn with_content<S>(mut desc: ClientDesc, start: S) -> Result<(), String>
 where
     S: FnOnce(ClientDesc) -> Result<(), String> + 'static,
@@ -400,6 +419,11 @@ where
         }
         _ => return start(desc),
     };
+    // A key that does not read stops the game: it is never taken for no key (IO-37).
+    let key = desc.content_key.map(|k| k.verifying_key()).transpose()?;
+    if key.is_none() {
+        info(crate::content::NO_CONTENT_KEY);
+    }
     wasm_bindgen_futures::spawn_local(async move {
         let url = chosen_package(url).await;
         let pin = match page_content_digests()
@@ -419,17 +443,17 @@ where
         }
         let limits =
             euc_io::IoSettings::from_values(desc.settings.game_values.values()).ranged_limits();
-        // A pinned failure on any route ends here: no other route, URL or variant is tried.
-        let source = match ranged_package(&url, &desc.start_content, limits, pin).await {
+        // A refusal on any route ends here: no other route, URL or variant is tried.
+        let source = match ranged_package(&url, &desc.start_content, limits, pin, key).await {
             Ok(Some(bytes)) => Ok(ContentSource::Ranged(bytes)),
             Ok(None) => fetch_package(&url).await.and_then(|bytes| {
                 let build = bytes
                     .get(..euc_io::package::HEADER_SIZE as usize)
                     .and_then(|header| euc_io::package::PackageHeader::read(header).ok())
                     .map(|header| header.build_id);
-                let source = crate::content::pinned_memory(&url, bytes, pin)?;
-                if let (Some(pin), Some(build)) = (pin, build) {
-                    info(&crate::content::pinned_line(&pin, build));
+                let source = crate::content::pinned_memory(&url, bytes, pin, key.as_ref())?;
+                if let Some(build) = build {
+                    checked(pin.as_ref(), key.as_ref(), build);
                 }
                 Ok(source)
             }),
@@ -444,6 +468,21 @@ where
         }
     });
     Ok(())
+}
+
+/// Logs what a package was checked against: its page's pin (IO-24) and the build's content key
+/// (IO-37).
+fn checked(
+    pin: Option<&euc_io::package::PackageDigest>,
+    key: Option<&euc_io::VerifyingKey>,
+    build_id: u128,
+) {
+    if let Some(pin) = pin {
+        info(&crate::content::pinned_line(pin, build_id));
+    }
+    if let Some(key) = key {
+        info(&crate::content::signed_line(key, build_id));
+    }
 }
 
 /// The bytes `range` of the package at `url` and the file's length from `Content-Range`:
@@ -549,11 +588,13 @@ impl RangeFetcher for WebFetcher {
 /// without range requests, which is fetched whole. With `pin`, the bytes are pinned (IO-24):
 /// the package is checked from its tables when `Content` opens it, before its start set or
 /// any other chunk is fetched, and an error, never `Ok(None)`, when it is not the pinned one.
+/// With `key`, its signature is checked right after, from the same tables (IO-37).
 async fn ranged_package(
     url: &str,
     start: &[String],
     limits: euc_io::ranged::RangedLimits,
     pin: Option<euc_io::package::PackageDigest>,
+    key: Option<euc_io::VerifyingKey>,
 ) -> Result<Option<Arc<RangedBytes>>, String> {
     use euc_io::package::{PackageHeader, HEADER_SIZE};
     set_status("Loading content...");
@@ -596,12 +637,15 @@ async fn ranged_package(
     let bytes = Arc::new(ranged);
     let _ = slot.set(Arc::downgrade(&bytes));
     // Opening the content opens `PackageReader::from_ranged`, which checks the pin from the
-    // tables held: nothing past them has been fetched yet.
-    let content = euc_asset_pipeline::Content::open(ContentSource::Ranged(Arc::clone(&bytes)))
-        .map_err(|e| format!("{url}: {e}"))?;
-    if let Some(pin) = pin {
-        info(&crate::content::pinned_line(&pin, bytes.header().build_id));
+    // tables held, and then the signature: nothing past them has been fetched yet.
+    let source = ContentSource::Ranged(Arc::clone(&bytes));
+    let settings = euc_io::IoSettings::default();
+    let content = match &key {
+        Some(key) => euc_asset_pipeline::Content::open_trusted(source, &settings, None, key),
+        None => euc_asset_pipeline::Content::open_with(source, &settings),
     }
+    .map_err(|e| format!("{url}: {e}"))?;
+    checked(pin.as_ref(), key.as_ref(), bytes.header().build_id);
     loop {
         let progress = content
             .fetch_start(start)

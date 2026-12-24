@@ -23,6 +23,8 @@ euc_math = { workspace = true }
 # Chunked maps read their chunks by byte range through the IO service (TILE-05), as virtual
 # textures read their pages: from a folder, a package or HTTP alike.
 euc_io = { workspace = true }
+# The id a streamed map's resident bytes are charged under in the IO residency (TILE-19).
+euc_asset_db = { workspace = true }
 euc_reflect = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }

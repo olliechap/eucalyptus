@@ -21,6 +21,7 @@ mod graphs;
 mod hot;
 mod layers;
 mod loc_check;
+mod loc_cook;
 mod lockfile;
 mod manifest;
 mod mutants;
@@ -45,6 +46,7 @@ mod web_3d;
 mod web_budget;
 mod web_net;
 mod web_net_cluster;
+mod web_phone;
 mod web_soak;
 mod web_static;
 mod web_storage;
@@ -81,6 +83,7 @@ fn main() {
         Some("fuzz-clippy") => fuzz_clippy_cmd(args.collect()),
         Some("loc-keys") => loc_keys(args.collect()),
         Some("loc-check") => loc_check(args.collect()),
+        Some("loc-cook") => loc_cook(args.collect()),
         Some("check-hot-reload") => check_hot_reload(args.collect()),
         Some("codegen") => codegen(false),
         Some("hot-build") => hot_build(args.collect()),
@@ -103,6 +106,7 @@ fn main() {
         Some("test-record") => test_record(args.collect()),
         Some("web-storage") => web_storage_cmd(args.collect()),
         Some("web-3d") => web_3d_cmd(args.collect()),
+        Some("web-phone") => web_phone_cmd(args.collect()),
         Some("web-net") => web_net_cmd(args.collect()),
         Some("web-soak-child") => web_soak_child_cmd(args.collect()),
         Some("web-budget") => web_budget_cmd(args.collect()),
@@ -148,6 +152,7 @@ fn main() {
                 "       cargo run -p xtask -- loc-keys [--list] [--rust <dir>]... [--strings <dir>]..."
             );
             eprintln!("       {}", loc_check::USAGE);
+            eprintln!("       {}", loc_cook::USAGE);
             eprintln!("       cargo run -p xtask -- check-hot-reload [-p <crate>]...");
             eprintln!("       cargo run -p xtask -- codegen");
             eprintln!(
@@ -169,6 +174,7 @@ fn main() {
             eprintln!("       {}", starter::USAGE);
             eprintln!("       {}", web::USAGE);
             eprintln!("       {}", web_3d::USAGE);
+            eprintln!("       {}", web_phone::USAGE);
             eprintln!("       {}", web_net::USAGE);
             eprintln!("       {}", web_soak::USAGE);
             eprintln!("       {}", web_budget::USAGE);
@@ -431,6 +437,22 @@ fn loc_check(args: Vec<String>) {
     }
 }
 
+/// `xtask loc-cook` (UI-34): cooks a game's string tables, and exits 1, writing nothing, on any
+/// lint error.
+fn loc_cook(args: Vec<String>) {
+    match loc_cook::Args::parse(args).and_then(|args| loc_cook::run(&args)) {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+        }
+        Err(err) => {
+            eprintln!("{}", err.text);
+            std::process::exit(err.code);
+        }
+    }
+}
+
 /// `cargo test` for the debug-sensitive crates with the profiles' own debug setting, in a target
 /// directory of its own that is deleted afterwards (BUILD-20, `debug_test`).
 fn debug_test() {
@@ -549,16 +571,19 @@ fn check_server() {
     let native = server::check_server(&root);
     // The browser builds on their own wasm32 resolve: no TLS, no async runtime (BUILD-31).
     let web = server::check_web(&root);
-    match (native, web) {
-        (Ok((checked, lean, runtime)), Ok(web)) => println!(
+    // Every triple of the release matrix on its own resolve (BUILD-18).
+    let release = server::check_release(&root);
+    match (native, web, release) {
+        (Ok((checked, lean, runtime)), Ok(web), Ok(triples)) => println!(
             "server check ok: {checked} shared and server crates link no presentation code, \
              {lean} lean builds link nothing they must not, {runtime} shared, server and \
-             client crates link no async runtime, {web} browser builds link no TLS and no \
-             async runtime on wasm32, and {} unfinished features are held off by default",
+             client crates link no async runtime but a client's AccessKit, {web} browser \
+             builds link no TLS and no async runtime on wasm32, {triples} shipping triples pass the server and \
+             async-runtime checks on their own resolve, and {} unfinished features are held off by default",
             server::UNFINISHED.len()
         ),
-        (native, web) => {
-            for err in [native.err(), web.err()].into_iter().flatten() {
+        (native, web, release) => {
+            for err in [native.err(), web.err(), release.err()].into_iter().flatten() {
                 eprintln!("{err}");
             }
             eprintln!("server check failed: shared and server crates must build without presentation code, lean builds without what they leave out, and browser builds without TLS or an async runtime");
@@ -2297,6 +2322,42 @@ fn flip_passes(
     flip.current_dir(root)
         .status()
         .is_ok_and(|status| status.success())
+}
+
+/// VER-75: builds the page that times 3D on a phone, then plays it once or serves it.
+fn web_phone_cmd(args: Vec<String>) {
+    let root = workspace_root();
+    let fail = |err: String| -> ! {
+        eprintln!("{err}");
+        std::process::exit(1);
+    };
+    let args = match web_phone::parse(&args, &target_guard::target_dir(&root)) {
+        Ok(args) => args,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(2);
+        }
+    };
+    if args.smoke.is_some()
+        && let Some(missing) = web::smoke_missing(&root)
+    {
+        fail(format!("web phone: {missing}"));
+    }
+    let build = web::Args {
+        manifest_path: root.join(web_phone::FIXTURE),
+        out: args.out,
+        ..web::Args::default()
+    };
+    let built = web::run(&root, &build)
+        .and_then(|built| web_phone::write_page(&root, &built.dir).map(|()| built))
+        .unwrap_or_else(|err| fail(err));
+    println!("web: built {}", built.dir.display());
+    if let Some(shot) = &args.smoke {
+        web_phone::smoke(&built.dir, shot).unwrap_or_else(|err| fail(err));
+    }
+    if let Some((port, address)) = args.serve {
+        web::serve(&built.dir, port, address).unwrap_or_else(|err| fail(err));
+    }
 }
 
 /// VER-32: builds the 3D fixture for the web and plays it on WebGPU in headless Chromium.

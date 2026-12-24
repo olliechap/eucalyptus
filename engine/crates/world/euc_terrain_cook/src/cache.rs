@@ -1,9 +1,9 @@
 //! The terrain cook through the derived-data cache (TERR-23): each cell's `"terrain"`,
-//! `"terrain_hlod"` and `"foliage"` payload is an [`euc_ddc::CookStep`] keyed by exactly what it
+//! `"terrain_hlod"`, `"foliage"` and `"shelter"` payload is an [`euc_ddc::CookStep`] keyed by exactly what it
 //! reads, so a cook after an edit cooks only the payloads whose inputs changed and reads the rest
 //! from the cache, local or shared, without reading a source tile.
 //!
-//! Four steps, all [`Determinism::Strict`](euc_ddc::Determinism) (the cook uses only `f64` add,
+//! Five steps, all [`Determinism::Strict`](euc_ddc::Determinism) (the cook uses only `f64` add,
 //! multiply, divide, round and square root, integer hashing and `euc_math::det`):
 //!
 //! | Step | One per | Inputs |
@@ -12,6 +12,7 @@
 //! | [`TERRAIN_FAR_SOURCE_STEP`] | cell of a far level with a source under it | `cell`; `sources`: the hashes of the leaf sources under it and the ring around them |
 //! | [`TERRAIN_FAR_STEP`] | the same | `cell`; `far_sources`: the far sources within two far cells, by bytes |
 //! | [`TERRAIN_FOLIAGE_STEP`] | leaf cell with a source, in a world with foliage | `cell`; `rules`; `spacing`; `placements`, `exclusions` and `roads` within the scatter's reach; `ground`: the cooked tiles within the reach, by bytes |
+//! | [`TERRAIN_SHELTER_STEP`] | leaf cell with a source, in a cook with [`TerrainCooker::with_shelter`]; and one per data layer that changes what is over it | `cell`; `ground`: the cooked tiles within two metres, by bytes; `roads`: the paved splines over it; `roofs`: the triangles over it; `crowns`: the tree crowns over it |
 //!
 //! Source tiles go into a key by their content hash ([`source_tile_hash`]), not their bytes, as
 //! WPART-19's meshes do: the step fetches each tile from [`TerrainSources`] and refuses one
@@ -30,9 +31,13 @@ use euc_terrain::{
     CollisionClass, DensityCurve, FoliageCellData, FoliageTier, FoliageType, HeightfieldTile,
     ScatterRule, ShadowMode, SplineKind, SplineRoad, Terrain, TerrainLayerId,
 };
-use euc_world::{CellId, GridDesc};
+use euc_world::{CellId, DataLayerId, GridDesc};
 
 use crate::far::{far_grid, far_source, far_source_leaves, far_tile};
+use crate::shelter::{
+    is_paved, profile_reach_m, ShelterInputs, ShelterPlan, ShelterStep, GROUND_REACH_M,
+    TERRAIN_SHELTER_STEP,
+};
 use crate::source_files::{list_source_cells, read_source_cell};
 use crate::{
     check_source, decode_edits, encode_edits, FoliageInputs, FoliageScatter, RoadCurve,
@@ -238,6 +243,7 @@ pub enum TerrainStep {
     FarSource,
     Far,
     Foliage,
+    Shelter,
 }
 
 impl TerrainStep {
@@ -248,6 +254,7 @@ impl TerrainStep {
             TerrainStep::FarSource => TERRAIN_FAR_SOURCE_STEP,
             TerrainStep::Far => TERRAIN_FAR_STEP,
             TerrainStep::Foliage => TERRAIN_FOLIAGE_STEP,
+            TerrainStep::Shelter => TERRAIN_SHELTER_STEP,
         }
     }
 }
@@ -262,8 +269,14 @@ pub struct TerrainCook {
     /// The `"foliage"` payloads (`MTFL`) of the cells asked for, ascending; a cell with no
     /// instances has an empty list.
     pub foliage: Vec<(CellId, Vec<u8>)>,
+    /// The `"shelter"` payloads (`SHLT`) of the cells asked for, ascending, in a cook with
+    /// [`TerrainCooker::with_shelter`].
+    pub shelter: Vec<(CellId, Vec<u8>)>,
+    /// The `"shelter"` payloads of data layers, by layer, then cell: whole masks, only of cells
+    /// where the layer's is not the cell's own.
+    pub shelter_layers: Vec<(DataLayerId, CellId, Vec<u8>)>,
     /// The steps cooked this time, in the order they ran (tiles, far sources and far tiles
-    /// level by level, foliage; ascending within each).
+    /// level by level, foliage, shelter, then each layer's shelter; ascending within each).
     pub rebuilt: Vec<(TerrainStep, CellId)>,
     /// Steps answered from the cache.
     pub cached: u32,
@@ -301,6 +314,7 @@ pub struct TerrainCooker<'a> {
     grid: GridDesc,
     roads: Vec<Road>,
     foliage: Option<FoliagePlan<'a>>,
+    shelter: Option<ShelterPlan<'a>>,
     runner: &'a StepRunner,
     far_levels: u8,
     workers: usize,
@@ -361,6 +375,7 @@ impl<'a> TerrainCooker<'a> {
             grid,
             roads,
             foliage,
+            shelter: None,
             runner,
             far_levels: 0,
             workers: 1,
@@ -372,6 +387,15 @@ impl<'a> TerrainCooker<'a> {
     pub fn with_far_levels(mut self, levels: u8) -> Self {
         self.far_levels = levels;
         self
+    }
+
+    /// Also cooks each cell's shelter mask (TERR-39), under `inputs`, the cooker's foliage and
+    /// its roads. Refuses a mesh or canopy that is not one, two of one id, and a layer that
+    /// hides a mesh there is not.
+    pub fn with_shelter(mut self, inputs: &'a ShelterInputs) -> Result<Self, TerrainCookError> {
+        let types = self.foliage.as_ref().map_or(0, |f| f.inputs.types.len());
+        self.shelter = Some(ShelterPlan::new(self.grid, inputs, types)?);
+        Ok(self)
     }
 
     /// Threads over the cells of one step kind. The output never depends on it.
@@ -422,11 +446,24 @@ impl<'a> TerrainCooker<'a> {
         let mut mismatches = Vec::new();
         let mut hashes = BTreeMap::new();
 
-        // Tiles: the cells asked for and the ground their foliage reads.
+        // Foliage: the cells asked for and those whose crowns reach over them.
+        let crowns_m = self.crown_reach_m();
+        let mut foliage_cells = asked.clone();
+        if let Some(reach) = crowns_m {
+            for cell in &asked {
+                foliage_cells.extend(self.cells_near(*cell, reach, &all));
+            }
+        }
+        // Tiles: the cells asked for, the ground that foliage reads and that around a mask.
         let mut tile_cells = asked.clone();
         if let Some(plan) = &self.foliage {
-            for cell in &asked {
+            for cell in &foliage_cells {
                 tile_cells.extend(self.cells_near(*cell, plan.reach_m, &all));
+            }
+        }
+        if self.shelter.is_some() {
+            for cell in &asked {
+                tile_cells.extend(self.cells_near(*cell, GROUND_REACH_M, &all));
             }
         }
         let tile_cells: Vec<CellId> = tile_cells.into_iter().collect();
@@ -537,7 +574,7 @@ impl<'a> TerrainCooker<'a> {
 
         // Foliage.
         if let Some(plan) = &self.foliage {
-            let cells: Vec<CellId> = asked.iter().copied().collect();
+            let cells: Vec<CellId> = foliage_cells.into_iter().collect();
             let step = FoliageStep {
                 inputs: plan.inputs,
             };
@@ -552,11 +589,77 @@ impl<'a> TerrainCooker<'a> {
             )?;
             cook.foliage = cells.into_iter().zip(foliage).collect();
         }
+
+        // Shelter: the cells' own masks, then each data layer's where it can differ.
+        if let Some(plan) = &self.shelter {
+            let mut lists = BTreeMap::new();
+            if crowns_m.is_some() {
+                for (cell, bytes) in &cook.foliage {
+                    let list = FoliageCellData::decode(bytes).map_err(TerrainCookError::Foliage)?;
+                    lists.insert(*cell, list);
+                }
+            }
+            let cells: Vec<CellId> = asked.iter().copied().collect();
+            let inputs = |cell: CellId, layer: Option<usize>| {
+                let near = match crowns_m {
+                    Some(reach) => self.cells_near(cell, reach, &all),
+                    None => Vec::new(),
+                };
+                let crowns = plan.crowns(cell, near.iter().filter_map(|c| lists.get(c)));
+                let roofs = plan.roofs(cell, layer);
+                Ok(self.shelter_inputs(cell, &all, &tiles, roofs, crowns))
+            };
+            let masks = self.run_kind(
+                TerrainStep::Shelter,
+                &ShelterStep,
+                &cells,
+                |cell| inputs(cell, None),
+                double,
+                &mut cook,
+                &mut mismatches,
+            )?;
+            cook.shelter = cells.into_iter().zip(masks).collect();
+            let own: BTreeMap<CellId, Vec<u8>> = cook.shelter.iter().cloned().collect();
+            for at in 0..plan.layer_count() {
+                let (layer, touched) = plan.layer(at);
+                let cells: Vec<CellId> = touched.intersection(&asked).copied().collect();
+                let masks = self.run_kind(
+                    TerrainStep::Shelter,
+                    &ShelterStep,
+                    &cells,
+                    |cell| inputs(cell, Some(at)),
+                    double,
+                    &mut cook,
+                    &mut mismatches,
+                )?;
+                cook.shelter_layers.extend(
+                    cells
+                        .into_iter()
+                        .zip(masks)
+                        .filter(|(cell, mask)| own.get(cell) != Some(mask))
+                        .map(|(cell, mask)| (layer, cell, mask)),
+                );
+            }
+        }
+        cook.foliage.retain(|(cell, _)| asked.contains(cell));
         cook.tiles = tiles
             .into_iter()
             .filter(|(cell, _)| asked.contains(cell))
             .collect();
         Ok((cook, mismatches))
+    }
+
+    /// How far a tree's crown reaches over the ground, in a cook with crowns.
+    fn crown_reach_m(&self) -> Option<f64> {
+        let plan = self.shelter.as_ref().filter(|plan| plan.has_canopies())?;
+        let inputs = self.foliage.as_ref()?.inputs;
+        let mut largest: Vec<f32> = inputs.types.iter().map(|t| t.scale_range.1).collect();
+        for placement in &inputs.placements {
+            if let Some(scale) = largest.get_mut(usize::from(placement.type_index)) {
+                *scale = scale.max(placement.scale);
+            }
+        }
+        Some(plan.canopy_reach_m(&largest))
     }
 
     /// Runs one kind of step over `cells` on the cooker's workers and gives each output in
@@ -720,6 +823,54 @@ impl<'a> TerrainCooker<'a> {
         ]
     }
 
+    fn shelter_inputs(
+        &self,
+        cell: CellId,
+        all: &BTreeSet<CellId>,
+        tiles: &BTreeMap<CellId, Vec<u8>>,
+        roofs: Vec<u8>,
+        crowns: Vec<u8>,
+    ) -> Inputs {
+        let region = cell.bounds(&self.grid);
+        let roads: Vec<TerrainEdit> = self
+            .roads
+            .iter()
+            .filter(|road| is_paved(&road.curve))
+            .filter(|road| {
+                let reach = profile_reach_m(&road.curve) + GROUND_REACH_M;
+                overlaps(&grown(road.curve.bounds(), reach), &region)
+            })
+            .map(|road| TerrainEdit::PlaceSpline(road.spline.clone()))
+            .collect();
+        vec![
+            ("cell", encode_cell(&self.grid, cell)),
+            ("crowns", crowns),
+            ("ground", self.ground(cell, GROUND_REACH_M, all, tiles)),
+            ("roads", encode_edits(&roads)),
+            ("roofs", roofs),
+        ]
+    }
+
+    /// The cooked tiles that meet `cell` grown by `reach_m`, ascending, each after its cell
+    /// `u64` and its length `u32`.
+    fn ground(
+        &self,
+        cell: CellId,
+        reach_m: f64,
+        all: &BTreeSet<CellId>,
+        tiles: &BTreeMap<CellId, Vec<u8>>,
+    ) -> Vec<u8> {
+        let mut ground = Vec::new();
+        for near in self.cells_near(cell, reach_m, all) {
+            if let Some(bytes) = tiles.get(&near) {
+                ground.extend_from_slice(&near.to_bits().to_le_bytes());
+                ground.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+                ground.extend_from_slice(bytes);
+            }
+        }
+        ground
+    }
+
     fn foliage_inputs(
         &self,
         plan: &FoliagePlan<'_>,
@@ -759,14 +910,7 @@ impl<'a> TerrainCooker<'a> {
                 .map(|road| TerrainEdit::PlaceSpline(road.spline.clone()))
                 .collect(),
         };
-        let mut ground = Vec::new();
-        for near in self.cells_near(cell, plan.reach_m, all) {
-            if let Some(bytes) = tiles.get(&near) {
-                ground.extend_from_slice(&near.to_bits().to_le_bytes());
-                ground.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-                ground.extend_from_slice(bytes);
-            }
-        }
+        let ground = self.ground(cell, plan.reach_m, all, tiles);
         vec![
             ("cell", encode_cell(&self.grid, cell)),
             ("exclusions", encode_edits(&exclusions)),
@@ -840,7 +984,7 @@ fn encode_cell(grid: &GridDesc, cell: CellId) -> Vec<u8> {
     out
 }
 
-fn decode_cell(bytes: &[u8]) -> Result<(GridDesc, CellId), String> {
+pub(crate) fn decode_cell(bytes: &[u8]) -> Result<(GridDesc, CellId), String> {
     let mut r = Reader { bytes, at: 0 };
     let leaf = f64::from_bits(r.u64()?);
     let levels = r.u8()?;
@@ -903,7 +1047,7 @@ fn fetch<'s>(
     Ok(tile)
 }
 
-fn decode_roads(bytes: &[u8]) -> Result<Vec<RoadCurve>, String> {
+pub(crate) fn decode_roads(bytes: &[u8]) -> Result<Vec<RoadCurve>, String> {
     let edits = decode_edits(bytes).map_err(|err| err.to_string())?;
     edits
         .into_iter()
@@ -1158,13 +1302,13 @@ fn encode_rules(types: &[FoliageType], rules: &[ScatterRule], seed: u64) -> Vec<
 }
 
 /// A little-endian reader that refuses to read past the end.
-struct Reader<'a> {
-    bytes: &'a [u8],
-    at: usize,
+pub(crate) struct Reader<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) at: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, len: usize) -> Result<&'a [u8], String> {
+    pub(crate) fn take(&mut self, len: usize) -> Result<&'a [u8], String> {
         let end = self
             .at
             .checked_add(len)
@@ -1184,12 +1328,12 @@ impl<'a> Reader<'a> {
         Ok(u16::from_le_bytes([b[0], b[1]]))
     }
 
-    fn u32(&mut self) -> Result<u32, String> {
+    pub(crate) fn u32(&mut self) -> Result<u32, String> {
         let b = self.take(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    fn u64(&mut self) -> Result<u64, String> {
+    pub(crate) fn u64(&mut self) -> Result<u64, String> {
         let mut out = [0; 8];
         out.copy_from_slice(self.take(8)?);
         Ok(u64::from_le_bytes(out))

@@ -262,6 +262,52 @@ fn a_box_casts_a_sun_shadow_on_the_floor() {
     eprintln!("lighting pass timings (ms): {timings:?}");
 }
 
+/// LGT-61: a view with only the sun, lamps, their shadows and the sky is lit by the lean resolve, to
+/// the same picture as the whole one; a feature the lean one leaves out brings the whole one back.
+#[test]
+fn the_lean_resolve_lights_as_the_whole_one_does() {
+    // A scene each, so both draw the same frame of the shadow filter's pattern.
+    let light = |whole: bool| {
+        let mut s = Scene::new()?;
+        s.lighting.use_whole_resolve(whole);
+        s.lighting.set_settings(LightingSettings {
+            contact_shadows: false,
+            reflections: ReflectionMethod::Probes,
+            ..s.lighting.settings()
+        });
+        s.floor();
+        s.add_box(Vec3::ZERO, Vec3::ONE, 0.5, 0.3);
+        s.lighting.set_light(
+            1,
+            LightDesc::directional(Vec3::new(-0.5, -1.0, 0.0).normalize_or_zero(), 20_000.0),
+        );
+        s.lighting
+            .set_light(2, LightDesc::point(at(1.5, 1.5, 1.0), 40_000.0, 6.0));
+        s.lighting.set_sky(SkyLight {
+            intensity_scale: 1.0,
+            upper_hemisphere_color: [300.0; 3],
+            lower_hemisphere_color: [100.0; 3],
+        });
+        let view = camera(at(0.0, 6.0, 6.0), WorldPos::ORIGIN);
+        let frame = s.render(&view, 2);
+        assert_ne!(s.lighting.stats().lean_resolve, whole);
+        Some((s, view, frame))
+    };
+    let (Some((mut s, view, lean)), Some((_, _, whole))) = (light(false), light(true)) else {
+        return;
+    };
+    let bright = whole.hdr.iter().map(|c| c[1]).fold(0.0, f32::max);
+    assert!(bright > 100.0, "the scene is lit: {bright}");
+    for (a, b) in lean.hdr.iter().zip(&whole.hdr) {
+        for (a, b) in a.iter().zip(b) {
+            assert!((a - b).abs() <= 0.002 * bright, "lean {a}, whole {b}");
+        }
+    }
+    s.lighting.set_light(3, three_area_lights()[0]);
+    s.render(&view, 1);
+    assert!(!s.lighting.stats().lean_resolve, "an area light");
+}
+
 /// A box on the floor under a sun `elevation_deg` above the horizon, shadowing with `bias` (or
 /// not at all). Returns the open floor's mean luminance, away from the box and its shadow, and
 /// the floor's luminance just behind the box over that beside it.

@@ -211,6 +211,9 @@
         "euc_netcode_macros": 3,
         "euc_ui": 4,
         "euc_ui_core": 4,
+        // The build's side of localisation: string tables read from a game's folders and cooked to
+        // `.mloc` (ui-runtime spec, Crate(s); UI-34, reviews/ui34-ruling.md). Ships in no game.
+        "euc_loc_tools": 4,
         "euc_settings": 4,
         "euc_gameplay": 4,
         "euc_gameplay_grid": 4,
@@ -233,6 +236,10 @@
         // The script API generator: schemas, docs and graph node descriptors from what a registry
         // marked #[script_api] (scripting spec, Crate(s); SCRIPT-05). Side "tool"; never shipped.
         "euc_script_bindgen": 4,
+        // The WASM sandbox: loads script modules built from bindgen's WIT and runs them on the
+        // fixed tick (scripting spec, Crate(s); SCRIPT-07, reviews/script07-ruling.md). A crate
+        // of its own, so a game without mods never links the interpreter. Side "shared"; ships.
+        "euc_script_wasm": 4,
         "euc_narrative": 4,
         // Server validation, detection and review cases (anti-cheat spec, Crate(s); ACHT-01).
         "euc_anticheat": 4,
@@ -424,6 +431,7 @@
         // Crate(s)). Neither depends on the cook.
         ("euc_terrain_cook", "euc_terrain"),
         ("euc_terrain_cook", "euc_world"),
+        ("euc_terrain_cook", "euc_weather"),
         // The terrain feature draws euc_terrain's tiles, placed on euc_world's grid, as a render
         // feature of euc_renderer (terrain spec, Integration points; renderer spec, RenderFeature).
         // None of the three depends on it.
@@ -464,6 +472,10 @@
         // Depends on and Integration points; materials spec, Used by; ENV-15). Materials never
         // depends on the environment.
         ("euc_env_render", "euc_materials"),
+        // The sea is drawn from the surface `WaterQuery` answers: the renderer takes its waves
+        // and evaluates the same function (environment spec, Water and ENV-D4; ENV-07).
+        // euc_env_water never depends on a renderer (ENV-D5).
+        ("euc_env_render", "euc_env_water"),
         // The ocean's waves are raised by the weather's prevailing wind and kind (environment
         // spec, Depends on; ENV-02). euc_weather never depends on water.
         ("euc_env_water", "euc_weather"),
@@ -527,6 +539,9 @@
         // Bindgen builds the graph catalogue and node pins with the script host's own checker
         // (scripting spec, "One API, three execution paths"; SCRIPT-05).
         ("euc_script_bindgen", "euc_script"),
+        // The sandbox shares the script host's ids, statuses, fault policy, tick environment and
+        // WIT names (scripting spec, Crate(s); SCRIPT-07). euc_script never depends on it.
+        ("euc_script_wasm", "euc_script"),
         // Player settings draws its Settings screen with the UI runtime's widgets (player-settings
         // spec, Dependencies).
         ("euc_settings", "euc_ui"),
@@ -539,6 +554,9 @@
         ("euc_anticheat_server", "euc_anticheat"),
         // The game UI builds on the shared tree, layout, styling and text (UI-03).
         ("euc_ui", "euc_ui_core"),
+        // Cooking strings needs the table, message and lint types (ui-runtime spec, Crate(s);
+        // UI-34). euc_ui_core never depends on its tools.
+        ("euc_loc_tools", "euc_ui_core"),
         // The chip synth loads its songs into the mixer as media (AUD-03).
         ("euc_audio_chip", "euc_audio"),
         // The Vulkan backend speaks euc_rhi's descriptions, caps, errors and validation kinds

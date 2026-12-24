@@ -4,8 +4,7 @@
 
 use std::hash::Hasher;
 
-use euc_rhi::*;
-
+use crate::target::*;
 use crate::util::*;
 
 const EMPTY: &str = "@compute @workgroup_size(1) fn main() {}";
@@ -325,13 +324,16 @@ fn a_shader_using_bindings_its_layouts_lack_fails() {
     failed(&device, &library, &desc);
 }
 
-#[test]
-fn a_broken_graphics_pipeline_fails() {
-    let Some(device) = device() else { return };
-    let library = ShaderLibrary::new();
-    let source = "@vertex fn vs() -> @builtin(position) vec4<f32> { return 1.0; }";
-    let desc = GraphicsPipelineDesc::new("cts.broken", library.stage(source, "vs"));
-    failed(&device, &library, &PipelineDesc::Graphics(desc));
+needs! {
+    commands;
+    #[test]
+    fn a_broken_graphics_pipeline_fails() {
+        let Some(device) = device() else { return };
+        let library = ShaderLibrary::new();
+        let source = "@vertex fn vs() -> @builtin(position) vec4<f32> { return 1.0; }";
+        let desc = GraphicsPipelineDesc::new("cts.broken", library.stage(source, "vs"));
+        failed(&device, &library, &PipelineDesc::Graphics(desc));
+    }
 }
 
 #[test]
@@ -365,75 +367,81 @@ fn prewarm_counts_the_ready_ones() {
     }
 }
 
-#[test]
-fn a_failed_pipeline_skips_its_draws() {
-    let Some(device) = device() else { return };
-    let library = ShaderLibrary::new();
-    let mut desc = GraphicsPipelineDesc::new("cts.bad", library.stage("@vertex fn vs( {", "vs"));
-    desc.color_targets = vec![ColorTarget::new(Format::Rgba8Unorm)];
-    let handle = device
-        .pipeline_cache()
-        .get_or_create_blocking(&PipelineDesc::Graphics(desc), &library);
-    let target = target(&device, 4, 4, Format::Rgba8Unorm);
-    device.take_validation_errors();
-    let mut encoder = device.encoder(QueueKind::Graphics);
-    encoder.begin_render_pass(&RenderPassDesc {
-        label: "cts.bad".into(),
-        color: vec![ColorAttachment::clear(target, [0.0, 0.0, 1.0, 1.0])],
-        ..RenderPassDesc::default()
-    });
-    encoder.set_pipeline(handle);
-    encoder.draw(3, 1, 0, 0);
-    encoder.draw(3, 1, 0, 0);
-    encoder.end_render_pass();
-    let list = encoder.finish();
-    assert_eq!((list.stats().draws, list.stats().skipped), (0, 2));
-    assert!(error_kinds(&device).contains(&ValidationKind::PipelineNotReady));
-    device
-        .queue(QueueKind::Graphics)
-        .submit(vec![list], &[], &[])
-        .unwrap();
-    assert_eq!(
-        pixel(&device.read_texture_rgba8(target).unwrap(), 4, 1, 1),
-        [0, 0, 255, 255]
-    );
-}
-
-#[test]
-fn vertex_only_pipelines_write_depth() {
-    let Some(device) = device() else { return };
-    let library = ShaderLibrary::new();
-    let source = fullscreen_source([0.0; 4], 0.75);
-    let mut desc = GraphicsPipelineDesc::new("cts.depth_only", library.stage(&source, "vs"));
-    desc.depth = Some(DepthState {
-        format: Format::Depth32Float,
-        write: true,
-        compare: CompareFunction::Always,
-        bias: 0,
-        bias_slope_scale: 0.0,
-    });
-    let pipeline = ready(&device, &library, PipelineDesc::Graphics(desc));
-    let depth = device
-        .create_texture(&TextureDesc::d2(
-            "cts.depth",
-            4,
-            4,
-            Format::Depth32Float,
-            TextureUsage::DEPTH_STENCIL | TextureUsage::COPY_SRC,
-        ))
-        .unwrap();
-    submit(&device, |encoder| {
+needs! {
+    commands;
+    #[test]
+    fn a_failed_pipeline_skips_its_draws() {
+        let Some(device) = device() else { return };
+        let library = ShaderLibrary::new();
+        let mut desc = GraphicsPipelineDesc::new("cts.bad", library.stage("@vertex fn vs( {", "vs"));
+        desc.color_targets = vec![ColorTarget::new(Format::Rgba8Unorm)];
+        let handle = device
+            .pipeline_cache()
+            .get_or_create_blocking(&PipelineDesc::Graphics(desc), &library);
+        let target = target(&device, 4, 4, Format::Rgba8Unorm);
+        device.take_validation_errors();
+        let mut encoder = device.encoder(QueueKind::Graphics);
         encoder.begin_render_pass(&RenderPassDesc {
-            label: "cts.depth_only".into(),
-            depth: Some(DepthAttachment::clear(depth, 0.0)),
+            label: "cts.bad".into(),
+            color: vec![ColorAttachment::clear(target, [0.0, 0.0, 1.0, 1.0])],
             ..RenderPassDesc::default()
         });
-        encoder.set_pipeline(pipeline);
+        encoder.set_pipeline(handle);
+        encoder.draw(3, 1, 0, 0);
         encoder.draw(3, 1, 0, 0);
         encoder.end_render_pass();
-    });
-    for v in device.read_texture_f32(depth).unwrap() {
-        assert!((v[0] - 0.75).abs() < 1e-6, "{v:?}");
+        let list = encoder.finish();
+        assert_eq!((list.stats().draws, list.stats().skipped), (0, 2));
+        assert!(error_kinds(&device).contains(&ValidationKind::PipelineNotReady));
+        device
+            .queue(QueueKind::Graphics)
+            .submit(vec![list], &[], &[])
+            .unwrap();
+        assert_eq!(
+            pixel(&device.read_texture_rgba8(target).unwrap(), 4, 1, 1),
+            [0, 0, 255, 255]
+        );
+    }
+}
+
+needs! {
+    commands;
+    #[test]
+    fn vertex_only_pipelines_write_depth() {
+        let Some(device) = device() else { return };
+        let library = ShaderLibrary::new();
+        let source = fullscreen_source([0.0; 4], 0.75);
+        let mut desc = GraphicsPipelineDesc::new("cts.depth_only", library.stage(&source, "vs"));
+        desc.depth = Some(DepthState {
+            format: Format::Depth32Float,
+            write: true,
+            compare: CompareFunction::Always,
+            bias: 0,
+            bias_slope_scale: 0.0,
+        });
+        let pipeline = ready(&device, &library, PipelineDesc::Graphics(desc));
+        let depth = device
+            .create_texture(&TextureDesc::d2(
+                "cts.depth",
+                4,
+                4,
+                Format::Depth32Float,
+                TextureUsage::DEPTH_STENCIL | TextureUsage::COPY_SRC,
+            ))
+            .unwrap();
+        submit(&device, |encoder| {
+            encoder.begin_render_pass(&RenderPassDesc {
+                label: "cts.depth_only".into(),
+                depth: Some(DepthAttachment::clear(depth, 0.0)),
+                ..RenderPassDesc::default()
+            });
+            encoder.set_pipeline(pipeline);
+            encoder.draw(3, 1, 0, 0);
+            encoder.end_render_pass();
+        });
+        for v in device.read_texture_f32(depth).unwrap() {
+            assert!((v[0] - 0.75).abs() < 1e-6, "{v:?}");
+        }
     }
 }
 

@@ -32,7 +32,10 @@
 - `src/chunked.rs`, `src/chunk_io.rs`, `src/tile_stream.rs` (TILE-05, done): chunked maps
   (`.tilechunks`), read by range through `euc_io` and streamed around views by
   `StreamedTileMap`; `MapCooker::cook_chunked` in `euc_tilemap_cook`. The crate depends on
-  `euc_io` too.
+  `euc_io` too. `src/tile_edits.rs` (TILE-17, review) keeps the game's edits, to
+  layers that do not stream too (TILE-20, review).
+- `euc_tilemap_cook`'s `src/world.rs` and `eucalyptus-cook tilemap` (TILE-18, review): Tiled
+  `.world` files and LDtk worlds joined into one chunked map, and the cook commands for every map.
 - **Missing:** autotile rules, Tiled templates, per-tile collision shapes, the editor paint tool.
 
 v2 has no phase: it starts when a 2D game needs it. Its WPs sit under P4 as a placeholder and can
@@ -1239,7 +1242,7 @@ a region holds stays the game's.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | TILE-05, TILE-04 | todo |
+| P5 | S | TILE-05, TILE-04 | review |
 
 **Scope.** Filed by `reviews/tile05-ruling.md` point 12. `tilemap_info` and `tilemap_read` (and
 `tilemap_list` and `tilemap_validate`) read `.tilechunks` maps: info from the meta and tables,
@@ -1247,11 +1250,80 @@ reads from the chunks under the rectangle. Paint stays on `.tilemap.ron`.
 
 **Spec.** Agent surface; TILE-05.
 
+**Goal.** An agent lists, describes, reads and validates a streamed map as it does a whole one,
+and a map larger than memory is never read whole to answer.
+
+**Read first.** `reviews/tile05-ruling.md` points 3 and 12; the tilemap spec's Agent surface;
+`euc_tilemap/src/agent_surface.rs` (TILE-04, and TILE-13's `read_map`), `src/chunked.rs`
+(`prefix_len`, `decode`, `chunk_range`, `data_end`, `decode_chunk`).
+
+**Change.** `euc_tilemap/src/agent_surface.rs` and `src/agent_surface_tests.rs`;
+`src/chunked.rs` (`ChunkCells` reads its own cells, private to the crate) and `src/tile_stream.rs`
+(uses those); `euc_engine_mcp_client/catalogue.json`, regenerated; the module spec,
+`progress.md` and `docs/guide/big-maps.md`.
+
+**API.** No Rust API but `agent_surface::CHUNKED_MAP_SUFFIX: &str = ".tilechunks"`. The five
+tools keep their names, arguments and version 1; a `.tilechunks` path is new input, and the
+results of a `.tilemap.ron` map do not change. For a `.tilechunks` map:
+- `tilemap_list` adds `streamed_layers`, how many layers stream.
+- `tilemap_info` adds `chunk_cells`, and on each streamed layer
+  `streamed: {chunks: [across, down], stored_chunks, bytes}`. A streamed tile layer has no
+  `filled_cells`: counting them would read every chunk.
+- `tilemap_read` returns what the same rectangle of the whole map returns.
+- `tilemap_validate` also checks every chunk's cells.
+- `tilemap_paint` refuses it (`InvalidInput`).
+
+**Steps.**
+1. Split TILE-13's open (regular file, no link followed, no FIFO waited on, length from the
+   handle) from `read_map`, and open both kinds of map with it.
+2. Open a chunked map in the format's two reads: the header, then `prefix_len` bytes, refused
+   before allocation when the file is shorter; then refuse a file that ends before `data_end`.
+   The 64 MiB file limit stays for `.tilemap.ron` only: a chunked file is read in parts, each
+   bounded by the format, and may be larger.
+3. Read cells from the chunks under the rectangle, on the handle the tables came from.
+4. Validate one chunk at a time, so memory does not grow with the map.
+
+**Tests.** In `src/agent_surface_tests.rs`:
+- `chunked_maps_are_listed_described_and_validated`: the list and info equal the whole map's but
+  for the fields above, and the streamed bytes add up to the file's chunk data.
+- `chunked_reads_equal_reads_of_the_whole_map`: seeded rectangles over every layer (streamed,
+  flipped, small, parallax, value) of one map saved both ways.
+- `a_chunked_read_reads_only_the_chunks_under_it`: a bad tile in one chunk fails only the reads
+  over it and the validation.
+- `a_chunked_map_is_not_painted`: refused, the file byte for byte as it was.
+- `damaged_chunked_maps_are_refused_by_every_reading_tool`: empty, short, wrong magic, newer
+  version, a meta length past the file, a missing last byte.
+- `a_fifo_chunked_map_is_refused_without_blocking` (unix).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_tilemap --features tools`; `cargo test -p euc_engine_mcp --test
+contract`; `cargo test -p euc_engine_mcp_client`; `cargo run -p xtask -- ci`.
+
+**Review.** No tool holds a chunked map whole; nothing is allocated from a length the file has
+not backed; the checks and the reads are on one handle; `.tilemap.ron` results are unchanged.
+
+**Built (review).** As above.
+
+Provisional on: TILE-05 (`review`). TILE-04 is `done`.
+
+Choices made here, and why:
+- **`filled_cells` is left out of a streamed layer, not estimated.** The scope says info comes
+  from the meta and tables, which know only which chunks hold cells; `stored_chunks` says that.
+- **A chunked file has no size limit of its own.** Its parts are bounded: the meta (64 MiB), the
+  tables (about 48 MiB), and the chunks under a read's 4,096 cells (under 4 MiB) or, validating,
+  one chunk (at most 192 KiB) at a time.
+- **Painting says what to do instead:** paint the `.tilemap.ron` source and cook it again.
+
+Still open:
+- The full `cargo run -p xtask -- ci` was not run by the implementer: the batch's merge thread
+  runs it (`reviews/p5/parallel-batching-ruling.md`, Q1).
+
 ### TILE-17 Edits to streamed layers at run time
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | TILE-05 | todo |
+| P5 | M | TILE-05 | review |
 
 **Scope.** Filed by `reviews/tile05-ruling.md` point 12. `StreamedTileMap` is read-only. A game
 edits a streamed layer's cells; a dirty chunk is pinned, or saved as a delta, and survives
@@ -1259,30 +1331,466 @@ eviction, and its edits read back when it streams in again.
 
 **Spec.** What to build item 6; TILE-05.
 
+**Goal.** A game changes cells of a streamed map while it runs. Drawing, reads and collision all
+give the changed cell, it lasts however its chunk comes and goes, and it goes in the game's save.
+
+**Read first.** `reviews/tile05-ruling.md` points 6, 7 and 12;
+`reviews/p5/parallel-batching-ruling.md`; `euc_tilemap/src/tile_stream.rs` (`each_streamed`,
+`stream_cell`, `region_cells`, `Charge`), `src/chunked.rs` (`decode_chunk`'s refusals),
+`src/collision.rs` (`insert_chunk`, `value`), `src/stream.rs` (`StreamedRegions`) and
+`src/explore.rs` (`ExploreSnapshot`, the model for a save).
+
+**Change.** New `euc_tilemap/src/tile_edits.rs` and `src/tile_edits_tests.rs`;
+`src/tile_stream.rs`, `src/chunked.rs` (`LayerRef` serialises), `src/collision.rs` (`set_cell`),
+`src/lib.rs`, `src/tile_stream_tests.rs` (helpers shared, the walk takes edits); the module spec
+and its settings, `progress.md`, `docs/guide/big-maps.md`, `docs/what-to-use.md` and the
+`make-a-game` skill. The `MTCH` format, `euc_io` and the cook do not change.
+
+**API.**
+
+```rust
+impl StreamedTileMap {
+    pub fn set_tile(&mut self, layer: u16, col: i32, row: i32, tile: TileId, flip: u8)
+        -> Result<(), TilemapError>;
+    pub fn set_value(&mut self, layer: u16, col: i32, row: i32, value: u8)
+        -> Result<(), TilemapError>;
+    pub fn save_edits(&self) -> TileEdits;
+    pub fn restore_edits(&mut self, edits: &TileEdits) -> Result<(), TilemapError>;
+}
+/// Serde. Layers in `LayerRef` order; cells row by row, as column, row, tile or value, flip.
+pub struct TileEdits { pub layers: Vec<LayerEdits> }
+pub struct LayerEdits { pub layer: LayerRef, pub width: u32, pub height: u32,
+                        pub cells: Vec<(u32, u32, u16, u8)> }
+pub const STREAM_EDITS_MB: &str = "tile.stream_edits_mb";
+// TileStreamStats gains edited_cells, edit_bytes and edit_limit_bytes; TilemapError gains Edit.
+impl CollisionWorld {
+    pub fn set_cell(&mut self, cell: (i32, i32), value: u8) -> bool; // false: chunk not loaded
+}
+```
+
+**Steps.**
+1. Keep edits as a delta: a sparse map of edited cells per chunk, apart from the resident chunks
+   and never written into them. Eviction, `ready` and `tile.stream_budget_mb` do not change.
+2. Read the delta over the cooked cell in the draw and in the one cell read that `tile`, `value`,
+   `value_cells` and `tile_cells` share. A chunk with no edits keeps its present loop.
+3. Take an edit whether or not its chunk is resident. A cell whose chunk is not resident still
+   draws nothing and reads `NotResident`, edited or not.
+4. Refuse, changing nothing: a layer that does not stream, a cell off the layer, a tile past its
+   set, a flip above 7, and a cell not edited before that would pass the limit. No refusal may
+   depend on what is resident.
+5. Count 16 bytes an edited cell and 128 a chunk with one. `tile.stream_edits_mb` bounds the sum;
+   `charge_to` adds it to the resident bytes, brought up to date by `update`.
+6. Save by layer cell, not by chunk, in one canonical order. Restore into a new store, checked as
+   an edit is, and swap it in only when all of it passes.
+7. `CollisionWorld::set_cell` for a region laid out before the edit, whose chunk the map may since
+   have dropped.
+
+**Tests.** In `src/tile_edits_tests.rs`:
+- `edits_draw_read_and_collide_as_the_edited_whole_map`: seeded edits on every streamed layer,
+  before and after the chunks are in, over empty chunks and layers cooked without flips, against
+  the same edits made to the whole map.
+- `edits_survive_eviction_and_read_back`: twice out and back, with an edit made while out.
+- `saved_edits_restore_and_replace`: through RON into a map of another chunk size with edits of
+  its own; the same cells edited in another order save the same; an empty save gives the cooked
+  map.
+- `bad_edits_and_saves_are_refused_and_change_nothing`.
+- `edits_stop_at_their_memory_limit_whatever_is_resident`: a map with everything resident and one
+  with nothing refuse the same edits.
+- `edits_are_charged_to_the_residency`, `a_loaded_collision_chunk_takes_a_cell`.
+- `an_edited_walk_is_the_same_whatever_the_load_timing`: TILE-05's walk with walls put up and
+  taken down round it, at 0 delay and two seeded delay scripts, bit for bit equal to the walk over
+  the edited whole map.
+
+**Settings.** `tile.stream_edits_mb` (Int 1 to 1024, default 16, MB, Game, phase 5, live).
+
+**Done when.** `cargo test -p euc_tilemap --features tools`; `cargo test -p euc_tilemap_cook -p
+euc_gameplay_topdown -p euc_iso`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask --
+ci`.
+
+**Review.** No edit's result depends on residency; no edit is ever dropped but by a restore; the
+draw of a map with no edits is the loop it was; a refused save leaves the map as it was.
+
+**Built (review).** As above.
+
+Provisional on: TILE-05 (`review`). The charge also builds on TILE-19 (`review`).
+
+Choices made here, and why:
+- **A delta, not a pinned chunk.** The scope allows either. A pinned chunk costs a whole chunk (2
+  to 192 KiB) for one cell, cannot take an edit before it is read, and would still need a delta to
+  save. The delta does all three alone.
+- **An edit past the limit is refused, not dropped later.** Losing a player's change silently is
+  worse than an error the game can answer. Lowering the limit drops nothing.
+- **An edited cell in a chunk that is not resident reads `NotResident`.** So `ready` and
+  `value_cells` keep one meaning, and the hold rule covers edits with nothing added.
+- **The game writes a laid-out region's cell itself** (`set_cell`). The map does not know the
+  collision world or, for a tile layer, what the game's flags mean there.
+- **A save is refused when a layer's size changed.** Its cells would land in the wrong places. A
+  re-cook that reorders layers of one size, or renumbers a set's tiles, is not detected.
+
+Still open:
+- Only streamed layers took edits, and no call set one cell back to the cooked map's; both are
+  built in TILE-20 (review).
+- `bench_streamed_draw_1080p` times a map with no edits; a view full of edited chunks has no bench.
+- The full `cargo run -p xtask -- ci` was not run by the implementer: the batch's merge thread
+  runs it (`reviews/p5/parallel-batching-ruling.md`, Q1).
+
 ### TILE-18 Maps beyond the import limits
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | TILE-05, TILE-03 | todo |
+| P5 | M | TILE-05, TILE-03 | review |
 
 **Scope.** Filed by `reviews/tile05-ruling.md` point 12. Tiled `.world` files and LDtk
 multi-level worlds are assembled into one chunk file, with streamed layers allowed past
 `MAX_LAYER_CELLS`. With it, an `eucalyptus-cook` subcommand that calls `MapCooker` (missing since
-TILE-03).
+TILE-03). Rerun TILE-19's `chunk_layout_table` at the new sizes, and propose a Morton-ordered `MTCH`
+version 2 only if reads arrive late.
 
 **Spec.** What to build items 5 and 6; TILE-03; TILE-05.
+
+**Ruling.** `reviews/p5/batch1-questions-ruling.md` point 4: row-major stays unless this WP's
+rerun shows reads arriving late.
+
+**Goal.** A world drawn as many maps in Tiled or LDtk cooks, from the command line, into one
+`.tilechunks` file that streams as a single map, however large its layers are together.
+
+**Read first.** The rulings above; `euc_tilemap/src/chunked.rs` (`write_chunked`, the reader's
+refusals) and `src/asset.rs` (`validate`); `euc_tilemap_cook/src/{cook,tiled,ldtk}.rs`;
+`euc_world_cook/src/bin/eucalyptus-cook-world.rs` (the pattern for a cook command);
+`euc_tilemap/tests/chunk_layout_reads.rs`.
+
+**Change.** New `euc_tilemap_cook/src/world.rs`, `src/bin/eucalyptus-cook-tilemap.rs`,
+`tests/world.rs` and `tests/command.rs`; its `src/{cook,lib,tiled,ldtk}.rs`, `Cargo.toml`,
+`tests/{cook,fuzz}.rs`; `euc_tilemap/src/{asset,chunked,lib,chunked_tests}.rs` and
+`tests/chunk_layout_reads.rs`; the usage text of `eucalyptus-cook`; the module spec, `progress.md`,
+`docs/guide/big-maps.md` and `docs/what-to-use.md`. The `MTCH` format stays version 1.
+
+**API.**
+
+```rust
+// euc_tilemap
+pub const MAX_STREAMED_LAYER_CELLS: u64 = 1 << 30;   // one streamed layer
+pub const MAX_STREAMED_MAP_CELLS: u64 = 1 << 32;     // a map's streamed layers together
+pub const WORLD_MAPS_LAYER: &str = "world_maps";     // the object layer listing a world's maps
+pub const WORLD_MAP_KIND: &str = "world_map";
+/// Writes a chunked map whose cells `fill` gives one chunk at a time.
+pub fn write_chunked_from(meta: &TileMapAsset, streamed: &[(LayerRef, bool)], chunk_cells: u16,
+                          fill: &mut dyn FnMut(ChunkFill<'_>) -> Result<(), TilemapError>)
+    -> Result<Vec<u8>, TilemapError>;
+// euc_tilemap_cook
+pub fn assemble_world(path: &str, bytes: &[u8], world: Option<&str>,
+                      files: &BTreeMap<String, Vec<u8>>, options: &ImportOptions,
+                      chunks: &ChunkOptions) -> Result<AssembledWorld, ImportError>;
+impl MapCooker<'_> {
+    pub fn cook_world(&self, path: &str, world: Option<&str>, options: &ImportOptions,
+                      chunks: &ChunkOptions, read: &dyn Fn(&str) -> Result<Vec<u8>, String>)
+        -> Result<CookedMap, ImportError>;           // step euc.tilemap.world
+}
+```
+
+```text
+eucalyptus-cook tilemap import --map PATH [--level NAME] [--options FILE] [--out FILE] ...
+eucalyptus-cook tilemap chunks --map PATH [--level NAME | --world NAME] [--options FILE]
+    [--chunk-cells N] [--min-layer-cells N] [--out FILE] ...
+```
+
+**Steps.**
+1. Let a streamed layer pass the import's 16 M cells, in the writer and the reader. Whatever holds
+   a layer whole (`load_whole`, the import, a layer in the meta) keeps the old limits and refuses
+   before it allocates.
+2. Write from a callback that fills one chunk at a time, so no layer is ever in one piece.
+   `write_chunked` uses it and writes the bytes it always wrote.
+3. Place the maps: a `.world` file's `x` and `y`; an LDtk level's `worldX` and `worldY` (Free,
+   GridVania) or the running sum of sizes (the linear layouts).
+4. Join layers of the same name, tile set, order, offset within a cell, hidden flag and
+   properties, keeping each map's own layer order. A map whose layers come in a conflicting order
+   gets layers of its own.
+5. Move and renumber objects across the world, references included, and list the maps on
+   `world_maps`.
+6. The cook step, keyed on every file the world reads, and the command over the project's cache.
+7. Count reads and late frames at the new sizes in both chunk orders.
+
+**Tests.** Every map, project and world in them is generated by the test.
+- `euc_tilemap_cook` `tests/world.rs`: `a_world_draws_what_its_maps_draw` (seeded worlds, against
+  the maps drawn one by one), `maps_with_the_same_layers_share_the_worlds`,
+  `objects_and_maps_are_placed_and_renumbered`, `a_world_past_the_import_limit_streams`,
+  `parallax_layers_stay_each_maps_own`, `an_endless_map_is_placed_by_its_own_origin`,
+  `an_ldtk_world_joins_its_levels`, `ldtk_layouts_depths_and_worlds`,
+  `bad_worlds_are_refused_with_a_reason`, `a_world_names_the_maps_it_needs`.
+- `tests/command.rs`: `the_command_cooks_maps_and_worlds`,
+  `bad_commands_fail_with_a_reason_and_write_nothing`. `tests/cook.rs`:
+  `world_cook_is_cached_and_double_cooks`. `tests/fuzz.rs`: targets `tilemap_world` and
+  `tilemap_ldtk_world`; what is written must open.
+- `euc_tilemap` `src/chunked_tests.rs`: `cells_given_a_chunk_at_a_time_write_the_same_file`,
+  `bad_chunk_cells_and_layers_are_refused`, `streamed_layers_have_their_own_size_limits`.
+  `tests/chunk_layout_reads.rs`: `a_wide_worlds_reads_arrive_in_time_row_by_row` and the ignored
+  `late_reads_table`.
+
+**Settings.** None. The limits are the format's, not a game's.
+
+**Done when.** `cargo test -p euc_tilemap --features tools`; `cargo test -p euc_tilemap_cook -p
+euc_gameplay_topdown -p euc_iso`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
+
+**Review.** `write_chunked`'s bytes did not change; nothing that holds a layer whole takes the
+larger limits; no size from a world file is allocated before it is checked; two maps never write
+the same cell without an error.
+
+**Built (review).** As above. Chunks stay row by row, and no `MTCH` version 2 is proposed.
+
+Provisional on: TILE-05 (`review`). The layout tables also build on TILE-19 (`review`).
+
+**The layout count at the new sizes.** TILE-19's paths, view and settings, row-major / Morton.
+TILE-19's own rows came out as before.
+
+| Layer (cells) | Chunk | Bytes a cell | Reads, merge gap 256 KB (default) | MB spanned | Reads, no gap |
+|---|---|---|---|---|---|
+| 8192 × 8192 | 32 | 2 | 395 / 247 | 1.7 / 5.8 | 400 / 584 |
+| 8192 × 8192 | 32 | 3 (flips) | 395 / 247 | 2.5 / 8.7 | 400 / 584 |
+| 16384 × 4096 | 32 | 2 | 395 / 247 | 1.7 / 5.8 | 400 / 584 |
+| 16384 × 16384 | 32 | 2 | 395 / 247 | 1.7 / 5.8 | 400 / 584 |
+| 32768 × 2048 | 32 | 2 | 395 / 247 | 1.7 / 5.8 | 400 / 584 |
+| 16384 × 16384 | 64 | 2 | 136 / 124 | 2.0 / 3.8 | 136 / 175 |
+
+The counts stop growing once a row of chunks passes the merge gap: a wider world costs no more.
+
+**Late frames.** Frames of 4,560 in which a chunk under the view had not arrived, row-major /
+Morton, on `euc_io`'s simulated devices with the default gap and a 256 px load margin; the first 60
+of each path's 1,200 are left out. On
+`sata_ssd` and `network_devkit` it is 0 / 0 in every case. On `hdd`:
+
+| Layers (cells) | Chunk | 12 px a frame | 24 px | 48 px | 96 px |
+|---|---|---|---|---|---|
+| 4 of 4096 × 4096 | 32 | 0 / 0 | 868 / 873 | 2068 / 3449 | 4550 / 4560 |
+| 4 of 8192 × 8192 | 32 | 0 / 0 | 879 / 873 | 2735 / 3449 | 4560 / 4560 |
+| 1 of 16384 × 16384 | 32 | 0 / 0 | 0 / 0 | 0 / 0 | 161 / 0 |
+| 4 of 16384 × 4096 | 32 | 0 / 0 | 879 / 873 | 2735 / 3449 | 4550 / 4560 |
+| 4 of 16384 × 4096 | 64 | 0 / 0 | 4 / 0 | 187 / 12 | 1057 / 949 |
+
+At the table's camera speed (12 px a frame, 720 px a second) no read is late in either order. A
+hard disk under a faster camera is late in both: with 32-cell chunks and four layers Morton is no
+better at 24 px and worse at 48. Morton does better for one very wide layer at 96 px and for
+64-cell chunks from 24 px. Larger chunks and a larger load margin help far more than the order,
+so `docs/guide/big-maps.md` advises those. Both tables print with `cargo test --release -p
+euc_tilemap --test chunk_layout_reads -- --ignored --nocapture`, the same on every machine.
+
+Choices made here, and why:
+- **"Reads arrive late" is judged at 12 px a frame,** the speed of TILE-19's table. Judged on a
+  hard disk at faster cameras the answer is mixed, as the table shows.
+- **The limits are 1 G cells a layer and 4 G a map.** A map still has at most 4 M chunk entries, so
+  at 32-cell chunks that is four layers of 32,768 × 32,768; the error says to use larger chunks.
+- **Two maps filling the same cell of the same layer is an error.** Letting one win would hide a
+  misplaced map. Maps may overlap where their cells do not.
+- **A parallax layer stays its own map's,** moved so it draws where its map alone would draw it.
+  Joining them would slide them apart.
+- **LDtk's `worldDepth`:** levels at other depths keep their own layers, lower depths first, with a
+  `world_depth` property. The game decides which it draws.
+- **Object ids change:** they are renumbered to be unique across the world. A reference to an
+  object in a map outside the world becomes object 0, none.
+- **An option file with a key the import does not know is refused** (`ImportOptions` denies
+  unknown fields), since a misspelt mark would silently do nothing.
+- **The command is a sibling binary,** as world partition's and lighting's are. Its dependencies
+  sit behind the default feature `command`, so a game that only calls `MapCooker` can turn them
+  off.
+
+Still open:
+- A `.world` file that places maps by file-name `patterns` is refused, with the reason; list the
+  maps instead.
+- Each source map keeps the import's limits (16 M cells a layer, 64 MiB a file), and the maps of
+  one world hold at most 512 M cells together. The cook holds the imported maps and the finished
+  file in memory.
+- Parallax layers and layers under `min_layer_cells` stay resident, 16 M cells a map together.
+- A sparse world pays 12 bytes of table for each empty chunk of the rectangle round it, always
+  loaded.
+- The full `cargo run -p xtask -- ci` was not run by the implementer: the batch's merge thread
+  runs it (`reviews/p5/parallel-batching-ruling.md`, Q1).
 
 ### TILE-19 Streamed chunks in the IO residency and their layout
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | TILE-05 | todo |
+| P5 | S | TILE-05 | review |
 
 **Scope.** Filed by `reviews/tile05-ruling.md` point 12. Resident chunk bytes are charged to
 `ResidencyManager` (`StreamCategory::World`), so the IO overlay and `io_residency` show them.
 Chunks are laid out in Morton order if a measurement shows row-major costs reads.
 
 **Spec.** TILE-05; the IO module's residency.
+
+**Ruling.** `reviews/p5/parallel-batching-ruling.md`, Q2: one pinned entry per map, its id
+passed by the caller; `StreamedTileMap` stays the only evictor; row-major order unless measured.
+
+**Goal.** A streamed map's chunk memory shows in the IO overlay and `io_residency` beside the
+other streamed assets, without the residency ever dropping a chunk; and the chunk order in the
+file rests on a count of reads.
+
+**Read first.** The rulings above and `reviews/tile05-ruling.md` points 3, 6 and 8;
+`euc_io/src/residency.rs` (`admit`, `pin`, `set_floor`, `enforce`) and `src/sched.rs`
+(`take_neighbours`, the merging of near ranges); `euc_tilemap/src/tile_stream.rs` (`update`) and
+`src/chunk_io.rs`.
+
+**Change.** `euc_tilemap/src/tile_stream.rs`, `src/tile_stream_tests.rs`, `Cargo.toml` (a direct
+dependency on `euc_asset_db` for `AssetId`: L3 to L1, already under `euc_io`), new
+`tests/chunk_layout_reads.rs`; the module spec, `progress.md`, `docs/guide/big-maps.md` and
+`docs/what-to-use.md`. `euc_io` and the `MTCH` format do not change.
+
+**API.**
+
+```rust
+impl StreamedTileMap {
+    /// Counts this map's resident chunk bytes in `residency` (`Io::residency`) as one pinned
+    /// asset `id` in `StreamCategory::World`, until the map drops or is charged elsewhere.
+    pub fn charge_to(&mut self, residency: &Arc<ResidencyManager>, id: AssetId);
+}
+```
+
+**Steps.**
+1. The entry: `set_floor(id, 1)`, then `admit` at level 0, then `pin`. The floor holds before
+   the entry exists, so no other thread's admit can evict it before the pin.
+2. `update` admits the new byte count at its end when it changed, and takes no lock when it did
+   not.
+3. The entry and its floor go when the map drops, or when `charge_to` names another residency or
+   id.
+4. Count device reads for row-major and for Morton order over the same camera paths, through
+   `euc_io`'s own merging. Keep row-major unless the count shows it costs reads.
+
+**Tests.** In `src/tile_stream_tests.rs`:
+- `resident_chunks_are_charged_to_the_residency`: after every update of a walk that loads and
+  drops chunks, the `World` use is the map's resident bytes in one pinned entry;
+  `ResidencyManager::residents` (what `io_residency` lists) and `IoOverlay` show it; dropping
+  the map removes it.
+- `the_residency_never_evicts_a_streamed_map`: past the budget, at budget 0 and under critical
+  pressure the map keeps every chunk and streams as an uncharged one does, while another world
+  asset is evicted; charging elsewhere or again leaves no old entry or floor.
+
+In `tests/chunk_layout_reads.rs`: `row_major_costs_fewer_reads_than_morton`,
+`a_row_wider_than_the_merge_gap_costs_more_reads_than_morton`, and the ignored
+`chunk_layout_table`, which prints the table below.
+
+**Settings.** None. `tile.stream_budget_mb` stays the map's own limit.
+
+**Done when.** `cargo test -p euc_tilemap --features tools`; `cargo run -p xtask --
+check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** The residency can never evict the map's entry, between the admit and the pin
+included; an update that changes nothing takes no lock; nothing is left behind when the map
+drops.
+
+**Built (review).** As above. Chunks stay row by row.
+
+Provisional on: TILE-05 (`review`).
+
+**The layout count.** Device reads after merging, row-major / Morton, summed over four paths of
+1,200 frames (across, down, diagonal, wandering) at 12 px a frame: a 1920 × 1080 view of one tile
+layer of 16 px tiles, load margin 256 px, unload 768 px, default settings. Each frame's requests
+are queued together. Printed by `cargo test -p euc_tilemap --test chunk_layout_reads -- --ignored
+--nocapture`; the same on every machine.
+
+| Layer (cells) | Chunk | Bytes a cell | Reads, merge gap 256 KB (default) | MB spanned | Reads, no gap |
+|---|---|---|---|---|---|
+| 512 × 512 | 32 | 2 | 146 / 146 | 7.7 / 14.6 | 356 / 522 |
+| 1024 × 1024 | 32 | 2 | 157 / 244 | 16.1 / 5.7 | 392 / 576 |
+| 2048 × 2048 | 32 | 2 | 159 / 247 | 32.0 / 5.8 | 400 / 584 |
+| 4096 × 4096 | 32 | 2 | 159 / 247 | 62.9 / 5.8 | 400 / 584 |
+| 1024 × 8192 | 32 | 2 | 157 / 244 | 16.1 / 5.7 | 392 / 576 |
+| 2048 × 2048 | 32 | 3 (flips) | 159 / 247 | 48.0 / 8.7 | 400 / 584 |
+| 4096 × 4096 | 32 | 3 (flips) | **395 / 247** | 2.5 / 8.7 | 400 / 584 |
+| 8192 × 1024 | 32 | 2 | **395 / 247** | 1.7 / 5.8 | 400 / 584 |
+| 4096 × 4096 | 16 | 2 | 321 / 502 | 134.0 / 11.1 | 1389 / 2092 |
+| 4096 × 4096 | 64 | 2 | **136 / 124** | 2.0 / 3.8 | 136 / 175 |
+
+Choices made here, and why:
+- **Row-major stays.** It costs fewer reads, or the same, in 17 of the 20 counts: about a third
+  fewer at the default chunk size up to 4096 cells across. Its limit is a layer whose row of
+  chunks (width × chunk size × bytes a cell) passes `io.coalesce_gap_kb`: over about 4,096 cells
+  at 2 bytes, or 2,700 with flips. The rows under a view then no longer merge, and Morton would
+  cost up to 1.6 times fewer reads. Morton for every map would cost most maps more, and Morton
+  for wide layers only needs a new `MTCH` version, since version 1 refuses offsets out of table
+  order.
+- **Merged reads span more bytes** row by row, because `euc_io` reads the gaps too. The rule
+  here is reads, not bytes; the column records it.
+- **The caller's id is used as it is.** Two maps with one id would overwrite each other's entry;
+  the doc says to give each map its own.
+
+Still open:
+- Question for a person: should layers whose row of chunks passes the merge gap be written in
+  Morton order, in an `MTCH` version 2? The counts above are the case for it.
+- The charge counts chunk cells only. The meta (small layers, objects, tables) is not in it.
+- Under memory pressure a streamed map gives nothing back beyond its own budget, by the ruling.
+- The full `cargo run -p xtask -- ci` was not run by the implementer: the batch's merge thread
+  runs it (`reviews/p5/parallel-batching-ruling.md`, Q1).
+
+### TILE-20 Edits to layers that do not stream
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | TILE-17 | review |
+
+**Scope.** Filed by `reviews/p5/batch2-ruling.md` (point 5). `StreamedTileMap::set_tile` and `set_value` also
+take a chunked map's resident layers, parallax layers included, under the same limit and in the same
+save. Add a call that restores one cooked cell.
+
+**Read first.** `reviews/p5/batch2-ruling.md` (point 5); TILE-17 above; `euc_tilemap/src/tile_edits.rs`
+(`EditStore`), `src/tile_stream.rs` (`visible_sets`, `each_streamed`, `tile`, `value`, `region_cells`).
+
+**Change.** `euc_tilemap`: `src/tile_edits.rs`, `src/tile_stream.rs`, `src/chunked.rs` (a cell's place
+in its chunk, from the layer's width), `src/lib.rs` (docs), `src/tile_edits_tests.rs`. Docs: the module
+spec, `progress.md`, `docs/guide/big-maps.md`, `docs/what-to-use.md`. The `MTCH` format and
+`TileEdits` do not change.
+
+**API.**
+
+```rust
+impl StreamedTileMap {
+    // set_tile, set_value, save_edits, restore_edits: as they were, now for every layer.
+    pub fn reset_cell(&mut self, layer: LayerRef, col: i32, row: i32)
+        -> Result<bool, TilemapError>; // whether it was edited
+}
+```
+
+**Steps.**
+1. Take edits on every tile and value layer of the map into the same delta. A layer that does not stream is
+   keyed by the chunks it would be cut into, so an edit costs the same 16 bytes a cell and 128 a chunk.
+2. Read the delta over the meta's cells in the draw and in `tile`, `value`, `value_cells` and `tile_cells`.
+   These cells are always there: they never read `NotResident`. A layer without an edit keeps its draw loop.
+3. `reset_cell` forgets one edit, and the chunk's 128 bytes with its last; it refuses what an edit would
+   for the layer and the cell, whatever is resident.
+4. The save holds every edited layer in `LayerRef` order. Restore needs only that the layer exists
+   at the same size, so a TILE-17 save restores, and so does one whose layer has since stopped or
+   started streaming.
+
+**Tests.** In `src/tile_edits_tests.rs`: `layers_that_do_not_stream_take_edits_as_the_whole_map_does`
+(seeded over parallax, small and streamed tile and value layers, at three chunk sizes, before any read and
+after, and through a save); `a_save_from_before_whole_layers_took_edits_still_restores` (TILE-17's text,
+fixed, also into a map where nothing streams); `a_reset_cell_is_the_cooked_one_again`;
+`every_layer_shares_the_edit_limit`. `bad_edits_and_saves_are_refused_and_change_nothing` said that
+layers in the meta refuse edits; it now says they refuse the bad ones, and covers `reset_cell`.
+
+**Settings.** None new. `tile.stream_edits_mb` bounds every layer's edits together.
+
+**Done when.** `cargo test -p euc_tilemap --features tools`; `cargo test -p euc_tilemap_cook -p
+euc_gameplay_topdown -p euc_iso`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** Whether an edit is taken still never depends on what is resident; `min_layer_cells` changes neither what
+a game may edit nor what an edit costs.
+
+**Built (review).** As above. Provisional on: TILE-05 and TILE-17 (`review`). Choices made here:
+
+- **The delta, not the meta's cells.** Writing into the layer itself would need the cooked cell kept
+  to set it back, and would split the save and the limit in two. `StreamedTileMap::map` therefore still gives
+  the cooked cells of these layers; `tile` and `value` give the edited ones.
+- **`reset_cell` takes a `LayerRef`,** one call for both kinds, since it needs no value.
+- **It does not write the collision world.** The cooked value may not be resident to write. The game reads
+  `value` once it is, or lays the region out again.
+
+**Measured** (release, on the cloud container beside other builds, so noisy): `bench_streamed_draw_1080p`,
+a map with no edits, best of three medians 0.69 ms, and 0.68 ms before this WP.
+
+**Still open.**
+- Object layers and tile sets take no edits.
+- `bench_streamed_draw_1080p` still times a map with no edits.
+- The full `cargo run -p xtask -- ci` was not run by the implementer: it is run at the merge.
+
+**Spec.** [tilemap.md](../../modules/world/tilemap.md); TILE-17.
 
 ## Module rules for implementers
 

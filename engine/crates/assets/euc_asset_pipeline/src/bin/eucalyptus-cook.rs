@@ -19,7 +19,7 @@
 //! A module above the pipeline adds cook commands as its own `eucalyptus-cook-<name>`
 //! binary, so it needs no crate edge from here: world partition's is `eucalyptus-cook world`
 //! (`euc_world_cook`, WPART-28); lighting's is `eucalyptus-cook light` (`euc_lighting_bake`,
-//! LGT-22).
+//! LGT-22); tilemaps' is `eucalyptus-cook tilemap` (`euc_tilemap_cook`, TILE-18).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -47,6 +47,7 @@ const USAGE: &str = "usage:
   eucalyptus-cook fbx-worker
   eucalyptus-cook world hlod --world FILE [--project DIR] [--content DIR] [--out DIR]
   eucalyptus-cook light bake --world DIR --bake FILE [--project DIR] [--content DIR] [--cell L/X/Y/S]... [--out DIR]
+  eucalyptus-cook tilemap import|chunks --map PATH [--level NAME|--world NAME] [--options FILE] [--project DIR] [--content DIR] [--out FILE]
     (any other command runs eucalyptus-cook-<command> from beside this binary)
 
 provenance import writes a ThirdParty entry into the .meta of every file in the content's
@@ -332,7 +333,10 @@ fn run(command: &str, args: Args) -> Result<bool, AssetError> {
         "validate" => {
             let cooker = Cooker::new(&args.project, &content)?;
             let mut db = AssetDb::open(&content, DbSettings::load(&args.project)?)?;
-            cooker.register_sources(&mut db)?;
+            let unread = cooker.register_sources(&mut db)?.unread;
+            for line in &unread {
+                println!("error {line}");
+            }
             let trigger = if args.ship {
                 Trigger::PreShip
             } else {
@@ -346,12 +350,13 @@ fn run(command: &str, args: Args) -> Result<bool, AssetError> {
                     .unwrap_or_default();
                 println!("{} {} {path}: {}", r.severity.as_str(), r.rule, r.message);
             }
+            let blocked = report.blocks() || !unread.is_empty();
             println!(
                 "{} results; {}",
                 report.results.len(),
-                if report.blocks() { "blocked" } else { "clear" }
+                if blocked { "blocked" } else { "clear" }
             );
-            Ok(!report.blocks())
+            Ok(!blocked)
         }
         "double-cook" => {
             // The determinism job: every source twice past the cache, on one thread and then

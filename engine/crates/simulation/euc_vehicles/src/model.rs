@@ -1,0 +1,164 @@
+//! The vehicle models a world has loaded: each a [`VehicleDesc`] that passed validation, with
+//! what the tick needs from it worked out once.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use euc_asset_db::AssetId;
+use euc_ecs::Resource;
+use euc_math::Vec3;
+use euc_physics::{Ccd, Collider, MassProps, RigidBody, ShapeRef};
+
+use crate::assists::Turning;
+use crate::desc::ChassisDesc;
+use crate::drivetrain::Driveline;
+use crate::{LookupTyre, MagicFormulaTyre, VehicleDesc, VehicleError};
+
+pub(crate) fn vec3(v: [f32; 3]) -> Vec3 {
+    Vec3::new(v[0], v[1], v[2])
+}
+
+/// The chassis body of a description. Every number that changes handling is the description's
+/// (module invariant 7), so the body has no damping of its own: drag is the aerodynamics' work.
+fn rigid_body(chassis: &ChassisDesc) -> RigidBody {
+    RigidBody {
+        mass: MassProps::Explicit {
+            mass: chassis.mass_kg,
+            center_of_mass: vec3(chassis.com_offset),
+            inertia: vec3(chassis.inertia),
+        },
+        linear_damping: 0.0,
+        angular_damping: 0.0,
+        ccd: Ccd::Swept,
+        ..RigidBody::dynamic()
+    }
+}
+
+/// One vehicle model, ready to spawn from. Cheap to clone: vehicles of one model share it.
+#[derive(Clone, Debug)]
+pub struct VehicleModel {
+    desc: Arc<VehicleDesc>,
+    rigid: RigidBody,
+    collider: Arc<Collider>,
+    /// Each axle's tyres as a table of the Magic Formula, for Reduced fidelity.
+    tables: Arc<[LookupTyre]>,
+    driveline: Arc<Driveline>,
+    turning: Turning,
+}
+
+impl VehicleModel {
+    /// A model whose chassis collides as its box, `chassis.half_extents_m`. Refuses a
+    /// description that does not validate, and one that names a cooked collider: load that
+    /// shape and call [`Self::with_collider`].
+    pub fn new(desc: VehicleDesc) -> Result<Self, VehicleError> {
+        if let Some(id) = desc.chassis.collider {
+            return Err(VehicleError::InvalidDesc(format!(
+                "chassis.collider names asset {id}; give the loaded shape with \
+                 VehicleModel::with_collider"
+            )));
+        }
+        let shape = ShapeRef::Box {
+            half_extents: vec3(desc.chassis.half_extents_m),
+        };
+        Self::with_collider(desc, Collider::new(shape))
+    }
+
+    /// A model that collides as `collider`: the loaded shape the description names, or the box
+    /// on a layer or with a material of the game's choosing. The collider's own mass is not
+    /// used; the description's is.
+    pub fn with_collider(desc: VehicleDesc, collider: Collider) -> Result<Self, VehicleError> {
+        desc.validate()?;
+        collider
+            .shape
+            .validate()
+            .map_err(|err| VehicleError::InvalidDesc(format!("chassis collider: {err}")))?;
+        if collider.sensor {
+            return Err(VehicleError::InvalidDesc(
+                "chassis collider is a sensor; a chassis is solid".to_string(),
+            ));
+        }
+        let tables = desc
+            .axles
+            .iter()
+            .map(|axle| LookupTyre::bake(&MagicFormulaTyre, &axle.wheel.tyre))
+            .collect();
+        Ok(Self {
+            tables,
+            driveline: Arc::new(Driveline::new(&desc)),
+            turning: Turning::new(&desc),
+            rigid: rigid_body(&desc.chassis),
+            collider: Arc::new(collider),
+            desc: Arc::new(desc),
+        })
+    }
+
+    pub fn desc(&self) -> &Arc<VehicleDesc> {
+        &self.desc
+    }
+
+    /// The body a vehicle of this model has at every fidelity but Kinematic.
+    pub fn rigid_body(&self) -> &RigidBody {
+        &self.rigid
+    }
+
+    /// The Magic Formula table of an axle's tyres.
+    pub(crate) fn tyre_table(&self, axle: usize) -> &LookupTyre {
+        &self.tables[axle]
+    }
+
+    pub(crate) fn driveline(&self) -> &Driveline {
+        &self.driveline
+    }
+
+    pub(crate) fn turning(&self) -> &Turning {
+        &self.turning
+    }
+
+    /// The chassis collider a vehicle of this model is given.
+    pub fn collider(&self) -> &Collider {
+        &self.collider
+    }
+}
+
+/// Every vehicle model loaded, by asset id. [`crate::VehiclesPlugin`] inserts it empty; the
+/// game's loader fills it. Putting another model under an id a vehicle already has reloads it:
+/// its vehicles take the new body on the next tick and keep their speed.
+#[derive(Clone, Debug, Default)]
+pub struct VehicleModels {
+    models: BTreeMap<AssetId, VehicleModel>,
+}
+
+impl Resource for VehicleModels {}
+
+impl VehicleModels {
+    /// Adds a model, or replaces the one under `id`, which it returns.
+    ///
+    /// A vehicle that already has a collider keeps that collider's material and layer when its
+    /// model is replaced: respawn the vehicle, or set its [`euc_physics::Collider`], to give it
+    /// the new model's.
+    pub fn insert(&mut self, id: AssetId, model: VehicleModel) -> Option<VehicleModel> {
+        self.models.insert(id, model)
+    }
+
+    /// Takes a model out. Vehicles that have it keep the body they have and no longer simulate.
+    pub fn remove(&mut self, id: AssetId) -> Option<VehicleModel> {
+        self.models.remove(&id)
+    }
+
+    pub fn get(&self, id: AssetId) -> Option<&VehicleModel> {
+        self.models.get(&id)
+    }
+
+    /// Every model, in id order.
+    pub fn iter(&self) -> impl Iterator<Item = (AssetId, &VehicleModel)> + '_ {
+        self.models.iter().map(|(id, model)| (*id, model))
+    }
+
+    pub fn len(&self) -> usize {
+        self.models.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.models.is_empty()
+    }
+}

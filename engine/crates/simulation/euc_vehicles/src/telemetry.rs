@@ -1,0 +1,208 @@
+//! What a vehicle tells the rest of a game after each tick: [`VehicleTelemetry`] and
+//! [`VehicleEvent`] (vehicles spec, Telemetry and events).
+//!
+//! Audio, effects, the HUD, haptics and AI read these; this crate calls none of them, and the step
+//! reads nothing back, so telemetry can never change how a vehicle drives.
+
+use euc_ecs::{Component, Entity, Event, QueryState, World};
+use euc_math::{det, Vec3, WorldPos};
+use euc_physics::{
+    CollisionEvent, PhysicsMaterialId, PhysicsWorld, SurfaceType, Velocity, WorldTransform,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{Vehicle, VehicleInput, WheelState, Wheels, MAX_WHEELS};
+
+/// One wheel, for sound, smoke, dust and rumble.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WheelTelemetry {
+    pub grounded: bool,
+    /// What it stands on; [`SurfaceType`]'s default in the air.
+    pub surface: SurfaceType,
+    /// How fast it turns, positive when it rolls forward.
+    pub spin_rad_s: f32,
+    /// How far it is steered, to the right.
+    pub steer_rad: f32,
+    /// 0 rolling freely, positive under drive, -1 locked.
+    pub slip_ratio: f32,
+    /// In radians, positive when it travels to the right of where it points.
+    pub slip_angle: f32,
+    /// In newtons.
+    pub load_n: f32,
+    /// How much of the contact patch slides: 0 gripping, 1 all of it.
+    pub skid: f32,
+    /// How fast the sliding rubber is dragged over the ground: what a skid's sound and smoke
+    /// follow. A tyre can be at its limit and hardly move.
+    pub slide_mps: f32,
+    /// How far the suspension is compressed from its rest length.
+    pub compression_m: f32,
+    /// The middle of the contact patch from the vehicle's position, in world axes.
+    pub point: [f32; 3],
+}
+
+impl WheelTelemetry {
+    fn of(wheel: &WheelState) -> Self {
+        Self {
+            grounded: wheel.grounded,
+            surface: wheel.surface,
+            spin_rad_s: wheel.spin_rad_s,
+            steer_rad: wheel.steer_rad,
+            slip_ratio: wheel.slip[0],
+            slip_angle: det::atan2(wheel.slip[1], 1.0),
+            load_n: wheel.load_n,
+            skid: wheel.skid,
+            slide_mps: wheel.slide_mps,
+            compression_m: wheel.compression_m,
+            point: wheel.point,
+        }
+    }
+}
+
+/// A vehicle as the last tick left it. The plugin gives every vehicle one and fills it after the
+/// physics step; nothing in the simulation reads it. A Kinematic vehicle has a speed and no
+/// wheels or engine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VehicleTelemetry {
+    /// Along where the vehicle points, so negative in reverse.
+    pub speed_mps: f32,
+    pub engine_rpm: f32,
+    /// What the engine gives, as a share of its full torque at this speed.
+    pub engine_load: f32,
+    /// -1 reverse, 0 neutral, 1 and up forward.
+    pub gear: i8,
+    /// The gearbox is between gears and drives nothing.
+    pub shifting: bool,
+    /// The throttle the step used, 0 to 1.
+    pub throttle: f32,
+    /// It has wheels and none of them touches the ground.
+    pub airborne: bool,
+    count: u8,
+    wheels: [WheelTelemetry; MAX_WHEELS],
+}
+
+impl Component for VehicleTelemetry {}
+
+impl VehicleTelemetry {
+    /// Its wheels, axle by axle, left before right.
+    pub fn wheels(&self) -> &[WheelTelemetry] {
+        &self.wheels[..usize::from(self.count).min(MAX_WHEELS)]
+    }
+
+    fn of(world: &World, vehicle: Entity) -> Self {
+        let mut out = Self::default();
+        if let (Some(velocity), Some(at)) = (
+            world.get::<Velocity>(vehicle),
+            world.get::<WorldTransform>(vehicle),
+        ) {
+            let speed = -velocity.linear.dot(at.rotation.rotate(Vec3::Z));
+            if speed.is_finite() {
+                out.speed_mps = speed;
+            }
+        }
+        let Some(wheels) = world.get::<Wheels>(vehicle) else {
+            return out;
+        };
+        let train = wheels.drivetrain();
+        out.engine_rpm = train.engine_rpm();
+        out.engine_load = train.load;
+        out.gear = train.gear;
+        out.shifting = train.shift_left_s > 0.0;
+        out.throttle = world
+            .get::<VehicleInput>(vehicle)
+            .map_or(0.0, |input| input.sanitised().throttle);
+        out.airborne = !wheels.states().is_empty() && wheels.grounded() == 0;
+        out.count = wheels.states().len() as u8;
+        for (out, wheel) in out.wheels.iter_mut().zip(wheels.states()) {
+            *out = WheelTelemetry::of(wheel);
+        }
+        out
+    }
+}
+
+/// Something that happened to a vehicle. Like every event, it is read in the next run of the
+/// schedule, with the `CollisionEvent` it came from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum VehicleEvent {
+    /// The chassis was struck, by at least physics' `impact_impulse_threshold`. Two vehicles that
+    /// collide give one each. A wheel's landing is not one: it is in the wheel's load.
+    Impact {
+        vehicle: Entity,
+        other: Entity,
+        point: WorldPos,
+        /// Out of what was struck, towards the vehicle.
+        normal: Vec3,
+        /// In newton seconds.
+        impulse: f32,
+        /// The surface struck.
+        surface: SurfaceType,
+    },
+}
+
+impl Event for VehicleEvent {}
+
+/// The `vehicles.telemetry` system.
+#[derive(Default)]
+pub(crate) struct TelemetrySystem {
+    vehicles: Option<QueryState<(Entity, &'static Vehicle)>>,
+    entities: Vec<Entity>,
+    events: Vec<VehicleEvent>,
+}
+
+impl TelemetrySystem {
+    pub fn run(&mut self, world: &mut World) {
+        let vehicles = self
+            .vehicles
+            .get_or_insert_with(|| world.query::<(Entity, &'static Vehicle)>());
+        self.entities.clear();
+        self.entities
+            .extend(vehicles.iter(world).map(|(entity, _)| entity));
+        for vehicle in &self.entities {
+            let now = VehicleTelemetry::of(world, *vehicle);
+            if let Some(telemetry) = world.get_mut::<VehicleTelemetry>(*vehicle) {
+                *telemetry = now;
+            }
+        }
+        self.impacts(world);
+        for event in self.events.drain(..) {
+            world.send_event(event);
+        }
+    }
+
+    /// Physics' events, in its fixed order.
+    fn impacts(&mut self, world: &World) {
+        let Some(physics) = world.resource::<PhysicsWorld>() else {
+            return;
+        };
+        let surface = |material: PhysicsMaterialId| physics.desc().materials.get(material).surface;
+        for event in physics.events() {
+            let CollisionEvent::Impact {
+                a,
+                b,
+                point,
+                normal,
+                impulse,
+                material_a,
+                material_b,
+            } = *event
+            else {
+                continue;
+            };
+            // The normal points from a to b.
+            for (vehicle, other, normal, struck) in
+                [(a, b, -normal, material_b), (b, a, normal, material_a)]
+            {
+                if world.get::<Vehicle>(vehicle).is_some() {
+                    self.events.push(VehicleEvent::Impact {
+                        vehicle,
+                        other,
+                        point,
+                        normal,
+                        impulse,
+                        surface: surface(struck),
+                    });
+                }
+            }
+        }
+    }
+}

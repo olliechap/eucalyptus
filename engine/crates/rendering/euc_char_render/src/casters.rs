@@ -414,6 +414,12 @@ impl MapCasterDraws for CharacterMapDraws {
         }
     }
 
+    fn casts_in(&self, map: usize) -> bool {
+        let characters = self.characters.as_ref().and_then(|p| p.maps.get(map));
+        let crowd = self.crowd.as_ref().and_then(|p| p.runs.get(map));
+        characters.is_some_and(|d| !d.is_empty()) || crowd.is_some_and(|r| !r.is_empty())
+    }
+
     fn record(&self, pass: &mut MapCasterPass<'_, '_>) {
         if let Some(part) = &self.characters {
             record_characters(self.pipelines, part, pass);

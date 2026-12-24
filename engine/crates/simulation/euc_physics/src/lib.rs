@@ -24,6 +24,7 @@ mod agent_surface;
 mod ball_cast;
 mod capsule_pair;
 mod character;
+mod cloth;
 mod convert;
 mod cooked;
 mod debug;
@@ -32,6 +33,11 @@ mod ecs;
 #[doc(hidden)]
 pub mod faults;
 mod local_frame;
+#[cfg_attr(
+    not(any(test, feature = "test-faults")),
+    expect(dead_code, unused_imports, reason = "PHYS-09c is the caller")
+)]
+mod narrow;
 pub mod planar;
 mod query;
 mod query_regions;
@@ -43,6 +49,7 @@ pub mod snapshot;
 mod static_batch;
 mod tick_interp;
 mod types;
+mod unreached;
 mod world;
 
 /// Whether this build of `euc_physics` has the `test-faults` feature: the shipped-build cost bin
@@ -56,6 +63,11 @@ pub use character::{
     move_and_slide, take_mover_counters, CharacterShape, GroundInfo, KinematicCharacter, MoveHits,
     MoveResult, MoveSettings, MoverCounters,
 };
+pub use cloth::{
+    ClothAttachment, ClothCollider, ClothDesc, ClothMesh, ClothPlane, ClothQuality, ClothShape,
+    ClothSim, CLOTH_CARRY_DISTANCE_M, CLOTH_QUALITY_SETTING, MAX_CLOTH_COLLIDERS, MAX_CLOTH_DT,
+    MAX_CLOTH_PLANES, MAX_CLOTH_SPEED, MAX_CLOTH_SUBSTEPS, MAX_CLOTH_VERTICES,
+};
 pub use cooked::CookedShapeRef;
 pub use debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};
 pub use ecs::{
@@ -64,12 +76,18 @@ pub use ecs::{
     SYNC_OUT, TRANSFORM_ACCESS,
 };
 pub use euc_physics_format::{PartShape, StaticBatchData, StaticBatchPart};
+#[cfg(feature = "test-faults")]
+#[doc(hidden)]
+pub use narrow::probe as narrow_probe;
 pub use query::query_errors;
 pub use query::{
     BodyMove, ColliderInfo, ColliderTriangle, OverlapHit, PointHit, Projectile, QueryFilter, Ray,
     RayHit, SceneQuery, SweepHit, SweepShape, NO_PART,
 };
-pub use ragdoll::{Ragdoll, RagdollBone, RagdollDesc, RagdollLimits, MAX_RAGDOLL_BONES};
+pub use ragdoll::{
+    Ragdoll, RagdollBone, RagdollDesc, RagdollDrive, RagdollLimits, RagdollPose, MAX_RAGDOLL_BONES,
+    MAX_RAGDOLL_DRIVE_HZ,
+};
 pub use region::{RegionGrid, RegionId, SEAM_MARGIN_M};
 pub use rewind::{RewindBuffer, RewindStats, RewoundView};
 pub use snapshot::{
@@ -90,6 +108,6 @@ pub use types::{
     SurfaceType,
 };
 pub use world::{
-    CollisionEvent, GeometryChanged, PhysicsSnapshot, PhysicsStats, PhysicsWorld, PhysicsWorldDesc,
-    MAX_REWIND_TICKS, SETTING_KEYS,
+    BodyParts, CollisionEvent, GeometryChanged, PhysicsSnapshot, PhysicsStats, PhysicsWorld,
+    PhysicsWorldDesc, MAX_REWIND_TICKS, SETTING_KEYS,
 };

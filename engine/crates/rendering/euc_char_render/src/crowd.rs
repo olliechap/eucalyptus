@@ -52,6 +52,7 @@ use euc_rhi::{
 
 use crate::anim_texture::{MAX_ANIMTEX_DIM, SNAP_ULPS};
 use crate::casters::{CrowdMapCut, CrowdMapMember, CrowdMapMesh};
+use crate::feature::FADES;
 use crate::lod::screen_distance;
 use crate::lut::valid_path;
 use crate::parts::{PartCoverage, PartDomain};
@@ -1204,6 +1205,22 @@ impl Crowds {
         member.snap = true;
         scene.teleport(member.instance, position, rotation, scale)?;
         (member.position, member.rotation, member.scale) = (position, rotation, scale);
+        Ok(())
+    }
+
+    /// Sets which of the view's fades ([`euc_renderer::View::fade`], REND-59) a member takes:
+    /// [`euc_renderer::FLAG_NEAR_FADE`] near the camera, [`euc_renderer::FLAG_SIGHT_FADE`] where
+    /// it hides a sight target, or 0 for none. Other bits are ignored.
+    pub fn set_fade_flags(
+        &self,
+        scene: &mut GpuScene,
+        id: CrowdId,
+        flags: u32,
+    ) -> Result<(), CharacterError> {
+        let instance = self.instance(id).ok_or(CharacterError::UnknownCrowd(id))?;
+        if let Some(was) = scene.flags(instance) {
+            scene.set_flags(instance, (was & !FADES) | (flags & FADES))?;
+        }
         Ok(())
     }
 

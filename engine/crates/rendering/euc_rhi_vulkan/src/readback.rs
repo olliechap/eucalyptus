@@ -38,6 +38,7 @@ use euc_rhi::{
     RhiValidationError, Texture, TextureAspect, TextureData, TextureRegion, ValidationKind,
 };
 
+use crate::barriers::ImageStates;
 use crate::copy::image_copy;
 use crate::device::{Device, Shared};
 use crate::mapped::MappedBuffer;
@@ -59,7 +60,7 @@ fn refuse_inside_fill() -> Result<(), RhiError> {
 }
 
 /// A device-path read's copy, recorded by the next graphics-family submit after the uploads.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum PendingRead {
     Buffer {
         src: vk::Buffer,
@@ -67,7 +68,7 @@ pub(crate) enum PendingRead {
         dst: vk::Buffer,
     },
     Image {
-        src: vk::Image,
+        src: Arc<ImageStates>,
         copy: vk::BufferImageCopy,
         dst: vk::Buffer,
     },
@@ -898,7 +899,7 @@ impl Device {
         self.alive()?;
         refuse_inside_fill()?;
         let handle = texture.raw();
-        let (image, desc) = self
+        let (states, desc) = self
             .texture_info(texture)
             .ok_or(RhiError::InvalidHandle(handle))?;
         let read = TextureRead::new(&desc, mip, layer)?;
@@ -916,7 +917,7 @@ impl Device {
             Placed::Texture(texture),
             || shared.resources.texture_live(handle),
             |slice| PendingRead::Image {
-                src: image,
+                src: states,
                 copy: image_copy(&desc, &region, slice.offset, read.padded, read.height),
                 dst: slice.buffer,
             },
@@ -950,7 +951,7 @@ mod tests {
     use euc_rhi::{
         BufferDesc, BufferTextureLayout, BufferUsage, DeviceDesc, Format, InstanceDesc,
         MemoryLocation, QueueKind, RhiError, TextureAspect, TextureDesc, TextureDimension,
-        TextureRegion, TextureUsage, ValidationKind,
+        TextureRegion, TextureState, TextureUsage, ValidationKind,
     };
 
     use crate::{Device, Instance};
@@ -1097,7 +1098,7 @@ mod tests {
         for (n, write) in writes.iter().enumerate() {
             write(&mut encoder);
             assert!(encoder.host_read, "write {n}");
-            encoder.full_barrier(&[]);
+            encoder.full_barrier();
             assert!(!encoder.host_read);
         }
         device
@@ -1346,61 +1347,47 @@ mod tests {
         no_errors(&device);
     }
 
-    /// A texture written or read, then destroyed, by another thread while a submit is refused: its
-    /// copy still runs, so its first layout move must too. The layer reports it if not.
+    /// A refused submit leaves every image resting in the state it did, so what comes next moves it
+    /// from there: the layer reports a wrong old layout if not. A texture destroyed after its copy
+    /// was queued keeps its image, and its state, for the submit that carries the copy.
     #[test]
-    fn a_refused_move_goes_back_for_a_copy_queued_since() {
+    fn a_refused_submit_leaves_image_states_as_they_were() {
         let Some(device) = device() else { return };
-        let shared = &device.shared;
-        // Leaves a free chunk in the staging ring: making one takes the submit lock, held below.
-        init(&device, &[0; 1024]);
+        let texture = device
+            .create_texture(&TextureDesc::d2("unit", 4, 4, Format::R32Uint, TEXELS))
+            .unwrap();
+        let region = TextureRegion::full(4, 4);
+        let resting = || device.texture_info(texture).unwrap().0.resting();
+        let refuse = |bytes: u8| {
+            device
+                .write_texture(texture, &region, &[bytes; 64], None)
+                .unwrap();
+            let refused = &device.shared.timeline.refuse_next_submit;
+            refused.store(true, Ordering::Relaxed);
+            assert_eq!(device.submit_with("unit", |_| {}), 0);
+            assert_eq!(device.take_validation_errors().len(), 2, "dropped, refused");
+        };
+        refuse(8);
+        assert_eq!(resting(), [TextureState::Undefined]);
+        device
+            .write_texture(texture, &region, &[9; 64], None)
+            .unwrap();
+        assert_eq!(device.read_texture(texture, 0, 0).unwrap().bytes, [9; 64]);
+        assert_eq!(resting(), [TextureState::CopySrc]);
+        refuse(8);
+        assert_eq!(resting(), [TextureState::CopySrc]);
+        assert_eq!(device.read_texture(texture, 0, 0).unwrap().bytes, [9; 64]);
+        // Written, then destroyed: the copy still runs, from the state the image rests in.
+        device
+            .write_texture(texture, &region, &[7; 64], None)
+            .unwrap();
+        device.destroy_texture(texture);
+        device.poll();
+        assert_eq!(device.memory_report().pending_destroy, 1);
         device.submit_with("unit", |_| {});
         device.wait_idle().unwrap();
-        for reads in [false, true] {
-            let texture = device
-                .create_texture(&TextureDesc::d2("unit", 4, 4, Format::R32Uint, TEXELS))
-                .unwrap();
-            // A submit's steps, with the other thread's between them.
-            let submitted = shared.timeline.lock_submitted();
-            let closing = shared.staging.before_submit().unwrap();
-            let (image, desc) = device.texture_info(texture).unwrap();
-            let region = TextureRegion::full(4, 4);
-            let read = reads.then(|| {
-                let copy = |slice: &super::RingSlice| super::PendingRead::Image {
-                    src: image,
-                    copy: super::image_copy(&desc, &region, slice.offset, 256, 4),
-                    dst: slice.buffer,
-                };
-                let source = texture.into();
-                let slice = shared
-                    .readback
-                    .alloc_pending(shared, 1024, source, || true, copy)
-                    .unwrap();
-                device.ring_readback(slice, 1024, None)
-            });
-            if !reads {
-                device
-                    .write_texture(texture, &region, &[9; 64], None)
-                    .unwrap();
-            }
-            std::thread::scope(|scope| {
-                scope.spawn(|| device.destroy_texture(texture));
-                while shared.resources.texture_live(texture.raw()) {
-                    std::thread::yield_now();
-                }
-                shared.staging.after_submit(*submitted);
-                shared.resources.pending_carried(*submitted);
-                shared.staging.put_back_inits(shared, &closing.pending);
-                drop(submitted);
-            });
-            device.poll();
-            assert_eq!(device.memory_report().pending_destroy, 1);
-            device.submit_with("unit", |_| {});
-            device.wait_idle().unwrap();
-            assert_eq!(device.memory_report().pending_destroy, 0);
-            drop(read);
-            no_errors(&device);
-        }
+        assert_eq!(device.memory_report().pending_destroy, 0);
+        no_errors(&device);
     }
 
     #[test]
@@ -1455,60 +1442,6 @@ mod tests {
         // The claim is gone: the buffer can be written and read again.
         device.write_buffer(direct, 0, &[3; 64]).unwrap();
         assert_eq!(device.read_buffer(direct, 0, 64).unwrap(), [3; 64]);
-        no_errors(&device);
-    }
-
-    /// The layer reports a copy that names a layout the image is not in.
-    #[test]
-    fn a_new_texture_keeps_its_first_layout_move_through_a_refused_submit() {
-        let Some(device) = device() else { return };
-        let make = || {
-            device
-                .create_texture(&TextureDesc::d2("unit", 4, 4, Format::R32Uint, TEXELS))
-                .unwrap()
-        };
-        let (texture, gone) = (make(), make());
-        device
-            .shared
-            .timeline
-            .refuse_next_submit
-            .store(true, Ordering::Relaxed);
-        assert!(device
-            .queue(QueueKind::Graphics)
-            .submit(Vec::new(), &[], &[])
-            .is_err());
-        assert_eq!(
-            device.take_validation_errors().len(),
-            1,
-            "no upload was lost"
-        );
-        // Put back, a move still holds its image if that is destroyed before it runs.
-        device.destroy_texture(gone);
-        device.poll();
-        assert_eq!(device.memory_report().pending_destroy, 1);
-        device
-            .write_texture(texture, &TextureRegion::full(4, 4), &[9; 64], None)
-            .unwrap();
-        assert_eq!(device.read_texture(texture, 0, 0).unwrap().bytes, [9; 64]);
-        device.poll();
-        assert_eq!(device.memory_report().pending_destroy, 0);
-        // Destroyed before the refusal, its image is freed and its move is not put back.
-        let dead = make();
-        device.destroy_texture(dead);
-        device
-            .shared
-            .timeline
-            .refuse_next_submit
-            .store(true, Ordering::Relaxed);
-        assert!(device
-            .queue(QueueKind::Graphics)
-            .submit(Vec::new(), &[], &[])
-            .is_err());
-        device.take_validation_errors();
-        device.poll();
-        assert_eq!(device.memory_report().pending_destroy, 0);
-        device.submit_with("unit", |_| {});
-        device.wait_idle().unwrap();
         no_errors(&device);
     }
 
