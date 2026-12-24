@@ -51,6 +51,9 @@
             section: "Quality",
             kind: Int(min: 20, max: 240),
             default: 60,
+            // Two refreshes of a 90 Hz phone. At 60 a Pixel 6 gave up its glow, lamp shadows and a
+            // third of its resolution for frames that still came unevenly.
+            phone: 45,
             unit: "fps",
             scope: Game,
             phase: 5,

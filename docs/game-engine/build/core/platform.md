@@ -2597,8 +2597,8 @@ canvas smaller and have the browser enlarge it.
 **Built (review).**
 - `plat.max_pixel_ratio`: the most pixels a point a 3D page draws at; 0, the default, is no limit, and
   Phone's is 1.75. `capped_pixel_ratio` applies it and `window_drawing_size` takes it.
-- The client applies it only where it draws a 3D world: a 2D game's text and pixel art keep every
-  pixel. It does nothing outside a browser, where a swapchain must match its window.
+- The client applies it only where it has a 3D world: a game with none keeps every pixel for its text
+  and pixel art. A game with both (`ClientDesc::two_d_with_world`) is limited, and can set it to 0. It does nothing outside a browser, where a swapchain must match its window.
 - `Client::scale_factor` and `ui_scale` follow it, so text and controls keep their size, and the
   cursor and fingers are moved onto the smaller drawing as they are for a canvas fitted to the GPU's
   largest texture.
@@ -2606,7 +2606,21 @@ canvas smaller and have the browser enlarge it.
 **Tests.** `euc_platform`'s `a_pixel_ratio_is_capped_only_above_the_cap`; the phone page (VER-75) in a
 browser.
 
-**Before `done`.** Phone's value is provisional: it is picked from a Pixel 6 run at 1.5, 1.75, 2 and no
-limit, and the Decision Maker has not ruled on it or on the look.
+**Measured on a Pixel 6** (Ollie, 2026-12-24; 412 by 915 points at 2.625, 90 Hz):
+
+| Limit | Render scale | Canvas | Frames a second | Median ms | Slowest 5% ms |
+|---|---|---|---|---|---|
+| None | 0.5 | 1080 x 2008 | 23.5 | 44.2 | 44.7 |
+| 1.75 | 0.5 | 720 x 1339 | 45.7 | 22.1 | 22.8 |
+| 1.75 | 0.6 | 720 x 1339 | 36.8 | 22.4 | 33.4 |
+| 2 | 0.5 | 823 x 1530 | 38.0 | 22.3 | 33.3 |
+| 1.5 | 0.67 | 617 x 1147 | 40.9 | 22.2 | 33.4 |
+
+**Decided (the Decision Maker, 2026-12-24, not Ollie).** 1.75 with render scale 0.5: the only one of
+these with an even pace, and close to the unlimited picture. Ollie noticed no blur on the phone. The
+rules above stand.
+
+**Before `done`.** An iPhone measured at 1.75 and 2: it has 3 pixels a point, so the value is
+provisional there.
 
 **Spec.** [platform.md](../../modules/core/platform.md).

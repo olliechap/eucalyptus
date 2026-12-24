@@ -1127,7 +1127,7 @@ impl Client {
     }
 
     /// The window's scale factor, 1 with no window. In a browser, the pixels a point the canvas
-    /// draws at: `devicePixelRatio`, or `plat.max_pixel_ratio` where a 3D game's is lower
+    /// draws at: `devicePixelRatio`, or `plat.max_pixel_ratio` where a game with a 3D world has a lower one
     /// (PLAT-44).
     pub fn scale_factor(&self) -> f32 {
         self.window().map_or(1.0, |w| {
@@ -1653,7 +1653,7 @@ impl Client {
         }
         let (settings, auto) = (&self.settings, &self.auto_quality);
         let value = |k: &str| auto.value(&values, k);
-        // A 2D game's text and pixel art keep every pixel of the screen.
+        // A game with no 3D world keeps every pixel of the screen for its text and pixel art.
         #[cfg(feature = "world")]
         if self.features.world().is_ok() {
             self.max_pixel_ratio = value(euc_platform::MAX_PIXEL_RATIO_KEY)

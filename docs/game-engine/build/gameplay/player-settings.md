@@ -795,7 +795,7 @@ back up slowly once they recover, which a game can fill in.
 - A step takes a setting under a session lock no lower than the lock allows, and a hidden row a step
   changed reads as the preset's value once the step is given back.
 - `settings.auto_quality` (a player row; on at Phone, off elsewhere) and `settings.auto_quality_fps`
-  (60). The target is never above the display's rate or the player's frame cap.
+  (60, and 45 at Phone since SET-22). The target is never above the display's rate or the player's frame cap.
 - The client applies the steps as a layer over the player's settings: nothing is saved, and changing
   the preset starts again. `Client::auto_quality()` says what is taken, and every step calls the
   `on_settings_applied` listeners.
@@ -819,11 +819,21 @@ their order; the governor's numbers.
 nearly at the end of a 15 second test when the last step landed.
 
 **Built (review).** The first step still needs two slow windows. After it, one window whose mean is past
-1.5 times the target is enough for the next, so such a game loses a step about every two seconds. A game
+1.4 times the target is enough for the next, so such a game loses a step about every two seconds. A game
 only a little slow, one that has just been given a step back, and one with no step left, wait as before.
 
-**Tests.** `auto_quality`'s `a_game_far_too_slow_steps_down_sooner`.
+**Tests.** `auto_quality`'s `a_game_far_too_slow_steps_down_sooner` and
+`at_45_whole_refreshes_are_clearly_slow_or_clearly_not`.
 
-**Before `done`.** The Decision Maker has not ruled on the 1.5.
+**Decided (the Decision Maker, 2026-12-24, not Ollie).**
+- 1.4 times, not the 1.5 first built, which falls exactly on 30 frames a second at a target of 45.
+- `settings.auto_quality_fps` is 45 at Phone. At 60 a Pixel 6 took all eight steps, for 59.5 uneven frames
+  a second and a blocky picture. 45 is two refreshes at 90 Hz, and no whole refresh of a 60, 90 or
+  120 Hz screen lies near where a frame counts as late. On a 60 Hz screen a phone at 43 to 60 may mix
+  one and two refreshes; that is accepted for the picture.
+
+**Before `done`.** The Pixel 6 again at 45: it should hold about 45 with no step taken. If it takes any,
+the numbers go back to the Decision Maker. `r.post.drs_target_ms` still aims for 60 at Phone, which
+matters only on a phone whose browser gives GPU times; measure one first.
 
 **Spec.** [player-settings.md](../../modules/gameplay/player-settings.md) (Practice, Presets).
