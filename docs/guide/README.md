@@ -29,6 +29,8 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Make many characters walk a navmesh, or a horde chase the player | [Crowds and hordes](crowds.md) |
 | Draw hundreds of 3D characters: a lighter mesh by distance | [Hordes](hordes.md) |
 | Follow the player with the camera: top-down, isometric, or 3D with shake, kick and landing dip | [Camera](camera.md) |
+| Fade what is close to the camera or hides the player, in 3D | [Camera](camera.md#3d-fade-what-gets-in-the-way) |
+| Build props and maps from code, and draw them in a few draws | [Shapes from code](shapes.md) |
 | Follow, aim, shake and cut the camera in 3D; first person | [3D camera](camera-3d.md) |
 | Load a 3D character, animate it, change how it walks, jumps and climbs | [3D characters](characters-3d.md) |
 | Light a 3D scene; sky, fog, exposure, shadows | [3D lighting](lighting-3d.md) |

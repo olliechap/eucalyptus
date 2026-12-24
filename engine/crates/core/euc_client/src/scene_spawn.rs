@@ -30,7 +30,7 @@ use euc_materials::{PbrAlphaMode, PbrMaterialData, TextureOptions};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_renderer::{
     GeometryId, GpuScene, InstanceDesc, InstanceId, MaterialId, MeshData, RenderError,
-    FLAG_CAST_SHADOW,
+    FLAG_CAST_SHADOW, FLAG_NEAR_FADE, FLAG_SIGHT_FADE,
 };
 
 use crate::texture_stream::{Sphere, StreamHold};
@@ -47,6 +47,10 @@ pub struct SceneOptions<'a> {
     /// recolouring a prop's paint or swapping its glass.
     pub overrides: &'a [(&'a str, MaterialId)],
     pub cast_shadows: bool,
+    /// [`euc_renderer::FLAG_NEAR_FADE`] and [`euc_renderer::FLAG_SIGHT_FADE`], or 0: how every
+    /// node fades near the camera or in its way ([`crate::Camera::fade`]). Other bits are
+    /// ignored.
+    pub fade_flags: u32,
 }
 
 impl SceneOptions<'_> {
@@ -58,6 +62,7 @@ impl SceneOptions<'_> {
             scale: Vec3::ONE,
             overrides: &[],
             cast_shadows: true,
+            fade_flags: 0,
         }
     }
 }
@@ -446,11 +451,10 @@ impl Client {
         };
         let overrides: HashMap<&str, MaterialId> = options.overrides.iter().copied().collect();
         let root = (options.position, options.rotation, options.scale);
-        let flags = if options.cast_shadows {
-            FLAG_CAST_SHADOW
-        } else {
-            0
-        };
+        let mut flags = options.fade_flags & (FLAG_NEAR_FADE | FLAG_SIGHT_FADE);
+        if options.cast_shadows {
+            flags |= FLAG_CAST_SHADOW;
+        }
         let lighting = loaded
             .gi
             .iter()

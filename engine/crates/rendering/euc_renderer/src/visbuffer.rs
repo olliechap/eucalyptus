@@ -208,6 +208,8 @@ const RASTER_WGSL: &str = r#"
 struct VisOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) @interpolate(flat) id: u32,
+    // The instance's flags in a view that fades (REND-59), or 0.
+    @location(1) @interpolate(flat) flags: u32,
 };
 
 @vertex
@@ -215,11 +217,18 @@ fn vs_vis(@builtin(vertex_index) corner: u32, @builtin(instance_index) cluster: 
     var out: VisOut;
     out.clip = vis_cluster_clip(cluster, corner);
     out.id = ((cluster + 1u) << VIS_TRIANGLE_BITS) | (corner / 3u);
+    out.flags = 0u;
+    if (view_fades()) {
+        out.flags = instance_flags(vis_clusters[cluster].x);
+    }
     return out;
 }
 
 @fragment
 fn fs_vis(in: VisOut) -> @location(0) vec4<u32> {
+    if (view_faded_out(in.clip, in.flags)) {
+        discard;
+    }
     return vec4<u32>(in.id, 0u, 0u, 0u);
 }
 "#;

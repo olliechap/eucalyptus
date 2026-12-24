@@ -124,6 +124,10 @@
 
 **Done (a refused frame fails, REND-54, done).** A transient bind group the backend refuses is a refusal: the encoder counts it (`EncoderStats::refused`) and keeps the first (`BackendRefusal`: pass, label, the backend's message), logged as `Backend` unless the handle itself is invalid. `Renderer::render` submits and ends such a frame, then returns `RenderError::Refused` naming the first; `FrameReport::validation_records` is the frame's validation-record count, 0 for a correct frame.
 
+**Review (fading by view, REND-59).** `View::fade` (`ViewFade`) fades the instances that opt in: `FLAG_NEAR_FADE` by a pixel's distance to the camera (`NearFade`: gone at one distance, solid at another; perspective views only), `FLAG_SIGHT_FADE` where a pixel stands between the camera and one of up to four targets (`SightFade`: radius, soft edge, clearance and most share), a hole the same size on screen wherever the wall stands. The view uniforms carry both (640 bytes), and `view_faded_out` in `VIEW_WGSL` is the one screen-door test in the G-buffer, translucent, id-raster, material and character stages; `ViewFade::share` is its CPU twin. The dots move only while the view is jittered. Shadow views fade nothing.
+
+**Review (shapes from code, REND-60).** `MeshData::cylinder`, `cone`, `tapered_cylinder`, `tube` and `rounded_box` make closed shapes with normals, UVs and tangents, and `colored` gives one a vertex colour. `MeshData::append` adds one mesh to another at a place; `MeshJoiner` joins still shapes by key (the material) and block of the map into `JoinedMesh`es, whose `spawn` and `JoinedInstance::despawn` put them in the scene and take them out.
+
 ## Purpose and scope
 
 The renderer turns the simulated world into frames. It owns the per-frame **render graph** (the DAG
@@ -544,6 +548,7 @@ pub struct View {
     pub feature_mask: FeatureMask,
     pub quality: QualityTier,           // Low, Medium, High, Ultra, Cinematic
     pub priority: u8,
+    pub fade: ViewFade,                 // near and sight fades for flagged instances (REND-59); off by default
 }
 
 /// Camera component consumed by extraction to produce Main/SplitScreen views.
