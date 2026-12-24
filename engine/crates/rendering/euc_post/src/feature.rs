@@ -536,8 +536,8 @@ struct Gpu {
     taa_compact: bool,
     taa_layout: BindGroupLayout,
     down_first: PipelineHandle,
-    /// The light bloom's first level and composite (POST-36).
-    bloom_light: [PipelineHandle; 2],
+    /// The light bloom's first level, composite and the blur between them (POST-36).
+    bloom_light: [PipelineHandle; 3],
     down: PipelineHandle,
     up: PipelineHandle,
     upscale: PipelineHandle,
@@ -708,6 +708,8 @@ const TEXTURE_3D: BindingType = BindingType::SampledTexture {
     multisampled: false,
 };
 
+/// The light bloom's first level after its extra blur, with the smaller levels added (POST-36).
+const BLOOM_SOFT: &str = "post.bloom.soft";
 /// The most bloom levels a view builds (POST-31): the chain's scale
 /// (`BLOOM_CHAIN_SCALE` in `COMMON_WGSL`, an eighth) keeps up to this many summed levels within
 /// a half float's range. A readback of a `post.bloom.<i>` level holds that eighth: multiply by
@@ -1514,6 +1516,15 @@ impl RenderFeature for PostFeature {
                     COMPOSITE_WGSL,
                     "fs_composite_light",
                     composite_layout,
+                    hdr,
+                    &[],
+                )?,
+                fullscreen(
+                    ctx,
+                    "post.bloom.soften",
+                    BLOOM_WGSL,
+                    "fs_soften",
+                    bloom_layout,
                     hdr,
                     &[],
                 )?,
@@ -2383,8 +2394,14 @@ impl RenderFeature for PostFeature {
                 graph.create_texture(name, GraphTextureDesc::new(lw, lh, Format::Rgba16Float));
             }
             // The quarter-size level, where there is one, is the blur the flare and the dirt read.
-            let quarter = if light { 0 } else { names.len().min(2) - 1 };
-            blur_source = Some(names[quarter].clone());
+            blur_source = Some(if light {
+                let (lw, lh) = ((ow >> 2).max(1), (oh >> 2).max(1));
+                let desc = GraphTextureDesc::new(lw, lh, Format::Rgba16Float);
+                graph.create_texture(BLOOM_SOFT, desc);
+                BLOOM_SOFT.to_string()
+            } else {
+                names[names.len().min(2) - 1].clone()
+            });
             let first = if light {
                 gpu.bloom_light[0]
             } else {
@@ -2407,11 +2424,23 @@ impl RenderFeature for PostFeature {
                     false,
                 ));
             }
+            // A light chain's first level is blurred once more after the chain has read it, and the
+            // smaller levels are added to that.
+            if light {
+                let (src, dst) = (names[0].clone(), BLOOM_SOFT.to_string());
+                let name = "post.bloom.soften".to_string();
+                steps.push((name, src, dst, gpu.bloom_light[2], false));
+            }
             for i in (0..bloom_levels as usize - 1).rev() {
+                let dst = if light && i == 0 {
+                    BLOOM_SOFT.to_string()
+                } else {
+                    names[i].clone()
+                };
                 steps.push((
                     format!("post.bloom.up{i}"),
                     names[i + 1].clone(),
-                    names[i].clone(),
+                    dst,
                     pipes.2,
                     true,
                 ));
@@ -2460,7 +2489,6 @@ impl RenderFeature for PostFeature {
             }
         }
         if bloom_levels > 0 && bloom_on {
-            let names = ["post.bloom.0".to_string()];
             graph.create_texture(
                 POST_COLOR,
                 GraphTextureDesc::new(ow, oh, Format::Rgba16Float),
@@ -2472,7 +2500,11 @@ impl RenderFeature for PostFeature {
             };
             let composite_layout = gpu.composite_layout;
             let scene_name = color_source.clone();
-            let first = names[0].clone();
+            let first = if stack.bloom.light {
+                BLOOM_SOFT.to_string()
+            } else {
+                "post.bloom.0".to_string()
+            };
             let t = timer.clone();
             graph.add_pass(
                 "post.bloom.composite",

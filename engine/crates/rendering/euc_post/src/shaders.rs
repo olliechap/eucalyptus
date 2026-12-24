@@ -822,11 +822,13 @@ fn fs_down_first(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 
 // The light bloom's first level, a quarter of the output on each axis (POST-36): a tent over 8 by 8
-// source pixels, in 16 taps of 2 by 2, so a small highlight's glow holds as it moves.
+// source pixels, in 16 taps of 2 by 2, so a small highlight's glow holds as it moves. Each texel
+// covers exactly 4 by 4 pixels, whatever the output's size, so every tap lies on a pixel corner; the
+// last one to three pixels of a side 4 does not divide have no texel and repeat the edge.
 @fragment
 fn fs_down_first_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let size = vec2<f32>(textureDimensions(src_tex));
-    let uv = pos.xy / max(floor(size * 0.25), vec2<f32>(1.0));
+    let uv = pos.xy * 4.0 / size;
     let at = array<f32, 4>(-3.0, -1.0, 1.0, 3.0);
     let weight = array<f32, 4>(0.125, 0.375, 0.375, 0.125);
     var c = vec3<f32>(0.0);
@@ -836,6 +838,18 @@ fn fs_down_first_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f
         }
     }
     return first_level(c);
+}
+
+// The light bloom's first level blurred by four bilinear samples half a texel out, for the composite:
+// drawn as it is, a tiny highlight's few texels show as a square.
+@fragment
+fn fs_soften(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let t = 1.0 / vec2<f32>(textureDimensions(src_tex));
+    let uv = pos.xy * t;
+    let h = 0.5 * t;
+    let c = src_at(uv - h) + src_at(uv + h) + src_at(uv + vec2<f32>(h.x, -h.y))
+        + src_at(uv + vec2<f32>(-h.x, h.y));
+    return vec4<f32>(c * 0.25, 1.0);
 }
 
 fn first_level(blurred: vec3<f32>) -> vec4<f32> {
@@ -904,12 +918,14 @@ fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return blend_bloom(scene, b / 16.0);
 }
 
-// Four bilinear samples of the chain a pixel, half a texel out (POST-36).
+// Four bilinear samples of the chain a pixel, half a texel out (POST-36), each texel over the 4 by 4
+// pixels it was made from.
 @fragment
 fn fs_composite_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let scene = hdr_finite4(textureLoad(scene_tex, vec2<i32>(pos.xy), 0));
-    let uv = pos.xy / u_view.output.xy;
-    let h = 0.5 / vec2<f32>(textureDimensions(src_tex));
+    let size = vec2<f32>(textureDimensions(src_tex));
+    let uv = pos.xy / (4.0 * size);
+    let h = 0.5 / size;
     let b = src_at(uv - h) + src_at(uv + h) + src_at(uv + vec2<f32>(h.x, -h.y))
         + src_at(uv + vec2<f32>(-h.x, h.y));
     return blend_bloom(scene, b * 0.25);
