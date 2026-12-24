@@ -8,8 +8,8 @@ full, smaller check per merge". This ruling covers how it is done.
    - Evidence: a whole-suite run at four at once with no failed program, then one full
      `xtask ci --test-jobs 4` on the final commit that ends `ci ok`, with the counts of a run one at
      a time.
-   - It covers the serial mode of validation layers older than 1.4.304. On a newer layer each program
-     also runs its tests in parallel, so it needs a clean full run of its own first.
+   - It covers the serial mode of validation layers older than 1.4.304. It is barred
+     on 1.4.304 or later until the evidence in `reviews/validation-layer-ruling.md` item 2 is on file.
    - A test that fails keeps the run failed. Rerun its program alone at the same commit. If it fails
      alone, it is a real failure. If it passes alone, file it, then fix the test or make it run alone.
      Never widen a limit, ignore the test or retry silently. Until then, merge only on a run without

@@ -14,6 +14,7 @@ use euc_kernel::JobSystem;
 
 use crate::chunk::scan_file;
 use crate::codesign::{sign_image, CodeSignConfig, CodeSignOutcome};
+use crate::content_key::{the_content_key, CONTENT_KEY_ENV};
 use crate::integrity::{build_manifest_in, integrity_text};
 use crate::machine_paths::MachinePaths;
 use crate::manifest::{check_name, check_rel_path, MANIFEST_FORMAT};
@@ -26,8 +27,8 @@ use crate::verify::files_under;
 use crate::warmup::{pso_entries, PSO_MANIFEST_FILE};
 use crate::{
     BuildId, ChunkParams, Digest, FileRole, MpakEntry, MpakRoot, NoticesRef, PackageError,
-    PackageManifest, PackagedFile, PlatformTarget, PsoPayloadRef, INTEGRITY_FILE, MANIFEST_FILE,
-    SIGNATURE_FILE,
+    PackageManifest, PackagedFile, PlatformTarget, PsoPayloadRef, PublicKey, INTEGRITY_FILE,
+    MANIFEST_FILE, SIGNATURE_FILE,
 };
 
 /// Everything one package is made from.
@@ -118,6 +119,9 @@ pub struct PackedImage {
     /// `integrity.ron`, the client's anti-cheat build manifest (PKG-13).
     pub integrity: Vec<u8>,
     pub codesign: Vec<CodeSignOutcome>,
+    /// The id of the content key the executable carries, which is the key this pack is signed
+    /// with (IO-37). `None`: the game does not check its content's signature.
+    pub content_key: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -211,6 +215,7 @@ impl Packager {
         });
         // The executable first, then each shipped ELF shared library under its own id
         // (PKG-26), so a crash frame in a library is named too.
+        let carried = the_content_key(&layout.executable, &prepared.bytes)?;
         let mut published: Vec<ReleaseBinary> = prepared
             .id
             .iter()
@@ -315,6 +320,8 @@ impl Packager {
                 "the cooked content holds more than one .mreg registry".into(),
             ));
         }
+        let packaged = staged.iter().any(|file| file.role == FileRole::Package);
+        check_content_key(carried.as_ref(), &key.public_key(), packaged, req.shipping)?;
         let mut pso_entries_count = None;
         if let Some(dir) = &req.pso_dir {
             let manifest_path = dir.join(PSO_MANIFEST_FILE);
@@ -424,6 +431,7 @@ impl Packager {
             signature,
             integrity,
             codesign,
+            content_key: carried.map(|key| key.key_id()),
         })
     }
 
@@ -554,6 +562,39 @@ impl Packager {
             symbols: None,
             manifest_hash: Digest::ZERO,
         })
+    }
+}
+
+/// Whether a program that carries the content key `carried` may ship content signed with
+/// `signing` (IO-37). `packaged`: the image holds a `.mpak`, which the pack signs.
+fn check_content_key(
+    carried: Option<&PublicKey>,
+    signing: &PublicKey,
+    packaged: bool,
+    shipping: bool,
+) -> Result<(), PackageError> {
+    let refuse = |why: String| Err(PackageError::Invalid(why));
+    match carried {
+        None if shipping && packaged => refuse(format!(
+            "the game carries no content key, so it would load content anyone changed: take it \
+             with `desc.content_key = euc_client::content_key!();` and build with {CONTENT_KEY_ENV} \
+             set (euc-package builds it so; for --binary, `euc-package content-key --key <file>` \
+             prints the value)"
+        )),
+        None => Ok(()),
+        Some(key) if key.as_bytes() != signing.as_bytes() => refuse(format!(
+            "the game trusts content signed with key {}, but this pack signs with key {}: build it \
+             with {CONTENT_KEY_ENV} for the key it is packed with",
+            key.key_id(),
+            signing.key_id()
+        )),
+        Some(key) if !packaged => refuse(format!(
+            "the game trusts only a content package signed with key {}, but this pack holds no \
+             .mpak: it would refuse its content folder. Pack the cook's content.mpak, or build \
+             without {CONTENT_KEY_ENV}",
+            key.key_id()
+        )),
+        Some(_) => Ok(()),
     }
 }
 
@@ -1002,6 +1043,82 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Adds `key` to the stand-in program, as a build with `EUC_CONTENT_KEY` carries it.
+    fn carry_key(request: &PackRequest, key: &SigningKey) {
+        let mut binary = std::fs::read(&request.executable).unwrap();
+        binary.extend(crate::content_key_value(&key.public_key()).into_bytes());
+        std::fs::write(&request.executable, binary).unwrap();
+    }
+
+    /// Packs the fixture, its program carrying `keys`, with `key`; `content` keeps its `.mpak`.
+    fn pack_carrying(
+        name: &str,
+        keys: &[&SigningKey],
+        key: &SigningKey,
+        shipping: bool,
+        content: bool,
+    ) -> Result<PackedImage, String> {
+        let dir = temp_dir(name);
+        let mac = PlatformTarget::pc(PcOs::Macos, Arch::Aarch64, PcStore::Sideload);
+        let mut request = fixture_request(&dir, mac);
+        request.shipping = shipping;
+        request.bundle_id = Some("org.example.fixture".into());
+        for key in keys {
+            carry_key(&request, key);
+        }
+        if !content {
+            std::fs::remove_file(dir.join("inputs/content/base.mpak")).unwrap();
+        }
+        let image = dir.join("image");
+        let packed = Packager::new(&PackageSettings::default())
+            .unwrap()
+            .pack(&request, &image, key, &CodeSignConfig::default())
+            .map_err(|err| err.to_string());
+        assert_eq!(image.exists(), packed.is_ok(), "a refusal leaves nothing");
+        let _ = std::fs::remove_dir_all(&dir);
+        packed
+    }
+
+    /// IO-37: a program that trusts another key, or two, would refuse the content it ships with.
+    #[test]
+    fn a_pack_refuses_a_binary_that_trusts_another_key() {
+        let key = test_key(KeyKind::Dev, "content-mine");
+        let other = test_key(KeyKind::Dev, "content-other");
+        let id = |key: &SigningKey| key.public_key().key_id();
+        let packed = pack_carrying("content-key-mine", &[&key], &key, false, true).unwrap();
+        assert_eq!(packed.content_key, Some(id(&key)));
+        for keys in [&[&other][..], &[&key, &other][..]] {
+            let err = pack_carrying("content-key-other", keys, &key, false, true).unwrap_err();
+            assert!(
+                err.contains(&id(&key)) && err.contains(&id(&other)),
+                "{err}"
+            );
+        }
+        // Without shipping a program with no key packs, and the pack says so.
+        let packed = pack_carrying("content-key-none", &[], &key, false, true).unwrap();
+        assert_eq!(packed.content_key, None);
+    }
+
+    /// IO-37: what ships checks its content.
+    #[test]
+    fn a_shipping_pack_with_packages_needs_a_content_key() {
+        let key = test_key(KeyKind::Release, "content-ship");
+        let err = pack_carrying("content-ship-none", &[], &key, true, true).unwrap_err();
+        assert!(err.contains("carries no content key"), "{err}");
+        assert!(err.contains("content_key!()"), "{err}");
+        pack_carrying("content-ship-keyed", &[&key], &key, true, true).unwrap();
+        // Loose content has no signature to check.
+        pack_carrying("content-ship-loose", &[], &key, true, false).unwrap();
+    }
+
+    /// IO-37: a program with a key loads no folder, so a pack without a package cannot run.
+    #[test]
+    fn a_keyed_binary_without_a_package_is_refused() {
+        let key = test_key(KeyKind::Dev, "content-loose");
+        let err = pack_carrying("content-loose", &[&key], &key, false, false).unwrap_err();
+        assert!(err.contains("holds no .mpak"), "{err}");
+    }
+
     #[test]
     fn packing_refuses_dev_keys_for_shipping_and_existing_images() {
         let dir = temp_dir("pack-refuse");
@@ -1032,6 +1149,8 @@ pub(crate) mod tests {
         let mac = PlatformTarget::pc(PcOs::Macos, Arch::Aarch64, PcStore::Sideload);
         request.target = mac;
         let release = test_key(KeyKind::Release, "refuse-release");
+        // A shipping program carries the key its content is signed with (IO-37).
+        carry_key(&request, &release);
         assert!(packer
             .pack(
                 &request,

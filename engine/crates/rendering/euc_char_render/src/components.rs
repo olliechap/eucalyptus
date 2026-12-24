@@ -25,6 +25,8 @@ pub struct SkinnedCharacter {
     pub cast_shadow: bool,
     /// 0 solid to 1 gone, as [`crate::Characters::set_fade`].
     pub fade: f32,
+    /// How it fades near the camera or in its way, as [`crate::Characters::set_fade_flags`].
+    pub fade_flags: u32,
 }
 
 impl SkinnedCharacter {
@@ -36,6 +38,7 @@ impl SkinnedCharacter {
             scale: Vec3::ONE,
             cast_shadow: true,
             fade: 0.0,
+            fade_flags: 0,
         }
     }
 }
@@ -73,6 +76,8 @@ pub struct CrowdCharacter {
     /// A standard material from the GPU scene, drawn opaque (CHAR-26 brings the rest).
     pub material: MaterialId,
     pub scale: Vec3,
+    /// How it fades near the camera or in its way, as [`crate::Crowds::set_fade_flags`].
+    pub fade_flags: u32,
 }
 
 impl CrowdCharacter {
@@ -82,6 +87,7 @@ impl CrowdCharacter {
             mesh,
             material,
             scale: Vec3::ONE,
+            fade_flags: 0,
         }
     }
 }

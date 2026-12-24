@@ -11,7 +11,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--bin <name>] [--content <content.mpak>] [--content-etc2 <content.mpak>] [--package <release dir>] [--gateway <https url> [--gateway-cert-hash <sha-256 hex>]...] [--target-dir <dir>] [--no-default-features] [--features <list>] [--serve [port] [--listen <address>]] [--smoke [shot.png] | --smoke --no-browser] [--page <game page.html>]\n       cargo run -p xtask -- web --smoke [shot.png | --no-browser] [--package] [--page <page.html>]   (the engine's 2D fixture)";
+pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--bin <name>] [--content <content.mpak>] [--content-etc2 <content.mpak>] [--key <signing key file>] [--package <release dir>] [--gateway <https url> [--gateway-cert-hash <sha-256 hex>]...] [--target-dir <dir>] [--no-default-features] [--features <list>] [--serve [port] [--listen <address>]] [--smoke [shot.png] | --smoke --no-browser] [--page <game page.html>]\n       cargo run -p xtask -- web --smoke [shot.png | --no-browser] [--package] [--page <page.html>]   (the engine's 2D fixture)";
 
 /// The port `--serve` listens on when none is given.
 pub const DEFAULT_PORT: u16 = 8000;
@@ -29,6 +29,10 @@ pub struct Args {
     /// The `web-client-etc2` cook's package, shipped beside `content` for adapters without BC
     /// (APIPE-50b); the page picks one by the adapter's features.
     pub content_etc2: Option<PathBuf>,
+    /// `--key`: the signing key file (`euc-package keygen`) whose public half the game carries as
+    /// its content key and whose secret half signs the packages in the folder (IO-37). Only
+    /// `euc-package` reads it.
+    pub key: Option<PathBuf>,
     /// The loopback port to serve the folder on once it is built.
     pub serve: Option<u16>,
     /// `--listen`: the address `--serve` listens on, beyond loopback, for a phone on the same
@@ -91,6 +95,7 @@ impl Args {
                 "--content-etc2" => {
                     out.content_etc2 = Some(PathBuf::from(value(&mut args, &arg)?));
                 }
+                "--key" => out.key = Some(PathBuf::from(value(&mut args, &arg)?)),
                 "--serve" => {
                     let port = match args.peek() {
                         Some(next) if !next.starts_with('-') => {
@@ -157,8 +162,18 @@ impl Args {
             }
         }
         if out.smoke.is_some() && manifest.is_none() && dir.is_none() {
+            if out.key.is_some() {
+                return Err(format!(
+                    "--key is for a game: the fixture is signed with a key of its own; usage: {USAGE}"
+                ));
+            }
             out.fixture = true;
             return Ok(out);
+        }
+        if out.key.is_some() && out.content.is_none() {
+            return Err(format!(
+                "--key signs the game's content package: name it with --content; usage: {USAGE}"
+            ));
         }
         out.manifest_path =
             manifest.ok_or_else(|| format!("name the game's manifest; usage: {USAGE}"))?;
@@ -342,6 +357,184 @@ fn fixture_package_with(ranged: bool, start: bool) -> Result<Vec<u8>, String> {
     writer.finish().map_err(error)
 }
 
+/// The build variable a game's content key comes in, and what its value starts with (IO-37):
+/// `euc_package::CONTENT_KEY_ENV` and `CONTENT_KEY_PREFIX`, the same literals.
+const CONTENT_KEY_ENV: &str = "EUC_CONTENT_KEY";
+const CONTENT_KEY_PREFIX: &str = "euc-content-key:";
+/// `euc_package::web::CONTENT_SIGNATURE`, the same literal: the release report's line.
+const CONTENT_SIGNATURE: &str = "content signature: ";
+
+/// An ed25519 key the smoke signs its fixture's packages with (IO-37): made at run time from a
+/// label, so no key is checked in and the fixture's build does not change from run to run. It
+/// protects nothing.
+struct FixtureKey(ed25519_dalek::SigningKey);
+
+impl FixtureKey {
+    fn new(label: &str) -> Self {
+        let seed = blake3::hash(label.as_bytes());
+        Self(ed25519_dalek::SigningKey::from_bytes(seed.as_bytes()))
+    }
+
+    /// The key the fixture is built with.
+    fn trusted() -> Self {
+        Self::new("euc web smoke fixture")
+    }
+
+    /// The [`CONTENT_KEY_ENV`] value that builds a game trusting this key.
+    fn value(&self) -> String {
+        let digits: String = self
+            .0
+            .verifying_key()
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!("{CONTENT_KEY_PREFIX}{digits}")
+    }
+
+    fn id(&self) -> String {
+        euc_io::VerifyingKey::from_bytes(self.0.verifying_key().to_bytes())
+            .map(|key| key.id())
+            .unwrap_or_default()
+    }
+
+    /// Writes `bytes`, a package, to `path` signed with this key, and returns what was written.
+    fn write_signed(&self, path: &Path, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        let failed = |err: &dyn std::fmt::Display| format!("{}: {err}", path.display());
+        fs::write(path, bytes).map_err(|err| failed(&err))?;
+        euc_io::sign_package(path, self).map_err(|err| failed(&err))?;
+        fs::read(path).map_err(|err| failed(&err))
+    }
+}
+
+impl euc_io::PackageSigner for FixtureKey {
+    fn public_key(&self) -> [u8; 32] {
+        self.0.verifying_key().to_bytes()
+    }
+
+    fn sign(&self, message: &[u8]) -> [u8; 64] {
+        use ed25519_dalek::Signer;
+        self.0.sign(message).to_bytes()
+    }
+}
+
+/// `euc-package <args>`, built in release as `xtask package` builds it.
+fn euc_package(engine: &Path) -> Command {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = Command::new(cargo);
+    command
+        .args(["run", "-q", "--release", "--manifest-path"])
+        .arg(engine.join("Cargo.toml"))
+        .args(["-p", "euc_package", "--bin", "euc-package", "--"])
+        .stdin(Stdio::null());
+    command
+}
+
+/// The game's repository, which `--key` must lie outside: the nearest folder above its workspace
+/// with `.git`, else the workspace.
+fn project_of(workspace: &Path) -> &Path {
+    workspace
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(workspace)
+}
+
+/// The [`CONTENT_KEY_ENV`] value the build runs with: the fixture's own, `--key`'s as
+/// `euc-package content-key` prints it, or none.
+fn content_key(engine: &Path, args: &Args, project: &Path) -> Result<Option<String>, String> {
+    if args.fixture {
+        return Ok(Some(FixtureKey::trusted().value()));
+    }
+    let Some(key) = &args.key else {
+        return Ok(None);
+    };
+    let output = euc_package(engine)
+        .arg("content-key")
+        .arg("--key")
+        .arg(key)
+        .arg("--project")
+        .arg(project)
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|err| format!("could not run cargo: {err}"))?;
+    let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() || !value.starts_with(CONTENT_KEY_PREFIX) {
+        return Err(format!(
+            "web: euc-package could not read the key {}",
+            key.display()
+        ));
+    }
+    Ok(Some(value))
+}
+
+/// Gives the build its content key, or takes the variable away, so a stray export never decides
+/// what a game trusts (IO-37).
+fn set_content_key(build: &mut Command, value: Option<&str>) {
+    match value {
+        Some(value) => build.env(CONTENT_KEY_ENV, value),
+        None => build.env_remove(CONTENT_KEY_ENV),
+    };
+}
+
+/// The wasm of a game built with a content key must carry it, or the game would check nothing.
+fn check_wasm_key(wasm: &[u8], value: &str) -> Result<(), String> {
+    if wasm
+        .windows(value.len())
+        .any(|window| window == value.as_bytes())
+    {
+        return Ok(());
+    }
+    Err("web: the game does not take its content key: add `desc.content_key = euc_client::content_key!();`".into())
+}
+
+/// Signs the packages `names` in the folder `dir`, copies of the cook's, which stay as they are.
+fn sign_site(
+    engine: &Path,
+    args: &Args,
+    project: &Path,
+    dir: &Path,
+    names: &[&str],
+) -> Result<(), String> {
+    let packages: Vec<PathBuf> = [PACKAGE, PACKAGE_ETC2]
+        .into_iter()
+        .filter(|name| names.contains(name))
+        .map(|name| dir.join(name))
+        .collect();
+    if args.fixture {
+        for package in &packages {
+            euc_io::sign_package(package, &FixtureKey::trusted())
+                .map_err(|err| format!("{}: {err}", package.display()))?;
+        }
+        return Ok(());
+    }
+    let Some(key) = &args.key else {
+        return Ok(());
+    };
+    let status = euc_package(engine)
+        .arg("sign-content")
+        .arg("--key")
+        .arg(key)
+        .arg("--project")
+        .arg(project)
+        .args(&packages)
+        .status()
+        .map_err(|err| format!("could not run cargo: {err}"))?;
+    if !status.success() {
+        return Err("web: euc-package could not sign the content".into());
+    }
+    Ok(())
+}
+
+/// The release of a game built with a content key must report that its content is checked: the
+/// key is read from the wasm as shipped, so a `wasm-opt` that broke it up shows here.
+fn check_release_key(report: &str) -> Result<(), String> {
+    let checked = format!("{CONTENT_SIGNATURE}checked with key ");
+    if report.lines().any(|line| line.starts_with(&checked)) {
+        return Ok(());
+    }
+    Err("web: the release's wasm carries no content key, though the game was built with one: its content would not be checked".into())
+}
+
 /// The `<meta name>` under which a page pins each package it names (IO-24):
 /// `euc_package::web::CONTENT_DIGESTS_META` and `euc_client::CONTENT_DIGESTS_META`, the same
 /// literal.
@@ -415,6 +608,8 @@ fn pin_dev_page(index: &Path, dir: &Path, names: &[&str]) -> Result<(), String> 
 pub struct Built {
     pub dir: PathBuf,
     pub files: Vec<(String, u64)>,
+    /// The wasm carries a content key, which signed the folder's packages (IO-37).
+    pub keyed: bool,
 }
 
 /// Builds the game the arguments name into their folder. `engine` is the engine workspace (the
@@ -454,6 +649,9 @@ pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
         // (KERN-45): a development build, still optimised.
         build.env("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "true");
     }
+    let project = project_of(&game.workspace);
+    let key = content_key(engine, args, project)?;
+    set_content_key(&mut build, key.as_deref());
     build.args(["build", "--release", "--target", TARGET, "--bin", &game.bin]);
     if args.no_default_features {
         build.arg("--no-default-features");
@@ -497,6 +695,11 @@ pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
     if !status.success() {
         return Err(format!("web: wasm-bindgen failed on {}", wasm.display()));
     }
+    if let Some(value) = &key {
+        let bound = args.out.join("game_bg.wasm");
+        let bytes = fs::read(&bound).map_err(|err| format!("{}: {err}", bound.display()))?;
+        check_wasm_key(&bytes, value)?;
+    }
     let index = args.out.join("index.html");
     let gateway = args
         .gateway
@@ -530,6 +733,7 @@ pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
         fs::copy(content, &to).map_err(|err| format!("{}: {err}", content.display()))?;
         names.push(PACKAGE_ETC2);
     }
+    sign_site(engine, args, project, &args.out, &names)?;
     pin_dev_page(&index, &args.out, &names)?;
     let files = names
         .into_iter()
@@ -541,6 +745,7 @@ pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
     Ok(Built {
         dir: args.out.clone(),
         files,
+        keyed: key.is_some(),
     })
 }
 
@@ -551,26 +756,27 @@ pub fn package(engine: &Path, args: &Args, built: &Built, release: &Path) -> Res
     if args.fixture && release.exists() {
         fs::remove_dir_all(release).map_err(|err| format!("{}: {err}", release.display()))?;
     }
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     println!("== web: euc-package package --target web");
-    let status = Command::new(cargo)
-        .args(["run", "-q", "--release", "--manifest-path"])
-        .arg(engine.join("Cargo.toml"))
-        .args(["-p", "euc_package", "--bin", "euc-package", "--"])
+    let output = euc_package(engine)
         .args(["package", "--target", "web", "--site"])
         .arg(&built.dir)
         .arg("--out")
         .arg(release)
         .arg("--manifest-path")
         .arg(&args.manifest_path)
-        .stdin(Stdio::null())
-        .status()
+        .stderr(Stdio::inherit())
+        .output()
         .map_err(|err| format!("could not run cargo: {err}"))?;
-    if !status.success() {
+    let report = String::from_utf8_lossy(&output.stdout);
+    print!("{report}");
+    if !output.status.success() {
         return Err(format!(
             "web: euc-package could not write the web release {}",
             release.display()
         ));
+    }
+    if built.keyed {
+        check_release_key(&report)?;
     }
     Ok(())
 }
@@ -1726,6 +1932,8 @@ fn smoke_on(
     if fixture {
         // The fixture's page pins its package, fetched whole (IO-24).
         check_pinned(&start_lines)?;
+        // And its wasm carries the key that signed it (IO-37).
+        check_signed(&start_lines)?;
     }
     if fixture {
         // The fixture loses its device a few frames in; wait for the page to recover and the
@@ -1871,6 +2079,7 @@ fn smoke_on(
         missing_package(&mut page, dir, port)?;
         ranged_package(&mut page, dir, port)?;
         wrong_pin(&mut page, dir, port)?;
+        wrong_signature(&mut page, dir, port)?;
     }
     Ok(Run {
         shot: shot.to_path_buf(),
@@ -2407,8 +2616,7 @@ fn ranged_package(page: &mut crate::cdp::Page, dir: &Path, port: u16) -> Result<
             )
             .map_err(|err| err.to_string())?;
             let data = bytes.len() as u64 - header.data_off;
-            fs::write(ranged.join(&package), &bytes)
-                .map_err(|err| format!("{}: {err}", ranged.display()))?;
+            let bytes = FixtureKey::trusted().write_signed(&ranged.join(&package), &bytes)?;
             // The page pins the package it is served (IO-24).
             repin_page(&ranged, &package, &bytes, false)?;
             {
@@ -2426,6 +2634,7 @@ fn ranged_package(page: &mut crate::cdp::Page, dir: &Path, port: u16) -> Result<
                 })?;
                 let lines = console_lines(&page.events[seen..]);
                 check_pinned(&lines).map_err(|err| format!("{what}: {err}"))?;
+                check_signed(&lines).map_err(|err| format!("{what}: {err}"))?;
                 let fetched = start_set_bytes(&lines)?;
                 check_start_set(fetched, data, whole).map_err(|err| {
                     failure(
@@ -2507,8 +2716,8 @@ fn wrong_pin(page: &mut crate::cdp::Page, dir: &Path, port: u16) -> Result<(), S
             (whole, "fetched whole"),
             (fixture_ranged_package(true)?, "over HTTP"),
         ] {
-            fs::write(wrong.join(&package), &bytes)
-                .map_err(|err| format!("{}: {err}", wrong.display()))?;
+            // Signed with the fixture's key, so only the pin is wrong.
+            let bytes = FixtureKey::trusted().write_signed(&wrong.join(&package), &bytes)?;
             let pinned = repin_page(&wrong, &package, &bytes, true)?;
             println!("== web smoke: a page that pins another package, {what}");
             let seen = page.events.len();
@@ -2572,6 +2781,131 @@ fn check_wrong_pin(
         .collect();
     if !panics.is_empty() {
         return Err(failure("a wrong pin panicked", &panics));
+    }
+    Ok(())
+}
+
+/// The page logged that its package is signed with the fixture's key (IO-37).
+fn check_signed(lines: &[String]) -> Result<(), String> {
+    let signed = format!("euc: content signed by {} ", FixtureKey::trusted().id());
+    if lines.iter().any(|line| line.starts_with(&signed)) {
+        Ok(())
+    } else {
+        Err(format!(
+            "web smoke failed: the page did not say its package is signed with the fixture's key (`{}`)",
+            signed.trim_end()
+        ))
+    }
+}
+
+/// IO-37: the fixture's package unsigned, and signed with another key, must stop the page with
+/// the `Untrusted` text on both routes. The page pins each to its own digest, which leaves the
+/// signature out, so it is the signature check alone that refuses it.
+fn wrong_signature(page: &mut crate::cdp::Page, dir: &Path, port: u16) -> Result<(), String> {
+    const FOLDER: &str = "wrong-signature";
+    let folder = dir.join(FOLDER);
+    fs::create_dir_all(&folder).map_err(|err| format!("{}: {err}", folder.display()))?;
+    let result = (|| -> Result<(), String> {
+        let mut package = PACKAGE.to_string();
+        let entries = fs::read_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".mpak") {
+                package = name;
+            } else if !name.contains(".mpak") && entry.file_type().is_ok_and(|kind| kind.is_file())
+            {
+                fs::copy(entry.path(), folder.join(&name))
+                    .map_err(|err| format!("{}: {err}", entry.path().display()))?;
+            }
+        }
+        let other = FixtureKey::new("another web smoke fixture");
+        for (bytes, route) in [
+            (fixture_package()?, "fetched whole"),
+            (fixture_ranged_package(true)?, "over HTTP"),
+        ] {
+            for (signer, what, fault) in [
+                (None, "an unsigned package", "the package is not signed"),
+                (
+                    Some(&other),
+                    "a package signed with another key",
+                    "its signature does not match",
+                ),
+            ] {
+                println!("== web smoke: {what}, {route}");
+                let at = folder.join(&package);
+                let served = match signer {
+                    Some(key) => key.write_signed(&at, &bytes)?,
+                    None => {
+                        fs::write(&at, &bytes).map_err(|err| format!("{}: {err}", at.display()))?;
+                        bytes.clone()
+                    }
+                };
+                repin_page(&folder, &package, &served, false)?;
+                let seen = page.events.len();
+                let line = page
+                    .call(
+                        "Page.navigate",
+                        serde_json::json!({ "url": format!("http://127.0.0.1:{port}/{FOLDER}/") }),
+                    )
+                    .and_then(|_| evaluate(page, &failure_script()))
+                    .map_err(|err| format!("web smoke failed: {what} {route}: {err}"))?;
+                check_wrong_signature(
+                    line.as_str().unwrap_or_default(),
+                    &page_errors(&page.events[seen..]),
+                    &console_lines(&page.events[seen..]),
+                    fault,
+                )
+                .map_err(|err| format!("{err} ({what}, {route})"))?;
+            }
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&folder);
+    result
+}
+
+/// A refused signature's loading line and console errors both carry the `Untrusted` text with the
+/// fixture's key and `fault`; nothing past the tables loaded and nothing panicked.
+fn check_wrong_signature(
+    line: &str,
+    errors: &[String],
+    lines: &[String],
+    fault: &str,
+) -> Result<(), String> {
+    let text = format!(
+        "is not signed with this game's content key {}: {fault}",
+        FixtureKey::trusted().id()
+    );
+    if !line.contains(&text) {
+        return Err(format!(
+            "web smoke failed: with a wrong signature the page says {line:?}, not that its package {text}"
+        ));
+    }
+    if !errors
+        .iter()
+        .any(|error| error.starts_with("console:") && error.contains(&text))
+    {
+        return Err(failure(
+            "with a wrong signature the console did not say so",
+            errors,
+        ));
+    }
+    if let Some(loaded) = lines.iter().find(|line| {
+        ["start set in", "pinned", "signed by"]
+            .iter()
+            .any(|what| line.starts_with(&format!("euc: content {what}")))
+    }) {
+        return Err(format!(
+            "web smoke failed: with a wrong signature the page still loaded: {loaded}"
+        ));
+    }
+    let panics: Vec<String> = errors
+        .iter()
+        .filter(|error| error.contains("panicked") || error.contains("RuntimeError"))
+        .cloned()
+        .collect();
+    if !panics.is_empty() {
+        return Err(failure("a wrong signature panicked", &panics));
     }
     Ok(())
 }
@@ -3273,6 +3607,104 @@ mod tests {
         assert!(check_wrong_pin(&line, &[console, panic], &[], &pinned).is_err());
         assert!(check_pinned(&["euc: content pinned 0123456789abcdef (build 0)".into()]).is_ok());
         assert!(check_pinned(&[]).is_err());
+    }
+
+    /// IO-37: a refused signature must stop the page with the `Untrusted` text, in the console
+    /// too, naming the fixture's key and the fault, with nothing loaded and nothing panicking.
+    #[test]
+    fn a_wrong_signature_must_stop_the_page_and_say_so() {
+        let key = FixtureKey::trusted();
+        let fault = "the package is not signed";
+        let line = format!(
+            "The game could not start: `content.mpak` is not signed with this game's content key {}: {fault}",
+            key.id()
+        );
+        let console = format!("console: {line}");
+        let errors = std::slice::from_ref(&console);
+        assert!(check_wrong_signature(&line, errors, &[], fault).is_ok());
+        let other = "its signature does not match";
+        assert!(check_wrong_signature(&line, errors, &[], other).is_err());
+        let another = line.replace(&key.id(), &FixtureKey::new("another").id());
+        assert!(check_wrong_signature(&another, errors, &[], fault).is_err());
+        assert!(check_wrong_signature(&line, &[], &[], fault).is_err());
+        for loaded in [
+            "euc: content start set in, 10 of 20 bytes over HTTP",
+            "euc: content pinned 0123456789abcdef (build 0)",
+            "euc: content signed by 0123456789abcdef (build 0)",
+        ] {
+            assert!(check_wrong_signature(&line, errors, &[loaded.into()], fault).is_err());
+        }
+        let panicked = [console.clone(), "page: panicked at x".to_string()];
+        assert!(check_wrong_signature(&line, &panicked, &[], fault).is_err());
+        // The line a page that checked its package logs.
+        let signed = |id: &str| format!("euc: content signed by {id} (build 0)");
+        assert!(check_signed(&[signed(&key.id())]).is_ok());
+        assert!(check_signed(&[signed(&FixtureKey::new("another").id())]).is_err());
+        assert!(check_signed(&[]).is_err());
+    }
+
+    /// IO-37: a build with a key must end in a wasm, and a release, that carry it.
+    #[test]
+    fn a_wasm_without_the_key_is_refused() {
+        let value = FixtureKey::trusted().value();
+        assert_eq!(value, FixtureKey::trusted().value(), "the same every run");
+        let wasm = format!("\0asm{CONTENT_KEY_PREFIX}..{value}abc");
+        assert!(check_wasm_key(wasm.as_bytes(), &value).is_ok());
+        let other = FixtureKey::new("another").value();
+        for wasm in ["\0asm", CONTENT_KEY_PREFIX, &other, &value[..79]] {
+            let err = check_wasm_key(wasm.as_bytes(), &value).unwrap_err();
+            assert!(
+                err.contains("the game does not take its content key"),
+                "{err}"
+            );
+            assert!(err.contains("euc_client::content_key!()"), "{err}");
+        }
+        let report = "wasm-opt: skipped\ncontent signature: checked with key 0123456789abcdef\n";
+        assert!(check_release_key(report).is_ok());
+        assert!(
+            check_release_key("content signature: not checked (built without --key)\n").is_err()
+        );
+        assert!(check_release_key("").is_err());
+        // A build without a key takes away one left in the environment.
+        let env = |value: Option<&str>| {
+            let mut build = Command::new("cargo");
+            build.env(CONTENT_KEY_ENV, "stray");
+            set_content_key(&mut build, value);
+            build
+                .get_envs()
+                .find(|(name, _)| *name == CONTENT_KEY_ENV)
+                .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+        };
+        assert_eq!(env(None), None);
+        assert_eq!(env(Some(&value)), Some(value));
+        // The literals are packaging's.
+        let packaging =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/build-ops/euc_package/src");
+        let source = fs::read_to_string(packaging.join("content_key.rs")).unwrap();
+        assert!(source.contains(&format!("CONTENT_KEY_ENV: &str = \"{CONTENT_KEY_ENV}\"")));
+        assert!(source.contains(&format!(
+            "CONTENT_KEY_PREFIX: &str = \"{CONTENT_KEY_PREFIX}\""
+        )));
+        let source = fs::read_to_string(packaging.join("web.rs")).unwrap();
+        assert!(source.contains(&format!(
+            "CONTENT_SIGNATURE: &str = \"{CONTENT_SIGNATURE}\""
+        )));
+        assert!(source.contains("{CONTENT_SIGNATURE}checked with key {key}"));
+    }
+
+    /// IO-37: `--key` signs a named game's `--content`; the fixture has a key of its own.
+    #[test]
+    fn web_key_arguments_parse() {
+        let args = |s: &str| Args::parse(s.split_whitespace().map(String::from).collect());
+        let game = "--manifest-path g/Cargo.toml --out web";
+        let parsed = args(&format!("{game} --content c.mpak --key ../secret/game.key")).unwrap();
+        assert_eq!(parsed.key, Some(PathBuf::from("../secret/game.key")));
+        assert_eq!(args(game).unwrap().key, None);
+        assert!(args(&format!("{game} --content c.mpak --key")).is_err());
+        let err = args(&format!("{game} --key k")).unwrap_err();
+        assert!(err.contains("--content"), "{err}");
+        let err = args("--smoke --key k").unwrap_err();
+        assert!(err.contains("a key of its own"), "{err}");
     }
 
     #[test]

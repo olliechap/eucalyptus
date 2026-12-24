@@ -1,0 +1,73 @@
+// What must be true before a web release ships.
+//
+// Approved: reviews/pkg07-ruling.md, qa-lead (delegated, 2026-12-23)
+//
+// The engine's own release requirements, in its own words. This repository is public: no platform
+// holder's requirement ids, titles, text or paraphrases go in this file. Those belong in a
+// checklist kept outside the repository and given with `--checklist`.
+//
+// An `Auto` row passes by its verification gate and nothing else; `evidence` says what that gate
+// checks for the row. A `Manual` row needs a person's sign-off for the exact build. An agent never
+// signs off or waives a row, and no delegated ruling does. A change to a row needs a person.
+//
+// Check with: cargo run -p euc_package --bin euc-package -- cert check
+(
+    platform: Web,
+    items: [
+        (
+            id: "EUC-WEB-01",
+            owner: "security",
+            kind: Auto(gate: "gate.unit"),
+            text: "The page pins every content package, and another package is refused.",
+            evidence: "euc_package src/web.rs: the_page_pins_each_package_it_ships, a_package_the_release_cannot_pin_is_refused_before_anything_is_written; euc_client src/content.rs: a_page_that_pins_must_pin_the_package_it_loads, a_whole_package_mounts_only_when_it_is_the_pinned_one",
+            waivable: false,
+        ),
+        (
+            id: "EUC-WEB-02",
+            owner: "architect",
+            kind: Auto(gate: "gate.unit"),
+            text: "The release carries licence notices for its code and content.",
+            evidence: "euc_package src/web.rs: the_page_imports_the_hashed_module_and_names_the_hashed_package (NOTICES.txt and notices.json in the release); src/notices.rs: notices_list_linked_crates_with_texts_and_content",
+            waivable: false,
+        ),
+        (
+            id: "EUC-WEB-20",
+            owner: "qa-lead",
+            kind: Manual,
+            text: "`xtask web --smoke --package` passed on this commit (a gate later: VER-71).",
+            waivable: false,
+        ),
+        (
+            id: "EUC-WEB-21",
+            owner: "qa-lead",
+            kind: Manual,
+            text: "The live host answers range requests, sends the release's cache headers and serves over HTTPS.",
+            waivable: false,
+        ),
+        (
+            id: "EUC-WEB-22",
+            owner: "qa-lead",
+            kind: Manual,
+            text: "The game plays in each browser and on each phone the store page names, including touch and rotation.",
+        ),
+        (
+            id: "EUC-WEB-23",
+            owner: "qa-lead",
+            kind: Manual,
+            text: "A browser the game cannot run on gets a clear message.",
+        ),
+        (
+            id: "EUC-WEB-24",
+            owner: "qa-lead",
+            kind: Manual,
+            text: "Hiding the tab, losing the network and reloading do not lose progress the game promised to keep.",
+        ),
+        (
+            id: "EUC-WEB-25",
+            owner: "security",
+            kind: Manual,
+            text: "Storage and telemetry wait for consent where the law asks for it, and the privacy policy is linked.",
+            waivable: false,
+        ),
+    ],
+)

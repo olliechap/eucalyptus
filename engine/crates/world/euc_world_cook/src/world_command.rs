@@ -19,6 +19,27 @@
 //! )
 //! ```
 //!
+//! Interiors and the portals into them (WPART-41) are two more optional lists, and an object
+//! inside an interior names it in place of its cell:
+//!
+//! ```ron
+//! interiors: [(id: 1, bounds: ((10.0, 0.0, 10.0), (18.0, 3.0, 16.0)))],
+//! portals: [(
+//!     id: 1, from: 1, to: None, kind: Door, starts_open: false, starts_sealed: false,
+//!     door: Some(77), centre: (14.0, 1.1, 10.0), normal: (0.0, 0.0, -1.0),
+//!     half_extents: (0.5, 1.1),
+//! )],
+//! objects: [(guid: 9, interior: Some(1), mesh: "props/table.gltf",
+//!            position: (12.0, 0.0, 12.0))],
+//! ```
+//!
+//! A portal's `to` (the exterior when left out), `door` (none), `starts_open` and
+//! `starts_sealed` (false) are optional. The cook computes an interior's host cell from its
+//! bounds, so an object has `cell` or `interior`, never both, and one in an interior has no
+//! `layer` and no `impostor`; its pivot is inside the interior's bounds. Interiors never feed the
+//! HLOD. What [`ManifestBuilder::finish`] refuses, the command refuses, with or without `--out`
+//! when the world has interiors or portals.
+//!
 //! Every object is a static mesh (WPART-35): the command writes each cell's and data layer's
 //! `static_meshes` payload ([`crate::build_static_meshes`]), drawn with the object's first
 //! material and its `flags`, the renderer's instance flags (none when left out). Only base
@@ -34,18 +55,23 @@
 //! Each cook keeps its steps in `.eucalyptus/hlod/<world>.rec` under the project, so the next
 //! one reports why each proxy it cooked again was cooked ([`rebuild_reasons`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use euc_asset_db::{types, AssetDb, AssetId, DbSettings};
 use euc_asset_pipeline::{CookMode, CookTarget, Cooker};
-use euc_math::{DVec3, Quat, Vec3, WorldPos};
-use euc_world::{CellId, DataLayerId, DataLayerKind, GridDesc, ManifestLayer};
+use euc_ecs::EntityGuid;
+use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
+use euc_world::{
+    CellId, DataLayerId, DataLayerKind, GridDesc, InteriorId, ManifestLayer, PortalId, PortalKind,
+    PORTAL_STARTS_OPEN, PORTAL_STARTS_SEALED,
+};
 use serde::Deserialize;
 
 use crate::{
-    build_static_meshes, rebuild_reasons, HlodCookRecord, HlodCooker, HlodMaterialBytes,
-    HlodRebuild, HlodSettings, HlodSource, ManifestBuilder, StaticMeshObject,
+    build_interior_static_meshes, build_static_meshes, rebuild_reasons, HlodCookRecord, HlodCooker,
+    HlodMaterialBytes, HlodRebuild, HlodSettings, HlodSource, InteriorDesc, InteriorStaticMesh,
+    ManifestBuilder, PortalDesc, StaticMeshError, StaticMeshObject,
 };
 
 /// Where a world's last HLOD cook record is kept, under the project.
@@ -60,7 +86,85 @@ struct WorldFile {
     /// The world's data layers.
     #[serde(default)]
     layers: Vec<LayerFile>,
+    /// The world's interiors (WPART-41).
+    #[serde(default)]
+    interiors: Vec<InteriorFile>,
+    /// The portals that join them to the exterior and to each other.
+    #[serde(default)]
+    portals: Vec<PortalFile>,
     objects: Vec<ObjectFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InteriorFile {
+    id: u32,
+    /// The low corner, then the high one, in metres.
+    bounds: ((f64, f64, f64), (f64, f64, f64)),
+}
+
+impl InteriorFile {
+    fn desc(&self) -> InteriorDesc {
+        InteriorDesc {
+            id: InteriorId(self.id),
+            bounds: DAabb {
+                min: world_pos(self.bounds.0),
+                max: world_pos(self.bounds.1),
+            },
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PortalFile {
+    id: u32,
+    from: u32,
+    /// `None` is the exterior.
+    #[serde(default)]
+    to: Option<u32>,
+    kind: PortalKindFile,
+    #[serde(default)]
+    starts_open: bool,
+    #[serde(default)]
+    starts_sealed: bool,
+    /// The door entity's guid.
+    #[serde(default)]
+    door: Option<u64>,
+    centre: (f64, f64, f64),
+    normal: (f32, f32, f32),
+    half_extents: (f32, f32),
+}
+
+#[derive(Clone, Copy, Deserialize)]
+enum PortalKindFile {
+    Door,
+    Opening,
+}
+
+impl PortalFile {
+    fn desc(&self) -> PortalDesc {
+        let flag = |on: bool, bit: u16| if on { bit } else { 0 };
+        PortalDesc {
+            id: PortalId(self.id),
+            from: InteriorId(self.from),
+            to: self.to.map(InteriorId),
+            kind: match self.kind {
+                PortalKindFile::Door => PortalKind::Door,
+                PortalKindFile::Opening => PortalKind::Opening,
+            },
+            flags: flag(self.starts_open, PORTAL_STARTS_OPEN)
+                | flag(self.starts_sealed, PORTAL_STARTS_SEALED),
+            door: self.door.map(EntityGuid),
+            centre: world_pos(self.centre),
+            normal: self.normal.into(),
+            half_extents: self.half_extents.into(),
+        }
+    }
+}
+
+fn world_pos((x, y, z): (f64, f64, f64)) -> WorldPos {
+    WorldPos(DVec3::new(x, y, z))
 }
 
 #[derive(Deserialize)]
@@ -99,8 +203,13 @@ impl Default for GridFile {
 #[serde(deny_unknown_fields)]
 struct ObjectFile {
     guid: u64,
-    /// `(level, x, y, slab)`.
-    cell: (u8, u32, u32, u8),
+    /// `(level, x, y, slab)`. For an object outside, and only for one: the cook computes the
+    /// host cell of one in an interior.
+    #[serde(default, deserialize_with = "present")]
+    cell: Option<(u8, u32, u32, u8)>,
+    /// The interior the object is in: one of the world's `interiors`.
+    #[serde(default)]
+    interior: Option<u32>,
     /// The mesh's source, a content path.
     mesh: String,
     /// Which mesh of that source (`mesh/Body`) when it has more than one.
@@ -123,6 +232,15 @@ struct ObjectFile {
     /// The renderer's instance flags for its static mesh.
     #[serde(default)]
     flags: u32,
+}
+
+/// An optional field written without `Some`, as `cell` was before it became optional.
+fn present<'de, D, T>(from: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(from).map(Some)
 }
 
 fn identity() -> (f32, f32, f32, f32) {
@@ -149,6 +267,11 @@ pub struct WorldHlodReport {
     pub static_payloads: usize,
     /// The static meshes in them.
     pub static_meshes: usize,
+    /// The world's interiors and portals, and the static meshes inside interiors, which
+    /// `static_payloads` and `static_meshes` do not count (WPART-41).
+    pub interiors: usize,
+    pub portals: usize,
+    pub interior_static_meshes: usize,
     /// Where the world manifest went, with `--out`.
     pub manifest: Option<PathBuf>,
 }
@@ -168,6 +291,12 @@ impl WorldHlodReport {
             self.static_payloads,
             self.static_meshes,
         )];
+        if self.interiors > 0 {
+            out.push(format!(
+                "{} interiors, {} portals, {} interior static meshes",
+                self.interiors, self.portals, self.interior_static_meshes
+            ));
+        }
         for rebuild in &self.rebuilt {
             let which = if rebuild.impostors { "" } else { " (merged)" };
             out.push(format!(
@@ -181,8 +310,8 @@ impl WorldHlodReport {
 
 /// Cooks the HLOD and the static meshes of the world `world_file` describes for the project
 /// at `project`, whose content is at `content`, with `settings`. With `out`, writes each
-/// proxy's mesh, descriptor and atlas and each `static_meshes` payload there, named by asset
-/// id, and the world manifest as `<world>.manifest`.
+/// proxy's mesh, descriptor and atlas and each `static_meshes` payload there (a cell's, a
+/// layer's or an interior's), named by asset id, and the world manifest as `<world>.manifest`.
 pub fn cook_world_hlod(
     project: &Path,
     content: &Path,
@@ -204,6 +333,17 @@ pub fn cook_world_hlod(
         file.grid.slab_height_m,
     )
     .map_err(|e| e.to_string())?;
+    let interiors: Vec<InteriorDesc> = file.interiors.iter().map(InteriorFile::desc).collect();
+    let portals: Vec<PortalDesc> = file.portals.iter().map(PortalFile::desc).collect();
+    // What the world file alone can say is wrong is said before anything is cooked.
+    let mut guids = BTreeSet::new();
+    let mut places = Vec::with_capacity(file.objects.len());
+    for object in &file.objects {
+        if !guids.insert(object.guid) {
+            return Err(StaticMeshError::DuplicateGuid(object.guid).to_string());
+        }
+        places.push(place(object, &grid, &interiors)?);
+    }
 
     // The meshes come from the project's own cook, so they are the bytes a build ships.
     let cooker = Cooker::new(project, content).map_err(|e| e.to_string())?;
@@ -237,7 +377,8 @@ pub fn cook_world_hlod(
     let atlas = settings.atlas_px > 0;
     let mut sources = Vec::with_capacity(file.objects.len());
     let mut statics = Vec::with_capacity(file.objects.len());
-    for object in &file.objects {
+    let mut interior_statics = Vec::new();
+    for (object, &(cell, interior)) in file.objects.iter().zip(&places) {
         let guid = object.guid;
         let layer = object.layer.map(DataLayerId);
         if let Some(layer) = layer
@@ -297,10 +438,6 @@ pub fn cook_world_hlod(
             db.by_path(path)
                 .ok_or_else(|| format!("object {guid}: no asset at {path}"))
         };
-        let (level, x, y, slab) = object.cell;
-        let cell = CellId::new(level, x, y, slab)
-            .ok_or_else(|| format!("object {guid}: no cell {level}/{x}/{y}/{slab}"))?;
-        let (px, py, pz) = object.position;
         let (rx, ry, rz, rw) = object.rotation;
         let (sx, sy, sz) = object.scale;
         let material_ids: Vec<AssetId> = object
@@ -309,7 +446,8 @@ pub fn cook_world_hlod(
             .map(|path| asset(path))
             .collect::<Result<_, _>>()?;
         let mut material_hashes = Vec::new();
-        if atlas {
+        // An interior's materials are never baked: it is no HLOD source.
+        if atlas && interior.is_none() {
             for (id, path) in material_ids.iter().zip(&object.materials) {
                 let bytes = match materials.get(id) {
                     Some(bytes) => bytes.clone(),
@@ -328,7 +466,7 @@ pub fn cook_world_hlod(
             cell,
             mesh: mesh.id,
             mesh_hash: mesh.hash,
-            position: WorldPos(DVec3::new(px, py, pz)),
+            position: world_pos(object.position),
             rotation: Quat {
                 x: rx,
                 y: ry,
@@ -340,7 +478,7 @@ pub fn cook_world_hlod(
             material_hashes,
             impostor: object.impostor.as_deref().map(asset).transpose()?,
         };
-        statics.push(StaticMeshObject {
+        let mesh = StaticMeshObject {
             guid,
             cell,
             layer,
@@ -350,12 +488,20 @@ pub fn cook_world_hlod(
             rotation: source.rotation,
             scale: source.scale,
             flags: object.flags,
-        });
+        };
+        if let Some(interior) = interior {
+            interior_statics.push(InteriorStaticMesh { interior, mesh });
+            continue;
+        }
+        statics.push(mesh);
         if layer.is_none() {
             sources.push(source);
         }
     }
     let statics = build_static_meshes(&grid, world, &statics).map_err(|e| e.to_string())?;
+    let interior_statics =
+        build_interior_static_meshes(&grid, world, &interiors, &interior_statics)
+            .map_err(|e| e.to_string())?;
 
     let runner = cooker.step_runner();
     let cook = HlodCooker {
@@ -369,6 +515,27 @@ pub fn cook_world_hlod(
     }
     .cook(&sources)
     .map_err(|e| e.to_string())?;
+
+    // Finished before anything is written, and without `--out` too when the world has interiors
+    // or portals: `finish` holds their rules.
+    let manifest_bytes = if out.is_some() || !interiors.is_empty() || !portals.is_empty() {
+        let mut builder = ManifestBuilder::new(grid);
+        for layer in &layers {
+            builder.add_layer(*layer);
+        }
+        cook.build.add_to_manifest(&mut builder);
+        statics.add_to_manifest(&mut builder);
+        for interior in &interiors {
+            builder.add_interior(*interior);
+        }
+        for portal in &portals {
+            builder.add_portal(*portal);
+        }
+        interior_statics.add_to_manifest(&mut builder);
+        Some(builder.finish().map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
 
     let record_path = project
         .join(HLOD_RECORD_DIR)
@@ -392,20 +559,12 @@ pub fn cook_world_hlod(
     };
     write(&record_path, &record.encode())?;
     let mut manifest = None;
-    if let Some(out) = out {
-        for payload in &statics.payloads {
-            write(
-                &out.join(format!("{:032x}.static_meshes", payload.asset.0)),
-                &payload.bytes,
-            )?;
+    if let (Some(out), Some(bytes)) = (out, manifest_bytes) {
+        let cells = statics.payloads.iter().map(|p| (p.asset, &p.bytes));
+        let rooms = interior_statics.payloads.iter();
+        for (asset, bytes) in cells.chain(rooms.map(|p| (p.asset, &p.bytes))) {
+            write(&out.join(format!("{:032x}.static_meshes", asset.0)), bytes)?;
         }
-        let mut builder = ManifestBuilder::new(grid);
-        for layer in &layers {
-            builder.add_layer(*layer);
-        }
-        cook.build.add_to_manifest(&mut builder);
-        statics.add_to_manifest(&mut builder);
-        let bytes = builder.finish().map_err(|e| e.to_string())?;
         let path = out.join(format!("{:032x}.manifest", world.0));
         write(&path, &bytes)?;
         manifest = Some(path);
@@ -436,8 +595,55 @@ pub fn cook_world_hlod(
         record: record_path,
         static_payloads: statics.payloads.len(),
         static_meshes: statics.payloads.iter().map(|p| p.meshes).sum(),
+        // By id: the manifest takes the same one listed twice as one.
+        interiors: interiors
+            .iter()
+            .map(|i| i.id)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        portals: portals.iter().map(|p| p.id).collect::<BTreeSet<_>>().len(),
+        interior_static_meshes: interior_statics.payloads.iter().map(|p| p.meshes).sum(),
         manifest,
     })
+}
+
+/// The cell `object` goes in, and its interior when it is in one: the cell is then the
+/// interior's host. Its pivot and layer are checked by [`build_interior_static_meshes`].
+fn place(
+    object: &ObjectFile,
+    grid: &GridDesc,
+    interiors: &[InteriorDesc],
+) -> Result<(CellId, Option<InteriorId>), String> {
+    let guid = object.guid;
+    let interior = match (object.cell, object.interior) {
+        (Some((level, x, y, slab)), None) => {
+            return CellId::new(level, x, y, slab)
+                .map(|cell| (cell, None))
+                .ok_or_else(|| format!("object {guid}: no cell {level}/{x}/{y}/{slab}"));
+        }
+        (None, Some(interior)) => InteriorId(interior),
+        (Some(_), Some(_)) => {
+            return Err(format!(
+                "object {guid}: it has a `cell` and an `interior`; the cook computes the \
+                 interior's cell"
+            ))
+        }
+        (None, None) => {
+            return Err(format!(
+                "object {guid}: it has no `cell` and no `interior`; name one"
+            ))
+        }
+    };
+    if object.impostor.is_some() {
+        return Err(format!(
+            "object {guid}: it is in an interior and has an `impostor`; interiors never feed the \
+             HLOD"
+        ));
+    }
+    let Some(desc) = interiors.iter().find(|desc| desc.id == interior) else {
+        return Err(StaticMeshError::UnknownInterior { guid, interior }.to_string());
+    };
+    Ok((grid.assign(desc.bounds).cell, Some(interior)))
 }
 
 /// A cooked material and the cooked textures it names, from the cook's artifacts.

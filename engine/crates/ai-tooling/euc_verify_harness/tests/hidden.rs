@@ -450,6 +450,33 @@ fn a_hidden_variant_failure_names_the_target_and_index_only() {
     assert!(line.contains("EUC_FUZZ_HIDDEN=1"), "{line}");
 }
 
+/// The run feeds each variant it fetches to the guard: a failure whose own text (here the
+/// target's name) holds a variant's bytes is withheld.
+#[test]
+fn a_failure_that_spells_out_a_fetched_variant_is_withheld() {
+    const NAME: &str = "spells_out_its_variant";
+    let scratch = scratch_dir("hidden-withheld");
+    write_family(
+        scratch.path(),
+        &format!("fuzz.{NAME}"),
+        &[("a", NAME.as_bytes())],
+    );
+    let report = Fuzzer::new(None)
+        .target(Target::new(NAME, vec![b"public".to_vec()], |bytes| {
+            assert_ne!(bytes, NAME.as_bytes());
+        }))
+        .with_hidden(ready(scratch.path()))
+        .run_with(&smoke());
+    let kinds: Vec<_> = report.failures.iter().map(|f| f.kind.clone()).collect();
+    assert_eq!(
+        kinds,
+        [FailureKind::Hidden {
+            kind: "withheld",
+            place: None
+        }]
+    );
+}
+
 #[test]
 fn hidden_inputs_are_never_traced_or_kept() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());

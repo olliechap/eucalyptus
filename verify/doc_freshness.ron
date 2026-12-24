@@ -240,9 +240,7 @@
         ],
         "gameplay/ui-runtime.md": [
             "ui_invoke",
-            "ui_loc_audit",
             "ui_screenshot",
-            "ui_set_locale",
             "ui_tree",
             "ui_widget",
         ],

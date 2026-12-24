@@ -30,6 +30,7 @@ pub mod env;
 mod gamepad;
 mod input;
 mod keys;
+mod locale;
 // Sockets need an OS; a browser build (wasm32) has none.
 #[cfg(not(target_arch = "wasm32"))]
 mod net;
@@ -63,6 +64,8 @@ mod raw_mouse_evdev;
 #[cfg(windows)]
 mod raw_mouse_windows;
 pub mod running_test;
+// Menu narration's voice: the hook and the system voices (UI-31).
+pub mod speech;
 // Batched file reads under io-streaming (IO-07): portable everywhere, io_uring on Linux.
 mod reads;
 #[cfg(all(
@@ -105,6 +108,7 @@ pub use input::{
     MOUSE_RAW_KEY, RING_GROWTH,
 };
 pub use keys::KeyCode;
+pub use locale::preferred_locales;
 #[cfg(not(target_arch = "wasm32"))]
 pub use net::reuse_port_balances;
 #[cfg(not(target_arch = "wasm32"))]

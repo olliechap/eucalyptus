@@ -32,6 +32,10 @@ harness = false
 name = "flow_alloc"
 harness = false
 
+[[test]]
+name = "flight_alloc"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

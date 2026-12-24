@@ -8,7 +8,8 @@ pub const FOG_FAR_M: &str = "r.env.fog_far_m";
 /// `r.env.competitive_max_extinction`: the most fog extinction per metre in competitive modes.
 pub const COMPETITIVE_MAX_EXTINCTION: &str = "r.env.competitive_max_extinction";
 /// `r.env.debug_view`: `fog_media`, `fog_inscatter` and, with the atmosphere on,
-/// `atmosphere_luts` are drawn; the others need features that are not built and draw nothing.
+/// `atmosphere_luts` are drawn, with clouds `cloud_density`, and with a wet clipmap `wetness`;
+/// the others need features that are not built and draw nothing.
 pub const DEBUG_VIEW: &str = "r.env.debug_view";
 /// `r.env.sky_view_steps`: raymarch steps per texel of the atmosphere's sky-view table.
 pub const SKY_VIEW_STEPS: &str = "r.env.sky_view_steps";
@@ -83,6 +84,9 @@ pub enum EnvDebugView {
     /// Density slices through the cloud layers (ENV-25, [`crate::cloud_density_point`]): Off
     /// unless clouds draw.
     CloudDensity,
+    /// Wetness (red), the puddle level (green) and the snow share (blue) on opaque pixels, as
+    /// the surface pass reads them (ENV-09). Nothing while the world is dry.
+    Wetness,
 }
 
 impl EnvDebugView {
@@ -94,6 +98,7 @@ impl EnvDebugView {
             EnvDebugView::FogInscatter => 2.0,
             EnvDebugView::AtmosphereLuts => 3.0,
             EnvDebugView::CloudDensity => 4.0,
+            EnvDebugView::Wetness => 5.0,
         }
     }
 }
@@ -166,8 +171,8 @@ impl EnvSettings {
                     Some("fog_inscatter") => EnvDebugView::FogInscatter,
                     Some("atmosphere_luts") => EnvDebugView::AtmosphereLuts,
                     Some("cloud_density") => EnvDebugView::CloudDensity,
-                    // Ocean, flow and wetness views need features this crate does not have
-                    // yet.
+                    Some("wetness") => EnvDebugView::Wetness,
+                    // Ocean and flow views need features this crate does not have yet.
                     Some(_) => EnvDebugView::Off,
                     None => return false,
                 };
@@ -265,6 +270,8 @@ mod tests {
         assert_eq!(s.debug_view, EnvDebugView::FogMedia);
         assert!(s.apply(DEBUG_VIEW, &SettingValue::Text("cloud_density".into())));
         assert_eq!(s.debug_view, EnvDebugView::CloudDensity);
+        assert!(s.apply(DEBUG_VIEW, &SettingValue::Text("wetness".into())));
+        assert_eq!(s.debug_view, EnvDebugView::Wetness);
         assert!(s.apply(DEBUG_VIEW, &SettingValue::Text("ocean_cascades".into())));
         assert_eq!(
             s.debug_view,

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use euc_asset_pipeline::{ContentSource, PACKAGE_FILE};
 use euc_io::package::PackageDigest;
+use euc_io::VerifyingKey;
 
 /// A game's content source: the path in the environment variable `env` when it is set (a
 /// package file, a folder holding the cook's `content.mpak`, or a content folder); else what a
@@ -140,21 +141,101 @@ pub fn content_pin(
 }
 
 /// The content source for a package fetched whole into `bytes` (IO-16), checked against `pin`
-/// first (IO-24): a pinned package is opened on the same immutable bytes, which `Content` then
-/// mounts, and refused when it is another package ([`euc_io::IoError::WrongPackage`]) or has no
-/// block hash table. Without a pin the bytes are returned unchecked, as before.
+/// first (IO-24), then as signed with `key` (IO-37), on the same immutable bytes `Content` then
+/// mounts. It is refused when it is another package than the pinned one
+/// ([`euc_io::IoError::WrongPackage`]), has no block hash table, or is not signed with the key
+/// ([`euc_io::IoError::Untrusted`]). Without a pin and a key the bytes are returned unchecked.
 pub fn pinned_memory(
     url: &str,
     bytes: Arc<[u8]>,
     pin: Option<PackageDigest>,
+    key: Option<&VerifyingKey>,
 ) -> Result<ContentSource, String> {
-    if let Some(pin) = pin {
+    if pin.is_some() || key.is_some() {
         let reader =
             euc_io::PackageReader::from_shared(url, Arc::clone(&bytes), euc_io::VerifyMode::Never)
                 .map_err(|e| format!("{url}: {e}"))?;
-        reader.check_pin(&pin).map_err(|e| e.to_string())?;
+        if let Some(pin) = pin {
+            reader.check_pin(&pin).map_err(|e| e.to_string())?;
+        }
+        if let Some(key) = key {
+            euc_io::Vfs::new()
+                .mount_verified(
+                    euc_io::PackageMount::new(reader),
+                    key,
+                    euc_io::priority::BASE,
+                )
+                .map_err(|e| e.to_string())?;
+        }
     }
     Ok(ContentSource::Memory(bytes))
+}
+
+/// The console line of a package whose signature was checked (IO-37), read by the browser smoke.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn signed_line(key: &VerifyingKey, build_id: u128) -> String {
+    format!(
+        "euc: content signed by {} (build {build_id:032x})",
+        key.id()
+    )
+}
+
+/// The console line of a build without a content key (IO-37).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) const NO_CONTENT_KEY: &str =
+    "euc: content signature not checked: this build carries no content key";
+
+/// The key a game's content package must be signed with, compiled into the game by the tool that
+/// signs the package (IO-37): [`content_key!`](crate::content_key) takes it for
+/// [`ClientDesc::content_key`](crate::ClientDesc::content_key).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContentKey(&'static str);
+
+impl ContentKey {
+    /// The key in the build variable's `value`; `None` when the variable was not set.
+    ///
+    /// # Panics
+    ///
+    /// When the value is malformed. [`content_key!`](crate::content_key) calls this in a `const`,
+    /// so there it is a compile error.
+    pub const fn from_build(value: Option<&'static str>) -> Option<Self> {
+        match value {
+            None => None,
+            Some(value) if euc_package::content_key::content_key_well_formed(value) => {
+                Some(Self(value))
+            }
+            Some(_) => panic!(
+                "EUC_CONTENT_KEY is malformed: `euc-package content-key --key <file>` prints its value"
+            ),
+        }
+    }
+
+    /// The key itself. One that is not a valid ed25519 key is an error, which stops the game from
+    /// starting: never "no key". The text is read through `black_box`, so it stays whole in the
+    /// program, where packaging looks for it.
+    pub fn verifying_key(&self) -> Result<VerifyingKey, String> {
+        euc_package::parse_content_key(std::hint::black_box(self.0)).map_err(|e| e.to_string())
+    }
+}
+
+/// The content key this build carries, for [`ClientDesc::content_key`]: from the build variable
+/// `EUC_CONTENT_KEY`, which `euc-package package` and `xtask web --key` set to the key they sign
+/// the content with (IO-37). `None` when it is not set, so a run from cargo loads its content
+/// folder; a malformed value fails the build.
+///
+/// ```
+/// let mut desc = euc_client::ClientDesc::new("My Game", "my-game");
+/// desc.content_key = euc_client::content_key!();
+/// ```
+///
+/// [`ClientDesc::content_key`]: crate::ClientDesc::content_key
+#[macro_export]
+macro_rules! content_key {
+    () => {{
+        const KEY: ::core::option::Option<$crate::ContentKey> =
+            $crate::ContentKey::from_build(::core::option_env!("EUC_CONTENT_KEY"));
+        KEY
+    }};
 }
 
 /// The console line a pinned package logs once it is checked (IO-24).
@@ -463,10 +544,10 @@ mod tests {
         let v2 = package(2, true);
         let pin = digest_of(&v2);
         assert_eq!(
-            pinned_memory("c.mpak", Arc::clone(&v2), Some(pin)),
+            pinned_memory("c.mpak", Arc::clone(&v2), Some(pin), None),
             Ok(ContentSource::Memory(Arc::clone(&v2)))
         );
-        let err = pinned_memory("c.mpak", Arc::clone(&v1), Some(pin)).unwrap_err();
+        let err = pinned_memory("c.mpak", Arc::clone(&v1), Some(pin), None).unwrap_err();
         assert!(
             err.contains("is not the package this build expects")
                 && err.contains(&pin.to_hex())
@@ -475,13 +556,13 @@ mod tests {
             "{err}"
         );
         let plain = package(2, false);
-        let err = pinned_memory("c.mpak", Arc::clone(&plain), Some(pin)).unwrap_err();
+        let err = pinned_memory("c.mpak", Arc::clone(&plain), Some(pin), None).unwrap_err();
         assert!(err.contains("cannot be pinned: re-cook it"), "{err}");
-        let err = pinned_memory("c.mpak", vec![0u8; 16].into(), Some(pin)).unwrap_err();
+        let err = pinned_memory("c.mpak", vec![0u8; 16].into(), Some(pin), None).unwrap_err();
         assert!(err.starts_with("c.mpak: "), "{err}");
         // Unpinned, any package is handed on as before.
         assert_eq!(
-            pinned_memory("c.mpak", Arc::clone(&v1), None),
+            pinned_memory("c.mpak", Arc::clone(&v1), None, None),
             Ok(ContentSource::Memory(v1))
         );
         assert_eq!(
@@ -489,6 +570,149 @@ mod tests {
             format!(
                 "euc: content pinned {} (build {:032x})",
                 &pin.to_hex()[..16],
+                2
+            )
+        );
+    }
+
+    /// A key made for one test, the seed `byte` 32 times; never a real one.
+    struct TestKey(ed25519_dalek::SigningKey);
+
+    impl euc_io::PackageSigner for TestKey {
+        fn public_key(&self) -> [u8; 32] {
+            self.0.verifying_key().to_bytes()
+        }
+
+        fn sign(&self, message: &[u8]) -> [u8; 64] {
+            ed25519_dalek::Signer::sign(&self.0, message).to_bytes()
+        }
+    }
+
+    impl TestKey {
+        fn new(byte: u8) -> Self {
+            Self(ed25519_dalek::SigningKey::from_bytes(&[byte; 32]))
+        }
+
+        fn verifying(&self) -> VerifyingKey {
+            VerifyingKey::from_bytes(self.0.verifying_key().to_bytes()).unwrap()
+        }
+
+        fn public(&self) -> euc_package::PublicKey {
+            let bytes = self.0.verifying_key().to_bytes();
+            euc_package::PublicKey::from_bytes(euc_package::KeyKind::Dev, bytes).unwrap()
+        }
+
+        fn value(&self) -> &'static str {
+            euc_package::content_key_value(&self.public()).leak()
+        }
+
+        fn signed(&self, bytes: &Arc<[u8]>) -> Arc<[u8]> {
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::env::temp_dir()
+                .join(format!("euc_client_signed_{}_{n}.mpak", std::process::id()));
+            std::fs::write(&path, bytes).unwrap();
+            euc_io::sign_package(&path, self).unwrap();
+            let signed = std::fs::read(&path).unwrap().into();
+            let _ = std::fs::remove_file(&path);
+            signed
+        }
+    }
+
+    /// IO-37: the build's key reads as packaging wrote it, no variable is no key, and a value
+    /// that is no key is an error, never "no key".
+    #[test]
+    fn a_content_key_reads_or_is_an_error() {
+        assert_eq!(ContentKey::from_build(None), None);
+        let key = TestKey::new(1);
+        let read = ContentKey::from_build(Some(key.value())).unwrap();
+        assert_eq!(read.verifying_key().unwrap(), key.verifying());
+        // Well formed, but no point on the curve.
+        let not_a_point = (0u8..=255)
+            .find(|byte| VerifyingKey::from_bytes([*byte; 32]).is_err())
+            .unwrap();
+        let bad = format!(
+            "{}{}",
+            euc_package::CONTENT_KEY_PREFIX,
+            format!("{not_a_point:02x}").repeat(32)
+        );
+        let bad = ContentKey::from_build(Some(bad.leak())).unwrap();
+        let err = bad.verifying_key().unwrap_err();
+        assert!(err.contains("not an ed25519 public key"), "{err}");
+        // A malformed value stops the build; here it panics.
+        for bad in ["", "yes", &key.value()[1..], &key.value()[..79]] {
+            let bad: &'static str = bad.to_string().leak();
+            assert!(
+                std::panic::catch_unwind(|| ContentKey::from_build(Some(bad))).is_err(),
+                "{bad:?}"
+            );
+        }
+        // This crate's tests are built without the variable.
+        assert_eq!(crate::content_key!(), None);
+    }
+
+    /// The macro needs its variable's name as a literal, so this holds it to packaging's.
+    #[test]
+    fn the_key_variable_is_packagings() {
+        let source = include_str!("content.rs");
+        let taken = format!("option_env!(\"{}\")", euc_package::CONTENT_KEY_ENV);
+        assert_eq!(source.matches(&taken).count(), 1);
+        assert_eq!(source.matches(concat!("option_env", "!(")).count(), 2);
+        assert!(source.contains(&format!("\"{} is malformed", euc_package::CONTENT_KEY_ENV)));
+    }
+
+    /// IO-37: a package fetched whole is the pinned one and signed with the key; each is checked
+    /// by itself, the pin first.
+    #[test]
+    fn pinned_memory_wants_the_pin_and_the_signature() {
+        let (key, other) = (TestKey::new(2), TestKey::new(3));
+        let trusted = key.verifying();
+        let v2 = package(2, true);
+        let (signed, pin) = (key.signed(&v2), digest_of(&v2));
+        assert_eq!(
+            digest_of(&signed),
+            pin,
+            "the digest leaves the signature out"
+        );
+        let open = |bytes: &Arc<[u8]>, pin| {
+            pinned_memory("c.mpak", Arc::clone(bytes), pin, Some(&trusted))
+        };
+        assert_eq!(
+            open(&signed, Some(pin)),
+            Ok(ContentSource::Memory(Arc::clone(&signed)))
+        );
+        assert!(open(&signed, None).is_ok());
+        // An older release, signed with the right key: the wrong package, and that is said.
+        let old = key.signed(&package(1, true));
+        let err = open(&old, Some(pin)).unwrap_err();
+        assert!(
+            err.contains("is not the package this build expects"),
+            "{err}"
+        );
+        assert!(open(&package(1, true), Some(pin))
+            .unwrap_err()
+            .contains("is not the package this build expects"));
+        // The pinned digest, signed with another key or not at all.
+        for pin in [Some(pin), None] {
+            for (bytes, why) in [
+                (other.signed(&v2), "its signature does not match"),
+                (Arc::clone(&v2), "the package is not signed"),
+            ] {
+                let err = open(&bytes, pin).unwrap_err();
+                assert!(
+                    err.contains(&format!(
+                        "`c.mpak` is not signed with this game's content key {}: {why}",
+                        trusted.id()
+                    )),
+                    "{err}"
+                );
+            }
+        }
+        assert_eq!(
+            signed_line(&trusted, 2),
+            format!(
+                "euc: content signed by {} (build {:032x})",
+                key.public().key_id(),
                 2
             )
         );
