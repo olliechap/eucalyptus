@@ -9,14 +9,13 @@
 //!   list. The next submit on a queue of the graphics family records the list into a command
 //!   buffer that runs first in its batch, between full memory barriers, so the uploads land
 //!   before anything that submit or a later one runs. A submit on another queue family carries
-//!   none of them (resources are owned by the graphics family until RHI-11 moves ownership);
+//!   none of them (resources are owned by the graphics family until RHI-11b moves ownership);
 //!   [`crate::Device::flush_uploads`] submits them alone.
 //! - **In-stream slices** ([`StagingRing::alloc`], `write`, `write_texture`) are copied where
 //!   [`crate::CommandEncoder::copy_from_staging`] records them, and pin their chunk to the end
 //!   of the frame, as on `wgpu`.
-//! - **Images** are created in `UNDEFINED`; each new texture's move to `GENERAL`, the layout every
-//!   image rests in until RHI-11 tracks layouts, rides the pending list too, so it runs before any
-//!   submit that could use the texture.
+//! - **Images** are moved to the state the copies need by the submit, as for any list
+//!   (`barriers.rs`), and rest in it after.
 //!
 //! A submit closes every open chunk and tags it with its serial; a chunk holding an in-stream
 //! slice is tagged at the frame's end instead. A chunk goes back to the free list only once its
@@ -37,8 +36,10 @@ use euc_rhi::{
     StagingEvent, StagingSlice, StagingStats, StagingTextureSlice, Texture, ValidationKind,
 };
 
+use crate::barriers::ImageStates;
 use crate::device::Shared;
 use crate::mapped::MappedBuffer;
+use crate::resources::Pin;
 
 fn validation(message: impl Into<String>) -> RhiError {
     RhiError::Validation(RhiValidationError::new(
@@ -52,10 +53,12 @@ pub(crate) struct Chunk {
     memory: MappedBuffer,
     /// Fills in progress; a submit waits for 0 before the GPU may read the chunk.
     writers: AtomicU32,
+    /// Held by the encoders and unsubmitted lists that name the buffer too.
+    pin: Pin,
 }
 
-/// A copy, or an image's first layout, the next graphics-family submit records first.
-#[derive(Clone, Copy, Debug)]
+/// A copy the next graphics-family submit records first.
+#[derive(Clone, Debug)]
 pub(crate) enum Pending {
     Buffer {
         src: vk::Buffer,
@@ -69,13 +72,7 @@ pub(crate) enum Pending {
     Image {
         src: vk::Buffer,
         copy: vk::BufferImageCopy,
-        dst: vk::Image,
-    },
-    /// `UNDEFINED` to `GENERAL`, discarding nothing (the image is new).
-    Init {
-        handle: RawHandle,
-        image: vk::Image,
-        range: vk::ImageSubresourceRange,
+        dst: Arc<ImageStates>,
     },
 }
 
@@ -86,6 +83,9 @@ struct Inner {
     ids: Vec<u32>,
     core: StagingCore,
     chunks: Vec<Option<Arc<Chunk>>>,
+    /// Chunks the core is done with that an encoder or an unsubmitted list still names, freed by
+    /// the first retire or trim after the last of those is gone. In no statistic of the core's.
+    waiting: Vec<Arc<Chunk>>,
     pending: Vec<Pending>,
     /// Buffers and textures the pending list writes. Typed, as a buffer and a texture may have the
     /// same raw handle.
@@ -149,6 +149,7 @@ impl StagingRing {
                 ids: Vec::new(),
                 core: StagingCore::new(cap_bytes).with_backing(StagingBacking::Mapped),
                 chunks: Vec::new(),
+                waiting: Vec::new(),
                 pending: Vec::new(),
                 pending_dsts: HashSet::new(),
                 pending_buffers: Vec::new(),
@@ -297,7 +298,7 @@ impl StagingRing {
     /// pending list. The caller checked the destination and the region.
     pub(crate) fn upload_texture(
         &self,
-        dst: vk::Image,
+        dst: Arc<ImageStates>,
         handle: RawHandle,
         layout: &TexelLayout,
         data: &[u8],
@@ -319,29 +320,6 @@ impl StagingRing {
                 .insert(Placed::Texture(Texture::from_raw(handle)));
         })?;
         live.then_some(()).ok_or(RhiError::InvalidHandle(handle))
-    }
-
-    /// Queues a new image's move from `UNDEFINED` to `GENERAL` ahead of its first use.
-    pub(crate) fn init_image(
-        &self,
-        handle: RawHandle,
-        image: vk::Image,
-        range: vk::ImageSubresourceRange,
-    ) {
-        let Ok(shared) = self.shared() else { return };
-        let mut inner = self.lock();
-        // Another thread can only guess the new handle, but a guess must not free the image here.
-        if !shared.resources.texture_live(handle) {
-            return;
-        }
-        inner.pending.push(Pending::Init {
-            handle,
-            image,
-            range,
-        });
-        inner
-            .pending_dsts
-            .insert(Placed::Texture(Texture::from_raw(handle)));
     }
 
     fn stage_texture(
@@ -429,6 +407,7 @@ impl StagingRing {
                         let chunk = Chunk {
                             memory,
                             writers: AtomicU32::new(0),
+                            pin: Pin::default(),
                         };
                         let at = placement.chunk as usize;
                         if inner.chunks.len() <= at {
@@ -480,8 +459,9 @@ impl StagingRing {
         Ok(slice)
     }
 
-    /// The chunk buffer behind a slice, while the slice is valid.
-    pub(crate) fn slice_buffer(&self, slice: &StagingSlice) -> Option<vk::Buffer> {
+    /// The chunk buffer behind a slice, while the slice is valid, and the pin that keeps the buffer
+    /// alive: taken under the ring's lock, so before the core can give the chunk up.
+    pub(crate) fn slice_buffer(&self, slice: &StagingSlice) -> Option<(vk::Buffer, Pin)> {
         let (chunk, generation) = staging_core::slice_chunk(slice);
         let inner = self.lock();
         if !inner.core.valid(chunk, generation) {
@@ -491,7 +471,7 @@ impl StagingRing {
             .chunks
             .get(chunk as usize)?
             .as_ref()
-            .map(|c| c.memory.buffer)
+            .map(|c| (c.memory.buffer, c.pin.clone()))
     }
 
     /// True when the pending list writes `resource`.
@@ -526,35 +506,6 @@ impl StagingRing {
             pending: std::mem::take(&mut inner.pending),
             buffers: std::mem::take(&mut inner.pending_buffers),
         })
-    }
-
-    /// After a refused submit: puts back the first layout moves it carried, which every later use
-    /// of those images relies on. The move of an image destroyed since is left out, unless a copy
-    /// queued since still names the image: its memory waits for the pending lists only then. Called
-    /// under the submit lock, which a destroy needs before it asks whether the lists name it.
-    pub(crate) fn put_back_inits(&self, shared: &Shared, taken: &[Pending]) {
-        for init in taken {
-            let Pending::Init { handle, .. } = *init else {
-                continue;
-            };
-            let texture = Placed::Texture(Texture::from_raw(handle));
-            let wanted = {
-                let mut inner = self.lock();
-                let wanted =
-                    shared.resources.texture_live(handle) || inner.pending_dsts.contains(&texture);
-                if wanted {
-                    inner.pending.push(*init);
-                    inner.pending_dsts.insert(texture);
-                }
-                wanted
-            };
-            // No read of a destroyed texture can be queued any more, so the answer stays.
-            if !wanted && shared.readback.is_pending_src(texture) {
-                let mut inner = self.lock();
-                inner.pending.push(*init);
-                inner.pending_dsts.insert(texture);
-            }
-        }
     }
 
     /// After the submit (or after a refused one, with the newest serial before it): tags the
@@ -598,15 +549,28 @@ impl StagingRing {
         inner.retired = destroyed;
     }
 
+    /// Destroys the chunks the core gave up, and those that waited, but for the ones a list still
+    /// names.
     fn destroy_chunks(shared: &Shared, inner: &mut Inner, ids: &[u32]) {
         for &id in ids {
             if let Some(chunk) = inner.chunks.get_mut(id as usize).and_then(Option::take) {
-                // SAFETY: the core destroys a chunk only once the serial of the last submit that
-                // read it has completed, or when no submit ever read it (free, or just made), so
-                // nothing pending uses the buffer or its memory.
-                unsafe { chunk.memory.destroy(shared) };
+                inner.waiting.push(chunk);
             }
         }
+        inner.waiting.retain(|chunk| {
+            // No new pin can come: only `slice_buffer` gives one, and the chunk left `chunks`.
+            let last = chunk.pin.last();
+            if last {
+                // SAFETY: the core gives a chunk up only once the serial of the last submit that
+                // read it has completed, or when no submit ever read it (free, or just made), so
+                // nothing pending uses the buffer or its memory
+                // (VUID-vkDestroyBuffer-buffer-00922). No encoder or unsubmitted list names it
+                // either, as each holds its pin, so no command buffer that may still be recorded
+                // or ended is made invalid. The chunk is dropped here, so this runs once.
+                unsafe { chunk.memory.destroy(shared) };
+            }
+            !last
+        });
     }
 
     /// Destroys every chunk, at the device's teardown.
@@ -618,10 +582,17 @@ impl StagingRing {
         inner.pending.clear();
         inner.pending_dsts.clear();
         inner.pending_buffers.clear();
-        for chunk in inner.chunks.drain(..).flatten() {
+        let waiting = std::mem::take(&mut inner.waiting);
+        for chunk in inner.chunks.drain(..).flatten().chain(waiting) {
             // SAFETY: the caller's contract.
             unsafe { chunk.memory.destroy(shared) };
         }
+    }
+
+    /// Chunks that wait only for a list that names them, for the tests.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.lock().waiting.len()
     }
 
     /// Chunks alive and whether each is mapped, for the tests.
@@ -828,6 +799,166 @@ mod tests {
         device.wait_idle().unwrap();
         assert_eq!(device.read_mapped(buffer, 0, 16).unwrap(), [2; 16]);
         no_errors(&device);
+    }
+
+    /// A frame that ends while a submit waits for its lock takes the submit's slices with it: the
+    /// submit is refused, and reads neither a reused chunk nor a destroyed one.
+    #[test]
+    fn a_submit_a_frame_end_overtakes_is_refused() {
+        let Some(device) = device() else { return };
+        // A slice of a pooled chunk, which is reused, and one of its own chunk, which is destroyed.
+        for bytes in [4096, 5 << 20] {
+            let target = device
+                .create_buffer(&BufferDesc::new("unit", bytes, RW))
+                .unwrap();
+            let slice = device
+                .staging()
+                .alloc(bytes, 8, |mapped| mapped.fill(7))
+                .unwrap();
+            // Closes the chunk. The wait is not `wait_idle`, which ends the ring's frame.
+            let closed = device.submit_with("unit", |_| {});
+            device.shared.wait_serial(closed, None).unwrap();
+            let mut encoder = device.encoder(QueueKind::Graphics);
+            encoder.copy_from_staging(&slice, target, 0);
+            let list = encoder.finish();
+            assert!(list.staging_frame.is_some(), "the copy is recorded");
+            let submitted = device.shared.timeline.lock_submitted();
+            let before = *submitted;
+            let other = std::thread::spawn({
+                let device = device.clone();
+                move || {
+                    device
+                        .queue(QueueKind::Graphics)
+                        .submit(vec![list], &[], &[])
+                }
+            });
+            // Long enough for the submit to reach the lock; too short only makes the test easier.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            // What `end_frame` does under the lock this holds.
+            device.shared.staging.end_frame(before);
+            device.shared.staging.retire(&device.shared, before);
+            drop(submitted);
+            let refused = other.join().unwrap();
+            assert!(
+                matches!(&refused, Err(euc_rhi::RhiError::Validation(e))
+                    if e.kind == euc_rhi::ValidationKind::EncoderState),
+                "{bytes} bytes: {refused:?}"
+            );
+            assert_eq!(device.submitted_serial(), before, "no serial taken");
+            assert_eq!(device.take_validation_errors().len(), 1);
+        }
+    }
+
+    /// A chunk the ring is done with lives as long as a list that names it, recorded or recording.
+    #[test]
+    fn a_chunk_outlives_the_list_that_names_it() {
+        let Some(device) = device() else { return };
+        let bytes = 5 << 20;
+        let target = device
+            .create_buffer(&BufferDesc::new("unit", bytes, RW))
+            .unwrap();
+        for submit in [true, false] {
+            // Too large to share a chunk, so its own is destroyed, not reused.
+            let slice = device
+                .staging()
+                .alloc(bytes, 8, |mapped| mapped.fill(7))
+                .unwrap();
+            let alive = || device.staging().stats().dedicated_bytes > 0;
+            device.submit_with("unit", |_| {});
+            let mut encoder = device.encoder(QueueKind::Graphics);
+            encoder.copy_from_staging(&slice, target, 0);
+            device.end_frame(1);
+            device.wait_idle().unwrap();
+            device.poll();
+            assert!(!alive(), "the ring is done with the chunk");
+            assert_eq!(device.staging().waiting(), 1, "while it records");
+            encoder.clear_buffer(target, 0, Some(8));
+            let list = encoder.finish();
+            device.poll();
+            assert_eq!(device.staging().waiting(), 1, "while it waits");
+            if submit {
+                let refused = device
+                    .queue(QueueKind::Graphics)
+                    .submit(vec![list], &[], &[]);
+                assert!(refused.is_err(), "a slice of an earlier frame");
+                assert_eq!(device.take_validation_errors().len(), 1);
+            } else {
+                drop(list);
+            }
+            device.poll();
+            assert_eq!(device.staging().waiting(), 0);
+            no_errors(&device);
+        }
+    }
+
+    /// A trimmed chunk a list names waits as a destroyed one does, its place in the ring taken by
+    /// the next; and one that waits at the device's end goes with it, which the layer checks.
+    #[test]
+    fn a_trimmed_chunk_waits_for_its_list_or_the_devices_end() {
+        let Some(device) = device() else { return };
+        let target = device
+            .create_buffer(&BufferDesc::new("unit", 4096, RW))
+            .unwrap();
+        for _ in 0..2 {
+            let slice = device.staging().write(&[7; 4096], 8).unwrap();
+            let mut encoder = device.encoder(QueueKind::Graphics);
+            encoder.copy_from_staging(&slice, target, 0);
+            let list = encoder.finish();
+            device.submit_with("unit", |_| {});
+            device.wait_idle().unwrap();
+            assert_eq!(device.staging().waiting(), 0, "pooled, so kept");
+            assert!(device.staging().trim() > 0);
+            assert_eq!(device.staging().waiting(), 1);
+            // The next chunk takes the id.
+            device.write_buffer(target, 0, &[9; 64]).unwrap();
+            device.submit_with("unit", |_| {});
+            device.wait_idle().unwrap();
+            assert_eq!(device.staging().waiting(), 1);
+            assert_eq!(device.read_mapped(target, 0, 4).unwrap(), [9; 4]);
+            // The list goes with nothing tried since: the chunk still waits.
+            drop(list);
+            assert_eq!(device.staging().waiting(), 1);
+        }
+        no_errors(&device);
+        let errors = device.shared.errors.clone();
+        drop(device);
+        assert!(errors.take().is_empty(), "nothing outlives the device");
+    }
+
+    /// The batch that lost the device may still run, so a frame end that waited for its submit
+    /// gives up nothing it reads.
+    #[test]
+    fn a_frame_end_after_a_loss_keeps_what_the_lost_batch_reads() {
+        let Some(device) = device() else { return };
+        let bytes = 5 << 20;
+        let desc = BufferDesc::new("unit", bytes, RW);
+        let target = device.create_buffer(&desc).unwrap();
+        let slice = device
+            .staging()
+            .alloc(bytes, 8, |mapped| mapped.fill(7))
+            .unwrap();
+        let closed = device.submit_with("unit", |_| {});
+        device.shared.wait_serial(closed, None).unwrap();
+        assert_eq!(
+            device.shared.completed(),
+            closed,
+            "and seen, so a loss leaves it"
+        );
+        let mut encoder = device.encoder(QueueKind::Graphics);
+        encoder.copy_from_staging(&slice, target, 0);
+        let lose = &device.shared.timeline.lose_next_submit;
+        lose.store(true, std::sync::atomic::Ordering::Relaxed);
+        let lost = device
+            .queue(QueueKind::Graphics)
+            .submit(vec![encoder.finish()], &[], &[]);
+        assert!(lost.is_err() && device.is_lost());
+        let chunks = device.staging().chunk_mappings();
+        // What `end_frame` and `poll` do on a thread that checked for the loss before it.
+        device.end_ring_frames();
+        device.destroy_buffer(target);
+        device.collect_garbage();
+        assert_eq!(device.staging().chunk_mappings(), chunks);
+        assert_eq!(device.memory_report().pending_destroy, 1);
     }
 
     #[test]
@@ -1116,7 +1247,7 @@ mod tests {
         no_errors(&device);
     }
 
-    /// M4: another family's list may run before the submit that moves a new image to `GENERAL`.
+    /// M4: another family's list may run before the submit that first moves a new image.
     #[test]
     fn another_familys_list_copies_no_textures() {
         let Some(device) = device() else { return };

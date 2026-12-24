@@ -20,6 +20,7 @@ mod raster;
 mod readback;
 mod release;
 mod settings;
+mod shaders;
 mod sprites;
 mod staging;
 mod target;

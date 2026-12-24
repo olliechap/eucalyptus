@@ -308,13 +308,13 @@ impl Device {
         data: &[u8],
         bytes_per_row: Option<u32>,
     ) -> Result<(), RhiError> {
-        let (image, _) = self
+        let (states, _) = self
             .texture_info(texture)
             .ok_or(RhiError::InvalidHandle(texture.raw()))?;
         let layout = TexelLayout::new(desc.format, region.extent, data, bytes_per_row)?;
         let copy = image_copy(desc, region, 0, layout.pitch, layout.rows);
         self.shared
             .staging
-            .upload_texture(image, texture.raw(), &layout, data, copy)
+            .upload_texture(states, texture.raw(), &layout, data, copy)
     }
 }

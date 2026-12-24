@@ -2653,6 +2653,7 @@ dependencies = [
  "ash",
  "euc_diagnostics",
  "euc_rhi",
+ "naga",
  "serde_json",
 ]
 

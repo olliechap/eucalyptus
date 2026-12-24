@@ -11,7 +11,7 @@ fn take(device: &Device, readback: &mut Readback) -> Vec<u8> {
 }
 
 needs! {
-    memory, staging, readback, commands, pipelines;
+    memory, staging, readback, compute, pipelines;
     #[test]
     fn a_blocking_read_waits_for_all_submitted_work() {
         let Some(device) = device() else { return };
@@ -73,7 +73,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands, pipelines;
+    memory, staging, readback, compute, pipelines;
     #[test]
     fn an_async_read_sees_gpu_results() {
         let Some(device) = device() else { return };

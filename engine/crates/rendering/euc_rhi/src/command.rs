@@ -16,7 +16,8 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use crate::binding::{BindGroup, BindGroupDesc};
-use crate::pipeline::{CompiledPipeline, ListEnd, PipelineHandle, PipelineUses, Unbound};
+use crate::pipeline::{CompiledPipeline, ListEnd, PipelineHandle, PipelineUses};
+use crate::pipeline_core::Unbound;
 use crate::query::GpuTimestamp;
 use crate::readback::PendingRead;
 use crate::readback_core::READ_UNSUBMITTED;
@@ -218,6 +219,10 @@ macro_rules! access_flags {
                 self.0 & other.0 == other.0
             }
 
+            pub const fn intersects(self, other: Self) -> bool {
+                self.0 & other.0 != 0
+            }
+
             pub const fn union(self, other: Self) -> Self {
                 Self(self.0 | other.0)
             }
@@ -272,7 +277,9 @@ access_flags! {
 /// The layout-like state of a texture subresource.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextureState {
-    /// Contents are undefined; any state may follow.
+    /// Contents are undefined; any state may follow. As the `before` of a barrier it lets a native
+    /// backend discard them, and Vulkan does; `wgpu` keeps them, so code that wants them kept must
+    /// name the state the texture is in.
     Undefined,
     ColorTarget,
     DepthWrite,

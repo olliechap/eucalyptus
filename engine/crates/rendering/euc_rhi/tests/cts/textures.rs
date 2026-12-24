@@ -331,7 +331,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands, pipelines;
+    memory, staging, readback, compute, pipelines;
     #[test]
     fn levels_fill_3d_textures_slice_by_slice() {
         let Some(device) = device() else { return };
@@ -397,7 +397,7 @@ needs! {
 }
 
 needs! {
-    memory, readback, commands, pipelines;
+    memory, readback, compute, pipelines;
     /// Reads texel (0, 0) of mip 0 of a float texture through `textureLoad`, packed as RGBA8.
     fn load_texel(device: &Device, texture: Texture) -> u32 {
         let library = ShaderLibrary::new();
@@ -437,7 +437,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands, pipelines;
+    memory, staging, readback, compute, pipelines;
     #[test]
     fn a_solid_bc1_block_decodes_to_its_colour() {
         let Some(device) = device() else { return };
@@ -455,7 +455,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands, pipelines;
+    memory, staging, readback, compute, pipelines;
     #[test]
     fn a_bc4_block_decodes_its_first_endpoint() {
         let Some(device) = device() else { return };
