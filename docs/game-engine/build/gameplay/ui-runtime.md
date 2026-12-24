@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [gameplay/ui-runtime.md](../../modules/gameplay/ui-runtime.md) |
-| Crates | `euc_ui` (L4), on `euc_ui_core` (L4: tree, signals, layout, styling, text) |
+| Crates | `euc_ui` (L4), on `euc_ui_core` (L4: tree, signals, layout, styling, text); `euc_loc_tools` (L4, a tool: cooked string tables) |
 | Level now | v1 with the P3 mission HUD and the menu cursor |
 | Next level | bitmap fonts, text input and the core split (M1), styling and world-space UI for the 3D slice (P3a), session browser (P3b), v2 (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -47,6 +47,11 @@
   `ui_set_locale` tools (UI-35, review).
 - The system's language when `ui.locale` is empty: `euc_platform::preferred_locales` matched
   against the loaded tables by `match_locale` (UI-36, review).
+- Screen readers on Linux, through AccessKit's AT-SPI adapter (UI-28, review).
+- Menu narration: `MenuNarrator` in `euc_ui_core`, the speech hook and system voices in
+  `euc_platform::speech`, and `ui.narration` live (UI-31, review).
+- Cooked string tables (`.mloc`, `xtask loc-cook`) and `LocaleSet::switch`, which loads one language
+  at a time (UI-34, review).
 - Floating numbers (`NumberPops`, `FloatingNumbers`; UI-41, review), `@keyframes` animations with
   `opacity` that fades what is under it (UI-42, review), `Counter` and `Reel` (UI-43, review).
 - Template parts with props and slots, keyed lists (`each`), conditions (`when`) and `KeyedRows` for
@@ -1514,11 +1519,61 @@ row); UI-10, UI-19.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | UI-12 | todo |
+| P5 | M | UI-12 | review |
 
-**Scope.** Orca reads and drives the UI on Linux through AT-SPI, by `accesskit_unix` behind `ScreenReaderBridge`. AccessKit's Unix adapter runs D-Bus on `async-io` (`async-executor`) or `tokio`, which `NO_ASYNC_RUNTIME` refuses for client crates and `deny.toml` bans (UI-12): it first needs a ruling on an exception for AccessKit's own D-Bus thread, or an upstream blocking backend. Carries the person check: Orca reads and drives the sample menu (`examples/a11y_menu.rs`).
+**Scope.** Orca reads and drives the UI on Linux through AT-SPI, by `accesskit_unix` (its
+`async-io` backend) behind `ScreenReaderBridge`. AccessKit's D-Bus threads (three, asleep when
+idle) are the one exception to "no async runtime in a client", allowed by Ollie on 2026-12-23 for
+clients only and through `accesskit_unix` only, and enforced by `xtask check-server` and
+`deny.toml`. AccessKit's move to zbus 6 (AccessKit#881) brings `zruntime`, which the exception does
+not cover: that upgrade needs a new answer.
 
-**Spec.** reviews/ui12-ruling.md point 15; [ui-runtime.md](../../modules/gameplay/ui-runtime.md) "Accessibility".
+**Ruling.** reviews/ui28-ruling.md; "The package" and its must-nots are binding.
+
+**Spec.** That ruling; reviews/ui12-ruling.md point 15;
+[ui-runtime.md](../../modules/gameplay/ui-runtime.md) "Accessibility";
+[platform.md](../../modules/core/platform.md) Implementation status.
+
+**Settings.** `ui.screen_reader`'s help names Orca; no new key.
+
+**Done when.**
+- `cargo test -p euc_platform --features accessibility`
+- `cargo test -p xtask server::`
+- `dbus-run-session -- xvfb-run -a cargo test -p euc_platform --features accessibility --test
+  a11y_linux -- --ignored`
+- `cargo run -p xtask -- check-server`, `check-settings`, then `ci` with cargo-deny run
+- `cargo tree -p euc_client -i async-executor` shows no path but through `accesskit_unix`
+
+**Review.** `RUNTIME_EXCEPTIONS` names no `tokio` or `zruntime`; shared and server crates get no
+exception; every D-Bus crate in `deny.toml` is wrapped; no `cfg` in callers.
+
+**Built (review).** As the ruling says. Provisional on: UI-12 (review).
+- `euc_platform`: `accesskit_winit` on Linux with `accesskit_unix` and `async-io`; every `cfg` of
+  `ScreenReaderBridge` takes Linux. The lock gains 47 packages, all under `accesskit_unix`, two of
+  them (`windows-sys` and `windows-link` 0.101) for Windows targets only.
+- `xtask/src/server.rs`: `RuntimeException`, `RUNTIME_EXCEPTIONS`; `check_async_runtime` walks a
+  client again without the exception's package; `NO_ASYNC_RUNTIME` gains `async-io` and `zruntime`.
+- `deny.toml`: wrappers for the adapter and the D-Bus stack, `tokio` denied on `accesskit_unix` and
+  `zbus`.
+- Two faults of UI-12, found by reading the sample menu over D-Bus: static text had no name on any
+  platform, because AccessKit names a `Label` by its value (`to_accesskit` now sets it), and
+  `examples/a11y_menu.rs` put its slider outside the menu, where it was neither drawn nor read.
+
+**Tests.** `xtask`: `the_accesskit_unix_exception_passes_a_client`,
+`a_second_path_to_async_executor_is_refused`, `tokio_through_accesskit_unix_is_refused` (and
+`zruntime`), `a_shared_or_server_crate_gets_no_exception`. `euc_platform`:
+`no_session_bus_is_harmless` (`#[ignore]`, by hand), and the static text's name in
+`updates_build_a_valid_accesskit_tree`.
+
+**Still open:**
+- Person check: on GNOME (Wayland) and one X11 desktop, with Orca running, `cargo run -p euc_client
+  --example a11y_menu --no-default-features`: Orca reads the window's and menu's titles, each
+  button, the toggle's state and the slider's value, follows the focus, and its activate and value
+  commands work; the window shows normally after its hidden start. With `ui.narration` on as well,
+  both voices speak (`reviews/p5/held-batch-questions-ruling.md` point 3): turning narration off,
+  as its help says, leaves only Orca.
+- Person check: frame time in a sample scene with Orca off is the same as with `ui.screen_reader`
+  off, and CPU and frame time with Orca running are acceptable.
 
 ### UI-29 Screen readers in the browser
 
@@ -1544,11 +1599,68 @@ row); UI-10, UI-19.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | UI-12 | todo |
+| P5 | L | UI-12, UI-36 | review |
 
-**Scope.** `ui.narration` made live: a text-to-speech hook fed by focus and live-region changes from `A11yTracker`, for players without a screen reader.
+**Scope.** Menus read aloud for players without a screen reader: the narrator (what to say), the
+speech hook, a system voice on Windows, macOS, Linux and in the browser, three live settings, the
+client wiring, and tests with no audio and no OS voice.
 
-**Spec.** reviews/ui12-ruling.md point 15; the `ui.narration` setting.
+**Ruling.** reviews/ui31-ruling.md; its API names, tests and must-nots are binding.
+
+**Spec.** That ruling; [ui-runtime.md](../../modules/gameplay/ui-runtime.md) "Accessibility";
+[platform.md](../../modules/core/platform.md) Implementation status.
+
+**Settings.** `ui.narration` live; `ui.narration_rate` and `ui.narration_volume` new. The three and
+`ui.screen_reader` are on the Accessibility page (`Page::of`).
+
+**Done when.**
+- `cargo test -p euc_ui_core -p euc_ui -p euc_settings`
+- `cargo test -p euc_platform --features speech,accessibility`
+- `cargo test -p euc_client narration`
+- `cargo check -p euc_platform --no-default-features --features speech` for
+  `x86_64-pc-windows-msvc` and `aarch64-apple-darwin`, and clippy with `-D warnings` for
+  `wasm32-unknown-unknown`
+- `cargo run -p xtask -- check-server`, `check-settings`, `loc-keys`, then `ci` with cargo-deny run
+- the `Cargo.lock` diff adds no package
+
+**Review.** `// SAFETY:` on every block; no text reaches SSIP or SAPI unescaped; nothing built with
+narration off; the `windows` version unchanged; no `cfg` in `euc_client` or `euc_ui`.
+
+**Built (review).** As the ruling says. Provisional on: UI-12 and UI-36 (review).
+- `euc_platform::speech`: `mod.rs` (the hook, `screen_reader_running`, each voice's rate and volume
+  mapping, SAPI's escaping), `worker.rs` (the `euc-speech` thread), `ssip.rs`, `windows.rs`,
+  `macos.rs`, `web.rs`. `[workspace.dependencies]` gains `windows` and four `objc2` crates at the
+  lines already in the lock, which gains no package.
+- `euc_ui_core::narration`: `MenuNarrator`, `NARRATION_STRINGS` (12), `add_narration_strings`.
+  `Widget::spoken` and `AccessibilityNode::spoken`, true for `Subtitle`.
+- `euc_ui`: `UiDriver::narrate`, the three setting keys. `euc_client`: `src/narration.rs` holds the
+  narrator, the voice and the switch behind `Client`; `Client::set_speech`; the `a11y_menu` example
+  takes `--narrate`, `--rate` and `--volume`.
+- Where the ruling left room: a phrase some other language's table has, but not the current one or
+  the source table, is spoken in English and reported missing; a live region inside a modal that
+  just opened is read with the modal's text, once; `SPEAK` that the server refuses never sends the
+  text, which it would read as commands; a reply is cut off at 64 lines.
+- The ruling's title for the sample menu needs a named screen. `sample_menu` names none (UI-12's
+  tests pin that), so the example and the test name it. A non-modal menu with nothing focused says
+  nothing until the player moves, as the ruling's point 7 reads.
+
+**Tests.** `euc_ui_core/tests/narration.rs` (the ruling's eleven); `euc_ui`:
+`narration_strings_are_valid_messages`, `the_sample_menu_narrates`; `euc_platform`: the four plain
+ones, `ssip_*` against a fake server, and the worker's queue and shutdown; `euc_client`:
+`narration_setting_reaches_the_voice`, `narration_off_builds_no_tree`,
+`a_running_screen_reader_silences_narration`, `narration_makes_no_system_voice_offscreen`,
+`narration_follows_the_settings_and_the_ui`; `euc_settings`:
+`the_new_rows_show_on_their_pages_with_their_scope`.
+
+**Still open:**
+- Person check: on Windows, `cargo run -p euc_client --example a11y_menu --no-default-features --
+  --narrate`: the menu's title, focus moves, the toggle and the slider are heard; `--rate` and
+  `--volume` change it; fast movement never lags behind; with NVDA running, narration is silent.
+- Person check: the same on macOS, with VoiceOver as the screen reader.
+- Person check: the same on a Linux desktop with speech-dispatcher, and no hang where it is not
+  installed.
+- Person check: the same in Chrome after the first click.
+- Person check: the wording of the twelve phrases (`NARRATION_STRINGS`).
 
 ### UI-32 BiDi, scripts and line breaking
 
@@ -1598,20 +1710,70 @@ Still open:
 
 **Spec.** Layout; Definition of done.
 
-### UI-34 Cooked tables and translators
+### UI-34 Cooked tables, one language at a time
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | UI-11 | todo |
+| P5 | M | UI-11, UI-36 | review |
 
-**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md).
-- `.mloc` as the spec gives it, with zstd through `euc_compress`.
-- An asset-pipeline processor that runs `LocKeySet` and `lint_tables` at cook time.
-- XLIFF 2.0 and PO import and export (crate or in-house, decided then).
-- Per-locale streaming.
-- Per-locale CLDR blob data if UI-11's size note asks for it.
+**Goal.** A game ships its strings as one small binary table per language, checked when it is built,
+and holds only the source language and the one in use.
 
-**Spec.** Localisation pipeline; Data formats and schemas.
+**Ruling.** reviews/ui34-ruling.md (Decision Maker, delegated, 2026-12-23) splits the outline: this
+package is the cooked table, its command and loading; XLIFF and PO are UI-40. It also settles: no
+asset-pipeline processor (the messages are at L4, so a tool crate above writes the file and the
+pipeline packs it), no zstd inside `.mloc` (the package compresses every block), no streaming by
+page (a language is one read), and no CLDR blob (every locale's plural, number and fallback data is
+94,780 bytes of wasm, 36,544 gzipped, against UI-11's 1 MB threshold).
+
+**Read first.** That ruling (points 1 to 8 are the format, API and tests); spec Localisation
+pipeline and Data formats; `euc_ui_core/src/loc/`; `xtask/src/loc_check.rs`.
+
+**Change.** `euc_ui_core`: new `src/loc/cooked.rs` and `locales.rs`; `loc/mod.rs`, `lib.rs`. New
+crate `euc_loc_tools`. `euc_asset_db` (a type), `euc_asset_pipeline` (a format row). `xtask`: new
+`loc_cook.rs`, `loc_check.rs`. `engine/layers.ron`: the crate's row and a peers edge.
+
+**API.** `StringTable::to_mloc(ids)` and `from_mloc(bytes)`; `Strings::remove(locale)`;
+`LocaleInfo`, `LocaleSet::{from_ron, source, locales, switch}`; `UiError::CookedTable`;
+`euc_loc_tools::{read_strings, cook, write}`; `AssetFormat::LocTable`, `types::LOC_TABLE`. As in
+the ruling's point 3.
+
+**Tests.** `euc_ui_core`: `tests/cooked.rs`, `tests/locales.rs`, and an `mloc` target in
+`fuzz_decoders`. `euc_loc_tools`: `tests/cook.rs`. `euc_asset_pipeline`:
+`a_string_table_is_packed_as_it_is`. `xtask`: `loc_cook_builds_the_fixtures`,
+`loc_cook_refuses_a_wrong_command`; the `loc_check_*` tests pass unchanged.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_ui_core -p euc_ui -p euc_loc_tools -p euc_asset_db -p euc_asset_pipeline`
+- `cargo test -p xtask loc_`; `loc-cook` and `loc-check` on the fixtures
+- `cargo clippy -p euc_ui --target wasm32-unknown-unknown -- -D warnings`
+- `cargo test -p euc_ui_core --release --test bench_locale_switch -- --ignored`
+- `cargo run -p xtask -- check-deps`, `check-server`, `check-settings`; last, `ci`
+
+**Review.** The decoder on hostile bytes; `switch` is all or nothing; no `icu_*` type public; no
+cooked file or game text committed; `loc-check` unchanged.
+
+**Built (review).** As ruled. Provisional on: UI-11 and UI-36 (review).
+- `.mloc` version 1 is described in `cooked.rs`. The lengths add up to the file exactly and text
+  runs in index order with no gap, so a table has one encoding: the fuzz target checks that every
+  file that reads is written back byte for byte. Beyond the ruling's limits, a tag is at most 255
+  bytes.
+- `switch` passes `read` the file name (`fr.mloc`); the game adds its folder. It asks for every
+  missing table before it returns an error, so a browser's fetches run together. It unloads only
+  the set's own languages, never a table the game added itself, and makes the source the fallback.
+  A file that holds another locale than its name says is an error.
+- `Strings::audit` lists a key by its hash when no table knows its id, so it still works over
+  tables cooked without ids.
+- `--allow-missing` or `--name` for a locale with no folder, and two folders that are one locale
+  (`pt_br` and `pt-BR`), are errors.
+- `bench_locale_switch` also switches from `.mloc`: in a release build on a container shared with other builds,
+  reading the 500-string table alone takes 0.28 ms (31,994 bytes) against 0.51 ms from RON, and
+  the whole cold switch 10.06 ms against 10.17 ms (15 samples each), nearly all of it layout.
+
+**Still open:**
+- Person check: the `layers.ron` row and edge for `euc_loc_tools` (a protected area).
 
 ### UI-35 Localisation agent tools
 
@@ -1805,7 +1967,9 @@ system when the player chose a language.
 | P6 | M | UI-11 | todo |
 
 **Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md). `:datetime`, `:date` and `:time`
-through `icu_datetime`, and `:currency` (crate decided then).
+through `icu_datetime`, and `:currency` (crate decided then). It adds functions to `mf2.rs`, so it
+keeps UI-40's `Display` and `Message::parts` exact, and it asks again whether CLDR data belongs in
+per-locale files: dates are larger than the plural and number data UI-34 measured.
 
 **Spec.** What to build 17.
 
@@ -1834,6 +1998,39 @@ track, box or value. Labels that fit on one line draw exactly as before. `loc_au
 each widget with a long label. A changed golden waits for a person.
 
 **Spec.** Text; Widgets; UI-35.
+
+### UI-40 Translators' files: XLIFF 2.0 and PO
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | UI-34 | todo |
+
+**Goal.** A translator gets a game's strings in a file their tool opens (Poedit, Weblate, Crowdin),
+with notes, placeholders and their own language's plural forms, and the edited file comes back into
+the game's tables.
+
+**Ruling.** reviews/ui34-ruling.md, its UI-40 half: the units a message becomes, both formats, the
+API and command names, the import rules, the tests and Done when are binding there.
+
+**Scope.** Filed by UI-34's ruling.
+- `euc_loc_tools`: `exchange.rs`, `xliff.rs` (XLIFF 2.0, in-house over `quick-xml` 0.41, MIT, the
+  version already in the lock, banned elsewhere in `deny.toml`) and `po.rs` (in-house). Nothing
+  ships in a game.
+- `euc_ui_core::loc`: `Display` for `Message`, `Message::parts` and `from_parts`,
+  `plural_categories(locale, ordinal)`.
+- `xtask loc-export` and `loc-import`. Import writes only the target language's files, never the
+  source's, and refuses a DTD, an entity, an unknown placeholder and `msgid_plural`.
+
+**Read first.** That ruling; UI-34; `euc_ui_core/src/loc/mf2.rs`.
+
+**Settings.** None.
+
+**Still open:**
+- Person check: the XLIFF opens in Weblate or Crowdin and the PO in Poedit, with notes and
+  placeholders shown, and an edited file imports back. It needs no new account: Poedit alone covers
+  the PO half.
+
+**Spec.** Localisation pipeline; Data formats and schemas.
 
 ### UI-41 Numbers that pop out of the world
 

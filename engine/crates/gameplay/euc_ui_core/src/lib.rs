@@ -6,7 +6,8 @@
 //! to them ([`ReactiveCx`]), string tables keyed by [`LocKey`], the [`Widget`] trait with the
 //! containers, and the [`DrawList`] a frame produces with its CPU reference rasteriser
 //! ([`Canvas`]). The accessibility tree ([`UiTree::accessibility_tree`]), its incremental
-//! updates ([`A11yTracker`]) and audit ([`a11y_audit`]) are here too (UI-12). The standard
+//! updates ([`A11yTracker`]) and audit ([`a11y_audit`]) are here too (UI-12), and so is what
+//! menu narration says ([`MenuNarrator`], UI-31). The standard
 //! widgets, the HUD, input and the GPU pass are in `euc_ui`, which re-exports all of this.
 
 #![forbid(unsafe_code)]
@@ -18,6 +19,7 @@ pub mod field;
 pub mod geom;
 pub mod hud_data;
 pub mod loc;
+pub mod narration;
 pub mod raster;
 pub mod reactive;
 pub mod style;
@@ -30,6 +32,7 @@ pub use draw::{turn, DrawCmd, DrawList, ImageId, ImageStore, Occluder, Placement
 pub use euc_platform::a11y::{
     A11yAction, A11yActions, A11yLive, A11yNodeId, A11yRange, A11yRect, A11yRequest, A11yUpdate,
 };
+pub use euc_platform::speech::Utterance;
 pub use euc_reflect::LocKey;
 pub use geom::{Color, Dir, Edges, Rect, Size};
 pub use hud_data::{
@@ -38,8 +41,10 @@ pub use hud_data::{
 };
 pub use loc::{
     lint_tables, match_locale, normalise_locale, LocArg, LocError, LocIssue, LocIssueKind,
-    LocSeverity, Message, PluralCategory, PseudoLoc, StringEntry, StringTable, Strings, LOCALE_KEY,
+    LocSeverity, LocaleInfo, LocaleSet, Message, PluralCategory, PseudoLoc, StringEntry,
+    StringTable, Strings, LOCALE_KEY,
 };
+pub use narration::{add_narration_strings, MenuNarrator, NARRATION_STRINGS};
 pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
 pub use style::{
@@ -69,6 +74,9 @@ pub enum UiError {
     /// A string that is not a valid message (UI-11's MessageFormat 2 subset).
     #[error("string {id}: {error}")]
     Loc { id: String, error: LocError },
+    /// A cooked string table (`.mloc`) that cannot be written or read; the text says why.
+    #[error("cooked string table: {0}")]
+    CookedTable(String),
     #[error("no string table for locale {0}")]
     UnknownLocale(String),
     #[error("font: {0}")]

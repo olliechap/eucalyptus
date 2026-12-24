@@ -14,7 +14,7 @@ ships = false
 # The graph emit cook step runs on the pipeline's step runner and cache (SCRIPT-24).
 euc_ddc = { workspace = true }
 euc_reflect = { workspace = true }
-euc_script = { workspace = true }
+euc_script = { workspace = true, features = ["interpreter"] }
 serde_json = { workspace = true }
 # A graph set's manifest and lock (SCRIPT-24), and the lock's hashes.
 blake3 = { workspace = true }

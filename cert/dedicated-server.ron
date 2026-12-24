@@ -1,0 +1,82 @@
+// What must be true before a dedicated server image ships.
+//
+// Approved: reviews/pkg07-ruling.md, qa-lead (delegated, 2026-12-23)
+//
+// The engine's own release requirements, in its own words. This repository is public: no platform
+// holder's requirement ids, titles, text or paraphrases go in this file. Those belong in a
+// checklist kept outside the repository and given with `--checklist`.
+//
+// An `Auto` row passes by its verification gate and nothing else; `evidence` says what that gate
+// checks for the row. A `Manual` row needs a person's sign-off for the exact build. An agent never
+// signs off or waives a row, and no delegated ruling does. A change to a row needs a person.
+//
+// Check with: cargo run -p euc_package --bin euc-package -- cert check
+(
+    platform: DedicatedServer,
+    items: [
+        (
+            id: "EUC-SRV-01",
+            owner: "security",
+            kind: Auto(gate: "gate.unit"),
+            text: "The image runs as a non-root user and holds no client crate, editor or tools feature.",
+            evidence: "euc_package tests/server_image.rs: runs_as_non_root, server_image_has_no_client_crate, the_closure_comes_from_cargo_tree_and_metadata",
+            waivable: false,
+        ),
+        (
+            id: "EUC-SRV-02",
+            owner: "architect",
+            kind: Auto(gate: "gate.determinism"),
+            text: "The engine's headless simulation gives the same state on one worker and on many.",
+            evidence: "xtask determinism: euc_ecs tests/headless.rs runs its world serially, on N threads and in a shuffled job order in lockstep, and the first tick that differs fails; a fixture that must diverge proves the check",
+            waivable: false,
+        ),
+        (
+            id: "EUC-SRV-03",
+            owner: "network-lead",
+            kind: Auto(gate: "gate.net_soak_udp"),
+            text: "Sixteen clients over real sockets, with delay and loss, stay in sync for ten minutes.",
+            evidence: "xtask soak net --transport udp --minutes 10 --clients 16 on 127.0.0.1 at 100 ms round trip and 1% loss: judged on its budgets and on every client's players matching the server's once they stand still",
+        ),
+        // Manual, not Auto: the ruling names gate.fuzz, which fuzzes no networking crate.
+        (
+            id: "EUC-SRV-04",
+            owner: "security",
+            kind: Manual,
+            text: "Damaged and hostile input is refused without a crash.",
+            evidence: "gate.fuzz fuzzes no networking crate's packet or RPC decoder; gate.cargo_fuzz fuzzes the server's RPC decoder but does not run at a release (VER-71)",
+            waivable: false,
+        ),
+        (
+            id: "EUC-SRV-20",
+            owner: "security",
+            kind: Manual,
+            text: "The server accepts exactly the client builds being released.",
+            waivable: false,
+        ),
+        (
+            id: "EUC-SRV-21",
+            owner: "network-lead",
+            kind: Manual,
+            text: "Hosts have the socket buffer limits the packaging spec asks for.",
+        ),
+        (
+            id: "EUC-SRV-22",
+            owner: "network-lead",
+            kind: Manual,
+            text: "The server holds its tick at the game's full player count for a full session.",
+        ),
+        (
+            id: "EUC-SRV-23",
+            owner: "network-lead",
+            kind: Manual,
+            text: "Draining, restarting and rolling back a server have been rehearsed.",
+        ),
+        (
+            id: "EUC-SRV-24",
+            owner: "security",
+            kind: Manual,
+            text: "Secrets come from the host's secret store, and none is in the image or its logs.",
+            waivable: false,
+        ),
+    ],
+)

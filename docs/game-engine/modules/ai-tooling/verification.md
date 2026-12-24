@@ -650,6 +650,7 @@ pub enum VerifyError {
 | [build-system](../build-ops/build-system.md) | Pipeline step that execs this binary (`--trigger`, `--changed-file`) | Exit code plus `GateReport` path. No reverse crate dependency |
 | collaboration (studio) | Changed paths of a changelist | Quick pre-submit `TestSuite` and `Finding`s for its validation state |
 | editor-shell (studio) | Panel host | Report and golden-diff data for the reports panel |
+| [packaging-deployment](../build-ops/packaging-deployment.md) | — | Gate ids and `report.json`, which its release checklist report reads as data (PKG-07). No crate dependency; `tests/cert_report.rs` holds the formats together |
 | [anti-cheat](../networking/anti-cheat.md) | — | Exploit-hunter cases as `Finding`s of kind `Exploit` |
 | [asset-pipeline](../assets/asset-pipeline.md), [physics](../simulation/physics.md), [navigation](../game-ai/navigation.md) | Module benches and scenes | Harness, budgets sync, determinism and golden machinery |
 

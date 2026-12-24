@@ -6,10 +6,10 @@ use std::path::Path;
 
 use euc_reflect::settings::SettingValue;
 use euc_ui::{
-    add_browser_strings, sample_menu, sample_session_browser, BrowserStyle, Message, PseudoLoc,
-    ReactiveCx, SessionBrowserScreen, StringTable, UiDriver, UiRootDesc, UiSettings, UiTree,
-    BROWSER_BUTTON_STRINGS, BROWSER_STRINGS, BROWSER_STYLE, SAMPLE_BROWSER_HEIGHT,
-    SAMPLE_BROWSER_WIDTH, SAMPLE_MENU_STRINGS, TOUCH_STRINGS,
+    add_browser_strings, add_narration_strings, sample_menu, sample_session_browser, BrowserStyle,
+    Message, PseudoLoc, ReactiveCx, SessionBrowserScreen, StringTable, UiDriver, UiRootDesc,
+    UiSettings, UiTree, BROWSER_BUTTON_STRINGS, BROWSER_STRINGS, BROWSER_STYLE, NARRATION_STRINGS,
+    SAMPLE_BROWSER_HEIGHT, SAMPLE_BROWSER_WIDTH, SAMPLE_MENU_STRINGS, TOUCH_STRINGS,
 };
 
 fn font() -> Vec<u8> {
@@ -43,6 +43,22 @@ fn engine_strings_are_valid_messages() {
         Message::parse(row.1).unwrap().variables(),
         ["cap", "mode", "name", "ping", "players", "region"]
     );
+}
+
+#[test]
+fn narration_strings_are_valid_messages() {
+    let mut table = StringTable::new("en");
+    add_narration_strings(&mut table).expect("each phrase parses");
+    assert_eq!(table.len(), NARRATION_STRINGS.len());
+    for (id, text) in NARRATION_STRINGS {
+        let message = Message::parse(text).unwrap();
+        for v in message.variables() {
+            assert!(
+                ["label", "value", "percent"].contains(&v.as_str()),
+                "{id} reads ${v}, which narration does not give"
+            );
+        }
+    }
 }
 
 /// `lines` in `locale`, with `swap` replacing some texts: a translation written for the test.

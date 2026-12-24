@@ -140,6 +140,20 @@ fn mf2_rejects_bad_syntax_without_panic() {
         Message::parse(".input {$n :number} .match $n one {{a}} one {{b}} * {{c}}"),
         Err(LocError::DuplicateVariant)
     );
+    // A message as full of variants as a table takes: each one counts, up to the last.
+    let mut full = String::from(".input {$n :number} .match $n * {{}}");
+    for n in 0.. {
+        let variant = format!(" {n} {{{{}}}}");
+        if full.len() + variant.len() + 6 > 64 << 10 {
+            break;
+        }
+        full += &variant;
+    }
+    Message::parse(&full).unwrap();
+    assert_eq!(
+        Message::parse(&format!("{full} 0 {{{{}}}}")),
+        Err(LocError::DuplicateVariant)
+    );
     // Every prefix and every byte-flipped copy of a valid message parses or errors; none panics.
     let valid = ".input {$n :integer select=ordinal} .input {$g :string} .match $n $g one female {{{$n}st, {|her|}}} * * {{{$n :number minimumFractionDigits=2}}}";
     for end in 0..=valid.len() {

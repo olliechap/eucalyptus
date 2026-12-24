@@ -5018,3 +5018,26 @@ developed on the dev folder. The nightly pipeline does not change, and binaryen 
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the browser smoke);
 [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md), PKG-24.
+
+### VER-71 Gates for what only ci steps prove
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PKG-07 | todo |
+
+**Goal.** Filed by the PKG-07 ruling (`reviews/pkg07-ruling.md`). A release checklist row can name
+only a gate, and some release checks are `xtask ci` steps. Add `gate.web_release` (`xtask web
+--smoke --package`), `gate.server_closure` (`xtask check-server`) and `gate.licences` (cargo-deny)
+to `verify/gates`, which needs the qa-lead. EUC-WEB-20 in `cert/web.ron` then becomes `Auto`.
+
+**Found while building PKG-07.** No gate that runs at a release fuzzes a networking crate's packet
+or RPC decoder: `gate.fuzz` runs the crates with a `tests/fuzz.rs`, which none of them has, and
+`gate.cargo_fuzz` is nightly only. So EUC-PC-05 and EUC-SRV-04 are `Manual`. A release run of those
+decoders lets a person make them `Auto`.
+
+**Tests.** Each gate loads and is selected at the `Release` trigger; `cargo test -p euc_package
+--test cert` passes with the changed rows.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (gates);
+[packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (Server images and
+certification).

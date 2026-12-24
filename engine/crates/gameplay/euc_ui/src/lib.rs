@@ -136,8 +136,11 @@ pub use hud::{
 pub use keyed::KeyedRows;
 pub use loc::{
     lint_tables, match_locale, normalise_locale, LocArg, LocError, LocIssue, LocIssueKind,
-    LocSeverity, Message, PluralCategory, PseudoLoc, StringEntry, StringTable, Strings, LOCALE_KEY,
+    LocSeverity, LocaleInfo, LocaleSet, Message, PluralCategory, PseudoLoc, StringEntry,
+    StringTable, Strings, LOCALE_KEY,
 };
+// Menu narration: what is said, and the phrases a game translates (UI-31).
+pub use euc_ui_core::{add_narration_strings, MenuNarrator, Utterance, NARRATION_STRINGS};
 pub use menu::MenuCursor;
 pub use mission::{
     nameplate_size, project_markers, project_markers_measured, Crosshair, CrosshairStyle,
@@ -198,6 +201,13 @@ pub const SCALE_KEY: &str = "ui.scale";
 pub const DEBUG_LAYOUT_KEY: &str = "ui.debug.layout";
 /// Screen-reader support (UI-12): read by the client when it opens its window.
 pub const SCREEN_READER_KEY: &str = "ui.screen_reader";
+/// Menu narration (UI-31): menus read aloud with the system's voice, off by default. The client
+/// applies it and the two below when settings change.
+pub const NARRATION_KEY: &str = "ui.narration";
+/// Menu narration's speed, in percent of the voice's own.
+pub const NARRATION_RATE_KEY: &str = "ui.narration_rate";
+/// Menu narration's volume, 0 to 100.
+pub const NARRATION_VOLUME_KEY: &str = "ui.narration_volume";
 /// The reduced-motion accessibility setting.
 pub const REDUCED_MOTION_KEY: &str = "ui.reduced_motion";
 /// The size at and above which text draws from distance-field glyphs (UI-10).

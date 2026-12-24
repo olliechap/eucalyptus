@@ -6,7 +6,8 @@
 //! `en` table of 500 ids. One sample parses the generated `fr` table (text 1.4 times longer, 50
 //! plural `.match` messages and 50 `:number` ones) from RON, adds it, switches to `fr` and
 //! updates the tree to the first painted frame. The font is loaded before the clock starts. A
-//! warm switch (both tables loaded) is printed beside it.
+//! warm switch (both tables loaded) is printed beside it, and so is a cold switch that reads the
+//! `fr` table from `.mloc` instead of RON (UI-34).
 
 use std::any::Any;
 use std::path::Path;
@@ -166,15 +167,28 @@ fn bench_locale_switch() {
     let _alone = euc_verify_harness::bench::exclusive();
     let data = font();
     let (en, fr) = (table_ron(false), table_ron(true));
-    let cold = || {
+    // The same table cooked (UI-34), as a shipped game reads it.
+    let cooked = StringTable::from_ron("fr", &fr)
+        .and_then(|t| t.to_mloc(false))
+        .unwrap();
+    let cold_from = |load: &dyn Fn() -> StringTable| {
         let (mut ui, mut cx) = menu(&data, &en);
         let started = Instant::now();
-        let table = StringTable::from_ron("fr", &fr).unwrap();
+        let table = load();
+        let load_ms = started.elapsed().as_secs_f64() * 1e3;
         ui.strings_mut().add(table);
         ui.strings_mut().set_locale("fr").unwrap();
         ui.update(&mut cx, &UiFrameInput::default());
         let ms = started.elapsed().as_secs_f64() * 1e3;
         assert!(ui.strings().take_missing().is_empty());
+        (ms, load_ms, ui, cx)
+    };
+    let from_ron = || StringTable::from_ron("fr", &fr).unwrap();
+    let from_mloc = || StringTable::from_mloc(&cooked).unwrap();
+    let mut ron_load = Vec::new();
+    let mut cold = || {
+        let (ms, load_ms, ui, cx) = cold_from(&from_ron);
+        ron_load.push(load_ms);
         (ms, ui, cx)
     };
     std::hint::black_box(cold().0);
@@ -197,6 +211,23 @@ fn bench_locale_switch() {
         "bench_locale_switch: warm switch median {:.2} ms over {} switches",
         warm[warm.len() / 2],
         warm.len()
+    );
+    let (mut cooked_ms, mut cooked_load) = (Vec::new(), Vec::new());
+    for _ in 0..samples.len() {
+        let (ms, load_ms, ..) = cold_from(&from_mloc);
+        cooked_ms.push(ms);
+        cooked_load.push(load_ms);
+    }
+    let median = |ms: &mut Vec<f64>| {
+        ms.sort_by(f64::total_cmp);
+        ms[ms.len() / 2]
+    };
+    println!(
+        "bench_locale_switch: cold switch from .mloc median {:.2} ms ({} bytes); the table alone {:.3} ms, from RON {:.3} ms",
+        median(&mut cooked_ms),
+        cooked.len(),
+        median(&mut cooked_load),
+        median(&mut ron_load)
     );
     euc_verify_harness::bench::record(
         concat!(env!("CARGO_PKG_NAME"), "::bench_locale_switch"),

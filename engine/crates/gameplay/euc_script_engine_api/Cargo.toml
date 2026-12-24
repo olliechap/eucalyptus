@@ -23,7 +23,7 @@ euc_ecs = { workspace = true }
 euc_gameplay = { workspace = true }
 # The cvar export reads the module settings files (REFL-23); a tool crate, so it may.
 euc_reflect = { workspace = true, features = ["project-files"] }
-euc_script = { workspace = true }
+euc_script = { workspace = true, features = ["interpreter"] }
 euc_script_bindgen = { workspace = true }
 euc_weather = { workspace = true }
 
@@ -31,7 +31,12 @@ euc_weather = { workspace = true }
 # A scratch cache per test (VER-35).
 euc_verify_harness = { workspace = true, default-features = false }
 euc_math = { workspace = true }
+# The WASM host's ABI over the engine API, held to the reference canonical ABI (SCRIPT-07).
+euc_script_wasm = { workspace = true }
 serde_json = { workspace = true }
+wat = { workspace = true }
+wit-component = { workspace = true }
+wit-parser = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

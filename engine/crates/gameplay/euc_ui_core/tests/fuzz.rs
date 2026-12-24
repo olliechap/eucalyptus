@@ -108,6 +108,18 @@ fn fuzz_decoders() {
         assert!(StringTable::from_ron("en", &text_of(seed)).is_ok());
     }
     let messages: Vec<Vec<u8>> = MESSAGES.iter().map(|m| m.as_bytes().to_vec()).collect();
+    // Cooked tables (UI-34): empty, without and with ids.
+    let cooked: Vec<Vec<u8>> = {
+        let table = StringTable::from_ron("en", STRINGS).unwrap();
+        vec![
+            StringTable::new("pt-BR").to_mloc(false).unwrap(),
+            table.to_mloc(false).unwrap(),
+            table.to_mloc(true).unwrap(),
+        ]
+    };
+    for seed in &cooked {
+        assert!(StringTable::from_mloc(seed).is_ok());
+    }
     Fuzzer::new(Some(PROBE))
         // No writer: a sheet is authored text.
         .target(Target::new("ui_style_sheet", sheets, |bytes| {
@@ -155,6 +167,19 @@ fn fuzz_decoders() {
                 }
             }
             let _ = strings.audit("en");
+        }))
+        // A cooked table that reads has one encoding, so writing it gives the same bytes.
+        .target(Target::new("mloc", cooked, |bytes| {
+            let Ok(table) = StringTable::from_mloc(bytes) else {
+                return;
+            };
+            let ids = bytes[6] & 1 == 1;
+            assert_eq!(table.to_mloc(ids).as_deref(), Ok(bytes));
+            let mut strings = Strings::new();
+            strings.add(table);
+            for id in ["menu.play", "hud.count", "greeting"] {
+                let _ = strings.format(LocKey::from_id(id), &[("count", LocArg::Int(2))]);
+            }
         }))
         // A message alone: parsed, then formatted with every kind of argument.
         .target(Target::new("ui_message", messages, |bytes| {

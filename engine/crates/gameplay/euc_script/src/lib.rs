@@ -13,7 +13,8 @@
 //! a Rust module a game compiles into its crate and adds to its bindings
 //! ([`HostBindings::add_compiled`]); the host runs that code in place of the interpreter when
 //! [`ScriptSettings::graph_backend`] asks for compiled graphs, with the same results. The WASM
-//! back end and sandbox are later phases.
+//! sandbox is `euc_script_wasm`, a crate of its own so a game without mods never links it
+//! (SCRIPT-07); [`wit`] holds the names it shares with bindgen.
 //!
 //! **Shipping (SCRIPT-25).** The interpreter is the `interpreter` feature, on by default for
 //! development and refused in a shipped build by the shipping feature check. Without it a graph
@@ -49,6 +50,7 @@ pub mod nodes;
 mod plugin;
 pub mod reflected;
 mod rotation;
+pub mod wit;
 
 use std::collections::VecDeque;
 use std::path::Path;

@@ -1,0 +1,39 @@
+[package]
+name = "euc_script_wasm"
+description = "The WASM sandbox: loads script modules built from the engine's WIT, links only granted functions, and runs them under fuel and memory limits."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "shared"
+ships = true
+
+[dependencies]
+euc_ecs = { workspace = true }
+euc_kernel = { workspace = true }
+euc_reflect = { workspace = true }
+# Without `interpreter`, which a shipped build refuses (SCRIPT-25).
+euc_script = { workspace = true }
+ron = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+wasmi = { workspace = true }
+wasmparser = { workspace = true }
+
+[dev-dependencies]
+euc_math = { workspace = true }
+euc_memory = { workspace = true }
+euc_verify_harness = { workspace = true }
+wat = { workspace = true }
+
+[lints.rust]
+# The sandbox is a security boundary: every guest pointer goes through safe slices (SCRIPT-07).
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Shared crates may run on a server: no wall clock, unseeded RNG or default-hasher containers.
+disallowed_methods = "deny"
+disallowed_types = "deny"

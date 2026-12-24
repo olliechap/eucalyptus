@@ -498,6 +498,12 @@ pub trait Widget: Any {
         A11yLive::Off
     }
 
+    /// True when the widget's text is already heard, as a subtitle's line is: menu narration
+    /// leaves it out (UI-31). Screen readers still read it.
+    fn spoken(&self) -> bool {
+        false
+    }
+
     /// True for a text field: while it has focus the tree sends it [`UiEvent::Text`].
     fn accepts_text(&self) -> bool {
         false

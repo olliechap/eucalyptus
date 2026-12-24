@@ -5495,3 +5495,45 @@ fn a_package_carries_tile_chunks() {
         }
     }
 }
+
+/// UI-34: a package carries a cooked string table as it is, under its own type, and
+/// `Content::read` gives it from the folder and the package alike. `euc_loc_tools`'
+/// `a_cooked_table_loads_from_a_package` reads a real one back into the string tables, which
+/// this crate cannot see.
+#[test]
+fn a_string_table_is_packed_as_it_is() {
+    use crate::content::{Content, ContentSource};
+
+    const TABLE: &str = "loc/en.mloc";
+    let project = Project::new("loc-table");
+    // Only the start is a table's: the cook does not read the file.
+    let mut bytes = b"MLOC".to_vec();
+    bytes.extend((0..100_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8));
+    project.write(TABLE, &bytes);
+    let mut db = project.db();
+    let out = project.0.join("out");
+    let report = project
+        .cooker()
+        .cook(
+            &mut db,
+            &CookTarget::editor(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let record = db.get(db.by_path(TABLE).expect("a record")).unwrap();
+    assert_eq!(record.type_id, types::LOC_TABLE);
+    assert_eq!(
+        crate::cook::importer_for(TABLE),
+        Some((types::LOC_TABLE, "mloc", crate::LOC_TABLE_IMPORTER_VERSION))
+    );
+    for source in [
+        ContentSource::Folder(project.content()),
+        ContentSource::at(out.join("editor")),
+    ] {
+        let content = Content::open(source).unwrap();
+        assert_eq!(content.read(TABLE).unwrap(), bytes, "packed as it is");
+        assert!(content.sound(TABLE).is_err());
+    }
+}

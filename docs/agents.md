@@ -161,7 +161,7 @@ anyone who can reach the port can also stall it.
 | | `netcode_inject_latency`: set an attached endpoint's conditioner to a named profile (`tools` builds only) | `net.simulate` |
 | | `netcode_capture`: write a client's last `netcode.capture_seconds` as a `.mnetcap` | `capture` |
 | | `netcode_hitreg_scenario`: run a hit-registration scenario (`strafe_chest`, `strafe_head`, `press_between_frames`) headless on a server, clients and loopback network of its own, through a transport profile, bounded by `max_ticks` and `budget_s`: agreement, verdict counts, p99 rewound-view cost and disagreement samples. 128 Hz past 48 players needs `phase: "P7"` | `net.simulate` |
-| `io` | `io_stats`, `io_residency`, `io_misses`, `io_mounts`, `io_overlay`: the IO service's counters and queue, residency by category with the largest assets, recent deadline misses, the mount stack, and the overlay's streaming page; the server's own service, or with `session` that session's | `world.read` |
+| `io` | `io_stats`, `io_residency`, `io_misses`, `io_mounts`, `io_overlay`: the IO service's counters and queue, residency by category with the largest assets, recent deadline misses, the mount stack with which mounts are verified signed packages, and the overlay's streaming page; the server's own service, or with `session` that session's | `world.read` |
 | `light` | `light_list`, `light_get_settings`, `light_pass_timings`: a session's lights, a quality tier's shadow and GI settings, and lighting GPU pass timings from a built-in scene on this machine | `world.read` |
 | | `light_bake`: bake a cooked world's cells in the project through its cook cache, as `eucalyptus-cook light bake` does, at a quality preset; per cell what it baked and its cache hits | `asset.write` |
 | `mat` | `mat_list`, `mat_get`, `mat_compile`, `mat_permutation_report`, `mat_set_parameter`, `mat_create_instance`: the standard materials and `content/materials/`, parameters, graph compiles with errors by node and pin, permutation counts; writes change instance files | `asset.read`, `asset.write` |
@@ -477,6 +477,11 @@ What worked, and what cost time:
   `xtask ci`, `cargo run -q -p xtask -- cache snapshot` saves the target for the next agent. The
   gate itself still runs from a clean target; a cache folder lives on one machine, so a fresh
   container starts empty until BUILD-35 adds a shared one.
+- **Agents never sign off a release.** The release checklists in `cert/` have rows that wait for a
+  person. An agent never writes a sign-off or a waiver for `euc-package cert report`, not even as a
+  draft with a person's name in it, and no delegated ruling does. It runs the report and says which
+  rows are open. A platform holder's requirement text never goes into a prompt, an issue or a pull
+  request.
 - **Never name a model** in commit messages or pull request bodies.
 - **Provenance trailers go in the last paragraph.** When a commit carries `Task:`, `Harness:` or
   `Gates:`, put them in the message's final paragraph, together with `Co-Authored-By` and any other
