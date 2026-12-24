@@ -83,6 +83,52 @@ impl NavTile {
 }
 
 impl NavMesh {
+    /// The highest mesh point straight below `pos` that `filter` allows, or up to 0.1 m above it.
+    pub fn floor_below(
+        &self,
+        layer: NavLayer,
+        pos: WorldPos,
+        filter: &QueryFilter,
+    ) -> Option<(PolyRef, WorldPos)> {
+        const ABOVE_M: f32 = 0.1;
+        let mut best: Option<(f64, PolyRef)> = None;
+        let mut cand = Vec::new();
+        let mut pts = [Vec3::ZERO; 6];
+        for (slot, generation, tile) in self.tiles_in(layer) {
+            let p = tile.local(pos);
+            let (lo, hi) = tile.bounds();
+            if p.x < lo.x || p.x > hi.x || p.z < lo.z || p.z > hi.z || p.y + ABOVE_M < lo.y {
+                continue;
+            }
+            cand.clear();
+            tile.query_bv(
+                Vec3::new(p.x, lo.y - 1.0, p.z),
+                Vec3::new(p.x, p.y + 1.0, p.z),
+                &mut cand,
+            );
+            cand.sort_unstable();
+            for &i in &cand {
+                let at = usize::from(i);
+                let n = tile.poly_points_into(at, Vec3::ZERO, &mut pts);
+                if !filter.passes(tile.polys[at].area) || !inside_xz(&pts[..n], p) {
+                    continue;
+                }
+                let Some(y) = tile.height_at(at, p).filter(|y| *y <= p.y + ABOVE_M) else {
+                    continue;
+                };
+                let y = tile.origin().0.y + f64::from(y);
+                if best.is_none_or(|(b, _)| y > b) {
+                    best = Some((y, PolyRef::new(slot, generation, i, layer)));
+                }
+            }
+        }
+        best.map(|(y, poly)| {
+            let mut at = pos;
+            at.0.y = y;
+            (poly, at)
+        })
+    }
+
     /// The polygon nearest to `pos` whose closest point lies within `extents` of it.
     pub fn nearest_poly(
         &self,

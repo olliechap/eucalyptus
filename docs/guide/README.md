@@ -26,7 +26,8 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Walk a character, collide, walk to a clicked point | [Movement](movement.md) |
 | Make 3D ground slippery or slow; rivers, wind, bounce pads, knockback | [Surfaces and pushes](surfaces.md) |
 | Aim a character's arms, spine and head at a target | [Aiming](aiming.md) |
-| Make many characters walk a navmesh, or a horde chase the player | [Crowds and hordes](crowds.md) |
+| Make many characters walk a navmesh, a horde chase the player, or enemies climb walls | [Crowds and hordes](crowds.md) |
+| Make enemies fly: hover over the player, go round walls, swoop | [Flying enemies](flying.md) |
 | Draw hundreds of 3D characters: a lighter mesh by distance | [Hordes](hordes.md) |
 | Follow the player with the camera: top-down, isometric, or 3D with shake, kick and landing dip | [Camera](camera.md) |
 | Fade what is close to the camera or hides the player, in 3D | [Camera](camera.md#3d-fade-what-gets-in-the-way) |
