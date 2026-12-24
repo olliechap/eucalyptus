@@ -44,3 +44,6 @@ builders'.
     - TERR-42: batch 5.
 
 Filed: WPART-48, TERR-42, ADB-16. All six WPs stay at `review`. Person checks stand.
+
+Note at the merge (2026-12-24): TERR-42 was taken on `main` meanwhile. The shelter cook command this
+ruling calls TERR-42 is TERR-43.

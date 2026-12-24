@@ -2581,8 +2581,10 @@ mod tests {
     /// cooked PSO payloads are cooked again. POST-18 changed it again, and every module's: the
     /// view block (`VIEW_WGSL`) gained the allocation and last frame's render size, and the
     /// render-rectangle helpers. REND-35 changed it again, and every static mesh module's: the
-    /// vertex gained an RGBA colour (location 5) carried to the pixel stage.
-    const STANDARD_OPAQUE_HASH: &str = "ContentHash(17997917817073393807)";
+    /// vertex gained an RGBA colour (location 5) carried to the pixel stage. REND-59 changed it
+    /// again, and every module's: the view block gained the near and sight fades, and the mesh
+    /// pixel stages drop faded pixels.
+    const STANDARD_OPAQUE_HASH: &str = "ContentHash(917527848646472088)";
 
     fn options(variant: ShaderVariant) -> CompileOptions {
         CompileOptions {
@@ -3842,11 +3844,12 @@ mod tests {
     /// 2566757039906239923 and Translucent Raster 5635519547997234740.
     /// LGT-56 changed the translucent one, on purpose, with every module that reads the forward
     /// light (the sky's reflection spreads by roughness): it was 1954117857619770797.
+    /// REND-59 changed them again with every module (the view block gained the view's fades).
     const VT_HASHES_REND_41: [&str; 4] = [
-        "Surface Raster ContentHash(6659481844968456584)",
-        "Surface Resolve ContentHash(7585725430007914377)",
-        "Masked Raster ContentHash(17519699401512643282)",
-        "Translucent Raster ContentHash(2158269413539924966)",
+        "Surface Raster ContentHash(1049280237084125091)",
+        "Surface Resolve ContentHash(12463159673448771617)",
+        "Masked Raster ContentHash(8408352058468937519)",
+        "Translucent Raster ContentHash(2523297120004044851)",
     ];
 
     /// Recorded on `main` at `f99f2c5`, before REND-39 (`standard_modules_hash_as_before_virtual_textures`).
@@ -3859,19 +3862,21 @@ mod tests {
     /// spreads by roughness, so those pipelines are cooked again): they were translucent
     /// 12730114573874445175, particle 3947866247421288849 and particle_flipbook
     /// 2142105916575439894.
+    /// REND-59 changed all twelve, on purpose: every module holds the view block, which gained
+    /// the near and sight fades.
     const STANDARD_HASHES_BEFORE_VT: [&str; 12] = [
-        "standard.opaque Raster ContentHash(17997917817073393807)",
-        "standard.opaque Resolve ContentHash(11107529932119254425)",
-        "standard.masked Raster ContentHash(10310558537894507917)",
-        "standard.translucent Raster ContentHash(2193572834763179004)",
-        "standard.decal Raster ContentHash(6222414418571613703)",
-        "standard.particle Raster ContentHash(5937618777572812132)",
-        "standard.particle_flipbook Raster ContentHash(7260411228704758589)",
-        "standard.post Raster ContentHash(18306229226686157486)",
-        "standard.ui Raster ContentHash(8291109985691104133)",
-        "standard.volume Raster ContentHash(3975514408496695339)",
-        "standard.foliage Raster ContentHash(6317381576233503958)",
-        "standard.terrain Raster ContentHash(10198552063252766047)",
+        "standard.opaque Raster ContentHash(917527848646472088)",
+        "standard.opaque Resolve ContentHash(17497664129784187041)",
+        "standard.masked Raster ContentHash(3649093703447984174)",
+        "standard.translucent Raster ContentHash(7977376752783035253)",
+        "standard.decal Raster ContentHash(4806611152146054979)",
+        "standard.particle Raster ContentHash(2062787065705106344)",
+        "standard.particle_flipbook Raster ContentHash(16068763429235149729)",
+        "standard.post Raster ContentHash(2682341116832959494)",
+        "standard.ui Raster ContentHash(15894349340635507603)",
+        "standard.volume Raster ContentHash(10043503575386178335)",
+        "standard.foliage Raster ContentHash(12731373662043506438)",
+        "standard.terrain Raster ContentHash(13172040983027712563)",
     ];
 
     #[test]

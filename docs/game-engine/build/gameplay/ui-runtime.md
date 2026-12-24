@@ -33,7 +33,7 @@
 - A field for every printable ASCII glyph of the engine font and a generator doing a fifth fewer
   instructions with the same bytes (UI-19, review).
 - No holes where contours meet: a pass that mends a channel where the field, drawn, reads the
-  wrong side deep inside a quad of texels; only `*` changes (UI-20, review).
+  wrong side deep inside a quad of texels; only `*` changes (UI-20, done).
 - A bundled monospace font, JetBrains Mono Regular (OFL-1.1), behind the `mono-font` feature and
   picked by `font-family: monospace` (UI-22, done).
 - Drawn touch controls (`TouchOverlay`, `TouchUi` with a "turn your phone" prompt,
@@ -560,7 +560,7 @@ beside the bench. `euc_ui` (`tests/loc.rs`): `engine_strings_are_valid_messages`
 **Still open:**
 - Person check: NVDA on Windows 10 or 11 (`cargo run -p euc_client --example a11y_menu --no-default-features`) reads the window's and menu's titles, each button, the toggle's state and the slider's value; Tab and arrow focus is announced; NVDA's activate and the slider's up and down work; the focus rectangle sits on the widget at 100% and 200% display scale.
 - Person check: VoiceOver on macOS does the same with VO-Space and VO-arrows.
-- Person check: the screen-reader role mapping (the table in the ui-runtime spec's "Accessibility", its "Human review required").
+- Read (delegated, `reviews/done-sweep/sweep11-ruling.md`): the twelve role choices are sound, but text nodes put their words in AccessKit's label, and AccessKit names a `Role::Label` node from its value, so text, prompts, toasts and subtitles had no name on Windows and toasts and subtitles were never announced. Fixed: `to_accesskit` sets the value (`text_has_a_name_an_adapter_reads`). The NVDA and VoiceOver trials above should also check that a toast and a subtitle are announced. Once the fix is gated, those trials may be carried to VER-23 and this WP marked by a delegated review.
 - `cargo check -p euc_client` for `x86_64-pc-windows-msvc` and `aarch64-apple-darwin` could not run in the Linux container: `libmimalloc-sys`'s build script needs an MSVC toolchain (`lib.exe`) and an Apple clang (`-arch`), which the container does not have. `euc_platform`'s adapter code checks on both targets; the client's use of it is `cfg`-free and builds on Linux.
 - `cargo run -p xtask -- ci` was not run in full (hours); the targeted checks under Done when were.
 - Orca on Linux is carried by UI-28, not a condition of this WP.
@@ -1064,7 +1064,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | UI-19 | review |
+| P4 | S | UI-19 | done |
 
 **Goal.** A distance-field glyph draws without holes or blots where its contours meet, at
 every size up to the module's largest, as hinted text would. The engine font's `*` has two
@@ -1203,6 +1203,8 @@ Still open:
 - Person check: approve the new field bytes of `*` (`STAR_FIELD` in `tests/bench_msdf.rs`).
 - Person check: accept the pass's cost, 4.3% more instructions a glyph (1.98 M to 2.06 M; wall
   time within noise here), on top of `bench_msdf` already over its 150 µs limit.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/done-sweep/sweep11-ruling.md`. The new field bytes of `*` and the 4.3% cost approved. The generator's limit and the holes left are UI-27's. Base: main `b7a0eda19`, gated as `73a1cd775` (same tree, `7a5468ad`). Every dependency is `done`.
 
 ### UI-21 Clickable widgets on a HUD screen while the game keeps its input
 

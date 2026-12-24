@@ -43,8 +43,9 @@ crashes other tests' Vulkan calls in the same process now and then
 ([Vulkan-ValidationLayers#4391](https://github.com/KhronosGroup/Vulkan-ValidationLayers/issues/4391);
 RHI-40). On such a layer `xtask ci` still runs every test with the layer on, but one at a time
 (`RUST_TEST_THREADS=1`), which makes the test step slower, and its `ci:` line and last line say
-so. To run tests in parallel, install a newer layer: the LunarG Vulkan SDK's Linux tarball at
-1.4.304.0 or later, or a build of
+so. Installing a newer layer is for people. Agents use the packaged layer and never download, unpack
+or build one (`reviews/validation-layer-ruling.md`). To run tests in parallel, install a newer
+layer: the LunarG Vulkan SDK's Linux tarball at 1.4.304.0 or later, or a build of
 [Vulkan-ValidationLayers](https://github.com/KhronosGroup/Vulkan-ValidationLayers) at tag
 `vulkan-sdk-1.4.304.0` or later. Put its manifest (`VkLayer_khronos_validation.json`) in
 `/etc/vulkan/explicit_layer.d`, with `library_path` set to the absolute path of its
@@ -232,7 +233,8 @@ the day.
 
 `--test-jobs <N>` runs N of the main test step's programs at a time instead of one (BUILD-51): the
 same programs and tests, and the line says `test programs at once: N`. Use the number of cores, at
-most 4 on 16 GB of memory.
+most 4 on 16 GB of memory. Do not use it on a validation layer at 1.4.304 or later yet
+(`reviews/validation-layer-ruling.md`).
 
 In a cloud container or on a small disk: export `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 CARGO_PROFILE_TEST_DEBUG=0` and delete `engine/target` before a full run, or the disk fills

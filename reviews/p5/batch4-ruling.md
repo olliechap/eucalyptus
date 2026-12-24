@@ -55,3 +55,6 @@ the builders'.
   budget and the equality assertions stay.
 
 All WPs stay at `review`. Person checks stand.
+
+Note at the merge (2026-12-24): TERR-42 was taken on `main` meanwhile. The shelter cook command this
+ruling calls TERR-42 is TERR-43.

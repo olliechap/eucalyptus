@@ -408,6 +408,8 @@
         (file: "crates/game-ai/euc_behavior/src/tree.rs", item: "BtTaskRegistry.scorers", class: "world-owned", reason: "a world resource or component, dropped with the world"),
         (file: "crates/game-ai/euc_behavior/src/utility.rs", item: "UtilitySet::cook", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/game-ai/euc_behavior/src/utility.rs", item: "UtilityBatch::score", class: "call-only", reason: "called during the call; nothing kept"),
+        (file: "crates/game-ai/euc_nav/src/crowd.rs", item: "fn each_agent", class: "call-only", reason: "called during the call; nothing kept"),
+        (file: "crates/game-ai/euc_nav/src/flight.rs", item: "FlightVolume::neighbours", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/game-ai/euc_nav/src/grid.rs", item: "fn find_grid_path", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/game-ai/euc_nav/src/grid.rs", item: "fn smooth_grid_path", class: "pending: SCRIPT-32b", reason: "may keep the closure it is given; to confirm or pin"),
         (file: "crates/game-ai/euc_nav_build/src/agent_surface.rs", item: "NavSurface.sessions", class: "host-only", reason: "the engine tools' session access and tables, provided by engine-mcp's own code"),

@@ -76,7 +76,7 @@ workers run CPU-only jobs. Whether it is built next follows VER-33's numbers by 
 A page has no file system. A 2D game's cooked package is small enough to fetch whole before the
 game starts and mount from memory (IO-16). A 3D game's is not: its reads go to an IO backend that
 issues HTTP range requests and completes on later frames (IO-17), with the package laid out for
-that (APIPE-38). Content integrity over HTTP is met by the page's pin (IO-24, review): a web
+that (APIPE-38). Content integrity over HTTP is met by the page's pin (IO-24, done): a web
 release's page names each package's digest in `<meta name="euc-content-digests">`, and the
 client refuses any other package (an older release served in its place, or another build's
 tables) on every route, before any block is read, with no fallback; every range answer must

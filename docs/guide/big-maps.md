@@ -191,3 +191,10 @@ the file is cook output, so change the map's source and cook it again.
 ## Not built yet
 
 - Tiled `.world` files that name their maps by pattern.
+
+## Updating a map players already have saves on
+
+- **Add foliage types at the end of the table.** A save names a felled tree by its type's place in the
+  world's `FoliageType` list. Inserting, removing or reordering a type brings felled trees back.
+- **Cook the shader pipelines again when the engine's ground-cover stages change.** The game's cooked
+  pipeline payload lists them, and TERR-10 (grass that bends underfoot) changed them.

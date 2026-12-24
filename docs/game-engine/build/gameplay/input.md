@@ -36,7 +36,7 @@
 - `access.rs`: hold assists (toggle or repeated presses per holdable action, a latch between
   consumption and triggers in `ActionMap::evaluate`'s passes) and timing leniency, with
   `ACCESSIBILITY_TOGGLE` on assisted frames and the choices in `BindingProfile` version 2
-  (INPUT-11, review).
+  (INPUT-11, done).
 - `remap.rs`: `ControlRemap` as data (pairs, and a layer under a shift control), stick swap and
   one-handed layouts, applied where `PlayerControls` reads a binding's control; prompts,
   rebinding and the flick stick follow it (INPUT-21, review).
@@ -340,7 +340,7 @@ change; the packet-log golden (header `0xb3e0e172d99dcedf`) and the demo pass un
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | INPUT-08 | review |
+| P5 | M | INPUT-08 | done |
 
 **Scope.** Hold assists and timing leniency (`reviews/input11-ruling.md`). A holdable button action can be toggled or held by repeated presses, per action, with a player default. Tap, double-tap and buffer windows stretch by a leniency factor. Assisted frames carry `ACCESSIBILITY_TOGGLE`. One-handed layouts and stick swap are INPUT-21; copilot is INPUT-22.
 
@@ -395,6 +395,8 @@ Deviations from the ruling: the `InputAction` literals in `euc_gameplay/tests/fr
 **Still open.**
 - Person check: toggle and repeated presses on a pad and a keyboard (aim, sprint, a 1 s hold), and the defaults of the two new rows.
 - A digital control's reading keeps one press time a sample, so a press, release and press of the same key inside one sample reaches the latch as one press (as it reaches every trigger today).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/done-sweep/sweep11-ruling.md`. Both defaults approved (`off`, 0.5 s). The pad and keyboard trial is carried to VER-23. Base: main `b7a0eda19`, gated as `73a1cd775` (same tree, `7a5468ad`). Every dependency is `done`.
 
 ### INPUT-12 Split-screen and audit at 150
 

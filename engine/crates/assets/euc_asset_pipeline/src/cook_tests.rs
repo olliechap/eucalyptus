@@ -1136,6 +1136,49 @@ fn content_package_reads_decode_on_jobs() {
     assert!(plain_stats.decodes > 0);
 }
 
+/// A glTF that holds only joints and clips, with no mesh and no skin, cooks and loads from the
+/// package with its nodes and clips (ANIM-34).
+#[cfg(mesh)]
+#[test]
+fn a_file_of_only_animation_cooks_and_loads() {
+    use crate::content::{Content, ContentSource};
+
+    let bin: Vec<u8> = [0.0f32, 1.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let json = r#"{"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+  "nodes": [{"name": "hips", "children": [1]}, {"name": "spine", "translation": [0, 1, 0]}],
+  "animations": [{"name": "rise",
+    "channels": [{"sampler": 0, "target": {"node": 1, "path": "translation"}}],
+    "samplers": [{"input": 0, "output": 1}]}],
+  "accessors": [
+    {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+    {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"}],
+  "bufferViews": [{"buffer": 0, "byteLength": 8}, {"buffer": 0, "byteOffset": 8, "byteLength": 24}],
+  "buffers": [{"byteLength": 32}]}"#;
+    let project = Project::new("only-animation");
+    project.write("anims/rise.glb", &crate::make_glb(json.as_bytes(), &bin));
+    let out = project.0.join("out");
+    let mut db = project.db();
+    let target = CookTarget::editor();
+    let cooker = project.cooker();
+    cooker
+        .cook(&mut db, &target, CookMode::Playtest, Some(&out))
+        .unwrap();
+    let folder = Content::open(ContentSource::Folder(project.content())).unwrap();
+    let package = Content::open(ContentSource::at(out.join("editor"))).unwrap();
+    let (a, b) = (
+        folder.scene("anims/rise.glb").unwrap(),
+        package.scene("anims/rise.glb").unwrap(),
+    );
+    assert_eq!(a.nodes, b.nodes);
+    assert!(b.skins.is_empty() && b.meshes.is_empty());
+    let clip = &b.animations[0];
+    assert_eq!((clip.name.as_str(), clip.duration), ("rise", 1.0));
+    assert_eq!(clip.channels[0].node, 1);
+}
+
 /// The same calls load the same content from the project's folder and from the cook's package:
 /// scenes with every part, standalone textures, sounds, data and plain files. The package
 /// carries no source a scene read (a glTF's buffer), and the cook copies the notices.

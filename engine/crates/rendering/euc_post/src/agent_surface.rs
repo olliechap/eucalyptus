@@ -104,7 +104,9 @@ fn stack_json(name: &str, s: &PostStack) -> Value {
             "saturation": g.saturation,
             "contrast": g.contrast,
             "lut": g.lut.is_some(),
-            "lut_size": s.lut_size
+            "lut_size": s.lut_size,
+            "color_levels": s.color_limit.levels,
+            "color_dither": s.color_limit.dither
         },
         "access": {
             "sharpen": s.access.sharpen,

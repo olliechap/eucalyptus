@@ -1543,7 +1543,7 @@ verifies, and that the old message fails at least one test; the docs below.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | IO-22, IO-23, IO-25 | review |
+| P5 | M | IO-22, IO-23, IO-25 | done |
 
 **Scope.** Filed by the IO-22 ruling (C13 ii). A signature proves who made a package, not that it
 is the one this client expects: an older, validly signed package can be served in its place
@@ -1633,6 +1633,8 @@ Follow-ups filed: IO-37, PKG-33, PKG-34.
   ranged and wrong-pin cases.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), threat model and Data formats.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/done-sweep/sweep11-ruling.md`. Its blockers are cleared and the adversarial route review passes. Base: main `b7a0eda19`, gated as `73a1cd775` (same tree, `7a5468ad`). Every dependency is `done`.
 
 ### IO-25 Block leaves in every signed cook, lazy verified file mounts
 

@@ -25,6 +25,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Need | Use |
 |---|---|
 | A collision grid with chunks, props as oriented boxes, circle moves, raycasts, sight | `euc_tilemap::CollisionWorld` (`move_circle`, `raycast`, `line_of_sight`, `insert_chunk`, `add_blocker`) |
+| Many enemies on a 3D navmesh, chasing, climbing | `euc_nav::Crowd` (guide: [Crowds and hordes](guide/crowds.md)) |
+| Enemies that fly, hover over a target and swoop | `euc_nav::FlightCrowd` over `euc_nav_build::bake_flight` (guide: [Flying enemies](guide/flying.md)) |
 | A body that walks, brakes, slows on slow ground and faces eight ways | `euc_gameplay_topdown::Walker`; `step_scaled` for a sprint or a slow |
 | A stamina meter (sprint, dodge) with a regen delay and an exhausted state | `euc_gameplay_topdown::Stamina` |
 | A car that drifts | `euc_gameplay_topdown::ArcadeCar` |
@@ -66,6 +68,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 
 | Need | Use |
 |---|---|
+| Fading what is close to a 3D camera, or between it and the player | `euc_renderer::ViewFade` on the `Camera` or `View`, with `FLAG_NEAR_FADE` and `FLAG_SIGHT_FADE` on what may fade (guide: [Camera](guide/camera.md#3d-fade-what-gets-in-the-way)) |
+| A 3D cylinder, cone, tube, ball or rounded box made in code, and many still ones drawn at once | `euc_renderer::MeshData::cylinder`, `cone`, `tube`, `rounded_box`; `MeshJoiner` (guide: [Shapes from code](guide/shapes.md)) |
 | A low-resolution pixel canvas scaled to the window | `euc_client::ClientDesc::two_d()` and the renderer's `Canvas2d` |
 | A texture rewritten every frame (a CPU-drawn picture) | the canvas's streaming textures (REND-27) |
 | The mouse in canvas pixels | `Client::cursor_canvas` |
@@ -122,6 +126,11 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Falling through to ground when the layer under is hidden too | `IsoFrame::with_ground_layer`, `ChunkCache::with_ground_layer` |
 | The same frame on the GPU | `euc_iso::IsoGpu` and `GpuChunkCache`; switch when the CPU frame no longer fits the budget |
 | A character's expressions and other shapes from a glTF file | Nothing to convert: they import by name (APIPE-56); `euc_client::morph_targets_from_ir` for the GPU, `MorphTargets::index_of("smile")` for a shape's index |
+| A low-resolution 3D look: big pixels or a soft old-display blur | `r.post.upscaler` `nearest` or `bilinear` with `r.post.scale` 0.5 (or `PostHandle::force_render_scale` for a fixed picture height); no TAA, jitter or sharpening runs (POST-35) |
+| Fewer colours with a dither over the 3D picture, not the UI | `r.post.color_levels` (32 is 15-bit colour) and `r.post.color_dither` (POST-35) |
+| A placed model's own moving parts: a door, a lever, a drawer, a machine | `SceneInstance::pose(scene, "open", seconds)` for a clip in the file, `set_node` for one part from code (KERN-54) |
+| Where a model's empty node is, to hold a tool or start an effect | `SceneInstance::node_place("grip")` (KERN-54) |
+| Clips kept in files of their own, with no mesh or skin | `AnimClip::from_scene(&file, "walk", &skeleton)`, matched by joint name (ANIM-34) |
 | Surfaces lit by a painted sky's own colours, warm toward a sunset | Nothing: `AnalyticSky::directional_ambient` is on by default (ENV-31) |
 | Hundreds of animated 3D characters on screen | `euc_char_render::Characters::set_mesh_lods` (a lighter mesh by distance, capped near the camera); [Hordes](guide/hordes.md) |
 

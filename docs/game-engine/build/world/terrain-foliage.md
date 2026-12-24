@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, done), GPU ground cover (TERR-09, done), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, done), ground cover drawn as meshes (TERR-22, done), the interaction field and foliage removal (TERR-10, review), the editor data model, debug views and agent surface (TERR-12, done), its edit log's reader bounded by its input (TERR-30, done), source tiles on disk (TERR-20, done), torn saves refused (TERR-31, done), overlapping junctions merged (TERR-32, done), the cook through the derived-data cache (TERR-23, done), erosion (TERR-25, done), debug views captured as images (TERR-24, done), tiles and foliage in the cell arena (TERR-29, done) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, done), GPU ground cover (TERR-09, done), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, done), ground cover drawn as meshes (TERR-22, done), the interaction field and foliage removal (TERR-10, done), the editor data model, debug views and agent surface (TERR-12, done), its edit log's reader bounded by its input (TERR-30, done), source tiles on disk (TERR-20, done), torn saves refused (TERR-31, done), overlapping junctions merged (TERR-32, done), the cook through the derived-data cache (TERR-23, done), erosion (TERR-25, done), debug views captured as images (TERR-24, done), tiles and foliage in the cell arena (TERR-29, done) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -38,7 +38,7 @@ drives it in a headless session, and draws the level and weights views as pictur
 procedural generation's build spec, review), which replaces only the parts it wrote and nobody has
 changed since. Characters and vehicles bend and flatten ground cover through an
 interaction field around the camera, and trees, bushes and rocks are removed by a
-position-keyed event kept through world partition's cell deltas (TERR-10, review). Nothing
+position-keyed event kept through world partition's cell deltas (TERR-10, done). Nothing
 collides yet, and no plugin wires
 the kinds or the render feature into a client. The other work packages are outlines; each is expanded into a
 full WP against the code as it stands when it starts.
@@ -1699,7 +1699,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-09 | review |
+| P4 | M | TERR-09 | done |
 
 **Goal.** Characters and vehicles bend and flatten the grass they move through, and leave trails
 that straighten over `foliage.interaction_decay_s`; trees, bushes and rocks can be removed (a
@@ -1956,6 +1956,8 @@ Still open:
   new cook for its Foliage materials' ground-cover records.
 - The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
   cargo-deny and Miri are not installed here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/done-sweep/sweep11-ruling.md`. The removal key and the derived guid approved, on two conditions met in the marking change: the append-only rule for a shipped world's foliage type table is written down, and TERR-42 is filed. The guid is now pinned as a literal. The interaction field's cost is carried to VER-20 and the look to VER-23. Base: main `b7a0eda19`, gated as `73a1cd775` (same tree, `7a5468ad`). Every dependency is `done`.
 
 ### TERR-11 Nav and surface exports
 
@@ -3141,6 +3143,24 @@ marks. The expansion must first bring two things for a ruling:
 - whether persistence changes a payload format (Human review required).
 
 **Spec.** Evolution path v2; Terrain virtual texture (persistent marks).
+
+### TERR-42 A stable foliage type key in saves
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | TERR-10 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/sweep11-ruling.md` (TERR-10). A save names a felled tree by
+its type's index in the world's `FoliageType` table, so a release that inserts, removes or reorders
+a type brings back every felled tree of the types it renumbers. Until this is built the table of a
+shipped world is append-only, by rule only.
+
+**Scope.** Either key removals by a stable type id, or have the cook refuse a type table that
+renumbers a shipped one. Do it before a game ships saves; afterwards it is a save migration. The
+key is a save-format choice (module spec, Human review required).
+
+**Done when.** A test re-cooks a world with a type inserted before a felled tree's type, and the
+tree is still felled or the cook is refused.
 
 ### TERR-14 v3: voxel patches and micro-displacement
 
@@ -4639,13 +4659,13 @@ cook, a cell alone); `the_mask_bytes_are_pinned`; `a_destroyed_roof_is_a_whole_m
   a picture; ENV-09 is the first to draw them.
 - A kerb counts as the side of a hollow from 2 m away, so the second metre from it still holds a
   puddle of about half depth.
-- No bench or budget row covers this step (TERR-42, with the point above).
+- No bench or budget row covers this step (TERR-43, with the point above).
 - `xtask ci` was not run for this WP.
 
 **Spec.** [time-weather.md](../../modules/world/time-weather.md) (Interface requests, to
 terrain-foliage: cook `ShelterMask`); this module's cook.
 
-### TERR-42 Shelter in the cook commands
+### TERR-43 Shelter in the cook commands
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|

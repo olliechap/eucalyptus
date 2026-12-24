@@ -332,6 +332,10 @@ fn mat_pixel(in: MatVsOut, front: bool) -> MatPixel {
     if (mesh_faded_out(in.clip.xy, in.ids.y >> 8u)) {
         discard;
     }
+    // Close to the camera, or in the way of what it follows (REND-59).
+    if (view_fades() && view_faded_out(in.clip, instance_flags(in.ids.x))) {
+        discard;
+    }
     var px: MatPixel;
     px.ids = in.ids;
     px.cur_clip = in.cur_clip;

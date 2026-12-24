@@ -567,7 +567,7 @@
         (
             key: "input.access.repeat_press_secs",
             name: "Repeated press window",
-            help: "How long a hold lasts after each press when holds use repeated presses.",
+            help: "How long a hold lasts after each release when holds use repeated presses.",
             section: "Accessibility",
             kind: Float(min: 0.2, max: 2.0),
             default: 0.5,
