@@ -832,8 +832,12 @@ only a little slow, one that has just been given a step back, and one with no st
   120 Hz screen lies near where a frame counts as late. On a 60 Hz screen a phone at 43 to 60 may mix
   one and two refreshes; that is accepted for the picture.
 
-**Before `done`.** The Pixel 6 again at 45: it should hold about 45 with no step taken. If it takes any,
-the numbers go back to the Decision Maker. `r.post.drs_target_ms` still aims for 60 at Phone, which
+**Measured on a Pixel 6** (Ollie, 2026-12-24): 41.8 frames a second over 20 s, ending at step 3 of 8. Only
+one of the three changes anything at Phone, "shadow distance", and the render scale stayed at 0.5. Whether
+that step made frames any faster is not known. The Decision Maker accepted this and asked to see it again if plain Phone falls
+below 40 there or the steps reach "resolution".
+
+**Before `done`.** `r.post.drs_target_ms` still aims for 60 at Phone, which
 matters only on a phone whose browser gives GPU times; measure one first.
 
 **Spec.** [player-settings.md](../../modules/gameplay/player-settings.md) (Practice, Presets).

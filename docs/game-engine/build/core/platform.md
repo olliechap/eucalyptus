@@ -2612,12 +2612,15 @@ browser.
 |---|---|---|---|---|---|
 | None | 0.5 | 1080 x 2008 | 23.5 | 44.2 | 44.7 |
 | 1.75 | 0.5 | 720 x 1339 | 45.7 | 22.1 | 22.8 |
+| 1.75 | 0.5, a later run | 720 x 1339 | 42.2 | 22.2 | 33.3 |
 | 1.75 | 0.6 | 720 x 1339 | 36.8 | 22.4 | 33.4 |
 | 2 | 0.5 | 823 x 1530 | 38.0 | 22.3 | 33.3 |
 | 1.5 | 0.67 | 617 x 1147 | 40.9 | 22.2 | 33.4 |
 
-**Decided (the Decision Maker, 2026-12-24, not Ollie).** 1.75 with render scale 0.5: the only one of
-these with an even pace, and close to the unlimited picture. Ollie noticed no blur on the phone. The
+**Decided (the Decision Maker, 2026-12-24, not Ollie).** 1.75 with render scale 0.5: the fastest
+of these, and close to the unlimited picture. It gave 42 to 46 frames a second over two runs, evenly
+paced in the first and with about one frame in seven a refresh late in the second. Why they differ is not
+known; heat was not measured. The values were kept after the second run. Ollie noticed no blur on the phone. The
 rules above stand.
 
 **Before `done`.** An iPhone measured at 1.75 and 2: it has 3 pixels a point, so the value is

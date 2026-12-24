@@ -5120,10 +5120,19 @@ REND-61 cut the empty draws behind the 62 ms. RHI-46, LGT-61 and POST-36 followe
 
 The screen refreshes at 90 Hz, so a median is a whole number of 11.1 ms. Drawing the canvas at 1.75 pixels
 a point (PLAT-44) then gave 22.1 ms, 45.7 frames a second. With automatic quality aiming for 60 it took
-all eight steps for 59.5; Phone now aims for 45 (SET-22).
+all eight steps for 59.5; Phone now aims for 45 (SET-22). The page as it stands, later that day:
+
+| Phase | Frames a second | Median ms | Slowest 5% ms | Render scale |
+|---|---|---|---|---|
+| Phone | 42.2 | 22.2 | 33.3 | 0.50 |
+| Phone, every shadow redrawn | 43.6 | 22.2 | 33.1 | 0.50 |
+| Low | 6.5 | 155 | 166.2 | 0.66 |
+| Medium | 5.3 | 183.4 | 200.1 | 0.66 |
+| Phone, automatic quality | 41.8 | 22.2 | 33.3 | 0.50, at step 3 of 8 |
 
 **Still open.**
-- The Pixel 6 once more with automatic quality at 45.
+- The page repeats plain Phone at the end and logs when each step was taken, so a run shows drift and
+  whether a step helps.
 - Person check: whether the shadows and the picture look right on the Pixel 6.
 - Person check: the same on a real iPhone in Safari (iOS 26 or newer).
 
