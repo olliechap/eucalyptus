@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, review); telemetry and impact events (VEH-07, done) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -16,7 +16,7 @@ trait and `VehicleError` (VEH-01, done), and the `Vehicle` component, the model 
 spawner and `VehiclesPlugin`, which gives each vehicle its chassis body (VEH-02, done), and the
 three tyre models (VEH-04, done), and the wheel step: contacts, suspension, anti-roll bars and tyre
 forces, with a standstill hold (VEH-03, done), and the drivetrain: wheel spin, engine, clutch,
-gearbox and differentials (VEH-05, done), the driver assists, drag and lift (VEH-06, review), and
+gearbox and differentials (VEH-05, done), the driver assists, drag and lift (VEH-06, done), and
 telemetry with impact events (VEH-07, done). A
 vehicle drives, brakes, steers and parks, and tells audio and effects about it. The review of VEH-02 to
 VEH-04 (`reviews/vehicles-cloth-ruling.md`) is carried out. The rest are outlines, to be expanded as they
@@ -721,7 +721,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-05 | review |
+| P4 | M | VEH-05 | done |
 
 **Goal.** A driver can use all of a vehicle's grip without fighting it: brakes that do not lock, drive
 that does not spin the wheels, a car that does not swap ends, and air that slows it. How that handles
@@ -861,7 +861,7 @@ them all for a reviewer. `tests/wheels_alloc.rs` steps with every assist and the
 **Review.** The targets were committed first and none was moved since. No number a designer would tune
 is in code. A miss is in the list below with its number.
 
-**Built (review).** As above. Provisional on: PHYS-57 (review). The traces are recorded on
+**Built.** As above. The traces are recorded on
 the branch that holds its last fixes, with `EUC_TRACES=<folder> cargo test --release -p euc_vehicles --test
 handling -- --ignored record`. **Approved on traces; not driven by a person** (`reviews/rays-kernel-seams-handling-ruling.md`, D).
 
@@ -972,6 +972,8 @@ Choices and differences from the module spec and from the method above:
 Still open:
 - The P4 blind feel test, which needs people: not run.
 - Person check: read the example descriptions' numbers before a game copies them (from VEH-01).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E, approved on traces, not driven by a person; on the full check at `0acf5ab3b` (pull request 1162), whose tree is main `142ea5fe1`. Every dependency is `done`.
 
 ### VEH-07 Telemetry and events
 
