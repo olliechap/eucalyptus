@@ -3612,6 +3612,43 @@ CHAR-25 to CHAR-35 are taken by the crowd packages that follow CHAR-07.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), LOD selection.
 
+### CHAR-45 Crowd bodies blend between clips
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | CHAR-07, CHAR-25, ANIM-27 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine, and by ANIM-27: a crowd body
+jumped from one animation to the next.
+
+**Scope.** A crowd member draws its clip blended with one fading out, in the G-buffer, the renderer's
+shadow views and lighting's maps, with motion vectors that follow the blend. No new setting, and no
+change to a member that is not fading.
+
+**Tests.** `euc_char_render/tests/crowds.rs`: `a_fading_member_draws_the_two_clips_mixed` (against a
+character posed by the mixed palettes, at four weights; the culling sphere; weights and clips that are
+no fade) and `a_fade_keeps_the_motion_of_the_clip_it_leaves`. `euc_client/tests/crowd_frames.rs`:
+`crowd_frames_carry_the_fade`.
+
+**Done when.** `cargo test -p euc_char_render`; `cargo test -p euc_client --test crowd_frames`;
+`cargo run -p xtask -- ci`.
+
+**Review.** A list entry is 16 words instead of 8 (64 bytes a drawn body, and again a shadow map).
+A body that fades reads twice the atlas texels; one that does not reads what it did. The two
+poses are mixed as matrices, joint by joint, so a limb far apart in the two clips is a little short
+in the middle of the fade. Impostors are still pictures and do not fade between clips.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), Crowds; ANIM-27.
+
+**Built (review).** `Crowds::set_blend(id, Option<CrowdBlend>)` after `set_frame`, and
+`CrowdFrame::fade` (`CrowdFade`), which `client.crowd_frames` writes from `PhaseOnly::drawn_fade`.
+`crowd_row` mixes the fading clip's row in; the sphere a member is culled by holds both clips'. The
+first frame of a fade has the motion of the clip it leaves, where a cut has none. Provisional on
+CHAR-07, CHAR-25 and ANIM-11, all in review. Ruling: `reviews/engine-feedback-3-ruling.md`.
+
+Still open:
+- Person check: a horde changing between idle, walk and attack over 0.2 s, on a real GPU.
+
 ## Module rules for implementers
 
 1. Characters go through the standard material and lighting paths; no private lighting.

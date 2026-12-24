@@ -1555,7 +1555,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | ANIM-11 | todo |
+| P5 | S | ANIM-11 | review |
 
 **Scope.** `PhaseOnly::set_clip` cuts from one clip to the next, so a pedestrian that stops to
 idle or starts to walk pops on screen. Give the crowd form a crossfade without a graph: the
@@ -1567,6 +1567,20 @@ question and is not decided here. Filed by `reviews/p5/anim11-ruling.md` (R2).
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (Crowds; Open question on PhaseOnly
 clips).
+
+**Built (review).** `PhaseOnly::fade_to(clip, phase, seconds)` blends out of the clip playing, which
+plays on at its own rate; `drawn_fade(alpha)` gives its key, phase and weight between ticks
+(`DrawnFade`), `is_fading` says whether one is left, and `sample_pose` blends as the CPU reference.
+The weight falls smoothly (3t² - 2t³). Asking for the clip already playing changes nothing, so a game
+may ask every tick; asking for the clip fading out turns the fade round where it is; a third clip
+fades out of whichever of the two shows more and drops the other at once. `set_clip` still cuts. A
+character due a graph in the middle of a fade gets it when the fade ends, counted in
+`crowd_promotions_deferred`; a demotion starts no fade. Drawing it is CHAR-45. A game picks the clip
+and calls `fade_to`: who should choose clips stays the spec's Open question.
+Ruling: `reviews/engine-feedback-3-ruling.md`.
+
+Tests (`tests/crowd.rs`): `a_crowd_clip_fades_out_without_a_pop`,
+`a_fade_turns_round_and_takes_a_third_clip`, `a_fading_crowd_character_waits_for_its_graph`.
 
 ### ANIM-28 Inertialised motion-matching transitions
 

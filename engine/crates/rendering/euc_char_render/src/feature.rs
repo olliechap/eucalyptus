@@ -79,8 +79,8 @@ use crate::components::{
     SkinnedCharacter,
 };
 use crate::crowd::{
-    crowd_vertex_layout, crowd_wgsl, CrowdDesc, CrowdId, CrowdLook, CrowdMeshId, Crowds,
-    CROWD_PASS, CROWD_SHADOW_PASS, CROWD_WORDS,
+    crowd_vertex_layout, crowd_wgsl, CrowdBlend, CrowdDesc, CrowdId, CrowdLook, CrowdMeshId,
+    Crowds, CROWD_PASS, CROWD_SHADOW_PASS, CROWD_WORDS,
 };
 use crate::eye::{EyeProfile, EYE_MODEL_ID, EYE_SURFACE_WGSL, IRIS_DEPTH_MAX_MM};
 use crate::lod::{screen_distance, CharacterLod, CharacterLodChain, CharacterTier};
@@ -1742,6 +1742,13 @@ impl CharacterFeature {
         for x in extracted {
             let c = &x.crowd;
             let clip = crowds.clip(c.mesh, x.frame.clip_key);
+            let blend = x.frame.fade.and_then(|f| {
+                crowds.clip(c.mesh, f.clip_key).map(|clip| CrowdBlend {
+                    clip,
+                    phase: f.phase,
+                    weight: f.weight,
+                })
+            });
             if let Some(entry) = self.ecs_crowds.get_mut(&x.entity) {
                 let was = &entry.last;
                 if was.crowd.mesh == c.mesh {
@@ -1756,6 +1763,7 @@ impl CharacterFeature {
                         let _ = crowds.set_fade_flags(scene, id, c.fade_flags);
                     }
                     let _ = crowds.set_frame(id, clip, x.frame.phase);
+                    let _ = crowds.set_blend(id, blend);
                     if was.crowd.cast_shadow != c.cast_shadow {
                         let _ = crowds.set_cast_shadow(id, c.cast_shadow);
                     }
@@ -1793,6 +1801,7 @@ impl CharacterFeature {
             };
             let _ = crowds.set_fade_flags(scene, id, c.fade_flags);
             let _ = crowds.set_frame(id, clip, x.frame.phase);
+            let _ = crowds.set_blend(id, blend);
             let _ = crowds.set_tier(id, x.tier);
             self.ecs_crowds.insert(x.entity, EcsCrowd { id, last: *x });
         }
@@ -3489,6 +3498,7 @@ mod tests {
             clip_key: 1,
             phase: 0.0,
             facing: 0.0,
+            fade: None,
         };
         let spawn = |world: &mut World, x: f64, tier: Option<CharacterTier>, as_crowd: bool| {
             let e = world.spawn();
@@ -3549,6 +3559,7 @@ mod tests {
             clip_key: 1,
             phase: 0.0,
             facing: 0.0,
+            fade: None,
         };
         let spawn = |world: &mut World, x: f64, crowd: Option<CrowdCharacter>| {
             let e = world.spawn();

@@ -160,14 +160,58 @@ pub struct CrowdShadowStats {
     pub shadow_drawn: u32,
 }
 
+/// The clip a member is fading out of ([`Crowds::set_blend`], ANIM-27).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrowdBlend {
+    pub clip: CrowdClip,
+    /// In 0..1; it wraps.
+    pub phase: f32,
+    /// Its weight, from 1 (it alone shows) to 0; the member's own clip has the rest.
+    pub weight: f32,
+}
+
+/// What a member plays in one frame: its clip and phase, and the clip fading out under them.
+#[derive(Clone, Copy, Debug, Default)]
+struct Play {
+    clip: Option<CrowdClip>,
+    phase: f32,
+    blend: Option<CrowdBlend>,
+}
+
+impl Play {
+    /// Whether the pose follows on from `last`'s, so its motion is real: the same clip, or a fade
+    /// out of a clip `last` drew. A cut does not.
+    fn follows(&self, last: &Play) -> bool {
+        self.clip == last.clip
+            || self.blend.is_some_and(|b| {
+                last.clip == Some(b.clip) || last.blend.is_some_and(|l| l.clip == b.clip)
+            })
+    }
+
+    /// Its rows in `atlas`, as `crowd_pick_at` reads them: the clip's first row, frames and
+    /// phase; then the fading clip's, and its weight (all 0 with no fade).
+    fn words(&self, atlas: &AnimTexture) -> ([u32; 3], [u32; 4]) {
+        let rows = |clip, phase| {
+            let (first, frames) = atlas.clip_rows(clip);
+            [first, frames, word_phase(phase).to_bits()]
+        };
+        let fade = self.blend.map_or([0; 4], |b| {
+            let [first, frames, phase] = rows(Some(b.clip), b.phase);
+            [first, frames, phase, b.weight.to_bits()]
+        });
+        (rows(self.clip, self.phase), fade)
+    }
+}
+
 /// Words a drawn member has in the crowd list: its scene slot entry; its clip's first row and
-/// frames and its phase (`f32` bits); last frame's clip's first row and frames and phase; and its
-/// model word.
-pub(crate) const CROWD_WORDS: usize = 8;
+/// frames and its phase (`f32` bits); last frame's clip's first row and frames and phase; its
+/// model word; then, for this frame and for last, the clip fading out: its first row, frames,
+/// phase and weight (ANIM-27).
+pub(crate) const CROWD_WORDS: usize = 16;
 
 /// The palette fetch and skinning of `vs_crowd`, the GPU side of [`AnimTexture::sample_rows`]:
-/// `crowd_pick` chooses the two frames and the mix, `crowd_row` fetches and mixes one texel row
-/// of a joint, and `crowd_skin_point`, `crowd_skin_normal` and `crowd_skin_tangent` skin four
+/// `crowd_pick` chooses the two frames and the mix, `crowd_blend` adds a clip fading out,
+/// `crowd_row` fetches and mixes one texel row of a joint, and `crowd_skin_point`, `crowd_skin_normal` and `crowd_skin_tangent` skin four
 /// influences with the renderer's `affine_point`, `affine_normal` and `affine_vector` (from
 /// `SCENE_WGSL`). Weights are taken over their sum, as geometry's skinning takes a character's,
 /// so a crowd body and its character twin agree on a mesh whose weights do not sum to one; with
@@ -179,6 +223,11 @@ struct CrowdPick {
     a: u32,
     b: u32,
     t: f32,
+    // The clip fading out: its two rows, their mix, and its weight (0 for none).
+    fade_a: u32,
+    fade_b: u32,
+    fade_t: f32,
+    fade: f32,
 };
 
 // The rows to mix for a clip from `first_row` of `frames` frames at `phase` (finite), as
@@ -196,7 +245,12 @@ fn crowd_pick(first_row: u32, frames_in: u32, phase: f32) -> CrowdPick {
     }
     let a = min(u32(floor(f)), frames - 1u);
     let b = (a + 1u) % frames;
-    return CrowdPick(first_row + a, first_row + b, f - f32(a));
+    return CrowdPick(first_row + a, first_row + b, f - f32(a), 0u, 0u, 0.0, 0.0);
+}
+
+// `pick` with the clip `old` picks fading out under it at `weight`.
+fn crowd_blend(pick: CrowdPick, old: CrowdPick, weight: f32) -> CrowdPick {
+    return CrowdPick(pick.a, pick.b, pick.t, old.a, old.b, old.t, weight);
 }
 
 // Row `r` (0..3) of joint `joint`'s palette entry, mixed between the picked frames.
@@ -204,7 +258,13 @@ fn crowd_row(pick: CrowdPick, joint: u32, r: u32) -> vec4<f32> {
     let x = i32(joint * 3u + r);
     let ra = textureLoad(crowd_atlas, vec2<i32>(x, i32(pick.a)), 0);
     let rb = textureLoad(crowd_atlas, vec2<i32>(x, i32(pick.b)), 0);
-    return ra + (rb - ra) * pick.t;
+    let row = ra + (rb - ra) * pick.t;
+    if (pick.fade <= 0.0) {
+        return row;
+    }
+    let fa = textureLoad(crowd_atlas, vec2<i32>(x, i32(pick.fade_a)), 0);
+    let fb = textureLoad(crowd_atlas, vec2<i32>(x, i32(pick.fade_b)), 0);
+    return mix(row, fa + (fb - fa) * pick.fade_t, pick.fade);
 }
 
 // The weights over their sum, as geometry's skinning takes them; all zero when the sum is not
@@ -262,6 +322,17 @@ fn crowd_skin_tangent(pick: CrowdPick, joints: vec4<u32>, weights_in: vec4<f32>,
 /// motion vector, then placed by its instance as `vs_deformed` places a character's. Needs
 /// `DRAW_WGSL`'s `CharOut` and [`CROWD_SKIN_WGSL`].
 const VS_CROWD_WGSL: &str = r#"
+// The rows to mix for the clip words at `clip` and the fading clip's words at `fade`.
+fn crowd_pick_at(clip: u32, fade: u32) -> CrowdPick {
+    let pick = crowd_pick(visible[clip], visible[clip + 1u], bitcast<f32>(visible[clip + 2u]));
+    let weight = bitcast<f32>(visible[fade + 3u]);
+    if (weight <= 0.0) {
+        return pick;
+    }
+    let old = crowd_pick(visible[fade], visible[fade + 1u], bitcast<f32>(visible[fade + 2u]));
+    return crowd_blend(pick, old, weight);
+}
+
 @vertex
 fn vs_crowd(
     @builtin(instance_index) instance: u32,
@@ -276,8 +347,8 @@ fn vs_crowd(
     let entry = visible[base];
     // A fading member's entry carries its impostor's share (CHAR-28).
     let slot = draw_slot(entry);
-    let cur = crowd_pick(visible[base + 1u], visible[base + 2u], bitcast<f32>(visible[base + 3u]));
-    let prev = crowd_pick(visible[base + 4u], visible[base + 5u], bitcast<f32>(visible[base + 6u]));
+    let cur = crowd_pick_at(base + 1u, base + 8u);
+    let prev = crowd_pick_at(base + 4u, base + 12u);
     let word = visible[base + 7u];
     let p = crowd_skin_point(cur, joints, weights, position);
     let n = crowd_skin_normal(cur, joints, weights, normal);
@@ -299,7 +370,7 @@ fn vs_crowd_depth(
 ) -> @builtin(position) vec4<f32> {
     let base = {CROWD_WORDS}u * instance;
     let slot = draw_slot(visible[base]);
-    let cur = crowd_pick(visible[base + 1u], visible[base + 2u], bitcast<f32>(visible[base + 3u]));
+    let cur = crowd_pick_at(base + 1u, base + 8u);
     let p = crowd_skin_point(cur, joints, weights, position);
     return u_view.view_proj * vec4<f32>(instance_point(slot, p), 1.0);
 }
@@ -450,10 +521,9 @@ struct MeshEntry {
 struct Member {
     instance: InstanceId,
     mesh: CrowdMeshId,
-    clip: Option<CrowdClip>,
-    phase: f32,
-    /// The clip and phase it was last prepared with; `None` before its first frame.
-    last: Option<(Option<CrowdClip>, f32)>,
+    play: Play,
+    /// What it was last prepared with; `None` before its first frame.
+    last: Option<Play>,
     /// A teleport since the last frame: draw with no motion.
     snap: bool,
     /// The transform it was given, for its impostor placement.
@@ -769,8 +839,7 @@ impl Crowds {
             Member {
                 instance,
                 mesh: desc.mesh,
-                clip: None,
-                phase: 0.0,
+                play: Play::default(),
                 last: None,
                 snap: false,
                 position: desc.position,
@@ -805,7 +874,8 @@ impl Crowds {
     }
 
     /// Sets the clip (`None`, or one past the atlas: the bind pose) and the phase in 0..1 (it
-    /// wraps) a member draws from the next frame. A clip change draws with no motion.
+    /// wraps) a member draws from the next frame, with no fade. A clip change draws with no
+    /// motion.
     pub fn set_frame(
         &self,
         id: CrowdId,
@@ -817,8 +887,41 @@ impl Crowds {
             .members
             .get_mut(&id.0)
             .ok_or(CharacterError::UnknownCrowd(id))?;
-        member.clip = clip;
-        member.phase = phase;
+        member.play = Play {
+            clip,
+            phase,
+            blend: None,
+        };
+        Ok(())
+    }
+
+    /// Fades the member out of another clip (ANIM-27): from the next frame, until the next
+    /// [`Self::set_frame`], it draws the clip that call set blended with `blend`'s. Call it after
+    /// `set_frame` each frame, with a weight that falls to 0. The poses are mixed as matrices,
+    /// joint by joint, which is right for the short blend from one clip to the next. A clip past
+    /// the atlas, or a weight that is not above 0, is no fade.
+    pub fn set_blend(&self, id: CrowdId, blend: Option<CrowdBlend>) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        let mesh = state
+            .members
+            .get(&id.0)
+            .ok_or(CharacterError::UnknownCrowd(id))?
+            .mesh;
+        let blend = blend
+            .filter(|b| b.weight > 0.0)
+            .filter(|b| {
+                state
+                    .meshes
+                    .get(mesh.0 as usize)
+                    .is_some_and(|m| baked(&state, m, Some(b.clip)))
+            })
+            .map(|b| CrowdBlend {
+                weight: b.weight.min(1.0),
+                ..b
+            });
+        if let Some(member) = state.members.get_mut(&id.0) {
+            member.play.blend = blend;
+        }
         Ok(())
     }
 
@@ -877,8 +980,8 @@ impl Crowds {
         Ok(())
     }
 
-    /// World sphere (relative to the scene origin) of a member's current clip: every frame of
-    /// it, placed at the instance and scaled by its largest scale axis, as culling uses it.
+    /// World sphere (relative to the scene origin) of a member's current clip, and of the one
+    /// fading out: every frame of it, placed at the instance and scaled by its largest scale axis, as culling uses it.
     pub fn bounds(&self, scene: &GpuScene, id: CrowdId) -> Option<(Vec3, f32)> {
         let state = self.lock();
         let member = state.members.get(&id.0)?;
@@ -1187,20 +1290,35 @@ impl Crowds {
     }
 }
 
-/// The model-space sphere of a member's clip: the clip's, or the bind row's when its clip is
-/// not in the atlas.
+/// The smallest sphere holding both.
+fn sphere_union(a: (Vec3, f32), b: (Vec3, f32)) -> (Vec3, f32) {
+    let apart = b.0 - a.0;
+    let d = apart.length();
+    if d + b.1 <= a.1 {
+        return a;
+    }
+    if d + a.1 <= b.1 {
+        return b;
+    }
+    let radius = 0.5 * (d + a.1 + b.1);
+    (a.0 + apart * ((radius - a.1) / d), radius)
+}
+
+/// The world sphere of a member's clip: the clip's, or the bind row's when its clip is not in
+/// the atlas. While another clip fades out, a sphere holding both: a blended vertex lies between
+/// its places in the two.
 fn member_sphere(state: &CrowdState, scene: &GpuScene, member: &Member) -> Option<(Vec3, f32)> {
     let mesh = state.meshes.get(member.mesh.0 as usize)?;
-    let index = member
-        .clip
-        .map_or(0, |c| usize::from(c.0) + 1)
-        .min(mesh.spheres.len() - 1);
-    let index = if baked(state, mesh, member.clip) {
-        index
-    } else {
-        0
+    let sphere = |clip: Option<CrowdClip>| {
+        let index = clip.map_or(0, |c| usize::from(c.0) + 1);
+        let known = baked(state, mesh, clip) && index < mesh.spheres.len();
+        mesh.spheres[if known { index } else { 0 }]
     };
-    let (center, radius) = mesh.spheres[index];
+    let own = sphere(member.play.clip);
+    let (center, radius) = match member.play.blend {
+        Some(b) => sphere_union(own, sphere(Some(b.clip))),
+        None => own,
+    };
     let rows = scene.transform(member.instance)?.to_affine_rows();
     let (_, _, scale) = scene.pose(member.instance)?;
     let largest = scale.x.abs().max(scale.y.abs()).max(scale.z.abs());
@@ -1374,7 +1492,7 @@ impl CrowdState {
             if !member.draws_body() {
                 continue;
             }
-            if !baked(self, mesh, member.clip) {
+            if !baked(self, mesh, member.play.clip) {
                 unbaked += 1;
             }
             let seen = !any_view
@@ -1479,13 +1597,16 @@ impl CrowdState {
         let atlases = &self.atlases;
         let meshes = &self.meshes;
         for member in self.members.values_mut() {
-            let clip = member.clip.filter(|c| {
+            let clip = member.play.clip.filter(|c| {
                 meshes
                     .get(member.mesh.0 as usize)
                     .and_then(|m| atlases.get(m.atlas.0 as usize))
                     .is_some_and(|a| a.atlas.clip_info(*c).is_some())
             });
-            member.last = Some((clip, member.phase));
+            member.last = Some(Play {
+                clip,
+                ..member.play
+            });
             member.snap = false;
         }
         self.stats = CrowdStats {
@@ -1499,9 +1620,9 @@ impl CrowdState {
         self.order = order;
     }
 
-    /// A member's eight words in the crowd list: its slot (a fading draw entry when `share` is
-    /// above 0, CHAR-28), this frame's clip rows and phase, last frame's (this frame's after a
-    /// snap or a clip change) and `model_word`.
+    /// A member's words in the crowd list: its slot (a fading draw entry when `share` is above 0,
+    /// CHAR-28), this frame's clip rows and phase, last frame's (this frame's after a snap or a
+    /// cut), `model_word`, and this frame's and last frame's clip fading out.
     fn entry_words(
         &self,
         scene: &GpuScene,
@@ -1511,16 +1632,19 @@ impl CrowdState {
     ) -> Option<[u32; CROWD_WORDS]> {
         let mesh = self.meshes.get(member.mesh.0 as usize)?;
         let atlas = self.atlases.get(mesh.atlas.0 as usize)?;
-        let clip = member.clip.filter(|_| baked(self, mesh, member.clip));
-        let (first, frames) = atlas.atlas.clip_rows(clip);
-        let phase = word_phase(member.phase);
-        let (prev_first, prev_frames, prev_phase) = match member.last {
-            Some((last_clip, last_phase)) if !member.snap && last_clip == clip => {
-                let (f, n) = atlas.atlas.clip_rows(last_clip);
-                (f, n, word_phase(last_phase))
-            }
-            _ => (first, frames, phase),
+        let play = Play {
+            clip: member
+                .play
+                .clip
+                .filter(|_| baked(self, mesh, member.play.clip)),
+            ..member.play
         };
+        let last = member
+            .last
+            .filter(|last| !member.snap && play.follows(last))
+            .unwrap_or(play);
+        let ([first, frames, phase], fade) = play.words(&atlas.atlas);
+        let ([prev_first, prev_frames, prev_phase], prev_fade) = last.words(&atlas.atlas);
         let slot = scene.slot(member.instance).unwrap_or(0);
         let entry = match share {
             0 => slot,
@@ -1530,11 +1654,19 @@ impl CrowdState {
             entry,
             first,
             frames,
-            phase.to_bits(),
+            phase,
             prev_first,
             prev_frames,
-            prev_phase.to_bits(),
+            prev_phase,
             model_word,
+            fade[0],
+            fade[1],
+            fade[2],
+            fade[3],
+            prev_fade[0],
+            prev_fade[1],
+            prev_fade[2],
+            prev_fade[3],
         ])
     }
 

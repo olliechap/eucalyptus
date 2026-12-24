@@ -390,6 +390,7 @@ fn crowd_frame() -> CrowdFrame {
         clip_key: CLIP_KEY,
         phase: PHASE,
         facing: 0.0,
+        fade: None,
     }
 }
 

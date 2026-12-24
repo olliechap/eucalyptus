@@ -109,6 +109,17 @@ pub struct CrowdFrame {
     pub clip_key: u64,
     pub phase: f32,
     pub facing: f32,
+    /// The clip fading out under it (ANIM-27), or `None`. One the atlas lacks is not drawn.
+    pub fade: Option<CrowdFade>,
+}
+
+/// The clip a [`CrowdFrame`] is fading out of: its key, its phase in 0..1 and its weight, from 1
+/// (it alone shows) to 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrowdFade {
+    pub clip_key: u64,
+    pub phase: f32,
+    pub weight: f32,
 }
 
 impl Component for SkinnedCharacter {}

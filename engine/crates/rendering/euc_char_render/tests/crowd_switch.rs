@@ -793,6 +793,7 @@ fn a_tier_component_change_fades_the_crowd_body() {
                 clip_key: 11,
                 phase: PHASE,
                 facing: 0.0,
+                fade: None,
             },
         )
         .unwrap();

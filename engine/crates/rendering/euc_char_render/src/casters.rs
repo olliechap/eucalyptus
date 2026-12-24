@@ -532,7 +532,11 @@ mod tests {
             mesh,
             id,
             sphere: Some((centre, 1.0)),
-            words: [id, 1, 2, 3, 4, 5, 6, 7 + mesh],
+            words: std::array::from_fn(|w| match w {
+                0 => id,
+                7 => 7 + mesh,
+                w => w as u32,
+            }),
         }
     }
 

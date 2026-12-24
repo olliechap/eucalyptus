@@ -225,6 +225,7 @@ fn crowd_frames_follow_phase_only() {
                 clip_key: 1,
                 phase: 0.5,
                 facing: 0.0,
+                fade: None,
             },
         )
         .unwrap();
@@ -241,6 +242,7 @@ fn crowd_frames_follow_phase_only() {
             clip_key: phase.clip_key(),
             phase: phase.drawn_phase(alpha),
             facing: std::f32::consts::PI,
+            fade: None,
         };
         assert_eq!(world.get::<CrowdFrame>(e), Some(&want), "alpha {alpha}");
         assert!(world.get::<CrowdFrame>(plain).is_none());
@@ -252,6 +254,41 @@ fn crowd_frames_follow_phase_only() {
     publish_tick_alpha(&mut world, 1.0, 0, 0);
     world.run_label(ScheduleLabel::Extract);
     assert_ne!(early, world.get::<CrowdFrame>(e).unwrap().phase);
+}
+
+/// ANIM-27: a fade between clips reaches the crowd frame, between ticks too, and leaves it.
+#[test]
+fn crowd_frames_carry_the_fade() {
+    let mut world = world();
+    let crowd = archetype();
+    let e = crowd_entity(&mut world, &crowd, 0.0);
+    let old = world.get::<PhaseOnly>(e).unwrap().clip_key();
+    let idle = cycle(&crowd.graph().skeleton, "idle", 2.0, 0.05);
+    world
+        .get_mut::<PhaseOnly>(e)
+        .unwrap()
+        .fade_to(idle, 0.0, 0.1);
+    let mut last = 1.0;
+    for tick in 0..6 {
+        world.run_schedule();
+        for alpha in [0.0, 0.5] {
+            publish_tick_alpha(&mut world, alpha, 0, 0);
+            world.run_label(ScheduleLabel::Extract);
+            let frame = *world.get::<CrowdFrame>(e).unwrap();
+            let fade = frame.fade.expect("fading");
+            assert_eq!(fade.clip_key, old);
+            assert_ne!(frame.clip_key, old);
+            assert!(
+                fade.weight <= last,
+                "tick {tick}: {} after {last}",
+                fade.weight
+            );
+            last = fade.weight;
+        }
+    }
+    world.run_schedule();
+    world.run_label(ScheduleLabel::Extract);
+    assert_eq!(world.get::<CrowdFrame>(e).unwrap().fade, None);
 }
 
 #[test]
