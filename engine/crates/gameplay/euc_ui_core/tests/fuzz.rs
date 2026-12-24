@@ -25,6 +25,8 @@ Button:focus { border-width: 3; text-shadow: 1 2 4 #00000080; }
 #play { height: 44; font-size: 1.5em; }
 Panel > Text, List Button { gap: 2; transition: background 0.2s ease-out; }
 Text { color: inherit; } /* a comment */
+@keyframes in { from { opacity: 0; transform: translate(-8, 0) scale(0.5); } 40%, 60.5% { color: var(--gold); animation-timing-function: ease-in; } to { opacity: 1; } }
+.primary { animation: in 1.5s ease-out 100ms 3 alternate both, in 2s infinite; }
 "#;
 
 /// What a widget tree asks a loaded sheet: a few targets, alone, under ancestors and inline.
