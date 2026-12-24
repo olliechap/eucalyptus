@@ -2036,7 +2036,8 @@ different ticks. With the budget set to 1 s the test fails every time at the sam
 The tools behave as designed.
 
 **Scope.** Tests only. Those that compare ticks or hashes run under a budget of 600 s, the longest a
-project may set. The tests of the budget itself keep their 0.
+project may set, and assert the long step was not truncated. The tests of the budget itself keep
+their 0.
 
 **Tests.** `cargo test -p euc_engine_mcp --test netsim`; `net_session::tests`;
 `tests/process.rs` `a_plugin_replay_runs_every_logged_tick_in_its_child`.
@@ -2064,7 +2065,8 @@ busy host may still be starting them. Pinned to one core with twelve busy loops 
 with the fix it took 0.5 s. Whether that is how the reported run failed is likely, not shown.
 
 **Scope.** `UdpSession::open_unless` gives up with `UdpError::Stopped`, every child killed and reaped,
-once its host is asked to stop; `open` is unchanged. `net_soak_udp::run` uses it and reports the
+once its host is asked to stop, also while it waits for the browser clients' gateway; a refusal or
+a crash keeps its own reason. `open` is unchanged. `net_soak_udp::run` uses it and reports the
 signal, exit code included, and a call that fails after a signal reports the signal first.
 
 **Tests.** `a_stop_while_the_session_opens_closes_it`; the existing signal and deadline tests.

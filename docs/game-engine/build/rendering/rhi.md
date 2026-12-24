@@ -3647,7 +3647,7 @@ promise, are ready once.
 
 **Built (review).** As scoped. The 3D fixture's page started many times in Chrome 159 on SwiftShader,
 three at once on four cores: 3 of 21 starts hung before and 0 of 42 after. Those starts are
-what checks `poll_settling` itself; the unit test checks `Answer`. Ruling: `reviews/ver76-ruling.md` (which lands with VER-76),
+what checks `poll_settling` itself; the unit test checks `Answer`. Ruling: `reviews/ver76-ruling.md`,
 point 4 (Decision Maker, delegated, 2026-12-24; `euc_rhi` is a protected path).
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (Implementation status); RHI-34, REND-47.

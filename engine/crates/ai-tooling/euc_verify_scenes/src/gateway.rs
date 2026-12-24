@@ -45,7 +45,12 @@ pub struct Gateway {
 
 impl Gateway {
     /// Starts the gateway in front of the server on `server_port`, for pages from `origins`.
-    pub fn start(exe: &Path, server_port: u16, origins: &[String]) -> Result<Self, String> {
+    pub fn start(
+        exe: &Path,
+        server_port: u16,
+        origins: &[String],
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Self, String> {
         let mut args: Vec<String> = [
             "--bind",
             "127.0.0.1:0",
@@ -95,8 +100,8 @@ impl Gateway {
             url: String::new(),
             hash: String::new(),
         };
-        gateway.hash = gateway.wait_for("pin sha-256 ")?;
-        let listening = gateway.wait_for("listening on ")?;
+        gateway.hash = gateway.wait_for("pin sha-256 ", stopped)?;
+        let listening = gateway.wait_for("listening on ", stopped)?;
         let addr = listening
             .split_whitespace()
             .next()
@@ -111,7 +116,7 @@ impl Gateway {
     }
 
     /// The rest of the first line holding `marker`.
-    fn wait_for(&mut self, marker: &str) -> Result<String, String> {
+    fn wait_for(&mut self, marker: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
         let by = Instant::now() + START_LIMIT;
         loop {
             if let Some(rest) = self.log().iter().find_map(|l| {
@@ -119,6 +124,9 @@ impl Gateway {
                     .map(|at| l[at + marker.len()..].trim().to_string())
             }) {
                 return Ok(rest);
+            }
+            if stopped() {
+                return Err(crate::process::HOST_STOPPED.into());
             }
             if let Ok(Some(status)) = self.process.try_wait() {
                 return Err(format!(

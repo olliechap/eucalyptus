@@ -204,12 +204,13 @@ fn a_client_drops_and_comes_back() {
     let twice = call(&mut registry, "netsim_disconnect", args.clone()).unwrap_err();
     assert!(twice.contains("not connected"), "{twice}");
     // Long enough that the first token has expired: the client needs a new one.
-    call(
+    let stepped = call(
         &mut registry,
         "session_step",
         json!({ "session": "n1", "ticks": 2400 }),
     )
     .unwrap();
+    assert_eq!(stepped["truncated"], false, "{stepped}");
     let back = call(&mut registry, "netsim_reconnect", args.clone()).unwrap();
     assert!(back["ticks_run"].as_u64().unwrap() > 0, "{back}");
     assert_eq!(on(&mut registry), (true, true, 2));
@@ -231,12 +232,13 @@ fn a_reconnect_cut_short_resumes_and_replays() {
             json!({ "session": id, "client": 1 }),
         )
         .unwrap();
-        call(
+        let stepped = call(
             registry,
             "session_step",
             json!({ "session": id, "ticks": 2400 }),
         )
         .unwrap();
+        assert_eq!(stepped["truncated"], false, "{stepped}");
     };
     // In one call, as before.
     let whole = call(

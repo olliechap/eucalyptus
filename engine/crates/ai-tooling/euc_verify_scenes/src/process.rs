@@ -169,6 +169,9 @@ pub const MAX_UNREAD_LINES: usize = 1024;
 /// The most bytes of lines a child may have written that the host has not read yet (#465 F1).
 pub const MAX_UNREAD_BYTES: usize = 64 << 20;
 
+/// The error of a wait that ended because the host was asked to stop (MCP-45).
+pub(crate) const HOST_STOPPED: &str = "its host was asked to stop";
+
 impl Child {
     /// Starts a child with `launcher`'s binary, loading the game plugin library `plugin` if
     /// any, held to `memory_mb`. The error says why it did not start.
@@ -432,7 +435,7 @@ impl Child {
             }
             if stopped() {
                 self.kill();
-                return Err("its host was asked to stop".into());
+                return Err(HOST_STOPPED.into());
             }
             if Instant::now() >= deadline {
                 self.kill();

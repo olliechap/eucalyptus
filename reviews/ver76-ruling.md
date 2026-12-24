@@ -16,6 +16,12 @@ Decision Maker (delegated), 2026-12-24. Diff, logs and pictures read, FLIP recom
 
 5. **Allow-list line:** "The 3D web smoke's golden (VER-49, retaken by VER-76), approved by delegated review (`reviews/ver76-ruling.md`); `xtask web-3d` compares its SwiftShader WebGPU shot against it by FLIP".
 
-6. **Two pull requests.** RHI-48 first (code, test, its docs), then VER-76 with VER-77's filing, the golden, the allow-list line and this ruling. Each passes `xtask ci --affected --test-jobs 4` on its final tree.
+6. **Two pull requests.** (Amended below.) RHI-48 first (code, test, its docs), then VER-76 with VER-77's filing, the golden, the allow-list line and this ruling. Each passes `xtask ci --affected --test-jobs 4` on its final tree.
 
 The WPs stay at `review`. The owner may overrule the golden.
+
+## Addendum, 2026-12-24 (Decision Maker, delegated; read-only)
+
+1. **`Answer.future` as `host-only` in `engine/ci/code-pins/allow.ron`: accept, edit approved.** Its only non-test user is `Settling`, with wgpu's own error-scope futures; the class and `pending_max` do not change. Condition: `Answer`'s doc comment says it holds only the RHI's own wgpu futures and that any other use re-judges the row.
+2. **A gate whose last steps ran from a cut pipeline: reject.** `engine/ci/` is part of the check itself, so the change needs every crate's tests. Run `ci --affected --test-jobs 4` once on the final commit. Point 6 is amended: the two pull requests may be one, with separate commits, gated once.
+3. **MCP-44 and MCP-45 in the same pull request: accept with conditions,** as their own commit. MCP-44 is no breach of the rule on limits: the budget cuts the step short and is not what those tests judge. Its 2,400-tick steps assert `truncated == false`. MCP-45 keeps the reason of a refusal or a crash when a signal has come too, and its wait for the gateway sees the signal.

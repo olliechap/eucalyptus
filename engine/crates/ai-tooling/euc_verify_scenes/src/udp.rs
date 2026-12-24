@@ -24,7 +24,7 @@ use std::net::SocketAddr;
 use euc_transport::{ConnectToken, ConnectTokenPublic, Key, PRIVATE_TOKEN_BYTES};
 use serde_json::{json, Value};
 
-use crate::process::{Child, Launcher, RecordLimits, WebGatewayArgs, WebLauncher};
+use crate::process::{Child, Launcher, RecordLimits, WebGatewayArgs, WebLauncher, HOST_STOPPED};
 
 /// The longest record line a UDP child may write (L6).
 pub const MAX_RECORD_LINE_BYTES: usize = 256 * 1024;
@@ -589,21 +589,6 @@ impl UdpSession {
         scene: &UdpScene,
         stopped: &dyn Fn() -> bool,
     ) -> Result<Self, UdpError> {
-        Self::start(launcher, config, scene, stopped).map_err(|err| {
-            if stopped() {
-                UdpError::Stopped
-            } else {
-                err
-            }
-        })
-    }
-
-    fn start(
-        launcher: &Launcher,
-        config: &UdpConfig,
-        scene: &UdpScene,
-        stopped: &dyn Fn() -> bool,
-    ) -> Result<Self, UdpError> {
         check_bounds(config, scene)?;
         let deadline = Instant::now() + Duration::from_secs(config.wall_s);
         let by = (Instant::now() + config.open_budget).min(deadline);
@@ -612,6 +597,14 @@ impl UdpSession {
         #[cfg(feature = "test-hooks")]
         test_hooks::record(&key);
         let failed = UdpError::NotStarted;
+        // Only a wait the stop itself ended is `Stopped`: a refusal or a crash keeps its reason.
+        let waited = |why: String| {
+            if why == HOST_STOPPED {
+                UdpError::Stopped
+            } else {
+                UdpError::NotStarted(why)
+            }
+        };
         let start = |role: Role, credential: Credential| Start {
             gateway: (role == Role::Server && scene.web_clients() > 0).then_some(GATEWAY_SOURCE),
             role,
@@ -630,7 +623,7 @@ impl UdpSession {
         let opened = answer(
             opening.0[0]
                 .receive_unless(by, memory_mb, stopped)
-                .map_err(failed)?,
+                .map_err(waited)?,
         )?;
         check_identity(&opened)?;
         let port = opened["port"]
@@ -660,7 +653,8 @@ impl UdpSession {
                 .iter()
                 .map(|p| format!("http://127.0.0.1:{p}"))
                 .collect();
-            gateway = Some(crate::gateway::Gateway::start(exe, port, &origins).map_err(failed)?);
+            gateway =
+                Some(crate::gateway::Gateway::start(exe, port, &origins, stopped).map_err(waited)?);
         }
 
         // Every client, then every answer.
@@ -714,7 +708,7 @@ impl UdpSession {
         for child in &mut opening.0[1..] {
             let opened = child
                 .receive_unless(by, memory_mb, stopped)
-                .map_err(failed)?;
+                .map_err(waited)?;
             check_identity(&answer(opened)?)?;
         }
 
@@ -730,7 +724,7 @@ impl UdpSession {
             );
             let mut ready = true;
             for status in statuses {
-                ready &= answer(status.map_err(failed)?)?["ready"] == true;
+                ready &= answer(status.map_err(waited)?)?["ready"] == true;
             }
             if ready {
                 break;

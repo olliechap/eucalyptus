@@ -129,6 +129,9 @@ pub(crate) fn poll_once<F: Future + ?Sized>(future: Pin<&mut F>) -> Option<F::Ou
 /// A future read over several polls whose value is kept once it comes. A page's promise gives its
 /// value to one poll only and is `Pending` ever after, so a caller that waits for two of them
 /// must not drop the first one's.
+///
+/// It holds only the RHI's own wgpu futures: any other use needs its row in
+/// `ci/code-pins/allow.ron` judged again.
 pub(crate) struct Answer<T> {
     future: Pin<Box<dyn Future<Output = T> + Send>>,
     value: Option<T>,
