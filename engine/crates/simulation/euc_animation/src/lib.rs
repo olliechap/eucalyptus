@@ -115,7 +115,7 @@ pub use ik::{
 pub use instance::{AnimGraphInstance, HotReloadReport, MontageState, ParamBlock, ParamValue};
 pub use lod::{
     advance_phase_only, crowd_clip_key, AnimLod, AnimLodClock, AnimLodDistances, AnimLodPin,
-    AnimLodState, AnimLodViewer, PhaseOnly,
+    AnimLodState, AnimLodViewer, DrawnClipFade, PhaseOnly,
 };
 pub use matcher::{
     MatchDecision, MotionGoal, MotionMatchConfig, MotionMatcher, MotionSearchNeed, MOTION_MATCH,
