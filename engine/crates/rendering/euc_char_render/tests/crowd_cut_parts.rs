@@ -4,13 +4,17 @@
 //! CHAR-32's bytes. Each GPU test returns early with no adapter. Generated data only: CHAR-07's
 //! bar and CHAR-28's tube with a card beside them, CHAR-20's checker coverage, grey, green and
 //! plain materials, atlases built from joint transforms, seeds from `splitmix64`.
+//!
+//! The same rig checks colour, metal-rough and emissive maps on crowd parts (CHAR-40): a mapped
+//! crowd part draws as its mapped character twin, unmapped and white-mapped parts keep their
+//! bytes, and a promoted pedestrian keeps the mesh's maps.
 
 use euc_char_render::{
     appearance_variant, crowd_posed_mesh, AnimTexture, CharacterDesc, CharacterError,
     CharacterFeature, CharacterId, CharacterLodChain, CharacterMeshId, CharacterPose,
     CharacterTier, Characters, CrowdCharacter, CrowdClip, CrowdDesc, CrowdForm, CrowdFrame,
     CrowdId, CrowdMeshId, CrowdShadowStats, CrowdVariant, CrowdVariantTable, Crowds, PartCoverage,
-    PartDomain, SkinnedCharacter,
+    PartDomain, PartMaps, SkinnedCharacter,
 };
 use euc_ecs::{Entity, World, WorldDesc};
 use euc_geometry::{ImpostorFeature, Impostors};
@@ -1780,4 +1784,263 @@ fn a_promoted_pedestrian_keeps_its_cut_parts() {
     );
     assert!((0.3..=0.7).contains(&kept));
     assert!(differ as f32 <= 0.01 * n as f32, "{differ} of {n}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Colour, metal-rough and emissive maps on crowd parts (CHAR-40)
+
+/// A texture of `texel(x, y)` in `format`.
+fn upload_as(rig: &Rig, format: Format, texel: impl Fn(u32, u32) -> [u8; 4]) -> Texture {
+    let mut texels = Vec::new();
+    for y in 0..MAP {
+        for x in 0..MAP {
+            texels.extend(texel(x, y));
+        }
+    }
+    rig.r
+        .device()
+        .create_texture_with_levels(
+            &TextureDesc::d2("test.part_map", MAP, MAP, format, TextureUsage::SAMPLED),
+            &[&texels],
+        )
+        .unwrap()
+}
+
+/// A colour checker, a metal-rough split and an emissive stripe, each uploaded in `rig`.
+fn part_maps_of(rig: &Rig) -> PartMaps {
+    let check = MAP / 4;
+    PartMaps {
+        base_color: Some(upload_as(rig, Format::Rgba8UnormSrgb, |x, y| {
+            if (x / check + y / check).is_multiple_of(2) {
+                [255, 96, 32, 255]
+            } else {
+                [64, 255, 200, 255]
+            }
+        })),
+        metallic_roughness: Some(upload_as(rig, Format::Rgba8Unorm, |x, _| {
+            if x / check < 2 {
+                [255, 40, 220, 255]
+            } else {
+                [255, 200, 30, 255]
+            }
+        })),
+        emissive: Some(upload_as(rig, Format::Rgba8UnormSrgb, |_, y| {
+            if y / check == 1 {
+                [255, 160, 40, 255]
+            } else {
+                [0, 0, 0, 255]
+            }
+        })),
+    }
+}
+
+/// White maps: every factor times one.
+fn white_maps(rig: &Rig) -> PartMaps {
+    PartMaps {
+        base_color: Some(upload_as(rig, Format::Rgba8UnormSrgb, |_, _| [255; 4])),
+        metallic_roughness: Some(upload_as(rig, Format::Rgba8Unorm, |_, _| [255; 4])),
+        emissive: Some(upload_as(rig, Format::Rgba8UnormSrgb, |_, _| [255; 4])),
+    }
+}
+
+const MAP_VIEWS: [DebugView; 5] = [
+    DebugView::Albedo,
+    DebugView::Normals,
+    DebugView::Depth,
+    DebugView::RoughnessMetal,
+    DebugView::Emissive,
+];
+
+/// A crowd card with maps draws as a character card with the same maps (the CPU twin of the
+/// character path, `apply_part_maps`, is held in `part_maps.rs`), with and without a cut.
+#[test]
+fn a_mapped_crowd_part_draws_like_its_mapped_character_twin() {
+    let (Some(mut crowd), Some(mut twin)) = (rig(Lighting::Off), rig(Lighting::Off)) else {
+        return;
+    };
+    let mesh = carded(&bar(false));
+    let m = crowd.add_mesh(&mesh, bar_atlas(), 11);
+    bind_card(&mut crowd, m.id);
+    let char_mesh = twin
+        .characters
+        .add_mesh(&twin.r.device().clone(), twin.r.scene_mut(), &mesh)
+        .unwrap();
+    let (cm, tm) = (part_maps_of(&crowd), part_maps_of(&twin));
+    let (cc, tc) = (maps(&crowd), maps(&twin));
+    const SIZE: u32 = 256;
+    let view = bar_view(SIZE);
+    let background = crowd.capture(&view, DebugView::Albedo);
+    let _ = twin.capture(&view, DebugView::Albedo);
+    let mut worst = (0.0f32, 0u8);
+    for (phase, facing) in [(0.3, 0.0), (0.55, -0.8)] {
+        let id = crowd.bar_member(m, facing, phase);
+        let character = twin.bar_twin(char_mesh, facing, phase);
+        let plain = crowd.capture(&view, DebugView::Albedo);
+        let region = card_pixels(&plain, &background);
+        assert!(count(&region) >= 500, "R of {} pixels", count(&region));
+        for (what, cut) in [("mapped", false), ("mapped and cut", true)] {
+            crowd.crowds.set_part_maps(m.id, 1, Some(cm)).unwrap();
+            twin.characters
+                .set_part_maps(character, 1, Some(tm))
+                .unwrap();
+            let (c, t) = if cut {
+                (Some(cc.checker), Some(tc.checker))
+            } else {
+                (None, None)
+            };
+            crowd.crowds.set_part_coverage(m.id, 1, c).unwrap();
+            twin.characters.set_part_coverage(character, 1, t).unwrap();
+            let shots: Vec<(Vec<u8>, Vec<u8>)> = MAP_VIEWS
+                .iter()
+                .map(|d| (crowd.capture(&view, *d), twin.capture(&view, *d)))
+                .collect();
+            let dc = |d: &[u8]| -> Vec<bool> { d.chunks(4).map(|p| p[..3] != [0, 0, 0]).collect() };
+            let (a, b) = (dc(&shots[2].0), dc(&shots[2].1));
+            for (k, (x, y)) in shots.iter().enumerate() {
+                let (share, channel) = compare(x, &a, y, &b);
+                worst = (worst.0.max(share), worst.1.max(channel));
+                assert!(
+                    share <= 0.01,
+                    "{phase} {facing} {what} capture {k}: {share} differ"
+                );
+                assert!(
+                    channel <= 2,
+                    "{phase} {facing} {what} capture {k}: channels by {channel}"
+                );
+            }
+            if !cut {
+                // The maps changed the card: most of its pixels differ from the plain albedo.
+                let changed = (0..region.len())
+                    .filter(|&i| {
+                        region[i] && shots[0].0[i * 4..i * 4 + 3] != plain[i * 4..i * 4 + 3]
+                    })
+                    .count();
+                assert!(
+                    changed * 10 > count(&region) * 9,
+                    "{changed} of {} changed",
+                    count(&region)
+                );
+            }
+        }
+        crowd.crowds.set_part_maps(m.id, 1, None).unwrap();
+        crowd.crowds.set_part_coverage(m.id, 1, None).unwrap();
+        crowd.crowds.despawn(crowd.r.scene_mut(), id);
+        twin.characters.despawn(twin.r.scene_mut(), character);
+    }
+    println!(
+        "mapped crowd part against its mapped character twin: {:.4} of covered pixels differ, channels by {}",
+        worst.0, worst.1
+    );
+}
+
+/// Parts without maps, cleared maps and white maps draw the crowd's plain bytes, in every
+/// G-buffer channel; the maps are refused past the mesh's parts and on an unknown mesh.
+#[test]
+fn unmapped_and_white_mapped_crowd_parts_keep_their_bytes() {
+    let Some(mut rig) = rig(Lighting::Off) else {
+        return;
+    };
+    let m = rig.add_mesh(&carded(&bar(false)), bar_atlas(), 11);
+    bind_card(&mut rig, m.id);
+    assert!(matches!(
+        rig.crowds.set_part_maps(m.id, 2, None),
+        Err(CharacterError::UnknownPart { part: 2, parts: 2 })
+    ));
+    assert!(matches!(
+        rig.crowds.set_part_maps(CrowdMeshId(99), 0, None),
+        Err(CharacterError::UnknownCrowdMesh(_))
+    ));
+    let view = bar_view(128);
+    let _ = rig.bar_member(m, 0.4, 0.3);
+    let shoot = |rig: &mut Rig| -> Vec<Vec<u8>> {
+        MAP_VIEWS.iter().map(|d| rig.capture(&view, *d)).collect()
+    };
+    let plain = shoot(&mut rig);
+    let maps = part_maps_of(&rig);
+    rig.crowds.set_part_maps(m.id, 1, Some(maps)).unwrap();
+    assert_eq!(rig.crowds.part_maps(m.id, 1), Some(maps));
+    assert_eq!(rig.crowds.part_maps(m.id, 0), None);
+    let mapped = shoot(&mut rig);
+    assert_ne!(mapped[0], plain[0]);
+    // Part 0 has no maps: the bar's pixels (grey, not the card) are unchanged.
+    rig.crowds.set_part_maps(m.id, 1, None).unwrap();
+    assert_eq!(shoot(&mut rig), plain);
+    rig.crowds
+        .set_part_maps(m.id, 1, Some(PartMaps::default()))
+        .unwrap();
+    assert_eq!(rig.crowds.part_maps(m.id, 1), None);
+    let white = white_maps(&rig);
+    for part in 0..2 {
+        rig.crowds.set_part_maps(m.id, part, Some(white)).unwrap();
+    }
+    // Through the record-reading vertex stage, times one: the same bytes.
+    assert_eq!(shoot(&mut rig), plain);
+}
+
+/// A promoted pedestrian's character takes the crowd mesh's maps on its parts, a change on the
+/// mesh reaches it on the next frame, and a seed of `None` takes them away again.
+#[test]
+fn a_promoted_pedestrian_keeps_its_part_maps() {
+    let Some(mut rig) = rig(Lighting::Off) else {
+        return;
+    };
+    let mesh = rig.add_mesh(&carded(&tube()), tube_atlas(), CLIP_KEY);
+    bind_card(&mut rig, mesh.id);
+    let maps = part_maps_of(&rig);
+    rig.crowds.set_part_maps(mesh.id, 1, Some(maps)).unwrap();
+    let device = rig.r.device().clone();
+    let two = rig
+        .characters
+        .add_mesh(&device, rig.r.scene_mut(), &carded(&tube()))
+        .unwrap();
+    let atlas = tube_atlas();
+    let mut pose = Vec::new();
+    atlas.sample_rows(atlas.clip(CLIP_KEY), PHASE, &mut pose);
+    let mut world = World::new(WorldDesc::default());
+    let view = camera(128);
+    let background = rig.ecs_capture(&world, &view, DebugView::Albedo);
+    let e = rig.pedestrian(
+        &mut world,
+        (mesh.id, two),
+        &pose,
+        at(0.0, 0.0, -3.5),
+        Some(seed_of(0, 1)),
+        true,
+    );
+    for _ in 0..2 {
+        rig.ecs_frame(&world, &view);
+    }
+    let as_crowd = rig.ecs_capture(&world, &view, DebugView::Albedo);
+    world.remove::<CrowdFrame>(e).unwrap();
+    for _ in 0..2 {
+        rig.ecs_frame(&world, &view);
+    }
+    let characters = rig.live_characters(1_000);
+    assert_eq!(characters.len(), 1);
+    let id = characters[0];
+    assert_eq!(rig.characters.part_maps(id, 0), None);
+    assert_eq!(rig.characters.part_maps(id, 1), Some(maps));
+    let as_character = rig.ecs_capture(&world, &view, DebugView::Albedo);
+    let region = card_pixels(&as_crowd, &background);
+    let n = count(&region);
+    assert!(n >= 300, "R of {n} pixels");
+    let differ = (0..region.len())
+        .filter(|&k| region[k])
+        .filter(|&k| (0..3).any(|c| as_crowd[k * 4 + c].abs_diff(as_character[k * 4 + c]) > 2))
+        .count();
+    println!("promotion: {differ} of {n} card pixels change colour");
+    assert!(differ as f32 <= 0.01 * n as f32, "{differ} of {n}");
+    // A change on the mesh reaches the character.
+    rig.crowds.set_part_maps(mesh.id, 1, None).unwrap();
+    rig.ecs_frame(&world, &view);
+    assert_eq!(rig.characters.part_maps(id, 1), None);
+    rig.crowds.set_part_maps(mesh.id, 1, Some(maps)).unwrap();
+    rig.ecs_frame(&world, &view);
+    assert_eq!(rig.characters.part_maps(id, 1), Some(maps));
+    // A seed of `None` puts the crowd-given maps back to none.
+    let mut cc = *world.get::<CrowdCharacter>(e).unwrap();
+    cc.seed = None;
+    world.insert(e, cc).unwrap();
+    rig.ecs_frame(&world, &view);
+    assert_eq!(rig.characters.part_maps(id, 1), None);
 }

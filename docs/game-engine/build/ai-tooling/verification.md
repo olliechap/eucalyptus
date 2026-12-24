@@ -2184,6 +2184,7 @@ Still open:
 - Person check: UI-10: run `cargo test -p euc_ui --test fields --test goldens` on a real GPU: field glyphs must match the canvas there as on lavapipe.
 - Person check: WTHR-12: run `cargo test --release -p euc_weather --test bench -- --ignored bench_ --test-threads=1` on the reference runner and record samples for `bench_celestial`, `bench_fronts`, `bench_regions`, `bench_wind_one` and `bench_wind_batch` in `verify/baselines/reference/euc_weather.json`. Leave `bench_wetness` without samples until the P5 clipmap exists (`reviews/done-sweep/retro-WTHR-12.md` N1).
 - Person check: CHAR-16: the extra texture sample on every character pixel (the flat 1 × 1 texel is sampled even without a map) against the character fragment budget, in a measured hero scene on the reference GPU.
+- Person check: CHAR-39: the three further texture samples (colour, metal-rough, emissive; the white 1 × 1 texel is sampled even without a map) on every character pixel against the same budget, in the same scene (`reviews/p5/char23-colour-ruling.md`).
 - Person check: ENV-02: `bench_water_sample` and `bench_water_batch` on the reference runner (80 ns / 150 ns, 2 µs / 4 µs; 260 ns and 10.3 µs on a 4-core container at 1d9f28ee, with ENV-20's kernel).
 - Person check: ENV-04: `cargo test -p euc_env_render --test atmosphere` on real GPU hardware (here lavapipe only; no golden).
 - Person check: ENV-05: `tests/fog.rs` on real GPU hardware, and inject, light and integrate at 1440p against 0.6 ms.

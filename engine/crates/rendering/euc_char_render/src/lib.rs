@@ -58,6 +58,7 @@
 mod agent_surface;
 mod anim_texture;
 mod appearance;
+mod blob;
 mod casters;
 mod components;
 mod crowd;
@@ -66,6 +67,7 @@ mod feature;
 mod lod;
 mod lut;
 pub mod normal_map;
+pub mod part_maps;
 pub mod parts;
 mod sample;
 pub mod skin;
@@ -81,9 +83,13 @@ pub use appearance::{
     appearance_variant, CrowdVariant, CrowdVariantTable, APPEARANCE_SALT, MAX_VARIANTS,
     VARIANT_TABLE_VERSION,
 };
+pub use blob::{
+    blob_coverage, BlobId, BlobShadow, BlobShadowStats, BlobShadows, BLOB_APPLY_PASS, BLOB_MASK,
+    BLOB_MASK_PASS,
+};
 pub use components::{
-    CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter, CrowdClipFade, CrowdFrame,
-    SkinnedCharacter,
+    CharacterBlobShadow, CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter,
+    CrowdClipFade, CrowdFrame, SkinnedCharacter,
 };
 pub use crowd::{
     crowd_posed_mesh, crowd_skin_wgsl, CrowdAtlasId, CrowdBandStats, CrowdClipFadeStats, CrowdDesc,
@@ -111,6 +117,7 @@ pub use lod::{
     REFERENCE_FOV_Y_DEG,
 };
 pub use normal_map::{perturb_normal, unpack_normal, CharacterNormalMap};
+pub use part_maps::{apply_part_maps, PartMaps, PartSurface, PartTexels};
 pub use parts::{part_domain, part_opacity, PartCoverage, PartDomain};
 pub use sample::{middle_ring_ratio, twist_arm_mesh, twist_pose, ARM_LENGTH, ARM_RADIUS};
 pub use skin::{
@@ -151,6 +158,13 @@ pub enum CharacterError {
     InvalidLods(String),
     #[error("a part coverage's cutoff must be finite and in 0..=1")]
     InvalidCoverage,
+    #[error(
+        "a blob shadow's radius must be finite and positive, its strength in 0..=1 and its \
+         heights finite and not negative"
+    )]
+    InvalidBlobShadow,
+    #[error("unknown blob shadow {0:?}")]
+    UnknownBlob(BlobId),
     #[error("a simulated garment: {0}")]
     InvalidCloth(String),
     #[error("part {part} of a mesh with {parts} parts")]
