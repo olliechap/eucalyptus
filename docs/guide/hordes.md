@@ -41,7 +41,17 @@ and fade as its mesh changes. Leave a mesh out and the next finer one is drawn.
 - `r.char.debug_view` `lod` tints each character by its LOD.
 - `CharacterStats` counts the characters at each LOD and the vertices skinned.
 
+## Far people that share baked animation
+
+Past the crowd LOD, a horde need not pose every character. Bake its clips once into an
+animation texture (`euc_client::bake_crowd_atlas`) and draw the far people as crowd members
+(`Crowds::add_atlas`, `add_mesh`, `spawn`): one instanced draw per crowd mesh, with no pose of
+their own (CHAR-07). Give the crowd mesh an impostor (`Crowds::use_impostors` and
+`set_impostor`) and the farthest, or those past `r.char.lod2_cap`, draw as flat pictures,
+dissolving across a band (`r.char.crowd_fade_pct`) instead of popping (CHAR-08, CHAR-28). An ECS
+pedestrian moves between a full character and a crowd member with `CrowdCharacter` and
+`CrowdFrame`, keeping its look.
+
 ## Not built yet
 
-- Far characters that share baked animation, so they need no pose of their own: CHAR-07.
-- Flat pictures (impostors) for the farthest characters: CHAR-08. Until then they draw the crowd mesh.
+- Crowd atlases baked by the cook (CHAR-27); bake them at load for now.

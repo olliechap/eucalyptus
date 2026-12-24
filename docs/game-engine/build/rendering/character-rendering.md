@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/character-rendering.md](../../modules/rendering/character-rendering.md) |
 | Crates | `euc_char_render` (L3) |
-| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07) |
+| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26); crowd switch fade (CHAR-31); a lighter mesh per LOD (CHAR-36) |
 | Next level | v1 for the 3D slice's cast (P3a), skin, hair and crowds (P5), 150-participant LOD (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -29,11 +29,31 @@
   `euc_client::bake_crowd_atlas`, `Crowds` members drawn one instanced draw per crowd mesh in
   `char.crowd`, and `CrowdCharacter`/`CrowdFrame` kept by `euc_client`'s `client.crowd_frames`
   while animation runs a pedestrian as a `PhaseOnly`.
+- Crowd impostors (CHAR-08, review): crowd meshes name an impostor in geometry's table, members
+  drawn as a body or an impostor by the LOD table and `r.char.lod2_cap`, decided in `update_scene`.
+- Crowd shadows (CHAR-25, review): crowd bodies cast depth-only into the renderer's shadow views
+  (`char.crowd_shadow`) and lighting's maps (CHAR-21's hook, culled per map, a crowd-only scene
+  included), and impostor groups cast as their members do.
+- Population tiers (CHAR-29, review): ECS characters and crowd bodies take their LOD table row
+  from a `CharacterTier` component, which `euc_client`'s `client.population_tiers` writes from
+  `PopulationMember.tier` and a game sets to `Player` on its pawn.
+- Crowd cross-fade (CHAR-28, review): a crowd member past the impostor distance is drawn as both
+  forms over `r.char.crowd_fade_pct` of it, split by the renderer's screen door, casting as its
+  body; bodies keep their place under `r.char.lod2_cap` by `r.char.lod2_cap_margin_pct`.
+- Crowd appearance (CHAR-26, review): a crowd mesh's variant table (`CrowdVariantTable`, RON)
+  picks each member's outfit and tint by its seed (`appearance_variant`); a promoted
+  pedestrian's character wears the same, and impostor groups take its colour as a tint.
+- Crowd switch fade (CHAR-31, review): a crowd member the cap turns or whose tier makes it an
+  impostor dissolves over `r.char.crowd_switch_frames` frames with CHAR-28's screen door, and an
+  incoming body waits as its impostor so the cap stays hard.
+- A lighter mesh per LOD (CHAR-36, review): `Characters::set_mesh_lods` gives a mesh's
+  characters a lighter near and crowd mesh on the same skeleton, with `r.char.near_cap`.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
-  skipping unseen skinning, `CharacterLodChain`, crowd shadows (CHAR-25), crowd appearance from
-  the seed (CHAR-26), crowd atlases in the cook (CHAR-27), hair, cloth, the `r.char.*`
-  settings other than the debug view, the `char.*` surface. Settings: 9 keys, 2 live
-  (`r.char.lod_distances_m`, `r.char.hero_cap`): `r.char.debug_view` is read, but it is a
+  skipping unseen skinning, `CharacterLodChain`, crowd meshes with parts
+  (CHAR-32), skin on crowd bodies (CHAR-33), variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, cloth, the `r.char.*`
+  settings other than the debug view, the `char.*` surface. Settings: 13 keys, 7 live
+  (`r.char.lod_distances_m`, `r.char.hero_cap`, `r.char.near_cap`, `r.char.lod2_cap`, `r.char.crowd_fade_pct`,
+  `r.char.lod2_cap_margin_pct`, `r.char.crowd_switch_frames`): `r.char.debug_view` is read, but it is a
   `Session` setting, and those are not live until they arrive with Play.
 
 ## Work packages
@@ -572,11 +592,247 @@ frames 19.3 mm worst on the biped fixture (bound 25 mm); `the_crowd_draws_headle
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-07, GEOM-05 | todo |
+| P5 | M | CHAR-07, GEOM-05, GEOM-16 | review |
 
-**Scope.** LOD3 draws one quad from geometry's impostor atlas. Makes `r.char.lod2_cap` live: past the cap, the farthest crowd bodies (`Crowds`, CHAR-07) draw as impostors. A `PhaseOnly` body beyond the table's impostor distance draws as an impostor; CHAR-07 draws every one as a body.
+**Goal.** The table's LOD3 for crowds. A crowd mesh names an impostor baked by geometry (GEOM-05)
+from the mesh posed by the CPU twin (`crowd_posed_mesh`). Each frame every crowd member is drawn
+either as a body (CHAR-07) or as one quad of that impostor through geometry's impostor draw
+(GEOM-16), never both. The form comes from the LOD table (the member's `CharacterTier` against its
+screen-size distance) and from `r.char.lod2_cap`, which becomes live: past the cap the farthest
+bodies become impostors. Ruling: `reviews/p5/next-wp-after-anim10-ruling.md` (R1 to R15).
 
-**Spec.** Task slicing step 7.
+**Read first.** The ruling. Module spec: Implementation status (CHAR-05, CHAR-07); What to build
+13 to 15; "LOD selection"; "Crowds"; "Frame placement"; Data formats (CVars); Integration points
+(geometry); Performance budgets; Invariants; Known traps; Human review required. GEOM-05, GEOM-16
+and GEOM-22 in the geometry build spec. CHAR-07 in this build spec, with its `Built` paragraph.
+Code:
+- `euc_char_render`: `src/crowd.rs` (`Crowds`, `CrowdState::prepare`, `Member`, `MeshEntry`,
+  `member_sphere`, `skin_point`, `clip_spheres`), `src/feature.rs` (`classify` and its main-view
+  rule, `update_scene`, `sync_crowds`, `prepare`, `apply_setting`, `KEYS`, `counters`,
+  `destroy`), `src/lod.rs`, `src/lib.rs`, `tests/crowds.rs`, `tests/ecs.rs`;
+- `euc_geometry`: `src/impostor.rs` (`Impostors`, `ImpostorPlacement`, `ImpostorRange`,
+  `ImpostorFeature`, counters), `tests/impostor.rs` (the slab against its impostor);
+- `euc_geometry_build::impostor` (`bake_impostor`, `BakeMesh`, `BakeMaterial`,
+  `ImpostorSettings`), `euc_geometry_format::impostor` (`Impostor`, `ImpostorLayout`);
+- `euc_renderer`: `src/renderer.rs` (`render`: `update_scene` before any `prepare`), `src/mesh.rs`
+  (`MeshData`), `src/deferred.rs` (`DebugView::Albedo`).
+
+**Change.**
+- `euc_char_render`:
+  - `src/crowd.rs`: `CROWD_IMPOSTOR_SCOPE`, `CrowdForm`, `CrowdImpostorStats`, the `Crowds`
+    methods below, each member's tier, transform and form, the mesh's impostor, the form decision
+    and the groups (R3 to R7, R9). If the file grows past reading, put the impostor parts in
+    `src/impostor.rs` (new).
+  - `src/feature.rs`: the kept main view and frustums in `prepare`; the decision after
+    `sync_crowds` in `update_scene`; `r.char.lod2_cap` in `KEYS` and `apply_setting`; the cap
+    passed to the crowd state; counters; groups removed in `destroy` (R5, R8 to R10).
+  - `src/lib.rs`: exports, `CharacterError::NoImpostorTable`, and the crate doc's list of what is
+    built.
+  - `Cargo.toml`: `[dev-dependencies]` gain `euc_geometry_build` and `euc_geometry_format`, with
+    one comment.
+- Tests:
+  - new: `euc_char_render/tests/crowd_impostors.rs`, and unit tests for `crowd_posed_mesh`;
+  - additions: `euc_char_render/tests/ecs.rs`.
+
+  No existing assertion changes.
+- Settings: `r.char.lod2_cap` gains `live: true`. Nothing else in the file.
+- Docs as Step 8 lists.
+
+No new crate, `[dependencies]` line, third-party dependency, golden, baseline or budget row.
+`euc_geometry`, `euc_renderer`, `euc_rhi`, `euc_animation` and `euc_client` are not changed.
+
+**API.**
+
+```rust
+// euc_char_render::crowd
+/// The scope of geometry's impostor table that crowd groups live in ("CROW").
+pub const CROWD_IMPOSTOR_SCOPE: u32 = 0x4352_4F57;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CrowdForm { Body, Impostor }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CrowdImpostorStats { pub impostors: u32, pub over_cap: u32, pub no_impostor: u32 }
+impl Crowds {
+    /// Draws impostor members through `impostors` (scoped to `CROWD_IMPOSTOR_SCOPE`). Add one
+    /// `euc_geometry::ImpostorFeature` on the same table. Replaces an earlier table.
+    pub fn use_impostors(&self, impostors: Impostors);
+    pub fn set_impostor(&self, mesh: CrowdMeshId, impostor: Option<ImpostorId>)
+        -> Result<(), CharacterError>;
+    pub fn impostor(&self, mesh: CrowdMeshId) -> Option<ImpostorId>;
+    pub fn set_tier(&self, id: CrowdId, tier: CharacterTier) -> Result<(), CharacterError>;
+    pub fn tier(&self, id: CrowdId) -> Option<CharacterTier>;
+    /// The form decided for the last frame (from the frame before's main view).
+    pub fn form(&self, id: CrowdId) -> Option<CrowdForm>;
+    pub fn impostor_stats(&self) -> CrowdImpostorStats;
+}
+/// `mesh` posed at `clip` and `phase` by the CPU twin, unskinned: what to bake an impostor from.
+pub fn crowd_posed_mesh(mesh: &MeshData, atlas: &AnimTexture, clip: Option<CrowdClip>, phase: f32)
+    -> Result<MeshData, CharacterError>;
+
+// euc_char_render
+pub enum CharacterError { /* …, */ NoImpostorTable }
+```
+
+If a name or signature must differ to fit the code, change the spelling, not the meaning, and
+say so in the PR.
+
+**Steps.**
+1. **`crowd_posed_mesh`** (R3) with its unit test. Run `cargo test -p euc_char_render --lib`
+   first.
+2. **Impostors on meshes and tiers on members** (R3, R4): `use_impostors`, `set_impostor`,
+   `set_tier`, and each member's kept transform.
+3. **The decision** (R5, R6): the kept view in `prepare`, the rule in `update_scene`, the groups,
+   and bodies only in `prepare`, with impostor members still remembering their phase. Then
+   `an_impostor_member_looks_like_its_body` and `a_member_is_a_body_or_an_impostor_never_both`.
+4. **The cap** (R8). Then `the_cap_keeps_the_nearest_bodies`.
+5. **ECS, stats, counters and destroy** (R9, R10). Then the `ecs.rs` addition and the rest of
+   `crowd_impostors.rs`.
+6. **The P5 street** (`a_p5_street_splits_by_the_table_and_the_cap`).
+7. **Checks**: every command under Done when, the web profile run included.
+8. **Docs** (R13):
+   - Module spec:
+     - a new Implementation status paragraph, "Done (crowd impostors, CHAR-08, in review)", in the
+       terms above, with the measured IoU and colour differences. It records:
+       - the frame-late decision;
+       - one impostor a mesh;
+       - no shadows, cross-fade or object motion for impostors;
+       - ECS members are `Active`;
+       - the `r.char.lod2_cap` default (400) against the spec's P5 number (200), for a person;
+       - the distance gap (ruling gap 10), for a person.
+     - "Still to do": "per-LOD meshes (the near mesh and impostors)" becomes "the near mesh,
+       impostors for skinned characters". It gains CHAR-28, CHAR-29, impostors per clip, and
+       object motion for moving impostors.
+     - Integration points: the geometry row's "imposter processor and quad path" gains "(built:
+       crowd impostor groups in `Impostors`, CHAR-08)".
+
+     Not "Risks and open questions", Design decisions, the CVars line's numbers or the Definition
+     of done boxes.
+   - Build spec:
+     - this WP's Status and its `Built` paragraph;
+     - "Where the code stands": a crowd impostor bullet; "Settings: 9 keys, 3 live";
+     - the Level now row gains "crowd impostors (CHAR-08)";
+     - the CHAR-25, CHAR-26 and CHAR-27 Scope sentences;
+     - CHAR-28 and CHAR-29 appended after CHAR-27.
+   - `progress.md`, the settings file and `docs/what-to-use.md`, as the ruling's list says.
+
+**Tests.** Generated neutral data only: tube and bar meshes, generated atlases as CHAR-07's tests
+make them, ids from counters, no names from any game. GPU tests return early with no adapter and
+ran on lavapipe here. Bakes use small settings (for example `Hemisphere`, 8 × 8 frames, a 512
+atlas, supersample 2), so a debug build bakes in seconds.
+
+`euc_char_render` (unit, in the file that holds `crowd_posed_mesh`):
+- `posed_meshes_follow_the_twin`:
+  - at three clips and phases, every position equals the twin's `skin_point` of `sample_rows`;
+  - every posed vertex lies in the mesh's sphere for that clip;
+  - normals and tangents are unit length;
+  - the result has no joints or weights, and the same uvs, indices and parts;
+  - an unskinned mesh and a joint past the atlas are refused, and nothing panics.
+
+`euc_char_render/tests/crowd_impostors.rs` (GPU):
+- `an_impostor_member_looks_like_its_body`:
+  - a bent tube posed at one clip and phase;
+  - its impostor baked from `crowd_posed_mesh` with the member's material colour;
+  - one member at a frozen phase, drawn once as a body (tier `Active`, near) and once as an
+    impostor (tier `Minimal`), at least 60 pixels tall, at three headings.
+
+  In the `Albedo` capture:
+  - coverage IoU is at least 0.90;
+  - the mean colour difference where both draw is at most 12/255.
+
+  These are GEOM-16's bounds; the PR states the measured numbers.
+- `a_member_is_a_body_or_an_impostor_never_both`, with a member walking from 60 m to 100 m and
+  back in 2 m steps, one frame a step:
+  - on every frame it is either in a crowd batch or a placement of its mesh's group, never both
+    and never neither while in view;
+  - `form` turns to `Impostor` on the frame after the one whose main view first puts its screen
+    distance past 80 m, and back the same way on the way in;
+  - on its first body frame after an impostor, its motion in `MotionVectors` matches, within
+    1/255, a twin member beside it at the same distance that was a body throughout;
+  - `set_tier(Minimal)` makes it an impostor at 10 m, and `Player` never makes it one.
+- `the_cap_keeps_the_nearest_bodies`, with ten members in view between 25 and 75 m and
+  `r.char.lod2_cap` at 4:
+  - the four nearest are bodies and six are impostors, and `over_cap` is 6;
+  - two members at equal distance are ordered by id;
+  - a `Player` member stays a body however far it is;
+  - at 0 every member is an impostor, and at 2000 none is;
+  - -1 and 2001 are refused.
+- `members_without_an_impostor_stay_bodies`:
+  - a mesh with no impostor draws its members past 80 m and past the cap as bodies, counted in
+    `no_impostor`;
+  - after `Impostors::remove` of a mesh's impostor, its members are bodies on the next frame,
+    counted, with no panic.
+- `no_table_draws_as_char_07`: with no `use_impostors`:
+  - forms are all `Body`;
+  - `CrowdStats` and batches equal CHAR-07's for the same scene;
+  - the counters are the four CHAR-07 reports.
+- `impostor_groups_cast_no_shadow_and_go_on_destroy`:
+  - with a shadow view, geometry's `shadow_drawn` counter stays 0 for the crowd's groups;
+  - groups live only in `CROWD_IMPOSTOR_SCOPE` (a scope-0 group of the same key is untouched);
+  - `destroy` removes them;
+  - `use_impostors` with a second table moves them.
+- `a_p5_street_splits_by_the_table_and_the_cap`: 1,000 members of two meshes, both with
+  impostors, between 5 and 200 m in one 640 × 360 view, cap 200, 900 `Active` and 100 `Minimal`.
+  - At most 200 bodies are drawn, and every body is nearer than every over-cap impostor.
+  - Every member past 80 m and every `Minimal` one is an impostor.
+  - `members` equals bodies drawn plus bodies culled plus impostors.
+  - The counters agree.
+  - The frame's lavapipe time is printed, not asserted.
+
+`euc_char_render/tests/ecs.rs` (addition):
+- `ecs_crowd_members_take_impostor_form_past_the_distance`: an entity with `CrowdCharacter`,
+  `WorldTransform` and `CrowdFrame` past 80 m is a placement at its drawn transform turned by its
+  facing, and a body again once moved inside. Removing the entity removes the placement on the
+  next frame.
+
+**Settings.** `r.char.lod2_cap` becomes live (Int 0 to 2000, default 400 unchanged). No key is
+added. `cargo run -p xtask -- check-settings` passes.
+
+**Done when.**
+- `cargo test -p euc_char_render` (unit, `crowd_impostors`, `crowds`, `ecs`, `bench_crowd`, and
+  every existing test)
+- `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test crowd_impostors --test crowds`
+- `cargo test -p euc_char_render --features tools`
+- `cargo test -p euc_geometry --test impostor` (unchanged)
+- `cargo test -p euc_client --test crowd_frames` (unchanged)
+- `cargo run -p xtask -- check-settings`, `check-deps`, `check-server`, `check-plan`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - every existing `euc_char_render` test passes with no expectation changed;
+  - only `euc_char_render`'s `[dev-dependencies]` changed in any `Cargo.toml`;
+  - `euc_geometry`, `euc_renderer`, `euc_rhi`, `euc_animation` and `euc_client` are untouched;
+  - no golden, baseline, budget row or protected path changed.
+
+**Review.**
+- A member is drawn by one form in every frame. The decision is in `update_scene`, so it does
+  not depend on the order of the two features' `prepare`.
+- The table's rows, the distances and the cap's default are unchanged. No Open section is
+  edited.
+- Crowd members never enter geometry's `Skinning`, and no crate links `euc_geometry_build` but as
+  a dev-dependency.
+- Impostor groups stay in their scope, cast nothing, and go on `destroy`.
+- A member's first body frame after an impostor moves as a body that stayed a body does: its
+  remembered phase and its instance's previous transform are kept while it is an impostor.
+- `CrowdStats` and CHAR-07's tests are untouched.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (What to build
+15; LOD selection; Crowds; Task slicing step 7).
+
+**Built.** Provisional on: CHAR-07 (`review`), and through it ANIM-11 (`review`). `Crowds` gained
+`use_impostors`, `set_impostor`, `impostor`, `set_tier`, `tier`, `form`, `impostor_stats` and
+`impostor_members` (an extra, for tests and tools); `crowd_posed_mesh` poses a crowd mesh on the CPU
+twin for the bake; `CrowdForm`, `CrowdImpostorStats` and `CROWD_IMPOSTOR_SCOPE` are exported. The
+form is decided in `update_scene`, after the ECS sync, from the main view and the frustums the last
+`prepare` kept, so a form change shows one frame later; one group per crowd mesh with an impostor is
+written in scope `CROWD_IMPOSTOR_SCOPE` with shadows off. `r.char.lod2_cap` is live (default 400,
+0 to 2000); the counters `crowd_impostors`, `crowd_over_cap` and `crowd_no_impostor` appear once a
+table is set. Tests: `tests/crowd_impostors.rs` (seven, on lavapipe) and
+`ecs_crowd_members_take_impostor_form_past_the_distance` in `tests/ecs.rs`. Measured on lavapipe:
+the impostor against its body from three headings, IoU 0.938 to 0.960 (gate 0.90) and mean colour
+difference 0.33/255 (gate 12/255); a P5 street of 1,000 members with cap 200 splits 200 bodies and
+800 impostors (125 of them over the cap), about 200 ms a frame at 640 × 360 on lavapipe. Person
+check for VER-23: on a real GPU, a pedestrian's impostor against its body at the 80 m switch in a
+viewport, with real crowd content. Recorded for a person, not decided (R14): the cap default (400)
+against the spec's P5 number (200), and the distance gap between animation's crowd promotion and
+the 80 m impostor column.
 
 ### CHAR-09 Separable subsurface scattering
 
@@ -1544,40 +1800,780 @@ the lighting resolve it registers into is being changed by PR 1138.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-07, CHAR-21 | todo |
+| P5 | M | CHAR-07, CHAR-08, CHAR-21 | review |
 
-**Scope.** Filed by `reviews/p5/next-wp-after-wpart15-ruling.md` (R2). Crowd bodies cast into the
-renderer's shadow depth and into lighting's sun cascades and spot and point maps, through
-CHAR-21's `MapCasters` hook, with a depth-only `vs_crowd`. Culling counts shadow views and maps as
-`classify` does for characters. `CrowdCharacter` and `CrowdDesc` gain `cast_shadow`. Gate: a crowd
-body's shadow in a sun cascade covers the texels its character twin's does, within CHAR-07's
-image tolerance, and a demoted pedestrian keeps its shadow.
+**Goal.** Crowd bodies and their impostors cast shadows, as characters do. A body that casts
+(`CrowdDesc::cast_shadow`, `CrowdCharacter::cast_shadow`, true by default) is drawn depth-only
+in three places:
+- each of the renderer's shadow views that it touches (`char.crowd_shadow`);
+- each of lighting's maps that it touches, through CHAR-21's `MapCasters` hook;
+- for its impostor, geometry's impostor shadows, since the group's `ImpostorRange::shadows`
+  now follows its members.
 
-**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds; Frame
-placement).
+A pedestrian keeps its shadow when animation demotes it from a character to a crowd body.
+Ruling: `reviews/p5/next-wp-after-char08-ruling.md` (R1 to R14).
+
+**Read first.** The ruling. Module spec: Implementation status (CHAR-07, CHAR-08, CHAR-21);
+"Crowds"; "Frame placement"; Integration points (geometry, lighting-gi); Invariants; Known
+traps. CHAR-07, CHAR-08 and CHAR-21 in this build spec, with their `Built` paragraphs. GEOM-22
+and WPART-31. Code:
+- `euc_char_render`:
+  - `src/crowd.rs`: `CrowdState::prepare` and `decide`, `remove_groups`, `Member`,
+    `MeshEntry`, `CrowdDesc`, `VS_CROWD_WGSL`;
+  - `src/casters.rs` (all of it);
+  - `src/feature.rs`: `prepare` (its early return, `publish_map_frame`), `build_crowd`,
+    `build_characters` (the `char.shadow_depth` pass), `register` (`make`, the `char.crowd`
+    pipeline), `sync_crowds`, `counters`;
+  - `src/components.rs`;
+  - `tests/map_shadows.rs`, `tests/crowds.rs`, `tests/crowd_impostors.rs`, `tests/ecs.rs`;
+- `euc_geometry`: `src/map_casters.rs`; `src/impostor.rs` (`ImpostorRange`, `group_casters`,
+  `GroupCasters::cast` and `GroupDraws::record`, the data-buffer pattern);
+- `euc_lighting/src/feature.rs`: `with_casters`, `with_impostors`, where `cast` is called,
+  `shadow_feature_casters`.
+
+**Change.**
+- `euc_char_render`:
+  - `src/crowd.rs`:
+    - `cast_shadow` on `CrowdDesc` and each member;
+    - `set_cast_shadow`, `cast_shadow` and `shadow_stats`;
+    - the shadow view lists and their draws (R4), and `vs_crowd_depth`;
+    - the two groups a mesh in `decide` and `remove_groups` (R6);
+    - `CROWD_SHADOW_PASS`, `CROWD_GROUP_NO_SHADOW` and `CrowdShadowStats`.
+  - `src/casters.rs`: `CrowdMapFrame`, the crowd branch of `cast`, `casters` and `record`, the
+    crowd map count, and `MapPipelines`' crowd pipeline and layout (R5).
+  - `src/feature.rs`:
+    - the `char.crowd_depth` and `char.crowd_map_depth` pipelines;
+    - the `char.crowd_shadow` pass in `build_crowd`;
+    - publishing the crowd map frame before `prepare`'s early return;
+    - `cast_shadow` in `sync_crowds`;
+    - the counters and their latch (R7).
+  - `src/components.rs`: `CrowdCharacter::cast_shadow`.
+  - `src/lib.rs`: exports, and the crate doc's list of what is built.
+- Tests:
+  - new: `euc_char_render/tests/crowd_shadows.rs`, and unit tests in `src/casters.rs`;
+  - the one statement in `impostor_groups_cast_no_shadow_and_go_on_destroy` (R8).
+
+  No other existing test changes.
+- Docs as Step 8 lists.
+
+No `Cargo.toml`, settings file, crate, third-party dependency, golden, baseline or budget row
+changes. `euc_geometry`, `euc_lighting`, `euc_renderer`, `euc_rhi`, `euc_animation` and
+`euc_client` are not changed.
+
+**API.**
+
+```rust
+// euc_char_render::crowd
+/// The pass crowd bodies cast into the renderer's shadow views in.
+pub const CROWD_SHADOW_PASS: &str = "char.crowd_shadow";
+/// Key bit of a crowd mesh's impostor group for members that cast no shadow.
+pub const CROWD_GROUP_NO_SHADOW: u64 = 1 << 32;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CrowdShadowStats { pub casting: u32, pub shadow_drawn: u32 }
+pub struct CrowdDesc { /* …, */ pub cast_shadow: bool } // `new`: true
+impl Crowds {
+    pub fn set_cast_shadow(&self, id: CrowdId, cast: bool) -> Result<(), CharacterError>;
+    pub fn cast_shadow(&self, id: CrowdId) -> Option<bool>;
+    /// Last prepared frame's casting bodies and their instances in the renderer's shadow views.
+    pub fn shadow_stats(&self) -> CrowdShadowStats;
+}
+
+// euc_char_render::components
+pub struct CrowdCharacter { /* …, */ pub cast_shadow: bool } // `new`: true
+```
+
+If a name or signature must differ to fit the code, change the spelling, not the meaning, and
+say so in the PR.
+
+**Steps.**
+1. **Who casts** (R3): the fields, `set_cast_shadow`, `cast_shadow` and `sync_crowds`. Run
+   `cargo test -p euc_char_render` first. Every existing test must pass, except
+   `impostor_groups_cast_no_shadow_and_go_on_destroy` before its R8 statement, if crowd groups
+   already cast at this step. They should not until step 4.
+2. **Shadow views** (R4): the lists, `vs_crowd_depth`, `char.crowd_depth` and the pass. Then
+   `crowd_bodies_cast_into_shadow_views`.
+3. **Lighting's maps** (R5): the published frame, the hook's crowd branch, `char.crowd_map_depth`,
+   and the casters unit tests. Then `crowd_bodies_cast_like_their_character_twin` and
+   `a_crowd_only_scene_casts_and_out_of_view_members_too`.
+4. **Impostor groups** (R6) and the R8 statement. Then
+   `crowd_impostors_cast_as_their_members_do`.
+5. **Stats and counters** (R7). Then `shadow_counters_appear_once_a_crowd_casts`.
+6. **ECS and the street**: `a_demoted_pedestrian_keeps_its_shadow` and
+   `shadows_change_no_form_on_a_p5_street`.
+7. **Checks**: every command under Done when, the web profile run included.
+8. **Docs** (R13):
+   - Module spec:
+     - a new Implementation status paragraph, "Done (crowd shadows, CHAR-25, in review)", in
+       the terms above, with the measured IoU and depth numbers. It records:
+       - shadow views and maps culled per view and per map on the CPU;
+       - `vs_crowd_depth`, with no motion;
+       - impostor groups split by `cast_shadow`;
+       - the two items of ruling R12, for a person.
+     - In the CHAR-07 paragraph, "and no shadows" becomes "and no shadows (until CHAR-25,
+       below)". In the CHAR-08 paragraph, "with shadows off" becomes "with shadows off (until
+       CHAR-25, below)". This follows CHAR-20's "until CHAR-21, below".
+     - "Still to do": drop "crowd shadows (CHAR-25)". Add:
+       - crowd impostors' shadows in the client's lighting maps (CHAR-30);
+       - shadows of alpha-cut and translucent crowd parts (with CHAR-26);
+       - a fade for crowd shadows;
+       - a cap on out-of-view casting bodies.
+     - Integration points:
+       - the geometry row's "(CHAR-08)" becomes "(CHAR-08; their groups cast as their members
+         do, CHAR-25)";
+       - the lighting-gi row's "Character rendering provides" cell gains "; characters and crowd
+         bodies as casters in lighting's maps through geometry's `MapCasters` hook (CHAR-21,
+         CHAR-25)".
+
+     Do not edit "Risks and open questions", Design decisions or the Definition of done boxes.
+   - Build spec:
+     - this WP's Status and its `Built` paragraph;
+     - "Where the code stands": a crowd shadow bullet, and "crowd shadows (CHAR-25)" dropped
+       from **Missing**;
+     - the Level now row gains "crowd shadows (CHAR-25)";
+     - the CHAR-28 Scope sentence;
+     - CHAR-30 appended after CHAR-29.
+   - `progress.md` and `docs/what-to-use.md`, as the ruling's list says.
+
+**Tests.** Generated neutral data only: CHAR-07's bar and CHAR-08's tube, generated atlases,
+grey materials, no names from any game. GPU tests return early with no adapter, and ran on
+lavapipe here. Captures are depth (reverse-Z, 0 where nothing cast): the renderer's shadow view
+through `Renderer::capture(view)`, and lighting's cascade through
+`read_capture_layer(…, CASCADE_SHADOWS, 0)` as `tests/map_shadows.rs` reads it. "Coverage" is
+texels above 0.
+
+`euc_char_render` (unit, `src/casters.rs`):
+- `crowd_casters_are_culled_per_map_and_packed_after_padding`:
+  - three members of two meshes against three boxes;
+  - each map keeps exactly the members whose sphere touches it, sorted by (mesh, id);
+  - runs start at `pad_to`'s record index after 20 bytes of another hook's data, and hold each
+    member's eight words unchanged;
+  - `casters` sums characters and crowd instances;
+  - a sphere that is not finite is kept in every map;
+  - a frame made at another origin is shifted before culling.
+
+`euc_char_render/tests/crowd_shadows.rs` (GPU):
+- `crowd_bodies_cast_into_shadow_views`:
+  - a bar member at a frozen clip and phase, and its character twin posed with
+    `sample_rows`, as CHAR-07's twin test poses it;
+  - each drawn alone with a camera and a `View::shadow` sized so the member spans at least 40
+    texels;
+  - the two shadow views' coverage IoU is at least 0.995, and depths where both cover are
+    within 1e-4;
+  - the report has `view1/char.crowd_shadow`;
+  - `shadow_stats()` is `{ casting: 1, shadow_drawn: 1 }`;
+  - a second member outside the shadow view's frustum is not in its list;
+  - with `set_cast_shadow(false)`, the shadow view is empty and the pass is not added;
+  - `CrowdStats` and `batches()` equal a run with no shadow view.
+- `crowd_bodies_cast_like_their_character_twin`, on `tests/map_shadows.rs`'s cascade rig
+  (one cascade, 1024 texels, the character hook):
+  - the same member and twin;
+  - cascade coverage IoU is at least 0.995, and depths where both cover are within 1e-4;
+  - `shadow_feature_casters` is 1 for each;
+  - a member with `cast_shadow` false casts nothing;
+  - with no hook, nothing casts.
+- `a_crowd_only_scene_casts_and_out_of_view_members_too`:
+  - with no character at all, a member in view casts in the cascade on the first frame;
+  - a member outside the camera's frustum but inside the cascade:
+    - is counted in `CrowdStats::culled`;
+    - casts in the cascade in the same frame;
+    - is counted in `crowd_map_drawn`.
+- `crowd_impostors_cast_as_their_members_do`, with CHAR-08's tube and its impostor, a member
+  past 80 m:
+  - in a shadow view, `impostor.shadow_drawn` is above 0;
+  - its shadow view coverage against the same member drawn as a body (tier `Active`, near
+    camera, same transform) has IoU at least 0.85;
+  - with lighting given `with_impostors` on the table, the member casts in the cascade;
+  - with `set_cast_shadow(false)`:
+    - the member's group key has `CROWD_GROUP_NO_SHADOW`;
+    - `impostor.shadow_drawn` is 0;
+  - two members of one mesh, one casting and one not, make two groups, and the scope's
+    `placement_count` is 2;
+  - `destroy` removes both groups.
+- `shadow_counters_appear_once_a_crowd_casts`:
+  - with no shadow view and no lighting, the `crowd_` counter names are CHAR-08's exactly;
+  - after one frame with a shadow view, `crowd_shadow_drawn` and `crowd_map_drawn` appear;
+  - they stay, at 0, when the shadow view goes.
+- `a_demoted_pedestrian_keeps_its_shadow`, with an ECS world built as `tests/ecs.rs` builds
+  one, on the cascade rig. One entity has:
+  - `SkinnedCharacter::new` with a `CharacterPose` of the same rows;
+  - `CrowdCharacter::new`;
+  - a `WorldTransform`.
+
+  A `CrowdFrame` is inserted and removed every 3 frames over 18 frames. Then:
+  - every frame's cascade coverage is at least 0.95 of the character form's;
+  - coverage IoU between the two forms at the same pose is at least 0.995;
+  - with `CrowdCharacter::cast_shadow` false, the crowd frames cast nothing.
+- `shadows_change_no_form_on_a_p5_street`: 1,000 members of two meshes with impostors,
+  between 5 and 200 m, cap 200, one 640 × 360 view. The run is made twice, once with a shadow
+  view and the cascade rig and once without. Then:
+  - forms, `impostor_stats`, `CrowdStats` and `batches()` are equal;
+  - `shadow_stats().casting` is the body count;
+  - the frame's lavapipe time for each run is printed, not asserted.
+
+`euc_char_render/tests/crowd_impostors.rs`: the one statement of R8.
+
+**Settings.** None changed. `cargo run -p xtask -- check-settings` passes.
+
+**Done when.**
+- `cargo test -p euc_char_render` (unit, `crowd_shadows`, `crowd_impostors`, `crowds`, `ecs`,
+  `map_shadows`, `bench_crowd`, and every existing test)
+- `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test crowd_shadows --test crowds --test map_shadows`
+- `cargo test -p euc_char_render --features tools`
+- `cargo test -p euc_geometry --test impostor` (unchanged)
+- `cargo test -p euc_client --test crowd_frames` (unchanged)
+- `cargo run -p xtask -- check-settings`, `check-deps`, `check-server`, `check-plan`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - every existing `euc_char_render` test passes with no expectation changed, and the only
+    edit to an existing test is R8's one statement;
+  - no `Cargo.toml` and no settings file changed;
+  - `euc_geometry`, `euc_lighting`, `euc_renderer`, `euc_rhi`, `euc_animation` and
+    `euc_client` are untouched;
+  - no golden, baseline, budget row or protected path changed.
+
+**Review.**
+- Crowd bodies cast in the renderer's shadow views and in lighting's maps with the same
+  skinned position the G-buffer draws, and with the same bias as characters in each place.
+- A crowd-only scene casts. The crowd branch does not depend on character draws existing.
+- The G-buffer list, `CrowdStats`, `batches()` and every form are unchanged by shadows.
+- Impostor groups follow their members' `cast_shadow`. A crowd whose members all cast has
+  CHAR-08's groups and keys exactly.
+- Members' scene instances keep `FLAG_HIDDEN` and no `FLAG_CAST_SHADOW`.
+- The hook never locks the crowd state. Kept buffers are reused, with nothing allocated per
+  member per frame in `prepare`.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds;
+Frame placement; Integration points).
+
+**Built.** Provisional on: CHAR-07 and CHAR-08 (`review`), and through CHAR-07 ANIM-11
+(`review`). As the API above: `CrowdDesc::cast_shadow`, `CrowdCharacter::cast_shadow`,
+`Crowds::set_cast_shadow`, `cast_shadow` and `shadow_stats`, `CrowdShadowStats`,
+`CROWD_SHADOW_PASS` and `CROWD_GROUP_NO_SHADOW`, all exported. Shadow view lists follow the
+G-buffer list in `char.crowd_words`; the hook's crowd part (`casters::crowd_runs`) packs each
+map's entries into lighting's data buffer and is drawn with `char.crowd_map_depth`. Tests:
+`tests/crowd_shadows.rs` (seven, on lavapipe), the unit test
+`crowd_casters_are_culled_per_map_and_packed_after_padding`, and R8's one statement in
+`impostor_groups_cast_no_shadow_and_go_on_destroy`; no other test changed. Two spellings differ
+from the WP, not the meaning: geometry's counters add up over frames, so the impostor test
+compares `impostor.shadow_drawn` before and after a frame instead of against 0; and the group key
+is checked through `set_range`, which only a group that exists accepts. Measured on lavapipe: a
+body against its character twin, coverage IoU 1.0 and depth difference 0 in a shadow view (1,861
+texels) and in a sun cascade (779 texels); an impostor's shadow against its body's, IoU 0.995; a
+body above the camera's frustum casts 712 cascade texels in its first frame; a pedestrian
+promoted and demoted every three frames over 18 frames keeps 1.0 of its character form's cascade
+coverage on every frame; on a 1,000-member street with cap 200 the forms, `impostor_stats`,
+`CrowdStats` and `batches()` are equal with and without shadows, 200 bodies cast and 178 are in
+the shadow view, about 79 ms a frame with shadows against 73 ms without at 640 × 360 on
+lavapipe. Person check for VER-23: on a real GPU, a street of crowd bodies and impostors under a
+low sun, with real crowd content: shadows hold through the 80 m switch and through a demotion,
+and the cascade cost of 200 casting bodies against the 1.5 ms character row. Recorded for a
+person, not decided (R12): bodies out of view that cast are not counted against
+`r.char.lod2_cap`; in `euc_client` games crowd impostors cast in the renderer's shadow views but
+not in lighting's maps until CHAR-30.
 
 ### CHAR-26 Crowd appearance from the agent seed
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-07 | todo |
+| P5 | M | CHAR-07, CHAR-08, CHAR-28 | review |
 
-**Scope.** Filed by `reviews/p5/next-wp-after-wpart15-ruling.md` (R2). The spec's variant table
-(RON, at most 256 a archetype: tint, outfit material, face preset) chosen by the agent's
-`appearance_seed` (population's interface request). `CrowdCharacter` and `CrowdDesc` gain `seed`,
-and the same variant is applied when animation promotes the pedestrian to the GPU skinning path
-(CHAR-D4). Crowd meshes with several parts, one material each as CHAR-19. The skin shading model
-on crowd skin. Alpha-cut and translucent crowd parts. `profile` debug colours for crowds. Gate: the
-spec's "seed → variant stable across promotion, 10k seeds" and "0 identity pops over a 60 s walk".
+**Goal.** A pedestrian wears one variant of its archetype, picked by its agent's
+`appearance_seed`, in every form it takes:
+- **The table.** A variant table (`CrowdVariantTable`, RON) lists outfits and up to 256 rows of an
+  outfit and a tint. It is bound to a crowd mesh, the archetype.
+- **The pick.** `appearance_variant` is a salted jump consistent hash of the seed. It depends on
+  nothing else, so it is the same in every form, on every frame and on every platform.
+- **Crowd bodies** wear the row's outfit and tint through their GPU scene instance.
+- **The character a pedestrian is promoted to** wears the same, through the entity's
+  `CrowdCharacter`.
+- **Impostors** take the row's colour as a tint on their group, which geometry's impostor draw
+  multiplies into the albedo.
+
+Over a 60 s walk through every form, no pedestrian shows a frame in another look. Parts, skin on
+crowds, and hair and face presets are CHAR-32 to CHAR-34. Ruling:
+`reviews/p5/char26-expansion-ruling.md` (R1 to R17).
+
+**Read first.** The ruling. Module spec:
+- Implementation status (CHAR-07, CHAR-08, CHAR-19, CHAR-20, CHAR-25, CHAR-28, CHAR-29);
+- What to build 14 and 16; Crowds;
+- Data formats (the variant table);
+- Integration points (geometry, population); Interface requests;
+- Performance budgets (the identity pop row); Testing;
+- Invariants (7); Known traps; Human review required; CHAR-D4.
+
+In this build spec: CHAR-07, CHAR-08, CHAR-25, CHAR-28 and CHAR-29, with their `Built`
+paragraphs. Geometry's spec: the GEOM-16, GEOM-23, GEOM-24 and GEOM-25 paragraphs. Population's
+spec: the `PopulationMember` sketch. Code:
+- `euc_char_render`:
+  - `src/crowd.rs`: `CrowdDesc`, `MeshEntry`, `Member`, `CrowdState`, `Crowds::spawn`, `instance`,
+    `instances`, `impostor_members`, `destroy`, `group_key`, `remove_groups`,
+    `remove_mesh_groups`, `decide`;
+  - `src/feature.rs`: `ExtractedCharacter`, `ExtractedCrowd`, `EcsCharacter`, `extract`,
+    `update_scene`, `sync_ecs`, `sync_crowds`, `apply_debug_view`, `apply_crowd_debug_view`, and
+    the extraction unit tests;
+  - `src/components.rs`, `src/lib.rs`, `Cargo.toml`;
+  - `tests/crowd_impostors.rs` (the bent tube, its atlas and `bake_impostor` call, `Rig`,
+    `capture`, `covered`), `tests/crowd_fade.rs` (`InstanceIds` coverage), `tests/ecs.rs` and
+    `tests/ecs_tiers.rs` (the ECS world, the promotion toggle);
+- `euc_renderer::scene`: `InstanceOverrides`, `set_overrides`, `overrides`, `set_material`,
+  `material_of`, `material`, `material_flags`, `MATERIAL_FLAG_TRANSLUCENT`, `pose`, `slot`;
+- `euc_geometry`: `src/impostor.rs` (`Group`, `set_group`, `set_range`, `set_opacity`,
+  `INSTANCE_STRIDE`, `SEGMENT_BYTES`, `IMPOSTOR_SEGMENT_WGSL`, the three fetches, `Placement`,
+  `ImpOut`, `vs_impostor`, `fs_impostor`, the CPU cull's records, the segment table,
+  `group_caster_runs`) and `tests/impostor.rs`;
+- `euc_geometry_build::impostor::BakeMaterial`;
+- `euc_population`: `PopulationMember::appearance_seed`, `MemberHooks::spawned`;
+- `euc_math::mix64` and `splitmix64`.
+
+**Change.**
+- `euc_char_render`:
+  - `src/appearance.rs` (new): `CrowdVariantTable`, `CrowdVariant`, `from_ron`, `to_ron`,
+    `validate`, `appearance_variant`, `APPEARANCE_SALT`, `CROWD_VARIANTS_VERSION`,
+    `MAX_CROWD_VARIANTS`, `MAX_CROWD_OUTFITS`, and two unit tests.
+  - `src/crowd.rs`:
+    - `CrowdVariantsId`, `CrowdLook`, `CROWD_GROUP_VARIANT_SHIFT`, `CrowdDesc::seed`;
+    - each member's own material, seed and variant;
+    - the variant store;
+    - the methods below;
+    - the group collection in `decide`, with tints;
+    - `grouped` as a key set;
+    - the module doc's paragraph;
+    - one unit test.
+  - `src/components.rs`: `CrowdCharacter::seed`.
+  - `src/feature.rs`:
+    - `Option<&CrowdCharacter>` in the character extract;
+    - `ExtractedCharacter::appearance`;
+    - the looks in `sync_ecs`, kept in `EcsCharacter`;
+    - the seed in `sync_crowds`;
+    - the look's tint on both debug view restores;
+    - one unit test.
+  - `src/lib.rs`: the module, the exports, `CharacterError::UnknownVariants` and `Variants`, and
+    the crate doc's list of what is built.
+  - `Cargo.toml`: `serde` and `ron` from the workspace under `[dependencies]`, with one comment.
+- `euc_geometry`:
+  - `src/impostor.rs`: the group tint, exactly as ruling R9 lists;
+  - `tests/impostor.rs`: one new test.
+- Tests: new `euc_char_render/tests/crowd_variants.rs`. The unit tests are named under Tests. No
+  existing test changes.
+- `engine/Cargo.lock`: `euc_char_render`'s dependency list.
+- Docs, as Step 9 lists.
+
+No crate, third-party crate, settings row, golden, baseline or budget row is added or changed.
+`euc_renderer`, `euc_rhi`, `euc_lighting`, `euc_world_render`, `euc_animation`, `euc_population`
+and `euc_client` are not changed.
+
+**API.**
+
+```rust
+// euc_char_render::appearance
+pub const CROWD_VARIANTS_VERSION: u32 = 1;
+pub const MAX_CROWD_VARIANTS: usize = 256;
+pub const MAX_CROWD_OUTFITS: usize = 256;
+/// Mixed into the seed so appearance does not follow other uses of it ("appearan").
+pub const APPEARANCE_SALT: u64 = 0x6170_7065_6172_616e;
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrowdVariantTable { pub version: u32, pub outfits: Vec<String>, pub variants: Vec<CrowdVariant> }
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrowdVariant { pub outfit: u16, /** Linear, each in 0..=1. */ pub tint: [f32; 3] }
+impl CrowdVariantTable {
+    /// Parses and validates; never panics.
+    pub fn from_ron(text: &str) -> Result<Self, CharacterError>;
+    /// The one canonical form.
+    pub fn to_ron(&self) -> String;
+    pub fn validate(&self) -> Result<(), CharacterError>;
+}
+/// The row `seed` wears in a table of `variants` rows (ruling R5, exactly); `None` for 0.
+pub fn appearance_variant(seed: u64, variants: u16) -> Option<u16>;
+
+// euc_char_render::crowd
+/// Shift of `variant + 1` (1..=256) in the key of a crowd mesh's impostor group of members wearing
+/// that variant (CHAR-26). Members without a look keep CHAR-08's, CHAR-25's and CHAR-28's keys.
+pub const CROWD_GROUP_VARIANT_SHIFT: u32 = 40;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CrowdVariantsId(pub u32);
+/// What a seed wears on a crowd mesh: its row, the row's outfit, and the instance tint (alpha 1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrowdLook { pub variant: u16, pub material: MaterialId, pub tint: [f32; 4] }
+pub struct CrowdDesc { /* …, */ pub seed: Option<u64> } // `new`: None
+impl Crowds {
+    pub fn add_variants(&self, scene: &GpuScene, table: &CrowdVariantTable, outfits: &[MaterialId])
+        -> Result<CrowdVariantsId, CharacterError>;
+    /// Binds a table to a crowd mesh and applies it to the mesh's members now. Bake the mesh's
+    /// impostor with a white base colour.
+    pub fn set_variants(&self, scene: &mut GpuScene, mesh: CrowdMeshId,
+                        variants: Option<CrowdVariantsId>) -> Result<(), CharacterError>;
+    pub fn variants(&self, mesh: CrowdMeshId) -> Option<CrowdVariantsId>;
+    /// The look of `seed` on `mesh`: what the crowd path, the ECS character path and a game that
+    /// promotes characters by hand all wear.
+    pub fn look(&self, mesh: CrowdMeshId, seed: u64) -> Option<CrowdLook>;
+    pub fn set_seed(&self, scene: &mut GpuScene, id: CrowdId, seed: Option<u64>)
+        -> Result<(), CharacterError>;
+    pub fn seed(&self, id: CrowdId) -> Option<u64>;
+    pub fn variant(&self, id: CrowdId) -> Option<u16>;
+    /// The key of the impostor group the member was placed in at the last decision.
+    pub fn impostor_group(&self, id: CrowdId) -> Option<u64>;
+}
+
+// euc_char_render::components
+pub struct CrowdCharacter { /* …, */ pub seed: Option<u64> } // `new`: None
+
+// euc_char_render
+pub enum CharacterError { /* …, */ UnknownVariants(CrowdVariantsId), Variants(String) }
+
+// euc_geometry::Impostors
+/// Multiplies group `key`'s albedo by `tint` (linear RGB). `[1.0; 3]`, the default, kept across
+/// `set_group`, changes nothing. An error for a component that is not finite or is negative, or
+/// for a group that is not set.
+pub fn set_tint(&self, key: u64, tint: [f32; 3]) -> Result<(), String>;
+pub fn tint(&self, key: u64) -> Option<[f32; 3]>;
+```
+
+If a name or signature must differ to fit the code, change the spelling, not the meaning, and
+say so in the PR. `appearance_variant`'s body is ruling R5's, character for character.
+
+**Steps.**
+1. **The table and the pick** (R4, R5): `src/appearance.rs`, the two dependencies, and its unit
+   tests. Run `cargo test -p euc_char_render --lib` first. Write the pinned values from the first
+   run, then never change them.
+2. **The geometry tint** (R9): `Group::tint`, `set_tint`, `tint`, the records, segment and fetches,
+   and `fs_impostor`. Then run every existing `euc_geometry` test unchanged, with and without
+   `EUC_RHI_WEB_PROFILE=1`, before adding `a_group_tint_multiplies_its_albedo_and_nothing_else`.
+   If an existing one fails, stop (stop condition 1).
+3. **Binding and bodies** (R6, R7): the variant store, `add_variants`, `set_variants`, `look`, the
+   member's look in `spawn`, `set_seed`, `variant` and `seed`. Then
+   `crowd_members_wear_their_variant`.
+4. **Impostor groups** (R9): the one-pass collection, `grouped` as a key set, the variant keys and
+   tints, and `impostor_group`. Then every existing `crowd_impostors`, `crowd_shadows` and
+   `crowd_fade` test unchanged, then the crowd unit test and
+   `impostor_groups_split_by_variant_and_carry_its_colour`.
+5. **ECS** (R7, R8): `CrowdCharacter::seed`, the extract and both syncs. Then
+   `extraction_reads_the_seed` and `ten_thousand_seeds_keep_their_variant_through_promotion`.
+6. **Debug views** (R10). Then `debug_views_restore_the_variant_tint`.
+7. **The colour and the walk**: `each_form_shows_the_variant_colour`, then
+   `no_identity_pops_over_a_60_s_walk`, the gate.
+8. **Checks**: every command under Done when, the web profile runs included.
+9. **Docs** (R16):
+   - **Character rendering module spec.**
+     - A new Implementation status paragraph, "Done (crowd appearance from the agent seed,
+       CHAR-26, in review)", in the terms above, with the measured numbers. It records the items
+       of ruling R15 for a person, the PSO note among them. It is provisional on CHAR-07, CHAR-08,
+       CHAR-25 and CHAR-28 (and ANIM-11).
+     - In the CHAR-07 paragraph, "no seed or palette yet" becomes "no seed or palette yet (until
+       CHAR-26, below)".
+     - "Still to do":
+       - drop "crowd appearance from the agent seed (CHAR-26)";
+       - "shadows of alpha-cut and translucent crowd parts (with CHAR-26)" becomes "crowd meshes
+         with parts, alpha-cut and translucent ones and their shadows among them (CHAR-32)";
+       - add "skin on crowd bodies and their `profile` colours (CHAR-33)", "variant hair cards
+         and face presets (CHAR-34)" and "outfit roughness and metallic on crowd impostors".
+     - Data formats: the variant table bullet gains "Built (CHAR-26): v1 is `(version: 1,
+       outfits: [names], variants: [(outfit, tint)])`, 1 to 256 of each, linear tints in 0..=1,
+       unknown fields refused, one canonical writer (`CrowdVariantTable`); `hair` and
+       `face_preset` wait for CHAR-34. The row is `appearance_variant(seed, rows)`, a salted jump
+       consistent hash."
+     - Integration points:
+       - the geometry row's consumed cell gains "; group tints for crowd variants
+         (`Impostors::set_tint`, CHAR-26)";
+       - the population row's consumed cell gains "; the seed reaches `CrowdCharacter::seed`,
+         which a game sets from `PopulationMember::appearance_seed` in its `MemberHooks`
+         (CHAR-26)".
+     - Interface requests, the population line, gains: "Answered: `PopulationMember::
+       appearance_seed` exists (POP-04); CHAR-26 reads it through `CrowdCharacter::seed`."
+
+     Do not edit the LOD table, the Data formats CVars line, "Risks and open questions", Design
+     decisions, Human review required, the Testing table, the Performance budgets table or the
+     Definition of done boxes.
+   - **Geometry module spec.** A paragraph after the GEOM-25 one: "Review (group tint, CHAR-26).
+     `Impostors::set_tint` multiplies a group's albedo by a linear RGB tint, carried in the CPU
+     path's records (64 bytes, from 48) and the pool's segments (48 bytes, from 32). White, the
+     default, is bit-identical; shadows and placed instances are untouched. Impostor PSOs
+     changed." Do not edit geometry's Open items.
+   - **Character rendering build spec.**
+     - This WP's Status and its `Built` paragraph.
+     - "Where the code stands":
+       - a bullet;
+       - **Missing**: "crowd appearance from the seed (CHAR-26)" becomes "crowd meshes with parts
+         (CHAR-32), skin on crowd bodies (CHAR-33), variant hair and face presets (CHAR-34)".
+     - The Level now row gains "crowd appearance (CHAR-26)".
+     - CHAR-27's Scope: after "at a clip and phase the cook names", add "(baked white for a mesh
+       with a variant table, CHAR-26)".
+     - CHAR-32, CHAR-33 and CHAR-34 appended after CHAR-31.
+   - **Geometry build spec.** The GEOM-16 bullet in "Where the code stands" gains "; groups take
+     a tint (`Impostors::set_tint`, CHAR-26, review)".
+   - **`progress.md` and `docs/what-to-use.md`**, as the ruling's list says.
+
+**Tests.** Generated neutral data only:
+- meshes: CHAR-07's bar, and `crowd_impostors.rs`'s bent tube, atlas and bake, copied into the new
+  file, with the bake's `BakeMaterial::base_color` at `[1.0; 4]`;
+- tables built in code, with outfits named `outfit_0` and up;
+- grey and coloured materials made in the test;
+- no names from any game.
+
+GPU tests return early with no adapter. Views are 60° (`REFERENCE_FOV_Y_DEG`), and
+`r.char.lod_distances_m` is "1, 3, 12" unless a test says otherwise. So bodies run to 12 m, the
+band to 13.2 m, and impostors start past it. "Pixels of an instance" are the `InstanceIds`
+capture's pixels holding its slot + 1. "Impostor pixels" are pixels whose `Albedo` differs from
+the empty scene's and whose `InstanceIds` is 0. A look's colour is the outfit's `base_color` rgb
+times the tint, encoded as the `Albedo` capture stores it. Colours are compared in that encoding,
+in 255ths. The test table's colours have every linear component at least 0.1. Its 64 expected
+colours differ pairwise by at least 12/255 in some channel, which the test asserts, so a wrong
+row cannot pass.
+
+`euc_char_render` (unit, `src/appearance.rs`):
+- `seed_picks_are_stable_spread_and_grow_gently`, with 10,000 seeds from `splitmix64` at state 0:
+  - every pick for 1, 7, 64 and 256 rows is in range, and equals a second call;
+  - 0 rows gives `None`;
+  - at 64 rows, every row is picked between 100 and 215 times (expected 156.25);
+  - from 64 to 65 rows, every seed that moves moves to row 64, and between 100 and 215 move
+    (expected 153.8). The same holds from 255 to 256 rows, with between 15 and 65 moving
+    (expected 39);
+  - **pinned:** `appearance_variant(k, 64)` for k in 0..8, and `appearance_variant(u64::MAX,
+    256)`, equal nine literals written from the first run.
+- `variant_tables_round_trip_and_refuse_bad_tables`:
+  - a 64-row table: `from_ron(to_ron(t)) == t`, and `to_ron` of that is byte-identical;
+  - refused, one case each, with `CharacterError::Variants`:
+    - version 2;
+    - 0 and 257 rows;
+    - 0 and 257 outfits;
+    - an empty name, and a repeated name;
+    - an outfit index past the list;
+    - a tint of NaN, -0.1 and 1.1;
+    - an unknown field;
+  - 2,000 seeded single-byte changes of the table's text are each refused (non-UTF-8 counts as
+    refused) or parse to a table that validates;
+  - nothing panics.
+
+`euc_char_render` (unit, `src/crowd.rs`):
+- `variant_group_keys_are_distinct_and_keep_char_28_keys`:
+  - for mesh indices 0..4, every CHAR-28 group and no variant, the key equals CHAR-28's
+    `group_key`;
+  - with variants 0..=255, all keys are distinct from each other and from those.
+
+`euc_char_render` (unit, `src/feature.rs`):
+- `extraction_reads_the_seed`:
+  - an entity with `SkinnedCharacter` and a `CrowdCharacter` with a seed, and no `CrowdFrame`,
+    extracts as a character with `appearance` `Some((mesh, seed))`;
+  - with a `CrowdFrame` it extracts as a crowd body with the seed;
+  - with a seedless `CrowdCharacter`, or none, `appearance` is `None`.
+
+`euc_char_render/tests/crowd_variants.rs` (GPU):
+- `crowd_members_wear_their_variant` (handles):
+  - **Refused:**
+    - `add_variants` with the wrong outfit count, an unknown `MaterialId`, or a translucent outfit
+      gives `CharacterError::Variants`;
+    - `set_variants` with an unknown table gives `UnknownVariants`, and with an unknown mesh
+      `UnknownCrowdMesh`.
+  - **A seeded member** on a mesh with a 64-row table:
+    - its instance's `material_of` is the row's outfit;
+    - its `overrides().tint` is `[tint, 1.0]`;
+    - `variant` is `appearance_variant(seed, 64)`;
+    - `seed` is its seed;
+    - `look(mesh, seed)` is what it wears.
+  - **Binding later.** A member spawned before the table is bound draws its `CrowdDesc::material`
+    with tint 1. `set_variants` gives it its look at once, and `set_variants(None)` puts both
+    back.
+  - **Changing the seed.** `set_seed` changes the look, and an emission set on the instance
+    survives each change.
+  - **Unseeded.** An unseeded member on a mesh with a table keeps its material and tint 1.
+- `impostor_groups_split_by_variant_and_carry_its_colour`:
+  - **The scene.**
+    - One mesh with its impostor (baked white).
+    - 12 seeded members past the band, with seeds found by scanning so three distinct rows each
+      wear four; for one row, two members have `cast_shadow` false.
+    - 4 unseeded members.
+  - **After a frame:**
+    - for each row v, members are in key `k | (v + 1) << 40` (casting) or that with
+      `CROWD_GROUP_NO_SHADOW`, as `impostor_group` reports;
+    - `impostors.tint(key)` equals the outfit's `base_color` rgb times the row's tint, bit for
+      bit;
+    - the unseeded members are in key `k`, whose tint is `[1.0; 3]`.
+  - **In the band.** Members moved to 12.6 m are in `k | s << CROWD_GROUP_FADE_SHIFT | (v + 1) <<
+    40`, with that tint.
+  - **Moving between groups.**
+    - `set_seed(None)` moves a member to the unseeded group on the next frame;
+    - `set_variants(mesh, None)` moves them all;
+    - emptied groups are removed in the frame they empty;
+    - `destroy` leaves `group_count()` 0.
+  - **Variants change no form.** The same scene with no seeds has equal forms, `CrowdStats`,
+    `batches()`, `impostor_stats()` and `band_stats()`.
+- `each_form_shows_the_variant_colour` (the pixel check of the budget row's "palette"):
+  - **The rig.** One ECS pedestrian (`SkinnedCharacter` and `CrowdCharacter` of the bent tube, a
+    `CharacterPose` of the clip's rows at the frozen phase). Its seed is found so it wears row 1 of
+    a two-row table. The impostor is baked white. The view is 256 × 256.
+  - **The control.** Row 1's colour differs by at least 40/255 in some channel from row 0's and
+    from white.
+  - **As a character** at 4 m (no `CrowdFrame`) and **as a body** at 8 m: every pixel of its
+    instance is within 2/255 of the look's colour, and at least 200 pixels are checked.
+  - **As an impostor** at 16 m:
+    - at least 95 % of its impostor pixels are within 4/255;
+    - their mean is within 2/255;
+    - at least 100 pixels are checked.
+  - **In the band** at 12.6 m: its instance's pixels hold to the body bound, and its impostor
+    pixels to the impostor bound.
+  - The PR prints each form's worst and mean difference.
+- `debug_views_restore_the_variant_tint`:
+  - a seeded ECS crowd body and a seeded ECS character, under `r.char.debug_view` `lod`;
+  - both seeds are changed while the view is on;
+  - after `off`, each instance's tint is its new look's.
+- `ten_thousand_seeds_keep_their_variant_through_promotion` (**the spec's 10k gate**):
+  - 10 rounds, each with 1,000 ECS pedestrians of CHAR-07's bar (`SkinnedCharacter`,
+    `CrowdCharacter` with a seed, `WorldTransform`), all behind the camera so nothing is drawn or
+    skinned;
+  - the seeds are 10,000 distinct values from `splitmix64`, and the table has 64 rows;
+  - each round: a frame with a `CrowdFrame` on every entity, a frame without, and a frame with;
+  - on each frame, every live form wears `look(mesh, seed)`: the material, the tint and, for
+    bodies, `variant`;
+  - each round ends by despawning its entities;
+  - zero mismatches, and the PR prints the run's time on lavapipe.
+- `no_identity_pops_over_a_60_s_walk` (**the gate**):
+  - **The street.**
+    - 32 ECS pedestrians of the bent tube, each with `SkinnedCharacter`, a `CharacterPose`, a
+      `CrowdCharacter` with a seed, and a `WorldTransform`.
+    - The 64-row table. The seeds come from `splitmix64` at state 26; at least 16 distinct rows
+      are worn, which the test asserts.
+    - A fixed camera at the origin looking down +Z, in a 256 × 144 view.
+    - `r.char.lod2_cap` 12, and the impostor table on.
+  - **The walk.** Pedestrian k walks lane x = 0.5 × (k − 15.5) m. Its z goes from 2 m to 30 m
+    and back at 1.4 m/s, a triangle wave, starting 1.25 × k seconds into it. It runs 60 s of
+    simulated time at 10 Hz: 600 frames after a first rendered frame.
+  - **Promotion**, standing in for animation's: a pedestrian has no `CrowdFrame` (character form)
+    once its distance is under 5 m, and has one again once it is over 6 m. In crowd form its
+    phase advances 0.1 a frame.
+  - **On every frame:**
+    - `Characters::len() + Crowds::len()` is 32;
+    - every live character and crowd member is found by scanning ids up to the highest spawned
+      (ids grow by one a spawn), and mapped to its pedestrian by its instance's lane (`scene.pose`
+      x);
+    - each wears its pedestrian's look: material and tint, and for members `variant`;
+    - a member whose `form` is `Impostor` has an `impostor_group` whose variant bits are the row
+      + 1, and whose `tint` is the look's colour;
+    - in the `Albedo` and `InstanceIds` captures, every pixel of every character and body
+      instance is within 2/255 of its pedestrian's look colour.
+  - **Identity pops**, as ruling R11 defines them, are counted. The count is 0.
+  - **The walk exercises each switch.** Over the run:
+    - at least 20 promotions and 20 demotions;
+    - at least 1,000 pedestrian-frames as characters, 1,000 as bodies, 50 fading in the band and
+      1,000 as impostors, some of them over the cap;
+    - at least 5,000 character pixels and 5,000 body pixels checked.
+  - The PR prints these counts and the run's time on lavapipe.
+
+`euc_geometry/tests/impostor.rs` (one new test):
+- `a_group_tint_multiplies_its_albedo_and_nothing_else`, with the file's slab impostor in one
+  group:
+  - `set_tint(key, [1.0; 3])` gives `Albedo`, `Normals`, `Depth` and a shadow view's depth
+    bit-identical to no call;
+  - `[0.5, 0.25, 1.0]` keeps the covered pixel set, and `Normals`, `Depth` and the shadow depth
+    bit-identical;
+  - its mean linear albedo per channel over covered pixels is within 1/255 of the untinted mean
+    times the tint;
+  - the same on the GPU pool path (`with_gpu_cull_min(1)`);
+  - the tint survives a new `set_group` on the key;
+  - `set_tint` on a key not set, or with a NaN or negative component, errs;
+  - `tint` reads it back.
+
+**Settings.** None changed. `cargo run -p xtask -- check-settings` passes.
+
+**Done when.**
+- `cargo test -p euc_char_render` (unit, `crowd_variants`, `crowd_impostors`, `crowd_fade`,
+  `crowd_shadows`, `crowds`, `ecs`, `ecs_tiers`, `map_shadows`, and every existing test)
+- `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test crowd_variants --test crowd_impostors --test crowd_fade`
+- `cargo test -p euc_char_render --features tools`
+- `cargo test -p euc_geometry` and `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_geometry --test impostor`
+- `cargo test -p euc_lighting` and `cargo test -p euc_world_render` (unchanged)
+- `cargo test -p euc_client --test crowd_frames --test population_tiers` (unchanged)
+- `cargo clippy -p euc_client --no-default-features --features world,online,net --target wasm32-unknown-unknown -- -D warnings`
+- `cargo run -p xtask -- check-settings`, `check-deps`, `check-server`, `check-plan`,
+  `check-lockfile`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - no existing test or expectation changed; the additions are the new file, the new unit
+    tests, and the one new test in `euc_geometry/tests/impostor.rs`;
+  - only `euc_char_render/Cargo.toml` changed among the `Cargo.toml` files, by `serde` and
+    `ron`;
+  - `Cargo.lock` changed only in `euc_char_render`'s dependency list;
+  - in `euc_geometry`, only `src/impostor.rs` and that test changed, as ruling R9 lists;
+  - `euc_renderer`, `euc_rhi`, `euc_lighting`, `euc_world_render`, `euc_animation`,
+    `euc_population` and `euc_client` are untouched;
+  - no settings file, golden, baseline, budget row or protected path changed.
+
+**Review.**
+- One function picks the row, from the seed and the row count only. The crowd path, the character
+  path and the impostor groups all go through `Crowds::look`. No entity id enters it.
+- A look is applied in the call or the sync that changes it, before any draw, so no form shows a
+  frame in another look.
+- With no seeds, groups, keys, tints, forms, stats and counters are exactly CHAR-28's.
+- Geometry's tint is white by default and bit-identical. Shadows, placed instances and the cull
+  are untouched.
+- Outfits are opaque, bound by index, and validated against the scene.
+- Debug views put the look's tint back.
+- No allocation per member per frame beyond the placements each group is handed. The group map
+  is kept between frames.
+- No Open section is edited. The LOD table, distances and caps are unchanged.
+
+**Built.** Provisional on: CHAR-07, CHAR-08, CHAR-25 and CHAR-28 (`review`), and through CHAR-07
+ANIM-11 (`review`); it sits on CHAR-29's code. As the Change list says:
+- `euc_char_render`: `src/appearance.rs` (`CrowdVariantTable` with `from_ron`, `to_ron` and
+  `validate`, `appearance_variant`, `APPEARANCE_SALT`); in `crowd.rs` `CrowdVariantsId`,
+  `CrowdLook`, `CROWD_GROUP_VARIANT_SHIFT`, `CrowdDesc::seed`, `Crowds::add_variants`,
+  `set_variants`, `variants`, `look`, `set_seed`, `seed`, `variant` and `impostor_group`, looks
+  applied at once by scene writes, and `decide` collecting every impostor group by key (the
+  mesh's `grouped` is now the set of keys written last frame) with variant groups tinted with
+  the row's colour; `CrowdCharacter::seed`; the character extract's eighth element
+  (`Option<&CrowdCharacter>`) and `sync_ecs` applying the look on spawn and on change; the two
+  debug view restores; `serde` and `ron` from the workspace.
+- `euc_geometry`: `Impostors::set_tint` and `tint`, the tint in the CPU path's records (64
+  bytes), the pool's segments (48 bytes) and `ImpOut`, multiplied into `fs_impostor`'s albedo.
+- Tests: unit tests in `appearance.rs` (2), `crowd.rs` and `feature.rs`;
+  `tests/crowd_variants.rs` (6 GPU tests); geometry's
+  `a_group_tint_multiplies_its_albedo_and_nothing_else`. One existing test changed only to
+  compile: geometry's unit test `segment_flags_follow_the_cpu_rules` builds a `Group` literal,
+  which gained `tint: [1.0; 3]`; its assertions are unchanged.
+
+Measured on lavapipe:
+- the pinned picks: `appearance_variant(k, 64)` for k in 0..8 are 44, 31, 28, 41, 14, 21, 63
+  and 27, and `appearance_variant(u64::MAX, 256)` is 244;
+- each form against its look's colour: the character (2890 pixels), the body (742), the band's
+  body (146) and impostor (138) pixels and the impostor (177 pixels) are all within 0.4/255,
+  mean 0.41/255;
+- a group tint of (0.5, 0.25, 1.0) scales the slab's mean linear albedo from 0.7991 to 0.3968,
+  0.1981 and 0.7991 on both the CPU and the pool path; white is bit-identical;
+- 10,000 seeds through crowd, character and crowd form: 30,000 forms checked, 0 mismatches, in
+  1.3 s;
+- the 60 s walk: 28 promotions, 27 demotions; pedestrian-frames as characters 1041, bodies
+  5059, fading 506, impostors 12594 (89 over the cap); 1,037,165 character and 904,140 body
+  pixels checked; 0 identity pops, in 20.5 s.
+
+Readings, recorded for a person:
+- The walk runs with `r.char.lod2_cap` at 8, not 12: at 12 no member in view was ever over the
+  cap on this walk, so the "some of them over the cap" count could not be met. Nothing else in
+  the walk changed.
+- The 10k test uses the bent tube, not CHAR-07's bar, as character and crowd mesh.
+- The walk's pixel attribution matches each `InstanceIds` pixel to the nearest live slot's id
+  colour (the renderer's `hash_color`) within 3/255; an unmatched pixel counts as a pop.
+
+Still open:
+- Person check: on a real GPU with real crowd content (one archetype, 64 variants, an impostor
+  baked white), the crowd reads as varied, a pedestrian promoted near the camera keeps its
+  clothes, and an impostor's colour matches its body's at the switch and through the band.
+  CHAR-07's, CHAR-08's, CHAR-25's, CHAR-28's and CHAR-29's person checks carry forward.
+- Person check: geometry's impostor pipelines changed (the G-buffer and shadow vertex stages,
+  the CPU and pool fetches, the cull's segment struct), so impostor PSOs need a one-time
+  re-cook, as CHAR-20's did.
+- Recorded, not decided (R15): the pick and its pinned values are a format; the record growth
+  for every impostor user; impostors show the bake's roughness and metallic; bake white, and
+  unseeded members on a mesh with a table show white impostors; the look owns a member's tint;
+  tints are in 0..=1; up to 17 groups a variant a mesh; hair and face presets wait for CHAR-34.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds;
-CHAR-D4; Testing).
+CHAR-D4; Data formats; Testing; Performance budgets).
 
 ### CHAR-27 Crowd atlases in the cook
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | CHAR-07 | todo |
+| P5 | M | CHAR-07 | todo |
 
 **Scope.** Filed by `reviews/p5/next-wp-after-wpart15-ruling.md` (R2). A cook step that reads a
 skeleton and its `.mclip` files and writes the `.manimtex` that `euc_client::bake_crowd_atlas` makes
@@ -1585,10 +2581,1001 @@ at load, byte for byte, packaged so a game ships atlases instead of baking at st
 total is reported under `MemTag::Character` against "Animation textures resident" (≤ 32 MB, 48 MB).
 The crate is chosen when this is expanded: the asset pipeline is L1 and cannot link
 `euc_animation`. Gate: two cooks give the same bytes, and a cooked atlas draws the same pixels as
-the baked one.
+the baked one. And the crowd mesh's impostor: geometry's impostor step over the mesh posed by `crowd_posed_mesh` (CHAR-08) at a clip and phase the cook names (baked white for a mesh with a variant table, CHAR-26).
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Data formats;
 Performance budgets).
+
+### CHAR-28 Crowd body and impostor cross-fade
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | CHAR-08, CHAR-25 | review |
+
+**Goal.** A crowd member no longer switches between its body and its impostor in one frame:
+- **The band.** An Active or Reduced member past the impostor distance is drawn as both forms
+  over a band `r.char.crowd_fade_pct` of that distance wide. The renderer's screen door splits
+  each pixel between them in sixteenths, as geometry's instances do (GEOM-25), so each form keeps
+  exactly the pixels the other drops. In the band the member casts as its body, whole; past it,
+  as its impostor.
+- **The margin.** A body keeps its place under `r.char.lod2_cap` until a member
+  `r.char.lod2_cap_margin_pct` nearer than it needs one, so members at nearly equal distance do
+  not trade forms.
+
+The table, its distances and the cap are unchanged. Ruling:
+`reviews/p5/char28-expansion-ruling.md` (R1 to R16).
+
+**Read first.** The ruling. Module spec: Implementation status (CHAR-08, CHAR-25, CHAR-29); LOD
+selection; Crowds; Invariants; Known traps; Human review required. In this build spec: CHAR-08,
+CHAR-25 and CHAR-29, with their `Built` paragraphs. GEOM-24 to GEOM-26 in the geometry build
+spec. Code:
+- `euc_char_render`:
+  - `src/crowd.rs`: `CrowdForm`, `CrowdImpostorStats`, `MeshEntry::grouped`, `Member`,
+    `CrowdState`, `Verdict`, `group_key`, `prepare`, `entry_words`, `push_entry`,
+    `remove_groups`, `remove_mesh_groups`, `decide`, `VS_CROWD_WGSL`;
+  - `src/feature.rs`: `DRAW_WGSL` (`vs_deformed`, `fs_character`), `KEYS`, `update_scene`,
+    `apply_setting`, `counters` (CHAR-25's latch);
+  - `src/lod.rs`: `classify`, `distances_m`;
+  - `tests/crowd_impostors.rs` (`rig`, `Rig::set`, `capture`, `covered`,
+    `a_member_is_a_body_or_an_impostor_never_both`) and `tests/crowd_shadows.rs`
+    (`shadow_depth`, `crowd_counter_names`);
+- `euc_geometry`: `band_share`, `Impostors::set_group`, `set_range` and `set_opacity`,
+  `ImpostorRange`, and in `src/impostor.rs` the WGSL `door`, `faded_out`, `fs_impostor` and
+  `fs_impostor_shadow`;
+- `euc_renderer::shaders`: `DRAW_FADE`, `draw_entry`, `draw_slot`, `draw_fade`, `screen_door`,
+  `mesh_faded_out`, `finish`, `fs_gbuffer`.
+
+**Change.**
+- `euc_char_render`:
+  - `src/crowd.rs`:
+    - each member's share and `placed`;
+    - in `decide`, the shares (R3), the cap key (R7), fading under the cap (R6), the fading groups
+      (R4) and `held`;
+    - `prepare`'s body test (R5) and `entry_words`' share;
+    - `grouped` over 17 groups;
+    - `draw_slot` in `vs_crowd` and `vs_crowd_depth`;
+    - the API below, `cap_key`, the default constants, and the module doc;
+    - two unit tests.
+  - `src/feature.rs`:
+    - the `fs_character` discard;
+    - the two keys in `KEYS` and `apply_setting`;
+    - the counters and their latch;
+    - the module doc's sentence on crowd fades.
+  - `src/lib.rs`: the exports, and the crate doc's list of what is built.
+- Tests: new `euc_char_render/tests/crowd_fade.rs`; R11's two statements in
+  `a_member_is_a_body_or_an_impostor_never_both`. No other test changes.
+- Settings: the two rows of R12, `live: true`.
+- Docs, as Step 7 lists.
+
+No `Cargo.toml`, crate, third-party dependency, golden, baseline or budget row changes.
+`euc_geometry`, `euc_renderer`, `euc_rhi`, `euc_lighting`, `euc_animation` and `euc_client` are
+not changed.
+
+**API.**
+
+```rust
+// euc_char_render::crowd
+/// Shift of the impostor's share (1..=15, sixteenths) in the key of a crowd mesh's group of
+/// members fading in their cross-fade band (CHAR-28). Such groups never cast.
+pub const CROWD_GROUP_FADE_SHIFT: u32 = 33;
+/// The cross-fade band and the cap margin at the last decision (CHAR-28).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CrowdBandStats {
+    /// Members drawn as both forms, in their band.
+    pub fading: u32,
+    /// Bodies the margin kept under `r.char.lod2_cap` over a nearer newcomer.
+    pub held: u32,
+}
+impl Crowds {
+    /// The impostor's share, in sixteenths, of a member drawn as both forms at the last
+    /// decision; 0 when it is drawn as one.
+    pub fn band_share(&self, id: CrowdId) -> Option<u32>;
+    pub fn band_stats(&self) -> CrowdBandStats;
+}
+```
+
+If a name or signature must differ to fit the code, change the spelling, not the meaning, and
+say so in the PR.
+
+**Steps.**
+1. **The settings and the pure parts** (R3, R7, R12): the keys, the constants, `cap_key`, and
+   the share helper (`band_share(d - D, D * pct / 100.0, slot)`). Then the unit tests, and
+   `cargo test -p euc_char_render`. Every existing test must pass unchanged at this step.
+2. **The band** (R3 to R6): shares in `decide`, fading groups, `prepare` and the words, the
+   shader lines. Then R11's two statements, and `a_member_walking_through_the_band_keeps_its_
+   pixels` and `the_band_loses_at_most_a_share_a_frame`.
+3. **Shadows and the cap** (R6, R8): the body test in the shadow lists and `map_members`, and
+   fading under the cap. Then `a_fading_member_casts_its_body_and_takes_a_cap_place`.
+4. **The margin** (R7): `placed`, the key, `held`. Then
+   `ten_members_at_the_cap_change_form_at_most_once`, the gate.
+5. **Counters** (R10). Then the counter part of the shadow test.
+6. **Checks**: every command under Done when, the web profile run included.
+7. **Docs** (R15):
+   - **Module spec.**
+     - A new Implementation status paragraph, "Done (crowd cross-fade and cap margin, CHAR-28,
+       in review)", in the terms above, with the measured numbers. It records the items of
+       ruling R14 for a person, and is provisional on CHAR-07, CHAR-08 and CHAR-25 (and
+       ANIM-11).
+     - In the CHAR-08 paragraph, after "stay bodies", add: "(with a cross-fade band past the
+       impostor distance and a margin at the cap since CHAR-28, below)".
+     - "Still to do":
+       - "a cross-fade and a cap margin at the crowd impostor switch (CHAR-28)" becomes "a fade
+         at the crowd cap switch and at a tier change (CHAR-31)";
+       - the list of read `r.char.*` settings gains `r.char.crowd_fade_pct` and
+         `r.char.lod2_cap_margin_pct`.
+     - "LOD selection", after the P5 budgets paragraph, one paragraph: "Crowd bodies and their
+       impostors (CHAR-28): an Active or Reduced crowd member past the impostor distance is drawn
+       as both forms over a band `r.char.crowd_fade_pct` of that distance wide, split pixel by
+       pixel by the renderer's screen door as geometry's instances are, and casts as its body
+       until it leaves the band. A body keeps its place under `r.char.lod2_cap` until a member
+       `r.char.lod2_cap_margin_pct` nearer needs it. Neither changes the table."
+
+     Do not edit the LOD table, the Data formats CVars line, "Risks and open questions", Design
+     decisions, Human review required or the Definition of done boxes.
+   - **Build spec.**
+     - This WP's Status and its `Built` paragraph.
+     - "Where the code stands":
+       - a bullet;
+       - "Settings: 9 keys, 3 live (…)" becomes "Settings: 11 keys, 5 live
+         (`r.char.lod_distances_m`, `r.char.hero_cap`, `r.char.lod2_cap`,
+         `r.char.crowd_fade_pct`, `r.char.lod2_cap_margin_pct`)".
+     - The Level now row gains "crowd cross-fade (CHAR-28)".
+     - CHAR-31 appended after CHAR-30.
+   - **`progress.md` and `docs/what-to-use.md`**, as the ruling's list says.
+
+**Tests.** Generated neutral data only: `crowd_impostors.rs`'s bent tube, atlas, bake and rig
+(copied into the new file, with `crowd_shadows.rs`'s `shadow_depth` and `crowd_counter_names`),
+grey materials, no names from any game. GPU tests return early with no adapter. Views are 60°
+(the reference field of view), so screen-size distances are distances to the tube's sphere
+centre. Unless a test says otherwise, `r.char.lod_distances_m` is set to "1, 2, 6". That puts
+the impostor column at 6 m, and the default band at 6 to 6.6 m, where a 2 m tube in a 256 × 256
+view is about 70 rows tall.
+
+Coverage comes from captures:
+- an `Albedo` capture's pixels that differ from the empty scene's;
+- a body's pixels are those of the `InstanceIds` capture that differ from the empty scene's.
+  The G-buffer holds `slot + 1` for a body and 0 for an impostor, as for nothing.
+
+Twins:
+- B, the body: a rig whose member is `Player`, so it is a body at any distance;
+- I, the impostor: a rig whose member is `Minimal`, so it is an impostor at any distance;
+- F, the fading member: an `Active` member.
+
+All three have the same transform, clip, frozen phase and heading.
+
+`euc_char_render` (unit, `src/crowd.rs`):
+- `cap_keys_favour_incumbents_by_the_margin`:
+  - with 10%, an incumbent at 50 m keys at 45 m: a newcomer at 44.9 m sorts before it, one at
+    45.1 m after it;
+  - with 0%, the key is the distance;
+  - a NaN distance sorts after every finite one under `total_cmp`.
+- `crowd_band_shares_follow_geometry`, for D = 80 and 10%:
+  - 0 at 79.9 m;
+  - 1 at 80 m;
+  - 8 at 84 m;
+  - 15 at 87.9 m;
+  - 0 at 88 m;
+  - 0 for every distance at 0%, and with D at 0;
+  - 0 for a slot above `DRAW_FADE_MAX_SLOT`.
+
+`euc_char_render/tests/crowd_fade.rs` (GPU):
+- `a_member_walking_through_the_band_keeps_its_pixels`: F, B and I walk from 5.6 m to 7.0 m and
+  back, 0.02 m a frame, in lockstep (140 frames). On every frame:
+  - **No hole.** Every pixel both B and I cover is covered in F.
+  - **Nothing extra.** Every pixel covered in F is covered by B or I.
+  - **The form and the share.**
+    - `form` is `Body` and `band_share` 0 before 6 m;
+    - `form` is `Impostor` from 6 m;
+    - `band_share` equals `euc_geometry::band_share(d - 6.0, 0.6, slot)` at the member's
+      distance;
+    - the share never changes by more than 1 between frames;
+    - `form` changes exactly twice.
+  - **The split.** Where B and I both cover at least 500 pixels, the share of them F draws as its
+    body is within 0.08 of `(16 - s) / 16`, with s the share. It is 1 for a `Body` frame, and 0
+    for an `Impostor` frame past the band.
+  - On frames with a share, `band_stats().fading` is 1, `impostor_members` holds the member,
+    and its body is in the batch.
+  - The PR prints the B ∩ I, B \ I and I \ B pixel counts at 6.3 m.
+- `the_band_loses_at_most_a_share_a_frame` (**the Scope's coverage gate**). F, B and I stand still
+  at 6.2 m. B and I are captured once. The column walks instead: `r.char.lod_distances_m` is set to
+  "1, 2, X" for X from 7.0 down to 5.4 and back, 0.02 a frame (160 frames), so the member passes
+  through the whole band both ways.
+  - With n = |B △ I|, assert n ≥ 24. Otherwise the test cannot see a pop: stop condition 6.
+  - On every frame, the no-hole and nothing-extra checks above hold.
+  - On every frame, `lost`, the pixels covered last frame and not this one, is at most
+    `max(ceil(n / 8), 4)`. A share step moves about n/16.
+  - The same walk with `r.char.crowd_fade_pct` 0 has a frame with `lost` ≥ `ceil(n / 2)`: the
+    hard switch the band removes.
+  - The PR prints the largest `lost` of each run.
+- `a_fading_member_casts_its_body_and_takes_a_cap_place`, with a shadow view on the member, as
+  `crowd_shadows.rs` makes one.
+  - **Shadows.**
+    - At 6.3 m (share 8): `shadow_stats()` is `{ casting: 1, shadow_drawn: 1 }`, and geometry's
+      `impostor.shadow_drawn` does not grow over a frame.
+    - At 6.3 m, the shadow view's depth equals B's exactly. The fade does not reach the shadow.
+    - At 6.3 m, `set_range` on key `mesh | 8 << CROWD_GROUP_FADE_SHIFT` is accepted and on
+      `mesh` is refused, and the scope has one group.
+    - At 6.7 m: `band_share` is 0, `shadow_stats().casting` is 0, and `impostor.shadow_drawn`
+      grows.
+    - With `set_cast_shadow(false)` at 6.3 m: still one group at the same key, and casting 0.
+  - **The cap.**
+    - A member at 3 m and F at 6.3 m. With `r.char.lod2_cap` at 2, `stats().drawn` is 2,
+      `band_stats().fading` is 1, `impostor_stats().impostors` is 1, and `drawn + culled +
+      impostors == members + fading`.
+    - With the cap at 1, F's `band_share` is 0, `fading` is 0, `over_cap` is 0 and `drawn` is 1.
+  - **Tiers.** At 6.3 m, a `Minimal` member's `band_share` is 0, a `Player`'s form is `Body`,
+    and a `Reduced` one's share is 8.
+  - **Settings.**
+    - `r.char.crowd_fade_pct` at 0 makes F at 6.3 m an impostor alone.
+    - `r.char.crowd_fade_pct` at 50 makes it fade at 8.9 m.
+    - For both keys, 0 and 50 are accepted, and -1, 51 and `Float(10.0)` are refused.
+  - **Counters.**
+    - Before any member has faded, with the table and no shadow view, `crowd_counter_names` is
+      CHAR-08's seven exactly.
+    - After a frame with F in its band, `crowd_fading` (1) and `crowd_cap_held` (0) appear.
+    - They stay, at 0, once F leaves the band.
+- `ten_members_at_the_cap_change_form_at_most_once` (**the Scope's cap gate**):
+  - Ten members on a 40 m arc in one 96 × 96 view (headings −13.5° to 13.5°, 3° apart), at the
+    default column, with `r.char.lod2_cap` at 5.
+  - Each frame, member k's distance is `40 × (1 + 0.01 × sin(2π t / 23 + 0.7 k))`.
+  - Over 300 frames after the first:
+    - each member's `form` changes at most once;
+    - from the second decision on, exactly 5 are bodies on every frame (`stats().drawn` 5,
+      `impostor_stats().over_cap` 5);
+    - `band_stats().held` is above 0 on some frame.
+  - The same run with `r.char.lod2_cap_margin_pct` at 0 has more than 20 form changes, so the
+    test can see the trade it prevents.
+  - Then, at the default margin:
+    - an impostor member moved to 30 m is a body on the next frame, and exactly one incumbent
+      becomes an impostor;
+    - one moved to 37 m (within the margin) stays an impostor;
+    - one set to `Player` is a body on the next frame.
+
+`euc_char_render/tests/crowd_impostors.rs`: R11's two statements.
+
+**Settings.** `r.char.crowd_fade_pct` (Int 0 to 50, default 10, `%`) and
+`r.char.lod2_cap_margin_pct` (Int 0 to 50, default 10, `%`) are added with `live: true`, as R12
+writes them. No other row changes. `cargo run -p xtask -- check-settings` passes.
+
+**Done when.**
+- `cargo test -p euc_char_render` (unit, `crowd_fade`, `crowd_impostors`, `crowd_shadows`, `ecs`,
+  `ecs_tiers`, `crowds`, `bench_crowd`, and every existing test)
+- `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test crowd_fade --test crowd_impostors --test crowds`
+- `cargo test -p euc_char_render --features tools`
+- `cargo test -p euc_geometry --test impostor` (unchanged)
+- `cargo test -p euc_client --test crowd_frames --test population_tiers` (unchanged)
+- `cargo run -p xtask -- check-settings`, `check-deps`, `check-server`, `check-plan`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - the only edit to an existing test is R11's two statements, and no expectation changed;
+  - no `Cargo.toml` changed;
+  - `euc_geometry`, `euc_renderer`, `euc_rhi`, `euc_lighting`, `euc_animation` and
+    `euc_client` are untouched;
+  - the settings file gained exactly the two rows;
+  - no golden, baseline, budget row or protected path changed.
+
+**Review.**
+- Each pixel both forms cover shows exactly one. The body drops `screen_door < s/16` through
+  `mesh_faded_out`, and the impostor's group at opacity `s/16` keeps exactly those. The share is
+  decided once a frame in `decide`.
+- Character draws and non-fading bodies take the new discard with a share of 0.
+- Fading groups never cast. The shadow view lists and `map_members` carry plain entries, so no
+  fade reaches a shadow.
+- The cap stays a hard count. Players come first, and fading bodies take places.
+- With both settings at 0, forms, groups, keys, stats and counters are CHAR-08's and CHAR-25's.
+- The table's rows, distances and cap default are unchanged, and no Open section is edited.
+- Nothing is allocated per member per frame beyond the placements each group is handed, as
+  CHAR-08's groups are.
+
+**Built.** Provisional on: CHAR-07, CHAR-08 and CHAR-25 (`review`), and through CHAR-07 ANIM-11
+(`review`); it sits on CHAR-29's code. As the Change list says, in `euc_char_render` only:
+- `crowd.rs`: each member's `share` and `placed`; `decide` gives Active and Reduced members past
+  the column their share from `euc_geometry::band_share` (`crowd_band_share`), sorts body
+  candidates by `cap_key` (an incumbent's distance less the margin), drops the share of a fading
+  member past the cap, counts `held`, and writes up to 17 groups a mesh (fading ones keyed
+  `mesh | s << CROWD_GROUP_FADE_SHIFT`, at opacity `s / 16`, casting none); `prepare` draws a body
+  for a `Body` member or a fading one, the G-buffer list's word 0 a `draw_entry(slot, 0, share)`
+  and the shadow lists' and `map_members`' plain slots; `vs_crowd` and `vs_crowd_depth` read
+  `draw_slot`. `Crowds::band_share`, `Crowds::band_stats` and `CrowdBandStats` are new.
+- `feature.rs`: `fs_character`'s `mesh_faded_out` discard, the two keys in `KEYS` and
+  `apply_setting` (0..=50, `Int` only), and `crowd_fading` and `crowd_cap_held` behind their
+  latch.
+- Tests: two unit tests (`cap_keys_favour_incumbents_by_the_margin`,
+  `crowd_band_shares_follow_geometry`), `tests/crowd_fade.rs` (4 GPU tests), and R11's two
+  statements in `a_member_is_a_body_or_an_impostor_never_both`. No other test changed.
+
+Measured on lavapipe:
+- the walk through the band (256 × 256): no hole and nothing extra on any of 141 frames; at
+  6.3 m the twins share 1162 pixels, 26 are the body's alone and 2 the impostor's alone; the
+  body's share of the common pixels is within 0.0065 of `(16 - s) / 16` on every frame;
+- the column walk: |B △ I| is 27 pixels; the most pixels lost in a frame is 4 with the band
+  (the bound is 4) and 21 with `r.char.crowd_fade_pct` at 0;
+- the cap: with the margin, none of the ten members changes form over 300 frames and `held`
+  reaches 5; with margin 0 they change form 262 times.
+
+Two readings, recorded for a person:
+- The walk test's "the share never changes by more than 1 between frames" is read on the
+  impostor's share of the member's pixels (0 as a body, the share in the band, 16 past it):
+  geometry's `band_share` steps from 15 to 0 at the band's far end, which is one sixteenth of
+  the pixels.
+- The column walk runs in a 384 × 384 view, as stop condition 6 allows: at 256 × 256 the
+  twins differ by 33 pixels and one frame lost 6, over the bound of 5, from the screen door's
+  spread over so few pixels.
+
+Person check for VER-23 (R14): on a real GPU with TAA, the band reads as a dissolve, the shadow
+swap at the band's far end is not seen, and bodies and impostors do not visibly trade places at
+the cap. CHAR-07's, CHAR-08's, CHAR-25's and CHAR-29's person checks carry forward. Recorded for
+a person, not decided: the two defaults (10% band, 10% margin); fading bodies count under
+`r.char.lod2_cap`; the shadow switches at the band's far end; cap and tier switches still pop
+until CHAR-31; incumbency survives a camera cut.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (LOD
+selection; Crowds).
+
+### CHAR-29 Population tiers on ECS characters and crowd bodies
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-05, CHAR-07, CHAR-08, POP-04 | review |
+
+**Goal.** ECS characters and crowd bodies take their LOD table row from a `CharacterTier`
+component. `euc_client`'s `client.population_tiers` writes it from population's
+`PopulationMember.tier`, and a game marks its player's pawn `Player`. Then:
+- a Minimal pedestrian in crowd form is an impostor at any distance;
+- a Reduced one never takes LOD0;
+- the pawn keeps the player row;
+- the tier follows a pedestrian through every promotion and demotion between its character and
+  crowd forms, from the first frame of each.
+
+Character rendering still links no population crate. Ruling:
+`reviews/p5/char29-expansion-ruling.md` (R1 to R14).
+
+**Read first.** The ruling. Module spec: Implementation status (CHAR-05, CHAR-07, CHAR-08,
+CHAR-18); LOD selection; the Public API sketch's `CharacterQuery`; Integration points
+(population, animation); Invariants; Known traps. In this build spec: CHAR-05, CHAR-07, CHAR-08
+and CHAR-18, with their `Built` paragraphs. Population's spec: Fidelity tiers and the
+`PopulationMember` sketch. Animation's spec: the ANIM-11 paragraph (`AnimLodPin`). The runtime
+kernel spec: "Game client". Code:
+- `euc_char_render`:
+  - `src/lod.rs`: `CharacterTier`, `classify`, `assign`;
+  - `src/feature.rs`: `extract`, `ExtractedCharacter`, `ExtractedCrowd`, `update_scene`,
+    `sync_ecs`, `sync_crowds`, `classify`, `Characters::set_tier` and `spawn`, and the
+    extraction unit tests;
+  - `src/crowd.rs`: `Crowds::set_tier`, `CrowdState::prepare` (`kept_main`) and `decide`;
+  - `src/components.rs`;
+  - `tests/ecs.rs` (`crowd_setup`, `cube_impostor`,
+    `ecs_crowd_members_take_impostor_form_past_the_distance`) and `tests/crowd_impostors.rs`
+    (how `r.char.lod2_cap` is set);
+- `euc_client`: `src/character_poses.rs`, `src/crowd_frames.rs`, `src/lib.rs`, `Cargo.toml`
+  and `tests/crowd_frames.rs`;
+- `euc_population`: `src/member.rs`, `src/agent.rs` (`PopTier`), `src/plugin.rs`
+  (`install_population`, `population_tick`), `tests/tiers.rs` (its world and planner);
+- `euc_ecs`: `add_fn_system_to`, `schedule_report`, and `ExecutorMode::Deterministic`.
+
+**Change.**
+- `euc_char_render`:
+  - `src/components.rs`: `impl Component for CharacterTier`, and the module doc.
+  - `src/feature.rs`:
+    - `tier` on both extracted structs, read in both extract queries;
+    - `set_tier` on spawn and on change in `sync_ecs` and `sync_crowds`;
+    - `Characters::set_tier`'s rustdoc;
+    - the unit test `extraction_reads_the_tier`.
+  - `src/crowd.rs`: `Crowds::set_tier`'s rustdoc only.
+  - `src/lib.rs`: the crate doc's list of what is built.
+- `euc_client`:
+  - `Cargo.toml`: `world` gains `dep:euc_population`, declared in a new
+    `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` table; native dev-dependency
+    `euc_world`; a `[[test]]` row for `population_tiers` with `required-features = ["world"]`.
+  - New `src/population_tiers.rs`.
+  - `src/lib.rs`: the module and re-exports, gated
+    `#[cfg(all(feature = "world", not(target_arch = "wasm32")))]`.
+- Tests: new `euc_char_render/tests/ecs_tiers.rs` and `euc_client/tests/population_tiers.rs`.
+  No existing test changes.
+- `engine/Cargo.lock`: `euc_client`'s dependency list.
+- Docs, as Step 6 lists.
+
+No `layers.ron`, `engine/ci`, `deny.toml`, settings file, third-party crate, golden, baseline or
+budget row changes. `euc_population`, `euc_animation`, `euc_ecs`, `euc_geometry`,
+`euc_renderer`, `euc_rhi` and `euc_char_render/Cargo.toml` are not changed.
+
+**API.**
+
+```rust
+// euc_char_render (components.rs): the LOD table row of an entity's SkinnedCharacter or
+// CrowdCharacter. Absent: Active. The game writes `Player` on its pawn;
+// `euc_client::install_population_tiers` writes the rest from population (CHAR-29).
+impl Component for CharacterTier {}
+
+// euc_client, feature `world`, not on wasm32 (population_tiers.rs)
+/// The `Extract` system that writes character entities' `CharacterTier` from population.
+pub const POPULATION_TIERS: &str = "client.population_tiers";
+/// The LOD table row of a population tier: Active, Reduced and Minimal as themselves; Virtual
+/// (never on a live entity) as Minimal.
+pub fn character_tier(tier: euc_population::PopTier) -> euc_char_render::CharacterTier;
+/// What `write_population_tiers` reuses from frame to frame.
+#[derive(Debug, Default)]
+pub struct PopulationTierScratch { /* private */ }
+/// Writes the `CharacterTier` of every entity with a `PopulationMember` and a
+/// `SkinnedCharacter` or `CrowdCharacter`, in entity order, where it is missing or differs.
+/// Leaves `Player` alone and never removes the component. Returns how many it wrote.
+pub fn write_population_tiers(world: &mut World, scratch: &mut PopulationTierScratch) -> u32;
+/// Adds `POPULATION_TIERS` to `Extract`, once per world, with no ordering anchor.
+pub fn install_population_tiers(world: &mut World);
+```
+
+If a name or signature must differ to fit the code, change the spelling, not the meaning, and
+say so in the PR.
+
+**Steps.**
+1. **The component and the extract** (R3, R4): `impl Component`, `tier` on both extracted
+   structs, and the extract queries. Then `extraction_reads_the_tier`, and
+   `cargo test -p euc_char_render`. Every existing test must pass unchanged.
+2. **The sync** (R4): `set_tier` on spawn and on change in both syncs. Then
+   `tests/ecs_tiers.rs` in the order listed under Tests. Run `a_tier_follows_the_pedestrian_
+   through_promotion_and_demotion` last: it is the gate.
+3. **The client's dependency** (R5): the `Cargo.toml` lines, then
+   `cargo tree -p euc_client -e normal` (native: `euc_population` listed) and
+   `cargo tree -p euc_client --target wasm32-unknown-unknown --no-default-features --features world,online,net -e normal`
+   (no `euc_population`). Then `cargo run -p xtask -- check-deps`, `check-server` and
+   `check-lockfile`. If any fails, stop (stop condition 2).
+4. **The bridge** (R6): `src/population_tiers.rs` and `src/lib.rs`. Then
+   `euc_client/tests/population_tiers.rs`, and the ci wasm32 step
+   `cargo clippy -p euc_client --no-default-features --features world,online,net --target wasm32-unknown-unknown -- -D warnings`.
+5. **Checks**: every command under Done when, the web profile run included.
+6. **Docs** (R13):
+   - **Module spec.**
+     - A new Implementation status paragraph, "Done (population tiers on ECS characters and
+       crowd bodies, CHAR-29, in review)", in the terms above. It records the three items of
+       ruling R12 for a person, and is provisional on CHAR-07 and CHAR-08 (and ANIM-11).
+     - In the CHAR-05 paragraph, "ECS characters have no tier field yet, so they are `Active`"
+       gains "(until CHAR-29, below)".
+     - In the CHAR-08 paragraph, "ECS members stay `Active` until CHAR-29" becomes "ECS
+       members take their entity's `CharacterTier` (CHAR-29, below)".
+     - "Still to do": drop "tiers from population on ECS characters and crowd bodies
+       (CHAR-29)".
+     - The Integration points population row's "Character rendering consumes" cell gains: ";
+       the tier reaches extract as a `CharacterTier` component, which `euc_client`'s
+       `client.population_tiers` writes (CHAR-29)".
+
+     Do not edit the LOD table, "Risks and open questions", Design decisions, Human review
+     required or the Definition of done boxes.
+   - **Runtime kernel spec** (`docs/game-engine/modules/core/runtime-kernel.md`): a paragraph
+     "Review (population tiers, CHAR-29)" after the CHAR-07 paragraph. It says:
+     - natively, `world` links `euc_population`, a target dependency left out of wasm32
+       because population does not build there;
+     - `install_population_tiers` adds `client.population_tiers` to `Extract`, an exclusive
+       system with no anchor, which writes each character entity's `CharacterTier` from
+       `PopulationMember.tier` and leaves `Player` alone;
+     - the test is `tests/population_tiers.rs`.
+   - **Build spec**:
+     - this WP's Status and its `Built` paragraph;
+     - "Where the code stands": a bullet;
+     - the Level now row gains "population tiers (CHAR-29)".
+   - **`progress.md` and `docs/what-to-use.md`**, as the ruling's list says.
+
+**Tests.** Generated neutral data only: `tests/ecs.rs`'s cube mesh, atlas and `cube_impostor`
+(copied into the new file), grey materials, no names from any game. GPU tests return early with
+no adapter, and ran on lavapipe here. The views are 60° (`REFERENCE_FOV_Y_DEG`), so the
+table's metres are screen-size metres. The four column distances are 4, 15, 50 and 120 m,
+measured to each cube's centre along the view.
+
+The table's cells:
+
+```text
+            4 m       15 m      50 m       120 m
+Active      Hero      Near      Crowd      Impostor
+Reduced     Near      Crowd     Crowd      Impostor
+Minimal     Impostor  Impostor  Impostor   Impostor
+Player      Hero      Hero      Near       Crowd
+```
+
+`euc_char_render` (unit, `src/feature.rs`):
+- `extraction_reads_the_tier`: an entity without a `CharacterTier` extracts as `Active`, as
+  a character and as a crowd body; one with `Minimal` extracts as `Minimal` in each; one with a
+  `CrowdFrame` appears only in the crowd list, with its tier.
+
+`euc_char_render/tests/ecs_tiers.rs` (GPU):
+- `ecs_characters_take_their_tier_row`:
+  - 16 ECS characters, one per tier and column, plus one at 4 m with no `CharacterTier`;
+  - after one frame, `Characters::lod` is the table's cell for each, and the extra entity is
+    `Hero`;
+  - `Characters::tier` equals each entity's component;
+  - the 16 tiers then rotate (Active → Reduced → Minimal → Player → Active), and after one frame
+    every LOD is its new cell;
+  - removing one component makes that character `Active` on the next frame;
+  - with `hero_cap` 1 (`set_lod_chain`), the `Player` at 15 m keeps `Hero`, and the `Active`
+    one at 4 m drops to `Near`.
+- `ecs_crowd_bodies_take_their_tier_row`:
+  - the same 16 placements as crowd bodies (`CrowdCharacter` and `CrowdFrame`), with the
+    crowd mesh's impostor in geometry's table;
+  - after a first frame, `Crowds::form` is `Impostor` exactly for the LOD3 cells (Active and
+    Reduced at 120 m, and every Minimal), and `impostor_stats().impostors` is 6;
+  - no `Player` member is an impostor;
+  - with `r.char.lod2_cap` at 1 and these three members in view, the `Player` at 50 m stays a
+    body, and the `Active` at 4 m and `Reduced` at 15 m become impostors, counted in
+    `over_cap`.
+- `a_tier_follows_the_pedestrian_through_promotion_and_demotion` (**the gate**):
+  - for each tier, one entity with `SkinnedCharacter::new`, `CrowdCharacter::new`, that
+    `CharacterTier` and a `WorldTransform` at 15 m, the crowd mesh with its impostor;
+  - after one rendered frame, a `CrowdFrame` is inserted and removed every 3 frames over 24
+    frames;
+  - on every frame in character form, the live character (the last spawned id) has
+    `tier == Some(t)` and `lod` equal to the 15 m cell;
+  - on every frame in crowd form, the first included, the live member has `tier == Some(t)`,
+    and its form is `Impostor` if and only if `t` is `Minimal`;
+  - the same run at 120 m: every crowd-form frame is `Impostor` for Active, Reduced and Minimal,
+    and `Body` for Player;
+  - a tier changed from `Active` to `Minimal` while in crowd form gives `Impostor` on the next
+    frame, and the following promotion gives a character at `Impostor` LOD.
+
+`euc_client/tests/population_tiers.rs` (`required-features = ["world"]`):
+- `tiers_follow_population_members` (CPU):
+  - entities with a `PopulationMember` of each `PopTier` and a `SkinnedCharacter` or
+    `CrowdCharacter` get `character_tier`'s value, with `Virtual` as `Minimal`;
+  - a member with neither component gets none;
+  - an entity with a game's `CharacterTier::Reduced` and no member is untouched;
+  - a `Minimal` member with `Player` stays `Player`; once `Player` is removed, the next run
+    writes `Minimal`;
+  - a changed `member.tier` is written on the next run;
+  - a run with nothing changed returns 0.
+- `population_tick_retiers_reach_the_character_tier` (CPU):
+  - population installed as `tests/tiers.rs` installs it (a planner that stays, hooks that add
+    a `CrowdCharacter` in `spawned`);
+  - an agent is promoted by a source at a Minimal-tier distance, and after `Extract` its
+    entity's `CharacterTier` is `Minimal`;
+  - the source moves within the Active distance, and after the band and dwell the entity's
+    `CharacterTier` is `Active` on the frame after population's retier;
+  - the source then leaves and the member is demoted, and `Extract` still runs without a
+    panic.
+- `installs_once_and_adds_no_ambiguity` (CPU):
+  - `install_population_tiers` twice adds one system;
+  - in a Deterministic world with `install_character_poses`, `install_crowd_frames` and
+    `install_population_tiers`, `run_label(ScheduleLabel::Extract)` runs;
+  - `schedule_report(ScheduleLabel::Extract).ambiguities` is empty, and no entry of
+    `unresolved` belongs to `client.population_tiers`.
+- `a_member_s_tier_reaches_the_character_feature` (GPU, returns early with no adapter):
+  - a renderer with `CharacterFeature` and an entity with a `Minimal` `PopulationMember`, a
+    `SkinnedCharacter` and a `WorldTransform`;
+  - after `Extract` and one frame, `characters.tier(CharacterId(0))` is `Minimal` and its
+    `lod` is `Impostor`;
+  - with a `CrowdCharacter` and a `CrowdFrame` added (the crowd rig of `tests/crowd_frames.rs`),
+    the crowd member's `tier` is `Minimal`.
+
+**Settings.** None changed. `cargo run -p xtask -- check-settings` passes.
+
+**Done when.**
+- `cargo test -p euc_char_render` (unit, `ecs_tiers`, `ecs`, `crowd_impostors`, `crowd_shadows`,
+  `crowds`, `characters`, and every existing test)
+- `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test ecs_tiers --test ecs`
+- `cargo test -p euc_char_render --features tools`
+- `cargo test -p euc_client --test population_tiers --test crowd_frames --test character_poses`
+- `cargo test -p euc_population --test tiers` (unchanged)
+- `cargo clippy -p euc_client --no-default-features --features world,online,net --target wasm32-unknown-unknown -- -D warnings`
+- `cargo run -p xtask -- check-settings`, `check-deps`, `check-server`, `check-plan`,
+  `check-feature-tests`, `check-lockfile`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - no existing test or expectation changed;
+  - `euc_char_render/Cargo.toml` is unchanged, and its dependency tree has no `euc_population`;
+  - `euc_client`'s wasm32 tree has no `euc_population`;
+  - `Cargo.lock` changed only in `euc_client`'s dependency list;
+  - `layers.ron`, `engine/ci`, `deny.toml` and every settings file are untouched;
+  - no golden, baseline, budget row or protected path changed.
+
+**Review.**
+- Character rendering links no population crate. The only edge added is
+  `euc_client` → `euc_population`, native only, under `world`.
+- An entity without a `CharacterTier` behaves exactly as before.
+- The tier is applied on spawn, after every form switch and on change, so a pedestrian never
+  shows a frame at another tier's row after the first rendered frame.
+- The bridge writes only on change, leaves `Player` alone, never removes the component, skips
+  members with no character component, and reuses its scratch.
+- The bridge is exclusive, has no anchor, and adds no ambiguity.
+- No animation component is written.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (LOD
+selection; Integration points: population).
+
+**Built.** Provisional on: CHAR-07 and CHAR-08 (`review`), and through CHAR-07 ANIM-11
+(`review`); it sits on CHAR-25's code. As the API above: `CharacterTier` is a component, both
+extracts read it and both syncs apply it; `euc_client` gains `install_population_tiers`,
+`write_population_tiers`, `character_tier`, `PopulationTierScratch` and `POPULATION_TIERS`
+under `world`, native only, with `euc_population` as a target dependency (the one new crate
+edge, `euc_client` → `euc_population`; `cargo check -p euc_client --target
+wasm32-unknown-unknown --no-default-features --features world` still builds). Tests: the unit
+test `extraction_reads_the_tier`, `euc_char_render/tests/ecs_tiers.rs` (three, on lavapipe) and
+`euc_client/tests/population_tiers.rs` (four); no existing test changed. One expectation in
+the WP did not match the code and was written as the code is: with `hero_cap` 1, CHAR-05's
+`assign` keeps the hero for the nearest player, so the `Player` at 4 m keeps `Hero` and the
+`Player` at 15 m drops to `Near` with the `Active` one at 4 m. Measured on lavapipe: all 16
+cells for ECS characters and for crowd bodies (6 impostors), the cap keeping the player's body,
+and each tier through a promotion and a demotion every three frames over 24 frames at 15 m and
+120 m, every frame on its cell. Person checks carried forward: CHAR-07's and CHAR-08's for
+VER-20 and VER-23. Recorded for a person, not decided (R12): every native `world` client links
+`euc_population`, `euc_world` and `euc_nav`, used or not; an unpinned Minimal pedestrian in
+character form draws its own mesh at LOD3 until single-character impostors exist; `Virtual`
+maps to `Minimal`.
+
+### CHAR-30 Crowd impostor shadows in the client's lighting maps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | CHAR-25 | todo |
+
+**Scope.** Filed by `reviews/p5/next-wp-after-char08-ruling.md` (R2). `euc_client`'s lighting
+takes the character hook but not geometry's impostor table, so in a client game crowd
+impostors (CHAR-08) cast in the renderer's shadow views but not in lighting's sun cascades and
+local maps, and a pedestrian's shadow leaves the cascade at the 80 m switch. Give the client a
+way to take one impostor table for the impostor feature and for lighting
+(`LightingFeature::with_impostors`), without breaking a game that adds its own
+`ImpostorFeature` (`add_feature` refuses a duplicate). How the client is told is chosen when
+this is expanded. Gate: in a client game with crowd impostors, a member walking out through
+80 m keeps its cascade shadow on every frame, and a game that adds its own impostor feature
+still starts.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds;
+Integration points: geometry, lighting-gi).
+
+### CHAR-31 Crowd fade at the cap and tier switches
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | CHAR-28, CHAR-29 | review |
+
+**Goal.** A crowd member that `r.char.lod2_cap` turns, or whose tier makes it an impostor where
+its distance would not, dissolves between its body and its impostor over
+`r.char.crowd_switch_frames` frames. It uses CHAR-28's complementary screen door, and comes back
+the same way. The cap stays a hard count: an incoming body waits as its impostor until an
+outgoing one has faded. Ruling: `reviews/p5/next-wp-after-char26-ruling.md` (R1 to R16).
+
+**Read first.** The ruling. Module spec:
+- Implementation status (CHAR-08, CHAR-25, CHAR-28, CHAR-29, CHAR-26);
+- LOD selection, and its CHAR-28 paragraph;
+- Crowds; Invariants; Known traps; Human review required.
+
+CHAR-28 and CHAR-29 in this build spec, with their `Built` paragraphs, and
+`reviews/p5/char28-expansion-ruling.md` R3 to R8. Code:
+- `euc_char_render`:
+  - `src/crowd.rs`: `Member`, `CrowdState`, `Candidate`, `cap_key`, `Verdict`,
+    `crowd_band_share`, `decide`, `band_share`, `band_stats`, the defaults and the unit tests;
+  - `src/feature.rs`: `KEYS`, `update_scene`, `apply_setting`, `counters` and its latches;
+  - `tests/crowd_fade.rs`, `tests/crowd_impostors.rs`, `tests/ecs_tiers.rs`,
+    `tests/crowd_shadows.rs`, `tests/crowd_variants.rs`;
+- `euc_renderer/src/shaders.rs` (`DRAW_FADE_MAX_SLOT`, `draw_entry`);
+- `euc_geometry/src/impostor.rs` (`band_share`).
+
+**Change.**
+- `euc_char_render`:
+  - `src/crowd.rs`:
+    - `Member::switch_t` and `Member::decided`;
+    - `CrowdState::switch_frames`, `switch_stats` and `DEFAULT_CROWD_SWITCH_FRAMES`;
+    - `switch_share`;
+    - `decide`'s step 3: the timers, admission, waiting and cuts (R3 to R6);
+    - `Crowds::switch_share`, `switch_stats` and `CrowdSwitchStats`;
+    - the rustdoc of `CrowdForm::Impostor`, `band_share` and `CrowdBandStats::fading` (R7).
+  - `src/feature.rs`:
+    - the key in `KEYS` and `apply_setting` (R10);
+    - the three counters behind their latch (R9).
+  - `src/lib.rs`: exports, and the crate doc's list of what is built.
+- Tests:
+  - new: `euc_char_render/tests/crowd_switch.rs`, and unit tests in `src/crowd.rs`;
+  - R13's one-statement pins, only in tests that fail.
+- `docs/game-engine/modules/rendering/character-rendering.settings.ron`: R10's row.
+- Docs as Step 8 lists.
+
+No `Cargo.toml`, shader, crate, third-party dependency, golden, baseline or budget row changes.
+`euc_geometry`, `euc_renderer`, `euc_rhi`, `euc_lighting`, `euc_animation`, `euc_population` and
+`euc_client` are not changed.
+
+**API.**
+
+```rust
+// euc_char_render::crowd
+/// A crowd's cap and tier switches of the last decision (CHAR-31).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CrowdSwitchStats {
+    /// Members drawn as both forms by their switch timer rather than their band.
+    pub switching: u32,
+    /// In view, members with a place under `r.char.lod2_cap` drawn as their impostor alone
+    /// until an outgoing body has faded.
+    pub waiting: u32,
+    /// Out-fades cut short for a player or a lowered cap.
+    pub cut: u32,
+}
+impl Crowds {
+    /// The member's timed share, 0..=16, at the last decision; `None` for an unknown id.
+    pub fn switch_share(&self, id: CrowdId) -> Option<u32>;
+    pub fn switch_stats(&self) -> CrowdSwitchStats;
+}
+/// The impostor's share in sixteenths `t` decisions into a switch of `frames` (R4):
+/// 0 at 0, 16 at `frames`, otherwise `clamp(t * 16 / frames, 1, 15)`.
+pub(crate) fn switch_share(t: u32, frames: u32) -> u32;
+pub(crate) const DEFAULT_CROWD_SWITCH_FRAMES: u32 = 16;
+```
+
+If a name or signature must differ to fit the code, change the spelling, not the meaning, and
+say so in the PR.
+
+**Steps.**
+1. **The setting and the timer.** Add R10's row, `KEYS`, `apply_setting`, `switch_share`, its
+   unit test, and the member fields, with no behaviour yet. Then run
+   `cargo test -p euc_char_render`. Every existing test must pass.
+2. **Step 3 of `decide`** (R3 to R6), and the stats. Run `cargo test -p euc_char_render`. Pin
+   exactly the tests R13 allows, one statement each, and record each name for the PR. Stop
+   under stop condition 3 if R13's limits are crossed.
+3. **The cap and tier tests**: `a_member_the_cap_turns_fades_out_then_the_newcomer_fades_in`,
+   `a_member_made_minimal_fades_out_and_back_in` and
+   `the_switch_loses_at_most_a_share_a_frame`.
+4. **Shadows and the at-once cases**: `a_switching_member_casts_its_body_whole` and
+   `players_new_and_unseen_members_switch_at_once`.
+5. **Counters** (R9): `switch_counters_appear_once_a_member_switches`.
+6. **ECS and the street**: `a_tier_component_change_fades_the_crowd_body` and
+   `a_p5_street_walk_keeps_the_cap_on_every_frame`.
+7. **Checks**: every command under Done when, the web profile run included.
+8. **Docs** (R15):
+   - Module spec:
+     - a new Implementation status paragraph, "Done (crowd fade at the cap and tier switches,
+       CHAR-31, in review)", after CHAR-26's, in the terms above. It carries the measured
+       numbers, R14's person check and its records, and "Provisional on CHAR-28 and CHAR-29
+       (and CHAR-07, CHAR-08, CHAR-25 and ANIM-11), all in review";
+     - in the CHAR-28 paragraph, "cap and tier switches still pop until CHAR-31" becomes "cap
+       and tier switches still pop until CHAR-31, below";
+     - in LOD selection, append to the "Crowd bodies and their impostors (CHAR-28)" paragraph:
+       "A member the cap turns, or whose tier makes it an impostor, dissolves the same way over
+       `r.char.crowd_switch_frames` frames, and a body coming in under the cap waits as its
+       impostor until one going out has faded, so the cap stays a hard count (CHAR-31).";
+     - "Still to do":
+       - drop "a fade at the crowd cap switch and at a tier change (CHAR-31)";
+       - add "a crowd switch fade timed in seconds rather than frames";
+       - add "a fade for crowd members that spawn or enter the view past the cap";
+       - add `r.char.crowd_switch_frames` to the list of settings that are read.
+
+     Do not edit the LOD table, "Risks and open questions", Design decisions, Human review
+     required, the CVars line or the Definition of done boxes.
+   - Build spec:
+     - this WP's Status and its `Built` paragraph;
+     - "Where the code stands": a bullet after CHAR-26's, "Crowd switch fade (CHAR-31,
+       review): a crowd member the cap turns or whose tier makes it an impostor dissolves over
+       `r.char.crowd_switch_frames` frames with CHAR-28's screen door, and an incoming body
+       waits as its impostor so the cap stays hard";
+     - the settings line becomes "Settings: 12 keys, 6 live", with `r.char.crowd_switch_frames`
+       added to the list;
+     - the Level now row gains "crowd switch fade (CHAR-31)".
+   - `progress.md` and `docs/what-to-use.md`, as the ruling's list says.
+
+**Tests.** Generated neutral data only: CHAR-28's tube, its atlas and its baked impostor, grey
+materials, and no names from any game. GPU tests return early with no adapter, and ran on
+lavapipe here. "The share" of a frame is the impostor's share of the member's pixels: 0 as a
+body, `band_share` when drawn as both, 16 as its impostor alone. "Holes and extras" are CHAR-28's
+`holes_and_extras` against a body twin (tier `Player`) and an impostor twin (tier `Minimal` from
+before its first frame). F is `r.char.crowd_switch_frames`.
+
+`euc_char_render` (unit, `src/crowd.rs`):
+- `switch_shares_step_at_most_a_share_a_frame`:
+  - at F 16, `switch_share(t, 16) == t` for t in 0..=16;
+  - at F 8: 0, 2, 4, …, 14, 16;
+  - at F 4: 0, 4, 8, 12, 16;
+  - for every F in 1..=60: it is monotone in t, 1..=15 strictly inside, 0 at 0 and 16 at F,
+    and consecutive values differ by at most `ceil(16 / F)`.
+
+`euc_char_render/tests/crowd_switch.rs` (GPU, on CHAR-28's rig with the column at 80 m unless
+said):
+- `a_member_the_cap_turns_fades_out_then_the_newcomer_fades_in`. `r.char.lod2_cap` is 1, and
+  there are two Active members in view, each with its two twins. Incumbent I is at 30 m.
+  Newcomer N starts at 50 m and moves to 20 m, more than the margin nearer. From that decision:
+  - I's share is exactly 1, 2, …, 15 on decisions 1 to 15, then 16 on decision 16;
+  - on decisions 1 to 15, N's share is 16 and `switch_stats().waiting == 1`;
+  - from decision 16, N's share is exactly 15, 14, …, 1, then 0 on decision 31 (N is admitted
+    on the decision I's body stops drawing);
+  - over all 31 decisions, `bodies()` is at most 1 every frame, and holes and extras are 0 for
+    both members every frame;
+  - `over_cap` counts I while it fades and not N while it waits;
+  - at F 0, the same move gives the CHAR-28 result in one frame.
+- `a_member_made_minimal_fades_out_and_back_in`. One Active member at 40 m; `set_tier(Minimal)`.
+  - Its share is exactly 1..=15, then 16; `form` is `Impostor` from the first of those frames.
+  - `set_tier(Active)` brings it back exactly 15..=1, then 0, with `form` `Body` only at 0.
+  - Holes and extras are 0 every frame.
+  - At F 4, the shares are 4, 8, 12, 16.
+  - Reduced to Minimal behaves the same. Minimal past the band does not fade, since its
+    distance share is already 16.
+- `the_switch_loses_at_most_a_share_a_frame`. As CHAR-28's `column_walk`, but the member stands
+  still and its tier toggles Active, Minimal, Active, with 20 frames after each toggle, in a
+  384 × 384 view. Then:
+  - the most pixels lost from one frame to the next is at most `max(ceil(n / 8), 4)`, where n is
+    |B △ I|;
+  - at F 0, the same run loses at least `ceil(n / 2)` in one frame;
+  - n is at least 24.
+- `a_switching_member_casts_its_body_whole`. With CHAR-28's shadow view and a member at share 8
+  of a tier switch:
+  - `shadow_stats()` is `{ casting: 1, shadow_drawn: 1 }`;
+  - its shadow depth equals its body twin's, texel for texel;
+  - `impostor.shadow_drawn` does not grow;
+  - its share 8 group's range has `shadows: false`;
+  - at 16, its casting group casts (`impostor.shadow_drawn` grows) and `shadow_drawn` is 0.
+- `players_new_and_unseen_members_switch_at_once`:
+  - under cap 1, with one member fading out and a player coming in, the player is a body on the
+    first frame, the out-fade is cut (`cut == 1`, its share 16), and `bodies()` is 1;
+  - a member spawned past the cap is its impostor alone on its first decision;
+  - a member out of every kept frustum that turns Minimal has share 16 on the next decision;
+  - lowering the cap below the holding count cuts the farthest out-fades first, and `bodies()`
+    never exceeds the cap;
+  - with no table, every member is a body at once, and the next decision with a table and a
+    kept view switches at once.
+- `switch_counters_appear_once_a_member_switches`:
+  - a scene that never switches on a timer reports exactly the counter names it reported before
+    CHAR-31;
+  - after one timed switch, `crowd_switching`, `crowd_switch_waiting` and `crowd_switch_cut`
+    appear;
+  - they stay, at 0, once nothing switches.
+- `a_tier_component_change_fades_the_crowd_body`, on an ECS world built as `tests/ecs_tiers.rs`
+  builds one. A crowd entity at 40 m gets `CharacterTier::Minimal`, then `Active` 20 frames
+  later. Its shares follow `a_member_made_minimal_fades_out_and_back_in`'s sequences.
+- `a_p5_street_walk_keeps_the_cap_on_every_frame`:
+  - 1,000 members of two meshes with impostors, between 5 and 200 m, 10% Minimal and 20%
+    Reduced, cap 200, a 320 × 180 view;
+  - the camera walks 0.5 m a frame for 90 frames, and every 10 frames 20 members toggle
+    Active ↔ Minimal;
+  - every frame: bodies in view (`stats().drawn`) are at most 200, and `cut` is 0;
+  - every member in a kept frustum on two consecutive frames changes its share by at most 1;
+  - `switching` and `waiting` are above 0 on some frame;
+  - at F 0, the same walk has at least one member whose share changes by more than 1 between
+    frames (printed and asserted);
+  - each run's lavapipe time is printed, not asserted.
+
+Existing tests: R13's pins only.
+
+**Settings.** `r.char.crowd_switch_frames` added, live (R10). `cargo run -p xtask --
+check-settings` passes.
+
+**Done when.**
+- `cargo test -p euc_char_render` (unit, `crowd_switch`, `crowd_fade`, `crowd_impostors`,
+  `crowd_shadows`, `crowd_variants`, `ecs_tiers`, `ecs`, `crowds`, and every existing test)
+- `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test crowd_switch --test crowd_fade`
+- `cargo test -p euc_char_render --features tools`
+- `cargo test -p euc_geometry --test impostor` (unchanged)
+- `cargo test -p euc_client --test crowd_frames --test population_tiers` (unchanged)
+- `cargo run -p xtask -- check-settings`, `check-deps`, `check-server`, `check-plan`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - every existing test passes, and the only edits to existing tests are R13's pins, each named
+    in the PR;
+  - `crowd_fade.rs`'s band tests pass unpinned;
+  - the only settings change is R10's row, and no `Cargo.toml` changed;
+  - no shader, `euc_geometry`, `euc_renderer`, `euc_rhi`, `euc_lighting`, `euc_animation`,
+    `euc_population` or `euc_client` file changed;
+  - no golden, baseline, budget row or protected path changed.
+
+**Review.**
+- Distance is never timed: with `r.char.crowd_switch_frames` at any value, CHAR-28's band, and its
+  hard switch at `r.char.crowd_fade_pct` 0, are unchanged.
+- At 0, every decision is CHAR-28's.
+- Bodies drawn in view never exceed `r.char.lod2_cap` on any frame. Incoming bodies wait; only a
+  player or a lowered cap cuts an out-fade.
+- The drawn share is `max(distance share, timed share)`, so the timer and the band compose with
+  no jump.
+- A switching member casts as its body, whole, until its body stops drawing.
+- Players, new members, members entering or leaving the view, meshes with no impostor and slots
+  over `DRAW_FADE_MAX_SLOT` switch at once.
+- Nothing is allocated per member per frame in `decide`'s step 3.
+
+
+**Built.** Provisional on: CHAR-28 and CHAR-29 (`review`), and through them CHAR-07, CHAR-08 and
+CHAR-25 (`review`) and ANIM-11 (`review`); it sits on CHAR-26's code. As the Change list says:
+- `euc_char_render`: in `crowd.rs` `DEFAULT_CROWD_SWITCH_FRAMES`, `CrowdSwitchStats`,
+  `switch_share`, `Member::switch_t`, `timed`, `decided`, `seen`, `holding` and `out_fade`,
+  `CrowdState::switch_frames`, `decide`'s step 3 (`settle_switches`, `cut_out_fade`),
+  `Crowds::switch_share` and `switch_stats`, and the rustdoc of `CrowdForm::Impostor`,
+  `band_share` and `CrowdBandStats::fading`; in `feature.rs` the key, `apply_setting` (Int
+  0..=60) and the three counters behind their latch; the export in `lib.rs`.
+- Tests: the unit test `switch_shares_step_at_most_a_share_a_frame`; `tests/crowd_switch.rs` (8
+  GPU tests).
+- Existing tests pinned under R13, one statement each (`r.char.crowd_switch_frames` 0, with the
+  comment R13 gives), all of which pass at 0 with their assertions unchanged:
+  `an_impostor_member_looks_like_its_body` and `the_cap_keeps_the_nearest_bodies`
+  (`crowd_impostors.rs`), `cap_run` (`crowd_fade.rs`, for
+  `ten_members_at_the_cap_change_form_at_most_once`) and `no_identity_pops_over_a_60_s_walk`
+  (`crowd_variants.rs`: it captures twice a frame, so a timer would step between its albedo and
+  its id capture). Four, under R13's eight. CHAR-28's band tests pass unpinned.
+
+Measured on lavapipe:
+- a cap swap at cap 1: the incumbent's share 1, 2, …, 15 on decisions 1 to 15 and 16 from 16;
+  the newcomer 16 (waiting) on 1 to 15, then 15 down to 0 on decision 31; at most one body and
+  no hole or extra pixel on every decision; at 0 the same move swaps in one frame;
+- a tier switch: 1..=15 then 16 to Minimal and 15..=1 then 0 back, and 4, 8, 12, 16 at 4 frames;
+  holes and extras 0 on every frame;
+- at 384 × 384, |B △ I| 148 pixels: the most lost in one frame is 15 with the switch fade
+  (bound 19) and 138 at 0;
+- the street walk (1,000 members, two meshes, cap 200, 90 frames): at most 200 bodies on every
+  frame, no cut, and no member well inside the view stepped more than one sixteenth a frame;
+  at 0 a member stepped 16. About 3.6 s a run.
+
+Readings, recorded for a person:
+- The tests use CHAR-28's rig, whose impostor column is at 6 m: the cap swap is 3 m and 5 m to
+  2 m, and the tier switches are at 4 m, in place of the ruling's 30, 50, 20 and 40 m. The
+  street walk uses a column at 80 m.
+- A member that starts drawing a body without being a cap candidate (a Minimal member whose
+  timer has not reached its impostor's end and whose distance brings it back into its band) is
+  admitted after the candidates, or waits, the same way. Without it the street walk drew 201
+  bodies on one frame. R6 named only the candidates.
+- A timer at its impostor's end stays there when `r.char.crowd_switch_frames` changes, rather
+  than being clamped (R4 clamps); a timer inside a switch is clamped.
+- The "no table" case is tested through the no-view path (a member's first frame), which takes
+  the same branch of `decide`.
+- The street rig has a second crowd mesh (the tube again, with the same impostor).
+
+Still open:
+- Person check (VER-23): on a real GPU with real crowd content and TAA on, a camera walking the
+  P5 street at 60 fps and at 120 fps: cap swaps and a pedestrian turned Minimal at 40 m read as
+  dissolves; a newcomer's wait as its impostor is not noticed; the shadow's switch at the end
+  of the fade is not seen. CHAR-07's, CHAR-08's, CHAR-25's, CHAR-28's, CHAR-29's and CHAR-26's
+  person checks carry forward.
+- Recorded for a person, not decided (R14): the default of 16 frames; the timer counts frames,
+  not seconds, so its length depends on the frame rate; the cap stays hard, so a swap takes
+  2F − 1 decisions and a newcomer waits as its impostor; out-fades are cut for a player or a
+  lowered cap; members that spawn, enter the view or leave it switch at once.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (LOD
+selection; Crowds).
+
+### CHAR-32 Crowd meshes with parts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-26 | todo |
+
+**Scope.** Filed by `reviews/p5/char26-expansion-ruling.md` (R2). A crowd mesh draws one material
+for all its triangles, so a pedestrian's skin, clothes and hair cannot differ, and its variant
+recolours the whole body. Draw each of a crowd mesh's submeshes (REND-37) with its own material,
+as CHAR-19's characters do: one instanced draw a mesh and part. The variant table gains an outfit
+per part. Alpha-cut parts are cut in `char.crowd` and the crowd shadow pipelines with CHAR-20's
+coverage. Translucent parts go through the translucency queue or are refused, which is chosen when
+this is expanded. Their shadows are the "Still to do" item CHAR-25 left. How parts reach the
+impostor is chosen when this is expanded: one group tint colours a whole impostor, so per-part
+colour needs a part mask in the bake or a bake per outfit set. Gate: a two-part crowd member draws
+like its two-part character twin (CHAR-07's twin bounds); a promoted pedestrian keeps each part's
+outfit; a cut part's holes show in its shadow; and with one part, frames are CHAR-26's.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds;
+Data formats: the variant table; Implementation status: part materials).
+
+### CHAR-33 Skin on crowd bodies
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-32, CHAR-02 | todo |
+
+**Scope.** Filed by `reviews/p5/char26-expansion-ruling.md` (R2). Crowd bodies draw the standard
+model, so a pedestrian's face and hands lose the pre-integrated skin its promoted character has.
+Shade a crowd mesh's skin part with model 1:
+- the model word with a family, from the mesh part or the variant, chosen when this is expanded;
+- the bind-pose curvature per vertex reaching `vs_crowd`;
+- the `SkinProfile` the character form uses.
+
+`r.char.debug_view` `profile` then colours crowd bodies by family, as it colours characters.
+Gate: a crowd body's skin part matches its character twin under the skin model's CPU twin, and a
+promoted pedestrian keeps its family.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Skin;
+Crowds; What to build 4 and 19).
+
+### CHAR-34 Variant hair cards and face presets
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | CHAR-10, CHAR-26 | todo |
+
+**Scope.** Filed by `reviews/p5/char26-expansion-ruling.md` (R2). The spec's variant table names
+a card groom and a face preset per row, which CHAR-26's v1 format leaves out. Add them to the
+format, as a version 2 or as optional fields that default to none:
+- the groom: a `HairAsset` card set (CHAR-10) drawn on the body and the promoted character;
+- the face preset: morph weights (CHAR-04) set on the promoted character, since crowd bodies have
+  no morph targets.
+
+Gate: across promotion and demotion, a seed keeps its groom and face preset, and v1 tables still
+load.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (What to build
+16; Data formats: the variant table).
 
 ### CHAR-36 A lighter mesh for each level of detail
 

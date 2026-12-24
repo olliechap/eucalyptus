@@ -21,15 +21,26 @@
 //! - `cast` also keeps each view's map planes, and the next frame's unseen-skinning check counts
 //!   a casting character in one of them as seen, so a character out of every view but in a
 //!   cascade is skinned and casts (one frame after it enters the map).
+//! - Crowd bodies cast through the same hook (CHAR-25). `prepare` publishes every casting body
+//!   ([`CrowdMapFrame`]) whether or not any character draws. `cast` culls them against each map
+//!   by their clip spheres and appends each map's entries, eight words each and sorted by
+//!   (mesh, id), to lighting's data buffer; `record` draws them one instanced draw a mesh with
+//!   `char.crowd_map_depth` (`vs_crowd_depth`, the shadow raster bias), reading that buffer as
+//!   the crowd list. Crowd bodies are skinned in the vertex stage, so they need no skinning
+//!   skip and a body out of every view casts in the same frame.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use euc_geometry::{sphere_in_planes, CasterMaps, MapCasterDraws, MapCasterPass, MapCasters};
+use euc_geometry::{
+    pad_to, sphere_in_planes, CasterMaps, MapCasterDraws, MapCasterPass, MapCasters,
+};
 use euc_math::{Vec3, WorldPos};
 use euc_rhi::{
-    BindGroupLayout, BindingResource, Buffer, IndexFormat, PipelineHandle, Sampler, Texture,
+    BindGroupEntry, BindGroupLayout, BindingResource, Buffer, IndexFormat, PipelineHandle, Sampler,
+    Texture,
 };
 
+use crate::crowd::CROWD_WORDS;
 use crate::feature::DEFORMED;
 
 /// Frustum planes, `ax + by + cz + d >= 0` inside.
@@ -46,6 +57,53 @@ pub(crate) struct MapPipelines {
     pub normal_layout: BindGroupLayout,
     pub normal_sampler: Sampler,
     pub flat_normal: Texture,
+    /// Crowd bodies (CHAR-25): `char.crowd_map_depth` and the `char.crowd` layout.
+    pub crowd_depth: PipelineHandle,
+    pub crowd_layout: BindGroupLayout,
+}
+
+/// One casting crowd body (CHAR-25).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CrowdMapMember {
+    pub mesh: u32,
+    pub id: u32,
+    /// Its clip sphere from the frame's origin; `None`, or not finite, is kept in every map.
+    pub sphere: Option<(Vec3, f32)>,
+    /// Its entry in the crowd list, as the G-buffer list writes it.
+    pub words: [u32; CROWD_WORDS],
+}
+
+/// One crowd mesh's draw (CHAR-25).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CrowdMapMesh {
+    pub first_index: u32,
+    pub index_count: u32,
+    pub base_vertex: i32,
+    /// Its atlas.
+    pub texture: Texture,
+}
+
+/// The casting crowd bodies `prepare` published this frame (CHAR-25).
+#[derive(Clone, Debug)]
+pub(crate) struct CrowdMapFrame {
+    pub frame: u64,
+    /// The scene origin the spheres are from.
+    pub origin: WorldPos,
+    /// In id order.
+    pub members: Vec<CrowdMapMember>,
+    /// By crowd mesh index; `None` for a mesh with no atlas.
+    pub meshes: Vec<Option<CrowdMapMesh>>,
+    /// The mesh pool's skinned vertices and the scene's index buffer.
+    pub vertices: Buffer,
+    pub indices: Buffer,
+}
+
+/// One map's crowd draw: `count` entries of `mesh` from record `first` of the data buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CrowdRun {
+    pub mesh: u32,
+    pub first: u32,
+    pub count: u32,
 }
 
 /// One part draw that casts.
@@ -83,6 +141,11 @@ pub(crate) struct MapFrame {
 pub(crate) struct MapShared {
     pub pipelines: Option<MapPipelines>,
     pub frame: Option<MapFrame>,
+    /// This frame's casting crowd bodies (CHAR-25).
+    pub crowd: Option<CrowdMapFrame>,
+    /// Crowd instances `cast` recorded in `crowd_frame`, over every map and view.
+    crowd_drawn: u64,
+    crowd_frame: Option<u64>,
     /// The maps' planes lighting culled against in `planes_frame`, from `planes_origin`.
     planes: Vec<Planes>,
     planes_frame: Option<u64>,
@@ -90,6 +153,15 @@ pub(crate) struct MapShared {
 }
 
 impl MapShared {
+    /// Crowd instances the hook recorded into lighting's maps in `frame` (CHAR-25).
+    pub fn crowd_drawn(&self, frame: u64) -> u64 {
+        if self.crowd_frame == Some(frame) {
+            self.crowd_drawn
+        } else {
+            0
+        }
+    }
+
     /// The planes of the maps of the frame before `frame`, moved to `origin`: casters touching
     /// them stay skinned. Empty when no lighting cast last frame.
     pub fn last_planes(&self, frame: u64, origin: WorldPos) -> Vec<Planes> {
@@ -118,7 +190,7 @@ pub(crate) fn lock(shared: &Mutex<MapShared>) -> MutexGuard<'_, MapShared> {
 pub(crate) struct CharacterCasters(pub Arc<Mutex<MapShared>>);
 
 impl MapCasters for CharacterCasters {
-    fn cast(&self, maps: &CasterMaps<'_>, _data: &mut Vec<u8>) -> Option<Arc<dyn MapCasterDraws>> {
+    fn cast(&self, maps: &CasterMaps<'_>, data: &mut Vec<u8>) -> Option<Arc<dyn MapCasterDraws>> {
         let mut shared = lock(&self.0);
         // The maps, for the next frame's skinning check, whatever this frame draws.
         if shared.planes_frame != Some(maps.frame) {
@@ -128,21 +200,105 @@ impl MapCasters for CharacterCasters {
         }
         shared.planes.extend_from_slice(maps.planes);
         let pipelines = shared.pipelines?;
-        let frame = shared.frame.as_ref().filter(|f| f.frame == maps.frame)?;
-        let per_map = cull(&frame.draws, maps.planes);
-        let casters = per_map.iter().map(|m| casters_in(m)).sum::<u32>();
-        (casters > 0).then(|| {
-            Arc::new(CharacterMapDraws {
-                pipelines,
-                visible: frame.visible,
-                curvature: frame.curvature,
-                vertices: frame.vertices,
-                indices: frame.indices,
-                maps: per_map,
-                casters,
-            }) as Arc<dyn MapCasterDraws>
-        })
+        // Characters (CHAR-21), when this frame's draws exist.
+        let characters = shared
+            .frame
+            .as_ref()
+            .filter(|f| f.frame == maps.frame)
+            .map(|frame| {
+                let per_map = cull(&frame.draws, maps.planes);
+                let casters = per_map.iter().map(|m| casters_in(m)).sum::<u32>();
+                CharacterPart {
+                    visible: frame.visible,
+                    curvature: frame.curvature,
+                    vertices: frame.vertices,
+                    indices: frame.indices,
+                    maps: per_map,
+                    casters,
+                }
+            })
+            .filter(|p| p.casters > 0);
+        // Crowd bodies (CHAR-25), when this frame's crowd exists.
+        let crowd = shared
+            .crowd
+            .as_ref()
+            .filter(|c| c.frame == maps.frame)
+            .map(|c| cull_crowd(c, maps, data))
+            .filter(|p| p.instances > 0);
+        if let Some(part) = &crowd {
+            if shared.crowd_frame != Some(maps.frame) {
+                shared.crowd_frame = Some(maps.frame);
+                shared.crowd_drawn = 0;
+            }
+            shared.crowd_drawn += u64::from(part.instances);
+        }
+        if characters.is_none() && crowd.is_none() {
+            return None;
+        }
+        let casters = characters.as_ref().map_or(0, |p| p.casters)
+            + crowd.as_ref().map_or(0, |p| p.instances);
+        Some(Arc::new(CharacterMapDraws {
+            pipelines,
+            characters,
+            crowd,
+            casters,
+        }) as Arc<dyn MapCasterDraws>)
     }
+}
+
+/// Each map's crowd runs ([`crowd_runs`]) of this frame's casting bodies.
+fn cull_crowd(frame: &CrowdMapFrame, maps: &CasterMaps<'_>, data: &mut Vec<u8>) -> CrowdPart {
+    let (runs, instances) = crowd_runs(&frame.members, frame.origin, maps, data);
+    CrowdPart {
+        meshes: frame.meshes.clone(),
+        vertices: frame.vertices,
+        indices: frame.indices,
+        runs,
+        instances,
+    }
+}
+
+/// Each map's crowd runs: the members whose sphere (from `origin`, moved to the maps' origin)
+/// touches it, sorted by (mesh, id), their entries appended to `data` after padding to whole
+/// entries. Also the instances over every map.
+pub(crate) fn crowd_runs(
+    members: &[CrowdMapMember],
+    origin: WorldPos,
+    maps: &CasterMaps<'_>,
+    data: &mut Vec<u8>,
+) -> (Vec<Vec<CrowdRun>>, u32) {
+    let shift = origin.relative_to(maps.origin);
+    let mut runs = Vec::with_capacity(maps.planes.len());
+    let mut instances = 0u32;
+    let mut kept: Vec<&CrowdMapMember> = Vec::new();
+    for planes in maps.planes {
+        kept.clear();
+        kept.extend(members.iter().filter(|m| {
+            m.sphere
+                .is_none_or(|(c, r)| sphere_in_map(planes, c + shift, r))
+        }));
+        kept.sort_by_key(|m| (m.mesh, m.id));
+        let mut map_runs: Vec<CrowdRun> = Vec::new();
+        if !kept.is_empty() {
+            let start = pad_to(data, CROWD_WORDS * 4);
+            for (record, m) in (start..).zip(kept.iter()) {
+                for word in m.words {
+                    data.extend(word.to_le_bytes());
+                }
+                match map_runs.last_mut() {
+                    Some(run) if run.mesh == m.mesh => run.count += 1,
+                    _ => map_runs.push(CrowdRun {
+                        mesh: m.mesh,
+                        first: record,
+                        count: 1,
+                    }),
+                }
+            }
+            instances += kept.len() as u32;
+        }
+        runs.push(map_runs);
+    }
+    (runs, instances)
 }
 
 /// Each map's draws: those whose sphere touches it, opaque ones first, cut ones by texture.
@@ -175,14 +331,30 @@ fn casters_in(draws: &[MapDraw]) -> u32 {
     owners.len() as u32
 }
 
-/// One view's character casters, per map.
-struct CharacterMapDraws {
-    pipelines: MapPipelines,
+/// One view's characters, per map (CHAR-21).
+struct CharacterPart {
     visible: Buffer,
     curvature: Buffer,
     vertices: Buffer,
     indices: Buffer,
     maps: Vec<Vec<MapDraw>>,
+    casters: u32,
+}
+
+/// One view's crowd bodies, per map (CHAR-25).
+struct CrowdPart {
+    meshes: Vec<Option<CrowdMapMesh>>,
+    vertices: Buffer,
+    indices: Buffer,
+    runs: Vec<Vec<CrowdRun>>,
+    instances: u32,
+}
+
+/// One view's character and crowd casters, per map.
+struct CharacterMapDraws {
+    pipelines: MapPipelines,
+    characters: Option<CharacterPart>,
+    crowd: Option<CrowdPart>,
     casters: u32,
 }
 
@@ -192,65 +364,121 @@ impl MapCasterDraws for CharacterMapDraws {
     }
 
     fn reads(&self) -> Vec<&'static str> {
-        vec![DEFORMED]
+        // Crowd draws read the mesh pool, which is outside the graph.
+        if self.characters.is_some() {
+            vec![DEFORMED]
+        } else {
+            Vec::new()
+        }
     }
 
     fn casts_in(&self, map: usize) -> bool {
-        self.maps.get(map).is_some_and(|d| !d.is_empty())
+        let characters = self.characters.as_ref().and_then(|p| p.maps.get(map));
+        let crowd = self.crowd.as_ref().and_then(|p| p.runs.get(map));
+        characters.is_some_and(|d| !d.is_empty()) || crowd.is_some_and(|r| !r.is_empty())
     }
 
     fn record(&self, pass: &mut MapCasterPass<'_, '_>) {
-        let Some(draws) = self.maps.get(pass.map).filter(|d| !d.is_empty()) else {
-            return;
+        if let Some(part) = &self.characters {
+            record_characters(self.pipelines, part, pass);
+        }
+        if let Some(part) = &self.crowd {
+            record_crowd(self.pipelines, part, pass);
+        }
+    }
+}
+
+fn record_characters(p: MapPipelines, part: &CharacterPart, pass: &mut MapCasterPass<'_, '_>) {
+    let Some(draws) = part.maps.get(pass.map).filter(|d| !d.is_empty()) else {
+        return;
+    };
+    let mut current: Option<PipelineHandle> = None;
+    let mut bound: Option<Texture> = None;
+    for d in draws {
+        let wanted = if d.cut.is_some() {
+            p.depth_cut
+        } else {
+            p.depth
         };
-        let p = self.pipelines;
-        let mut current: Option<PipelineHandle> = None;
-        let mut bound: Option<Texture> = None;
-        for d in draws {
-            let wanted = if d.cut.is_some() {
-                p.depth_cut
-            } else {
-                p.depth
-            };
-            if current != Some(wanted) {
-                pass.ctx.encoder.set_pipeline(wanted);
-                if current.is_none() {
-                    pass.bind_view(0);
-                    pass.ctx.encoder.set_bind_group(1, pass.scene);
-                    pass.ctx.bind_sequential(
-                        2,
-                        "char.map_visible",
-                        p.visible_layout,
-                        [
-                            BindingResource::buffer(self.visible),
-                            BindingResource::buffer(self.curvature),
-                        ],
-                    );
-                    pass.ctx.encoder.set_vertex_buffer(0, self.vertices, 0);
-                    pass.ctx
-                        .encoder
-                        .set_index_buffer(self.indices, 0, IndexFormat::U32);
-                }
-                current = Some(wanted);
-            }
-            // Group 3 of the cut: the coverage (the normal map is not read by the cut).
-            if let Some(coverage) = d.cut.filter(|t| bound != Some(*t)) {
+        if current != Some(wanted) {
+            pass.ctx.encoder.set_pipeline(wanted);
+            if current.is_none() {
+                pass.bind_view(0);
+                pass.ctx.encoder.set_bind_group(1, pass.scene);
                 pass.ctx.bind_sequential(
-                    3,
-                    "char.map_coverage",
-                    p.normal_layout,
+                    2,
+                    "char.map_visible",
+                    p.visible_layout,
                     [
-                        BindingResource::Texture(p.flat_normal),
-                        BindingResource::Sampler(p.normal_sampler),
-                        BindingResource::Texture(coverage),
+                        BindingResource::buffer(part.visible),
+                        BindingResource::buffer(part.curvature),
                     ],
                 );
-                bound = Some(coverage);
+                pass.ctx.encoder.set_vertex_buffer(0, part.vertices, 0);
+                pass.ctx
+                    .encoder
+                    .set_index_buffer(part.indices, 0, IndexFormat::U32);
             }
-            pass.ctx
-                .encoder
-                .draw_indexed(d.index_count, 1, d.first_index, d.base_vertex, d.index);
+            current = Some(wanted);
         }
+        // Group 3 of the cut: the coverage (the normal map is not read by the cut).
+        if let Some(coverage) = d.cut.filter(|t| bound != Some(*t)) {
+            pass.ctx.bind_sequential(
+                3,
+                "char.map_coverage",
+                p.normal_layout,
+                [
+                    BindingResource::Texture(p.flat_normal),
+                    BindingResource::Sampler(p.normal_sampler),
+                    BindingResource::Texture(coverage),
+                ],
+            );
+            bound = Some(coverage);
+        }
+        pass.ctx
+            .encoder
+            .draw_indexed(d.index_count, 1, d.first_index, d.base_vertex, d.index);
+    }
+}
+
+/// One instanced draw a run, reading lighting's data buffer as the crowd list.
+fn record_crowd(p: MapPipelines, part: &CrowdPart, pass: &mut MapCasterPass<'_, '_>) {
+    let Some(runs) = part.runs.get(pass.map).filter(|r| !r.is_empty()) else {
+        return;
+    };
+    pass.ctx.encoder.set_pipeline(p.crowd_depth);
+    pass.bind_view(0);
+    pass.ctx.encoder.set_bind_group(1, pass.scene);
+    pass.ctx.encoder.set_vertex_buffer(0, part.vertices, 0);
+    pass.ctx
+        .encoder
+        .set_index_buffer(part.indices, 0, IndexFormat::U32);
+    for run in runs {
+        let Some(Some(mesh)) = part.meshes.get(run.mesh as usize) else {
+            continue;
+        };
+        pass.ctx.bind(
+            2,
+            "char.crowd_map",
+            p.crowd_layout,
+            [
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::buffer(pass.data),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Texture(mesh.texture),
+                },
+            ],
+        );
+        pass.ctx.encoder.draw_indexed(
+            mesh.index_count,
+            run.count,
+            mesh.first_index,
+            mesh.base_vertex,
+            run.first,
+        );
     }
 }
 
@@ -303,6 +531,105 @@ mod tests {
         assert_eq!(indices(&maps[2]), [3]);
         assert_eq!(casters_in(&maps[0]), 2);
         assert_eq!(casters_in(&maps[1]), 2);
+    }
+
+    fn member(mesh: u32, id: u32, centre: Vec3) -> CrowdMapMember {
+        CrowdMapMember {
+            mesh,
+            id,
+            sphere: Some((centre, 1.0)),
+            words: [id, 1, 2, 3, 4, 5, 6, 7 + mesh],
+        }
+    }
+
+    #[test]
+    fn crowd_casters_are_culled_per_map_and_packed_after_padding() {
+        let near = Vec3::new(0.0, 0.0, 0.0);
+        let far = Vec3::new(20.0, 20.0, 20.0);
+        // In id order, as `prepare` publishes them; mesh 1's member has the lowest id.
+        let members = [
+            member(1, 2, near),
+            member(0, 3, near),
+            member(0, 5, far),
+            CrowdMapMember {
+                sphere: Some((Vec3::new(f32::NAN, 0.0, 0.0), 1.0)),
+                ..member(1, 9, near)
+            },
+        ];
+        let planes = [cube(-5.0, 5.0), cube(15.0, 25.0), cube(100.0, 110.0)];
+        let maps = CasterMaps {
+            frame: 1,
+            origin: WorldPos::ORIGIN,
+            eye: Vec3::ZERO,
+            perspective: false,
+            planes: &planes,
+        };
+        // Another hook's 20 bytes come first.
+        let mut data = vec![0xAAu8; 20];
+        let (runs, instances) = crowd_runs(&members, WorldPos::ORIGIN, &maps, &mut data);
+        let at = |record: u32| -> [u32; CROWD_WORDS] {
+            let start = record as usize * CROWD_WORDS * 4;
+            std::array::from_fn(|w| {
+                let b = &data[start + w * 4..start + w * 4 + 4];
+                u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+            })
+        };
+        // Map 0: mesh 0's 3, then mesh 1's 2 and 9 (not finite, kept); from record 1.
+        assert_eq!(
+            runs[0],
+            [
+                CrowdRun {
+                    mesh: 0,
+                    first: 1,
+                    count: 1
+                },
+                CrowdRun {
+                    mesh: 1,
+                    first: 2,
+                    count: 2
+                },
+            ]
+        );
+        assert_eq!(at(1), members[1].words);
+        assert_eq!(at(2), members[0].words);
+        assert_eq!(at(3), members[3].words);
+        // Map 1: mesh 0's 5, then 9.
+        assert_eq!(
+            runs[1],
+            [
+                CrowdRun {
+                    mesh: 0,
+                    first: 4,
+                    count: 1
+                },
+                CrowdRun {
+                    mesh: 1,
+                    first: 5,
+                    count: 1
+                },
+            ]
+        );
+        assert_eq!(at(4), members[2].words);
+        // Map 2: only the member whose sphere is not finite.
+        assert_eq!(
+            runs[2],
+            [CrowdRun {
+                mesh: 1,
+                first: 6,
+                count: 1
+            }]
+        );
+        assert_eq!(instances, 6);
+        assert_eq!(data.len(), 7 * CROWD_WORDS * 4);
+        assert_eq!(&data[..20], &[0xAA; 20]);
+
+        // A frame made at an origin 100 m along x: its members at 0 are at 100 from the maps'.
+        let moved = WorldPos(euc_math::DVec3::new(100.0, 100.0, 100.0));
+        let mut data = Vec::new();
+        let (runs, _) = crowd_runs(&members[..3], moved, &maps, &mut data);
+        assert_eq!(runs[0], []);
+        assert_eq!(runs[2].iter().map(|r| r.count).sum::<u32>(), 2);
+        assert_eq!(runs[2][0].first, 0);
     }
 
     #[test]
