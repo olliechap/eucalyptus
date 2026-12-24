@@ -2,6 +2,28 @@
 //! (group 0, the view uniforms), [`COMMON_WGSL`] and [`BRDF_WGSL`]; the SSGI, SSR and resolve
 //! shaders also take [`AMBIENT_WGSL`], and the resolve [`LTC_WGSL`].
 
+/// The flags the lean resolve ([`lean`]) reads: ambient occlusion, the sun's and the local lights'
+/// shadow maps, the sun occlusion map, and the sky's SH and cubemap.
+pub(crate) const LEAN_FLAGS: u32 = 1 | 8 | 16 | 1024 | 2048 | 4096;
+
+/// A resolve source with every other flag off, and no area lights or debug views, so the
+/// shader compiler drops their code (LGT-61). A phone's GPU pays for code a pixel does not run: it
+/// needs registers for all of it, and runs fewer pixels at once.
+pub(crate) fn lean(source: &str) -> String {
+    source
+        .replace(
+            "lighting.counts.w",
+            &format!("(lighting.counts.w & {LEAN_FLAGS}u)"),
+        )
+        .replace(LEAN_AREA, "if (false) {")
+        .replace(LEAN_DEBUG, "let debug = 0u;")
+        .replace(LEAN_DEBUG_SWITCH, "switch 0u {")
+}
+
+const LEAN_AREA: &str = "if (kind >= KIND_QUAD) {";
+const LEAN_DEBUG: &str = "let debug = lighting.misc.w;";
+const LEAN_DEBUG_SWITCH: &str = "switch debug {";
+
 /// Shared declarations: the lighting uniform block, packed lights, shadow layers, depth and
 /// position helpers, noise and sampling.
 pub const COMMON_WGSL: &str = r#"
@@ -4152,4 +4174,30 @@ pub fn shading_models_wgsl(models: &euc_renderer::ShadingModelTable) -> String {
         "        default: {}\n    }\n    return brdf_cos(n, v, l, base, roughness, metallic);\n}\n",
     );
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// LGT-61: the lines [`lean`] rewrites are still in the resolve, once each, and it leaves no
+    /// read of the flags unmasked.
+    #[test]
+    fn the_lean_resolve_leaves_out_what_it_says() {
+        for line in [LEAN_AREA, LEAN_DEBUG, LEAN_DEBUG_SWITCH] {
+            assert_eq!(RESOLVE_WGSL.matches(line).count(), 1, "{line}");
+            assert!(!lean(RESOLVE_WGSL).contains(line), "{line}");
+        }
+        for source in [
+            AMBIENT_WGSL,
+            SPECULAR_AMBIENT_WGSL,
+            SHADOW_LOOKUP_WGSL,
+            RESOLVE_WGSL,
+        ] {
+            let lean = lean(source);
+            let reads = lean.matches("lighting.counts.w").count();
+            assert!(reads > 0);
+            assert_eq!(reads, lean.matches("(lighting.counts.w & ").count());
+        }
+    }
 }

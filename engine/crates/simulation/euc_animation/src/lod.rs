@@ -164,6 +164,34 @@ pub struct PhaseOnly {
     step: f32,
     pub phase: f32,
     pub rate: f32,
+    /// The clip it fades out of (ANIM-27), held inline.
+    fade: Option<ClipFade>,
+}
+
+/// A [`PhaseOnly`]'s outgoing clip while it crossfades (ANIM-27).
+#[derive(Clone, Debug)]
+struct ClipFade {
+    clip: Arc<AnimClip>,
+    key: u64,
+    phase: f32,
+    rate: f32,
+    /// The outgoing phase's step at the last advance, as [`PhaseOnly`]'s.
+    step: f32,
+    elapsed_s: f32,
+    time_s: f32,
+    /// The outgoing clip's share, 1 at the start and 0 when the time has run.
+    weight: f32,
+    /// The weight's fall at the last advance.
+    weight_step: f32,
+}
+
+/// What a frame between ticks draws of a [`PhaseOnly`]'s crossfade (ANIM-27): the outgoing
+/// clip's key, its drawn phase, and its drawn share.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawnClipFade {
+    pub clip_key: u64,
+    pub phase: f32,
+    pub weight: f32,
 }
 
 impl Component for PhaseOnly {}
@@ -177,6 +205,7 @@ impl PhaseOnly {
             step: 0.0,
             phase,
             rate,
+            fade: None,
         }
     }
 
@@ -185,20 +214,107 @@ impl PhaseOnly {
         &self.clip
     }
 
-    /// Plays another clip from `phase`, cutting (no crossfade, ANIM-27). The drawn step is 0
-    /// until the next advance.
+    /// Plays another clip from `phase`, cutting: no crossfade ([`Self::crossfade_to`] fades), and
+    /// any fade running is cleared. The drawn step is 0 until the next advance.
     pub fn set_clip(&mut self, clip: Arc<AnimClip>, phase: f32) {
         self.key = crowd_clip_key(&clip.name, clip.skeleton);
         self.clip = clip;
         self.phase = phase;
         self.step = 0.0;
+        self.fade = None;
     }
 
-    /// Advances the phase by `dt` seconds of playback, wrapping.
+    /// Plays `clip` from `phase`, fading out of the clip it plays over `time_s` seconds
+    /// (ANIM-27): the outgoing clip keeps its phase and rate and plays on, and its share falls
+    /// linearly from 1 to 0, so a renderer draws the mix ([`Self::drawn_fade`]). `clip` must be
+    /// on the same skeleton (not checked, as [`Self::set_clip`]). A `time_s` that is not finite
+    /// and above 0 cuts, as `set_clip`.
+    ///
+    /// During a fade: back to the outgoing clip (the same key) reverses it, the two swapping
+    /// with their phases, rates and steps and the share becoming `1 − share`, and `phase` is
+    /// ignored so the drawn mix does not jump; to a third clip drops the oldest, the clip it plays
+    /// fading out from share 1. Who calls it is the module spec's Open question on who changes a
+    /// crowd clip: nothing in the engine does.
+    pub fn crossfade_to(&mut self, clip: Arc<AnimClip>, phase: f32, time_s: f32) {
+        if !(time_s.is_finite() && time_s > 0.0) {
+            self.set_clip(clip, phase);
+            return;
+        }
+        let key = crowd_clip_key(&clip.name, clip.skeleton);
+        if let Some(fade) = self.fade.as_mut().filter(|f| f.key == key) {
+            // Back to the outgoing clip: the two swap.
+            std::mem::swap(&mut self.clip, &mut fade.clip);
+            std::mem::swap(&mut self.key, &mut fade.key);
+            std::mem::swap(&mut self.phase, &mut fade.phase);
+            std::mem::swap(&mut self.rate, &mut fade.rate);
+            std::mem::swap(&mut self.step, &mut fade.step);
+            fade.weight = 1.0 - fade.weight;
+            fade.weight_step = -fade.weight_step;
+            fade.time_s = time_s;
+            fade.elapsed_s = time_s * (1.0 - fade.weight);
+            return;
+        }
+        let outgoing = ClipFade {
+            clip: std::mem::replace(&mut self.clip, clip),
+            key: std::mem::replace(&mut self.key, key),
+            phase: self.phase,
+            rate: self.rate,
+            step: self.step,
+            elapsed_s: 0.0,
+            time_s,
+            weight: 1.0,
+            weight_step: 0.0,
+        };
+        self.fade = Some(outgoing);
+        self.phase = phase;
+        self.step = 0.0;
+    }
+
+    /// Advances the phase by `dt` seconds of playback, wrapping, and a crossfade's outgoing
+    /// phase and share (ANIM-27): the share is `max(0, 1 − elapsed / time)`, 0 on the tick the
+    /// time runs out, and the fade is gone on the tick after.
     pub fn advance(&mut self, dt: f32) {
         let duration = self.clip.duration_s.max(1e-6);
         self.step = dt * self.rate / duration;
         self.phase = (self.phase + self.step).rem_euclid(1.0);
+        if self.fade.as_ref().is_some_and(|f| f.weight <= 0.0) {
+            self.fade = None;
+        }
+        if let Some(fade) = &mut self.fade {
+            let duration = fade.clip.duration_s.max(1e-6);
+            fade.step = dt * fade.rate / duration;
+            fade.phase = (fade.phase + fade.step).rem_euclid(1.0);
+            fade.elapsed_s += dt;
+            let weight = (1.0 - fade.elapsed_s / fade.time_s).max(0.0);
+            fade.weight_step = fade.weight - weight;
+            fade.weight = weight;
+        }
+    }
+
+    /// A crossfade runs (ANIM-27).
+    pub(crate) fn fading(&self) -> bool {
+        self.fade.is_some()
+    }
+
+    /// The clip it fades out of (ANIM-27), while a crossfade runs.
+    pub fn fade_clip(&self) -> Option<&Arc<AnimClip>> {
+        self.fade.as_ref().map(|f| &f.clip)
+    }
+
+    /// The outgoing clip's share after the last advance (ANIM-27); 0 with no fade.
+    pub fn fade_weight(&self) -> f32 {
+        self.fade.as_ref().map_or(0.0, |f| f.weight)
+    }
+
+    /// The crossfade between the last tick (`alpha` 0) and this one (`alpha` 1), as
+    /// [`Self::drawn_phase`] draws the phase (ANIM-27); `None` with no fade.
+    pub fn drawn_fade(&self, alpha: f32) -> Option<DrawnClipFade> {
+        let alpha = alpha.clamp(0.0, 1.0);
+        self.fade.as_ref().map(|f| DrawnClipFade {
+            clip_key: f.key,
+            phase: (f.phase - f.step * (1.0 - alpha)).rem_euclid(1.0),
+            weight: f.weight + f.weight_step * (1.0 - alpha),
+        })
     }
 
     /// [`crowd_clip_key`] of the clip: what a crowd renderer's cook maps to its atlas row.

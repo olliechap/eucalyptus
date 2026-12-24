@@ -23,6 +23,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use crate::bundle::{sealed::Store, Bundle};
 use crate::query::{
     recycle, Access, ClaimBuffers, Claimed, ColRef, Offer, QueryData, QueryFilter, QueryIter,
     ReadOnlyQueryData,
@@ -900,6 +901,14 @@ impl Commands<'_, '_> {
         });
     }
 
+    /// [`World::insert_bundle`] at the sync point. As with an [`Self::insert`] for each
+    /// component, a refused one is dropped and the rest are still inserted.
+    pub fn insert_bundle<B: Bundle>(&mut self, entity: Entity, bundle: B) {
+        self.buffer.push(move |world| {
+            let _ = Store::store(bundle, world, entity, true);
+        });
+    }
+
     pub fn remove<T: Component>(&mut self, entity: Entity) {
         self.buffer.push(move |world| {
             let _ = world.remove::<T>(entity);
@@ -968,6 +977,14 @@ impl SpawnCommands<'_, '_> {
     /// command runs, so later commands may insert on it (ECS-06).
     pub fn spawn(&mut self) -> Entity {
         self.reserver.reserve()
+    }
+
+    /// Reserves an entity that gets `bundle` at the sync point ([`Commands::insert_bundle`]),
+    /// in one archetype move where the bundle allows it.
+    pub fn spawn_bundle<B: Bundle>(&mut self, bundle: B) -> Entity {
+        let entity = self.spawn();
+        self.commands.insert_bundle(entity, bundle);
+        entity
     }
 
     /// Reserves an entity and hands it to `build` at the sync point.

@@ -35,6 +35,9 @@ euc_memory = { workspace = true }
 # keeps among them, a terrain tile, and shelter masks on the world's grid.
 euc_char_render = { workspace = true }
 euc_geometry = { workspace = true }
+# The baker and its format, for an impostor under water (GEOM-33).
+euc_geometry_build = { workspace = true }
+euc_geometry_format = { workspace = true }
 euc_post = { workspace = true }
 euc_terrain = { workspace = true }
 euc_terrain_render = { workspace = true }

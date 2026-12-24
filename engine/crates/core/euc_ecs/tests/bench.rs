@@ -145,20 +145,20 @@ fn iterate(world: &mut World, query: &mut QueryState<(&'static A, &'static mut B
     sum
 }
 
-/// Spawns `count` entities with five components through one system's commands.
+/// Spawns `count` entities with a bundle of five components through one system's commands.
 fn spawn_batch(count: usize) -> World {
     struct Count(usize);
     impl euc_ecs::Resource for Count {}
     fn spawner(count: Res<Count>, mut commands: SpawnCommands) {
         for index in 0..count.0 {
-            commands.spawn_with(move |world, entity| {
-                let f = index as f32;
-                world.insert(entity, Pos([f, 0.0, 0.0])).unwrap();
-                world.insert(entity, Vel::default()).unwrap();
-                world.insert(entity, Health(1, 1)).unwrap();
-                world.insert(entity, Facing(f)).unwrap();
-                world.insert(entity, Team(1)).unwrap();
-            });
+            let f = index as f32;
+            commands.spawn_bundle((
+                Pos([f, 0.0, 0.0]),
+                Vel::default(),
+                Health(1, 1),
+                Facing(f),
+                Team(1),
+            ));
         }
     }
     let mut world = World::new(WorldDesc::default());

@@ -1,0 +1,877 @@
+//! A character's simulated garment, drawn (CHAR-11).
+//!
+//! One submesh of a character's mesh is the garment ([`ClothPart`]). A [`CharacterCloth`] steps
+//! it with a `ClothSim` made from the submesh's own vertices, so a simulated vertex is a drawn
+//! vertex and nothing maps one to the other. The rest of the character skins as before.
+//!
+//! - **Once a tick**, after the rigid step, the caller calls [`CharacterCloth::step`] with the
+//!   entity's pose and the tick's joint palette. The pinned vertices are skinned on the CPU and
+//!   hold the cloth; the cloth's frame is the entity's pose times one anchor joint, so a cape
+//!   carried by its joint starts at rest. The simulated positions are kept in the character's
+//!   model space for the last two ticks: whatever moves the drawn character between ticks (a
+//!   visual offset, a network correction, a new scene origin) moves its garment with it.
+//! - **Once a frame** the positions between the two ticks are given to the character
+//!   ([`Characters::set_cloth`], or a [`CharacterCloth`] component beside a
+//!   [`crate::SkinnedCharacter`]). When a view sees the character at [`CharacterLod::Hero`] or
+//!   [`CharacterLod::Near`], from the mesh the garment was made from, their normals and tangents
+//!   are rebuilt ([`ClothPart::rebuild`]) and they go into geometry's skinned vertex buffer in
+//!   place of the skinned ones (`Skinning::set_deformed`), so every view and shadow map draws
+//!   them. Any other frame skins the garment like the rest of the mesh.
+//!
+//! A crowd member ([`CrowdFrame`]) has no garment. An entity demoted to one loses the garment it
+//! was drawn with, and one promoted again is drawn with its [`CharacterCloth`] from that frame, with
+//! no motion of the cloth's own. A cloth nobody stepped in between is first carried there with
+//! [`CharacterCloth::teleport`].
+//!
+//! Rebuilt normals are smooth: a hard edge inside a garment, whose two sides have vertices at one
+//! place with normals less than 90 degrees apart, is rounded. Model it as two layers or put it in
+//! the normal map. Morph targets do not move a simulated garment.
+
+// A child of `feature`, by path: it reads the characters' private state.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::sync::Arc;
+
+use euc_ecs::{Component, Entity, QueryState, Without, World};
+use euc_geometry::{SkinnedVertex, Skinning};
+use euc_math::{Quat, Vec3, WorldPos};
+use euc_physics::{
+    ClothAttachment, ClothCollider, ClothDesc, ClothMesh, ClothSim, PhysicsError, TickAlpha,
+    MAX_CLOTH_VERTICES,
+};
+use euc_renderer::{InstanceId, MeshData};
+
+use super::{CharacterId, CharacterMeshId, Characters, EcsCharacter, State};
+use crate::{CharacterError, CharacterLod, CrowdFrame};
+
+fn invalid<T>(why: String) -> Result<T, CharacterError> {
+    Err(CharacterError::InvalidCloth(why))
+}
+
+fn refused(e: PhysicsError) -> CharacterError {
+    CharacterError::InvalidCloth(e.to_string())
+}
+
+fn v3(v: [f32; 3]) -> Vec3 {
+    Vec3::new(v[0], v[1], v[2])
+}
+
+fn a3(v: Vec3) -> [f32; 3] {
+    [v.x, v.y, v.z]
+}
+
+fn finite(v: Vec3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
+
+/// `v` at unit length; `None` when it is zero or not finite. Adding zero makes -0 into 0.
+fn unit(v: Vec3) -> Option<Vec3> {
+    let len = v.length();
+    (len > 0.0 && len.is_finite()).then(|| v / len + Vec3::ZERO)
+}
+
+/// The submesh of a character's mesh that is a garment, with what its cloth and its normals are
+/// made from ([`Characters::cloth_part`]). It may be several separate pieces.
+#[derive(Debug)]
+pub struct ClothPart {
+    mesh: CharacterMeshId,
+    /// Its first vertex in the mesh. Every index below counts from it.
+    first: u32,
+    bind: Vec<Vec3>,
+    triangles: Vec<[u32; 3]>,
+    joints: Vec<[u16; 4]>,
+    weights: Vec<[f32; 4]>,
+    /// The first vertex at each vertex's position.
+    weld: Vec<u32>,
+    /// The first vertex of each vertex's normal group: those at one position whose authored
+    /// normals point the same way.
+    group: Vec<u32>,
+    /// As authored, with the tangents' signs.
+    authored: Vec<SkinnedVertex>,
+    /// Whether the mesh has tangents.
+    tangents: bool,
+}
+
+impl ClothPart {
+    fn new(
+        mesh: CharacterMeshId,
+        data: &MeshData,
+        part: u32,
+        range: Range<u32>,
+    ) -> Result<Self, CharacterError> {
+        let indices = &data.indices[range.start as usize..range.end as usize];
+        // Which vertices the part's triangles use, and the first and last of them.
+        let mut mine = vec![false; data.positions.len()];
+        let (mut first, mut last) = (u32::MAX, 0);
+        for &i in indices {
+            mine[i as usize] = true;
+            (first, last) = (first.min(i), last.max(i));
+        }
+        let elsewhere = data.indices[..range.start as usize]
+            .iter()
+            .chain(&data.indices[range.end as usize..]);
+        if let Some(i) = elsewhere.copied().find(|&i| mine[i as usize]) {
+            return invalid(format!(
+                "vertex {i} of submesh {part} is in another submesh too"
+            ));
+        }
+        let run = first as usize..last as usize + 1;
+        if let Some(gap) = mine[run.clone()].iter().position(|used| !used) {
+            return invalid(format!(
+                "submesh {part}'s vertices are not one run: vertex {} is not in it",
+                run.start + gap
+            ));
+        }
+        if run.len() > MAX_CLOTH_VERTICES {
+            return invalid(format!(
+                "submesh {part} has {} vertices; the most is {MAX_CLOTH_VERTICES}",
+                run.len()
+            ));
+        }
+        let computed;
+        let normals = if data.normals.is_empty() {
+            computed = data.computed_normals();
+            &computed
+        } else {
+            &data.normals
+        };
+        let authored: Vec<SkinnedVertex> = run
+            .clone()
+            .map(|i| SkinnedVertex {
+                position: data.positions[i],
+                normal: unit(v3(normals[i])).map_or(normals[i], a3),
+                uv: data.uvs.get(i).copied().unwrap_or([0.0; 2]),
+                previous: data.positions[i],
+                tangent: data.tangents.get(i).copied().unwrap_or([0.0; 4]),
+            })
+            .collect();
+        // The groups at each position, by their first vertex. Adding 0 makes -0 into 0, as the
+        // cloth's own weld does.
+        let mut at: BTreeMap<[u32; 3], Vec<u32>> = BTreeMap::new();
+        let (mut weld, mut group) = (Vec::new(), Vec::new());
+        for (i, v) in authored.iter().enumerate() {
+            let groups = at
+                .entry(v.position.map(|x| (x + 0.0).to_bits()))
+                .or_default();
+            let normal = v3(v.normal);
+            let mine = groups
+                .iter()
+                .copied()
+                .find(|&g| v3(authored[g as usize].normal).dot(normal) > 0.0);
+            group.push(mine.unwrap_or_else(|| {
+                groups.push(i as u32);
+                i as u32
+            }));
+            weld.push(groups[0]);
+        }
+        Ok(Self {
+            mesh,
+            first,
+            bind: authored.iter().map(|v| v3(v.position)).collect(),
+            triangles: indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|t| t.map(|i| i - first))
+                .collect(),
+            joints: data.joints[run.clone()].to_vec(),
+            weights: data.weights[run].to_vec(),
+            weld,
+            group,
+            authored,
+            tangents: !data.tangents.is_empty(),
+        })
+    }
+
+    /// The garment's vertices in the character's mesh.
+    pub fn vertices(&self) -> Range<u32> {
+        self.first..self.first + self.bind.len() as u32
+    }
+
+    /// The bind positions of [`Self::vertices`].
+    pub fn positions(&self) -> &[Vec3] {
+        &self.bind
+    }
+
+    /// Writes `out`: the garment at `positions`, with normals and tangents from its triangles.
+    ///
+    /// Its old positions become `previous` unless `still`, when `previous` is the new position.
+    /// A normal is the area-weighted sum over the triangles at the vertex's place whose authored
+    /// normals point its way, so the sides of a texture seam get the same bits. Its old normal
+    /// stays where the triangles give none. A tangent follows the texture's U over the vertex's
+    /// own triangles, square to the normal, with the authored sign; a mesh without tangents keeps
+    /// what `out` has. Allocates nothing.
+    ///
+    /// Does nothing unless both lists have one entry for each of [`Self::vertices`].
+    pub fn rebuild(&self, positions: &[Vec3], still: bool, out: &mut [SkinnedVertex]) {
+        if positions.len() != self.bind.len() || out.len() != self.bind.len() {
+            return;
+        }
+        let corners = |t: &[u32; 3]| t.map(|i| positions[i as usize]);
+        // The sums go into fields of `out` written afterwards, so nothing is allocated: first
+        // each group's normal into its first vertex's `previous`.
+        for v in out.iter_mut() {
+            v.previous = [0.0; 3];
+        }
+        for t in &self.triangles {
+            let [a, b, c] = corners(t);
+            let normal = (b - a).cross(c - a);
+            for &i in t {
+                let sum = &mut out[self.group[i as usize] as usize].previous;
+                *sum = a3(v3(*sum) + normal);
+            }
+        }
+        for i in 0..out.len() {
+            if let Some(n) = unit(v3(out[self.group[i] as usize].previous)) {
+                out[i].normal = a3(n);
+            }
+        }
+        for (v, p) in out.iter_mut().zip(positions) {
+            v.previous = if still { a3(*p) } else { v.position };
+        }
+        if self.tangents {
+            // Then each vertex's direction of U into its `position`.
+            for v in out.iter_mut() {
+                v.position = [0.0; 3];
+            }
+            for t in &self.triangles {
+                let [a, b, c] = corners(t);
+                let [ua, ub, uc] = t.map(|i| self.authored[i as usize].uv);
+                let (u1, v1) = (ub[0] - ua[0], ub[1] - ua[1]);
+                let (u2, v2) = (uc[0] - ua[0], uc[1] - ua[1]);
+                let area = u1 * v2 - u2 * v1;
+                if area == 0.0 {
+                    continue;
+                }
+                let along = ((b - a) * v2 - (c - a) * v1) * area.signum();
+                for &i in t {
+                    let sum = &mut out[i as usize].position;
+                    *sum = a3(v3(*sum) + along);
+                }
+            }
+            for (v, authored) in out.iter_mut().zip(&self.authored) {
+                let normal = v3(v.normal);
+                let square = |t: Vec3| unit(t - normal * normal.dot(t));
+                let [x, y, z, _] = v.tangent;
+                let old = Vec3::new(x, y, z);
+                let t = unit(v3(v.position))
+                    .and_then(square)
+                    .or_else(|| square(old))
+                    .unwrap_or(old);
+                v.tangent = [t.x, t.y, t.z, authored.tangent[3]];
+            }
+        }
+        for (v, p) in out.iter_mut().zip(positions) {
+            v.position = a3(*p);
+        }
+    }
+
+    /// Where `rows` skins vertex `i`, linearly, by the skinning pass's rules.
+    fn skin(&self, i: usize, rows: &[[f32; 12]]) -> Vec3 {
+        let (p, w) = (self.bind[i], self.weights[i]);
+        let sum = w[0] + w[1] + w[2] + w[3];
+        if sum <= 1e-6 {
+            return p;
+        }
+        let mut out = Vec3::ZERO;
+        for (joint, w) in self.joints[i].iter().zip(w) {
+            let Some(r) = rows.get(*joint as usize).filter(|_| w != 0.0) else {
+                continue;
+            };
+            let row = |k: usize| r[k] * p.x + r[k + 1] * p.y + r[k + 2] * p.z + r[k + 3];
+            out += Vec3::new(row(0), row(4), row(8)) * (w / sum);
+        }
+        out
+    }
+}
+
+/// Where a character is at a tick, as it is drawn there.
+#[derive(Clone, Copy, Debug)]
+pub struct ClothPose<'a> {
+    /// The entity's `WorldTransform`.
+    pub position: WorldPos,
+    pub rotation: Quat,
+    /// The character's scale. A garment needs it uniform, finite and positive.
+    pub scale: Vec3,
+    /// The tick's joint palette, as [`crate::CharacterPose::rows`].
+    pub rows: &'a [[f32; 12]],
+}
+
+/// What a [`CharacterCloth`] is made from.
+#[derive(Clone, Debug)]
+pub struct CharacterClothDesc {
+    /// The joint that carries the garment: the cloth starts at rest under it.
+    pub anchor: u16,
+    /// Vertices of the character's mesh, inside the part, that stay where the skeleton puts them.
+    /// Vertices at one place move as one: they follow the first of them named here.
+    ///
+    /// They are skinned linearly, whatever the character's skinning method is. On a character
+    /// skinned with dual quaternions ([`Characters::set_mesh_skinning`], or the live setting
+    /// `geo.skinning_method`) a pin weighted to several joints leaves the body where those joints
+    /// turn apart, by up to 88 mm measured at 90 degrees. A pin on one rigid joint stays on it.
+    pub pinned: Vec<u32>,
+    /// How the cloth behaves. Its mesh, position, rotation and attachments are filled in.
+    pub cloth: ClothDesc,
+}
+
+/// The cloth's frame at a pose: the pose times the anchor joint's row, turned rigid.
+struct Frame {
+    position: WorldPos,
+    rotation: Quat,
+    /// The anchor's part of it, in model space.
+    offset: Vec3,
+    turn: Quat,
+    /// The character's scale, and the anchor row's own.
+    scale: f32,
+    grown: f32,
+}
+
+impl Frame {
+    fn new(pose: &ClothPose<'_>, anchor: u16) -> Result<Self, CharacterError> {
+        let Vec3 { x: scale, y, z } = pose.scale;
+        if !(scale.is_finite() && scale > 0.0)
+            || (y - scale).abs().max((z - scale).abs()) > 1e-4 * scale
+        {
+            return invalid(format!(
+                "scale {:?} is not uniform, finite and positive",
+                pose.scale
+            ));
+        }
+        let Some(r) = pose.rows.get(anchor as usize) else {
+            return invalid(format!(
+                "anchor joint {anchor} of a palette of {}",
+                pose.rows.len()
+            ));
+        };
+        let column = |c: usize| Vec3::new(r[c], r[c + 4], r[c + 8]);
+        let (x, y, z, offset) = (column(0), column(1), column(2), column(3));
+        let grown = (x.length() + y.length() + z.length()) / 3.0;
+        let volume = x.cross(y).dot(z);
+        let turn = rigid(x, y).filter(|_| volume > 0.0 && grown.is_finite() && finite(offset));
+        let Some(turn) = turn else {
+            return invalid(format!(
+                "anchor joint {anchor}'s matrix is not finite, flat or mirrored"
+            ));
+        };
+        Ok(Self {
+            position: pose.position.offset(pose.rotation.rotate(offset * scale)),
+            rotation: (pose.rotation * turn).normalize_or_identity(),
+            offset,
+            turn,
+            scale,
+            grown,
+        })
+    }
+
+    /// Model-space `p` in the cloth's frame.
+    fn local(&self, p: Vec3) -> Vec3 {
+        self.turn.inverse().rotate((p - self.offset) * self.scale)
+    }
+}
+
+/// The rotation whose X axis is along `x` and whose Y axis is nearest `y`.
+fn rigid(x: Vec3, y: Vec3) -> Option<Quat> {
+    let x = unit(x)?;
+    let y = unit(y - x * x.dot(y))?;
+    let z = x.cross(y);
+    // The largest of the four components first, so the divisions are safe.
+    let trace = x.x + y.y + z.z;
+    let q = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        [(y.z - z.y) / s, (z.x - x.z) / s, (x.y - y.x) / s, 0.25 * s]
+    } else if x.x > y.y && x.x > z.z {
+        let s = (1.0 + x.x - y.y - z.z).sqrt() * 2.0;
+        [0.25 * s, (y.x + x.y) / s, (z.x + x.z) / s, (y.z - z.y) / s]
+    } else if y.y > z.z {
+        let s = (1.0 + y.y - x.x - z.z).sqrt() * 2.0;
+        [(y.x + x.y) / s, 0.25 * s, (z.y + y.z) / s, (z.x - x.z) / s]
+    } else {
+        let s = (1.0 + z.z - x.x - y.y).sqrt() * 2.0;
+        [(z.x + x.z) / s, (z.y + y.z) / s, 0.25 * s, (x.y - y.x) / s]
+    };
+    let [x, y, z, w] = q;
+    Some(Quat { x, y, z, w }.normalize_or_identity())
+}
+
+/// A character's garment and its simulation. Give it to a character with
+/// [`Characters::set_cloth`], or insert it beside a [`crate::SkinnedCharacter`]. See the module
+/// docs for when to call what.
+#[derive(Clone, Debug)]
+pub struct CharacterCloth {
+    part: Arc<ClothPart>,
+    anchor: u16,
+    sim: ClothSim,
+    /// The part's vertex each of the simulation's attachments holds.
+    pins: Vec<u32>,
+    /// Every vertex at a pin's place, and which pin.
+    held: Vec<(u32, u32)>,
+    /// Where the palette skins the pins this tick, in model space.
+    skinned: Vec<Vec3>,
+    /// The garment in model space at the last tick but one, and at the last.
+    ticks: [Vec<Vec3>; 2],
+}
+
+impl Component for CharacterCloth {}
+
+impl CharacterCloth {
+    /// The garment at rest at `pose`: its bind shape at the character's scale and the anchor's,
+    /// carried by the anchor joint. The rest shape keeps that size from then on.
+    ///
+    /// Refuses a scale that is not uniform, finite and positive, an anchor the palette lacks or
+    /// whose matrix is flat, mirrored or not finite, a pinned vertex outside the part, and
+    /// whatever `ClothSim::new` refuses, whose vertices count from the part's first.
+    pub fn new(
+        part: Arc<ClothPart>,
+        desc: &CharacterClothDesc,
+        pose: &ClothPose<'_>,
+    ) -> Result<Self, CharacterError> {
+        let frame = Frame::new(pose, desc.anchor)?;
+        let mut pins: Vec<u32> = Vec::new();
+        let range = part.vertices();
+        for v in &desc.pinned {
+            if !range.contains(v) {
+                return invalid(format!(
+                    "pinned vertex {v} is outside the garment's {range:?}"
+                ));
+            }
+            // One attachment a place: the simulation moves its vertices as one.
+            let i = v - range.start;
+            let place = |i: u32| part.weld[i as usize];
+            if !pins.iter().any(|p| place(*p) == place(i)) {
+                pins.push(i);
+            }
+        }
+        let held = (0..part.bind.len() as u32)
+            .filter_map(|i| {
+                let same = |p: &u32| part.weld[*p as usize] == part.weld[i as usize];
+                pins.iter().position(same).map(|k| (i, k as u32))
+            })
+            .collect();
+        let size = frame.scale * frame.grown;
+        let cloth = ClothDesc {
+            mesh: ClothMesh {
+                positions: part.bind.iter().map(|p| *p * size).collect(),
+                triangles: part.triangles.clone(),
+            },
+            position: frame.position,
+            rotation: frame.rotation,
+            attachments: pins
+                .iter()
+                .map(|&i| ClothAttachment {
+                    vertex: i,
+                    target: Some(frame.local(part.skin(i as usize, pose.rows))),
+                })
+                .collect(),
+            ..desc.cloth.clone()
+        };
+        let mut out = Self {
+            sim: ClothSim::new(&cloth).map_err(refused)?,
+            anchor: desc.anchor,
+            skinned: vec![Vec3::ZERO; pins.len()],
+            pins,
+            held,
+            ticks: [part.bind.clone(), part.bind.clone()],
+            part,
+        };
+        out.aim(pose)?;
+        out.publish(pose, &frame);
+        out.hold();
+        Ok(out)
+    }
+
+    /// The part it is the cloth of.
+    pub fn part(&self) -> &Arc<ClothPart> {
+        &self.part
+    }
+
+    /// Steps the cloth by `dt` seconds to `pose`: once a tick, after the rigid step, with the
+    /// entity's `WorldTransform` and the tick's palette. `wind` and `colliders` are
+    /// `ClothSim::step`'s. On an error the garment keeps the last tick's shape, still, as
+    /// [`Self::hold`] does.
+    pub fn step(
+        &mut self,
+        pose: &ClothPose<'_>,
+        dt: f32,
+        wind: Vec3,
+        colliders: &[ClothCollider],
+    ) -> Result<(), CharacterError> {
+        let frame = self.aim(pose).and_then(|frame| {
+            self.sim
+                .set_frame(frame.position, frame.rotation)
+                .and_then(|()| self.sim.step(dt, wind, colliders))
+                .map_err(refused)?;
+            Ok(frame)
+        });
+        self.or_hold(frame).map(|frame| {
+            self.ticks.swap(0, 1);
+            self.publish(pose, &frame);
+        })
+    }
+
+    /// Carries the cloth to `pose` as it hangs, for a teleport: call it before the tick's
+    /// [`Self::step`], and [`Characters::teleport`] for the frame that draws it. On an error the
+    /// garment keeps the last tick's shape, still.
+    pub fn teleport(&mut self, pose: &ClothPose<'_>) -> Result<(), CharacterError> {
+        let frame = self.aim(pose).and_then(|frame| {
+            let moved = self.sim.teleport(frame.position, frame.rotation);
+            moved.map(|()| frame).map_err(refused)
+        });
+        let frame = self.or_hold(frame)?;
+        self.publish(pose, &frame);
+        self.hold();
+        Ok(())
+    }
+
+    /// Puts the cloth back at rest at `pose`, still. On an error the garment keeps the last
+    /// tick's shape, still.
+    pub fn reset(&mut self, pose: &ClothPose<'_>) -> Result<(), CharacterError> {
+        let frame = self.aim(pose).and_then(|frame| {
+            let moved = self.sim.set_frame(frame.position, frame.rotation);
+            moved.map(|()| frame).map_err(refused)
+        });
+        let frame = self.or_hold(frame)?;
+        self.sim.reset();
+        self.publish(pose, &frame);
+        self.hold();
+        Ok(())
+    }
+
+    /// A tick without a step, such as for a character nobody sees: the garment keeps the last
+    /// tick's shape on the character, still.
+    pub fn hold(&mut self) {
+        let [before, last] = &mut self.ticks;
+        before.copy_from_slice(last);
+    }
+
+    /// `result`, after [`Self::hold`] when it is an error: the frames until the next good tick
+    /// would otherwise blend the last two again.
+    fn or_hold<T>(&mut self, result: Result<T, CharacterError>) -> Result<T, CharacterError> {
+        if result.is_err() {
+            self.hold();
+        }
+        result
+    }
+
+    /// The simulation, to set its quality. Moving or stepping it here is not drawn.
+    pub fn sim_mut(&mut self) -> &mut ClothSim {
+        &mut self.sim
+    }
+
+    /// Points the attachments at where `pose` skins the pins. Before the frame moves, since both
+    /// `ClothSim::teleport` and a long `set_frame` place them at the targets they have.
+    fn aim(&mut self, pose: &ClothPose<'_>) -> Result<Frame, CharacterError> {
+        let frame = Frame::new(pose, self.anchor)?;
+        for (at, &i) in self.skinned.iter_mut().zip(&self.pins) {
+            *at = self.part.skin(i as usize, pose.rows);
+        }
+        for (k, at) in self.skinned.iter().enumerate() {
+            self.sim
+                .set_attachment(k, frame.local(*at))
+                .map_err(refused)?;
+        }
+        Ok(frame)
+    }
+
+    /// Writes the last tick from the simulation, in the model space of `pose`. What a pin holds
+    /// is where the skeleton puts it, without the round trip.
+    fn publish(&mut self, pose: &ClothPose<'_>, frame: &Frame) {
+        let (origin, positions) = self.sim.positions();
+        let base = origin.relative_to(pose.position);
+        let back = pose.rotation.inverse();
+        let last = &mut self.ticks[1];
+        for (out, p) in last.iter_mut().zip(positions) {
+            *out = back.rotate(base + *p) / frame.scale;
+        }
+        for &(i, pin) in &self.held {
+            last[i as usize] = self.skinned[pin as usize];
+        }
+    }
+
+    /// Appends the garment at `alpha` between its two ticks: exactly the last one's bits at 1 or
+    /// above.
+    fn blend(&self, alpha: f32, out: &mut Vec<Vec3>) {
+        let [before, last] = &self.ticks;
+        if alpha < 1.0 {
+            let t = alpha.max(0.0);
+            out.extend(before.iter().zip(last).map(|(a, b)| a.lerp(*b, t)));
+        } else {
+            out.extend_from_slice(last);
+        }
+    }
+}
+
+/// Garments of the characters some view saw in the last prepared frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClothStats {
+    /// Drawn where the simulation put them.
+    pub drawn: u32,
+    /// Skinned with the rest of the character: it was too far for cloth or drawn from another
+    /// mesh than the garment's, a position was not finite, or another feature had prepared the
+    /// shared skinning pass first ([`Characters::with_skinning`]).
+    pub skinned: u32,
+}
+
+/// A character's garment as it is drawn.
+#[derive(Debug)]
+struct Garment {
+    part: Arc<ClothPart>,
+    /// Where the next frame draws it, in model space.
+    positions: Vec<Vec3>,
+    finite: bool,
+    /// What the last frame that drew it wrote.
+    vertices: Vec<SkinnedVertex>,
+    /// Drawn from the simulation in the last prepared frame.
+    drawn: bool,
+    /// The next frame shows no motion of the cloth's own.
+    still: bool,
+    /// Set by a component and not by the handle.
+    ecs: bool,
+}
+
+/// An entity's garment as extract copied it.
+#[derive(Debug)]
+struct Extracted {
+    entity: u64,
+    part: Arc<ClothPart>,
+    /// Its positions in [`Extract::positions`].
+    positions: Range<usize>,
+}
+
+#[derive(Debug, Default)]
+struct Extract {
+    garments: Vec<Extracted>,
+    positions: Vec<Vec3>,
+}
+
+/// Every character's garment, and what the last extract copied.
+#[derive(Debug, Default)]
+pub(super) struct ClothStore {
+    garments: BTreeMap<u32, Garment>,
+    extract: Extract,
+    stats: ClothStats,
+}
+
+impl ClothStore {
+    /// Draws `part` at the positions `fill` appends from now on. Allocates nothing for a
+    /// character that had the same garment.
+    fn set(
+        &mut self,
+        skinning: &Skinning,
+        (id, instance): (u32, InstanceId),
+        part: &Arc<ClothPart>,
+        ecs: bool,
+        fill: impl FnOnce(&mut Vec<Vec3>),
+    ) {
+        let new = || Garment {
+            part: Arc::clone(part),
+            positions: Vec::with_capacity(part.bind.len()),
+            finite: false,
+            vertices: part.authored.clone(),
+            drawn: false,
+            still: false,
+            ecs,
+        };
+        let garment = self.garments.entry(id).or_insert_with(new);
+        if !Arc::ptr_eq(&garment.part, part) {
+            *garment = new();
+        }
+        garment.ecs = ecs;
+        garment.positions.clear();
+        fill(&mut garment.positions);
+        let sphere = sphere(&garment.positions);
+        garment.finite = sphere.is_some();
+        skinning.set_extra_bounds(instance, sphere);
+    }
+
+    fn remove(&mut self, skinning: &Skinning, (id, instance): (u32, InstanceId)) {
+        if self.garments.remove(&id).is_some() {
+            skinning.set_extra_bounds(instance, None);
+        }
+    }
+
+    /// The garment of character `id` shows no motion of its own on the next frame drawn.
+    pub(super) fn still(&mut self, id: u32) {
+        if let Some(garment) = self.garments.get_mut(&id) {
+            garment.still = true;
+        }
+    }
+}
+
+/// A sphere around `positions`, grown by more than its own rounding; `None` when one is not
+/// finite.
+fn sphere(positions: &[Vec3]) -> Option<(Vec3, f32)> {
+    let first = *positions.first()?;
+    let (mut lo, mut hi) = (first, first);
+    for p in positions {
+        if !finite(*p) {
+            return None;
+        }
+        lo = Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+        hi = Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+    }
+    let centre = lo * 0.5 + hi * 0.5;
+    let farthest = positions
+        .iter()
+        .map(|p| (*p - centre).length())
+        .fold(0.0, f32::max);
+    let radius = farthest * (1.0 + 1e-5) + centre.length() * 1e-6;
+    (finite(centre) && radius.is_finite()).then_some((centre, radius))
+}
+
+/// Copies the world's garments at the frame's [`TickAlpha`]. A crowd member's stays behind: an
+/// entity with a [`CrowdFrame`] is no character this frame.
+pub(super) fn extract(state: &mut State, world: &World) {
+    let alpha = world.resource::<TickAlpha>().map_or(1.0, |a| a.0);
+    let out = &mut state.cloth.extract;
+    out.garments.clear();
+    out.positions.clear();
+    let mut query = QueryState::<(Entity, &CharacterCloth), Without<CrowdFrame>>::new(world);
+    for (entity, cloth) in query.iter(world) {
+        let start = out.positions.len();
+        cloth.blend(alpha, &mut out.positions);
+        out.garments.push(Extracted {
+            entity: entity.to_bits(),
+            part: Arc::clone(&cloth.part),
+            positions: start..out.positions.len(),
+        });
+    }
+    out.garments.sort_unstable_by_key(|g| g.entity);
+}
+
+/// Gives the characters of entities the garments of the last extract, and takes them from those
+/// whose entity has none any more.
+pub(super) fn sync_ecs(state: &mut State, ecs: &BTreeMap<u64, EcsCharacter>) {
+    let extracted = std::mem::take(&mut state.cloth.extract);
+    for (entity, character) in ecs {
+        let id = character.id.0;
+        let Some(instance) = state.characters.get(&id).map(|c| c.instance) else {
+            continue;
+        };
+        let (cloth, to) = (&mut state.cloth, (id, instance));
+        match extracted
+            .garments
+            .binary_search_by_key(entity, |g| g.entity)
+        {
+            Ok(at) => {
+                let g = &extracted.garments[at];
+                let positions = &extracted.positions[g.positions.clone()];
+                cloth.set(&state.skinning, to, &g.part, true, |out| {
+                    out.extend_from_slice(positions);
+                });
+            }
+            Err(_) if cloth.garments.get(&id).is_some_and(|g| g.ecs) => {
+                cloth.remove(&state.skinning, to);
+            }
+            Err(_) => {}
+        }
+    }
+    state.cloth.extract = extracted;
+}
+
+/// Gives geometry the garments this frame draws from the simulation, once every character has
+/// its LOD and mesh, and forgets those of characters that are gone. When another feature has
+/// already prepared the pass for `frame`, this frame skins them and a push would only be drawn a
+/// frame late, so none is made.
+pub(super) fn draw(state: &mut State, frame: u64) {
+    let (characters, skinning) = (&state.characters, &state.skinning);
+    let late = skinning.prepared(frame);
+    let ClothStore {
+        garments, stats, ..
+    } = &mut state.cloth;
+    *stats = ClothStats::default();
+    garments.retain(|id, _| characters.contains_key(id));
+    for (id, garment) in garments {
+        let was_drawn = std::mem::take(&mut garment.drawn);
+        let Some(c) = characters.get(id).filter(|c| c.seen) else {
+            continue;
+        };
+        let still = std::mem::take(&mut garment.still) || !was_drawn;
+        let near = matches!(c.lod, CharacterLod::Hero | CharacterLod::Near);
+        if !late && near && garment.finite && c.drawn == Some(garment.part.mesh.0 as usize) {
+            garment
+                .part
+                .rebuild(&garment.positions, still, &mut garment.vertices);
+            garment.drawn = skinning
+                .set_deformed(c.instance, garment.part.first, &garment.vertices)
+                .is_ok();
+        }
+        if garment.drawn {
+            stats.drawn += 1;
+        } else {
+            stats.skinned += 1;
+        }
+    }
+}
+
+impl Characters {
+    /// Submesh `part` of `mesh` as a garment, for [`CharacterCloth::new`]. `data` is what
+    /// [`Self::add_mesh`] made the mesh from. Share one part between the characters of a mesh.
+    ///
+    /// The submesh's vertices must be one run that no other submesh uses, which is how the mesh
+    /// cook numbers a submesh with vertices of its own. Refuses one that is not, naming the
+    /// vertex, one of more than `MAX_CLOTH_VERTICES`, and `data` that is not the mesh's.
+    pub fn cloth_part(
+        &self,
+        mesh: CharacterMeshId,
+        data: &MeshData,
+        part: u32,
+    ) -> Result<Arc<ClothPart>, CharacterError> {
+        let source = self.lock().mesh_at(mesh)?.source;
+        data.validate()?;
+        if !data.is_skinned()
+            || data.positions.len() != source.vertex_count as usize
+            || data.bounding_sphere() != source.sphere
+        {
+            return invalid(format!("the data is not character mesh {}'s", mesh.0));
+        }
+        let parts = data.parts();
+        let Some(range) = parts.get(part as usize).cloned() else {
+            return Err(CharacterError::UnknownPart {
+                part,
+                parts: parts.len(),
+            });
+        };
+        ClothPart::new(mesh, data, part, range).map(Arc::new)
+    }
+
+    /// Draws a character's garment where `cloth` is, `alpha` of the way between its two ticks,
+    /// from now on; `None` skins the garment again. Call it each frame with the frame's
+    /// `TickAlpha`: the cloth is copied, so a later step is not seen until then. An alpha of 1 is
+    /// the last tick. A character has one garment.
+    ///
+    /// The garment is skinned with the character instead in a frame that draws the character
+    /// beyond the near LOD or from another mesh than the garment's, when a position is not
+    /// finite, or when another feature prepared a shared skinning pass first
+    /// ([`Self::with_skinning`]); [`Self::cloth_stats`] counts those.
+    pub fn set_cloth(
+        &self,
+        id: CharacterId,
+        cloth: Option<(&CharacterCloth, f32)>,
+    ) -> Result<(), CharacterError> {
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        let instance = state
+            .characters
+            .get(&id.0)
+            .ok_or(CharacterError::UnknownCharacter(id))?
+            .instance;
+        let to = (id.0, instance);
+        match cloth {
+            Some((cloth, alpha)) => {
+                state
+                    .cloth
+                    .set(&state.skinning, to, &cloth.part, false, |out| {
+                        cloth.blend(alpha, out);
+                    });
+            }
+            None => state.cloth.remove(&state.skinning, to),
+        }
+        Ok(())
+    }
+
+    /// How the last prepared frame drew the garments of the characters it saw.
+    pub fn cloth_stats(&self) -> ClothStats {
+        self.lock().cloth.stats
+    }
+}

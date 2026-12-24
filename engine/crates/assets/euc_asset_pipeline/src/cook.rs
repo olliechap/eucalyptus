@@ -14,9 +14,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
 use euc_asset_db::{
-    load_budget_profiles, metrics, relative, types, AssetDb, AssetId, ContentHash, CookTargetKey,
-    CookedEntry, EdgeKind, EntryFlags, ImporterMeta, MetadataMap, Origin, RegistryWriter, Severity,
-    SubAssetIdPolicy, Trigger, ValidationReport, BUDGET_PROFILES_PATH,
+    load_budget_profiles, metrics, relative, types, AssetDb, AssetDbError, AssetId, ContentHash,
+    CookTargetKey, CookedEntry, EdgeKind, EntryFlags, ImporterMeta, MetadataMap, Origin,
+    RegistryWriter, Severity, SubAssetIdPolicy, Trigger, ValidationReport, BUDGET_PROFILES_PATH,
+    META_EXTENSION,
 };
 use euc_io::package::{PackageAsset, PackageWriter};
 use euc_io::IoSettings;
@@ -56,7 +57,7 @@ use crate::vt_cook::{
 use crate::Bc7Quality;
 use crate::{
     decode_data_texture, decode_ktx2, decode_pixel_texture, decode_texture, decode_wav, is_ktx2,
-    scan_assets, AssetError, AssetFormat, FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION,
+    scan_all_files, AssetError, AssetFormat, FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION,
     MSHEET_IMPORTER_VERSION, OBJ_IMPORTER_VERSION, SPRITE_SHEET_IMPORTER_VERSION,
 };
 #[cfg(mesh)]
@@ -325,6 +326,20 @@ pub struct CookReport {
     pub host_math_collider: String,
     /// What the source generators wrote before the cook read its sources (PROC-22).
     pub generated: GenerateReport,
+    /// Files with a `.meta` that could not be read, and why, one line each: they have no record
+    /// and were not cooked, and the `.meta` is as it was (ADB-16). Each is one of
+    /// [`Self::errors`].
+    pub unread: Vec<String>,
+}
+
+/// What [`Cooker::register_sources`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RegisteredSources {
+    /// The importable sources, sorted by path.
+    pub ids: Vec<AssetId>,
+    /// Files with a `.meta` that could not be read, whatever their format, and why, one line
+    /// each. None of them was registered, since a new id would have replaced the `.meta`.
+    pub unread: Vec<String>,
 }
 
 /// What [`Cooker::double_cook`] found.
@@ -367,10 +382,11 @@ impl CookReport {
     }
 
     pub fn errors(&self) -> Vec<String> {
-        self.sources
+        let cooked = self
+            .sources
             .iter()
-            .filter_map(|s| s.error.as_ref().map(|e| format!("{}: {e}", s.path)))
-            .collect()
+            .filter_map(|s| s.error.as_ref().map(|e| format!("{}: {e}", s.path)));
+        self.unread.iter().cloned().chain(cooked).collect()
     }
 
     /// Short lines for a terminal.
@@ -385,6 +401,7 @@ impl CookReport {
             self.ddc.misses
         )];
         out.extend(self.generated.lines());
+        out.extend(self.unread.iter().map(|line| format!("error {line}")));
         if let Some((address, write)) = &self.shared_cache {
             out.push(format!(
                 "shared cache {address} ({}): {} hits, {} misses, {} uploads, {} bytes down, \
@@ -939,14 +956,32 @@ impl Cooker {
     /// Gives every importable file under the content folder a record and `.meta`, and
     /// records the hash of its bytes. Files no importer reads that have a `.meta` of their
     /// own (fonts, scripts) get their hash recorded too, so provenance rules see them.
-    /// Returns the importable source ids, sorted by path.
-    pub fn register_sources(&self, db: &mut AssetDb) -> Result<Vec<AssetId>, AssetError> {
-        let mut ids = Vec::new();
-        for file in scan_assets(&self.content_root).files {
+    /// Every `.meta` that arrived or was edited since `db` read the folder is taken in first,
+    /// whatever its file's format, and one that cannot be read is named and left as it is
+    /// (ADB-16, ADB-17).
+    pub fn register_sources(&self, db: &mut AssetDb) -> Result<RegisteredSources, AssetError> {
+        let mut paths = Vec::new();
+        let mut sidecars = Vec::new();
+        for file in scan_all_files(&self.content_root) {
             let Some(path) = relative(&self.content_root, &file) else {
                 continue;
             };
-            ids.push(self.register_source(db, &path)?);
+            match path.strip_suffix(&format!(".{META_EXTENSION}")) {
+                Some(source) => {
+                    if self.content_root.join(source).is_file() {
+                        sidecars.push(source.to_string());
+                    }
+                }
+                None if AssetFormat::of(&file).is_some() => paths.push(path),
+                None => {}
+            }
+        }
+        let unread = db.adopt_sidecars(&sidecars);
+        let mut ids = Vec::new();
+        for path in paths {
+            if !unread.contains_key(&path) {
+                ids.push(self.register_source(db, &path)?);
+            }
         }
         let plain: Vec<(AssetId, String)> = db
             .records()
@@ -959,11 +994,14 @@ impl Cooker {
             })
             .collect();
         for (id, path) in plain {
-            if let Ok(bytes) = source_file(&self.content_root, &path).and_then(std::fs::read) {
-                db.set_source_hash(id, ContentHash::of(&bytes));
+            if let Ok(file) = source_file(&self.content_root, &path) {
+                let _ = db.hash_source_file(id, &file);
             }
         }
-        Ok(ids.into_iter().flatten().collect())
+        Ok(RegisteredSources {
+            ids: ids.into_iter().flatten().collect(),
+            unread: unread.values().map(ToString::to_string).collect(),
+        })
     }
 
     /// Registers one source path and refreshes its hash. `None` for a file no importer reads.
@@ -984,10 +1022,9 @@ impl Cooker {
                 ..ImporterMeta::default()
             },
         )?;
-        let bytes = source_file(&self.content_root, path)
-            .and_then(std::fs::read)
+        source_file(&self.content_root, path)
+            .and_then(|file| db.hash_source_file(id, &file))
             .map_err(|e| AssetError::Cook(format!("{path}: {e}")))?;
-        db.set_source_hash(id, ContentHash::of(&bytes));
         Ok(Some(id))
     }
 
@@ -1021,7 +1058,10 @@ impl Cooker {
         if mode.packages() && !generated.errors.is_empty() {
             return Err(AssetError::Blocked(generated.errors));
         }
-        let ids = self.register_sources(db)?;
+        let RegisteredSources { ids, unread } = self.register_sources(db)?;
+        if mode.packages() && !unread.is_empty() {
+            return Err(AssetError::Blocked(unread));
+        }
         let before = self.ddc.stats();
         let mut sources = self.cook_sources(db, &ids, target)?;
         let read: BTreeSet<String> = sources
@@ -1030,6 +1070,8 @@ impl Cooker {
             .collect();
         let plain = self.plain_sources(db, &read);
         sources.extend(self.cook_sources(db, &plain, target)?);
+        // What the importers extracted, for the next process that opens the folder (ADB-15).
+        db.save_index();
         // A reference to a file that is not there: a placeholder in development, and a
         // refused packaged cook.
         let mut missing = Vec::new();
@@ -1102,6 +1144,7 @@ impl Cooker {
             host_math: host_math_hex().into(),
             host_math_collider: host_math_collider(),
             generated,
+            unread,
         };
         if mode.packages() {
             let errors = report.errors();
@@ -1243,7 +1286,7 @@ impl Cooker {
         db: &mut AssetDb,
         target: &CookTarget,
     ) -> Result<DoubleCookReport, AssetError> {
-        let ids = self.register_sources(db)?;
+        let RegisteredSources { ids, unread } = self.register_sources(db)?;
         let fresh = Arc::new(Ctx {
             fresh: true,
             ..self.context(db, target)
@@ -1272,7 +1315,7 @@ impl Cooker {
             sources: first.len(),
             artifacts: first.iter().map(|(_, hashes, _)| hashes.len()).sum(),
             mismatches: Vec::new(),
-            errors: Vec::new(),
+            errors: unread,
         };
         for ((path, a, a_err), (_, b, b_err)) in first.into_iter().zip(second) {
             match (a_err, b_err) {
@@ -1361,7 +1404,7 @@ impl Cooker {
             }
         }
         let key = target.key();
-        for result in &results {
+        for result in &mut results {
             if result.error.is_some() {
                 continue;
             }
@@ -1390,15 +1433,22 @@ impl Cooker {
             for path in &result.references {
                 let id = match db.by_path(path) {
                     Some(id) => id,
-                    None if source_file(&self.content_root, path).is_ok() => db.ensure_source(
-                        path,
-                        types::FILE,
-                        ImporterMeta {
+                    None if source_file(&self.content_root, path).is_ok() => {
+                        let importer = ImporterMeta {
                             name: "file".into(),
                             version: 1,
                             ..ImporterMeta::default()
-                        },
-                    )?,
+                        };
+                        match db.ensure_source(path, types::FILE, importer) {
+                            Ok(id) => id,
+                            // Its bytes were read; only its id is not known.
+                            Err(err @ AssetDbError::SidecarUnread { .. }) => {
+                                result.warnings.push(err.to_string());
+                                AssetId::from_path(path)
+                            }
+                            Err(err) => return Err(err.into()),
+                        }
+                    }
                     None => AssetId::from_path(path),
                 };
                 let kind = match importer_for(path) {

@@ -12,9 +12,10 @@
 //! - [`MovementPush`], a component on the pawn: what the game works out itself, such as the wind
 //!   at the pawn or a knockback.
 //!
-//! None of them adds state to the pawn. The step works each out from where the pawn is, so a
-//! networked pawn predicts them with nothing more on the wire, as long as the server and its
-//! clients hold the same surfaces and volumes: level data, as ladders are.
+//! The step works each out from where the pawn is, so an owner predicts them with nothing on the
+//! wire, as long as the server and its clients hold the same surfaces and volumes: level data, as
+//! ladders are. The one thing a pawn keeps is how long a sideways throw still carries it
+//! (`CharacterMovement::thrown_left`). Other clients are sent the flow that carries a pawn.
 
 use std::collections::BTreeMap;
 
@@ -31,6 +32,8 @@ use crate::{GameplayError, PawnStep};
 /// How far above the feet the ground probe starts, and how far down it reaches.
 const PROBE_UP_M: f32 = 0.1;
 const PROBE_DOWN_M: f32 = 0.35;
+/// How long a launch or an impulse carries a pawn unless it says otherwise.
+const CARRY_S: f32 = 0.4;
 
 /// How pawns move on one surface type. The default changes nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -142,7 +145,8 @@ impl SurfaceMovement {
 /// turning the entity turns the river. Volumes that overlap combine: flows, launches and drags
 /// add up, factors multiply, and the lowest grip wins.
 ///
-/// They act on a pawn that walks, slides or falls, not on one that climbs, vaults or is moved by
+/// They act on a pawn that walks, slides, falls or swims (a swimmer is not subject to `grip`,
+/// `jump`, `gravity` and `drag`), not on one that climbs, vaults or is moved by
 /// another system.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -166,11 +170,15 @@ pub struct MovementVolume {
     /// sink speed, `9.81 × gravity / drag`, and it settles a floating pawn at the surface.
     pub drag: f32,
     /// A launch, m/s: the pawn leaves at least this fast this way, whatever it was doing. A
-    /// bounce pad is `(0, 12, 0)`. It is not scaled by depth. Give a sideways launch some up: on
-    /// the ground the feet brake it within centimetres, and in the air the pawn's air control
-    /// slows it.
+    /// bounce pad is `(0, 12, 0)`. It is not scaled by depth.
     #[serde(with = "serde_math::vec3")]
     pub launch: Vec3,
+    /// Seconds a launch carries the pawn: until then it brakes and steers with no more than
+    /// `MovementParams::thrown_accel`, so a sideways launch goes somewhere.
+    pub carry_s: f32,
+    /// Water a pawn can swim in: where it is deep enough the pawn swims, with its surface at the
+    /// top of the collider's bounds. Without it a walker wades however deep it is.
+    pub swim: bool,
     /// How far below the top of the volume the feet must be for everything but `launch` to act
     /// in full; between the top and there it grows evenly, so a pawn wading out is slowed and
     /// carried more with each step. 0, the default, acts in full at a touch.
@@ -189,6 +197,8 @@ impl Default for MovementVolume {
             gravity: 1.0,
             drag: 0.0,
             launch: Vec3::ZERO,
+            carry_s: CARRY_S,
+            swim: false,
             full_depth_m: 0.0,
         }
     }
@@ -201,6 +211,7 @@ impl MovementVolume {
         check(what, "speed", self.speed)?;
         check(what, "jump", self.jump)?;
         check(what, "drag", self.drag)?;
+        check(what, "carry_s", self.carry_s)?;
         check(what, "full_depth_m", self.full_depth_m)?;
         check(what, "grip", self.grip.unwrap_or(0.0))?;
         check(what, "gravity", self.gravity.abs())?;
@@ -220,7 +231,7 @@ impl MovementVolume {
 /// component keeps no history: set it on both sides from a prediction system added
 /// (`Prediction::add_system`) before `GameplayNetPlugin::register`, from the context's tick and
 /// the pawn's `NetPawn`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MovementPush {
     /// A steady push, m/s, that acts as [`MovementVolume::flow`] until the game changes it:
@@ -228,13 +239,30 @@ pub struct MovementPush {
     #[serde(with = "serde_math::vec3")]
     pub flow: Vec3,
     /// Added to the velocity once, m/s, world space, then set back to zero: a blast, a
-    /// knockback. Any up throws the pawn off the ground; a level one on the ground is braked by
-    /// the feet within centimetres, so give a knockback some up.
+    /// knockback. Any up throws the pawn off the ground.
     #[serde(with = "serde_math::vec3")]
     pub impulse: Vec3,
+    /// Seconds an impulse carries the pawn, as [`MovementVolume::carry_s`].
+    pub carry_s: f32,
+    /// The world height of the surface of water the pawn is over, if it is: for a sea or a lake
+    /// that is no volume, from `euc_env_water`'s `WaterQuery`, waves and all. The pawn swims
+    /// where that is deep enough, as in a [`MovementVolume::swim`] volume. It changes with the
+    /// tick and the place, so on a networked pawn it is set as a changing `flow` is.
+    pub water: Option<f64>,
 }
 
 impl Component for MovementPush {}
+
+impl Default for MovementPush {
+    fn default() -> Self {
+        Self {
+            flow: Vec3::ZERO,
+            impulse: Vec3::ZERO,
+            carry_s: CARRY_S,
+            water: None,
+        }
+    }
+}
 
 impl MovementPush {
     /// The push with any part that is not finite left out.
@@ -249,6 +277,16 @@ impl MovementPush {
         Self {
             flow: keep(self.flow),
             impulse: keep(self.impulse),
+            carry_s: self.carry(),
+            water: self.water.filter(|h| h.is_finite()),
+        }
+    }
+
+    pub(crate) fn carry(&self) -> f32 {
+        if self.carry_s.is_finite() {
+            self.carry_s.max(0.0)
+        } else {
+            0.0
         }
     }
 }
@@ -331,8 +369,12 @@ pub(crate) struct Felt {
     pub drag: f32,
     /// The launches of the volumes the pawn is in, summed.
     pub launch: Vec3,
+    /// The longest `carry_s` of those launches.
+    pub carry_s: f32,
     /// The push's impulse.
     pub impulse: Vec3,
+    /// How far the feet are below the surface of the highest water to swim in.
+    pub water: Option<f32>,
 }
 
 impl Felt {
@@ -344,7 +386,9 @@ impl Felt {
         gravity: 1.0,
         drag: 0.0,
         launch: Vec3::ZERO,
+        carry_s: 0.0,
         impulse: Vec3::ZERO,
+        water: None,
     };
 
     /// What acts on the pawn of `s` with its feet at `feet`. `grounded` pawns feel the surface.
@@ -362,6 +406,9 @@ impl Felt {
         let push = s.push.sanitized();
         felt.flow += Vec3::new(push.flow.x, 0.0, push.flow.z);
         felt.impulse = push.impulse;
+        if let Some(surface) = push.water {
+            felt.in_water((surface - feet.0.y) as f32);
+        }
         felt
     }
 
@@ -405,7 +452,17 @@ impl Felt {
                 };
             }
             self.launch += v.launch;
+            if v.launch != Vec3::ZERO {
+                self.carry_s = self.carry_s.max(v.carry_s);
+            }
+            if v.swim {
+                self.in_water(depth);
+            }
         }
+    }
+
+    fn in_water(&mut self, depth: f32) {
+        self.water = Some(self.water.map_or(depth, |w| w.max(depth)));
     }
 
     /// Whether any of it can move the pawn faster than its own movement would.

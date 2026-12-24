@@ -1834,3 +1834,71 @@ fn a_speed_gain_while_held_against_a_wall_is_still_caught() {
         );
     }
 }
+
+/// GAME-69: steps under still water are climbed further in a tick than a swimmer moves.
+#[test]
+fn swimming_up_steps_out_of_the_water_is_clean() {
+    fn pool(world: &mut World) {
+        let wp = |x, y, z| euc_math::WorldPos(euc_math::DVec3::new(x, y, z));
+        let mut steps = euc_gameplay::harness::GreyboxBuilder::new();
+        for i in 0..5 {
+            let i = f64::from(i);
+            steps = steps.block(wp(3.0 + i, 0.0, -2.0), wp(9.0, 0.4 * (i + 1.0), 14.0), 0);
+        }
+        steps.spawn(world);
+        let e = world.spawn();
+        world
+            .insert(e, WorldTransform::at(wp(0.0, 0.0, 6.0)))
+            .unwrap();
+        let water = euc_physics::ShapeRef::cuboid(euc_math::Vec3::new(20.0, 2.0, 20.0));
+        world
+            .insert(e, euc_physics::Collider::sensor(water))
+            .unwrap();
+        let swim = euc_gameplay::MovementVolume {
+            swim: true,
+            ..Default::default()
+        };
+        world.insert(e, swim).unwrap();
+    }
+    fn server(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
+        arm_server(world, reg, pawns);
+        pool(world);
+    }
+    fn client(world: &mut World) {
+        arm_client(world);
+        pool(world);
+    }
+    let mut scene = Scene::with(
+        1,
+        CLEAN,
+        false,
+        with_anticheat(Setup {
+            script: |_| &["move_forward"],
+            server,
+            client,
+            ..Setup::pawn()
+        }),
+    );
+    scene.connect_and_own();
+    let watch = Watch::attach(&mut scene);
+    let p = pawn(&scene, 0);
+    let (mut swam, mut stamped) = (false, false);
+    for _ in 0..400 {
+        scene.frame();
+        let w = scene.server_world.lock().unwrap();
+        let m = w.get::<ServerMotion>(p).copied().unwrap();
+        swam |= m.mode == mode_code(MovementMode::Swimming);
+        stamped |= swam && m.discontinuity_tick.is_some();
+    }
+    let depth = {
+        let w = scene.server_world.lock().unwrap();
+        w.get::<CharacterMovement>(p).unwrap().water_depth
+    };
+    assert!(swam && stamped && depth < 1.17, "{swam} {stamped} {depth}");
+    assert_eq!(
+        watch.count(ViolationKind::Movement, Severity::Info),
+        0,
+        "{}",
+        watch.summary()
+    );
+}

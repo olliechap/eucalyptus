@@ -3,9 +3,10 @@
 //! from the origin.
 
 use euc_env_water::{
-    GerstnerWave, OceanSettings, OceanWaves, OceanWind, RiverPoint, StillWater, Underwater,
-    WaterBed, WaterBody, WaterBodyId, WaterBodyKind, WaterError, WaterOverBed, WaterQuery,
-    WaterSample, WaterShape, WaterWorld, WaveSpectrum, GRAVITY,
+    GerstnerWave, OceanSettings, OceanWaves, OceanWind, RiseKey, RiverPoint, StillWater,
+    Underwater, WaterBed, WaterBody, WaterBodyId, WaterBodyKind, WaterError, WaterOverBed,
+    WaterQuery, WaterSample, WaterShape, WaterWorld, WaveSpectrum, GRAVITY, MAX_RISE_KEYS,
+    MAX_RISE_M,
 };
 use euc_math::{DAabb, DVec3, OctNormal16, Rng, StreamId, Vec2, Vec3, WorldPos};
 use euc_terrain::{
@@ -711,4 +712,749 @@ fn underwater_is_the_depth_below_the_surface() {
     assert_eq!(Underwater::at(&world, at(0.0, 4.0, 0.0), 0), None);
     let empty = WaterWorld::new(HZ).unwrap();
     assert_eq!(Underwater::at(&empty, at(0.0, -100.0, 0.0), 0), None);
+}
+
+// A water level the game can move (ENV-37).
+
+const SEA: WaterBodyId = WaterBodyId(1);
+const LAKE: WaterBodyId = WaterBodyId(2);
+const RIVER: WaterBodyId = WaterBodyId(3);
+const POOL: WaterBodyId = WaterBodyId(4);
+
+fn corners(cx: f64, cz: f64, half: f64) -> Vec<[f64; 2]> {
+    vec![
+        [cx - half, cz - half],
+        [cx + half, cz - half],
+        [cx + half, cz + half],
+        [cx - half, cz + half],
+    ]
+}
+
+/// A stormy sea, the straight river, a lake at 1.3 m that is 3 m deep, and a pool.
+fn mixed_world() -> WaterWorld {
+    let mut world = ocean_world(storm_sea(5));
+    world
+        .insert(LAKE, WaterBody::lake(corners(0.0, 500.0, 60.0), 1.3, 3.0))
+        .unwrap();
+    world
+        .insert(RIVER, WaterBody::new(straight_river()))
+        .unwrap();
+    world
+        .insert(POOL, WaterBody::pool(corners(0.0, -300.0, 8.0), -0.7, 1.5))
+        .unwrap();
+    world
+}
+
+/// Points in every body of [`mixed_world`], on their banks and beside them.
+fn mixed_points() -> Vec<WorldPos> {
+    let mut points = random_points(37, 100, 700.0);
+    for p in random_points(38, 60, 1.0) {
+        points.push(at(100.0 + p.0.x * 105.0, 0.0, p.0.z * 11.0));
+        points.push(at(p.0.x * 65.0, 0.0, 500.0 + p.0.z * 65.0));
+        points.push(at(p.0.x * 9.0, 0.0, -300.0 + p.0.z * 9.0));
+    }
+    points
+}
+
+/// The bits at a tick, asked one by one and in a batch, which must agree.
+fn read(world: &WaterWorld, points: &[WorldPos], tick: u64) -> Vec<Vec<u64>> {
+    let mut out = vec![None; points.len()];
+    world.sample_batch(points, tick, &mut out);
+    let batch: Vec<_> = out.iter().map(bits).collect();
+    let single: Vec<_> = points
+        .iter()
+        .map(|p| bits(&world.sample(*p, tick)))
+        .collect();
+    assert_eq!(batch, single, "tick {tick}");
+    batch
+}
+
+#[test]
+fn an_unmoved_body_gives_the_same_bits() {
+    let points = mixed_points();
+    let still = mixed_world();
+    let mut moved = mixed_world();
+    // Authored heights and flows of -0.0 keep their sign too.
+    let zero = WaterBodyId(9);
+    let far = at(3_000.0, 0.0, 3_000.0);
+    moved
+        .insert(
+            zero,
+            WaterBody::lake(corners(3_000.0, 3_000.0, 5.0), -0.0, 0.0),
+        )
+        .unwrap();
+    let authored = bits(&moved.sample(far, 0));
+    for id in [LAKE, RIVER, POOL, zero] {
+        moved.set_rise(id, 2.7, 100, 33).unwrap();
+        moved.set_rise(id, -0.4, 120, 0).unwrap();
+        moved.set_rise(id, 0.0, 150, 77).unwrap();
+        assert_eq!(moved.rise_keys(id).len(), 3);
+    }
+    for tick in [0, 50, 100, 228, 1_000, 1 << 40] {
+        assert_eq!(read(&still, &points, tick), read(&moved, &points, tick));
+        assert_eq!(bits(&moved.sample(far, tick)), authored);
+    }
+    assert_ne!(read(&still, &points, 130), read(&moved, &points, 130));
+    // Back by its level, and with its keys taken away.
+    moved.set_level(LAKE, 9.0, 2_000, 10).unwrap();
+    moved.set_level(LAKE, 1.3, 2_100, 10).unwrap();
+    assert_eq!(read(&still, &points, 2_111), read(&moved, &points, 2_111));
+    moved.set_rise_keys(RIVER, &[]).unwrap();
+    for tick in [101, 121] {
+        let p = [at(50.0, 0.0, 3.0)];
+        assert_eq!(read(&still, &p, tick), read(&moved, &p, tick));
+    }
+}
+
+#[test]
+fn a_level_moves_in_a_straight_line() {
+    let mut world = mixed_world();
+    // As docs/guide/water.md has it: to 3 m over 20 seconds.
+    let (from, over) = (1_000_u64, 20 * HZ);
+    world.set_level(LAKE, 3.0, from, over).unwrap();
+    let middle = at(0.0, 0.0, 500.0);
+    let rise = 3.0 - 1.3;
+    let end = from + u64::from(over);
+    for tick in from - 5..end + 5 {
+        let into = tick.clamp(from, end) - from;
+        let expect = rise * (into as f64 / f64::from(over));
+        assert_eq!(world.rise_m(LAKE, tick, 0.0), Some(expect), "tick {tick}");
+        let s = world.sample(middle, tick).unwrap();
+        assert_eq!(s.surface_height_m, 1.3 + expect);
+        assert_eq!(s.depth_m, (3.0 + expect) as f32);
+        assert_eq!(s.normal, Vec3::Y);
+        // The speed of the tick that ended here.
+        let speed = if tick > from && tick <= end {
+            (rise / 20.0) as f32
+        } else {
+            0.0
+        };
+        assert_eq!((s.flow_mps.x, s.flow_mps.z), (0.0, 0.0));
+        assert!((s.flow_mps.y - speed).abs() <= 1e-7, "{}", s.flow_mps.y);
+        // Between two ticks, their mix.
+        let next = world.rise_m(LAKE, tick + 1, 0.0).unwrap();
+        for alpha in [0.25, 0.5, 0.9] {
+            let mixed = world.rise_m(LAKE, tick, alpha).unwrap();
+            assert!((mixed - (expect + (next - expect) * alpha)).abs() <= 1e-12);
+        }
+        for (alpha, clamped) in [
+            (1.0, next),
+            (7.0, next),
+            (f64::INFINITY, next),
+            (-3.0, expect),
+            (f64::NAN, expect),
+        ] {
+            assert_eq!(world.rise_m(LAKE, tick, alpha), Some(clamped));
+        }
+    }
+    let last = world.sample(middle, end).unwrap().surface_height_m;
+    assert!((last - 3.0).abs() <= 1e-12);
+    assert_eq!(world.rise_m(LAKE, u64::MAX, 1.0), Some(rise));
+    // A river rises whole: its slope and its current along the ground stay.
+    let still = mixed_world();
+    world.set_rise(RIVER, 1.5, 10, 30).unwrap();
+    let p = at(60.0, 0.0, 4.0);
+    let (a, b) = (still.sample(p, 25).unwrap(), world.sample(p, 25).unwrap());
+    assert_eq!(b.surface_height_m, a.surface_height_m + 0.75);
+    assert_eq!(b.normal, a.normal);
+    assert_eq!((b.flow_mps.x, b.flow_mps.z), (a.flow_mps.x, a.flow_mps.z));
+    assert!((b.flow_mps.y - a.flow_mps.y - 3.0).abs() <= 1e-6);
+    assert!((b.depth_m - a.depth_m - 0.75).abs() <= 1e-6);
+}
+
+#[test]
+fn a_move_at_once_is_there_at_its_tick() {
+    let mut world = mixed_world();
+    let p = at(0.0, 0.0, 500.0);
+    world.set_rise(LAKE, 0.5, 40, 0).unwrap();
+    let height = |world: &WaterWorld, tick| world.sample(p, tick).unwrap().surface_height_m;
+    assert_eq!(height(&world, 39), 1.3);
+    assert_eq!(height(&world, 40), 1.8);
+    // It moved in one tick, so it has that speed for one tick, and never an infinite one.
+    let flow = |world: &WaterWorld, tick| world.sample(p, tick).unwrap().flow_mps.y;
+    assert_eq!([39, 40, 41].map(|t| flow(&world, t)), [0.0, 30.0, 0.0]);
+    // At tick 0 there is no tick before.
+    world.set_rise(LAKE, 0.25, 0, 0).unwrap();
+    assert_eq!(
+        world.rise_keys(LAKE),
+        [RiseKey {
+            from_tick: 0,
+            from_m: 0.25,
+            to_tick: 0,
+            to_m: 0.25
+        }]
+    );
+    assert_eq!((height(&world, 0), flow(&world, 0)), (1.55, 0.0));
+    // Twice at one tick: the last call holds, and the tick before still reads the same.
+    world.set_rise(LAKE, 1.0, 90, 0).unwrap();
+    world.set_rise(LAKE, 2.0, 90, 0).unwrap();
+    assert_eq!(world.rise_m(LAKE, 89, 0.0), Some(0.25));
+    assert_eq!(world.rise_m(LAKE, 90, 0.0), Some(2.0));
+}
+
+/// A game's calls at one tick: every body on its own path, some at once, some over a time that
+/// the next tick's call cuts short.
+fn drive(world: &mut WaterWorld, tick: u64) {
+    let wobble = |k: u64| ((tick * k) % 97) as f64 * 0.013 - 0.3;
+    world.set_level(LAKE, 1.0 + wobble(31), tick, 1).unwrap();
+    world.set_rise(RIVER, wobble(17), tick, 45).unwrap();
+    world.set_rise(POOL, wobble(5), tick, 0).unwrap();
+}
+
+#[test]
+fn a_rollback_reads_what_it_read() {
+    let points = mixed_points();
+    let mut world = mixed_world();
+    let mut seen = Vec::new();
+    for tick in 0..1_000 {
+        drive(&mut world, tick);
+        if tick >= 900 {
+            seen.push((tick, read(&world, &points, tick)));
+        }
+    }
+    for id in [LAKE, RIVER, POOL] {
+        assert_eq!(world.rise_keys(id).len(), MAX_RISE_KEYS);
+    }
+    // More than the last 64, read again, and then replayed with the same calls.
+    for (tick, before) in &seen {
+        assert_eq!(&read(&world, &points, *tick), before, "tick {tick}");
+    }
+    for (tick, before) in &seen[36..] {
+        drive(&mut world, *tick);
+        assert_eq!(&read(&world, &points, *tick), before, "tick {tick}");
+    }
+}
+
+#[test]
+fn a_move_never_changes_a_tick_before_it() {
+    // Long moves cut short at any point, whose fractions do not come out even.
+    let points = [
+        at(0.0, 0.0, 500.0),
+        at(60.0, 0.0, 4.0),
+        at(0.0, 0.0, -300.0),
+    ];
+    let mut rng = Rng::stream(37, StreamId::from_name("euc_env_water.tests.cuts"));
+    for big in [0, 1 << 53, u64::MAX / 2] {
+        let mut world = mixed_world();
+        let mut now = big + 400;
+        for _ in 0..200 {
+            let ticks = now - 125..now;
+            let before: Vec<_> = ticks.clone().map(|t| read(&world, &points, t)).collect();
+            for id in [LAKE, RIVER, POOL] {
+                let rise = rng.f64() * 2.0 - 0.7;
+                let over = (rng.f64() * 700.0) as u32;
+                world.set_rise(id, rise, now, over).unwrap();
+                let keys = world.rise_keys(id);
+                assert!(keys.len() <= MAX_RISE_KEYS);
+                assert!(keys.windows(2).all(|k| k[0].from_tick < k[1].from_tick));
+                let end = now + u64::from(over);
+                assert_eq!(world.rise_m(id, end, 0.0), Some(rise));
+            }
+            for (tick, before) in ticks.zip(&before) {
+                assert_eq!(&read(&world, &points, tick), before, "{tick} of {now}");
+            }
+            now += 1 + (rng.f64() * 300.0) as u64;
+        }
+    }
+}
+
+/// Every tick's rise at three points of its way to the next, and what a sample reads there.
+fn line_bits(world: &WaterWorld, ticks: std::ops::Range<u64>) -> Vec<(u64, Vec<u64>)> {
+    let middle = at(0.0, 0.0, 500.0);
+    ticks
+        .map(|tick| {
+            let mut read = bits(&world.sample(middle, tick));
+            for alpha in [0.0, 0.37, 1.0] {
+                read.push(world.rise_m(LAKE, tick, alpha).unwrap().to_bits());
+            }
+            (tick, read)
+        })
+        .collect()
+}
+
+/// Makes a call with `at_tick`, and asserts that no tick before it changes. An `alpha` above 0
+/// reads the next tick too, so the last tick before the call is compared at `alpha` 0 alone.
+fn assert_keeps_the_past(world: &mut WaterWorld, at_tick: u64, call: impl Fn(&mut WaterWorld)) {
+    let past = |world: &WaterWorld| {
+        let mut read = line_bits(world, 0..at_tick);
+        let last = &mut read.last_mut().unwrap().1;
+        last.truncate(last.len() - 2);
+        read
+    };
+    let before = past(world);
+    call(world);
+    for (before, after) in before.iter().zip(&past(world)) {
+        assert_eq!(before, after, "a call at {at_tick}");
+    }
+}
+
+#[test]
+fn a_call_far_ahead_keeps_the_line_that_runs() {
+    // A lake rises 10 m over 3,600 ticks. At tick 200 a call is made for a later tick.
+    for (ahead, over) in [60, 127, 200, 900]
+        .into_iter()
+        .flat_map(|ahead| [0, 1, 60, 5_000].map(|over| (ahead, over)))
+    {
+        let mut world = mixed_world();
+        world.set_rise(LAKE, 10.0, 0, 3_600).unwrap();
+        let at_tick = 200 + ahead;
+        assert_keeps_the_past(&mut world, at_tick, |world| {
+            world.set_rise(LAKE, 3.0, at_tick, over).unwrap();
+        });
+        assert_eq!(world.rise_m(LAKE, 200, 0.0), Some(10.0 * (200.0 / 3_600.0)));
+        let end = at_tick + u64::from(over);
+        assert_eq!(world.rise_m(LAKE, end, 0.0), Some(3.0));
+    }
+}
+
+#[test]
+fn cutting_a_planned_leg_keeps_the_ones_before_it() {
+    // Three legs planned at once, then the later ones cut, each at several places.
+    for (third, second, over) in [(2_900, 1_700, 60), (2_101, 1_001, 0), (3_899, 1_999, 777)] {
+        let mut world = mixed_world();
+        world.set_rise(LAKE, 7.3, 100, 900).unwrap();
+        world.set_rise(LAKE, -1.9, 1_000, 1_000).unwrap();
+        world.set_rise(LAKE, 4.1, 2_100, 1_800).unwrap();
+        for at_tick in [third, second] {
+            assert_keeps_the_past(&mut world, at_tick, |world| {
+                world.set_rise(LAKE, 0.7, at_tick, over).unwrap();
+            });
+        }
+        // The leg that runs is cut last.
+        assert_keeps_the_past(&mut world, 613, |world| {
+            world.set_rise(LAKE, 2.2, 613, over).unwrap();
+        });
+        assert_eq!(world.rise_m(LAKE, 10_000, 0.0), Some(2.2));
+    }
+}
+
+#[test]
+fn two_calls_at_one_tick_keep_the_past() {
+    // At once to 1 m, and from there on to 3 m: the ticks before still read the authored level.
+    for over in [0, 1, 120] {
+        let mut world = mixed_world();
+        world.set_rise(LAKE, 1.0, 90, 0).unwrap();
+        for _ in 0..2 {
+            assert_keeps_the_past(&mut world, 90, |world| {
+                world.set_rise(LAKE, 3.0, 90, over).unwrap();
+            });
+            assert_eq!(world.rise_m(LAKE, 89, 0.0), Some(0.0));
+            let there = if over == 0 { 3.0 } else { 1.0 };
+            assert_eq!(world.rise_m(LAKE, 90, 0.0), Some(there));
+        }
+    }
+}
+
+#[test]
+fn a_call_every_tick_keeps_126_ticks() {
+    for over in [0, 1, 45] {
+        let mut world = mixed_world();
+        let mut read: Vec<(u64, Vec<u64>)> = Vec::new();
+        for tick in 0..400 {
+            if tick >= 126 {
+                let past = tick as usize - 126;
+                let mut now = line_bits(&world, tick - 126..tick);
+                now.iter_mut().for_each(|(_, bits)| bits.truncate(10));
+                assert_eq!(now, read[past..], "over {over}, before tick {tick}");
+            }
+            let rise = ((tick * 31) % 97) as f64 * 0.013 - 0.3;
+            world.set_rise(LAKE, rise, tick, over).unwrap();
+            let mut now = line_bits(&world, tick..tick + 1).remove(0);
+            now.1.truncate(10);
+            read.push(now);
+        }
+    }
+}
+
+#[test]
+fn a_move_before_the_keys_drops_them() {
+    let mut world = mixed_world();
+    world.set_rise(LAKE, 1.0, 500, 100).unwrap();
+    world.set_rise(LAKE, 2.0, 700, 0).unwrap();
+    // Before every key the lake stood as authored, so the move starts there.
+    world.set_rise(LAKE, 0.5, 200, 50).unwrap();
+    let key = |from_tick, from_m, to_tick, to_m| RiseKey {
+        from_tick,
+        from_m,
+        to_tick,
+        to_m,
+    };
+    assert_eq!(world.rise_keys(LAKE), [key(200, 0.0, 250, 0.5)]);
+    assert_eq!(world.rise_m(LAKE, 10_000, 0.0), Some(0.5));
+    // Once the oldest keys have gone, a tick before the rest holds what the oldest one kept
+    // starts from.
+    for tick in 0..300 {
+        world.set_rise(POOL, 1.0 + tick as f64, tick, 0).unwrap();
+    }
+    let first = world.rise_keys(POOL)[0];
+    assert_eq!(first, key(172, 172.0, 172, 173.0));
+    assert_eq!(world.rise_m(POOL, 3, 0.0), Some(172.0));
+    world.set_rise(POOL, 0.0, 3, 10).unwrap();
+    assert_eq!(world.rise_keys(POOL), [key(3, 172.0, 13, 0.0)]);
+}
+
+#[test]
+fn a_late_joiner_agrees() {
+    let points = mixed_points();
+    let mut server = mixed_world();
+    for tick in 0..300 {
+        drive(&mut server, tick);
+    }
+    server.set_level(LAKE, 4.0, 310, 1_000).unwrap();
+    server.set_rise(RIVER, -1.0, 305, 77).unwrap();
+    let mut joined = mixed_world();
+    // It had moves of its own: they are replaced.
+    joined.set_rise(LAKE, 77.0, 5, 5).unwrap();
+    for id in [LAKE, RIVER, POOL] {
+        joined.set_rise_keys(id, server.rise_keys(id)).unwrap();
+        assert_eq!(joined.rise_keys(id), server.rise_keys(id));
+    }
+    let agree = |a: &WaterWorld, b: &WaterWorld| {
+        for tick in (150..400).chain([1_000, 1_310, 5_000]) {
+            assert_eq!(read(a, &points, tick), read(b, &points, tick));
+        }
+    };
+    agree(&server, &joined);
+    // And after the same later call.
+    for world in [&mut server, &mut joined] {
+        world.set_level(LAKE, 0.0, 399, 120).unwrap();
+    }
+    agree(&server, &joined);
+    // A body that streams out and in again takes its keys back.
+    let keys = server.rise_keys(LAKE).to_vec();
+    let body = server.remove(LAKE).unwrap();
+    server.insert(LAKE, body).unwrap();
+    assert!(server.rise_keys(LAKE).is_empty());
+    server.set_rise_keys(LAKE, &keys).unwrap();
+    agree(&server, &joined);
+}
+
+#[test]
+fn a_drained_body_is_dry() {
+    let mut world = WaterWorld::new(HZ).unwrap();
+    world
+        .insert(LAKE, WaterBody::lake(corners(0.0, 500.0, 60.0), 1.0, 3.0))
+        .unwrap();
+    // A pond in the lake's bed, lower and of a lesser priority: it shows once the lake is gone.
+    let mut pond = WaterBody::lake(corners(0.0, 500.0, 5.0), -1.5, 1.0);
+    pond.priority = 0;
+    world.insert(WaterBodyId(8), pond).unwrap();
+    world
+        .insert(RIVER, WaterBody::new(straight_river()))
+        .unwrap();
+    // Down 6 m in 60 ticks: 3 m at tick 30, where the depth is 0.
+    world.set_level(LAKE, -5.0, 0, 60).unwrap();
+    let side = at(30.0, 0.0, 500.0);
+    let s = world.sample(side, 29).unwrap();
+    assert!((s.depth_m - 0.1).abs() < 1e-6 && (s.flow_mps.y + 6.0).abs() < 1e-5);
+    for tick in [30, 31, 60, 9_999] {
+        assert_eq!(world.sample(side, tick), None, "tick {tick}");
+    }
+    let middle = at(0.0, 0.0, 500.0);
+    assert_eq!(world.sample(middle, 29).unwrap().body, Some(LAKE));
+    let pond = world.sample(middle, 30).unwrap();
+    assert_eq!((pond.body, pond.depth_m), (Some(WaterBodyId(8)), 1.0));
+    // Filled again, it is back.
+    world.set_level(LAKE, 1.0, 100, 60).unwrap();
+    assert_eq!(world.sample(side, 160).unwrap().depth_m, 3.0);
+
+    // The river is 3 m deep on its centre line and 10 m to each bank, a parabola: fallen by
+    // 1.92 m it is dry from sqrt(1 - 0.64) = 0.6 of the way out.
+    world.set_rise(RIVER, -1.92, 0, 0).unwrap();
+    for z in [-9.9, -6.05, 6.05, 10.0] {
+        assert_eq!(world.sample(at(77.0, 0.0, z), 5), None, "z {z}");
+    }
+    for z in [-5.95, 0.0, 5.95] {
+        assert!(world.sample(at(77.0, 0.0, z), 5).unwrap().depth_m > 0.0);
+    }
+    let s = world.sample(at(77.0, 0.0, 0.0), 5).unwrap();
+    assert!((s.depth_m - 1.08).abs() < 1e-5);
+    world.set_rise(RIVER, -3.5, 10, 0).unwrap();
+    assert_eq!(world.sample(at(77.0, 0.0, 0.0), 10), None);
+}
+
+#[test]
+fn has_water_is_never_false_where_a_sample_finds_some() {
+    let mut rng = Rng::stream(37, StreamId::from_name("euc_env_water.tests.bounds"));
+    let points = mixed_points();
+    let mut found = Vec::new();
+    for round in 0..40 {
+        // No sea, whose answer would cover for the others.
+        let mut world = mixed_world();
+        world.remove(SEA).unwrap();
+        let mut now = 0;
+        for _ in 0..12 {
+            for id in [LAKE, RIVER, POOL] {
+                let rise = rng.f64() * 8.0 - 4.0;
+                let over = (rng.f64() * 50.0) as u32;
+                world.set_rise(id, rise, now, over).unwrap();
+            }
+            now += (rng.f64() * 60.0) as u64;
+        }
+        let mut wet = 0;
+        for tick in (0..now + 80).step_by(7) {
+            for p in &points {
+                let Some(s) = world.sample(*p, tick) else {
+                    continue;
+                };
+                wet += 1;
+                // A box of no size, on the surface.
+                let place = at(p.0.x, s.surface_height_m, p.0.z);
+                let there = DAabb::from_center_half_extents(place, DVec3::new(0.0, 0.0, 0.0));
+                assert!(world.has_water(&there), "round {round}, tick {tick}, {s:?}");
+                world.bodies_in(&there, &mut found);
+                assert!(found.contains(&s.body.unwrap()));
+            }
+        }
+        assert!(wet > 1_000);
+    }
+    // And it still rejects: above the highest key, and at the old level once the keys are gone.
+    let mut world = WaterWorld::new(HZ).unwrap();
+    world
+        .insert(LAKE, WaterBody::lake(corners(0.0, 0.0, 10.0), 20.0, 5.0))
+        .unwrap();
+    let level = |y| DAabb::from_center_half_extents(at(0.0, y, 0.0), DVec3::new(1.0, 0.5, 1.0));
+    world.set_level(LAKE, 40.0, 100, 60).unwrap();
+    assert!(world.has_water(&level(40.0)) && world.has_water(&level(20.0)));
+    assert!(!world.has_water(&level(41.0)) && !world.has_water(&level(14.0)));
+    world.set_level(LAKE, 10.0, 0, 0).unwrap();
+    assert!(!world.has_water(&level(20.0)), "drained at every tick kept");
+    world.set_rise_keys(LAKE, &[]).unwrap();
+    assert!(world.has_water(&level(20.0)) && !world.has_water(&level(40.0)));
+}
+
+#[test]
+fn the_bounds_follow_a_line_cut_short() {
+    let mut world = WaterWorld::new(HZ).unwrap();
+    world
+        .insert(LAKE, WaterBody::lake(corners(0.0, 0.0, 10.0), 20.0, 5.0))
+        .unwrap();
+    let level = |y| DAabb::from_center_half_extents(at(0.0, y, 0.0), DVec3::new(1.0, 0.5, 1.0));
+    world.set_level(LAKE, 40.0, 100, 60).unwrap();
+    // Cut short half way: the level it was on its way to is never reached.
+    world.set_level(LAKE, 20.0, 130, 60).unwrap();
+    assert!(world.has_water(&level(29.0)) && !world.has_water(&level(31.0)));
+    // Drawn between two ticks, it is inside its bounds too.
+    let mut found = Vec::new();
+    for (tick, alpha) in (90..200).flat_map(|t| [0.0, 0.3, 1.0].map(|a| (t, a))) {
+        let drawn = world.still_surfaces(tick, alpha).next().unwrap().level_m;
+        let there = DAabb::from_center_half_extents(at(0.0, drawn, 0.0), DVec3::new(0.0, 0.0, 0.0));
+        assert!(world.has_water(&there), "tick {tick}, alpha {alpha}");
+        world.bodies_in(&there, &mut found);
+        assert_eq!(found, [LAKE]);
+    }
+}
+
+#[test]
+fn moves_that_cannot_be_made_are_refused() {
+    let mut world = mixed_world();
+    world.set_rise(LAKE, 1.0, 10, 20).unwrap();
+    let kept = world.rise_keys(LAKE).to_vec();
+    let nobody = WaterBodyId(99);
+    let line = |from_tick, from_m, to_tick, to_m| RiseKey {
+        from_tick,
+        from_m,
+        to_tick,
+        to_m,
+    };
+    let key = |tick, rise_m| line(tick, rise_m, tick, rise_m);
+    let unknown = Err(WaterError::UnknownBody(nobody));
+    assert_eq!(world.set_rise(nobody, 1.0, 0, 0), unknown);
+    assert_eq!(world.set_level(nobody, 1.0, 0, 0), unknown);
+    assert_eq!(world.set_rise_keys(nobody, &[]), unknown);
+    let sea = Err(WaterError::CannotMove(SEA));
+    assert_eq!(world.set_rise(SEA, 1.0, 0, 0), sea);
+    assert_eq!(world.set_level(SEA, 1.0, 0, 0), sea);
+    assert_eq!(world.set_rise_keys(SEA, &[key(0, 1.0)]), sea);
+    assert_eq!(
+        world.set_level(RIVER, 1.0, 0, 0),
+        Err(WaterError::CannotMove(RIVER))
+    );
+    for id in [nobody, SEA] {
+        assert_eq!(world.rise_m(id, 0, 0.0), None);
+        assert!(world.rise_keys(id).is_empty());
+    }
+    let bad = Err(WaterError::BadRise);
+    for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, MAX_RISE_M * 1.1] {
+        assert_eq!(world.set_rise(LAKE, number, 15, 5), bad);
+        assert_eq!(world.set_level(LAKE, number, 15, 5), bad);
+        assert_eq!(world.set_rise_keys(LAKE, &[line(0, number, 9, 1.0)]), bad);
+        assert_eq!(world.set_rise_keys(LAKE, &[line(0, 1.0, 9, number)]), bad);
+    }
+    // An end past the last tick; keys out of order, twice at a tick, ending before they begin,
+    // and too many.
+    assert_eq!(world.set_rise(LAKE, 2.0, u64::MAX - 1, 2), bad);
+    assert_eq!(world.set_rise_keys(LAKE, &[key(5, 0.0), key(4, 1.0)]), bad);
+    assert_eq!(world.set_rise_keys(LAKE, &[key(5, 0.0), key(5, 1.0)]), bad);
+    assert_eq!(world.set_rise_keys(LAKE, &[line(5, 0.0, 4, 1.0)]), bad);
+    let many: Vec<_> = (0..=MAX_RISE_KEYS as u64).map(|t| key(t, 0.1)).collect();
+    assert_eq!(world.set_rise_keys(LAKE, &many), bad);
+    // Nothing changed, and the most there may be are taken.
+    assert_eq!(world.rise_keys(LAKE), kept);
+    assert_eq!(world.rise_m(LAKE, 20, 0.0), Some(0.5));
+    assert_eq!(world.set_rise_keys(LAKE, &many[1..]), Ok(()));
+    // The last ticks there are.
+    assert_eq!(world.set_rise(LAKE, 2.0, u64::MAX - 1, 1), Ok(()));
+    assert_eq!(world.rise_m(LAKE, u64::MAX, 1.0), Some(2.0));
+}
+
+#[test]
+fn the_still_surfaces_are_what_a_sample_reads() {
+    let world = mixed_world();
+    let still = |world: &WaterWorld, tick, alpha| -> Vec<_> {
+        world.still_surfaces(tick, alpha).collect::<Vec<_>>()
+    };
+    // The lakes and pools alone, by id.
+    let kinds: Vec<_> = still(&world, 0, 0.0)
+        .iter()
+        .map(|s| (s.id, s.kind))
+        .collect();
+    let want: Vec<_> = world
+        .bodies()
+        .filter(|(_, b)| matches!(b.kind(), WaterBodyKind::Lake | WaterBodyKind::Pool))
+        .map(|(id, b)| (id, b.kind()))
+        .collect();
+    assert!(!want.is_empty());
+    assert_eq!(kinds, want);
+
+    let mut world = WaterWorld::new(HZ).unwrap();
+    let outline = corners(0.0, 0.0, 10.0);
+    world
+        .insert(LAKE, WaterBody::lake(outline.clone(), 1.3, 3.0))
+        .unwrap();
+    let first = still(&world, 0, 0.0).remove(0);
+    assert_eq!(first.outline.as_ref(), outline.as_slice());
+    world.set_level(LAKE, 2.0, 100, 7).unwrap();
+    for tick in 95..115 {
+        let s = still(&world, tick, 0.0).remove(0);
+        let sampled = world.sample(at(1.0, 0.0, 1.0), tick).unwrap();
+        assert_eq!(s.level_m.to_bits(), sampled.surface_height_m.to_bits());
+        assert!(std::sync::Arc::ptr_eq(&s.outline, &first.outline));
+        let next = still(&world, tick + 1, 0.0).remove(0).level_m;
+        let half = still(&world, tick, 0.5).remove(0).level_m;
+        assert!((half - 0.5 * (s.level_m + next)).abs() < 1e-12);
+        assert_eq!(still(&world, tick, 7.0).remove(0).level_m, next);
+    }
+    // Drained: gone from the tick `sample` says so, and back once it is filled.
+    world.set_level(LAKE, -5.0, 200, 60).unwrap();
+    for tick in 195..270 {
+        let wet = world.sample(at(1.0, 0.0, 1.0), tick).is_some();
+        assert_eq!(still(&world, tick, 0.0).len(), usize::from(wet), "{tick}");
+    }
+    assert!(still(&world, 270, 0.0).is_empty());
+    world.set_level(LAKE, 1.0, 300, 60).unwrap();
+    assert_eq!(still(&world, 360, 0.0).len(), 1);
+}
+
+#[test]
+fn the_river_surfaces_are_what_a_sample_reads() {
+    const RIVER: WaterBodyId = WaterBodyId(3);
+    let mut world = mixed_world();
+    let count = |world: &WaterWorld| {
+        let rivers = world.bodies();
+        rivers
+            .filter(|(_, b)| b.kind() == WaterBodyKind::River)
+            .count()
+    };
+    assert_eq!(world.river_surfaces(0, 0.0).count(), count(&world));
+
+    world = WaterWorld::new(HZ).unwrap();
+    world
+        .insert(RIVER, WaterBody::new(straight_river()))
+        .unwrap();
+    let first = world.river_surfaces(0, 0.0).next().unwrap();
+    assert_eq!((first.id, first.priority, first.rise_m), (RIVER, 2, 0.0));
+    let ends = [first.sections[0], first.sections[first.sections.len() - 1]];
+    assert_eq!(ends.map(|s| [s.x, s.y]), [[0.0, 12.0], [200.0, 10.0]]);
+    assert_eq!(ends[0].half_width_m, 10.0);
+    world.set_rise(RIVER, 1.5, 100, 7).unwrap();
+    for tick in 95..115 {
+        let s = world.river_surfaces(tick, 0.0).next().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&s.sections, &first.sections));
+        // On the first section the centre line has that section's height and depth.
+        let section = &s.sections[0];
+        let sampled = world.sample(at(section.x, 0.0, section.z), tick).unwrap();
+        assert_eq!(section.y + s.rise_m, sampled.surface_height_m);
+        let next = world.river_surfaces(tick + 1, 0.0).next().unwrap().rise_m;
+        let half = world.river_surfaces(tick, 0.5).next().unwrap().rise_m;
+        assert!((half - 0.5 * (s.rise_m + next)).abs() < 1e-12);
+    }
+    // Gone from the tick no sample finds any of it: 3 m deep on its centre line.
+    world.set_rise(RIVER, -5.0, 200, 60).unwrap();
+    for tick in 195..270 {
+        let wet = world.sample(at(50.0, 0.0, 0.0), tick).is_some();
+        let drawn = world.river_surfaces(tick, 0.0).count();
+        assert_eq!(drawn, usize::from(wet), "{tick}");
+    }
+}
+
+#[test]
+fn a_float_drifts_down_the_river() {
+    // 200 m of a bend that starts 20 m in radius and opens by 10 m a turn, so that the river, 6 m
+    // wide, never meets itself.
+    let mut points = Vec::new();
+    let (mut turn, mut run) = (0.0f64, 0.0f64);
+    let radius = |turn: f64| 20.0 + 10.0 * turn / std::f64::consts::TAU;
+    while run <= 210.0 {
+        let r = radius(turn);
+        points.push(RiverPoint {
+            pos: at(r * turn.cos(), 0.0, r * turn.sin()),
+            width_m: 6.0,
+            depth_m: 2.0,
+            speed_mps: 2.0,
+        });
+        turn += 4.0 / r;
+        run += 4.0;
+    }
+    let mut world = WaterWorld::new(HZ).unwrap();
+    world
+        .insert(WaterBodyId(1), WaterBody::new(WaterShape::River { points }))
+        .unwrap();
+    let river = world.river_surfaces(0, 0.0).next().unwrap();
+    // How far off the centre line a point is, and how far down it.
+    let place = |x: f64, z: f64| {
+        let (mut best, mut before) = ((f64::INFINITY, 0.0), 0.0);
+        for pair in river.sections.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let (ex, ez) = (b.x - a.x, b.z - a.z);
+            let long = ex.hypot(ez);
+            let u = (((x - a.x) * ex + (z - a.z) * ez) / (long * long)).clamp(0.0, 1.0);
+            let off = (a.x + ex * u - x).hypot(a.z + ez * u - z);
+            if off < best.0 {
+                best = (off, before + u * long);
+            }
+            before += long;
+        }
+        best
+    };
+    let drift = || {
+        let (mut x, mut z) = (river.sections[1].x, river.sections[1].z);
+        let began = place(x, z).1;
+        let (mut summed, mut gone, mut worst) = (0.0f64, 0.0f64, 0.0f64);
+        let mut bits = Vec::new();
+        for tick in 0.. {
+            let s = world.sample(at(x, 0.0, z), tick).expect("never ashore");
+            let step = s.flow_mps * (1.0 / HZ as f32);
+            summed += f64::from(s.flow_mps.length()) / f64::from(HZ);
+            let before = [x, z];
+            x += f64::from(step.x);
+            z += f64::from(step.z);
+            gone += (x - before[0]).hypot(z - before[1]);
+            let (off, down) = place(x, z);
+            worst = worst.max(off);
+            bits.extend([x.to_bits(), z.to_bits()]);
+            if down - began >= 200.0 {
+                println!(
+                    "{tick} ticks: {worst:.3} m off the line, {gone:.3} m gone, {summed:.3} m \
+                     summed, {:.3} m of the line",
+                    down - began
+                );
+                break;
+            }
+        }
+        assert!(worst <= 0.25, "{worst} m off its line");
+        assert!((gone / summed - 1.0).abs() <= 1e-3, "{gone} for {summed}");
+        bits
+    };
+    assert_eq!(drift(), drift());
 }

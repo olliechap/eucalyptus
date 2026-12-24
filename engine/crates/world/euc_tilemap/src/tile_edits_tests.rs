@@ -1,4 +1,4 @@
-//! TILE-17: edits to a streamed map: drawn, read and collided with as if the whole map had been
+//! TILE-17 and TILE-20: edits to a streamed map: drawn, read and collided with as if the whole map had been
 //! edited, kept while their chunks come and go, bounded, saved and restored, and the same
 //! whatever the load timing.
 
@@ -11,9 +11,9 @@ use crate::tile_stream_tests::{
     world_use, WalkEdit, IO_PATH, MAP_ID, MARGINS, TICKS,
 };
 use crate::{
-    write_chunked, CellClasses, CellGrid, CellRead, ChunkKey, ChunkedMap, CollisionWorld, DrawPass,
-    IoChunkReads, LayerRef, MemoryChunkSource, PixelRect, StreamedTileMap, TileEdits, TileMapAsset,
-    TilemapError, EMPTY_TILE, FLIP_X, STREAM_EDITS_MB,
+    write_chunked, CellClasses, CellGrid, CellRead, ChunkKey, ChunkOptions, ChunkedMap,
+    CollisionWorld, DrawPass, IoChunkReads, LayerRef, MemoryChunkSource, PixelRect,
+    StreamedTileMap, TileEdits, TileMapAsset, TilemapError, EMPTY_TILE, FLIP_X, STREAM_EDITS_MB,
 };
 
 /// One edit: a tile layer's (2 or 3) or the value layer's cell.
@@ -264,11 +264,18 @@ fn bad_edits_and_saves_are_refused_and_change_nothing() {
         map.set_tile(2, 0, 0, 64, 0),
         map.set_tile(3, 0, 0, 16, 0),
         map.set_tile(2, 0, 0, 1, 8),
-        // The layers in the meta, and none.
-        map.set_tile(0, 0, 0, 1, 0),
-        map.set_tile(1, 0, 0, 1, 0),
-        map.set_tile(9, 0, 0, 1, 0),
+        // The layers in the meta by the same rules: off the small one, past the far one's set.
+        map.set_tile(1, 4, 0, 1, 0),
+        map.set_tile(1, 0, -1, 1, 0),
+        map.set_tile(0, 0, 0, 64, 0),
+        map.set_tile(0, 0, 0, 1, 8),
+        // No such layer.
+        map.set_tile(4, 0, 0, 1, 0),
         map.set_value(1, 0, 0, 1),
+        map.reset_cell(LayerRef::Tile(4), 0, 0).map(|_| ()),
+        map.reset_cell(LayerRef::Value(1), 0, 0).map(|_| ()),
+        map.reset_cell(LayerRef::Tile(1), 0, 4).map(|_| ()),
+        map.reset_cell(LayerRef::Value(0), -1, 0).map(|_| ()),
     ];
     for (i, result) in bad.into_iter().enumerate() {
         assert!(matches!(result, Err(TilemapError::Edit(_))), "{i}");
@@ -276,12 +283,13 @@ fn bad_edits_and_saves_are_refused_and_change_nothing() {
     assert_eq!(map.save_edits(), kept);
 
     type Damage = fn(&mut TileEdits);
-    let damages: [Damage; 11] = [
+    let damages: [Damage; 12] = [
         |e| e.layers[0].width += 1,
         |e| e.layers[1].height -= 1,
         |e| e.layers.swap(0, 1),
         |e| e.layers[1] = e.layers[0].clone(),
         |e| e.layers[0].layer = LayerRef::Tile(1),
+        |e| e.layers[1].layer = LayerRef::Value(1),
         |e| e.layers[0].cells[0].0 = 75,
         |e| e.layers[0].cells[0].1 = u32::MAX,
         |e| e.layers[0].cells[0].2 = 16,
@@ -416,4 +424,261 @@ fn an_edited_walk_is_the_same_whatever_the_load_timing() {
         let slow = &mut MemoryChunkSource::new(bytes.clone()).with_delays(seed, delay);
         assert_eq!(bits(&walk_streamed(&bytes, slow, &edits)), bits(&whole));
     }
+}
+
+/// A [`test_map`] with a value layer too small to stream beside its parallax and small layers.
+fn mixed_map(w: u32, h: u32, seed: u64) -> TileMapAsset {
+    let mut asset = test_map(w, h, seed);
+    let mut small = asset.values[0].clone();
+    small.name = "small".into();
+    (small.width, small.height) = (9, 5);
+    small.values = (0..45).map(|v| v % 4).collect();
+    asset.values.push(small);
+    asset.validate().unwrap();
+    asset
+}
+
+/// One cell of any layer: a tile and flip, or a value.
+type AnyEdit = (LayerRef, (i32, i32), u16, u8);
+
+/// Seeded edits over every layer of `asset`, streamed or not.
+fn seeded_anywhere(asset: &TileMapAsset, seed: u64, count: u32) -> Vec<AnyEdit> {
+    let mut rng = Rng::stream(seed, StreamId::from_name("tile_edits_anywhere"));
+    (0..count)
+        .map(|_| {
+            let i = rng.range_u32(0..6) as u16;
+            let (layer, w, h) = if i < 4 {
+                let tiles = &asset.map.layers[usize::from(i)].tiles;
+                (LayerRef::Tile(i), tiles.width, tiles.height)
+            } else {
+                let values = &asset.values[usize::from(i - 4)];
+                (LayerRef::Value(i - 4), values.width, values.height)
+            };
+            let at = (rng.range_u32(0..w) as i32, rng.range_u32(0..h) as i32);
+            match layer {
+                LayerRef::Tile(_) if rng.range_u32(0..5) == 0 => (layer, at, EMPTY_TILE, 0),
+                LayerRef::Tile(_) => {
+                    let (tile, flip) = (rng.range_u32(0..16), rng.range_u32(0..8));
+                    (layer, at, tile as u16, flip as u8)
+                }
+                LayerRef::Value(_) => (layer, at, rng.range_u32(0..256) as u16, 0),
+            }
+        })
+        .collect()
+}
+
+fn edit_both(map: &mut StreamedTileMap, whole: &mut TileMapAsset, edits: &[AnyEdit]) {
+    for &(layer, (c, r), cell, flip) in edits {
+        match layer {
+            LayerRef::Tile(i) => {
+                map.set_tile(i, c, r, cell, flip).unwrap();
+                let tiles = &mut whole.map.layers[usize::from(i)].tiles;
+                assert!(tiles.set(c, r, cell) && tiles.set_flip(c, r, flip));
+            }
+            LayerRef::Value(i) => {
+                map.set_value(i, c, r, cell as u8).unwrap();
+                let values = &mut whole.values[usize::from(i)];
+                values.values[(r as u32 * values.width + c as u32) as usize] = cell as u8;
+            }
+        }
+    }
+}
+
+/// The layers `map` holds whole read, and give collision cells, as `asset`'s; needs nothing
+/// resident.
+fn assert_whole_layers_same(map: &StreamedTileMap, asset: &TileMapAsset) {
+    let set = &asset.tilesets[0];
+    for layer in [0u16, 1] {
+        let tiles = &asset.map.layers[usize::from(layer)].tiles;
+        for (c, r) in (0..tiles.height as i32).flat_map(|r| (0..75).map(move |c| (c, r))) {
+            let want = tiles.get(c, r).map_or(CellRead::Outside, CellRead::Cell);
+            assert_eq!(map.tile(layer, c, r), want, "{layer} {c},{r}");
+        }
+        let flags = CellGrid::from_layer(tiles, set, |f| f as u8);
+        for key in [(0, 0), (4, 2)] {
+            let mut want = CellGrid::filled(16, 16, 9);
+            for (c, r) in (0..16).flat_map(|r| (0..16).map(move |c| (c, r))) {
+                if let Some(v) = flags.get(key.0 * 16 + c, key.1 * 16 + r) {
+                    want.set(c, r, v);
+                }
+            }
+            let got = map.tile_cells(layer, set, key, (16, 16), 9, |f| f as u8);
+            assert_eq!(got, Some(want), "{layer} {key:?}");
+        }
+    }
+    let small = &asset.values[1];
+    for (c, r) in (0..5).flat_map(|r| (0..9).map(move |c| (c, r))) {
+        let want = CellRead::Cell(small.get(c, r).unwrap());
+        assert_eq!(map.value(1, c, r), want, "{c},{r}");
+    }
+    assert_eq!(
+        map.value_cells(1, (0, 0), (16, 16), 7),
+        Some(whole_cells(small, (0, 0), (16, 16), 7))
+    );
+}
+
+#[test]
+fn layers_that_do_not_stream_take_edits_as_the_whole_map_does() {
+    let asset = mixed_map(75, 50, 41);
+    for chunk in [16, 32, 256] {
+        let (mut map, bytes) = streamed(&asset, chunk, MARGINS);
+        assert_eq!(map.map().streamed().count(), 3);
+        let mut whole = asset.clone();
+        let edits = seeded_anywhere(&asset, u64::from(chunk), 900);
+        edit_both(&mut map, &mut whole, &edits);
+        for layer in [0, 1] {
+            assert_ne!(whole.map.layers[layer].tiles, asset.map.layers[layer].tiles);
+        }
+        // Before a single read: these layers are always there.
+        assert_eq!(map.stats().resident_chunks, 0);
+        assert_whole_layers_same(&map, &whole);
+        let mut source = MemoryChunkSource::new(bytes);
+        settle(&mut map, &[everything(&asset)], (0, 0), &mut source);
+        assert_whole_layers_same(&map, &whole);
+        // The draw of every layer, the parallax one at half the view's speed.
+        assert_same(&map, &whole);
+        // The cooked map underneath is as it was.
+        assert_eq!(
+            map.map().asset().map.layers[0].tiles,
+            asset.map.layers[0].tiles
+        );
+        // In the save with the rest, layers in order, and back in a map cut otherwise.
+        let saved = map.save_edits();
+        let layers: Vec<_> = saved.layers.iter().map(|l| l.layer).collect();
+        let tiles = (0..4).map(LayerRef::Tile);
+        let every: Vec<_> = tiles.chain((0..2).map(LayerRef::Value)).collect();
+        assert_eq!(layers, every);
+        let text = ron::to_string(&saved).unwrap();
+        let (mut other, other_bytes) = streamed(&asset, 64, MARGINS);
+        other.restore_edits(&ron::from_str(&text).unwrap()).unwrap();
+        assert_eq!(other.save_edits(), saved);
+        assert_whole_layers_same(&other, &whole);
+        let mut source = MemoryChunkSource::new(other_bytes);
+        settle(&mut other, &[everything(&asset)], (0, 0), &mut source);
+        assert_same(&other, &whole);
+    }
+}
+
+/// A save as TILE-17 wrote it: streamed layers only, its text fixed here.
+#[test]
+fn a_save_from_before_whole_layers_took_edits_still_restores() {
+    let text = "(layers:[\
+        (layer:Tile(2),width:75,height:50,cells:[(60,45,3,5),(1,46,65535,0)]),\
+        (layer:Value(0),width:75,height:50,cells:[(1,2,255,0),(74,49,7,0)])])";
+    let asset = mixed_map(75, 50, 42);
+    let (mut map, bytes) = streamed(&asset, 16, MARGINS);
+    let saved: TileEdits = ron::from_str(text).unwrap();
+    map.restore_edits(&saved).unwrap();
+    assert_eq!(map.save_edits(), saved);
+    assert_eq!(ron::to_string(&map.save_edits()).unwrap(), text);
+    let edited = |map: &StreamedTileMap| {
+        (
+            [map.tile(2, 60, 45), map.tile(2, 1, 46)],
+            [map.value(0, 1, 2), map.value(0, 74, 49)],
+        )
+    };
+    let want = (
+        [CellRead::Cell(3), CellRead::Cell(EMPTY_TILE)],
+        [CellRead::Cell(255), CellRead::Cell(7)],
+    );
+    let mut source = MemoryChunkSource::new(bytes);
+    settle(&mut map, &[everything(&asset)], (0, 0), &mut source);
+    assert_eq!(edited(&map), want);
+    // The map cooked again with layers that no longer stream takes it too, and at once.
+    let none = ChunkOptions {
+        min_layer_cells: 1 << 20,
+        ..options(16)
+    };
+    let bytes = write_chunked(&asset, &none).unwrap();
+    let mut whole = StreamedTileMap::new(ChunkedMap::decode(&bytes).unwrap(), MARGINS).unwrap();
+    assert_eq!(whole.map().streamed().count(), 0);
+    whole.restore_edits(&saved).unwrap();
+    assert_eq!(edited(&whole), want);
+}
+
+#[test]
+fn a_reset_cell_is_the_cooked_one_again() {
+    let asset = mixed_map(75, 50, 43);
+    let (mut map, bytes) = streamed(&asset, 16, MARGINS);
+    let mut source = MemoryChunkSource::new(bytes);
+    let mut whole = asset.clone();
+    let edits = seeded_anywhere(&asset, 43, 400);
+    edit_both(&mut map, &mut whole, &edits);
+    // Every other edited cell of each layer set back, half of them with nothing resident.
+    let kept = map.save_edits();
+    let mut expected = kept.clone();
+    let mut resets = Vec::new();
+    for layer in &mut expected.layers {
+        let mut n = 0;
+        layer.cells.retain(|&(c, r, ..)| {
+            n += 1;
+            if n % 2 == 0 {
+                resets.push((layer.layer, c as i32, r as i32));
+            }
+            n % 2 != 0
+        });
+    }
+    let (away, held) = resets.split_at(resets.len() / 2);
+    for (n, resets) in [away, held].into_iter().enumerate() {
+        for &(layer, c, r) in resets {
+            let before = map.stats();
+            assert!(map.reset_cell(layer, c, r).unwrap());
+            assert!(!map.reset_cell(layer, c, r).unwrap());
+            assert_eq!(map.stats().edited_cells, before.edited_cells - 1);
+        }
+        if n == 0 {
+            settle(&mut map, &[everything(&asset)], (0, 0), &mut source);
+        }
+    }
+    assert_eq!(map.save_edits(), expected);
+    // It counts as a map that never had them.
+    let (mut never, _) = streamed(&asset, 16, MARGINS);
+    never.restore_edits(&expected).unwrap();
+    assert_eq!(map.stats().edit_bytes, never.stats().edit_bytes);
+    for (layer, c, r) in resets {
+        match layer {
+            LayerRef::Tile(i) => {
+                let cooked = &asset.map.layers[usize::from(i)].tiles;
+                let tiles = &mut whole.map.layers[usize::from(i)].tiles;
+                tiles.set(c, r, cooked.get(c, r).unwrap());
+                tiles.set_flip(c, r, cooked.flip(c, r));
+            }
+            LayerRef::Value(i) => {
+                let (i, at) = (
+                    usize::from(i),
+                    (r as u32 * asset.values[usize::from(i)].width),
+                );
+                let at = (at + c as u32) as usize;
+                whole.values[i].values[at] = asset.values[i].values[at];
+            }
+        }
+    }
+    assert_whole_layers_same(&map, &whole);
+    assert_same(&map, &whole);
+    // The last cell of a chunk takes the chunk's bytes with it.
+    map.restore_edits(&TileEdits::default()).unwrap();
+    map.set_tile(0, 40, 40, 5, 0).unwrap();
+    assert_eq!(map.stats().edit_bytes, 16 + 128);
+    assert!(map.reset_cell(LayerRef::Tile(0), 40, 40).unwrap());
+    assert_eq!(map.stats().edit_bytes, 0);
+}
+
+#[test]
+fn every_layer_shares_the_edit_limit() {
+    let asset = mixed_map(512, 512, 44);
+    let (mut map, _) = streamed(&asset, 32, MARGINS);
+    assert!(map.apply_setting(STREAM_EDITS_MB, &SettingValue::Int(1)));
+    // Fill it with the parallax layer's cells, which do not stream.
+    let taken = (0..70_000)
+        .take_while(|i| map.set_tile(0, i % 512, i / 512, 3, 0).is_ok())
+        .count();
+    let stats = map.stats();
+    assert_eq!(stats.edited_cells, taken);
+    assert!(stats.edit_bytes > (1 << 20) - 16 - 128 && stats.edit_bytes <= 1 << 20);
+    // A streamed layer has no room of its own, until cells are set back.
+    assert!(map.set_value(0, 300, 300, 1).is_err());
+    for col in 0..9 {
+        assert!(map.reset_cell(LayerRef::Tile(0), col, 0).unwrap());
+    }
+    map.set_value(0, 300, 300, 1).unwrap();
 }

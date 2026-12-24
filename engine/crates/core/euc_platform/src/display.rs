@@ -19,6 +19,18 @@ pub const MONITOR_KEY: &str = "plat.monitor";
 pub const RESOLUTION_KEY: &str = "plat.resolution";
 /// Exclusive fullscreen refresh in Hz; 0 means the highest the monitor offers.
 pub const REFRESH_KEY: &str = "plat.refresh_hz";
+/// The most pixels per point a 3D page draws its canvas at; 0 means every pixel of the screen.
+pub const MAX_PIXEL_RATIO_KEY: &str = "plat.max_pixel_ratio";
+
+/// The pixels per point to draw at on a screen of `ratio` when no more than `cap` are wanted
+/// ([`MAX_PIXEL_RATIO_KEY`], PLAT-44). A `cap` that is 0 or less, or not a number, is none.
+pub fn capped_pixel_ratio(ratio: f64, cap: f64) -> f64 {
+    if cap.is_finite() && cap > 0.0 && ratio > cap {
+        cap
+    } else {
+        ratio
+    }
+}
 
 /// How the game window covers the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

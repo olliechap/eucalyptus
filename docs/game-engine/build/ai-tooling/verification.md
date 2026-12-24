@@ -2136,6 +2136,8 @@ Still open:
 - Person check: PHYS-13a: `bench_activate_chunks_40` and `bench_let_go_chunks_200` (`cargo test --release -p euc_physics --test bench_destruction_bulk -- --ignored --nocapture`) on the reference machine, at the worse of one region and a region edge: 0.03 ms target and 0.075 ms hard limit, 0.35 ms and 0.70 ms. Both missed their hard limits on a shared 4-core container (0.26 to 0.33 ms for a cell's first cut, 0.089 to 0.111 ms for a later one; 0.75 to 0.89 ms). The first cut needs PHYS-56.
 - Person check: PHYS-12a: `bench_cloth_40` on the reference machine (14 workers) against 0.6 ms and the 1.0 ms hard limit. Over 1.0 ms reopens PHYS-12a; between 0.6 and 1.0 ms is a budget question.
 - Person check: VEH-03, VEH-04, VEH-05: the vehicle step on the reference machine: Reduced (2.0 to 2.3 µs here) against 2 µs and the 3 µs hard limit, Magic Formula at Full (9.8 to 10.6 µs here) against 10 and 15 µs.
+- Person check: VEH-03, PHYS-55: the wheel step on terrain, `cost_of_a_step` (`cargo test --release -p euc_vehicles --test wheels -- --ignored --nocapture cost`) on the reference machine, against the same limits (Full 10 and 15 µs, Reduced 2 and 3 µs). On a height field, medians here on a busy shared container: brush Full 10.5 µs, brush Reduced 2.6 µs, Magic Formula Full 16.4 µs, Magic Formula Reduced 3.6 µs. On a mesh: 11.1, 3.1, 13.5 and 3.3 µs. A hard limit missed there means culling triangles in the exact sweep first, not a new budget (`reviews/exact-sweeps-midphase-ruling.md`, A, ruling 4).
+- Person check: VEH-06: the same rows with every assist on, there. Here, on a shared machine: Reduced 2.7 and 2.8 µs on slabs, 2.9 and 3.1 µs on a height field, 3.5 and 3.7 µs on a mesh (brush and Magic Formula); Full 5.4 to 13.9 µs. The 3 µs hard limit stays, and a miss there means culling triangles first (`reviews/rays-kernel-seams-handling-ruling.md`, D).
 - Person check: PHYS-18: `bench_step_subset` and `bench_step_subset_quiet` on the reference machine.
 - Person check: BUILD-07: the build-time baseline on the reference machine. Run `cargo run -p xtask -- build --profile client-ship --time` and the same with `server-ship`. The clean and incremental wall times from `target/build-times/<profile>.json` go into `verify/baselines/` in a commit of their own, which a person approves (`qa-lead` owns that protected area). No build-time baseline is committed yet.
 - Person check: PHYS-19: the rewind benches on the reference machine (14 workers).
@@ -2494,6 +2496,11 @@ Still open:
 - Person check: VER-49, GEOM-30: on a machine with a display and a real GPU, open the 3D web fixture's page (`cargo run -p xtask -- web --manifest-path engine/xtask/fixtures/web_3d/Cargo.toml --out target/web-3d --serve 8080`) in desktop Chrome: the sunlit surfaces and the shadows look right at the preset the page picks; record the adapter, the preset (the page's `euc: first frame quality` line) and the Chrome version. (`reviews/p4w-pr1062-review.md`, "Hardware and person checks") GEOM-30: the same page on the same GPU draws through the cull's per-view lists sized by draws, on WebGPU's path without indirect count (each bin's draws issued, the unused ones empty): no object is missing or doubled against the native frame, and the console shows no WebGPU validation error; one files a GEOM WP. (`reviews/p4w-pr1067-review.md`, "Person and hardware checks"; `reviews/done-sweep/sweep7-ruling.md` row 3)
 - Person check: PKG-32: on Windows, from `engine/`, run `cargo test -p euc_package --lib apply::` natively (the applicator's tests, `a_swap_whose_first_rename_failed_is_not_finished` among them); and once a launcher uses the applicator, apply an update while another process holds a file of the install open, so the first rename fails: the launcher must not report the update installed, the install must still run the old build, and after the file is closed the next apply must swap without downloading again. A failure files a PKG WP. (sweep8-ruling.md row 16)
 - Person check: POST-34: on a machine with a real GPU, run `EUC_REQUIRE_GPU=1 cargo test -p euc_post --test gpu -- taau_quality_at_33_percent upscalers_compared_on_the_quality_scenes --nocapture`; the adapter line must name the hardware GPU and both tests pass. Their bounds are lavapipe measurements plus about 30%; loosening one needs a person. Carried by `reviews/done-sweep/sweep10.md`.
+- Person check: RHI-10b: on a discrete GPU, once with a 256 MiB BAR window and once with ReBAR, run `cargo test -p euc_rhi_vulkan` with the Khronos layer; record the memory type and block size chosen for each `MemoryLocation`.
+- Person check: RHI-10c: on a discrete GPU with dedicated compute and transfer families, the same run (it has synchronisation validation on), for the uploads' family rule and the cross-queue wait; and with ReBAR, the in-place write tests.
+- Person check: RHI-10d: the Vulkan CTS on such a GPU (the cross-queue wait before a read, the host barrier, cached readback memory), and on one whose readback memory is not coherent if one can be found.
+- Person check: RHI-11a: on a discrete GPU, `cargo test -p euc_rhi_vulkan` with the Khronos layer: lavapipe ignores image layouts, so this is the first run where a wrong one, a wrong discard, a split barrier or an aliased texture's layout move could show in the texels. Also: images with compression; a copy from an array into a volume; event reuse; two queues of the graphics family once RHI-11b is done; and record the GPU, driver and layer version.
+- Person check: RHI-12a: on the same GPU, the same run: descriptors, sampled and storage layouts, and the barriers between dispatches and copies, none of which lavapipe can get wrong; and one compute pipeline on each vendor's driver, since the SPIR-V is the engine's own translation. Also: loads past an edge and at a missing mip; `bindless` and the descriptor pool limit as that adapter reports them; and the split-barrier case (T6) on layer 1.4.304 or newer.
 - Person check: MEM-07: `cargo test -p euc_memory` on Windows, for `MEM_DECOMMIT`; the same run as MEM-06's. Carried by `reviews/done-sweep/sweep11-ruling.md`.
 - Person check: WPART-16: resident bytes of the proxies and atlases in a real session (`reviews/wpart16-ruling.md` D7), with WPART-42. Carried by `reviews/done-sweep/sweep11-ruling.md`.
 - Person check: TERR-10: look at trails and flattened grass in a lit scene on real hardware: the 80 degree lay, and how mesh plants respond. Carried by `reviews/done-sweep/sweep11-ruling.md`.
@@ -5053,3 +5060,85 @@ decoders lets a person make them `Auto`.
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (gates);
 [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (Server images and
 certification).
+
+### VER-75 A page that times 3D on a real phone
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VER-32, LGT-60, SET-20, SET-21 | review |
+
+**Goal.** No one has measured a small 3D scene on a real phone. Make the measurement one tap for the
+person holding the phone.
+
+**Built.**
+- `xtask/fixtures/web_phone`: a generated town of 144 houses with trees, a sun and a lamp, 24 walking
+  boxes and 6 skinned characters. It times five phases: Phone; Phone with every shadow redrawn; Low;
+  Medium; Phone with automatic quality. Each logs one JSON line: frames a second, median and 95th
+  percentile frame time, CPU time, GPU time where the browser has it, drawing size, render scale,
+  shadow draws, and the steps taken.
+- Its page (`page.html`) has a Start button, shows the results as a table and copies them. Hosted as a
+  claude.ai artifact it also saves them.
+- `xtask web-phone` builds it into one folder; `--serve` serves it, `--smoke` plays it once in
+  headless Chromium dressed as a phone and checks every phase, the Phone preset chosen by itself and
+  no validation error.
+
+**Tests.** `web_phone`'s `tests/town.rs`; `xtask`'s `web_phone` tests; `xtask web-phone --smoke`.
+
+**Measured on a Pixel 6** (Ollie, 2026-12-23; Android 16, the Claude app's web view on Chrome 159,
+1080 x 2008; it chose Phone by itself, with no errors, and gave no GPU times):
+
+| Phase | Frames a second | Median ms | CPU ms | Render scale |
+|---|---|---|---|---|
+| Phone | 8.4 | 113 | 15 | 0.50 |
+| Phone, every shadow redrawn | 8.9 | 112 | 10 | 0.50 |
+| Low | 6.6 | 152 | 18 | 0.66 |
+| Medium | 5.5 | 181 | 17 | 0.66 |
+| Phone, automatic quality | 11.4 | 75 | 13 | 0.34, all 8 steps taken |
+
+Phone is too slow to play there. The CPU's part is small, and keeping still shadows made no
+difference. A build that left out one part at a time then found where the time went. Median ms a frame
+at Phone, before and after REND-61:
+
+| Left out | Before | After |
+|---|---|---|
+| Nothing | 125 | 95 |
+| Lighting | 76 | 44 |
+| Bloom | 95 | 63 |
+| Sky and fog | 125 | 94 |
+| TAA | 126 | 91 |
+| Moving things | 126 | 96 |
+| Almost everything | 62 | 11 |
+
+REND-61 cut the empty draws behind the 62 ms. RHI-46, LGT-61 and POST-36 followed, and took the frame to
+44 ms (Ollie, 2026-12-24). In that build:
+
+| Change | Median ms | Frames a second |
+|---|---|---|
+| None | 44.4 | 21.6 |
+| The whole resolve, not LGT-61's | 66.7 | 14.3 |
+| The full bloom, not POST-36's | 66.6 | 14.3 |
+| No lighting | 22.1 | 50.6 |
+| No bloom | 33.4 | 26.5 |
+| No TAA | 44.4 | 21.6 |
+| Canvas half the size on each side | 12.6 | 60.3 |
+| Almost everything left out, at that size | 11.1 | 89.9 |
+
+The screen refreshes at 90 Hz, so a median is a whole number of 11.1 ms. Drawing the canvas at 1.75 pixels
+a point (PLAT-44) then gave 22.1 ms, 45.7 frames a second. With automatic quality aiming for 60 it took
+all eight steps for 59.5; Phone now aims for 45 (SET-22). The page as it stands, later that day:
+
+| Phase | Frames a second | Median ms | Slowest 5% ms | Render scale |
+|---|---|---|---|---|
+| Phone | 42.2 | 22.2 | 33.3 | 0.50 |
+| Phone, every shadow redrawn | 43.6 | 22.2 | 33.1 | 0.50 |
+| Low | 6.5 | 155 | 166.2 | 0.66 |
+| Medium | 5.3 | 183.4 | 200.1 | 0.66 |
+| Phone, automatic quality | 41.8 | 22.2 | 33.3 | 0.50, at step 3 of 8 |
+
+**Still open.**
+- The page repeats plain Phone at the end and logs when each step was taken, so a run shows drift and
+  whether a step helps.
+- Person check: whether the shadows and the picture look right on the Pixel 6.
+- Person check: the same on a real iPhone in Safari (iOS 26 or newer).
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Web budgets).

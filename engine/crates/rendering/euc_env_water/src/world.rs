@@ -1,10 +1,13 @@
 //! [`WaterWorld`]: the bodies and the ocean of one world, answering [`WaterQuery`].
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use euc_math::{DAabb, Vec3, WorldPos};
 
-use crate::body::{Compiled, WaterBody, WaterBodyId};
+use crate::body::{
+    Compiled, Rise, RiseKey, RiverSection, WaterBody, WaterBodyId, WaterBodyKind, WaterShape,
+};
 use crate::kernel::BLOCK;
 use crate::waves::{GerstnerWave, OceanSettings, Phases, SurfacePoint, WaveSet};
 use crate::{WaterError, WaterQuery, WaterSample};
@@ -18,7 +21,27 @@ struct Entry {
     id: WaterBodyId,
     body: WaterBody,
     compiled: Compiled,
+    /// Its bounds as authored; `None` for the ocean.
+    authored: Option<DAabb>,
+    /// Where its water may be at any tick its rise answers for; `None` for the ocean.
     bounds: Option<DAabb>,
+    rise: Rise,
+}
+
+/// Added above a moved body's bounds: a river's surface between two cut points may round past
+/// both.
+const BOUNDS_PAD_M: f64 = 1.0e-3;
+
+impl Entry {
+    /// Makes the bounds reach the highest the body's moves take it. The bed stays where it was
+    /// authored, so the bounds' floor and plan do too.
+    fn fit_bounds(&mut self) {
+        self.bounds = self.authored;
+        if let (Some(bounds), Some(highest)) = (&mut self.bounds, self.rise.highest()) {
+            let top = bounds.max.0.y + highest + BOUNDS_PAD_M;
+            bounds.max.0.y = top.max(bounds.min.0.y);
+        }
+    }
 }
 
 /// The ocean's waves now, and the ones they are turning from.
@@ -54,6 +77,36 @@ pub struct OceanWaveState {
     /// The list the set was built from, directions made unit.
     pub waves: Vec<GerstnerWave>,
     pub time_s: f64,
+}
+
+/// A lake or pool as a renderer draws it: flat water at `level_m` inside `outline`.
+/// [`WaterWorld::still_surfaces`] makes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StillSurface {
+    pub id: WaterBodyId,
+    pub kind: WaterBodyKind,
+    /// [`WaterBody::priority`].
+    pub priority: i16,
+    /// The shore on the ground plane, `[x, z]` in world metres. The same allocation for as long
+    /// as the body is in the world, so it is cheap to tell that it has not changed.
+    pub outline: Arc<[[f64; 2]]>,
+    /// World height of the surface, its rise included.
+    pub level_m: f64,
+}
+
+/// A river as a renderer draws it: level across, straight between its sections, `rise_m` above
+/// where they stand. [`WaterWorld::river_surfaces`] makes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RiverSurface {
+    pub id: WaterBodyId,
+    /// [`WaterBody::priority`].
+    pub priority: i16,
+    /// The cut points of its curve, in the order its points run, as authored. The same
+    /// allocation for as long as the body is in the world.
+    pub sections: Arc<[RiverSection]>,
+    /// Metres the surface stands above its sections. Below 0 the water has left the banks, where
+    /// the depth across falls to nothing.
+    pub rise_m: f64,
 }
 
 /// The ocean's answer at a point: surface height, normal, flow and depth.
@@ -141,8 +194,12 @@ struct Pending {
 /// ticks as their cells stream.
 ///
 /// Time is the simulation's: tick `n` is `n / tick_hz` seconds, not game time (which a
-/// time scale speeds up). The answer for a tick is a pure function of the world's bodies, its
-/// ocean settings and the tick, so a server and its clients agree bit for bit.
+/// time scale speeds up). The answer for a tick is a pure function of the world's bodies and
+/// their rises, its ocean settings and the tick, so a server and its clients agree bit for bit.
+///
+/// A lake, pool or river can be moved up and down while the game runs
+/// ([`WaterWorld::set_level`], [`WaterWorld::set_rise`]). Its *rise* is how far it stands above
+/// its authored surface, a list of [`RiseKey`]s, each a straight line.
 pub struct WaterWorld {
     tick_hz: u32,
     ocean: Ocean,
@@ -209,28 +266,32 @@ impl WaterWorld {
         &self.ocean.settings
     }
 
-    /// Adds a body. Its id must be new to the world.
+    /// Adds a body, at its authored level. Its id must be new to the world.
     pub fn insert(&mut self, id: WaterBodyId, body: WaterBody) -> Result<(), WaterError> {
         let at = match self.bodies.binary_search_by_key(&id, |e| e.id) {
             Ok(_) => return Err(WaterError::DuplicateBody(id)),
             Err(at) => at,
         };
         let compiled = Compiled::new(&body.shape)?;
-        let bounds = compiled.bounds();
+        let authored = compiled.bounds();
         self.bodies.insert(
             at,
             Entry {
                 id,
                 body,
                 compiled,
-                bounds,
+                authored,
+                bounds: authored,
+                rise: Rise::default(),
             },
         );
         self.reindex();
         Ok(())
     }
 
-    /// Removes a body, returning it.
+    /// Removes a body, returning it. Its rise goes with it: to bring the body back where it
+    /// stood, keep its [`WaterWorld::rise_keys`] and give them to
+    /// [`WaterWorld::set_rise_keys`] after inserting it again.
     pub fn remove(&mut self, id: WaterBodyId) -> Option<WaterBody> {
         let at = self.bodies.binary_search_by_key(&id, |e| e.id).ok()?;
         let entry = self.bodies.remove(at);
@@ -248,8 +309,97 @@ impl WaterWorld {
         self.bodies.iter().map(|e| (e.id, &e.body))
     }
 
-    /// The bodies whose bounds meet `bounds`, by id. The ocean meets anything that reaches
-    /// down to its highest crest.
+    fn movable(&self, id: WaterBodyId) -> Result<usize, WaterError> {
+        let at = self
+            .bodies
+            .binary_search_by_key(&id, |e| e.id)
+            .map_err(|_| WaterError::UnknownBody(id))?;
+        match self.bodies[at].body.kind() {
+            WaterBodyKind::Ocean => Err(WaterError::CannotMove(id)),
+            _ => Ok(at),
+        }
+    }
+
+    /// Moves a lake, pool or river: from the rise it has at `at_tick`, in a straight line to
+    /// `rise_m` metres above its authored surface over `over_ticks` ticks, and it stays there.
+    /// With `over_ticks` 0 it is there at `at_tick`, which counts as a move in one tick: the
+    /// flow at `at_tick` has that speed, so spread a large move over some ticks.
+    ///
+    /// Moves planned at or past `at_tick` are dropped. Ticks before it answer with the bits they
+    /// did, so a rollback reads what it read. Server and clients must make the same calls with
+    /// the same ticks, in the same order.
+    ///
+    /// A body keeps its newest [`crate::MAX_RISE_KEYS`] moves. When an older one is dropped, the
+    /// ticks before the oldest move kept hold the rise that move starts from. With a call every
+    /// tick, the 126 ticks before a call still read as they did.
+    ///
+    /// Refuses a body the world does not have, the ocean, a rise that is not a number within
+    /// [`crate::MAX_RISE_M`], and an end past the last tick; then nothing changes.
+    pub fn set_rise(
+        &mut self,
+        id: WaterBodyId,
+        rise_m: f64,
+        at_tick: u64,
+        over_ticks: u32,
+    ) -> Result<(), WaterError> {
+        let at = self.movable(id)?;
+        let entry = &mut self.bodies[at];
+        if !(Rise::usable(rise_m) && entry.rise.set(rise_m, at_tick, over_ticks)) {
+            return Err(WaterError::BadRise);
+        }
+        entry.fit_bounds();
+        Ok(())
+    }
+
+    /// [`WaterWorld::set_rise`] to a world height, for a lake or pool. A river has no one level,
+    /// so it is refused.
+    pub fn set_level(
+        &mut self,
+        id: WaterBodyId,
+        level_m: f64,
+        at_tick: u64,
+        over_ticks: u32,
+    ) -> Result<(), WaterError> {
+        let at = self.movable(id)?;
+        match &self.bodies[at].body.shape {
+            WaterShape::Lake(still) | WaterShape::Pool(still) => {
+                let rise_m = level_m - still.level_m;
+                self.set_rise(id, rise_m, at_tick, over_ticks)
+            }
+            WaterShape::Ocean | WaterShape::River { .. } => Err(WaterError::CannotMove(id)),
+        }
+    }
+
+    /// Metres a body stands above its authored surface at `tick`, and `alpha` of the way
+    /// (clamped to 0 to 1) toward where it stands at the next tick. At `alpha` 0 it is what
+    /// [`WaterQuery::sample`] adds. `None` for the ocean and for a body the world does not have.
+    pub fn rise_m(&self, id: WaterBodyId, tick: u64, alpha: f64) -> Option<f64> {
+        let at = self.movable(id).ok()?;
+        Some(self.bodies[at].rise.between(tick, alpha))
+    }
+
+    /// The moves a body keeps, oldest first: what a save or a player who joins late needs. Empty
+    /// for a body that never moved, for the ocean and for a body the world does not have.
+    pub fn rise_keys(&self, id: WaterBodyId) -> &[RiseKey] {
+        self.movable(id)
+            .map_or(&[], |at| self.bodies[at].rise.keys())
+    }
+
+    /// Replaces a body's moves with another world's [`WaterWorld::rise_keys`]: every tick then
+    /// answers as it does there. No keys puts the body back as authored.
+    ///
+    /// Refuses the bodies and rises [`WaterWorld::set_rise`] does, keys that do not each begin
+    /// at a later tick than the one before, a key that ends before it begins, and more than
+    /// [`crate::MAX_RISE_KEYS`]; then nothing changes.
+    pub fn set_rise_keys(&mut self, id: WaterBodyId, keys: &[RiseKey]) -> Result<(), WaterError> {
+        let at = self.movable(id)?;
+        self.bodies[at].rise = Rise::from_keys(keys).ok_or(WaterError::BadRise)?;
+        self.bodies[at].fit_bounds();
+        Ok(())
+    }
+
+    /// The bodies whose bounds meet `bounds`, by id. A moved body's bounds cover every
+    /// [`RiseKey`] it keeps. The ocean meets anything that reaches down to its highest crest.
     pub fn bodies_in(&self, bounds: &DAabb, out: &mut Vec<WaterBodyId>) {
         out.clear();
         let ocean_top = self.ocean_top();
@@ -322,6 +472,37 @@ impl WaterWorld {
         }
     }
 
+    /// The lakes and pools that hold water, by id, for a renderer: at `alpha` 0 each stands where
+    /// [`WaterQuery::sample`] answers at `tick`, and up to 1 (clamped) it is on the way to where
+    /// it stands at the next tick. One that has been drained to its bed is left out.
+    pub fn still_surfaces(&self, tick: u64, alpha: f64) -> impl Iterator<Item = StillSurface> + '_ {
+        self.bodies.iter().filter_map(move |entry| {
+            let (outline, level_m) = entry.compiled.still(entry.rise.between(tick, alpha))?;
+            Some(StillSurface {
+                id: entry.id,
+                kind: entry.body.kind(),
+                priority: entry.body.priority,
+                outline,
+                level_m,
+            })
+        })
+    }
+
+    /// The rivers that hold water, by id, for a renderer: `tick` and `alpha` as
+    /// [`WaterWorld::still_surfaces`] has them. One that has fallen to its bed everywhere is left
+    /// out.
+    pub fn river_surfaces(&self, tick: u64, alpha: f64) -> impl Iterator<Item = RiverSurface> + '_ {
+        self.bodies.iter().filter_map(move |entry| {
+            let rise_m = entry.rise.between(tick, alpha);
+            Some(RiverSurface {
+                id: entry.id,
+                priority: entry.body.priority,
+                sections: entry.compiled.river(rise_m)?,
+                rise_m,
+            })
+        })
+    }
+
     /// The sea at `tick` for a renderer, or `None` without a [`crate::WaterShape::Ocean`] body.
     /// `alpha` is how far to go toward the next tick, clamped to 0 to 1: at 0 the surface is
     /// what [`WaterQuery::sample`] answers at `tick`, to the bit.
@@ -362,14 +543,18 @@ impl WaterWorld {
         })
     }
 
-    /// The bodies other than the ocean at `(x, z)`: the winner among them, and whether an
+    /// The bodies other than the ocean at `(x, z)` and `tick`: the winner among them, and whether an
     /// ocean could still take the point.
-    fn local(&self, x: f64, z: f64) -> (Best, bool) {
+    fn local(&self, x: f64, z: f64, tick: u64) -> (Best, bool) {
         let mut best: Best = None;
         {
             for &index in self.cells.get(body_cell(x), body_cell(z)) {
                 let entry = &self.bodies[index as usize];
-                if let Some(hit) = entry.compiled.hit(x, z) {
+                let mut hit = entry.compiled.hit(x, z);
+                if !entry.rise.keys().is_empty() {
+                    hit = hit.and_then(|h| h.raised(&entry.rise, tick, self.tick_hz));
+                }
+                if let Some(hit) = hit {
                     offer(
                         &mut best,
                         (entry.body.priority, hit.surface_m, entry.id),
@@ -503,7 +688,7 @@ fn body_cell(v: f64) -> i64 {
 impl WaterQuery for WaterWorld {
     fn sample(&self, pos: WorldPos, tick: u64) -> Option<WaterSample> {
         let (x, z) = (pos.0.x, pos.0.z);
-        let (best, ocean) = self.local(x, z);
+        let (best, ocean) = self.local(x, z, tick);
         if !ocean {
             return best.map(|(_, sample)| sample);
         }
@@ -522,7 +707,7 @@ impl WaterQuery for WaterWorld {
         let len = positions.len().min(out.len());
         for (slot, pos) in positions[..len].iter().enumerate() {
             let (x, z) = (pos.0.x, pos.0.z);
-            let (best, needs_ocean) = self.local(x, z);
+            let (best, needs_ocean) = self.local(x, z, tick);
             if !needs_ocean {
                 out[slot] = best.map(|(_, sample)| sample);
                 continue;

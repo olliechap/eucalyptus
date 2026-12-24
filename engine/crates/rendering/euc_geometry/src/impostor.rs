@@ -914,6 +914,10 @@ impl MapCasterDraws for GroupDraws {
         self.casters
     }
 
+    fn casts_in(&self, map: usize) -> bool {
+        self.runs.get(map).is_some_and(|r| !r.is_empty())
+    }
+
     fn record(&self, pass: &mut MapCasterPass<'_, '_>) {
         let Some(runs) = self.runs.get(pass.map).filter(|r| !r.is_empty()) else {
             return;

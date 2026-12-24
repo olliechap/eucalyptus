@@ -5,21 +5,23 @@
 //! `InvalidHandle` for a destroyed resource) and skipped, as on `wgpu`, so nothing invalid reaches
 //! the driver.
 //!
-//! Until RHI-11 records the render graph's barriers, each copy has a full memory barrier before
-//! it (unless one was just recorded) and its list ends with one, so a copy is ordered against
+//! Each copy asks for the barrier it needs (`barriers.rs`, RHI-11a), so it is ordered against
 //! everything before and after it, in its list and in earlier and later submits on its queue, as
-//! `wgpu` orders it. Images rest in `GENERAL` (the staging ring moves each new image there before
-//! its first use), and copies into them use `GENERAL`.
+//! `wgpu` orders it, whether or not the caller recorded barriers of its own; images are moved to
+//! `TRANSFER_SRC_OPTIMAL` and `TRANSFER_DST_OPTIMAL` for it.
+
+use std::sync::Arc;
 
 use ash::vk;
 use euc_rhi::staging_core::{check_texture_region, check_texture_upload, round_up};
 use euc_rhi::{
-    Buffer, BufferTextureLayout, BufferUsage, Format, QueueKind, RhiError, RhiValidationError,
-    StagingSlice, StagingTextureSlice, Texture, TextureAspect, TextureDesc, TextureDimension,
-    TextureRegion, TextureUsage, ValidationKind,
+    AccessScope, Buffer, BufferTextureLayout, BufferUsage, Format, QueueKind, RhiError,
+    RhiValidationError, StagingSlice, StagingTextureSlice, Texture, TextureAspect, TextureDesc,
+    TextureDimension, TextureRegion, TextureUsage, ValidationKind,
 };
 
-use crate::command::{CommandEncoder, CommandList, Last};
+use crate::barriers::{Area, ImageStates, Span, Use};
+use crate::command::{CommandEncoder, CommandList};
 use crate::device::Device;
 use crate::readback::{PendingRead, Readback};
 use crate::resources::{aspects, BufferInfo};
@@ -90,35 +92,15 @@ pub(crate) fn image_copy(
     }
 }
 
-/// The staging ring's pending list as a command list for `kind`: image moves to `GENERAL` and a
-/// full barrier, the copies, and a full barrier after them.
+/// The staging ring's pending list as a command list for `kind`: a full barrier, the copies, with
+/// a barrier between those that write the same bytes, and a full barrier after them. The submit
+/// cannot know what else touches the resources, so the ends are whole.
 pub(crate) fn record_pending(device: &Device, kind: QueueKind, pending: &[Pending]) -> CommandList {
     let mut encoder = device.encoder_labeled(kind, "euc_rhi.staging.uploads");
-    let images: Vec<vk::ImageMemoryBarrier2> = pending
-        .iter()
-        .filter_map(|p| match *p {
-            Pending::Init { image, range, .. } => Some(
-                vk::ImageMemoryBarrier2::default()
-                    .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                    .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                    .dst_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)
-                    .old_layout(vk::ImageLayout::UNDEFINED)
-                    .new_layout(vk::ImageLayout::GENERAL)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .image(image)
-                    .subresource_range(range),
-            ),
-            _ => None,
-        })
-        .collect();
-    encoder.full_barrier(&images);
-    let Some(cmd) = encoder.entry.as_ref().map(|e| e.buffer) else {
-        return encoder.finish();
-    };
+    encoder.full_barrier();
     let raw = &device.shared.raw;
     for p in pending {
-        match *p {
+        match p {
             Pending::Buffer {
                 src,
                 src_offset,
@@ -127,11 +109,14 @@ pub(crate) fn record_pending(device: &Device, kind: QueueKind, pending: &[Pendin
                 size,
                 host,
             } => {
+                let Some(cmd) = encoder.begin_copy(&[written(*dst, *dst_offset, *size)]) else {
+                    continue;
+                };
                 encoder.host_read |= host;
                 let region = [vk::BufferCopy {
-                    src_offset,
-                    dst_offset,
-                    size,
+                    src_offset: *src_offset,
+                    dst_offset: *dst_offset,
+                    size: *size,
                 }];
                 // SAFETY: the buffer is recording and only this encoder has it; `src` is a live
                 // staging chunk with `TRANSFER_SRC` holding the range (the ring placed it, and
@@ -140,64 +125,150 @@ pub(crate) fn record_pending(device: &Device, kind: QueueKind, pending: &[Pendin
                 // call; a destroyed destination outlives this submit (resources.rs waits one more
                 // serial for pending destinations). VUID-vkCmdCopyBuffer-srcOffset-00113 and
                 // -dstOffset-00114, -size-00115 and -00116.
-                unsafe { raw.cmd_copy_buffer(cmd, src, dst, &region) };
+                unsafe { raw.cmd_copy_buffer(cmd, *src, *dst, &region) };
             }
             Pending::Image { src, copy, dst } => {
+                let Some(cmd) = encoder.begin_copy(&[image_side(dst, copy, true)]) else {
+                    continue;
+                };
                 // SAFETY: as above for the chunk; `dst` is a live image with `TRANSFER_DST` (the
-                // upload checked `COPY_DST`) in `GENERAL` (moved there by an earlier pending list,
-                // or by this one's barrier above), and the copy's region was checked to lie in
-                // the mip and to be whole blocks (`check_texture_upload`, `image_copy`), with a
-                // row length of whole blocks at an offset aligned to 512.
+                // upload checked `COPY_DST`) in `TRANSFER_DST_OPTIMAL` (`begin_copy`), and the
+                // copy's region was checked to lie in the mip and to be whole blocks
+                // (`check_texture_upload`, `image_copy`), with a row length of whole blocks at an
+                // offset aligned to 512.
                 unsafe {
-                    raw.cmd_copy_buffer_to_image(cmd, src, dst, vk::ImageLayout::GENERAL, &[copy])
+                    raw.cmd_copy_buffer_to_image(
+                        cmd,
+                        *src,
+                        dst.image,
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        &[*copy],
+                    )
                 };
             }
-            Pending::Init { .. } => {}
         }
-        encoder.stats.copies += u32::from(!matches!(p, Pending::Init { .. }));
     }
-    encoder.last = Last::Copy;
+    encoder.full_barrier();
     encoder.finish()
 }
 
 /// The readback ring's pending list as a command list for `kind`: a full barrier, the copies, and
-/// a barrier that shows them to the host.
+/// a full barrier that shows them to the host.
 pub(crate) fn record_reads(
     device: &Device,
     kind: QueueKind,
     pending: &[PendingRead],
 ) -> CommandList {
     let mut encoder = device.encoder_labeled(kind, "euc_rhi.readback");
-    encoder.full_barrier(&[]);
-    let Some(cmd) = encoder.entry.as_ref().map(|e| e.buffer) else {
-        return encoder.finish();
-    };
+    encoder.full_barrier();
     let raw = &device.shared.raw;
     for read in pending {
-        match *read {
-            // SAFETY: the buffer is recording and only this encoder has it; `src` is live with
-            // `TRANSFER_SRC` (every buffer has it) and the range was checked by the read call;
-            // a source destroyed since waits for the submit that carries this list
-            // (resources.rs); `dst` is a readback chunk with `TRANSFER_DST` holding the slice,
-            // kept until this submit completes and the read is taken
-            // (VUID-vkCmdCopyBuffer-srcOffset-00113, -dstOffset-00114, -size-00115, -00116).
-            PendingRead::Buffer { src, copy, dst } => unsafe {
-                raw.cmd_copy_buffer(cmd, src, dst, &[copy])
-            },
-            // SAFETY: as above for the chunk; `src` is a live, single-sampled image with
-            // `TRANSFER_SRC` (`TextureRead::new` checked both) in `GENERAL`, moved there by the
-            // uploads recorded before this list or by an earlier submit; the region is one whole
-            // mip and layer, its rows whole texels at an offset aligned to 256
-            // (VUID-vkCmdCopyImageToBuffer-srcImage-00186, -srcImage-00188, -imageOffset-00197).
-            PendingRead::Image { src, copy, dst } => unsafe {
-                raw.cmd_copy_image_to_buffer(cmd, src, vk::ImageLayout::GENERAL, dst, &[copy])
-            },
+        match read {
+            PendingRead::Buffer { src, copy, dst } => {
+                let uses = [
+                    read_from(*src, copy.src_offset, copy.size),
+                    written(*dst, copy.dst_offset, copy.size),
+                ];
+                let Some(cmd) = encoder.begin_copy(&uses) else {
+                    continue;
+                };
+                // SAFETY: the buffer is recording and only this encoder has it; `src` is live with
+                // `TRANSFER_SRC` (every buffer has it) and the range was checked by the read call;
+                // a source destroyed since waits for the submit that carries this list
+                // (resources.rs); `dst` is a readback chunk with `TRANSFER_DST` holding the slice,
+                // kept until this submit completes and the read is taken
+                // (VUID-vkCmdCopyBuffer-srcOffset-00113, -dstOffset-00114, -size-00115, -00116).
+                unsafe { raw.cmd_copy_buffer(cmd, *src, *dst, &[*copy]) };
+            }
+            PendingRead::Image { src, copy, dst } => {
+                // The slices of a chunk never overlap, so the buffer needs no barrier.
+                let Some(cmd) = encoder.begin_copy(&[image_side(src, copy, false)]) else {
+                    continue;
+                };
+                // SAFETY: as above for the chunk; `src` is a live, single-sampled image with
+                // `TRANSFER_SRC` (`TextureRead::new` checked both) in `TRANSFER_SRC_OPTIMAL`
+                // (`begin_copy`); the region is one whole mip and layer, its rows whole texels at
+                // an offset aligned to 256
+                // (VUID-vkCmdCopyImageToBuffer-srcImage-00186, -srcImage-00188, -imageOffset-00197).
+                unsafe {
+                    raw.cmd_copy_image_to_buffer(
+                        cmd,
+                        src.image,
+                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                        *dst,
+                        &[*copy],
+                    )
+                };
+            }
         }
-        encoder.stats.copies += 1;
+        encoder.host_read = true;
     }
-    encoder.last = Last::Copy;
-    encoder.host_read = true;
+    encoder.full_barrier();
     encoder.finish()
+}
+
+/// A copy's read of `size` bytes of a buffer.
+fn read_from(buffer: vk::Buffer, offset: u64, size: u64) -> Use<'static> {
+    Use::Buffer {
+        buffer,
+        span: Span::bytes(offset, size),
+        access: AccessScope::COPY_SRC,
+    }
+}
+
+/// A copy's write of `size` bytes of a buffer.
+fn written(buffer: vk::Buffer, offset: u64, size: u64) -> Use<'static> {
+    Use::Buffer {
+        buffer,
+        span: Span::bytes(offset, size),
+        access: AccessScope::COPY_DST,
+    }
+}
+
+/// The image side of a copy between an image and a buffer.
+fn image_side<'a>(
+    states: &'a Arc<ImageStates>,
+    copy: &vk::BufferImageCopy,
+    write: bool,
+) -> Use<'a> {
+    Use::Image {
+        states,
+        area: Area::of(&copy.image_subresource),
+        span: Span::texels(copy.image_offset, copy.image_extent),
+        access: if write {
+            AccessScope::COPY_DST
+        } else {
+            AccessScope::COPY_SRC
+        },
+    }
+}
+
+/// The extent a texture copy writes in each layer: as deep as the copy in a volume, whether from
+/// slices or from an array's layers; into an array, one slice a layer.
+fn copied_into(copy: &vk::ImageCopy) -> vk::Extent3D {
+    let one_layer = copy.dst_subresource.layer_count == 1;
+    vk::Extent3D {
+        depth: if one_layer { copy.extent.depth } else { 1 },
+        ..copy.extent
+    }
+}
+
+/// The buffer side of one: from the copy's offset to the buffer's end, as rows have padding.
+fn buffer_side(
+    buffer: vk::Buffer,
+    size: u64,
+    copy: &vk::BufferImageCopy,
+    write: bool,
+) -> Use<'static> {
+    Use::Buffer {
+        buffer,
+        span: Span::bytes(copy.buffer_offset, size - copy.buffer_offset),
+        access: if write {
+            AccessScope::COPY_DST
+        } else {
+            AccessScope::COPY_SRC
+        },
+    }
 }
 
 /// What is wrong with the rows of `layout` for a copy of `region` of a `desc` texture to or from
@@ -410,6 +481,11 @@ impl CommandEncoder {
         size: u64,
     ) -> Result<Readback, RhiError> {
         self.device.alive()?;
+        if self.in_pass() {
+            return Err(
+                self.refuse_read("read_buffer inside a pass; end the pass first".to_string())
+            );
+        }
         self.use_buffer(buffer);
         let Some(info) = self.device.buffer_info(buffer) else {
             self.report(
@@ -443,7 +519,11 @@ impl CommandEncoder {
         let (read, owed) = self.device.in_stream_readback(slice, size);
         // On the list before the copy is recorded, so an early return abandons it.
         self.reads.push(owed);
-        let Some(cmd) = self.begin_copy() else {
+        let uses = [
+            read_from(info.raw, offset, size),
+            written(slice.buffer, slice.offset, size),
+        ];
+        let Some(cmd) = self.begin_copy(&uses) else {
             return Ok(read);
         };
         self.host_read = true;
@@ -475,7 +555,10 @@ impl CommandEncoder {
         dst: Texture,
         dst_region: &TextureRegion,
     ) {
-        if !self.may_copy_textures("copy_texture") {
+        if !self.require_no_pass("copy_texture") {
+            return;
+        }
+        if !self.may_use_textures("copy_texture") {
             return;
         }
         self.use_texture(src);
@@ -496,20 +579,36 @@ impl CommandEncoder {
                 return;
             }
         };
-        let Some(cmd) = self.begin_copy() else { return };
+        let uses = [
+            Use::Image {
+                states: &from,
+                area: Area::of(&copy.src_subresource),
+                span: Span::texels(copy.src_offset, copy.extent),
+                access: AccessScope::COPY_SRC,
+            },
+            Use::Image {
+                states: &to,
+                area: Area::of(&copy.dst_subresource),
+                span: Span::texels(copy.dst_offset, copied_into(&copy)),
+                access: AccessScope::COPY_DST,
+            },
+        ];
+        let Some(cmd) = self.begin_copy(&uses) else {
+            return;
+        };
         // SAFETY: the buffer is recording; both images are live and pinned by this list, have
-        // `TRANSFER_SRC` and `TRANSFER_DST` (`COPY_SRC` and `COPY_DST` checked), are in
-        // `GENERAL` (as `copy_buffer_to_texture` says), and are of size-compatible formats
+        // `TRANSFER_SRC` and `TRANSFER_DST` (`COPY_SRC` and `COPY_DST` checked), are in the
+        // layouts named (`begin_copy`), and are of size-compatible formats
         // (VUID-vkCmdCopyImage-srcImage-01548) and one sample count (-srcImage-00136);
         // both regions lie in their mips in whole blocks, and do not overlap
         // (`image_to_image`).
         unsafe {
             self.device.shared.raw.cmd_copy_image(
                 cmd,
-                from,
-                vk::ImageLayout::GENERAL,
-                to,
-                vk::ImageLayout::GENERAL,
+                from.image,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                to.image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 &[copy],
             )
         };
@@ -525,12 +624,15 @@ impl CommandEncoder {
         dst: Buffer,
         layout: &BufferTextureLayout,
     ) {
-        if !self.may_copy_textures("copy_texture_to_buffer") {
+        if !self.require_no_pass("copy_texture_to_buffer") {
+            return;
+        }
+        if !self.may_use_textures("copy_texture_to_buffer") {
             return;
         }
         self.use_texture(src);
         self.use_buffer(dst);
-        let (Some((image, desc)), Some(to)) =
+        let (Some((states, desc)), Some(to)) =
             (self.device.texture_info(src), self.device.buffer_info(dst))
         else {
             self.report(
@@ -569,50 +671,54 @@ impl CommandEncoder {
             layout.bytes_per_row,
             layout.rows_per_image.max(rows),
         );
-        let Some(cmd) = self.begin_copy() else { return };
+        let uses = [
+            image_side(&states, &copy, false),
+            buffer_side(to.raw, to.size, &copy, true),
+        ];
+        let Some(cmd) = self.begin_copy(&uses) else {
+            return;
+        };
         self.host_read |= to.readback;
         // SAFETY: the buffer is recording; the image is live and pinned by this list, has
         // `TRANSFER_SRC`, is single-sampled (VUID-vkCmdCopyImageToBuffer-srcImage-00188) and in
-        // `GENERAL` (as `copy_buffer_to_texture` says); the region lies in its mip in whole
+        // `TRANSFER_SRC_OPTIMAL` (`begin_copy`); the region lies in its mip in whole
         // blocks; the destination is live with `TRANSFER_DST` and holds every row written, at an
         // offset aligned to the block size, with a row length of whole blocks (all checked above:
         // VUID-vkCmdCopyImageToBuffer-pRegions-00183, -bufferOffset-01558).
         unsafe {
             self.device.shared.raw.cmd_copy_image_to_buffer(
                 cmd,
-                image,
-                vk::ImageLayout::GENERAL,
+                states.image,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                 to.raw,
                 &[copy],
             )
         };
     }
 
-    /// Whether this list may copy to or from a texture (logged when not). A new image's move to
-    /// `GENERAL` rides the graphics family's submits, and RHI-11 is what orders another family
-    /// after it and hands images over, so until then only the graphics family copies textures.
-    fn may_copy_textures(&mut self, what: &str) -> bool {
+    pub(crate) fn on_graphics_family(&self) -> bool {
         let shared = &self.device.shared;
-        if shared.on_graphics_family(shared.plan.for_kind(self.queue())) {
+        shared.on_graphics_family(shared.plan.for_kind(self.queue()))
+    }
+
+    /// Whether this list may copy or move a texture (logged when not). RHI-11b is what hands
+    /// images from one family to another, so until then only the graphics family uses them.
+    pub(crate) fn may_use_textures(&mut self, what: &str) -> bool {
+        if self.on_graphics_family() {
             return true;
         }
         let message = format!(
-            "{what} on {:?}, whose queue family cannot use textures yet; copy on the graphics \
-             queue",
+            "{what} on {:?}, whose queue family cannot use textures yet; use the graphics queue",
             self.queue()
         );
         self.report(ValidationKind::Unsupported, message);
         false
     }
 
-    /// The command buffer for a copy, after the barrier that orders it against what came
-    /// before; `None` on a lost device.
-    fn begin_copy(&mut self) -> Option<vk::CommandBuffer> {
-        if self.last != Last::Barrier {
-            self.full_barrier(&[]);
-        }
+    /// The command buffer for a copy, after the barrier `uses` need; `None` on a lost device.
+    fn begin_copy(&mut self, uses: &[Use<'_>]) -> Option<vk::CommandBuffer> {
         let cmd = self.entry.as_ref()?.buffer;
-        self.last = Last::Copy;
+        self.before_uses(uses);
         self.stats.copies += 1;
         Some(cmd)
     }
@@ -653,6 +759,9 @@ impl CommandEncoder {
         dst_offset: u64,
         size: u64,
     ) {
+        if !self.require_no_pass("copy_buffer") {
+            return;
+        }
         if size == 0 {
             return;
         }
@@ -695,7 +804,13 @@ impl CommandEncoder {
         if !self.writable(dst, &to, "copy_buffer") {
             return;
         }
-        let Some(cmd) = self.begin_copy() else { return };
+        let uses = [
+            read_from(from.raw, src_offset, size),
+            written(to.raw, dst_offset, size),
+        ];
+        let Some(cmd) = self.begin_copy(&uses) else {
+            return;
+        };
         self.host_read |= to.readback;
         let region = [vk::BufferCopy {
             src_offset,
@@ -725,12 +840,15 @@ impl CommandEncoder {
         dst: Texture,
         region: &TextureRegion,
     ) {
-        if !self.may_copy_textures("copy_buffer_to_texture") {
+        if !self.require_no_pass("copy_buffer_to_texture") {
+            return;
+        }
+        if !self.may_use_textures("copy_buffer_to_texture") {
             return;
         }
         self.use_buffer(src);
         self.use_texture(dst);
-        let (Some(from), Some((image, desc))) =
+        let (Some(from), Some((states, desc))) =
             (self.device.buffer_info(src), self.device.texture_info(dst))
         else {
             self.report(
@@ -759,20 +877,25 @@ impl CommandEncoder {
             layout.bytes_per_row,
             layout.rows_per_image.max(rows),
         );
-        let Some(cmd) = self.begin_copy() else { return };
+        let uses = [
+            buffer_side(from.raw, from.size, &copy, false),
+            image_side(&states, &copy, true),
+        ];
+        let Some(cmd) = self.begin_copy(&uses) else {
+            return;
+        };
         // SAFETY: the buffer is recording; the source is live with `TRANSFER_SRC` and holds
         // every row read (checked above); the image is live, has `TRANSFER_DST` (`COPY_DST`
-        // checked), is single-sampled and in `GENERAL` (moved there by a submit on the graphics
-        // family, the only one this list can run on, no later than its own), and the region lies
-        // in its mip in whole blocks (`check_texture_upload`), with a row length of whole blocks
+        // checked), is single-sampled and in `TRANSFER_DST_OPTIMAL` (`begin_copy`), and the region
+        // lies in its mip in whole blocks (`check_texture_upload`), with a row length of whole blocks
         // and an offset aligned to the block size
         // (VUID-vkCmdCopyBufferToImage-bufferOffset-01558, -pRegions-06218 and -06219).
         unsafe {
             self.device.shared.raw.cmd_copy_buffer_to_image(
                 cmd,
                 from.raw,
-                image,
-                vk::ImageLayout::GENERAL,
+                states.image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 &[copy],
             )
         };
@@ -781,6 +904,9 @@ impl CommandEncoder {
     /// Zeroes `size` bytes (to the end with `None`). Offset and size must be multiples of 4 and
     /// inside a `COPY_DST` buffer; a bad clear is logged as `EncoderState` and skipped.
     pub fn clear_buffer(&mut self, buffer: Buffer, offset: u64, size: Option<u64>) {
+        if !self.require_no_pass("clear_buffer") {
+            return;
+        }
         self.use_buffer(buffer);
         let Some(info) = self.device.buffer_info(buffer) else {
             self.report(
@@ -811,7 +937,9 @@ impl CommandEncoder {
         if length == 0 || !self.writable(buffer, &info, "clear_buffer") {
             return;
         }
-        let Some(cmd) = self.begin_copy() else { return };
+        let Some(cmd) = self.begin_copy(&[written(info.raw, offset, length)]) else {
+            return;
+        };
         self.host_read |= info.readback;
         // SAFETY: the buffer is recording; the buffer is live with `TRANSFER_DST`, and the
         // offset and size are multiples of 4 inside it (checked above:
@@ -827,6 +955,9 @@ impl CommandEncoder {
     /// Writes bytes into a buffer at this point of the command stream, through a staging copy.
     /// The length and offset must be multiples of 4.
     pub fn update_buffer(&mut self, buffer: Buffer, offset: u64, data: &[u8]) {
+        if !self.require_no_pass("update_buffer") {
+            return;
+        }
         if data.is_empty() {
             return;
         }
@@ -852,7 +983,7 @@ impl CommandEncoder {
         }
     }
 
-    /// The chunk behind a slice of this frame, or an error recorded.
+    /// The chunk behind a slice of this frame, pinned by the list, or an error recorded.
     fn staging_source(&mut self, slice: &StagingSlice) -> Option<vk::Buffer> {
         let frame = self.device.staging().frame();
         if slice.frame() != frame {
@@ -865,15 +996,19 @@ impl CommandEncoder {
             );
             return None;
         }
-        let buffer = self.device.staging().slice_buffer(slice);
-        if buffer.is_none() {
+        let Some((buffer, pin)) = self.device.staging().slice_buffer(slice) else {
             self.report(ValidationKind::InvalidHandle, "stale staging slice".into());
-        }
-        buffer
+            return None;
+        };
+        self.keep_chunk(pin);
+        Some(buffer)
     }
 
     /// Copies `src` (its size rounded up to 4) to `dst` at `dst_offset` here in the stream.
     pub fn copy_from_staging(&mut self, src: &StagingSlice, dst: Buffer, dst_offset: u64) {
+        if !self.require_no_pass("copy_from_staging") {
+            return;
+        }
         self.use_buffer(dst);
         let Some(chunk) = self.staging_source(src) else {
             return;
@@ -904,17 +1039,20 @@ impl CommandEncoder {
             return;
         }
         self.staging_frame.get_or_insert(src.frame());
-        let Some(cmd) = self.begin_copy() else { return };
+        let Some(cmd) = self.begin_copy(&[written(to.raw, dst_offset, size)]) else {
+            return;
+        };
         self.host_read |= to.readback;
         let region = [vk::BufferCopy {
             src_offset: src.offset(),
             dst_offset,
             size,
         }];
-        // SAFETY: the buffer is recording; the chunk is live and holds the slice's padded bytes
-        // (the ring placed them, and keeps the chunk until the frame's end is tagged and that
-        // serial completes; a list from another frame is refused at submit); the destination is
-        // live with `TRANSFER_DST` and the range inside it (checked above).
+        // SAFETY: the buffer is recording; the chunk holds the slice's padded bytes (the ring
+        // placed them) and lives as long as this encoder and its list, which pin it
+        // (`keep_chunk`), then as long as the submit, whose serial or the frame's end tags it; a
+        // list from another frame is refused at submit. The destination is live with
+        // `TRANSFER_DST` and the range inside it (checked above).
         unsafe {
             self.device
                 .shared
@@ -930,14 +1068,17 @@ impl CommandEncoder {
         dst: Texture,
         region: &TextureRegion,
     ) {
-        if !self.may_copy_textures("copy_staging_to_texture") {
+        if !self.require_no_pass("copy_staging_to_texture") {
+            return;
+        }
+        if !self.may_use_textures("copy_staging_to_texture") {
             return;
         }
         self.use_texture(dst);
         let Some(chunk) = self.staging_source(&src.slice()) else {
             return;
         };
-        let Some((image, desc)) = self.device.texture_info(dst) else {
+        let Some((states, desc)) = self.device.texture_info(dst) else {
             self.report(
                 ValidationKind::InvalidHandle,
                 "copy_staging_to_texture into a destroyed texture".into(),
@@ -973,15 +1114,18 @@ impl CommandEncoder {
             src.rows_per_image(),
         );
         self.staging_frame.get_or_insert(src.slice().frame());
-        let Some(cmd) = self.begin_copy() else { return };
+        let Some(cmd) = self.begin_copy(&[image_side(&states, &copy, true)]) else {
+            return;
+        };
         // SAFETY: as `copy_buffer_to_texture`, with the chunk holding the slice's rows at a
-        // 256-byte pitch from an offset aligned to 512 (the ring's texture slices).
+        // 256-byte pitch from an offset aligned to 512 (the ring's texture slices), and
+        // pinned as in `copy_from_staging`.
         unsafe {
             self.device.shared.raw.cmd_copy_buffer_to_image(
                 cmd,
                 chunk,
-                image,
-                vk::ImageLayout::GENERAL,
+                states.image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 &[copy],
             )
         };

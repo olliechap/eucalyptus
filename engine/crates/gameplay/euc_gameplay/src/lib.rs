@@ -47,6 +47,7 @@ pub mod anim;
 mod anim_lod;
 mod attributes;
 mod bots;
+mod breath;
 /// The camera rigs, from `euc_gameplay_camera`.
 pub mod camera {
     pub use euc_gameplay_camera::*;
@@ -104,6 +105,7 @@ pub use bots::{
     pull_against, run_bot_controllers, sync_bot_eyes, view_dir, BotSteering, BotsPlugin, ViewKick,
     BLOCKED_TICKS, BOT_CONTROLLERS, BOT_EYES,
 };
+pub use breath::Breath;
 pub use checkpoint::{
     Checkpoint, CheckpointReached, RespawnPoint, RespawnRequest, RespawnRules, Respawned,
 };

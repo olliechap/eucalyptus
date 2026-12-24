@@ -60,6 +60,8 @@
 - The mesh and impostor cross-fade (GEOM-25, done; GEOM-26, done): over `geo.imposter_fade_m`
   past the impostor distance both draw, split by one screen door, in main views, shadow views
   and the `visbuffer` id raster.
+- Water culls nothing under it (GEOM-33, review): the pyramid for the next frame is built at
+  `PostGeometry`, before the sea and the lakes write the depth.
 - **Missing:** two-pass occlusion for meshlets, mesh shading, software
   raster, streamed pages, per-cell instance ranges (GEOM-09), the
   other `geo.debug_view` values, the agent surface. Settings: 16 keys, 6 live, 2 more read.
@@ -1333,17 +1335,98 @@ GEOM-30 twin), with an empty validation log. `cargo test -p euc_geometry` passes
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GEOM-03, GEOM-23, ENV-07 | todo |
+| P5 | S | GEOM-03, GEOM-23, ENV-07, ENV-38 | review |
 
-**Scope.** Filed by `reviews/p5/rendering-batch-signoffs.md` 6; expand before starting. The pyramid kept for
-the next frame is built from the opaque scene's depth, without the sea. Expansion picks the route: the sea
-already copies that depth (`env.ocean_depth`), but under `visbuffer` the culling feature builds before the
-environment, so a name the sea creates is not there to look up; and a build at `MaterialResolve` must
-still follow the late draws. Gates, over 8 frames with a box, an impostor group of 256, an instance past its
-impostor distance and a `visbuffer` meshlet mesh, all 6 m under a calm sea: each draws in every frame, with
-`geo.two_pass_occlusion` on and off; a still scene's `CullStats::late` returns to 0; with no sea every
-existing golden and cull count is unchanged. Removes the limit from the spec and `docs/guide/water.md`.
-**Spec.** [geometry.md](../../modules/rendering/geometry.md) (Culling).
+**Goal.** Nothing under a sea or a lake disappears because of the water over it: meshes, impostors and meshlets, with
+`geo.two_pass_occlusion` on or off, under `deferred` and `visbuffer`, natively and in a browser. A frame with no water is the same bits.
+
+**Read first.** `reviews/p5/geom33-ruling.md`; `euc_geometry/src/culling.rs` (the header, `HzbBuild`, the end of `build`);
+`euc_renderer/src/graph.rs` (`InsertionPoint`, `compile_parts`); `euc_env_render/src/ocean_gpu.rs` (`build`) and ENV-38's pass;
+GEOM-24 and GEOM-25 for the switch and the band.
+
+**Change.** `euc_renderer/src/graph.rs`: the variant, `ALL`, `name` and unit tests. `euc_geometry/src/culling.rs`: the point of
+`geometry.hzb`, the header and `HZB`'s comment. New `euc_env_render/tests/under_water.rs`. `euc_env_render/Cargo.toml` and `Cargo.lock`:
+dev-dependencies on `euc_geometry_build` and `euc_geometry_format`, to bake an impostor. `tests/ocean.rs`: one comment, which says the
+bed stays culled with the setting off. Docs as below. No source file of `euc_env_render` changes.
+
+**API.** `InsertionPoint::PostGeometry`, named `post_geometry`, between `MaterialResolve` and `Lighting`. "The opaque scene's
+G-buffer is whole, late draws and materials included, and no water is drawn over it. Passes here only read the G-buffer."
+
+**Steps.** 1. The variant. 2. The tests, run before step 3 and seen to fail. 3. `hzb_build.add(graph, "geometry.hzb",
+InsertionPoint::PostGeometry)`. 4. Docs.
+
+**Tests.** In `graph.rs`: `insertion_points_are_in_frame_order` also asserts the new point's neighbours and name.
+`post_geometry_reads_the_depth_before_water`: one writer of a depth at `MaterialResolve`, one reader at `PostGeometry` and one modifier
+at `Lighting`, declared in all 6 orders, compile with validation on and run in that order, and the reader holds the first writer's version.
+
+In `under_water.rs`, a view of 256 by 256 pixels and 1 radian looks straight down from 6 m above a calm surface at 0. All objects are
+centred at 6 m down, wholly inside the view and clear of each other: a 1 m box at (3, -3); a 1 m slab with a baked impostor at (1.5, 3) that
+switches at 2 m, so it is past the 8 m band; another at (4, 3) that switches at 9 m, so it is about 4 m into the band; a 1 m
+meshlet sphere at (-3, 3); and a group of 256 impostors, 16 by 16 at 0.3 m, each 0.2 m wide, centred on (-3, -3).
+The *dry* run is a fresh renderer with the same scene, settings and frames, and no water.
+- `what_lies_under_water_is_drawn`: a sea and a 40 m square lake, each with the setting on and off, under both pipelines, 8 frames a run.
+  In every frame `CullStats`, `ImpostorCullStats` and, where the meshlet cull runs, `MeshletStats` equal the dry run's, and
+  `gbuffer.albedo` and `gbuffer.ids` are the dry run's bytes. Natively, in every frame: 4 tested, 3 visible, 2 handed to impostors, 0
+  occlusion culled, 0 late; and 256 placements tested, 256 drawn, 0 occlusion culled. The dry frame covers at least 1,000 pixels of the
+  group (about 3,900 by hand). Where a device cannot switch instances or run `visbuffer`, only equality with the dry run is asked.
+  Before step 3 it must fail from frame 2, with 256 placements occlusion culled; record that run.
+- `an_eye_that_moves_agrees_with_the_dry_scene`: the same equality over 8 frames, once moving 0.1 m a frame sideways and once sinking
+  0.5 m a frame from 2 m above the surface to 1.5 m below it.
+- `an_orthographic_lake_hides_nothing`: the same equality in an orthographic view 13 m high. The sea does not draw there.
+- `the_seabed_still_hides`: a slab 4 by 0.5 by 4 m at 3 m down over a 0.5 m box at 6 m down, setting on and off. Frame 1 draws both. Frames
+  2 to 8 draw 1, occlusion cull 1 and have 0 late.
+- `the_pyramid_is_built_before_the_water`: with the environment added before culling and after it, the passes that ran have
+  `renderer.gbuffer_late`, `geometry.hzb`, `env.ocean_copy` and `env.ocean` in that order, setting on; without the first, setting off.
+
+No water, same bits: every existing test and golden of `euc_renderer`, `euc_geometry`, `euc_materials`, `euc_terrain_render`,
+`euc_env_render` and `euc_client` passes unedited. Once, by hand, the shared scene's G-buffer and `scene.hdr` over 4 frames, both pipelines,
+setting on and off, are byte-equal between the parent commit and this one. Say so in **Built**.
+
+**Goldens.** None new, none re-blessed. **Settings.** None.
+
+**Docs.** `geometry.md`: Culling, `PostOpaque` becomes `PostGeometry`, and why. `renderer.md`: both lists of insertion points.
+`environment.md`, Limits, `docs/guide/water.md`, "What to avoid", and ENV-07's open bullet: the culling limit goes. `progress.md`.
+
+**Done when.** The tests above pass with `EUC_REQUIRE_GPU=1`, and `under_water` again with `EUC_RHI_WEB_PROFILE=1`, with an empty validation
+log; the client checks for wasm32; `check-deps`, `check-plan` and `xtask ci` pass. `web-storage --update` adds no pair for this WP. Status `review`.
+
+**Review.** Person checks: the insertion point, met in advance by the ruling; culling conservativeness, by the sign-off pass; a real GPU
+(VER-23); the time of drawing a deep bed (VER-20).
+
+**Must not.** Reorder features or add a `UseKind`; add a copy, pipeline, binding, setting, layer edge or crate; turn occlusion off
+under water; move `geometry.hzb_early`; rename or weaken `the_bed_is_not_culled_by_the_sea_over_it`, which the web storage targets name; write
+the G-buffer at `PostGeometry`.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md) (Culling); [renderer.md](../../modules/rendering/renderer.md) (Render feature API).
+
+**Built.** `InsertionPoint::PostGeometry`, and `geometry.hzb` at it. No copy, pipeline, binding, setting or
+feature order changed, and no source file of `euc_env_render`.
+
+The tests came first. Run on the old point, `what_lies_under_water_is_drawn` failed from frame 2 in all
+eight runs (a sea and a lake, both pipelines, the setting on and off): 256 of 256 placements, both switched
+slabs and all 6 facing meshlets were occlusion culled, and with the setting off the other two instances too.
+The moving, orthographic and pass order tests failed as well; `the_seabed_still_hides` passed before and
+after. The sea draws under `visbuffer` with no fault of its own.
+
+Now every frame under water has the dry run's counts, albedo and ids, in all of them. The counts are the
+ruling's: 4 tested, 3 visible, 2 handed to impostors, 0 occlusion culled, 0 late; 256 placements tested and
+256 drawn. The group covers 5,339 pixels, not the 3,900 worked out by hand, which left out the sides of the
+cubes that a perspective view shows (at least 1,000 asked). `under_water` passes natively and with
+`EUC_RHI_WEB_PROFILE=1`, where only the comparison with the dry run is asked, with an empty validation log.
+The late G-buffer pass `renderer.gbuffer_late` exists under `deferred` alone, so the pass order test runs there.
+
+No water, same bits: every test and golden of `euc_renderer` (343), `euc_geometry` (101), `euc_materials` (213),
+`euc_terrain_render` (96), `euc_env_render` (226) and `euc_client` (109) passes with `EUC_REQUIRE_GPU=1`,
+none edited but for the assertions this WP adds.
+By hand, the shared scene with culling, lighting and the environment gave byte-equal albedo, normal, motion,
+ids, depth and `scene.hdr` over 4 frames on the parent commit and on this one, under both pipelines with the
+setting on and off (96 targets).
+
+Still open:
+- Person check: (Delegated, Decision Maker, 2026-12-23: met in advance, reviews/p5/geom33-ruling.md.) The insertion point.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 9.) Culling conservativeness.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23 and VER-20.) A real GPU, and the time of drawing a deep bed.
+- The full `xtask ci` and `web-storage --update` have not run for this WP alone; they run once for the batch.
 
 ## Module rules for implementers
 
@@ -2598,3 +2681,37 @@ Person check:
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (Culling).
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 2; record `reviews/done-sweep/GEOM-27.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Carried to VER-23: see its Person-check lines.
+
+### GEOM-34 Impostor shadows of thin casters keep their area
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GEOM-22 | todo |
+
+**Scope.** Filed by `reviews/p5/next-wp-after-char31-ruling.md` (R14) for CHAR-30. A crowd
+impostor about 0.5 m wide in lighting's sun cascade (one cascade over 120 m, 60° camera) casts
+a shadow smaller than its mesh's by a steady fraction, not by a fixed rim:
+
+| Cascade texels | Body mean (texels) | Per-frame ratio | Impostor mean / body |
+|---|---|---|---|
+| 2048 | 35.3 | 0.708 to 1.133 | 0.738 |
+| 4096 | 142.0 | 0.768 to 1.056 | 0.784 |
+
+The only bounds that cover this case are lighting's IoU > 0.95 above 1,000 mesh texels and
+CHAR-25's IoU ≥ 0.85, and neither rules out a shrink this size.
+
+First locate it, with the same posed tube and bake (`local/char-30-wip`,
+`euc_client/tests/crowd_impostor_shadows.rs`), in geometry's and lighting's own paths: a group
+placement cast through `GroupCasters`, and a GPU scene instance past its impostor distance
+through `CasterSwitch`, in a renderer shadow view and in lighting's cascade, at 2048 and 4096,
+against the mesh. Then:
+- **If geometry's paths reproduce it**, fix it in the shadow path only: the level choice in
+  shadow views, the three-frame blend or the coverage test in `fs_impostor_shadow`. G-buffer
+  frames stay bit-identical. A shadow golden that moves (HLOD, terrain, foliage) is Human
+  review, so stop and report it.
+- **If they do not**, the cause is the crowd's placement. Report it, and file a CHAR WP instead.
+
+Gate: at 4096 texels a thin impostor's cascade coverage averages within [0.8, 1.25] of its
+mesh's, the existing GEOM-22 and LGT-19 tests pass, and CHAR-30's walk can then pass its R3.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md) (Imposters).

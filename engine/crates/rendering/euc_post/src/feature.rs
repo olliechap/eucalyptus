@@ -441,6 +441,13 @@ impl PostHandle {
     }
 
     /// Dynamic resolution's recent scales and GPU times.
+    /// Whether dynamic resolution is held at its lowest scale by GPU times
+    /// ([`DynamicResolution::at_floor`]).
+    pub fn drs_at_floor(&self) -> bool {
+        let s = self.lock();
+        s.drs_steers() && s.drs.at_floor()
+    }
+
     pub fn drs_report(&self) -> DrsReport {
         self.lock().drs.report()
     }
@@ -529,6 +536,8 @@ struct Gpu {
     taa_compact: bool,
     taa_layout: BindGroupLayout,
     down_first: PipelineHandle,
+    /// The light bloom's first level and composite (POST-36).
+    bloom_light: [PipelineHandle; 2],
     down: PipelineHandle,
     up: PipelineHandle,
     upscale: PipelineHandle,
@@ -1489,6 +1498,26 @@ impl RenderFeature for PostFeature {
             taa_nolock_full: taa_pipe(false, false)?,
             taa_compact,
             taa_layout,
+            bloom_light: [
+                fullscreen(
+                    ctx,
+                    "post.bloom.prefilter_light",
+                    BLOOM_WGSL,
+                    "fs_down_first_light",
+                    bloom_layout,
+                    hdr,
+                    &[],
+                )?,
+                fullscreen(
+                    ctx,
+                    "post.bloom.composite_light",
+                    COMPOSITE_WGSL,
+                    "fs_composite_light",
+                    composite_layout,
+                    hdr,
+                    &[],
+                )?,
+            ],
             down_first: fullscreen(
                 ctx,
                 "post.bloom.prefilter",
@@ -1890,11 +1919,23 @@ impl RenderFeature for PostFeature {
         let bloom_on = stack.bloom.enabled && stack.bloom.intensity > 0.0;
         let bloom_levels = if bloom_on || (lens_on && stack.lens.needs_blur()) {
             let fit = (ow.min(oh) / 8).max(1).ilog2();
-            stack.bloom.max_levels.min(fit).min(BLOOM_MAX_LEVELS)
+            let levels = stack.bloom.max_levels.min(fit).min(BLOOM_MAX_LEVELS);
+            // The light chain is the same one without its first level.
+            if stack.bloom.light {
+                levels.saturating_sub(1).max(1)
+            } else {
+                levels
+            }
         } else {
             0
         };
         shared.lock().stats.bloom_levels = bloom_levels;
+        // The levels the quarter-size one holds: all of a light chain, all but the first of a full one.
+        let lens_levels = if stack.bloom.light {
+            bloom_levels
+        } else {
+            bloom_levels.saturating_sub(1)
+        };
 
         // Exposure: histogram, then metering and adaptation.
         graph.create_buffer(
@@ -1966,10 +2007,11 @@ impl RenderFeature for PostFeature {
                     ) else {
                         return;
                     };
-                    let words: Vec<u8> = [0u32, u32::from(reset), 0, bloom_levels]
-                        .iter()
-                        .flat_map(|v| v.to_le_bytes())
-                        .collect();
+                    let words: Vec<u8> =
+                        [0u32, u32::from(reset), 0, bloom_levels | lens_levels << 8]
+                            .iter()
+                            .flat_map(|v| v.to_le_bytes())
+                            .collect();
                     ctx.encoder.update_buffer(env.flags, 0, &words);
                     let slot = {
                         let name = ctx.pass_name().to_string();
@@ -2330,16 +2372,25 @@ impl RenderFeature for PostFeature {
         let mut graded_source = color_source.clone();
         let mut blur_source = None;
         if bloom_levels > 0 {
+            let light = stack.bloom.light;
+            let first_shift = if light { 2 } else { 1 };
             let names: Vec<String> = (0..bloom_levels)
                 .map(|i| format!("post.bloom.{i}"))
                 .collect();
             for (i, name) in names.iter().enumerate() {
-                let (lw, lh) = ((ow >> (i + 1)).max(1), (oh >> (i + 1)).max(1));
+                let down = i + first_shift;
+                let (lw, lh) = ((ow >> down).max(1), (oh >> down).max(1));
                 graph.create_texture(name, GraphTextureDesc::new(lw, lh, Format::Rgba16Float));
             }
-            // The second level, where there is one, is the blur the flare and the dirt read.
-            blur_source = Some(names[names.len().min(2) - 1].clone());
-            let (layout, pipes) = (gpu.bloom_layout, (gpu.down_first, gpu.down, gpu.up));
+            // The quarter-size level, where there is one, is the blur the flare and the dirt read.
+            let quarter = if light { 0 } else { names.len().min(2) - 1 };
+            blur_source = Some(names[quarter].clone());
+            let first = if light {
+                gpu.bloom_light[0]
+            } else {
+                gpu.down_first
+            };
+            let (layout, pipes) = (gpu.bloom_layout, (first, gpu.down, gpu.up));
             let mut steps: Vec<(String, String, String, PipelineHandle, bool)> = Vec::new();
             for i in 0..bloom_levels as usize {
                 let src = if i == 0 {
@@ -2414,7 +2465,12 @@ impl RenderFeature for PostFeature {
                 POST_COLOR,
                 GraphTextureDesc::new(ow, oh, Format::Rgba16Float),
             );
-            let (composite, composite_layout) = (gpu.composite, gpu.composite_layout);
+            let composite = if stack.bloom.light {
+                gpu.bloom_light[1]
+            } else {
+                gpu.composite
+            };
+            let composite_layout = gpu.composite_layout;
             let scene_name = color_source.clone();
             let first = names[0].clone();
             let t = timer.clone();

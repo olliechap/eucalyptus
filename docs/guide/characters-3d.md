@@ -125,5 +125,6 @@ Set your own with `AnimGraphInstance::set_float` and `set_bool`. A `BlendSpace1D
 - One call that loads a character file: a game writes the code above.
 - A pawn's `SkinnedCharacter` draws the whole mesh in one material. A model with several needs
   `Characters::spawn_parts`, and the game then poses and moves it itself.
-- Colour, roughness and normal textures on characters from their material (CHAR-39, CHAR-23), hair (CHAR-10), cloth shading (CHAR-11),
+- Colour, roughness and normal textures on characters from their material (CHAR-39, CHAR-23), hair (CHAR-10), a cape that
+  animation steps for you (CHAR-41; until then a game steps `CharacterCloth` itself, once a tick),
   and motion matching inside a graph (ANIM-29); `MotionMatcher` alone plays a character with no graph.

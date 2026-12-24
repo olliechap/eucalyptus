@@ -17,7 +17,9 @@
 //! [`read_source_dir`], [`write_source_dir`] and the document's `open` and `save`. The cook
 //! through the derived-data cache (TERR-23): [`TerrainCooker`] cooks each cell's tile, far
 //! tile and foliage list as a cached step keyed by what it reads, from a [`TerrainSources`]
-//! (a [`SourceSet`] in memory or a [`SourceDir`] on disk). Writes from generators (PROC-21):
+//! (a [`SourceSet`] in memory or a [`SourceDir`] on disk). The shelter mask (TERR-39):
+//! [`TerrainCooker::with_shelter`] also cooks each cell's `"shelter"` payload, the sky exposure
+//! and puddle capacity `euc_weather` reads, and a data layer's where it differs. Writes from generators (PROC-21):
 //! [`TerrainSourceWriter`] writes heights and layer weights into whole cells and replaces only
 //! the parts its [`SourceWriteRecord`] says it wrote and that nobody has changed since.
 //!
@@ -58,6 +60,7 @@ mod junctions;
 mod preview;
 mod road_mesh;
 mod roads;
+mod shelter;
 mod source_files;
 mod source_writer;
 mod spline_writer;
@@ -103,6 +106,10 @@ pub use preview::{
 };
 pub use road_mesh::{cook_road_data, extrude_roads, RoadMeshChunk, RoadMeshParams};
 pub use roads::{ground_cover_splines, RoadCurve, Station, STATION_SPACING_M};
+pub use shelter::{
+    ShelterCanopy, ShelterInputs, ShelterLayer, ShelterMesh, HOLLOW_M, ROAD_SHED_SLOPE, SHED_SLOPE,
+    SHELTER_CLEARANCE_M, TERRAIN_SHELTER_STEP,
+};
 pub use source_files::{
     decode_source_tile, encode_source_tile, read_source_dir, source_cell_dir, write_source_dir,
     write_source_dir_in_content, SaveReport, SourceMeta, SourceTileFiles, HEIGHT_FILE, HOLES_FILE,
@@ -193,6 +200,9 @@ pub enum TerrainCookError {
     /// scatter (TERR-08).
     #[error(transparent)]
     Foliage(TerrainError),
+    /// A mesh, canopy or data layer state the shelter cook cannot use (TERR-39).
+    #[error("shelter: {0}")]
+    Shelter(String),
     /// An editor command the document cannot apply (TERR-12).
     #[error("bad edit: {0}")]
     BadEdit(&'static str),

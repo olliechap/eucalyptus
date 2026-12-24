@@ -15,6 +15,11 @@
 //! targets with a weight this frame or last frame are read, and an instance without morphs
 //! reads none.
 //!
+//! A run of an instance's vertices can come from the CPU instead (a simulated garment, CHAR-11):
+//! [`Skinning::set_deformed`] gives them for the next prepared frame, which writes them into
+//! [`SKINNED`] and leaves them out of the pass. The push lasts one frame, so an instance nobody
+//! pushes for is skinned whole. [`Skinning::set_extra_bounds`] grows the culling sphere with them.
+//!
 //! The CPU functions ([`skin_point`], [`skin_normal`], [`skin_point_dq`], [`skin_normal_dq`],
 //! [`morph_point`]) follow the GPU's rules, for tests and tools.
 
@@ -468,7 +473,8 @@ impl Morphs {
     }
 }
 
-/// One skinned vertex read back from the GPU, in the instance's model space.
+/// One vertex of [`SKINNED`] in the instance's model space: read back from the GPU, or given to
+/// [`Skinning::set_deformed`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkinnedVertex {
     pub position: [f32; 3],
@@ -481,11 +487,25 @@ pub struct SkinnedVertex {
     pub tangent: [f32; 4],
 }
 
+impl SkinnedVertex {
+    /// The vertex as [`SKINNED`] holds it.
+    fn words(&self) -> [f32; 16] {
+        let ([px, py, pz], [nx, ny, nz], [u, v]) = (self.position, self.normal, self.uv);
+        let ([qx, qy, qz], [tx, ty, tz, tw]) = (self.previous, self.tangent);
+        [
+            px, py, pz, nx, ny, nz, u, v, qx, qy, qz, 0.0, tx, ty, tz, tw,
+        ]
+    }
+}
+
 /// Counters of the last prepared frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SkinningStats {
     pub instances: u32,
+    /// Vertices the pass skins.
     pub vertices: u32,
+    /// Vertices written as given instead ([`Skinning::set_deformed`]).
+    pub deformed: u32,
     /// Instances left out: no view sees them ([`Skinning::set_skipped`]), or they are drawn
     /// another way ([`Skinning::release`]).
     pub skipped: u32,
@@ -493,6 +513,15 @@ pub struct SkinningStats {
     pub morph_targets: u32,
     /// Copies of a mesh's morph deltas on the GPU ([`Skinning::set_shared_morphs`]).
     pub morph_sets: u32,
+}
+
+/// A run of vertices given for the next prepared frame ([`Skinning::set_deformed`]).
+#[derive(Clone, Copy, Debug)]
+struct Deformed {
+    first: u32,
+    count: u32,
+    /// Its first byte in [`State::staged`].
+    at: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -517,6 +546,9 @@ struct Entry {
     /// In the last prepared frame's jobs.
     skinned: bool,
     morphs: Option<Morphs>,
+    deformed: Option<Deformed>,
+    /// A sphere the bounds hold besides the posed one ([`Skinning::set_extra_bounds`]).
+    extra: Option<(Vec3, f32)>,
 }
 
 impl Entry {
@@ -535,6 +567,23 @@ impl Entry {
                 self.source.unweighted,
             )
         };
+    }
+
+    /// The posed sphere, with [`Self::extra`] when there is one.
+    fn bounds(&self) -> (Vec3, f32) {
+        match self.extra {
+            Some(extra) => enclosing(&[self.sphere, extra]),
+            None => self.sphere,
+        }
+    }
+
+    /// The vertex ranges the pass skins: all of them, or those either side of the given run.
+    fn skinned_ranges(&self) -> impl Iterator<Item = std::ops::Range<u32>> + use<> {
+        let count = self.source.vertex_count;
+        let (first, end) = self
+            .deformed
+            .map_or((count, count), |d| (d.first, d.first + d.count));
+        [0..first, end..count].into_iter().filter(|r| !r.is_empty())
     }
 }
 
@@ -556,9 +605,14 @@ struct State {
     morph_buffer: Option<Buffer>,
     morph_alloc: RangeAllocator,
     morph_sets: Vec<Option<MorphSet>>,
+    /// The bytes of every entry's [`Deformed`] run, and how many runs there are. Reused.
+    staged: Vec<u8>,
+    staged_runs: u32,
     method: SkinningMethod,
     gpu: Option<Gpu>,
+    /// Vertices the last prepared frame's jobs skin, and those it wrote as given.
     total_vertices: u32,
+    deformed_vertices: u32,
     prepared_frame: Option<u64>,
     built_frame: Option<u64>,
     stats: SkinningStats,
@@ -575,9 +629,12 @@ impl Default for State {
             morph_buffer: None,
             morph_alloc: RangeAllocator::new(0),
             morph_sets: Vec::new(),
+            staged: Vec::new(),
+            staged_runs: 0,
             method: SkinningMethod::default(),
             gpu: None,
             total_vertices: 0,
+            deformed_vertices: 0,
             prepared_frame: None,
             built_frame: None,
             stats: SkinningStats::default(),
@@ -618,8 +675,20 @@ impl State {
             skip: false,
             skinned: false,
             morphs: None,
+            deformed: None,
+            extra: None,
         });
         self.index.insert(instance, at);
+    }
+
+    /// Forgets the vertices given for entry `at`, so it is skinned whole.
+    fn drop_deformed(&mut self, at: usize) {
+        if self.entries[at].deformed.take().is_some() {
+            self.staged_runs -= 1;
+            if self.staged_runs == 0 {
+                self.staged.clear();
+            }
+        }
     }
 
     /// Takes an instance off its morph set, whose records are freed with its last user.
@@ -679,6 +748,8 @@ impl Skinning {
         if same && entry.out_len == source.vertex_count {
             return;
         }
+        state.drop_deformed(at);
+        let entry = &mut state.entries[at];
         let (first, len) = (entry.out_first, entry.out_len);
         entry.skinned = false;
         entry.source = source;
@@ -700,6 +771,7 @@ impl Skinning {
         let Some(at) = state.index.get(&instance).copied() else {
             return;
         };
+        state.drop_deformed(at);
         let entry = &mut state.entries[at];
         let (first, len) = (entry.out_first, std::mem::take(&mut entry.out_len));
         entry.skinned = false;
@@ -869,12 +941,89 @@ impl Skinning {
         let Some(at) = state.index.remove(&instance) else {
             return;
         };
+        state.drop_deformed(at);
         let entry = state.entries.swap_remove(at);
         if let Some(moved) = state.entries.get(at).map(|e| e.instance) {
             state.index.insert(moved, at);
         }
         state.output_alloc.free(entry.out_first, entry.out_len);
         state.drop_morphs(entry.morphs);
+    }
+
+    /// In the next prepared frame, vertices `first..` of `instance` are these, in model space, and
+    /// the pass skips them. It holds for that frame only, and only for the mesh the instance has
+    /// now: a change of mesh drops it. A second call before the frame replaces the first.
+    ///
+    /// Refused for a run outside the instance's mesh or a value that is not finite, and then the
+    /// whole mesh is skinned. Allocates nothing once the frame's runs have been this long.
+    pub fn set_deformed(
+        &self,
+        instance: InstanceId,
+        first: u32,
+        vertices: &[SkinnedVertex],
+    ) -> Result<(), RenderError> {
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        let at = *state
+            .index
+            .get(&instance)
+            .ok_or_else(|| RenderError::UnknownHandle("skinned instance".into()))?;
+        let mesh = state.entries[at].source.vertex_count;
+        let refused = if first as usize + vertices.len() > mesh as usize {
+            Some(format!(
+                "{} given vertices from vertex {first} of a mesh of {mesh}",
+                vertices.len()
+            ))
+        } else {
+            vertices
+                .iter()
+                .position(|v| v.words().iter().any(|w| !w.is_finite()))
+                .map(|k| format!("given vertex {} is not finite", first as usize + k))
+        };
+        if let Some(why) = refused {
+            state.drop_deformed(at);
+            return Err(RenderError::BadMesh(why));
+        }
+        let count = vertices.len() as u32;
+        let old = state.entries[at].deformed.filter(|d| d.count == count);
+        if old.is_none() {
+            state.drop_deformed(at);
+            if vertices.is_empty() {
+                return Ok(());
+            }
+            state.staged_runs += 1;
+        }
+        let bytes = vertices.len() * SKINNED_STRIDE as usize;
+        let start = old.map_or(state.staged.len(), |d| d.at);
+        state
+            .staged
+            .resize(state.staged.len().max(start + bytes), 0);
+        let out = state.staged[start..start + bytes].as_chunks_mut::<4>().0;
+        let words = vertices.iter().flat_map(SkinnedVertex::words);
+        for (out, word) in out.iter_mut().zip(words) {
+            *out = word.to_le_bytes();
+        }
+        state.entries[at].deformed = Some(Deformed {
+            first,
+            count,
+            at: start,
+        });
+        Ok(())
+    }
+
+    /// A model-space sphere [`Self::bounds`] also holds, until changed: for vertices given with
+    /// [`Self::set_deformed`], which the pose does not bound.
+    pub fn set_extra_bounds(&self, instance: InstanceId, sphere: Option<(Vec3, f32)>) {
+        let mut state = self.lock();
+        if let Some(at) = state.index.get(&instance).copied() {
+            state.entries[at].extra = sphere;
+        }
+    }
+
+    /// Whether [`Self::prepare`] has run for `frame` ([`PrepareContext::frame`]): vertices given
+    /// now ([`Self::set_deformed`]) would wait for the next one.
+    pub fn prepared(&self, frame: u64) -> bool {
+        self.lock().prepared_frame == Some(frame)
     }
 
     pub fn contains(&self, instance: InstanceId) -> bool {
@@ -930,8 +1079,8 @@ impl Skinning {
         }
     }
 
-    /// Whether the last prepared frame skinned `instance`: false for one skipped or not added.
-    /// Draw only these, since the others' vertices are stale or never written.
+    /// Whether the last prepared frame wrote `instance`'s vertices, skinned or given: false for one
+    /// skipped or not added. Draw only these, since the others' vertices are stale or never written.
     pub fn skinned(&self, instance: InstanceId) -> bool {
         let state = self.lock();
         state
@@ -940,16 +1089,18 @@ impl Skinning {
             .is_some_and(|at| state.entries[*at].skinned)
     }
 
-    /// Model-space bounding sphere of `instance`'s current pose.
+    /// Model-space bounding sphere of `instance`'s current pose and its extra bounds
+    /// ([`Self::set_extra_bounds`]).
     pub fn local_bounds(&self, instance: InstanceId) -> Option<(Vec3, f32)> {
         let state = self.lock();
         state
             .index
             .get(&instance)
-            .map(|at| state.entries[*at].sphere)
+            .map(|at| state.entries[*at].bounds())
     }
 
-    /// World bounding sphere of `instance`'s current pose, relative to the scene origin.
+    /// World bounding sphere of `instance`'s current pose and its extra bounds, relative to the
+    /// scene origin.
     pub fn bounds(&self, scene: &GpuScene, instance: InstanceId) -> Option<(Vec3, f32)> {
         world_sphere(scene, instance, self.local_bounds(instance)?)
     }
@@ -1104,7 +1255,10 @@ impl Skinning {
             let buffer = device.create_buffer(&BufferDesc::new(
                 SKINNED,
                 needed,
-                BufferUsage::STORAGE | BufferUsage::VERTEX | BufferUsage::COPY_SRC,
+                BufferUsage::STORAGE
+                    | BufferUsage::VERTEX
+                    | BufferUsage::COPY_SRC
+                    | BufferUsage::COPY_DST,
             ))?;
             if let Some(old) = state.output.replace(buffer) {
                 device.destroy_buffer(old);
@@ -1156,8 +1310,12 @@ impl Skinning {
         let mut jobs = Vec::with_capacity(state.entries.len() * JOB_STRIDE as usize);
         let mut uses: Vec<u8> = Vec::new();
         let mut use_count = 0u32;
+        let mut morph_targets = 0u32;
         let mut start = 0u32;
+        // Jobs: one an instance, two around a run of given vertices, none when all are given.
         let mut count = 0u32;
+        let mut instances = 0u32;
+        let mut deformed = 0u32;
         let mut skipped = 0u32;
         for e in &mut state.entries {
             e.skinned = false;
@@ -1169,49 +1327,71 @@ impl Skinning {
                 continue;
             }
             e.skinned = true;
-            let morph_first = use_count;
-            if let Some(m) = &mut e.morphs {
-                for (k, (w, p)) in m.weights.iter().zip(&m.previous).enumerate() {
-                    if *w == 0.0 && *p == 0.0 {
-                        continue;
-                    }
-                    let record = m.first_record + k as u32 * e.source.vertex_count;
-                    uses.extend(record.to_le_bytes());
+            instances += 1;
+            if let (Some(d), Some(output)) = (e.deformed, state.output) {
+                let to = u64::from(e.out_first + d.first) * SKINNED_STRIDE;
+                let bytes = d.at..d.at + d.count as usize * SKINNED_STRIDE as usize;
+                device.write_buffer(output, to, &state.staged[bytes])?;
+                deformed += d.count;
+            }
+            for (k, range) in e.skinned_ranges().enumerate() {
+                let morph_first = use_count;
+                let morphs = e.morphs.iter().flat_map(|m| {
+                    m.weights
+                        .iter()
+                        .zip(&m.previous)
+                        .enumerate()
+                        .filter(|(_, (w, p))| **w != 0.0 || **p != 0.0)
+                        .map(|(t, wp)| (m.first_record + t as u32 * e.source.vertex_count, wp))
+                });
+                for (record, (w, p)) in morphs {
+                    uses.extend((record + range.start).to_le_bytes());
                     uses.extend(w.to_le_bytes());
                     uses.extend(p.to_le_bytes());
                     uses.extend(0u32.to_le_bytes());
                     use_count += 1;
                 }
-                m.previous.copy_from_slice(&m.weights);
+                if k == 0 {
+                    morph_targets += use_count - morph_first;
+                }
+                for word in [
+                    slot,
+                    e.source.first_vertex + range.start,
+                    range.end - range.start,
+                    e.out_first + range.start,
+                    e.joints,
+                    start,
+                    e.method.unwrap_or(method) as u32,
+                    morph_first,
+                    use_count - morph_first,
+                    0,
+                    0,
+                    0,
+                ] {
+                    jobs.extend(word.to_le_bytes());
+                }
+                start += range.end - range.start;
+                count += 1;
             }
-            if e.morphs.is_some() {
+            if let Some(m) = &mut e.morphs {
+                m.previous.copy_from_slice(&m.weights);
                 e.update_sphere();
             }
-            for word in [
-                slot,
-                e.source.first_vertex,
-                e.source.vertex_count,
-                e.out_first,
-                e.joints,
-                start,
-                e.method.unwrap_or(method) as u32,
-                morph_first,
-                use_count - morph_first,
-                0,
-                0,
-                0,
-            ] {
-                jobs.extend(word.to_le_bytes());
-            }
-            start += e.source.vertex_count;
-            count += 1;
         }
+        // The given vertices were this frame's, drawn or not.
+        for e in &mut state.entries {
+            e.deformed = None;
+        }
+        state.staged.clear();
+        state.staged_runs = 0;
+        state.deformed_vertices = deformed;
         state.total_vertices = start;
         state.stats = SkinningStats {
-            instances: count,
+            instances,
             vertices: start,
+            deformed,
             skipped,
-            morph_targets: use_count,
+            morph_targets,
             morph_sets: state.morph_sets.iter().flatten().count() as u32,
         };
         let Some(gpu) = &mut state.gpu else {
@@ -1263,13 +1443,20 @@ impl Skinning {
     }
 
     /// Imports [`SKINNED`] into `graph`, and adds [`SKIN_PASS`] at
-    /// [`InsertionPoint::PreDepth`] in the frame's first view. Returns the buffer when there is
-    /// something skinned to draw.
+    /// [`InsertionPoint::PreDepth`] in the frame's first view, unless every vertex was given
+    /// ([`Self::set_deformed`]). Returns the buffer when there is something in it to draw.
     pub fn build(&self, graph: &mut RenderGraph, ctx: &BuildContext<'_>) -> Option<Buffer> {
         let mut state = self.lock();
         let output = state.output?;
         if state.total_vertices == 0 {
-            return None;
+            if state.deformed_vertices == 0 {
+                return None;
+            }
+            // Written before the frame's submit: there is a buffer to draw and nothing to skin.
+            if graph.buffer(SKINNED).is_none() {
+                graph.import_buffer(SKINNED, output, AccessScope::VERTEX);
+            }
+            return Some(output);
         }
         let morph_deltas = state.morph_buffer?;
         let gpu = state.gpu.as_ref()?;

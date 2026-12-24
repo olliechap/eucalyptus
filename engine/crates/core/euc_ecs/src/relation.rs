@@ -20,8 +20,11 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use crate::guid::{ComponentHooks, HookVerdict, GUID_COLUMN};
-use crate::hierarchy::CHILD_OF_COLUMN;
-use crate::{ChildOf, Children, Component, EcsError, Entity, World};
+use crate::hierarchy::{check_link_column, link_target, CHILD_OF_COLUMN};
+use crate::{
+    ChildOf, Children, Codec, ColumnSnap, Component, EcsError, Entity, Rows, Staged, World,
+    WorldSnap,
+};
 
 /// What despawning a relation's target does to the entities that relate to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -57,9 +60,10 @@ pub enum DespawnPolicy {
 /// # Ok::<(), euc_ecs::EcsError>(())
 /// ```
 pub trait RelationKind: 'static {
-    /// Unique per world; orders kinds in a despawn and in [`World::relations_of`]. `EntityGuid`
-    /// and `ChildOf` are reserved, and a name another kind in the world uses panics at the
-    /// kind's first store or registration.
+    /// Unique per world; orders kinds in a despawn and in [`World::relations_of`], and names the
+    /// kind's snapshot column, so changing it drops the relations of older snapshots.
+    /// `EntityGuid` and `ChildOf` are reserved, and a name another kind or a reflected component
+    /// in the world uses panics at the kind's first store or registration.
     const NAME: &'static str;
     /// What despawning a target does to its sources.
     const ON_DESPAWN: DespawnPolicy;
@@ -82,8 +86,11 @@ pub trait RelationKind: 'static {
 /// world.get_mut::<Relation<Likes>>(e);
 /// ```
 ///
-/// World snapshots (RON, MSNP) do not carry relations yet (ECS-43); whole-world rollback does,
-/// through [`crate::WorldRollbackSetBuilder::relation`].
+/// World snapshots (RON, MSNP), the state view and the state hash carry it as a built-in column
+/// named [`RelationKind::NAME`], written only while a live entity holds one (ECS-43). A restore
+/// needs the kind in the world it restores into: register it where the components are, with
+/// [`World::register_relation`]. Whole-world rollback copies it through
+/// [`crate::WorldRollbackSetBuilder::relation`].
 pub struct Relation<R: RelationKind> {
     target: Entity,
     _kind: PhantomData<fn() -> R>,
@@ -377,14 +384,51 @@ fn orphan<R: RelationKind>(world: &mut World, target: Entity, sources: &[Entity]
     }
 }
 
+/// The rows of kind `R`'s snapshot column.
+fn relation_rows<R: RelationKind>(world: &World) -> Rows {
+    world.link_rows(
+        world
+            .entities()
+            .filter_map(|source| Some((source, target_of::<R>(world, source)?))),
+    )
+}
+
+/// Decodes rows [`check_link_column`] passed, and stores them through the hooks in entity index
+/// order, so the hooks rebuild each `Related<R>`.
+fn decode_relations<R: RelationKind>(
+    rows: &[Option<String>],
+    entities: usize,
+) -> Result<Staged, EcsError> {
+    let links: Vec<(usize, Entity)> = rows
+        .iter()
+        .take(entities)
+        .enumerate()
+        .filter_map(|(index, row)| Some((index, link_target(row.as_deref()?)?)))
+        .collect();
+    Ok(Box::new(move |world| {
+        for (index, target) in links {
+            // A dead entity's row is no relation.
+            if world.alive[index] {
+                let source = Entity {
+                    index: index as u32,
+                    generation: world.generations[index],
+                };
+                world.insert(source, Relation::<R>::new(target))?;
+            }
+        }
+        Ok(())
+    }))
+}
+
 /// One kind's sources of a dying entity, taken before it is marked dead.
 pub(crate) type DyingSources = Vec<(&'static RelationPart, Vec<Entity>)>;
 
 impl World {
     /// Adds kind `R` to this world's hook table, if it is not there yet. Its first store does
     /// this too; call it to register a kind before any entity relates through it, for example
-    /// to place it in a whole-world rollback set's world. Panics when another kind in this
-    /// world has `R::NAME`, or when `R::NAME` is `EntityGuid` or `ChildOf`.
+    /// to restore a snapshot that has the kind into a new world (ECS-43), or to place it in a
+    /// whole-world rollback set's world. Panics when another kind or a reflected component in
+    /// this world has the name `R::NAME`, or when it is `EntityGuid` or `ChildOf`.
     pub fn register_relation<R: RelationKind>(&mut self) {
         let ty = TypeId::of::<Relation<R>>();
         if self.hook_for(ty).is_some() {
@@ -405,6 +449,10 @@ impl World {
                 std::any::type_name::<R>()
             );
         }
+        assert!(
+            self.codec_index(name).is_none(),
+            "relation kind name `{name}` is taken by a reflected component in this world"
+        );
         // After the engine's entries and the kinds before it in name order, before the public
         // entries (ECS-17), so a despawn's engine hooks run kinds in `NAME` order.
         let at = self
@@ -417,6 +465,18 @@ impl World {
         self.hooks.insert(at, (ty, Kind::<R>::SOURCE));
         self.hooks
             .insert(at + 1, (TypeId::of::<Related<R>>(), Kind::<R>::REVERSE));
+        let at = self
+            .relation_codecs
+            .partition_point(|codec| codec.name < name);
+        self.relation_codecs.insert(
+            at,
+            Codec {
+                name: (self.interners.name)(name),
+                pull: Box::new(relation_rows::<R>),
+                decode: Box::new(decode_relations::<R>),
+                cosmetic: false,
+            },
+        );
         self.relation_kinds = true;
         if R::ON_DESPAWN == DespawnPolicy::Forbid {
             self.forbid_kinds = true;
@@ -474,6 +534,47 @@ impl World {
             .filter_map(|(_, hook)| hook.relation)
             .filter(|entry| !entry.reverse)
             .map(|entry| entry.part)
+    }
+
+    /// The kind named `name` in the hook table, if there is one.
+    pub(crate) fn relation_part(&self, name: &str) -> Option<&'static RelationPart> {
+        self.source_parts().find(|part| part.name == name)
+    }
+
+    /// The built-in snapshot columns, one per kind a live entity relates through, named and
+    /// ordered by `NAME` (ECS-43).
+    pub(crate) fn relation_columns(&self) -> impl Iterator<Item = ColumnSnap> + '_ {
+        self.relation_codecs.iter().filter_map(|codec| {
+            let rows = (codec.pull)(self);
+            (!rows.is_empty()).then(|| ColumnSnap {
+                type_name: codec.name.to_string(),
+                rows,
+            })
+        })
+    }
+
+    /// The names of the columns [`Self::relation_columns`] would write, for the schema hash.
+    pub(crate) fn relation_column_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.source_parts()
+            .filter(|part| {
+                self.entities()
+                    .any(|entity| (part.target)(self, entity).is_some())
+            })
+            .map(|part| part.name)
+    }
+
+    /// Decodes and checks the columns of this world's kinds before a restore changes anything:
+    /// each target alive in the snapshot's header and not the source itself. One entry per
+    /// column, in `NAME` order, to run after the restore reset.
+    pub(crate) fn stage_relations(&self, snap: &WorldSnap) -> Result<Vec<Staged>, EcsError> {
+        let mut staged = Vec::new();
+        for codec in &self.relation_codecs {
+            if let Some(column) = snap.columns.iter().find(|c| c.type_name == codec.name) {
+                check_link_column(snap, codec.name, "target")?;
+                staged.push((codec.decode)(&column.rows, snap.generations.len())?);
+            }
+        }
+        Ok(staged)
     }
 
     /// The name of the relation kind a hooked type `ty` belongs to, with its side, for messages.

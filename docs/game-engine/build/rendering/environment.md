@@ -34,7 +34,8 @@
 - Water surface queries (ENV-02): `euc_env_water`, a shared crate a server links, with lakes,
   pools, rivers (also from terrain's river splines) and a Gerstner ocean drawn from a wind-sea
   spectrum under the weather's wind, `WaterWorld` answering `WaterQuery`, the bed from terrain
-  through `WaterOverBed`, and `Underwater`; the ocean is summed in `f32` lanes after an `f64`
+  through `WaterOverBed`, and `Underwater`; a lake, pool or river moves up and down from the tick
+  alone (`set_rise`, `set_level`, ENV-37); the ocean is summed in `f32` lanes after an `f64`
   phase anchor, a block of 16 points at a time in a batch (ENV-20), about 3.5 times ENV-02's
   speed, still over the hard limits on the 2.1 GHz container.
 - Fog on translucent surfaces and particles (ENV-19): the integrated volume is published as the
@@ -67,11 +68,13 @@
 - The ocean, drawn (ENV-07): `WaterWorld::ocean_surface` hands over the waves a query sums, and
   `env.ocean_copy` and `env.ocean` draw them on a projected grid before the sky and the fog
   (`ocean.rs`, `ocean_gpu.rs`); no pass without a sea.
+- Rivers, drawn (ENV-08): `WaterWorld::river_surfaces` hands over the sections a query reads, and
+  `env.water` draws them with the lakes (`river.rs`, `river_gpu.rs`).
 - **Missing:** fly-through (ENV-24),
   light pollution, the height fog and aerial perspective on
-  translucents, drawing rivers and lakes (ENV-08), the ocean's cascades (ENV-32, ENV-33), the water query's hard limits on the
+  translucents, the ocean's cascades (ENV-32, ENV-33), the water query's hard limits on the
   reference runner (ENV-20, a Person check), the water agent surface, the rain occlusion map (ENV-34), ripples, porosity and snow height (ENV-35), `env_wind()` in shaders, the rest of the `r.env.*` surface.
-  Settings: 21 keys, 14 live.
+  Settings: 22 keys, 15 live.
 
 ## Work packages
 
@@ -3385,7 +3388,7 @@ from a list of waves, so the accessor's test evaluates what it returned. Choices
   the far sea mirrored the ground half of the cubemap, a brown band under the horizon.
 - The refracted look is one read of the scene. Where to look comes from up to three tries at the bed's
   plane in the depth copy: from the straight depth alone, a shelving bed showed a hard line where the
-  look was rejected. A fainter line remains where a shelving bed is seen low (ENV-36).
+  look was rejected. A fainter line stayed where a shelving bed is seen low, until ENV-36.
 - `the_shader_sea_is_the_queried_sea` and `a_blending_sea_agrees_too` are unit tests in `ocean_gpu.rs`,
   not `tests/ocean.rs`: the WGSL and its uniform are private. `the_bed_is_not_culled_by_the_sea_over_it`
   is an extra test.
@@ -3414,21 +3417,122 @@ Still open:
   reviews/p5/rendering-batch-signoffs.md 2 and 3.) The new edge in `engine/layers.ron`, `("euc_env_render", "euc_env_water")`, and the web
   storage targets once `web-storage --update` adds `env.ocean_copy` and `env.ocean`.
 - Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23.) The sea on a real GPU. Water shading time is VER-20's.
-- Culling's pyramid holds the sea, so what lies under it can vanish: mesh instances with
-  `geo.two_pass_occlusion` off, and at any setting impostors culled on the GPU, instances past their
-  impostor distance, and `visbuffer` meshlets (GEOM-33).
-- Particles collide with the sea only when the environment builds before VFX, as `euc_client` adds
-  them (VFX-29).
+- Particles collided with the sea only when the environment was built before VFX, until VFX-29 (review).
 
-### ENV-08 Rivers and lakes
+### ENV-08 Rivers, drawn
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | ENV-07 | todo |
+| P5 | L | ENV-37, ENV-38, ENV-39 | review |
 
-**Scope.** Flow maps (cook processor and runtime). Gate: goldens, boat drift test.
+**Goal.** Every river in the `WaterWorld` is drawn at its
+queried height, its ripples moving with the queried current, rising and falling as the game says, and joining the water it runs into.
 
-**Spec.** Task slicing step 7.
+**Read first.** `reviews/p5/env08-ruling.md` D3, D11 to D13; `CompiledRiver` in `body.rs`; `water_gpu.rs`. **Change.** `euc_env_water`: `body.rs`, `world.rs`,
+`lib.rs` (accessor). `euc_env_render`: `water.rs`, `water_gpu.rs`, `tests/water.rs`, two goldens. No cook crate, no terrain change.
+
+**API.**
+```rust
+pub struct RiverSection { pub x: f64, pub y: f64, pub z: f64, pub half_width_m: f64, pub depth_m: f32, pub speed_mps: f32 }
+pub struct RiverSurface { pub id: WaterBodyId, pub priority: i16, pub sections: Arc<[RiverSection]>, pub rise_m: f64 }
+impl WaterWorld { pub fn river_surfaces(&self, tick: u64, alpha: f64) -> impl Iterator<Item = RiverSurface> + '_ }
+impl WaterLook { pub fn river() -> Self }   // tinted([0.14, 0.17, 0.12], 2.0), ripples 0.07 and 1 m
+```
+
+**Steps.** 1. Accessor; the drift test. 2. The strip: three vertices a section (banks and centre), joints mitred to at most twice the
+half width. 3. Flowing ripples and twin (D13); reset offsets from a table of eight, so neighbours differ. Ripple slope times `1 + 4 *
+surface slope`, at most 3. 4. Dry edges of a fallen river cut per pixel. 5. The mouth: over its last two widths a river takes the look
+of the body its end stands in, and its ripples slow to that body's. 6. Goldens, docs.
+
+**Tests.**
+- `a_float_drifts_down_the_river`: a float moved by `flow_mps` at 60 Hz, 2 m/s, 200 m of a 20 m bend: off its line by at most 0.25 m
+  (forward Euler gives `length * v * dt / 2R` = 0.17 m), as far as the summed speed within 0.1%, never ashore, the same bits twice.
+- `the_drawn_river_is_the_queried_river`: height 0.15 m at p99 and 0.25 m at most (the spec's row), falling 1 in 10 through a bend twice
+  as wide in radius as the river; also risen 1 m, at 90 km, and fallen (cut within a pixel).
+- `ripples_move_with_the_current`: between resets a pattern moves by `flow * dt` within 1e-3 m; the drawn current is the query's within
+  half the turn at the river's sharpest joint plus 1%, wherever it is over a tenth of the river's speed, in bends at least twice as wide in
+  radius as the river (reviews/p5/env08-signoffs.md 16; it was 5%, which no current without a seam can keep in a tight bend).
+- `the_flow_does_not_pulse`: mean square slope over a level river within 5% of nominal at 64 moments of four periods; stretch at most
+  0.6 where `T` is over its floor; neither pattern jumps while its weight is over 0.01.
+- `a_river_meets_a_lake`: across the mouth, neighbouring pixel columns differ by at most twice what they do in the lake alone.
+
+**Goldens.** Two new: `river_bend.png`, `river_mouth.png`. **Settings.** None.
+
+**Done when.** Both crates' tests, `xtask ci`; status `review`. **Review.** Person checks: the goldens; the accessor; VER-23, VER-20.
+
+**Built (review).** `euc_env_water` hands over its sections as they are (`river_surfaces`; the compiled river holds the same
+`RiverSection`s). In `euc_env_render`, `river.rs` has the strip, the ripples' timing, the mouth and the twin, and `river_gpu.rs` the
+shader and the meshes; they are new files because `water.rs` and `water_gpu.rs` were long already. A river draws in `env.water`
+beside the lakes, with `water_shade` and its tiers unchanged: `low`, `medium` and `high` all draw rivers, and `high` mirrors the scene in
+them. The 64 nearest bodies are counted over lakes and rivers together. A river is 928 bytes of the uniform and 64 are 59,408, under
+the 65,536 a browser promises. No binding, storage buffer or pass is new. The tests are in `tests/rivers.rs`.
+
+Where it goes past the text, or differs from it:
+- **The ripples of a river have no way of their own.** Half of them run the opposite way, chosen so that they balance (0.05 and
+  0.07 m/s left over), and in a river of 0.4 m/s or more all run at a twentieth of their pace. A lake's ripples, up to a metre long, run at over 1 m/s and hid the current: the pattern on a river
+  of 1.5 m/s was seen to move a third too fast even once they were balanced.
+- **They are spread as a lake's are not:** over three octaves and not five, more of them long, and to 90 degrees either side of the
+  wind. With a lake's, only about seven showed on a river 20 m off, and glitter there read as a woven grid. By a model, a view's pattern
+  looks like itself within 20 pixels by 0.66 on average and 0.88 at the 95th percentile with a lake's, 0.60 and 0.86 with four
+  octaves and nothing else, which still showed a grid from above and up the river, and 0.48 and 0.77 as built.
+- **The second copy has sixteen ripples of its own.** With two like copies, D13's sum of squared weights is 1, yet the
+  mean square slope over a level river went from 0.850 to 1.079 of nominal, outside the 5% allowed, as two like patterns add up and
+  cancel.
+- **The current turns evenly through a joint.** The query's current turns at once at a section, so a drawn one with no seam differs by up
+  to half the joint's turn. See the gate below.
+- **The mouth.** The current turns into the other water's too, not the ripples' speed alone. Inside the lake the look has turned at the
+  banks first, so the river's edges do not show as lines. Into the sea it has turned from where the highest crest reaches, at most
+  two widths above where the sea's level does; into a lake or a river it has turned from where that water, risen, comes over it. The turn fades out where the river ends 0.1 to 0.5 m over the water, so that a fall keeps its look.
+- **The 2 cm rule** takes rivers in: the two are compared at the corners of one inside the other and where their
+  sides cross, once for each pair near each other. A frame in which nothing moved looks at none.
+
+Measured on lavapipe:
+
+| Gate | Allowed | Measured |
+|---|---|---|
+| The float: off its line; as far as the summed speed; ashore; twice | 0.25 m; 0.1%; never; the same bits | 0.135 m; 200.525 m of 200.525; never; the same bits |
+| The strip's height against the query, 12 m river, 24 m bend, 1 in 10: p99, most | 0.15 m; 0.25 m | 0.022 m; 0.026 m |
+| The drawn depth, 8 m river, 16 m bend, 1 in 10: still, risen 1 m and 90 km out; fallen | 0.15 m; 0.25 m | 0.022, 0.024; 0.015, 0.015 |
+| A fallen river's edge | a pixel | a pixel |
+| The pattern moves by `flow * dt`, at 1.5 and 0.4 m/s | 1e-3 m | 1.0e-5 m; 0.9e-5 m |
+| The ripples seen, against a float, at 1.5, -1 and 0.4 m/s, mid river and half way out | 10% | at most 1%; 4%; 5% |
+| The drawn current against the query's, a 40 m bend; a 24 m bend | half a joint's turn and 1%: 4.36%; 5.64% | 3.47%; 5.62% |
+| Mean square slope, a brook and a slow river | 0.95 to 1.05 | 0.989 to 1.009; 0.992 to 1.009 |
+| Stretch, the same two | 0.6 | 0.60; 0.13 |
+| A pixel column to the next, in light: the lake alone, the mouth | twice the lake's | 7.6 nits; 13.6 nits |
+| **A line across the river**, half a metre against the mean of the two beside it, mid river and by the banks: the lake level with the river's end, a level river; one of 1 in 25 | 1.5% of the light | 0.80%, 0.84%; 1.14%, 1.17% |
+| The same where the lake has risen over the second river, by 10 cm; by 1 m | 1.5% | 0.57%, 0.55%; 0.50%, 0.80% |
+| 1,000 ponds and 100 rivers, pairs looked at and shapes compared: at rest; one moves; one changes | 0, 0; 70,400, 0; 2 compared | 0, 0; 5,500, 0; 2 compared |
+| Goldens, second run | FLIP 0.01 | 0 |
+
+The mouth's first gate is read as a difference in light;
+it measures how steeply the river's light turns into the lake's, which is twice as bright, and not a line. The second measures a line.
+With the turn done by the river's end alone, as it was first built, it reads 3.8% for a lake risen 10 cm and 49% for 1 m. The 1.1% is at
+the river's end, where the lake it wins over is drawn 2 cm lower.
+
+Also held: shader against twin within
+7e-6; a box on the far bank in the river at `high` within 0.1% of its light; at `low` the copy's part changes no river pixel; a river at
+a lake's or a river's height does not flicker; without a river the frame is the same bits; a removed river's buffers are freed, and a
+hidden or dry one keeps them; an id that was a lake and is a river stands as a new one does. The guide's example is the test's own text.
+
+Ran: every test of `euc_env_water` and `euc_env_render`, and `cargo check` of `euc_client`; the river tests again with `EUC_RHI_WEB_PROFILE=1`; clippy with `-D warnings` on
+both crates; `cargo check` of `euc_env_render` for wasm32; `cargo fmt --all --check`; `check-plan`, `check-settings`, `check-deps` and
+`check-code-pins`. The goldens are drawn at `high`, the default, as that is what a player sees; no other golden changed. The full
+`xtask ci` and `web-storage --update` have not run, nor has anything on a real GPU or a phone.
+
+Still open:
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 13.) Approve `river_bend.png`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 14: refused at first for a line the
+  test's ground drew, then redrawn on its terms, pixel for pixel the picture approved there.) Approve `river_mouth.png`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 15.) `WaterWorld::river_surfaces`, `RiverSurface` and
+  `RiverSection`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 16 to 18.) The current in the 24 m bend, whose gate's
+  wording changed, the mouth's two gates, and the ripples' directions and pace.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23 and VER-20.) Rivers on a real GPU, and their shading time, with two sets
+  of ripples a pixel and three in a mouth.
+- Where a river starts in a lake, nothing blends.
+- Looking down a river over the crest of its bank, at `medium` and `high`, lighter patches with upright edges can show in the water
+  over the crest. They come from what `water_through` takes the bed to be behind a thing in front, and lakes have them too.
 
 ### ENV-09 Wetness, puddles and snow
 
@@ -3932,13 +4036,460 @@ G-buffer is a renderer decision to take first, not here.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | ENV-07 | todo |
+| P5 | S | ENV-07 | review |
 
 **Scope.** Filed by `reviews/p5/rendering-batch-signoffs.md` 8a. In `ocean_through`'s tries, a plane is no
 longer refused for being further than its own bed pixel; the check that the bed is seen where the plane puts
 it stays. Gates: a calm sea over a bed falling 1 in 8 to 14 m, seen from 9 m up, has a water path within 10%
 of the exact one at every pixel from 20 to 150 m; ENV-07's other tests pass unedited. Re-blesses
 `ocean_shore.png` only, a new check.
+From `reviews/p5/env08-ruling.md`: if no try lands, the path is held to the straight distance. Gates also:
+ponds of 60 m (sides 1 in 4, 3 m deep) and 200 m (1 in 3, 6 m), seen from 1.7 m up, within 10% of the exact
+path at every pixel over at least 10 cm of water in a view 720 rows high (at 128 rows there are too few
+pixels to find a far bed's plane).
+**Spec.** [environment.md](../../modules/rendering/environment.md), "Water".
+
+**Built (review).** `ocean_through`, `ocean_reach` and `ocean_pixel` in `ocean_gpu.rs`. A plane further than
+its own bed pixel is no longer refused, and if no try lands the path is at most the straight distance.
+Without the limit alone the gates still failed (31% of the pixels of the 200 m pond, 833 pixels of the 60 m
+one), for reasons a model of one column of the picture does not show, so three things more changed:
+- **The check is made along the look through the pixel that is read.** It compared the bed there with the
+  exact point, and a pixel that sees a bed at 4 degrees covers metres of it, so right planes were refused.
+  Now it asks where that pixel's own look meets the plane, and holds it to a tenth of the path instead of a
+  quarter.
+- **A point past the view's edge.** Near the bottom and the sides the bent look meets the bed outside the
+  picture. The bed at the nearest edge pixel is used there, and it may only shorten the path.
+- **The next try goes where the refused plane is**, when that is nearer than the last guess, and otherwise
+  half as far as before. A second slope that cuts the first one off is found this way.
+
+There are still at most three tries, and no new texel read in a try. No other water shading changed.
+
+Measured on lavapipe, before and after (every pixel within 10%):
+
+| Gate | Pixels | Over 10% before | Worst before | Over 10% now | Worst now |
+|---|---|---|---|---|---|
+| Shore, 9 m up, 160 rows, 20 to 150 m | 21,792 | 824 | 61% at 94 m | 0 | 0.55% |
+| Shore, 720 rows | 441,966 | 14,007 | 37% at 82 m | 0 | 0.38% |
+| Pond of 60 m, 1.7 m up, 720 rows | 483,462 | 51,598 | 109% | 0 | 4.4% |
+| Pond of 200 m, 1.7 m up, 720 rows | 467,426 | 197,504 | 236% | 0 | 0.95% |
+
+The tests read the path from the colour: a bed of one brightness under water that only absorbs. The ponds
+are square, and the eye is over the middle of one shore, looking across. The distance is from the eye.
+`water_with_no_bed_to_find_is_no_longer_than_the_straight_way` holds the last fallback: on a post in
+bottomless water the path is the bent one on its face, and the straight one below, both within 2%.
+
+`ocean_shore.png` is re-blessed (FLIP mean 0.0071 from the old one). The step from green to blue across the
+far water is now a gradual change over the same five rows. The sides of the three rocks under water are one
+to three rows shorter and bluer at the foot, as their faces are now seen bent too. The rest is unchanged,
+and `ocean_noon.png` and `ocean_sunset.png` pass at FLIP mean 0.
+
+Ran: every test of `euc_env_render`; clippy with `-D warnings`; `cargo fmt --all --check`; `check-plan`,
+`check-settings`, `check-deps` and `check-code-pins`. The full `xtask ci` and `web-storage` have not run, nor
+has anything on a real GPU.
+
+Still open:
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 1.) Approve the new `ocean_shore.png`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23 and VER-20.) The sea on a real GPU and its shading time.
+- ENV-38 replaced this search with one along the look's track, and its **Built** note has the gates' new
+  numbers. What follows was measured before that.
+- The bed is only known where the picture shows it, so other views than the gates' can still miss. In the
+  200 m pond with the eye turned 35 degrees along the shore, 9% of the water's pixels, in one lower corner,
+  take the floor's path (up to 8.3 m for 2.7 m), as the near side they should meet is out of the picture. A
+  line can show where that corner begins. It was 26% before. From 6 m up the lowest 50 rows are up to 28%
+  long. Two more views of that pond keep 2 stray pixels each. A 60 m pond has none over 10% in seven other
+  views, 5.7% off at worst. These views are not tests.
+
+### ENV-37 A water level the game can move
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ENV-02 | review |
+
+**Goal.** A game raises or lowers a lake, pool or river while playing, and every
+machine agrees at each tick.
+
+**Read first.** `reviews/p5/env08-ruling.md` D3, D4; `euc_env_water/src/{lib,body,world}.rs`; module spec "Water", Human review required.
+
+**Change.** Those files and `tests/water.rs` (new tests only); docs.
+
+**API.**
+```rust
+// One move: straight from `from_m` at `from_tick` to `to_m` at `to_tick`, held until the next key begins.
+pub struct RiseKey { pub from_tick: u64, pub from_m: f64, pub to_tick: u64, pub to_m: f64 }
+impl WaterBody { pub fn lake(outline: Vec<[f64; 2]>, level_m: f64, depth_m: f32) -> Self; pub fn pool(..same..) -> Self; }
+impl WaterWorld {
+    // From the rise at `at_tick`, straight to `rise_m` over `over_ticks` (0: at once). Later keys go.
+    pub fn set_rise(&mut self, id: WaterBodyId, rise_m: f64, at_tick: u64, over_ticks: u32) -> Result<(), WaterError>;
+    pub fn set_level(..the same, level_m..);                          // to a world height; lakes and pools
+    pub fn rise_m(&self, id: WaterBodyId, tick: u64, alpha: f64) -> Option<f64>;
+    pub fn rise_keys(&self, id: WaterBodyId) -> &[RiseKey];           // for saves and late joiners
+    pub fn set_rise_keys(&mut self, id: WaterBodyId, keys: &[RiseKey]) -> Result<(), WaterError>;
+}
+// WaterError gains UnknownBody(id), CannotMove(id) (the ocean; a river's `set_level`), BadRise.
+```
+
+**Steps.** Keys and `rise_m`; the hit and bounds; tests; docs.
+
+**Tests.** Every existing test and bench unedited, and:
+- `an_unmoved_body_gives_the_same_bits`, also after moving away and back to a rise of 0.
+- `a_level_moves_in_a_straight_line`: each tick is the formula's bits; the last tick is the target within 1e-12 m; `alpha` equals the
+  mix of the two ticks within 1e-12 m and is clamped; `flow_mps.y` is rise over time.
+- `a_rollback_reads_what_it_read`: `set_rise` every tick for 1,000 ticks; the last 64 ticks re-read, then replayed with the same calls,
+  give the same bits, by `sample` and `sample_batch`.
+- `a_late_joiner_agrees`: a second world given `rise_keys` answers every kept tick alike.
+- `a_drained_body_is_dry`, and a falling river narrows to where its authored depth exceeds the fall. `has_water` is never false where a
+  sample at a kept tick finds water. Each refusal: an unknown body, the ocean, a number that is not finite, keys out of order or over
+  128.
+
+**Settings.** None. **Done when.** `cargo test -p euc_env_water`, `xtask ci`; status `review`. **Review.** Person check: the semantics,
+met in advance by D4 if its terms hold. The sign-off confirms them.
+**Built (review).** As above, with `MAX_RISE_KEYS` (128) and `MAX_RISE_M` (1,000 km, so that no sum
+overflows; past it is `BadRise`). `kernel.rs`, `waves.rs`, the ocean's path and both `hit` functions are
+unchanged: the rise is applied to the hit, and only for a body that has keys. Choices the text leaves
+open:
+- **A key carries its own line, not the ruling's (tick, rise) pair.** Review found the pair wrong. Cutting a
+  line short and rounding it again changes ticks already read, so the first build wrote those ticks out as
+  keys, up to 128 of them, and the limit of 128 then dropped the start of the line. A lake rising 10 m over
+  3,600 ticks jumped from 0.556 to 2.706 m at tick 200 when a call was made for tick 1,100. Now a call drops
+  the keys from `at_tick` on and adds one. The key before it is untouched, so every earlier tick keeps its
+  bits, and 128 keys are 128 calls.
+- Each key begins at a later tick than the one before. A move at once at tick T is a key from T to T whose
+  `from_m` is the rise at T - 1, and `alpha` is always the mix of two ticks. One case takes two keys: a body
+  with no older key moves at once and, at the same tick, moves on over some ticks. The first of the two
+  holds the rise from before.
+- `flow_mps.y` gains `(rise(tick) - rise(tick - 1)) * tick_hz`. Looking back, a call at T cannot change what
+  T - 1 answered. The first tick of a move has no speed yet and its last tick has; a move at once has its
+  whole speed for one tick (1 m at 60 Hz is 60 m/s).
+- Past 128 keys the oldest goes, and the ticks before the oldest one kept hold the rise it starts from.
+- An end past the last `u64` tick is `BadRise`. `remove` drops the rise, as it returns only the body.
+- A moved body's bounds go from its authored bed to 1 mm over the highest rise its keys give at any tick.
+
+Measured: a line's ticks are the formula's bits, its last tick is within 1e-12 m of the target and `alpha`
+within 1e-12 m of the mix; 1,000 ticks of calls on a lake, river and pool read back over the last 100 and
+replay over the last 64 with no bit changed; 1,800 moves cut short at random, also past tick 2^53, change no
+bit of the 125 ticks before them. A call 60 to 900 ticks ahead of a line that runs, and cuts of the later
+legs of three planned ones, change no bit of any earlier tick (`a_call_far_ahead_keeps_the_line_that_runs`
+and `cutting_a_planned_leg_keeps_the_ones_before_it`, which fail on the (tick, rise) keys). With a call
+every tick the last 126 ticks read back to the bit. The benches read bodies that never moved, and for those
+nothing changes: with the (tick, rise) keys and with these, a 64-point batch took 10.93 and 10.96 us and one
+sample 256 and 256 ns, medians of three alternating runs on the shared container, whose single runs were 200
+to 283 ns a sample either way. What a moved body's keys add to a query is not measured.
+
+Ran: every test of `euc_env_water`, the existing ones unedited but for the test file's import list; clippy
+with `-D warnings` on it; `cargo check --all-targets` of `euc_env_render`, its only direct user;
+`cargo fmt --all`; `check-plan`, `check-settings`, `check-deps` and `check-code-pins`. The full `xtask ci`
+has not run.
+
+Still open:
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 2.) The changed `WaterQuery` semantics,
+  against the terms of D4.
+
+### ENV-38 Lakes and pools, drawn
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ENV-07, ENV-36, ENV-37 | review |
+
+**Goal.** Every lake and pool in a `WaterWorld` is on screen at
+its queried height, with its colour, ripples, the sky and lamps in it, in any 3D game, native or browser.
+
+**Read first.** `reviews/p5/env08-ruling.md` D2, D5 to D11, D14; ENV-07's `Built`; `euc_env_render/src/{ocean,ocean_gpu,feature}.rs`;
+`forward_light::twin`; `docs/guide/water.md`.
+
+**Change.** `euc_env_water`: `body.rs`, `world.rs`, `lib.rs` (accessor; the outline becomes an `Arc`). `euc_env_render`: `water.rs`
+(look, ripples, triangulation, uniform, CPU twin), `water_gpu.rs` (shared shading, pass), `ocean_gpu.rs` (uses the shared text),
+`feature.rs` (short hooks), `lib.rs`, `tests/water.rs`, two goldens; `web-storage-targets.ron` by its tool. Nothing in `euc_renderer`,
+`euc_lighting` or `euc_client`.
+
+**API.**
+```rust
+// euc_env_water
+pub struct StillSurface { pub id: WaterBodyId, pub kind: WaterBodyKind, pub priority: i16,
+    pub outline: Arc<[[f64; 2]]>, pub level_m: f64 }
+impl WaterWorld { pub fn still_surfaces(&self, tick: u64, alpha: f64) -> impl Iterator<Item = StillSurface> + '_ }
+// euc_env_render
+pub struct Ripples { pub slope: f32 /* rms, 0 to 0.2 */, pub length_m: f32 /* longest */, pub toward: Vec2 }
+pub struct WaterLook { pub absorption_per_m: [f32; 3], pub scattering_per_m: [f32; 3], pub roughness: f32,
+    pub ripples: Ripples, pub sky: f32 /* 0 to 1 */, pub visible: bool }
+impl WaterLook { pub fn lake() -> Self; pub fn pool() -> Self; pub fn tinted(color: [f32; 3], clarity_m: f32) -> Self; }
+impl EnvironmentHandle {
+    pub fn draw_water(&self, water: &WaterWorld, tick: u64, alpha: f64);
+    pub fn stop_drawing_water(&self);
+    pub fn set_water_look(&self, id: WaterBodyId, look: Option<WaterLook>); // None: its kind's; the sea has its own
+    pub fn undrawn_water(&self) -> Vec<(WaterBodyId, &'static str)>;  // and why
+}
+```
+`lake()` is `tinted([0.10, 0.20, 0.16], 4.0)`, ripples 0.05 and 2 m; `pool()` is `tinted([0.15, 0.40, 0.45], 25.0)`,
+0.02 and 0.8 m; both roughness 0.05, sky 1. Bad numbers are cleaned as `OceanLook`'s are. An outline that crosses itself is answered but
+not drawn, and `undrawn_water` says so. A lake's own reflection fades in over its first 2 cm of water, so the shore is not a hard line.
+
+**Steps.** 1. Shared shading text, the sea's goldens and tests passing before anything else is added. 2. Accessor, triangulation. 3.
+Ripples and their twin. 4. The pass, both projections. 5. Sky order and lamps. 6. Goldens, guide.
+
+**Tests.**
+- Triangulation, seeded outlines of 3 to 4,096 points, both windings, concave: triangle areas sum to the outline's within 1e-9 of it, no
+  vertex is added, all face up. 65,536 points: at most 64 containment tests a point (a count, not a time).
+- `the_drawn_lake_is_the_queried_lake`: depth against `WaterQuery` within 60 m, 1e-3 m at most, still, half way through a rise at
+  `alpha` 0.5, and at 90 km. Drawn or not agrees with `sample` but within one pixel of the outline.
+- `ripples_keep_their_slope`: over 100,000 points the rms slope is the asked one within 2%; kept plus lost variance is the whole within
+  1e-4 at any pixel size; shader within 1e-3 of the twin.
+- `ripples_do_not_repeat`: `mean cos(k . d)` at most 0.85 for shifts of 4 `L` to 200 m, 5 cm by 1 m apart.
+- `the_far_lake_is_still`: beyond 200 m from 1.7 m up, two frames a third of a second apart differ by at most 0.5%.
+- ENV-07's Beer-Lambert (2%) and Fresnel (0.002 of the fit) checks on a lake with ripples 0, in both projections. Deep, seen straight
+  down and less the reflection, tinted water keeps `C`'s channel ratios within 2%.
+- `a_lamp_glints_where_it_should`: dark sky, ripples 0: brightest pixel within 1.5 of the mirror point, pixels within 2% of
+  `twin::local`; none past the lamp's range. With ripples 0.05, seen 10 degrees low, the streak is at least twice as long as it is wide.
+- Sky: gradient and plain analytic; sky off gives lighting's hemisphere within 2%; a game's cubemap is mirrored; `sky: 0` takes none;
+  ENV-07's stale-capture test unedited. The sky-off and cubemap cases on the sea too.
+- Two lakes 1 m apart in height, two within 2 cm (no pixel changes winner over 30 frames), 100 bodies draw the nearest 64, an eye below,
+  `no_water_draws_the_same_bits`, and every buffer freed by `forget_view`, `remove` and `destroy`.
+
+**Goldens.** Two new: `lake_day.png` (analytic sky, 1.7 m up, a bed cutting the outline) and `lake_lamps.png` (night, three lamps). FLIP
+mean 0.01. No existing one is re-blessed. **Settings.** None. **Done when.** Both crates' tests, `cargo check` of the client for wasm32,
+`xtask ci`; status `review`.
+
+**Review.** Person checks: the two goldens; `WaterWorld`'s accessor; web storage targets (pair `env.water`, at most 4 storage buffers);
+a real GPU (VER-23); shading time (VER-20).
+
+**Built (review).** As above. `water.rs` has the look, the ripples, the triangles, the 2 cm rule and the
+uniform; `water_gpu.rs` the text both surfaces share, `env.ocean_copy` and `env.water`; `ocean_gpu.rs` keeps
+the sea's surface alone. The GPU tests' rig moved from `tests/ocean.rs` to `tests/common/mod.rs`, and the
+sea's test functions are unedited. Where it differs from the text, or the text leaves it open:
+- **The search for what lies beneath is new, for the sea too.** ENV-36's tries drew ragged patches and
+  lines over an uneven bed seen from 1.7 m up. Now the bent look's track is followed in clip space, where
+  the gap to a flat bed falls in a straight line. Four depths are mixed at each sample, but only where they
+  lie on one surface, so a thing's edge is never mixed with the bed behind it. At the picture's edge the
+  fall over the last twentieth of the picture's height goes on, so what is guessed there meets what is
+  found. Where the gap falls three times faster than over a flat bed, the look passes behind something, and
+  the bed goes on from before it; without that rule every rock has a bright halo. It takes at most 12
+  samples, against 3 tries before; over an even bed it is one or two.
+- **A look that leaves the picture also reads along its edge.** Up to six more planes, of four depths each,
+  are read farther along the edge, and the nearest one that closes the hollow is kept. That finds the side
+  of a pond that is in the picture elsewhere. The guess is held between nothing and the straight way.
+- **The colour's place eases off toward the picture's edge.** From two thirds of the way out, the place the
+  bed's colour is read from nears the edge without reaching it, on both axes. Before, every look that left
+  the picture read its last row, which drew long smears up from it. Now what lies there is stretched, up to
+  about three times.
+- **A ripple seen square to the look fades too.** Only by the ruling's rule, the few ripples whose crests
+  run away from the eye stayed past 200 m, as spokes, and changed a pixel by 0.53% (0.5% allowed). A pixel
+  now counts as at least a tenth of its longer side wide.
+- **The uniform** is 320 bytes a body, 20,496 in all; the ruling estimated 592 and 37,888.
+- **Rivers** are named by `undrawn_water` until ENV-08.
+- A drained body, or one out of view, makes no pass. It keeps its triangles, as does a hidden one, until the
+  body leaves the world. A new outline is cut when the body is next shown.
+- **The 2 cm rule** compares only bodies whose bounds meet, found by a sweep along the axis they are spread
+  furthest on, and does nothing while no level moves.
+
+Measured on lavapipe:
+
+| Gate | Allowed | Measured |
+|---|---|---|
+| Triangles' area; containment tests a point at 65,536 points | 1e-9; 64 | within 1e-9; 18.5 (a noisy shore), 0.7 (a comb), 0.9 (a smooth ring), 5.1 (a smooth ring in a ring), 36.7 (a smooth spiral) |
+| The 2 cm rule over 1,024 separate pools: pairs looked at; pairs kept | 64 a pool; none | 15.5 a pool; none |
+| Drawn height against the query, still, mid-rise and 90 km out | 1e-3 m | 1.2e-5 m |
+| Rms slope; kept plus lost variance; shader against twin | 2%; 1e-4; 1e-3 | 0.3%; within 1e-4; 2.3e-8 |
+| Ripples like themselves, 4 `L` to 200 m | 0.85 | 0.821 at 2 m, 0.778 at 0.8 m |
+| Two frames a third of a second apart, past 200 m | 0.5% | 0.10% |
+| Beer-Lambert, both projections | 2% | 0.09% |
+| Reflectance against the fit, 0 and 85 degrees, both projections | 0.002 | 0.0002 |
+| Deep tint's channel ratios | 2% | 0.08% |
+| Lamp: brightest pixel; against `twin::local`; past its range | 1.5 px; 2%; none | 0.6 px; 0.12%; none |
+| Lamp's streak, length over width | 2 | 3.7 |
+| Sky: gradient, plain, off, a game's cubemap, no share, half | 2% | 0.4%; the sea's cases 0.4% |
+| The shore's fade at 0.5, 1, 1.5 and 2.5 cm deep, share of the reflection | 0.01 | 0.2500, 0.5000, 0.7498, 1.0000 |
+| Motion vectors against the camera's move, share of the screen | 1e-4 | 6.1e-5 |
+| A bar at the picture's lower edge: rows covered, against without water | 4 times | 21 against 7 (62 before the colour's place eased) |
+| Goldens, second run | FLIP 0.01 | 0 |
+
+ENV-36's gates over the new search, every pixel within 10%: the shore 1.13% at worst at 160 rows and 0.47% at
+720 (0.55% and 0.38% before), the 60 m pond 1.7% (4.4%), the 200 m pond 3.1% (0.95%). The post's two paths hold
+within 2%. `ocean_noon.png` and `ocean_sunset.png` are at FLIP mean 0 and `ocean_shore.png` at 0.0010; none is
+re-blessed.
+
+`no_line_shows_where_the_bent_look_leaves_the_view` turns the camera through 13 directions at two heights
+over a hollow with an uneven bed. How far off the path is changes by at most 4.7% from a pixel to the next
+(6% allowed); with ENV-36's search it was 87%. The path is over 10% wrong at 0.9% of the lower water from
+1.7 m up (4.6% before) and at none from 6 m up. That test measures the length of the path only. It does not
+judge the colour, which is stretched near the edge.
+
+`a_side_out_of_the_picture_is_still_found` turns the eye 20, 35 and 50 degrees along the shore of the 200 m
+pond from 1.7 m up, and 35 degrees from 6 m up: no pixel is over 10% wrong (0.5% allowed), where 14% of
+them were at 1.7 m before the planes along the edge.
+
+On the CPU, optimised: the 2 cm rule takes 0.05 ms for 1,000 separate pools and 0.15 ms for 2,000. Cutting
+an outline of 16,384 points takes 4 to 23 ms and one of 65,536 points 19 to 113 ms, by its shape, once.
+
+Ran: every test of `euc_env_water`, `euc_env_render` and `euc_client`; the lake's tests again with
+`EUC_RHI_WEB_PROFILE=1`; clippy with `-D warnings` on the two changed crates; `cargo check` of the client for
+wasm32 as the browser builds it, and of `euc_terrain_render` and `euc_env_render_cook`;
+`cargo fmt --all --check`; `check-plan`, `check-settings`, `check-deps`, `check-server` and
+`check-code-pins`. After the review's fixes, which touch `euc_env_render` only, its tests ran again, the
+lake's with the web profile too, with clippy, format, the checks above and `cargo check` of the crate for
+wasm32 and of its three users; the tests of `euc_env_water` and `euc_client` did not. The full `xtask ci` and
+`web-storage --update` have not run, nor has anything on a real GPU.
+
+Still open:
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 3.) Approve `lake_day.png` and `lake_lamps.png`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 4 to 6.) `WaterWorld::still_surfaces` and
+  `StillSurface`, the sea's changed search, and the limits near the picture's lower edge.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met in advance on the terms of reviews/p5/env08-signoffs.md 7.) The web storage
+  targets once `web-storage --update` adds `env.water`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23 and VER-20.) Lakes on a real GPU, and their shading
+  time, with the longer search.
+- The bed out of the picture is still a guess where the picture shows it nowhere. In the 200 m pond, looking
+  straight out from 6 m up, the near side is out of the picture and 9% of the water's pixels are over 10%
+  wrong, down to a fifth of the true path at worst.
+- Near the lower edge what lies under the water is drawn stretched, so rocks and shadows there bend, and a
+  crease in the bed can show as a faint line away from its place. They move as the camera turns. A rock
+  about to leave the picture can have a thin bright outline, and faint short streaks on its steep face.
+- Beside a thing standing in the water, single pixels along its outline can still be off.
+
+### ENV-39 The shore in the water, and water for phones
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ENV-38 | review |
+
+**Goal.** Lakes mirror the bank, trees and lit windows; a phone gets a cheaper
+lake that is still a lake.
+
+**Read first.** `reviews/p5/env08-ruling.md` D8, D14; `settings.md`; `euc_env_render/src/settings.rs`. **Change.** `water_gpu.rs`, `settings.rs`,
+`environment.settings.ron`, `feature.rs`, tests, docs.
+
+**Settings.** `r.env.water_quality`, live, Game scope, player row, default `high`, tiers low, medium, high, high:
+- `low`: one straight look, no tries, the sun's shadow left out of the scattering, and the copy held to the lakes' screen rectangle (all
+  the bed seen through water lies in it). Sky, sixteen ripples and lamps stay.
+- `medium`: ENV-38's picture. The key also sets the sea's tries.
+- `high`: 24 steps along the reflected ray through the scene and depth copies already bound, then 4 halvings; a hit is within 0.5 m plus
+  2% of the distance; fades over the last 10% of the screen and from roughness 0.25 to 0.4; a miss is the sky. Lakes and pools only: the
+  sea's look does not change.
+
+**Steps.** The setting; low; the march; golden and docs.
+
+**Tests.** A glowing box on the far bank of still water shows within 1.5 pixels of its mirror place, at Fresnel times its light within
+5%; one off screen gives the sky and no NaN. `medium` is ENV-38's frame to the bit. `low` keeps Beer-Lambert (2%) over a flat bed and
+the lamp test, and its rectangle changes no water pixel. Every tier parses.
+
+**Goldens.** One new, `lake_far_shore.png`. ENV-38's two are drawn at `medium`, set in the test, and not re-blessed. **Done when.**
+Crate tests, `check-settings`, `xtask ci`; status `review`. **Review.** Person checks: the golden; a phone and a real GPU (VER-23,
+VER-20).
+
+**Built (review).** `settings.rs` has `WaterQuality` and reads the key; `water_gpu.rs` puts each tier's text together, so a tier
+compiles nothing it does not run, and has the march (`WATER_MIRROR_WGSL`); `water.rs` has the lakes' part of the picture
+(`screen_part`). ENV-38's functions are moved apart and not edited, but for three calls. How the text maps onto ENV-38, which replaced
+the tries by a walk of up to 12 samples along the bent look (`water_through`):
+- `low` has its own `water_through`: one read, at the pixel. The colour is what is straight behind it, and the way through is that of the
+  bent look to a flat bed at that height. The cascades' shadow is left out. The far shadow map and the probes' stay: they are cheap, and
+  keep the day out of a pool under a roof. The sea takes `low` too. While a sea is drawn the copy is whole.
+- `medium` is ENV-38's walk, for lakes and the sea. `high` is the same walk and the march, and the sea's text is `medium`'s.
+
+Where it goes past the text, or differs from it:
+- **The sides do not fade inside the picture.** A ray off still water runs all but straight up the picture. Fading the last 10% toward
+  the sides took the shore out of the water there, and cutting at the side left a wedge of sky. The picture's last column stands in past
+  a side instead, and fades out over the next 5% of the width. The top and bottom fade as ruled.
+- **More halvings where a step alone misses.** A step can go past the last pixels under a thing's top, so where a ray comes out further
+  off than what it was before, 4 halvings look at the top itself. Where it passes behind something, 4 more find where it comes out. If it
+  has by then gone further than the scenery it was before, it takes that scenery's light. Before that, slits of bright sky showed in
+  the images of trees.
+- **What runs away from the eye is one thing.** A deck, a pontoon or a flat roof seen from just over it goes metres further off from
+  one pixel to the next. A ray that passes under it does not take that for the next thing (`mirror_runs_on`): the two sides are one
+  surface where they are within the 0.5 m plus 2%, or keep their height where a step to another thing would run along the look. The
+  first alone was enough for a jetty by the eye and not for a low roof 30 m off. Before that, the water between a jetty and its image
+  filled with bars of sunlit plank.
+- **A small bright thing is dimmed.** What is over 4 times as bright as the sky mirrored there is held to 4 times what stands about it,
+  0.8% of the picture's height off (`mirror_light`). A bulb a few pixels wide left single white pixels in ripples that jumped each
+  frame, and `fwd_direct` draws the glint of its lamp. A lit window has itself about it and keeps its light.
+- **Rough water spreads the image.** Ripples too fine for a pixel turn the ray up and down by twice their lean. Where that is over a
+  pixel, eight places over the spread are read. One place made far water a mirror behind near water that was not. Their pattern is
+  another each frame, moved on as `fwd_ign` is, in a view that is jittered, as temporal anti-aliasing and temporal upscalers do. In any
+  other view it is fixed on the screen, so it does not crawl.
+- **Fog.** The height fog and the haze between the water and the thing dim it toward the mirrored sky.
+- The uniform's spare word holds the scene origin's height, for the fog. No binding, buffer or pass is new.
+
+Measured on lavapipe:
+
+| Gate | Allowed | Measured |
+|---|---|---|
+| The box's image from its place: perspective, by the picture's side, parallel | 1.5 px | 1.04, 0.50, 0.84 |
+| Its light against Fresnel times the box's | 5% | 0.06% |
+| Through haze, against the whole way's | 2% | 0.06% |
+| A box over the picture's top: against `medium`'s frame, NaN | the sky; none | the same bits; none |
+| Holes of sky in a bank's image, boards before it, four turns; to both sides of the picture | none | 0 of 77,536 pixels |
+| A deck on posts before a bank, 11 m off and 30 m off, against the scene from the eye's mirror place: pixels of a false deck; of the bank there | 150; 95% | 78, 53; 96.3%, 96.4% |
+| Four 0.15 m bulbs of 40,000 nits in ripples, 6 frames: the brightest water, against a 3,000 nit window's | 1.1 times | 1.0 (2.9 without the hold) |
+| That window's light in still water | 5% | 0.1% |
+| The scene's share at roughness 0.2, 0.25, 0.325, 0.37, 0.4 | 1, 1, 0.5, 0.2, 0, within 0.02 | 1.000, 1.000, 0.500, 0.200, 0.000 |
+| The grain: a pixel's most change from a frame to the next without jitter; what is left of it in the mean of 16 frames with it | 0.3%; 40% | 0.1%; 11% |
+| The light in shaded water, of that in the sun: `low`; `medium` and `high` | 1 within 0.02; 0.3 | 0.987; 0.0002 |
+| `medium` against ENV-38's commit, 198 frames of its 15 tests that read one | the same bits | the same bits |
+| The sea at `high` against ENV-38's commit, 63 frames of its tests | the same bits | the same bits |
+| `low`: Beer-Lambert straight down; the way over a flat bed, 8 to 65 degrees down | 2% | 0.09%; 0.16% |
+| `low`: the lamp's place; against `twin::local`; its streak | 1.5 px; 2%; 2 | 0.6 px; 0.12%; 3.7 |
+| `low`: a lake's pixels, with the copy's part and with all of it | the same bits | the same bits, 2,916 pixels |
+| Goldens, second run | FLIP 0.01 | 0 |
+
+The two comparisons with ENV-38's commit were made once, by hashing every target the tests read. In the repository the goldens and
+`the_sea_mirrors_no_scene` hold them. ENV-38's path has since been mended below this commit, and `medium` has its text unchanged.
+`no_line_shows_where_the_bent_look_leaves_the_view` and `a_side_out_of_the_picture_is_still_found` run at `medium`, as their beds glow
+and would be mirrored in the light they measure. Each of the tests of the deck, the bulbs, the fade, the grain and the shadow at `low`
+was seen to fail with what it tests taken out of the shader.
+
+Ran: every test of `euc_env_render`, `euc_settings` and `euc_client`; the new tests and the lamp's again with `EUC_RHI_WEB_PROFILE=1`; clippy with
+`-D warnings` on `euc_env_render`; `cargo check` of `euc_env_render` for wasm32; `cargo fmt --all --check`; `check-plan`,
+`check-settings`, `check-deps` and `check-code-pins`. The full `xtask ci` and `web-storage --update` have not run,
+nor has anything on a real GPU or a phone.
+After the review's fixes, which touch the shader and `tests/water.rs` only, every test of `euc_env_render` ran again, all of
+`tests/water.rs` with `EUC_RHI_WEB_PROFILE=1` too, and clippy, the wasm32 check and the four `xtask` checks. The tests of `euc_settings`
+and `euc_client` did not.
+
+Still open:
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 10.) Approve `lake_far_shore.png`.
+- Person check: (Delegated, Decision Maker, 2026-12-23: met, reviews/p5/env08-signoffs.md 11 and 12.) The sides, the extra halvings, what counts as
+  one thing, the hold on small bright things and the spread, which go past the ruling's text, and the jetty's underside.
+- Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23 and VER-20.) A phone at `low` and a real GPU, and the tiers' shading time. What `high`
+  costs over `medium` is counted, not timed. The march read the depth 23.6 to 24.8 times a pixel on average and 74 times at most, in
+  three scenes of 430,000 to 480,000 water pixels (a copy of it on the CPU). The search for a thing's top can run at every step, so the
+  most its text allows is 192. The light then takes 4 or 8 depth and colour reads, one more
+  colour read where something hides a part of it, and 4 more for each that is over 4 times as bright as the sky.
+- Only what the picture holds is mirrored. Where a jetty's underside would show, the water has what is behind the jetty, and what is
+  over the picture's top is sky.
+- Thin level things can drop out of the image: a rail, a wire, or a deck 0.4 m thick 38 m off, as the 24 steps go over them. More steps
+  would cost every pixel.
+- Volumetric fog and aerial perspective do not dim an image.
+- A lamp's bulb with a mesh of its own is mirrored on top of the lamp's glint, dimmed where it is small. Small things that are bright
+  and no lamp are dimmed too, such as a window 1 m wide over about 120 m off at a view angle of 0.9.
+- The spread's pattern shows as a fine grain in rough water seen without temporal anti-aliasing. With it the pattern changes each frame.
+  That was tested by the mean of 16 frames, not through post's own pass.
+
+### ENV-40 White water
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ENV-08 | todo |
+
+**Scope.** Outline, filed by `reviews/p5/env08-ruling.md`; expand before starting. Foam on steep, fast and
+shallow water and at the foot of a fall, drawn only.
+**Spec.** [environment.md](../../modules/rendering/environment.md), "Water".
+
+### ENV-41 Cooked flow maps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | L | ENV-08, TERR-07 | todo |
+
+**Scope.** Outline, filed by `reviews/p5/env08-ruling.md`; expand before starting. Currents round rocks and
+shores, 2 m texels, read by `WaterQuery` and the drawing alike. Opt-in; a change to the query, so a ruling
+first.
+**Spec.** [environment.md](../../modules/rendering/environment.md), "Water".
+
+### ENV-42 The queried body is the one drawn
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | ENV-08 | todo |
+
+**Scope.** Outline, filed by `reviews/p5/env08-ruling.md`; expand before starting. A plan mask cuts a losing
+body out where another wins.
 **Spec.** [environment.md](../../modules/rendering/environment.md), "Water".
 
 ## Module rules for implementers

@@ -10,11 +10,13 @@ use euc_rhi::{
     AdapterInfo, DeviceCaps, DeviceDesc, QueueKind, RhiError, RhiValidationError, ValidationKind,
 };
 
-use crate::caps::{Adapter, QueuePlan};
+use crate::binding::Bindings;
+use crate::caps::{Adapter, QueuePlan, Supported};
 use crate::command::{CommandEncoder, PoolRecycler};
 use crate::instance::InstanceShared;
 use crate::log::ValidationLog;
 use crate::memory::Allocator;
+use crate::pipeline::Pipelines;
 use crate::queue::{Fence, PhysQueue, Queue, Timeline};
 use crate::readback::ReadbackRing;
 use crate::resources::Resources;
@@ -47,6 +49,12 @@ pub(crate) struct Shared {
     pub carried_at: Mutex<Option<(usize, u64)>>,
     /// The device was made with `VK_EXT_memory_budget`.
     pub memory_budget_ext: bool,
+    /// Samplers, bind group layouts and descriptor pools (RHI-12a).
+    pub bindings: Bindings,
+    /// The pipeline cache, and its compile thread, which is joined before the device goes.
+    pub pipelines: Pipelines,
+    pub limits: vk::PhysicalDeviceLimits,
+    pub supported: Supported,
     pub depth24_stencil8: vk::Format,
     pub info: AdapterInfo,
     pub caps: DeviceCaps,
@@ -66,6 +74,8 @@ pub(crate) struct Shared {
 
 impl Drop for Shared {
     fn drop(&mut self) {
+        // A compile in flight uses the device, so its thread is joined before anything goes.
+        self.pipelines.shutdown();
         // SAFETY: the last `Device`, `Fence` and `CommandList` holding this are gone, so no other
         // thread uses the device. Waiting for idle first means no submitted batch still uses a
         // command buffer or semaphore (VUID-vkDestroyCommandPool-commandPool-00041,
@@ -73,6 +83,8 @@ impl Drop for Shared {
         // destroying objects of a lost device is allowed (spec "Lost Device").
         unsafe {
             let _ = self.raw.device_wait_idle();
+            self.pipelines.destroy_all();
+            self.bindings.destroy_all(&self.raw);
             self.staging.destroy_all(self);
             self.readback.destroy_all(self);
             self.resources.destroy_all(self);
@@ -117,7 +129,14 @@ impl Device {
             .collect();
         let s = adapter.supported;
         let bc = s.bc && desc.compressed_textures;
+        // Robust access is what WGSL promises where the generated bounds checks do not reach
+        // (RHI-12a); `caps::query` lists no adapter without it, as Vulkan 1.3 requires it.
         let core = vk::PhysicalDeviceFeatures::default()
+            .robust_buffer_access(true)
+            .image_cube_array(s.cube_arrays)
+            .shader_storage_image_extended_formats(s.storage_formats)
+            .sampler_anisotropy(s.anisotropy)
+            .shader_sampled_image_array_dynamic_indexing(s.sampled_dynamic)
             .texture_compression_bc(bc)
             .fill_mode_non_solid(s.fill_mode_non_solid)
             .draw_indirect_first_instance(s.draw_indirect_first_instance)
@@ -134,6 +153,8 @@ impl Device {
         let mut f13 = vk::PhysicalDeviceVulkan13Features::default()
             .synchronization2(true)
             .dynamic_rendering(true)
+            .robust_image_access(true)
+            .shader_zero_initialize_workgroup_memory(true)
             .maintenance4(s.maintenance4);
         let mut features2 = vk::PhysicalDeviceFeatures2::default()
             .features(core)
@@ -162,7 +183,8 @@ impl Device {
             // SAFETY: the queue was asked for at device creation: its family and index are in
             // `queue_infos` (VUID-vkGetDeviceQueue-queueFamilyIndex-00384 and -queueIndex-00385).
             let queue = unsafe { raw.get_device_queue(slot.family, slot.index) };
-            match PhysQueue::new(&raw, queue, slot.family) {
+            let stages = adapter.families[slot.family as usize].stages();
+            match PhysQueue::new(&raw, queue, slot.family, stages) {
                 Ok(queue) => queues.push(queue),
                 Err(err) => {
                     // SAFETY: only these semaphores and the device exist, and nothing was
@@ -189,6 +211,7 @@ impl Device {
         let errors = Arc::new(ValidationLog::default());
         instance.sink().attach(Arc::downgrade(&errors));
         let max_buffer = caps.max_buffer_size;
+        let pipelines = Pipelines::new(&raw, &adapter.limits, &caps, &s, Arc::clone(&errors));
         let cap_bytes = desc.staging.cap_bytes;
         Ok(Device {
             shared: Arc::new_cyclic(|weak| Shared {
@@ -205,6 +228,10 @@ impl Device {
                 readback: ReadbackRing::default(),
                 carried_at: Mutex::new(None),
                 memory_budget_ext: s.memory_budget,
+                bindings: Bindings::default(),
+                pipelines,
+                limits: adapter.limits,
+                supported: s,
                 depth24_stencil8: s.depth24_stencil8,
                 info,
                 caps,
@@ -314,9 +341,13 @@ impl Device {
     }
 
     /// Ends the staging and readback rings' frame at the newest serial, inside the submit lock, so
-    /// no submit can slip between the pinned chunks' tag and the frame's advance.
-    fn end_ring_frames(&self) {
+    /// no submit can slip between the pinned chunks' tag and the frame's advance. Not on a lost
+    /// device: the batch that lost it may still read a chunk, and never completes a serial.
+    pub(crate) fn end_ring_frames(&self) {
         let submitted = self.shared.timeline.lock_submitted();
+        if self.is_lost() {
+            return;
+        }
         self.shared.staging.end_frame(*submitted);
         self.shared.readback.end_frame(&self.shared, *submitted);
     }
@@ -427,6 +458,11 @@ impl Device {
         self.shared
             .timeline
             .collect_semaphores(&self.shared.raw, completed);
+        // The batch that lost the device may still use what its lists bound.
+        if !self.is_lost() {
+            self.shared.pipelines.collect(completed);
+            self.shared.bindings.collect(&self.shared.raw, completed);
+        }
         self.collect_resources(completed)
     }
 }

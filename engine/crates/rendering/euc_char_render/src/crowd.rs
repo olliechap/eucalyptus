@@ -8,8 +8,9 @@
 //! mesh are one instanced draw per view ([`CrowdRenderBatch`]), in the `char.crowd` pass after
 //! `char.gbuffer`, into the G-buffer with `fs_character`.
 //!
-//! Members draw opaque, with one standard material each: appearance from the agent seed is
-//! CHAR-26, and atlases in the cook CHAR-27.
+//! Members draw opaque, with one standard material a mesh part (CHAR-32: a mesh with submeshes
+//! draws one instanced draw a part, and each member is a model of that many parts): appearance
+//! from the agent seed is CHAR-26, and atlases in the cook CHAR-27.
 //!
 //! Far and over-cap members draw as impostors (CHAR-08, the table's LOD3). A crowd mesh may name
 //! an impostor in geometry's [`Impostors`] table ([`Crowds::use_impostors`],
@@ -27,6 +28,12 @@
 //! buffer ([`CROWD_SHADOW_PASS`]), and into lighting's maps through the character hook
 //! (`crate::casters`). A casting impostor member is placed in its mesh's group with shadows on;
 //! one that does not cast, in a second group whose key has [`CROWD_GROUP_NO_SHADOW`].
+//!
+//! A member fading out of a clip ([`Crowds::set_fade_from`], ANIM-27) draws the mix of its two
+//! clips' palettes. Each atlas is [`CROWD_CLIP_FADE_ROWS`] rows a half taller; once a frame
+//! `prepare` blends each fader's palettes on the CPU into a row of this frame's half, and its
+//! entry names that row as a one-frame clip, while last frame's words read the other half. Faders
+//! past the half draw their frame's clip.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -43,16 +50,24 @@ use euc_rhi::{
     VertexFormat, VertexStepMode,
 };
 
-use crate::anim_texture::SNAP_ULPS;
-use crate::casters::{CrowdMapMember, CrowdMapMesh};
+use crate::anim_texture::{MAX_ANIMTEX_DIM, SNAP_ULPS};
+use crate::casters::{CrowdMapCut, CrowdMapMember, CrowdMapMesh};
 use crate::feature::FADES;
 use crate::lod::screen_distance;
+use crate::lut::valid_path;
+use crate::parts::{PartCoverage, PartDomain};
+use crate::skin::{skin_param, vertex_curvature, SKIN_MODEL_ID};
 use crate::{
-    AnimTexture, CharacterError, CharacterLod, CharacterLodChain, CharacterTier, CrowdClip,
+    AnimTexture, CharacterError, CharacterLod, CharacterLodChain, CharacterTier, Characters,
+    CrowdClip, SkinProfile,
 };
 
 /// The scope of geometry's impostor table that crowd groups live in ("CROW").
 pub const CROWD_IMPOSTOR_SCOPE: u32 = 0x4352_4F57;
+
+/// Most parts a crowd mesh has (CHAR-32): each is one instanced draw a view and one scene slot a
+/// member.
+pub const MAX_CROWD_PARTS: usize = 8;
 
 /// `r.char.lod2_cap`'s default: most crowd bodies drawn a frame.
 pub(crate) const DEFAULT_LOD2_CAP: u32 = 400;
@@ -314,6 +329,145 @@ pub(crate) fn crowd_wgsl() -> String {
     )
 }
 
+/// An alpha-cut crowd part's vertex stage (CHAR-35): `vs_crowd` with the part's cutoff, from
+/// group 3's uniform record, as `CharOut`'s cutoff. A copy, so `vs_crowd`'s text and PSO stay
+/// as they are; a unit test keeps the two in step.
+const CROWD_CUT_WGSL: &str = r#"
+@group(3) @binding(3) var<uniform> crowd_cut: vec4<f32>;
+
+@vertex
+fn vs_crowd_cut(
+    @builtin(instance_index) instance: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) joints: vec4<u32>,
+    @location(4) weights: vec4<f32>,
+    @location(5) tangent: vec4<f32>,
+) -> CharOut {
+    let base = {CROWD_WORDS}u * instance;
+    let entry = visible[base];
+    // A fading member's entry carries its impostor's share (CHAR-28).
+    let slot = draw_slot(entry);
+    let cur = crowd_pick(visible[base + 1u], visible[base + 2u], bitcast<f32>(visible[base + 3u]));
+    let prev = crowd_pick(visible[base + 4u], visible[base + 5u], bitcast<f32>(visible[base + 6u]));
+    let word = visible[base + 7u];
+    let p = crowd_skin_point(cur, joints, weights, position);
+    let n = crowd_skin_normal(cur, joints, weights, normal);
+    let t = crowd_skin_tangent(cur, joints, weights, tangent);
+    let previous = crowd_skin_point(prev, joints, weights, position);
+    let world = instance_point(slot, p);
+    let v = finish(entry, world, prev_instance_point(slot, previous), instance_normal(slot, n), uv);
+    return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, 0.0, word, 0.0, world, vec2<u32>(0u, 0u), instance_tangent(slot, t), vec2<u32>(0u, 0u), crowd_cut.x);
+}
+"#;
+
+/// [`crowd_wgsl`] and `vs_crowd_cut` (CHAR-35), for the three cut pipelines only.
+pub(crate) fn crowd_cut_wgsl() -> String {
+    format!(
+        "{}{}",
+        crowd_wgsl(),
+        CROWD_CUT_WGSL.replace("{CROWD_WORDS}", &CROWD_WORDS.to_string())
+    )
+}
+
+/// A skin crowd part's vertex stage (CHAR-33): `vs_crowd` with the mesh's bind-pose curvature
+/// from a second vertex buffer (`char.crowd_curvature`, location 6) as `CharOut`'s curvature.
+/// "Skin model" because [`CROWD_SKIN_WGSL`] names the crowd's joint skinning. A copy, so
+/// `vs_crowd`'s text and PSO stay as they are; a unit test keeps the two in step.
+const CROWD_SKIN_MODEL_WGSL: &str = r#"
+@vertex
+fn vs_crowd_skin_model(
+    @builtin(instance_index) instance: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) joints: vec4<u32>,
+    @location(4) weights: vec4<f32>,
+    @location(5) tangent: vec4<f32>,
+    @location(6) curvature: f32,
+) -> CharOut {
+    let base = {CROWD_WORDS}u * instance;
+    let entry = visible[base];
+    // A fading member's entry carries its impostor's share (CHAR-28).
+    let slot = draw_slot(entry);
+    let cur = crowd_pick(visible[base + 1u], visible[base + 2u], bitcast<f32>(visible[base + 3u]));
+    let prev = crowd_pick(visible[base + 4u], visible[base + 5u], bitcast<f32>(visible[base + 6u]));
+    let word = visible[base + 7u];
+    let p = crowd_skin_point(cur, joints, weights, position);
+    let n = crowd_skin_normal(cur, joints, weights, normal);
+    let t = crowd_skin_tangent(cur, joints, weights, tangent);
+    let previous = crowd_skin_point(prev, joints, weights, position);
+    let world = instance_point(slot, p);
+    let v = finish(entry, world, prev_instance_point(slot, previous), instance_normal(slot, n), uv);
+    return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, 0.0, word, curvature, world, vec2<u32>(0u, 0u), instance_tangent(slot, t), vec2<u32>(0u, 0u), 0.0);
+}
+"#;
+
+/// [`crowd_wgsl`] and `vs_crowd_skin_model` (CHAR-33), for `char.crowd_skin_model` only.
+pub(crate) fn crowd_skin_model_wgsl() -> String {
+    format!(
+        "{}{}",
+        crowd_wgsl(),
+        CROWD_SKIN_MODEL_WGSL.replace("{CROWD_WORDS}", &CROWD_WORDS.to_string())
+    )
+}
+
+/// A cut skin crowd part's vertex stage (CHAR-33): `vs_crowd_cut` (CHAR-35) with the curvature
+/// as `vs_crowd_skin_model` takes it. A copy; a unit test keeps it in step.
+const CROWD_SKIN_MODEL_CUT_WGSL: &str = r#"
+@vertex
+fn vs_crowd_skin_model_cut(
+    @builtin(instance_index) instance: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) joints: vec4<u32>,
+    @location(4) weights: vec4<f32>,
+    @location(5) tangent: vec4<f32>,
+    @location(6) curvature: f32,
+) -> CharOut {
+    let base = {CROWD_WORDS}u * instance;
+    let entry = visible[base];
+    // A fading member's entry carries its impostor's share (CHAR-28).
+    let slot = draw_slot(entry);
+    let cur = crowd_pick(visible[base + 1u], visible[base + 2u], bitcast<f32>(visible[base + 3u]));
+    let prev = crowd_pick(visible[base + 4u], visible[base + 5u], bitcast<f32>(visible[base + 6u]));
+    let word = visible[base + 7u];
+    let p = crowd_skin_point(cur, joints, weights, position);
+    let n = crowd_skin_normal(cur, joints, weights, normal);
+    let t = crowd_skin_tangent(cur, joints, weights, tangent);
+    let previous = crowd_skin_point(prev, joints, weights, position);
+    let world = instance_point(slot, p);
+    let v = finish(entry, world, prev_instance_point(slot, previous), instance_normal(slot, n), uv);
+    return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, 0.0, word, curvature, world, vec2<u32>(0u, 0u), instance_tangent(slot, t), vec2<u32>(0u, 0u), crowd_cut.x);
+}
+"#;
+
+/// [`crowd_cut_wgsl`] and `vs_crowd_skin_model_cut` (CHAR-33), for
+/// `char.crowd_skin_model_cut` only.
+pub(crate) fn crowd_skin_model_cut_wgsl() -> String {
+    format!(
+        "{}{}",
+        crowd_cut_wgsl(),
+        CROWD_SKIN_MODEL_CUT_WGSL.replace("{CROWD_WORDS}", &CROWD_WORDS.to_string())
+    )
+}
+
+/// The crowd curvature vertex buffer's layout (CHAR-33): slot 1, one `f32` a vertex at
+/// location 6.
+pub(crate) fn crowd_curvature_layout() -> VertexBufferLayout {
+    VertexBufferLayout {
+        stride: 4,
+        step: VertexStepMode::Vertex,
+        attributes: vec![VertexAttribute {
+            location: 6,
+            format: VertexFormat::Float32,
+            offset: 0,
+        }],
+    }
+}
+
 /// [`CROWD_SKIN_WGSL`] with its snap constant, for a test's compute pass too.
 pub fn crowd_skin_wgsl() -> String {
     CROWD_SKIN_WGSL.replace("{SNAP_ULPS}", &format!("{SNAP_ULPS:?}"))
@@ -395,7 +549,7 @@ pub struct CrowdStats {
     pub drawn: u32,
     /// Members no view saw.
     pub culled: u32,
-    /// Instanced draws a view makes: one a crowd mesh with drawn members.
+    /// Instanced draws a view makes: one a crowd mesh part with drawn members (CHAR-32).
     pub batches: u32,
     /// Members drawing the bind pose because their clip is not in their mesh's atlas.
     pub unbaked: u32,
@@ -403,14 +557,20 @@ pub struct CrowdStats {
     pub atlas_bytes: u64,
 }
 
-/// One instanced draw: the drawn bodies of one crowd mesh, last prepared frame. Its members are
-/// entries `first_instance..first_instance + instances` of the crowd list.
+/// One instanced draw: one part of the drawn bodies of one crowd mesh, last prepared frame. Its
+/// members are entries `first_instance..first_instance + instances` of the crowd list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CrowdRenderBatch {
     pub mesh: CrowdMeshId,
     pub atlas: CrowdAtlasId,
+    /// The mesh part this batch draws; 0 for a one-part mesh (CHAR-32).
+    pub part: u32,
     pub first_instance: u32,
     pub instances: u32,
+    /// The batch's part is alpha-cut (CHAR-35).
+    pub cut: bool,
+    /// The batch draws part 0 and at least one of its members has a skin profile (CHAR-33).
+    pub skin: bool,
 }
 
 /// What a batch draws with, kept for `build`.
@@ -421,11 +581,73 @@ pub(crate) struct BatchDraw {
     pub index_count: u32,
     pub base_vertex: i32,
     pub texture: Texture,
+    /// An alpha-cut part's draw (CHAR-35): its coverage texture (`None`: alpha 1) and its
+    /// cutoff record's offset in `char.crowd_cuts`.
+    pub cut: Option<CutDraw>,
+    /// The mesh's first vertex in `char.crowd_curvature`, for a skin batch (CHAR-33).
+    pub curvature: u32,
+}
+
+/// What an alpha-cut crowd part's draw binds in group 3 (CHAR-35).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CutDraw {
+    pub coverage: Option<Texture>,
+    pub offset: u32,
+}
+
+/// The bytes of one cutoff record in `char.crowd_cuts`: WebGPU's largest uniform offset
+/// alignment (CHAR-35).
+pub(crate) const CROWD_CUT_RECORD: usize = 256;
+
+/// The fading bodies one atlas blends in a frame (ANIM-27). An atlas reserves twice as many
+/// rows below its own, one half written a frame so last frame's blends stay for motion vectors.
+/// A fixed capacity of the texture, made when the atlas is added, so a constant and not a
+/// setting: with the P5 LOD2 cap of 200 bodies and quarter-second fades every few seconds, a
+/// handful fade at once. Fades past it draw their frame's clip and are counted.
+pub const CROWD_CLIP_FADE_ROWS: u32 = 32;
+
+/// Rows a half of an atlas's clip-fade reserve holds for an atlas of `rows` rows: up to
+/// [`CROWD_CLIP_FADE_ROWS`], as many as fit under [`MAX_ANIMTEX_DIM`] (ANIM-27).
+pub(crate) fn fade_half_rows(rows: u32) -> u32 {
+    (MAX_ANIMTEX_DIM.saturating_sub(rows) / 2).min(CROWD_CLIP_FADE_ROWS)
+}
+
+/// The clip a crowd member fades out of (ANIM-27): drawn as the mix of its palette and its
+/// frame's, `weight` of the way toward this one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrowdFadeFrom {
+    /// `None`, or one past the atlas: no blend (the member draws its frame's clip and counts in
+    /// [`CrowdClipFadeStats::unbaked`]).
+    pub clip: Option<CrowdClip>,
+    pub phase: f32,
+    /// The outgoing clip's share: 1 draws it alone, 0 (or NaN) is no fade; above 1 is 1.
+    pub weight: f32,
+}
+
+/// Clip fades in the last prepared frame (ANIM-27).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CrowdClipFadeStats {
+    /// Members with a fade whose form draws a body.
+    pub fading: u32,
+    /// Those drawn blended.
+    pub blended: u32,
+    /// Those whose atlas's half was full: drawn with their frame's clip.
+    pub over_rows: u32,
+    /// Those with a clip not in their atlas: drawn with their frame's clip.
+    pub unbaked: u32,
+    /// Bytes of every atlas's reserved rows.
+    pub reserve_bytes: u64,
 }
 
 struct AtlasEntry {
     atlas: Arc<AnimTexture>,
     texture: Texture,
+    /// Rows a half of its clip-fade reserve holds (ANIM-27); the reserve's two halves follow
+    /// the atlas's own rows.
+    fade_half_rows: u32,
+    /// This frame's blended rows in the half being written, and their texels.
+    fade_used: u32,
+    fade_texels: Vec<u8>,
 }
 
 struct MeshEntry {
@@ -444,6 +666,15 @@ struct MeshEntry {
     grouped: BTreeSet<u64>,
     /// Its variant table (CHAR-26).
     variants: Option<CrowdVariantsId>,
+    /// Each part's index range in the mesh pool, `(first_index, index_count)`: the whole mesh
+    /// for a one-part mesh (CHAR-32).
+    parts: Vec<(u32, u32)>,
+    /// The impostors baked in an outfit's part materials, by outfit of its table (CHAR-32).
+    outfit_impostors: BTreeMap<u16, ImpostorId>,
+    /// Each part's coverage (CHAR-35), one a part.
+    coverage: Vec<Option<PartCoverage>>,
+    /// Its first vertex's bind-pose curvature in [`CrowdState::curvature`] (CHAR-33).
+    first_curvature: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -475,6 +706,8 @@ struct Member {
     variant: Option<u16>,
     /// The impostor group it was placed in at the last decision.
     group: Option<u64>,
+    /// The scene instances of its later parts, in part order (CHAR-32).
+    parts: [Option<InstanceId>; MAX_CROWD_PARTS - 1],
     /// Its switch timer (CHAR-31): 0 at its body's end, `r.char.crowd_switch_frames` at its
     /// impostor's.
     switch_t: u32,
@@ -484,6 +717,13 @@ struct Member {
     decided: bool,
     /// It was in a kept frustum at the last decision (CHAR-31).
     seen: bool,
+    /// Its skin profile, drawn on its first part (CHAR-33).
+    skin: Option<SkinProfile>,
+    /// The clip it fades out of (ANIM-27).
+    fade: Option<CrowdFadeFrom>,
+    /// This frame's blend row (ANIM-27), and last frame's, for motion vectors.
+    blend: Option<u32>,
+    last_blend: Option<u32>,
     /// At the last decision: it held a body place in view, and the cap or its tier, not its
     /// distance, was turning it into its impostor (CHAR-31).
     holding: bool,
@@ -514,7 +754,7 @@ pub(crate) struct CrowdState {
     members: BTreeMap<u32, Member>,
     next_id: u32,
     stats: CrowdStats,
-    batches: Vec<CrowdRenderBatch>,
+    pub(crate) batches: Vec<CrowdRenderBatch>,
     /// Kept from frame to frame: the drawn members by (mesh, id), the list's bytes and the
     /// batches' draws.
     order: Vec<(u32, u32)>,
@@ -536,8 +776,9 @@ pub(crate) struct CrowdState {
     impostor_stats: CrowdImpostorStats,
     band_stats: CrowdBandStats,
     switch_stats: CrowdSwitchStats,
-    /// Variant tables (CHAR-26): each row's outfit and tint.
-    variant_tables: Vec<Vec<(MaterialId, [f32; 3])>>,
+    /// Variant tables (CHAR-26): each row's outfit and tint, and each outfit's materials, one a
+    /// part or one for every part (CHAR-32).
+    variant_tables: Vec<VariantRows>,
     /// Kept between frames: every impostor group's placements by key.
     group_scratch: BTreeMap<u64, Vec<ImpostorPlacement>>,
     /// Kept between frames: body candidates, and each member's verdict and share in id order.
@@ -555,6 +796,46 @@ pub(crate) struct CrowdState {
     /// Casting bodies in id order and every mesh's draw, for lighting's maps.
     pub(crate) map_members: Vec<CrowdMapMember>,
     pub(crate) map_meshes: Vec<Option<CrowdMapMesh>>,
+    /// Bumped by every `set_part_coverage` (CHAR-35), for the promoted characters.
+    pub(crate) coverage_epoch: u64,
+    /// The alpha-cut (mesh, part)s in that order, each with its coverage texture, and their
+    /// cutoff records for `char.crowd_cuts` (CHAR-35).
+    cuts: Vec<(u32, u32, Option<Texture>)>,
+    pub(crate) cut_records: Vec<u8>,
+    /// For lighting's maps (CHAR-35): each casting body's entry for each cut part (its `mesh` the
+    /// cut's index in `map_cuts`), and each cut's draw.
+    pub(crate) map_cut_members: Vec<CrowdMapMember>,
+    pub(crate) map_cuts: Vec<Option<CrowdMapCut>>,
+    /// Every mesh's bind-pose curvature per vertex, in mesh order (CHAR-33), and whether a mesh
+    /// was added since `char.crowd_curvature` was last written.
+    pub(crate) curvature: Vec<f32>,
+    pub(crate) curvature_dirty: bool,
+    /// The feature's characters, whose skin family register crowd profiles record into
+    /// (CHAR-33). Set by the feature; taken out of the lock before it is used.
+    characters: Option<Characters>,
+    /// The reserve half written this frame, the last frame's clip-fade stats, and the rows
+    /// sampled for a blend (ANIM-27).
+    fade_half: u32,
+    clip_fade_stats: CrowdClipFadeStats,
+    fade_scratch: Vec<[f32; 12]>,
+    fade_rows: Vec<[f32; 12]>,
+}
+
+/// A registered variant table (CHAR-26, CHAR-32).
+struct VariantRows {
+    /// Each row's outfit and tint.
+    rows: Vec<(u16, [f32; 3])>,
+    /// Each outfit's materials in part order: one, or one a part.
+    outfits: Vec<Vec<MaterialId>>,
+}
+
+impl VariantRows {
+    /// Row `v`'s outfit, its part 0 material and its tint.
+    fn row(&self, v: usize) -> Option<(u16, MaterialId, [f32; 3])> {
+        let &(outfit, tint) = self.rows.get(v)?;
+        let material = *self.outfits.get(usize::from(outfit))?.first()?;
+        Some((outfit, material, tint))
+    }
 }
 
 /// What step 1 of a decision learnt of a member for its switch timer (CHAR-31).
@@ -635,6 +916,18 @@ impl Default for CrowdState {
             shadow_stats: CrowdShadowStats::default(),
             map_members: Vec::new(),
             map_meshes: Vec::new(),
+            coverage_epoch: 0,
+            cuts: Vec::new(),
+            cut_records: Vec::new(),
+            map_cut_members: Vec::new(),
+            map_cuts: Vec::new(),
+            curvature: Vec::new(),
+            curvature_dirty: false,
+            characters: None,
+            fade_half: 0,
+            clip_fade_stats: CrowdClipFadeStats::default(),
+            fade_scratch: Vec::new(),
+            fade_rows: Vec::new(),
         }
     }
 }
@@ -660,16 +953,22 @@ impl Crowds {
         atlas: AnimTexture,
     ) -> Result<CrowdAtlasId, CharacterError> {
         let (width, height) = atlas.extent();
-        let bytes: Vec<u8> = atlas
-            .texels()
-            .iter()
-            .flat_map(|f| f.to_le_bytes())
-            .collect();
+        // The clip-fade reserve (ANIM-27): identity rows below the atlas's own, so a stray read
+        // draws the bind pose.
+        let half = fade_half_rows(height);
+        let mut texels = atlas.texels();
+        let identity = [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0f32,
+        ];
+        for _ in 0..2 * half * u32::from(atlas.joints()) {
+            texels.extend_from_slice(&identity);
+        }
+        let bytes: Vec<u8> = texels.iter().flat_map(|f| f.to_le_bytes()).collect();
         let texture = device.create_texture_with_levels(
             &TextureDesc::d2(
                 "char.crowd_atlas",
                 width,
-                height,
+                height + 2 * half,
                 Format::Rgba32Float,
                 TextureUsage::SAMPLED,
             ),
@@ -679,6 +978,9 @@ impl Crowds {
         state.atlases.push(AtlasEntry {
             atlas: Arc::new(atlas),
             texture,
+            fade_half_rows: half,
+            fade_used: 0,
+            fade_texels: Vec::new(),
         });
         Ok(CrowdAtlasId(state.atlases.len() as u32 - 1))
     }
@@ -722,6 +1024,12 @@ impl Crowds {
                 atlas: joints,
             });
         }
+        if mesh.parts().len() > MAX_CROWD_PARTS {
+            return Err(CharacterError::Render(RenderError::BadMesh(format!(
+                "a crowd mesh of {} parts: at most {MAX_CROWD_PARTS}",
+                mesh.parts().len()
+            ))));
+        }
         let spheres = clip_spheres(&texture, mesh);
         let handle = scene.meshes_mut().upload(device, mesh)?;
         let geometry = scene.meshes_mut().single(handle)?;
@@ -729,7 +1037,15 @@ impl Crowds {
             .meshes()
             .range(handle)
             .ok_or_else(|| RenderError::UnknownHandle("crowd mesh".into()))?;
+        let parts: Vec<(u32, u32)> = mesh
+            .parts()
+            .iter()
+            .map(|r| (range.first_index + r.start, r.end - r.start))
+            .collect();
+        // Each vertex's bind-pose curvature, as `Characters::add_mesh` computes it (CHAR-33).
+        let curvature = vertex_curvature(&mesh.positions, &mesh.normals, &mesh.indices);
         let mut state = self.lock();
+        let first_curvature = state.curvature.len() as u32;
         state.meshes.push(MeshEntry {
             atlas,
             geometry,
@@ -740,7 +1056,13 @@ impl Crowds {
             impostor: None,
             grouped: BTreeSet::new(),
             variants: None,
+            coverage: vec![None; parts.len()],
+            parts,
+            outfit_impostors: BTreeMap::new(),
+            first_curvature,
         });
+        state.curvature.extend_from_slice(&curvature);
+        state.curvature_dirty = true;
         Ok(CrowdMeshId(state.meshes.len() as u32 - 1))
     }
 
@@ -762,6 +1084,22 @@ impl Crowds {
             flags: FLAG_HIDDEN,
         })?;
         let look = desc.seed.and_then(|seed| state.look_of(desc.mesh, seed));
+        // A parted mesh's member is a model of its parts (CHAR-32), each on the mesh's geometry;
+        // their materials are set with the look below.
+        let n = state.meshes[desc.mesh.0 as usize].parts.len();
+        let mut parts = [None; MAX_CROWD_PARTS - 1];
+        for slot in parts.iter_mut().take(n.saturating_sub(1)) {
+            match scene.spawn_part(instance, geometry, desc.material, FLAG_HIDDEN) {
+                Ok(part) => *slot = Some(part),
+                Err(e) => {
+                    for part in parts.iter().flatten() {
+                        scene.despawn(*part);
+                    }
+                    scene.despawn(instance);
+                    return Err(e.into());
+                }
+            }
+        }
         let id = state.next_id;
         state.next_id += 1;
         state.members.insert(
@@ -785,12 +1123,17 @@ impl Crowds {
                 seed: desc.seed,
                 variant: None,
                 group: None,
+                parts,
                 switch_t: 0,
                 timed: 0,
                 decided: false,
                 seen: false,
                 holding: false,
                 out_fade: false,
+                skin: None,
+                fade: None,
+                blend: None,
+                last_blend: None,
             },
         );
         state.apply_look(scene, id, look);
@@ -800,12 +1143,16 @@ impl Crowds {
     /// Removes a member and its scene instance.
     pub fn despawn(&self, scene: &mut GpuScene, id: CrowdId) {
         if let Some(member) = self.lock().members.remove(&id.0) {
+            for part in member.parts.iter().flatten() {
+                scene.despawn(*part);
+            }
             scene.despawn(member.instance);
         }
     }
 
     /// Sets the clip (`None`, or one past the atlas: the bind pose) and the phase in 0..1 (it
-    /// wraps) a member draws from the next frame. A clip change draws with no motion.
+    /// wraps) a member draws from the next frame. A clip change draws with no motion, unless
+    /// [`Self::set_fade_from`] fades from the clip it had (ANIM-27).
     pub fn set_frame(
         &self,
         id: CrowdId,
@@ -908,7 +1255,8 @@ impl Crowds {
         self.lock().stats
     }
 
-    /// The instanced draws of the last prepared frame, in mesh order.
+    /// The instanced draws of the last prepared frame, in mesh order and, within a mesh, part
+    /// order (CHAR-32).
     pub fn batches(&self) -> Vec<CrowdRenderBatch> {
         self.lock().batches.clone()
     }
@@ -944,7 +1292,9 @@ impl Crowds {
     /// Draws `mesh`'s impostor members as `impostor`, baked from [`crowd_posed_mesh`] in the
     /// mesh's model space; `None` keeps them bodies. The id is not checked against the table: a
     /// group the table refuses leaves its members bodies, counted in
-    /// [`CrowdImpostorStats::no_impostor`].
+    /// [`CrowdImpostorStats::no_impostor`]. An outfit's own bake
+    /// ([`Self::set_outfit_impostor`]) takes its place for the members wearing that outfit
+    /// (CHAR-32).
     pub fn set_impostor(
         &self,
         mesh: CrowdMeshId,
@@ -1001,6 +1351,98 @@ impl Crowds {
         self.lock().members.get(&id.0).map(|m| m.cast_shadow)
     }
 
+    /// Draws member `id`'s first mesh part with the skin model and `profile` (CHAR-33), or with
+    /// the standard model for `None`, as [`Characters::set_skin`] draws a character's first
+    /// part. The family picks the skin table layer, made from the mean free path of the last
+    /// profile set for that family through this or the feature's [`Characters`] handle, so
+    /// [`Characters::wait_for_skin_lut`] covers it. Albedo and roughness come from the part's
+    /// material (its outfit). Refuses a path that is not finite and positive (`InvalidSkin`),
+    /// then an unknown member (`UnknownCrowd`). The profile stays through form changes, seeds,
+    /// tiers and shadow changes; `despawn` drops it.
+    ///
+    /// On an ECS crowd body, its entity's `CharacterSkin` sets it, and its promoted character
+    /// reads the same component, so a pedestrian keeps its family in both forms.
+    pub fn set_skin(
+        &self,
+        id: CrowdId,
+        profile: Option<SkinProfile>,
+    ) -> Result<(), CharacterError> {
+        if profile.is_some_and(|p| !valid_path(p.mean_free_path_mm)) {
+            return Err(CharacterError::InvalidSkin);
+        }
+        let characters = {
+            let mut state = self.lock();
+            let member = state
+                .members
+                .get_mut(&id.0)
+                .ok_or(CharacterError::UnknownCrowd(id))?;
+            member.skin = profile;
+            state.characters.clone()
+        };
+        // The crowd lock is released before the characters' is taken.
+        if let (Some(characters), Some(profile)) = (characters, profile) {
+            characters.record_skin_family(profile);
+        }
+        Ok(())
+    }
+
+    /// The member's skin profile (CHAR-33), from [`Self::set_skin`] or its entity's
+    /// `CharacterSkin`.
+    pub fn skin(&self, id: CrowdId) -> Option<SkinProfile> {
+        self.lock().members.get(&id.0).and_then(|m| m.skin)
+    }
+
+    /// Fades member `id` out of `from` (ANIM-27) from the next frame, or stops a fade for
+    /// `None`: it draws the mix of `from`'s palette and its frame's clip's, `from.weight` of the
+    /// way toward `from`, in every list that draws or casts it, blended on the CPU into a row
+    /// its atlas reserves ([`CROWD_CLIP_FADE_ROWS`] a frame an atlas; past that, and for a clip
+    /// not in the atlas, it draws its frame's clip and is counted in
+    /// [`Self::clip_fade_stats`]). The fade stays through frames, moves, seeds, tiers, shadows,
+    /// skins and form changes; `despawn` drops it. On an ECS crowd body its entity's
+    /// `CrowdClipFade` sets it. Refuses an unknown member (`UnknownCrowd`).
+    pub fn set_fade_from(
+        &self,
+        id: CrowdId,
+        from: Option<CrowdFadeFrom>,
+    ) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        let member = state
+            .members
+            .get_mut(&id.0)
+            .ok_or(CharacterError::UnknownCrowd(id))?;
+        member.fade = from;
+        Ok(())
+    }
+
+    /// The clip member `id` fades out of (ANIM-27).
+    pub fn fade_from(&self, id: CrowdId) -> Option<CrowdFadeFrom> {
+        self.lock().members.get(&id.0).and_then(|m| m.fade)
+    }
+
+    /// Clip fades in the last prepared frame (ANIM-27).
+    pub fn clip_fade_stats(&self) -> CrowdClipFadeStats {
+        self.lock().clip_fade_stats
+    }
+
+    /// True once [`Self::link_characters`] has run.
+    pub(crate) fn linked(&self) -> bool {
+        self.lock().characters.is_some()
+    }
+
+    /// Links these crowds to the feature's characters, whose skin family register crowd
+    /// profiles record into (CHAR-33). Profiles set before the link are recorded now. Neither
+    /// lock is held while the other is taken.
+    pub(crate) fn link_characters(&self, characters: &Characters) {
+        let profiles: Vec<SkinProfile> = {
+            let mut state = self.lock();
+            state.characters = Some(characters.clone());
+            state.members.values().filter_map(|m| m.skin).collect()
+        };
+        for profile in profiles {
+            characters.record_skin_family(profile);
+        }
+    }
+
     /// The last prepared frame's casting bodies and their instances in the renderer's shadow
     /// views (CHAR-25).
     pub fn shadow_stats(&self) -> CrowdShadowStats {
@@ -1050,6 +1492,20 @@ impl Crowds {
         table: &crate::CrowdVariantTable,
         outfits: &[MaterialId],
     ) -> Result<CrowdVariantsId, CharacterError> {
+        let lists: Vec<Vec<MaterialId>> = outfits.iter().map(|m| vec![*m]).collect();
+        self.add_part_variants(scene, table, &lists)
+    }
+
+    /// [`Self::add_variants`] with a material per part for each outfit (CHAR-32): 1 to
+    /// [`MAX_CROWD_PARTS`] materials in part order, one material covering every part. A mesh
+    /// takes the table only when each list has one material or one a part
+    /// ([`Self::set_variants`]).
+    pub fn add_part_variants(
+        &self,
+        scene: &GpuScene,
+        table: &crate::CrowdVariantTable,
+        outfits: &[Vec<MaterialId>],
+    ) -> Result<CrowdVariantsId, CharacterError> {
         table.validate()?;
         if outfits.len() != table.outfits.len() {
             return Err(CharacterError::Variants(format!(
@@ -1058,30 +1514,36 @@ impl Crowds {
                 table.outfits.len()
             )));
         }
-        for (k, m) in outfits.iter().enumerate() {
-            if scene.material(*m).is_none() {
+        for (k, list) in outfits.iter().enumerate() {
+            if list.is_empty() || list.len() > MAX_CROWD_PARTS {
                 return Err(CharacterError::Variants(format!(
-                    "outfit {k}'s material {m:?} is not in the scene"
+                    "outfit {k} has {} materials: 1 to {MAX_CROWD_PARTS}",
+                    list.len()
                 )));
             }
-            if scene.material_flags(*m) & MATERIAL_FLAG_TRANSLUCENT != 0 {
-                return Err(CharacterError::Variants(format!(
-                    "outfit {k}'s material {m:?} is translucent"
-                )));
+            for m in list {
+                if scene.material(*m).is_none() {
+                    return Err(CharacterError::Variants(format!(
+                        "outfit {k}'s material {m:?} is not in the scene"
+                    )));
+                }
+                if scene.material_flags(*m) & MATERIAL_FLAG_TRANSLUCENT != 0 {
+                    return Err(CharacterError::Variants(format!(
+                        "outfit {k}'s material {m:?} is translucent"
+                    )));
+                }
             }
         }
         let rows = table
             .variants
             .iter()
-            .map(|r| {
-                (
-                    outfits[usize::from(r.outfit)],
-                    [r.tint.0, r.tint.1, r.tint.2],
-                )
-            })
+            .map(|r| (r.outfit, [r.tint.0, r.tint.1, r.tint.2]))
             .collect();
         let mut state = self.lock();
-        state.variant_tables.push(rows);
+        state.variant_tables.push(VariantRows {
+            rows,
+            outfits: outfits.to_vec(),
+        });
         Ok(CrowdVariantsId(state.variant_tables.len() as u32 - 1))
     }
 
@@ -1089,6 +1551,8 @@ impl Crowds {
     /// seeded members wear their rows at once. Bake the mesh's impostor with a white base
     /// colour: its groups are tinted with each row's colour. Seed every member of such a mesh:
     /// an unseeded one draws its own material as a body and the white bake as an impostor.
+    /// Refused for a table with an outfit of neither one material nor one a part of the mesh
+    /// (CHAR-32). A change of table clears the mesh's outfit impostors.
     pub fn set_variants(
         &self,
         scene: &mut GpuScene,
@@ -1096,16 +1560,34 @@ impl Crowds {
         variants: Option<CrowdVariantsId>,
     ) -> Result<(), CharacterError> {
         let mut state = self.lock();
-        if let Some(v) = variants
-            && state.variant_tables.get(v.0 as usize).is_none()
-        {
-            return Err(CharacterError::UnknownVariants(v));
-        }
-        state
+        let parts = state
             .meshes
-            .get_mut(mesh.0 as usize)
+            .get(mesh.0 as usize)
             .ok_or(CharacterError::UnknownCrowdMesh(mesh))?
-            .variants = variants;
+            .parts
+            .len();
+        if let Some(v) = variants {
+            let table = state
+                .variant_tables
+                .get(v.0 as usize)
+                .ok_or(CharacterError::UnknownVariants(v))?;
+            if let Some((k, list)) = table
+                .outfits
+                .iter()
+                .enumerate()
+                .find(|(_, l)| l.len() != 1 && l.len() != parts)
+            {
+                return Err(CharacterError::Variants(format!(
+                    "outfit {k} has {} materials for a mesh of {parts} parts",
+                    list.len()
+                )));
+            }
+        }
+        let entry = &mut state.meshes[mesh.0 as usize];
+        if entry.variants != variants {
+            entry.outfit_impostors.clear();
+        }
+        entry.variants = variants;
         state.apply_mesh_looks(scene, mesh);
         Ok(())
     }
@@ -1117,9 +1599,155 @@ impl Crowds {
 
     /// What a pedestrian seeded `seed` wears on `mesh`: `None` when the mesh is unknown or has no
     /// table. Every form resolves it here; a game that promotes a pedestrian to a character by
-    /// hand sets this material and tint on `Characters::instance`.
+    /// hand sets this material and tint on `Characters::instance`, and on a parted mesh passes
+    /// [`Self::look_parts`] to `Characters::set_part_materials` (CHAR-32). `material` is part
+    /// 0's.
     pub fn look(&self, mesh: CrowdMeshId, seed: u64) -> Option<CrowdLook> {
         self.lock().look_of(mesh, seed)
+    }
+
+    /// One material a part of `mesh` for a pedestrian seeded `seed` (CHAR-32): its outfit's list,
+    /// or its one material for every part; `None` when [`Self::look`] is. A game that promotes a
+    /// pedestrian by hand passes it to `Characters::set_part_materials`.
+    pub fn look_parts(&self, mesh: CrowdMeshId, seed: u64) -> Option<Vec<MaterialId>> {
+        self.lock().look_parts_of(mesh, seed)
+    }
+
+    /// A crowd mesh's part count; `None` for an unknown mesh (CHAR-32).
+    pub fn parts(&self, mesh: CrowdMeshId) -> Option<u32> {
+        Some(self.lock().meshes.get(mesh.0 as usize)?.parts.len() as u32)
+    }
+
+    /// The scene instances of a member's later parts, after [`Self::instance`]'s, in part order;
+    /// empty for a one-part mesh or an unknown id (CHAR-32). They are parts of the member's
+    /// model: they move and tint with it.
+    pub fn part_instances(&self, id: CrowdId) -> Vec<InstanceId> {
+        self.lock()
+            .members
+            .get(&id.0)
+            .map(|m| m.parts.iter().flatten().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// Names the impostor, baked in outfit `outfit`'s part materials, for the members of `mesh`
+    /// whose row wears that outfit of the mesh's table (CHAR-32); `None` goes back to the mesh's
+    /// impostor ([`Self::set_impostor`]). Their groups are tinted with the row's tint alone. To
+    /// bake one, pose the mesh with [`crowd_posed_mesh`], make one `BakeSection` a part of
+    /// `posed.parts()` with the `BakeMaterial` of that part's outfit material (its base colour
+    /// with alpha 1, its roughness and metallic), bake with geometry's baker and register it in
+    /// the table. Refused with no impostor table, for an unknown mesh, and for a mesh with no
+    /// table or an outfit past it.
+    pub fn set_outfit_impostor(
+        &self,
+        mesh: CrowdMeshId,
+        outfit: u16,
+        impostor: Option<ImpostorId>,
+    ) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        if state.impostors.is_none() {
+            return Err(CharacterError::NoImpostorTable);
+        }
+        let entry = state
+            .meshes
+            .get(mesh.0 as usize)
+            .ok_or(CharacterError::UnknownCrowdMesh(mesh))?;
+        let outfits = entry
+            .variants
+            .and_then(|v| state.variant_tables.get(v.0 as usize))
+            .map_or(0, |t| t.outfits.len());
+        if usize::from(outfit) >= outfits {
+            return Err(CharacterError::Variants(format!(
+                "outfit {outfit} of a mesh whose table has {outfits} outfits"
+            )));
+        }
+        let entry = &mut state.meshes[mesh.0 as usize];
+        match impostor {
+            Some(i) => entry.outfit_impostors.insert(outfit, i),
+            None => entry.outfit_impostors.remove(&outfit),
+        };
+        Ok(())
+    }
+
+    /// The impostor named for `outfit` of `mesh`'s table (CHAR-32).
+    pub fn outfit_impostor(&self, mesh: CrowdMeshId, outfit: u16) -> Option<ImpostorId> {
+        self.lock()
+            .meshes
+            .get(mesh.0 as usize)?
+            .outfit_impostors
+            .get(&outfit)
+            .copied()
+    }
+
+    /// Gives part `part` of crowd mesh `mesh` a coverage (CHAR-20's [`PartCoverage`]), for every
+    /// member of the mesh (CHAR-35). With a cutoff above 0 the part is alpha-cut: pixels whose
+    /// opacity (the part's material alpha times the texture's alpha at the part's uvs) is below
+    /// it are dropped in the G-buffer, the renderer's shadow views and lighting's maps. A cutoff
+    /// of 0 does nothing, since crowd parts are never translucent. `None` removes it. It takes
+    /// effect at the next frame. The texture is the game's: the crowd neither frees nor reads
+    /// it.
+    ///
+    /// A promoted pedestrian's character takes the mesh's coverage on its matching parts while
+    /// it wears the look ([`Self::look_parts`]); the feature owns those parts' coverage then.
+    ///
+    /// To bake an impostor with the holes ([`Self::set_impostor`], [`Self::set_outfit_impostor`]),
+    /// give the cut part's `BakeSection` a `BakeMaterial` with `alpha: BakeAlpha::Mask(cutoff)`,
+    /// `base_color` the material's with its alpha, `base_color_texture` a `BakeTexture` of the
+    /// same texels the coverage texture was uploaded from (red, green and blue 255, the
+    /// coverage's alpha, not sRGB) and `double_sided: false`, and pass the posed mesh's uvs as
+    /// the `BakeMesh`'s `uv0`.
+    ///
+    /// Refused, in order: an invalid cutoff ([`CharacterError::InvalidCoverage`]), an unknown
+    /// mesh, and a part at or past the mesh's parts ([`CharacterError::UnknownPart`]).
+    pub fn set_part_coverage(
+        &self,
+        mesh: CrowdMeshId,
+        part: u32,
+        coverage: Option<PartCoverage>,
+    ) -> Result<(), CharacterError> {
+        if coverage.is_some_and(|c| !c.is_valid()) {
+            return Err(CharacterError::InvalidCoverage);
+        }
+        let mut state = self.lock();
+        let entry = state
+            .meshes
+            .get_mut(mesh.0 as usize)
+            .ok_or(CharacterError::UnknownCrowdMesh(mesh))?;
+        let parts = entry.coverage.len();
+        let slot = entry
+            .coverage
+            .get_mut(part as usize)
+            .ok_or(CharacterError::UnknownPart { part, parts })?;
+        *slot = coverage;
+        state.coverage_epoch += 1;
+        Ok(())
+    }
+
+    /// Part `part`'s coverage from [`Self::set_part_coverage`] (CHAR-35).
+    pub fn part_coverage(&self, mesh: CrowdMeshId, part: u32) -> Option<PartCoverage> {
+        *self
+            .lock()
+            .meshes
+            .get(mesh.0 as usize)?
+            .coverage
+            .get(part as usize)?
+    }
+
+    /// How part `part` of `mesh` draws (CHAR-35): `AlphaCut` with a coverage whose cutoff is
+    /// above 0, else `Opaque`, never `Translucent` (crowd parts draw opaque whatever their
+    /// material); `None` for an unknown mesh or part.
+    pub fn part_domain(&self, mesh: CrowdMeshId, part: u32) -> Option<PartDomain> {
+        let state = self.lock();
+        let coverage = state
+            .meshes
+            .get(mesh.0 as usize)?
+            .coverage
+            .get(part as usize)?;
+        Some(crate::parts::part_domain(0, *coverage))
+    }
+
+    /// The count `set_part_coverage` bumps (CHAR-35).
+    pub(crate) fn coverage_epoch(&self) -> u64 {
+        self.lock().coverage_epoch
     }
 
     /// Sets a member's seed, and so its look, at once (CHAR-26).
@@ -1200,11 +1828,34 @@ fn member_sphere(state: &CrowdState, scene: &GpuScene, member: &Member) -> Optio
     } else {
         0
     };
-    let (center, radius) = mesh.spheres[index];
+    let (mut center, mut radius) = mesh.spheres[index];
+    // A blending member (ANIM-27) lies between its two clips: the sphere holding both.
+    if let Some(from) = member
+        .fade
+        .and_then(|f| f.clip)
+        .filter(|_| member.blend.is_some())
+    {
+        let other = (usize::from(from.0) + 1).min(mesh.spheres.len() - 1);
+        (center, radius) = enclosing_sphere((center, radius), mesh.spheres[other]);
+    }
     let rows = scene.transform(member.instance)?.to_affine_rows();
     let (_, _, scale) = scene.pose(member.instance)?;
     let largest = scale.x.abs().max(scale.y.abs()).max(scale.z.abs());
     Some((affine_point(&rows, center), radius * largest))
+}
+
+/// The smallest sphere holding spheres `a` and `b` (ANIM-27).
+fn enclosing_sphere(a: (Vec3, f32), b: (Vec3, f32)) -> (Vec3, f32) {
+    let d = (b.0 - a.0).length();
+    if d + b.1 <= a.1 {
+        return a;
+    }
+    if d + a.1 <= b.1 {
+        return b;
+    }
+    let radius = (d + a.1 + b.1) * 0.5;
+    let centre = a.0 + (b.0 - a.0) * ((radius - a.1) / d.max(1e-12));
+    (centre, radius)
 }
 
 /// Mesh `k`'s impostor group: its casting members (`g` 0), those that cast none (1), or those
@@ -1215,6 +1866,25 @@ fn group_key(k: usize, g: usize) -> u64 {
         1 => k as u64 | CROWD_GROUP_NO_SHADOW,
         _ => k as u64 | ((g - 1) as u64) << CROWD_GROUP_FADE_SHIFT,
     }
+}
+
+/// The impostor a member of mesh `mesh` wearing row `variant` draws as: its outfit's bake when
+/// one is named (and true), otherwise the mesh's (CHAR-32).
+fn impostor_in(
+    meshes: &[MeshEntry],
+    tables: &[VariantRows],
+    mesh: usize,
+    variant: Option<u16>,
+) -> Option<(ImpostorId, bool)> {
+    let entry = meshes.get(mesh)?;
+    let outfit = variant.and_then(|v| {
+        let rows = tables.get(entry.variants?.0 as usize)?;
+        rows.row(usize::from(v)).map(|r| r.0)
+    });
+    if let Some(i) = outfit.and_then(|o| entry.outfit_impostors.get(&o)) {
+        return Some((*i, true));
+    }
+    entry.impostor.map(|i| (i, false))
 }
 
 /// Mesh `k`'s impostor group `g` (as [`group_key`]) for members wearing `variant` of its table,
@@ -1345,6 +2015,7 @@ impl CrowdState {
     /// [`Self::words`] and the batches into [`Self::draws`]. `model_word` is the word each
     /// member draws with (the profile view's bit, or 0).
     pub(crate) fn prepare(&mut self, scene: &GpuScene, views: &[View], model_word: u32) {
+        self.blend_clip_fades();
         let origin = scene.origin();
         let frustums: Vec<[[f32; 4]; 6]> = views
             .iter()
@@ -1360,6 +2031,19 @@ impl CrowdState {
             .cloned();
         self.kept_frustums.clear();
         self.kept_frustums.extend_from_slice(&frustums);
+        // The alpha-cut parts and their cutoff records (CHAR-35), in (mesh, part) order.
+        self.cuts.clear();
+        self.cut_records.clear();
+        for (k, mesh) in self.meshes.iter().enumerate() {
+            for (part, coverage) in mesh.coverage.iter().enumerate() {
+                if let Some(c) = coverage.filter(|c| c.cutoff > 0.0) {
+                    self.cuts.push((k as u32, part as u32, c.texture));
+                    let start = self.cut_records.len();
+                    self.cut_records.resize(start + CROWD_CUT_RECORD, 0);
+                    self.cut_records[start..start + 4].copy_from_slice(&c.cutoff.to_le_bytes());
+                }
+            }
+        }
         let mut order = std::mem::take(&mut self.order);
         order.clear();
         let (mut unbaked, mut culled) = (0u32, 0u32);
@@ -1392,8 +2076,31 @@ impl CrowdState {
         self.batches.clear();
         let mut words = std::mem::take(&mut self.words);
         let mut draws = std::mem::take(&mut self.draws);
-        for &(mesh_id, id) in &order {
-            self.push_entry(scene, mesh_id, id, model_word, true, &mut words, &mut draws);
+        // Mesh by mesh, and within a parted mesh part by part (CHAR-32): one batch a part, each
+        // member's entry in the same order with that part's slot.
+        let mut run = 0;
+        while run < order.len() {
+            let mesh_id = order[run].0;
+            let end = run + order[run..].iter().take_while(|o| o.0 == mesh_id).count();
+            let parts = self
+                .meshes
+                .get(mesh_id as usize)
+                .map_or(1, |m| m.parts.len());
+            for part in 0..parts {
+                for &(_, id) in &order[run..end] {
+                    self.push_entry(
+                        scene,
+                        mesh_id,
+                        id,
+                        model_word,
+                        Some(part),
+                        true,
+                        &mut words,
+                        &mut draws,
+                    );
+                }
+            }
+            run = end;
         }
         self.batches.extend(draws.iter().map(|d| d.batch));
         // Casting bodies in the renderer's shadow views (CHAR-25): one list a shadow view, after
@@ -1420,18 +2127,68 @@ impl CrowdState {
             }
             shadow_order.sort_unstable();
             let start = shadow_draws.len();
-            for &(mesh_id, id) in &shadow_order {
-                if self.push_entry(
-                    scene,
-                    mesh_id,
-                    id,
-                    model_word,
-                    false,
-                    &mut words,
-                    &mut shadow_draws,
-                ) {
-                    shadow_drawn += 1;
+            let mut run = 0;
+            while run < shadow_order.len() {
+                let mesh_id = shadow_order[run].0;
+                let end = run
+                    + shadow_order[run..]
+                        .iter()
+                        .take_while(|o| o.0 == mesh_id)
+                        .count();
+                let first_draw = shadow_draws.len();
+                for &(_, id) in &shadow_order[run..end] {
+                    if self.push_entry(
+                        scene,
+                        mesh_id,
+                        id,
+                        model_word,
+                        None,
+                        false,
+                        &mut words,
+                        &mut shadow_draws,
+                    ) {
+                        shadow_drawn += 1;
+                    }
                 }
+                // A mesh with an alpha-cut part (CHAR-35): its members' part-0 entries draw each
+                // uncut part, and each cut part draws its own entries with its own slot.
+                if shadow_draws.len() == first_draw + 1 && self.cuts.iter().any(|c| c.0 == mesh_id)
+                {
+                    let whole = shadow_draws[first_draw];
+                    shadow_draws.truncate(first_draw);
+                    let mesh = &self.meshes[mesh_id as usize];
+                    for (part, &(first_index, index_count)) in mesh.parts.iter().enumerate() {
+                        if self.cut_of(mesh_id, part as u32).is_none() {
+                            shadow_draws.push(BatchDraw {
+                                batch: CrowdRenderBatch {
+                                    part: part as u32,
+                                    ..whole.batch
+                                },
+                                first_index,
+                                index_count,
+                                ..whole
+                            });
+                        }
+                    }
+                    for part in 0..mesh.parts.len() {
+                        if self.cut_of(mesh_id, part as u32).is_none() {
+                            continue;
+                        }
+                        for &(_, id) in &shadow_order[run..end] {
+                            self.push_entry(
+                                scene,
+                                mesh_id,
+                                id,
+                                model_word,
+                                Some(part),
+                                false,
+                                &mut words,
+                                &mut shadow_draws,
+                            );
+                        }
+                    }
+                }
+                run = end;
             }
             if shadow_draws.len() > start {
                 self.shadow_views.push((view.id, start..shadow_draws.len()));
@@ -1445,7 +2202,8 @@ impl CrowdState {
                 continue;
             }
             casting += 1;
-            if let Some(words) = self.entry_words(scene, member, model_word, 0) {
+            let slot = scene.slot(member.instance).unwrap_or(0);
+            if let Some(words) = self.entry_words(member, slot, model_word, 0) {
                 self.map_members.push(CrowdMapMember {
                     mesh: member.mesh.0,
                     id: *id,
@@ -1454,18 +2212,81 @@ impl CrowdState {
                 });
             }
         }
+        // Each casting body's entry for each cut part, with that part's slot (CHAR-35).
+        self.map_cut_members.clear();
+        if !self.cuts.is_empty() {
+            for (id, member) in &self.members {
+                if !member.draws_body() || !member.cast_shadow {
+                    continue;
+                }
+                let mut sphere = None;
+                for (r, &(mesh, part, _)) in self.cuts.iter().enumerate() {
+                    if mesh != member.mesh.0 {
+                        continue;
+                    }
+                    let instance = match part {
+                        0 => Some(member.instance),
+                        k => member.parts.get(k as usize - 1).copied().flatten(),
+                    };
+                    let Some(slot) = instance.and_then(|i| scene.slot(i)) else {
+                        continue;
+                    };
+                    if let Some(words) = self.entry_words(member, slot, model_word, 0) {
+                        let sphere =
+                            *sphere.get_or_insert_with(|| member_sphere(self, scene, member));
+                        self.map_cut_members.push(CrowdMapMember {
+                            mesh: r as u32,
+                            id: *id,
+                            sphere,
+                            words,
+                        });
+                    }
+                }
+            }
+        }
         self.map_meshes.clear();
-        for mesh in &self.meshes {
-            let entry = self
-                .atlases
-                .get(mesh.atlas.0 as usize)
-                .map(|a| CrowdMapMesh {
+        for (k, mesh) in self.meshes.iter().enumerate() {
+            let entry = self.atlases.get(mesh.atlas.0 as usize).map(|a| {
+                let mut uncut = [(0u32, 0u32); MAX_CROWD_PARTS];
+                let mut uncut_count = 0u8;
+                let split = self.cuts.iter().any(|c| c.0 == k as u32);
+                if split {
+                    for (part, range) in mesh.parts.iter().enumerate() {
+                        if self.cut_of(k as u32, part as u32).is_none() {
+                            uncut[usize::from(uncut_count)] = *range;
+                            uncut_count += 1;
+                        }
+                    }
+                }
+                CrowdMapMesh {
                     first_index: mesh.first_index,
                     index_count: mesh.index_count,
                     base_vertex: mesh.base_vertex,
                     texture: a.texture,
-                });
+                    split,
+                    uncut,
+                    uncut_count,
+                }
+            });
             self.map_meshes.push(entry);
+        }
+        self.map_cuts.clear();
+        for (r, &(mesh, part, coverage)) in self.cuts.iter().enumerate() {
+            let m = &self.meshes[mesh as usize];
+            let cut = self.atlases.get(m.atlas.0 as usize).map(|a| {
+                let (first_index, index_count) = m.parts[part as usize];
+                CrowdMapCut {
+                    first_index,
+                    index_count,
+                    base_vertex: m.base_vertex,
+                    texture: a.texture,
+                    cut: CutDraw {
+                        coverage,
+                        offset: (r * CROWD_CUT_RECORD) as u32,
+                    },
+                }
+            });
+            self.map_cuts.push(cut);
         }
         self.shadow_stats = CrowdShadowStats {
             casting,
@@ -1486,6 +2307,7 @@ impl CrowdState {
                     .is_some_and(|a| a.atlas.clip_info(*c).is_some())
             });
             member.last = Some((clip, member.phase));
+            member.last_blend = member.blend;
             member.snap = false;
         }
         self.stats = CrowdStats {
@@ -1499,29 +2321,146 @@ impl CrowdState {
         self.order = order;
     }
 
-    /// A member's eight words in the crowd list: its slot (a fading draw entry when `share` is
-    /// above 0, CHAR-28), this frame's clip rows and phase, last frame's (this frame's after a
-    /// snap or a clip change) and `model_word`.
+    /// The rows each atlas blended this frame (ANIM-27): its texture, its width, the first row
+    /// written, the rows and their texels, for the feature to upload.
+    pub(crate) fn fade_uploads(&self) -> impl Iterator<Item = (Texture, u32, u32, u32, &[u8])> {
+        let half = self.fade_half;
+        self.atlases
+            .iter()
+            .filter(|a| a.fade_used > 0)
+            .map(move |a| {
+                (
+                    a.texture,
+                    a.atlas.extent().0,
+                    a.atlas.rows() + half * a.fade_half_rows,
+                    a.fade_used,
+                    &a.fade_texels[..],
+                )
+            })
+    }
+
+    /// Blends this frame's clip fades (ANIM-27): every member with a fade whose form draws a
+    /// body, in id order, gets a row of its atlas's half for this frame, up to the half's size,
+    /// holding the mix of its two clips' palettes. Its entries then name that row as a one-frame
+    /// clip. Rows are given before culling, so a culled fader holds one too.
+    fn blend_clip_fades(&mut self) {
+        let any = self
+            .members
+            .values()
+            .any(|m| m.fade.is_some() || m.blend.is_some());
+        let reserve_bytes = self
+            .atlases
+            .iter()
+            .map(|a| u64::from(2 * a.fade_half_rows) * u64::from(a.atlas.joints()) * 48)
+            .sum();
+        let mut stats = CrowdClipFadeStats {
+            reserve_bytes,
+            ..CrowdClipFadeStats::default()
+        };
+        if !any {
+            self.clip_fade_stats = stats;
+            return;
+        }
+        self.fade_half ^= 1;
+        for atlas in &mut self.atlases {
+            atlas.fade_used = 0;
+            atlas.fade_texels.clear();
+        }
+        let half = self.fade_half;
+        let (mut scratch, mut rows) = (
+            std::mem::take(&mut self.fade_scratch),
+            std::mem::take(&mut self.fade_rows),
+        );
+        for member in self.members.values_mut() {
+            member.blend = None;
+            let Some(fade) = member.fade else { continue };
+            let weight = fade.weight.min(1.0);
+            if weight.is_nan() || weight <= 0.0 || !member.draws_body() {
+                continue;
+            }
+            stats.fading += 1;
+            let Some(atlas) = self
+                .meshes
+                .get(member.mesh.0 as usize)
+                .and_then(|m| self.atlases.get_mut(m.atlas.0 as usize))
+            else {
+                continue;
+            };
+            let known =
+                |c: Option<CrowdClip>| c.is_some_and(|c| atlas.atlas.clip_info(c).is_some());
+            if !(known(member.clip) && known(fade.clip)) {
+                stats.unbaked += 1;
+                continue;
+            }
+            if atlas.fade_used >= atlas.fade_half_rows {
+                stats.over_rows += 1;
+                continue;
+            }
+            atlas.atlas.sample_clip_fade(
+                member.clip,
+                member.phase,
+                fade.clip,
+                fade.phase,
+                weight,
+                &mut scratch,
+                &mut rows,
+            );
+            for entry in &rows {
+                for v in entry {
+                    atlas.fade_texels.extend(v.to_le_bytes());
+                }
+            }
+            member.blend = Some(atlas.atlas.rows() + half * atlas.fade_half_rows + atlas.fade_used);
+            atlas.fade_used += 1;
+            stats.blended += 1;
+        }
+        self.fade_scratch = scratch;
+        self.fade_rows = rows;
+        self.clip_fade_stats = stats;
+    }
+
+    /// A member's eight words in the crowd list: `slot`, one of its parts' (a fading draw entry
+    /// when `share` is above 0, CHAR-28), this frame's clip rows and phase, last frame's (this
+    /// frame's after a snap or a clip change) and `model_word`.
     fn entry_words(
         &self,
-        scene: &GpuScene,
         member: &Member,
+        slot: u32,
         model_word: u32,
         share: u32,
     ) -> Option<[u32; CROWD_WORDS]> {
         let mesh = self.meshes.get(member.mesh.0 as usize)?;
         let atlas = self.atlases.get(mesh.atlas.0 as usize)?;
         let clip = member.clip.filter(|_| baked(self, mesh, member.clip));
-        let (first, frames) = atlas.atlas.clip_rows(clip);
-        let phase = word_phase(member.phase);
+        // A blending member (ANIM-27) names its blend row as a one-frame clip.
+        let (first, frames, phase) = match member.blend {
+            Some(row) => (row, 1, 0.0),
+            None => {
+                let (first, frames) = atlas.atlas.clip_rows(clip);
+                (first, frames, word_phase(member.phase))
+            }
+        };
+        // Last frame's pose continues into this one when the clip is the same or, while it
+        // blends, the clip it fades out of; a last-frame blend is read from the half this frame
+        // does not write.
+        let from = member
+            .fade
+            .and_then(|f| f.clip)
+            .filter(|_| member.blend.is_some());
         let (prev_first, prev_frames, prev_phase) = match member.last {
-            Some((last_clip, last_phase)) if !member.snap && last_clip == clip => {
-                let (f, n) = atlas.atlas.clip_rows(last_clip);
-                (f, n, word_phase(last_phase))
+            Some((last_clip, last_phase))
+                if !member.snap && (last_clip == clip || (from.is_some() && last_clip == from)) =>
+            {
+                match member.last_blend {
+                    Some(row) => (row, 1, 0.0),
+                    None => {
+                        let (f, n) = atlas.atlas.clip_rows(last_clip);
+                        (f, n, word_phase(last_phase))
+                    }
+                }
             }
             _ => (first, frames, phase),
         };
-        let slot = scene.slot(member.instance).unwrap_or(0);
         let entry = match share {
             0 => slot,
             s => euc_renderer::shaders::draw_entry(slot, 0, s).unwrap_or(slot),
@@ -1539,8 +2478,10 @@ impl CrowdState {
     }
 
     /// Appends member `id`'s entry to `words` and counts it into `draws`' last batch, or a new
-    /// one for its mesh. `fade` carries its cross-fade share (the G-buffer list); shadow lists
-    /// draw it whole. False when it has no mesh or atlas.
+    /// one for its mesh and part. `Some(part)` is that part's slot and index range, cut when the
+    /// part is alpha-cut (CHAR-35); `None` is the whole mesh from part 0's slot (CHAR-32).
+    /// `share` gives the entry the member's cross-fade share (the G-buffer list); shadow lists
+    /// are whole. False when it has no mesh or atlas.
     #[allow(clippy::too_many_arguments)]
     fn push_entry(
         &self,
@@ -1548,7 +2489,8 @@ impl CrowdState {
         mesh_id: u32,
         id: u32,
         model_word: u32,
-        fade: bool,
+        part: Option<usize>,
+        share: bool,
         words: &mut Vec<u8>,
         draws: &mut Vec<BatchDraw>,
     ) -> bool {
@@ -1556,14 +2498,37 @@ impl CrowdState {
         else {
             return false;
         };
+        let instance = match part {
+            Some(k) if k > 0 => match member.parts.get(k - 1).copied().flatten() {
+                Some(i) => i,
+                None => return false,
+            },
+            _ => member.instance,
+        };
+        let slot = scene.slot(instance).unwrap_or(0);
+        let share_list = share;
+        let share = if share { member.share } else { 0 };
+        let cut = part.and_then(|k| self.cut_of(mesh_id, k as u32));
+        let (first_index, index_count) = match part {
+            Some(k) => mesh
+                .parts
+                .get(k)
+                .copied()
+                .unwrap_or((mesh.first_index, mesh.index_count)),
+            None => (mesh.first_index, mesh.index_count),
+        };
+        // A G-buffer entry of a member's first part carries its skin word (CHAR-33); shadow
+        // lists keep the frame's word.
+        let skin = member
+            .skin
+            .filter(|_| share_list && part == Some(0))
+            .map(|p| euc_renderer::deferred::model_word(SKIN_MODEL_ID, skin_param(p.family)));
+        let has_skin = skin.is_some();
+        let model_word = model_word | skin.unwrap_or(0);
+        let part = part.unwrap_or(0) as u32;
         let (Some(atlas), Some(entry)) = (
             self.atlases.get(mesh.atlas.0 as usize),
-            self.entry_words(
-                scene,
-                member,
-                model_word,
-                if fade { member.share } else { 0 },
-            ),
+            self.entry_words(member, slot, model_word, share),
         ) else {
             return false;
         };
@@ -1572,21 +2537,40 @@ impl CrowdState {
             words.extend(word.to_le_bytes());
         }
         match draws.last_mut() {
-            Some(draw) if draw.batch.mesh.0 == mesh_id => draw.batch.instances += 1,
+            Some(draw) if draw.batch.mesh.0 == mesh_id && draw.batch.part == part => {
+                draw.batch.instances += 1;
+                draw.batch.skin |= has_skin;
+            }
             _ => draws.push(BatchDraw {
                 batch: CrowdRenderBatch {
                     mesh: CrowdMeshId(mesh_id),
                     atlas: mesh.atlas,
+                    part,
                     first_instance: k,
                     instances: 1,
+                    cut: cut.is_some(),
+                    skin: has_skin,
                 },
-                first_index: mesh.first_index,
-                index_count: mesh.index_count,
+                first_index,
+                index_count,
                 base_vertex: mesh.base_vertex,
                 texture: atlas.texture,
+                cut,
+                curvature: mesh.first_curvature,
             }),
         }
         true
+    }
+
+    /// Part `part` of mesh `mesh`'s cut draw, when it is alpha-cut this frame (CHAR-35).
+    fn cut_of(&self, mesh: u32, part: u32) -> Option<CutDraw> {
+        self.cuts
+            .iter()
+            .position(|c| c.0 == mesh && c.1 == part)
+            .map(|r| CutDraw {
+                coverage: self.cuts[r].2,
+                offset: (r * CROWD_CUT_RECORD) as u32,
+            })
     }
 
     /// The batch draws of shadow view `view`, last prepared frame (CHAR-25).
@@ -1635,8 +2619,8 @@ impl CrowdState {
     pub(crate) fn look_of(&self, mesh: CrowdMeshId, seed: u64) -> Option<CrowdLook> {
         let table = self.meshes.get(mesh.0 as usize)?.variants?;
         let rows = self.variant_tables.get(table.0 as usize)?;
-        let variant = crate::appearance_variant(seed, u16::try_from(rows.len()).ok()?)?;
-        let (material, tint) = rows[usize::from(variant)];
+        let variant = crate::appearance_variant(seed, u16::try_from(rows.rows.len()).ok()?)?;
+        let (_, material, tint) = rows.row(usize::from(variant))?;
         Some(CrowdLook {
             variant,
             material,
@@ -1644,9 +2628,46 @@ impl CrowdState {
         })
     }
 
+    /// One material a part of `mesh` for seed `seed` (CHAR-32).
+    pub(crate) fn look_parts_of(&self, mesh: CrowdMeshId, seed: u64) -> Option<Vec<MaterialId>> {
+        let entry = self.meshes.get(mesh.0 as usize)?;
+        let rows = self.variant_tables.get(entry.variants?.0 as usize)?;
+        let variant = crate::appearance_variant(seed, u16::try_from(rows.rows.len()).ok()?)?;
+        let (outfit, _, _) = rows.row(usize::from(variant))?;
+        let list = &rows.outfits[usize::from(outfit)];
+        let n = entry.parts.len();
+        Some(match list.len() {
+            1 => vec![list[0]; n],
+            _ => list.iter().copied().take(n).collect(),
+        })
+    }
+
+    /// The impostor a member of `mesh` wearing row `variant` draws as: its outfit's bake when one
+    /// is named (and whether it is that), otherwise the mesh's (CHAR-32).
+    fn impostor_for(&self, mesh: usize, variant: Option<u16>) -> Option<(ImpostorId, bool)> {
+        impostor_in(&self.meshes, &self.variant_tables, mesh, variant)
+    }
+
+    /// The largest of a member's part slots (CHAR-32): a fading draw entry must hold every part.
+    fn max_slot(scene: &GpuScene, member: &Member) -> u32 {
+        let first = scene.slot(member.instance).unwrap_or(u32::MAX);
+        member
+            .parts
+            .iter()
+            .flatten()
+            .map(|p| scene.slot(*p).unwrap_or(u32::MAX))
+            .fold(first, u32::max)
+    }
+
     /// Puts member `id` in `look`, or back in its own material with a tint of 1 without one,
-    /// at once: its instance's material and tint, keeping its other overrides.
+    /// at once: its instance's material and tint, keeping its other overrides, and each later
+    /// part's material (CHAR-32).
     fn apply_look(&mut self, scene: &mut GpuScene, id: u32, look: Option<CrowdLook>) {
+        let parts = self.members.get(&id).and_then(|m| {
+            let seed = m.seed?;
+            look?;
+            self.look_parts_of(m.mesh, seed)
+        });
         let Some(member) = self.members.get_mut(&id) else {
             return;
         };
@@ -1654,6 +2675,15 @@ impl CrowdState {
         member.variant = look.map(|l| l.variant);
         if scene.material_of(member.instance) != Some(material) {
             let _ = scene.set_material(member.instance, material);
+        }
+        for (k, part) in member.parts.iter().flatten().enumerate() {
+            let want = parts
+                .as_ref()
+                .and_then(|p| p.get(k + 1).copied())
+                .unwrap_or(member.material);
+            if scene.material_of(*part) != Some(want) {
+                let _ = scene.set_material(*part, want);
+            }
         }
         if let Some(own) = scene.overrides(member.instance)
             && own.tint != tint
@@ -1682,10 +2712,14 @@ impl CrowdState {
         let row = self.meshes[k]
             .variants
             .and_then(|t| self.variant_tables.get(t.0 as usize))
-            .and_then(|rows| rows.get(v));
-        let Some(&(material, tint)) = row else {
+            .and_then(|rows| rows.row(v));
+        let Some((outfit, material, tint)) = row else {
             return [1.0; 3];
         };
+        // An outfit with its own bake carries its part colours: the row's tint alone (CHAR-32).
+        if self.meshes[k].outfit_impostors.contains_key(&outfit) {
+            return tint;
+        }
         let base = scene.material(material).unwrap_or_default().base_color;
         [base[0] * tint[0], base[1] * tint[1], base[2] * tint[2]]
     }
@@ -1729,10 +2763,12 @@ impl CrowdState {
         //    ones inside the band past the column fading (CHAR-28); the others, and fading ones,
         //    in a kept frustum are body candidates for the cap.
         for (id, member) in &self.members {
+            // Its outfit's impostor or its mesh's (CHAR-32).
             let has = self
-                .meshes
-                .get(member.mesh.0 as usize)
-                .is_some_and(|m| m.impostor.is_some());
+                .impostor_for(member.mesh.0 as usize, member.variant)
+                .is_some();
+            // The largest of its part slots: a fading entry must hold every part (CHAR-32).
+            let slot = Self::max_slot(scene, member);
             let sphere = member_sphere(self, scene, member);
             let d = sphere.map_or(0.0, |(c, _)| screen_distance(&main, (c - camera).length()));
             let seen = self.kept_frustums.is_empty()
@@ -1748,12 +2784,9 @@ impl CrowdState {
             let (verdict, share) = if chain.classify(member.tier, d) == CharacterLod::Impostor {
                 if has {
                     let share = match member.tier {
-                        CharacterTier::Active | CharacterTier::Reduced => crowd_band_share(
-                            d,
-                            column,
-                            self.fade_pct,
-                            scene.slot(member.instance).unwrap_or(u32::MAX),
-                        ),
+                        CharacterTier::Active | CharacterTier::Reduced => {
+                            crowd_band_share(d, column, self.fade_pct, slot)
+                        }
                         _ => 0,
                     };
                     if share > 0 && seen {
@@ -1771,7 +2804,6 @@ impl CrowdState {
                 (Verdict::Body, 0)
             };
             verdicts.push((*id, verdict, share));
-            let slot = scene.slot(member.instance).unwrap_or(u32::MAX);
             let distance_share =
                 if chain.classify(CharacterTier::Active, d) == CharacterLod::Impostor {
                     match crowd_band_share(d, column, self.fade_pct, slot) {
@@ -1808,8 +2840,8 @@ impl CrowdState {
             let has = self
                 .members
                 .get(&c.id)
-                .and_then(|m| self.meshes.get(m.mesh.0 as usize))
-                .is_some_and(|m| m.impostor.is_some());
+                .and_then(|m| self.impostor_for(m.mesh.0 as usize, m.variant))
+                .is_some();
             if has {
                 verdicts[k].1 = Verdict::OverCap;
             } else {
@@ -1859,7 +2891,9 @@ impl CrowdState {
         for member in self.members.values_mut() {
             member.group = None;
             let k = member.mesh.0 as usize;
-            let Some(impostor) = self.meshes.get(k).and_then(|m| m.impostor) else {
+            let Some((impostor, _)) =
+                impostor_in(&self.meshes, &self.variant_tables, k, member.variant)
+            else {
                 continue;
             };
             if member.form != CrowdForm::Impostor {
@@ -2191,7 +3225,10 @@ fn skin_direction(
 /// crowd mesh's impostor from with geometry's baker (CHAR-08). Positions, normals and tangents
 /// are skinned with [`AnimTexture::sample_rows`]' palette, weights over their sum; joints and
 /// weights are emptied; uvs, colours, indices and parts are copied. Refuses an unskinned mesh
-/// and a joint past the atlas; never panics.
+/// and a joint past the atlas; never panics. For an outfit's bake (CHAR-32), make one
+/// `BakeSection` a part of `posed.parts()`, each with the `BakeMaterial` of that part's outfit
+/// material (its base colour with alpha 1, its roughness and metallic), and name the registered
+/// result with [`Crowds::set_outfit_impostor`].
 pub fn crowd_posed_mesh(
     mesh: &MeshData,
     atlas: &AnimTexture,
@@ -2274,6 +3311,54 @@ mod tests {
         let nan = cap_key(f32::NAN, true, 10);
         assert_eq!(nan.total_cmp(&1.0e30), std::cmp::Ordering::Greater);
         assert_eq!(nan.total_cmp(&f32::INFINITY), std::cmp::Ordering::Greater);
+    }
+
+    #[test]
+    fn crowd_cut_vertex_is_vs_crowd_but_its_cutoff() {
+        let start = VS_CROWD_WGSL.find("@vertex\nfn vs_crowd(").unwrap();
+        let end = VS_CROWD_WGSL.find("// Depth only").unwrap();
+        let vs_crowd = VS_CROWD_WGSL[start..end].trim_end();
+        let cut_start = CROWD_CUT_WGSL.find("@vertex").unwrap();
+        let vs_crowd_cut = CROWD_CUT_WGSL[cut_start..].trim_end();
+        assert_eq!(
+            vs_crowd_cut,
+            vs_crowd
+                .replace("fn vs_crowd(", "fn vs_crowd_cut(")
+                .replace(
+                    "vec2<u32>(0u, 0u), 0.0);\n}",
+                    "vec2<u32>(0u, 0u), crowd_cut.x);\n}"
+                )
+        );
+        assert_ne!(vs_crowd_cut, vs_crowd);
+        assert!(CROWD_CUT_WGSL.contains("@group(3) @binding(3) var<uniform> crowd_cut: vec4<f32>;"));
+        assert!(crowd_cut_wgsl().starts_with(&crowd_wgsl()));
+    }
+
+    #[test]
+    fn crowd_skin_model_vertex_is_vs_crowd_but_its_curvature() {
+        let skin = |text: &str, from: &str, to: &str| {
+            text.replace(&format!("fn {from}("), &format!("fn {to}("))
+                .replace(
+                    "    @location(5) tangent: vec4<f32>,\n",
+                    "    @location(5) tangent: vec4<f32>,\n    @location(6) curvature: f32,\n",
+                )
+                .replace("word, 0.0, world", "word, curvature, world")
+        };
+        let start = VS_CROWD_WGSL.find("@vertex\nfn vs_crowd(").unwrap();
+        let end = VS_CROWD_WGSL.find("// Depth only").unwrap();
+        let vs_crowd = VS_CROWD_WGSL[start..end].trim_end();
+        let vs_crowd_cut = CROWD_CUT_WGSL[CROWD_CUT_WGSL.find("@vertex").unwrap()..].trim_end();
+        let vs_skin = CROWD_SKIN_MODEL_WGSL.trim();
+        let vs_skin_cut = CROWD_SKIN_MODEL_CUT_WGSL.trim();
+        assert_eq!(vs_skin, skin(vs_crowd, "vs_crowd", "vs_crowd_skin_model"));
+        assert_eq!(
+            vs_skin_cut,
+            skin(vs_crowd_cut, "vs_crowd_cut", "vs_crowd_skin_model_cut")
+        );
+        assert_ne!(vs_skin, vs_crowd);
+        assert_ne!(vs_skin_cut, vs_crowd_cut);
+        assert!(crowd_skin_model_wgsl().starts_with(&crowd_wgsl()));
+        assert!(crowd_skin_model_cut_wgsl().starts_with(&crowd_cut_wgsl()));
     }
 
     #[test]
@@ -2437,5 +3522,41 @@ mod tests {
         // A phase that is not a number reads as 0, and a clip past the atlas as the bind row.
         assert!(crowd_posed_mesh(&mesh, &atlas, swing, f32::NAN).is_ok());
         assert!(crowd_posed_mesh(&mesh, &atlas, Some(CrowdClip(9)), 0.5).is_ok());
+    }
+
+    #[test]
+    fn fade_reserve_fits_the_texture_limit() {
+        assert_eq!(MAX_ANIMTEX_DIM, 8192);
+        assert_eq!(2 * fade_half_rows(100), 64);
+        assert_eq!(fade_half_rows(100), CROWD_CLIP_FADE_ROWS);
+        assert_eq!(2 * fade_half_rows(8186), 6);
+        assert_eq!(fade_half_rows(8192), 0);
+        assert_eq!(fade_half_rows(9000), 0);
+    }
+
+    #[test]
+    fn fade_spheres_hold_both_clips() {
+        let spheres = clip_spheres(&atlas(), &tube());
+        let mut pairs: Vec<((Vec3, f32), (Vec3, f32))> = Vec::new();
+        for &a in &spheres {
+            for &b in &spheres {
+                pairs.push((a, b));
+            }
+        }
+        // And apart, nested and equal.
+        let far = (Vec3::new(3.0, 1.0, -2.0), 0.4);
+        let inside = (spheres[0].0, spheres[0].1 * 0.25);
+        pairs.extend([(spheres[0], far), (far, spheres[0]), (spheres[0], inside)]);
+        pairs.push((inside, spheres[0]));
+        for (a, b) in pairs {
+            let (c, r) = enclosing_sphere(a, b);
+            for s in [a, b] {
+                assert!(
+                    (s.0 - c).length() + s.1 <= r + 1e-5,
+                    "{s:?} leaves {c:?} r {r} (pair {a:?} {b:?})"
+                );
+            }
+            assert!(r <= ((b.0 - a.0).length() + a.1 + b.1) * 0.5 + 1e-5 || r == a.1.max(b.1));
+        }
     }
 }

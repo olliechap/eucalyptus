@@ -1550,6 +1550,7 @@ dependencies = [
  "euc_geometry_format",
  "euc_lighting",
  "euc_math",
+ "euc_memory",
  "euc_physics",
  "euc_reflect",
  "euc_renderer",
@@ -1782,6 +1783,8 @@ dependencies = [
  "euc_ecs",
  "euc_env_water",
  "euc_geometry",
+ "euc_geometry_build",
+ "euc_geometry_format",
  "euc_lighting",
  "euc_materials",
  "euc_math",
@@ -2659,6 +2662,7 @@ dependencies = [
  "ash",
  "euc_diagnostics",
  "euc_rhi",
+ "naga",
  "serde_json",
 ]
 
@@ -2828,6 +2832,7 @@ dependencies = [
  "euc_nav_build",
  "euc_terrain",
  "euc_verify_harness",
+ "euc_weather",
  "euc_world",
  "euc_world_cook",
  "ron",
@@ -2886,8 +2891,11 @@ dependencies = [
 name = "euc_tilemap_cook"
 version = "0.1.0"
 dependencies = [
+ "euc_asset_db",
+ "euc_asset_pipeline",
  "euc_compress",
  "euc_ddc",
+ "euc_io",
  "euc_math",
  "euc_memory",
  "euc_tilemap",
@@ -7815,6 +7823,23 @@ dependencies = [
  "euc_server",
  "euc_telemetry",
  "euc_transport",
+]
+
+[[package]]
+name = "web_phone"
+version = "0.1.0"
+dependencies = [
+ "euc_char_render",
+ "euc_client",
+ "euc_lighting",
+ "euc_materials",
+ "euc_math",
+ "euc_platform",
+ "euc_reflect",
+ "euc_renderer",
+ "euc_settings",
+ "serde_json",
+ "web_smoke_3d",
 ]
 
 [[package]]

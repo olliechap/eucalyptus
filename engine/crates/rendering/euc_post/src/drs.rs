@@ -165,6 +165,8 @@ pub struct DrsReport {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DynamicResolution {
     settings: DrsSettings,
+    /// The scale it starts at, and stays at while no GPU time has landed.
+    start: f32,
     scale: f32,
     estimate: f32,
     /// The scale handed out for each recent frame, oldest first.
@@ -196,6 +198,7 @@ impl DynamicResolution {
         let scale = start_scale(&settings, start);
         Self {
             settings,
+            start,
             scale,
             estimate: scale,
             issued: VecDeque::new(),
@@ -214,10 +217,14 @@ impl DynamicResolution {
         self.settings
     }
 
-    /// Takes new settings. Turning it on starts again from `start`; otherwise the scale and the
-    /// estimate are pulled inside the new bounds and the history is kept.
+    /// Takes new settings. Turning it on starts again from `start`, and so does a new `start`
+    /// while no GPU time has landed (a browser without timestamps gives none, and there
+    /// `r.post.scale` is the scale); otherwise the scale and the estimate are pulled inside the
+    /// new bounds and the history is kept.
     pub fn configure(&mut self, settings: DrsSettings, start: f32) {
-        if settings == self.settings {
+        let moved = start != self.start && self.newest_measured.is_none();
+        self.start = start;
+        if settings == self.settings && !moved {
             return;
         }
         if settings.enabled && !self.settings.enabled {
@@ -226,12 +233,24 @@ impl DynamicResolution {
         }
         self.settings = settings;
         let (lo, hi) = settings.bounds();
-        let scale = self.scale.clamp(lo, hi);
+        let scale = match moved {
+            true => start_scale(&settings, start),
+            false => self.scale.clamp(lo, hi),
+        };
         if scale != self.scale {
             self.changes += 1;
         }
         self.scale = scale;
-        self.estimate = self.estimate.clamp(lo, hi);
+        self.estimate = match moved {
+            true => scale,
+            false => self.estimate.clamp(lo, hi),
+        };
+    }
+
+    /// Whether GPU times hold the scale at its lowest bound: it has no more to give.
+    pub fn at_floor(&self) -> bool {
+        let (lo, hi) = self.settings.bounds();
+        self.settings.enabled && self.newest_measured.is_some() && lo < hi && self.scale <= lo
     }
 
     /// The scale handed out for the newest frame.
@@ -848,5 +867,29 @@ mod tests {
         assert_eq!(step_down(0.5), 0.5);
         assert_eq!(step_down(0.5 - 1e-7), 0.5, "a rounding error below a step");
         assert_eq!(on().budget_ms(), 15.0 / 0.9);
+    }
+
+    #[test]
+    fn with_no_gpu_times_the_scale_follows_its_start() {
+        let on = DrsSettings {
+            enabled: true,
+            ..DrsSettings::default()
+        };
+        let mut c = DynamicResolution::new(on, 0.75);
+        assert_eq!(c.update(0, None, FrameCostHint::None), 0.75);
+        c.configure(on, 0.625);
+        assert_eq!(c.update(1, None, FrameCostHint::None), 0.625);
+        assert!(!c.at_floor());
+        let slow = |frame| {
+            Some(GpuFrameSample {
+                frame,
+                gpu_ms: 90.0,
+            })
+        };
+        assert_eq!(c.update(2, slow(1), FrameCostHint::None), 0.5);
+        assert!(c.at_floor());
+        // From the first time on the controller is in charge.
+        c.configure(on, 1.0);
+        assert_eq!(c.scale(), 0.5);
     }
 }

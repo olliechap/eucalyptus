@@ -109,6 +109,12 @@ impl MetaFile {
 
     /// Reads the sidecar at `meta_path`.
     pub fn read(meta_path: &Path) -> Result<Self, AssetDbError> {
+        let text = Self::read_text(meta_path)?;
+        Self::parse(&text, &meta_path.display().to_string())
+    }
+
+    /// The text of the sidecar at `meta_path`, unless it is too large to be one.
+    pub(crate) fn read_text(meta_path: &Path) -> Result<String, AssetDbError> {
         let shown = meta_path.display().to_string();
         let size = std::fs::metadata(meta_path)
             .map_err(|err| AssetDbError::Io(format!("{shown}: {err}")))?
@@ -119,9 +125,8 @@ impl MetaFile {
                 reason: format!("{size} bytes is too large for a sidecar"),
             });
         }
-        let text = std::fs::read_to_string(meta_path)
-            .map_err(|err| AssetDbError::Io(format!("{shown}: {err}")))?;
-        Self::parse(&text, &shown)
+        std::fs::read_to_string(meta_path)
+            .map_err(|err| AssetDbError::Io(format!("{shown}: {err}")))
     }
 
     /// Writes the sidecar atomically: a temporary file beside it, then a rename.
