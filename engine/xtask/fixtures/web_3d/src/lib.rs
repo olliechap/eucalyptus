@@ -389,9 +389,7 @@ impl Game for Fixture {
             client.features.world()?.post.reset_history();
             self.settle_from = Some(frame);
             // Another frame than `RESET_FRAME` draws another picture, so the log names it.
-            euc_client::console_line(&format!(
-                "euc: histories dropped at renderer frame {frame}"
-            ));
+            euc_client::console_line(&format!("euc: histories dropped at renderer frame {frame}"));
         }
         let settle_frames = self
             .settle_from

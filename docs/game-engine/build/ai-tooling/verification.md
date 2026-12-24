@@ -5164,7 +5164,7 @@ measured apart.
 **Built (review).** As scoped, with VER-77's fixture. The new golden against VER-49's: mean 0.0179, p99
 0.0610, max 0.2452. Ruling: `reviews/ver76-ruling.md` (Decision Maker, delegated, 2026-12-24), which also
 lets a golden be retaken for a drawing change a ruling has accepted, with the old and new FLIP recorded.
-FINALRUNS
+Three runs on the final code, with main at `142ea5fe1` merged, match it exactly (mean 0.0000).
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Goldens), VER-49, VER-62, ENV-31.
 
@@ -5192,7 +5192,9 @@ the GPU and runs that did not are now byte for byte the same (FLIP 0.0000). Drop
 one and 38 in the other left 0.0041: lighting's noise follows the frame number too. The page draws 21
 more frames than before.
 
-**Tests.** Five runs of `xtask web-3d` are within mean 0.003 of each other. FIVERUNS The page logs the
+**Tests.** Five runs of `xtask web-3d` are within mean 0.003 of each other.
+The five taken, two while making the change and three on the final code, are byte for byte the same.
+The page logs the
 renderer frame it dropped its histories at: later than 38, it draws another picture.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Goldens), VER-76, VER-62.
