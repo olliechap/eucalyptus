@@ -5103,7 +5103,8 @@ now land on one of two pictures: 0.0013 to 0.0016 apart within one, 0.0082 to 0.
 between them, so every run passes, with less room than VER-49 had. Six of nine shots landed on the
 golden's and three on the other. VER-77 looks for the reason. Ruling: `reviews/ver76-ruling.md`
 (Decision Maker, delegated, 2026-12-24), which also lets a golden be retaken for a drawing change a
-ruling has accepted, with the old and new FLIP recorded. FINALRUNS
+ruling has accepted, with the old and new FLIP recorded. On the final code, with
+main at `625b5772e` merged, two runs passed: mean 0.0013, p99 0.0117 and mean 0.0000, p99 0.0010.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Goldens), VER-49, VER-62, ENV-31.
 
