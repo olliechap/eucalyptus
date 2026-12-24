@@ -89,8 +89,9 @@ pub const IMPOSTOR_SHADOW_PASS: &str = "geometry.impostors.shadow";
 /// (`SHADOW_CONSTANT_BIAS` is 0) because its depth is exact; an impostor's depth is the blend
 /// of three frames' one-step parallax, good to about a texel.
 pub const IMPOSTOR_SHADOW_CONSTANT_TEXELS: f32 = 1.5;
-/// Bytes of one drawn placement: centre and radius, rotation, scale and opacity.
-const INSTANCE_STRIDE: u64 = 48;
+/// Bytes of one drawn placement: centre and radius, rotation, scale and opacity, and the group's
+/// tint (CHAR-26).
+const INSTANCE_STRIDE: u64 = 64;
 /// Bytes of an impostor's parameters: frames, layout, frame texels, levels; the bounds.
 const PARAMS_BYTES: u64 = 32;
 /// Groups with at least this many placements are culled on the GPU by default
@@ -111,7 +112,7 @@ const IMPOSTOR_VISIBLE: &str = "geometry.impostors.visible";
 /// segment slot.
 const POOL_STRIDE: u64 = 48;
 /// Bytes of one segment slot ([`IMPOSTOR_SEGMENT_WGSL`]).
-const SEGMENT_BYTES: u64 = 32;
+const SEGMENT_BYTES: u64 = 48;
 /// Bytes of one non-indexed indirect draw.
 const ARGS_BYTES: u64 = 16;
 /// `u32` counts in a view's GPU cull stats ([`ImpostorCullStats`]).
@@ -254,6 +255,8 @@ impl ImpostorRange {
 struct Group {
     placements: Vec<ImpostorPlacement>,
     opacity: f32,
+    /// Multiplies the impostor's albedo (CHAR-26); white leaves it as baked.
+    tint: [f32; 3],
     range: ImpostorRange,
     /// Bumped whenever the placements change, so the GPU pool knows to write them again.
     version: u64,
@@ -691,10 +694,12 @@ impl Impostors {
             }
         }
         let key = (self.scope, key);
-        let (opacity, range) = table
+        let (opacity, range, tint) = table
             .groups
             .get(&key)
-            .map_or((1.0, ImpostorRange::ALL), |g| (g.opacity, g.range));
+            .map_or((1.0, ImpostorRange::ALL, [1.0; 3]), |g| {
+                (g.opacity, g.range, g.tint)
+            });
         table.versions += 1;
         let version = table.versions;
         let origin = placements.first().map_or(WorldPos::ORIGIN, |p| p.position);
@@ -703,6 +708,7 @@ impl Impostors {
             Group {
                 placements,
                 opacity,
+                tint,
                 range,
                 version,
                 origin,
@@ -737,6 +743,28 @@ impl Impostors {
                 0.0
             };
         }
+    }
+
+    /// Tints group `key` (CHAR-26): its impostors' albedo is multiplied by `tint`, in linear
+    /// RGB, in the G-buffer; normals, depth and shadows are unchanged. White, the default, draws
+    /// the bake as it is. Kept across [`Self::set_group`]. An error for a component that is not
+    /// finite or is negative, or for a group that is not set.
+    pub fn set_tint(&self, key: u64, tint: [f32; 3]) -> Result<(), String> {
+        if !tint.iter().all(|c| c.is_finite() && *c >= 0.0) {
+            return Err(format!("tint {tint:?} is not finite and not negative"));
+        }
+        let mut table = self.lock();
+        let group = table
+            .groups
+            .get_mut(&(self.scope, key))
+            .ok_or_else(|| format!("no impostor group {key} in scope {}", self.scope))?;
+        group.tint = tint;
+        Ok(())
+    }
+
+    /// Group `key`'s tint, if it is set.
+    pub fn tint(&self, key: u64) -> Option<[f32; 3]> {
+        self.lock().groups.get(&(self.scope, key)).map(|g| g.tint)
     }
 
     pub fn remove_group(&self, key: u64) {
@@ -794,7 +822,7 @@ fn group_caster_runs(
     uploaded: impl Fn(ImpostorId) -> bool,
     data: &mut Vec<u8>,
 ) -> Vec<GroupRuns> {
-    let mut per_map: Vec<BTreeMap<ImpostorId, Vec<[f32; 12]>>> =
+    let mut per_map: Vec<BTreeMap<ImpostorId, Vec<[f32; 16]>>> =
         vec![BTreeMap::new(); planes.len()];
     for group in table.groups.values() {
         if group.opacity <= 0.0 || !group.range.shadows {
@@ -824,6 +852,10 @@ fn group_caster_runs(
                 p.scale.y,
                 p.scale.z,
                 group.opacity,
+                group.tint[0],
+                group.tint[1],
+                group.tint[2],
+                0.0,
             ];
             for (map, q) in planes.iter().enumerate() {
                 if sphere_in_planes(q, centre, radius) {
@@ -1020,13 +1052,14 @@ struct ImpostorParams {
 @group(2) @binding(4) var atlas_sampler: sampler;
 
 // One placement as drawn: the bounds' centre from the scene origin, the world radius, the
-// rotation, the scale and the group's opacity.
+// rotation, the scale, the group's opacity and its tint (CHAR-26).
 struct Placement {
     centre: vec3<f32>,
     radius: f32,
     rotation: vec4<f32>,
     scale: vec3<f32>,
     opacity: f32,
+    tint: vec3<f32>,
 };
 "#;
 
@@ -1041,22 +1074,23 @@ struct Segment {
     max_distance: f32,
     flags: u32,
     kind: u32,
+    tint: vec3<f32>,
 };
 const SEG_SHADOWS: u32 = 1u;
 const SEG_ORTHO: u32 = 2u;
 const SEG_RANGED: u32 = 4u;
 "#;
 
-/// The CPU path's placements: three `vec4`s each, written each frame by the CPU cull.
+/// The CPU path's placements: four `vec4`s each, written each frame by the CPU cull.
 const IMPOSTOR_FETCH_CPU_WGSL: &str = r#"
-// Three per placement: [centre (origin-relative), world radius], rotation (x y z w),
-// [scale, opacity].
+// Four per placement: [centre (origin-relative), world radius], rotation (x y z w),
+// [scale, opacity], [tint, 0].
 @group(2) @binding(5) var<storage, read> placements: array<vec4<f32>>;
 
 fn fetch_placement(i: u32) -> Placement {
-    let c = placements[i * 3u];
-    let s = placements[i * 3u + 2u];
-    return Placement(c.xyz, c.w, placements[i * 3u + 1u], s.xyz, s.w);
+    let c = placements[i * 4u];
+    let s = placements[i * 4u + 2u];
+    return Placement(c.xyz, c.w, placements[i * 4u + 1u], s.xyz, s.w, placements[i * 4u + 3u].xyz);
 }
 "#;
 
@@ -1073,7 +1107,7 @@ fn fetch_placement(i: u32) -> Placement {
     let c = pool[e * 3u];
     let s = pool[e * 3u + 2u];
     let seg = segments[bitcast<u32>(s.w)];
-    return Placement(c.xyz + seg.offset, c.w, pool[e * 3u + 1u], s.xyz, seg.opacity);
+    return Placement(c.xyz + seg.offset, c.w, pool[e * 3u + 1u], s.xyz, seg.opacity, seg.tint);
 }
 "#;
 
@@ -1121,7 +1155,7 @@ fn fetch_placement(i: u32) -> Placement {
     let q = quat_from_basis(mat3x3<f32>(c0 / s.x, c1 / s.y, c2 / s.z));
     let centre = affine_point(r0, r1, r2, imp.bounds.xyz);
     let radius = imp.bounds.w * max(abs(s.x), max(s.y, s.z));
-    return Placement(centre, radius, q, s, select(1.0, f32(fade) / 16.0, fade != 0u));
+    return Placement(centre, radius, q, s, select(1.0, f32(fade) / 16.0, fade != 0u), vec3<f32>(1.0));
 }
 "#;
 
@@ -1147,10 +1181,12 @@ struct ImpOut {
     @location(5) @interpolate(flat) frame1: vec3<f32>,
     @location(6) @interpolate(flat) frame2: vec3<f32>,
     @location(7) @interpolate(flat) lod: f32,
+    // The group's tint (CHAR-26), multiplying the albedo in the G-buffer only.
+    @location(8) @interpolate(flat) p_tint: vec3<f32>,
 };
 
 fn placement_of(in: ImpOut) -> Placement {
-    return Placement(in.p_centre.xyz, in.p_centre.w, in.p_rotation, in.p_scale.xyz, in.p_scale.w);
+    return Placement(in.p_centre.xyz, in.p_centre.w, in.p_rotation, in.p_scale.xyz, in.p_scale.w, in.p_tint);
 }
 
 // The object-space point of a world point of placement `p`.
@@ -1197,6 +1233,7 @@ fn vs_impostor(@builtin(vertex_index) vertex: u32) -> ImpOut {
     out.p_centre = vec4<f32>(pl.centre, pl.radius);
     out.p_rotation = pl.rotation;
     out.p_scale = vec4<f32>(pl.scale, pl.opacity);
+    out.p_tint = pl.tint;
     // The frames around the direction to the camera, in the object's space.
     var eye = u_view.camera_pos.xyz;
     if (u_view.camera_pos.w <= 0.0) {
@@ -1355,7 +1392,7 @@ fn fs_impostor(in: ImpOut) -> ImpGBuffer {
     let clip = u_view.view_proj * vec4<f32>(s.world, 1.0);
     let prev = u_view.prev_view_proj * vec4<f32>(s.world, 1.0);
     var out: ImpGBuffer;
-    out.albedo = vec4<f32>(s.albedo, 1.0);
+    out.albedo = vec4<f32>(s.albedo * in.p_tint, 1.0);
     out.normal_material = vec4<f32>(oct_encode(s.normal), s.surface.g, s.surface.b);
     // The standard model (word 0), no emission.
     out.emissive = vec4<f32>(0.0);
@@ -1986,7 +2023,7 @@ impl ImpostorFeature {
             let flags = group.segment_flags();
             for (slot, id, _) in &r.segments {
                 let at = *slot as usize * SEGMENT_BYTES as usize;
-                let words: [u32; 8] = [
+                let words: [u32; 12] = [
                     offset.x.to_bits(),
                     offset.y.to_bits(),
                     offset.z.to_bits(),
@@ -1995,6 +2032,10 @@ impl ImpostorFeature {
                     group.range.max_distance.to_bits(),
                     flags,
                     index[id],
+                    group.tint[0].to_bits(),
+                    group.tint[1].to_bits(),
+                    group.tint[2].to_bits(),
+                    0,
                 ];
                 for (k, w) in words.iter().enumerate() {
                     bytes[at + k * 4..at + k * 4 + 4].copy_from_slice(&w.to_le_bytes());
@@ -2119,6 +2160,10 @@ impl ImpostorFeature {
                     p.scale.y,
                     p.scale.z,
                     group.opacity,
+                    group.tint[0],
+                    group.tint[1],
+                    group.tint[2],
+                    0.0,
                 ] {
                     bytes.extend(v.to_le_bytes());
                 }
@@ -3066,6 +3111,7 @@ mod tests {
         let group = |range| Group {
             placements: Vec::new(),
             opacity: 1.0,
+            tint: [1.0; 3],
             range,
             version: 0,
             origin: WorldPos::ORIGIN,
