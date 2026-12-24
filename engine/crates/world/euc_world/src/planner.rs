@@ -639,7 +639,7 @@ impl StreamingPlanner {
     }
 
     /// The tick `interior`'s reads are due by, if the planner gave one: what orders the reads
-    /// and the activation. Its deadline is judged by [`Self::judge_interior`] instead.
+    /// and the activation. Its deadline is judged by `judge_interior` instead.
     pub fn interior_due_tick(&self, interior: InteriorId) -> Option<u64> {
         self.interior_wanted
             .get(&interior)
@@ -983,7 +983,7 @@ impl StreamingPlanner {
 
     /// The tick `cell`'s reads are due by, if the planner gave one: what orders the reads and
     /// the activation. It is the look-ahead sample before the cell is in reach, so it is early,
-    /// and at once for a slow source; the deadline is judged by [`Self::judge_cell`] instead.
+    /// and at once for a slow source; the deadline is judged by `judge_cell` instead.
     /// `None` for a cell it does not want or wants without a time (kept by the margin, or
     /// always loaded).
     pub fn due_tick(&self, cell: CellId) -> Option<u64> {

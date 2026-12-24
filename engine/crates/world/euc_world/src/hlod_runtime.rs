@@ -476,7 +476,7 @@ impl HlodRuntime {
     /// held. Call it after the planner and before the state machine's update.
     ///
     /// It reads a proxy once it is in range. [`crate::WorldPartition`] also reads ahead, as
-    /// [`Self::update_ahead`] does.
+    /// `update_ahead` does.
     pub fn update<B: AsRef<[u8]>>(
         &mut self,
         tick: u64,
