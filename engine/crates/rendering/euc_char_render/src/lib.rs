@@ -67,15 +67,15 @@ pub use appearance::{
     VARIANT_TABLE_VERSION,
 };
 pub use components::{
-    CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter, CrowdFade, CrowdFrame,
+    CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter, CrowdFrame,
     SkinnedCharacter,
 };
 pub use crowd::{
-    crowd_posed_mesh, crowd_skin_wgsl, CrowdAtlasId, CrowdBandStats, CrowdBlend, CrowdDesc,
-    CrowdForm, CrowdId, CrowdImpostorStats, CrowdLook, CrowdMeshId, CrowdRenderBatch,
-    CrowdShadowStats, CrowdStats, CrowdSwitchStats, CrowdVariantsId, Crowds,
-    CROWD_GROUP_FADE_SHIFT, CROWD_GROUP_NO_SHADOW, CROWD_GROUP_VARIANT_SHIFT, CROWD_IMPOSTOR_SCOPE,
-    CROWD_PASS, CROWD_SHADOW_PASS, CROWD_SKIN_WGSL,
+    crowd_posed_mesh, crowd_skin_wgsl, CrowdAtlasId, CrowdBandStats, CrowdDesc, CrowdForm, CrowdId,
+    CrowdImpostorStats, CrowdLook, CrowdMeshId, CrowdRenderBatch, CrowdShadowStats, CrowdStats,
+    CrowdSwitchStats, CrowdVariantsId, Crowds, CROWD_GROUP_FADE_SHIFT, CROWD_GROUP_NO_SHADOW,
+    CROWD_GROUP_VARIANT_SHIFT, CROWD_IMPOSTOR_SCOPE, CROWD_PASS, CROWD_SHADOW_PASS,
+    CROWD_SKIN_WGSL,
 };
 pub use euc_geometry::{
     morph_point, skin_normal, skin_normal_dq, skin_point, skin_point_dq, MorphTarget, MorphTargets,

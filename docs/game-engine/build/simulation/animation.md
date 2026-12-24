@@ -1555,7 +1555,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | ANIM-11 | review |
+| P5 | S | ANIM-11 | todo |
 
 **Scope.** `PhaseOnly::set_clip` cuts from one clip to the next, so a pedestrian that stops to
 idle or starts to walk pops on screen. Give the crowd form a crossfade without a graph: the
@@ -1567,21 +1567,6 @@ question and is not decided here. Filed by `reviews/p5/anim11-ruling.md` (R2).
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (Crowds; Open question on PhaseOnly
 clips).
-
-**Built (review).** `PhaseOnly::fade_to(clip, phase, seconds)` blends out of the clip playing, which
-plays on at its own rate; `drawn_fade(alpha)` gives its key, phase and weight between ticks
-(`DrawnFade`), `is_fading` says whether one is left, and `sample_pose` blends as the CPU reference.
-The weight falls smoothly (3t² - 2t³). Asking for the clip already playing changes nothing, so a game
-may ask every tick; asking for the clip fading out turns the fade round where it is; a third clip
-fades out of whichever of the two shows more and drops the other at once, a jump of at most half the
-way between their poses in the middle of the fade. `set_clip` still cuts. A
-character due a graph in the middle of a fade gets it when the fade ends, counted in
-`crowd_promotions_deferred`; a demotion starts no fade. Drawing it is CHAR-45. A game picks the clip
-and calls `fade_to`: who should choose clips stays the spec's Open question.
-Ruling: `reviews/engine-feedback-3-ruling.md`.
-
-Tests (`tests/crowd.rs`): `a_crowd_clip_fades_out_without_a_pop`,
-`a_fade_turns_round_and_takes_a_third_clip`, `a_fading_crowd_character_waits_for_its_graph`.
 
 ### ANIM-28 Inertialised motion-matching transitions
 
@@ -1769,6 +1754,33 @@ Still open:
 - Person check (goes to the Decision Maker): how an aiming character looks in motion on a skinned
   rig: raising and lowering, a swing between targets, both arms on opposite targets, the outward
   limit, straight up and down, and walking while aiming. The WP is not `done` before it passes.
+
+### ANIM-36 Crowd crossfades a game can call at any time
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ANIM-27 | todo |
+
+**Goal.** Three cases where `PhaseOnly::crossfade_to` (ANIM-27) surprises a game. Filed by
+`reviews/engine-feedback-3-ruling.md`, which changes R4 of ANIM-27's own ruling
+(`reviews/p5/anim27-expansion-ruling.md`).
+
+**Scope.**
+- Asking for the clip already playing does nothing. In ANIM-27 it restarts the clip, so a game that
+  asks every tick freezes the body.
+- A third clip in the middle of a fade fades out of whichever of the two clips shows more. ANIM-27
+  always drops the oldest, which early in a fade is nearly a full cut.
+- Going back to the old clip on the tick after a fade ended is a new fade, from the phase asked for.
+
+**Tests.** In `euc_animation/tests/crowd_clip_fades.rs`: the clip already playing, asked for every tick,
+advances as if it was not asked for; a third clip at an outgoing weight of 0.75 and of 0.25 fades out
+of the clip that shows more each time; going back mid-fade turns the fade round, and going back once
+it has ended starts from the phase given.
+
+**Done when.** `cargo test -p euc_animation`; `cargo run -p xtask -- ci`. Then `docs/guide/hordes.md`
+drops its warning about calling it only on a change.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (Crowds).
 
 ## Module rules for implementers
 

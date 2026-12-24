@@ -4,7 +4,7 @@
 
 use euc_char_render::{
     crowd_skin_wgsl, AnimTexture, CharacterDesc, CharacterError, CharacterFeature, Characters,
-    CrowdBlend, CrowdClip, CrowdDesc, CrowdId, CrowdMeshId, CrowdStats, Crowds, SkinProfile,
+    CrowdClip, CrowdDesc, CrowdMeshId, CrowdStats, Crowds, SkinProfile,
 };
 use euc_math::{DVec3, Quat, Transform, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
@@ -627,136 +627,6 @@ fn motion_vectors_follow_the_phase_and_snaps_have_none() {
     let motion = capture(&mut rig, DebugView::MotionVectors);
     let cover = covered(&capture(&mut rig, DebugView::Depth));
     assert!(still(&motion, &cover), "a first draw has no motion");
-}
-
-/// ANIM-27: a member fading between two clips draws the two palettes mixed by the weight, moves
-/// as the blend moves, and changes no more in a frame than the fade does.
-#[test]
-fn a_fading_member_draws_the_two_clips_mixed() {
-    let (Some(mut crowd_rig), Some(mut char_rig)) = (rig(), rig()) else {
-        return;
-    };
-    let bar = add_bar(&mut crowd_rig);
-    let twin_bar = add_bar(&mut char_rig);
-    let (swing, lift) = (bar.atlas.clip(11).unwrap(), bar.atlas.clip(22).unwrap());
-    let id = crowd_rig
-        .crowds
-        .spawn(
-            crowd_rig.r.scene_mut(),
-            CrowdDesc::new(bar.crowd, crowd_rig.material, WorldPos::ORIGIN),
-        )
-        .unwrap();
-    let character = char_rig
-        .characters
-        .spawn(
-            char_rig.r.scene_mut(),
-            CharacterDesc {
-                cast_shadow: false,
-                ..CharacterDesc::new(twin_bar.character, char_rig.material, WorldPos::ORIGIN)
-            },
-        )
-        .unwrap();
-    let (mut new, mut old) = (Vec::new(), Vec::new());
-    bar.atlas.sample_rows(Some(lift), 0.6, &mut new);
-    bar.atlas.sample_rows(Some(swing), 0.3, &mut old);
-    for weight in [1.0f32, 0.7, 0.25, 0.0] {
-        crowd_rig.crowds.set_frame(id, Some(lift), 0.6).unwrap();
-        let blend = CrowdBlend {
-            clip: swing,
-            phase: 0.3,
-            weight,
-        };
-        crowd_rig.crowds.set_blend(id, Some(blend)).unwrap();
-        let rows: Vec<[f32; 12]> = new
-            .iter()
-            .zip(&old)
-            .map(|(n, o)| std::array::from_fn(|k| n[k] + (o[k] - n[k]) * weight))
-            .collect();
-        char_rig
-            .characters
-            .set_pose_rows(char_rig.r.scene_mut(), character, &rows)
-            .unwrap();
-        let captures = twin_captures(&mut crowd_rig, &mut char_rig);
-        assert_twins(&captures, &format!("weight {weight}"));
-    }
-    // The sphere it is culled by holds both clips'.
-    let sphere = |rig: &Rig| rig.crowds.bounds(rig.r.scene(), id).unwrap();
-    let (mut alone, crowds) = (Vec::new(), crowd_rig.crowds.clone());
-    for clip in [swing, lift] {
-        crowds.set_frame(id, Some(clip), 0.0).unwrap();
-        alone.push(sphere(&crowd_rig));
-    }
-    let blend = CrowdBlend {
-        clip: swing,
-        phase: 0.0,
-        weight: 0.5,
-    };
-    crowds.set_blend(id, Some(blend)).unwrap();
-    let (centre, radius) = sphere(&crowd_rig);
-    for (c, r) in alone {
-        assert!((c - centre).length() + r <= radius + 1e-4);
-    }
-    // Weights and clips that are no fade.
-    for (clip, weight) in [
-        (swing, f32::NAN),
-        (swing, -1.0),
-        (swing, 0.0),
-        (CrowdClip(99), 0.5),
-    ] {
-        let blend = CrowdBlend {
-            clip,
-            phase: 0.0,
-            weight,
-        };
-        crowds.set_blend(id, Some(blend)).unwrap();
-        assert_eq!(
-            sphere(&crowd_rig),
-            alone_sphere(&crowds, &crowd_rig, id, lift)
-        );
-    }
-}
-
-/// The sphere of `clip` with no fade.
-fn alone_sphere(crowds: &Crowds, rig: &Rig, id: CrowdId, clip: CrowdClip) -> (Vec3, f32) {
-    crowds.set_frame(id, Some(clip), 0.0).unwrap();
-    crowds.bounds(rig.r.scene(), id).unwrap()
-}
-
-/// ANIM-27: the first frame of a fade follows on from the clip it fades out of, so it has that
-/// clip's motion; a cut has none (`motion_vectors_follow_the_phase_and_snaps_have_none`).
-#[test]
-fn a_fade_keeps_the_motion_of_the_clip_it_leaves() {
-    let Some(mut rig) = rig() else {
-        return;
-    };
-    let bar = add_bar(&mut rig);
-    let (swing, lift) = (bar.atlas.clip(11).unwrap(), bar.atlas.clip(22).unwrap());
-    let id = rig
-        .crowds
-        .spawn(
-            rig.r.scene_mut(),
-            CrowdDesc::new(bar.crowd, rig.material, WorldPos::ORIGIN),
-        )
-        .unwrap();
-    let mut motion = |from: f32, clip, phase, blend: Option<CrowdBlend>| {
-        rig.crowds.set_frame(id, Some(swing), from).unwrap();
-        let _ = capture(&mut rig, DebugView::Depth);
-        rig.crowds.set_frame(id, Some(clip), phase).unwrap();
-        rig.crowds.set_blend(id, blend).unwrap();
-        capture(&mut rig, DebugView::MotionVectors)
-    };
-    let still = motion(0.2, swing, 0.2, None);
-    let swinging = motion(0.0, swing, 0.2, None);
-    // The fade's first frame, all of it still the old clip.
-    let blend = CrowdBlend {
-        clip: swing,
-        phase: 0.2,
-        weight: 1.0,
-    };
-    let fading = motion(0.0, lift, 0.6, Some(blend));
-    assert!(swinging != still, "the limb moves");
-    let worst = fading.iter().zip(&swinging).map(|(a, b)| a.abs_diff(*b));
-    assert!(worst.max().unwrap() <= 1, "the fade moves as the clip did");
 }
 
 #[test]

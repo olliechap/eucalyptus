@@ -23,7 +23,7 @@ use euc_animation::{
     crowd_clip_key, AnimClip, AnimError, ModelFacing, PhaseOnly, Placement, Pose, Skeleton,
     SkinningPalette, PALETTE,
 };
-use euc_char_render::{AnimTexture, AnimTextureError, CrowdCharacter, CrowdFade, CrowdFrame};
+use euc_char_render::{AnimTexture, AnimTextureError, CrowdCharacter, CrowdFrame};
 use euc_ecs::{Entity, IntoSystem, QueryState, ScheduleLabel, With, World};
 use euc_math::{Quat, WorldPos};
 use euc_physics::TickAlpha;
@@ -133,7 +133,7 @@ pub struct CrowdFrameScratch {
 }
 
 /// Writes the [`CrowdFrame`] of every entity with a [`CrowdCharacter`] and a [`PhaseOnly`]: the
-/// clip's key, [`PhaseOnly::drawn_phase`] and [`PhaseOnly::drawn_fade`] at the frame's alpha, and the entity's `ModelFacing`
+/// clip's key, [`PhaseOnly::drawn_phase`] at the frame's alpha, and the entity's `ModelFacing`
 /// (0 without one). Removes the `CrowdFrame` of every other `CrowdCharacter` entity, so the
 /// character feature draws it as a crowd body exactly while animation runs it as a phase.
 /// Returns how many it wrote.
@@ -150,11 +150,6 @@ pub fn write_crowd_frames(world: &mut World, scratch: &mut CrowdFrameScratch) ->
             clip_key: p.clip_key(),
             phase: p.drawn_phase(alpha),
             facing: world.get::<ModelFacing>(entity).map_or(0.0, |f| f.0),
-            fade: p.drawn_fade(alpha).map(|f| CrowdFade {
-                clip_key: f.clip_key,
-                phase: f.phase,
-                weight: f.weight,
-            }),
         });
         match frame {
             Some(frame) => {

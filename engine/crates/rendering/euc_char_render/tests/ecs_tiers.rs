@@ -156,7 +156,6 @@ const FRAME: CrowdFrame = CrowdFrame {
     clip_key: 5,
     phase: 0.5,
     facing: 0.0,
-    fade: None,
 };
 
 impl Rig {

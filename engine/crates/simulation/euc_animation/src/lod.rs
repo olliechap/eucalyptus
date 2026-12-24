@@ -162,46 +162,8 @@ pub struct PhaseOnly {
     /// The signed phase step of the last [`Self::advance`], before wrapping; 0 after
     /// [`Self::new`] or [`Self::set_clip`].
     step: f32,
-    /// The clip fading out under it ([`Self::fade_to`]).
-    fade: Option<FadingClip>,
     pub phase: f32,
     pub rate: f32,
-}
-
-/// The clip a [`PhaseOnly`] is fading out of: it plays on at its own rate while its share falls.
-#[derive(Clone, Debug)]
-struct FadingClip {
-    clip: Arc<AnimClip>,
-    key: u64,
-    step: f32,
-    phase: f32,
-    rate: f32,
-    /// Its share of the fade's time left, 1 to 0, after the last tick and the one before.
-    left: f32,
-    last_left: f32,
-    /// How much `left` falls a second.
-    per_s: f32,
-}
-
-/// The clip fading out of a [`PhaseOnly`], as a frame draws it ([`PhaseOnly::drawn_fade`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DrawnFade {
-    /// [`crowd_clip_key`] of the clip.
-    pub clip_key: u64,
-    pub phase: f32,
-    /// Its weight, above 0 and at most 1; [`PhaseOnly::clip`] has the rest.
-    pub weight: f32,
-}
-
-/// A fade's weight from the time it has left: smooth at both ends, and `ease(1 - t)` is
-/// `1 - ease(t)`, so a fade turned round goes back the way it came.
-fn ease(t: f32) -> f32 {
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// `step` for `dt` seconds of `clip` at `rate`.
-fn phase_step(clip: &AnimClip, rate: f32, dt: f32) -> f32 {
-    dt * rate / clip.duration_s.max(1e-6)
 }
 
 impl Component for PhaseOnly {}
@@ -213,7 +175,6 @@ impl PhaseOnly {
             clip,
             key,
             step: 0.0,
-            fade: None,
             phase,
             rate,
         }
@@ -224,87 +185,20 @@ impl PhaseOnly {
         &self.clip
     }
 
-    /// Plays another clip from `phase`, cutting; [`Self::fade_to`] blends. The drawn step is 0
+    /// Plays another clip from `phase`, cutting (no crossfade, ANIM-27). The drawn step is 0
     /// until the next advance.
     pub fn set_clip(&mut self, clip: Arc<AnimClip>, phase: f32) {
         self.key = crowd_clip_key(&clip.name, clip.skeleton);
         self.clip = clip;
         self.phase = phase;
         self.step = 0.0;
-        self.fade = None;
     }
 
-    /// Plays another clip from `phase`, blending out of the one playing over `seconds`
-    /// (ANIM-27). The old clip plays on at the rate it had; set [`Self::rate`] after this call
-    /// for the new one's. A time that is not above 0 cuts, as [`Self::set_clip`] does.
-    ///
-    /// - The clip already playing: nothing changes, so a game may ask every tick.
-    /// - The clip fading out: the fade turns round from where it is, at that clip's own phase and
-    ///   rate; `phase` is not used.
-    /// - A third clip in the middle of a fade: it fades out of whichever of the two shows more,
-    ///   and the other is dropped at once: a jump of at most half the way between their poses, in
-    ///   the middle of the fade, and less towards its ends.
-    pub fn fade_to(&mut self, clip: Arc<AnimClip>, phase: f32, seconds: f32) {
-        if !(seconds.is_finite() && seconds > 0.0) {
-            self.set_clip(clip, phase);
-            return;
-        }
-        let key = crowd_clip_key(&clip.name, clip.skeleton);
-        if key == self.key {
-            return;
-        }
-        let per_s = seconds.recip();
-        let (mut left, mut last_left) = (1.0, 1.0);
-        let old = self.fade.take();
-        let (next_phase, next_step, next_rate) = match &old {
-            // One that ended last tick is only kept for the frames before that tick.
-            Some(f) if f.key == key && f.left > 0.0 => {
-                (left, last_left) = (1.0 - f.left, 1.0 - f.last_left);
-                (f.phase, f.step, f.rate)
-            }
-            _ => (phase, 0.0, self.rate),
-        };
-        self.fade = Some(match old {
-            Some(f) if f.key != key && f.left > 0.5 => FadingClip {
-                left,
-                last_left,
-                per_s,
-                ..f
-            },
-            _ => FadingClip {
-                clip: Arc::clone(&self.clip),
-                key: self.key,
-                step: self.step,
-                phase: self.phase,
-                rate: self.rate,
-                left,
-                last_left,
-                per_s,
-            },
-        });
-        (self.clip, self.key) = (clip, key);
-        (self.phase, self.step, self.rate) = (next_phase, next_step, next_rate);
-    }
-
-    /// Whether a clip is still fading out ([`Self::fade_to`]).
-    pub fn is_fading(&self) -> bool {
-        self.fade.as_ref().is_some_and(|f| f.left > 0.0)
-    }
-
-    /// Advances the phase by `dt` seconds of playback, wrapping, and a fade with it.
+    /// Advances the phase by `dt` seconds of playback, wrapping.
     pub fn advance(&mut self, dt: f32) {
-        self.step = phase_step(&self.clip, self.rate, dt);
+        let duration = self.clip.duration_s.max(1e-6);
+        self.step = dt * self.rate / duration;
         self.phase = (self.phase + self.step).rem_euclid(1.0);
-        // A fade that ended last tick was still drawn between that tick and the one before.
-        self.fade = self.fade.take().filter(|f| f.left > 0.0);
-        if let Some(f) = &mut self.fade {
-            f.step = phase_step(&f.clip, f.rate, dt);
-            f.phase = (f.phase + f.step).rem_euclid(1.0);
-            f.last_left = f.left;
-            let left = (f.left - dt * f.per_s).clamp(0.0, 1.0);
-            // Rounding must not cost the fade one more tick.
-            f.left = if left < 1e-5 { 0.0 } else { left };
-        }
     }
 
     /// [`crowd_clip_key`] of the clip: what a crowd renderer's cook maps to its atlas row.
@@ -319,44 +213,14 @@ impl PhaseOnly {
         (self.phase - self.step * (1.0 - alpha)).rem_euclid(1.0)
     }
 
-    /// The clip fading out ([`Self::fade_to`]) as a frame between the last tick (`alpha` 0) and
-    /// this one (`alpha` 1) draws it, or `None` when only [`Self::clip`] shows.
-    pub fn drawn_fade(&self, alpha: f32) -> Option<DrawnFade> {
-        let f = self.fade.as_ref()?;
-        let back = 1.0 - alpha.clamp(0.0, 1.0);
-        let weight = ease(f.left + (f.last_left - f.left) * back);
-        (weight > 0.0).then(|| DrawnFade {
-            clip_key: f.key,
-            phase: (f.phase - f.step * back).rem_euclid(1.0),
-            weight,
-        })
-    }
-
-    /// The CPU reference of what an animation texture draws after the last tick: the clip at
-    /// `phase × duration`, with the root held as a graph holds an in-place clip's root, blended
-    /// toward the clip fading out by its weight.
+    /// The CPU reference of what an animation texture draws: the clip at `phase × duration`,
+    /// with the root held as a graph holds an in-place clip's root.
     pub fn sample_pose(&self, skeleton: &Skeleton, out: &mut Pose) -> Result<(), AnimError> {
-        sample_in_place(&self.clip, self.phase, skeleton, out)?;
-        if let (Some(f), Some(drawn)) = (&self.fade, self.drawn_fade(1.0)) {
-            let mut old = Pose::default();
-            sample_in_place(&f.clip, f.phase, skeleton, &mut old)?;
-            out.blend_toward(&old, drawn.weight);
-        }
+        let t = self.phase * self.clip.duration_s;
+        self.clip.sample(skeleton, t, out)?;
+        self.clip.strip_root(skeleton, t, out);
         Ok(())
     }
-}
-
-/// `clip` at `phase`, with its root held.
-fn sample_in_place(
-    clip: &AnimClip,
-    phase: f32,
-    skeleton: &Skeleton,
-    out: &mut Pose,
-) -> Result<(), AnimError> {
-    let t = phase * clip.duration_s;
-    clip.sample(skeleton, t, out)?;
-    clip.strip_root(skeleton, t, out);
-    Ok(())
 }
 
 /// The key a crowd renderer finds a clip's animation-texture rows by: FNV-1a 64 (offset

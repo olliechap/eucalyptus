@@ -329,7 +329,6 @@ fn ecs_crowd_members_follow_their_entities() {
         clip_key: 5,
         phase,
         facing,
-        fade: None,
     };
     world.insert(entity, frame_of(0.5)).unwrap();
     by_ecs.extract(&world);
@@ -402,7 +401,6 @@ fn an_entity_draws_as_a_crowd_member_or_a_character_never_both() {
         clip_key: 5,
         phase: 0.2,
         facing: 0.0,
-        fade: None,
     };
     for k in 0..7 {
         let as_crowd = k % 2 == 1;
@@ -511,7 +509,6 @@ fn ecs_crowd_members_take_impostor_form_past_the_distance() {
                 clip_key: 5,
                 phase: 0.5,
                 facing,
-                fade: None,
             },
         )
         .unwrap();
@@ -572,7 +569,6 @@ fn an_ecs_crowd_members_fade_flags_follow_its_component() {
         clip_key: 5,
         phase: 0.0,
         facing: 0.0,
-        fade: None,
     };
     world.insert(entity, still).unwrap();
     // As spawned, changed, then turned off.

@@ -316,7 +316,6 @@ fn a_member_s_tier_reaches_the_character_feature() {
                 clip_key: 5,
                 phase: 0.0,
                 facing: 0.0,
-                fade: None,
             },
         )
         .unwrap();

@@ -122,8 +122,7 @@ pub struct AnimStats {
     pub crowd_promoted: u32,
     /// Crowd characters returned to a phase this tick.
     pub crowd_demoted: u32,
-    /// Crowd characters due a graph but over `anim.crowd_promotions_per_tick`, or still fading
-    /// between clips; they wait.
+    /// Crowd characters due a graph but over `anim.crowd_promotions_per_tick`; they wait.
     pub crowd_promotions_deferred: u32,
     /// Crowd characters due a phase whose graph is not settled yet; they wait.
     pub crowd_demotions_waiting: u32,

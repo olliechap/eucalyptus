@@ -14,8 +14,6 @@
 //!   goes back to a phase only past that plus `anim.crowd_demote_margin_m` (16 m).
 //! - **A cap, nearest first.** At most `anim.crowd_promotions_per_tick` (8) get a graph a tick;
 //!   the rest wait, counted.
-//! - **Fades finish first.** A phase in the middle of [`PhaseOnly::fade_to`] waits for its graph
-//!   until the fade ends (ANIM-27), counted with those over the cap. A demotion starts no fade.
 //! - **Settled graphs only.** A graph goes back to a phase only when every machine is in its
 //!   default state with no crossfade, no montage plays, and nothing drives or predicts it.
 //!
@@ -336,17 +334,12 @@ impl CrowdStep {
                 promote_within,
                 demote_past,
             ) {
-                // A graph starts with no fade, so one in progress ends first (ANIM-27).
-                if p.is_fading() {
-                    stats.crowd_promotions_deferred += 1;
-                } else {
-                    self.candidates.push(Candidate {
-                        distance: distance.unwrap_or(0.0),
-                        bits: entity.to_bits(),
-                        entity,
-                        phase: p.phase,
-                    });
-                }
+                self.candidates.push(Candidate {
+                    distance: distance.unwrap_or(0.0),
+                    bits: entity.to_bits(),
+                    entity,
+                    phase: p.phase,
+                });
             }
             p.advance(dt);
             lods += 1;

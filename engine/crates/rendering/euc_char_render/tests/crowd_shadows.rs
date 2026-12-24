@@ -705,7 +705,6 @@ fn a_demoted_pedestrian_keeps_its_shadow() {
         clip_key: 11,
         phase: PHASE,
         facing: 0.0,
-        fade: None,
     };
     let frame = |rig: &mut Rig, world: &World| {
         rig.r.extract(world);
