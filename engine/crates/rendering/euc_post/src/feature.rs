@@ -35,7 +35,7 @@ use euc_rhi::{
 };
 
 use crate::access::{FLASH_MAX_RISE, FLASH_MIN_CHANGE};
-use crate::color::{ColorGrade, CubeLut, Lut3d};
+use crate::color::{ColorGrade, ColorLimit, CubeLut, Lut3d};
 use crate::drs::{DrsReport, DynamicResolution, FrameCostHint, GpuFrameSample};
 use crate::effects::{default_lens_dirt, DofQuality};
 use crate::exposure::{ExposureMode, HISTOGRAM_BINS, HISTOGRAM_MAX_EV, HISTOGRAM_MIN_EV};
@@ -213,15 +213,38 @@ struct Shared {
     /// A render scale that wins over `r.post.scale` and dynamic resolution while set
     /// ([`PostHandle::force_render_scale`]).
     forced_scale: Option<f32>,
+    /// An upscaler that wins over `r.post.upscaler` while set ([`PostHandle::force_upscaler`]).
+    forced_upscaler: Option<String>,
+    /// A colour limit that wins over the stack's while set ([`PostHandle::force_color_limit`]).
+    forced_color_limit: Option<ColorLimit>,
     /// TAA's colour history kept at Rgba16Float where the device draws to the compact format
     /// ([`PostHandle::force_full_taa_history`]).
     full_taa_history: bool,
 }
 
 impl Shared {
-    /// The plugin `r.post.upscaler` selects and its caps, or `None` for post's TAAU.
+    /// The upscaler's name: the forced one, else `r.post.upscaler`.
+    fn upscaler(&self) -> &str {
+        self.forced_upscaler
+            .as_deref()
+            .unwrap_or(&self.stack.upscale.upscaler)
+    }
+
+    /// The stack the next frame draws: the player's, with what the game forces over it.
+    fn drawn_stack(&self) -> PostStack {
+        let mut stack = self.stack.clone();
+        if let Some(upscaler) = &self.forced_upscaler {
+            stack.upscale.upscaler.clone_from(upscaler);
+        }
+        if let Some(limit) = self.forced_color_limit {
+            stack.color_limit = limit;
+        }
+        stack
+    }
+
+    /// The plugin [`Self::upscaler`] selects and its caps, or `None` for post's TAAU.
     fn selected(&self) -> Option<(usize, UpscaleCaps)> {
-        select(&self.stack.upscale.upscaler, &self.upscalers)
+        select(self.upscaler(), &self.upscalers)
             .and_then(|i| self.upscalers[i].1.map(|caps| (i, caps)))
     }
 
@@ -235,9 +258,9 @@ impl Shared {
         self.selected().map_or(own, |(_, caps)| caps)
     }
 
-    /// The built-in upscaler that only enlarges, when `r.post.upscaler` names one.
+    /// The built-in upscaler that only enlarges, when [`Self::upscaler`] names one.
     fn plain(&self) -> Option<&'static str> {
-        plain(&self.stack.upscale.upscaler)
+        plain(self.upscaler())
     }
 
     /// The scale main and editor views draw at: the forced one, dynamic resolution's while it
@@ -338,6 +361,22 @@ impl PostHandle {
     /// third, a quarter) turns into even blocks with the `nearest` upscaler.
     pub fn force_render_scale(&self, scale: Option<f32>) {
         self.lock().forced_scale = scale.filter(|s| s.is_finite() && *s > 0.0);
+    }
+
+    /// Upscales with `name` (a value of `r.post.upscaler`, such as [`NEAREST`]), ignoring
+    /// `r.post.upscaler`, until it is cleared with `None`. The player's settings never undo it, so
+    /// a game whose look is a low-resolution picture sets it once, at start. A change to the stack
+    /// ([`Self::update`]) is instead replaced when the client next applies the player's settings,
+    /// which it does after the game starts. [`Self::stack`] still gives the player's choice.
+    pub fn force_upscaler(&self, name: Option<&str>) {
+        self.lock().forced_upscaler = name.map(str::to_owned);
+    }
+
+    /// Limits the picture's colours to `limit`, ignoring `r.post.color_levels` and
+    /// `r.post.color_dither`, until it is cleared with `None`: as [`Self::force_upscaler`], the
+    /// player's settings never undo it. The default limit forces every colour.
+    pub fn force_color_limit(&self, limit: Option<ColorLimit>) {
+        self.lock().forced_color_limit = limit;
     }
 
     /// Keeps TAA's colour history at Rgba16Float from the next frame where the device draws to
@@ -1631,7 +1670,7 @@ impl RenderFeature for PostFeature {
                 });
                 s.drs.update(ctx.frame, sample, hint);
             }
-            (s.stack.clone(), reset, s.timer.clone(), s.dirt.take())
+            (s.drawn_stack(), reset, s.timer.clone(), s.dirt.take())
         };
         timer.begin_frame();
         self.frame_stack = stack;

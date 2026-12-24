@@ -127,6 +127,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | The same frame on the GPU | `euc_iso::IsoGpu` and `GpuChunkCache`; switch when the CPU frame no longer fits the budget |
 | A character's expressions and other shapes from a glTF file | Nothing to convert: they import by name (APIPE-56); `euc_client::morph_targets_from_ir` for the GPU, `MorphTargets::index_of("smile")` for a shape's index |
 | A low-resolution 3D look: big pixels or a soft old-display blur | `r.post.upscaler` `nearest` or `bilinear` with `r.post.scale` 0.5 (or `PostHandle::force_render_scale` for a fixed picture height); no TAA, jitter or sharpening runs (POST-35) |
+| A picture style that is the game's, not the player's: set at start and never undone by the settings | `PostHandle::force_upscaler(Some("nearest"))`, `force_color_limit` and `force_render_scale` (POST-37). A change through `PostHandle::update` is put back when the player's settings are applied, which happens after the game starts; make one that should follow them in `Client::on_settings_applied` |
 | Fewer colours with a dither over the 3D picture, not the UI | `r.post.color_levels` (32 is 15-bit colour) and `r.post.color_dither` (POST-35) |
 | A placed model's own moving parts: a door, a lever, a drawer, a machine | `SceneInstance::pose(scene, "open", seconds)` for a clip in the file, `set_node` for one part from code (KERN-54) |
 | Where a model's empty node is, to hold a tool or start an effect | `SceneInstance::node_place("grip")` (KERN-54) |

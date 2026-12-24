@@ -102,10 +102,10 @@ fn contact_roi(setup: &Setup) -> Rect {
 
 #[test]
 fn contact_shadows_match_the_reference() {
-    // Measured on lavapipe. Sun: full 0.0771 (contact off 0.0980), ROI 0.1237 (off 0.1655),
+    // Measured on lavapipe. Sun: full 0.0789 (contact off 0.0980), ROI 0.1273 (off 0.1655),
     // noise floor 0.0064; above the High ceiling of 0.05 because the raster path has no
-    // interreflection fill in the shadows (see the PR). Lamp: full 0.0593 (off 0.0800), ROI
-    // 0.1033 (off 0.1447), noise floor 0.0052.
+    // interreflection fill in the shadows (see the PR). Lamp: full 0.0609 (off 0.0800), ROI
+    // 0.1066 (off 0.1447), noise floor 0.0052.
     let cases = [
         ("sun", contact_sun(), 0.095_f32),
         ("lamp", contact_lamp(), 0.073_f32),
@@ -603,37 +603,90 @@ fn speckle(visible: &[f32], size: u32) -> f32 {
     sum
 }
 
+/// The lone dark pixels contact shadows add to `setup`'s sunlight.
+fn added_speckle(name: &str, setup: &Setup, size: u32) -> Option<f32> {
+    let settings = base_settings();
+    let on = run(setup, settings, size, 1, 1, None)?;
+    let off = with(settings, &[(CONTACT_SHADOWS, SettingValue::Bool(false))]);
+    let off = run(setup, off, size, 1, 1, None)?;
+    let mut unshadowed = setup.clone();
+    unshadowed.sun = setup.sun.map(|sun| sun.with_shadows(false));
+    let lit = run(&unshadowed, settings, size, 1, 1, None)?;
+    let visible = |shot: &Shot| -> Vec<f32> {
+        let ratio = |(c, lit): (&[f32; 3], &[f32; 3])| match lit[0] > 1.0 {
+            true => c[0] / lit[0],
+            false => 1.0,
+        };
+        shot.hdr.iter().zip(&lit.hdr).map(ratio).collect()
+    };
+    let (on, off) = (speckle(&visible(&on), size), speckle(&visible(&off), size));
+    eprintln!("{name}: speckle {on:.1} with contact shadows, {off:.1} without");
+    Some(on - off)
+}
+
 /// LGT-57: a sheet a pixel or two thin along the ray is hit by some rays' steps and missed by
-/// their neighbours', which drew dotted lines along hems under a low sun. The march now
-/// weighs a hit by the steps around it, so contact shadows add next to no lone dark pixels.
+/// their neighbours', which drew dotted lines along hems under a low sun. The march darkens by
+/// how long the ray runs behind a surface, so contact shadows add next to no lone dark pixels.
 #[test]
 fn contact_shadows_draw_no_dots_around_thin_sheets() {
-    const SIZE: u32 = 384;
-    let settings = base_settings();
-    let mut added = [0.0; 2];
-    for (added, (elevation, azimuth)) in added.iter_mut().zip([(12.0, 60.0), (20.0, -40.0)]) {
-        let setup = hem_scene(elevation, azimuth);
-        let Some(on) = run(&setup, settings, SIZE, 1, 1, None) else {
+    for (elevation, azimuth) in [(12.0, 60.0), (20.0, -40.0)] {
+        let name = format!("sun {elevation}° up");
+        let Some(added) = added_speckle(&name, &hem_scene(elevation, azimuth), 384) else {
             return;
         };
-        let off = with(settings, &[(CONTACT_SHADOWS, SettingValue::Bool(false))]);
-        let off = run(&setup, off, SIZE, 1, 1, None).unwrap();
-        let mut unshadowed = setup.clone();
-        unshadowed.sun = setup.sun.map(|sun| sun.with_shadows(false));
-        let lit = run(&unshadowed, settings, SIZE, 1, 1, None).unwrap();
-        let visible = |shot: &Shot| -> Vec<f32> {
-            let ratio = |(c, lit): (&[f32; 3], &[f32; 3])| match lit[0] > 1.0 {
-                true => c[0] / lit[0],
-                false => 1.0,
-            };
-            shot.hdr.iter().zip(&lit.hdr).map(ratio).collect()
-        };
-        let (on, off) = (speckle(&visible(&on), SIZE), speckle(&visible(&off), SIZE));
-        eprintln!("sun {elevation}° up: speckle {on:.1} with contact shadows, {off:.1} without");
-        *added = on - off;
+        // Measured on lavapipe: -0.5 and 0.3 added; 17.4 and 6.4 before LGT-57.
+        assert!(added <= 4.0, "{name}: {added}");
     }
-    // Measured on lavapipe: 0.9 and 0.4 added; 17.4 and 6.4 before the hits were weighed.
-    assert!(added.iter().all(|&a| a <= 4.0), "{added:?}");
+}
+
+/// A walking shoe with its heel up, in slices, on a leg, filmed from behind as a follow camera
+/// would. The view is as many pixels a metre as a 1080p picture from 3 m.
+fn raised_shoe_scene(elevation: f32, azimuth: f32, lift: f32) -> Setup {
+    let (e, az) = (elevation.to_radians(), azimuth.to_radians());
+    let travel = Vec3::new(az.sin() * e.cos(), -e.sin(), -az.cos() * e.cos());
+    let mut blocks = vec![contact_scene().blocks[0]];
+    // Toe just off the ground at z = -0.14, heel `lift` metres higher at z = 0.14.
+    for i in 0..14 {
+        let along = i as f32 / 13.0;
+        blocks.push(Block {
+            centre: Vec3::new(0.0, 0.035 + lift * along, 0.28 * along - 0.14),
+            size: Vec3::new(0.09, 0.06, 0.022),
+            surface: plain(),
+        });
+    }
+    blocks.push(Block {
+        centre: Vec3::new(0.0, 0.5, 0.1),
+        size: Vec3::new(0.1, 0.6, 0.1),
+        surface: plain(),
+    });
+    Setup {
+        blocks,
+        sun: Some(LightDesc::directional(travel, 10_000.0)),
+        eye: Vec3::new(0.4, 1.5, 2.8),
+        target: Vec3::new(0.0, 0.1, 0.0),
+        fov: 0.22,
+        ..contact_scene()
+    }
+}
+
+/// LGT-62: the ground beside a raised shoe's shadow, whose rays pass behind the shoe for less
+/// than a step: some steps landed there and their neighbours' did not, a patch of dots.
+#[test]
+fn contact_shadows_draw_no_dots_behind_a_raised_shoe() {
+    // Measured on lavapipe: 0.0, 0.0 and 16.6 added (the last is the ragged edge of a contact
+    // shadow, not dots); 30.2, 10.8 and 133.9 on LGT-57's march.
+    for (elevation, azimuth, lift, bound) in [
+        (14.0, 120.0, 0.14, 4.0),
+        (8.0, -60.0, 0.14, 4.0),
+        (8.0, 120.0, 0.07, 22.0),
+    ] {
+        let name = format!("sun {elevation}° up at {azimuth}°, heel {lift} m up");
+        let setup = raised_shoe_scene(elevation, azimuth, lift);
+        let Some(added) = added_speckle(&name, &setup, 256) else {
+            return;
+        };
+        assert!(added <= bound, "{name}: {added}");
+    }
 }
 
 /// POST-30: the resolve stores only what a half float holds. A floor lit far past 65504 nits

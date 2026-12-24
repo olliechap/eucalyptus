@@ -8006,3 +8006,38 @@ Ruling: `reviews/engine-feedback-ruling.md`.
 
 Still open:
 - Person check: the cost of `lighting.resolve` on a real GPU, with VER-20's run; lavapipe's time says little about it.
+
+### LGT-62 Contact shadows draw no dots behind a raised shoe
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | LGT-57 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine: after LGT-57 a standing character's
+contact shadow is clean, but a walking one's still leaves a patch of dots on the ground behind the
+raised shoe, with the sun low, 0.3 m rays and the default steps.
+
+**Scope.** The march in the resolve (`contact_shadow`). No new setting; the length and step settings
+keep their keys and defaults.
+
+**Tests.** `contact_shadows_draw_no_dots_behind_a_raised_shoe` (on LGT-57's march it adds 30.2, 10.8 and
+133.9 of speckle against bounds of 4, 4 and 22); `contact_shadows_draw_no_dots_around_thin_sheets`,
+`contact_shadows_match_the_reference` and `contact_shadows_leave_open_ground_lit_under_jitter` keep
+their bounds.
+
+**Done when.** `cargo test -p euc_lighting --test screen_space`; `cargo run -p xtask -- ci`.
+
+**Review.** The trade: a stretch behind a surface of up to a step (2.5 cm at the defaults) casts no
+contact shadow, where it used to cast a dotted part of one; the shadow map still has it. A march
+costs a depth read a step, plus ten for each stretch shorter than a step and a half and none for a
+longer one, which ends the march; LGT-57's took four more for every hit.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (contact shadows); LGT-57.
+
+**Built (review).** As scoped. A CPU model of the march over 63 views of the shoe (three sun heights,
+seven directions, three heel heights) gives 93% less added speckle than LGT-57's, and 83% with the
+jitter kept. Ruling: `reviews/engine-feedback-3-ruling.md`.
+
+Still open:
+- Person check: the character demo with contact shadows on, walking under a low sun; and the cost of
+  `lighting.resolve` on a real GPU, with VER-20's run.
