@@ -86,6 +86,8 @@ struct VisOut {
     @location(0) @interpolate(flat) id: u32,
     // The impostor's share of a fading instance (`VisCluster::fade`, GEOM-26), or 0.
     @location(1) @interpolate(flat) fade: u32,
+    // The instance's flags in a view that fades (REND-59), or 0.
+    @location(2) @interpolate(flat) flags: u32,
 };
 
 @vertex
@@ -94,6 +96,10 @@ fn vs_vis(@builtin(vertex_index) corner: u32, @builtin(instance_index) cluster: 
     out.clip = vis_cluster_clip(cluster, corner);
     out.id = ((cluster + 1u) << VIS_TRIANGLE_BITS) | (corner / 3u);
     out.fade = (vis_clusters[cluster].w >> 12u) & 15u;
+    out.flags = 0u;
+    if (view_fades()) {
+        out.flags = instance_flags(vis_clusters[cluster].x);
+    }
     return out;
 }
 
@@ -101,6 +107,9 @@ fn vs_vis(@builtin(vertex_index) corner: u32, @builtin(instance_index) cluster: 
 fn fs_vis(in: VisOut) -> @location(0) vec4<u32> {
     // A fading instance's mesh leaves the impostor's pixels, as the G-buffer raster does.
     if (mesh_faded_out(in.clip.xy, in.fade)) {
+        discard;
+    }
+    if (view_faded_out(in.clip, in.flags)) {
         discard;
     }
     return vec4<u32>(in.id, 0u, 0u, 0u);

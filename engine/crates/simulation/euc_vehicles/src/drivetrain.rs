@@ -270,12 +270,28 @@ pub(crate) struct Axis {
     pub push: f32,
     /// The most torque the brake and the rolling resistance hold it with.
     pub hold: f32,
+    /// ABS: the speed the brake does not take the wheel below, or above for one that rolls
+    /// backwards. 0 for a brake that may lock it.
+    pub least: f32,
 }
 
 impl Axis {
     /// The speed under a torque, and how much of a further one it follows.
     fn turn(&self, torque: f32) -> (f32, f32) {
         let free = self.push + torque;
+        if self.least != 0.0 {
+            let way = 1.0f32.copysign(self.least);
+            let (free, least) = (free * way / self.drag, self.least * way);
+            let held = free - self.hold / self.drag;
+            // Slower than that by itself, the wheel is let go.
+            return if held > least {
+                (held * way, 1.0 / self.drag)
+            } else if free < least {
+                (free * way, 1.0 / self.drag)
+            } else {
+                (self.least, 0.0)
+            };
+        }
         if free.abs() <= self.hold {
             return (0.0, 0.0);
         }
@@ -330,23 +346,23 @@ impl EngineAxis {
     }
 }
 
-/// Finds the torque at which a coupling's two sides turn alike, or the most it carries. `gap` is
-/// how much faster its first side turns than its second at a torque, and the slope of that,
-/// never falling; `stiffest` is a slope it never exceeds.
+/// Finds the torque at which a coupling's two sides turn alike, or the most it carries either way.
+/// `gap` is how much faster its first side turns than its second at a torque, and the slope of
+/// that, never falling; `stiffest` is a slope it never exceeds.
 fn couple(
     mut torque: f32,
-    most: f32,
+    (least, most): (f32, f32),
     stiffest: f32,
     mut gap: impl FnMut(f32) -> (f32, f32),
 ) -> f32 {
-    torque = torque.clamp(-most, most);
+    torque = torque.clamp(least, most);
     for _ in 0..STEPS {
         let (apart, slope) = gap(torque);
         let slope = if slope > 0.0 { slope } else { stiffest };
         if slope <= 0.0 {
             break;
         }
-        let next = (torque - apart / slope).clamp(-most, most);
+        let next = (torque - apart / slope).clamp(least, most);
         if next == torque {
             break;
         }
@@ -366,6 +382,9 @@ pub(crate) struct DriveStep<'a> {
     clutch: f32,
     /// What still reaches the gearbox's output through a clutch that opens for a shift.
     let_go: f32,
+    /// Traction control: the fastest each driven wheel on the ground may turn, set by
+    /// [`Self::limit_slip`]. `None` for a wheel in the air, whose share is then not counted.
+    limits: Option<[Option<f32>; MAX_WHEELS]>,
     /// The clutch's torque over time, for its mean.
     carried: f32,
     time: f32,
@@ -406,9 +425,61 @@ impl<'a> DriveStep<'a> {
             locks: [0.0; MAX_WHEELS],
             clutch: 0.0,
             let_go: 0.0,
+            limits: None,
             carried: 0.0,
             time: 0.0,
         }
+    }
+
+    /// Which way the engine turns the wheels in this gear: 1, -1 in reverse, or 0.
+    pub fn direction(&self) -> f32 {
+        if self.ratio == 0.0 {
+            0.0
+        } else {
+            1.0f32.copysign(self.ratio)
+        }
+    }
+
+    /// Traction control for this step: the fastest `limit` lets each driven wheel turn. With all
+    /// of them in the air there is nothing to hold them to.
+    pub fn limit_slip(&mut self, wheels: usize, limit: impl Fn(usize) -> Option<f32>) {
+        let mut limits = [None; MAX_WHEELS];
+        for (wheel, slot) in limits.iter_mut().enumerate().take(wheels) {
+            if self.line.shares[wheel] > 0.0 {
+                *slot = limit(wheel);
+            }
+        }
+        self.limits = limits.iter().any(Option::is_some).then_some(limits);
+    }
+
+    /// The most the clutch may carry before the driven wheels together pass their limits.
+    fn cap(&self, axes: &[Axis]) -> f32 {
+        let Some(limits) = &self.limits else {
+            return f32::INFINITY;
+        };
+        let way = self.direction();
+        let mut torque = 0.0;
+        for (axis, limit) in axes.iter().zip(limits) {
+            if let Some(limit) = limit {
+                torque += (axis.drag * limit - axis.push) * way + axis.hold;
+            }
+        }
+        (torque / self.ratio.abs()).max(0.0)
+    }
+
+    /// The engine speed at those limits.
+    fn engine_limit(&self) -> f32 {
+        let Some(limits) = &self.limits else {
+            return f32::INFINITY;
+        };
+        let (mut speed, mut share) = (0.0, 0.0);
+        for (limit, part) in limits.iter().zip(&self.line.shares) {
+            if let Some(limit) = limit {
+                speed += part * limit;
+                share += part;
+            }
+        }
+        speed / share * self.ratio
     }
 
     /// The torque at the gearbox's output.
@@ -451,7 +522,7 @@ impl<'a> DriveStep<'a> {
                     .iter()
                     .map(|(wheel, part)| part * part / axes[usize::from(*wheel)].drag)
                     .sum();
-                let held = couple(before, most, stiffest, |torque| {
+                let held = couple(before, (-most, most), stiffest, |torque| {
                     let (mut apart, mut slope) = (0.0, 0.0);
                     for ((wheel, part), other) in ends.iter().zip(&others) {
                         let (speed, follows) =
@@ -479,19 +550,24 @@ impl<'a> DriveStep<'a> {
                                 (share * self.ratio) * (share * self.ratio) / axis.drag
                             })
                             .sum::<f32>();
-                    couple(before, grip, stiffest, |torque| {
-                        let (engine_speed, engine_follows) = engine.turn(torque);
-                        let (mut apart, mut slope) = (-engine_speed, engine_follows);
-                        for ((axis, share), other) in axes.iter().zip(shares).zip(&others) {
-                            let part = share * self.ratio;
-                            if part != 0.0 {
-                                let (speed, follows) = axis.turn(other + part * torque);
-                                apart += part * speed;
-                                slope += part * part * follows;
+                    couple(
+                        before,
+                        (-grip, grip.min(self.cap(axes))),
+                        stiffest,
+                        |torque| {
+                            let (engine_speed, engine_follows) = engine.turn(torque);
+                            let (mut apart, mut slope) = (-engine_speed, engine_follows);
+                            for ((axis, share), other) in axes.iter().zip(shares).zip(&others) {
+                                let part = share * self.ratio;
+                                if part != 0.0 {
+                                    let (speed, follows) = axis.turn(other + part * torque);
+                                    apart += part * speed;
+                                    slope += part * part * follows;
+                                }
                             }
-                        }
-                        (apart, slope)
-                    })
+                            (apart, slope)
+                        },
+                    )
                 }
                 _ => 0.0,
             };
@@ -562,13 +638,15 @@ impl<'a> DriveStep<'a> {
     fn engine(&self, motor: &Motor, state: &Drivetrain, h: f32) -> EngineAxis {
         let throttle = self.input.throttle;
         let inertia = motor.inertia / h;
+        // A clutch that still takes up needs the engine at the speed that closes it.
+        let taking_up = if motor.electric { 0.0 } else { motor.taken_up };
         EngineAxis {
             drag: inertia + motor.brake_nm * (1.0 - throttle) / motor.redline,
             push: inertia * state.engine_rad_s,
             given: throttle * full_torque(self.desc, state),
             idling: motor.peak_nm,
             idle: motor.idle,
-            redline: motor.redline,
+            redline: motor.redline.min(self.engine_limit().max(taking_up)),
             electric: motor.electric,
         }
     }

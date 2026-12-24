@@ -704,6 +704,7 @@ impl Parser<'_> {
             return Err(self.err(".match needs at least one $selector"));
         }
         let mut variants: Vec<Variant> = Vec::new();
+        let mut seen = BTreeSet::new();
         loop {
             self.skip_ws();
             if self.peek().is_none() {
@@ -717,7 +718,8 @@ impl Parser<'_> {
             self.skip_ws();
             self.expect("{{")?;
             let pattern = self.pattern(true)?;
-            if variants.iter().any(|v| v.keys == keys) {
+            // A set, so a hostile file full of variants still loads in linear-log time.
+            if !seen.insert(keys.clone()) {
                 return Err(LocError::DuplicateVariant);
             }
             variants.push(Variant { keys, pattern });

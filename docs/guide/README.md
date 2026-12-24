@@ -21,13 +21,17 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Draw menus, panels and text at screen resolution over a pixel canvas | [UI](ui.md) |
 | Translate the game's text: plurals, numbers, language switching, the missing-key check | [UI](ui.md#translate-my-games-text) |
 | Make menus readable by screen readers (labels, the audit) | [UI](ui.md#make-menus-readable-by-screen-readers) |
+| Read menus aloud for players without a screen reader | [UI](ui.md#read-menus-aloud) |
 | Read keys, pads, the mouse, clicks and touch | [Input](input.md) |
 | Walk a character, collide, walk to a clicked point | [Movement](movement.md) |
 | Make 3D ground slippery or slow; rivers, wind, bounce pads, knockback; swimming and diving | [Surfaces and pushes](surfaces.md) |
 | Aim a character's arms, spine and head at a target | [Aiming](aiming.md) |
-| Make many characters walk a navmesh, or a horde chase the player | [Crowds and hordes](crowds.md) |
+| Make many characters walk a navmesh, a horde chase the player, or enemies climb walls | [Crowds and hordes](crowds.md) |
+| Make enemies fly: hover over the player, go round walls, swoop | [Flying enemies](flying.md) |
 | Draw hundreds of 3D characters: a lighter mesh by distance | [Hordes](hordes.md) |
 | Follow the player with the camera: top-down, isometric, or 3D with shake, kick and landing dip | [Camera](camera.md) |
+| Fade what is close to the camera or hides the player, in 3D | [Camera](camera.md#3d-fade-what-gets-in-the-way) |
+| Build props and maps from code, and draw them in a few draws | [Shapes from code](shapes.md) |
 | Follow, aim, shake and cut the camera in 3D; first person | [3D camera](camera-3d.md) |
 | Load a 3D character, animate it, change how it walks, jumps and climbs | [3D characters](characters-3d.md) |
 | Light a 3D scene; sky, fog, exposure, shadows | [3D lighting](lighting-3d.md) |
@@ -40,7 +44,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Shade an isometric pixel scene: ramps, dither, shadows, light, sway | [Isometric style](iso-style.md) |
 | Run conversations with choices, barks and voice lines; cutscenes that switch data layers | [Dialogue and scenes](dialogue.md) |
 | Play music and sound effects | [Audio](audio.md) |
-| Ask where the water is for boats and swimming, and how many waves to use | [Water and waves](water.md) |
+| Ask where the water is for boats and swimming, draw the sea, and how many waves to use | [Water and waves](water.md) |
 | Build for the browser and package a release | [Web build](web.md) |
 | Check frames without a person looking: screenshots, replays, CPU frames | [Checking frames](checking-frames.md) |
 | Tell the engine team what is missing | [Engine feedback](engine-feedback.md) |

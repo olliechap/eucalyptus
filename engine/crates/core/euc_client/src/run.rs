@@ -351,6 +351,9 @@ where
                 if focused {
                     client.focus_gained();
                 }
+                if !focused {
+                    client.stop_narration();
+                }
                 if let Some(audio) = &mut client.audio {
                     audio.engine.set_focused(focused);
                 }

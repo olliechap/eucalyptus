@@ -34,7 +34,7 @@ Nothing else changes in the game: it reads the same actions, and `Hold { secs }`
 
 | Need | Use |
 |---|---|
-| The player's default for every holdable action | The `input.access.hold_assist` row on the settings screen's Accessibility page: hold, press to toggle, or repeated presses; `input.access.repeat_press_secs` is how long a repeated-press hold lasts after each press |
+| The player's default for every holdable action | The `input.access.hold_assist` row on the settings screen's Accessibility page: hold, press to toggle, or repeated presses; `input.access.repeat_press_secs` is how long a repeated-press hold lasts after each release |
 | A choice per action on a controls page | `client.input.runtime.map.set_hold_assist(PLAYER, action, Some(HoldAssist::Toggle))` (`None` goes back to the default); `hold_assist(PLAYER, action)` reads what is in force. The choices are saved in the player's binding profile |
 | Pausing drops a toggle | Nothing: opening a menu (`sample(true)`, or any context that consumes the action's controls) cancels a toggled action, and it stays off until the next press |
 | Drop toggles on death, a cutscene or focus loss | `client.input.runtime.map.release_assists(PLAYER)`, from the game's own code or its `focus` hook; the actions read `Canceled` at the next sample |
@@ -42,8 +42,38 @@ Nothing else changes in the game: it reads the same actions, and `Hold { secs }`
 | Whether an action is being held for the player | `map.assisted(PLAYER, action)`; frames sent to a server carry `InputFrameFlags::ACCESSIBILITY_TOGGLE` |
 
 Slowing the game down is not an input setting: a single-player game that offers it sets its own
-speed ([Slow motion and hit stop](time.md)). Swapping sticks, one-handed layouts (INPUT-21) and a second controller for a
-helper (INPUT-22) are still to come.
+speed ([Slow motion and hit stop](time.md)).
+
+## Stick swap and one-handed play
+
+Nothing to do for the controls: `input.access.stick_swap` and `input.access.one_handed` are rows on
+the settings screen's Accessibility page, and they move the pad's controls under your bindings. The
+game reads the same actions. Prompts are the game's to get right:
+
+| Need | Use |
+|---|---|
+| The label of an action's control, as the player reaches it | `client.input.label(ACTION)`: `Right Stick` with the sticks swapped, `LeftShoulder + DPadDown` for a left hand |
+| Drawn glyphs | `InputGlyphs::glyphs`: draw `image` when there is one; when `chord` is not empty, draw its glyphs with a plus between them; otherwise show `label` |
+| The physical control behind any bound one | `ActionMap::reached_by(PLAYER, &control)` |
+| A layout of your own | A `ControlRemap` (RON: pairs of controls, and a layer under a shift control) given to `client.input.runtime.map.set_control_remap(PLAYER, Some(remap))`; it takes the place of the player's two rows, so offer it as a choice |
+| A one-handed set of bindings for your actions | Your own preset with `ActionMap::add_preset`, under your own name |
+
+Do not write "hold LB" or "right stick" in text: ask for the label. An action bound to a shoulder
+button arrives when the button is let go under a one-handed layout, since a tap is what tells it
+from the shift.
+
+## A copilot: two pads, one player
+
+`input.access.copilot` on the Accessibility page lets a helper share the player's controls: the
+player turns it on, and the next controller pressed that no player has joins them. Both pads press
+the same actions, the stick pushed further wins, and rumble plays on both. A one-player game does
+nothing.
+
+| Need | Use |
+|---|---|
+| Your own "press a button on the helper's pad" page | `client.input.runtime.devices.set_copilot(PLAYER, Some(device))`, `None` to end it; `copilot(PLAYER)` reads it |
+| Local players who join by pressing a button | Set `devices.default_player = None`, `assign` each pad that joins, and offer a slot only when `devices.player_for(device)` is `None`: a copilot answers with the player it helps |
+| Copilot for a second local player | `runtime.apply_tuning(player, tuning)` with that player's own settings; the settings screen's row is the first player's |
 
 ## The mouse and clicks
 

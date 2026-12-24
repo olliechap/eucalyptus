@@ -8,12 +8,16 @@ use euc_reflect::settings::{Cond, PlayerScope as Player, SettingValue};
 use euc_reflect::LocKey;
 use euc_settings::*;
 
-const ROWS: [&str; 5] = [
+const ROWS: [&str; 9] = [
     PACING_KEY,
     PACING_HZ_KEY,
     AIM_ASSIST_TIER_KEY,
     "ui.subtitles.size",
     "ui.subtitles.background",
+    "ui.screen_reader",
+    "ui.narration",
+    "ui.narration_rate",
+    "ui.narration_volume",
 ];
 
 fn open() -> PlayerSettings {
@@ -64,6 +68,10 @@ fn the_new_rows_show_on_their_pages_with_their_scope() {
             Page::Accessibility,
             Player::Profile,
         ),
+        ("ui.screen_reader", Page::Accessibility, Player::Machine),
+        ("ui.narration", Page::Accessibility, Player::Profile),
+        ("ui.narration_rate", Page::Accessibility, Player::Profile),
+        ("ui.narration_volume", Page::Accessibility, Player::Profile),
     ] {
         assert_eq!(Page::of(key), page, "{key}");
         let rows = s.view(Some(page), &[]).rows;

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use euc_reflect::settings::{SettingValue, Values};
 
 use crate::cache::{Entry, IndexCache, OpenStats, SourceEntry, SourceHashCache, Stamp};
+use crate::fuzzy::NameIndex;
 use crate::graph::{DependencyGraph, EdgeKind, EdgeMask};
 use crate::id::{AssetId, ContentHash, UserId};
 use crate::meta::{
@@ -13,7 +14,7 @@ use crate::meta::{
     MetaFile, META_EXTENSION, META_FORMAT,
 };
 use crate::provenance::{now_unix_ms, Origin, ProvenanceEntry};
-use crate::record::{types, AssetRecord, CookedEntry, ImporterMeta, MetadataMap};
+use crate::record::{metrics, types, AssetRecord, CookedEntry, ImporterMeta, MetadataMap};
 use crate::search::{AssetQuery, QueryPage, Scored, TextIndex};
 use crate::validate::{
     builtin_rules, cycle_members, BudgetProfile, Severity, Trigger, ValidationCtx,
@@ -175,6 +176,8 @@ pub struct AssetDb {
     declared: BTreeMap<AssetId, Vec<DeclaredRef>>,
     graph: DependencyGraph,
     text: TextIndex,
+    /// Asset names, for [`AssetDb::search_fuzzy`].
+    names: NameIndex,
     pub(crate) settings: DbSettings,
     profiles: Vec<BudgetProfile>,
     /// Source records by their current bytes (ADB-06): every source with a `source_hash`.
@@ -650,6 +653,7 @@ impl AssetDb {
             && record.metadata != metadata
         {
             record.metadata = metadata;
+            self.refresh(id);
             self.changes.push(AssetRecordChanged::MetadataChanged(id));
         }
     }
@@ -719,6 +723,7 @@ impl AssetDb {
             self.declared.remove(&id);
             self.graph.remove(id);
             self.text.remove(id);
+            self.names.remove(id);
             self.changes.push(AssetRecordChanged::Deleted(id));
         }
     }
@@ -742,6 +747,11 @@ impl AssetDb {
             text.push(' ');
             text.push_str(description);
         }
+        for word in metadata_words(&record.metadata) {
+            text.push(' ');
+            text.push_str(&word);
+        }
+        self.names.set(id, &record.name);
         self.text.set(id, &text);
     }
 
@@ -832,13 +842,29 @@ impl AssetDb {
         true
     }
 
-    /// Full-text search over names, paths, types, tags and descriptions, filtered by `filter`.
+    /// Full-text search over names, paths, types, tags, descriptions and extracted metadata
+    /// (texture sizes, counts and lengths), filtered by `filter`.
     pub fn search_text(&self, text: &str, filter: &AssetQuery, k: usize) -> Vec<Scored> {
         self.text.search(text, k, |id| {
             self.records
                 .get(&id)
                 .is_some_and(|record| self.matches(record, filter))
         })
+    }
+
+    /// The `k` assets whose names are nearest `text`, best first, filtered by `filter`: the
+    /// command palette's search. It forgives typos, missing separators and word order, which
+    /// [`AssetDb::search_text`] does not; a score is at most 1, for the same name.
+    pub fn search_fuzzy(&self, text: &str, filter: &AssetQuery, k: usize) -> Vec<Scored> {
+        self.names
+            .search(text)
+            .filter(|hit| {
+                self.records
+                    .get(&hit.id)
+                    .is_some_and(|record| self.matches(record, filter))
+            })
+            .take(k)
+            .collect()
     }
 
     // ---------- Validation ----------
@@ -1306,6 +1332,7 @@ impl WriteTxn<'_> {
                             db.unindex_hash(hash, old_id);
                         }
                         db.text.remove(old_id);
+                        db.names.remove(old_id);
                     }
                     if let Some(path) = &record.source_path {
                         db.by_path.insert(path.clone(), id);
@@ -1380,6 +1407,46 @@ pub fn relative(root: &Path, path: &Path) -> Option<String> {
         .map(|part| part.as_os_str().to_string_lossy().into_owned())
         .collect();
     (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// The words extracted metadata adds to an asset's text: a texture's sizes (`2048px`, `2k`,
+/// `2048x1024`), counts with their names (`triangles 1200`), lengths in whole seconds (`12s`),
+/// text values as they are, and the names of flags that are on. Byte counts and other numbers
+/// say nothing a person would search for.
+fn metadata_words(metadata: &MetadataMap) -> Vec<String> {
+    let whole = |value: &SettingValue| {
+        let value = value.as_f64()?.round();
+        (1.0..=u32::MAX as f64)
+            .contains(&value)
+            .then_some(value as u32)
+    };
+    let mut words = Vec::new();
+    for (key, value) in metadata {
+        match (key.as_str(), value) {
+            (_, SettingValue::Text(text)) => words.push(text.clone()),
+            (_, SettingValue::Bool(on)) => words.extend(on.then(|| key.clone())),
+            (metrics::TEXTURE_PX, value) => {
+                if let Some(px) = whole(value) {
+                    words.push(format!("{px}px"));
+                    if px % 1024 == 0 {
+                        words.push(format!("{}k", px / 1024));
+                    }
+                }
+            }
+            (metrics::TRIANGLES | metrics::VERTICES | metrics::BONES, value) => {
+                words.extend(whole(value).map(|count| format!("{key} {count}")));
+            }
+            (metrics::AUDIO_SECONDS | metrics::CLIP_SECONDS, value) => {
+                words.extend(whole(value).map(|seconds| format!("{seconds}s")));
+            }
+            _ => {}
+        }
+    }
+    let side = |key: &str| metadata.get(key).and_then(whole);
+    if let (Some(width), Some(height)) = (side(metrics::WIDTH), side(metrics::HEIGHT)) {
+        words.push(format!("{width}x{height}"));
+    }
+    words
 }
 
 fn file_name(path: &str) -> String {

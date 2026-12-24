@@ -272,3 +272,126 @@ fn a_failed_load_leaves_nothing_behind_and_can_be_retried() {
     let spawned = client.spawn_scene("parts.obj", &options).unwrap();
     assert_eq!(spawned.instances().count(), 2);
 }
+
+/// A cupboard facing +Z: a frame, a door hinged a metre left of centre with a handle a metre
+/// from the hinge, an empty node on the handle, and a drawer. `open` turns the door a quarter
+/// turn about Y over a second and `slide` brings the drawer half a metre forward over two.
+fn cupboard() -> String {
+    let mut bin: Vec<f32> = vec![-0.1, -0.1, 0.0, 0.1, -0.1, 0.0, 0.0, 0.1, 0.0];
+    bin.extend([0.0, 1.0]);
+    bin.extend([0.0, 0.0, 0.0, 1.0, 0.0, 0.70710677, 0.0, 0.70710677]);
+    bin.extend([0.0, 2.0]);
+    bin.extend([0.0, -0.4, 0.0, 0.0, -0.4, 0.5]);
+    let bytes: Vec<u8> = bin.iter().flat_map(|v| v.to_le_bytes()).collect();
+    format!(
+        r#"{{"asset": {{"version": "2.0"}}, "scene": 0, "scenes": [{{"nodes": [0]}}],
+  "nodes": [
+    {{"name": "frame", "mesh": 0, "children": [1, 4], "translation": [0, 1, 0]}},
+    {{"name": "hinge", "children": [2], "translation": [-1, 0, 0]}},
+    {{"name": "door", "mesh": 0, "children": [3], "translation": [1, 0, 0]}},
+    {{"name": "grip", "translation": [0, 0, 0.25]}},
+    {{"name": "drawer", "mesh": 0, "translation": [0, -0.4, 0]}}
+  ],
+  "meshes": [{{"name": "part", "primitives": [{{"attributes": {{"POSITION": 0}}}}]}}],
+  "animations": [
+    {{"name": "open", "channels": [{{"sampler": 0, "target": {{"node": 1, "path": "rotation"}}}}],
+      "samplers": [{{"input": 1, "output": 2}}]}},
+    {{"name": "slide", "channels": [{{"sampler": 0, "target": {{"node": 4, "path": "translation"}}}}],
+      "samplers": [{{"input": 3, "output": 4}}]}}],
+  "accessors": [
+    {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [-0.1, -0.1, 0], "max": [0.1, 0.1, 0]}},
+    {{"bufferView": 1, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]}},
+    {{"bufferView": 2, "componentType": 5126, "count": 2, "type": "VEC4"}},
+    {{"bufferView": 3, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [2]}},
+    {{"bufferView": 4, "componentType": 5126, "count": 2, "type": "VEC3"}}],
+  "bufferViews": [
+    {{"buffer": 0, "byteLength": 36}},
+    {{"buffer": 0, "byteOffset": 36, "byteLength": 8}},
+    {{"buffer": 0, "byteOffset": 44, "byteLength": 32}},
+    {{"buffer": 0, "byteOffset": 76, "byteLength": 8}},
+    {{"buffer": 0, "byteOffset": 84, "byteLength": 24}}],
+  "buffers": [{{"byteLength": {}, "uri": "data:application/octet-stream;base64,{}"}}]}}"#,
+        bytes.len(),
+        euc_asset_pipeline::encode_base64(&bytes)
+    )
+}
+
+#[test]
+fn a_spawned_scene_poses_its_own_parts() {
+    let mut client = client();
+    std::fs::write(content_dir().join("cupboard.gltf"), cupboard()).unwrap();
+    let at = WorldPos(DVec3::new(10.0, 0.0, 0.0));
+    let options = SceneOptions::at(at);
+    let mut scene = client.spawn_scene("cupboard.gltf", &options).unwrap();
+    let other = client.spawn_scene("cupboard.gltf", &options).unwrap();
+    assert!(scene.skipped.is_empty(), "{:?}", scene.skipped);
+    let clips: Vec<(String, f32)> = scene.clips().map(|(n, s)| (n.into(), s)).collect();
+    assert_eq!(clips, [("open".into(), 1.0), ("slide".into(), 2.0)]);
+
+    let part = |client: &Client, scene: &euc_client::SceneInstance, name: &str| {
+        let node = scene.nodes.iter().find(|n| n.name == name).unwrap();
+        let (p, _, _) = client.renderer.scene().pose(node.instances[0]).unwrap();
+        p.relative_to(at)
+    };
+    let near = |a: Vec3, x: f32, y: f32, z: f32| {
+        assert!((a - Vec3::new(x, y, z)).length() < 1e-4, "{a:?}");
+    };
+    let rest: Vec<Vec3> = ["frame", "door", "drawer"]
+        .iter()
+        .map(|n| part(&client, &scene, n))
+        .collect();
+
+    // The door swings about its hinge, a node with no mesh; the frame and the drawer stay.
+    let gpu = client.renderer.scene_mut();
+    scene.pose(gpu, "open", 1.0).unwrap();
+    near(part(&client, &scene, "door"), -1.0, 1.0, -1.0);
+    assert_eq!(part(&client, &scene, "frame"), rest[0]);
+    assert_eq!(part(&client, &scene, "drawer"), rest[2]);
+    // The empty node on the handle goes with it, and another spawn does not.
+    let (grip, turn, _) = scene.node_place("grip").unwrap();
+    near(grip.relative_to(at), -0.75, 1.0, -1.0);
+    near(turn.rotate(Vec3::new(0.0, 0.0, 1.0)), 1.0, 0.0, 0.0);
+    assert_eq!(part(&client, &other, "door"), rest[1]);
+
+    // A second clip moves its own part and leaves the door open; past its end it holds.
+    let gpu = client.renderer.scene_mut();
+    scene.pose(gpu, "slide", 1.0).unwrap();
+    near(part(&client, &scene, "drawer"), 0.0, 0.6, 0.25);
+    near(part(&client, &scene, "door"), -1.0, 1.0, -1.0);
+    let gpu = client.renderer.scene_mut();
+    scene.pose(gpu, "slide", 9.0).unwrap();
+    near(part(&client, &scene, "drawer"), 0.0, 0.6, 0.5);
+
+    // The scene moves as one with its parts where they are.
+    let half_turn = Quat::from_axis_angle(Vec3::UP, std::f32::consts::PI);
+    let gpu = client.renderer.scene_mut();
+    scene.set_transform(gpu, at, half_turn, Vec3::ONE).unwrap();
+    near(part(&client, &scene, "drawer"), 0.0, 0.6, -0.5);
+    let gpu = client.renderer.scene_mut();
+    scene
+        .set_transform(gpu, at, Quat::IDENTITY, Vec3::ONE)
+        .unwrap();
+
+    // Code moves a part by name, from where it is, and its children follow.
+    let mut local = scene.node_local("hinge").unwrap();
+    local.rotation = Quat::IDENTITY;
+    local.translation.y += 0.5;
+    let gpu = client.renderer.scene_mut();
+    scene.set_node(gpu, "hinge", local).unwrap();
+    near(part(&client, &scene, "door"), 0.0, 1.5, 0.0);
+
+    let gpu = client.renderer.scene_mut();
+    scene.reset_pose(gpu).unwrap();
+    for (name, rest) in ["frame", "door", "drawer"].iter().zip(&rest) {
+        assert_eq!(part(&client, &scene, name), *rest, "{name}");
+    }
+
+    // A wrong name or a bad number is an error that says so, and moves nothing.
+    let gpu = client.renderer.scene_mut();
+    let error = scene.pose(gpu, "close", 0.0).unwrap_err();
+    assert!(error.contains("open, slide"), "{error}");
+    assert!(scene.set_node(gpu, "lid", local).is_err());
+    local.scale.x = f32::NAN;
+    assert!(scene.set_node(gpu, "hinge", local).is_err());
+    assert_eq!(part(&client, &scene, "door"), rest[1]);
+}

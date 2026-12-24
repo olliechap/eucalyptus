@@ -38,7 +38,7 @@
   borrowed descriptions, attachment lists on the stack, the encoder's lists and breadcrumbs
   reused; what a steady frame's passes still allocate is `wgpu`'s own (33 in the renderer's
   bench, from 171).
-- The Vulkan backend's first slice (RHI-10a, review): `euc_rhi_vulkan` over `ash` lists Vulkan 1.3
+- The Vulkan backend's first slice (RHI-10a, done): `euc_rhi_vulkan` over `ash` lists Vulkan 1.3
   adapters with their caps and memory heaps and makes a device with graphics, async compute and
   copy queues on the adapter's families, one timeline of serials, timeline fences and pooled
   command lists; the CTS's instance, device and queue files run on it through a `target` module.
@@ -583,7 +583,7 @@ area joins) gated by backend.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | RHI-09 | review |
+| P4 | L | RHI-09 | done |
 
 **Goal.** A new crate, `euc_rhi_vulkan`, opens Vulkan through `ash`, lists the adapters it can
 use with the `DeviceCaps` a Vulkan 1.3 device reports, and makes a device whose graphics, async
@@ -760,10 +760,12 @@ Still open:
   (architect, delegated, 2026-12-08, `reviews/p4-pr895-retro-review.md`); the lavapipe tests
   under the Khronos layer stand in for §7.3's Miri test, and BUILD-40 makes the gate run the
   layer.
-- Held for RHI-37 (built, review), which keeps timeline wait and signal values within
+- Hold lifted (`reviews/rhi-reconciled-ruling.md`): RHI-37 is done with it, and keeps timeline wait and signal values within
   `maxTimelineSemaphoreValueDifference` (`reviews/done-sweep/batch38-ruling-a.md`).
 - Carried to VER-23: the queue plan and the timeline on a discrete GPU with dedicated compute and
   transfer families.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rhi-reconciled-ruling.md`. The hold is lifted with RHI-37. The discrete-GPU run is on VER-23. Base: main `b7a0eda19`, gated as `73a1cd775` (same tree, `7a5468ad`). Every dependency is `done`.
 
 ### RHI-10b Vulkan memory: TLSF heaps, buffers, textures and aliasing
 
@@ -851,7 +853,7 @@ with allocations on lavapipe. Validation layer clean.
 `from_raw` on every handle type, and `ValidationKind::Aliasing` (code 10). On lavapipe with the
 Khronos layer on and clean: the Vulkan CTS target runs 67 tests (44 before), `tests/vulkan.rs` 21
 (15 before), the unit tests 22; `euc_rhi`'s CTS 462 (451 before) and its unit tests 85.
-Provisional on: RHI-10a (review).
+Provisional on: RHI-10a (done).
 Choices:
 - **One set of handle types.** The Vulkan backend hands out `euc_rhi`'s `Buffer`, `Texture` and
   `TransientHeap` (made with the new `from_raw`) from its own generational pools, so a handle
@@ -945,6 +947,9 @@ Still open:
   heap or past `maxMemoryAllocationCount` is refused before the driver sees it (M2); multisampled
   `STORAGE` textures are refused (L1); `MappedPtr::add` is `unsafe` (L2); `Tlsf::free` checks a
   stale allocation in release builds too (L3).
+- Held at the done sweep (delegated, `reviews/rhi-reconciled-ruling.md`): R1, a buffer size near
+  `u64::MAX` wraps to 0; R2, the type filter does not skip AMD's device-coherent memory. Fixed as
+  that file says, no further read is needed.
 - Person check: that freed memory is never reused before its serial completes
   (`destroyed_memory_is_reused_only_after_its_serial_completes`, `a_collect_frees_only_serials_that_completed`).
 - Person check, met (architect, delegated, sweep-all-e-ruling.md): `Barrier::Aliasing` takes `Placed`, and `ValidationKind::Aliasing` is stable code 10; the `euc_rhi` side of #900 is signed off there. The `euc_rhi_vulkan` code waits on its own retro review.
@@ -1017,7 +1022,7 @@ persistent mapping in `memory.rs`, last-use serials on buffers, and the submit h
 `queue.rs`. On lavapipe with the Khronos layer on and clean: the Vulkan CTS target runs 91 tests
 (67 before; the staging file joins), the unit tests 30 (22 before), `tests/vulkan.rs` 21;
 `euc_rhi`'s CTS 462 and its unit tests 87.
-Provisional on: RHI-10b (review), RHI-10a (review).
+Provisional on: RHI-10b (review), RHI-10a (done).
 Choices:
 - **One chunk model for both backends.** `StagingCore` (placement, closing at each submit,
   pinned chunks tagged at `end_frame`, retire at `completed`, trim, stats and events) moved from
@@ -1103,6 +1108,10 @@ Still open:
   tests cover fills against a submit and in-place writes against a submit (L4:
   `uploads_from_many_threads_land_whole_while_another_submits`,
   `in_place_writes_never_tear_under_a_submit_that_reads_them`).
+- Held at the done sweep (delegated, `reviews/rhi-reconciled-ruling.md`): R3, a submit checks the
+  staging frame before it takes the submit lock; R4, two staged writes to one destination have no
+  barrier between them; R5, a chunk can be destroyed while a list that names it is recording. Only
+  R5's fix needs a further read.
 - Person check: that no chunk is reused before its serial completes (the shared `StagingCore`
   and its property test `staging_alloc_and_retire_hold_their_invariants`; on Vulkan
   `chunks_stay_mapped_for_their_life`), and that an in-place write never races a submit
@@ -1184,7 +1193,7 @@ calls), `src/mapped.rs` (a buffer mapped for its life, now a staging chunk's too
 `queue.rs`. On lavapipe with the Khronos layer (1.3.275) on and clean: the Vulkan CTS target runs
 182 tests (91 before), the unit tests 73, `tests/vulkan.rs` 21; `euc_rhi`'s CTS 473 and its unit
 tests 98. Forty-one deliberate breakages of the new code each fail a test.
-Provisional on: RHI-10c, RHI-10b, RHI-10a (all review).
+Provisional on: RHI-10c, RHI-10b (both review).
 Choices:
 - **One chunk model for both backends**, as RHI-10c did for staging: `ReadbackCore` and the wakers
   moved from `euc_rhi/src/readback.rs` with their tests, and both rings drive them. On Vulkan the
@@ -1250,6 +1259,8 @@ Still open:
 - For RHI-11, from that re-read: a placed texture's first layout move runs at the front of the next
   graphics submit, before the caller's aliasing barrier, so on real hardware it may destroy bytes
   that submit still uses in the same memory. It must move to the aliasing barrier.
+- Its own code is approved (delegated, `reviews/rhi-reconciled-ruling.md`); it is marked with
+  RHI-10c.
 - Person check: a read never sees bytes from before its copy completed
   (`an_in_place_read_lands_only_after_the_work_before_it`,
   `a_pending_read_runs_before_the_lists_of_the_submit_that_carries_it`,
@@ -2666,7 +2677,7 @@ exactly one read starts, the other gets `RhiError::Validation`, and the one land
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | RHI-10a | review |
+| P4 | S | RHI-10a | done |
 
 **Order.** RHI-37 starts with RHI-10a at `review` (`cargo run -p xtask -- plan --ready --allow-review`): RHI-10a is held until RHI-37 is done, and RHI-37's code fixes what RHI-10a merged, so neither waits on the other (`reviews/done-sweep/batch48-ruling-a.md`, "RHI-10a and the chain").
 
@@ -2709,7 +2720,7 @@ tests pass with the Khronos layer installed and clean.
 **Built (review).** As above, in `queue.rs`, with the limit read into the adapter
 (`caps.rs`). On lavapipe with the Khronos layer (1.3.275) on and clean: 51 unit tests, 91 CTS
 tests and 21 in `vulkan.rs`.
-Provisional on: RHI-10a (review).
+Provisional on: RHI-10a (done).
 Choices:
 - **Outstanding waits count too.** Vulkan measures a value against every outstanding wait and
   signal, not only the current value, so a fence and a queue semaphore each remember the waits of
@@ -2750,6 +2761,8 @@ Still open:
   signed them off (architect, delegated: Decision Maker, Opus 5.5;
   `reviews/rhi37-rhi10b-rhi10c-reread.md`), on condition that the full `xtask ci` passes at the
   merged head with the Khronos layer clean.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rhi-reconciled-ruling.md`. Approved; marked with RHI-10a, which was held for it. Base: main `b7a0eda19`, gated as `73a1cd775` (same tree, `7a5468ad`). Every dependency is `done`.
 
 ### RHI-38 A staged write and an in-place read of one buffer exclude each other
 
@@ -3497,7 +3510,7 @@ process.
    - CONTRIBUTING (Checks): the new last-line form.
    - `docs/agents.md` ("Say what could not run"): a serial run is said in the PR.
    - Update build-system's and rhi's Implementation status and `progress.md`'s rows.
-7. **Not in scope.** No engine lock and no layer settings. No agent downloads or builds a layer: the implementer's attempt was refused by the permission check, which must not be retried or worked around (see "Needs a person").
+7. **Not in scope.** No engine lock and no layer settings. No agent downloads or builds a layer: the implementer's attempt was refused by the permission check, which must not be retried or worked around (see "Needs a person"). This is a standing rule for every agent: `reviews/validation-layer-ruling.md`.
 
 **Tests.** `gpu.rs` unit tests:
 - version parsing: "1.3.275", "1.4.304", "1.4.363", a missing field and garbage;
