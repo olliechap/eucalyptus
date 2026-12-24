@@ -8,6 +8,7 @@ use std::any::{Any, TypeId};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::Entity;
+use crate::bundle::Part;
 pub(crate) use crate::chunk::Chunk;
 
 pub(crate) const SPARSE_EMPTY: u32 = u32::MAX;
@@ -66,6 +67,7 @@ impl<T> TypedCol<T> {
     // comes and goes at a chunk boundary, as in an archetype an entity passes through while
     // its components are inserted one by one, does not allocate and zero a block each time.
 
+    #[inline]
     fn push(&mut self, value: T) {
         // As in `get`: a constant, not `self.cap`, so the division is a multiply (ECS-45).
         let cap = const { chunk_capacity::<T>() };
@@ -212,6 +214,26 @@ pub(crate) struct Slot {
 
 impl Slot {
     #[inline]
+    fn typed_mut<T: 'static>(&mut self) -> &mut TypedCol<T> {
+        let column = self.column.as_any_mut().downcast_mut::<TypedCol<T>>();
+        column.expect("ecs column type mismatch")
+    }
+
+    /// Adds a row holding `value`, added and changed at `stamp`.
+    #[inline]
+    pub(crate) fn push<T: Send + Sync + 'static>(&mut self, value: T, stamp: u32) {
+        self.typed_mut::<T>().push(value);
+        self.changed.push(AtomicU32::new(stamp));
+        self.added.push(stamp);
+    }
+
+    /// Swaps `row`'s value with `value`, changed at `stamp`; its added tick is kept.
+    pub(crate) fn swap<T: 'static>(&mut self, row: usize, value: &mut T, stamp: u32) {
+        std::mem::swap(self.typed_mut::<T>().get_mut(row), value);
+        *self.changed[row].get_mut() = stamp;
+    }
+
+    #[inline]
     fn drop_row(&mut self, row: usize) {
         self.column.swap_remove_drop(row);
         // As `swap_remove`, without its panic paths or the old ticks.
@@ -246,6 +268,40 @@ fn known_move(moves: &[(TypeId, u32)], ty: TypeId) -> Option<usize> {
         .map(|(_, to)| *to as usize)
 }
 
+/// How a run of a bundle's components is stored on a row of the table that keeps the plan
+/// (ECS-41).
+pub(crate) struct BundlePlan {
+    /// The bundle's type and the run's first component in it.
+    pub key: (TypeId, u8),
+    /// The table that holds the run: this one when it holds every type already.
+    pub to: u32,
+    /// One past the run's last component; the first one for an empty run.
+    pub end: u8,
+    /// Whether any component of the run is held already.
+    pub replaces: bool,
+    /// One per component of the run.
+    pub slots: Box<[PlanSlot]>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PlanSlot {
+    /// The component's column in the table `to`.
+    pub at: u32,
+    /// Whether the row holds the type already.
+    pub held: bool,
+}
+
+impl PlanSlot {
+    fn store(self, slots: &mut [Slot], row: usize, part: &mut dyn Part, stamp: u32) {
+        let slot = &mut slots[self.at as usize];
+        if self.held {
+            part.swap(slot, row, stamp);
+        } else {
+            part.push(slot, stamp);
+        }
+    }
+}
+
 pub(crate) struct Archetype {
     pub signature: Vec<TypeId>,
     pub entities: Vec<Entity>,
@@ -256,6 +312,8 @@ pub(crate) struct Archetype {
     /// Dropped by [`Self::forget_moves`] when a restore changes the world's tables or edges.
     added_to: Vec<(TypeId, u32)>,
     removed_to: Vec<(TypeId, u32)>,
+    /// Sorted by key; dropped with the moves above (ECS-41).
+    plans: Vec<BundlePlan>,
     /// Whether the signature holds a hooked type, and how many hooks the world had when that
     /// was worked out (ECS-45). The hook table only grows.
     pub hooked: Option<(usize, bool)>,
@@ -269,6 +327,7 @@ impl Archetype {
             slots: Vec::new(),
             added_to: Vec::new(),
             removed_to: Vec::new(),
+            plans: Vec::new(),
             hooked: None,
         }
     }
@@ -280,6 +339,7 @@ impl Archetype {
             slots: Vec::new(),
             added_to: Vec::new(),
             removed_to: Vec::new(),
+            plans: Vec::new(),
             hooked: None,
         }
     }
@@ -365,6 +425,66 @@ impl Archetype {
     pub(crate) fn forget_moves(&mut self) {
         self.added_to.clear();
         self.removed_to.clear();
+        self.plans.clear();
+    }
+
+    /// Where the plan for `key` is, or where it goes.
+    #[inline]
+    pub(crate) fn plan_at(&self, key: (TypeId, u8)) -> Result<usize, usize> {
+        self.plans.binary_search_by(|plan| plan.key.cmp(&key))
+    }
+
+    pub(crate) fn keep_plan(&mut self, plan: BundlePlan) -> usize {
+        let at = self.plan_at(plan.key).unwrap_or_else(|at| at);
+        self.plans.insert(at, plan);
+        at
+    }
+
+    /// Plan `at`'s `to`, `end` and `replaces`.
+    #[inline]
+    pub(crate) fn plan_target(&self, at: usize) -> (usize, usize, bool) {
+        let plan = &self.plans[at];
+        (plan.to as usize, usize::from(plan.end), plan.replaces)
+    }
+
+    pub(crate) fn slot_index(&self, ty: TypeId) -> usize {
+        self.signature.binary_search(&ty).expect("column")
+    }
+
+    /// Writes a run this table holds every type of over `row`, as plan `at` says.
+    pub(crate) fn write_run(
+        &mut self,
+        at: usize,
+        row: usize,
+        run: &mut [&mut dyn Part],
+        stamp: u32,
+    ) {
+        for (slot, part) in self.plans[at].slots.iter().zip(run) {
+            slot.store(&mut self.slots, row, &mut **part, stamp);
+        }
+    }
+
+    /// Moves `row` to the end of `to`, the table plan `at` leads to, and stores the run there:
+    /// new types added and changed at `stamp`, held ones changed. The other columns keep their
+    /// ticks. No value is dropped. Returns the entity moved into `row` and the new row.
+    pub(crate) fn move_row_run(
+        &mut self,
+        at: usize,
+        row: usize,
+        to: &mut Archetype,
+        run: &mut [&mut dyn Part],
+        stamp: u32,
+    ) -> (Option<Entity>, u32) {
+        let (swapped, new_row) = self.move_entity(row, to);
+        let mut into = to.slots.iter_mut();
+        for slot in &mut self.slots {
+            let same = into.find(|target| target.ty == slot.ty);
+            slot.move_row(row, same.expect("column"));
+        }
+        for (slot, part) in self.plans[at].slots.iter().zip(run) {
+            slot.store(&mut to.slots, new_row as usize, &mut **part, stamp);
+        }
+        (swapped, new_row)
     }
 
     /// Moves `row` to the end of `to`, whose signature is this one's plus `T`, with `value` as

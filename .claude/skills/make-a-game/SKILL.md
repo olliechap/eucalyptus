@@ -70,6 +70,10 @@ content package, `--key <file>`, which signs the package and makes the game refu
 key file stays outside every repository; a person makes and keeps the release key (guide page
 `web.md`, "Sign the content").
 
+For 3D on phones, leave the Phone preset and automatic quality on, and give the engine the game's own
+steps (`Client::set_quality_ladder`) where it can draw less, such as a smaller crowd (guide page
+`web.md`, "3D on a phone").
+
 ## 5. Hold the tick on a streamed map
 
 A game whose map streams (a `.tilechunks` map and `StreamedTileMap`, guide page `big-maps.md`)

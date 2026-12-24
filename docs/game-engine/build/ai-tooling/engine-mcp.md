@@ -2019,6 +2019,31 @@ tests. Reviewed in `reviews/guide-pr1048-starter3-review.md`.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 14: MARK; built in #1048 (`814522069`); reviewed in `reviews/guide-pr1048-starter3-review.md` (its conditions met; security approved there); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
+### MCP-44 Long netsim test steps outlast a loaded host
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | XS | MCP-36 | review |
+
+**Goal.** Filed by `reviews/p5/batch4-ruling.md` (point 6). A replay test in `tests/netsim.rs` failed
+once on a loaded machine with 144 ticks missing. The likely cause: its 2,400-tick `session_step`
+reached the 30 s wall budget, which stops at a multiple of 16 ticks, and the test did not look at
+`truncated`. The test should not depend on how busy the machine is.
+
+**Change.** `euc_engine_mcp`: `tests/netsim.rs` and `tests/process.rs` only. The networked test
+projects set `mcp.netsim_call_budget_s` to 600, and every step there asserts that it ran whole. The
+default budget, the test of a budget of 0 and every equality assertion stay.
+
+**Done when.** `cargo test -p euc_engine_mcp --test netsim --test process`.
+
+**Built (review).** As the text. Provisional on: MCP-36.
+
+Still open:
+- The failure was not reproduced, so its cause is the likely one, not a proven one. If it comes
+  back, the new assertion names a cut step.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md); MCP-36.
+
 ## Module rules for implementers
 
 1. MCP never writes source files; tools write only the outputs their descriptors declare.

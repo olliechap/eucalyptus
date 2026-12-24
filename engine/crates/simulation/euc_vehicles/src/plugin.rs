@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use crate::telemetry::{TelemetrySystem, VehicleTelemetry};
 use crate::wheels::{step_wheels, ChassisForces, ChassisKinematics, WheelStepContext, Wheels};
 use crate::{
-    Fidelity, SurfaceGripTable, TyreModelKind, Vehicle, VehicleError, VehicleInput, VehicleModel,
-    VehicleModels,
+    AssistMask, Fidelity, SurfaceGripTable, TyreModelKind, Vehicle, VehicleError, VehicleInput,
+    VehicleModel, VehicleModels,
 };
 
 /// Gives each vehicle the body its model and fidelity call for, before
@@ -45,7 +45,15 @@ impl VehicleSet {
 }
 
 /// The settings this crate reads.
-pub const SETTING_KEYS: [&str; 2] = ["vehicles.substeps", "vehicles.tyre_model"];
+pub const SETTING_KEYS: [&str; 7] = [
+    "vehicles.substeps",
+    "vehicles.tyre_model",
+    "vehicles.assists_default.abs",
+    "vehicles.assists_default.tcs",
+    "vehicles.assists_default.esc",
+    "vehicles.assists_default.steering",
+    "vehicles.assists_default.countersteer",
+];
 
 /// How a world's vehicles are simulated, beside what each model says.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,6 +63,9 @@ pub struct VehicleSettings {
     /// `vehicles.substeps` (live): how many the drivetrain and the tyres are solved in at Full
     /// fidelity, 1 to 16.
     pub substeps: u32,
+    /// `vehicles.assists_default.*` (live): the assists a vehicle may use where its input does not
+    /// say. One that its description has switched off stays off.
+    pub assists: AssistMask,
     /// How wet the ground is, 0 to 1. Not a setting: gameplay writes it from the weather
     /// (module decision VEH-D6).
     pub wetness: f32,
@@ -65,6 +76,7 @@ impl Default for VehicleSettings {
         Self {
             tyre_model: TyreModelKind::default(),
             substeps: 4,
+            assists: AssistMask::ALL,
             wetness: 0.0,
         }
     }
@@ -82,6 +94,23 @@ impl VehicleSettings {
         }
         if let Some(SettingValue::Int(substeps)) = values.get("vehicles.substeps") {
             self.substeps = (*substeps).clamp(1, 16) as u32;
+        }
+        for (key, on) in [
+            ("vehicles.assists_default.abs", &mut self.assists.abs),
+            ("vehicles.assists_default.tcs", &mut self.assists.tcs),
+            ("vehicles.assists_default.esc", &mut self.assists.esc),
+            (
+                "vehicles.assists_default.steering",
+                &mut self.assists.steering,
+            ),
+            (
+                "vehicles.assists_default.countersteer",
+                &mut self.assists.countersteer,
+            ),
+        ] {
+            if let Some(SettingValue::Bool(value)) = values.get(key) {
+                *on = *value;
+            }
         }
     }
 }
@@ -414,6 +443,7 @@ impl SimulateSystem {
                     tyres: settings.tyre_model,
                     wetness: settings.wetness,
                     substeps: settings.substeps,
+                    assists: settings.assists,
                     dt: desc.tick_dt(),
                 };
                 work.forces = step_wheels(

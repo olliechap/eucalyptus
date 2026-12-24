@@ -5373,6 +5373,53 @@ and `join` (mirroring, missing attributes, refusals, blocks, places far from the
 
 **Built (review).** As scoped.
 
+### REND-61 Ask only for the draws a list holds
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | REND-16, VER-75 | review |
+
+**Goal.** A browser has no draw count buffer (`MULTI_DRAW_INDIRECT_COUNT`), so there a pass over the
+draw lists asked for every draw each bin had room for: 1,024 draws in each of 8 bins, for the default
+pass and each of the town's 8 materials, or 73,728 `drawIndexedIndirect` calls a frame, nearly all of
+them empty. The browser checks each one. On the Pixel 6 (VER-75) that left 62 ms a frame with almost
+nothing drawn.
+
+**Built.**
+- `RenderGraph::set_draw_counts` says how many draws each bin of a list holds. `renderer.direct_draws`
+  makes its lists on the CPU, so it says so every frame.
+- Every pass over the scene's lists asks for that many, and leaves out a bin that holds none, with its
+  pipeline and bind groups. A list whose maker says nothing is drawn as before.
+- `EncoderStats::indirect_draws` and `FrameReport::indirect_draws` count the indirect draws asked for.
+
+VER-75's town now asks for 27 a frame.
+
+**Not covered (REND-62).** Lists the GPU culls: only the GPU knows their counts. The web client does
+not run that culling.
+
+**Tests.** `passes_ask_only_for_the_draws_the_lists_hold`; `web_phone`'s `tests/town.rs` holds every
+phase under 500 indirect draws. `xtask web-3d`'s picture is past its golden's limit (mean 0.01) with or
+without this: 0.0163 before it and 0.0186 with it and RHI-46, on Chrome 159 against a golden from
+Chrome 158. The two differ at edges and in shadow noise. With this alone the run timed out (RHI-46).
+
+**Ruling (the Decision Maker, 2026-12-24, not Ollie).** Approved, `RenderGraph::set_draw_counts` and
+`EncoderStats::indirect_draws` signed off; the golden does not change here.
+
+**Spec.** Renderer spec, "Implementation status".
+
+### REND-62 Fewer empty draws after GPU culling without a count buffer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P7 | S | REND-61 | todo |
+
+**Scope.** On a device without `MULTI_DRAW_INDIRECT_COUNT`, a pass over lists the GPU culled still asks
+for every draw a bin has room for. Bound it by what the CPU knows before culling, such as the
+instances or meshes in each bin. It matters once a page runs `euc_geometry`'s culling; no page does
+yet. Filed by REND-61.
+
+**Spec.** Renderer spec, "Implementation status".
+
 ## Module rules for implementers
 
 1. No feature names another; shared resources go through `uses`.

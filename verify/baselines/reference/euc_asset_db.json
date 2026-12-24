@@ -159,6 +159,19 @@
       "updated_from": ""
     },
     {
+      "bench": "euc_asset_db::bench_branch_switch",
+      "metric": "Branch switch of 10k files, 100k-asset folder (update from the list of changed paths)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 3.0,
+      "hard_limit": 10.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/assets/asset-database.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
       "bench": "euc_asset_db::bench_mreg_resolve",
       "metric": "Runtime registry resolve",
       "unit": "s",

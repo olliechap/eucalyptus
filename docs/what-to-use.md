@@ -39,6 +39,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | NPC sight cone, hearing and reaction delay | `euc_gameplay_topdown::Perception`, `SoundEvent`, `heard_by` |
 | 3D ground that is slippery, slow or bouncy | `euc_gameplay::SurfaceMovement`, by physics `SurfaceType` (GAME-67) |
 | Rivers, wind, bounce pads, low gravity, knockback on a 3D pawn | `euc_gameplay::MovementVolume` on a sensor, `MovementPush` on the pawn (GAME-68) |
+| Swimming, diving and breath on a 3D pawn | `MovementVolume { swim: true, .. }` or `MovementPush::water`, and `Breath` (GAME-69) |
 | A 3D character's arms, spine and head aimed at a target | `euc_animation::AimLayers` (ANIM-35) |
 | A camera that follows with a dead zone | `euc_gameplay_topdown::FollowCamera2d` (any units, so projected pixels work too) |
 | A 3D camera behind the shoulder or in the eyes, with shake, kick, landing dip, smoothed steps and a wider view at speed | `euc_gameplay::camera::CameraRig` with `CameraParams::feel`; `ShakeTriggers::on` and `kick_on` (guide: [Camera](guide/camera.md)) |
@@ -54,7 +55,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Which regions to generate or load round the player, and which to drop | `euc_tilemap::StreamedGrid` and `StreamChanges` |
 | Collision for regions as they arrive | `CollisionWorld::insert_chunk` and `remove_chunk` (a missing chunk reads as the `outside` value) |
 | Laying out regions as the player walks and dropping them, collision and props together | `euc_tilemap::StreamedRegions::update` with a `load` callback (`RegionLoad::set_cells`, `add_blocker`, `contains` to skip props drawn past the edge) and an `unload` callback |
-| A 2D map larger than memory, streamed around the camera | Cook it with `euc_tilemap_cook::MapCooker::cook_chunked` (`.tilechunks`); `euc_tilemap::StreamedTileMap` with `IoChunkReads` over `content.io()`: `update` each frame, `visible_sets` to draw, `value_cells` in `StreamedRegions`' `load`, and hold the fixed tick until `ready`; `charge_to` shows its memory in the IO overlay; `set_tile` and `set_value` edit it, `save_edits` and `restore_edits` carry the edits through a save (guide: `docs/guide/big-maps.md`) |
+| A 2D map larger than memory, streamed around the camera | Cook it with `eucalyptus-cook tilemap chunks`, or `euc_tilemap_cook::MapCooker::cook_chunked` (`.tilechunks`; `cook_world` joins a Tiled `.world` file or an LDtk world into one map); `euc_tilemap::StreamedTileMap` with `IoChunkReads` over `content.io()`: `update` each frame, `visible_sets` to draw, `value_cells` in `StreamedRegions`' `load`, and hold the fixed tick until `ready`; `charge_to` shows its memory in the IO overlay; `set_tile` and `set_value` edit any of its layers, `reset_cell` sets one cell back, `save_edits` and `restore_edits` carry the edits through a save (guide: `docs/guide/big-maps.md`) |
 | A follow camera that never shows past an iso map's edge | `FollowCamera2d`, then `IsoCamera::clamp_to_ground(lo, hi, height)` (the map's projected diamond, not a screen box) |
 | A follow camera that may pass an iso map's edge, or follows on a map smaller than the view | `IsoCamera::clamp_to_ground_with(lo, hi, height, ClampMode::Corners { overscan_m })` or `ClampMode::Centre` |
 | A palette that changes (seasons, night) over baked chunks | Pass the new `Palette` to `ChunkCache::shade_baked`: it shades every chunk again by itself |
@@ -88,7 +89,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Depth-tested boxes, roofs, spheres, capsules, cylinders and sprites on the CPU | `euc_iso::IsoFrame` with `Draw` and `Prim`; `draw_parallel` over the job pool |
 | Shading ramps, dither, sun shadows, edges, ambient occlusion | `euc_iso::Ramp`, `Palette`, `IsoFrame::shade`, `shadows`, `edges`, `ambient_occlusion` |
 | Edges that darken or warm an object's own colour, never on the ground | `EdgeStyle::tinted()` with `outline_tint`, `behind_tint`, `rim_toward`, `rim_mix`; `skip_ground`, `with_ground_slope(proj)` |
-| Hundreds of animated background people in a 3D world | `euc_char_render`'s `CrowdCharacter` and `Crowds` (atlas from `euc_client::bake_crowd_atlas`, frames from `euc_client::install_crowd_frames`) with `euc_animation::CrowdAnim` (CHAR-07) |
+| Hundreds of animated background people in a 3D world | `euc_char_render`'s `CrowdCharacter` and `Crowds` (atlas from `euc_client::bake_crowd_atlas`, frames from `euc_client::install_crowd_frames`) with `euc_animation::CrowdAnim` (CHAR-07); past 80 m or the LOD2 cap they draw as geometry's impostors: `Crowds::use_impostors` and `set_impostor`, baked from `crowd_posed_mesh` (CHAR-08); they cast shadows as characters do (`CrowdCharacter::cast_shadow`, true by default), and their impostors' shadows reach lighting's maps when lighting takes the same table (`LightingFeature::with_impostors`) (CHAR-25); they dissolve into their impostors over a band past 80 m (`r.char.crowd_fade_pct`) and keep their place under the cap by a margin (`r.char.lod2_cap_margin_pct`) (CHAR-28); one the cap turns or whose tier makes it an impostor fades over `r.char.crowd_switch_frames` frames (CHAR-31); each wears a variant of its archetype picked by its seed: a `CrowdVariantTable` (RON) registered with `Crowds::add_variants` and bound with `set_variants`, the seed in `CrowdCharacter::seed` from `PopulationMember::appearance_seed` in the game's `MemberHooks::spawned`, the mesh's impostor baked white; the promoted character wears it too (CHAR-26); with population, `euc_client::install_population_tiers` gives each pedestrian its LOD table row from `PopulationMember.tier` (a game marks its pawn `CharacterTier::Player`, and pins Minimal pedestrians with `AnimLodPin(AnimLod::PhaseOnly)` in its `MemberHooks` so they stay crowd bodies) (CHAR-29) |
 | A 3D character whose locomotion is picked from a large set of clips (motion matching) | `euc_animation`'s `MotionDatabase`, `MotionMatcher` and `MotionGoal`, played by `anim.motion_match` (ANIM-10) |
 | Figures posed from bones, with keyed clips and notifies on a frame | `euc_iso::Rig`, `FigureClip`, `ClipPlayer` (`advance` returns the clip's `FigureNotify` ids) |
 | Baked static scenery per chunk | `euc_iso::ChunkCache` (`update`, `compose`) |
@@ -200,6 +201,9 @@ Start from [Start a 3D game](guide/start-3d.md) and its example,
 | No zoom, scroll, pull to refresh or long-press menu on the web page | Nothing: the page `xtask web` writes blocks them (UI-23) |
 | A web game that stops while its tab is hidden | Nothing: the client pauses its sound and holds its clock (`ClientDesc::pause_when_hidden`, on by default) and the first frame back is one step; `Client::page_hidden()` says whether the page is hidden |
 | A right-button hold or long press in a browser without the page's menu | Nothing: the menu is cancelled over the canvas (`ClientDesc::canvas_context_menu` lets it open) |
+| Lighter 3D on phones and tablets | Nothing: a first launch there starts on the Phone preset (SET-20) |
+| Lower quality while frames run slow, and back when they recover | `settings.auto_quality` (on at Phone); `Client::set_quality_ladder` with your own `QualityStep`s, and `Client::auto_quality().is_on(name)` for what only the game can lower (SET-21) |
+| Cheap shadows on a map made while playing | `r.shadow.keep_still` (on at Phone): still things are drawn into the shadow maps once (LGT-60) |
 | A phone page that stays in landscape | `ClientDesc::lock_landscape`: the screen is held in landscape while the page is fullscreen; where a browser cannot (Safari on iPhone), the touch controls' turn-your-phone prompt stays |
 
 ## Saving and files
@@ -211,6 +215,7 @@ Start from [Start a 3D game](guide/start-3d.md) and its example,
 | Loading it, starting fresh if it is missing or broken, keeping the broken file | `euc_platform::load_or_quarantine` (a file that does not parse becomes `<name>.bad`) |
 | A small profile in RON | `serde` and `ron` in the game, through the two calls above; put a version field in the struct |
 | Whole-world saves of entities | `euc_gameplay`'s save system (3D stack) |
+| "This belongs to that" links between entities (an item and its holder, a rider and a mount) that a world snapshot, a restore and a plugin swap keep | `euc_ecs`'s `Relation<R>` over your own `RelationKind`, with `World::register_relation::<R>()` in setup beside the components: a restore refuses a kind the world has not registered |
 
 ## Threads and time
 

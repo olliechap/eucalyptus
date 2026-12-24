@@ -51,7 +51,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands, pipelines;
+    memory, staging, readback, compute, pipelines;
     #[test]
     fn work_in_flight_survives_its_inputs_being_destroyed() {
         let Some(device) = device() else { return };
@@ -225,7 +225,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, pipelines;
+    memory, staging, readback, commands, pipelines;
     #[test]
     fn destroying_twice_is_not_fatal() {
         let Some(device) = device() else { return };
@@ -457,7 +457,7 @@ wgpu_only! {
 }
 
 needs! {
-    memory, pipelines;
+    memory, commands, pipelines;
     /// One of each kind the RHI can destroy (RHI-24), and the destroy call's name for each.
     struct Six {
         buffer: Buffer,
@@ -470,7 +470,7 @@ needs! {
 }
 
 needs! {
-    memory, pipelines;
+    memory, commands, pipelines;
     const SIX_CALLS: [&str; 6] = [
         "destroy_buffer",
         "destroy_texture",
@@ -482,7 +482,7 @@ needs! {
 }
 
 needs! {
-    memory, pipelines;
+    memory, commands, pipelines;
     fn six(device: &Device) -> Six {
         let buffer = storage(device, 64);
         let texture = target(device, 2, 2, Format::Rgba8Unorm);
@@ -505,7 +505,7 @@ needs! {
 }
 
 needs! {
-    memory, pipelines;
+    memory, commands, pipelines;
     fn destroy_six(device: &Device, s: &Six) {
         device.destroy_buffer(s.buffer);
         device.destroy_texture(s.texture);
@@ -517,7 +517,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, pipelines;
+    memory, staging, readback, commands, pipelines;
     /// The second destroys log exactly six `InvalidHandle`s, in call order, and change nothing else.
     fn second_destroys_report(device: &Device) {
         let s = six(device);
@@ -542,7 +542,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, pipelines;
+    memory, staging, readback, commands, pipelines;
     #[test]
     fn every_handle_kind_reports_a_second_destroy() {
         let Some(device) = device() else { return };
@@ -551,7 +551,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, pipelines;
+    memory, staging, readback, commands, pipelines;
     #[test]
     fn stale_destroys_report_with_validation_off() {
         let Some(device) = device() else { return };

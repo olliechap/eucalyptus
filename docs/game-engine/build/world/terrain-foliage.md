@@ -4571,16 +4571,113 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WTHR-09 | todo |
+| P5 | M | WTHR-09 | review |
 
-**Scope.** Filed by `reviews/wthr09-ruling.md`. Cook `SHLT` per leaf cell in `euc_terrain_cook`
-from terrain, canopy and static meshes, with puddle capacity from curvature and camber. The
-blob layout is time and weather's (`euc_weather::ShelterMask`, `SHLT` v1; the time-weather
-spec's "Data formats and schemas" bullet), streamed as the `"shelter"` cell payload. Until then
-P5 roofs stay wet.
+**Goal.** Filed by `reviews/wthr09-ruling.md`. The terrain cook writes each leaf cell's `SHLT` mask:
+no sky under roofs, bridges and dense canopy, part of it under a sparse one, and puddles only
+where the ground's shape and a road's camber let water stand. A data layer's mask (a destruction
+state) is cooked too.
+
+**Read first.** `reviews/wthr09-ruling.md` (section 2 and Follow-ups); WTHR-16's `Built` (whole masks);
+[time-weather.md](../../modules/world/time-weather.md) ("Surface wetness, puddles and snow", the
+`SHLT` bullet, Interface requests); `euc_weather/src/shelter.rs`; TERR-23 (`src/cache.rs`) and
+TERR-07 (`src/roads.rs`) here.
+
+**Change.** `euc_terrain_cook`: new `src/shelter.rs`; `src/cache.rs` (the step in `TerrainCooker`),
+`src/roads.rs` (the nearest-point loop as a function of its own, same bits), `src/lib.rs`,
+`Cargo.toml`, `tests/shelter.rs`. `engine/layers.ron`: the peer `("euc_terrain_cook",
+"euc_weather")` and nothing else (`reviews/p5/batch2-ruling.md` point 8). `euc_weather` does not change.
+Docs: both module specs name the edge; Implementation status; `progress.md`.
+
+**API.**
+
+```rust
+pub const TERRAIN_SHELTER_STEP: &str = "euc.terrain.shelter"; // TerrainStep::Shelter
+pub const SHELTER_CLEARANCE_M: f64 = 2.0; pub const HOLLOW_M: f64 = 0.05;
+pub const SHED_SLOPE: f64 = 0.10; pub const ROAD_SHED_SLOPE: f64 = 0.02;
+pub struct ShelterMesh { pub id: u64, pub positions: Vec<WorldPos>, pub indices: Vec<u32> }
+pub struct ShelterCanopy { pub type_index: u16, pub radius_m: f32, pub underside_m: f32, pub cover: f32 }
+pub struct ShelterLayer { pub layer: DataLayerId, pub hides: BTreeSet<u64>, pub meshes: Vec<ShelterMesh> }
+pub struct ShelterInputs { pub canopies: Vec<ShelterCanopy>, pub meshes: Vec<ShelterMesh>, pub layers: Vec<ShelterLayer> }
+impl TerrainCooker<'a> { pub fn with_shelter(self, inputs: &'a ShelterInputs) -> Result<Self, TerrainCookError>; }
+pub struct TerrainCook { /* + */ pub shelter: Vec<(CellId, Vec<u8>)>,
+                         pub shelter_layers: Vec<(DataLayerId, CellId, Vec<u8>)> }
+TerrainCookError::Shelter(String)
+```
+
+**Steps.**
+1. Exposure, a texel a metre, straight down as rain falls. 4 by 4 points a texel are under a roof
+   when a mesh triangle is over them more than 2 m above the ground; both faces count, walls and
+   floors do not. Two triangles that share an edge decide it with the same sum, so no rain comes
+   through a seam. Each crown over a texel lets through what its cover does not stop.
+2. Capacity: 1, less the steepest fall to a neighbour over 10% (2% on a road), plus how far the
+   ground is below the middle of what is 2 m either side over 5 cm, one at most. The ground on a road is its
+   profile on its banked surface, so a crown sheds and a gutter pools.
+3. The step reads its inputs and nothing else: the cooked tiles within 2 m, the paved splines, the
+   triangles and the crowns over the cell, sorted. Crowns come from the cooked foliage lists of
+   the cells they can reach from.
+4. A layer's mask is the whole cell as it stands in that state: the base meshes less those the
+   layer hides, plus its own. A cell whose mask comes out the same gets none.
+
+**Tests.** `tests/shelter.rs`: `a_roof_is_dry_and_the_ground_beside_it_is_open` (every texel, and
+read back through `ShelterMap`); `only_what_is_overhead_shelters`;
+`a_roof_of_many_triangles_has_no_gap`; `crowns_thin_the_rain_and_a_dense_canopy_stops_it`;
+`slopes_and_humps_shed_and_hollows_pool` (across cell edges); `a_roads_camber_sheds_and_its_gutters_pool`;
+`the_same_input_gives_the_same_bytes` (inputs in another order, other thread counts, the double
+cook, a cell alone); `the_mask_bytes_are_pinned`; `a_destroyed_roof_is_a_whole_mask_of_its_layer`;
+`an_edit_cooks_again_only_the_masks_it_is_over`; `inputs_that_are_not_usable_are_refused`.
+
+**Settings.** None: the four numbers are the model's, as constants.
+
+**Done when.** `cargo test -p euc_terrain_cook -p euc_weather`; `xtask check-deps` and
+`check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** The `SHLT` layout is `euc_weather`'s, written by its `encode`. A cook without
+`with_shelter` gives the bytes it did.
+
+**Built (review).** As the text. Provisional on: WTHR-09 and WTHR-16 (review). Choices made here:
+
+- *The edge.* Both specs asked for no crate edge, with the blob layout as the contract; the ruling
+  approved the edge, so the cook uses weather's own type. Neither `euc_terrain` nor `euc_weather`
+  gains one.
+- *What terrain does to exposure.* A heightfield has nothing overhead, so it is only the height a roof
+  must be above. Valleys and cliffs keep exposure 255: exposure gates rain, which falls into
+  them. Under a hole the terrain's own height is still the ground.
+- *One plane.* The mask is a picture from above, so the deck of a bridge reads as dry as the road
+  under it.
+- *Meshes are the caller's.* They are triangles in world space, so the cook has no edge to an asset
+  format. Foliage types have no crown size, so `ShelterCanopy` gives it.
+- *Roads.* Only `SplineKind::Road` is paved; paths, rails and rivers are open ground. Where two roads
+  overlap the greater priority wins, as in the conform; junction pads are not read.
+- *Leaves that are not whole metres* get texels a little under a metre; past 1,024 m they are refused.
+
+**Still open.**
+- Nothing outside the crate calls `with_shelter` yet: `eucalyptus-cook world`, `TerrainDocument` and
+  the `terrain_*` tools do not write the `"shelter"` payload, so a game passes its meshes and lists
+  the blobs in its manifest itself.
+- The slope, hollow and clearance numbers are a first reading of the spec's words, not tuned against
+  a picture; ENV-09 is the first to draw them.
+- A kerb counts as the side of a hollow from 2 m away, so the second metre from it still holds a
+  puddle of about half depth.
+- No bench or budget row covers this step (TERR-43, with the point above).
+- `xtask ci` was not run for this WP.
 
 **Spec.** [time-weather.md](../../modules/world/time-weather.md) (Interface requests, to
 terrain-foliage: cook `ShelterMask`); this module's cook.
+
+### TERR-43 Shelter in the cook commands
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | TERR-39, WPART-35 | todo |
+
+**Scope.** Filed by `reviews/p5/batch3-ruling.md` (point 4). `TerrainDocument` holds crown sizes and
+layer states. A `eucalyptus-cook terrain` command takes the world's static meshes and writes and
+lists the `"shelter"` payloads. It warns where the masks of active layers combine to something other
+than a cook with all of them on (two roofs over one spot, each taken away by its own layer;
+`reviews/p5/batch4-ruling.md` point 5). Add a bench. No new crate edge without a ruling.
+
+**Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md); TERR-39.
 
 ## Module rules for implementers
 

@@ -3329,14 +3329,7 @@ client's own does nothing, and the flight is stamped as a discontinuity.
 
 Still open:
 - Flow is level only. An updraft is a volume with `gravity` below 0.
-- A level launch or knockback on the ground moves a pawn centimetres, because the feet brake it at
-  once, and air control damps one in the air. Give it some up. A short time of less control after
-  a throw is GAME-71.
-- A pawn that is carried looks and sounds as if it walks: the flow is in
-  `CharacterMovement::velocity`, which drives the `speed` and `move_*` animation parameters and
-  the footsteps bots hear (GAME-71).
 - Climbing, vaulting, warped and seated pawns are not moved; an impulse that arrives then is lost.
-- Swimming as a mode of its own is GAME-69: a deep volume floats a walker, it does not swim.
 - Anti-cheat could bound a carried pawn by the flow it is in rather than skip it. It has to before
   any movement mode a client has authority over.
 
@@ -3352,25 +3345,108 @@ The Decision Maker, by the owner's delegation, also approved three rows in the p
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | GAME-68 | todo |
+| P5 | L | GAME-68, GAME-71 | review |
 
-**Scope.** The spec's `Swimming` and `Diving` modes: entered by the depth of a water volume or of
-`WaterQuery`, with speeds of their own, going under and coming up, getting out over an edge, and
-breath as an attribute. Carried by GAME-68's flow, predicted as the other modes are, with a mode
-bit on the wire if one is free.
+**Goal.** A pawn swims in deep water, dives where it looks, comes up, and climbs out. Asked for by
+a game's feedback (entry 24).
 
-**Spec.** Gameplay-framework Advanced traversal; environment `WaterQuery`.
+**Read first.** GAME-68; `movement.rs`; `mirror.rs`; environment's `WaterQuery`.
+
+**Change.** `euc_gameplay`: `movement.rs`, `surroundings.rs`, `params.rs`, `anim.rs`, `breath.rs`.
+`euc_gameplay_net`: `mirror.rs`, `validation.rs`, `plugin.rs`.
+
+**API.** `MovementMode::{Swimming, Diving}`; `MovementVolume::swim`; `MovementPush::water`, the
+world height of a surface; `MovementParams::{swim_speed, swim_sprint_speed, swim_accel, swim_depth,
+swim_float}`; `CharacterMovement::water_depth`; `Breath`; animation parameters `swimming`,
+`diving` and `water_depth`, and `mode` 9 and 10.
+
+**Steps.** 1. How deep the feet are, from the volumes and the push. 2. Into the water and out of it,
+at two depths. 3. The surface: floating and swimming level. 4. Under it: the look decides, jump
+rises, crouch sinks. 5. Out over a bank, a dock or steps. 6. Breath. 7. The mirrors and the
+validator's envelopes.
+
+**Tests.** `euc_gameplay/tests/surroundings.rs`: deep water is swum and shallow water waded, a diver
+goes where it looks and comes up, a fall slows and comes back up, a swimmer climbs onto a dock and
+wades up steps, a current carries a swimmer and a sea needs no volume, breath runs out and comes
+back. `euc_gameplay_net/tests/surroundings.rs`: an owner predicts swimming, diving and a level
+throw.
+
+**Settings.** None: `MovementParams` are game data, as its other speeds are.
+
+**Done when.** The tests above pass; `cargo run -p xtask -- ci`.
+
+**Review.** The wire change; leaving the water; the envelopes.
+
+**Built (review).** As in the API. Choices:
+- **Where the water is comes from the game or the level.** A `swim` volume's surface is the top of
+  its bounds. A sea has no volume: the game copies `WaterSample::surface_height_m` into
+  `MovementPush::water`, so `euc_gameplay` gains no crate edge.
+- **Depths are shares of standing height**, so a small creature swims where a tall one wades.
+  Swimming starts at `swim_depth` and ends at nine tenths of it, so an edge does not flicker.
+- **Water resists harder the faster the pawn moves**, so a high dive ends within a few metres.
+- **Under water a pawn that does nothing stays where it is.** Sinking and floating are the game's
+  to add, with jump and crouch or a flow.
+- **`Breath` only counts.** What happens at zero is the game's. Nothing is sent: both sides count
+  from the same movement.
+- **The standing capsule is kept.** A swimmer that walked in crouched stands up when it has room.
+- **Wire.** Two modes at the end of `NetMode`, which still fits its bits, and the new params in
+  `NetMovementParams`: the schema hash changes, so a client and a server must be the same build.
+
+Still open:
+- A diver does not fit where only a crouched pawn does.
+- Swimming makes no noise that bots hear.
+- A walker stops at steps higher than about 0.15 m, though `step_height_m` is 0.45 m: PHYS-60. A
+  swimmer at the surface climbs out over the full height.
+- Vaulting, climbing and weapons in the water are not limited; a game decides.
 
 ### GAME-71 Throws that carry, and carried pawns that stand still
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GAME-68 | todo |
+| P5 | M | GAME-68 | review |
 
-**Scope.** Filed by GAME-68's ruling. A short time of less ground and air control after a launch or
-an impulse, set by the volume or push, so a sideways pad or a level knockback carries; its time
-left is predicted state. The flow a pawn is carried by kept apart from its own velocity in what
-animation parameters and footsteps read, so a pawn standing in a river does not walk.
+**Goal.** A sideways launch or a level knockback goes somewhere, and a pawn that stands in a river
+does not look or sound as if it walks. Filed by GAME-68's ruling.
+
+**Read first.** GAME-68; `anim.rs`; `loudness.rs`; `follow_pawns` in `euc_gameplay_net`.
+
+**Change.** The files of GAME-69 and `loudness.rs`.
+
+**API.** `carry_s` on `MovementVolume` (its launch) and `MovementPush` (its impulse), 0.4 s;
+`MovementParams::thrown_accel`, 6 m/s²; `CharacterMovement::{thrown_left, carried}` and
+`own_velocity()`; `NetCarried`.
+
+**Steps.** 1. A throw sets the time left; until then the pawn changes its velocity by no more than
+`thrown_accel`. 2. The flow is kept beside the velocity, and what reads the pawn's own movement
+takes it off. 3. The time left is predicted; the flow goes to other clients.
+
+**Tests.** `euc_gameplay/tests/surroundings.rs`: a level throw carries and then lets go, a carried
+pawn stands still to itself. `euc_gameplay_net/tests/surroundings.rs`: a level throw is one
+correction, and another client has the current of a pawn it does not predict.
+
+**Settings.** None: game data.
+
+**Done when.** The tests above pass; `cargo run -p xtask -- ci`.
+
+**Review.** That a pawn nothing throws moves as before; the wire change.
+
+**Built (review).** As in the API. Choices:
+- **A limit, not a factor.** A pawn that stops at once has no rate to scale, so `thrown_accel` is
+  the most any pawn can do while it is thrown. At the defaults a level 6 m/s throw goes about 2 m.
+- **`thrown_left` is predicted state** in `NetPawnMotion`, sent to the owner only. Saves leave it
+  out while it is 0, so old saves keep their bytes.
+- **`NetCarried` exists only on a carried pawn**, is written only when the flow changes, and is
+  never predicted.
+- **A changed default.** A launch or an impulse with a sideways part now carries. `carry_s: 0.0`
+  gives GAME-68's behaviour, and one straight up is as it was.
+- **A flow that holds a pawn against a wall is not its own movement**: `carried` is clipped by what
+  the move met, as the velocity is.
+
+**Ruling.** Decision Maker, 2026-12-23, on this WP and GAME-69: approved with six fixes, all made
+with tests: animation on networked pawns takes the flow off, a pawn pinned to a wall is still and
+silent, anti-cheat's hearing uses the pawn's own movement, stepping out of water is stamped so the
+validator does not flag it, a ladder under water uses up breath, and four sentences in the docs.
+PHYS-60 is filed rather than fixed here.
 
 **Spec.** Gameplay-framework Movement.
 

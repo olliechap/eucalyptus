@@ -38,7 +38,7 @@ pub use cache::{
 pub use credits::{credits, credits_markdown, Credit, CREDITS_FILE};
 pub use db::{
     relative, AssetDb, AssetRecordChanged, CommitInfo, DbSettings, DeletePolicy, DuplicateGroup,
-    HashStats, NewAsset, SubAssetIdPolicy, ValidationIssue, WriteTxn,
+    HashStats, NewAsset, RefreshStats, SubAssetIdPolicy, ValidationIssue, WriteTxn,
 };
 pub use graph::{CycleError, CycleUpkeep, DependencyGraph, EdgeKind, EdgeMask, FULL_PASS_MIN};
 pub use id::{AssetId, ContentHash, ContentHasher, UserId};
@@ -91,6 +91,11 @@ pub enum AssetDbError {
     /// to a folder outside, or over a link (ADB-10).
     #[error("{path}: {reason}")]
     WriteRefused { path: String, reason: String },
+    /// A write would have replaced a `.meta` that says something the database does not hold: it
+    /// cannot be read (ADB-16), or it now names another asset (ADB-17). `path` is the `.meta`'s
+    /// content path.
+    #[error("{path} was not written over: {reason}")]
+    SidecarUnread { path: String, reason: String },
 }
 
 #[cfg(test)]

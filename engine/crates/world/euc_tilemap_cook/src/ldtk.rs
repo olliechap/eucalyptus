@@ -19,7 +19,7 @@ use crate::{
 /// Deepest stack of tiles on one cell that becomes layers.
 const MAX_STACK: usize = 64;
 
-fn parse(path: &str, bytes: &[u8]) -> Result<Value, ImportError> {
+pub(crate) fn parse(path: &str, bytes: &[u8]) -> Result<Value, ImportError> {
     check_size(path, bytes)?;
     let root: Value =
         serde_json::from_slice(bytes).map_err(|e| ImportError::new(path, format!("JSON: {e}")))?;
@@ -71,7 +71,7 @@ pub(crate) fn dependencies(
 }
 
 /// The content path of a level saved apart from its project, if it is.
-fn external(path: &str, level: &Value) -> Result<Option<String>, String> {
+pub(crate) fn external(path: &str, level: &Value) -> Result<Option<String>, String> {
     let has_layers = matches!(level.get("layerInstances"), Some(Value::Array(_)));
     match level.get("externalRelPath").and_then(Value::as_str) {
         Some(rel) if !has_layers => resolve(path, rel).map(Some),
@@ -101,10 +101,37 @@ pub fn import_ldtk(
         }
         None => entry,
     };
-    convert(path, &root, level_value, options).map_err(|m| ImportError::new(path, m))
+    let import = || {
+        let mut ids = BTreeMap::new();
+        number_entities(level_value, 1, &mut ids)?;
+        convert(path, &root, level_value, &ids, options)
+    };
+    import().map_err(|m| ImportError::new(path, m))
 }
 
-fn arr<'a>(v: &'a Value, key: &str) -> Result<&'a [Value], String> {
+/// Gives each of a level's entities the next object id from `first`, by its `iid`, so references
+/// between numbered entities resolve.
+pub(crate) fn number_entities(
+    level: &Value,
+    first: u32,
+    ids: &mut BTreeMap<String, u32>,
+) -> Result<(), String> {
+    for layer in arr(level, "layerInstances")?.iter().rev() {
+        for e in arr(layer, "entityInstances")? {
+            let next = ids.len() as u32 + first;
+            if ids.len() >= MAX_OBJECTS {
+                return Err(format!("more than {MAX_OBJECTS} entities"));
+            }
+            let iid = s(e, "iid");
+            if ids.insert(iid.to_string(), next).is_some() {
+                return Err(format!("two entities have the iid {iid:?}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn arr<'a>(v: &'a Value, key: &str) -> Result<&'a [Value], String> {
     match v.get(key) {
         None | Some(Value::Null) => Ok(&[]),
         Some(Value::Array(a)) => Ok(a),
@@ -112,17 +139,17 @@ fn arr<'a>(v: &'a Value, key: &str) -> Result<&'a [Value], String> {
     }
 }
 
-fn s<'a>(v: &'a Value, key: &str) -> &'a str {
+pub(crate) fn s<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-fn int(v: &Value, key: &str) -> Result<i64, String> {
+pub(crate) fn int(v: &Value, key: &str) -> Result<i64, String> {
     v.get(key)
         .and_then(Value::as_i64)
         .ok_or_else(|| format!("{key} is missing or not a whole number"))
 }
 
-fn uint(v: &Value, key: &str) -> Result<u32, String> {
+pub(crate) fn uint(v: &Value, key: &str) -> Result<u32, String> {
     u32::try_from(int(v, key)?).map_err(|_| format!("{key} is out of range"))
 }
 
@@ -156,10 +183,12 @@ struct Set {
     spacing: u32,
 }
 
-fn convert(
+/// Converts one level, its entities numbered by `ids`.
+pub(crate) fn convert(
     path: &str,
     root: &Value,
     level: &Value,
+    ids: &BTreeMap<String, u32>,
     options: &ImportOptions,
 ) -> Result<Imported, String> {
     let mut warnings = Vec::new();
@@ -273,18 +302,6 @@ fn convert(
         ));
     }
     let set_index = |uid: i64| sets.iter().position(|(s, _)| s.uid == uid);
-
-    // Entities are numbered first, so references inside the level resolve.
-    let mut ids = BTreeMap::new();
-    for layer in layers.iter().rev() {
-        for e in arr(layer, "entityInstances")? {
-            let next = ids.len() as u32 + 1;
-            if ids.len() >= MAX_OBJECTS {
-                return Err(format!("more than {MAX_OBJECTS} entities"));
-            }
-            ids.insert(s(e, "iid").to_string(), next);
-        }
-    }
 
     // Every value and tile layer made counts against the map's cells, so stacked tiles cannot
     // multiply a level's size.
@@ -440,7 +457,7 @@ fn convert(
             let mut out = ObjectLayer::new(name.clone(), 0);
             out.hidden = hidden;
             for e in arr(layer, "entityInstances")? {
-                out.objects.push(entity(e, offset, &ids, options)?);
+                out.objects.push(entity(e, offset, ids, options)?);
             }
             asset.map.push_objects(out);
         }

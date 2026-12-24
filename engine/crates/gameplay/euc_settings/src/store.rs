@@ -393,10 +393,22 @@ impl SettingsStore {
     /// The value a row has with nothing of the player's saved: the game's, else the default.
     fn base_value(&self, key: &str) -> Option<SettingValue> {
         self.game.get(key).cloned().or_else(|| {
-            self.catalogue
-                .setting(key)
-                .map(|setting| setting.default.clone())
+            let setting = self.catalogue.setting(key)?;
+            // Only Phone gives an untiered row a value of its own.
+            Some(match self.phone_gives(key) {
+                true => setting.at_tier(Tier::Phone).clone(),
+                false => setting.default.clone(),
+            })
         })
+    }
+
+    /// Whether the preset in effect is Phone and has a value of its own for `key`.
+    fn phone_gives(&self, key: &str) -> bool {
+        let phone = self
+            .catalogue
+            .setting(key)
+            .is_some_and(|s| s.phone.is_some());
+        phone && self.resolved().tier == Some(Tier::Phone)
     }
 
     // ----- session locks -----
@@ -576,9 +588,15 @@ impl SettingsStore {
 
     /// Chooses a preset: every tiered row follows it again.
     pub fn apply_preset(&mut self, tier: Tier) -> Result<(), SettingsError> {
-        let rows: Vec<String> = self.tiered_rows().map(str::to_string).collect();
+        let mut rows: Vec<String> = self.tiered_rows().map(str::to_string).collect();
+        if tier == Tier::Phone {
+            // The untiered rows Phone has a value for follow it too.
+            let phone = self.catalogue.settings().filter(|(_, s)| s.phone.is_some());
+            rows.extend(phone.map(|(_, s)| s.key.clone()));
+        }
         for key in rows {
             self.machine.values.remove(&key);
+            self.profile.values.remove(&key);
         }
         let value = SettingValue::Text(tier.as_str().to_string());
         self.store_row(QUALITY_PRESET_KEY, PlayerScope::Machine, value);
@@ -586,7 +604,8 @@ impl SettingsStore {
         self.save()
     }
 
-    /// How many times this session the quality preset or a tiered row was set or reset
+    /// How many times this session the quality preset or a tiered row was set or reset, or
+    /// at Phone a row Phone gives a value
     /// (SET-15). Compare two readings to tell whether the player chose between them.
     pub fn quality_edits(&self) -> u64 {
         self.quality_edits
@@ -653,6 +672,7 @@ impl SettingsStore {
             if scope == PlayerScope::Profile {
                 self.stamp(Page::of(key).id());
             }
+            self.quality_edits += u64::from(self.phone_gives(key));
             self.store_row(key, scope, value);
         }
         self.save()
@@ -680,6 +700,7 @@ impl SettingsStore {
                 .catalogue
                 .setting(key)
                 .is_some_and(|s| s.tiers.is_some() && s.player.is_some())
+            || self.phone_gives(key)
         {
             self.quality_edits += 1;
         }

@@ -5,6 +5,22 @@ use crate::target::*;
 
 use crate::util::*;
 
+needs! {
+    memory;
+    /// Rounding a size up to 4 bytes must not wrap it to an empty buffer.
+    #[test]
+    fn a_buffer_size_near_the_largest_number_is_refused() {
+        let Some(device) = device() else { return };
+        for size in [u64::MAX, u64::MAX - 2, u64::MAX - 3] {
+            let refused = device.create_buffer(&BufferDesc::new("cts", size, BufferUsage::COPY_DST));
+            assert!(
+                matches!(refused, Err(RhiError::OutOfMemory { .. })),
+                "{size}: {refused:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn buffer_desc_new_is_device_local_and_exclusive() {
     let desc = BufferDesc::new("cts", 64, BufferUsage::UNIFORM);
@@ -48,7 +64,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands, pipelines;
+    memory, staging, readback, compute, pipelines;
     #[test]
     fn create_buffer_init_with_uniform_usage_is_readable_by_shaders() {
         let Some(device) = device() else { return };
@@ -206,7 +222,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands, pipelines;
+    memory, staging, readback, compute, pipelines;
     #[test]
     fn upload_memory_buffers_serve_as_uniforms() {
         let Some(device) = device() else { return };

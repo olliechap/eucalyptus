@@ -52,7 +52,7 @@ pub struct ShadowMap {
 }
 
 /// A rotation whose −Z is `forward`.
-fn facing(forward: Vec3) -> Quat {
+pub(crate) fn facing(forward: Vec3) -> Quat {
     let forward = forward.normalize_or_zero();
     let up = if forward.y.abs() > 0.99 {
         Vec3::Z

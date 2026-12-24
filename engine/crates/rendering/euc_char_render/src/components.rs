@@ -12,7 +12,7 @@ use euc_ecs::Component;
 use euc_math::Vec3;
 use euc_renderer::MaterialId;
 
-use crate::{CharacterMeshId, CrowdMeshId, SkinProfile};
+use crate::{CharacterMeshId, CharacterTier, CrowdMeshId, SkinProfile};
 
 /// Draws the entity as a skinned character at its `WorldTransform`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,20 +73,28 @@ pub struct CharacterSkin(pub SkinProfile);
 pub struct CrowdCharacter {
     /// A mesh added with [`crate::Crowds::add_mesh`].
     pub mesh: CrowdMeshId,
-    /// A standard material from the GPU scene, drawn opaque (CHAR-26 brings the rest).
+    /// A standard material from the GPU scene, drawn opaque (CHAR-32 brings the rest).
     pub material: MaterialId,
     pub scale: Vec3,
+    /// Whether it casts shadows, as a body and as an impostor (CHAR-25).
+    pub cast_shadow: bool,
+    /// Its agent's `appearance_seed` (CHAR-26): with a variant table bound to `mesh`, it wears
+    /// the row the seed picks, as a crowd body, an impostor and, with a `SkinnedCharacter`, as a
+    /// character. A game sets it in its population hook when it spawns the pedestrian.
+    pub seed: Option<u64>,
     /// How it fades near the camera or in its way, as [`crate::Crowds::set_fade_flags`].
     pub fade_flags: u32,
 }
 
 impl CrowdCharacter {
-    /// An unscaled crowd body.
+    /// An unscaled crowd body that casts shadows.
     pub fn new(mesh: CrowdMeshId, material: MaterialId) -> Self {
         Self {
             mesh,
             material,
             scale: Vec3::ONE,
+            cast_shadow: true,
+            seed: None,
             fade_flags: 0,
         }
     }
@@ -106,6 +114,10 @@ pub struct CrowdFrame {
 impl Component for SkinnedCharacter {}
 impl Component for CrowdCharacter {}
 impl Component for CrowdFrame {}
+/// An entity with a [`SkinnedCharacter`] or a [`CrowdCharacter`] takes the LOD table row of its
+/// `CharacterTier` component, and `Active` without one (CHAR-29). The game writes `Player` on its
+/// player's pawn; `euc_client::install_population_tiers` writes population members' tiers.
+impl Component for CharacterTier {}
 impl Component for CharacterSkin {}
 impl Component for CharacterPose {}
 impl Component for CharacterMorphWeights {}

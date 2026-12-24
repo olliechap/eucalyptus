@@ -2,9 +2,9 @@
 //!
 //! [`contact`] is a pure function of two shapes and their poses. It finds the gap between them (or how
 //! far they overlap), the direction from one to the other, and up to four points that hold them
-//! apart, each with an id that stays the same while the same parts touch. Nothing in the step, the
-//! queries or the mover uses it yet: PHYS-09b puts meshes, height fields and compounds on it, and
-//! PHYS-09c the step.
+//! apart, each with an id that stays the same while the same parts touch. [`contacts`] does the same for
+//! triangle meshes, height fields and compounds, part by part (`narrow/midphase.rs`, PHYS-09b).
+//! Nothing in the step, the queries or the mover uses them yet: PHYS-09c puts the step on them.
 //!
 //! **Cores.** A shape is a sharp core with a radius round it: a ball is a point, a capsule a segment.
 //! Cores that are apart have one closest pair, and their radii come off afterwards, so a rounded
@@ -20,24 +20,33 @@
 //! **Numbers.** Shapes and poses come in as `f32` and all the work is `f64`, in shape A's axes about
 //! its origin, so two shapes a kilometre from the region's origin get the answer they get at it. Only
 //! `+ - * /`, comparisons and `sqrt`, never fused, so the bits are the same on every target. A
-//! [`Scratch`] is made once and reused; after that nothing allocates.
+//! [`Scratch`] is made once and reused; after that nothing allocates, once it has grown to the largest
+//! composite contact it has seen.
 
 use euc_math::{Quat, Vec3};
 
 mod analytic;
+mod compound;
 mod epa;
+mod facing;
 mod gjk;
 mod hull;
 mod manifold;
+mod midphase;
 #[cfg(feature = "test-faults")]
 pub mod probe;
 mod sat;
 mod shape;
+mod surface;
+mod tree;
 mod vec;
 
+pub(crate) use compound::{Compound, Piece};
 pub(crate) use hull::Hull;
 pub(crate) use manifold::FeatureId;
+pub(crate) use midphase::{contacts, Shape};
 pub(crate) use shape::Convex;
+pub(crate) use surface::{Field, Mesh};
 
 use analytic::Closest;
 use manifold::{Candidate, Facing};
@@ -84,6 +93,7 @@ pub(crate) struct Scratch {
     polytope: epa::Polytope,
     facing: [Facing; 2],
     points: Vec<Candidate>,
+    composite: midphase::Memory,
 }
 
 impl Scratch {
@@ -95,6 +105,7 @@ impl Scratch {
             polytope: epa::Polytope::new(),
             facing: [Facing::new(), Facing::new()],
             points: Vec::with_capacity(Self::MAX_POINTS),
+            composite: midphase::Memory::default(),
         }
     }
 
@@ -140,12 +151,8 @@ pub(crate) fn contact(
     }
 
     let n = closest.normal;
-    let [facing_a, facing_b] = &mut scratch.facing;
-    facing_a.find(&a, n);
-    facing_b.find(&b, -n);
     let points = &mut scratch.points;
-    points.clear();
-    manifold::meet(facing_a, facing_b, n, points);
+    meet(&a, &b, n, &mut scratch.facing, points);
     if points.is_empty() && closest.pair.is_none() {
         closest.pair = last_touch(&a, &b, &closest);
     }
@@ -166,6 +173,20 @@ pub(crate) fn contact(
         out.count += 1;
     }
     Some(out)
+}
+
+/// Where the parts of two cores that face each other along `n` meet.
+fn meet(
+    a: &Solid<'_>,
+    b: &Solid<'_>,
+    n: V,
+    [facing_a, facing_b]: &mut [Facing; 2],
+    points: &mut Vec<Candidate>,
+) {
+    facing_a.find(a, n);
+    facing_b.find(b, -n);
+    points.clear();
+    manifold::meet(facing_a, facing_b, n, points);
 }
 
 /// The closest points of the two cores, or the least push that parts them. `None` when they are more
@@ -206,6 +227,12 @@ fn closest(
 /// Where two overlapping cores last touch as they part: their closest points once B has been moved a
 /// little past clear. For the corner or edge that a face's clip misses by a rounding.
 fn last_touch(a: &Solid<'_>, b: &Solid<'_>, c: &Closest) -> Option<[V; 2]> {
+    parting(a, b, c).map(|(middle, _)| held(middle, c.normal, c.gap))
+}
+
+/// The middle of where they last touch, and the gap there: `c`'s, or more when what reaches deepest
+/// along the normal passes beside the other.
+fn parting(a: &Solid<'_>, b: &Solid<'_>, c: &Closest) -> Option<(V, f64)> {
     const CLEAR: f64 = 1e-4;
     let mut moved = *b;
     moved.at.at = b.at.at + c.normal * (CLEAR - c.gap);
@@ -216,9 +243,15 @@ fn last_touch(a: &Solid<'_>, b: &Solid<'_>, c: &Closest) -> Option<[V; 2]> {
     else {
         return None;
     };
+    let gap = c.gap + ((on_b - on_a).dot(c.normal) - CLEAR).max(0.0);
     let middle = (on_a + on_b) * 0.5 + c.normal * ((c.gap - CLEAR) * 0.5);
-    let half = c.normal * (c.gap * 0.5);
-    Some([middle - half, middle + half])
+    Some((middle, gap))
+}
+
+/// The points either side of `middle` that are `gap` apart along `n`.
+fn held(middle: V, n: V, gap: f64) -> [V; 2] {
+    let half = n * (gap * 0.5);
+    [middle - half, middle + half]
 }
 
 /// The pairs with an answer in closed form: a ball against anything but a hull, and two capsules.

@@ -89,6 +89,7 @@ Per-platform overrides will sit in `config/<platform>/<module>.ron` when packagi
 | `kind` | yes | `Toggle`, `Int(min, max)`, `Float(min, max)`, `Choice([...])` or `Text`. Text is never a secret |
 | `default` | yes | The value with nothing saved. A setting with `tiers` defaults to its value at the default preset |
 | `tiers` | no | The value at each quality preset, for settings that scale with quality |
+| `phone` | no | The value at the Phone preset. Without it a setting takes its Low value there, else its default, so give one only where that is still too much for a phone |
 | `unit` | no | `ms`, `Hz`, `m`, `MB`, `%`, `px` and so on |
 | `scope` | yes | Where the value is kept: §3 |
 | `player` | no | `Machine` or `Profile` when players may change it in the game's menu. The game's value is their default |
@@ -120,8 +121,9 @@ value is what a new player starts with.
 
 ## 4. Quality presets
 
-`settings.preset` (Low, Medium, High, Ultra) is a [player settings](modules/gameplay/player-settings.md)
-row. Every setting that scales with quality gives a value per preset in `tiers`. A setting's
+`settings.preset` (Phone, Low, Medium, High, Ultra) is a [player settings](modules/gameplay/player-settings.md)
+row. Every setting that scales with quality gives a value for Low to Ultra in `tiers`; Phone, which
+phones and tablets start on, takes the Low value unless the setting gives one in `phone`. A setting's
 effective value is its default, replaced by its value at the preset in force, replaced by a
 saved value. So a game can say "High, but no ray-traced shadows" by saving the preset and one
 override.

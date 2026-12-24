@@ -24,15 +24,24 @@
 //! state machine. A proxy's start of fade-in is the cell being released, so the wait is the
 //! length of one fade.
 //!
+//! A proxy is read before it is in range (WPART-49): [`crate::WorldPartition`] has the runtime
+//! look ahead of a moving source as the planner does, and read the proxies in range of a pinned
+//! region. One in range and not resident is late, and counted.
+//!
 //! This module decides and loads; it draws nothing. [`HlodRuntime::shown`] is the list a
 //! renderer-side feature draws, with each proxy's opacity.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use euc_math::DAabb;
+
 use crate::hlod::{HlodAtlas, HLOD_ATLAS_KIND, HLOD_DESC_KIND, HLOD_MESH_KIND};
+use crate::planner::{
+    ground_distance, lookahead_samples, turn_margin_m, LookaheadSample, EDGE_PAD_M,
+};
 use crate::{
     CellId, CellIo, CellRecord, CellState, CellStreamer, GridDesc, HlodDesc, IoPoll, IoTicket,
-    PayloadRecord, PayloadRequest, PlannerSource, WorldManifest,
+    PayloadRecord, PayloadRequest, PlannerConfig, PlannerSource, RegionPin, WorldManifest,
 };
 
 /// True for the payload kinds that make up a proxy, which a cell's own load never reads.
@@ -99,10 +108,15 @@ pub struct HlodCounters {
     pub loaded: u64,
     /// Proxies dropped because they went out of range.
     pub dropped: u64,
-    /// Proxy reads that failed, or descriptors that did not decode.
+    /// Proxy reads that failed or were not back in time, or descriptors that did not decode.
     pub failures: u64,
     /// Cell-ticks a released cell was kept active for its proxy.
     pub held_cell_ticks: u64,
+    /// Proxy-ticks a proxy in range of a source was not resident, whatever else stood in for
+    /// its region (WPART-49).
+    pub late_proxy_ticks: u64,
+    /// Times a proxy came into range of a source while not resident.
+    pub late_proxy_events: u64,
 }
 
 #[derive(Debug)]
@@ -121,9 +135,15 @@ struct Proxy {
     mesh: Option<Vec<u8>>,
     /// The proxy's atlas payload (`MHAT`), when its descriptor names one (WPART-16).
     atlas: Option<Vec<u8>>,
+    /// The tick `reads` were asked for.
+    requested_tick: u64,
     /// The tick a failed read may be tried again; `u64::MAX` when the descriptor is bad.
     retry_at: u64,
     in_range: bool,
+    /// In range, or soon to be: worth holding.
+    wanted: bool,
+    /// In range and not resident, last tick.
+    late: bool,
     shown: bool,
     /// 0 to `fade_ticks`.
     fade: u32,
@@ -165,6 +185,11 @@ pub struct HlodRuntime {
     counters: HlodCounters,
     /// Scratch: this tick's proxies in range, with the distance to the nearest source.
     near: BTreeMap<CellId, f64>,
+    /// Scratch: this tick's proxies out of range that a source is predicted to bring into it.
+    ahead: BTreeSet<CellId>,
+    samples: Vec<LookaheadSample>,
+    /// The proxies in range of each pinned region, listed when it is first seen.
+    pinned: BTreeMap<RegionPin, Vec<CellId>>,
     /// The cells active last tick, each with whether it has content and whether it was live
     /// (still wanted).
     active: BTreeMap<CellId, Tracked>,
@@ -184,6 +209,17 @@ pub struct HlodRuntime {
     /// Manifest records read to learn what is below proxies and whether live cells have
     /// content.
     below_lookups: u64,
+}
+
+/// What the runtime reads proxies ahead of time for (WPART-49).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReadAhead<'a> {
+    /// The planner's look-ahead: how far along a source's motion proxies are read.
+    pub planner: &'a PlannerConfig,
+    /// The planner's pinned regions: whoever pins one is about to put a source there.
+    pub pins: &'a BTreeMap<RegionPin, DAabb>,
+    /// Memory pressure halts prefetch: look-ahead asks for no proxy not asked for already.
+    pub halted: bool,
 }
 
 /// An active cell the runtime follows.
@@ -207,6 +243,39 @@ fn distance_to(cell: CellId, grid: &GridDesc, source: &PlannerSource) -> f64 {
     let dx = (b.min.0.x - x).max(x - b.max.0.x).max(0.0);
     let dz = (b.min.0.z - z).max(z - b.max.0.z).max(0.0);
     (dx * dx + dz * dz).sqrt()
+}
+
+/// Distance on the ground plane between two boxes; 0 when they overlap.
+fn box_distance(a: DAabb, b: DAabb) -> f64 {
+    let dx = (a.min.0.x - b.max.0.x).max(b.min.0.x - a.max.0.x).max(0.0);
+    let dz = (a.min.0.z - b.max.0.z).max(b.min.0.z - a.max.0.z).max(0.0);
+    (dx * dx + dz * dz).sqrt()
+}
+
+/// `bounds` grown by `by` metres on the ground plane, and a little more so that a cell exactly
+/// that far is in it whichever side it is on: a cell owns its lower edges only.
+fn grown(mut bounds: DAabb, by: f64) -> DAabb {
+    let by = by + EDGE_PAD_M;
+    bounds.min.0.x -= by;
+    bounds.min.0.z -= by;
+    bounds.max.0.x += by;
+    bounds.max.0.z += by;
+    bounds
+}
+
+/// Adds `next` to the boxes a search covers: into the last one where the two together are no
+/// larger than each on its own, so that places close by are searched once, and a cinematic's
+/// cut across the world does not search all that is between.
+fn add_box(boxes: &mut Vec<DAabb>, next: DAabb) {
+    let area = |b: DAabb| (b.max.0.x - b.min.0.x) * (b.max.0.z - b.min.0.z);
+    if let Some(last) = boxes.last_mut() {
+        let both = last.union(next);
+        if area(both) <= area(*last) + area(next) {
+            *last = both;
+            return;
+        }
+    }
+    boxes.push(next);
 }
 
 /// Whether `record` has a proxy: what [`proxy_payloads`] answers `Some` for, without listing.
@@ -253,6 +322,15 @@ impl HlodRuntime {
         self.proxies.get(&cell).is_some_and(Proxy::resident)
     }
 
+    /// Whether `cell`'s proxy is resident and in range of a source, as of the last update: only
+    /// then is it shown for what is below it. One read ahead of time, or for a pinned region, is
+    /// resident and stands for nothing yet.
+    pub(crate) fn can_stand_in(&self, cell: CellId) -> bool {
+        self.proxies
+            .get(&cell)
+            .is_some_and(|proxy| proxy.resident() && proxy.in_range)
+    }
+
     /// The descriptor of `cell`'s proxy, once resident.
     pub fn desc(&self, cell: CellId) -> Option<&HlodDesc> {
         self.proxies.get(&cell)?.desc.as_ref()
@@ -274,6 +352,18 @@ impl HlodRuntime {
     /// Number of resident proxies.
     pub fn resident_count(&self) -> usize {
         self.proxies.values().filter(|p| p.resident()).count()
+    }
+
+    /// The proxies in range of a source and not resident, as of the last update, ascending: each
+    /// is late, also while a coarser proxy or live cells stand in for it (WPART-49).
+    pub fn late_proxies(&self) -> impl Iterator<Item = CellId> + '_ {
+        let late = self.proxies.iter().filter(|(_, proxy)| proxy.late);
+        late.map(|(&cell, _)| cell)
+    }
+
+    /// Whether the runtime follows any proxy: false for a world without them, and on a server.
+    pub(crate) fn has_proxies(&self) -> bool {
+        !self.proxies.is_empty()
     }
 
     /// The proxies to draw this tick, ascending by cell, each with its opacity. A proxy
@@ -384,6 +474,9 @@ impl HlodRuntime {
     /// One tick: finds the proxies in range of `sources`, reads and drops them through `io`,
     /// decides which are shown, steps the fades, and works out which released cells are
     /// held. Call it after the planner and before the state machine's update.
+    ///
+    /// It reads a proxy once it is in range. [`crate::WorldPartition`] also reads ahead, as
+    /// `update_ahead` does.
     pub fn update<B: AsRef<[u8]>>(
         &mut self,
         tick: u64,
@@ -391,25 +484,58 @@ impl HlodRuntime {
         streamer: &CellStreamer<B>,
         io: &mut dyn CellIo,
     ) {
+        self.update_inner(tick, sources, None, streamer, io);
+    }
+
+    /// [`Self::update`] that also reads the proxies the sources are predicted to bring into
+    /// range within their look-ahead, and those in range of a pinned region (WPART-49). They
+    /// are shown, and content is held for them, only once they are in range.
+    pub(crate) fn update_ahead<B: AsRef<[u8]>>(
+        &mut self,
+        tick: u64,
+        sources: &[PlannerSource],
+        read_ahead: ReadAhead<'_>,
+        streamer: &CellStreamer<B>,
+        io: &mut dyn CellIo,
+    ) {
+        self.update_inner(tick, sources, Some(read_ahead), streamer, io);
+    }
+
+    fn update_inner<B: AsRef<[u8]>>(
+        &mut self,
+        tick: u64,
+        sources: &[PlannerSource],
+        read_ahead: Option<ReadAhead<'_>>,
+        streamer: &CellStreamer<B>,
+        io: &mut dyn CellIo,
+    ) {
         let manifest = streamer.manifest();
         let grid = *manifest.grid();
-        self.find_in_range(sources, manifest, &grid);
-        self.load_and_drop(tick, manifest, io);
+        self.find_in_range(sources, read_ahead, manifest, &grid);
+        self.find_pinned(read_ahead, manifest, &grid);
+        let timeout = u64::from(streamer.config().request_timeout_ticks);
+        self.load_and_drop(tick, timeout, manifest, io);
+        self.count_late();
         self.track_live(streamer, grid.levels);
         self.select(streamer, &grid);
         self.step_fades();
         self.find_held();
     }
 
-    /// Fills `near` with the proxy cells within their level's radius of a source.
+    /// Fills `near` with the proxy cells within their level's radius of a source, and `ahead`
+    /// with those that will be within it at one of the source's look-ahead samples.
     fn find_in_range<B: AsRef<[u8]>>(
         &mut self,
         sources: &[PlannerSource],
+        read_ahead: Option<ReadAhead<'_>>,
         manifest: &WorldManifest<B>,
         grid: &GridDesc,
     ) {
         self.near.clear();
+        self.ahead.clear();
         self.no_proxy_now.clear();
+        let mut samples = std::mem::take(&mut self.samples);
+        let mut boxes = Vec::new();
         // A cell the runtime already tracks has a proxy, and one in range last tick without a
         // proxy still has none: only cells new to the range are looked up (WPART-32).
         let proxies = &self.proxies;
@@ -470,45 +596,135 @@ impl HlodRuntime {
                     continue;
                 }
                 let radius = f64::from(radius);
-                let mut query = euc_math::DAabb {
+                samples.clear();
+                if let Some(ahead) = read_ahead {
+                    lookahead_samples(source, ahead.planner, grid.cell_size_m(level), &mut samples);
+                    // Where it is now stands for a turn no prediction shows yet.
+                    if let Some(now) = samples.first_mut() {
+                        now.spread_m = turn_margin_m(source, ahead.planner) as f32;
+                    }
+                }
+                let here = DAabb {
                     min: source.position,
                     max: source.position,
                 };
-                query.min.0.x -= radius;
-                query.min.0.z -= radius;
-                query.max.0.x += radius;
-                query.max.0.z += radius;
-                for cell in grid.cell_range(level, query) {
+                boxes.clear();
+                boxes.push(grown(here, radius));
+                for sample in &samples {
+                    let at = DAabb {
+                        min: sample.position,
+                        max: sample.position,
+                    };
+                    add_box(&mut boxes, grown(at, radius + f64::from(sample.spread_m)));
+                }
+                for cell in boxes
+                    .iter()
+                    .flat_map(|query| grid.cell_range(level, *query))
+                {
                     if self.near.contains_key(&cell) || !has_proxy(cell) {
                         continue;
                     }
                     let distance = distance_to(cell, grid, source);
                     if distance <= radius {
                         self.near.insert(cell, nearest(cell).min(distance));
+                        continue;
+                    }
+                    if read_ahead.is_some_and(|ahead| ahead.halted) && !proxies.contains_key(&cell)
+                    {
+                        continue;
+                    }
+                    let bounds = cell.bounds(grid);
+                    if samples.iter().any(|sample| {
+                        ground_distance(sample.position, bounds)
+                            <= radius + f64::from(sample.spread_m)
+                    }) {
+                        self.ahead.insert(cell);
                     }
                 }
             }
         }
+        self.samples = samples;
         std::mem::swap(&mut self.no_proxy, &mut self.no_proxy_now);
     }
 
-    /// Asks for proxies that came into range, takes the reads that are back, and drops the
-    /// proxies that went out of range and have finished fading.
+    /// Lists the proxies in range of each region pinned since the last tick: those a source
+    /// anywhere in it would have in range. The regions do not change, so each is listed once.
+    fn find_pinned<B: AsRef<[u8]>>(
+        &mut self,
+        read_ahead: Option<ReadAhead<'_>>,
+        manifest: &WorldManifest<B>,
+        grid: &GridDesc,
+    ) {
+        let Some(ReadAhead { pins, .. }) = read_ahead else {
+            self.pinned.clear();
+            return;
+        };
+        self.pinned.retain(|pin, _| pins.contains_key(pin));
+        for (&pin, &bounds) in pins {
+            if self.pinned.contains_key(&pin) {
+                continue;
+            }
+            let mut cells = Vec::new();
+            for level in 1..grid.levels {
+                let radius = self.config.radius_m[usize::from(level)];
+                // The proxies of an always-resident level are asked for already.
+                if !radius.is_finite() || radius < 0.0 || self.proxy_levels & (1 << level) == 0 {
+                    continue;
+                }
+                let radius = f64::from(radius);
+                cells.extend(
+                    grid.cell_range(level, grown(bounds, radius))
+                        .filter(|cell| box_distance(cell.bounds(grid), bounds) <= radius)
+                        .filter(|cell| {
+                            manifest
+                                .find(*cell)
+                                .is_some_and(|record| has_proxy_desc(manifest, &record))
+                        }),
+                );
+            }
+            self.pinned.insert(pin, cells);
+        }
+    }
+
+    /// Whether the proxies in range of the pinned region `pin` are in: each is resident, or has
+    /// failed to load at least once, which nobody should wait for behind a fade (WPART-49).
+    pub(crate) fn pin_ready(&self, pin: RegionPin) -> bool {
+        let Some(cells) = self.pinned.get(&pin) else {
+            // Pinned since the last update: not looked at yet.
+            return self.proxy_levels == 0;
+        };
+        cells.iter().all(|cell| {
+            self.proxies
+                .get(cell)
+                .is_some_and(|proxy| proxy.resident() || proxy.retry_at > 0)
+        })
+    }
+
+    /// Asks for proxies that came into range or soon will, takes the reads that are back, and
+    /// drops the proxies that went out of range and have finished fading. A proxy with a read not
+    /// back within `timeout` ticks has failed, as a cell's has.
     fn load_and_drop<B: AsRef<[u8]>>(
         &mut self,
         tick: u64,
+        timeout: u64,
         manifest: &WorldManifest<B>,
         io: &mut dyn CellIo,
     ) {
         for proxy in self.proxies.values_mut() {
             proxy.in_range = false;
+            proxy.wanted = false;
         }
         for &cell in self.near.keys() {
-            self.proxies.entry(cell).or_default().in_range = true;
+            let proxy = self.proxies.entry(cell).or_default();
+            proxy.in_range = true;
+            proxy.wanted = true;
+        }
+        for &cell in self.ahead.iter().chain(self.pinned.values().flatten()) {
+            self.proxies.entry(cell).or_default().wanted = true;
         }
         let mut gone = Vec::new();
         for (&cell, proxy) in &mut self.proxies {
-            if !proxy.in_range {
+            if !proxy.wanted {
                 // Out of range: give up reads at once; drop the proxy when it has faded.
                 for read in proxy.reads.drain(..) {
                     if let Some(ticket) = read.ticket {
@@ -533,6 +749,7 @@ impl HlodRuntime {
                 else {
                     continue;
                 };
+                proxy.requested_tick = tick;
                 for record in payloads {
                     let ticket = io.request(&PayloadRequest {
                         cell,
@@ -567,7 +784,9 @@ impl HlodRuntime {
                     }
                 }
             }
-            if failed {
+            let timed_out = proxy.reads.iter().any(|read| read.ticket.is_some())
+                && tick.saturating_sub(proxy.requested_tick) >= timeout;
+            if failed || timed_out {
                 for read in proxy.reads.drain(..) {
                     if let Some(ticket) = read.ticket {
                         io.cancel(ticket);
@@ -621,6 +840,16 @@ impl HlodRuntime {
             if self.proxies.remove(&cell).is_some_and(|p| p.resident()) {
                 self.counters.dropped += 1;
             }
+        }
+    }
+
+    /// Counts the proxies in range that are not resident.
+    fn count_late(&mut self) {
+        for proxy in self.proxies.values_mut() {
+            let late = proxy.in_range && !proxy.resident();
+            self.counters.late_proxy_ticks += u64::from(late);
+            self.counters.late_proxy_events += u64::from(late && !proxy.late);
+            proxy.late = late;
         }
     }
 
@@ -754,7 +983,13 @@ impl HlodRuntime {
     /// Decides, coarsest level first, which resident proxies are shown.
     fn select<B: AsRef<[u8]>>(&mut self, streamer: &CellStreamer<B>, grid: &GridDesc) {
         let manifest = streamer.manifest();
-        let mut order: Vec<CellId> = self.proxies.keys().copied().collect();
+        // One read ahead of time, out of range and not shown, stays as it is.
+        let mut order: Vec<CellId> = self
+            .proxies
+            .iter()
+            .filter(|(_, proxy)| proxy.in_range || proxy.shown)
+            .map(|(&cell, _)| cell)
+            .collect();
         order.sort_by_key(|cell| (std::cmp::Reverse(cell.level()), *cell));
         let mut showing: BTreeSet<CellId> = BTreeSet::new();
         for cell in order {

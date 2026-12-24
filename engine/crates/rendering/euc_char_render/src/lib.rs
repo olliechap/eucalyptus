@@ -18,12 +18,31 @@
 //! and a phase, skinned in the vertex shader and drawn one instanced draw per crowd mesh in the
 //! `char.crowd` pass. An ECS entity with a [`CrowdCharacter`] and a [`CrowdFrame`] is drawn that
 //! way, and as a character only while it has no `CrowdFrame`.
+//!
+//! Far and over-cap crowd members (past the LOD table's impostor distance, or past
+//! `r.char.lod2_cap`) draw as geometry's impostors instead (CHAR-08): a crowd mesh names an
+//! impostor baked from [`crowd_posed_mesh`] ([`Crowds::use_impostors`],
+//! [`Crowds::set_impostor`]), and its far members are placements of it.
+//!
+//! Crowd members cast shadows as characters do (CHAR-25, [`CrowdDesc::cast_shadow`]): bodies
+//! depth only into the renderer's shadow views ([`CROWD_SHADOW_PASS`]) and into lighting's maps
+//! through [`CharacterFeature::casters`], and impostor members through their group's shadows.
+//!
+//! An ECS character or crowd body takes its LOD table row from its [`CharacterTier`] component
+//! (CHAR-29), `Active` without one: a game marks its pawn `Player`, and
+//! `euc_client::install_population_tiers` writes population members' tiers.
+//!
+//! A crowd member dissolves between its body and its impostor with the renderer's screen door:
+//! over a band past the impostor distance (CHAR-28, `r.char.crowd_fade_pct`), and over
+//! `r.char.crowd_switch_frames` frames when `r.char.lod2_cap` or its tier turns it (CHAR-31),
+//! the cap staying a hard count ([`Crowds::switch_stats`]).
 
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "tools")]
 mod agent_surface;
 mod anim_texture;
+mod appearance;
 mod casters;
 mod components;
 mod crowd;
@@ -43,13 +62,20 @@ pub use anim_texture::{
     AnimTexture, AnimTextureClip, AnimTextureError, CrowdClip, ANIMTEX_MAGIC, ANIMTEX_VERSION,
     CROWD_BAKE_HZ, MAX_ANIMTEX_DIM,
 };
+pub use appearance::{
+    appearance_variant, CrowdVariant, CrowdVariantTable, APPEARANCE_SALT, MAX_VARIANTS,
+    VARIANT_TABLE_VERSION,
+};
 pub use components::{
     CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter, CrowdFrame,
     SkinnedCharacter,
 };
 pub use crowd::{
-    crowd_skin_wgsl, CrowdAtlasId, CrowdDesc, CrowdId, CrowdMeshId, CrowdRenderBatch, CrowdStats,
-    Crowds, CROWD_PASS, CROWD_SKIN_WGSL,
+    crowd_posed_mesh, crowd_skin_wgsl, CrowdAtlasId, CrowdBandStats, CrowdDesc, CrowdForm, CrowdId,
+    CrowdImpostorStats, CrowdLook, CrowdMeshId, CrowdRenderBatch, CrowdShadowStats, CrowdStats,
+    CrowdSwitchStats, CrowdVariantsId, Crowds, CROWD_GROUP_FADE_SHIFT, CROWD_GROUP_NO_SHADOW,
+    CROWD_GROUP_VARIANT_SHIFT, CROWD_IMPOSTOR_SCOPE, CROWD_PASS, CROWD_SHADOW_PASS,
+    CROWD_SKIN_WGSL,
 };
 pub use euc_geometry::{
     morph_point, skin_normal, skin_normal_dq, skin_point, skin_point_dq, MorphTarget, MorphTargets,
@@ -119,6 +145,12 @@ pub enum CharacterError {
     UnknownAtlas(CrowdAtlasId),
     #[error("a crowd mesh uses joint {mesh}, but its animation texture has {atlas} joints")]
     CrowdJoints { mesh: u32, atlas: u16 },
+    #[error("crowd impostors need a table: call Crowds::use_impostors first")]
+    NoImpostorTable,
+    #[error("unknown crowd variant table {0:?}")]
+    UnknownVariants(CrowdVariantsId),
+    #[error("{0}")]
+    Variants(String),
     #[error(transparent)]
     AnimTexture(#[from] AnimTextureError),
     #[error(transparent)]

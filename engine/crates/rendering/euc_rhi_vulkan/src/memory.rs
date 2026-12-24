@@ -365,6 +365,9 @@ impl Allocator {
                     && !flags.intersects(avoid)
                     && !flags.contains(F::LAZILY_ALLOCATED)
                     && !flags.contains(F::PROTECTED)
+                    // Needs `deviceCoherentMemory`, which the device does not turn on
+                    // (VUID-vkAllocateMemory-deviceCoherentMemory-02790).
+                    && !flags.contains(F::DEVICE_COHERENT_AMD)
                     && test(t)
                     && !out.contains(&t)
                 {
@@ -837,6 +840,37 @@ mod tests {
         // The resource's type bits rule out types.
         assert_eq!(gpu.candidates(0b1010, MemoryLocation::DeviceLocal), [1, 3]);
         assert!(gpu.candidates(0b0001, MemoryLocation::Upload).is_empty());
+    }
+
+    /// An AMD GPU's device-coherent types, which need a feature the device does not turn on, are
+    /// never an answer, not even the last one.
+    #[test]
+    fn device_coherent_types_are_never_chosen() {
+        let coherent = F::DEVICE_COHERENT_AMD | F::DEVICE_UNCACHED_AMD;
+        let host = F::HOST_VISIBLE | F::HOST_COHERENT;
+        let gpu = allocator(
+            &[
+                (F::DEVICE_LOCAL | coherent, 0),
+                (F::DEVICE_LOCAL, 0),
+                (F::DEVICE_LOCAL | host | coherent, 0),
+                (F::DEVICE_LOCAL | host, 0),
+                (host | coherent, 1),
+                (host, 1),
+                (host | F::HOST_CACHED | coherent, 1),
+                (host | F::HOST_CACHED, 1),
+            ],
+            &[(8 * GIB, true), (32 * GIB, false)],
+        );
+        for location in [
+            MemoryLocation::DeviceLocal,
+            MemoryLocation::Upload,
+            MemoryLocation::Readback,
+            MemoryLocation::DeviceUpload,
+        ] {
+            let types = gpu.candidates(!0, location);
+            assert!(!types.is_empty(), "{location:?}");
+            assert!(types.iter().all(|t| t % 2 == 1), "{location:?}: {types:?}");
+        }
     }
 
     #[test]

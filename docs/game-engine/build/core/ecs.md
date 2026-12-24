@@ -1512,9 +1512,9 @@ Unchanged and passing: `child_despawn_cascades`, `world_without_hierarchy_snapsh
 for `euc_script`, `euc_vfx` (with `tests/attach.rs`), `euc_netcode`, `euc_animation`,
 `euc_physics` and `euc_anticheat`.
 
-**Still open.** Relations in world snapshots (ECS-43) and several targets per kind (ECS-44). The
+**Still open.** Several targets per kind (ECS-44); world snapshots carry relations since ECS-43. The
 benches have not run on the console-baseline machine. The full `cargo run -p xtask -- ci` is for
-review. No crate uses relations yet; none may before ECS-43.
+review. No crate uses relations yet.
 
 **Settings.** None.
 
@@ -2979,7 +2979,7 @@ world (ECS-31's rule).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-30 | todo |
+| P4 | M | ECS-30 | review |
 
 **Scope.** Filed by ECS-30. An entity built by inserting five components one at a time makes five
 archetype moves, each boxing and unboxing every value it already has, so `bench_spawn_batch` is
@@ -2987,7 +2987,100 @@ archetype moves, each boxing and unboxing every value it already has, so `bench_
 with a bundle) that finds the final archetype once and writes each value straight into its
 column, and move the bench to it.
 
+**Goal.** Several components go on an entity in one move, and nothing but the time tells it from
+the single inserts.
+
+**Read first.** `reviews/p5/batch4-ruling.md` point 8 (no new `unsafe` without a ruling); ECS-17
+(hook order), ECS-26 (command order), ECS-45 (moves); `euc_ecs/src/storage.rs`, `World::insert`,
+`src/hooks.rs`, `Commands` in `src/system.rs`.
+
+**API.**
+
+```rust
+/// Tuples of 1 to 12 components, in order. Sealed.
+pub trait Bundle: Send + 'static {}
+impl World {
+    /// Stops at the first refusal; what was stored before it stays.
+    pub fn insert_bundle<B: Bundle>(&mut self, entity: Entity, bundle: B) -> Result<(), EcsError>;
+}
+impl Commands<'_, '_> {
+    /// Drops a refused component and inserts the rest, as an `insert` for each does.
+    pub fn insert_bundle<B: Bundle>(&mut self, entity: Entity, bundle: B);
+}
+impl SpawnCommands<'_, '_> {
+    pub fn spawn_bundle<B: Bundle>(&mut self, bundle: B) -> Entity;
+}
+```
+
+**Steps.**
+1. Split a bundle into runs: neighbouring table components without hooks, each type once. Any
+   other component (sparse, hooked, `ChildOf`, `EntityGuid`, a relation, a type named again) goes
+   through `World::insert` at its place, so its hooks see what they would have seen.
+2. Store a run in one move: carry the row's columns over, then push each new value, or swap a held
+   one, in its column. Drop replaced values last.
+3. Keep each run's plan in the table it starts from, dropped with ECS-45's remembered moves. Make a
+   plan by walking the tables the single inserts would, so tables, their order and edges match.
+4. Move `bench_spawn_batch` to `spawn_bundle`.
+
+**Tests.** `src/bundle_tests.rs`:
+- `a_bundle_leaves_the_world_single_inserts_leave`: 400 seeds of 60 steps over 12 bundle shapes,
+  at once and through commands, with hooks that queue inserts, removes, bundles and despawns,
+  refusals, dead entities and reserved ids. After every step the result, hook calls, removal
+  records, tables, rows, ticks, edges, sparse sets, guid index and values equal the single inserts'.
+- `a_bundle_is_stored_in_one_move`: the tables passed over never held a row.
+- `every_value_drops_once_and_a_panicking_drop_leaves_rows_whole`.
+- `a_restore_forgets_plans_into_the_tables_it_drops`.
+- `a_spawned_bundle_matches_spawn_with`, under both executors.
+
+**Done when.** `cargo test -p euc_ecs`; `bench_spawn_batch` measured before and after, and its
+remaining cost named if it is past its limit; `cargo run -p xtask -- ci`.
+
 **Spec.** [ecs.md](../../modules/core/ecs.md) (Commands; Performance budgets).
+
+**Built (review).** As above, in `euc_ecs/src/bundle.rs` and `src/storage.rs`, with no `unsafe`.
+Provisional on: ECS-45 (`review`), whose moves this builds on.
+
+**Measured** (release, medians of 15, the binaries run in turn three times on a 4-core container
+that other builds were using):
+
+| Row | Before | After | Hard limit |
+|---|---|---|---|
+| `bench_spawn_batch` | 35.6 to 37.4 ms | **12.9 to 15.8 ms** | 6 ms |
+
+The row is still past its limit. Much of what is left is not the archetype move: a stand-in that
+boxes 100k closures of the same values and runs them into plain `Vec`s, with no ECS, takes 8.1 to
+10.6 ms in the same runs. By instruction count, of about 1,520 an entity, allocating and freeing
+(its boxed command, mostly) is about 400, the five column pushes about 350 and the insert's own
+bookkeeping about 350.
+
+Choices made here, and why:
+- **Tables passed over are still created, empty.** The single inserts create them, and query order
+  follows table order, so skipping them would change the order systems see entities in.
+- **A refusal.** `World::insert_bundle` stops, as `?` after each insert does; the commands go on, as
+  separate commands do.
+- **Replaced values are dropped once their run is stored**, not one by one, so a `Drop` that panics
+  leaves the row whole. This is the one difference from the single inserts.
+- **Tuples only.** A `Bundle` derive waits for `euc_ecs_macros`.
+
+The engine has no required components, so there is nothing to keep for them; when they are built,
+a bundle must match them too.
+
+Still open:
+
+- Person check: ECS-41: run `bench_spawn_batch` on the reference machine, against
+  the 6 ms hard limit. The batched spawn is filed as ECS-46.
+
+### ECS-46 Batched spawn
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ECS-41 | todo |
+
+**Scope.** Filed by `reviews/p5/batch5-ruling.md`. `spawn_batch` takes many bundles of one type in one
+command, plans once and reserves its columns once. The world it leaves is what `spawn_bundle` for
+each would leave. No new `unsafe` without a ruling. Report `bench_spawn_batch` both ways.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (Commands; Performance budgets); ECS-41.
 
 ### ECS-42 Chunk-wise query iteration
 
@@ -3007,7 +3100,10 @@ within 1.5 times a plain loop on the same runner.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | ECS-13 | todo |
+| P5 | M | ECS-13 | review |
+
+**Goal.** A world's relations survive every world snapshot: RON, `MSNP`, an agent session's restore
+and a plugin swap, and two worlds that differ only in a relation do not hash the same.
 
 **Scope.** Filed by `reviews/ecs13-ruling.md` section 7. A built-in column per hooked relation
 kind, named `R::NAME`, written only while a live entity holds it; rows are the target's
@@ -3018,6 +3114,62 @@ check each column first (target alive in the header, not the entity itself; else
 swap keeps relations; a kind's `NAME` may not equal a reflected name. A world with no relation
 snapshots byte for byte as before (pinned); the MSNP version is unchanged by it (ECS-40 owns the binary format); the state view and the hash see
 relations. ECS-14 checks, when it is expanded, whether shard handoff needs this.
+
+**Read first.** `reviews/ecs13-ruling.md` sections 3 and 7; `src/hierarchy.rs` (the `ChildOf`
+column), `src/relation.rs`, `World::snapshot_ron_of`, `restore_ron` and `restore_ron_known` in
+`src/lib.rs`; `reviews/p5/game16-ruling.md` (saves hold no world snapshot, so their format is not
+touched).
+
+**Change.**
+- `src/hierarchy.rs`: the `ChildOf` column's writer and row checks become shared functions for any
+  column of links; `ChildOf` adds its cycle check on top. Its bytes do not change.
+- `src/relation.rs`: a kind that joins the hook table also adds a `Codec`, as a registered component
+  does, to a list of the world's in `NAME` order. Its rows are written only while a live entity
+  relates through it; a restore checks them against the header, decodes them and stores them
+  through the hooks. No new kind of holder, so the code pin check's list does not change.
+- `src/lib.rs`: columns are `EntityGuid`, `ChildOf`, the kinds in `NAME` byte order, then the
+  components in registration order. The schema hash reads the same names in the same order. Both
+  registrations of a component refuse a kind's name, and a kind refuses a component column's.
+
+**Tests** (`tests/relations.rs`): `relations_survive_every_restore`,
+`relation_columns_are_in_name_order_before_components`, `world_without_relations_snapshots_as_before`
+(a hash taken before this WP), `state_hash_and_schema_hash_see_relations`,
+`restore_refuses_bad_relation_columns`, `an_unregistered_kind_is_refused_or_skipped_by_name`,
+`a_kind_cannot_share_a_components_column`. They replace `snapshot_restore_leaves_no_relations`, which
+pinned the gap this WP closes. In `euc_script`:
+`a_swap_keeps_relations_of_kinds_the_new_plugin_registers`.
+
+**Done when.**
+- `cargo test -p euc_ecs -p euc_script`.
+- The tests of the crates that write or read world snapshots, or saves: `euc_gameplay` (with
+  `--features world`), `euc_replication`, `euc_netcode`, `euc_verify`, `euc_verify_harness`,
+  `euc_engine_mcp`, `euc_physics`, `euc_voxel_net` and `euc_gameplay_net`.
+
+**Review.** No world without a relation changes a byte; a bad column leaves the world as it was; no
+snapshot shows the order a world met its kinds in.
+
+**Built (review).** As above.
+
+Provisional on: ECS-13 (`review`).
+
+Choices made here, and why:
+- **A name clash panics, both ways round**, in release builds too, as two kinds with one name do. A
+  silent return would leave a component out of every snapshot.
+- **The clash is on column names.** A reflected component's column is its type path, so a kind named
+  `Hit` and a component `game::Hit` can share a world.
+- **A kind must be known to the world a snapshot is restored into.** A kind first met when something
+  related through it is known only to that world. So a game or plugin calls
+  `World::register_relation` where it registers its components; a swap names a kind the new plugin
+  does not register among the types it dropped.
+- **An `MSNP` or RON snapshot from before this WP** still restores: it has no relation column, so
+  its world has no relations.
+
+Still open:
+- Renaming a kind drops the relations of older snapshots; there is no alias. Snapshots are not a
+  persistent format, so nothing kept on disk by the engine is affected.
+- `Relation<R>` is not reflected, so `ecs_get` and `ecs_set` do not read or write one by name.
+- A state hash walks the entities once per kind the world knows. No bench covers it, as no engine
+  crate uses a relation yet.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (Relations; Data formats); ECS-13, ECS-16.
 

@@ -12,22 +12,24 @@
 //! ([`StreamedTileMap::charge_to`], TILE-19); it stays the only one that drops its chunks.
 //!
 //! A game edits cells with [`StreamedTileMap::set_tile`] and
-//! [`set_value`](StreamedTileMap::set_value) (TILE-17). Edits are kept apart from the chunks and
-//! read over them, so they hold whatever is resident.
+//! [`set_value`](StreamedTileMap::set_value) (TILE-17), on the layers it holds whole too
+//! (TILE-20). Edits are kept apart from the cooked cells and read over them, so they hold whatever
+//! is resident.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use euc_asset_db::AssetId;
 use euc_io::{IoPriority, ResidencyManager, StreamCategory};
 use euc_reflect::settings::SettingValue;
 
-use crate::chunked::{ChunkCells, StreamedLayer};
-use crate::tile_edits::{CellEdit, EditStore};
+use crate::chunked::{cell_index, chunk_width, ChunkCells, StreamedLayer};
+use crate::tile_edits::{CellEdit, ChunkEdits, EditStore};
 use crate::{
     clipped_range, CellGrid, ChunkKey, ChunkSource, ChunkedMap, DrawPass, LayerRef, PixelRect,
-    TileDraw, TileEdits, TileId, TileSet, TilemapError, ANIMATE, EMPTY_TILE,
+    TileDraw, TileEdits, TileId, TileLayer, TileSet, TilemapError, ValueLayer, ANIMATE, EMPTY_TILE,
 };
 
 /// `tile.stream_budget_mb`: the most chunk bytes a streamed map keeps beyond its load areas.
@@ -173,6 +175,30 @@ impl Drop for Charge {
     }
 }
 
+/// Where the draw finds a tile layer's cooked cells: in the resident chunks, or all in the map.
+#[derive(Clone, Copy)]
+enum LayerCells<'a> {
+    Streamed(&'a StreamedLayer),
+    Whole(LayerRef, &'a TileLayer),
+}
+
+/// The cells of columns `cols` in one row of one chunk, from place `first` in the chunk: each one's
+/// place, column and edit, the chunk's edits walked in step.
+fn edited_run(
+    edits: Option<&ChunkEdits>,
+    first: u32,
+    cols: Range<i32>,
+) -> impl Iterator<Item = (usize, i32, Option<CellEdit>)> + '_ {
+    let mut edits = edits
+        .into_iter()
+        .flat_map(move |edits| edits.range(first as u16..))
+        .peekable();
+    (first..).zip(cols).map(move |(i, col)| {
+        let edit = edits.next_if(|&(&at, _)| u32::from(at) == i);
+        (i as usize, col, edit.map(|(_, edit)| *edit))
+    })
+}
+
 /// A [`ChunkedMap`] streamed around the game's views: the cooked map's cells, under the game's
 /// edits ([`set_tile`](Self::set_tile), [`set_value`](Self::set_value)).
 pub struct StreamedTileMap {
@@ -235,6 +261,8 @@ impl StreamedTileMap {
         })
     }
 
+    /// The cooked map: the cells of its layers that do not stream are here without this map's
+    /// edits. Read them with [`tile`](Self::tile) and [`value`](Self::value).
     pub fn map(&self) -> &ChunkedMap {
         &self.map
     }
@@ -289,16 +317,16 @@ impl StreamedTileMap {
         self.charge = Some(Charge::new(Arc::clone(residency), id, bytes));
     }
 
-    /// Sets the tile at `col`, `row` of streamed tile layer `layer` (its index in the map's
-    /// layers), with its flips ([`FLIP_X`](crate::FLIP_X) and the others); [`EMPTY_TILE`]
+    /// Sets the tile at `col`, `row` of tile layer `layer` (its index in the map's layers), with its flips ([`FLIP_X`](crate::FLIP_X) and the others); [`EMPTY_TILE`]
     /// empties the cell. Draws, reads and collision cells give it from now on, over the cooked
     /// tile, and it stays when its chunk is dropped and read again.
     ///
-    /// The chunk need not be resident: the edit is kept and shows once it is. Fails, changing
-    /// nothing, when the layer does not stream or the cell is off it, the tile is past the
-    /// layer's set, the flip is above 7, or a cell not edited before would take the edits past
-    /// `tile.stream_edits_mb`. None of that depends on what is resident, so the same calls give
-    /// the same results whatever the load timing.
+    /// A layer that does not stream, small or with parallax, takes edits the same way. A streamed
+    /// layer's chunk need not be resident: the edit is kept and shows once it is. Fails, changing
+    /// nothing, when the map has no such layer or the cell is off it, the tile is past the layer's
+    /// set, the flip is above 7, or a cell not edited before would take the edits past
+    /// `tile.stream_edits_mb`, which all the map's layers share. None of that depends on what is
+    /// resident, so the same calls give the same results whatever the load timing.
     ///
     /// A collision region laid out before the edit keeps its cells: write the same cell there
     /// with [`CollisionWorld::set_cell`](crate::CollisionWorld::set_cell).
@@ -314,8 +342,8 @@ impl StreamedTileMap {
         self.edit(LayerRef::Tile(layer), col, row, edit)
     }
 
-    /// As [`set_tile`](Self::set_tile), the value at `col`, `row` of streamed value layer
-    /// `layer` (its index in the map's values).
+    /// As [`set_tile`](Self::set_tile), the value at `col`, `row` of value layer `layer` (its
+    /// index in the map's values).
     pub fn set_value(
         &mut self,
         layer: u16,
@@ -341,6 +369,20 @@ impl StreamedTileMap {
         self.edits.set(&self.map, layer, at, edit, self.edit_limit)
     }
 
+    /// Makes the cell at `col`, `row` of `layer` the cooked map's again, and gives back what its
+    /// edit counted for. True when it was edited, false when there was nothing to undo. As with an
+    /// edit, its chunk need not be resident, and a collision region laid out before keeps its cell.
+    /// Fails when the map has no such layer or the cell is off it.
+    pub fn reset_cell(
+        &mut self,
+        layer: LayerRef,
+        col: i32,
+        row: i32,
+    ) -> Result<bool, TilemapError> {
+        let at = (i64::from(col), i64::from(row));
+        self.edits.forget(&self.map, layer, at)
+    }
+
     /// Every edited cell, for a save. The same edits give the same value in whatever order they
     /// were made.
     pub fn save_edits(&self) -> TileEdits {
@@ -348,8 +390,7 @@ impl StreamedTileMap {
     }
 
     /// Replaces this map's edits with a save's; a cell the save does not hold is the cooked
-    /// map's again. Fails, changing nothing, when a layer no longer streams or has another size,
-    /// a cell would be refused by [`set_tile`](Self::set_tile) or
+    /// map's again. Fails, changing nothing, when a layer is gone or has another size, a cell would be refused by [`set_tile`](Self::set_tile) or
     /// [`set_value`](Self::set_value) (`tile.stream_edits_mb` included), or layers or cells are
     /// repeated or out of order.
     ///
@@ -627,9 +668,14 @@ impl StreamedTileMap {
                 sets.get(usize::from(layer.tileset))
                     .map(|set| (layer.tileset, set))
             },
-            |index, layer, set, view, at, tick, f| match self.tile_streamed.get(index) {
-                Some(Some(streamed)) => self.each_streamed(streamed, set, view, at, tick, f),
-                _ => layer.tiles.each_visible(set, view, at, tick, f),
+            |index, layer, set, view, at, tick, f| {
+                let key = u16::try_from(index).map(LayerRef::Tile);
+                let cells = match (self.tile_streamed.get(index), key) {
+                    (Some(Some(streamed)), _) => LayerCells::Streamed(streamed),
+                    (_, Ok(key)) if self.edits.any_in(key) => LayerCells::Whole(key, &layer.tiles),
+                    _ => return layer.tiles.each_visible(set, view, at, tick, f),
+                };
+                self.each_cell(cells, set, view, at, tick, f);
             },
             view,
             origin,
@@ -640,10 +686,11 @@ impl StreamedTileMap {
     }
 
     /// [`TileLayer::visible`](crate::TileLayer::visible) over a streamed layer's resident
-    /// chunks: row by row, one chunk lookup per row of each chunk.
-    fn each_streamed(
+    /// chunks, or over a whole layer with edits: row by row, one chunk lookup per row of each
+    /// chunk.
+    fn each_cell(
         &self,
-        layer: &StreamedLayer,
+        cells: LayerCells<'_>,
         set: &TileSet,
         view: PixelRect,
         origin: (i32, i32),
@@ -652,7 +699,11 @@ impl StreamedTileMap {
     ) {
         let c = self.map.chunk_cells();
         let (tw, th) = (set.tile_width as i32, set.tile_height as i32);
-        let (c0, c1, r0, r1) = clipped_range(view, origin, tw, th, layer.width, layer.height);
+        let (layer, width, height) = match cells {
+            LayerCells::Streamed(s) => (s.layer, s.width, s.height),
+            LayerCells::Whole(layer, tiles) => (layer, tiles.width, tiles.height),
+        };
+        let (c0, c1, r0, r1) = clipped_range(view, origin, tw, th, width, height);
         for row in r0..r1 {
             let cy = row as u32 / c;
             let dy = row as u32 - cy * c;
@@ -661,11 +712,10 @@ impl StreamedTileMap {
                 let cx = col as u32 / c;
                 let end = ((cx + 1) * c).min(c1 as u32) as i32;
                 let key = ChunkKey {
-                    layer: layer.layer,
+                    layer,
                     chunk: (cx, cy),
                 };
-                let w = layer.chunk_size(c, key.chunk).map_or(0, |s| s.0);
-                let first = dy * w + (col as u32 - cx * c);
+                let first = dy * chunk_width(c, width, cx) + (col as u32 - cx * c);
                 let mut draw = |col: i32, tile: TileId, flip: u8| {
                     if tile == EMPTY_TILE {
                         return;
@@ -683,19 +733,29 @@ impl StreamedTileMap {
                         tile,
                     );
                 };
-                match (self.resident.get(&key), self.edits.chunk(key)) {
-                    (Some(ChunkCells::Tiles { tiles, flips }), None) => {
+                let edits = self.edits.chunk(key);
+                match (cells, self.resident.get(&key)) {
+                    (LayerCells::Whole(_, tiles), _) => {
+                        for (_, col, edit) in edited_run(edits, first, col..end) {
+                            match edit {
+                                Some(edit) => draw(col, edit.cell, edit.flip),
+                                None => {
+                                    let tile = tiles.get(col, row).unwrap_or(EMPTY_TILE);
+                                    draw(col, tile, tiles.flip(col, row));
+                                }
+                            }
+                        }
+                    }
+                    (_, Some(ChunkCells::Tiles { tiles, flips })) if edits.is_none() => {
                         for (i, col) in (first as usize..).zip(col..end) {
                             draw(col, tiles[i], flips.get(i).copied().unwrap_or(0));
                         }
                     }
-                    (Some(cells), Some(edits)) => {
-                        // The row's edits, in step with its cells.
-                        let mut edits = edits.range(first as u16..).peekable();
-                        for (i, col) in (first..).zip(col..end) {
-                            match edits.next_if(|&(&at, _)| u32::from(at) == i) {
-                                Some((_, edit)) => draw(col, edit.cell, edit.flip),
-                                None => draw(col, cells.tile(i as usize), cells.flip(i as usize)),
+                    (_, Some(cells)) if edits.is_some() => {
+                        for (i, col, edit) in edited_run(edits, first, col..end) {
+                            match edit {
+                                Some(edit) => draw(col, edit.cell, edit.flip),
+                                None => draw(col, cells.tile(i), cells.flip(i)),
                             }
                         }
                     }
@@ -721,7 +781,7 @@ impl StreamedTileMap {
             chunk: (col / c, row / c),
         };
         let cells = self.resident.get(&key)?;
-        let at = layer.cell_index(c, col, row);
+        let at = cell_index(c, layer.width, col, row);
         let edit = self.edits.chunk(key).and_then(|e| e.get(&(at as u16)));
         Some(edit.map_or_else(|| cooked(cells, at as usize), |e| e.cell))
     }
@@ -730,6 +790,31 @@ impl StreamedTileMap {
     fn stream_value(&self, layer: &StreamedLayer, col: u32, row: u32) -> Option<u8> {
         self.stream_cell(layer, col, row, |cells, i| u16::from(cells.value(i)))
             .map(|v| v as u8)
+    }
+
+    /// The edit of a cell of a layer that does not stream and is `width` cells wide.
+    fn whole_edit(&self, layer: LayerRef, width: u32, col: u32, row: u32) -> Option<u16> {
+        let c = self.map.chunk_cells();
+        let key = ChunkKey {
+            layer,
+            chunk: (col / c, row / c),
+        };
+        let edits = self.edits.chunk(key)?;
+        let edit = edits.get(&(cell_index(c, width, col, row) as u16))?;
+        Some(edit.cell)
+    }
+
+    /// The tile of a cell on a tile layer that does not stream, edited or cooked.
+    fn whole_tile(&self, layer: u16, tiles: &TileLayer, col: u32, row: u32) -> Option<TileId> {
+        self.whole_edit(LayerRef::Tile(layer), tiles.width, col, row)
+            .or_else(|| tiles.get(col as i32, row as i32))
+    }
+
+    /// The value of a cell on a value layer that does not stream, edited or cooked.
+    fn whole_value(&self, layer: u16, values: &ValueLayer, col: u32, row: u32) -> Option<u8> {
+        self.whole_edit(LayerRef::Value(layer), values.width, col, row)
+            .map(|v| v as u8)
+            .or_else(|| values.get(col as i32, row as i32))
     }
 
     /// The tile at `col`, `row` of tile layer `layer` (its index in the map's layers).
@@ -748,8 +833,8 @@ impl StreamedTileMap {
             Some(Some(streamed)) => self
                 .stream_cell(streamed, c, r, ChunkCells::tile)
                 .map_or(CellRead::NotResident, CellRead::Cell),
-            _ => tiles
-                .get(col, row)
+            _ => self
+                .whole_tile(layer, tiles, c, r)
                 .map_or(CellRead::Outside, CellRead::Cell),
         }
     }
@@ -769,8 +854,8 @@ impl StreamedTileMap {
             Some(streamed) => self
                 .stream_value(streamed, c, r)
                 .map_or(CellRead::NotResident, CellRead::Cell),
-            None => values
-                .get(col, row)
+            None => self
+                .whole_value(layer, values, c, r)
                 .map_or(CellRead::Outside, CellRead::Cell),
         }
     }
@@ -874,7 +959,7 @@ impl StreamedTileMap {
             outside,
             |col, row| match streamed {
                 Some(s) => self.stream_value(s, col, row),
-                None => values.get(col as i32, row as i32),
+                None => self.whole_value(layer, values, col, row),
             },
         )
     }
@@ -905,7 +990,7 @@ impl StreamedTileMap {
             |col, row| {
                 let tile = match &streamed {
                     Some(s) => self.stream_cell(s, col, row, ChunkCells::tile)?,
-                    None => tiles.get(col as i32, row as i32)?,
+                    None => self.whole_tile(layer, tiles, col, row)?,
                 };
                 Some(value(set.flags(tile)))
             },

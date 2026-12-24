@@ -21,6 +21,7 @@ pub(crate) fn uri_encode(text: &str) -> String {
 
 /// Reverses [`uri_encode`] (and any other percent-encoding); `None` for a bad escape or bytes
 /// that are not UTF-8.
+#[cfg(any(test, feature = "loopback"))]
 pub(crate) fn uri_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

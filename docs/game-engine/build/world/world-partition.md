@@ -45,13 +45,19 @@ which wants a profile before the P4 world. Memory's cell arenas (MEM-06, review)
 cell's data in one is WPART-22. Nav tiles stream as the `nav` payload kind from `euc_nav_world`
 (NAV-07, done). Interiors and portals (WPART-15, review) are in the manifest (version 2), searched per source
 through a `PortalGraph` with door state, and streamed and activated as a diff on their active
-host; their gate, `interior_hop` (WPART-39, review), walks 88 doors of a generated street. A world file can list
-interiors and portals, and `WorldStatics` draws the meshes inside (WPART-41, review). The
+host; their gate, `interior_hop` (WPART-39, review), walks 88 doors of a generated street. A world
+file can list interiors and portals, and `WorldStatics` draws the meshes inside (WPART-41, review). Each
+want of a cell or an interior is judged once against when a source was predicted to need it, and
+the streaming gates hold the time-to-need row (WPART-47 and WPART-48, review). Proxies are read ahead
+of a source and with a pinned region, and one in range and not resident is counted and held to the
+HLOD gap row (WPART-49, review). What a source sees
+through portals decides which rooms are live at a distance and, from deep inside, which exterior
+cells stay in full (WPART-40, review). The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.
 
-Settings: 28 keys, 14 live. Each WP makes the keys it reads live.
+Settings: 29 keys, 15 live. Each WP makes the keys it reads live.
 
 ## Work packages
 
@@ -3258,7 +3264,7 @@ Still open:
   done (D9); the format needs no second read unless its bytes change.
 - Carried to VER-20: the `euc.world.activate` span through the full `interior_hop` on the
   reference machine (WPART-39).
-- Not built here, filed: portal frusta and HLOD inside (WPART-40); interiors from the world file,
+- Not built here, filed: portal frusta and HLOD inside (WPART-40, review); interiors from the world file,
   drawn by `WorldStatics`, and the `world_portals` and `world_set_portal` tools (WPART-41,
   review).
   `SpatialQuery` does not carry `interior_at`, `portals` or `portal_openness` until the partition
@@ -4524,11 +4530,99 @@ Testing); `reviews/wpart15-ruling.md`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WPART-15, WPART-09 | todo |
+| P5 | M | WPART-15, WPART-09 | review |
 
-**Scope.** Filed by `reviews/wpart15-ruling.md`. A source's view through an open portal activates
-what it sees, and exterior cells beyond the portal frustum drop to HLOD while a source is inside
-(module spec "Interiors and portals"), keeping invariant 2.
+**Goal.** Filed by `reviews/wpart15-ruling.md`. A source's view through open portals makes live
+what it sees, and while a source is inside, the exterior cells its portals do not show drop to
+their HLOD proxies, keeping invariant 2. They are back before the source is out.
+
+**Read first.** `reviews/wpart15-ruling.md` (D5, D6, Follow-ups); module spec "Interiors and
+portals"; WPART-15's and WPART-48's `Built`; `euc_world`'s `portal.rs`, `planner.rs`,
+`hlod_runtime.rs` (`select`, `holds`) and `partition.rs` (`observe`).
+
+**Change.** `euc_world`: `src/view.rs` (new: the geometry), `src/indoors.rs` (new: what an indoor
+source needs), `src/portal.rs`, `src/planner.rs`, `src/partition.rs`, `src/hlod_runtime.rs`,
+`src/settings.rs`, `src/spatial.rs`, `src/lib.rs`, `tests/portal_views.rs` (new),
+`tests/interiors.rs`; `euc_verify_bots/src/streaming.rs` (the new field's default). Docs: the
+setting, Implementation status, `progress.md`.
+
+**API.** `InteriorConfig::view_margin_m: f64` (4) and `PORTAL_VIEW_MARGIN_SETTING`;
+`PlanStats::out_of_sight: u32`; `StreamingPlanner::is_out_of_sight(CellId) -> bool`.
+`StreamingPlanner::plan` keeps its signature and leaves no cell out; the partition's own plan
+tells the planner which proxies are resident.
+
+**Steps.**
+1. *Sight.* From a source, follow every line of portals: each portal's rectangle, clipped by what
+   the ones before it show, gives the volume behind it. The view may start anywhere within the
+   margin of the source, and errs outwards. At most 8 portals in a line and 128 looked at; past
+   that everything counts as seen.
+2. *Interiors.* One between the activate and stream radii goes live when a source sees into it
+   through open portals, not for an open path alone. Within the activate radius plus the view
+   margin an open path is enough, so a room round a corner is live before the source is near.
+   Once live it stays while the path is open, as before.
+3. *Exterior.* For an indoor source: within the stream radius of a way out by path, or within what
+   the source is predicted to go in its look-ahead, everything is wanted, as outside. Past that, to the keep margin, nothing new is asked for. Further in, a cell
+   is wanted when it is in sight through unsealed portals, open or closed; one in sight from twice
+   the margin is kept; the rest goes to its proxy.
+4. *Proxies.* A cell goes only with everything below its nearest resident proxy, and never what is
+   under the source or beside a wanted interior's host. The HLOD runtime holds it until the proxy
+   has faded in, as it does any released cell.
+5. *Counts.* A cell left to its proxy is no pop-in and has no deadline. One asked for on the way
+   out is needed when the source could be out or could see it, and is a pop-in from then.
+
+**Tests.** `src/view.rs`: a door, a second door out of line, a hatch, and 20,000 random lines
+through one and two portals that must never be left out. `src/portal.rs`:
+`a_look_goes_through_open_doors_in_line_as_far_as_its_limit`,
+`a_look_out_goes_through_closed_doors_and_never_a_sealed_one`,
+`a_look_with_too_many_doors_takes_everything_as_seen`. `tests/interiors.rs`:
+`an_open_path_out_of_sight_stays_staged_until_it_is_seen`,
+`an_open_room_round_a_corner_is_live_before_the_source_is_near`. `tests/portal_views.rs`, a 180 m
+hall in a 2 km city, checking invariant 2 on every tick:
+`deep_inside_what_the_gate_does_not_show_drops_to_its_proxies`,
+`walking_out_finds_the_exterior_back_in_time` (and a slow disk does not),
+`a_fast_way_out_finds_the_exterior_back_in_time` (300 km/h at the gate, a 0.6 s disk),
+`a_fast_source_drops_nothing_unless_there_is_no_way_out`,
+`a_sealed_gate_shows_nothing_and_a_closed_one_what_it_would`,
+`nothing_drops_without_a_proxy_to_stand_for_it`,
+`a_source_outside_keeps_what_one_inside_would_drop`, `pacing_inside_moves_no_cell_in_or_out`,
+`the_same_visit_gives_the_same_timeline`.
+
+**Settings.** `world.portal_view_margin_m` (Int 0 to 20, default 4, m, Game, phase 5, live).
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook -p euc_verify_bots`;
+`cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** No hash container in the look. WPART-15's tests unchanged. A world without interiors
+or without proxies plans as before.
+
+**Built (review).** As the text. Provisional on: WPART-15 and WPART-48 (review); WPART-09 is done.
+Choices made here:
+
+- *Only deep inside.* Nothing drops within 40 m of a way out by path, nor within what the source
+  could go in its look-ahead (`reviews/p5/batch4-ruling.md` point 4: at 300 km/h, 40 m is half a
+  second), so a shop's visitor keeps the
+  whole street and only large interiors free memory. Dropping it sooner would bring 384 m of cells
+  back in the time a player takes to reach the door.
+- *Closed doors show the exterior.* A door may open on any tick, so what is behind it is kept.
+  Interiors behind a closed door still wait for it, as WPART-15 rules.
+- *No direction.* A source has a place and no view direction, so it sees through every portal at
+  once.
+- *Servers keep everything.* A server has no proxies, so nothing drops there: it simulates what is
+  outside a player's walls.
+- *Whole proxy regions.* A proxy is drawn over its whole region, so dropping one cell of four would
+  draw it over the live three. This keeps more than the frustum alone would.
+- *Windows.* A window shows the exterior in full only if the world lists it as a portal (an
+  opening); otherwise it shows proxies from deep inside.
+
+**Measured.** The full-length streaming test, release, 4-core cloud container: every case meets the
+target. `interior_hop`: 88 doors, no pop-in, 348 of 348 deadlines, 0.38 ms a tick (0.42 before; its
+rooms are at most 20 m deep, so nothing drops there). In the test hall 150 m in, over a third of
+the content cells in range are left to proxies.
+
+Still open:
+- No streaming case in `euc_verify_bots` walks a deep interior; the hall is in `euc_world`'s tests.
+- The planner's budget row was not measured on the reference machine with an indoor source.
+- `xtask ci` was not run for this WP.
 
 **Spec.** "Interiors and portals"; `reviews/wpart15-ruling.md`.
 
@@ -4816,14 +4910,77 @@ never networked (WORLD-D8). Trigger: the P5 game's numbers show occluded cells c
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | WPART-39 | todo |
+| P5 | S | WPART-39 | review |
 
-**Scope.** Filed by `reviews/p5/batch2-ruling.md` (point 4). An active want is due on the tick it is made, but
-staging takes longer, so every interior counts as missed, which lowers `deadline_hit_ratio` (hard
-limit 98%). Judge each want once, when the interior reaches `Loaded`, against the tick its source was
-predicted to reach the activate radius (at once if it is already inside). Lateness after that is a
-pop-in. IO due ticks and the order of work do not change. Tests: `interior_hop` meets the spec's
-99.5%, and a slow disk misses.
+**Goal.** Filed by `reviews/p5/batch2-ruling.md` (point 4). An active want is due on the tick it is
+made, but staging takes longer, so every interior counted as missed, which lowers
+`deadline_hit_ratio` (hard limit 98%). An interior deadline is one that a disk in time meets and a
+slow one misses.
+
+**Read first.** `reviews/p5/batch2-ruling.md` (point 4); `reviews/wpart15-ruling.md` (D5);
+WPART-39's `Built`; `euc_world`'s `planner.rs` (`plan_interiors`), `partition.rs` (`observe`) and
+`stream/interiors.rs`.
+
+**Change.** `euc_world`: `src/planner.rs`, `src/partition.rs`, `src/stats.rs`,
+`tests/interiors.rs`. `euc_verify_bots`: `src/streaming.rs`, `tests/streaming.rs`. Docs:
+Implementation status here and in verification's spec, `progress.md`.
+
+**API.** `StreamingStats` and `StreamReport` gain `interior_deadlines_met` and
+`interior_deadlines_missed`, the interiors' share of `deadlines_met` and `deadlines_missed`;
+`StreamReport::interior_deadline_hit_ratio() -> f64`.
+
+**Steps.**
+1. The planner keeps, for each want not judged yet, the earliest tick a source was predicted to
+   reach the activate radius: when the want is made, and sooner if a later plan says so, as a
+   cell's due tick does. At once for a source already inside.
+2. When the interior reaches `Loaded`, the want is judged against that tick, once. Lateness after
+   that is a pop-in. A want let go first is not judged; one that only a pinned region made has no
+   deadline.
+3. IO due ticks and the order of work do not change: `interior_due_tick` is what it was.
+
+**Tests.** `euc_world/tests/interiors.rs`:
+`an_interior_deadline_is_when_the_source_reaches_the_activate_radius` (6, 200 and 310 ticks a
+read), `an_interior_wanted_from_inside_the_activate_radius_is_due_at_once`,
+`an_interior_seen_from_afar_is_still_due_at_the_activate_radius`,
+`each_interior_want_is_judged_once`,
+`a_source_that_speeds_up_brings_the_interior_deadline_forward`,
+`a_pinned_interior_has_no_deadline`. `euc_verify_bots/tests/streaming.rs`:
+`interior_hop_meets_the_target` and the ignored full-length test assert 99.5% of the interiors'
+deadlines; `the_gates_fail_when_streaming_is_made_worse` asserts that its slow disk is under 98%.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_world -p euc_verify_bots`; `cargo run -p xtask -- ci`.
+
+**Review.** No due tick given to the streamer or the IO changes.
+
+**Built (review).** As the text. Provisional on: WPART-39 (review). Choices made here:
+
+- *What a want is.* A live interior that goes back to staged is read again, so that is a want of
+  its own with a new deadline. A staged one that goes live is the same want.
+- *Seen through an open door.* Such an interior is wanted live from the stream radius, but its
+  deadline is still when the source reaches the activate radius: that is where a pop-in starts.
+- *Failures.* An interior that never stages is not judged; it is in `InteriorCounters::failed`,
+  as a failed cell is in `cells_failed`.
+- *Separate counts.* The interiors' share has its own two counters, because the cells of a walk
+  miss for a reason of their own (Still open).
+
+**Measured.** `interior_hop` with 16 buildings: 65 interior deadlines, all met (before: none), no
+pop-in. The slow disk (3 m and 2 m radii, 40 ticks a read): 8 missed, none met.
+
+The full-length test, in release on a 4-core cloud container (Xeon @ 2.10 GHz), meets the target
+in every case. `interior_hop`: 38,977 ticks and 88 doors as before, 272 interior deadlines, all met
+(before: 248 missed, none met), no interior pop-in.
+
+Still open:
+- Noticed, outside this WP: in `interior_hop` every one of the 30 cells that load on the walk misses its
+  deadline (96 at full length), so the case's whole `deadline_hit_ratio` is 65 of 95 (272 of 368). The walker is a `Ground` source at
+  5 m/s, which looks ahead one sample, and a cell first reached at a sample is due at the one before
+  it, here the current tick. None is late to be seen. An interior's host, wanted for the interior
+  alone, is due at once too. Filed as WPART-48.
+- `StreamLimits` has no deadline ratio, for cells or interiors, so only the tests above judge it (WPART-48). At
+  full length `drive_300`'s cells meet 95.7% of theirs (5,207 of 5,441), under the row's hard 98%.
+- `xtask ci` was not run for this WP.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) ("Interiors and portals"); WPART-39.
 
@@ -4831,7 +4988,7 @@ pop-in. IO due ticks and the order of work do not change. Tests: `interior_hop` 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WPART-42 | todo |
+| P5 | M | WPART-42, WPART-50 | todo |
 
 **Goal.** Filed by `reviews/p5/wpart42-ruling.md`. `eucalyptus-cook world hlod` bakes a 512 atlas for
 every proxy with a mesh, and no world the settings allow fails or bakes an empty atlas for its charts.
@@ -4884,6 +5041,222 @@ against the settings file, read with `ModuleSettings::from_ron(include_str!(..))
 payload kind supports interiors, and its receivers are found by interior as well as by cell and layer.
 
 **Spec.** "Interiors and portals"; `reviews/p5/wpart41-ruling.md`.
+
+### WPART-48 Cell deadlines that can be met
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | WPART-47 | review |
+
+**Goal.** Filed by `reviews/p5/batch3-ruling.md` (point 3). A cell first reached at a look-ahead
+sample is due at the sample before, which for a slow source is now, so it always misses. A cell's
+deadline is when its source is predicted to bring it inside the load radius: a disk in time meets
+it and a slow one misses it. The streaming gates hold the time-to-need row: 99.5% target, 98% hard.
+
+**Read first.** `reviews/p5/batch3-ruling.md` (point 3); WPART-47's `Built`; `euc_world`'s
+`planner.rs` (`lookahead_samples`, `plan`, `visit`) and `partition.rs` (`observe`);
+`euc_verify_bots/src/streaming.rs` (`check`, `StreamLimits`).
+
+**Change.** `euc_world`: `src/planner.rs`, `src/partition.rs`, `src/stats.rs`, `tests/runtime.rs`,
+`tests/interiors.rs`. `euc_verify_bots`: `src/streaming.rs`, `tests/streaming.rs`. Docs:
+Implementation status here and in verification's spec, `progress.md`.
+
+**API.** `StreamLimits::min_deadline_hit_ratio` (0.995 target, 0.98 hard; a limits file without it
+takes the target); `StreamReport::cell_deadlines() -> (u64, u64)` and
+`cell_deadline_hit_ratio() -> f64`. No field of a report or of `StreamingStats` is added.
+
+**Steps.**
+1. The planner keeps, for each cell want not judged yet, the earliest tick a source was predicted
+   to bring the cell inside its load radius: 0 ticks on for a cell inside it now, else the crossing
+   between the sample before and the first one in reach, found on the motion model itself.
+2. A host wanted for an interior takes the tick a source reaches that interior's activate radius,
+   or its own crossing if that is sooner.
+3. When the cell becomes `Active` the want is judged against that tick, once. A want let go first
+   is not judged; one that no source made has no deadline.
+4. `check` holds the cells' share and the interiors' share to the ratio, each on its own.
+5. Find why a case is still under the row, and fix the planner.
+
+IO due ticks and the order of work do not change.
+
+**Tests.** `euc_world/src/planner.rs`:
+`the_time_to_reach_a_cell_is_when_the_motion_brings_it_into_range` (launch, braking, a turning
+aircraft, scripted). `tests/runtime.rs`:
+`a_slow_sources_cells_are_due_when_it_brings_them_into_range` (6, 230 and 250 ticks a read against
+4 s of look-ahead), `each_cell_want_is_judged_once_and_a_live_cell_has_no_deadline`,
+`a_source_that_speeds_up_brings_the_cell_deadline_forward`,
+`a_row_of_cells_exactly_at_the_radius_is_seen_ahead_of_from_either_side`. `tests/interiors.rs`: the
+host's deadline in the WPART-47 tests. `euc_verify_bots/tests/streaming.rs`: every case against the
+limits, and `the_gates_fail_when_streaming_is_made_worse` with two slow disks that break the row by
+name and a report whose cells must not hide its interiors.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook -p euc_verify_bots`; the ignored
+full-length test in release; `cargo run -p xtask -- ci`.
+
+**Review.** The limits are the row's, not a run's. No due tick given to the streamer changes.
+
+**Built (review).** As the text. Provisional on: WPART-47 (review). Choices made here:
+
+- *Cells without content are not judged.* A cell that carries only proxies has nothing of its own
+  to read (the HLOD runtime reads the proxy), and the row counts requests; pop-ins leave the same
+  cells out. Before, they were in the ratio: `teleport_random` judged 1,321 of them, all late, and
+  the drives counted them as met.
+- *A pinned region.* A cell that only a pin wants has no deadline. One that a source also needs has.
+- *Still active.* A cell wanted again before it went down is there already, and is not judged.
+- *Failures.* A cell that never becomes active is in `cells_failed`, as before.
+- *The planner fault.* With deadlines judged right, `drive_300` at full length still missed 31 of
+  3,274 (99.05%: inside the hard limit, under the target). On its last row the car runs exactly
+  384 m from a row of cells. `GridDesc::cell_range` gives a cell its lower edges and not its upper
+  ones, so look-ahead did not find that row and it was asked for only once in range, by the keep
+  radius's wider box; the pop-in count used the same box and did not see it either. Both boxes now
+  reach 1 mm further, and the distance decides. A row on the other side was always found.
+
+**Measured.** Full length, release, 4-core cloud container. Cell deadlines met of all judged, and
+interiors':
+
+| Case | Cells | Interiors |
+|---|---|---|
+| `drive_300` | 3,277 of 3,277 | none |
+| `fly_500` | 5,232 of 5,232 | none |
+| `circuit` | 1,014 of 1,014 | none |
+| `interior_hop` | 76 of 76 | 272 of 272 |
+| `teleport_random` | none: every content cell comes with the pin | none |
+
+No case has a pop-in or a hole. Look-ahead off, or a read as long as the look-ahead (4 s), at
+300 km/h breaks the hard limit.
+
+Still open:
+- A want let go before its cell is active is not judged, late or not, and a late proxy has no
+  measure of its own: WPART-49.
+- `teleport_random` has no deadline to judge; what a teleport waits is its own row.
+- `xtask ci` was not run for this WP.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (Performance budgets, Testing); WPART-47.
+
+### WPART-49 Late proxies and abandoned wants
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | WPART-48 | review |
+
+**Goal.** Filed by `reviews/p5/batch4-ruling.md` (point 3). Two misses get a measure: a proxy in range
+that is not resident, teleports included, held to the HLOD gap row (0, hard 0), and a want let go
+after its deadline has passed. A proxy exactly at its radius is found on either side of the source.
+
+**Read first.** `reviews/p5/batch4-ruling.md` (point 3); WPART-48's `Built`; `euc_world`'s
+`hlod_runtime.rs` (`find_in_range`, `load_and_drop`, `select`), `planner.rs` (`lookahead_samples`,
+the release steps of `plan` and `plan_interiors`) and `partition.rs` (`update_with_sources`,
+`is_region_ready`); `euc_verify_bots/src/streaming.rs` (`check`, `StreamLimits`).
+
+**Change.** `euc_world`: `src/hlod_runtime.rs`, `src/planner.rs`, `src/partition.rs`, `src/stats.rs`,
+`tests/late_proxies.rs` (new), `tests/runtime.rs`, `tests/interiors.rs`. `euc_verify_bots`:
+`src/streaming.rs`, `tests/streaming.rs`. Docs: Implementation status here and in verification's
+spec, `progress.md`.
+
+**API.** `HlodCounters::{late_proxy_ticks, late_proxy_events}`, `HlodRuntime::late_proxies()`;
+`PlanStats::let_go_late`, `InteriorPlanStats::let_go_late`; `StreamingStats::{late_proxies_now,
+late_proxy_ticks, late_proxy_events}` and the metric `euc.world.late_proxy`; `StreamReport::{
+late_proxy_ticks, late_proxy_events}`, `StreamLimits::max_late_proxy_ticks` (0 in both columns, and in
+a limits file without it). `HlodRuntime::update` keeps its signature and reads nothing ahead.
+
+**Steps.**
+1. *Late proxies.* Each tick, count every proxy within its level's radius of a source that is not
+   resident, whatever else stands in for its region.
+2. *Abandoned wants.* A want, of a cell or an interior, let go before it was judged is a miss when the
+   tick it was needed by has passed. One let go on that tick or before is not judged.
+3. *The edge.* The proxy search box reaches `EDGE_PAD_M` further; the distance decides.
+4. *Gate.* `check` holds late proxies to the hole row. Abandoned wants are in the cells' and the
+   interiors' deadlines, which it holds already.
+5. Fix what the measures show, where that is small.
+
+**Tests.** `tests/late_proxies.rs`: `a_proxy_exactly_at_its_radius_is_found_on_either_side`,
+`proxies_are_read_ahead_of_a_moving_source_and_round_turns`,
+`a_turn_finds_the_proxies_beside_the_road_there`,
+`a_cut_finds_its_proxies_there_and_none_of_those_between`, `late_proxies_are_counted_and_published`,
+`a_pinned_region_is_ready_with_the_proxies_a_source_in_it_has_in_range`,
+`a_proxy_that_fails_to_load_does_not_hold_a_region_back`,
+`memory_pressure_halts_the_look_ahead_for_proxies`. `tests/runtime.rs`:
+`a_cell_want_let_go_is_a_miss_only_once_its_deadline_has_passed`,
+`the_tick_a_want_is_due_is_not_past_its_deadline`, and the let-go steps of
+`each_cell_want_is_judged_once_and_a_live_cell_has_no_deadline`. `tests/interiors.rs`: the same in
+`each_interior_want_is_judged_once`. `euc_verify_bots/tests/streaming.rs`: every case against the
+limits, and `drive_300_blind` breaks the new one by name.
+
+**Settings.** None. Proxies are read as far ahead as cells are (`world.lookahead_s`,
+`world.lookahead_air_s`).
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook -p euc_verify_bots`; the ignored
+full-length test in release; `cargo run -p xtask -- ci`.
+
+**Review.** The limit is the row's, 0 and 0. Nothing in range is left out of the count.
+
+**Built (review).** As the text. Provisional on: WPART-48 (review). The new count showed a fault:
+the HLOD runtime asked for a proxy only once it was in range, so with a disk that takes any time every
+proxy was late. No hole came of it, because a coarser proxy stood in. Fixed here:
+
+- *Look-ahead.* `WorldPartition` has the runtime read the proxies in range at each of a source's
+  look-ahead samples, as the planner does cells. They are shown, and content is held for them, only
+  once they are in range.
+- *Turns.* It also reads what the source could reach in 1 s at its speed whichever way it went.
+  Without that, 8 proxies in `drive_300` and 5 in `fly_500` were late, each just after one of the
+  routes' instant right-angled turns.
+- *Pins.* A pinned region's proxies, those a source anywhere in it would have in range, are read with
+  its cells and kept while it is pinned. `is_region_ready` waits for them too, for bounds inside a
+  pinned region. A proxy whose read has failed is not waited for.
+- *Pressure.* At Hard and above look-ahead asks for no new proxy, as for cells.
+
+Choices made here:
+
+- *Every proxy in range counts,* also one that live cells or a coarser proxy cover: the ruling asks for
+  the proxies in range, and one that fails to load counts on every tick.
+- *A want let go on its due tick* is not judged: the deadline has not passed.
+- *A cell that fails* never becomes active, so its want is a miss once it is let go late. It is in
+  `cells_failed` as before.
+- *An older test changed.* `each_cell_want_is_judged_once_and_a_live_cell_has_no_deadline` let go of
+  cells that were due at once and expected no judgement; they are misses now.
+
+**Measured.** Full length, release, 4-core cloud container. Proxies late, as times and proxy-ticks:
+
+| Case | Before the fix | After |
+|---|---|---|
+| `drive_300` | 3,512 (35,540) | 0 |
+| `fly_500` | 2,544 (25,788) | 0 |
+| `teleport_random` | 4,815 (48,796) | 0 |
+| `circuit` | 1,207 (12,249) | 0 |
+| `interior_hop` | 0 | 0 |
+
+No want was let go late in any case, before or after, and every deadline is still met: 3,275, 5,232
+and 1,014 cells, and 76 cells and 272 interiors in `interior_hop`. No case has a pop-in or a hole, and
+the longest teleport wait is still 15 ticks. `drive_300` had 3,277 cells before: proxies come sooner,
+so released cells are held for less time. World partition's update costs 6.3% more
+instructions on `bench_partition_update`'s run (callgrind, whole run: 2.948 G to 3.135 G), which holds
+the proxies of two places while a teleport waits; that bench has no baseline row.
+
+Still open:
+- A want past its deadline and not let go when a case ends is not judged. Its cell is a pop-in by then
+  if the source has it in range.
+- Proxy reads carry no due tick, ahead of time or not, so a disk that orders by deadline reads them
+  after the cells: WPART-50.
+- A cinematic's source that waits on `is_region_ready` without a pin (`euc_narrative`) does not wait
+  for proxies: WPART-50.
+- `xtask ci` was not run for this WP.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (Performance budgets); WPART-48.
+
+### WPART-50 Proxy reads with a due tick and a byte count
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | WPART-49 | todo |
+
+**Scope.** Filed by `reviews/p5/batch5-ruling.md`. Look-ahead proxy reads carry the tick they are
+needed by. `StreamingStats` reports the proxy bytes resident and in flight, and the teleport case
+records its peak against the resident payload row. A cinematic that waits without a pin gets its
+proxies too. It comes before `world.hlod_atlas_px` ships above 0 (WPART-45): at 512 px an atlas adds
+about 1 MB a proxy.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (Performance budgets); WPART-49.
 
 ## Module rules for implementers
 
