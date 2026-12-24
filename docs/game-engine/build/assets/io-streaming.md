@@ -2028,6 +2028,20 @@ Checks (from `engine/`): `cargo test -p euc_io`, `-p euc_memory` and `-p euc_wor
 
 **Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1129. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
+### IO-39 A budget row for the World category
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | XS | TILE-19 | todo |
+
+**Scope.** Filed by `reviews/p5/batch1-questions-ruling.md` (point 5). `World` is the only residency
+category whose budget no setting reaches: it always takes its 5% share of `io.streaming_pool_mb`. Add
+`io.budget_world_mb` (0 takes the share), live and shaped like `io.budget_misc_mb`, and map it in
+`IoSettings::budget_key`. Test the override and the default. `docs/guide/big-maps.md` says to set it
+above `tile.stream_budget_mb` plus the other world assets on small pools.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Residency; TILE-19.
+
 ## Module rules for implementers
 
 1. Hostile package headers error before anything is allocated.

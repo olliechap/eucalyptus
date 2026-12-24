@@ -15317,7 +15317,7 @@
     },
     {
       "name": "tilemap",
-      "summary": "The project's cooked 2D maps (.tilemap.ron): list them, read tile sets, layers and cells, paint tile and value layers, and validate.",
+      "summary": "The project's cooked 2D maps (.tilemap.ron, and .tilechunks for streamed maps): list them, read tile sets, layers and cells, paint .tilemap.ron tile and value layers, and validate.",
       "tools": [
         {
           "examples": [
@@ -15332,7 +15332,7 @@
             "additionalProperties": false,
             "properties": {
               "map": {
-                "description": "A map's path from the project root, ending in .tilemap.ron.",
+                "description": "A map's path from the project root, ending in .tilemap.ron or .tilechunks.",
                 "minLength": 1,
                 "type": "string"
               }
@@ -15345,6 +15345,9 @@
           "name": "tilemap_info",
           "output": {
             "properties": {
+              "chunk_cells": {
+                "type": "integer"
+              },
               "height": {
                 "type": "integer"
               },
@@ -15389,7 +15392,7 @@
             "type": "object"
           },
           "permission": "asset.read",
-          "summary": "A map's grid, its tile sets (index, name, image, tile count, tile size), its tile layers (size, draw order, tile set, offset, parallax, hidden, filled cells), value layers, object layers and property names.",
+          "summary": "A map's grid, its tile sets (index, name, image, tile count, tile size), its tile layers (size, draw order, tile set, offset, parallax, hidden, filled cells), value layers, object layers and property names. Of a .tilechunks map, read from its meta and tables: `chunk_cells`, and on each streamed layer `streamed` (chunks across and down, how many hold cells, their bytes) in place of the filled cells.",
           "title": "Describe a map",
           "version": 1
         },
@@ -15430,7 +15433,7 @@
             "type": "object"
           },
           "permission": "asset.read",
-          "summary": "Every .tilemap.ron file under content/, with its size in cells, tile size and layer counts, or why it does not load.",
+          "summary": "Every .tilemap.ron and .tilechunks file under content/, with its size in cells, tile size and layer counts (and, for .tilechunks, how many layers stream), or why it does not load.",
           "title": "List maps",
           "version": 1
         },
@@ -15565,7 +15568,7 @@
                 "type": "string"
               },
               "map": {
-                "description": "A map's path from the project root, ending in .tilemap.ron.",
+                "description": "A map's path from the project root, ending in .tilemap.ron. A .tilechunks map is cook output and is not painted.",
                 "minLength": 1,
                 "type": "string"
               }
@@ -15628,6 +15631,17 @@
           "examples": [
             {
               "args": {
+                "col": 512,
+                "height": 32,
+                "layer": "ground",
+                "map": "content/maps/world.tilechunks",
+                "row": 256,
+                "width": 32
+              },
+              "title": "Part of a streamed map"
+            },
+            {
+              "args": {
                 "col": 0,
                 "height": 16,
                 "layer": "ground",
@@ -15655,7 +15669,7 @@
                 "type": "string"
               },
               "map": {
-                "description": "A map's path from the project root, ending in .tilemap.ron.",
+                "description": "A map's path from the project root, ending in .tilemap.ron or .tilechunks.",
                 "minLength": 1,
                 "type": "string"
               },
@@ -15721,7 +15735,7 @@
             "type": "object"
           },
           "permission": "asset.read",
-          "summary": "A rectangle of a tile or value layer, row by row from its top-left cell: tile ids (null for empty) and, when any is flipped, their flips; or values. At most 4096 cells; the whole layer when no rectangle is given and it fits.",
+          "summary": "A rectangle of a tile or value layer, row by row from its top-left cell: tile ids (null for empty) and, when any is flipped, their flips; or values. At most 4096 cells; the whole layer when no rectangle is given and it fits. Of a .tilechunks map, only the chunks under the rectangle are read.",
           "title": "Read a layer's cells",
           "version": 1
         },
@@ -15738,7 +15752,7 @@
             "additionalProperties": false,
             "properties": {
               "map": {
-                "description": "A map's path from the project root, ending in .tilemap.ron.",
+                "description": "A map's path from the project root, ending in .tilemap.ron or .tilechunks.",
                 "minLength": 1,
                 "type": "string"
               }
@@ -15768,7 +15782,7 @@
             "type": "object"
           },
           "permission": "asset.read",
-          "summary": "Loads a map and checks every tile set, layer and object as the game would: ok, or the first problem.",
+          "summary": "Loads a map and checks every tile set, layer and object as the game would, and every chunk of a .tilechunks map: ok, or the first problem.",
           "title": "Validate a map",
           "version": 1
         }
@@ -15776,7 +15790,7 @@
     },
     {
       "name": "ui",
-      "summary": "The engine's sample menu and HUD: dump the widget tree, focus a node, press menu keys through the player's input path, read text, audit what a screen reader reads.",
+      "summary": "The engine's sample menu and HUD: dump the widget tree, focus a node, press menu keys through the player's input path, read text, switch language, audit what a screen reader reads and what a language would show wrong.",
       "tools": [
         {
           "examples": [
@@ -15982,6 +15996,115 @@
         {
           "examples": [
             {
+              "args": {
+                "locale": "en"
+              },
+              "title": "Audit the English text"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "locale": {
+                "description": "A BCP-47 tag, such as `fr` or `pt-BR`.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "ui_loc_audit",
+          "output": {
+            "properties": {
+              "issues": {
+                "items": {
+                  "properties": {
+                    "chars": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "key": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "kind": {
+                      "enum": [
+                        "missing_key",
+                        "overflow",
+                        "missing_glyphs"
+                      ],
+                      "type": "string"
+                    },
+                    "need": {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    "node": {
+                      "type": "integer"
+                    },
+                    "room": {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "key",
+                    "kind",
+                    "node",
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "keys": {
+                "type": "integer"
+              },
+              "locale": {
+                "type": "string"
+              },
+              "locales": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "screen": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "issues",
+              "keys",
+              "locale",
+              "locales",
+              "screen"
+            ],
+            "type": "object"
+          },
+          "permission": "world.read",
+          "summary": "Lays the open screen out in a language and lists what a player of it would see wrong: a string its tables lack, so the source language's text or the id shows (missing_key), a text bigger than its box, with both sizes in pixels (overflow), and characters no font has (missing_glyphs). The screen stays in the language it was in. Without a locale it audits the current one. `locales` lists the tables the screen has; a language with no table reads its parent's (fr-CA reads fr).",
+          "title": "Audit the text in a language",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
               "args": {},
               "title": "No arguments"
             }
@@ -16168,6 +16291,54 @@
           "permission": "world.write",
           "summary": "Presses and releases a menu key through the menu input context and the UI input bridge, as a player's keyboard does: up, down, left, right, accept (Enter) or back (Escape). Returns the commands the UI sent the game and the focus after.",
           "title": "Press a menu key",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "locale": "en"
+              },
+              "title": "Switch to English"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "locale": {
+                "description": "A BCP-47 tag, such as `fr` or `pt-BR`.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "locale"
+            ],
+            "type": "object"
+          },
+          "name": "ui_set_locale",
+          "output": {
+            "properties": {
+              "locale": {
+                "type": "string"
+              },
+              "ms": {
+                "type": "number"
+              },
+              "screen": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "locale",
+              "ms",
+              "screen"
+            ],
+            "type": "object"
+          },
+          "permission": "world.write",
+          "summary": "Switches the open screen's language, as the ui.locale setting does in a game, and runs a frame. Returns the language's normalised tag and `ms`, the time from the switch to the painted frame. It lasts until another switch or ui_open.",
+          "title": "Switch the language",
           "version": 1
         },
         {

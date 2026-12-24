@@ -5389,7 +5389,9 @@ fn meshes_with_lods_cook_into_levels_that_stream() {
     let mut levels: Vec<Vec<u8>> = Vec::new();
     let run = |streamer: &mut LevelStreamer, x: f64, levels: &mut Vec<Vec<u8>>| {
         streamer.set_sources(&[StreamSource::at([x, 0.0, 0.0])]);
-        for _ in 0..1000 {
+        // Bounded by time, not a count of yields, as in the texture test above.
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(60) {
             streamer.tick(content.io());
             for event in streamer.drain_events() {
                 match event {

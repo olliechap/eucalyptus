@@ -37,8 +37,8 @@ pub use hud_data::{
     ReelItem, ScreenMarker, ScreenPop, TouchButtonLook, WorldMarkerKind,
 };
 pub use loc::{
-    lint_tables, normalise_locale, LocArg, LocError, LocIssue, LocIssueKind, LocSeverity, Message,
-    PluralCategory, PseudoLoc, StringEntry, StringTable, Strings, LOCALE_KEY,
+    lint_tables, match_locale, normalise_locale, LocArg, LocError, LocIssue, LocIssueKind,
+    LocSeverity, Message, PluralCategory, PseudoLoc, StringEntry, StringTable, Strings, LOCALE_KEY,
 };
 pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
@@ -53,8 +53,8 @@ pub use text::{
     FIELD_RANGE,
 };
 pub use tree::{
-    nav_score, ScreenId, ScreenLayer, UiAction, UiCommand, UiFrameInput, UiFrameOutput, UiNodeId,
-    UiRootDesc, UiStats, UiTree,
+    nav_score, LocAudit, LocAuditIssue, LocAuditKind, ScreenId, ScreenLayer, UiAction, UiCommand,
+    UiFrameInput, UiFrameOutput, UiNodeId, UiRootDesc, UiStats, UiTree,
 };
 pub use widget::{
     A11yRole, AccessibilityNode, EditKey, EventResult, List, MeasureCx, Motion, PaintCx, Panel,

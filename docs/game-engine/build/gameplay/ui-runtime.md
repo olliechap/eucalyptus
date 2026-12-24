@@ -43,6 +43,10 @@
 - Messages and locales (UI-11, done): MessageFormat 2 messages with CLDR plurals and numbers
   (ICU4X, only in `euc_ui_core`), locale fallback through CLDR parents, a live pseudo-locale,
   `lint_tables` and `xtask loc-check`, and `bench_locale_switch`.
+- The localisation audit of the open screens (`UiTree::loc_audit`) and the `ui_loc_audit` and
+  `ui_set_locale` tools (UI-35, review).
+- The system's language when `ui.locale` is empty: `euc_platform::preferred_locales` matched
+  against the loaded tables by `match_locale` (UI-36, review).
 - Floating numbers (`NumberPops`, `FloatingNumbers`; UI-41, review), `@keyframes` animations with
   `opacity` that fades what is under it (UI-42, review), `Counter` and `Reel` (UI-43, review).
 - Template parts with props and slots, keyed lists (`each`), conditions (`when`) and `KeyedRows` for
@@ -517,7 +521,7 @@ beside the bench. `euc_ui` (`tests/loc.rs`): `engine_strings_are_valid_messages`
   Arabic-Indic digits under `ar-EG` and `ar-u-nu-arab`, and Latin under `ar` and
   `ar-u-nu-latn` (the ruling expected `ar` to give Arabic-Indic digits).
 - Accessibility names re-resolving on a locale switch is checked once UI-12 (#1110) merges.
-- The operating system's language (UI-36): `ui.locale` empty still selects the fallback table.
+- The operating system's language is UI-36 (review).
 
 **Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1120. Accessibility names re-resolve on a locale switch and the update carries the normalised tag (`a11y_locale_switch_renames_nodes`), which closes the Still open line on UI-12. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
 
@@ -1613,25 +1617,186 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | UI-11 | todo |
+| P5 | M | UI-11 | review |
 
-**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md). `ui_loc_audit {locale}` (missing
-keys, text overflowing its box, missing glyphs) and `ui_set_locale {locale}` returning ms, in
-`euc_ui`'s `tools` feature.
+**Goal.** An agent, or a game's own test, can ask what a player of one language would see wrong on
+the open screens (strings the language lacks, text bigger than its box, characters no font has),
+and an agent can switch the open sample screen's language and read how long it took. Filed by
+UI-11's ruling (reviews/ui11-ruling.md); reviews/p5/parallel-batching-ruling.md settles that the
+audit reads the open screen, not every table.
 
-**Spec.** Agent surface.
+**Read first.** Spec Agent surface, Localisation pipeline and UI-D7; `euc_ui/src/agent_surface.rs`
+and `driver.rs`; `euc_ui_core/src/loc/mod.rs`, `text.rs`, `widget.rs` (`MeasureCx`, `PaintCx`) and
+`tree/a11y.rs`; `docs/agents.md`.
+
+**Change.** `euc_ui_core`: new `src/tree/loc_audit.rs`; `loc/mod.rs`, `text.rs`, `widget.rs`,
+`tree.rs`, `lib.rs`. `euc_ui`: `src/agent_surface.rs`, `src/lib.rs`, new `tests/loc_audit.rs`.
+`euc_engine_mcp_client/catalogue.json` (regenerated).
+
+**API.**
+
+```rust
+impl UiTree {
+    /// `None` audits the current locale. The tree is left as it was.
+    pub fn loc_audit(&mut self, locale: Option<&str>) -> Result<LocAudit, UiError>;
+}
+pub struct LocAudit { pub locale: String, pub keys: usize, pub issues: Vec<LocAuditIssue> }
+pub struct LocAuditIssue {
+    pub node: UiNodeId, pub key: Option<String>, pub text: String, pub kind: LocAuditKind,
+}
+pub enum LocAuditKind {
+    MissingKey, Overflow { need: Size, room: Size }, MissingGlyphs(Vec<char>),
+}
+```
+
+Tools, in `UiSurface`: `ui_loc_audit {locale?}` (`world.read`) returns `{screen, locale, locales,
+keys, issues}`, each issue `{node, id, key, text, kind}` with `need` and `room` for `overflow` and
+`chars` for `missing_glyphs`; `ui_set_locale {locale}` (`world.write`) returns `{screen, locale,
+ms}`.
+
+**Steps.**
+1. While an audit runs, `Strings::format` records each string and whether the locale has it, and
+   `PaintCx::text_px`, which every widget's text goes through, records the text, its box and its
+   laid-out size and draws nothing. So one walk sees all the text a widget shows, with no list of
+   widgets to keep.
+2. `loc_audit` lays the visible screens out in the locale, measures and paints each node against
+   those records, then puts the locale, layout, layout cache, missing-key and missing-character
+   sets back. A locale none of whose CLDR chain is loaded is `UiError::UnknownLocale` and changes
+   nothing.
+3. `ui_loc_audit` runs it on the open sample screen; `ui_set_locale` times `set_locale` and one
+   driven frame. An unknown locale is `not_found`, naming the loaded ones.
+4. Regenerate the catalogue; update `docs/agents.md` and the guide.
+
+**Tests.** `euc_ui/tests/loc_audit.rs`: `audit_reports_keys_a_locale_lacks` (a choice's hidden
+option, a screen-reader name and a key in no table included; a `display: none` node left out),
+`audit_reports_text_bigger_than_its_box` (a button, a slider's label over its track, wrapped text
+in a fixed height; not text that grows its box or a text field; the pseudo-locale finds a tight
+label), `audit_reports_characters_no_font_has`, `audit_leaves_the_tree_as_it_was`,
+`a_locale_switch_measures_text_again`. `agent_surface::tests`: `ui_loc_audit_reads_the_open_screen`,
+`ui_loc_audit_reads_the_sample_hud`, `ui_set_locale_switches_the_open_screen`, and
+`readers_cannot_press_or_focus` also checks the two permissions.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_ui_core -p euc_ui --features euc_ui/tools`
+- `cargo test -p euc_settings -p euc_client`, and `cargo test -p euc_engine_mcp_client -p euc_engine_mcp
+  --lib --test contract --test catalogue --test parity --test stdio`
+- `cargo run -p xtask -- check-plan`, `check-deps`, `check-server`, `check-settings`
+
+**Review.** An audit changes nothing a game can see; no cost outside an audit but one test of an
+`Option` per painted text and per formatted string; nothing of `tools` in a shipped build.
+
+**Built (review).** As expanded above. Provisional on: UI-11 (review).
+- **A fix it needed.** Since UI-11, a locale switch relabelled widgets but laid them out at the old
+  text's size, because taffy keeps a leaf's measured size until the leaf is marked. `UiTree::update`
+  now measures every leaf again when the strings change (`remeasure_all`), so a switched screen is
+  the size the audit judged. `a_locale_switch_measures_text_again` fails without it.
+  `UiTree::set_viewport` measures again too when the scale changes, for the same reason
+  (`a_scale_change_measures_text_again`; point 6a of `reviews/p5/batch1-questions-ruling.md`).
+  Measuring costs time: `bench_locale_switch`'s cold switch in a release build went from 1.1 to
+  1.4 ms without the fix to 10 to 13 ms with it, and a warm one from 0.5 to 0.6 ms to 3.2 to
+  4.1 ms (two runs each, back to back, on a container shared with other builds), against the
+  100 ms target.
+- **Overflow** means: wrapped text taller than the box its widget gives it, or a one-line text wider
+  than that box, or (a slider's or choice's label) a widget narrower than it asks for, so its label
+  runs into the control beside it. One pixel is allowed for layout's rounding. A child that sticks
+  out of its parent or off the screen is not checked.
+- **`locale` is optional** in `ui_loc_audit` (the current one), since the sample HUD has no tables.
+  A text the locale lacks is checked at the size of the text that stands in for it.
+- A missing argument (drawn as `{$name}`) is not an audit issue; `Strings::take_missing` reports it.
+
+**Still open:**
+- The server's sample menu has only its English table, so on the shipped tools `ui_loc_audit` and
+  `ui_set_locale` take `en` and its regions (`en-GB`); a game's own tables wait for sessions with a
+  UI, as the rest of the surface does, and a game calls `UiTree::loc_audit` in its tests today.
 
 ### UI-36 The operating system's language
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | UI-11 | todo |
+| P5 | S | UI-11 | review |
 
-**Scope.** Filed by UI-11's ruling (reviews/ui11-ruling.md). `euc_platform::preferred_locales()`
-(desktop through `sys-locale` or the OS calls, decided then; the browser's `navigator.languages`),
-matched against the loaded tables when `ui.locale` is empty.
+**Goal.** With `ui.locale` empty, a game starts in the first of the player's preferred languages
+that it has text for. Filed by UI-11's ruling (reviews/ui11-ruling.md).
 
-**Spec.** Data formats and schemas (`ui.locale`); [platform](../../modules/core/platform.md).
+**Ruling.** reviews/p5/parallel-batching-ruling.md: `sys-locale` 0.3 (MIT OR Apache-2.0) is
+approved, only through `euc_platform`'s `window` feature, never in a server, recorded in AGENTS.md.
+Browsers use `web-sys`. Windows and macOS are person checks.
+
+**Read first.** That ruling; spec Data formats and schemas (`ui.locale`) and Localisation pipeline;
+[platform](../../modules/core/platform.md); `euc_platform/src/clipboard.rs` (the same feature and
+targets); `euc_ui_core/src/loc/mod.rs` (`chain_for`, `set_locale`); `UiSettings` in `euc_ui/src/lib.rs`.
+
+**Change.** New `euc_platform/src/locale.rs`, its `lib.rs` and `Cargo.toml`; `engine/Cargo.toml`,
+`Cargo.lock`, `deny.toml`; `xtask/src/server.rs`; `euc_ui_core/src/loc/mod.rs`; `euc_ui/src/lib.rs`;
+`ui-runtime.settings.ron` (a comment); AGENTS.md.
+
+**API.**
+
+```rust
+// euc_platform. BCP-47 tags, most preferred first; empty without `window`.
+pub fn preferred_locales() -> Vec<String>;
+// euc_ui_core::loc, re-exported by euc_ui. Pure.
+pub fn match_locale(preferred: &[impl AsRef<str>], tables: &[&str]) -> Option<String>;
+// euc_ui. `apply` keeps its signature and passes the system's languages here.
+impl UiSettings {
+    pub fn apply_with_locales(&self, ui: &mut UiTree, display_scale: f32, preferred: &[String])
+        -> Result<(), UiError>;
+}
+```
+
+**Steps.**
+1. `preferred_locales`: `sys-locale` with `window` on the desktop, `navigator.languages` then
+   `navigator.language` on wasm32, nothing in any other build. Each tag once, without `C` and
+   `POSIX`.
+2. `match_locale`: the first preferred tag, normalised, whose CLDR chain reads a table, by the code
+   `Strings::set_locale` uses. The preferred tag is the answer, not the table's, so `en-GB` over
+   `en` keeps British number formats. Failing that, before the next preferred tag: a table with the
+   same language and likely script, the first in tag order, under its own tag (point 8 of
+   `reviews/p5/batch1-questions-ruling.md`).
+3. `UiSettings::apply` with `ui.locale` empty sets that locale, or the fallback table when nothing
+   matches. A set `ui.locale` never asks the system.
+4. `deny.toml` bans the crate outside `euc_platform`; `check-server` forbids it in a server.
+
+**Tests.** `euc_platform` (`locale.rs`): `preferred_locales_are_distinct_and_name_a_language`,
+`a_build_without_a_window_has_no_preferred_locales`, `linux_reads_the_language_variables` (in a
+child process, so no test changes its own environment). `euc_ui_core` (`tests/loc.rs`):
+`the_first_preferred_locale_with_a_table_is_matched`. `euc_ui` (`tests/loc.rs`):
+`an_empty_locale_setting_follows_the_system`. `xtask`:
+`a_shared_crate_with_the_system_language_is_refused`.
+
+**Settings.** No new key. `ui.locale` now does what its help says; its comment is updated.
+
+**Done when.**
+- `cargo test -p euc_platform -p euc_ui_core -p euc_ui -p euc_input -p euc_settings -p euc_client`
+- `cargo test -p euc_platform --no-default-features --lib locale`; `cargo test -p xtask server::`
+- `cargo clippy -p euc_platform -p euc_ui -p euc_ui_core --target wasm32-unknown-unknown -- -D warnings`
+- `cargo check -p euc_platform --no-default-features --features window` for
+  `x86_64-pc-windows-msvc` and `aarch64-apple-darwin`
+- `cargo deny check`; `cargo run -p xtask -- check-server`, `check-deps`, `check-settings`
+
+**Review.** No async runtime and no server link; `apply`'s signature unchanged; nothing asks the
+system when the player chose a language.
+
+**Built (review).** As expanded above. Provisional on: UI-11 (review).
+- `sys-locale` 0.3.2 is the only crate the lock gains. It has no dependency on the desktop (`libc`
+  on Android only).
+- The system is asked on each `apply` and not watched: a language changed in the system's settings
+  while the game runs shows at the next `apply` or start.
+- `UiSettings::apply_with_locales` is there so a game's tests and captures do not depend on the
+  machine's language; `&[]` gives the source table.
+- A system set to `pt-PT` takes a lone `pt-BR` table; `Strings::set_locale` and a player's own
+  `ui.locale` still read CLDR parents only (UI-11). A game that wants its Portuguese to serve both
+  names the folder `pt`.
+
+**Still open:**
+- Person check: on Windows 10 or 11 with French first in Settings, Time and language, Language and
+  region, a game with `en` and `fr` tables and `ui.locale` empty starts in French; with a language
+  it has no table for first and French second, it starts in French too.
+- Person check: the same on macOS (System Settings, General, Language and Region).
+- Person check: the same in desktop Chrome with French first in its language settings; the browser
+  code is checked by clippy for wasm32 and has not been run in a browser.
 
 ### UI-37 Dates, times and money
 
@@ -1655,6 +1820,20 @@ breaking (ICU4X's LSTM or dictionary data, with its size decided then), Indic ch
 emoji, hyphenation.
 
 **Spec.** Text; Evolution path.
+
+### UI-39 Control labels wrap as they are measured
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | UI-35 | todo |
+
+**Scope.** Filed by `reviews/p5/batch1-questions-ruling.md` (point 6b). `Button`, `Toggle`, `Slider`
+and `Choice` measure their label wrapped but paint it on one line, so a long translation overlaps or
+overflows. Paint it wrapped and vertically centred in the width it was measured for, clear of the
+track, box or value. Labels that fit on one line draw exactly as before. `loc_audit` follows. Test
+each widget with a long label. A changed golden waits for a person.
+
+**Spec.** Text; Widgets; UI-35.
 
 ### UI-41 Numbers that pop out of the world
 

@@ -5,8 +5,8 @@
 use std::path::Path;
 
 use euc_ui_core::{
-    lint_tables, normalise_locale, LocArg, LocError, LocIssueKind, LocKey, LocSeverity, Message,
-    PluralCategory, PseudoLoc, StringTable, Strings, UiError,
+    lint_tables, match_locale, normalise_locale, LocArg, LocError, LocIssueKind, LocKey,
+    LocSeverity, Message, PluralCategory, PseudoLoc, StringTable, Strings, UiError,
 };
 
 fn fixture(locale: &str) -> StringTable {
@@ -621,4 +621,56 @@ fn lint_finds_each_issue_kind() {
     let fixtures: Vec<StringTable> = ["fr", "ru", "ar", "ja"].map(fixture).into();
     let others: Vec<&StringTable> = fixtures.iter().collect();
     assert_eq!(lint_tables(&fixture("en"), &others, &[]), []);
+}
+
+#[test]
+fn the_first_preferred_locale_with_a_table_is_matched() {
+    let tables = ["en", "fr", "pt-BR", "zh-Hans"];
+    let pick = |preferred: &[&str]| match_locale(preferred, &tables);
+    let some = |tag: &str| Some(tag.to_string());
+    // The player's order decides, not the tables'.
+    assert_eq!(pick(&["de-DE", "fr-FR", "en-US"]), some("fr-FR"));
+    assert_eq!(pick(&["en-US", "fr-FR"]), some("en-US"));
+    // The region stays, for its number format, though the text is the parent's.
+    assert_eq!(pick(&["fr-CA"]), some("fr-CA"));
+    // POSIX and lower-case spellings are normalised; what is not a tag is passed over.
+    assert_eq!(pick(&["not a tag", "", "pt_br"]), some("pt-BR"));
+    // What each system says for Chinese. Traditional does not read Simplified.
+    assert_eq!(pick(&["zh-Hans-CN"]), some("zh-Hans-CN"));
+    assert_eq!(pick(&["zh-CN"]), some("zh-CN"));
+    assert_eq!(pick(&["zh-Hant-TW", "zh-TW"]), None);
+    // A region with no table reads another region's, under that table's tag, before the next
+    // language in the player's list.
+    assert_eq!(pick(&["pt-PT"]), some("pt-BR"));
+    assert_eq!(pick(&["pt-PT", "fr"]), some("pt-BR"));
+    assert_eq!(
+        match_locale(&["en-GB", "fr"], &["fr", "en-US"]),
+        some("en-US")
+    );
+    assert_eq!(match_locale(&["es-CL"], &["es-MX", "es-AR"]), some("es-AR"));
+    // A parent comes before another region.
+    assert_eq!(match_locale(&["pt-PT"], &["pt-BR", "pt"]), some("pt-PT"));
+    assert_eq!(pick(&["ja-JP", "ko"]), None);
+    assert_eq!(pick(&[]), None);
+    assert_eq!(match_locale(&["en"], &[]), None);
+
+    // Whatever it picks, `set_locale` takes.
+    let mut s = Strings::new();
+    for tag in tables {
+        s.add(StringTable::new(tag));
+    }
+    let loaded: Vec<String> = s.locales().map(String::from).collect();
+    let loaded: Vec<&str> = loaded.iter().map(String::as_str).collect();
+    for (tag, shown) in [
+        ("fr-CA", "fr-CA"),
+        ("zh-CN", "zh-CN"),
+        ("zh-Hans-CN", "zh-Hans-CN"),
+        ("pt-BR", "pt-BR"),
+        ("pt-PT", "pt-BR"),
+        ("en-GB", "en-GB"),
+    ] {
+        let picked = match_locale(&[tag], &loaded).unwrap();
+        s.set_locale(&picked).unwrap();
+        assert_eq!(s.locale(), shown);
+    }
 }

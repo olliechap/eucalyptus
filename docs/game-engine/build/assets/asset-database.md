@@ -5,7 +5,7 @@
 | Module spec | [assets/asset-database.md](../../modules/assets/asset-database.md) |
 | Crates | `euc_asset_db` (L1); `euc_asset_db_index` is specified, not built |
 | Level now | v1 |
-| Next level | v2 at scale (P5): cycle upkeep and 5M graph and registry budgets (ADB-07, review); tokenizer, branch switch, whole-database budgets and registry lookup at 5M (ADB-11 to ADB-14) |
+| Next level | v2 at scale (P5): cycle upkeep and 5M graph and registry budgets (ADB-07, review); tokenizer and fuzzy search (ADB-11, review); branch switch, whole-database budgets and registry lookup at 5M (ADB-12 to ADB-14) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -31,6 +31,10 @@
   `tests/scale.rs` holds 50,000-asset correctness tests and six 5M-asset benches for `gate.perf`.
   `bench_mreg_resolve_5m` measured about 440 ns with binary search on the shared container, over
   the 300 ns hard limit; ADB-14.
+- ADB-11 (review): `tokenize.rs` splits acronyms, letters from digits, sizes and extensions;
+  `postings.rs` is the slot-ordered inverted index under `TextIndex` and the trigram name index
+  (`fuzzy.rs`, `AssetDb::search_fuzzy`); extracted metadata is searchable; `tests/search.rs` holds
+  1,000 labelled queries and `bench_search_text`.
 - **Missing:** placeholders by asset id, semantic search, the rest of the agent surface (moves, merges, redirects, closure, licence report, schema). `credits.rs` and
   `eucalyptus-cook provenance credits` write `CREDITS.md` from the database (ADB-04, done).
   Settings: 5 keys, 3 live.
@@ -512,22 +516,105 @@ left as they are.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | ADB-07 | todo |
+| P5 | M | ADB-07 | review |
 
-**Goal.** Filed by the ADB-07 ruling (`reviews/adb07-ruling.md`). Search finds assets by the words
-their names are made of, and the command palette matches names fuzzily.
+**Ruling.** Filed by the ADB-07 ruling (`reviews/adb07-ruling.md`).
+`reviews/p5/parallel-batching-ruling.md` (2026-12-23) decides it is built without `tantivy`.
 
-**Scope.**
-- Tokenizer rules:
+**Goal.** Search finds assets by the words their names are made of, and the command palette matches
+names fuzzily.
+
+**Read first.** Module spec: Search, Performance budgets (`bench_search_text`), Testing (Search
+quality), Evolution path v2. `search.rs` (`tokenize`, `TextIndex`), `db.rs` (`refresh`,
+`set_metadata`, `search_text`), `record.rs` (`metrics`), `tests/support/corpus.rs` and
+`tests/scale.rs` (the bench form).
+
+**Change.**
+- `tokenize.rs` (new), the tokenizer's rules:
   - acronym runs split before a capitalised word (`HDRSky` becomes `hdr`, `sky`);
   - letters and digits split while the joined form is kept (`lod0` gives `lod0`, `lod`, `0`);
   - sizes and units stay one token (`2048px`, `4k`, `1024x1024`, `10m`);
-  - the file extension is a token of its own.
-- Extracted metadata words go into the index.
-- A trigram index for fuzzy matching in the command palette.
-- A labelled query set over generated names (no game content); `bench_search_text` on a record
-  corpus.
-- `tantivy` only if the expansion decides on it and its licence passes `deny.toml`.
+  - the file extension is a token of its own, never split (`ktx2`).
+- `search.rs`: a query word of letters and digits matches whole, or as all of its runs at 0.7 of the
+  score, so `lod0` finds `LOD0` first and then `lod_0`. Every query word must still match, the
+  last one as a prefix.
+- `postings.rs` (new): one inverted index under the text and the name index. Documents have dense
+  slots, a changed document takes a new slot, and the index packs itself when half the slots are
+  dead. A search joins sorted slot lists, the rarest word first, and sorts only the matches it
+  returns. The map-based index it replaces was over the row's hard limit (Measured).
+- `db.rs`: extracted metadata words go into the index (`2048px`, `2k`, `2048x1024`,
+  `triangles 1200`, `12s`, text values, the names of flags that are on), and `set_metadata`
+  indexes the record again. Byte counts are left out.
+- `fuzzy.rs` (new): a trigram index over asset names, from the joined name and the first letters of
+  each word. A match holds at least 3 in 10 of the query's trigrams.
+- No new crate, dependency, setting, budget row or MCP tool.
+
+**API.**
+
+```rust
+pub fn tokenize(text: &str) -> Vec<String>; // the joined form, then its runs
+impl AssetDb {
+    pub fn search_fuzzy(&self, text: &str, filter: &AssetQuery, k: usize) -> Vec<Scored>;
+}
+```
+
+**Tests.**
+- `tokenize.rs`: one test for each rule, paths and cases, other scripts and odd text.
+- `postings.rs`: `edits_agree_with_a_plain_map` (20,000 seeded sets and removals, through packs).
+- `search.rs`: `bm25_ranks_and_prefix_matches` (unchanged),
+  `letters_and_digits_match_whole_or_split`.
+- `fuzzy.rs`: `typos_joined_words_and_first_letters_match`, `the_same_name_scores_one_and_first`.
+- `tests.rs`: `search_follows_metadata_moves_and_deletes`.
+- `tests/search.rs`, over 20,000 sources with names made of random syllables
+  (`tests/support/named.rs`), labelled by the parts each name was made from:
+  `text_search_answers_the_labelled_queries` (500 queries of eight kinds, each kind at nDCG@10 of
+  0.8 or more) and `fuzzy_search_finds_mistyped_names` (500 queries of three kinds, the same
+  floor).
+- Bench (`#[ignore]`d, run by `gate.perf`): `bench_search_text`, 1,000,000 records.
+
+**Settings.** none. `assetdb.search_batch_ms` is still not read: the index is updated with the write.
+
+**Done when.**
+- `cargo test -p euc_asset_db -p euc_asset_pipeline`.
+- `cargo test --release -p euc_asset_db --test search -- --ignored --nocapture`.
+- `cargo run -p xtask -- budgets-sync --check`, `check-plan`, `check-settings`, `check-code-pins`.
+
+**Review.**
+- Results do not depend on edit order: ties go to the lower id.
+- `verify/baselines` and `ci/code-pins` are unchanged.
+- No name in the corpus is a game's.
+
+**Built (review).** As under Change. The row `bench_search_text` already existed in the budget table
+and in `verify/baselines/reference/euc_asset_db.json` (15 ms target, 50 ms hard limit, no samples),
+so the bench uses it and neither changed. `tokenizer_splits_paths_and_cases` became
+`tokenize::tests::splits_paths_and_cases`, and its expected list gains `v` and `2` after `v2`, which
+the second rule asks for. Labelled queries: text nDCG@10 is 0.98 overall (lowest kind, as you
+type, 0.90) and fuzzy 1.00 (0.996). Provisional on ADB-07 (review).
+
+**Measured.** The shared 4-core, 15 GB build container, release, 1,000,000 records, with other
+builds running:
+
+| What | Before (map-based index, old tokenizer) | After |
+|---|---|---|
+| `bench_search_text`, mean of 60 queries, top 50, median of 15 samples | 53.9 ms | 3.7 ms |
+| The slowest of the 60 (`dolire ktx2`) | 168 ms | 41 ms |
+| `euc`, a word every asset has | 789 ms | 45 ms |
+| `euc texture` | 879 ms | 34 ms |
+| `search_fuzzy`, mean of the 60, top 50 | - | 9 ms |
+| Building the 1M-record database | 15.3 s | 29 s |
+
+Peak resident memory about 3.6 GB. Building costs about twice as long, for the extra tokens and the
+name index. That time leaves out reading the `.meta` files, so it does not show that the 60 s full
+rebuild target is met; the bench for that row, `bench_rebuild_1m`, does not exist yet (ADB-13).
+
+Still open:
+- Extracted metadata is not saved in the index cache, so only a database a cook has filled finds
+  `2048px` by metadata: `asset_search`, which opens the folder fresh, does not (ADB-15).
+- A mistake in a word of five letters or fewer, typed alone, can leave too few trigrams to match.
+- The command palette is the studio's; nothing in this repository calls `search_fuzzy` yet.
+- Person check: samples for the `bench_search_text` row on the reference runner (VER-20).
+- Person check: the spec's search-quality row asks for human-graded relevance. These labels come
+  from how each name was made.
 
 **Spec.** [Search](../../modules/assets/asset-database.md#search); Open-source starting points
 (`tantivy`); [Evolution path](../../modules/assets/asset-database.md#evolution-path) v2.
@@ -574,6 +661,8 @@ has a bench at 5M assets, on a record store that does not hold 20M records in me
   transaction, rebuild, and index bytes per asset.
 - Decide whether records stay in memory or move to the specified `euc_asset_db_index` store. A
   new crate and dependency need a licence check against `deny.toml` and a ruling.
+- Build time and peak memory with the text index and the fuzzy name index together (ADB-11 measured
+  29 s and about 3.6 GB at 1M records), and whether the name index is built on first use instead.
 - Dense node indices per session for graph walks.
 - `bench_cell_closure` to its 15 ms target, through dense node indices (ADB-07 measured 17 to
   19.4 ms).
@@ -615,6 +704,18 @@ runtime registry stays within its budget at 5M assets.
 **Spec.** [Runtime registry](../../modules/assets/asset-database.md#runtime-registry); Data formats
 (`.mreg`); [Performance budgets](../../modules/assets/asset-database.md#performance-budgets);
 [Evolution path](../../modules/assets/asset-database.md#evolution-path) v2.
+
+### ADB-15 Extracted metadata in the index cache
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ADB-11, ADB-12 | todo |
+
+**Scope.** Filed by `reviews/p5/batch2-ruling.md` (point 6). Save extracted metadata in the index cache with
+the source hash it came from, drop it when that hash differs, and index it when the database opens.
+Test that `asset_search` finds `2048px` in a fresh process after a cook.
+
+**Spec.** [Index layout](../../modules/assets/asset-database.md#index-layout); ADB-11.
 
 ## Module rules for implementers
 

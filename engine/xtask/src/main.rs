@@ -549,16 +549,19 @@ fn check_server() {
     let native = server::check_server(&root);
     // The browser builds on their own wasm32 resolve: no TLS, no async runtime (BUILD-31).
     let web = server::check_web(&root);
-    match (native, web) {
-        (Ok((checked, lean, runtime)), Ok(web)) => println!(
+    // Every triple of the release matrix on its own resolve (BUILD-18).
+    let release = server::check_release(&root);
+    match (native, web, release) {
+        (Ok((checked, lean, runtime)), Ok(web), Ok(triples)) => println!(
             "server check ok: {checked} shared and server crates link no presentation code, \
              {lean} lean builds link nothing they must not, {runtime} shared, server and \
              client crates link no async runtime, {web} browser builds link no TLS and no \
-             async runtime on wasm32, and {} unfinished features are held off by default",
+             async runtime on wasm32, {triples} shipping triples pass the server and \
+             async-runtime checks on their own resolve, and {} unfinished features are held off by default",
             server::UNFINISHED.len()
         ),
-        (native, web) => {
-            for err in [native.err(), web.err()].into_iter().flatten() {
+        (native, web, release) => {
+            for err in [native.err(), web.err(), release.err()].into_iter().flatten() {
                 eprintln!("{err}");
             }
             eprintln!("server check failed: shared and server crates must build without presentation code, lean builds without what they leave out, and browser builds without TLS or an async runtime");

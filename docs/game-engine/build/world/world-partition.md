@@ -45,7 +45,7 @@ which wants a profile before the P4 world. Memory's cell arenas (MEM-06, review)
 cell's data in one is WPART-22. Nav tiles stream as the `nav` payload kind from `euc_nav_world`
 (NAV-07, done). Interiors and portals (WPART-15, review) are in the manifest (version 2), searched per source
 through a `PortalGraph` with door state, and streamed and activated as a diff on their active
-host; their gate, `interior_hop`, is WPART-39. A world file can list
+host; their gate, `interior_hop` (WPART-39, review), walks 88 doors of a generated street. A world file can list
 interiors and portals, and `WorldStatics` draws the meshes inside (WPART-41, review). The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
@@ -3251,7 +3251,7 @@ manifest golden `GRID_TEST_HASH` and the fuzz seed `fuzz/seeds/world_manifest/em
 bytes.
 
 Still open:
-- WPART-39: the generated city with at least 50 doors and the `interior_hop` gate.
+- Its gate, `interior_hop` over a generated city with 88 doors, is WPART-39 (review).
 - Person check: (Delegated, Decision Maker, 2026-12-23: met,
   reviews/p5/rendering-batch-signoffs.md 4.) The MWMF v2 interior and portal tables
   (module "Human review required").
@@ -4430,13 +4430,17 @@ hard-coded reserve fails it; `cargo test -p euc_world` passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WPART-15, VER-06 | todo |
+| P5 | M | WPART-15, VER-06 | review |
 
 **Goal.** Filed by `reviews/wpart15-ruling.md` (D9). A streaming case walks a source through at
 least 50 doors of a generated city and fails on any interior pop-in, interior hole, spawn spike or
 leak. It is the gate for WPART-15 and the module's v2 "50 doors".
 
-**Change.** `euc_verify_bots/src/streaming.rs`, `tests/streaming.rs`.
+**Read first.** `reviews/wpart15-ruling.md` (D6, D9); WPART-15's `Built`; module spec "Interiors
+and portals" and Testing; `euc_verify_bots/src/streaming.rs` and `tests/streaming.rs` (VER-06).
+
+**Change.** `euc_verify_bots/src/streaming.rs`, `tests/streaming.rs`. Docs: Implementation status
+here and in verification's spec, `progress.md`.
 
 **API.** `StreamWorld` gains `interiors: u32` and `interior_entities: u32` (`#[serde(default)]`,
 0 keeps today's cases byte-identical); `StreamWorld::interior_city()`: 2 km of the current city
@@ -4450,17 +4454,62 @@ gains `interior_radii_m: Option<(f32, f32)>`. `StreamReport` gains `doors_passed
 `StreamLimits` gains `max_interior_pop_ins_per_10_min`, `max_interior_hole_ticks` (D6 values).
 `pub fn interior_hop() -> StreamCase` (64 doors at 5 m/s), added to `cases()`.
 
+**Steps.**
+1. The street: buildings from `interiors`, in one place for the manifest and the walk.
+2. The walk: doors opened before the tick's update, so the tick a door opens is counted.
+3. The report, the limits and the drain; interior state changes in the timeline hash.
+4. The case and its tests.
+
 **Tests.** `interior_hop_meets_the_target` (16 doors, debug); the ignored
 `the_full_length_cases_meet_the_target` adds `interior_hop()` and asserts `doors_passed >= 50`, so
 `gate.streaming_full` runs it nightly with no protected file changed;
 `the_gates_fail_when_streaming_is_made_worse` adds a slow disk with radii cut to (3, 2) m,
 failing on interior pop-ins by name; the round-trip and run-twice tests cover the new case.
 
+**Settings.** None: the case runs on the engine's defaults (40 m and 15 m).
+
 **Done when.** `cargo test -p euc_verify_bots`; `cargo run -p xtask -- ci`.
 
 **Review.** Limits are D6's spec rows, not a run's numbers. Person check, carried to VER-20 at
 done: the `euc.world.activate` span ≤ 1.0 ms (hard) through the full `interior_hop` on the
 reference machine.
+
+**Built (review).** As the text. Provisional on: WPART-15 (review); VER-06 is done. Choices made here:
+
+- *The street.* It runs along the middle of the row of cells north of the origin, centred on it:
+  buildings 32 m apart on both sides, 8 to a cell, front rooms 20 × 12 m and back rooms
+  20 × 8 m, so no room crosses a cell's edge. The 96 rooms are 64 street doorways (16 doors that
+  start open, 40 that start closed, 8 openings) and 32 inner doors, all closed. An `interiors`
+  the city's street cannot hold is an error.
+- *What counts.* `InteriorHop::doors` is street doorways visited, so 64 is every building.
+  `doors_passed` counts only doors, not openings, each once on the way in: 56 street doors and 32
+  inner ones, 88, so the assertion of 50 does not lean on openings or on walking back out.
+- *Doors.* The door ahead opens within `open_within_m` of its centre, before the tick's update.
+  A door closes once the walker is 2 m past it on the way out, one that started open too; it
+  stays open while the walker is inside.
+- *Hash.* `timeline_hash` also covers interior state changes, so the run-twice test sees them. A
+  world without interiors has none: its reports are the same to the bit (the eight reports the
+  VER-06 tests print were compared before and after), and its case is written to RON without the
+  new fields.
+- *Drain.* The world drains until no cell and no interior is left; what stays is
+  `interiors_leaked`, a broken limit of its own.
+- *Radii.* `interior_radii_m` is (stream, activate), refused when activate is above stream. The
+  made-worse case's (3, 2) m is below the settings' minimums on purpose.
+
+**Measured.** The full-length test once, in release on a 4-core cloud container (Xeon @
+2.10 GHz), 97 s in all: every case meets the target. `interior_hop`: 38,977 ticks (10.8 minutes),
+88 doors, no interior or cell pop-in, no hole, at most 1,202 entities spawned in a tick against
+the slice of 2,000, nothing leaked, the partition's update 0.44 ms a tick (p99 0.67 ms, not
+judged).
+
+Still open:
+- Person check, carried to VER-20 at done: the `euc.world.activate` span ≤ 1.0 ms (hard) through
+  the full `interior_hop` on the reference machine.
+- Noticed, outside this WP (WPART-15's planner): every interior counts as a missed deadline (0
+  met, 248 missed in the full run). An active want is due on the tick it is first wanted, and a
+  staged interior takes a tick to start activating, so it cannot be met. No limit reads interior
+  deadlines, and no interior was late to be seen. Filed as WPART-47.
+- `xtask ci` was not run for this WP.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) ("Interiors and portals",
 Testing); `reviews/wpart15-ruling.md`.
@@ -4753,6 +4802,21 @@ size-over-distance test stays the rule for what is shown. Servers run no HLOD; s
 never networked (WORLD-D8). Trigger: the P5 game's numbers show occluded cells costing budget.
 
 **Spec.** Evolution path v2 (GPU-assisted desirability).
+
+### WPART-47 Interior deadlines that can be met
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | WPART-39 | todo |
+
+**Scope.** Filed by `reviews/p5/batch2-ruling.md` (point 4). An active want is due on the tick it is made, but
+staging takes longer, so every interior counts as missed, which lowers `deadline_hit_ratio` (hard
+limit 98%). Judge each want once, when the interior reaches `Loaded`, against the tick its source was
+predicted to reach the activate radius (at once if it is already inside). Lateness after that is a
+pop-in. IO due ticks and the order of work do not change. Tests: `interior_hop` meets the spec's
+99.5%, and a slow disk misses.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) ("Interiors and portals"); WPART-39.
 
 ### WPART-45 HLOD atlases on by default
 
