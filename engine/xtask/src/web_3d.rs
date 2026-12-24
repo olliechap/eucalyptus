@@ -368,7 +368,9 @@ pub fn smoke(dir: &Path, shot: &Path) -> Result<Smoke3d, String> {
         "web smoke 3d: settled after {} s",
         started.elapsed().as_secs()
     );
-    // The frame on screen is the checked one, or one like it: nothing in the scene moves.
+    // The frame on screen is the checked one: the page holds it a while after logging its colours,
+    // since a later one has another TAA jitter, which moves the picture by most of the golden's
+    // limit.
     let png = page.call(
         "Page.captureScreenshot",
         serde_json::json!({ "format": "png" }),
@@ -408,8 +410,8 @@ pub fn smoke(dir: &Path, shot: &Path) -> Result<Smoke3d, String> {
     let verdict = judge_settled(&lines).map_err(|why| fail(&page, why))?;
     if shot_drawn {
         // A drawn screenshot must be the frame the page read back (VER-40's check, within 2).
-        // The shot is a frame or two later; known-bad points flicker between frames (5 apart
-        // at the sphere's highlight on the first run), so only the points judged right count.
+        // Known-bad points flicker between frames (5 apart at the sphere's highlight on the
+        // first run), so only the points judged right count.
         let points: Vec<_> = frame_check(&lines, SETTLED)
             .and_then(Result::ok)
             .map(|c| c.points)

@@ -4819,6 +4819,8 @@ read again on a scheduled nightly host (VER-66) and before VER-56 switches the p
 |---|---|---|---|
 | P4w | S | VER-49 | todo |
 
+**Since VER-76** the page starts on Low; the native side and the choice of preset are still to do.
+
 **Goal.** Filed by `reviews/p4w-pr1062-review.md` (F1). The 3D web golden is the Low preset at
 render scale 0.67, which SET-14's first-launch ranking picks for a software adapter a few frames
 after the window opens; the native `--shot` keeps the defaults (High, full scale). So the web
@@ -5143,3 +5145,81 @@ all eight steps for 59.5; Phone now aims for 45 (SET-22). The page as it stands,
 - Person check: the same on a real iPhone in Safari (iOS 26 or newer).
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Web budgets).
+
+### VER-76 The 3D web golden after ENV-31, and one frame for every run
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VER-49 | review |
+
+**Goal.** `xtask web-3d` failed its golden on main (mean 0.016 to 0.019 against 0.01). The browser had
+moved from Chrome 158 to 159, but that was not the cause: the commit the golden was approved at
+still passes on Chrome 159. The step is nightly only, so the merge that changed the picture did not
+run it.
+
+**Cause.** Measured on Chrome for Testing 159.0.8154.112 on SwiftShader against VER-49's golden:
+
+| Tree | Mean | p99 |
+|---|---|---|
+| `57b651785`, where the golden was approved | 0.0070 | 0.0355 |
+| `40b28e248`, main just before #1138 | 0.0070 | 0.0388 |
+| `0880f71ab`, #1138 | 0.0185 | 0.0604 |
+| `6171db5f1`, main | 0.0163, 0.0185 | 0.0554, 0.0633 |
+| #1138 with `directional_ambient` off | 0.0154 | 0.0444 |
+| main with `directional_ambient` off | 0.0128 | 0.0439 |
+
+#1138 changed the picture on purpose: the analytic sky lights by direction (ENV-31), rough surfaces
+see the two-colour sky through their lobe (LGT-56) and contact shadows count a hit by how much of
+the step is behind it (LGT-57). `reviews/engine-feedback-ruling.md` accepted them and the native
+`masked_card.png` was re-blessed; this golden was missed. LGT-56's and LGT-57's shares were not
+measured apart.
+
+**Scope.**
+- Retake `goldens/web/web_3d.png`. The limits do not change.
+- The fixture draws the same frame each run (VER-77). The page starts on the Low preset, which it used
+  to reach on another frame each run, when its GPU's ranking landed (part of VER-62; the native
+  shot keeps its defaults). It holds the checked frame on the canvas for the screenshot, which used to
+  show whichever frame was up a moment later. `Client::frame_check_pending` says when the checked
+  frame's colours have come.
+
+**Tests.** `xtask web-3d` passes; `web_smoke_3d`'s `scene.rs`; `euc_client`'s `frame_check` tests.
+
+**Done when.** `cargo run -p xtask -- web-3d`; `cargo run -p xtask -- ci`.
+
+**Built (review).** As scoped, with VER-77's fixture. The new golden against VER-49's: mean 0.0179, p99
+0.0610, max 0.2452. Ruling: `reviews/ver76-ruling.md` (Decision Maker, delegated, 2026-12-24), which also
+lets a golden be retaken for a drawing change a ruling has accepted, with the old and new FLIP recorded.
+Three runs on the final code, with main at `142ea5fe1` merged, match it exactly (mean 0.0000).
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Goldens), VER-49, VER-62, ENV-31.
+
+### VER-77 The 3D web fixture settles to one picture
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VER-76 | review |
+
+**Goal.** With the preset, the frame and the jitter the same, a run of the 3D web fixture still settled to
+one of two pictures, mean 0.0083 apart by FLIP, which is most of the golden's 0.01. A page that waits
+for its GPU (RHI-46) then drew a third, 0.0089 from the first.
+
+**Cause.** The fixture, not the renderer. `Client::draw` draws off screen, into another view with its
+own history, until the renderer's last pipelines have settled, and those frames count in
+`Renderer::frame`. A page that queues frames without waiting drew 33 of them, so the frame checked at
+40 had seven frames of the window's own TAA history; a page that waits had more. The deferred and
+lighting pipelines were the last to settle. With RHI-46's wait and REND-61's draw counts turned off, the
+first picture came back (0.0013), so the merges after `625b5772e` changed the pacing and not the look. That VER-76's
+second picture had the same cause is inferred: no log counts its off-screen frames.
+
+**Built (review).** The page drops the renderer's and post's histories at renderer frame 38, two cycles
+of TAA's jitter and past the off-screen frames, and checks the frame 23 after it. Runs that waited for
+the GPU and runs that did not are now byte for byte the same (FLIP 0.0000). Dropping them at frame 19 in
+one and 38 in the other left 0.0041: lighting's noise follows the frame number too. The page draws 21
+more frames than before.
+
+**Tests.** Five runs of `xtask web-3d` are within mean 0.003 of each other.
+The five taken, two while making the change and three on the final code, are byte for byte the same.
+The page logs the
+renderer frame it dropped its histories at: later than 38, it draws another picture.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Goldens), VER-76, VER-62.

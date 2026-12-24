@@ -116,6 +116,11 @@ impl FrameChecks {
                 }
             });
     }
+
+    /// Whether a check asked for has not logged its line yet.
+    pub(crate) fn pending(&self) -> bool {
+        self.asked.is_some() || !self.reading.is_empty()
+    }
 }
 
 fn log_failed(label: &str, why: &str) {
@@ -177,9 +182,10 @@ mod tests {
         let mut checks = FrameChecks::new(true);
         checks.ask("key", &[("marker", [0, 0])]);
         assert!(checks.asked.is_some());
+        assert!(checks.pending());
         checks.after_present();
         assert!(checks.asked.is_none());
-        assert!(checks.reading.is_empty());
+        assert!(!checks.pending());
     }
 
     /// A game that did not ask for frame checks gets none (C3).

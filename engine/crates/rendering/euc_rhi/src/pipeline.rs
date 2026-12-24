@@ -669,11 +669,9 @@ struct Settling {
     handle: PipelineHandle,
     label: String,
     compiled: CompiledPipeline,
-    oom: ScopePop,
-    validation: ScopePop,
+    oom: crate::page::Answer<Option<wgpu::Error>>,
+    validation: crate::page::Answer<Option<wgpu::Error>>,
 }
-
-type ScopePop = std::pin::Pin<Box<dyn std::future::Future<Output = Option<wgpu::Error>> + Send>>;
 
 /// The on-disk side of the cache.
 struct Disk {
@@ -1222,20 +1220,19 @@ impl CacheInner {
         };
         let mut still = Vec::new();
         for mut entry in waiting {
-            // The validation scope was popped first; both have settled once the outer one has.
-            let (Some(validation), Some(oom)) = (
-                crate::page::poll_once(entry.validation.as_mut()),
-                crate::page::poll_once(entry.oom.as_mut()),
-            ) else {
+            // The scopes are two promises, and a poll may fall between them: the one that has
+            // answered keeps its answer until the other has too.
+            let (validation, oom) = (entry.validation.arrived(), entry.oom.arrived());
+            if !(validation && oom) {
                 still.push(entry);
                 continue;
-            };
+            }
             self.settle_compiled(
                 entry.handle,
                 &entry.label,
                 entry.compiled,
-                oom,
-                validation,
+                entry.oom.take().flatten(),
+                entry.validation.take().flatten(),
                 "",
             );
         }
@@ -1296,8 +1293,8 @@ impl CacheInner {
                         handle: job.handle,
                         label: job.desc.label().to_string(),
                         compiled,
-                        oom: Box::pin(oom),
-                        validation: Box::pin(validation),
+                        oom: crate::page::Answer::new(oom),
+                        validation: crate::page::Answer::new(validation),
                     });
                 }
             }

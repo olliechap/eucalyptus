@@ -6,7 +6,7 @@
     allow: [
         (path: "engine/crates/*/*/tests/goldens/*.png", why: "Golden images the engine's own renderers draw in its tests, compared pixel by pixel"),
         (path: "goldens/web/web_2d.png", why: "The web smoke fixture's golden (VER-31, VER-36), approved by the qa-lead; the smoke compares its SwiftShader WebGL2 shot against it by FLIP"),
-        (path: "goldens/web/web_3d.png", why: "The 3D web smoke's golden (VER-49), approved by the qa-lead; `xtask web-3d` compares its SwiftShader WebGPU shot against it by FLIP"),
+        (path: "goldens/web/web_3d.png", why: "The 3D web smoke's golden (VER-49, retaken by VER-76), approved by delegated review (`reviews/ver76-ruling.md`); `xtask web-3d` compares its SwiftShader WebGPU shot against it by FLIP"),
         (path: "engine/crates/assets/euc_io/tests/fixtures/v1.mpak", why: "A version 1 package the I/O tests read, so older packages keep loading"),
     ],
 )

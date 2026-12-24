@@ -2038,11 +2038,41 @@ default budget, the test of a budget of 0 and every equality assertion stay.
 
 **Built (review).** As the text. Provisional on: MCP-36.
 
-Still open:
-- The failure was not reproduced, so its cause is the likely one, not a proven one. If it comes
-  back, the new assertion names a cut step.
+**Cause shown** (2026-12-24, with MCP-45). With the budget set to 1 s,
+`a_reconnect_cut_short_resumes_and_replays` fails every time at the line reported from another busy
+machine (tick 192 against 144; reported 2,192 against 1,728, both short of the 2,400 stepped).
+`net_session::tests::a_replayed_call_runs_without_the_wall_budget` had the same 2,400-tick step and
+now makes its original under 600 s too.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md); MCP-36.
+
+### MCP-45 A stop signal ends a UDP soak that is still starting
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | XS | MCP-23 | review |
+
+**Goal.** `sigterm_to_net_soak_leaves_no_child` failed once while the machine was compiling. Which of its
+checks failed was not kept.
+
+**Cause.** `net-soak` looked at its signal flag only once every client was connected and predicting its
+pawn, though C16 says it stops within 100 ms. The test signals 3 s after the children appear, and a
+busy host may still be starting them. Pinned to one core with twelve busy loops beside it, the old
+`net-soak` took 64 s to exit in one run and was still running after 71 s in another, over the test's 30;
+with the fix it took 0.5 s. Whether that is how the reported run failed is likely, not shown.
+
+**Scope.** `UdpSession::open_unless` gives up with `UdpError::Stopped`, every child killed and reaped,
+once its host is asked to stop, also while it waits for the browser clients' gateway; a refusal or
+a crash keeps its own reason. `open` is unchanged. `net_soak_udp::run` uses it and reports the
+signal, exit code included, and a call that fails after a signal reports the signal first.
+
+**Tests.** `a_stop_while_the_session_opens_closes_it`; the existing signal and deadline tests.
+
+**Done when.** `cargo test -p euc_verify_bots --test net_soak_udp`; `cargo run -p xtask -- ci`.
+
+**Built (review).** As scoped. The signal tests keep their 30 s.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md); [verification.md](../../modules/ai-tooling/verification.md) (soak), MCP-23.
 
 ## Module rules for implementers
 
