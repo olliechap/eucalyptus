@@ -18,8 +18,10 @@ use crate::ocean::{
     anchor, drawable, extent, grid, ocean_uniform, OceanLook, GRID_COLUMNS, GRID_ROWS,
     OCEAN_UNIFORM_BYTES,
 };
+use crate::settings::WaterQuality;
 use crate::water_gpu::{
-    surface_wgsl, MirroredSky, SurfaceDraw, SurfaceMesh, WaterShared, WATER_SIN_COS_WGSL,
+    surface_wgsl, MirroredSky, SurfaceDraw, SurfaceMesh, SurfacePart, WaterShared,
+    WATER_SIN_COS_WGSL,
 };
 
 /// Draws the sea.
@@ -179,30 +181,40 @@ fn fs_ocean(in: OceanVertex, @builtin(front_facing) above: bool) -> WaterOut {
 "#;
 
 /// The draw shader's source.
-fn draw_wgsl() -> String {
-    surface_wgsl(&format!(
+fn draw_wgsl(quality: WaterQuality) -> String {
+    let surface = format!(
         "{WATER_SIN_COS_WGSL}{OCEAN_SURFACE_WGSL}\
          const GRID_COLUMNS: u32 = {GRID_COLUMNS}u;\nconst GRID_ROWS: u32 = {GRID_ROWS}u;\n\
          {OCEAN_DRAW_WGSL}"
-    ))
+    );
+    surface_wgsl(&surface, quality, false)
 }
 
 /// What every view's sea shares.
 struct Shared {
+    /// The tier `draw` was made for.
+    quality: WaterQuality,
     draw: PipelineHandle,
     indices: Buffer,
 }
 
 impl Shared {
-    fn new(ctx: &PrepareContext<'_>, water: &WaterShared) -> Result<Self, RenderError> {
+    fn draw(
+        ctx: &PrepareContext<'_>,
+        water: &WaterShared,
+        quality: WaterQuality,
+    ) -> Result<PipelineHandle, RenderError> {
+        let stages = ["vs_ocean", "fs_ocean"];
+        water.pipeline(ctx, OCEAN_PASS, &draw_wgsl(quality), stages, Vec::new())
+    }
+
+    fn new(
+        ctx: &PrepareContext<'_>,
+        water: &WaterShared,
+        quality: WaterQuality,
+    ) -> Result<Self, RenderError> {
         const _: () = assert!(MAX_WAVES == 32, "OCEAN_SET and OceanView.waves");
-        let draw = water.pipeline(
-            ctx,
-            OCEAN_PASS,
-            &draw_wgsl(),
-            ["vs_ocean", "fs_ocean"],
-            Vec::new(),
-        )?;
+        let draw = Self::draw(ctx, water, quality)?;
         let words = grid_indices();
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         let indices = ctx.device.create_buffer(&BufferDesc::new(
@@ -211,7 +223,11 @@ impl Shared {
             BufferUsage::INDEX | BufferUsage::COPY_DST,
         ))?;
         ctx.device.write_buffer(indices, 0, &bytes)?;
-        Ok(Self { draw, indices })
+        Ok(Self {
+            quality,
+            draw,
+            indices,
+        })
     }
 }
 
@@ -254,14 +270,21 @@ impl Ocean {
         self.frame.is_some()
     }
 
-    /// Makes the pipeline and the grid, the first time there is a sea.
+    /// Makes the pipeline and the grid, the first time there is a sea, and the pipeline again when
+    /// the tier changes.
     pub fn make(
         &mut self,
         ctx: &PrepareContext<'_>,
         water: &WaterShared,
+        quality: WaterQuality,
     ) -> Result<(), RenderError> {
-        if self.shared.is_none() {
-            self.shared = Some(Shared::new(ctx, water)?);
+        match &mut self.shared {
+            None => self.shared = Some(Shared::new(ctx, water, quality)?),
+            Some(shared) if shared.quality != quality => {
+                shared.draw = Shared::draw(ctx, water, quality)?;
+                shared.quality = quality;
+            }
+            Some(_) => {}
         }
         Ok(())
     }
@@ -293,14 +316,16 @@ impl Ocean {
         let indices = shared.indices;
         let draw = SurfaceDraw {
             pass: OCEAN_PASS,
-            pipeline: shared.draw,
-            uniform: (uniform, bytes),
             sky,
             env,
-            meshes: vec![SurfaceMesh {
-                points: None,
-                indices,
-                count: INDEX_COUNT,
+            parts: vec![SurfacePart {
+                pipeline: shared.draw,
+                uniform: (uniform, bytes),
+                meshes: vec![SurfaceMesh {
+                    points: None,
+                    indices,
+                    count: INDEX_COUNT,
+                }],
             }],
         };
         water.add_draw(graph, ctx, draw);

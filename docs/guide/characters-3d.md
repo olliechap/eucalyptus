@@ -116,5 +116,6 @@ Set your own with `AnimGraphInstance::set_float` and `set_bool`. A `BlendSpace1D
   `Characters::spawn_parts`, and the game then poses and moves it itself.
 - A skeleton from a file that holds only animation: `Skeleton::from_scene` needs a skin, so keep the
   clips in the character's file.
-- Colour, roughness and normal textures read from a character's material (CHAR-23), hair (CHAR-10), cloth shading (CHAR-11),
+- Colour, roughness and normal textures read from a character's material (CHAR-23), hair (CHAR-10), a cape that
+  animation steps for you (CHAR-41; until then a game steps `CharacterCloth` itself, once a tick),
   and motion matching inside a graph (ANIM-29); `MotionMatcher` alone plays a character with no graph.

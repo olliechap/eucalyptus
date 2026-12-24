@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use euc_geometry::{
     skin_normal_dq, skin_point_dq, skin_tangent, skin_tangent_dq, MorphTarget, MorphTargets,
-    SkinSource, SkinWeights, Skinning, SkinningFeature, SkinningMethod, SKIN_PASS,
+    SkinSource, SkinWeights, SkinnedVertex, Skinning, SkinningFeature, SkinningMethod, SKIN_PASS,
 };
 use euc_math::{DVec3, Quat, Transform, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
@@ -524,5 +524,124 @@ fn a_released_instance_holds_no_vertices_and_morphs_are_shared() {
     frame(&mut s.r);
     let stats = s.skinning.stats();
     assert_eq!((stats.instances, stats.morph_sets), (0, 0));
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+/// Vertices given for a frame (CHAR-11) replace the skinned ones in that frame alone, the rest
+/// of the mesh is skinned and morphed as without them, and what does not fit is refused.
+#[test]
+fn given_vertices_last_one_frame_and_leave_the_rest_skinned() {
+    let Some(mut s) = setup(None) else {
+        return;
+    };
+    let device = s.r.device().clone();
+    // A different delta at each vertex, so a job reading another vertex's shows.
+    let targets = MorphTargets {
+        targets: (0..2)
+            .map(|t| MorphTarget {
+                name: format!("t{t}"),
+                positions: (0..28).map(|i| [i as f32 * 0.01, 0.0, t as f32]).collect(),
+                normals: vec![[0.1, 0.0, 0.0]; 28],
+            })
+            .collect(),
+    };
+    s.skinning.set_morphs(s.instance, &targets).unwrap();
+    s.skinning
+        .set_morph_weights(s.instance, &[0.5, 0.25])
+        .unwrap();
+    s.skinning
+        .set_pose(s.r.scene_mut(), s.instance, &matrices(&pose(0.6)))
+        .unwrap();
+    // Twice, so last frame's pose and weights are this one's.
+    frame(&mut s.r);
+    frame(&mut s.r);
+    let skinned = s.skinning.read(&device, s.instance).unwrap();
+    let whole = s.skinning.stats();
+    assert_eq!((whole.vertices, whole.deformed), (28, 0));
+
+    let given: Vec<SkinnedVertex> = (0..28)
+        .map(|i| SkinnedVertex {
+            position: [i as f32, 1.0, 2.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.25, 0.5],
+            previous: [i as f32, 3.0, 4.0],
+            tangent: [1.0, 0.0, 0.0, -1.0],
+        })
+        .collect();
+    for (first, count) in [(5, 9), (0, 4), (20, 8), (0, 28)] {
+        let end = first + count;
+        let run = &given[first..end];
+        s.skinning
+            .set_deformed(s.instance, first as u32, run)
+            .unwrap();
+        frame(&mut s.r);
+        let got = s.skinning.read(&device, s.instance).unwrap();
+        assert_eq!(&got[first..end], run);
+        assert_eq!(got[..first], skinned[..first], "before {first}");
+        assert_eq!(got[end..], skinned[end..], "after {end}");
+        let stats = s.skinning.stats();
+        assert_eq!(
+            (stats.instances, stats.vertices, stats.deformed),
+            (1, 28 - count as u32, count as u32)
+        );
+        assert_eq!(stats.morph_targets, if count == 28 { 0 } else { 2 });
+        // Nothing given for the next frame: all of it is skinned.
+        frame(&mut s.r);
+        assert_eq!(s.skinning.read(&device, s.instance).unwrap(), skinned);
+        assert_eq!(s.skinning.stats(), whole);
+    }
+
+    // Refused, and an earlier push for the same frame goes with it.
+    let push = |first: u32, run: &[SkinnedVertex]| s.skinning.set_deformed(s.instance, first, run);
+    let mut broken = given.clone();
+    broken[3].normal[1] = f32::NAN;
+    for (first, run) in [(1, &given[..]), (u32::MAX, &given[..1]), (0, &broken[..])] {
+        push(4, &given[..2]).unwrap();
+        let refused = push(first, run);
+        assert!(
+            matches!(refused, Err(RenderError::BadMesh(_))),
+            "{refused:?}"
+        );
+        frame(&mut s.r);
+        assert_eq!(s.skinning.stats(), whole);
+    }
+    // Two pushes for one frame: the last one is drawn.
+    push(0, &given[..6]).unwrap();
+    push(3, &given[3..5]).unwrap();
+    frame(&mut s.r);
+    assert_eq!(s.skinning.stats().deformed, 2);
+    // A push does not outlive a frame that leaves its instance out, or a change of mesh.
+    push(4, &given[..2]).unwrap();
+    s.skinning.set_skipped(s.instance, true);
+    frame(&mut s.r);
+    s.skinning.set_skipped(s.instance, false);
+    frame(&mut s.r);
+    assert_eq!(s.skinning.stats(), whole);
+    let source = s.skinning.source(s.instance).unwrap();
+    let shorter = SkinSource {
+        vertex_count: 20,
+        ..source
+    };
+    push(4, &given[..2]).unwrap();
+    s.skinning.set_source(s.instance, shorter);
+    frame(&mut s.r);
+    let stats = s.skinning.stats();
+    assert_eq!((stats.vertices, stats.deformed), (20, 0));
+    push(4, &given[..2]).unwrap();
+    s.skinning.release(s.instance);
+    s.skinning.set_source(s.instance, shorter);
+    frame(&mut s.r);
+    assert_eq!(s.skinning.stats().deformed, 0);
+
+    // The extra sphere joins the pose's until it is taken away.
+    let posed = s.skinning.local_bounds(s.instance).unwrap();
+    let far = (Vec3::new(9.0, 0.0, 0.0), 0.5);
+    s.skinning.set_extra_bounds(s.instance, Some(far));
+    let (centre, radius) = s.skinning.local_bounds(s.instance).unwrap();
+    for (c, r) in [posed, far] {
+        assert!((c - centre).length() + r <= radius * (1.0 + 1e-6));
+    }
+    s.skinning.set_extra_bounds(s.instance, None);
+    assert_eq!(s.skinning.local_bounds(s.instance), Some(posed));
     assert_eq!(device.take_validation_errors(), Vec::new());
 }

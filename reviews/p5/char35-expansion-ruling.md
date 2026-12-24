@@ -315,7 +315,7 @@ pub struct CrowdRenderBatch {
 - **The same recipe for the mesh's white bake** (CHAR-26) when the mesh has cut parts.
 - **Holes in the impostor's shadow.** Geometry's impostor shadow tests the atlas's coverage, so the
   holes reach the renderer's shadow views through the group. Lighting's maps cast crowd impostors
-  only after CHAR-30 (blocked on GEOM-33), which this WP does not touch.
+  only after CHAR-30 (blocked on GEOM-34), which this WP does not touch.
 - **Why no helper:** `euc_geometry_build` stays a dev-dependency (CHAR-08, CHAR-32), and the
   coverage texels are the game's.
 - **Why no readback:** an RHI readback for a cook-time step would be new API, and the game has the

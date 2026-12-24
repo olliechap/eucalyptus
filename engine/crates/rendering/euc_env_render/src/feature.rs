@@ -37,11 +37,11 @@
 //! `env.surface_weather` puts it on the G-buffer at the end of `MaterialResolve`, before
 //! lighting (ENV-09; `wetness_gpu.rs`).
 //!
-//! With [`EnvironmentHandle::draw_water`] the sea, the lakes and the pools `euc_env_water` answers
-//! for are drawn, before the sky and the fog, so both see them as surfaces (ENV-07, ENV-38;
-//! `water_gpu.rs`, `ocean_gpu.rs`).
+//! With [`EnvironmentHandle::draw_water`] the sea, the lakes, the pools and the rivers
+//! `euc_env_water` answers for are drawn, before the sky and the fog, so both see them as surfaces
+//! (ENV-07, ENV-38, ENV-08; `water_gpu.rs`, `ocean_gpu.rs`, `river_gpu.rs`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_lighting::{LightingHandle, ShL2, SkyCubemap, SkyLight, SunOcclusion, SunState, SUN};
@@ -101,7 +101,9 @@ use crate::wetness_gpu::Wetness;
 use crate::wind::WindTexture;
 use crate::wind_gpu::WindGpu;
 use crate::{WindVolume, WorldWind};
-use euc_env_water::{OceanSurface, StillSurface, WaterBodyId, WaterBodyKind, WaterWorld};
+use euc_env_water::{
+    OceanSurface, RiverSurface, StillSurface, WaterBodyId, WaterBodyKind, WaterWorld,
+};
 use euc_materials::{SharedRuntime, VolumeDispatch, VolumeStageId};
 use euc_math::{Vec3, WorldPos};
 use euc_renderer::{ForwardLightReads, Projection, RenderWorld};
@@ -463,13 +465,14 @@ struct WaterState {
     ocean_look: OceanLook,
     /// The lakes and pools of the last `draw_water`, and its time.
     still: Vec<StillSurface>,
+    /// Its rivers.
+    rivers: Vec<RiverSurface>,
     time_s: f64,
     looks: HashMap<WaterBodyId, WaterLook>,
-    /// Every body of the last `draw_water`: what is made for one is kept while it is here.
-    in_world: HashSet<WaterBodyId>,
-    /// Bodies of the last `draw_water` that nothing draws yet.
-    unbuilt: Vec<WaterBodyId>,
-    /// Those the last frame could not draw, and why.
+    /// Every body of the last `draw_water` and its kind: what is made for one is kept while it is
+    /// here.
+    in_world: HashMap<WaterBodyId, WaterBodyKind>,
+    /// Bodies the last frame could not draw, and why.
     undrawn: Vec<(WaterBodyId, &'static str)>,
 }
 
@@ -623,7 +626,7 @@ impl EnvironmentHandle {
         }
     }
 
-    /// Draws every lake and pool of `water`, and its sea, from the next frame on (ENV-38): call it
+    /// Draws every lake, pool and river of `water`, and its sea, from the next frame on: call it
     /// each frame with the tick being shown and `alpha`, how far the frame is toward the next one,
     /// as for the boats. The water stands where [`euc_env_water::WaterQuery`] answers, in every
     /// kind of view but a shadow's (the sea in perspective ones only). [`Self::set_water_look`]
@@ -631,16 +634,14 @@ impl EnvironmentHandle {
     pub fn draw_water(&self, water: &WaterWorld, tick: u64, alpha: f64) {
         let ocean = water.ocean_surface(tick, alpha);
         let still = water.still_surfaces(tick, alpha).collect();
-        let rivers = water
-            .bodies()
-            .filter(|(_, body)| body.kind() == WaterBodyKind::River);
+        let rivers = water.river_surfaces(tick, alpha).collect();
         let part = if alpha.is_nan() { 0.0 } else { alpha };
         let mut s = self.lock();
         s.water.ocean = ocean;
         s.water.still = still;
-        s.water.in_world = water.bodies().map(|(id, _)| id).collect();
+        s.water.in_world = water.bodies().map(|(id, b)| (id, b.kind())).collect();
         s.water.time_s = (tick as f64 + part.clamp(0.0, 1.0)) / f64::from(water.tick_hz());
-        s.water.unbuilt = rivers.map(|(id, _)| id).collect();
+        s.water.rivers = rivers;
     }
 
     /// Draws no water from the next frame on, and frees what it held. Looks are kept.
@@ -649,11 +650,11 @@ impl EnvironmentHandle {
         s.water.ocean = None;
         s.water.still.clear();
         s.water.in_world.clear();
-        s.water.unbuilt.clear();
+        s.water.rivers.clear();
     }
 
-    /// How a lake or pool looks, whether or not it is in the world yet. `None` is its kind's own:
-    /// [`WaterLook::lake`] or [`WaterLook::pool`]. Numbers that are not finite or below 0 count
+    /// How a lake, pool or river looks, whether or not it is in the world yet. `None` is its kind's own:
+    /// [`WaterLook::lake`], [`WaterLook::pool`] or [`WaterLook::river`]. Numbers that are not finite or below 0 count
     /// as 0. The sea has its own, [`Self::set_ocean_look`].
     pub fn set_water_look(&self, id: WaterBodyId, look: Option<WaterLook>) {
         let looks = &mut self.lock().water.looks;
@@ -665,16 +666,10 @@ impl EnvironmentHandle {
 
     /// The bodies of the last [`Self::draw_water`] that the last frame did not draw though they
     /// hold water and are visible, by id, and why: an outline that crosses itself or has no area,
-    /// a view with more than 64 bodies in it (the farthest are left out), or a river, which
-    /// nothing draws yet (ENV-08).
+    /// or a view with more than 64 bodies in it (the farthest are left out).
     pub fn undrawn_water(&self) -> Vec<(WaterBodyId, &'static str)> {
         let s = self.lock();
-        let rivers = s
-            .water
-            .unbuilt
-            .iter()
-            .map(|id| (*id, "rivers are not drawn yet"));
-        let mut out: Vec<_> = rivers.chain(s.water.undrawn.iter().copied()).collect();
+        let mut out = s.water.undrawn.clone();
         out.sort_by_key(|(id, _)| *id);
         out.dedup_by_key(|(id, _)| *id);
         out
@@ -2768,17 +2763,24 @@ impl EnvironmentFeature {
     /// Takes the frame's water (ENV-07, ENV-38).
     fn prepare_water(&mut self, ctx: &PrepareContext<'_>) -> Result<(), RenderError> {
         let frame = {
-            let water = &self.shared.lock().water;
-            let look = |s: &StillSurface| {
-                let own = water.looks.get(&s.id).copied();
-                own.unwrap_or_else(|| WaterLook::of_kind(s.kind))
+            let shared = self.shared.lock();
+            let water = &shared.water;
+            let look = |id: &WaterBodyId, kind| {
+                let own = water.looks.get(id).copied();
+                own.unwrap_or_else(|| WaterLook::of_kind(kind))
             };
+            let still = water.still.iter();
+            let rivers = water.rivers.iter();
             WaterFrame {
                 ocean: water.ocean.clone(),
                 ocean_look: water.ocean_look,
-                still: water.still.iter().map(|s| (s.clone(), look(s))).collect(),
+                still: still.map(|s| (s.clone(), look(&s.id, s.kind))).collect(),
+                rivers: rivers
+                    .map(|r| (r.clone(), look(&r.id, WaterBodyKind::River)))
+                    .collect(),
                 in_world: water.in_world.clone(),
                 time_s: water.time_s,
+                quality: shared.settings.water_quality,
             }
         };
         let undrawn = self.water.prepare(ctx, frame)?;

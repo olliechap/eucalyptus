@@ -43,6 +43,9 @@ pub enum InsertionPoint {
     VisibilityBuffer,
     MaterialClassify,
     MaterialResolve,
+    /// The opaque scene's G-buffer is whole, late draws and materials included, and no water is
+    /// drawn over it. Passes here only read the G-buffer.
+    PostGeometry,
     /// Lighting writes `scene.hdr`.
     Lighting,
     Translucency,
@@ -59,11 +62,12 @@ pub enum InsertionPoint {
 }
 
 impl InsertionPoint {
-    pub const ALL: [InsertionPoint; 12] = [
+    pub const ALL: [InsertionPoint; 13] = [
         InsertionPoint::PreDepth,
         InsertionPoint::VisibilityBuffer,
         InsertionPoint::MaterialClassify,
         InsertionPoint::MaterialResolve,
+        InsertionPoint::PostGeometry,
         InsertionPoint::Lighting,
         InsertionPoint::Translucency,
         InsertionPoint::PostOpaque,
@@ -80,6 +84,7 @@ impl InsertionPoint {
             InsertionPoint::VisibilityBuffer => "visibility_buffer",
             InsertionPoint::MaterialClassify => "material_classify",
             InsertionPoint::MaterialResolve => "material_resolve",
+            InsertionPoint::PostGeometry => "post_geometry",
             InsertionPoint::Lighting => "lighting",
             InsertionPoint::Translucency => "translucency",
             InsertionPoint::PostOpaque => "post_opaque",
@@ -3437,6 +3442,8 @@ impl PendingPassTimings {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
 
     /// REND-52: a span's ticks are subtracted as integers before the conversion to `f64`, so a
@@ -3471,6 +3478,14 @@ mod tests {
         assert!(InsertionPoint::Post < InsertionPoint::Overlay);
         assert!(InsertionPoint::Overlay < InsertionPoint::Ui);
         assert_eq!(InsertionPoint::Overlay.name(), "overlay");
+        // Culling's pyramid (GEOM-33): right after the materials, right before the lighting.
+        let i = all
+            .iter()
+            .position(|p| *p == InsertionPoint::PostGeometry)
+            .unwrap();
+        assert_eq!(all[i - 1], InsertionPoint::MaterialResolve);
+        assert_eq!(all[i + 1], InsertionPoint::Lighting);
+        assert_eq!(InsertionPoint::PostGeometry.name(), "post_geometry");
     }
 
     fn noop() -> PassExecutor {
@@ -3483,6 +3498,52 @@ mod tests {
 
     fn options() -> CompileOptions {
         CompileOptions::default()
+    }
+
+    /// GEOM-33: whatever order the passes are declared in, a reader at `PostGeometry` holds the
+    /// depth the geometry left, not the one water writes at `Lighting`.
+    #[test]
+    fn post_geometry_reads_the_depth_before_water() {
+        const PASSES: [&str; 3] = ["geometry", "pyramid", "water"];
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let mut graph = RenderGraph::new();
+            graph.create_texture("depth", GraphTextureDesc::new(64, 64, Format::Depth32Float));
+            // The depth's version as each pass holds it.
+            let held = Arc::new(Mutex::new([None; 3]));
+            for pass in order {
+                let point = [
+                    InsertionPoint::MaterialResolve,
+                    InsertionPoint::PostGeometry,
+                    InsertionPoint::Lighting,
+                ][pass];
+                let held = held.clone();
+                graph.add_pass(PASSES[pass], point, PassKind::Raster, move |pb| {
+                    let depth = pb.texture("depth").unwrap();
+                    let version = match pass {
+                        0 => pb.depth_target(depth, LoadOp::Clear(0.0), StoreOp::Store),
+                        1 => pb.read_texture(depth, TextureRead::Sampled),
+                        _ => pb.depth_target(depth, LoadOp::Load, StoreOp::Store),
+                    };
+                    held.lock().unwrap()[pass] = Some(version.version());
+                    pb.side_effect();
+                    noop()
+                });
+            }
+            let options = options();
+            assert!(options.validate);
+            let compiled = graph.compile(&options).unwrap();
+            assert_eq!(compiled.execution_order(), PASSES, "declared {order:?}");
+            let [geometry, pyramid, water] = held.lock().unwrap().map(Option::unwrap);
+            assert_eq!(pyramid, geometry, "declared {order:?}");
+            assert!(water > geometry, "declared {order:?}");
+        }
     }
 
     #[test]

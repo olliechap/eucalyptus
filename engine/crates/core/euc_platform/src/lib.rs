@@ -97,8 +97,8 @@ pub use crash::{set_crash_test_gate, CrashTestGate};
 #[cfg(feature = "window")]
 pub use display::monitors;
 pub use display::{
-    parse_resolution, pick_mode, DisplaySettings, MonitorInfo, VideoMode, WindowMode, MONITOR_KEY,
-    REFRESH_KEY, RESOLUTION_KEY, WINDOW_MODE_KEY,
+    capped_pixel_ratio, parse_resolution, pick_mode, DisplaySettings, MonitorInfo, VideoMode,
+    WindowMode, MAX_PIXEL_RATIO_KEY, MONITOR_KEY, REFRESH_KEY, RESOLUTION_KEY, WINDOW_MODE_KEY,
 };
 pub use entropy::{entropy_seed, try_entropy_seed, EntropyError};
 pub use input::{
@@ -189,14 +189,21 @@ pub fn canvas_drawing_size(css: [f64; 2], ratio: f64, max_side: u32) -> [u32; 2]
 /// [`canvas_drawing_size`] of the window's logical inner size and scale factor. In a browser,
 /// of the canvas's CSS box (`getBoundingClientRect`, so a border or padding the page gives it
 /// counts) and `devicePixelRatio`: winit's own measure, the canvas's device-pixel box, stays at
-/// the CSS size where a browser only emulates the ratio.
+/// the CSS size where a browser only emulates the ratio. There a canvas draws at `max_ratio`
+/// pixels a point at most ([`capped_pixel_ratio`]) and the browser enlarges it to its box; a
+/// native window always draws at its own size.
 #[cfg(feature = "window")]
-pub fn window_drawing_size(window: &winit::window::Window, max_side: u32) -> [u32; 2] {
+pub fn window_drawing_size(
+    window: &winit::window::Window,
+    max_ratio: f64,
+    max_side: u32,
+) -> [u32; 2] {
     let ratio = window.scale_factor();
     #[cfg(target_arch = "wasm32")]
     if let Some(css) = page::canvas_css_size(window) {
-        return canvas_drawing_size(css, ratio, max_side);
+        return canvas_drawing_size(css, capped_pixel_ratio(ratio, max_ratio), max_side);
     }
+    let _ = max_ratio;
     let css = window.inner_size().to_logical::<f64>(ratio);
     canvas_drawing_size([css.width, css.height], ratio, max_side)
 }
@@ -864,6 +871,20 @@ mod tests {
         // A fractional CSS box and ratio round to the nearest device pixel.
         assert_eq!(canvas_drawing_size([333.5, 201.2], 1.5, 8192), [500, 302]);
         assert_eq!(canvas_drawing_size([960.0, 540.0], 1.25, 8192), [1200, 675]);
+    }
+
+    #[test]
+    fn a_pixel_ratio_is_capped_only_above_the_cap() {
+        assert_eq!(capped_pixel_ratio(2.625, 1.75), 1.75);
+        assert_eq!(capped_pixel_ratio(1.5, 1.75), 1.5);
+        for none in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(capped_pixel_ratio(2.625, none), 2.625);
+        }
+        // A Pixel 6's page: fewer pixels, the same shape.
+        assert_eq!(
+            canvas_drawing_size([412.0, 765.0], capped_pixel_ratio(2.625, 1.75), 8192),
+            [721, 1339]
+        );
     }
 
     #[test]

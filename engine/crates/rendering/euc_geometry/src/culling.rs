@@ -2,7 +2,8 @@
 //! GPU scene against the frustum and last frame's hierarchical depth buffer (HZB), picks a
 //! discrete LOD by projected error, and writes the renderer's indirect draw buffers
 //! ([`euc_renderer::DRAW_ARGS`], [`euc_renderer::DRAW_COUNTS`], [`euc_renderer::DRAW_VISIBLE`]).
-//! It then builds this frame's HZB from the G-buffer depth for the next frame.
+//! It then builds this frame's HZB from the G-buffer depth, without any water, for the next
+//! frame.
 //!
 //! The first pass tests against the previous frame's HZB with the previous view-projection.
 //! With `geo.two_pass_occlusion` (on by default) the instances it occlusion culls go on a
@@ -13,9 +14,14 @@
 //! the G-buffer at [`InsertionPoint::MaterialResolve`], so an instance that comes out from behind
 //! an occluder draws the frame it is visible. Every instance is in at most one of the two lists:
 //! the late pass sees only what the first culled. The HZB is built again at
-//! [`InsertionPoint::PostOpaque`] with the late draws in it, for the next frame. Without the
+//! [`InsertionPoint::PostGeometry`] with the late draws in it, for the next frame. Without the
 //! setting, and in shadow views and frozen views, there is one pass and a disoccluded instance
 //! can appear a frame late. The meshlet cull ([`crate::meshlet`]) has one pass.
+//!
+//! `PostGeometry` is after everything opaque and before water, which writes its surface into the
+//! G-buffer's depth at [`InsertionPoint::Lighting`]. So what lies under water is tested against
+//! the opaque scene alone: a pyramid cannot say that something in it can be seen through
+//! (GEOM-33).
 //!
 //! Under the renderer's `visbuffer` pipeline ([`visbuffer_active`]) the feature also makes the
 //! visibility buffer for every view but shadows ([`crate::visbuffer`]): both passes write the
@@ -71,7 +77,8 @@ pub const FREEZE_CULLING: &str = "geo.freeze_culling";
 /// Draw bins with the occlusion-culled lists: the renderer's eight, then the instances that
 /// occlusion culled in the same eight bins, at `bin + DRAW_BINS`.
 pub const DEBUG_DRAW_BINS: u32 = 2 * DRAW_BINS;
-/// The per-view history texture holding the HZB (`R32Float`, full mip chain, min-reduced).
+/// The per-view history texture holding the HZB (`R32Float`, full mip chain, min-reduced): the
+/// opaque scene's depth, which no water is in.
 pub const HZB: &str = "geometry.hzb";
 /// The setting that re-tests occlusion-culled instances against this frame's depth.
 pub const TWO_PASS_OCCLUSION: &str = "geo.two_pass_occlusion";
@@ -2050,7 +2057,7 @@ impl RenderFeature for CullingFeature {
                 );
             }
         }
-        hzb_build.add(graph, "geometry.hzb", InsertionPoint::PostOpaque);
+        hzb_build.add(graph, "geometry.hzb", InsertionPoint::PostGeometry);
     }
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
