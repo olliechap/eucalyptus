@@ -5,7 +5,9 @@
 
 use std::path::{Path, PathBuf};
 #[cfg(mesh)]
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(import)]
+use std::time::Instant;
 
 use euc_asset_db::{types, AssetDb, AssetId, DbSettings};
 #[cfg(mesh)]
@@ -21,7 +23,7 @@ use crate::cook::{CookMode, CookTarget, Cooker};
 use crate::decode_wav;
 #[cfg(import)]
 use crate::encode_png;
-#[cfg(mesh)]
+#[cfg(import)]
 use crate::hot_reload::{ChangeKind, HotReload};
 use crate::texture::CookedTexture;
 #[cfg(mesh)]
