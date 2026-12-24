@@ -1543,7 +1543,7 @@ verifies, and that the old message fails at least one test; the docs below.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | IO-22, IO-23, IO-25 | review |
+| P5 | M | IO-22, IO-23, IO-25 | done |
 
 **Scope.** Filed by the IO-22 ruling (C13 ii). A signature proves who made a package, not that it
 is the one this client expects: an older, validly signed package can be served in its place
@@ -1634,6 +1634,8 @@ Follow-ups filed: IO-37, PKG-33, PKG-34.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), threat model and Data formats.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/done-sweep/sweep11-ruling.md`. Its blockers are cleared and the adversarial route review passes. Base: main `b7a0eda19`, gated as `73a1cd775` (same tree, `7a5468ad`). Every dependency is `done`.
+
 ### IO-25 Block leaves in every signed cook, lazy verified file mounts
 
 | Milestone | Size | Depends on | Status |
@@ -1722,14 +1724,54 @@ writer can still change, as the portable path does.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | IO-22, IO-25, IO-24 | todo |
+| P5 | L | IO-22, IO-24, IO-25, PKG-24 | review |
 
-**Scope.** Filed by the IO-24 ruling. The module spec's "Still to do" item: a game ships a public
-key, and `Content` mounts its package verified on every route (a ranged fetch, the whole fetch
-after a 200, the whole fetch of a package without range chunks), with the page's pin checked as
-well; a refusal is a load error, never an unverified mount. It also answers IO-22 ruling C6: can
-an unverified mount at a higher priority (a mod or an overlay) shadow a verified package? This is
-what makes web-play.md's "the package's signature check runs either way" true.
+**Goal.** A release carries its content key, compiled in by the tool that signs its package, and
+`Content` mounts only the package signed with it on every route, the page's pin checked as well;
+a refusal is a load error. An unverified mount never shadows a verified package, except a mod's
+allowed ids. Ruling: `reviews/io37-ruling.md` (points 2 to 10 are the design, API and tests).
+
+**Read first.** That ruling; `reviews/io24-ruling.md`; the module spec's threat model and mount
+stack; `euc_io` `lib.rs` and `signing.rs`; `Content::open_on`; `euc_client` `web.rs`;
+`euc_package` `pack.rs` and `web.rs`; `xtask/src/web.rs`.
+
+**Tests, Done when, Review.** Ruling points 10 and 11.
+
+**Built.**
+- `euc_io`: `Vfs::mount_verified`, which the three `mount_package_*verified` calls now use;
+  `IoError::Untrusted` with `SignatureFault`; `VerifyingKey::id`; `MountInfo::verified`; the shadow
+  rule, by id in `resolve_index` and by path in `path_order`, from trust only `Vfs` records.
+  `io_mounts` is version 2.
+- `euc_asset_pipeline`: `Content::open_trusted`; a folder is refused; the signature is checked
+  before the `.mreg` is read.
+- `euc_client`: `ContentKey`, `content_key!()` and `ClientDesc::content_key`; `ranged_package` and
+  `pinned_memory` check the pin, then the signature. The console says `euc: content signed by <key
+  id> (build ...)`, or that the build carries no key.
+- `euc_package`: `content_key.rs` (the variable's format, the scan of a program, `content-key` and
+  `sign-content`); `pack` and `pack_web` refuse a program whose key is not the one its packages are
+  signed with. The scan takes the 64 digits after the prefix whatever follows them, since strings
+  in a program are packed with no gap.
+- `xtask web --key`, which needs `--content`; the smoke signs its fixture with a key it derives at
+  run time, and checks that an unsigned package and one signed with another key each stop the
+  page, whole and over HTTP. The new-game scaffold has the `content_key!()` line.
+- The 2D fixture's wasm grew from 9891.7 to 9963.0 KiB, and from 6565.3 to 6629.1 KiB after
+  binaryen 123's `wasm-opt -Oz` (1730.1 to 1753.7 KiB with brotli). The key survives `wasm-opt`: the
+  release smoke passes with it.
+- The ruling's seven mutants each fail a test; the one in `ranged_package` fails the browser smoke.
+
+Follow-up filed: IO-40.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), threat model and VFS mount stack.
+
+### IO-40 The registry beside a package is checked with it
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | IO-37 | todo |
+
+**Scope.** Filed by the IO-37 ruling. A `.mreg` beside a package can redirect one asset id to
+another and is trusted by its build id alone. Bind it to the signed package (its digest in a signed
+asset, or a signature of its own), and refuse a mismatch when the build carries a key.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), threat model.
 
@@ -2027,6 +2069,20 @@ MEM-23 re-measured (Linux container, dev profile, 2026-12-20; MEM-23's commands,
 Checks (from `engine/`): `cargo test -p euc_io`, `-p euc_memory` and `-p euc_world`; `cargo clippy -p euc_io -p euc_world --all-targets -- -D warnings`; `cargo fmt --all --check`; `xtask check-plan`, `check-settings`, `check-deps`, `check-server`, `check-code-pins`. Not run: the full `xtask ci`, Miri, Windows and macOS.
 
 **Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1129. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
+
+### IO-39 A budget row for the World category
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | XS | TILE-19 | todo |
+
+**Scope.** Filed by `reviews/p5/batch1-questions-ruling.md` (point 5). `World` is the only residency
+category whose budget no setting reaches: it always takes its 5% share of `io.streaming_pool_mb`. Add
+`io.budget_world_mb` (0 takes the share), live and shaped like `io.budget_misc_mb`, and map it in
+`IoSettings::budget_key`. Test the override and the default. `docs/guide/big-maps.md` says to set it
+above `tile.stream_budget_mb` plus the other world assets on small pools.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Residency; TILE-19.
 
 ## Module rules for implementers
 

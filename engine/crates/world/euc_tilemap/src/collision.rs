@@ -798,6 +798,17 @@ impl CollisionWorld {
         )
     }
 
+    /// Writes one cell of a loaded chunk, such as a wall a game just broke in a streamed map
+    /// ([`StreamedTileMap::set_value`](crate::StreamedTileMap::set_value)). False when the
+    /// cell's chunk is not loaded: nothing is kept for when it is.
+    pub fn set_cell(&mut self, cell: (i32, i32), value: u8) -> bool {
+        let (w, h) = (self.chunk.0 as i32, self.chunk.1 as i32);
+        let key = (cell.0.div_euclid(w), cell.1.div_euclid(h));
+        self.chunks
+            .get_mut(&key)
+            .is_some_and(|grid| grid.set(cell.0.rem_euclid(w), cell.1.rem_euclid(h), value))
+    }
+
     /// A cell's value; `outside` when its chunk is not loaded.
     pub fn value(&self, cell: (i32, i32)) -> u8 {
         let (w, h) = (self.chunk.0 as i32, self.chunk.1 as i32);

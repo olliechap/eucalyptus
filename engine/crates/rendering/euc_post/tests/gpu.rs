@@ -11,10 +11,10 @@ use euc_post::exposure::{ev100_from_luminance, exposure_from_ev100};
 use euc_post::fsr::FSR_MIN_SCALE;
 use euc_post::{
     cas_sharpen, cas_sharpen_hdr, taa_history_bytes, taa_history_format, AccessSettings,
-    ColorGrade, ColorVision, CubeLut, DofQuality, ExposureMode, HdrOutput, LutSpace, OutputMode,
-    PhysicalCamera, PostDebug, PostFeature, PostHandle, PostOverrides, PostProfile, PostStack,
-    PostVolume, Stage, Tonemapper, VolumeShape, WorkingSpace, TAA_AUX, TAA_COMPACT_FORMAT,
-    TAA_HISTORY, TAA_LOCK, TAA_LOCK_NATIVE,
+    ColorGrade, ColorLimit, ColorVision, CubeLut, DofQuality, ExposureMode, HdrOutput, LutSpace,
+    OutputMode, PhysicalCamera, PostDebug, PostFeature, PostHandle, PostOverrides, PostProfile,
+    PostStack, PostVolume, Stage, Tonemapper, VolumeShape, WorkingSpace, TAA_AUX,
+    TAA_COMPACT_FORMAT, TAA_HISTORY, TAA_LOCK, TAA_LOCK_NATIVE,
 };
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
@@ -3627,8 +3627,150 @@ fn fsr_runs_taa_at_the_render_size_and_keeps_the_scale_in_range() {
         .iter()
         .map(|u| (u.name, u.available))
         .collect();
-    assert_eq!(names, vec![("taau", true), ("fsr", true)]);
+    assert_eq!(
+        names,
+        vec![
+            ("taau", true),
+            ("nearest", true),
+            ("bilinear", true),
+            ("fsr", true)
+        ]
+    );
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+/// [`manual`] with `r.post.upscaler` set, and the sharpening and TAA a game's settings turn on.
+fn plain_stack(upscaler: &str) -> PostStack {
+    let mut stack = manual(0.0);
+    stack.taa.enabled = true;
+    stack.access.sharpen = 1.0;
+    stack.access.flash_limiter = false;
+    assert!(stack.apply_setting("r.post.upscaler", &SettingValue::Text(upscaler.into())));
+    stack
+}
+
+/// POST-35: `nearest` repeats each render pixel as a block, unchanged; `bilinear` blends them.
+/// Neither runs TAA nor sharpens, whatever the settings say.
+#[test]
+fn plain_upscalers_only_enlarge() {
+    let image = box_half(&edges(SIZE), SIZE);
+    for name in ["nearest", "bilinear"] {
+        let Some(mut rig) = half_rig(plain_stack(name), &image) else {
+            return;
+        };
+        rig.render(3, 1.0 / 60.0);
+        assert_eq!(rig.post.active_upscaler(), name);
+        let passes = rig.r.last_report().passes.clone();
+        assert!(
+            !passes.iter().any(|p| p.ends_with("post.taa")),
+            "{passes:?}"
+        );
+        let up = rig.read(Stage::PostUpscale);
+        let shown = rig.read(Stage::Final);
+        let (mut blended, mut blocks) = (0, 0);
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let want = image[(y / 2 * HALF + x / 2) as usize];
+                let got = px(&up, x, y);
+                let same = (0..3).all(|k| (got[k] - want[k]).abs() <= 1e-3 * want[k].max(1.0));
+                blended += u32::from(!same);
+                let corner = px(&shown, x / 2 * 2, y / 2 * 2);
+                blocks += u32::from(px(&shown, x, y) == corner);
+            }
+        }
+        if name == "nearest" {
+            assert_eq!(
+                (blended, blocks),
+                (0, SIZE * SIZE),
+                "every block is one pixel"
+            );
+        } else {
+            assert!(blended > 200, "{blended} pixels differ from their nearest");
+        }
+        assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+    }
+}
+
+/// POST-35: the camera does not jitter with a plain upscaler, below the output size or at it.
+#[test]
+fn plain_upscalers_draw_an_edge_the_same_every_frame() {
+    for (name, scale) in [("nearest", 0.5), ("bilinear", 0.5), ("nearest", 1.0)] {
+        let mut stack = plain_stack(name);
+        stack.upscale.scale = scale;
+        let Some((mut rig, _)) = taa_rig(stack) else {
+            return;
+        };
+        rig.render(1, 1.0 / 60.0);
+        let first = rig.read(Stage::Final);
+        for _ in 0..5 {
+            rig.render(1, 1.0 / 60.0);
+            assert_eq!(rig.read(Stage::Final), first, "{name} at {scale}");
+        }
+    }
+    // A forced scale holds a smaller picture than `r.post.scale` allows.
+    let Some((mut rig, _)) = taa_rig(plain_stack("nearest")) else {
+        return;
+    };
+    rig.post.force_render_scale(Some(0.125));
+    rig.render(1, 1.0 / 60.0);
+    let pre = rig
+        .post
+        .read_capture(rig.r.device(), ViewId(0), Stage::PreUpscale)
+        .expect("capture");
+    assert_eq!((pre.width, pre.height), (SIZE / 8, SIZE / 8));
+}
+
+/// POST-35: the colour limit matches its CPU reference, by render pixel under `nearest`.
+#[test]
+fn the_colour_limit_matches_its_cpu_reference() {
+    let ramp = |size: u32| -> Vec<[f32; 3]> {
+        (0..size * size)
+            .map(|i| {
+                let (x, y) = ((i % size) as f32, (i / size) as f32);
+                [x / size as f32, y / size as f32, 0.4]
+            })
+            .collect()
+    };
+    let limit = ColorLimit {
+        levels: 6,
+        dither: 0.7,
+    };
+    for name in ["nearest", "bilinear"] {
+        let mut finals = Vec::new();
+        for limit in [ColorLimit::default(), limit] {
+            let mut stack = plain_stack(name);
+            stack.color_limit = limit;
+            let Some(mut rig) = half_rig(stack, &ramp(HALF)) else {
+                return;
+            };
+            rig.render(1, 1.0 / 60.0);
+            finals.push(rig.read(Stage::Final));
+        }
+        let mut shades: Vec<i32> = Vec::new();
+        let mut wrong = 0;
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let free = decode(px(&finals[0], x, y));
+                let got = decode(px(&finals[1], x, y));
+                let (dx, dy) = if name == "nearest" {
+                    (x / 2, y / 2)
+                } else {
+                    (x, y)
+                };
+                let want = limit.apply(free, dx, dy);
+                for k in 0..3 {
+                    let (g, w) = (srgb_encode(got[k]), srgb_encode(want[k]));
+                    shades.push((g * 255.0).round() as i32);
+                    // The free picture is 8-bit, so a value on a step's edge may fall either way.
+                    wrong += u32::from((g - w).abs() > 2.0 / 255.0);
+                }
+            }
+        }
+        shades.sort_unstable();
+        shades.dedup();
+        assert!(shades.len() <= 6 && shades.len() >= 4, "{name}: {shades:?}");
+        assert!(wrong * 50 < SIZE * SIZE * 3, "{name}: {wrong} channels");
+    }
 }
 
 #[test]

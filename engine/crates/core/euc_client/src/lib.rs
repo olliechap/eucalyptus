@@ -77,6 +77,7 @@ mod frame_check;
 mod input;
 #[cfg(feature = "online")]
 mod lobby;
+mod narration;
 #[cfg(feature = "net")]
 mod net;
 #[cfg(all(feature = "net", target_arch = "wasm32"))]
@@ -92,6 +93,8 @@ mod region;
 #[cfg(feature = "online")]
 mod roaming;
 mod run;
+#[cfg(feature = "world")]
+mod scene_rig;
 #[cfg(feature = "world")]
 mod scene_spawn;
 mod slow_motion;
@@ -118,7 +121,7 @@ pub use client::{
 };
 pub use content::{
     content_pin, content_source, content_source_from, packaged_content, parse_content_digests,
-    parse_content_variants, pick_content_variant, pinned_memory, ContentVariant,
+    parse_content_variants, pick_content_variant, pinned_memory, ContentKey, ContentVariant,
     CONTENT_DIGESTS_META, KNOWN_CONTENT_FEATURES,
 };
 #[cfg(feature = "world")]

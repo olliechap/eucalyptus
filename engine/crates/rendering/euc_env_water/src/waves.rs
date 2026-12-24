@@ -5,8 +5,8 @@
 //!
 //! A Gerstner wave moves water horizontally as well as up, so the surface point above a given
 //! `(x, z)` is found by inverting the horizontal displacement with a fixed number of Newton
-//! steps. The renderer (ENV-07) evaluates the same [`GerstnerWave`] list forward on its grid,
-//! which is why both agree.
+//! steps. The renderer (ENV-07) takes the same [`GerstnerWave`] list ([`crate::OceanSurface`]) and
+//! evaluates the same function of `(x, z)` in its shader, which is why both agree.
 
 use euc_math::det::soft::{cos64, exp64, ln64, sin64};
 
@@ -385,6 +385,8 @@ impl SurfacePoint {
 /// An ocean's waves, compiled for evaluation.
 #[derive(Clone, Debug)]
 pub(crate) struct WaveSet {
+    /// The list the set was built from, for a renderer ([`crate::OceanSurface`]).
+    pub waves: Vec<GerstnerWave>,
     terms: Vec<Term>,
     kernel: Kernel,
     pub sea_level_m: f64,
@@ -401,7 +403,15 @@ pub(crate) struct Phases {
 
 impl WaveSet {
     pub fn new(settings: &OceanSettings) -> Result<WaveSet, WaterError> {
-        let waves = settings.waves()?;
+        Ok(WaveSet::from_waves(
+            settings.waves()?,
+            settings.sea_level_m,
+            settings.depth_m,
+        ))
+    }
+
+    /// From a checked list whose directions are unit ([`OceanSettings::waves`]).
+    pub fn from_waves(waves: Vec<GerstnerWave>, sea_level_m: f64, depth_m: f32) -> WaveSet {
         let terms: Vec<Term> = waves
             .iter()
             .map(|w| {
@@ -426,13 +436,14 @@ impl WaveSet {
             amplitude: t.amplitude,
             chop: t.chop,
         }));
-        Ok(WaveSet {
+        WaveSet {
+            waves,
             terms,
             kernel,
-            sea_level_m: settings.sea_level_m,
-            depth_m: settings.depth_m,
+            sea_level_m,
+            depth_m,
             max_amplitude_m,
-        })
+        }
     }
 
     pub fn phases(&self, t_s: f64) -> Phases {

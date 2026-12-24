@@ -296,6 +296,7 @@ pub fn test_quads() -> euc_materials::ParticleVertexStage {
         entry: "vs_test_quads".into(),
         lit_entry: None,
         volume_entries: None,
+        pixel: None,
         layout: BindGroupLayoutDesc::new(
             "test.particles",
             vec![BindGroupLayoutEntry::new(
@@ -344,6 +345,44 @@ fn vs_test_quads_lit(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii
 "#,
     );
     stage.lit_entry = Some("vs_test_quads_lit".into());
+    stage
+}
+
+/// [`lit_test_quads`] with a pixel part (VFX-17) that turns its quad by a particle's `lighting`
+/// lanes: x is the roll in quarter turns, y is 1 to flip `u`.
+pub fn pixel_test_quads() -> euc_materials::ParticleVertexStage {
+    let mut stage = lit_test_quads();
+    stage.name = "test_quads_turned".into();
+    stage.pixel = Some(euc_materials::ParticlePixelStage {
+        wgsl: r#"
+@vertex
+fn vs_test_quads_pixel(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> ParticlePixelVarying {
+    let flat_quad = test_quad(vi, ii);
+    let p = test_particles[ii];
+    let c = vec2<f32>(flat_quad.uv.x - 0.5, 0.5 - flat_quad.uv.y);
+    let right = vec3<f32>(u_view.view_m[0].x, u_view.view_m[1].x, u_view.view_m[2].x);
+    let up = vec3<f32>(u_view.view_m[0].y, u_view.view_m[1].y, u_view.view_m[2].y);
+    let roll = p.lighting_soft.x * 1.5707964;
+    let ax = right * cos(roll) + up * sin(roll);
+    let ay = up * cos(roll) - right * sin(roll);
+    let flip = 1.0 - 2.0 * p.lighting_soft.y;
+    var out: ParticlePixelVarying;
+    out.world = p.centre_size.xyz + (ax * c.x + ay * c.y) * p.centre_size.w;
+    out.clip = u_view.view_proj * vec4<f32>(out.world, 1.0);
+    out.uv = vec2<f32>(c.x * flip + 0.5, 0.5 - c.y);
+    out.uv1 = out.uv;
+    out.color = flat_quad.color;
+    out.lighting = vec3<f32>(0.0);
+    out.misc = flat_quad.misc;
+    out.normal = flat_quad.normal;
+    out.frame_size = vec2<f32>(1.0);
+    out.tangent = vec4<f32>(ax * flip, flip);
+    return out;
+}
+"#
+        .into(),
+        entry: "vs_test_quads_pixel".into(),
+    });
     stage
 }
 

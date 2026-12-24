@@ -22,7 +22,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 
 use crate::package::{PackageHeader, PackageReader, FLAG_BLOCK_LEAVES, FLAG_SIGNED};
-use crate::IoError;
+use crate::{IoError, SignatureFault};
 
 /// The domain tag at the start of every signed message.
 pub const SIGNATURE_DOMAIN: &[u8] = b"euc.mpak signature v1";
@@ -52,6 +52,24 @@ impl VerifyingKey {
 
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
+    }
+
+    /// The key's id: the first 16 hex digits of its blake3, as `euc_package`'s
+    /// `PublicKey::key_id` gives. Every message names a key by it (IO-37).
+    pub fn id(&self) -> String {
+        euc_asset_db::ContentHash::of(&self.0).0[..8]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+}
+
+/// [`IoError::Untrusted`]: `package` is not one `key` vouches for.
+pub(crate) fn untrusted(package: &str, key: &VerifyingKey, why: SignatureFault) -> IoError {
+    IoError::Untrusted {
+        package: package.to_string(),
+        key: key.id(),
+        why,
     }
 }
 
@@ -104,24 +122,27 @@ pub fn sign_package(path: &Path, key: &SigningKeyRef) -> Result<(), IoError> {
     file.sync_all().map_err(io)
 }
 
-/// Checks a package's signature with `key`. An unsigned package is refused.
+/// Checks a package's signature with `key`: [`IoError::Untrusted`] when it is unsigned or does
+/// not match. It does not look for the block hash table a verified mount also needs
+/// ([`crate::Vfs::mount_verified`]).
 pub fn verify_package_signature(reader: &PackageReader, key: &VerifyingKey) -> Result<(), IoError> {
-    let bad = |why: &str| IoError::Package(format!("{}: {why}", reader.name()));
+    let refused = |why| untrusted(reader.name(), key, why);
     if reader.header().flags & FLAG_SIGNED == 0 {
-        return Err(bad("the package is not signed"));
+        return Err(refused(SignatureFault::NotSigned));
     }
+    let mismatch = || refused(SignatureFault::Mismatch);
     let signature: [u8; 64] = reader
         .header()
         .signature
         .as_slice()
         .try_into()
-        .map_err(|_| bad("the signature field is short"))?;
-    let verifying = ed25519_dalek::VerifyingKey::from_bytes(key.as_bytes())
-        .map_err(|_| bad("the trusted key does not read"))?;
+        .map_err(|_| mismatch())?;
+    let verifying =
+        ed25519_dalek::VerifyingKey::from_bytes(key.as_bytes()).map_err(|_| mismatch())?;
     verifying
         .verify_strict(
             &message(reader)?,
             &ed25519_dalek::Signature::from_bytes(&signature),
         )
-        .map_err(|_| bad("the signature does not match this key and package"))
+        .map_err(|_| mismatch())
 }

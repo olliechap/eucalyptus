@@ -8,7 +8,7 @@ use crate::access::{
     AccessSettings, COLORBLIND_FILTER, COLORBLIND_SIMULATION, COLORBLIND_SIMULATION_SEVERITY,
     COLORBLIND_STRENGTH, FLASH_LIMITER, SHARPEN,
 };
-use crate::color::{ColorGrade, Tonemapper};
+use crate::color::{ColorGrade, ColorLimit, Tonemapper};
 use crate::drs::{DrsSettings, DRS, DRS_HYSTERESIS, DRS_MAX_SCALE, DRS_MIN_SCALE, DRS_TARGET_MS};
 use crate::effects::{
     DofQuality, DofSettings, LensSettings, MotionBlurSettings, CHROMATIC_ABERRATION, DOF,
@@ -41,9 +41,16 @@ pub const REDUCED_MOTION: &str = "ui.reduced_motion";
 /// renderer's `render_scale` with it and TAA upsamples to the output (POST-03).
 pub const SCALE: &str = "r.post.scale";
 
-/// `r.post.upscaler`: which upscaler rebuilds the output (`auto`, `taau`, `fsr`, or a plugin's
-/// name); a name not registered or not able to run falls back to TAAU (POST-06).
+/// `r.post.upscaler`: which upscaler rebuilds the output (`auto`, `taau`, `nearest`, `bilinear`,
+/// `fsr`, or a plugin's name); a name not registered or not able to run falls back to TAAU (POST-06).
 pub const UPSCALER: &str = "r.post.upscaler";
+
+/// `r.post.color_levels`: how many shades each colour channel is held to; under 2 is off
+/// ([`ColorLimit::levels`], POST-35).
+pub const COLOR_LEVELS: &str = "r.post.color_levels";
+/// `r.post.color_dither`: how much of the step between shades is dithered
+/// ([`ColorLimit::dither`]).
+pub const COLOR_DITHER: &str = "r.post.color_dither";
 
 /// `r.post.paper_white`: white in HDR, in nits. The renderer reads it
 /// (`euc_renderer::settings::PAPER_WHITE`) and hands it to the UI on a float output; the
@@ -67,6 +74,8 @@ pub const SETTINGS: &[&str] = &[
     REDUCED_MOTION,
     SCALE,
     UPSCALER,
+    COLOR_LEVELS,
+    COLOR_DITHER,
     DOF,
     DOF_QUALITY,
     MOTION_BLUR,
@@ -165,8 +174,8 @@ pub struct UpscaleSettings {
     /// default is 1 (native), so previews and captures that apply no settings stay native;
     /// games get the settings catalogue's 0.67 when they apply settings.
     pub scale: f32,
-    /// The upscaler by name (`r.post.upscaler`): [`crate::AUTO`] (post's TAAU), [`crate::TAAU`]
-    /// or a plugin's name such as `fsr`.
+    /// The upscaler by name (`r.post.upscaler`): [`crate::AUTO`] (post's TAAU), [`crate::TAAU`],
+    /// [`crate::NEAREST`], [`crate::BILINEAR`] or a plugin's name such as `fsr`.
     pub upscaler: String,
 }
 
@@ -208,6 +217,8 @@ pub struct PostStack {
     /// How the graded image is sent to the display (`r.post.hdr_mode`), SDR by default.
     pub output: HdrOutput,
     pub grade: ColorGrade,
+    /// Fewer colours, dithered, for a deliberate old-hardware look; off by default.
+    pub color_limit: ColorLimit,
     /// Texels per side of the baked grading LUT (`r.post.lut_size`).
     pub lut_size: u32,
     pub debug: PostDebug,
@@ -261,6 +272,7 @@ impl Default for PostStack {
             lens: LensSettings::default(),
             output: HdrOutput::default(),
             grade: ColorGrade::default(),
+            color_limit: ColorLimit::default(),
             lut_size: 33,
             debug: PostDebug::Off,
             access: AccessSettings::default(),
@@ -440,6 +452,20 @@ impl PostStack {
                 .and_then(|v| crate::bounds::clamp(SCALE, v))
                 .is_some_and(|v| {
                     self.upscale.scale = v;
+                    true
+                }),
+            COLOR_LEVELS => value
+                .as_f64()
+                .and_then(|v| crate::bounds::clamp(COLOR_LEVELS, v))
+                .is_some_and(|v| {
+                    self.color_limit.levels = v as u32;
+                    true
+                }),
+            COLOR_DITHER => value
+                .as_f64()
+                .and_then(|v| crate::bounds::clamp(COLOR_DITHER, v))
+                .is_some_and(|v| {
+                    self.color_limit.dither = v;
                     true
                 }),
             DRS => value.as_bool().is_some_and(|on| {
@@ -628,6 +654,8 @@ mod tests {
                 EXPOSURE_COMPENSATION => stack.exposure.compensation_ev,
                 PAPER_WHITE => stack.output.paper_white_nits,
                 HDR_PEAK_NITS => stack.output.peak_nits,
+                COLOR_LEVELS => stack.color_limit.levels as f32,
+                COLOR_DITHER => stack.color_limit.dither,
                 crate::access::SHARPEN => stack.access.sharpen,
                 crate::access::COLORBLIND_STRENGTH => stack.access.filter_strength,
                 crate::access::COLORBLIND_SIMULATION_SEVERITY => stack.access.simulation_severity,

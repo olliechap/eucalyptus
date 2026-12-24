@@ -1676,6 +1676,29 @@ and its clips follow its speed changes.
 **Spec.** [animation.md](../../modules/simulation/animation.md) (Motion matching; Integration
 points, gameplay-framework).
 
+### ANIM-34 Files that hold only animation
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ANIM-05 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine. A `.glb` with joints and clips and no mesh stopped
+with "scene has no skin 0", so exporters had to add a skin nothing used.
+
+**Scope.** `Skeleton::from_nodes`, used by `from_scene` for a scene with no skins;
+`Skeleton::matched_to` and `AnimClip::from_scene`, which match another file's clips by joint name.
+
+**Tests.** `euc_animation/tests/clip_files.rs`; `a_file_of_only_animation_cooks_and_loads`.
+
+**Done when.** `cargo test -p euc_animation`; `cargo test -p euc_asset_pipeline --lib`;
+`cargo run -p xtask -- ci`.
+
+**Review.** A scene with a skin builds the skeleton it built, hash included.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md); ANIM-05.
+
+**Built (review).** As scoped. The importer and the cook already took such files.
+
 ### ANIM-35 Arms, spine and head that aim at a target
 
 | Milestone | Size | Depends on | Status |

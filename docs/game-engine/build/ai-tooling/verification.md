@@ -47,7 +47,7 @@
 - VER-37 (done): `xtask mutants`, an in-repo `syn` mutator over the code a day's changes
   touched; `FindingKind::Test` and a task for a crate whose tests let more than 20% of mutants
   survive; the nightly `gate.mutation`.
-- VER-39 (review): `euc_verify_harness`'s tests kill every mutant over the whole crate but those
+- VER-39 (done): `euc_verify_harness`'s tests kill every mutant over the whole crate but those
   on lines marked equivalent; equivalent markers, `--file` and `--skip` in `xtask mutants`, and
   its timed-out suites killed whole.
 - **Missing:** the HUD in the bot observation, the net soak over real UDP (MCP-23), a signed hidden-variant policy and store (VER-38 built the mechanism),
@@ -1283,7 +1283,7 @@ hold the WP.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VER-37, VER-38 | review |
+| P4 | M | VER-37, VER-38 | done |
 
 **Goal.** `euc_verify_harness` holds the tools that check everyone else's code: the fuzzer, the
 bench guard, `scratch_dir`, `#[euc_test]`'s runner and the hidden-variant guard. VER-37's first
@@ -1448,12 +1448,16 @@ mutant silently (the run prints every skip).
 - **Still open:**
   - The golden digests in `fuzz::tests::the_mutator_is_pinned` make any change to the mutator a
     deliberate one: a change there changes every reproducer's input, and the test says so.
-  - Equivalent markers are trusted text; a reviewer reads each reason. Person check: the marker
-    as the allow-list mechanism, and the nine reasons above.
+  - Equivalent markers are trusted text; a reviewer reads each reason. Read (delegated,
+    `reviews/done-sweep/sweep11-ruling.md`): the mechanism and eight reasons approved. The
+    `hidden.add` reason was refused, since a target's name can hold a variant's bytes; that marker
+    is gone and a test kills the mutant.
   - The container restarted four times during the runs (resources were normal each time: a
     5-second memory, process and disk log showed nothing), so the runs were split with `--file`
     and `--skip`; the whole-crate figure is the sum of those pieces.
   - The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/done-sweep/sweep11-ruling.md`. The marker mechanism and eight of the nine reasons approved. The ninth, on the hidden run's guard feed, was refused: the marker is removed and `a_failure_that_spells_out_a_fetched_variant_is_withheld` kills that mutant. Base: main `b7a0eda19`, gated as `73a1cd775` (same tree, `7a5468ad`). Every dependency is `done`.
 
 ### VER-08 Visual classifier checks
 
@@ -2259,6 +2263,10 @@ Still open:
 - Person check: ECS-45: in the same run, record `bench_despawn_batch` (hard limit 4 ms; 3.7 to 4.0 ms on a 4-core container) and `bench_despawn_tracked` (4 ms; 5.0 to 5.4 ms there). If the tracked row misses 4 ms, file a batched-despawn WP. Carried by `reviews/p4-followups-ruling.md` point 1.
 - Person check: ECS-13: on the reference machine, run `cargo test --release -p euc_ecs --test bench -- --ignored --nocapture --test-threads=1 relation` and record `bench_relation_link` (150 ns target, 300 ns hard limit; 160 ns on a 4-core container) and `bench_relation_cascade_despawn` (3 ms target, 6 ms hard limit; 8.6 ms there, over the limit). If the cascade misses 6 ms, file a WP. Carried by `reviews/done-sweep/sweep10.md`.
 - Person check: WTHR-09: on the reference machine, run `cargo test --release -p euc_weather --test bench -- --ignored --nocapture --test-threads=1 bench_wetness` and record it against its row (0.15 ms target, 0.30 ms hard limit; 0.196 to 0.234 ms on a 4-core container). Over the target goes to a person; over the hard limit files a WP. Carried by `reviews/done-sweep/sweep10.md`.
+- Person check: ADB-07: record reference samples for `bench_cycles_edit_5m`, `bench_cycles_batch_1k_5m`, `bench_reverse_deps`, `bench_cell_closure`, `bench_mreg_resolve_5m` and `bench_mreg_open_5m`; then keep or restate the `bench_mreg_resolve_5m` row (100/300 ns), with ADB-14. Carried by `reviews/done-sweep/sweep11-ruling.md`.
+- Person check: MEM-07: run `bench_arena`: `bench_frame_alloc` against its 2 ns target and 4 ns hard limit, for `FrameArena` and the virtual `Arena` (3.77 and 4.19 ns on a shared container). Over 4 ns files a WP. Carried by `reviews/done-sweep/sweep11-ruling.md`.
+- Person check: WPART-16: the cook time of the proxy atlases (`reviews/wpart16-ruling.md` D7). Carried by `reviews/done-sweep/sweep11-ruling.md`.
+- Person check: TERR-10: time `foliage.interaction` with 64 stamps a frame, within the ground-cover budget, beside the TERR-09/TERR-19/TERR-22 line. Carried by `reviews/done-sweep/sweep11-ruling.md`.
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -2491,6 +2499,10 @@ Still open:
 - Person check: RHI-10d: the Vulkan CTS on such a GPU (the cross-queue wait before a read, the host barrier, cached readback memory), and on one whose readback memory is not coherent if one can be found.
 - Person check: RHI-11a: on a discrete GPU, `cargo test -p euc_rhi_vulkan` with the Khronos layer: lavapipe ignores image layouts, so this is the first run where a wrong one, a wrong discard, a split barrier or an aliased texture's layout move could show in the texels.
 - Person check: RHI-12a: on the same GPU, the same run: descriptors, sampled and storage layouts, and the barriers between dispatches and copies, none of which lavapipe can get wrong; and one compute pipeline on each vendor's driver, since the SPIR-V is the engine's own translation.
+- Person check: MEM-07: `cargo test -p euc_memory` on Windows, for `MEM_DECOMMIT`; the same run as MEM-06's. Carried by `reviews/done-sweep/sweep11-ruling.md`.
+- Person check: WPART-16: resident bytes of the proxies and atlases in a real session (`reviews/wpart16-ruling.md` D7), with WPART-42. Carried by `reviews/done-sweep/sweep11-ruling.md`.
+- Person check: TERR-10: look at trails and flattened grass in a lit scene on real hardware: the 80 degree lay, and how mesh plants respond. Carried by `reviews/done-sweep/sweep11-ruling.md`.
+- Person check: INPUT-11: toggle and repeated presses on a pad and a keyboard (aim, sprint, a 1 s hold), and whether `off` and 0.5 s are the right defaults. Carried by `reviews/done-sweep/sweep11-ruling.md`.
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 
@@ -5023,3 +5035,26 @@ developed on the dev folder. The nightly pipeline does not change, and binaryen 
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the browser smoke);
 [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md), PKG-24.
+
+### VER-71 Gates for what only ci steps prove
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PKG-07 | todo |
+
+**Goal.** Filed by the PKG-07 ruling (`reviews/pkg07-ruling.md`). A release checklist row can name
+only a gate, and some release checks are `xtask ci` steps. Add `gate.web_release` (`xtask web
+--smoke --package`), `gate.server_closure` (`xtask check-server`) and `gate.licences` (cargo-deny)
+to `verify/gates`, which needs the qa-lead. EUC-WEB-20 in `cert/web.ron` then becomes `Auto`.
+
+**Found while building PKG-07.** No gate that runs at a release fuzzes a networking crate's packet
+or RPC decoder: `gate.fuzz` runs the crates with a `tests/fuzz.rs`, which none of them has, and
+`gate.cargo_fuzz` is nightly only. So EUC-PC-05 and EUC-SRV-04 are `Manual`. A release run of those
+decoders lets a person make them `Auto`.
+
+**Tests.** Each gate loads and is selected at the `Release` trigger; `cargo test -p euc_package
+--test cert` passes with the changed rows.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (gates);
+[packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (Server images and
+certification).

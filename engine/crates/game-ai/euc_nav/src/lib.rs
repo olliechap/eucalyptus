@@ -2,7 +2,9 @@
 //! nearest-point, raycast and random-point queries, A* path searches with string pulling,
 //! sliced path requests under a per-tick budget, path corridors that follow a moving agent,
 //! flow fields that answer every agent sharing a goal from one search, and a crowd with ORCA
-//! local avoidance that uses them. For 2D games, [`find_grid_path`] runs A* over a
+//! local avoidance that uses them. Flying agents have their own: a [`FlightVolume`] of open and
+//! solid space, searches through it, and a [`FlightCrowd`] that steers, avoids and swoops in
+//! three dimensions. For 2D games, [`find_grid_path`] runs A* over a
 //! grid of cells whose costs come from a callback, and [`smooth_grid_path`] straightens the
 //! result with the game's own line-of-sight test.
 //!
@@ -14,6 +16,9 @@
 
 mod crowd;
 mod debug;
+mod flight;
+mod flight_crowd;
+mod flight_path;
 mod flow;
 mod format;
 mod geom;
@@ -24,12 +29,14 @@ mod lane_capacity;
 mod lane_follow;
 mod lane_format;
 mod mesh;
+mod orca3;
 mod path;
 mod profile;
 mod query;
 mod requests;
 mod settings;
 mod tile;
+mod travel;
 
 use euc_math::Vec3;
 use thiserror::Error;
@@ -39,6 +46,12 @@ pub use crowd::{
     CrowdFlowStats, CrowdLod, MoveTarget,
 };
 pub use debug::{debug_lines, DebugExtras, NavDebugFlags, NavDebugLine, QueryHeat};
+pub use flight::{FlightVolume, FlightVolumeBuilder};
+pub use flight_crowd::{
+    FlightConfig, FlightCrowd, FlightEvent, FlightStats, FlightTarget, Flyer, FlyerId, FlyerParams,
+    FlyerState, Swoop,
+};
+pub use flight_path::{FlightFailure, FlightSearch, FlightSearchStatus};
 pub use flow::{FlowField, FlowFieldQuery};
 pub use format::{decode_tiles, encode_tiles, MNAV_EXTENSION, MNAV_VERSION};
 pub use grid::{find_grid_path, smooth_grid_path, GridCell, GridPath, GridPathQuery};
@@ -73,6 +86,7 @@ pub use tile::{
     BvNode, DetailMesh, EdgeNeighbour, NavLink, NavLinkKind, NavPoly, NavTile, TileParts,
     MAX_VERTS_PER_POLY,
 };
+pub use travel::{LinkMotion, LinkPhase};
 
 /// A polygon handle: 24-bit tile slot, 16-bit tile generation, 16-bit polygon index and
 /// 8-bit layer. A handle into a removed or replaced tile stops resolving.
@@ -260,7 +274,7 @@ pub struct LinkCost {
 /// An agent profile sets them, so a heavy agent can find ladders dear and a nimble one cheap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LinkCosts {
-    pub kinds: [LinkCost; 9],
+    pub kinds: [LinkCost; 10],
 }
 
 impl Default for LinkCosts {
@@ -282,6 +296,7 @@ impl Default for LinkCosts {
                 c(2.0, 0.8, 0.2), // vehicle entry
                 c(0.0, 1e6, 0.0), // teleport
                 c(1.0, 0.8, 0.2), // custom
+                c(2.0, 0.3, 0.5), // climb
             ],
         }
     }
@@ -289,7 +304,10 @@ impl Default for LinkCosts {
 
 impl LinkCosts {
     fn index(kind: NavLinkKind) -> usize {
-        (kind.code() as usize).min(8)
+        match kind {
+            NavLinkKind::Climb => 9,
+            _ => (kind.code() as usize).min(8),
+        }
     }
 
     /// The entry for `kind`, with bad values replaced by safe ones.
@@ -412,6 +430,12 @@ pub enum NavError {
     UnknownLink(LinkId),
     #[error("unknown crowd agent {0:?}")]
     UnknownAgent(CrowdAgentId),
+    #[error("unknown flyer {0:?}")]
+    UnknownFlyer(FlyerId),
+    #[error("a flyer of radius {radius_m} m does not fit a flight volume with {clearance_m} m of clearance; bake one with more")]
+    FlyerTooLarge { radius_m: f32, clearance_m: f32 },
+    #[error("no open space near the point in the flight volume")]
+    NoOpenSpace,
     #[error("no navmesh polygon near the point")]
     OffMesh,
     #[error("not a .mnav file")]

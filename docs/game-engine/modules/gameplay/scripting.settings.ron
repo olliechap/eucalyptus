@@ -92,29 +92,33 @@
             // The spec gives 64 and no range; 8 to 1024 MB is the chosen range.
             key: "script.wasm.max_memory_mb",
             name: "Mod memory cap",
-            help: "Most memory one WASM module may use. A mod's manifest may ask for a different cap.",
+            help: "Most memory one WASM module may use. A mod's manifest may ask for less, never for more.",
             section: "WASM sandbox",
             kind: Int(min: 8, max: 1024),
             default: 64,
             unit: "MB",
             scope: Game,
             phase: 5,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
-            // The spec gives 50 million and no range; 1 million to 1 billion is the chosen range.
+            // SCRIPT-07: 1 million is about 1.6 ms of an endless loop in the interpreter on the
+            // machine it was ruled on (50 million was 80 ms); 10,000 to 1 billion is the range.
             key: "script.wasm.fuel_per_call",
             name: "Fuel per call",
-            help: "Instructions a deterministic WASM module may run in one call before it traps.",
+            help: "Work a deterministic WASM module may do in one call before it traps: about one unit an instruction, and more for calling the engine or copying memory.",
             section: "WASM sandbox",
-            kind: Int(min: 1000000, max: 1000000000),
-            default: 50000000,
+            kind: Int(min: 10000, max: 1000000000),
+            default: 1000000,
             scope: Game,
             phase: 5,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
-            // The spec gives 2 ms and no range; 1 to 100 ms is the chosen range.
+            // The spec gives 2 ms and no range; 1 to 100 ms is the chosen range. Not read yet:
+            // every module runs on fuel until SCRIPT-34 adds client-only modules.
             key: "script.wasm.epoch_ms",
             name: "Call time limit",
             help: "Wall-clock limit on one call of a client-cosmetic WASM module. Deterministic modules use fuel instead.",
@@ -128,7 +132,8 @@
         ),
         (
             // The spec has an `allow_simd` field with no default; on is the chosen default.
-            // Relaxed SIMD stays off whatever this says.
+            // Relaxed SIMD stays off whatever this says. Not read yet: SIMD is refused until
+            // SCRIPT-35.
             key: "script.wasm.simd",
             name: "WASM SIMD",
             help: "Lets WASM modules use SIMD instructions. Relaxed SIMD is always off.",
@@ -148,6 +153,7 @@
             default: 3,
             scope: Game,
             phase: 5,
+            live: true,
             spec: "WASM sandbox",
         ),
         (
@@ -160,6 +166,7 @@
             unit: "s",
             scope: Game,
             phase: 5,
+            live: true,
             spec: "WASM sandbox",
         ),
         (

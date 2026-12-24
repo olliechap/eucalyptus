@@ -279,7 +279,7 @@ impl Player {
             let mut rt = self.s.runtime.lock().unwrap();
             // As a particle feature does each frame, after the material runtime's frame began.
             if let Some(id) = self.particles {
-                assert!(rt.particle_draw(id, self.stage).is_some());
+                assert!(rt.particle_draw(id, self.stage, true).is_some());
             }
             gate.frame(&rt.counters());
         }

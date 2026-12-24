@@ -605,9 +605,38 @@ overflow; `bench_hero_hair`.
 |---|---|---|---|
 | P5 | M | CHAR-05, PHYS-12a | todo |
 
-**Scope.** Cloth through `ClothDeformSource`. Gate: normals within 5° of a finite-difference check.
+**Scope.** Not ready: waits for PHYS-12a (whose `ClothSim` is at review) and for CHAR-25, which rewrites
+the files this changes (add it to Depends on once it is on `main`). See `reviews/p5/char11-ruling.md`.
 
-**Spec.** Task slicing step 10.
+A character's simulated garment is drawn where the simulation put it. `euc_geometry` gains
+`ClothDeformSource`, `ClothDeform` and `GeometryFeature::set_cloth_source` as its spec sketches them.
+`euc_char_render` implements the source from `ClothSim::positions()` and rebuilds area-weighted normals
+over the cloth's triangles, with no allocation per frame once warm. The near mesh only.
+
+**Gate.** On surfaces with a known normal (a plane, a cylinder, a sphere, and the sheet
+`y = a sin(kx) cos(kz)` moving in time), every rebuilt normal is within 5 degrees of the normal from
+finite differences of the surface function, boundary vertices included. The test picks its tessellation
+from the curvature: a facet turns at most 5 degrees between neighbouring vertices, so the bound follows
+from the mesh and not from a run. Control: last frame's normals on the moving sheet fail it.
+
+**Also proven.**
+- Vertices split at a seam have bit-identical normals.
+- A degenerate triangle adds nothing; a vertex with only such triangles keeps its last valid normal,
+  or its authored one. No output is ever NaN.
+- Previous positions are the last frame's simulated ones, so a still garment has zero motion vectors.
+  The first frame, and a teleport of the cloth's origin, give zero and not a streak.
+- An instance at 100 km matches the one at the origin within the `f32` step of its local positions.
+- A character without cloth has a bit-identical frame and the same skinning job count as before.
+
+**Settings.** None expected. `physics.cloth_quality` is the simulation's.
+
+**Goldens.** None needed for the gate. A picture of a garment would be a new baseline that a person
+approves.
+
+**Review.** Real-GPU run carried to VER-23. Person check: a garment in motion looks right, once PHYS-12
+gives one.
+
+**Spec.** Task slicing step 10; Goals item 12; geometry.md, "Cloth deformation".
 
 ### CHAR-12 150-participant LOD policy
 
@@ -1489,6 +1518,27 @@ and is closed as met by REND-48 if the recount shows nothing is left.
 VER-42's allow-list.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md).
+
+### CHAR-44 Cloth sheen shading model
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | CHAR-02 | blocked: decision (is isotropic cloth sheen enough?) |
+
+**Scope.** Outline, filed by `reviews/p5/char11-ruling.md`; expand before starting. A registered cloth
+shading model for woven and napped fabric, usable by any material graph and needing no simulation. The
+sheen amount goes in the metallic slot and its roughness in the 7-bit parameter, on the existing
+contract, with the next free model id. The sheen is **isotropic**: the G-buffer holds no tangent.
+
+MAT-11's scope also names a cloth model, though registration itself came with CHAR-02. Whoever expands
+CHAR-44 or MAT-11 first strikes cloth from the other, so it is built once.
+
+**Open for a person.** The character spec's item 12 says "anisotropic sheen". Isotropic is less than
+that. A person accepts the change of wording, or this waits for a tangent in the extended G-buffer.
+This ruling does not decide it and the spec is not edited for it.
+
+It is not in this batch: it needs its own expansion with an energy bound (a white furnace test), and
+the lighting resolve it registers into is being changed by PR 1138.
 
 ### CHAR-25 Crowd shadows
 

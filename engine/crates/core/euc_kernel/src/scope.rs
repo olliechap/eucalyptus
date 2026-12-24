@@ -464,8 +464,9 @@ impl<'scope> Scope<'scope, '_> {
     }
 }
 
-/// The most bytes [`JobSystem::reserve`] reserves for the queue lane (KERN-34): 16 MiB.
-pub const MAX_RESERVED_QUEUE_BYTES: usize = 16 << 20;
+/// The most bytes [`JobSystem::reserve`] reserves for the queue lane (KERN-34): 16 MiB, and
+/// 64 KiB under Miri, where filling 16 MiB of job slots takes 20 minutes.
+pub const MAX_RESERVED_QUEUE_BYTES: usize = if cfg!(miri) { 64 << 10 } else { 16 << 20 };
 
 /// The deepest queue [`JobSystem::reserve`] grants: [`MAX_RESERVED_QUEUE_BYTES`] of jobs.
 fn max_reserved_depth() -> usize {
