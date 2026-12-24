@@ -5062,6 +5062,26 @@ decoders lets a person make them `Auto`.
 [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (Server images and
 certification).
 
+### VER-78 The web storage step keeps to its time
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VER-42 | todo |
+
+**Goal.** The gate's `web storage` step has a budget of 600 s. It was reported at 700 s on 2026-12-23 and
+969 s on 2026-12-24, and it grows with each batch of rendering work. Passing the budget only warns.
+
+**Read first.** VER-42; `reviews/p4w-ver42-budget-ruling.md`; `ci/web-storage-targets.ron`.
+
+**Change.** Time each target, then drop the ones whose pairs a cheaper target covers, split the slowest, or
+run them beside each other. Raising the budget needs the Decision Maker.
+
+**Tests.** `xtask web-storage --full` still finds every pair covered.
+
+**Done when.** The step is under its budget in the gate on main.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Web budgets).
+
 ### VER-75 A page that times 3D on a real phone
 
 | Milestone | Size | Depends on | Status |
@@ -5135,6 +5155,16 @@ all eight steps for 59.5; Phone now aims for 45 (SET-22). The page as it stands,
 | Low | 6.5 | 155 | 166.2 | 0.66 |
 | Medium | 5.3 | 183.4 | 200.1 | 0.66 |
 | Phone, automatic quality | 41.8 | 22.2 | 33.3 | 0.50, at step 3 of 8 |
+
+And with POST-36's added pass (Ollie, 2026-12-24):
+
+| Phase | Frames a second | Median ms | Slowest 5% ms | Render scale |
+|---|---|---|---|---|
+| Phone | 42.2 | 22.2 | 33.3 | 0.50 |
+| Phone, every shadow redrawn | 43.0 | 22.2 | 33.1 | 0.50 |
+| Low | 6.7 | 149.2 | 150.6 | 0.66 |
+| Medium | 5.3 | 183 | 199.7 | 0.66 |
+| Phone, automatic quality | 41.9 | 22.2 | 33.2 | 0.50, no step taken |
 
 **Still open.**
 - The page repeats plain Phone at the end and logs when each step was taken, so a run shows drift and

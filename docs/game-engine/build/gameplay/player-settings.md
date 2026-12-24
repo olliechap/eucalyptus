@@ -835,7 +835,7 @@ only a little slow, one that has just been given a step back, and one with no st
 **Measured on a Pixel 6** (Ollie, 2026-12-24): 41.8 frames a second over 20 s, ending at step 3 of 8. Only
 one of the three changes anything at Phone, "shadow distance", and the render scale stayed at 0.5. Whether
 that step made frames any faster is not known. The Decision Maker accepted this and asked to see it again if plain Phone falls
-below 40 there or the steps reach "resolution".
+below 40 there or the steps reach "resolution". A run later that day held 41.9 with no step taken.
 
 **Before `done`.** `r.post.drs_target_ms` still aims for 60 at Phone, which
 matters only on a phone whose browser gives GPU times; measure one first.

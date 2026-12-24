@@ -2741,9 +2741,9 @@ levels of 255 added by the glow:
 
 No square shows at twice the size.
 
-**Before `done`.** One Pixel 6 run of the Phone phase with the added pass: the median stays at 22.2 ms and
-the rate at 40 or more. If it does not, the pass goes, the alignment stays, and the square goes back to the
-Decision Maker.
+**Measured on a Pixel 6** (Ollie, 2026-12-24), as the ruling asked before `done`: with the added pass Phone
+runs at 42.2 frames a second with a median of 22.2 ms, the same as without it. The limits were 40 and
+22.2 ms. Nothing else is owed.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md), "Implementation status".
 
