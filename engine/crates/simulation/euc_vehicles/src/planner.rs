@@ -162,8 +162,8 @@ impl Body<'_> {
         let centre = self.centre();
         let (mut push, mut twist) = (Vec3::ZERO, Vec3::ZERO);
         for (impulse, at) in forces.impulses() {
-            push = push + *impulse;
-            twist = twist + at.relative_to(centre).cross(*impulse);
+            push += *impulse;
+            twist += at.relative_to(centre).cross(*impulse);
         }
         let turn = self.now.rotation;
         let twist = turn.inverse().rotate(twist * share);
@@ -303,8 +303,8 @@ fn predict(
         let now = &mut body.now;
         let centre = now.position.offset(now.rotation.rotate(com));
         let goes = ground.linear + ground.angular.cross(centre.relative_to(ground.centre));
-        now.linear = now.linear - goes;
-        now.angular = now.angular - ground.angular;
+        now.linear -= goes;
+        now.angular -= ground.angular;
     }
     let half = match stepped {
         Stepped::Full => None,

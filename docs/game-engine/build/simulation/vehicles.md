@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done); predicted paths, capabilities and agent tools (VEH-11, review) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
