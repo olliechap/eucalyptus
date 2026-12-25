@@ -17,7 +17,7 @@ spawner and `VehiclesPlugin`, which gives each vehicle its chassis body (VEH-02,
 three tyre models (VEH-04, done), and the wheel step: contacts, suspension, anti-roll bars and tyre
 forces, with a standstill hold (VEH-03, done), and the drivetrain: wheel spin, engine, clutch,
 gearbox and differentials (VEH-05, done), the driver assists, drag and lift (VEH-06, done), and
-telemetry with impact events (VEH-07, done), a net state (VEH-08, review), fidelity by distance (VEH-09,
+telemetry with impact events (VEH-07, done), a net state (VEH-08, done), fidelity by distance (VEH-09,
 review), damage that changes how it drives (VEH-12, review) and wheels on bodies that move (VEH-16, review). A
 vehicle drives, brakes, steers and parks, and tells audio and effects about it. The review of VEH-02 to
 VEH-04 (`reviews/vehicles-cloth-ruling.md`) is carried out. The rest are outlines, to be expanded as they
@@ -1219,7 +1219,7 @@ pub struct VehicleStepContext { .., pub dt: f32, pub tick_dt: f32 }  // the step
 
 **Done when.** The ruling's ten criteria hold.
 
-**Built (review).** As above. Provisional on: VEH-08.
+**Built (review).** As above. Its dependency, VEH-08, is `done`.
 
 | What | Measured | Bound |
 |---|---|---|
@@ -1356,7 +1356,7 @@ among the 150, `bench_car_damaged`, and `tests/physics.rs` for the impact's poin
 
 **Done when.** The ruling's fifteen criteria hold.
 
-**Built (review).** As above. Provisional on: VEH-08, VEH-09.
+**Built (review).** As above. Provisional on: VEH-09.
 
 | What | Measured | Bound |
 |---|---|---|
@@ -1473,7 +1473,7 @@ that moves, `bench_car_moving_ground` against `bench_car_level`.
 
 **Done when.** The ruling's nine criteria hold.
 
-**Built (review).** As above. Provisional on: VEH-08, VEH-09, VEH-12.
+**Built (review).** As above. Provisional on: VEH-09, VEH-12.
 
 | What | Measured | Bound |
 |---|---|---|
