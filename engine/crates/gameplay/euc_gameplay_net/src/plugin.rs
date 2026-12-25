@@ -606,7 +606,8 @@ fn step_pawns(
         let stored = NetPawn::capture(&m, feet);
         let _ = world.insert(e, stored);
         let _ = world.insert(e, NetPawnMotion::capture(&m));
-        let reshape = reshaped(before.as_ref(), &params, m.crouched);
+        let reshape =
+            reshaped(before.as_ref(), &params, m.crouched) || meets_otherwise(world, e, &params);
         if server {
             publish_carried(world, e, m.carried);
         }
@@ -702,6 +703,14 @@ fn reshaped(before: Option<&MovementParams>, params: &MovementParams, crouched: 
     before.is_some_and(|b| {
         b.shape(crouched) != params.shape(crouched) || b.contacts() != params.contacts()
     })
+}
+
+/// Whether the pawn's capsule still has another choice of how it meets others than its params (PHYS-37). The server's
+/// mirror of the params may have been written before the step, which then sees no change in them.
+fn meets_otherwise(world: &World, e: Entity, params: &MovementParams) -> bool {
+    world
+        .get::<Collider>(e)
+        .is_some_and(|c| c.character && c.contacts != params.contacts())
 }
 
 /// Writes a pawn's gameplay components from its newest mirror: its transform at the mirror's
@@ -851,6 +860,18 @@ fn publish_params(world: &mut World, e: Entity) {
         return;
     }
     let net = NetMovementParams::capture(params);
+    // The step compares the params with this mirror, so a change of size reaches the server's capsule here.
+    let resized = world
+        .get::<NetMovementParams>(e)
+        .map(NetMovementParams::load)
+        .zip(world.get::<CharacterMovement>(e))
+        .filter(|(before, m)| reshaped(Some(before), params, m.crouched))
+        .map(|(_, m)| pawn_capsule(params, m.crouched));
+    if let Some(capsule) = resized
+        && world.get::<Collider>(e).is_some_and(|c| c.character)
+    {
+        let _ = world.insert(e, capsule);
+    }
     let _ = world.insert(e, net);
 }
 

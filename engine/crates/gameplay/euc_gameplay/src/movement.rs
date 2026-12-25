@@ -377,6 +377,7 @@ const SOFT_REST_M: f32 = 2e-3;
 /// Whether no other character's capsule overlaps `pawn`'s where they stand. Before pawns that were soft to each other, or
 /// walked through each other, are made solid again (`MovementParams::contact_same` and `contact_other`), wait for this:
 /// solid pawns inside each other are pushed apart by up to 0.39 m a tick, which anti-cheat may put up for review.
+/// Every character counts, one that `pawn` will go on walking through too.
 /// Make them soft first, and they part by themselves.
 pub fn contact_clear(world: &World, pawn: Entity) -> bool {
     let (Some(physics), Some(at)) = (

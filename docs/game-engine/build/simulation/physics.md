@@ -3583,7 +3583,15 @@ lists of single pairs, push-strength params, mass, NPC avoidance.
   rollback, equal to the server's within 1 cm; `tests/anticheat.rs`: meeting, a wall and 16 in a corner under soft and
   walk-through with no movement review, and half a walk of extra speed among soft pawns still caught.
 - **Cost.** All solid: the same queries a move in every `phys25_cost` scene, and `character_bench` within its noise of
-  the code before. No golden or pin moved.
+  the code before. No position or replay golden moved; the two schema hashes pinned in `delta_bits.rs` did, as ruled.
+
+Still open:
+- The camera, the shoulder probe and foot IK's rays see every pawn, so pawns that overlap may pull the camera in or lift
+  a foot. Seen in the code, not measured; for the camera and animation modules.
+
+**Review.** Approved with changes, all made (Decision Maker, 2026-12-25): on the server a changed choice did not reach the
+pawn's capsule, nor did a changed size, which was so before this WP; tests for both, for one pawn's change, for the led
+proxy and for a soft pawn right over another; and the gameplay spec.
 
 ### PHYS-40 Ragdoll spawn velocities through `det::atan2`
 

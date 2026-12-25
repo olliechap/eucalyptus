@@ -224,6 +224,25 @@ fn nobody_stands_on_a_pawn_that_is_not_solid_to_them() {
 }
 
 #[test]
+fn a_soft_pawn_right_over_another_comes_down_beside_it() {
+    let over = (wp(0.0, 2.5, 0.0), all(Soft));
+    let mut pawns = Pawns::new(&[(wp(0.0, 0.02, 0.0), all(Soft)), over]);
+    let mut pushed = [Vec3::ZERO; 2];
+    for _ in 0..120 {
+        let moves = pawns.step(|i| Vec3::UP * if i == 1 { -0.05 } else { 0.0 });
+        for (pushed, r) in pushed.iter_mut().zip(&moves) {
+            assert_eq!(r.character_push.y, 0.0, "never up or down: {r:?}");
+            *pushed += r.character_push;
+        }
+    }
+    // Along X, the lower handle to +X.
+    assert!(pushed[0].x > 0.3 && pushed[1].x < -0.3, "{pushed:?}");
+    let apart = pawns.apart(0, 1);
+    assert!((0.698..0.702).contains(&apart), "{apart}");
+    assert!(pawns.feet[1].0.y < 0.03);
+}
+
+#[test]
 fn a_crowd_pushes_no_harder_than_one() {
     let mut all_of_them = vec![(wp(0.0, 0.02, 0.0), all(Soft))];
     for i in 0..30 {
