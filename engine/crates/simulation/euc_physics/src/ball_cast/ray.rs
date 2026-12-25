@@ -348,10 +348,10 @@ fn walk_the_edge(
         [(start, end), (end, end)]
     };
     for (from, to) in ways {
-        if from < to {
-            if let Some(t) = walk::<true>(ray, h, (from, to), on_it, lip) {
-                keep(&mut best, t);
-            }
+        if from < to
+            && let Some(t) = walk::<true>(ray, h, (from, to), on_it, lip)
+        {
+            keep(&mut best, t);
         }
     }
     best

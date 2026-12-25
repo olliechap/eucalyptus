@@ -1869,6 +1869,9 @@ impl SceneQuery {
     /// the start's largest coordinate, 2 mm at 2 km from the origin (of the region, in a world with
     /// regions): a ray up from that little under the surface passes through it too. Whether a ray
     /// down from the surface itself meets it at 0 m or not at all is unspecified: start it above.
+    ///
+    /// A ray meets a height field up to 4e-7 of the field's largest coordinate past its outer edge, 0.8 mm
+    /// at 2 km, so that none slips between two tiles side by side (PHYS-59).
     pub fn raycast(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit> {
         self.cast_ray(ray, filter, false)
     }

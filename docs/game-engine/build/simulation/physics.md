@@ -4497,7 +4497,7 @@ Limits:
   Only slanted rays slip at level tiles at whole metres, and none at sloped ones: the likely cause is the
   query tree, which tests a box without height in `f32`. Tiles whose size and place `f32` holds exactly are the way
   to have none. The backend's ray slips there as often: 143, 633 and 8,936 on sloped tiles and 124, 620 and
-  9,678 on level ones, in the rows' order. PHYS-59 closes it.
+  9,678 on level ones, in the rows' order. PHYS-59 has closed it.
 - A ray up from less than the 2 mm at 2 km under the surface passes through it, and whether a ray down from the
   surface itself meets it is unspecified; `raycast`'s API doc says both.
 - Straight down over a short way costs 0.05 µs more than the backend's.
@@ -4511,7 +4511,7 @@ Limits:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-58 | doing |
+| P4 | S | PHYS-58 | review |
 
 **Goal.** Filed by `reviews/rays-kernel-seams-handling-ruling.md`, B. Two height fields side by side are colliders of
 their own, and `f32` can leave a gap of a rounding between them. With tiles of 73.3 m about 30 % of rays aimed at the
@@ -4540,6 +4540,33 @@ the outermost edge still misses. A ricochet at a border is not stopped where it 
 1.03 times what they were, and `xtask check-plan`, `check-deps`, `check-server` and `cargo run -p xtask -- ci` pass.
 
 **Review.** That the grown edge cannot stop a ray that passes beside the whole terrain.
+
+**Built.** As above.
+
+- **The edge** (`ball_cast/ray.rs`). `lip` is 4e-7 of the field's largest coordinate: the greatest part of its place
+  plus half its greatest extent. That is 0.05 mm at 128 m, 0.4 mm at 1 km and 0.8 mm at 2 km. The outermost
+  triangles go on past the field's outer edge that far, each in its own plane. At a corner of the field a long thin
+  cell's triangle would go on further, so a hit further out than `lip` is dropped.
+- **The query tree's box** (`entry_box`) grows by the same, in the world, in rewound views, in static batches and
+  when the origin moves. A level field's box has no height, and the tree let some slanted rays past it.
+- **A tie between regions.** On a border two tiles can both be met, at the same travel to the bit. `raycast` then gave the
+  first region's and `raycast_all` the lower handle's. `raycast` now gives the lower handle's, as its API doc says.
+- **Tests.** The six rows have no slip, with rays from up to 250 m aside and 200 m up; so do four tiles at a corner, a
+  region's edge, a static batch and a rewound view, and every query agrees to the bit. The same rays slipped
+  through the backend's 163 to 9,592 times a row, of 64,000. A unit test walks fields with holes with and without
+  a wide `lip`: every hit is the same to the bit, except those that lie past the outer edge, and none of those is
+  further out than `lip`, or at a hole. No golden moved in `euc_physics`, `euc_vehicles`, or the movement, behaviour and
+  netcode crates.
+- **Cost.** 11 runs of the binary before and after in turn, on a shared cloud machine, by the median and by the
+  least: PHYS-58's rows are × 1.01 to 1.04 what they were. The four 100 m rows are × 1.01, 1.02, 1.01 and 1.04; the 20 m
+  ones × 1.03, which is 5 ns. The spread between two builds of the same walk is about that wide. The first way, which
+  asked in every cell whether it is on the edge, cost up to × 1.11. So the field is walked as PHYS-58 walks it, and only a
+  ray that starts, or stops, off the field or at its edge looks at the edge as well.
+
+Limits:
+- A ray that passes beside the whole terrain by less than `lip` meets it.
+- Tiles further apart than `lip`, because a game put them so, are not closed.
+- `sweep_ball` and the solver's contacts are as they were: a ball is wider than the gap.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries); PHYS-58.
 
