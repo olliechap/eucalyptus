@@ -2002,7 +2002,7 @@ the rest of the crate read. Its own body store and tree come later, if the numbe
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-09a, PHYS-09b | todo |
+| P4 | L | PHYS-09a, PHYS-09b | review |
 
 **Goal.** One pure function that moves a set of bodies one tick under gravity and contacts, stably, so that stacks
 stand and fall asleep, whatever has the bodies and finds the contacts.
@@ -2010,7 +2010,7 @@ stand and fall asleep, whatever has the bodies and finds the contacts.
 **Read first.** [physics.md](../../modules/simulation/physics.md): "Solver", "Determinism", "Stability" under Testing,
 and the anti-pattern on raising iteration counts. Box2D v3's soft step. `reviews/phys09c-ruling.md`, 8 and 9.
 
-**Change.** New files only: `src/solve.rs`, `src/solve/` and `tests/solve_alloc.rs`. `lib.rs` names the module. Nothing
+**Change.** New files: `src/solve.rs`, `src/solve/` and `tests/solve_alloc.rs`. `lib.rs` names the module and its probe. Nothing
 in the step calls it.
 
 **API.** All crate-private, with no parry or rapier type in it: `solve(&Settings, dt, &mut [Body], &mut [Manifold], &mut
@@ -2019,17 +2019,17 @@ Scratch)`. A `Body` has its centre of mass, rotation, velocities, inverse mass a
 restitution, and the impulses of last tick in and of this one out. Contacts are solved in the order given.
 
 **Steps.**
-1. Each substep: velocities, warm start, one pass with soft bias, positions, one pass without bias. Then restitution once,
-   from the speed at which the bodies met.
+1. Each substep: velocities, warm start, one pass with soft bias, positions, four passes without bias. Then restitution
+   once, from the speed at which the bodies met.
 2. Gaps are worked out again each substep from how far the bodies have moved, not found again.
 3. A gap that is open lets the bodies close it within the substep and no more, so a contact found ahead is no wall.
 4. Friction in two directions that do not depend on how the body slides, so that impulses last from tick to tick, held to
    the cone and not to a square. Plus friction against spinning about the normal, from the patch's own size.
-5. Contacts with fixed ground are stiffer than those between bodies, and go last in each pass.
+5. Contacts with fixed ground go last in each pass.
 6. Rotation by a body's own inertia, with the gyroscopic term solved so that it never adds energy.
 
 **Tests.** In `src/solve/tests/`, with a small world of the kernel's contacts and no other part of the crate:
-- stacks: 20 boxes drift under 1 cm in 10 s, and a pyramid of 100 stands;
+- stacks: 20 boxes drift under 1 cm sideways in 10 s and sink by under 2 cm, and a pyramid of 91 stands;
 - of 200 stacks of four bodies of two bricks each, all come to rest (rapier's solver leaves about half rocking);
 - PHYS-09d's boxes at rest, in the open, by a wall and in a corner;
 - a box 100 times as heavy on a light one, sunk by under 1 cm;
@@ -2038,11 +2038,30 @@ restitution, and the impulses of last tick in and of this one out. Contacts are 
 - restitution 0, 0.5 and 1 from 5 m, to 2% of the height; a stack that does not bounce by itself;
 - momentum and angular momentum kept between free bodies, and energy never gained, over random heaps;
 - a spinning top and a long body turning about its middle axis: energy kept to 1% in 10 s;
-- bits: the same twice, and a golden hash; nothing allocated once the scratch is made; Miri on a small case.
+- bits: the same twice, and a golden hash; nothing allocated once the scratch is made.
+
+**As built.** What differs from the plan, and why:
+- *Four passes without bias, not one.* With one, what is left of the push out of overlaps kept 37 of 700 brick stacks rocking and
+  bent the tower by 4 cm. Four leave none and 2 mm. Each costs about a sixth of the whole.
+- *Contacts that hold.* A soft contact is a spring, and 20 boxes on springs buckle: theory and the test agree. `sag` keeps 3% of
+  what such a spring gives under a lasting load. The tower then sinks 13 mm by its own weight, 106 mm on the backend's solver, and the
+  heavy box 7 mm, 35 mm on the backend's. The ground needs no stiffness of its own.
+- *A knock is not warm-started.* The push that stopped a hit used to begin the next substep, and threw bodies back and heaps
+  up to 0.5% over their energy.
+- *A hard knock goes over its patch's points again*, four times at most, or a box that met a wall head on at 30 m/s left it
+  sideways at 1 m/s.
+- *The caller carries every impulse on.* When a patch loses a point, its push has to go to the points near it: dropped, 172 of
+  200 brick stacks rock. The tests' `World::touch` does it and PHYS-10b must.
+- *No Miri.* There is no `unsafe` in it. PHYS-10d's scalar path runs it.
+
+At 60, 120, 128 and 240 ticks a second the stacks, the tower and the pyramid pass alike. At 30, four substeps are too few for the tower.
+
+**Cost.** 2,520 boxes in pyramids with 4,725 patches, all awake: 12.4 ms a tick on one core of a 2.3 GHz cloud Xeon, where the
+backend's whole step takes 3.6 ms on the same scene. That is scalar code and more passes. PHYS-10d has to win it back.
 
 **Settings.** None yet. `physics.substeps` is the caller's.
 
-**Done when.** The tests pass with the settings' four substeps, and the cost of 2,500 bodies and their contacts is reported against
+**Done when.** The tests pass with four substeps, and the cost of 2,500 bodies and their contacts is reported against
 the backend's solver, about 20% of its city step.
 
 **Review.** A solver, so a person's or the Decision Maker's review. That no test passes by a tuned number.
@@ -2056,7 +2075,7 @@ the backend's solver, about 20% of its city step.
 | P4 | L | PHYS-09d, PHYS-10a | todo |
 
 **Scope.** `PhysicsWorld::advance` on PHYS-10a, behind an internal switch as PHYS-09c's is, with that switch on. Pairs from the backend's
-tree and kept in handle order, contacts from the kernel, islands by union-find each tick in the order of their lowest handle, sleep a
+tree and kept in handle order, contacts from the kernel, each lost point's impulse shared among those near it (PHYS-10a), islands by union-find each tick in the order of their lowest handle, sleep a
 whole island at a time with the time and speeds the backend has. Events, impacts, full snapshots (bit for bit), sensors,
 held and kinematic bodies, wakes, regions and seam groups as now. PHYS-57's rule goes, if the solver's open gaps do its work. A world
 with joints is refused until PHYS-10c. Its islands leave room for one to be solved across two regions (PHYS-53).
@@ -2092,7 +2111,8 @@ steps. A pile of 30 ragdolls asleep within 5 s. A chain of 20 with a load 100 ti
 `euc_physics_simd` (`unsafe` allowed there only), islands as jobs, and those over 1,024 bodies by colour. Detection by pairs as jobs too.
 
 **Gates.** The scalar and SIMD paths bit-identical in deterministic mode, and the same bits on 0, 1, 2 and 4 workers. Miri on the
-scalar path. `bench_city_step` no slower than the backend's on one machine, which PHYS-11 needs before the default changes.
+scalar path. `bench_city_step` no slower than the backend's on one machine, which PHYS-11 needs before the default changes. PHYS-10a's
+`bench_solve` too, from 12.4 ms against the backend's 3.6.
 
 **Spec.** Task slicing step 12; "SIMD".
 
