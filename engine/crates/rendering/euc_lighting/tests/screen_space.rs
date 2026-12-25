@@ -605,8 +605,8 @@ fn speckle(visible: &[f32], size: u32) -> f32 {
     sum
 }
 
-/// The lone dark pixels contact shadows add to `setup`'s sunlight.
-fn added_speckle(name: &str, setup: &Setup, size: u32) -> Option<f32> {
+/// How much of `setup`'s sunlight each pixel gets, with contact shadows and without.
+fn sun_visibility(setup: &Setup, size: u32) -> Option<[Vec<f32>; 2]> {
     let settings = base_settings();
     let on = run(setup, settings, size, 1, 1, None)?;
     let off = with(settings, &[(CONTACT_SHADOWS, SettingValue::Bool(false))]);
@@ -621,7 +621,12 @@ fn added_speckle(name: &str, setup: &Setup, size: u32) -> Option<f32> {
         };
         shot.hdr.iter().zip(&lit.hdr).map(ratio).collect()
     };
-    let (on, off) = (speckle(&visible(&on), size), speckle(&visible(&off), size));
+    Some([visible(&on), visible(&off)])
+}
+
+/// The lone dark pixels contact shadows add to `setup`'s sunlight.
+fn added_speckle(name: &str, setup: &Setup, size: u32) -> Option<f32> {
+    let [on, off] = sun_visibility(setup, size)?.map(|visible| speckle(&visible, size));
     eprintln!("{name}: speckle {on:.1} with contact shadows, {off:.1} without");
     Some(on - off)
 }
@@ -725,7 +730,8 @@ fn bent_shoe_scene(elevation: f32, azimuth: f32, lift: f32) -> Setup {
 /// lines and dots.
 #[test]
 fn contact_shadows_draw_no_lines_where_light_passes_behind_a_shoe() {
-    // Measured on lavapipe: 0.0, 1.5 and 5.4 added; 28.2, 17.4 and 11.0 before.
+    // Measured on lavapipe: 0.0 each (0.0, 1.5 and 5.4 before LGT-64); 28.2, 17.4 and 11.0
+    // before LGT-63.
     for (elevation, azimuth, lift) in [
         (6.0, -50.0, 0.05),
         (16.0, -100.0, 0.12),
@@ -736,7 +742,25 @@ fn contact_shadows_draw_no_lines_where_light_passes_behind_a_shoe() {
         let Some(added) = added_speckle(&name, &setup, 256) else {
             return;
         };
-        assert!(added <= 7.0, "{name}: {added}");
+        assert!(added <= 2.0, "{name}: {added}");
+    }
+}
+
+/// LGT-64: the strip of light between a raised shoe and its shadow stays whole. The shadow map is
+/// right there, a hand from the shoe, and what contact shadows darkened was a guess at how far the
+/// shoe reaches behind what the screen shows.
+#[test]
+fn contact_shadows_leave_the_light_behind_a_raised_shoe() {
+    // Measured on lavapipe, in fully dark pixels: 0.0 each; 14.9 and 15.9 before.
+    for azimuth in [50.0, -50.0] {
+        let setup = bent_shoe_scene(10.0, azimuth, 0.05);
+        let Some([on, off]) = sun_visibility(&setup, 256) else {
+            return;
+        };
+        let lit = on.iter().zip(&off).filter(|(_, off)| **off > 0.99);
+        let darkened: f32 = lit.map(|(on, off)| off - on).sum();
+        eprintln!("light behind a shoe, sun at {azimuth}°: {darkened:.1} pixels darkened");
+        assert!(darkened <= 2.0, "{azimuth}: {darkened}");
     }
 }
 

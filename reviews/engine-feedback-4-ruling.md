@@ -26,3 +26,29 @@ final tree, after `git fetch origin main`.
 
 **After the ruling:** the four are done. So are tests of a cut in the middle of a fade and of a third
 clip after turning round, and the notes on motion vectors, alternating clips and the steps setting.
+
+## Second ruling: LGT-64 and POST-38
+
+Decision Maker (delegated), 2026-12-25. The diff, the code around it and a picture of two views read; no
+tests run. Measurements are the build specs'. **Both accepted at `review`, once four items are done.**
+
+1. **LGT-64, contact shadows only within the shadow map's blind spot: accept.** The principle is sound and
+   the code is right for sun, spot, cube and area maps, cascade edges and the early exit. The trade is
+   acceptable. Ground with a baked mask keeps the old gap.
+2. **POST-38, a lock only on a feature of the surface: accept, with one code fix.** Losing the lock on
+   glints, thin still shadows and translucent lines is acceptable. Losing it on stars was not part of the
+   stated trade.
+3. **The look: accept for shadow edges on the ground.** At 0.67 the edge is still stepped. Dark dots on
+   the lit heel remain with the lock on. This is neither the character demo nor a real GPU.
+4. **Tests and docs:** the bounds are adequate; the docs were incomplete.
+
+**Must fix:** keep the lock on the sky; say what each fix does not reach, and what the test scores with the
+lock off; add this ruling.
+
+Both person checks stay open. Before merge, `xtask ci --affected --test-jobs 4` passes on the final tree,
+after `git fetch origin main`.
+
+**After the ruling:** the four are done. The depth test is stricter too, as suggested: a pixel has to stand
+out from both neighbours, which clears the dots on the heel and leaves the wires' scores as they were.
+The reach reads the filter radius it is given. Contact shadows at the default map size are measured against
+the reference, with the figures in LGT-64, but no test holds them.

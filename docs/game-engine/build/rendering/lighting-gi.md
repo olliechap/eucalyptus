@@ -8162,3 +8162,41 @@ anti-aliasing averages. That may be what the feedback's one frame keeps; it was 
 Still open:
 - Person check: the character demo with contact shadows on, walking under a low sun.
 - The tests run at High. The gain at Medium and Ultra is not measured.
+
+### LGT-64 Contact shadows only where the shadow map may miss
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | LGT-63 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine: after LGT-63, contact shadows still
+cut a small gap in the thin strip of light behind a walking character's raised shoe.
+
+**Scope.** Which stretches the march in the resolve (`contact_shadow`) counts, for the sun and for
+local lights. No new setting.
+
+**Tests.** `contact_shadows_leave_the_light_behind_a_raised_shoe` (14.9 and 15.9 pixels of lit ground
+darkened before, against a bound of 2). `contact_shadows_draw_no_lines_where_light_passes_behind_a_shoe`,
+its bound down from 7 to 2. The other contact shadow tests keep their bounds.
+
+**Done when.** `cargo test -p euc_lighting`; `cargo run -p xtask -- ci`.
+
+**Review.** The trade: with a fine shadow map contact shadows now do little past a few centimetres, by
+design. A caster the map does not hold (one that casts no shadow) loses its contact shadow past that
+distance. Ground whose sun or lamp shadow is baked in a mask keeps the old gap, and under `baked` a
+receiver with neither a lightmap nor a probe mask gets the short reach, though the map leaves baked
+casters out. With the default maps, FLIP against the path-traced reference is 0.0626 with contact
+shadows and 0.0625 without in the sun scene (0.0628 with them before), and 0.0508 and 0.0509 in the
+lamp scene (0.0507 before): they matter where maps are coarse. In 33 views of the shoe drawn by the engine, a CPU model of the march gives 97% less wrongly
+darkened lit ground (311 pixels to 9). Of the ground that is truly in shadow and that the map leaves
+lit, 3,795 pixels, contact shadows darkened 72 before and 18 now.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (contact shadows); LGT-63.
+
+**Built (review).** The reach is `texel x (normal bias + constant bias + 2 + 1.5) / max(n . l, 0.05)`:
+the receiver bias, the raster slope bias and the filter radius, in texels of the cascade or the local
+map. A stretch that starts within it counts in full, and not at all from twice it; the march ends
+there. No cascade, or a baked mask for that light, leaves it without end. Ruling: `reviews/engine-feedback-4-ruling.md`.
+
+Still open:
+- Person check: the character demo with contact shadows on, walking under a low sun.
