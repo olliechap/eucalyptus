@@ -669,7 +669,9 @@ fn landed(r: &MoveResult, skin: f32) -> WorldPos {
 /// Takes the part of `v` that moves into any hit surface away.
 fn clip_velocity(v: Vec3, r: &MoveResult) -> Vec3 {
     let mut v = v;
-    for hit in r.hits.iter() {
+    // A move ends with the step it climbs, whose edge did not stop the pawn.
+    let stopped_by = r.hits.len() - usize::from(r.stepped_up);
+    for hit in r.hits.iter().take(stopped_by) {
         let d = v.dot(hit.normal);
         if d < 0.0 {
             v -= hit.normal * d;

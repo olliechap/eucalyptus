@@ -731,3 +731,57 @@ fn a_jump_from_a_moving_platform_keeps_its_velocity_and_lands_back_on_it() {
     );
     assert_eq!(h.movement().unwrap().ground_body, body);
 }
+
+/// A step across the pawn's way, from x = 1 on, at `height`, and how the pawn gets on with `intent` held for
+/// `ticks`: the furthest it got, its last height, and the slowest it went after its first second.
+fn over_a_step(height: f64, intent: MoveIntent, ticks: u32) -> (f64, f64, f32) {
+    let greybox = harness::GreyboxBuilder::new()
+        .block(wp(-40.0, -1.0, -40.0), wp(40.0, 0.0, 40.0), 0)
+        .block(wp(1.0, 0.0, -10.0), wp(40.0, height, 10.0), 0);
+    let mut h = TraversalHarness::new(
+        0,
+        MovementParams::default(),
+        &greybox,
+        RespawnRules::default(),
+        wp(-2.0, 0.03, 0.0),
+        FACE_PLUS_X,
+    )
+    .unwrap();
+    settle(&mut h);
+    let mut slowest = f32::INFINITY;
+    for tick in 0..ticks {
+        h.step(intent);
+        let m = h.movement().unwrap();
+        assert!(m.grounded, "{height} m, tick {tick}: {m:?}");
+        if tick >= 10 {
+            slowest = slowest.min(m.velocity.x);
+        }
+    }
+    (x(&h), y(&h), slowest)
+}
+
+/// PHYS-60: a pawn goes up a step of any height up to `step_height_m` at every speed it has, on the ground all the
+/// way and without losing its pace.
+#[test]
+fn a_pawn_climbs_steps_up_to_its_step_height_without_slowing() {
+    let crouched = MoveIntent {
+        crouch: true,
+        ..fwd()
+    };
+    let sprinting = MoveIntent {
+        sprint: true,
+        ..fwd()
+    };
+    for (intent, ticks) in [(crouched, 150), (fwd(), 90), (sprinting, 60)] {
+        let (flat, _, pace) = over_a_step(0.0, intent, ticks);
+        for height in [0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45] {
+            let (far, up, slowest) = over_a_step(height, intent, ticks);
+            assert!((up - height).abs() < 0.03, "{height} m: ended at {up} m");
+            assert!(far > flat - 0.35, "{height} m: {far} m of {flat} m");
+            assert!(
+                slowest > pace * 0.35,
+                "{height} m: {slowest} m/s of {pace} m/s"
+            );
+        }
+    }
+}

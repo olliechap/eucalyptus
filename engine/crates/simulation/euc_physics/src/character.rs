@@ -146,11 +146,12 @@ pub struct MoveResult {
     /// platform the server moves). A push out of a static or dynamic body is in neither: it is
     /// the character's own move, as when it stands up into a low ceiling or shoves a prop.
     pub mover_push: Vec3,
-    /// Walkable ground under the feet after the move.
+    /// Walkable ground under the feet after the move. Part of the way up a step the round foot is on the step's edge,
+    /// which is steeper than the slope limit: then this is that edge, with the normal of the ground further on.
     pub grounded: Option<GroundInfo>,
     /// The surface hit hardest by the move was too steep to walk on.
     pub hit_steep: bool,
-    /// The move climbed a step.
+    /// The move climbed a step, or part of one. Its edge is then the last of [`Self::hits`], and did not stop the move.
     pub stepped_up: bool,
     pub hits: MoveHits,
 }

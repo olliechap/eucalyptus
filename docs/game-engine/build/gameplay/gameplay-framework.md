@@ -3395,8 +3395,6 @@ throw.
 Still open:
 - A diver does not fit where only a crouched pawn does.
 - Swimming makes no noise that bots hear.
-- A walker stops at steps higher than about 0.15 m, though `step_height_m` is 0.45 m: PHYS-60. A
-  swimmer at the surface climbs out over the full height.
 - Vaulting, climbing and weapons in the water are not limited; a game decides.
 
 ### GAME-71 Throws that carry, and carried pawns that stand still

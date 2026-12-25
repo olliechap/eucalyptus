@@ -4782,7 +4782,7 @@ the `f32` inputs; that the `phys39` token gives main's moves.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | — | todo |
+| P5 | S | — | review |
 
 **Scope.** Found by GAME-69. With `step_height` 0.45 m, a 0.35 m radius capsule on flat ground is
 stopped by a 0.25 m step at walking and at sprinting speed, and by a 0.2 m step at walking speed;
@@ -4790,5 +4790,36 @@ stopped by a 0.25 m step at walking and at sprinting speed, and by a 0.2 m step 
 centimetres, so its round foot meets the step's edge on a normal steeper than the slope limit and
 the step is refused. Climb every step up to `step_height` at any speed, with the character suite's
 goldens and the mover's cost bars judged again.
+
+**Built.**
+
+- **A step's edge is told from a steep face by what is further on** (`Ctx::on_a_step`, `src/character/mover.rs`). When
+  the raised capsule comes down on something too steep, it goes on along the move until an edge there would hold the
+  round foot at the slope limit (a few centimetres, 0.09 m at most for a 0.35 m capsule moving straight at it) and is
+  lowered again. If it can walk on what it meets there, and that is no lower, the first landing is on a step's edge and
+  the climb stands. A steep slope is as steep further on, so it stays closed, and a step over `step_height` stops the
+  raised capsule.
+- **The climb takes as many ticks as the pace asks.** The character never moves further in a tick than it asked to:
+  the way further on is only looked at. On the ticks between, `MoveResult::grounded` is the step's edge with the normal
+  of the ground further on, so a pawn does not start to fall. A character that stops part of the way up is not
+  grounded, and slides back down the edge.
+- **A step may be tried from an edge** as well as from walkable ground. A character in the air is moved with
+  `step_height: 0.0`, as before.
+- **`euc_gameplay`:** a pawn's velocity is no longer clipped by the edge it climbs, which stopped it dead at any step
+  whose edge its round foot met steeply. The step is the last of `MoveResult::hits` when `stepped_up` is set.
+- **A step over `step_height` is refused at every speed.** At a run the raised round foot used to go over the edge of one
+  up to 0.13 m too high (0.58 m from 6.5 m/s); the height of what the capsule lands on is now checked, with 2 mm over.
+- **Limits.** A move within 6 degrees of along the edge does not climb it; it slides along. The tick that meets the step
+  may have too little of its way left to climb with, so it can be a slow one.
+- **Tests.** `tests/physics.rs`: `a_walker_climbs_every_step_up_to_its_step_height` (0.05 to 0.45 m at 0.3 to 15 m/s,
+  straight and at up to 57 degrees, on the ground every tick and at most one slow tick; 0.47 to 0.6 m refused) and `a_walker_climbs_stairs_and_rails_but_no_steep_slope` (stairs of up to 0.45 m, 6 cm rails, slopes of 52, 60
+  and 75 degrees). `euc_gameplay`'s `a_pawn_climbs_steps_up_to_its_step_height_without_slowing`: crouched, walking and
+  sprinting, each keeps at least 35 % of its speed at its slowest tick and ends within 0.35 m of where it would be on
+  the flat.
+- **Goldens.** None of the character suite's moved.
+- **Cost** (`phys25_cost`, release, a shared cloud machine; before and after). On stairs the mover's mean goes from 7.06 to
+  5.72 µs, as it no longer pushes at a step it cannot climb, and its p99 from 19.32 to 28.18 µs: a tick that climbs looks
+  twice. That is 2.16 times the older controller's p99, over the 2 times bar and under the 3 times valve. No other scene
+  moved past its noise.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover).
