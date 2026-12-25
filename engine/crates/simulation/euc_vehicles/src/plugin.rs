@@ -16,6 +16,7 @@ use crate::damage::DamageSystem;
 use crate::external::{CarriedGround, ExternalVehicle, VehicleRules};
 use crate::follow::{Follow, FollowSystem};
 use crate::ground::{push_vehicles, MovingGround};
+use crate::lean::RiderMotions;
 use crate::lod::{is_still, LodSystem, VehicleFocus, VehicleLod, VehicleLodStats};
 use crate::model::vec3;
 use crate::telemetry::{TelemetrySystem, VehicleTelemetry};
@@ -232,6 +233,7 @@ impl VehiclesPlugin {
         }
         world.insert_resource(VehicleLodStats::default());
         world.insert_resource(NewBodies::default());
+        world.insert_resource(RiderMotions::default());
         world.register_reflect::<Vehicle>();
         world.register_reflect::<VehicleInput>();
         world.register_reflected::<Wheels>("euc_vehicles::Wheels");
@@ -464,7 +466,8 @@ const LONGEST_PAIRED_S: f32 = 1.0 / 59.0;
 /// rider balances falls within a few of them.
 pub(crate) fn pairs(model: &VehicleModel, tick_dt: f32) -> bool {
     !model.desc().class.is_two_wheeler()
-        && tick_dt < LONGEST_PAIRED_S && model.stiffest() * 4.0 * tick_dt * tick_dt < SOFTEST_STEP
+        && tick_dt < LONGEST_PAIRED_S
+        && model.stiffest() * 4.0 * tick_dt * tick_dt < SOFTEST_STEP
 }
 
 /// A vehicle's collider for its model's shape: what the game set on the one it has, or had,
@@ -761,6 +764,11 @@ impl SimulateSystem {
         for work in &self.work {
             if let Some(wheels) = world.get_mut::<Wheels>(work.entity) {
                 *wheels = work.wheels;
+            }
+        }
+        if let Some(motions) = world.resource_mut::<RiderMotions>() {
+            for work in &self.work {
+                motions.note(work.entity, work.model.desc(), &work.chassis);
             }
         }
         self.work.clear();

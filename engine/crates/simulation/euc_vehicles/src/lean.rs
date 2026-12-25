@@ -9,21 +9,55 @@
 //! Turning, braking and pulling share what the ground holds, and neither wheel is let off it: a
 //! rider brakes with both brakes by the load on each.
 
+use euc_ecs::{Entity, Resource};
 use euc_math::{det, Vec3};
 
 use crate::assists::most_slip_angle;
 use crate::drivetrain::Driveline;
 use crate::model::vec3;
 use crate::wheels::{finite, within, ChassisForces, ChassisKinematics, Wheels};
-use crate::{AssistMask, DamageEffects, VehicleDesc, VehicleInput};
+use crate::{AssistMask, DamageEffects, SeatRole, VehicleDesc, VehicleInput};
 
 const G: f32 = 9.81;
-/// What a turn alone may use of what the rider uses of the ground: the rest holds its speed.
-const MOST_ACROSS: f32 = 0.95;
-/// What a turn leaves of the lock, above the speeds at which the lock says how it turns.
-const LEFT_OF_LOCK: f32 = 0.4;
 /// Slower than this along its nose, the way a wheel goes is no angle to go by.
 const LEAST_WAY_MPS: f32 = 1.0;
+
+/// How fast each two-wheeler's rider moved before the physics step of the tick, in entity order:
+/// what one that is thrown off goes on with. A crash is in the chassis' velocity after it.
+#[derive(Default)]
+pub(crate) struct RiderMotions(Vec<(Entity, Vec3)>);
+
+impl Resource for RiderMotions {}
+
+impl RiderMotions {
+    pub fn note(&mut self, vehicle: Entity, desc: &VehicleDesc, chassis: &ChassisKinematics) {
+        if !desc.class.is_two_wheeler() {
+            return;
+        }
+        let seat = desc.seats.iter().find(|seat| seat.role == SeatRole::Driver);
+        let com = vec3(desc.chassis.com_offset);
+        let arm = seat.map_or(Vec3::ZERO, |seat| vec3(seat.position) - com);
+        let velocity = chassis.linear + chassis.angular.cross(chassis.rotation.rotate(arm));
+        match self.find(vehicle) {
+            Ok(index) => self.0[index].1 = velocity,
+            Err(index) => self.0.insert(index, (vehicle, velocity)),
+        }
+    }
+
+    fn find(&self, vehicle: Entity) -> Result<usize, usize> {
+        let bits = vehicle.to_bits();
+        self.0.binary_search_by_key(&bits, |(e, _)| e.to_bits())
+    }
+
+    pub fn of(&self, vehicle: Entity) -> Option<Vec3> {
+        self.find(vehicle).ok().map(|index| self.0[index].1)
+    }
+
+    /// The tick is over.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
 
 /// What the rider does in a step.
 #[derive(Clone, Copy, Debug, Default)]
@@ -35,21 +69,157 @@ pub(crate) struct Rider {
     /// Nobody holds it any more.
     pub fallen: bool,
     couple: Vec3,
-    up: Vec3,
-    com: Vec3,
+    pull: Pull,
 }
 
-/// What a rider goes by, of a vehicle that does not go by `carried`.
+/// What the throttle does to a two-wheeler, as accelerations.
+#[derive(Clone, Copy, Debug, Default)]
+struct Pull {
+    /// All of it, and the engine's hold with none of it.
+    full: f32,
+    held: f32,
+    /// The most that the ground holds and that leaves the front wheel down.
+    most: f32,
+    /// How much of the hold is more than the rear wheel can take.
+    over: f32,
+}
+
+/// What a rider goes by. The vehicle's motion is over the ground that carries it. All of it follows
+/// from what a [`crate::VehicleNetState`] keeps, so that a client's rider does the same.
 pub(crate) struct Ridden<'a> {
     pub desc: &'a VehicleDesc,
     pub line: &'a Driveline,
     pub damage: &'a DamageEffects,
     pub on: AssistMask,
-    /// Over the ground that carries it.
     pub linear: Vec3,
     pub angular: Vec3,
+    /// How the ground under each wheel grips, and what the tyre gives along and across for each
+    /// newton on it.
     pub grips: [f32; 2],
+    pub holds: [[f32; 2]; 2],
     pub dt: f32,
+}
+
+/// How the vehicle leans and goes, and what follows from it alone. To the right is positive.
+struct Pose {
+    /// The way it points along the ground, and how it leans from upright about it.
+    nose: Vec3,
+    angle: f32,
+    sin: f32,
+    cos: f32,
+    /// Along the nose, and square to it.
+    speed: f32,
+    sideways: f32,
+    yaws: f32,
+    /// How fast it leans over.
+    rate: f32,
+    /// How far ahead of the centre of mass each axle is, and how far they are apart.
+    places: [f32; 2],
+    base: f32,
+    /// How high the centre of mass is over the ground, along the vehicle's up.
+    height: f32,
+}
+
+impl Pose {
+    /// `None` for one that points at the sky or the ground.
+    fn new(ridden: &Ridden<'_>, chassis: &ChassisKinematics) -> Option<Self> {
+        let desc = ridden.desc;
+        let turn = chassis.rotation;
+        let (up, nose) = (turn.rotate(Vec3::Y), turn.rotate(-Vec3::Z));
+        let flat = Vec3::new(nose.x, 0.0, nose.z).normalize_or_zero();
+        if flat == Vec3::ZERO {
+            return None;
+        }
+        let side = Vec3::new(-flat.z, 0.0, flat.x);
+        let angle = det::atan2(up.dot(side), up.y);
+        let places = [0, 1].map(|k| desc.chassis.com_offset[2] - desc.axles[k].position[2]);
+        let heights = [0, 1].map(|k| {
+            let wheel = &desc.axles[k].wheel;
+            let sags = 0.5 * desc.chassis.mass_kg * G / wheel.suspension.spring_n_per_m;
+            let reach = wheel.suspension.rest_length_m - sags.min(wheel.suspension.travel_m);
+            desc.chassis.com_offset[1] - desc.axles[k].position[1]
+                + reach
+                + ridden.damage.radius_m(k, wheel)
+        });
+        Some(Self {
+            nose,
+            angle,
+            sin: det::sin(angle),
+            cos: det::cos(angle).max(0.1),
+            speed: ridden.linear.dot(flat),
+            sideways: ridden.linear.dot(side),
+            yaws: -ridden.angular.y,
+            rate: ridden.angular.dot(nose),
+            places,
+            base: (places[0] - places[1]).max(0.1),
+            height: (0.5 * (heights[0] + heights[1])).max(0.05),
+        })
+    }
+
+    /// How much of the weight an axle carries at rest.
+    fn share(&self, axle: usize) -> f32 {
+        (self.places[1 - axle].abs() / self.base).min(1.0)
+    }
+
+    /// The same as the vehicle slows down by this.
+    fn carries(&self, slowing: f32) -> [f32; 2] {
+        let moves = slowing * self.stands() / (self.base * G);
+        [self.share(0) + moves, self.share(1) - moves]
+    }
+
+    /// How high the centre of mass is, straight up.
+    fn stands(&self) -> f32 {
+        (self.height * self.cos).max(0.05)
+    }
+
+    /// The push across at the ground, for each kilogram, that holds this lean.
+    fn holds_lean(&self) -> f32 {
+        G * self.sin / self.cos
+    }
+
+    /// The front wheel's angle that turns it with this acceleration, with no tyre slipping.
+    fn turns(&self, across: f32) -> f32 {
+        det::atan2(across * self.base, (self.speed * self.speed).max(1e-3))
+    }
+
+    /// How fast the tyres slow the vehicle down, and how hard they push it across. Every force is
+    /// in proportion to its load, and the loads to how fast it slows down.
+    fn given(&self, holds: [[f32; 2]; 2]) -> (f32, f32) {
+        // A wheel steered far holds the vehicle back with what it gives across.
+        let steer = self.turns(self.yaws * self.speed);
+        let (sin, cos) = (det::sin(steer), det::cos(steer));
+        let [[along, across], rear] = holds;
+        let front = [along * cos - across * sin, along * sin + across * cos];
+        let rises = self.stands() / self.base;
+        let rest = G * (self.share(0) * front[0] + self.share(1) * rear[0]);
+        let slowing = -rest / (1.0 + rises * (front[0] - rear[0])).max(0.1);
+        let carries = self.carries(slowing);
+        (slowing, G * (carries[0] * front[1] + carries[1] * rear[1]))
+    }
+}
+
+/// The lean, to the right, that a turn to the right at this acceleration calls for.
+pub(crate) fn lean_for(across_mps2: f32, most_rad: f32) -> f32 {
+    within(det::atan2(across_mps2, G), -most_rad, most_rad)
+}
+
+/// What the rider has settled on for this step, for each kilogram.
+struct Plan {
+    /// Of `steer` and `brake`, after both had to do with one ground.
+    steer: f32,
+    brake: f32,
+    /// How each wheel holds, and what the rider uses of it at most.
+    grip: [f32; 2],
+    holds: f32,
+    /// How the lean is to speed up.
+    hastens: f32,
+    /// The inertia about the line on the ground that it leans about.
+    about: f32,
+    /// The push across at the ground that makes it.
+    across: f32,
+    /// What the tyres give now.
+    slowing: f32,
+    given: f32,
 }
 
 impl Rider {
@@ -59,222 +229,249 @@ impl Rider {
         chassis: &ChassisKinematics,
         before: &Wheels,
     ) -> Self {
-        let desc = ridden.desc;
-        let lean = &desc.lean;
-        let turn = chassis.rotation;
-        let [up, nose, right] = [Vec3::Y, -Vec3::Z, Vec3::X].map(|to| turn.rotate(to));
-        let com = turn.rotate(vec3(desc.chassis.com_offset));
+        let (desc, lean) = (ridden.desc, &ridden.desc.lean);
         let mut out = Self {
             fallen: before.fallen,
-            up,
-            com,
             ..Self::default()
         };
-        let flat = Vec3::new(nose.x, 0.0, nose.z).normalize_or_zero();
-        let side = Vec3::new(-flat.z, 0.0, flat.x);
-        let angle = det::atan2(up.dot(side), up.y);
-        let states = [&before.states[0], &before.states[1]];
-        let grounded = states.map(|s| s.grounded && before.count == 2);
-        let speed = ridden.linear.dot(flat);
-        let sideways = ridden.linear.dot(side);
-        // To the right.
-        let yaws = -ridden.angular.y;
-        let axles = &desc.axles;
-        let places = [0, 1].map(|k| desc.chassis.com_offset[2] - axles[k].position[2]);
-        let base = (places[0] - places[1]).max(0.1);
+        let grounded = [0, 1].map(|k| before.states[k].grounded);
         let balances = ridden.on.balance && desc.assists.balance > 0.0;
-        if balances {
-            let slides = det::atan2(sideways + places[1] * yaws, speed.abs().max(LEAST_WAY_MPS));
-            out.fallen |= angle.abs() > lean.fallen_rad
-                || grounded[1] && speed.abs() > lean.slow_mps && slides.abs() > lean.slide_rad;
+        let pose = Pose::new(ridden, chassis);
+        if let Some(pose) = pose.as_ref().filter(|_| balances) {
+            let fast = pose.speed.abs();
+            let slides = det::atan2(
+                pose.sideways + pose.places[1] * pose.yaws,
+                fast.max(LEAST_WAY_MPS),
+            );
+            out.fallen |= pose.angle.abs() > lean.fallen_rad
+                || grounded[1] && fast > lean.slow_mps && slides.abs() > lean.slide_rad;
         }
-        if out.fallen || !balances || flat == Vec3::ZERO {
-            if out.fallen {
-                *input = VehicleInput {
-                    handbrake: false,
-                    ..VehicleInput::default()
-                };
-            }
+        if out.fallen {
+            *input = VehicleInput::default();
             return out;
         }
-
-        let mass = desc.chassis.mass_kg;
-        // How high the centre of mass is over the ground, along the vehicle's up.
-        let rest = |k: usize| {
-            let wheel = &axles[k].wheel;
-            desc.chassis.com_offset[1] - axles[k].position[1]
-                + wheel.suspension.rest_length_m
-                + wheel.radius_m
+        let Some(pose) = pose.filter(|_| balances) else {
+            return out;
         };
-        let heights = [0, 1].map(|k| match grounded[k] {
-            true => (com - vec3(states[k].point)).dot(up),
-            false => rest(k),
-        });
-        let height = (0.5 * (heights[0] + heights[1])).max(0.05);
-        let share = |k: usize| (places[1 - k] / base).abs();
-        let grip = [0, 1].map(|k| {
-            lean.grip_share
-                * ridden.grips[k]
-                * ridden.damage.tyre_grip(k)
-                * axles[k].wheel.tyre.peak_mu
-        });
-        let holds = G * grip[0].min(grip[1]);
+        let plan = Plan::new(ridden, input, &pose);
+        out.steer_rad = Some(plan.steers(ridden, &pose));
+        out.couple = pose.nose * plan.couple(ridden, &pose, grounded[0] || grounded[1]);
+        plan.brakes_and_pulls(ridden, &pose, before, &mut out);
+        out
+    }
 
-        // One budget: asking for all of two things gets a part of each.
+    /// Holds the throttle to what the vehicle can take. `normal` is the ground's under the rear
+    /// wheel: over a crest or a bump, or as the vehicle is thrown upright, the nose may still rise.
+    pub fn keep_down(
+        &self,
+        desc: &VehicleDesc,
+        input: &mut VehicleInput,
+        chassis: &ChassisKinematics,
+        normal: Vec3,
+    ) {
+        let Pull {
+            full,
+            held,
+            most,
+            over,
+        } = self.pull;
+        if self.steer_rad.is_none() || input.throttle <= 0.0 && over <= 0.0 {
+            return;
+        }
+        let [up, nose, right] = [Vec3::Y, -Vec3::Z, Vec3::X].map(|to| chassis.rotation.rotate(to));
+        let lifts = det::atan2(nose.dot(normal), up.dot(normal));
+        let soon = lifts + desc.lean.look_s * chassis.angular.dot(right);
+        let most = most * (1.0 - (soon / desc.lean.lift_rad).clamp(0.0, 1.0));
+        // From all of the hold to all of the pull.
+        let range = (full + held).max(1e-3);
+        let throttle = input.throttle.min((most + held) / range);
+        input.throttle = throttle.max((over / range).min(1.0));
+    }
+
+    /// The rider's weight, as two impulses about the centre of mass.
+    pub fn push(
+        &self,
+        desc: &VehicleDesc,
+        chassis: &ChassisKinematics,
+        out: &mut ChassisForces,
+        dt: f32,
+    ) {
+        let up = chassis.rotation.rotate(Vec3::Y);
+        let com = chassis.rotation.rotate(vec3(desc.chassis.com_offset));
+        let force = self.couple.cross(up) * (0.5 * dt);
+        if force == Vec3::ZERO || !finite(force) {
+            return;
+        }
+        for (force, arm) in [(force, up), (-force, -up)] {
+            out.push(force, chassis.position.offset(com + arm), None);
+        }
+    }
+}
+
+impl Plan {
+    fn new(ridden: &Ridden<'_>, input: &VehicleInput, pose: &Pose) -> Self {
+        let (desc, lean) = (ridden.desc, &ridden.desc.lean);
+        let grip = [0, 1].map(|k| ridden.grips[k] * desc.axles[k].wheel.tyre.peak_mu);
+        let holds = G * lean.grip_share * grip[0].min(grip[1]);
+        // One ground: asking for all of two things gets a part of each.
         let whole = (input.steer * input.steer + input.brake * input.brake)
             .sqrt()
             .max(1.0);
         let steer = input.steer / whole;
-        let fast = speed.abs();
-        let blend = ((fast - lean.slow_mps) / lean.slow_mps).clamp(0.0, 1.0);
-        // At a speed at which the ground holds the tightest turn, some of the lock is left to
-        // balance with.
-        let whole_lock = axles[0].max_steer_rad.abs() * ridden.damage.steering();
-        let lock = whole_lock * (1.0 - LEFT_OF_LOCK * blend);
-        let tightest = det::tan(lock) / base;
-        let most = ((MOST_ACROSS * holds).min(G * det::tan(lean.most_rad))).min(fast * fast * tightest);
-        let wanted = steer * most;
-        let aim = det::atan2(wanted, G);
+        let tightest = det::tan(lock(ridden, pose)) / pose.base;
+        let most = (lean.turn_share * holds)
+            .min(G * det::tan(lean.most_rad))
+            .min(pose.speed * pose.speed * tightest);
+        let aim = det::atan2(steer * most, G);
 
-        // How the lean is to go on, and the push across at the ground that alone makes it.
-        let (missing, rate) = (aim - angle, ridden.angular.dot(nose));
         let pace = lean.pace_rad_s.min(0.5 / ridden.dt);
-        let leans = within(0.5 * pace * missing, -lean.rate_rad_s, lean.rate_rad_s);
-        let hastens = 2.0 * pace * (leans - rate);
+        let leans = 0.5 * pace * (aim - pose.angle);
+        let leans = within(leans, -lean.rate_rad_s, lean.rate_rad_s);
+        let hastens = 2.0 * pace * (leans - pose.rate);
+        let (mass, height) = (desc.chassis.mass_kg, pose.height);
         let about = desc.chassis.inertia[2] + mass * height * height;
-        let (sin, cos) = (det::sin(angle), det::cos(angle).max(0.1));
-        let holds_lean = G * sin / cos;
-        let asks = about * hastens / (mass * height * cos);
-        let counter = lean.counter_mps2;
-        let across = within(holds_lean - within(asks, -counter, counter), -holds, holds);
-        // Steered by hand it must not turn more, or less, than the rider can lean against.
-        let turns = |across: f32| det::atan2(across * base, (fast * fast).max(1e-3));
-        let follows = |angle: f32| {
-            let [least, most] = [holds_lean - counter, holds_lean + counter];
-            within(
-                angle,
-                turns(within(least, -holds, holds)),
-                turns(within(most, -holds, holds)),
-            )
-        };
+        // A push to the right leans it to the left.
+        let changes = about * hastens / (mass * height * pose.cos);
+        let changes = within(changes, -lean.counter_mps2, lean.counter_mps2);
+        let (slowing, given) = pose.given(ridden.holds);
+        Self {
+            steer,
+            brake: input.brake / whole,
+            grip,
+            holds,
+            hastens,
+            about,
+            across: within(pose.holds_lean() - changes, -holds, holds),
+            slowing,
+            given,
+        }
+    }
 
-        // Slowly the lock says how it turns, and fast the front tyre's slip.
-        let by_lock = follows(steer * lock);
-        // Braking moves load to the front, and pulls at the ground beside a leaned vehicle's centre
-        // of mass, which turns it out of its turn: the front makes up for it, and the rear eases.
-        let stands = (height * cos).max(0.05);
-        // A wheel steered far holds the vehicle back with what it gives across.
-        let given = [0, 1].map(|k| {
-            let [along, across] = if grounded[k] { states[k].force_n } else { [0.0; 2] };
-            let (sin, cos) = (det::sin(states[k].steer_rad), det::cos(states[k].steer_rad));
-            [along * cos - across * sin, along * sin + across * cos]
-        });
-        let slowing = -(given[0][0] + given[1][0]) / mass;
-        let given = given[0][1] + given[1][1];
-        let carries = [share(0), share(1)];
-        let carries = [
-            (carries[0] + slowing * stands / (base * G)).clamp(0.05, 1.0),
-            (carries[1] - slowing * stands / (base * G)).clamp(0.05, 1.0),
+    /// The front wheel's angle.
+    fn steers(&self, ridden: &Ridden<'_>, pose: &Pose) -> f32 {
+        let (desc, lean) = (ridden.desc, &ridden.desc.lean);
+        let fast = pose.speed.abs();
+        // Slowly the lock says how it turns, but no more and no less than the rider can lean
+        // against.
+        let turns = |by: f32| pose.turns(within(pose.holds_lean() + by, -self.holds, self.holds));
+        let by_lock = within(
+            self.steer * lock(ridden, pose),
+            turns(-lean.counter_mps2),
+            turns(lean.counter_mps2),
+        );
+        // Fast it is the slip of the front tyre that says it. Braking moves load to the front, and
+        // pulls at the ground beside a leaned vehicle's centre of mass, which turns it out of its
+        // turn: the front makes up for it, and the rear eases.
+        let carries = pose.carries(self.slowing).map(|c| c.clamp(0.05, 1.0));
+        let evens = self.slowing * pose.height * pose.sin / pose.base;
+        let needs = [
+            pose.share(0) * self.across + evens,
+            pose.share(1) * self.across - evens,
         ];
-        let evens = slowing * height * sin / base;
-        let needs = |across: f32| [share(0) * across + evens, share(1) * across - evens];
         // The brush's slip for a share of what it holds, from none to where all of it slides.
         let slip = |k: usize| {
-            let most = G * carries[k] * grip[k] / lean.grip_share;
-            let part = (needs(across)[k] / most.max(1e-3)).clamp(-0.98, 0.98);
+            let part = (needs[k] / (G * carries[k] * self.grip[k]).max(1e-3)).clamp(-0.98, 0.98);
             let slip = 1.0 - det::pow(1.0 - part.abs(), 1.0 / 3.0);
-            (slip * most_slip_angle(&axles[k].wheel.tyre, ridden.grips[k])).copysign(part)
+            (slip * most_slip_angle(&desc.axles[k].wheel.tyre, ridden.grips[k])).copysign(part)
         };
         // The front wheel's way over the ground, and what it is once the rear has followed.
-        let way = det::atan2(sideways + places[0] * yaws, fast.max(LEAST_WAY_MPS));
-        let settled = turns(across) - slip(1);
-        let turns_at = across / fast.max(lean.slow_mps);
-        let by_slip = settled
-            + (way - settled) * lean.follow
-            + slip(0)
-            + lean.steady_s * (turns_at - yaws);
-        let angle_rad = by_lock + (by_slip - by_lock) * blend;
-        out.steer_rad = Some(within(angle_rad, -whole_lock, whole_lock) + ridden.damage.misaligned_rad());
+        let way = det::atan2(
+            pose.sideways + pose.places[0] * pose.yaws,
+            fast.max(LEAST_WAY_MPS),
+        );
+        let settled = pose.turns(self.across) - slip(1);
+        let yaws = self.across / fast.max(lean.slow_mps);
+        let by_slip =
+            settled + (way - settled) * lean.follow + slip(0) + lean.steady_s * (yaws - pose.yaws);
+        let angle = by_lock + (by_slip - by_lock) * blend(ridden, pose);
+        let most = whole_lock(ridden);
+        within(angle, -most, most) + ridden.damage.misaligned_rad()
+    }
 
-        // What the tyres gave across in the last step they may give in this one.
-        let balance = desc.assists.balance;
-        let on_ground = grounded[0] || grounded[1];
-        let (wanted, cap) = if on_ground {
-            let tips = height * (mass * G * sin - given * cos);
-            (about * hastens - tips, lean.couple_share * mass * G * height)
+    /// What the rider's weight does about the nose: all that the tyres do not.
+    fn couple(&self, ridden: &Ridden<'_>, pose: &Pose, on_ground: bool) -> f32 {
+        let (desc, lean) = (ridden.desc, &ridden.desc.lean);
+        let mass = desc.chassis.mass_kg;
+        let tips = mass * G * pose.height;
+        let (wanted, most) = if on_ground {
+            let falls = pose.height * mass * (G * pose.sin - self.given * pose.cos);
+            (self.about * self.hastens - falls, lean.couple_share * tips)
         } else {
             let own = desc.chassis.inertia[2];
-            (own * hastens, lean.air_share * mass * G * height)
+            (own * self.hastens, lean.air_share * tips)
         };
-        out.couple = nose * (balance * within(wanted, -cap, cap));
+        desc.assists.balance * within(wanted, -most, most)
+    }
 
-        // What is left to brake and pull with, and what leaves both wheels on the ground.
-        let uses = (G * sin / cos).abs().max((given / mass).abs()).min(holds);
-        let left = (holds * holds - uses * uses).max(0.0).sqrt();
-        let keep = lean.keep_load.map(|part| 1.0 - part);
+    /// What is left of the ground to brake and to pull with, as far as both wheels stay on it.
+    fn brakes_and_pulls(&self, ridden: &Ridden<'_>, pose: &Pose, before: &Wheels, out: &mut Rider) {
+        let (desc, lean) = (ridden.desc, &ridden.desc.lean);
+        let wheels = [0, 1].map(|k| &desc.axles[k].wheel);
+        let mass = desc.chassis.mass_kg;
+        let uses = pose
+            .holds_lean()
+            .abs()
+            .max(self.given.abs())
+            .min(self.holds);
+        let left = (self.holds * self.holds - uses * uses).max(0.0).sqrt();
         // The more of the ground the turn uses, the more the rear needs to hold it with.
-        let eases = 1.0 - lean.ease * uses / holds.max(1e-3);
-        let stops = left.min(eases * keep[1] * G * places[0].max(0.0) / stands);
-        let pulls = left.min(keep[0] * G * (-places[1]).max(0.0) / stands);
-        let slows = input.brake / whole * stops;
-        // What the engine holds the rear wheel back with, with the throttle closed.
-        let radius = axles[1].wheel.radius_m;
-        let gear = before.drivetrain.gear;
-        let turning = states[1].spin_rad_s.max(fast / radius.max(0.01));
-        let held = ridden.line.held_back(desc, gear, turning) / radius.max(0.01) / mass;
-        let output = fast / radius.max(0.01);
-        let (pull, turns_with) = ridden
-            .line
-            .pull(desc, gear.max(1), output)
-            .unwrap_or_default();
-        let turns_with = [0.0, if gear > 0 { turns_with } else { 0.0 }];
-        let loads = [
-            (share(0) * G + slows * stands / base) * mass,
-            (share(1) * G - slows * stands / base) * mass,
-        ];
-        let parts = loads.map(|n| n.max(0.0) / (mass * G));
-        // The rear brakes with the engine first, and a touch of throttle takes off what is too much.
-        let slowed = parts.map(|part| slows * part);
-        let may = if input.brake > 0.0 { slowed[1] } else { 0.5 * left * parts[1] };
-        let over = (held - may).max(0.0);
-        out.brake_nm = Some([0, 1].map(|k| {
-            let wheel = &axles[k].wheel;
-            let by_engine = if k == 1 { held.min(slowed[1]) } else { 0.0 };
-            // What turns with the wheel slows down with it.
-            let turns = (wheel.inertia + turns_with[k]) * slowing.clamp(0.0, slows) / wheel.radius_m;
-            ((slowed[k] - by_engine) * mass * wheel.radius_m + turns).min(axles[k].brake_torque_nm)
-        }));
-        if input.throttle > 0.0 || over > 0.0 {
-            // A clutch that slips takes what the engine gives at its own speed.
-            let slips = ridden.line.slipping(desc, &before.drivetrain);
-            let turns: f32 = turns_with[1] + axles[0].wheel.inertia + axles[1].wheel.inertia;
-            let pull = pull * slips / radius / (mass + turns / (radius * radius));
-            // Over a crest or a bump, or as it is thrown upright, the nose may still rise.
-            let pulls = if grounded[1] {
-                let from = vec3(states[1].normal);
-                let lifts = det::atan2(nose.dot(from), up.dot(from));
-                let soon = lifts + lean.look_s * ridden.angular.dot(right);
-                pulls * (1.0 - (soon / lean.lift_rad).clamp(0.0, 1.0))
-            } else {
-                pulls
-            };
-            // From all of the hold back to all of the pull.
-            let range = (pull + held).max(1e-3);
-            input.throttle = input
-                .throttle
-                .min((pulls + held) / range)
-                .max((over / range).min(1.0));
-        }
-        out
-    }
+        let eases = 1.0 - lean.ease_rear * uses / self.holds.max(1e-3);
+        let lifts = |arm: f32| G * arm.max(0.0) / pose.stands();
+        let stops = left.min(eases * (1.0 - lean.keep_rear) * lifts(pose.places[0]));
+        let pulls = left.min((1.0 - lean.keep_front) * lifts(-pose.places[1]));
 
-    pub fn push(&self, chassis: &ChassisKinematics, out: &mut ChassisForces, dt: f32) {
-        let force = self.couple.cross(self.up) * (0.5 * dt);
-        if force == Vec3::ZERO || !finite(force) {
-            return;
-        }
-        for (force, arm) in [(force, self.up), (-force, -self.up)] {
-            out.push(force, chassis.position.offset(self.com + arm), None);
-        }
+        let slows = self.brake * stops;
+        let parts = pose.carries(slows).map(|part| part.max(0.0));
+        let slowed = parts.map(|part| slows * part);
+        // The engine holds the rear wheel back too. The rear brakes with that first, and a touch of
+        // throttle takes off what is too much.
+        let train = &before.drivetrain;
+        let radius = wheels[1].radius_m;
+        let output = pose.speed.abs() / radius;
+        let turning = before.states[1].spin_rad_s.max(output);
+        let held = ridden.line.held_back(desc, train.gear, turning) / radius / mass;
+        let (nm, turns) = ridden
+            .line
+            .pull(desc, train.gear.max(1), output)
+            .unwrap_or_default();
+        let with = [0.0, if train.gear > 0 { turns } else { 0.0 }];
+        out.brake_nm = Some([0, 1].map(|k| {
+            let by_engine = if k == 1 { held.min(slowed[1]) } else { 0.0 };
+            // What turns with a wheel slows down with it.
+            let inertia = wheels[k].inertia + with[k];
+            let turns = inertia * self.slowing.clamp(0.0, slows) / wheels[k].radius_m;
+            let brakes = (slowed[k] - by_engine) * mass * wheels[k].radius_m + turns;
+            brakes.min(desc.axles[k].brake_torque_nm)
+        }));
+        // A clutch that slips takes what the engine gives at its own speed.
+        let nm = nm * ridden.line.slipping(desc, train);
+        let turns = with[1] + wheels[0].inertia + wheels[1].inertia;
+        let may = if self.brake > 0.0 {
+            slowed[1]
+        } else {
+            0.5 * left * parts[1]
+        };
+        out.pull = Pull {
+            full: nm / radius / (mass + turns / (radius * radius)),
+            held,
+            most: pulls,
+            over: (held - may).max(0.0),
+        };
     }
+}
+
+/// How far a two-wheeler is from being steered by its lock, 0, to being steered by its lean, 1.
+fn blend(ridden: &Ridden<'_>, pose: &Pose) -> f32 {
+    let slow = ridden.desc.lean.slow_mps;
+    ((pose.speed.abs() - slow) / slow).clamp(0.0, 1.0)
+}
+
+fn whole_lock(ridden: &Ridden<'_>) -> f32 {
+    ridden.desc.axles[0].max_steer_rad.abs() * ridden.damage.steering()
+}
+
+/// The lock that a turn takes: at a speed at which the ground holds the tightest one, some is left
+/// to balance with.
+fn lock(ridden: &Ridden<'_>, pose: &Pose) -> f32 {
+    whole_lock(ridden) * (1.0 - ridden.desc.lean.spare_lock * blend(ridden, pose))
 }

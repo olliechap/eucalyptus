@@ -253,6 +253,8 @@ pub struct VehicleShown {
     pub gear: i8,
     pub throttle: f32,
     pub brake: f32,
+    /// [`VehicleTelemetry::fallen`].
+    pub fallen: bool,
     pub wheels: [ShownWheel; MAX_WHEELS],
 }
 
@@ -277,6 +279,7 @@ impl VehicleShown {
             gear: train.gear,
             throttle,
             brake,
+            fallen: wheels.has_fallen(),
             ..Self::default()
         };
         if let Some((redline, _)) = model.driveline().redline_and_clutch()

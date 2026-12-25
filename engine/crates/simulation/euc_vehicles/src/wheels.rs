@@ -126,6 +126,12 @@ impl Wheels {
         &self.drivetrain
     }
 
+    /// Whether this is a two-wheeler that nobody holds any more: it leant or slid too far, or was
+    /// hit too hard. It stays so until [`crate::stand_up_vehicle`] or [`crate::repair_vehicle`].
+    pub fn has_fallen(&self) -> bool {
+        self.fallen
+    }
+
     /// The dynamic body a wheel stood on in the last step.
     pub fn stood_on(&self, wheel: usize) -> Option<BodyHandle> {
         let slot = usize::from(*self.slots.get(wheel)?);
@@ -633,6 +639,21 @@ impl<'a> Patch<'a> {
         }
     }
 
+    /// What the tyre gives along and across as it is bent, for each newton on it.
+    fn holding(&self, bend: [f32; 2]) -> [f32; 2] {
+        let slip = [0, 1].map(|k| bend[k] / self.relaxation_m[k]);
+        let ctx = TyreContext {
+            load_n: self.load_n,
+            slip_ratio: slip[0],
+            slip_angle: det::atan2(slip[1], 1.0),
+            surface_grip: self.grip,
+            camber: 0.0,
+            speed_mps: 0.0,
+        };
+        let forces = self.model.forces(self.params, &ctx);
+        [forces.fx, forces.fy].map(|f| f / self.load_n)
+    }
+
     /// How the tyre answers around `spin`.
     fn line(&self, bend: [f32; 2], spin: f32, h: f32) -> TyreLine {
         if self.limit_n <= 0.0 {
@@ -992,6 +1013,33 @@ pub fn step_vehicle(
         desc.chassis.mass_kg,
     );
     let rider = if desc.class.is_two_wheeler() {
+        let weighs = desc.chassis.mass_kg * STANDARD_GRAVITY / wheel_count;
+        // From how each tyre is bent, as a vehicle that came by the network knows no more.
+        let holds = [0, 1].map(|k| {
+            let (axle, state) = (&desc.axles[k], &before.states[k]);
+            if !state.grounded || ctx.damage.is_lost(k) {
+                return [0.0; 2];
+            }
+            let radius = ctx.damage.radius_m(k, &axle.wheel);
+            let reach = axle.wheel.suspension.rest_length_m + radius;
+            let point = turn.rotate(vec3(axle.position)) - up * reach;
+            let ahead = turn.rotate(-Vec3::Z);
+            let across = ahead.cross(Vec3::Y).normalize_or_zero();
+            let kg = [ahead, across].map(|to| moved_kg(point, to) / wheel_count);
+            Patch::new(
+                ctx.tyres.model(),
+                &axle.wheel.tyre,
+                radius,
+                weighs,
+                grips[k],
+                [0.0; 2],
+                [0.0; 2],
+                true,
+                kg,
+                (ctx.dt, ctx.tick_dt),
+            )
+            .holding(state.deflection_m)
+        });
         let ridden = Ridden {
             desc,
             line: model.driveline(),
@@ -1000,6 +1048,7 @@ pub fn step_vehicle(
             linear: chassis.linear - carried,
             angular: chassis.angular - turned,
             grips: [grips[0], grips[1]],
+            holds,
             dt: ctx.dt,
         };
         Rider::new(&ridden, &mut input, chassis, &before)
@@ -1083,6 +1132,10 @@ pub fn step_vehicle(
             wheels,
             (&dampers, ctx.dt),
         );
+    }
+
+    if let Some(rear) = found[1].as_ref().filter(|_| desc.class.is_two_wheeler()) {
+        rider.keep_down(desc, &mut input, chassis, rear.normal);
     }
 
     first = 0;
@@ -1321,7 +1374,7 @@ pub fn step_vehicle(
         (moved_kg(pressure, through.normalize_or_zero()), per_kg),
         ctx.dt,
     );
-    rider.push(chassis, &mut out, ctx.dt);
+    rider.push(desc, chassis, &mut out, ctx.dt);
     if finite(air) && air != Vec3::ZERO {
         out.push(air, chassis.position.offset(pressure), None);
     }

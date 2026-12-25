@@ -104,7 +104,7 @@ struct NetWheel {
 ///
 /// [`Self::to_bytes`] and [`Self::from_bytes`] are its form on the wire: at most
 /// [`Self::MAX_BYTES`]. A car takes 32 on surface 0, 34 on another and 40 with each wheel on
-/// ground of its own, and 2 more in a shift.
+/// ground of its own, and 2 more in a shift. A two-wheeler takes 22, and 24 in a shift.
 ///
 /// It describes a vehicle that steps on every tick, as every predicted one does. A Reduced vehicle
 /// between the two halves of its step has an impulse yet to come that is not in it.
@@ -113,6 +113,8 @@ pub struct VehicleNetState {
     count: u8,
     /// False before a vehicle's first step: it then starts as a new one does.
     started: bool,
+    /// [`Wheels::has_fallen`]; on the wire only for two wheels.
+    fallen: bool,
     engine: i16,
     gear: i8,
     /// [`Drivetrain::clutch_nm`]; 0 in a shift, whose clutch is open.
@@ -124,6 +126,9 @@ pub struct VehicleNetState {
     drift: Option<NetDrift>,
     wheels: [NetWheel; MAX_WHEELS],
 }
+
+/// The one count of wheels that says more: whether the vehicle fell.
+const TWO_WHEELS: u8 = 2;
 
 /// The largest whole number of a signed field.
 const fn top(bits: u32) -> i32 {
@@ -212,7 +217,7 @@ impl VehicleNetState {
         let train = ENGINE_BITS + GEAR_BITS + 1 + SHIFT_BITS + TORQUE_BITS + GEAR_BITS;
         let wheel = RIM_BITS + 1 + GROUND_BITS + 2 * STILL_BEND_BITS;
         // With no drift, its bends are the wide ones; that is the larger from five wheels on.
-        let bits = 1 + COUNT_BITS + train + YAW_BITS + 1 + 2;
+        let bits = 1 + COUNT_BITS + 1 + train + YAW_BITS + 1 + 2;
         (bits as usize + MAX_WHEELS * wheel as usize).div_ceil(8)
     };
 
@@ -226,6 +231,7 @@ impl VehicleNetState {
         let rim = NEAR_RIM_MPS / FASTEST_RIM_MPS * top(RIM_BITS) as f32;
         self.count == other.count
             && self.started == other.started
+            && self.fallen == other.fallen
             && self.gear == other.gear
             && shifts(self) == shifts(other)
             && near(self.engine, other.engine, engine)
@@ -254,6 +260,7 @@ impl VehicleNetState {
         }
         out.count = wheels.count;
         out.started = true;
+        out.fallen = wheels.fallen && wheels.count == TWO_WHEELS;
 
         let ranges = DriveRanges::new(model);
         let train = &wheels.drivetrain;
@@ -360,6 +367,7 @@ impl VehicleNetState {
                 ..Drivetrain::default()
             },
             step_s: dt,
+            fallen: self.fallen,
             ..Wheels::default()
         };
         if let Some(shift) = &self.shift {
@@ -451,6 +459,9 @@ impl VehicleNetState {
             return Ok(());
         }
         w.write_bits(u64::from(self.count), COUNT_BITS)?;
+        if self.count == TWO_WHEELS {
+            w.write_bool(self.fallen)?;
+        }
         signed(w, self.engine, ENGINE_BITS)?;
         w.write_bits((i64::from(self.gear) + 1) as u64, GEAR_BITS)?;
         w.write_bool(self.shift.is_some())?;
@@ -517,6 +528,9 @@ impl VehicleNetState {
         out.count = r.read_bits(COUNT_BITS)? as u8;
         if usize::from(out.count) > MAX_WHEELS {
             return Err(BitError::OutOfRange);
+        }
+        if out.count == TWO_WHEELS {
+            out.fallen = r.read_bool()?;
         }
         out.engine = read_signed(r, ENGINE_BITS)?;
         out.gear = r.read_bits(GEAR_BITS)? as i8 - 1;

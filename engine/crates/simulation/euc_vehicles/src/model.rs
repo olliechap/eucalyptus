@@ -119,6 +119,7 @@ impl VehicleModel {
                 ends(&desc),
                 settled(&desc, &DamageEffects::default(), &[]).0,
                 vec3(desc.chassis.com_offset),
+                desc.class.is_two_wheeler().then_some(desc.lean.most_rad),
             ),
             stiffest: stiffest(&desc),
             damage_layout: damage_layout(&desc.damage),

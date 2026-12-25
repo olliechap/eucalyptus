@@ -724,46 +724,68 @@ impl Default for AssistDesc {
     }
 }
 
-/// Two-wheelers: how the rider leans, balances and holds the vehicle.
+/// Two-wheelers: how the rider leans, balances and holds the vehicle, and when they let go of it.
+/// [`AssistDesc::balance`] says whether anybody does.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[reflect(path = "euc_vehicles::LeanDesc")]
 #[serde(default)]
 pub struct LeanDesc {
-    /// The deepest the rider leans it.
+    /// The deepest the rider leans it. A vehicle whose collider touches the ground before that
+    /// scrapes, and is thrown up by it; nothing checks the shape for it.
     #[reflect(hint(unit = "rad"))]
     pub most_rad: f32,
-    /// How fast it comes to a lean: about 3 over this is how long it takes.
+    /// How fast what is missing of a lean is made up: about 4 over this is how long it takes.
     #[reflect(hint(unit = "rad/s"))]
     pub pace_rad_s: f32,
-    /// How much harder or softer than a lean needs the front tyre pushes across to change it.
+    /// The fastest it leans over. Thrown from side to side faster than about 3.5 rad/s, a vehicle
+    /// leaves the ground.
+    #[reflect(hint(unit = "rad/s"))]
+    pub rate_rad_s: f32,
+    /// How much harder, or softer, than the lean needs the tyres push across to change it. This is
+    /// what countersteering is worth.
     #[reflect(hint(unit = "m/s²"))]
     pub counter_mps2: f32,
+    /// How the handlebars go along with a front wheel that is pushed off its way: 0 holds them, 1
+    /// lets them follow it.
+    #[reflect(hint(range(min = 0, max = 1)))]
     pub follow: f32,
-    pub ease: f32,
+    /// How far they are turned for each radian per second that the vehicle turns too slowly.
+    #[reflect(hint(unit = "s"))]
     pub steady_s: f32,
-    pub rate_rad_s: f32,
     /// The most the rider's own weight does, as a share of the vehicle's weight times the height
-    /// of its centre of mass, and the same in the air.
+    /// of its centre of mass, and the same in the air. 1 would lift a vehicle that lies flat.
     pub couple_share: f32,
     pub air_share: f32,
-    /// Slower than this it is steered by its lock alone, and from twice this by its lean alone.
+    /// Slower than this `steer` is a share of the lock, and from twice this it is a share of the
+    /// deepest turn.
     #[reflect(hint(unit = "m/s"))]
     pub slow_mps: f32,
-    /// How much of what the ground holds the rider uses.
+    /// How much of the lock a turn leaves, at twice that speed and above, to balance with.
+    #[reflect(hint(range(min = 0, max = 1)))]
+    pub spare_lock: f32,
+    /// How much of what the ground holds the rider uses, and how much of that a turn takes at most:
+    /// the rest keeps up its speed.
     #[reflect(hint(range(min = 0, max = 1)))]
     pub grip_share: f32,
-    /// How much of the load it has standing the rider leaves on either wheel as they brake and
-    /// pull.
     #[reflect(hint(range(min = 0, max = 1)))]
-    pub keep_load: [f32; 2],
-    /// How far the nose may rise, over a bump, before the throttle is closed, and how far ahead
-    /// that is looked for.
+    pub turn_share: f32,
+    /// How much of the most that would lift the wheel the rider leaves out: of the pull, for the
+    /// front, and of the brakes, for the rear.
+    #[reflect(hint(range(min = 0, max = 1)))]
+    pub keep_front: f32,
+    #[reflect(hint(range(min = 0, max = 1)))]
+    pub keep_rear: f32,
+    /// How much of the brakes a turn that uses all of the ground takes away beside that.
+    #[reflect(hint(range(min = 0, max = 1)))]
+    pub ease_rear: f32,
+    /// How far the nose may rise, over a bump or under full throttle, before the throttle is
+    /// closed, and how far ahead the rider sees it coming.
     #[reflect(hint(unit = "rad"))]
     pub lift_rad: f32,
     #[reflect(hint(unit = "s"))]
     pub look_s: f32,
-    /// The rider lets go of a vehicle that leans further than this, and of one whose rear slides
-    /// further to the side.
+    /// The rider lets go of a vehicle that leans further than this, and, above `slow_mps`, of one
+    /// whose rear slides further to the side.
     #[reflect(hint(unit = "rad"))]
     pub fallen_rad: f32,
     #[reflect(hint(unit = "rad"))]
@@ -778,23 +800,73 @@ impl Default for LeanDesc {
         Self {
             most_rad: 0.85,
             pace_rad_s: 6.0,
+            rate_rad_s: 2.0,
             counter_mps2: 5.0,
             follow: 0.3,
-            ease: 0.75,
-            
             steady_s: 0.1,
-            rate_rad_s: 2.0,
             couple_share: 0.8,
             air_share: 0.1,
             slow_mps: 3.0,
+            spare_lock: 0.4,
             grip_share: 0.92,
-            keep_load: [0.1, 0.25],
+            turn_share: 0.95,
+            keep_front: 0.1,
+            keep_rear: 0.25,
+            ease_rear: 0.75,
             lift_rad: 0.3,
             look_s: 0.4,
             fallen_rad: 1.2,
             slide_rad: 0.6,
             thrown_mps: 4.0,
         }
+    }
+}
+
+/// The deepest lean and slide a rider can be asked to hold: a quarter turn has no tangent.
+const DEEPEST_LEAN_RAD: f32 = 1.4;
+
+impl LeanDesc {
+    fn validate(&self) -> Result<(), VehicleError> {
+        for (name, value) in [
+            ("most_rad", self.most_rad),
+            ("pace_rad_s", self.pace_rad_s),
+            ("rate_rad_s", self.rate_rad_s),
+            ("slow_mps", self.slow_mps),
+            ("grip_share", self.grip_share),
+            ("lift_rad", self.lift_rad),
+            ("slide_rad", self.slide_rad),
+            ("thrown_mps", self.thrown_mps),
+        ] {
+            positive(&format!("lean.{name}"), value)?;
+        }
+        for (name, value) in [
+            ("counter_mps2", self.counter_mps2),
+            ("steady_s", self.steady_s),
+            ("look_s", self.look_s),
+        ] {
+            not_negative(&format!("lean.{name}"), value)?;
+        }
+        for (name, value) in [
+            ("follow", self.follow),
+            ("couple_share", self.couple_share),
+            ("air_share", self.air_share),
+            ("spare_lock", self.spare_lock),
+            ("grip_share", self.grip_share),
+            ("turn_share", self.turn_share),
+            ("keep_front", self.keep_front),
+            ("keep_rear", self.keep_rear),
+            ("ease_rear", self.ease_rear),
+        ] {
+            unit(&format!("lean.{name}"), value)?;
+        }
+        if self.fallen_rad <= self.most_rad || self.fallen_rad > DEEPEST_LEAN_RAD {
+            return invalid(format!(
+                "lean.fallen_rad is {}; it must be above lean.most_rad ({}) and at most \
+                 {DEEPEST_LEAN_RAD}",
+                self.fallen_rad, self.most_rad
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -1417,7 +1489,8 @@ impl VehicleDesc {
             "assists.stability_yaw_gain",
             self.assists.stability_yaw_gain,
         )?;
-        unit("assists.balance", self.assists.balance)
+        unit("assists.balance", self.assists.balance)?;
+        self.lean.validate()
     }
 
     fn validate_damage_and_seats(&self) -> Result<(), VehicleError> {

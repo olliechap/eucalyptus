@@ -88,9 +88,9 @@ pub use damage::{
 pub use desc::{
     sample_curve, AeroDesc, AssistDesc, AxleDesc, BuoyancyPoint, ChassisDesc, ControlAxis,
     CurvePoint, DamageComponentDesc, DamageDesc, DamagePart, DiffDesc, DiffKind, DiffLocation,
-    EngineDesc, GearboxDesc, HullDesc, LodDesc, MagicFormulaParams, RotorDesc, SeatDesc, SeatRole,
-    SuspensionDesc, TyreParams, VehicleClass, VehicleDesc, WheelDesc, WingSurfaceDesc, MAX_AXLES,
-    MAX_BUOYANCY_POINTS, MAX_CURVE_POINTS, MAX_DAMAGE_COMPONENTS, MAX_SEATS, MAX_WHEELS,
+    EngineDesc, GearboxDesc, HullDesc, LeanDesc, LodDesc, MagicFormulaParams, RotorDesc, SeatDesc,
+    SeatRole, SuspensionDesc, TyreParams, VehicleClass, VehicleDesc, WheelDesc, WingSurfaceDesc,
+    MAX_AXLES, MAX_BUOYANCY_POINTS, MAX_CURVE_POINTS, MAX_DAMAGE_COMPONENTS, MAX_SEATS, MAX_WHEELS,
     MAX_WING_SURFACES,
 };
 pub use drivetrain::Drivetrain;
@@ -110,7 +110,7 @@ pub use plugin::{
     VehicleSet, VehicleSettings, VehiclesPlugin, CHASSIS, DAMAGE, FOLLOW, LOD, SETTING_KEYS,
     SIMULATE, TELEMETRY,
 };
-pub use repair::repair_vehicle;
+pub use repair::{repair_vehicle, stand_up_vehicle};
 pub use schema::{register_types, schema_json, SCHEMA_FORMAT, SCHEMA_TYPES};
 pub use spawn::{chassis_body, spawn_vehicle, spawn_vehicle_with, Vehicle, VehicleSpawn};
 pub use surface::{SurfaceGrip, SurfaceGripTable};

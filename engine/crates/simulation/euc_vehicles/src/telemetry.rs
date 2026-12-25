@@ -5,16 +5,17 @@
 //! reads nothing back, so telemetry can never change how a vehicle drives.
 
 use euc_ecs::{Component, Entity, Event, QueryState, World};
-use euc_math::{det, Vec3, WorldPos};
+use euc_math::{det, Quat, Vec3, WorldPos};
 use euc_physics::{
     CollisionEvent, PhysicsMaterialId, PhysicsWorld, SurfaceType, Velocity, WorldTransform,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::drivetrain::rpm;
+use crate::lean::RiderMotions;
 use crate::{
     ChassisKinematics, DamageComponentId, DamageSummary, Vehicle, VehicleInput, VehicleModel,
-    VehicleShown, WheelState, Wheels, MAX_WHEELS,
+    VehicleModels, VehicleSettings, VehicleShown, WheelState, Wheels, MAX_WHEELS,
 };
 
 /// One wheel, for sound, smoke, dust and rumble.
@@ -80,6 +81,10 @@ pub struct VehicleTelemetry {
     pub throttle: f32,
     /// It has wheels and none of them touches the ground.
     pub airborne: bool,
+    /// How far a two-wheeler leans, to the right; 0 for any other vehicle.
+    pub lean_rad: f32,
+    /// A two-wheeler lies, or is about to: [`Wheels::has_fallen`].
+    pub fallen: bool,
     pub damage: DamageSummary,
     count: u8,
     wheels: [WheelTelemetry; MAX_WHEELS],
@@ -108,6 +113,8 @@ impl VehicleTelemetry {
             engine_load: shown.throttle,
             gear: shown.gear,
             throttle: shown.throttle,
+            lean_rad: leans(model, chassis.rotation),
+            fallen: shown.fallen,
             count: model.desc().wheel_count() as u8,
             ..Self::default()
         }
@@ -128,9 +135,16 @@ impl VehicleTelemetry {
                 out.speed_mps = speed;
             }
         }
+        if let (Some(at), Some(model)) = (
+            world.get::<WorldTransform>(vehicle),
+            model_of(world, vehicle),
+        ) {
+            out.lean_rad = leans(model, at.rotation);
+        }
         let Some(wheels) = world.get::<Wheels>(vehicle) else {
             return out;
         };
+        out.fallen = wheels.has_fallen();
         let train = wheels.drivetrain();
         out.engine_rpm = train.engine_rpm();
         out.engine_load = train.load;
@@ -177,11 +191,33 @@ pub enum VehicleEvent {
     TyreBurst { vehicle: Entity, wheel: u8 },
     /// The fuel tank gave way in a vehicle that can burn.
     CaughtFire { vehicle: Entity },
+    /// Nobody holds a two-wheeler any more: it leant or slid too far, or was hit too hard. Raised
+    /// once for each fall. Who sat on it is the game's to know.
+    RiderEjected {
+        vehicle: Entity,
+        /// How fast the driver's seat went before the fall, or the crash, slowed it.
+        velocity: Vec3,
+    },
     /// It burnt until it exploded. The blast is the game's.
     Destroyed { vehicle: Entity },
 }
 
 impl Event for VehicleEvent {}
+
+fn model_of(world: &World, vehicle: Entity) -> Option<&VehicleModel> {
+    let vehicle = world.get::<Vehicle>(vehicle)?;
+    world.resource::<VehicleModels>()?.get(vehicle.model)
+}
+
+/// How far a two-wheeler turned like this leans to the right.
+fn leans(model: &VehicleModel, turn: Quat) -> f32 {
+    if !model.desc().class.is_two_wheeler() {
+        return 0.0;
+    }
+    let (up, nose) = (turn.rotate(Vec3::Y), turn.rotate(-Vec3::Z));
+    let right = nose.cross(Vec3::Y).normalize_or_zero();
+    det::atan2(up.dot(right), up.y)
+}
 
 /// The `vehicles.telemetry` system.
 #[derive(Default)]
@@ -189,6 +225,8 @@ pub(crate) struct TelemetrySystem {
     vehicles: Option<QueryState<(Entity, &'static Vehicle)>>,
     entities: Vec<Entity>,
     events: Vec<VehicleEvent>,
+    /// Two-wheelers that were hit, and how hard: 1 is what throws a rider off.
+    hits: Vec<(Entity, f32)>,
 }
 
 impl TelemetrySystem {
@@ -199,15 +237,78 @@ impl TelemetrySystem {
         self.entities.clear();
         self.entities
             .extend(vehicles.iter(world).map(|(entity, _)| entity));
+        self.throw(world);
         for vehicle in &self.entities {
             let now = VehicleTelemetry::of(world, *vehicle);
+            // One without a step this tick came as it is, out of a saved game or a message.
+            let motion = world
+                .resource::<RiderMotions>()
+                .and_then(|m| m.of(*vehicle));
+            if now.fallen
+                && let Some(velocity) = motion
+                && world
+                    .get::<VehicleTelemetry>(*vehicle)
+                    .is_some_and(|had| !had.fallen)
+            {
+                self.events.push(VehicleEvent::RiderEjected {
+                    vehicle: *vehicle,
+                    velocity,
+                });
+            }
             if let Some(telemetry) = world.get_mut::<VehicleTelemetry>(*vehicle) {
                 *telemetry = now;
             }
         }
+        if let Some(motions) = world.resource_mut::<RiderMotions>() {
+            motions.clear();
+        }
         self.impacts(world);
         for event in self.events.drain(..) {
             world.send_event(event);
+        }
+    }
+
+    /// Has whoever rides a two-wheeler that was hit hard enough let go of it, where hits are this
+    /// world's to decide.
+    fn throw(&mut self, world: &mut World) {
+        self.hits.clear();
+        let (Some(physics), Some(settings)) = (
+            world.resource::<PhysicsWorld>(),
+            world.resource::<VehicleSettings>(),
+        ) else {
+            return;
+        };
+        if !settings.takes_damage {
+            return;
+        }
+        for event in physics.events() {
+            let CollisionEvent::Impact { a, b, impulse, .. } = *event else {
+                continue;
+            };
+            for vehicle in [a, b] {
+                if world.get::<Wheels>(vehicle).is_none_or(Wheels::has_fallen) {
+                    continue;
+                }
+                let Some(desc) = model_of(world, vehicle).map(VehicleModel::desc) else {
+                    continue;
+                };
+                if !desc.class.is_two_wheeler() {
+                    continue;
+                }
+                // Whatever struck it in the tick, together.
+                let slowed = impulse / desc.chassis.mass_kg / desc.lean.thrown_mps;
+                match self.hits.iter_mut().find(|(hit, _)| *hit == vehicle) {
+                    Some((_, by)) => *by += slowed,
+                    None => self.hits.push((vehicle, slowed)),
+                }
+            }
+        }
+        for (vehicle, by) in &self.hits {
+            if *by >= 1.0
+                && let Some(wheels) = world.get_mut::<Wheels>(*vehicle)
+            {
+                wheels.fallen = true;
+            }
         }
     }
 
