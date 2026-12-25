@@ -11,7 +11,11 @@ use euc_physics::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Vehicle, VehicleInput, WheelState, Wheels, MAX_WHEELS};
+use crate::drivetrain::rpm;
+use crate::{
+    ChassisKinematics, DamageComponentId, DamageSummary, Vehicle, VehicleInput, VehicleModel,
+    VehicleShown, WheelState, Wheels, MAX_WHEELS,
+};
 
 /// One wheel, for sound, smoke, dust and rumble.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -76,6 +80,7 @@ pub struct VehicleTelemetry {
     pub throttle: f32,
     /// It has wheels and none of them touches the ground.
     pub airborne: bool,
+    pub damage: DamageSummary,
     count: u8,
     wheels: [WheelTelemetry; MAX_WHEELS],
 }
@@ -86,6 +91,30 @@ impl VehicleTelemetry {
     /// Its wheels, axle by axle, left before right.
     pub fn wheels(&self) -> &[WheelTelemetry] {
         &self.wheels[..usize::from(self.count).min(MAX_WHEELS)]
+    }
+
+    /// All of a vehicle that somebody else simulates but its wheels, which are as many as it has
+    /// and in the air.
+    pub(crate) fn shown(
+        model: &VehicleModel,
+        chassis: &ChassisKinematics,
+        shown: &VehicleShown,
+    ) -> Self {
+        let redline = model.driveline().redline_and_clutch();
+        let speed = -chassis.linear.dot(chassis.rotation.rotate(Vec3::Z));
+        Self {
+            speed_mps: if speed.is_finite() { speed } else { 0.0 },
+            engine_rpm: shown.engine * redline.map_or(0.0, |(redline, _)| rpm(redline)),
+            engine_load: shown.throttle,
+            gear: shown.gear,
+            throttle: shown.throttle,
+            count: model.desc().wheel_count() as u8,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn wheels_mut(&mut self) -> &mut [WheelTelemetry; MAX_WHEELS] {
+        &mut self.wheels
     }
 
     fn of(world: &World, vehicle: Entity) -> Self {
@@ -137,6 +166,19 @@ pub enum VehicleEvent {
         /// The surface struck.
         surface: SurfaceType,
     },
+    /// A component lost health: how much is left, in the description's units. Not raised for what
+    /// an explosion takes.
+    ComponentDamaged {
+        vehicle: Entity,
+        component: DamageComponentId,
+        health: f32,
+    },
+    /// A tyre gave way, and its wheel rolls on the rim.
+    TyreBurst { vehicle: Entity, wheel: u8 },
+    /// The fuel tank gave way in a vehicle that can burn.
+    CaughtFire { vehicle: Entity },
+    /// It burnt until it exploded. The blast is the game's.
+    Destroyed { vehicle: Entity },
 }
 
 impl Event for VehicleEvent {}

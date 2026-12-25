@@ -99,7 +99,7 @@ pub use tick_interp::{
     RESET_ALPHA_ORDER,
 };
 pub use types::{
-    BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc, ColliderHandle, CollisionLayer,
+    BodyDesc, BodyHandle, BodyKind, BodyMotion, Ccd, ColliderDesc, ColliderHandle, CollisionLayer,
     CollisionMatrix, CombineMode, JointDesc, JointHandle, JointKind, LayerMask, MassProps,
     MaterialTable, PhysicsError, PhysicsMaterial, PhysicsMaterialId, ShapeRef, StaticBatchId,
     SurfaceType,

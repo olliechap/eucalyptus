@@ -16,26 +16,43 @@
 //! whose tyres push the chassis. The assists a description switches on ([`AssistDesc`]) keep the
 //! wheels from locking and spinning and the vehicle from sliding, and the air drags and presses.
 //!
+//! A [`VehicleLod`] hands a vehicle's [`Fidelity`] to the distance from the nearest
+//! [`VehicleFocus`]: near ones run the whole step, farther ones a cheaper one every other tick, and
+//! the farthest follow a [`KinematicPath`] without a body.
+//!
 //! After the physics step every vehicle's [`VehicleTelemetry`] says how it drives, and its chassis'
 //! collisions come out as [`VehicleEvent`]s: what audio, effects, the HUD and haptics read.
 //!
 //! A [`VehicleNetState`] is all of a vehicle that its next step reads, beside its body, in a few
 //! dozen bytes: what a server sends a client that simulates the vehicle itself.
 //!
-//! The rest arrives module by module: the damage (VEH-12) adds its types with the code that fills
-//! them.
+//! A vehicle that something else moves, as a client's that follows its server, says so with an
+//! [`ExternalVehicle`]; a [`VehicleStepper`] steps the ones a client predicts, and [`show_vehicle`]
+//! gives the telemetry of the ones it only sees.
+//!
+//! What strikes a vehicle damages the parts its description names ([`VehicleDamage`]), and the step
+//! feels it ([`DamageEffects`]): an engine that pulls less, steering that pulls to one side, a tyre
+//! that bursts, a wheel that comes off.
 //!
 //! This is a shared crate: a dedicated server links it. It names no rendering, windowing or
 //! audio crate, and reads no wall clock.
 
 mod assists;
+mod damage;
 mod desc;
 mod drivetrain;
 mod error;
+mod external;
+mod follow;
+mod ground;
 mod input;
+mod lod;
 mod model;
 mod net;
+mod path;
 mod plugin;
+mod repair;
+mod ride;
 mod schema;
 mod spawn;
 mod surface;
@@ -46,6 +63,10 @@ mod wheels;
 
 pub mod examples;
 
+pub use damage::{
+    damage_vehicle, DamageComponentId, DamageEffects, DamagePhase, DamageSummary, StruckSide,
+    VehicleDamage, VehicleDamageNetState,
+};
 pub use desc::{
     sample_curve, AeroDesc, AssistDesc, AxleDesc, BuoyancyPoint, ChassisDesc, ControlAxis,
     CurvePoint, DamageComponentDesc, DamageDesc, DamagePart, DiffDesc, DiffKind, DiffLocation,
@@ -56,12 +77,21 @@ pub use desc::{
 };
 pub use drivetrain::Drivetrain;
 pub use error::VehicleError;
+pub use external::{
+    agreement_hash, rolling_wheels, show_vehicle, CarriedGround, ExternalVehicle, ShownWheel,
+    VehicleRules, VehicleShown, VehicleStepper,
+};
+pub use ground::{push_vehicles, MovingGround, Pushed};
 pub use input::{AssistMask, GearRequest, VehicleInput};
+pub use lod::{VehicleFocus, VehicleLod, VehicleLodStats, VEHICLE_METRICS};
 pub use model::{VehicleModel, VehicleModels};
 pub use net::VehicleNetState;
+pub use path::KinematicPath;
 pub use plugin::{
-    VehicleSet, VehicleSettings, VehiclesPlugin, CHASSIS, SETTING_KEYS, SIMULATE, TELEMETRY,
+    VehicleSet, VehicleSettings, VehiclesPlugin, CHASSIS, DAMAGE, FOLLOW, LOD, SETTING_KEYS,
+    SIMULATE, TELEMETRY,
 };
+pub use repair::repair_vehicle;
 pub use schema::{register_types, schema_json, SCHEMA_FORMAT, SCHEMA_TYPES};
 pub use spawn::{chassis_body, spawn_vehicle, spawn_vehicle_with, Vehicle, VehicleSpawn};
 pub use surface::{SurfaceGrip, SurfaceGripTable};
@@ -84,8 +114,9 @@ pub enum Fidelity {
     /// Every module, shape-cast wheels, every tick. Player vehicles and nearby AI.
     #[default]
     Full,
-    /// Ray wheels and one substep, with a table in place of the Magic Formula.
+    /// Ray wheels and one substep, with a table in place of the Magic Formula, and one step for
+    /// every two ticks at 60 Hz and above.
     Reduced,
-    /// Follows a caller-supplied path with no physics body.
+    /// Follows its [`KinematicPath`] with no physics body, or stands without one.
     Kinematic,
 }

@@ -93,12 +93,13 @@ fn told(world: &World, car: Entity) -> VehicleTelemetry {
     *world.get::<VehicleTelemetry>(car).unwrap()
 }
 
-/// Runs the ticks and collects what each sent.
+/// Runs the ticks and collects the impacts each sent.
 fn run(world: &mut World, ticks: usize) -> Vec<VehicleEvent> {
     let mut events = Vec::new();
     for _ in 0..ticks {
         world.run_schedule();
-        events.extend(world.events::<VehicleEvent>().copied());
+        let impacts = |event: &&VehicleEvent| matches!(event, VehicleEvent::Impact { .. });
+        events.extend(world.events::<VehicleEvent>().filter(impacts).copied());
     }
     events
 }
@@ -488,9 +489,24 @@ fn a_consumer_hears_a_drive_and_changes_nothing() {
         (engine[20].0 - 850.0 / 7_000.0).abs() < 0.01,
         "it idles first"
     );
-    assert!(engine
+    // It hits the wall hard enough to wreck the engine (VEH-12), which then runs down.
+    let crashed = cues
+        .iter()
+        .take_while(|cue| !matches!(cue, Cue::Crash { .. }))
+        .filter(|cue| matches!(cue, Cue::Engine { .. }))
+        .count();
+    assert!((400..900).contains(&crashed), "{crashed}");
+    assert!(engine[..crashed]
         .iter()
         .all(|(p, g)| (0.1..=1.001).contains(p) && (0.3..=1.0).contains(g)));
+    assert!(engine
+        .iter()
+        .all(|(p, g)| (0.0..=1.001).contains(p) && (0.0..=1.0).contains(g)));
+    let last = engine[899];
+    assert!(
+        last.0 < 0.1,
+        "a dead engine is silent, not idling: {last:?}"
+    );
     assert!(engine.iter().any(|(p, g)| *p > 0.85 && *g > 0.95));
 
     let story: Vec<&Cue> = cues

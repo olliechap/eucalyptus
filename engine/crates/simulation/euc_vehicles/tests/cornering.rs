@@ -1,13 +1,16 @@
 //! VEH-03: a rolling wheel corners as hard as its tyre model says, whatever its brake takes.
 
+use euc_asset_db::AssetId;
 use euc_ecs::{World, WorldDesc};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_physics::{
-    Collider, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, QueryFilter, ShapeRef, WorldTransform,
+    Collider, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, QueryFilter, ShapeRef, Velocity,
+    WorldTransform,
 };
 use euc_vehicles::{
-    examples, step_vehicle, AssistMask, ChassisKinematics, Fidelity, SurfaceGripTable, TyreContext,
-    TyreForces, TyreModelKind, TyreParams, VehicleInput, VehicleModel, VehicleStepContext,
+    examples, spawn_vehicle, step_vehicle, AssistMask, ChassisKinematics, DamageEffects, Fidelity,
+    SurfaceGripTable, TyreContext, TyreForces, TyreModelKind, TyreParams, VehicleInput,
+    VehicleModel, VehicleModels, VehicleSettings, VehicleSpawn, VehicleStepContext, VehiclesPlugin,
     WheelState, Wheels,
 };
 
@@ -61,7 +64,10 @@ fn carried(
         wetness: 0.0,
         substeps: 4,
         assists: AssistMask::NONE,
+        damage: DamageEffects::default(),
+        ground: None,
         dt: DT,
+        tick_dt: DT,
     };
     let axle = &model.desc().axles[0];
     let height = axle.wheel.suspension.rest_length_m + axle.wheel.radius_m - axle.position[1];
@@ -189,4 +195,80 @@ fn a_rolling_wheel_corners_as_its_tyre_says() {
         failed.len(),
         failed.join("\n")
     );
+}
+
+/// Through the schedule, on a steady circle, with Reduced's steps two ticks long: every tyre pushes
+/// as its model says for the load and the slip it has.
+#[test]
+fn a_car_on_a_circle_corners_as_its_tyres_say() {
+    const CAR: AssetId = AssetId(1);
+    let mut turns = Vec::new();
+    for fidelity in [Fidelity::Full, Fidelity::Reduced] {
+        for (tyres, steer) in TyreModelKind::ALL
+            .into_iter()
+            .flat_map(|tyres| [-0.1, 0.1].map(|steer| (tyres, steer)))
+        {
+            let mut world = ground();
+            VehiclesPlugin.install(&mut world).unwrap();
+            let floor = world.spawn();
+            let place = WorldTransform::at(WorldPos(DVec3::new(0.0, -1.0, 2000.0)));
+            world.insert(floor, place).unwrap();
+            let shape = ShapeRef::cuboid(Vec3::new(300.0, 1.0, 300.0));
+            world.insert(floor, Collider::new(shape)).unwrap();
+            let settings = world.resource_mut::<VehicleSettings>().unwrap();
+            settings.tyre_model = tyres;
+            settings.assists = AssistMask::NONE;
+            let model = VehicleModel::new(examples::car().unwrap()).unwrap();
+            let models = world.resource_mut::<VehicleModels>().unwrap();
+            models.insert(CAR, model.clone());
+            let spawn = VehicleSpawn {
+                fidelity,
+                velocity: Velocity {
+                    linear: Vec3::new(0.0, 0.0, -14.0),
+                    angular: Vec3::ZERO,
+                },
+                ..VehicleSpawn::at(CAR, WorldPos(DVec3::new(0.0, 0.75, 2000.0)))
+            };
+            let car = spawn_vehicle(&mut world, &spawn).unwrap();
+            let input = VehicleInput {
+                steer,
+                throttle: 0.1,
+                ..VehicleInput::default()
+            };
+            world.insert(car, input).unwrap();
+            let mut steps = 0;
+            for tick in 0..300 {
+                let before = *world.get::<Wheels>(car).unwrap_or(&Wheels::default());
+                world.run_schedule();
+                let stepped = *world.get::<Wheels>(car).unwrap() != before;
+                steps += i32::from(tick >= 240 && stepped);
+            }
+            let wanted = if fidelity == Fidelity::Full { 60 } else { 30 };
+            assert_eq!(steps, wanted, "{fidelity:?}");
+            let wheels = world.get::<Wheels>(car).unwrap();
+            let mut worst = 0.0f32;
+            for (index, state) in wheels.states().iter().enumerate() {
+                let tyre = &model.desc().axles[index / 2].wheel.tyre;
+                let [ratio, tangent] = state.slip;
+                let by_hand = ask(tyres, tyre, state.load_n, ratio, tangent.atan());
+                let off = (state.force_n[0] - by_hand.fx)
+                    .abs()
+                    .max((state.force_n[1] - by_hand.fy).abs());
+                worst = worst.max(off / state.load_n);
+            }
+            let turning = world.get::<Velocity>(car).unwrap();
+            println!(
+                "{fidelity:?} {tyres:?} {steer}: off by {worst} of the load, {} rad/s at {} m/s",
+                turning.angular.y,
+                turning.linear.length()
+            );
+            assert!(worst < 0.01, "{fidelity:?} {tyres:?} {steer}: {worst}");
+            turns.push(turning.angular.y);
+        }
+    }
+    // And it turns as fast at both.
+    let (full, reduced) = turns.split_at(turns.len() / 2);
+    for (full, reduced) in full.iter().zip(reduced) {
+        assert!((reduced / full - 1.0).abs() < 0.02, "{reduced} of {full}");
+    }
 }

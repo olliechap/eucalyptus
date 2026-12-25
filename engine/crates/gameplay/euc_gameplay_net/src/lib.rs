@@ -63,6 +63,11 @@
 //!   frame, so the one server step moves and fires it as a player, and [`hand_to_client`] gives
 //!   its pawn to a human who takes its place.
 //!
+//! - Vehicles (VEH-17): [`NetVehiclePlugin`], a plugin of its own, and [`make_networked_vehicle`].
+//!   The player in whose hands a vehicle is predicts it with `euc_vehicles`' own step; everybody
+//!   else sees its chassis interpolated and its telemetry as the driver's. The game spawns the
+//!   vehicle, seats the driver and gives the vehicle an `Owner`.
+//!
 //! The server stays authoritative: clients only predict, and every outcome comes from the
 //! server's state.
 
@@ -96,6 +101,8 @@ mod riders;
 mod seats;
 mod sight;
 mod validation;
+mod vehicle;
+mod vehicle_mirror;
 mod weapon;
 
 pub use anim::{
@@ -126,6 +133,15 @@ pub use seats::{
 pub use sight::{make_networked_smoke, NetSightBlocker, FOLLOW_SIGHT_BLOCKERS};
 pub use validation::{
     envelope, envelopes, fire_limits, mode_code, validation_coverage, MODES, PUBLISH_LIMITS,
+};
+pub use vehicle::{
+    make_networked_vehicle, place_networked_vehicle, repair_networked_vehicle, NetVehicleIntent,
+    NetVehiclePlugin, NetVehicleStats, VehicleBindings, FOLLOW_VEHICLES, HAND_OVER_VEHICLES,
+    PUBLISH_VEHICLES, SHOW_VEHICLES, VEHICLE_STEP, VEHICLE_STORE,
+};
+pub use vehicle_mirror::{
+    NetVehicle, NetVehicleDamage, NetVehicleModel, NetVehicleRules, NetVehicleShown,
+    NetVehicleWheels,
 };
 pub use weapon::{
     make_networked_weapon, HitClaim, HitClaims, KeyState, LedgerRecord, NetLoadout, NetWeapon,
