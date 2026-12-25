@@ -38,6 +38,15 @@ fn rigid_body(chassis: &ChassisDesc) -> RigidBody {
     }
 }
 
+/// FNV-1a over all of a description.
+fn hash_of(desc: &VehicleDesc) -> u64 {
+    format!("{desc:?}")
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+}
+
 /// FNV-1a over what each damage component is called and stands for, in order.
 fn damage_layout(damage: &DamageDesc) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
@@ -73,6 +82,7 @@ pub struct VehicleModel {
     stance: Stance,
     stiffest: f32,
     damage_layout: u64,
+    hash: u64,
 }
 
 impl VehicleModel {
@@ -123,6 +133,7 @@ impl VehicleModel {
             ),
             stiffest: stiffest(&desc),
             damage_layout: damage_layout(&desc.damage),
+            hash: hash_of(&desc),
             rigid: rigid_body(&desc.chassis),
             followed: RigidBody::kinematic(),
             collider: Arc::new(collider),
@@ -170,6 +181,11 @@ impl VehicleModel {
         // At most 32 (validation).
         let index = components.iter().position(|c| c.name == name)?;
         Some(DamageComponentId(index as u8))
+    }
+
+    /// Tells one model's description from another's.
+    pub(crate) fn hash(&self) -> u64 {
+        self.hash
     }
 
     /// Tells one list of damage components from another.

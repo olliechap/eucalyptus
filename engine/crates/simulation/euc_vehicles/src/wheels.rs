@@ -343,7 +343,7 @@ pub(crate) struct Contact {
     pub point: Vec3,
     normal: Vec3,
     /// How fast the ground itself moves there.
-    ground: Vec3,
+    pub ground: Vec3,
     pub surface: SurfaceType,
 }
 

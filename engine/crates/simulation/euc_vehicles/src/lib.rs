@@ -67,6 +67,7 @@ mod path;
 mod planner;
 mod plugin;
 mod repair;
+mod rest;
 mod ride;
 mod schema;
 mod spawn;
@@ -111,6 +112,7 @@ pub use plugin::{
     SIMULATE, TELEMETRY,
 };
 pub use repair::{repair_vehicle, stand_up_vehicle};
+pub use rest::velocity_on_waking;
 pub use schema::{register_types, schema_json, SCHEMA_FORMAT, SCHEMA_TYPES};
 pub use spawn::{chassis_body, spawn_vehicle, spawn_vehicle_with, Vehicle, VehicleSpawn};
 pub use surface::{SurfaceGrip, SurfaceGripTable};

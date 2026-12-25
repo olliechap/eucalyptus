@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done); predicted paths, capabilities and agent tools (VEH-11, done); two-wheelers (VEH-10, done); assists on kinematic ground (VEH-20, done) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done); predicted paths, capabilities and agent tools (VEH-11, done); two-wheelers (VEH-10, done); assists on kinematic ground (VEH-20, done); parked vehicles that sleep (VEH-18, review) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -20,8 +20,8 @@ gearbox and differentials (VEH-05, done), the driver assists, drag and lift (VEH
 telemetry with impact events (VEH-07, done), a net state (VEH-08, done), fidelity by distance (VEH-09,
 done), damage that changes how it drives (VEH-12, done; kerbs and landings, VEH-19, done), wheels on bodies that move (VEH-16, done),
 vehicles that players drive over the network (VEH-17, done; in `euc_gameplay_net`), predicted paths,
-capabilities and the `vehicles_*` tools (VEH-11, done), and two-wheelers with a rider who leans and
-balances them (VEH-10, done). A
+capabilities and the `vehicles_*` tools (VEH-11, done), two-wheelers with a rider who leans and
+balances them (VEH-10, done), and parked vehicles that sleep (VEH-18, review). A
 vehicle drives, brakes, steers and parks, and tells audio and effects about it. The review of VEH-02 to
 VEH-04 (`reviews/vehicles-cloth-ruling.md`) is carried out. The rest are outlines, to be expanded as they
 start. Since 2026-12-23
@@ -505,8 +505,7 @@ Still open:
   `tests/drivetrain.rs::a_fast_chassis_passes_over_every_seam` holds it.
 - Wheels on dynamic bodies: VEH-16.
 - The review asked for a fresh reviewer on finding 1's fix before this is `done`.
-- For VEH-18: a parked vehicle never sleeps, because its wheels push it every tick. VEH-09 takes the body from a
-  distant one.
+- Closed by VEH-18: a parked vehicle never slept, because its wheels push it every tick.
 - Handling feel is approved on traces (VEH-06). The numbers above are analytic or
   plausibility gates; the suite is run again on both backends at PHYS-11.
 
@@ -1268,7 +1267,7 @@ both from before the step. Its limit is unchanged.
   Moved in the meantime, it starts with new ones.
 
 Still open:
-- A parked vehicle never sleeps: VEH-18.
+- Closed by VEH-18: a parked vehicle never slept.
 - The timings are from a shared cloud machine with 4 virtual processors, and competing work was still
   settling there (load average 2.8). One tick of 1,800 on the height field took 1.10 ms, over the hard limit; the same
   tick in the other two runs, which does the same work, did not pass 0.71 ms. The worst-tick limit stays open until
@@ -1579,7 +1578,7 @@ Still open:
   Only games that give wheels health meet it. It is PHYS-09d's, whose gate has the ignored test
   `a_lost_front_wheel_does_not_stop_a_car_dead`.
 - A car that lost a wheel lies on a corner of its chassis and crawls about 6 mm/s, since its other wheels hold it only
-  against the ground they stand on and its chassis is left to physics' friction. VEH-18 lets it sleep.
+  against the ground they stand on and its chassis is left to physics' friction. It sleeps after a second all the same (VEH-18).
 - Rotor and hull have health and no effect until their models exist.
 - A burst over the network, while the driver's client runs its ticks again, is VEH-17's test.
 
@@ -1840,7 +1839,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VEH-09 | todo |
+| P5 | M | VEH-09 | review |
 
 **Scope.** Filed by `reviews/veh09-ruling.md`, E. A parked vehicle's wheels push its chassis on every tick, so its
 body never sleeps and it costs a whole step. A vehicle that stands still, without throttle and on ground that does
@@ -1858,6 +1857,52 @@ near the player.
 a restore repeats while asleep and on waking; the cost of 100 parked cars.
 
 **Done when.** The tests above, before the P5 gate.
+
+**How it works.** `euc_vehicles/src/rest.rs`, a `Rest` component on each vehicle, inside `vehicles.simulate`.
+
+1. **When it sleeps.** After one second in which it moved less than 0.02 m/s and turned less than 0.02 rad/s on every
+   tick, without throttle and with every wheel on ground that stands still, or on none. Its
+   speed says nothing: physics leaves a body that its wheels hold up at a part of a tick's fall, about 0.06 m/s, for
+   ever, so stillness goes by how far it moved. `PhysicsWorld::put_to_sleep`, new in `euc_physics`, puts the body to
+   sleep whatever physics' own thresholds are.
+2. **What it costs asleep.** One ray a wheel on each tick and no wheel step.
+3. **What wakes it, on the tick it happens.** An input, a gear request, damage or a repair, another model, fidelity,
+   tyre model, assist or wetness; ground under any wheel that moved by more than 1 mm, went away, came, has another
+   grip or can move; and whatever wakes its body: a touch, a push, a neighbour that leaves, a teleport. `Rest` holds
+   what the last step read and compares.
+4. **It goes on as it stood.** The speed of point 1 is given back on waking; from a standstill it would dip by 3 mm.
+   `velocity_on_waking` tells it to whoever steps the vehicle from there as if it were awake: the server sends it to a
+   client that drives, which never sleeps its own, and `predict_vehicle` starts from it.
+5. **What never sleeps.** One on a dynamic or moving body, one that carries another vehicle, one that somebody else
+   steps, and one in a world that steps a subset of its bodies.
+
+**Tests.** `euc_vehicles/tests/rest.rs` (9 and a measurement), `tests/lod_alloc.rs`,
+`euc_physics/tests/physics.rs::a_body_put_to_sleep_stays_until_something_wakes_it`,
+`euc_gameplay_net/tests/vehicle.rs::a_driver_who_waits_is_not_corrected`.
+
+| What | Measured |
+|---|---|
+| Until it sleeps, on 0 and 20 degrees, Full and Reduced | car 83 to 116 ticks, motorbike 95 to 191, cart 65 to 76, a wreck on its hull 111 |
+| How far it moves on waking | 0.67 mm at most |
+| 40 cars parked on 20 degrees | all asleep, not moved by a bit; six drive out, the same with 0, 1, 4 and 14 workers |
+| 100 parked cars, a tick of the whole world, awake and asleep | 784 and 273 µs without workers; 469 and 208 with 4 |
+| Allocations of `vehicles.simulate` with a sleeper | 0 |
+| A driver who parks until the car sleeps, and drives off, 50 ms each way | no correction |
+
+Times are from a shared cloud machine with 4 virtual processors.
+
+Of the 151 handling traces 147 are byte identical. The four `car-shifts-*` differ in their last rows, from 22.5 s, where
+the car has stood braked for a second and now sleeps.
+
+Still open:
+- A body that is woken by a touch takes one tick of gravity before its wheels hold it again. A crate lifted off a
+  sleeping car's roof lets it rise 8.8 mm, as an awake one does.
+- Asleep, a wheel sees what is under its middle, as a Reduced one does: a kerb that is pushed against its edge wakes
+  nobody unless it touches the chassis.
+- One that touches a body which stays awake tries again every second and goes on stepping until then.
+- The surface table is seen through the grip it gives a wheel, so a change that leaves the grip as it is wakes nobody.
+- Asleep, the `Velocity` component keeps the last 0.06 m/s, since physics does not write sleepers back.
+  `PhysicsWorld::body_velocity` says zero.
 
 **Spec.** Fidelity LOD.
 

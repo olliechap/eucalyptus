@@ -21,9 +21,10 @@ use crate::net::turned_by;
 use crate::plugin::{pairs, Half, Pairing};
 use crate::wheels::{beneath, carrier, finite};
 use crate::{
-    step_vehicle, CarriedGround, ChassisForces, ChassisKinematics, DamageEffects, ExternalVehicle,
-    Fidelity, GearRequest, MovingGround, SurfaceGripTable, Vehicle, VehicleInput, VehicleModel,
-    VehicleModels, VehicleRules, VehicleSettings, VehicleStepContext, Wheels,
+    step_vehicle, velocity_on_waking, CarriedGround, ChassisForces, ChassisKinematics,
+    DamageEffects, ExternalVehicle, Fidelity, GearRequest, MovingGround, SurfaceGripTable, Vehicle,
+    VehicleInput, VehicleModel, VehicleModels, VehicleRules, VehicleSettings, VehicleStepContext,
+    Wheels,
 };
 
 /// How much of a tyre's patch slides once it holds next to no more.
@@ -374,7 +375,10 @@ fn predict_in(
         return None;
     }
     let (position, rotation) = physics.body_pose(body)?;
-    let (linear, angular) = physics.body_velocity(body)?;
+    let (mut linear, mut angular) = physics.body_velocity(body)?;
+    if let Some(parked) = velocity_on_waking(world, vehicle) {
+        (linear, angular) = (parked.linear, parked.angular);
+    }
     let chassis = ChassisKinematics {
         position,
         rotation,

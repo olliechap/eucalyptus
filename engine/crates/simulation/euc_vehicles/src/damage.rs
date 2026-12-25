@@ -111,7 +111,7 @@ impl VehicleDamage {
 }
 
 /// What a vehicle's damage does to its step. The default is a whole vehicle.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DamageEffects {
     engine: f32,
     lock: f32,

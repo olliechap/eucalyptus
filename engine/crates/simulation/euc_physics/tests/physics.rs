@@ -93,6 +93,60 @@ fn a_stack_of_boxes_settles_and_sleeps() {
     assert_eq!((stats.dynamic, stats.statics, stats.sleeping), (6, 1, 6));
 }
 
+/// A body that something other than physics holds up: put to sleep it stays in the air, until it is
+/// pushed or touched. One that touches what still moves is not at rest, whatever it says.
+#[test]
+fn a_body_put_to_sleep_stays_until_something_wakes_it() {
+    let mut world = PhysicsWorld::new(PhysicsWorldDesc {
+        sleep_linear_threshold: 0.0,
+        ..desc()
+    })
+    .unwrap();
+    let jobs = JobSystem::new(0);
+    let ground = floor(&mut world, None);
+    let half = Vec3::new(0.5, 0.5, 0.5);
+    let mut add = |x: f64, y: f64| {
+        let kind = BodyKind::Dynamic;
+        add_box(&mut world, kind, wp(x, y, 0.0), half, None).0
+    };
+    let (held, falls, below) = (add(0.0, 5.0), add(0.0, 7.0), add(10.0, 0.5));
+    let on_top = add(10.0, 1.5);
+    let run = |world: &mut PhysicsWorld, ticks: usize| {
+        (0..ticks).for_each(|_| world.step(&jobs, 1.0 / 60.0));
+    };
+    let up = Vec3::new(0.0, 9.81 / 60.0 * world.mass(held).unwrap(), 0.0);
+    let at = world.body_pose(held).unwrap().0;
+    for _ in 0..2 {
+        world.apply_impulse(held, up, at).unwrap();
+        run(&mut world, 1);
+    }
+    assert_eq!(world.is_sleeping(held), Some(false));
+    world.apply_impulse(held, up, at).unwrap();
+    world.put_to_sleep(held).unwrap();
+    let still = Some((Vec3::ZERO, Vec3::ZERO));
+    for _ in 0..20 {
+        run(&mut world, 1);
+        assert_eq!(world.is_sleeping(held), Some(true));
+        assert_eq!(world.body_velocity(held), still);
+        assert!((world.body_pose(held).unwrap().0 .0.y - 5.0).abs() < 1e-2);
+    }
+    // The other falls 1 m on it.
+    run(&mut world, 30);
+    assert!(world.body_pose(falls).unwrap().0 .0.y < 6.1);
+    assert_eq!(world.is_sleeping(held), Some(false));
+    assert!(world.body_pose(held).unwrap().0 .0.y < 4.9);
+
+    // Under a box that is pushed on every tick.
+    let at = world.body_pose(on_top).unwrap().0;
+    world.apply_impulse(on_top, up, at).unwrap();
+    world.put_to_sleep(below).unwrap();
+    run(&mut world, 1);
+    assert_ne!(world.body_velocity(below), still);
+    world.wake_up(below).unwrap();
+    assert_eq!(world.is_sleeping(below), Some(false));
+    assert!(world.put_to_sleep(ground.0).is_err());
+}
+
 #[test]
 fn bodies_rotate_and_honour_mass_and_damping() {
     let mut world = PhysicsWorld::new(PhysicsWorldDesc {

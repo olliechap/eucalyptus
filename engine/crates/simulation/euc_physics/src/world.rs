@@ -1651,6 +1651,30 @@ impl PhysicsWorld {
         Ok(())
     }
 
+    /// Puts a dynamic body to sleep at the end of the next step, however fast it goes and however
+    /// long it has stood: for a body that something other than physics holds still. Until then it
+    /// moves on as it does, with the impulses it was given, and then it is at rest. An impulse after
+    /// this call wakes it again.
+    ///
+    /// What it touches sleeps or stays awake with it. If one of those is not ready to, this body
+    /// goes on moving and only [`PhysicsWorld::is_sleeping`] says that it sleeps, until
+    /// [`PhysicsWorld::wake_up`]: its velocity is zero only if it does. Step a new body once first,
+    /// or it stays asleep with the velocity it was made with.
+    pub fn put_to_sleep(&mut self, body: BodyHandle) -> Result<(), PhysicsError> {
+        if let Some(g) = self.grid.as_deref_mut() {
+            let (w, b) = g.body_mut(body)?;
+            return w.put_to_sleep(b);
+        }
+        self.not_frozen(body)?;
+        if self.meta(body)?.kind != BodyKind::Dynamic {
+            return Err(PhysicsError::InvalidValue(
+                "put_to_sleep needs a dynamic body".into(),
+            ));
+        }
+        self.rb_mut(body)?.activation_mut().sleep();
+        Ok(())
+    }
+
     pub fn apply_impulse(
         &mut self,
         body: BodyHandle,

@@ -45,6 +45,43 @@ fn a_driver_is_not_corrected_on_a_clean_link() {
     assert!(metres < 0.05 && degrees < 0.5);
 }
 
+/// Its car sleeps on the server while the driver does nothing, and drives off when asked to.
+#[test]
+fn a_driver_who_waits_is_not_corrected() {
+    fn wait(_: usize, t: u64) -> &'static [&'static str] {
+        match t {
+            0..60 => &["slot_1"],
+            60..180 => &["slot_2"],
+            180..420 => &[],
+            _ => &["slot_1"],
+        }
+    }
+    let mut scene = Scene::with(1, clean(50.0), false, driving(wait));
+    scene.connect_and_own();
+    let car = vehicles(&mut scene.server_world.lock().unwrap())[0];
+    own(&scene, 0, car);
+    let mut log = Log::default();
+    let (mut slept, mut from) = (0, 0);
+    for frame in 0..600 {
+        log.frame(&mut scene, 0, car);
+        if frame == 30 {
+            from = server_tick(&scene);
+            log.corrections.clear();
+        }
+        let w = scene.server_world.lock().unwrap();
+        let physics = w.resource::<PhysicsWorld>().unwrap();
+        let body = physics.body_of(car).unwrap();
+        slept += usize::from(physics.is_sleeping(body) == Some(true));
+    }
+    let (metres, degrees) = log.apart(from);
+    println!("slept {slept} ticks, {metres} m, {degrees} degrees apart");
+    assert!(slept > 100, "{slept}");
+    assert!(log.corrections.is_empty(), "{:?}", log.corrections);
+    assert!(metres < 0.01 && degrees < 0.1);
+    let w = scene.server_world.lock().unwrap();
+    assert!(w.get::<NetVehicle>(car).unwrap().chassis().linear.length() > 3.0);
+}
+
 /// 100 ms there and back with 2 % of all packets lost: what is lost is only made up for.
 #[test]
 fn a_lossy_link_never_corrects_a_driver_far() {
