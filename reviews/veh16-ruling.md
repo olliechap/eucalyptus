@@ -68,3 +68,27 @@ ground body.
 9. `cargo run -p xtask -- ci --affected --test-jobs 4`, after fetching main, passes on the final commit.
 
 **Size:** L.
+
+## Review of the code (Decision Maker, 2026-12-25)
+
+By reading, with probe tests and three runs of the traffic bench. **Approved with four required changes.**
+
+| | Required | Done |
+|---|---|---|
+| R1 | The assists went by the velocity of a light body: a 5 kg sheet on the road turned the front wheels by 0.47 rad | A body lighter than the vehicle does not carry it; `a_loose_sheet_does_not_turn_the_wheel` fails without that |
+| R2 | The 10 kg plank on a lift or truck was understated and hidden by a test bound of 0.15 m | 50 and 200 kg are held to 10 mm on both, at rest and climbing; 10 kg is an ignored test at 10 mm in PHYS-11's gate; the figures are in both specs |
+| R3 | The lag of the dampers lets a car sink further while the ground gathers speed upwards | Recorded in both specs; the lag stays, since rafts need it |
+| R4 | Documents | Done |
+
+**Deviations accepted:** `push_vehicles` and `Pushed::keep` as two functions; the ground's velocity from its change of pose;
+the lag; the weight for pushes that cancel and the tyres' tenth a tick. **Exception:** criterion 3 is not met for a body of
+10 kg between a car and a lift or truck. It is an open miss for PHYS-11 and does not block `done`.
+
+**`done`** for VEH-09, VEH-12 and VEH-16 may stand in the pull request, on these conditions: it merges only after
+`cargo run -p xtask -- ci --affected --test-jobs 4`, after `git fetch origin main`, has passed on the exact merged tree,
+with cargo-deny and cargo-vet; if that fails or the pull request leaves the batch, nothing is `done`; a conflict that
+changes code in `euc_vehicles` or `euc_physics` goes back to the Decision Maker.
+
+Suggested and not taken, for whoever needs them: the held share falls by at most a fifth a tick (10 kg planks then stay on
+the truck, 20 to 100 mm low); the lag only for changes that do not go on; jumps of a body compared as vectors; the raft at
+30 Hz; the bench names every tick over 1.0 ms. Taken: a free body's speed is asserted.

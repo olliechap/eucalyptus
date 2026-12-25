@@ -757,8 +757,14 @@ impl Load {
 }
 
 /// How the dynamic body that most of a vehicle's wheels stood on moves, where the chassis' centre
-/// of mass is: a car that drives straight on a truck that turns is not sliding.
-fn carrier_motion(ctx: &VehicleStepContext<'_>, before: &Wheels, com: WorldPos) -> (Vec3, Vec3) {
+/// of mass is: a car that drives straight on a truck that turns is not sliding. What weighs less than
+/// the vehicle does not carry it: a sheet on a road jumps about under its wheels.
+fn carrier_motion(
+    ctx: &VehicleStepContext<'_>,
+    before: &Wheels,
+    com: WorldPos,
+    mass_kg: f32,
+) -> (Vec3, Vec3) {
     let still = (Vec3::ZERO, Vec3::ZERO);
     let Some(ground) = ctx.ground.as_ref().filter(|_| before.on_moving_ground()) else {
         return still;
@@ -780,6 +786,10 @@ fn carrier_motion(ctx: &VehicleStepContext<'_>, before: &Wheels, com: WorldPos) 
     }
     most.1
         .and_then(|stood| ground.motion(stood.body))
+        .filter(|motion| {
+            let Vec3 { x, y, z } = motion.inverse_mass;
+            x.max(y).max(z) <= 1.0 / mass_kg
+        })
         .map_or(still, |motion| (motion.velocity_at(com), motion.angular))
 }
 
@@ -955,7 +965,12 @@ pub fn step_vehicle(
         }
     }
     let still = turn.inverse();
-    let (carried, turned) = carrier_motion(ctx, &before, chassis.position.offset(com));
+    let (carried, turned) = carrier_motion(
+        ctx,
+        &before,
+        chassis.position.offset(com),
+        desc.chassis.mass_kg,
+    );
     let stability = Stability::new(
         desc,
         model.turning(),

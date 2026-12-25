@@ -1779,6 +1779,9 @@ stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deter
 vehicles. Name what builds hulls from bare points once the backend goes (PHYS-09c). PHYS-57's gate (`tests/unreached.rs`, and `a_fast_chassis_passes_over_every_seam` of `euc_vehicles`) runs on it too, and so does its harness of bodies turned aside within a tick (`tests/unreached.rs`, `thrown_about`), with none deeper by over 1 cm allowed at any speed (`reviews/seams-handling-ruling.md`, A1). Run the whole vehicle suite on both backends and record its feel goldens again; the default
 backend changes only when a person approves the feel (`reviews/physics-vehicles-recut-ruling.md`, 2).
 
+And, from VEH-16 (`reviews/veh16-ruling.md`): the ignored `a_light_plank_on_what_moves_carries_a_car` (`euc_vehicles`,
+`tests/ground.rs`) runs and passes: a plank of 10 kg between a car and a lift or a truck holds the car within 10 mm.
+
 **Spec.** Task slicing step 13.
 
 ### Cloth, ragdolls and destruction calls, split (was PHYS-12 and PHYS-13)

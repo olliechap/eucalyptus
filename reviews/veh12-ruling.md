@@ -101,3 +101,6 @@ in, VEH-09 is `done` and criterion 15 passes. A check of the diff is enough.
 | R4 | Brake share, burst grip and rim resistance had no by-hand test | `worn_wheels_and_burst_tyres_slow_a_car_as_by_hand` |
 | R5 | The worker test ran one vehicle, which is one job | `damaged_traffic_is_the_same_on_any_number_of_workers`: 40 cars, 0, 1, 4 and 14 workers |
 | R6 | A changed test was not listed | Listed in the build spec |
+
+**`done` (Decision Maker, 2026-12-25)** on the conditions in `reviews/veh16-ruling.md`: the merge check passes on the merged
+tree.

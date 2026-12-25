@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, review); wheels on dynamic bodies (VEH-16, review) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -18,7 +18,7 @@ three tyre models (VEH-04, done), and the wheel step: contacts, suspension, anti
 forces, with a standstill hold (VEH-03, done), and the drivetrain: wheel spin, engine, clutch,
 gearbox and differentials (VEH-05, done), the driver assists, drag and lift (VEH-06, done), and
 telemetry with impact events (VEH-07, done), a net state (VEH-08, done), fidelity by distance (VEH-09,
-review), damage that changes how it drives (VEH-12, review) and wheels on bodies that move (VEH-16, review). A
+done), damage that changes how it drives (VEH-12, done) and wheels on bodies that move (VEH-16, done). A
 vehicle drives, brakes, steers and parks, and tells audio and effects about it. The review of VEH-02 to
 VEH-04 (`reviews/vehicles-cloth-ruling.md`) is carried out. The rest are outlines, to be expanded as they
 start. Since 2026-12-23
@@ -1156,7 +1156,7 @@ Every dependency is `done`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VEH-08 | review |
+| P4 | L | VEH-08 | done |
 
 **Goal.** Far vehicles cost less, and nobody sees a vehicle's fidelity change. A P4 client's traffic (32 Full, 60
 Reduced and 58 Kinematic vehicles) fits its budget.
@@ -1219,7 +1219,8 @@ pub struct VehicleStepContext { .., pub dt: f32, pub tick_dt: f32 }  // the step
 
 **Done when.** The ruling's ten criteria hold.
 
-**Built (review).** As above. Its dependency, VEH-08, is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-25): `reviews/veh09-ruling.md`, on the merge check that
+the pull request must pass on the merged tree. Every dependency is `done`.
 
 | What | Measured | Bound |
 |---|---|---|
@@ -1274,9 +1275,11 @@ Still open:
 - **The three runs with nothing else running** (2026-12-25, load average 0.6 to 0.7, with VEH-12 and VEH-16 in): at 4
   workers the worst tick was 1.19, 0.83 and 0.85 ms on the height field and 1.23, 1.19 and 1.11 ms on the mesh. Each was
   another tick: jumping's 40th on the height field; driving's 137th, jumping's 235th and jumping's 121st on the mesh. The
-  bench names only the worst of each part, and the mesh's ticks with changes come near 1 ms in every run (99 in 100
-  within 0.99, 0.95 and 0.98 ms). The machine was slower than for the table: at this package's own code it now takes
-  0.35 to 0.41 ms on the height field. The hard limit is an open miss for VER-20.
+  bench names only the worst of each part, so the Decision Maker ran it three times more and listed every tick from
+  0.9 ms up (load average 0.33 to 0.37): on the height field 1.24 ms (jumping's 27th; driving's 45th took 1.01 and its
+  149th 1.04), 0.77 and 0.76 ms; on the mesh 0.89, 0.98 and 0.81. No tick was over 1.0 ms in two runs. The machine was slower than for the table: at this package's own code it now takes
+  0.35 to 0.41 ms on the height field. The hard limit is not
+  met here and is an open miss for VER-20.
 - Nothing publishes `VehicleLodStats` yet: the client that owns the world and the metrics does it once a tick.
 - The city's 400 vehicles are VEH-13's.
 - A car parked on a ferry that lies still can give its body up, and stays where it is when the ferry leaves.
@@ -1313,7 +1316,7 @@ including `run_manoeuvre`; the panel itself is a world-editor WP.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VEH-07, VEH-09 | review |
+| P4 | L | VEH-07, VEH-09 | done |
 
 **Scope.** Damage that changes how a vehicle drives, from crashes and from the game, with fire, explosion and repair.
 The body's deformation is DEST-11's; looks, the blast and injury are the game's. Ruling: `reviews/veh12-ruling.md`.
@@ -1362,7 +1365,9 @@ among the 150, `bench_car_damaged`, and `tests/physics.rs` for the impact's poin
 
 **Done when.** The ruling's fifteen criteria hold.
 
-**Built (review).** As above. Provisional on: VEH-09.
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-25): `reviews/veh12-ruling.md` and
+`reviews/veh16-ruling.md`, on the merge check that the pull request must pass on the merged tree. Every dependency is
+`done`.
 
 | What | Measured | Bound |
 |---|---|---|
@@ -1447,7 +1452,7 @@ articulation, tyre temperature and wear, slipstream.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VEH-09, VEH-12 | review |
+| P4 | L | VEH-09, VEH-12 | done |
 
 **Scope.** Filed by `reviews/vehicles-cloth-ruling.md`, finding 2. A wheel on a dynamic body feels how fast that body
 moves where it touches, and pushes on it as hard as the body pushes back: a car drives on a moving truck's bed and
@@ -1470,21 +1475,24 @@ stands on a raft, and a plank tips under a wheel. Ruling: `reviews/veh16-ruling.
    that, four cars shake a raft of 200 kg by 0.1 m.
 6. **Pushes.** `push_vehicles` gives chassis and ground their impulses in entity order; `Pushed::keep` then fills the
    memory. Both are public, for VEH-17.
-7. **Assists** go by the speed over the body that most wheels stand on.
+7. **Assists** go by the speed over the body that most wheels stand on, if it weighs as much as the vehicle or more. A
+   sheet on a road jumps about under the wheels and would turn the steering. The cost: on a light plank on a turning
+   truck they go by the speed over the world.
 8. **Fidelity.** A two-tick step that meets a dynamic body is done again as one. A vehicle on such a body, and one that
    carries another, steps every tick and keeps its body.
 
-**Tests.** `tests/ground.rs` (18), `body_motion_foretells_a_push` in `euc_physics`, `tests/wheels_alloc.rs` on a body
+**Tests.** `tests/ground.rs` (19, and one that waits for PHYS-11), `body_motion_foretells_a_push` in `euc_physics`, `tests/wheels_alloc.rs` on a body
 that moves, `bench_car_moving_ground` against `bench_car_level`.
 
 **Done when.** The ruling's nine criteria hold.
 
-**Built (review).** As above. Provisional on: VEH-09, VEH-12.
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-25): `reviews/veh16-ruling.md`, on the merge check that
+the pull request must pass on the merged tree. Every dependency is `done`.
 
 | What | Measured | Bound |
 |---|---|---|
 | Four drives on ground that stands still, both tyre models, Full and Reduced, before and after | the same bits | the same |
-| A car on a bed at a steady 10 m/s; on one that gathers speed at 3 m/s² | 0.14 mm; 16 to 17 mm | ; 20 mm |
+| A car on a bed at a steady 10 m/s; on one that gathers speed at 3 m/s² | 0.14 mm; 16 to 17 mm | 10 mm; 20 mm |
 | Parked a minute on a bed that leans 10 degrees | under 0.06 mm | 10 mm |
 | Car and bed, a launch and a stop: momentum | 0.025 N s of 16,690 | 0.1 % |
 | Car and loose plank in the air, both turning: angular momentum | 0.011 N m s of 123 | 0.1 % |
@@ -1495,7 +1503,8 @@ that moves, `bench_car_moving_ground` against `bench_car_level`.
 | A car on a bridge of twelve jointed planks | moves 6 mm in 5 s | 10 mm |
 | A car on a truck that drives, turns and brakes | shifts 39 mm | 50 mm |
 | Over a ragdoll at 3, 8 and 12 m/s | no NaN, no energy gained, a limb at 6 to 16 m/s | |
-| A plank of 50 or 200 kg on a lift that gathers speed to 3 m/s | the car 0.03 mm off its height | 10 mm |
+| On a plank of 50 or 200 kg on a lift or a truck of 5 t, at rest and climbing at 3 m/s | at most 2.2 mm off the height | 10 mm |
+| A sheet of 5 kg on the road, crossed at 14 m/s | the assists do not steer; 0.47 rad before the review | 0 |
 | A Full step on ground that stands still | 8.99 and 9.12 µs; 9.01 before | at most 2 % more |
 | A Full step with four wheels on a body that moves | 7.2 µs; 5.9 to 6.0 on level ground that does not | stated |
 | A tick of VEH-09's 150 cars, none on such a body, the best of five runs of each in turn | about 4 % more than before, within the noise between runs: a vehicle carries 650 bytes more | stated |
@@ -1509,10 +1518,19 @@ Times are from a shared cloud machine with 4 virtual processors.
   (5), and cancelling pushes and the tyres' tenth (3) are new. Each was needed for the rafts or the planks to settle.
 
 Still open:
-- **A plank of 10 kg on a body that moves misses the 10 mm.** Physics' contacts between two bodies that move are four
-  times as soft as those with fixed ground: under a car's weight alone, with no wheels, that plank sinks 27 mm into a
-  lift, against 1.6 mm into a floor. The car then rocks, by 50 to 130 mm in the runs so far. Neither 50 kg on a lift nor
-  10 kg on the road does. Compare again when the in-house solver is in (PHYS-11).
+- **A plank of 10 kg between a car and a lift or a truck does not hold the car**, whether that moves or stands still.
+  Physics' contacts between two bodies that can move are four times as soft as those with fixed ground: under a car's
+  weight alone, with no wheels, the plank sinks 27 mm into a lift, against 1.6 mm into a floor. On a lift that stands
+  still the car was 239 mm below to 155 mm above its height within 40 s, at up to 2.0 m/s; on a truck of 5 t that
+  stands still 222 mm below to 68 mm above; on that truck climbing at 3 m/s, at Reduced, it walked off the side, with up
+  to 26 kN on one wheel. So the energy bound of the ruling's criterion 3 is missed there. The limit lies between 10 and
+  20 kg: 20 kg settles 10 mm low, 50 kg 2 mm. On the road 10 kg is fine. The ignored test
+  `a_light_plank_on_what_moves_carries_a_car` is in PHYS-11's gate.
+- **The lag of the dampers costs height while the ground gathers speed upwards.** How much further a car sinks on a
+  plank on a lift: 10 mm at 1 m/s² and 29 mm at 3 without a plank, 14 and 44 on 200 kg, 30 and 93 on 50 kg, 63 and
+  125 on 20 kg. Without the lag it is 30 to 33 mm at 3 m/s², and four cars shake a raft of 200 kg by 0.38 m.
+- A small jump of a body backwards as it goes fast passes for motion for one tick: only its speeds' sizes are compared.
+- A tyre's tenth more a tick was tried at 60 Hz only.
 - A Reduced wheel meets a limb with its one ray, as a step as high as the limb is thick, and pushes it out within a
   tick: 16 m/s at most here, against 12 at Full.
 - Wheels on more than four dynamic bodies at once start anew on the fifth every tick.

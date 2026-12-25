@@ -95,3 +95,9 @@ accepted as long as it is stated. At the pre-merge check, with nothing else runn
 and all three are reported with the load average. If no tick at 4 workers reaches 1.0 ms, the criterion is met here. If
 one does, the same tick slow in two or more runs means the code, and blocks; slow in one, it goes to VER-20 as an open
 miss. The 1.10 ms stays on record either way.
+
+**Criterion 6, closed (Decision Maker, 2026-12-25).** The three runs with nothing else running each had a tick over 1.0 ms at
+4 workers, never the same one, but the bench names only the worst of each part. Three more runs listed every tick from
+0.9 ms up: three over 1.0 ms in the first (1.24 the worst), none in the others. No tick is shown over 1.0 ms in two runs, so
+it does not block: the criterion is **not met here** and is an open miss for VER-20. `done` stands on the conditions in
+`reviews/veh16-ruling.md`.

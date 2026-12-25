@@ -424,6 +424,7 @@ fn a_free_body_is_pushed_and_not_thrown() {
                     had + springs
                 );
                 assert!(most < had + springs + 1.0, "{most}");
+                assert!(fastest < 3.5, "{fastest}");
             }
         }
     }
@@ -645,53 +646,110 @@ fn a_car_rides_on_a_car() {
     }
 }
 
-/// A plank on a lift that climbs at 3 m/s under a car carries it as one that lies still does.
-#[test]
-fn a_plank_on_a_lift_carries_a_car() {
-    for kg in [10.0, 50.0, 200.0] {
-        let mut world = floored();
+/// How far off its height a car that stands on a plank gets, up or down, where a lift or a truck
+/// carries both: at rest and from two seconds after that has gathered `climb` in a second.
+fn carried_off(kg: f32, by_truck: bool, climb: f32, fidelity: Fidelity, seconds: usize) -> f32 {
+    let mut world = floored();
+    let half = Vec3::new(3.0, 0.2, 4.0);
+    let lies = WorldTransform::at(at(0.0, 0.2, 0.0));
+    let rough = PhysicsMaterialId::DEFAULT;
+    let carrier = if by_truck {
+        block(&mut world, lies, half, 5000.0, rough, Vec3::ZERO)
+    } else {
         let lift = world.spawn();
+        world.insert(lift, lies).unwrap();
         world
-            .insert(lift, WorldTransform::at(at(0.0, 0.2, 0.0)))
+            .insert(lift, Collider::new(ShapeRef::cuboid(half)))
             .unwrap();
-        let shape = ShapeRef::cuboid(Vec3::new(3.0, 0.2, 4.0));
-        world.insert(lift, Collider::new(shape)).unwrap();
         world.insert(lift, RigidBody::kinematic()).unwrap();
-        let plank = block(
-            &mut world,
-            WorldTransform::at(at(0.0, 0.42, 0.0)),
-            Vec3::new(1.2, 0.02, 2.4),
-            kg,
-            PhysicsMaterialId::DEFAULT,
-            Vec3::ZERO,
-        );
-        let start = WorldTransform::at(at(0.0, 0.44 + ride(), 0.0));
-        let car = spawn(&mut world, start, Vec3::ZERO, Fidelity::Full);
-        drive(&mut world, car, braked());
-        let (mut stood, mut most) = (0.0f32, 0.0f32);
-        for tick in 0..480 {
-            // It gathers speed for a second, then climbs steadily.
-            let t = (tick as f32 - 120.0).max(0.0) * DT;
-            let up = if t < 1.0 { 1.5 * t * t } else { 3.0 * t - 1.5 };
-            world
-                .insert(lift, WorldTransform::at(at(0.0, 0.2 + up, 0.0)))
-                .unwrap();
-            world.run_schedule();
-            let above = seen_from(&world, lift, car).y;
-            if tick == 119 {
-                stood = above;
-            }
-            if tick > 300 {
-                most = most.max((above - stood).abs());
+        lift
+    };
+    let plank = WorldTransform::at(at(0.0, 0.42, 0.0));
+    let half = Vec3::new(1.2, 0.02, 2.4);
+    block(&mut world, plank, half, kg, rough, Vec3::ZERO);
+    let start = WorldTransform::at(at(0.0, 0.44 + ride(), 0.0));
+    let car = spawn(&mut world, start, Vec3::ZERO, fidelity);
+    drive(&mut world, car, braked());
+    let mut most = 0.0f32;
+    for tick in 0..60 * seconds {
+        let t = (tick as f32 - 180.0).max(0.0) * DT;
+        if by_truck && climb > 0.0 && t > 0.0 {
+            // Its own engine, which holds it up as well.
+            let up = Vec3::new(0.0, climb * t.min(1.0) + G * DT, 0.0);
+            let physics = world.resource_mut::<PhysicsWorld>().unwrap();
+            let body = physics.body_of(carrier).unwrap();
+            physics.set_velocity(body, up, Vec3::ZERO).unwrap();
+        } else if !by_truck {
+            let up = climb * if t < 1.0 { 0.5 * t * t } else { t - 0.5 };
+            let place = WorldTransform::at(at(0.0, 0.2 + up, 0.0));
+            world.insert(carrier, place).unwrap();
+        }
+        world.run_schedule();
+        if (120..180).contains(&tick) || t > 3.0 {
+            let above = seen_from(&world, carrier, car).y - 0.24 - ride();
+            most = most.max(above.abs());
+        }
+    }
+    println!("{kg} kg, truck {by_truck}, {climb} m/s, {fidelity:?}: {most} m off");
+    most
+}
+
+/// A plank on a lift or a truck, at rest and climbing at 3 m/s, carries a car as one on a road does.
+#[test]
+fn a_plank_on_what_moves_carries_a_car() {
+    for kg in [50.0, 200.0] {
+        for (by_truck, climb) in [(false, 0.0), (false, 3.0), (true, 0.0), (true, 3.0)] {
+            for fidelity in FULL {
+                let most = carried_off(kg, by_truck, climb, fidelity, 12);
+                assert!(most < 0.01, "{most}");
             }
         }
-        println!("{kg} kg on a lift: {most} m off");
-        assert!(place(&world, plank).position.0.y > 10.0);
-        // Physics' contacts give under a body that moves: with a car's weight on it by itself, a
-        // plank of 10 kg sinks 27 mm into the lift, and the car rocks on that.
-        let limit = if kg < 50.0 { 0.15 } else { 0.01 };
-        assert!(most < limit, "{most}");
     }
+}
+
+#[test]
+#[ignore = "physics' soft contacts between bodies that move give way under a light plank: PHYS-11"]
+fn a_light_plank_on_what_moves_carries_a_car() {
+    for (by_truck, climb) in [(false, 0.0), (false, 3.0), (true, 0.0), (true, 3.0)] {
+        for fidelity in FULL {
+            let most = carried_off(10.0, by_truck, climb, fidelity, 40);
+            assert!(most < 0.01, "{most}");
+        }
+    }
+}
+
+/// A sheet that lies on the road jumps about under a car's wheels, and does not carry it: the
+/// assists go by the road.
+#[test]
+fn a_loose_sheet_does_not_turn_the_wheel() {
+    let mut world = floored();
+    let half = Vec3::new(3.0, 0.01, 12.0);
+    let lies = WorldTransform::at(at(0.0, 0.01, 0.0));
+    block(
+        &mut world,
+        lies,
+        half,
+        5.0,
+        PhysicsMaterialId::DEFAULT,
+        Vec3::ZERO,
+    );
+    for _ in 0..30 {
+        world.run_schedule();
+    }
+    let start = WorldTransform::at(at(0.0, ride(), 18.0));
+    let speed = Vec3::new(0.0, 0.0, -14.0);
+    let car = spawn(&mut world, start, speed, Fidelity::Full);
+    drive(&mut world, car, throttle(0.5));
+    let mut on = 0;
+    for _ in 0..150 {
+        world.run_schedule();
+        let wheels = world.get::<Wheels>(car).unwrap();
+        on += usize::from((0..4).all(|w| wheels.stood_on(w).is_some()));
+        for wheel in wheels.states() {
+            assert_eq!(wheel.steer_rad, 0.0);
+        }
+    }
+    assert!(on > 30, "{on} ticks on it");
 }
 
 /// Planks joined end to end between two banks.
