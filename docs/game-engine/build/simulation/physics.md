@@ -4511,7 +4511,7 @@ Limits:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-58 | todo |
+| P4 | S | PHYS-58 | doing |
 
 **Goal.** Filed by `reviews/rays-kernel-seams-handling-ruling.md`, B. Two height fields side by side are colliders of
 their own, and `f32` can leave a gap of a rounding between them. With tiles of 73.3 m about 30 % of rays aimed at the

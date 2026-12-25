@@ -30,6 +30,7 @@ use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
 use rapier3d::parry::shape::SharedShape;
 
+use crate::ball_cast::entry_box;
 use crate::convert::mquat;
 use crate::query_regions::{RegionPart, RegionParts};
 use crate::region::{HandleMaps, RegionGrid, RegionId};
@@ -1321,7 +1322,7 @@ fn query_entry(collider: ColliderHandle, r: &ColliderRecord, pose: Pose) -> Quer
         body: r.body,
         kind: r.kind,
         entity: r.entity,
-        aabb: r.shape.compute_aabb(&pose),
+        aabb: entry_box(&*r.shape, &pose),
         shape: r.shape.clone(),
         pose,
         layer: r.layer,

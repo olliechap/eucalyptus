@@ -28,6 +28,7 @@ use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::prelude as rp;
 
+use crate::ball_cast::entry_box;
 use crate::convert::{m3, mquat, pose, shared_shape, v3};
 use crate::cooked::CookedShapeRef;
 use crate::debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};
@@ -3183,7 +3184,7 @@ impl PhysicsWorld {
             entity: m.entity,
             shape: c.shared_shape().clone(),
             pose,
-            aabb: c.shape().compute_aabb(&pose),
+            aabb: entry_box(c.shape(), &pose),
             layer: m.layer,
             sensor: m.sensor,
             user_tag: m.user_tag,

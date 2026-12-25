@@ -291,7 +291,8 @@ impl RegionParts {
             let Some((t0, t1)) = part.clip(o, d, f64::from(ray.max_dist), 0.0) else {
                 continue;
             };
-            if f64::from(nearest) <= t0 {
+            // A tie is looked at, since the lower handle wins it.
+            if f64::from(nearest) < t0 {
                 continue;
             }
             let mut named = QueryFilter::default();
@@ -301,11 +302,16 @@ impl RegionParts {
             let sub = Ray::new(at(ray.origin, d, t0), dir, (t1 - t0) as f32);
             if let Some(mut hit) = part.query.cast_ray(&sub, f, exact) {
                 hit.distance = (t0 + f64::from(hit.distance)) as f32;
-                if hit.distance < nearest {
-                    nearest = hit.distance;
-                    hit.body = self.body(part, hit.body);
+                if hit.distance <= nearest {
                     hit.collider = self.collider(part, hit.collider);
-                    best = Some(hit);
+                    let is_better = |b: &RayHit| {
+                        (hit.distance, hit.collider.to_bits()) < (b.distance, b.collider.to_bits())
+                    };
+                    if best.as_ref().is_none_or(is_better) {
+                        nearest = hit.distance;
+                        hit.body = self.body(part, hit.body);
+                        best = Some(hit);
+                    }
                 }
             }
         }

@@ -22,6 +22,7 @@ use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::shape::SharedShape;
 
+use crate::ball_cast::entry_box;
 use crate::convert::{rot, shared_shape};
 use crate::cooked::{backend_shape, CookedShapeRef};
 use crate::query::{QueryEntry, QueryTree};
@@ -272,7 +273,7 @@ impl PreparedStaticBatch {
                 body,
                 kind: BodyKind::Static,
                 entity: None,
-                aabb: shape.compute_aabb(&pose),
+                aabb: entry_box(&*shape, &pose),
                 shape,
                 pose,
                 layer,

@@ -121,11 +121,31 @@ pub(crate) fn cast_field_ray(
     // Some eight times what is lost in bringing the start into the field's frame: 2 mm at 2 km.
     let far = start.abs().max(pose.translation.abs()).max_element();
     let on_it = 1e-6 * (f64::from(far) + 1.0);
-    let hit = height_field_ray(&world.in_frame(pose), field, on_it)?;
+    let hit = height_field_ray(&world.in_frame(pose), field, on_it, lip(field, pose))?;
     Some(RayTouch {
         n: rotate(pose.rotation, hit.n, false),
         ..hit
     })
+}
+
+/// How far past its outer edge a height field at `pose` is met, in metres (PHYS-59).
+///
+/// Two tiles side by side are colliders of their own, and each has the border they share where `f32` puts
+/// it: the tile's place is rounded, and so are its corners. That leaves up to a few parts in ten million of
+/// the largest coordinate between them, which a ray would slip through.
+fn lip(field: &HeightField, pose: &Pose) -> f64 {
+    let far = pose.translation.abs().max_element() + 0.5 * field.scale().abs().max_element();
+    4e-7 * f64::from(far)
+}
+
+/// The box a query finds a collider by: the shape's, and round a height field [`lip`] more, which also
+/// makes up for a level one's having no height.
+pub(crate) fn entry_box(shape: &dyn Shape, pose: &Pose) -> Aabb {
+    let own = shape.compute_aabb(pose);
+    match shape.as_heightfield() {
+        Some(field) => own.loosened(lip(field, pose) as f32),
+        None => own,
+    }
 }
 
 fn local(ray: &Ray, shape: &dyn Shape) -> RayCast {
@@ -162,7 +182,7 @@ fn local(ray: &Ray, shape: &dyn Shape) -> RayCast {
             });
             found(best)
         }
-        TypedShape::HeightField(h) => found(height_field_ray(ray, h, -1.0)),
+        TypedShape::HeightField(h) => found(height_field_ray(ray, h, -1.0, 0.0)),
         TypedShape::Compound(c) => {
             let swept = swept_aabb(ray, 0.0, ray.len);
             let mut best = None;
@@ -279,8 +299,74 @@ fn hull_ray(ray: &Ray, poly: &ConvexPolyhedron) -> Option<RayTouch> {
 ///
 /// A triangle met from below by a ray that starts on the field, no more than `on_it` under that
 /// triangle's plane, is passed over; none is with a negative `on_it`.
-fn height_field_ray(ray: &Ray, h: &HeightField, on_it: f64) -> Option<RayTouch> {
-    let (start, end) = near(ray, h.root_aabb())?;
+///
+/// The triangles along the field's outer edge go on past it, each in its own plane, for `lip` metres. The
+/// edges of holes do not.
+fn height_field_ray(ray: &Ray, h: &HeightField, on_it: f64, lip: f64) -> Option<RayTouch> {
+    let (start, end) = near(&Ray { r: lip, ..*ray }, h.root_aabb())?;
+    let best = walk::<false>(ray, h, (start, end), on_it, 0.0);
+    // The field is a rectangle from above, so a ray that is over it, clear of its edge, both where it starts
+    // and where it stops is so all along, and meets nothing past that edge.
+    let half = [h.scale().x, h.scale().z].map(|extent| 0.5 * f64::from(extent) - 1e-3 - lip);
+    let is_clear = |t: f64| {
+        (ray.o[0] + ray.v[0] * t).abs() < half[0] && (ray.o[2] + ray.v[2] * t).abs() < half[1]
+    };
+    let end = best.map_or(end, |b| b.t);
+    if lip == 0.0 || (is_clear(start) && is_clear(end)) {
+        best
+    } else {
+        walk_the_edge(ray, h, (start, end), half, on_it, lip, best)
+    }
+}
+
+/// What the ray meets past the field's outer edge, if that is before `best`. `half` is how far from the
+/// field's middle, on x and z, the ray is clear of that edge.
+#[inline(never)]
+fn walk_the_edge(
+    ray: &Ray,
+    h: &HeightField,
+    (start, end): (f64, f64),
+    half: [f64; 2],
+    on_it: f64,
+    lip: f64,
+    mut best: Option<RayTouch>,
+) -> Option<RayTouch> {
+    // The one stretch of the way that is clear of the edge.
+    let (mut from, mut to) = (start, end);
+    for (k, half) in [(0, half[0]), (2, half[1])] {
+        if ray.v[k] != 0.0 {
+            let (x, y) = ((-half - ray.o[k]) / ray.v[k], (half - ray.o[k]) / ray.v[k]);
+            from = from.max(x.min(y));
+            to = to.min(x.max(y));
+        } else if ray.o[k].abs() >= half {
+            to = f64::NEG_INFINITY;
+        }
+    }
+    let ways = if from < to {
+        [(start, from), (to, end)]
+    } else {
+        [(start, end), (end, end)]
+    };
+    for (from, to) in ways {
+        if from < to {
+            if let Some(t) = walk::<true>(ray, h, (from, to), on_it, lip) {
+                keep(&mut best, t);
+            }
+        }
+    }
+    best
+}
+
+/// The nearest triangle the ray meets between two travels. Only `PAST` meets the field past its outer edge:
+/// asking every ray's every cell whether it is on that edge costs a tenth more.
+#[inline(always)]
+fn walk<const PAST: bool>(
+    ray: &Ray,
+    h: &HeightField,
+    (start, end): (f64, f64),
+    on_it: f64,
+    lip: f64,
+) -> Option<RayTouch> {
     let (heights, scale) = (h.heights(), h.scale());
     let cells = [h.ncols(), h.nrows()];
     // The ray in cells on x and z: where it starts and how fast it goes; and the slack.
@@ -288,7 +374,7 @@ fn height_field_ray(ray: &Ray, h: &HeightField, on_it: f64) -> Option<RayTouch> 
         let (extent, n) = (f64::from(extent), cells[k] as f64);
         let per = n / extent;
         let (o, v) = (ray.o[2 * k] * per + 0.5 * n, ray.v[2 * k] * per);
-        (o, v, (1e-3 + 1e-6 * extent) * per)
+        (o, v, (1e-3 + 1e-6 * extent + lip) * per)
     };
     let axes = [axis(0, scale.x), axis(1, scale.z)];
     let along = usize::from(axes[1].1.abs() > axes[0].1.abs());
@@ -325,6 +411,12 @@ fn height_field_ray(ray: &Ray, h: &HeightField, on_it: f64) -> Option<RayTouch> 
             let (i, j) = if along == 0 { (other, c) } else { (c, other) };
             let corners = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)]
                 .map(|at| f64::from(heights[at] * scale.y));
+            if PAST && (i == 0 || j == 0 || i + 1 == cells[1] || j + 1 == cells[0]) {
+                for t in outer_cell(ray, h, (i, j), lip, on_it).into_iter().flatten() {
+                    keep(&mut best, t);
+                }
+                continue;
+            }
             if corners.iter().all(|y| *y < low) || corners.iter().all(|y| *y > high) {
                 continue;
             }
@@ -336,15 +428,89 @@ fn height_field_ray(ray: &Ray, h: &HeightField, on_it: f64) -> Option<RayTouch> 
                 let Some(t) = tri.and_then(|tri| triangle_ray(ray, &tri, id)) else {
                     continue;
                 };
-                let leaves =
-                    t.feature != 0 && -dot(t.n, ray.v) * t.t <= on_it && on_field(h, ray.o, on_it);
-                if !leaves {
+                if !leaves(ray, h, &t, on_it) {
                     keep(&mut best, t);
                 }
             }
         }
     }
     best
+}
+
+/// Whether the ray met a triangle from below because it starts on the field and leaves it.
+#[inline(always)]
+fn leaves(ray: &Ray, h: &HeightField, t: &RayTouch, on_it: f64) -> bool {
+    t.feature != 0 && -dot(t.n, ray.v) * t.t <= on_it && on_field(h, ray.o, on_it)
+}
+
+/// The ray against a cell on the field's outer edge, past which its triangles go on for `lip` metres. Out of
+/// line, so that the cells inside cost no more for it.
+#[cold]
+#[inline(never)]
+fn outer_cell(
+    ray: &Ray,
+    h: &HeightField,
+    (i, j): (usize, usize),
+    lip: f64,
+    on_it: f64,
+) -> [Option<RayTouch>; 2] {
+    let sides = Sides::new(h, lip);
+    let (left, right) = h.triangles_at(i, j);
+    let id = (j * h.nrows() + i) as u32;
+    let right_id = id + (h.ncols() * h.nrows()) as u32;
+    [(left, id), (right, right_id)].map(|(tri, id)| {
+        let tri = tri?;
+        triangle_ray_past(ray, &tri, id, sides.past(&tri))
+            .filter(|t| sides.reach(ray.at(t.t)) && !leaves(ray, h, t, on_it))
+    })
+}
+
+/// A height field's outer edge, and how far past it a ray still meets the field.
+struct Sides {
+    /// The least and the greatest `x`, then `z`, of its corners.
+    at: [[f32; 2]; 2],
+    lip: f64,
+    /// `lip` as a share of a cell's width, then its depth.
+    share: [f64; 2],
+}
+
+impl Sides {
+    fn new(h: &HeightField, lip: f64) -> Self {
+        let (scale, cells) = (h.scale(), [h.ncols(), h.nrows()]);
+        let share = |extent: f32, n: usize| lip * n as f64 / f64::from(extent);
+        Self {
+            at: [[h.x_at(0), h.x_at(cells[0])], [h.z_at(0), h.z_at(cells[1])]],
+            lip,
+            share: [share(scale.x, cells[0]), share(scale.z, cells[1])],
+        }
+    }
+
+    /// Whether a place is over the field or no more than `lip` past its sides. A long thin cell's triangle
+    /// goes on further than that at the field's corner.
+    fn reach(&self, p: D3) -> bool {
+        // As much more as the edges of a triangle allow for rounding.
+        let most = self.lip + 1e-6;
+        let is_near = |k: usize| {
+            let [low, high] = self.at[k].map(f64::from);
+            (low - most..=high + most).contains(&p[2 * k])
+        };
+        is_near(0) && is_near(1)
+    }
+
+    /// For each edge of a triangle, `ab`, `bc` and `ca`, how far past it the triangle goes on, as a share
+    /// of the way from the edge to the corner across: nothing for an edge inside the field.
+    fn past(&self, t: &Triangle) -> [f64; 3] {
+        [(t.a, t.b), (t.b, t.c), (t.c, t.a)].map(|(p, q)| {
+            let is_on = |k: usize, p: f32, q: f32| p == q && self.at[k].contains(&p);
+            if is_on(0, p.x, q.x) {
+                self.share[0]
+            } else if is_on(1, p.z, q.z) {
+                self.share[1]
+            } else {
+                0.0
+            }
+        })
+    }
 }
 
 /// Whether `p` lies within `reach` of the plane of a triangle in a cell it is over, `reach` past
@@ -377,7 +543,24 @@ fn on_field(h: &HeightField, p: D3, reach: f64) -> bool {
 }
 
 /// The ray against a two-sided triangle, edges included.
+#[inline]
 fn triangle_ray(ray: &Ray, tri: &Triangle, part: u32) -> Option<RayTouch> {
+    crossed::<false>(ray, tri, part, [0.0; 3])
+}
+
+/// [`triangle_ray`] against a triangle that goes on in its plane past its edges `ab`, `bc` and `ca`, by
+/// these shares of the way from each to the corner across.
+fn triangle_ray_past(ray: &Ray, tri: &Triangle, part: u32, more: [f64; 3]) -> Option<RayTouch> {
+    crossed::<true>(ray, tri, part, more)
+}
+
+#[inline(always)]
+fn crossed<const PAST: bool>(
+    ray: &Ray,
+    tri: &Triangle,
+    part: u32,
+    more: [f64; 3],
+) -> Option<RayTouch> {
     let [a, b, c] = [tri.a, tri.b, tri.c].map(|p| sub(d(p), ray.o));
     // Which side of each edge the ray passes. `cross(p, q)` and `cross(q, p)` are the same bits
     // negated, so the triangle across a shared edge sees exactly the other side.
@@ -391,9 +574,12 @@ fn triangle_ray(ray: &Ray, tri: &Triangle, part: u32) -> Option<RayTouch> {
     // an edge of 1 m is 1e-8 m a hundred metres off and 1e-10 m ten metres off. It is never past a
     // millionth of the triangle, so that a ray nearly in its plane meets nothing beside it.
     let share = 1e-6 * whole.abs();
-    for (s, p, q) in edges {
+    for ((s, p, q), more) in edges.into_iter().zip(more) {
         let past = if whole > 0.0 { -s } else { s };
-        if past > 0.0 && (past > share || past * past > 1e-24 * dot(p, p) * dot(q, q)) {
+        if past > 0.0
+            && (past > share || past * past > 1e-24 * dot(p, p) * dot(q, q))
+            && !(PAST && past <= more * whole.abs())
+        {
             return None;
         }
     }
@@ -503,7 +689,7 @@ mod tests {
         use rapier3d::parry::shape::HeightFieldCellStatus as Status;
         use rapier3d::parry::utils::Array2;
         let mut rnd = rng(58);
-        let (mut hits, mut misses) = (0, 0);
+        let (mut hits, mut misses, mut lipped) = (0, 0, 0);
         for (rows, cols, x, z, tall) in [
             (2, 2, 1.0f32, 1.0f32, 0.1),
             (9, 6, 3.0, 7.0, 0.5),
@@ -559,7 +745,23 @@ mod tests {
                         }
                     }
                 }
-                let got = height_field_ray(&ray, &h, -1.0);
+                let got = height_field_ray(&ray, &h, -1.0, 0.0);
+                // Met past its outer edge as well, it is the same but for what is met there (PHYS-59): no
+                // more than the lip away from it, and never at a hole.
+                let lip = 0.05 * f64::from(x.min(z));
+                let past = height_field_ray(&ray, &h, -1.0, lip);
+                let same = |a: Option<RayTouch>, b: Option<RayTouch>| {
+                    let name =
+                        |t: RayTouch| (t.t.to_bits(), t.n.map(f64::to_bits), t.sub, t.feature);
+                    a.map(name) == b.map(name)
+                };
+                if !same(got, past) {
+                    let at = ray.at(past.expect("a hit is not lost").t);
+                    let over = |k: usize| at[k].abs() - 0.5 * size[k];
+                    let over = over(0).max(over(2));
+                    assert!(over > -1e-9 && over < 1.001 * lip, "{over}");
+                    lipped += 1;
+                }
                 let same = |t: RayTouch| (t.t, t.n, t.sub, t.feature);
                 assert_eq!(
                     got.map(same),
@@ -571,6 +773,7 @@ mod tests {
             }
         }
         assert!(hits > 2000 && misses > 1000, "{hits} {misses}");
+        assert!(lipped > 50, "{lipped}");
     }
 
     /// No `ShapeRef` makes a rounded shape, so `tests/entry_points.rs` cannot ask for one: a round

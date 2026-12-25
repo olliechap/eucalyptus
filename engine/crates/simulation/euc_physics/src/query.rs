@@ -20,7 +20,7 @@ use rapier3d::parry::query::{
 };
 use rapier3d::parry::shape::{Capsule, FeatureId, Shape, SharedShape};
 
-use crate::ball_cast::{cast_field_ray, cast_ray, RayCast, RayTouch};
+use crate::ball_cast::{cast_field_ray, cast_ray, entry_box, RayCast, RayTouch};
 use crate::capsule_pair;
 use crate::convert::{m3, pose, v3};
 use crate::types::{
@@ -1092,7 +1092,7 @@ impl QueryTree {
             .map(|e| {
                 let mut e = e.clone();
                 e.pose.translation += shift;
-                e.aabb = e.shape.compute_aabb(&e.pose);
+                e.aabb = entry_box(&*e.shape, &e.pose);
                 e
             })
             .collect();
