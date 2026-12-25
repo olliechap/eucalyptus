@@ -138,12 +138,13 @@ fn lip(field: &HeightField, pose: &Pose) -> f64 {
     4e-7 * f64::from(far)
 }
 
-/// The box a query finds a collider by: the shape's, and round a height field [`lip`] more, which also
-/// makes up for a level one's having no height.
+/// The box a query finds a collider by: the shape's, and round a height field [`lip`] and 1 mm more. The query
+/// tree tests boxes in `f32`, whose error grows with the ray's length, and a level field's box has no height
+/// to make up for it: with `lip` alone, rays from 1 km away slipped past tiles of 16 m.
 pub(crate) fn entry_box(shape: &dyn Shape, pose: &Pose) -> Aabb {
     let own = shape.compute_aabb(pose);
     match shape.as_heightfield() {
-        Some(field) => own.loosened(lip(field, pose) as f32),
+        Some(field) => own.loosened(lip(field, pose) as f32 + 1e-3),
         None => own,
     }
 }
@@ -774,6 +775,74 @@ mod tests {
         }
         assert!(hits > 2000 && misses > 1000, "{hits} {misses}");
         assert!(lipped > 50, "{lipped}");
+    }
+
+    /// Past its outer edge too, the walk finds what every triangle asked alone finds (PHYS-59).
+    #[test]
+    fn a_walk_past_the_outer_edge_equals_every_triangle() {
+        use rapier3d::parry::shape::HeightFieldCellStatus as Status;
+        use rapier3d::parry::utils::Array2;
+        let mut rnd = rng(59);
+        let mut lipped = 0;
+        for (rows, cols, x, z, tall) in [
+            (2usize, 2usize, 1.0f32, 1.0f32, 0.1),
+            (9, 6, 3.0, 7.0, 0.5),
+            (30, 12, 900.0, 900.0, 60.0),
+            (3, 60, 400.0, 3.0, 2.0),
+        ] {
+            let heights = (0..rows * cols).map(|_| (tall * rnd()) as f32).collect();
+            let mut h = HeightField::new(Array2::new(rows, cols, heights), Vector::new(x, 1.0, z));
+            let (nr, nc) = (rows - 1, cols - 1);
+            for k in (3..nr * nc).step_by(5) {
+                let st = [Status::CELL_REMOVED, Status::ZIGZAG_SUBDIVISION][k % 2];
+                h.set_cell_status(k / nc, k % nc, st);
+            }
+            for k in 0..4000 {
+                let lip = [1e-5, 8e-4][k % 2];
+                let size = [f64::from(x), f64::from(z)];
+                let mut p = |past: usize| {
+                    let mut at = [0, 1].map(|a| 0.7 * size[a] * rnd());
+                    for a in 0..2 {
+                        if past & (1 << a) != 0 {
+                            at[a] = (0.5 * size[a] + lip * 1.5 * rnd()).copysign(at[a]);
+                        }
+                    }
+                    [at[0], (2.0 * tall + 0.2) * rnd(), at[1]]
+                };
+                let (o, to) = (p(k / 2 % 4), p(k / 8 % 4));
+                let Some(v) = unit(sub(to, o)) else { continue };
+                let ray = Ray {
+                    o,
+                    v,
+                    len: [1e30, dot(sub(to, o), v)][k / 32 % 2],
+                    r: 0.0,
+                };
+                let mut want = None;
+                for c in 0..nr * nc {
+                    let (i, j) = (c % nr, c / nr);
+                    if i == 0 || j == 0 || i + 1 == nr || j + 1 == nc {
+                        outer_cell(&ray, &h, (i, j), lip, -1.0)
+                            .into_iter()
+                            .flatten()
+                            .for_each(|t| keep(&mut want, t));
+                    }
+                    let (l, r) = h.triangles_at(i, j);
+                    for (tri, id) in [(l, c), (r, c + nr * nc)] {
+                        if let Some(t) = tri.and_then(|t| triangle_ray(&ray, &t, id as u32)) {
+                            keep(&mut want, t);
+                        }
+                    }
+                }
+                let got = height_field_ray(&ray, &h, -1.0, lip);
+                let name = |t: RayTouch| (t.t, t.n, t.sub, t.feature);
+                assert_eq!(got.map(name), want.map(name), "{rows}x{cols}: {o:?} {v:?}");
+                if let Some(t) = want {
+                    let a = ray.at(t.t);
+                    lipped += u32::from(a[0].abs() > 0.5 * size[0] || a[2].abs() > 0.5 * size[1]);
+                }
+            }
+        }
+        assert!(lipped > 200, "{lipped}");
     }
 
     /// No `ShapeRef` makes a rounded shape, so `tests/entry_points.rs` cannot ask for one: a round

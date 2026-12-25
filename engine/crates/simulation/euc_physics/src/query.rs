@@ -220,7 +220,8 @@ pub struct ColliderInfo {
     pub material: PhysicsMaterialId,
     pub position: WorldPos,
     pub rotation: Quat,
-    /// World-space bounding box corners.
+    /// World-space bounding box corners. A height field's box is a little larger than its shape: 1 mm and
+    /// 4e-7 of its largest coordinate on each side (PHYS-59).
     pub min: WorldPos,
     pub max: WorldPos,
 }
@@ -1872,6 +1873,7 @@ impl SceneQuery {
     ///
     /// A ray meets a height field up to 4e-7 of the field's largest coordinate past its outer edge, 0.8 mm
     /// at 2 km, so that none slips between two tiles side by side (PHYS-59).
+    /// In a world with regions the coordinate is from the region's origin.
     pub fn raycast(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit> {
         self.cast_ray(ray, filter, false)
     }
@@ -2001,7 +2003,8 @@ impl SceneQuery {
         out.sort_by(|a, b| {
             a.distance
                 .total_cmp(&b.distance)
-                .then(a.collider.cmp(&b.collider))
+                // As `raycast` breaks a tie, also where a handle's slot was used again.
+                .then(a.collider.to_bits().cmp(&b.collider.to_bits()))
         });
     }
 

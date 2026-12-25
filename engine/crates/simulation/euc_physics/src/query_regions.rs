@@ -352,7 +352,8 @@ impl RegionParts {
         out.sort_by(|a, b| {
             a.distance
                 .total_cmp(&b.distance)
-                .then(a.collider.cmp(&b.collider))
+                // As `raycast` breaks a tie, also where a handle's slot was used again.
+                .then(a.collider.to_bits().cmp(&b.collider.to_bits()))
         });
     }
 

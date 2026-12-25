@@ -675,6 +675,70 @@ fn a_ray_at_the_border_of_two_tiles_meets_one() {
     assert!(slipped > 10_000, "{slipped}");
 }
 
+/// Rays from up to 4 km away at small level tiles, whose box in the query tree has no height: the tree tests it in
+/// `f32`, whose error grows with the ray's length (PHYS-59).
+#[test]
+fn a_ray_from_far_off_meets_a_small_level_tile() {
+    let jobs = JobSystem::new(0);
+    let mut rnd = Lcg(16);
+    for (n, extent) in [(17u32, 16.0f32), (51, 73.3)] {
+        let step = f64::from(extent);
+        let mut w = world();
+        let middle = DVec3::new(0.0, 3.0, 0.0);
+        for tile in tiles(n, extent, 0.0, middle, &[[0.0; 2], [1.0, 0.0]]) {
+            tile.put(&mut w);
+        }
+        let q = w.query();
+        for far in [250.0, 1000.0, 4000.0] {
+            for k in 0..5000 {
+                let aim = [
+                    0.5 * step + 2e-3 * f64::from(k % 2) * rnd.sym(),
+                    0.0,
+                    0.49 * step * rnd.sym(),
+                ];
+                let from = [
+                    aim[0] + far * rnd.sym(),
+                    0.5 * far,
+                    aim[2] + far * rnd.sym(),
+                ];
+                let (from, to) = (at(middle, from), at(middle, aim));
+                let ray = Ray::new(from, to.relative_to(from), 8000.0);
+                assert!(
+                    one_answer(&q, &jobs, &ray).is_some(),
+                    "tiles of {extent} m, from {far} m: {ray:?} went through"
+                );
+            }
+        }
+    }
+}
+
+/// Every ray query names the same tile of two met at one travel, also after one was taken away and made again,
+/// as streaming does: its handle's slot is used again, with a later generation.
+#[test]
+fn a_tile_made_again_ties_the_same_way_for_every_query() {
+    let jobs = JobSystem::new(0);
+    let grid = RegionGrid::new(WorldPos::ORIGIN, 256.0).unwrap();
+    for regions in [None, Some(grid)] {
+        let mut w = world_with(0, regions);
+        let middle = DVec3::new(-32.0, 3.0, 40.0);
+        let pair = tiles(17, 64.0, 0.0, middle, &[[0.0; 2], [1.0, 0.0]]);
+        let body = pair[0].put(&mut w);
+        pair[1].put(&mut w);
+        w.destroy_body(body).unwrap();
+        pair[0].put(&mut w);
+        let (q, filter) = (w.query(), QueryFilter::default());
+        let (mut rnd, mut ties, mut all) = (Lcg(3), 0, Vec::new());
+        for _ in 0..500 {
+            let from = at(middle, [32.0, 9.0, 30.0 * rnd.sym()]);
+            let ray = Ray::new(from, Vec3::new(0.0, -1.0, 0.0), 20.0);
+            one_answer(&q, &jobs, &ray).expect("the ground");
+            q.raycast_all(&ray, &filter, &mut all);
+            ties += u32::from(all.len() > 1 && all[0].distance == all[1].distance);
+        }
+        assert!(ties > 400, "{ties}");
+    }
+}
+
 /// Where four tiles meet, and along the borders between them, in every kind of world: loose, on the corner of
 /// four regions, in a static batch, and in a rewound view of tiles that stand and of ones since taken away.
 #[test]
@@ -819,7 +883,9 @@ fn a_ray_past_the_outermost_edge_misses() {
     }
 }
 
-/// A shot that ricochets at a border is not stopped where it starts by either tile.
+/// A shot that ricochets at a border is not stopped where it starts by either tile, where the two lie in one
+/// plane. On a ridge along the border each tile's edge stands out over the other, by up to the 4e-7 it goes on
+/// for times the slope, and a shot that near the ridge can bounce twice.
 #[test]
 fn a_ricochet_at_a_border_is_not_stopped_where_it_starts() {
     let jobs = JobSystem::new(0);
