@@ -25,9 +25,11 @@ mod contact;
 mod motion;
 #[cfg(feature = "test-faults")]
 pub mod probe;
+mod rest;
 
 pub(crate) use contact::{Manifold, Point, Round};
 pub(crate) use motion::Body;
+pub(crate) use rest::{spread, Kick, Rests};
 
 use contact::Row;
 use motion::{Motion, Speed};
@@ -180,6 +182,15 @@ pub(crate) fn solve(
     }
     for ((body, motion), speed) in bodies.iter_mut().zip(motions.iter()).zip(speeds.iter()) {
         motion.store(speed, body);
+    }
+}
+
+/// 1 over `x`, or 0 for nothing.
+fn inverse(x: f32) -> f32 {
+    if x > 0.0 {
+        1.0 / x
+    } else {
+        0.0
     }
 }
 

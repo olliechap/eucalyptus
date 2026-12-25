@@ -3,7 +3,7 @@
 use euc_math::Vec3;
 
 use super::motion::{Body, Motion, Speed};
-use super::{each, turned, Soft};
+use super::{each, inverse, turned, Soft};
 
 /// One point of a [`Manifold`].
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -168,14 +168,6 @@ fn across(n: Vec3) -> [Vec3; 2] {
     let axis = if n.x.abs() < 0.57 { Vec3::X } else { Vec3::Y };
     let a = n.cross(axis).normalize_or_zero();
     [a, n.cross(a)]
-}
-
-fn inverse(x: f32) -> f32 {
-    if x > 0.0 {
-        1.0 / x
-    } else {
-        0.0
-    }
 }
 
 /// The inverse of how easily two bodies slide along `across`, its two ends and its middle, and a mass no greater than

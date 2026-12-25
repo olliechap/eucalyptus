@@ -13,7 +13,8 @@
 //!    those of the same name, and what a lost point held is shared among those near it, so nothing that
 //!    carried weight is dropped at once.
 //! 4. **Islands.** Moving bodies that touch are one island, found anew each tick and solved in the order of their
-//!    lowest body ([`solve`]). A kinematic body joins nothing: it is in every island it touches.
+//!    lowest body ([`solve`]). A kinematic body joins nothing: it is in every island it touches. What the game pushed
+//!    into the ground since the last step works through the tick as a force ([`solve::spread`]).
 //! 5. **Sleep.** An island sleeps when each of its bodies has been slow enough for long enough, by the backend's
 //!    own measure, and no kinematic body moves against it. A sleeping body is not looked at, and its pairs keep
 //!    what they had. It wakes with its whole island.
@@ -25,7 +26,7 @@ use rapier3d::prelude::CoefficientCombineRule;
 use super::*;
 use crate::detect::Form;
 use crate::narrow::{Patch, PatchPoint, Weighed};
-use crate::solve::{self, solve, Manifold};
+use crate::solve::{self, solve, Kick, Manifold};
 
 type Collider = rp::ColliderHandle;
 type Body = rp::RigidBodyHandle;
@@ -109,15 +110,6 @@ struct Held {
     of: [u8; 4],
 }
 
-/// What the game has added to a body's velocity since the last step.
-#[derive(Clone, Copy, Default)]
-struct Kick {
-    linear: Vec3,
-    angular: Vec3,
-    /// Whether what it rests on holds it against all of that.
-    is_held: bool,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Kind {
     #[default]
@@ -161,6 +153,7 @@ pub(super) struct Stepper {
     island: Vec<solve::Body>,
     /// One for each of `island`.
     kicks: Vec<Kick>,
+    rests: solve::Rests,
     manifolds: Vec<Manifold>,
     /// Last tick's patches of the pair in hand.
     patches: Vec<Patch>,
@@ -1017,8 +1010,8 @@ fn find_contacts(
                 )
                 .is_ok_and(|met| met.intersecting)
         } else {
-            let flags = Some(&context)
-                .filter(|_| may_meet)
+            let flags = may_meet
+                .then_some(&context)
                 .and_then(|c| rp::PhysicsHooks::filter_contact_pair(hooks, c));
             pair.is_solid = flags.is_some_and(|f| !f.is_empty());
             if flags.is_some() {
@@ -1141,7 +1134,6 @@ fn solve_islands(
             s.kicks.push(Kick {
                 linear: body.linear - linear,
                 angular: body.angular - angular,
-                is_held: false,
             });
             s.island.push(body);
         }
@@ -1170,7 +1162,14 @@ fn solve_islands(
                 });
             }
         }
-        spread_kicks(&mut s.island, &mut s.kicks, &s.manifolds, dt);
+        solve::spread(
+            &mut s.island,
+            &s.kicks,
+            &s.manifolds,
+            settings.gravity,
+            dt,
+            &mut s.rests,
+        );
         solve(settings, dt, &mut s.island, &mut s.manifolds, &mut s.solver);
         let mut solved = s.manifolds.iter();
         for (_, i) in first.take_while(|p| p.0 == root) {
@@ -1198,44 +1197,6 @@ fn solve_islands(
             rb.set_linvel(v3(body.linear), false);
             rb.set_angvel(v3(body.angular), false);
         }
-    }
-}
-
-/// Has what the game pushed into the ground push for the whole of the tick, as a force does. All at once it is a knock,
-/// and a stack that is knocked anew every tick, as under a car's wheels, gives way. A push that moves its body is
-/// left as it is.
-fn spread_kicks(bodies: &mut [solve::Body], kicks: &mut [Kick], manifolds: &[Manifold], dt: f32) {
-    if kicks
-        .iter()
-        .all(|k| k.linear == Vec3::ZERO && k.angular == Vec3::ZERO)
-    {
-        return;
-    }
-    // Held if it is pressed on something, and pressed harder everywhere by enough for friction to hold the rest.
-    for (side, sign) in [(0, 1.0), (1, -1.0)] {
-        for m in manifolds {
-            let i = m.bodies[side] as usize;
-            let k = &mut kicks[i];
-            if k.linear == Vec3::ZERO && k.angular == Vec3::ZERO {
-                continue;
-            }
-            for p in m.points[..m.count].iter().filter(|p| p.impulse > 0.0) {
-                let v = k.linear + k.angular.cross(p.place - bodies[i].centre);
-                let into = v.dot(m.normal) * sign;
-                let along = v.dot(v) - into * into;
-                if into >= 0.0 && along <= (m.friction * into) * (m.friction * into) {
-                    k.is_held = true;
-                } else {
-                    *k = Kick::default();
-                    break;
-                }
-            }
-        }
-    }
-    for (b, k) in bodies.iter_mut().zip(kicks).filter(|(_, k)| k.is_held) {
-        b.linear -= k.linear;
-        b.angular -= k.angular;
-        (b.push, b.spin) = (k.linear * (1.0 / dt), k.angular * (1.0 / dt));
     }
 }
 
