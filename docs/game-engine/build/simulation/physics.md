@@ -4278,7 +4278,7 @@ three findings are carried out.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | PHYS-13a | todo |
+| P5 | S | PHYS-13a | review |
 
 **Scope.** Filed by `reviews/destruction-kernel-ruling.md`, B, ruling 3. The first part taken from a
 batch replaces its whole backend compound with PHYS-13a's pieces on the tick: 0.13 ms in one region and
@@ -4287,6 +4287,32 @@ target and 0.075 ms hard limit, which the first cut is held to as well. A batch 
 is prepared goes in as its pieces from the start, so its first cut costs what a later one does, and wakes
 only what is near the part. What the pieces add to the batch's insert is held to `bench_cell_insert`'s
 row, and a batch not marked stays bit for bit as it is. Before DEST-04's gate.
+
+**Built.** As above.
+
+- **API.** `PreparedStaticBatch::destructible(self) -> Self` marks a batch, on any thread, and does
+  `prepare_part_removal`'s work; `is_destructible()` tells. The mark is on the prepared batch and not in its bytes, so the
+  handles are the same and the format does not change. Peers that must agree mark the same batches.
+- A marked batch's compounds go in as their pieces, each on a fixed body of its own, in the world and in every region
+  that holds a copy. The first cut then takes the path a later one does.
+- A batch not marked takes the path it took. No golden moved.
+- **Tests** (`tests/destruction_bulk.rs`, with and without a region edge): `a_destructible_batch_comes_and_goes` is new;
+  `the_backend_loses_exactly_the_parts_taken`, `a_restore_brings_a_broken_batch_back` and
+  `a_later_break_wakes_only_what_is_near` run marked too, the last from the first cut; and
+  `any_order_of_calls_replays_and_leaves_queries_right` has three seeds more, marked.
+- **Cost.** Release, a shared cloud machine beside other tests, medians of 15:
+
+  | What | One region | On a region edge |
+  |---|---|---|
+  | A cell's first cut, prepared, not marked | 0.092 ms | 0.257 ms |
+  | A cell's first cut, marked | 0.053 ms | 0.095 ms |
+  | A later cut | 0.049 ms | 0.083 ms |
+
+  The first cut of a marked batch is inside the 0.075 ms hard limit in one region, and over it on an edge, as a later one is:
+  what is left is every cut's (PHYS-13a), judged on the reference machine. `bench_activate_chunks_40` now logs the marked
+  first cut, not the unmarked one, against a later one, the slower.
+- The insert of a marked batch of 5,000 parts takes 0.036 ms, against 0.016 ms for one not marked and the 0.2 ms row
+  (`cell_insert_destructible`).
 
 **Spec.** PHYS-13a; [physics.md](../../modules/simulation/physics.md) (Performance budgets).
 

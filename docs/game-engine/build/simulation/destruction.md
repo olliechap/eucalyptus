@@ -192,7 +192,8 @@ bench; dormant objects cost nothing.
 **Props already damaged** go through batch staging, off the thread, not through a swap as the cell
 streams in (`reviews/destruction-kernel-ruling.md`, B, ruling 2):
 - Their chunks are parts of the cell's batch, named by `user_tag`.
-- Staging calls `PreparedStaticBatch::prepare_part_removal`. A first cut nothing prepared has no budget
+- Staging marks the batch with `PreparedStaticBatch::destructible` (PHYS-56), which does
+  `prepare_part_removal`'s work too. A first cut nothing prepared has no budget
   row and warns in development builds.
 - Damage that arrives between staging and insert is a few swaps after the insert.
 - A later break swaps the chunk's part for one child, then detaches it.

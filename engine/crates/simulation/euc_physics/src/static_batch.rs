@@ -96,7 +96,11 @@ pub(crate) struct Prepared {
 /// A static collider batch built and ready to insert: `Send + Sync`, cheap to clone, and
 /// insertable into any number of worlds built with the grid (or no grid) it was prepared for.
 #[derive(Clone)]
-pub struct PreparedStaticBatch(pub(crate) Arc<Prepared>);
+pub struct PreparedStaticBatch(
+    pub(crate) Arc<Prepared>,
+    /// Marked destructible ([`Self::destructible`]).
+    bool,
+);
 
 impl std::fmt::Debug for PreparedStaticBatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -349,23 +353,26 @@ impl PreparedStaticBatch {
             // A compound's own hierarchy, about two nodes per child.
             + canon.parts.len() * 2 * 64
             + hulls.iter().map(|(_, t)| std::mem::size_of_val(&**t)).sum::<usize>();
-        Ok(PreparedStaticBatch(Arc::new(Prepared {
-            origin,
-            frame,
-            grid: grid.copied(),
-            home,
-            min,
-            max,
-            body,
-            parts,
-            layers,
-            tree: Arc::new(tree),
-            colliders: compounds,
-            places,
-            hulls,
-            cuts: OnceLock::new(),
-            memory,
-        })))
+        Ok(PreparedStaticBatch(
+            Arc::new(Prepared {
+                origin,
+                frame,
+                grid: grid.copied(),
+                home,
+                min,
+                max,
+                body,
+                parts,
+                layers,
+                tree: Arc::new(tree),
+                colliders: compounds,
+                places,
+                hulls,
+                cuts: OnceLock::new(),
+                memory,
+            }),
+            false,
+        ))
     }
 
     /// The batch's bounds in world space.
@@ -398,10 +405,29 @@ impl PreparedStaticBatch {
     /// Makes ready for parts to be taken out of the batch in a world (PHYS-13a), on any thread:
     /// a cell's staging step calls it for a batch with destructible parts. Without it the first
     /// [`crate::PhysicsWorld::replace_static_with_compound`] on a part does the same work, in
-    /// proportion to the batch's parts, and says so in the log of a development build. It takes about as much memory again as the batch's
-    /// backend compounds.
+    /// proportion to the batch's parts, and says so in the log of a development build. It takes about as much
+    /// memory again as the batch's backend compounds. [`Self::destructible`] does more of it ahead of the cut.
     pub fn prepare_part_removal(&self) {
         self.cuts();
+    }
+
+    /// The batch marked destructible (PHYS-56), on any thread: it does [`Self::prepare_part_removal`]'s work, and
+    /// a world takes the batch in as the pieces that a cut needs, from the start. So the first part taken from
+    /// it costs what a later one does and wakes only what is near, where a batch not marked has its compounds
+    /// swapped for their pieces on that tick. The insert costs more, by its pieces: one for about every 64
+    /// parts of a layer and material.
+    ///
+    /// The backend solves contacts with pieces a little differently from contacts with one compound, so peers
+    /// that must agree mark the same batches. The handles are the same either way.
+    #[must_use]
+    pub fn destructible(self) -> Self {
+        self.prepare_part_removal();
+        Self(self.0, true)
+    }
+
+    /// Whether [`Self::destructible`] marked the batch.
+    pub fn is_destructible(&self) -> bool {
+        self.1
     }
 
     /// Whether [`Self::prepare_part_removal`], or a part taken out, has done that work.
