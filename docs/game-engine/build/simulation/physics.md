@@ -1980,34 +1980,141 @@ body is tied to does not hold it. A debug build rests 40 boxes a row and lets 24
 
 **Spec.** Task slicing step 11.
 
-### PHYS-10 TGS solver
+### TGS solver, split (was PHYS-10)
+
+The solver itself first and alone, as the contact kernel was (PHYS-09a), then the step round it.
+
+**How the step stands without the backend's.** The backend's step finds the contacts and solves them in one call, and
+no hook lets another solver in between. Its collision-only step never sweeps, sleeps or knows of joints. But its tree
+(`BroadPhaseBvh::update`), its bodies and its colliders can each be used alone. So the in-house step takes the pairs from
+that tree and keeps pairs, contacts, islands and sleep itself, and the backend's sets stay as what queries, snapshots and
+the rest of the crate read. Its own body store and tree come later, if the numbers ask for them.
+
+| WP | Milestone | Size | Depends on | Covers |
+|---|---|---|---|---|
+| PHYS-10a | P4 | L | PHYS-09a, PHYS-09b | Contacts solved, as a pure function on plain data |
+| PHYS-10b | P4 | L | PHYS-09d, PHYS-10a | Pairs, islands, sleep and events: the whole step in-house, behind the switch |
+| PHYS-10c | P4 | M | PHYS-10b | Every joint of the API, drives and breaking |
+| PHYS-10d | P4 | L | PHYS-10c | Colours, SIMD and jobs |
+| PHYS-10e | P4 | M | PHYS-10c | `step_subset` by islands, and warm starts in body-state snapshots |
+
+### PHYS-10a Solver kernel
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | PHYS-09c | todo |
+| P4 | L | PHYS-09a, PHYS-09b | todo |
 
-**Scope.** Split this WP before it starts (README, sizes). Manifold warm-start state in an optional
-`MPSN` section (format version 3, moved here from PHYS-09), so a body-state restore is bit-exact in
-contact whatever the world's state at restore; a version 3 reader still reads versions 1 and 2. Scalar
-TGS soft-step solver, then SIMD in `euc_physics_simd` (allowed `unsafe`). Gate:
-stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deterministic mode. `step_subset` solves only the islands of listed bodies, with statics and kinematic proxies, and `bench_step_subset` meets `bench_resim_window`'s physics share.
+**Goal.** One pure function that moves a set of bodies one tick under gravity and contacts, stably, so that stacks
+stand and fall asleep, whatever has the bodies and finds the contacts.
 
-**From PHYS-09c** (`reviews/phys09c-ruling.md`, 8 and 9).
-- `bench_city_step` and `bench_nested_step` on both detections, on one machine, before and after the solver, with
-  detection's share; and how much of the in-house step is the backend building its solver graph again each step.
-- PHYS-09d's boxes at rest (`tests/beside.rs`, `boxes_come_to_rest_*`) on the new solver (`reviews/phys09d-ruling.md`).
-- A gate that stacks of four bodies of two bricks each fall asleep: about half do not on rapier's solver.
-- The time and size of a full snapshot with in-house detection, whose pairs keep their patches.
-- `pieces_fly_over_a_region_edge` (`tests/destruction_bulk.rs`) with in-house detection: a piece is still awake after 300
-  ticks (found again in PHYS-56's review).
+**Read first.** [physics.md](../../modules/simulation/physics.md): "Solver", "Determinism", "Stability" under Testing,
+and the anti-pattern on raising iteration counts. Box2D v3's soft step. `reviews/phys09c-ruling.md`, 8 and 9.
+
+**Change.** New files only: `src/solve.rs`, `src/solve/` and `tests/solve_alloc.rs`. `lib.rs` names the module. Nothing
+in the step calls it.
+
+**API.** All crate-private, with no parry or rapier type in it: `solve(&Settings, dt, &mut [Body], &mut [Manifold], &mut
+Scratch)`. A `Body` has its centre of mass, rotation, velocities, inverse mass and inertia, damping and gravity scale. A
+`Manifold` has two bodies (or a body and fixed ground, which may move), a normal, up to four points with their gaps, friction,
+restitution, and the impulses of last tick in and of this one out. Contacts are solved in the order given.
+
+**Steps.**
+1. Each substep: velocities, warm start, one pass with soft bias, positions, one pass without bias. Then restitution once,
+   from the speed at which the bodies met.
+2. Gaps are worked out again each substep from how far the bodies have moved, not found again.
+3. A gap that is open lets the bodies close it within the substep and no more, so a contact found ahead is no wall.
+4. Friction in two directions that do not depend on how the body slides, so that impulses last from tick to tick, held to
+   the cone and not to a square. Plus friction against spinning about the normal, from the patch's own size.
+5. Contacts with fixed ground are stiffer than those between bodies, and go last in each pass.
+6. Rotation by a body's own inertia, with the gyroscopic term solved so that it never adds energy.
+
+**Tests.** In `src/solve/tests/`, with a small world of the kernel's contacts and no other part of the crate:
+- stacks: 20 boxes drift under 1 cm in 10 s, and a pyramid of 100 stands;
+- of 200 stacks of four bodies of two bricks each, all come to rest (rapier's solver leaves about half rocking);
+- PHYS-09d's boxes at rest, in the open, by a wall and in a corner;
+- a box 100 times as heavy on a light one, sunk by under 1 cm;
+- a box on a slope holds below the friction angle and slides above it, at the acceleration theory gives, whichever way
+  the slope faces;
+- restitution 0, 0.5 and 1 from 5 m, to 2% of the height; a stack that does not bounce by itself;
+- momentum and angular momentum kept between free bodies, and energy never gained, over random heaps;
+- a spinning top and a long body turning about its middle axis: energy kept to 1% in 10 s;
+- bits: the same twice, and a golden hash; nothing allocated once the scratch is made; Miri on a small case.
+
+**Settings.** None yet. `physics.substeps` is the caller's.
+
+**Done when.** The tests pass with the settings' four substeps, and the cost of 2,500 bodies and their contacts is reported against
+the backend's solver, about 20% of its city step.
+
+**Review.** A solver, so a person's or the Decision Maker's review. That no test passes by a tuned number.
 
 **Spec.** Task slicing step 12.
+
+### PHYS-10b The in-house step: pairs, islands, sleep and events
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | PHYS-09d, PHYS-10a | todo |
+
+**Scope.** `PhysicsWorld::advance` on PHYS-10a, behind an internal switch as PHYS-09c's is, with that switch on. Pairs from the backend's
+tree and kept in handle order, contacts from the kernel, islands by union-find each tick in the order of their lowest handle, sleep a
+whole island at a time with the time and speeds the backend has. Events, impacts, full snapshots (bit for bit), sensors,
+held and kinematic bodies, wakes, regions and seam groups as now. PHYS-57's rule goes, if the solver's open gaps do its work. A world
+with joints is refused until PHYS-10c. Its islands leave room for one to be solved across two regions (PHYS-53).
+
+**Gates.** The crate's suites on both steps, with each test that differs named and why. PHYS-09d's `boxes_come_to_rest_*`.
+Stacks of four bodies of two bricks each fall asleep, and `pieces_fly_over_a_region_edge` passes with them.
+`bench_city_step` and `bench_nested_step` on both, on one machine, with detection's share, and how much of the PHYS-09c step was the backend
+building its solver graph again. The time and size of a full snapshot.
+
+**Spec.** Task slicing step 12; "Step pipeline".
+
+### PHYS-10c Joints in the in-house solver
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-10b | todo |
+
+**Scope.** Rows for every `JointKind` there is, with limits, ragdoll drives, the breaking force and torque, contacts between joined
+bodies off or on, and joints to the world. Impulses kept from tick to tick and in full snapshots. D6 is PHYS-11's.
+
+**Gates.** `tests/ragdoll.rs`, `tests/ragdoll_drive.rs`, the joint tests of `tests/physics.rs` and all of `euc_vehicles` on both
+steps. A pile of 30 ragdolls asleep within 5 s. A chain of 20 with a load 100 times a link's mass stretches by under 1%.
+
+**Spec.** Task slicing step 12; "Solver", joints.
+
+### PHYS-10d Solver speed: colours, SIMD and jobs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | PHYS-10c | todo |
+
+**Scope.** Contacts and joints coloured so that no two of a colour share a body, solved 8 or 4 wide in a new crate
+`euc_physics_simd` (`unsafe` allowed there only), islands as jobs, and those over 1,024 bodies by colour. Detection by pairs as jobs too.
+
+**Gates.** The scalar and SIMD paths bit-identical in deterministic mode, and the same bits on 0, 1, 2 and 4 workers. Miri on the
+scalar path. `bench_city_step` no slower than the backend's on one machine, which PHYS-11 needs before the default changes.
+
+**Spec.** Task slicing step 12; "SIMD".
+
+### PHYS-10e Subset steps by islands, and warm starts in snapshots
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-10c | todo |
+
+**Scope.** `step_subset` solves only the islands of the listed bodies, with statics and kinematic proxies. Warm-start state in an
+optional `MPSN` section (format version 3, moved here from PHYS-09), so a body-state restore is bit-exact in contact whatever the
+world's state at restore. A version 3 reader still reads versions 1 and 2.
+
+**Gates.** `tests/step_subset.rs` and `tests/snapshots.rs` on both steps. `bench_step_subset` meets `bench_resim_window`'s physics share.
+
+**Spec.** Task slicing step 12; "Networking".
 
 ### PHYS-11 Swept CCD and D6 joints
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-09d, PHYS-10 | todo |
+| P4 | L | PHYS-09d, PHYS-10d, PHYS-10e | todo |
 
 **Scope.** Speculative and swept CCD in the in-house solver; D6 joints for ragdolls, props and off-road
 vehicles. Name what builds hulls from bare points once the backend goes (PHYS-09c). PHYS-57's gate (`tests/unreached.rs`, and `a_fast_chassis_passes_over_every_seam` of `euc_vehicles`) runs on it too, and so does its harness of bodies turned aside within a tick (`tests/unreached.rs`, `thrown_about`), with none deeper by over 1 cm allowed at any speed (`reviews/seams-handling-ruling.md`, A1). Before the switch turns (`reviews/phys09d-ruling.md`): what a border of tiles costs a body, about 35 µs; the poses on tiles that are pushed far too deep, or left in where rims do not quite meet; boxes under a load and at 12 m/s on rough tiles, where they still go a little deeper than on one field; kinematic ground beside static ground; the six tests that differ; and PHYS-09d's boxes at rest in its suite. Run the whole vehicle suite on both backends and record its feel goldens again; the default
@@ -2396,7 +2503,7 @@ Not here: debris LOD and `bench_debris_20k` (PHYS-13b). Nothing calls this yet (
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-13a, PHYS-10, PHYS-53 | todo |
+| P5 | M | PHYS-13a, PHYS-10d, PHYS-53 | todo |
 
 **Scope.** A body frozen while awake leaves the solver's active list at once (it costs about 0.26 us a
 step until then, PHYS-13a). `bench_debris_20k` and debris LOD on the in-house solver. A step-time trigger for the
@@ -4306,7 +4413,7 @@ bit those of the view as it was built before.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | PHYS-10 | todo |
+| P5 | L | PHYS-10c | todo |
 
 **Scope.** Filed by `reviews/phys06e-ruling.md`, 3. A group of touching bodies that fits no region's
 core plus the 64 m margin is cut at the edge, and contacts between two dynamic bodies across the cut
