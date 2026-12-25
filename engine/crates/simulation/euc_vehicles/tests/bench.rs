@@ -12,8 +12,8 @@ use std::time::Instant;
 
 use euc_physics::{PhysicsSnapshotFilter, PhysicsWorld, SYNC_IN};
 use euc_vehicles::{
-    examples, Fidelity, VehicleInput, VehicleLodStats, VehicleNetState, Wheels, CHASSIS, FOLLOW,
-    LOD, SIMULATE, TELEMETRY,
+    examples, predict_vehicle, vehicle_capabilities, Fidelity, VehicleInput, VehicleLodStats,
+    VehicleNetState, Wheels, CHASSIS, FOLLOW, LOD, SIMULATE, TELEMETRY,
 };
 use euc_verify_harness::bench::{exclusive, record, sample_count};
 use support::*;
@@ -86,6 +86,30 @@ fn bench_car_full() {
 fn bench_car_reduced() {
     let _alone = exclusive();
     step("euc_vehicles::bench_car_reduced", Fidelity::Reduced);
+}
+
+/// Two seconds of a car's path in 60 steps of two ticks, and in 120 of one; and what it can do.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_predict_path() {
+    let _alone = exclusive();
+    let drive = car();
+    let mut path = Vec::with_capacity(120);
+    for (bench, inputs, ticks) in [
+        ("euc_vehicles::bench_predict_path", 60, 2),
+        ("euc_vehicles::bench_predict_path_every_tick", 120, 1),
+    ] {
+        let inputs = vec![driven(121); inputs];
+        let samples = time(100, || {
+            let found = predict_vehicle(&drive.world, drive.vehicle, &inputs, ticks, &mut path);
+            assert!(std::hint::black_box(found));
+        });
+        record(bench, "µs", &samples);
+    }
+    let samples = time(100, || {
+        std::hint::black_box(vehicle_capabilities(&drive.world, drive.vehicle));
+    });
+    record("euc_vehicles::bench_capabilities", "µs", &samples);
 }
 
 /// The same with every wheel on a body that moves, against [`bench_car_level`].

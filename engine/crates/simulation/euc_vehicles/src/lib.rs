@@ -38,6 +38,7 @@
 //! audio crate, and reads no wall clock.
 
 mod assists;
+mod capabilities;
 mod damage;
 mod desc;
 mod drivetrain;
@@ -50,6 +51,7 @@ mod lod;
 mod model;
 mod net;
 mod path;
+mod planner;
 mod plugin;
 mod repair;
 mod ride;
@@ -63,6 +65,7 @@ mod wheels;
 
 pub mod examples;
 
+pub use capabilities::{capabilities, vehicle_capabilities, VehicleCapabilities};
 pub use damage::{
     damage_vehicle, DamageComponentId, DamageEffects, DamagePhase, DamageSummary, StruckSide,
     VehicleDamage, VehicleDamageNetState,
@@ -87,6 +90,7 @@ pub use lod::{VehicleFocus, VehicleLod, VehicleLodStats, VEHICLE_METRICS};
 pub use model::{VehicleModel, VehicleModels};
 pub use net::VehicleNetState;
 pub use path::KinematicPath;
+pub use planner::{predict_path, predict_vehicle};
 pub use plugin::{
     VehicleSet, VehicleSettings, VehiclesPlugin, CHASSIS, DAMAGE, FOLLOW, LOD, SETTING_KEYS,
     SIMULATE, TELEMETRY,

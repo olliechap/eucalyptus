@@ -106,6 +106,38 @@ impl Driveline {
         Some((motor.redline, motor.clutch_nm))
     }
 
+    /// What each wheel gets of the gearbox's torque.
+    pub fn shares(&self) -> &[f32; MAX_WHEELS] {
+        &self.shares
+    }
+
+    /// The most that comes out of the gearbox in a forward gear, from 1, with its output turning at
+    /// `output`, and the inertia of what turns with it there. `None` past the redline. An engine
+    /// slower than its clutch closes at is held at that speed by the clutch.
+    pub fn pull(&self, desc: &VehicleDesc, gear: i8, output: f32) -> Option<(f32, f32)> {
+        let motor = self.motor.as_ref()?;
+        let gearbox = desc.gearbox.as_ref();
+        let ratio = ratio(gearbox, gear);
+        let turns = output * ratio;
+        if ratio <= 0.0 || turns > motor.redline {
+            return None;
+        }
+        let slips = gearbox.is_some() && !motor.electric;
+        let state = Drivetrain {
+            engine_rad_s: if slips {
+                turns.max(motor.taken_up)
+            } else {
+                turns
+            },
+            ..Drivetrain::default()
+        };
+        let mut torque = full_torque(desc, &state);
+        if slips {
+            torque = torque.min(motor.clutch_nm);
+        }
+        Some((torque * ratio, motor.inertia * ratio * ratio))
+    }
+
     pub fn new(desc: &VehicleDesc) -> Self {
         let motor = desc.engine.as_ref().map(|engine| {
             let peak = engine.torque_curve.iter().fold(0.0f32, |m, p| m.max(p.y));

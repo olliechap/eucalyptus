@@ -10,9 +10,9 @@ use euc_physics::{
     SimJobs, WorldTransform,
 };
 use euc_vehicles::{
-    examples, push_vehicles, step_vehicle, AssistMask, ChassisKinematics, DamageEffects, Fidelity,
-    MovingGround, SurfaceGripTable, TyreModelKind, VehicleInput, VehicleModel, VehicleStepContext,
-    Wheels,
+    examples, predict_path, push_vehicles, step_vehicle, AssistMask, ChassisKinematics,
+    DamageEffects, Fidelity, MovingGround, SurfaceGripTable, TyreModelKind, VehicleInput,
+    VehicleModel, VehicleStepContext, Wheels,
 };
 
 #[global_allocator]
@@ -99,5 +99,40 @@ fn run_on(body: RigidBody, stood: usize) {
         "wheels_alloc: {} allocations in 200 warm steps",
         after - before
     );
+    assert_eq!(after - before, 0);
+
+    // Nor does a path that is predicted, into a list with room for it (VEH-11).
+    let chassis = ChassisKinematics {
+        position: WorldPos(DVec3::new(0.0, 0.8, 0.0)),
+        rotation: Quat::IDENTITY,
+        linear: Vec3::new(0.0, 0.0, -5.0),
+        angular: Vec3::ZERO,
+        body: None,
+    };
+    let query = physics.query();
+    let inputs = [input(0); 60];
+    let mut path = Vec::with_capacity(inputs.len());
+    let before = GLOBAL.report().allocations;
+    for ticks in [1.0, 2.0] {
+        let ctx = VehicleStepContext {
+            query: &query,
+            filter: QueryFilter::default(),
+            materials: &physics.desc().materials,
+            surfaces: &surfaces,
+            tyres: TyreModelKind::Brush,
+            wetness: 0.5,
+            substeps: 4,
+            assists: AssistMask::ALL,
+            damage: DamageEffects::default(),
+            ground: Some(MovingGround::new(physics, &shared)),
+            dt: ticks / 60.0,
+            tick_dt: 1.0 / 60.0,
+        };
+        let desc = physics.desc();
+        predict_path(&ctx, &model, desc, &chassis, &wheels, &inputs, &mut path);
+        assert_eq!(path.len(), inputs.len());
+    }
+    let after = GLOBAL.report().allocations;
+    println!("wheels_alloc: {} allocations in 2 paths", after - before);
     assert_eq!(after - before, 0);
 }

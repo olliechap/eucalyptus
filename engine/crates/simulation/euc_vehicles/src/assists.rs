@@ -29,7 +29,7 @@ pub(crate) const LEAST_ASSISTED_MPS: f32 = 2.0;
 /// Turns a tyre's stiffness by its load into one by acceleration: what vehicles are laid out for.
 const STANDARD_GRAVITY: f32 = 9.81;
 /// Air at sea level and 15 °C, in kg/m³.
-const AIR_DENSITY: f32 = 1.225;
+pub(crate) const AIR_DENSITY: f32 = 1.225;
 
 /// The assists that work in this step.
 pub(crate) fn switched_on(
@@ -71,6 +71,16 @@ pub(crate) struct Stability {
 }
 
 impl Stability {
+    /// Of a vehicle that hardly moves.
+    pub fn at_rest(damage: &DamageEffects) -> Self {
+        Self {
+            lock: damage.steering(),
+            misaligned_rad: damage.misaligned_rad(),
+            throttle: 1.0,
+            ..Self::default()
+        }
+    }
+
     /// `linear` and `angular` are the motion of the centre of mass in the chassis' frame, and
     /// `expected_rad_s` what the last step answered; `grips` is what each axle last stood on.
     #[allow(clippy::too_many_arguments)]

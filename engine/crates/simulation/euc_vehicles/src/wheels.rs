@@ -304,7 +304,7 @@ impl ChassisForces {
 
 /// Where a wheel touches.
 pub(crate) struct Contact {
-    body: BodyHandle,
+    pub(crate) body: BodyHandle,
     pub compression_m: f32,
     /// From the chassis' origin, in world axes, in the wheel's middle plane.
     pub point: Vec3,
@@ -759,6 +759,21 @@ impl Load {
     }
 }
 
+/// What more than half of `grounded` wheels stand on.
+pub(crate) fn majority<T: Copy + PartialEq>(
+    on: impl Iterator<Item = T> + Clone,
+    grounded: usize,
+) -> Option<T> {
+    let mut each = on.clone();
+    each.find(|one| 2 * on.clone().filter(|other| other == one).count() > grounded)
+}
+
+/// Whether a body with this inverse mass along each axis carries a vehicle that stands on it.
+pub(crate) fn is_carrier(inverse_mass: Vec3, vehicle_kg: f32) -> bool {
+    let Vec3 { x, y, z } = inverse_mass;
+    x.max(y).max(z) <= 1.0 / vehicle_kg
+}
+
 /// How the dynamic body that most of a vehicle's wheels stood on moves, where the chassis' centre
 /// of mass is: a car that drives straight on a truck that turns is not sliding. What weighs less than
 /// the vehicle does not carry it: a sheet on a road jumps about under its wheels.
@@ -772,27 +787,11 @@ fn carrier_motion(
     let Some(ground) = ctx.ground.as_ref().filter(|_| before.on_moving_ground()) else {
         return still;
     };
-    let wheels_on = |slot: usize| {
-        let slots = before.slots[..usize::from(before.count)].iter();
-        slots.filter(|s| usize::from(**s) == slot + 1).count()
-    };
-    // The first of those with as many.
-    let mut most = (0, None);
-    for (slot, stood) in before.stood.iter().enumerate() {
-        let on = wheels_on(slot);
-        if on > most.0 {
-            most = (on, *stood);
-        }
-    }
-    if 2 * most.0 <= before.grounded() {
-        return still;
-    }
-    most.1
+    let slots = before.slots[..usize::from(before.count)].iter().copied();
+    majority(slots.filter(|slot| *slot > 0), before.grounded())
+        .and_then(|slot| before.stood.get(usize::from(slot) - 1).copied()?)
         .and_then(|stood| ground.motion(stood.body))
-        .filter(|motion| {
-            let Vec3 { x, y, z } = motion.inverse_mass;
-            x.max(y).max(z) <= 1.0 / mass_kg
-        })
+        .filter(|motion| is_carrier(motion.inverse_mass, mass_kg))
         .map_or(still, |motion| (motion.velocity_at(com), motion.angular))
 }
 

@@ -372,6 +372,10 @@ impl Pairing {
         self.waiting.is_some()
     }
 
+    pub fn waiting(&self) -> Option<&Half> {
+        self.waiting.as_ref()
+    }
+
     /// Has it step every tick until it has rolled along for a while. A half that waits is still
     /// given: it is of a step that was taken.
     pub fn unsettle(&mut self) {
@@ -387,7 +391,7 @@ impl Pairing {
 
 /// The second half of a step's impulses.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-struct Half {
+pub(crate) struct Half {
     /// Where the chassis stood at the first.
     from: WorldTransform,
     count: u8,
@@ -417,7 +421,7 @@ impl Half {
 
     /// The impulses on the chassis where it is a tick later. Nothing if it did not go there by
     /// itself: they are not those of the place it was put.
-    fn forces(&self, chassis: &ChassisKinematics, com: Vec3, dt: f32) -> Option<ChassisForces> {
+    pub fn forces(&self, chassis: &ChassisKinematics, com: Vec3, dt: f32) -> Option<ChassisForces> {
         let went = |at: Vec3, rotation: Quat| at + rotation.rotate(com);
         let moved = went(
             chassis.position.relative_to(self.from.position),
@@ -450,6 +454,11 @@ const CALM_STEPS: u8 = 15;
 const SOFTEST_STEP: f32 = 0.6;
 /// The longest tick at which a Reduced vehicle steps every other one.
 const LONGEST_PAIRED_S: f32 = 1.0 / 59.0;
+
+/// Whether one step may cover two ticks of this length for a vehicle of this model.
+pub(crate) fn pairs(model: &VehicleModel, tick_dt: f32) -> bool {
+    tick_dt < LONGEST_PAIRED_S && model.stiffest() * 4.0 * tick_dt * tick_dt < SOFTEST_STEP
+}
 
 /// A vehicle's collider for its model's shape: what the game set on the one it has, or had,
 /// round that shape.
@@ -913,8 +922,7 @@ impl SimulateSystem {
                 // So does one that is not rolling along: a landing or a crash changes too much
                 // within two ticks.
                 let paired = vehicle.fidelity == Fidelity::Reduced
-                    && dt < LONGEST_PAIRED_S
-                    && model.stiffest() * 4.0 * dt * dt < SOFTEST_STEP
+                    && pairs(model, dt)
                     && pairing.is_some_and(|p| p.odd == odd && p.calm >= CALM_STEPS);
                 let calm = pairing.is_some() && wheels.is_calm(&model.desc().chassis, &chassis, dt);
                 Some(Work {
