@@ -85,8 +85,10 @@ const AHEAD: f64 = 0.1;
 /// How far the nearest place on the piece beside a push may go with the push, and across it, as the push goes
 /// [`AHEAD`], in metres. Beyond that the push goes into that piece or along it, not off it. Pieces placed in
 /// `f32` tens of metres off are flush to within the first; the second is a push 4e-5 rad off the flat.
-const INTO: f64 = 5e-5;
+const INTO: f64 = 5e-4;
 const ALONG: f64 = 4e-6;
+/// Pushes nearer than this, as unit vectors apart, hold a body up alike: it stands on both.
+const LEAN: f64 = 0.02;
 /// A piece or triangle that stands this much proud of the one beside it, in metres, is still flush.
 const FLUSH: f64 = 1e-4;
 
@@ -128,7 +130,7 @@ pub(crate) struct Memory {
     near: [Vec<u32>; 3],
     found: Vec<Found>,
     order: Vec<u32>,
-    /// What [`Pass::is_cleared`] looks through: the contacts kept when it was last sorted, by normal, and
+    /// What [`Pass::cleared_by`] looks through: the contacts kept when it was last sorted, by normal, and
     /// those kept since.
     by_way: Vec<u32>,
     kept_ways: Vec<Way>,
@@ -653,6 +655,27 @@ impl Pass<'_, '_> {
         })
     }
 
+    /// Straight out of the flat of a compound's piece that `f` leans least from, if that is less than
+    /// [`LEAN`] and pushes into no other piece.
+    fn upright(&mut self, f: &Found) -> Option<V> {
+        let mut best: Option<(f64, V)> = None;
+        for s in 0..2 {
+            let Shape::Compound(compound) = self.shapes[s] else {
+                continue;
+            };
+            let sign = if s == 0 { 1.0 } else { -1.0 };
+            let piece = compound.solid(f.parts[s], &self.frames[s]);
+            piece.each_flat(&mut |n| {
+                let off = (n * sign - f.normal).len();
+                if off < best.map_or(LEAN, |b| b.0) {
+                    best = Some((off, n * sign));
+                }
+            });
+        }
+        let normal = best?.1;
+        (!self.is_blocked(&Found { normal, ..*f })).then_some(normal)
+    }
+
     /// Whether a piece of compound `s` other than `own` meets it at `p`, on its surface, and is there
     /// in the way of a push from `p` along `out`.
     fn runs_into(&mut self, s: usize, own: u32, p: V, out: V) -> bool {
@@ -687,6 +710,10 @@ impl Pass<'_, '_> {
         for i in 0..self.memory.found.len() {
             let f = self.memory.found[i];
             if !f.turned && self.is_blocked(&f) {
+                if let Some(normal) = self.upright(&f) {
+                    self.memory.found[i].normal = normal;
+                    continue;
+                }
                 let f = &mut self.memory.found[i];
                 (f.turned, f.kept) = (true, false);
             }
@@ -709,7 +736,7 @@ impl Pass<'_, '_> {
         if self.shapes.iter().any(|s| s.surface().is_some()) {
             self.sort_kept();
             for i in &order {
-                if !self.is_cleared(*i as usize, true) {
+                if self.cleared_by(*i as usize, true).is_none() {
                     self.keep(*i);
                 }
             }
@@ -720,18 +747,32 @@ impl Pass<'_, '_> {
             order.retain(|i| !self.take_another_way(*i as usize, 2.0 * deepest + TOUCH));
             self.sort_kept();
             for i in &order {
-                if !self.is_cleared(*i as usize, false) {
+                if self.is_held_by(*i as usize, false) {
                     self.keep(*i);
                 }
             }
             self.sort_kept();
             for i in 0..self.memory.found.len() {
-                if self.memory.found[i].turned && self.is_cleared(i, true) {
+                if self.memory.found[i].turned && !self.is_held_by(i, true) {
                     self.memory.found[i].kept = false;
                 }
             }
         }
         self.memory.order = order;
+    }
+
+    /// Whether the body stands on contact `i` of a compound: nothing clears it, or only what pushes nearly the
+    /// same way. It then pushes that way itself: were it dropped, the body would tip to where it was, and back.
+    fn is_held_by(&mut self, i: usize, farther: bool) -> bool {
+        let Some(way) = self.cleared_by(i, farther) else {
+            return true;
+        };
+        let f = &mut self.memory.found[i];
+        let is_near = (way - f.normal).len() < LEAN;
+        if is_near {
+            f.normal = way;
+        }
+        is_near
     }
 
     /// Keeps contact `i` after all.
@@ -740,7 +781,7 @@ impl Pass<'_, '_> {
         self.memory.late.push(i);
     }
 
-    /// Sorts the kept contacts by their normals, for [`Self::is_cleared`].
+    /// Sorts the kept contacts by their normals, for [`Self::cleared_by`].
     fn sort_kept(&mut self) {
         let Memory {
             found,
@@ -778,7 +819,7 @@ impl Pass<'_, '_> {
     /// Whether another contact's push also clears the parts of contact `i`; `farther` asks for one that
     /// is less of a push and another way. Contacts with one normal differ only in how far they push, so
     /// each normal is looked along once.
-    fn is_cleared(&self, i: usize, farther: bool) -> bool {
+    fn cleared_by(&self, i: usize, farther: bool) -> Option<V> {
         let f = self.memory.found[i];
         let [a, b] = [0, 1].map(|s| self.shapes[s].solid(f.parts[s], &self.frames[s]));
         let above = if farther {
@@ -795,7 +836,7 @@ impl Pass<'_, '_> {
             flush - (push_along(&a, &b, n) + a.radius + b.radius)
         };
         let gap = |i: &u32| self.memory.found[*i as usize].gap;
-        self.memory.kept_ways.iter().any(|w| {
+        let way = self.memory.kept_ways.iter().find(|w| {
             let run = &self.memory.by_way[w.first as usize..(w.first + w.count) as usize];
             // From the least gap that is far enough; one dropped since they were sorted clears nothing.
             let mut enough = run[run.partition_point(|i| gap(i) <= above)..].iter();
@@ -803,9 +844,12 @@ impl Pass<'_, '_> {
                 && enough
                     .find(|i| self.is_kept(**i))
                     .is_some_and(|i| gap(i) <= most(w.normal))
-        }) || self.memory.late.iter().any(|i| {
-            let n = self.memory.found[*i as usize].normal;
-            gap(i) > above && is_other(n) && gap(i) <= most(n)
+        });
+        way.map(|w| w.normal).or_else(|| {
+            let late = self.memory.late.iter();
+            let found = late.map(|i| (gap(i), self.memory.found[*i as usize].normal));
+            let mut clear = found.filter(|(g, n)| *g > above && is_other(*n) && *g <= most(*n));
+            clear.next().map(|(_, n)| n)
         })
     }
 

@@ -22,6 +22,8 @@
 
 mod beside;
 
+pub(crate) use beside::{is_sent, note_unsent};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
@@ -482,7 +484,7 @@ pub(crate) struct Detector {
     work: Mutex<Work>,
 }
 
-type Manifold = ContactManifold<ContactManifoldData, ContactData>;
+pub(crate) type Manifold = ContactManifold<ContactManifoldData, ContactData>;
 
 impl Detector {
     pub fn new(shapes: Arc<Shapes>) -> Detector {

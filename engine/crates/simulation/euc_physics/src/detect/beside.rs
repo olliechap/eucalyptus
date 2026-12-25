@@ -6,7 +6,7 @@
 //! ground near it is not listed, and costs nothing more.
 //!
 //! The list is made from the backend's broad phase as last tick left it. A static collider made or moved since,
-//! and a body that only wakes during the step, are listed a tick later.
+//! and a body that only wakes during the step, are left out until the next, and contacts with them are not weighed.
 //!
 //! A contact is judged from this tick alone, so a snapshot has nothing more to keep.
 
@@ -16,8 +16,8 @@ use rapier3d::prelude as rp;
 use super::*;
 use crate::narrow::{weigh, Placed, Push, Seen, Weighed, Weighing};
 
-/// In a manifold's user data: the solver was not given its contacts.
-const DROPPED: u32 = 1;
+/// In a manifold's user data: those of its points, a bit each from the first, that the solver was not given.
+type Unsent = u32;
 
 /// The points of a patch this much farther than its nearest, in metres, do not say where it pushes from.
 const NEAREST: f32 = 1e-3;
@@ -47,11 +47,35 @@ fn emptied<'b>(mut v: Vec<Placed<'_>>) -> Vec<Placed<'b>> {
     v.into_iter().map(|_| unreachable!()).collect()
 }
 
-/// Forgets the impulses of contacts that the solver was not given: it did not write them.
+/// Notes which points of a manifold the solver is not given, once nothing takes any more away.
+pub(crate) fn note_unsent(ctx: &mut rp::ContactModificationContext) {
+    let Some(m) = ctx.rigid_mut() else {
+        return;
+    };
+    let count = m.manifold.points.len().min(Unsent::BITS as usize);
+    let mut unsent: Unsent = (0..count).fold(0, |bits, i| bits | 1 << i);
+    for contact in m.solver_contacts.iter() {
+        // The highest bit says that it is new.
+        let i = contact.contact_id[0] & (u32::MAX >> 1);
+        unsent &= !(1u32.checked_shl(i).unwrap_or(0));
+    }
+    *m.user_data = unsent;
+}
+
+/// Whether the solver was given the point `i` of a manifold. What it was not given still has its impulse of
+/// before.
+pub(crate) fn is_sent(manifold: &Manifold, i: usize) -> bool {
+    let bit = u32::try_from(i).ok().and_then(|i| 1u32.checked_shl(i));
+    bit.is_none_or(|bit| manifold.data.user_data & bit == 0)
+}
+
+/// Forgets the impulses of points that the solver was not given: it did not write them.
 pub(super) fn forget(manifold: &mut Manifold) {
-    if manifold.data.user_data == DROPPED {
-        for point in &mut manifold.points {
-            point.data = ContactData::default();
+    if manifold.data.user_data != 0 {
+        for i in 0..manifold.points.len() {
+            if !is_sent(manifold, i) {
+                manifold.points[i].data = ContactData::default();
+            }
         }
         manifold.data.user_data = 0;
     }
@@ -59,6 +83,13 @@ pub(super) fn forget(manifold: &mut Manifold) {
 
 fn key(collider: rp::ColliderHandle) -> (u32, u32) {
     collider.into_raw_parts()
+}
+
+/// Whether the body of a collider was moved since the last step, which moves the collider only in the next.
+fn is_elsewhere(c: &rp::Collider, bodies: &rp::RigidBodySet) -> bool {
+    let body = c.parent().and_then(|b| bodies.get(b));
+    body.zip(c.position_wrt_parent())
+        .is_some_and(|(body, local)| *body.position() * *local != *c.position())
 }
 
 impl Detector {
@@ -69,6 +100,7 @@ impl Detector {
         broad_phase: &rp::BroadPhaseBvh,
         bodies: &rp::RigidBodySet,
         colliders: &rp::ColliderSet,
+        joints: &rp::ImpulseJointSet,
         meets: impl Fn(&rp::Collider, &rp::Collider) -> bool,
     ) {
         let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
@@ -93,7 +125,7 @@ impl Detector {
             colliders,
             rp::QueryFilter::only_fixed().exclude_sensors(),
         );
-        for (_, body) in bodies.iter() {
+        for (of, body) in bodies.iter() {
             if !body.is_dynamic() || body.is_sleeping() || !body.is_enabled() {
                 continue;
             }
@@ -110,7 +142,16 @@ impl Detector {
                 reach.loosen(params.prediction_distance());
                 let first = ground.len();
                 for (other, c) in near.intersect_aabb_conservative(reach) {
-                    if !meets(collider, c) || !c.compute_aabb().intersects(&reach) {
+                    let is_apart = !c.compute_aabb().intersects(&reach);
+                    if is_apart || !meets(collider, c) || is_elsewhere(c, bodies) {
+                        continue;
+                    }
+                    // A joint may turn the contacts of its two bodies off.
+                    let is_off = c.parent().is_some_and(|to| {
+                        let mut between = joints.joints_between(of, to);
+                        between.any(|(_, joint)| !joint.data.contacts_enabled)
+                    });
+                    if is_off {
                         continue;
                     }
                     if let Some(form) = self.shapes.form(c.shape()) {
@@ -206,10 +247,8 @@ impl Detector {
         }));
         match weigh(&pieces, own, &body, &push, seen, memory, scratch) {
             Weighed::Kept => {}
-            Weighed::Needless => {
-                contacts.clear();
-                *manifold.user_data = DROPPED;
-            }
+            Weighed::Leaned(normal) => *manifold.normal = v3(normal) * toward,
+            Weighed::Needless => contacts.clear(),
             Weighed::Turned(turned) => {
                 let normal = v3(turned.normal);
                 // No more points than there were: each writes its impulse to one of the manifold's.

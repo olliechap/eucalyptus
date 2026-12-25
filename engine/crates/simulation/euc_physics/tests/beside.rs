@@ -3,15 +3,15 @@
 //! colliders of their own still stop it.
 
 use euc_kernel::JobSystem;
-use euc_math::{DVec3, Vec3, WorldPos};
+use euc_math::{DVec3, Quat, Rng, StreamId, Vec3, WorldPos};
 use euc_physics::*;
 
 const DT: f64 = 1.0 / 60.0;
 /// Half of the box.
 const HALF: f32 = 0.5;
 
-/// A world about `origin` in which nothing has friction.
-fn world(origin: WorldPos, regions: Option<RegionGrid>) -> PhysicsWorld {
+/// A world about `origin` in which nothing has friction, and which tells of impacts over `told`.
+fn world(origin: WorldPos, regions: Option<RegionGrid>, told: f32) -> PhysicsWorld {
     let mut materials = MaterialTable::new();
     let ice = PhysicsMaterial {
         dynamic_friction: 0.0,
@@ -25,6 +25,7 @@ fn world(origin: WorldPos, regions: Option<RegionGrid>) -> PhysicsWorld {
         materials,
         origin,
         regions,
+        impact_impulse_threshold: told,
         ..PhysicsWorldDesc::default()
     })
     .unwrap()
@@ -34,6 +35,7 @@ fn add(w: &mut PhysicsWorld, body: &BodyDesc, shape: ShapeRef) -> BodyHandle {
     let b = w.create_body(body).unwrap();
     let mut collider = ColliderDesc::new(shape);
     collider.material = PhysicsMaterialId(1);
+    collider.entity = euc_ecs::Entity::from_bits(1 << 32 | 1);
     w.attach_collider(b, &collider).unwrap();
     b
 }
@@ -60,7 +62,7 @@ fn slide(mut w: PhysicsWorld, origin: WorldPos, z: f32) -> Vec<(Vec3, Vec3)> {
     let up = Vec3::new(-0.1, 1.0, 0.0).normalize_or_zero();
     let start = Vec3::new(-6.0, -0.6, z) + up * HALF;
     let body = BodyDesc {
-        rotation: euc_math::Quat::from_axis_angle(Vec3::Z, 0.1f32.atan()),
+        rotation: Quat::from_axis_angle(Vec3::Z, 0.1f32.atan()),
         linear_velocity: Vec3::new(1.0, 0.1, 0.0).normalize_or_zero() * 6.0,
         ..BodyDesc::dynamic(origin.offset(start))
     };
@@ -80,10 +82,10 @@ fn a_box_slides_over_the_ridge_of_two_tiles_as_over_one() {
     let grid = RegionGrid::new(WorldPos::ORIGIN, 2_048.0).unwrap();
     for (origin, regions) in [(WorldPos::ORIGIN, None), (edge, Some(grid))] {
         for z in [0.0, 0.3, 0.77] {
-            let mut whole = world(origin, regions);
+            let mut whole = world(origin, regions, 1.0);
             tile(&mut whole, origin, -16, 16, 0.1);
             let whole = slide(whole, origin, z);
-            let mut tiles = world(origin, regions);
+            let mut tiles = world(origin, regions, 1.0);
             tile(&mut tiles, origin, -16, 0, 0.1);
             tile(&mut tiles, origin, 0, 16, 0.1);
             let tiles = slide(tiles, origin, z);
@@ -101,7 +103,7 @@ fn a_box_slides_over_the_ridge_of_two_tiles_as_over_one() {
 /// How fast a box still goes along `x` that slid at 4 m/s from a slab whose top is at 0 toward a second one of
 /// `half` at `middle`.
 fn slides_into(half: Vec3, middle: Vec3) -> f32 {
-    let mut w = world(WorldPos::ORIGIN, None);
+    let mut w = world(WorldPos::ORIGIN, None, 1.0);
     let slab = Vec3::new(5.0, 0.5, 5.0);
     let at = |p: Vec3| WorldPos::ORIGIN.offset(p);
     let floor = BodyDesc::fixed(at(Vec3::new(-5.0, -0.5, 0.0)));
@@ -133,5 +135,295 @@ fn a_step_a_wall_and_a_lip_of_their_own_stop_a_box() {
         let speed = slides_into(half, middle);
         println!("{name}: {speed} m/s");
         assert!(speed < 2.0, "{name}: {speed}");
+    }
+}
+
+/// What a floor is laid of, a metre square a piece.
+#[derive(Clone, Copy, Debug)]
+enum Floor {
+    Boxes,
+    Meshes,
+    Fields,
+    /// Boxes of one static batch.
+    Batch,
+}
+
+/// How a box that was set down on a floor did in the ten seconds after.
+#[derive(Clone, Copy, Debug)]
+struct Rest {
+    is_asleep: bool,
+    /// How far it went in the last seven, or 0 if it does not lie flat.
+    crept: f32,
+    /// The deepest it was under the floor's middle height after the first.
+    sunk: f32,
+}
+
+/// `BODIES` boxes set down, a little apart from each other, each on a floor of its own, of pieces up to `step`
+/// higher or lower than the next: in the open, by a wall or in a corner of two.
+fn rest(in_house: bool, floor: Floor, step: f32, walls: u32) -> Vec<Rest> {
+    const BODIES: u64 = 200;
+    let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+        deterministic: true,
+        in_house_detection: in_house,
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap();
+    let solid = |w: &mut PhysicsWorld, body: &BodyDesc, shape: ShapeRef| {
+        let b = w.create_body(body).unwrap();
+        w.attach_collider(b, &ColliderDesc::new(shape)).unwrap();
+        b
+    };
+    let at = |p: Vec3| WorldPos::ORIGIN.offset(p);
+    let half_piece = Vec3::new(0.5, 0.5, 0.5);
+    let mut bodies = Vec::new();
+    for seed in 0..BODIES {
+        let mut rng = Rng::stream(seed, StreamId(8));
+        let mut r = |a: f32, b: f32| a + (b - a) * rng.f32();
+        let home = Vec3::new(
+            (seed % 15) as f32 * 9.0 - 63.0,
+            0.0,
+            (seed / 15) as f32 * 9.0 - 60.0,
+        );
+        let mut parts = Vec::new();
+        for i in 0..36 {
+            let (x, z) = ((i % 6) as f32 - 2.5, (i / 6) as f32 - 2.5);
+            let top = home + Vec3::new(x, r(-1.0, 1.0) * step, z);
+            let (shape, place) = match floor {
+                Floor::Batch => {
+                    let p = top - Vec3::Y * 0.5;
+                    parts.push(StaticBatchPart {
+                        shape: PartShape::Cuboid([0.5; 3]),
+                        translation: [p.x, p.y, p.z],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        material: 0,
+                        layer: 0,
+                        user_tag: 0,
+                    });
+                    continue;
+                }
+                Floor::Boxes => (ShapeRef::cuboid(half_piece), top - Vec3::Y * 0.5),
+                Floor::Meshes => {
+                    let corner =
+                        |i: u32| Vec3::new((i % 2) as f32 - 0.5, 0.0, (i / 2) as f32 - 0.5);
+                    let shape = ShapeRef::TriMesh {
+                        vertices: (0..4).map(corner).collect(),
+                        indices: vec![[0, 2, 1], [1, 2, 3]],
+                    };
+                    (shape, top)
+                }
+                Floor::Fields => {
+                    let shape = ShapeRef::HeightField {
+                        rows: 3,
+                        cols: 3,
+                        heights: vec![0.0; 9],
+                        scale: Vec3::new(1.0, 1.0, 1.0),
+                    };
+                    (shape, top)
+                }
+            };
+            solid(&mut w, &BodyDesc::fixed(at(place)), shape);
+        }
+        // Every other batch has its walls in it.
+        let mut wall = |w: &mut PhysicsWorld, middle: Vec3, half: Vec3| {
+            if parts.is_empty() || seed % 2 == 0 {
+                solid(w, &BodyDesc::fixed(at(middle)), ShapeRef::cuboid(half));
+                return;
+            }
+            parts.push(StaticBatchPart {
+                shape: PartShape::Cuboid([half.x, half.y, half.z]),
+                translation: [middle.x, middle.y, middle.z],
+                ..parts[0]
+            });
+        };
+        if walls > 0 {
+            wall(
+                &mut w,
+                home + Vec3::new(-2.5, 1.0, 0.0),
+                Vec3::new(0.5, 2.0, 3.0),
+            );
+        }
+        if walls > 1 {
+            wall(
+                &mut w,
+                home + Vec3::new(0.0, 1.0, -2.5),
+                Vec3::new(3.0, 2.0, 0.5),
+            );
+        }
+        if !parts.is_empty() {
+            let data = StaticBatchData {
+                parts,
+                ..StaticBatchData::default()
+            };
+            let batch = PreparedStaticBatch::prepare(&data, None).unwrap();
+            w.insert_static_batch(&batch).unwrap();
+        }
+        let half = Vec3::new(r(0.2, 0.8), r(0.1, 0.4), r(0.2, 0.8));
+        let mut place = Vec3::new(r(-0.5, 0.5), half.y + step, r(-0.5, 0.5));
+        let mut turn = r(0.0, 6.0);
+        if walls > 0 {
+            (turn, place.x) = (0.0, -2.0 + half.x + r(-0.0005, 0.001));
+        }
+        if walls > 1 {
+            place.z = -2.0 + half.z + r(-0.0005, 0.001);
+        }
+        let body = BodyDesc {
+            rotation: Quat::from_axis_angle(Vec3::Y, turn),
+            linear_velocity: Vec3::new(r(-1.0, 1.0), 0.0, r(-1.0, 1.0)),
+            ..BodyDesc::dynamic(at(home + place))
+        };
+        bodies.push((solid(&mut w, &body, ShapeRef::cuboid(half)), half.y));
+    }
+    let jobs = JobSystem::new(0);
+    let place = |w: &PhysicsWorld, b| w.body_pose(b).unwrap().0.relative_to(WorldPos::ORIGIN);
+    let mut from = Vec::new();
+    let mut sunk = vec![0.0f32; bodies.len()];
+    for t in 0..600 {
+        w.step(&jobs, DT);
+        if t == 180 {
+            from = bodies.iter().map(|(b, _)| place(&w, *b)).collect();
+        }
+        if t >= 60 {
+            for ((b, half), sunk) in bodies.iter().zip(&mut sunk) {
+                *sunk = sunk.max(half - place(&w, *b).y);
+            }
+        }
+    }
+    let each = bodies.iter().zip(from).zip(sunk);
+    each.map(|(((b, _), from), sunk)| {
+        let up = w.body_pose(*b).unwrap().1.rotate(Vec3::Y);
+        Rest {
+            is_asleep: w.is_sleeping(*b).unwrap(),
+            crept: if up.y > 0.999 {
+                (place(&w, *b) - from).length()
+            } else {
+                0.0
+            },
+            sunk,
+        }
+    })
+    .collect()
+}
+
+/// They rest as on the backend's detection, and no lower than without PHYS-09d.
+fn comes_to_rest(floor: Floor) {
+    for step in [0.0, 1e-5, 5e-5, 1e-4, 2e-4, 4e-4] {
+        for walls in 0..3 {
+            let backend = rest(false, floor, step, walls);
+            let kept = faults::set_seams_kept(true);
+            let before = rest(true, floor, step, walls);
+            faults::set_seams_kept(false);
+            let now = rest(true, floor, step, walls);
+            faults::set_seams_kept(kept);
+            let asleep = |r: &[Rest]| r.iter().filter(|r| r.is_asleep).count();
+            let crept = |r: &[Rest]| r.iter().map(|r| r.crept).fold(0.0, f32::max);
+            let sunk = |r: &[Rest]| r.iter().map(|r| r.sunk).fold(0.0, f32::max);
+            let row = [&backend, &before, &now].map(|r| (asleep(r), crept(r), sunk(r)));
+            println!("{floor:?} step {step:e} walls {walls}: asleep, crept, sunk on the backend, before, now {row:?}");
+            assert!(row[2].0 >= row[0].0, "awake");
+            assert!(row[2].1 <= row[0].1 + 1e-3, "crept");
+            assert!(row[2].2 <= row[1].2 + 1e-3, "sunk");
+        }
+    }
+}
+
+#[test]
+fn boxes_come_to_rest_on_a_floor_of_boxes() {
+    comes_to_rest(Floor::Boxes);
+}
+
+#[test]
+fn boxes_come_to_rest_on_a_floor_of_meshes() {
+    comes_to_rest(Floor::Meshes);
+}
+
+#[test]
+fn boxes_come_to_rest_on_a_floor_of_fields() {
+    comes_to_rest(Floor::Fields);
+}
+
+#[test]
+fn boxes_come_to_rest_on_a_floor_in_one_batch() {
+    comes_to_rest(Floor::Batch);
+}
+
+/// What impacts tell of boxes thrown on a ridge is what the ground gave them: a point that the solver was not
+/// given tells nothing of the tick before.
+#[test]
+fn impacts_on_a_ridge_tell_what_was_given() {
+    const MASS: f32 = 800.0;
+    let jobs = JobSystem::new(0);
+    let origin = WorldPos::ORIGIN;
+    let (mut told_of, mut too_much) = (0, 0);
+    for run in 0..300 {
+        let mut rng = Rng::stream(run, StreamId(9));
+        let mut r = |a: f32, b: f32| a + (b - a) * rng.f32();
+        let mut w = world(origin, None, 0.0);
+        tile(&mut w, origin, -16, 0, 0.05);
+        tile(&mut w, origin, 0, 16, 0.05);
+        let axis = Vec3::new(r(-1.0, 1.0), r(-1.0, 1.0), r(-1.0, 1.0)).normalize_or_zero();
+        let body = BodyDesc {
+            can_sleep: false,
+            rotation: Quat::from_axis_angle(axis, r(0.0, 3.0)),
+            linear_velocity: Vec3::new(r(-2.0, 2.0), r(-2.0, 0.0), r(-1.0, 1.0)),
+            angular_velocity: Vec3::new(r(-4.0, 4.0), r(-4.0, 4.0), r(-4.0, 4.0)),
+            mass: MassProps::Explicit {
+                mass: MASS,
+                center_of_mass: Vec3::ZERO,
+                inertia: Vec3::new(130.0, 130.0, 130.0),
+            },
+            ..BodyDesc::dynamic(origin.offset(Vec3::new(r(-0.4, 0.4), 1.2, r(-3.0, 3.0))))
+        };
+        let b = w.create_body(&body).unwrap();
+        let mut collider = ColliderDesc::new(ShapeRef::cuboid(Vec3::new(HALF, HALF, HALF)));
+        collider.material = PhysicsMaterialId(1);
+        collider.entity = euc_ecs::Entity::from_bits(1 << 32 | 9);
+        w.attach_collider(b, &collider).unwrap();
+        for _ in 0..180 {
+            let was = w.body_velocity(b).unwrap().0;
+            w.step(&jobs, DT);
+            let now = w.body_velocity(b).unwrap().0;
+            let given = (now - was + Vec3::Y * (9.81 * DT as f32)).length() * MASS;
+            let told = w.events().iter().map(|e| match e {
+                CollisionEvent::Impact { impulse, .. } => *impulse,
+                _ => 0.0,
+            });
+            let told: f32 = told.sum();
+            told_of += usize::from(told > 0.0);
+            // Pushes off the two slopes add up to a little less than their sizes do.
+            too_much += usize::from(told > given * 1.01 + 1.0);
+        }
+    }
+    println!("{told_of} ticks told of, {too_much} too much");
+    assert!(told_of > 1_000 && too_much == 0, "{too_much} of {told_of}");
+}
+
+/// A joint turns the contacts of its bodies off, so the slab a box is tied to does not hold it at the edge of
+/// the next one: it falls as if only the next one were there.
+#[test]
+fn ground_a_body_is_tied_to_does_not_hold_it() {
+    let at = |p: Vec3| WorldPos::ORIGIN.offset(p);
+    for x in [0.05f32, 0.2, 0.35, 0.45] {
+        let mut ends = Vec::new();
+        for is_there in [false, true] {
+            let mut w = world(WorldPos::ORIGIN, None, 1.0);
+            let half = Vec3::new(2.0, 0.5, 2.0);
+            let place = Vec3::new(-2.0, if is_there { -0.5 } else { -50.0 }, 0.0);
+            let tied = add(&mut w, &BodyDesc::fixed(at(place)), ShapeRef::cuboid(half));
+            let next = BodyDesc::fixed(at(Vec3::new(2.0, -0.5, 0.0)));
+            add(&mut w, &next, ShapeRef::cuboid(half));
+            let body = BodyDesc {
+                angular_velocity: Vec3::Z * 2.0,
+                ..BodyDesc::dynamic(at(Vec3::new(x, HALF, 0.0)))
+            };
+            let b = add(&mut w, &body, ShapeRef::cuboid(Vec3::new(HALF, HALF, HALF)));
+            let joint = JointDesc::new(b, Some(tied), JointKind::Distance { max: 90.0 });
+            w.create_joint(&joint).unwrap();
+            let jobs = JobSystem::new(0);
+            for _ in 0..90 {
+                w.step(&jobs, DT);
+            }
+            ends.push(w.body_pose(b).unwrap().0.relative_to(WorldPos::ORIGIN));
+        }
+        assert!((ends[0] - ends[1]).length() < 1e-3, "{x}: {ends:?}");
     }
 }

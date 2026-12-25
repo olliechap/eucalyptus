@@ -909,6 +909,16 @@ impl rp::PhysicsHooks for Hooks<'_> {
         if let Some(d) = self.detector {
             d.weigh(ctx);
         }
+        self.drop_unreached(ctx);
+        if self.detector.is_some() {
+            crate::detect::note_unsent(ctx);
+        }
+    }
+}
+
+impl Hooks<'_> {
+    /// Takes away the speculative contacts that the bodies' motion does not reach (PHYS-57).
+    fn drop_unreached(&self, ctx: &mut rp::ContactModificationContext) {
         #[cfg(feature = "test-faults")]
         if crate::faults::unreached_kept() {
             return;
@@ -982,11 +992,33 @@ impl rp::EventHandler for Collector {
         pair: &rp::ContactPair,
         total_force_magnitude: f32,
     ) {
-        let (_, normal) = pair.max_impulse();
+        // Of the points that the solver was given: the rest keep an impulse of before (PHYS-09d).
+        let sent = |m: &'_ crate::detect::Manifold| -> f32 {
+            let points = m.points.iter().enumerate();
+            let sent = points.filter(|(i, _)| crate::detect::is_sent(m, *i));
+            sent.map(|(_, p)| p.data.impulse).sum()
+        };
+        let manifolds = pair.solver_manifolds();
+        let (mut impulse, (_, mut normal)) = (total_force_magnitude * dt, pair.max_impulse());
+        if manifolds.iter().any(|m| m.data.user_data != 0) {
+            (impulse, normal) = (0.0, Vector::ZERO);
+            let mut most = 0.0;
+            for m in manifolds {
+                let pushed = sent(m);
+                impulse += pushed;
+                if pushed > most {
+                    (most, normal) = (pushed, m.data.normal);
+                }
+            }
+        }
         // The middle of what pushed, by how hard each point did: two flat sides meet in the middle
         // of where they touch, not at one of its corners.
         let (mut weight, mut middle) = (0.0, Vector::ZERO);
-        for contact in pair.solver_manifolds().iter().flat_map(|m| &m.points) {
+        let points = manifolds.iter().flat_map(|m| {
+            let points = m.points.iter().enumerate();
+            points.filter(|(i, _)| crate::detect::is_sent(m, *i))
+        });
+        for (_, contact) in points {
             let pushed = contact.data.impulse.max(0.0);
             weight += pushed;
             middle += contact.local_p1 * pushed;
@@ -1005,7 +1037,7 @@ impl rp::EventHandler for Collector {
             .push(RawForce {
                 c1: pair.collider1,
                 c2: pair.collider2,
-                impulse: total_force_magnitude * dt,
+                impulse,
                 normal,
                 point,
             });
@@ -2558,6 +2590,7 @@ impl PhysicsWorld {
                 &st.broad_phase,
                 &st.bodies,
                 &st.colliders,
+                &st.impulse_joints,
                 |a, b| hooks.layers_meet(Some(a), Some(b)),
             );
         }

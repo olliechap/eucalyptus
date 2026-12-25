@@ -9,6 +9,9 @@
 //! still felt: no push off the ground beside them clears them. Where a corner has come down on the seam
 //! itself, and both pieces push it sideways, each is taken again out of a face of its own.
 //!
+//! A body that rests on pieces a little higher and lower than each other leans, and its contacts with it. They
+//! are its feet, so none is dropped for one that pushes nearly the same way ([`LEAN`]): it is set upright.
+//!
 //! A mesh or a height field has a rim, and does not know what lies past it. A contact there is taken again
 //! from its triangle alone ([`at_rim`]), and a deep one over the rim to the next tile ([`over_rim`]).
 
@@ -33,6 +36,9 @@ const SAME_WAY: f64 = 1e-4;
 /// Ground that stands this much proud of the piece beside it, in metres, is still flush. Two colliders are
 /// placed in `f32`, each on its own.
 const FLUSH: f64 = 5e-4;
+/// Pushes nearer than this, as unit vectors apart, hold a body up alike: it stands on both. A body on pieces that
+/// are a little proud of each other leans, and its contacts with it.
+const LEAN: f64 = 0.02;
 /// A body farther than this in a triangle, in metres, may be one that a triangle beside it pushes out by
 /// less.
 const DEEP: f64 = 2e-3;
@@ -101,6 +107,8 @@ struct Found {
 pub(crate) enum Weighed {
     /// As it was found.
     Kept,
+    /// As it was found, but it pushes this way.
+    Leaned(Vec3),
     /// Another holds the body clear of all it touches.
     Needless,
     /// The ground does hold the body there, but another way.
@@ -138,22 +146,74 @@ pub(crate) fn weigh(
     scratch: &mut Scratch,
 ) -> Weighed {
     let Memory { near, parts, found } = memory;
-    let mut known = Known { seen, found };
-    let met = most_moved(ground, own, push.points, push.normal, near, scratch);
+    let mut known = Known {
+        seen,
+        found,
+        near,
+        parts,
+    };
+    let mut push = *push;
+    let mut met = most_moved(ground, own, push.points, push.normal, known.near, scratch);
+    let is_leaning = met.is_some_and(|m| m > MOVED);
+    if is_leaning
+        && let Some((n, m)) = upright(ground, own, push.points, push.normal, known.near, scratch)
+    {
+        (push.normal, met) = (n, m);
+    }
+    if met.is_some_and(|m| m > MOVED) {
+        // The others are weighed against this contact as it is found here, which may be at other points. It
+        // is the better of the two for both, so of two that clear each other one is always left.
+        let within = push.gap.max(0.0) + TOUCH as f32;
+        for k in known.find(ground, own, body, within, scratch) {
+            let twin = &known.found[k];
+            if (V::of(twin.normal) - V::of(push.normal)).len() <= SAME_WAY {
+                met = met.zip(twin.met).map(|(a, b)| a.min(b));
+            }
+        }
+    }
+    let weighed = judge(ground, own, body, &push, met, &mut known, scratch);
+    match weighed {
+        Weighed::Kept if is_leaning => Weighed::Leaned(push.normal),
+        _ => weighed,
+    }
+}
+
+/// [`weigh`] for a push that is as upright as it gets.
+fn judge(
+    ground: &[Placed<'_>],
+    own: usize,
+    body: &Placed<'_>,
+    push: &Push<'_>,
+    met: Option<f64>,
+    known: &mut Known<'_>,
+    scratch: &mut Scratch,
+) -> Weighed {
     // The rim of a surface is an edge of nothing where other ground meets it.
     let is_rim = is_surface(&ground[own]);
     // Deep in, a triangle pushes out of its front however far that is, where one beside it may push less.
     let is_deep = is_rim && f64::from(push.gap) < -DEEP;
     let mut is_real = met.is_none();
-    if is_deep && let Some(less) = over_rim(ground, own, body, push, [near, parts], scratch) {
+    if is_deep
+        && let Some(less) = over_rim(ground, own, body, push, [known.near, known.parts], scratch)
+    {
         return Weighed::Turned(less);
     }
     if is_rim
         && (is_deep || met.is_some())
-        && let Some(real) = at_rim(ground, own, body, push, met, [near, parts], scratch)
+        && let Some(real) = at_rim(
+            ground,
+            own,
+            body,
+            push,
+            met,
+            [known.near, known.parts],
+            scratch,
+        )
     {
-        if (V::of(real.normal) - V::of(push.normal)).len() > SAME_WAY {
-            return Weighed::Turned(real);
+        match (V::of(real.normal) - V::of(push.normal)).len() {
+            off if off > LEAN || (is_deep && off > SAME_WAY) => return Weighed::Turned(real),
+            off if off > SAME_WAY => return Weighed::Leaned(real.normal),
+            _ => {}
         }
         is_real = true;
     }
@@ -167,7 +227,7 @@ pub(crate) fn weigh(
     let mut deepest = -f64::from(push.gap);
     // Its own piece too: a rim of it is an edge only to one that does not see what is beside it.
     for i in 0..ground.len() {
-        for k in known.find(ground, i, body, within, near, scratch) {
+        for k in known.find(ground, i, body, within, scratch) {
             let other = &mut known.found[k];
             if other.gap > within {
                 continue;
@@ -189,7 +249,15 @@ pub(crate) fn weigh(
                     if !is_surface(&ground[i]) {
                         return None;
                     }
-                    at_rim(ground, i, body, &push, met, [near, parts], scratch)
+                    at_rim(
+                        ground,
+                        i,
+                        body,
+                        &push,
+                        met,
+                        [known.near, known.parts],
+                        scratch,
+                    )
                 });
                 let Some(real) = real else {
                     continue;
@@ -202,8 +270,21 @@ pub(crate) fn weigh(
             // Of two real ones the greater push goes, so one is always left.
             let is_other =
                 (normal - way).len() > SAME_WAY && (!is_real || gap > f64::from(push.gap) + MOVED);
-            if is_other && clears(&ground[own], body, push.points, normal, gap, near, scratch) {
-                return Weighed::Needless;
+            if is_other
+                && clears(
+                    &ground[own],
+                    body,
+                    push.points,
+                    normal,
+                    gap,
+                    known.near,
+                    scratch,
+                )
+            {
+                return match (normal - way).len() < LEAN {
+                    true => Weighed::Leaned(normal.f32()),
+                    false => Weighed::Needless,
+                };
             }
         }
     }
@@ -213,25 +294,46 @@ pub(crate) fn weigh(
     let limit = 2.0 * deepest + TOUCH;
     if push.gap < 0.0 {
         let turned = push.points.first();
-        let turned = turned.and_then(|p| turn(ground, own, body, *p, limit, near, scratch));
-        // One that is only out by its rounding stays, with all of its points.
-        let turned = turned.filter(|t| (V::of(t.normal) - way).len() > SAME_WAY);
-        return turned.map_or(Weighed::Kept, Weighed::Turned);
+        let turned = turned.and_then(|p| {
+            turn(
+                ground,
+                own,
+                body,
+                *p,
+                limit,
+                [known.near, known.parts],
+                scratch,
+            )
+        });
+        return match turned {
+            None => Weighed::Kept,
+            // It stays, with all of its points.
+            Some(t) if (V::of(t.normal) - way).len() < LEAN => Weighed::Leaned(t.normal),
+            Some(t) => Weighed::Turned(t),
+        };
     }
     // Clear of this piece. What holds the body may be another's contact, once that is turned.
     for i in (0..ground.len()).filter(|i| *i != own) {
-        for k in known.find(ground, i, body, within, near, scratch) {
+        for k in known.find(ground, i, body, within, scratch) {
             let other = &known.found[k];
             if other.gap < 0.0
                 && other.met.is_some_and(|m| m > MOVED)
-                && let Some(turned) = turn(ground, i, body, other.places[0], limit, near, scratch)
+                && let Some(turned) = turn(
+                    ground,
+                    i,
+                    body,
+                    other.places[0],
+                    limit,
+                    [known.near, known.parts],
+                    scratch,
+                )
                 && clears(
                     &ground[own],
                     body,
                     push.points,
                     V::of(turned.normal),
                     turned.gap().into(),
-                    near,
+                    known.near,
                     scratch,
                 )
             {
@@ -252,10 +354,12 @@ fn touch(ground: &Placed<'_>, body: &Placed<'_>, within: f32, scratch: &mut Scra
     contacts(shape, at, &body.shape, &body.at, within, &[], scratch).len()
 }
 
-/// What a [`Memory`] knows of one body's ground.
+/// A [`Memory`] at work on one body.
 struct Known<'a> {
     seen: &'a mut [Seen],
     found: &'a mut Vec<Found>,
+    near: &'a mut Vec<u32>,
+    parts: &'a mut Vec<u32>,
 }
 
 impl Known<'_> {
@@ -267,7 +371,6 @@ impl Known<'_> {
         i: usize,
         body: &Placed<'_>,
         within: f32,
-        near: &mut Vec<u32>,
         scratch: &mut Scratch,
     ) -> std::ops::Range<usize> {
         // One of a few distances, and always the same one for a contact, so what is found does not depend
@@ -276,7 +379,9 @@ impl Known<'_> {
         while reach < within {
             reach *= 2.0;
         }
-        let Known { seen, found } = self;
+        let Known {
+            seen, found, near, ..
+        } = self;
         if seen[i].within != reach {
             let first = found.len();
             for k in 0..touch(&ground[i], body, reach, scratch) {
@@ -294,6 +399,11 @@ impl Known<'_> {
             for one in &mut found[first..] {
                 let places = &one.places[..one.count];
                 one.met = most_moved(ground, i, places, one.normal, near, scratch);
+                if one.met.is_some_and(|m| m > MOVED)
+                    && let Some((n, m)) = upright(ground, i, places, one.normal, near, scratch)
+                {
+                    (one.normal, one.met) = (n, m);
+                }
             }
             seen[i] = Seen {
                 within: reach,
@@ -319,21 +429,53 @@ fn places(patch: &Patch, ground: &Placed<'_>) -> ([Vec3; 4], usize) {
     (places, patch.points().len())
 }
 
+/// Straight out of the flat of the piece `own` that `normal` leans least from, and what [`most_moved`] says of
+/// that, if it leans less than [`LEAN`] and no other piece is in the way there.
+fn upright(
+    ground: &[Placed<'_>],
+    own: usize,
+    points: &[Vec3],
+    normal: Vec3,
+    near: &mut Vec<u32>,
+    scratch: &mut Scratch,
+) -> Option<(Vec3, Option<f64>)> {
+    let (way, shape) = (V::of(normal), &ground[own].shape);
+    let mut best: Option<(f64, V)> = None;
+    for p in points {
+        let Some(at) = frame(&ground[own], *p) else {
+            continue;
+        };
+        shape.near(&Bounds::of([V::ZERO]).grown(TOUCH), &at, near);
+        for part in near.iter().map(|i| shape.solid(*i, &at)) {
+            part.each_flat(&mut |n| {
+                let is_backwards = matches!(part.core, Core::Triangle([a, b, c])
+                    if part.at.inv_dir(n).dot((b - a).cross(c - a)) <= 0.0);
+                let off = (n - way).len();
+                if !is_backwards && off < best.map_or(LEAN, |b| b.0) {
+                    best = Some((off, n));
+                }
+            });
+        }
+    }
+    let n = best?.1.f32();
+    let met = most_moved(ground, own, points, n, near, scratch);
+    met.is_none_or(|m| m <= MOVED).then_some((n, met))
+}
+
 /// The least push of `body` straight out of a face of the piece `own`, at `p` on it, that no other piece is
-/// in the way of, if it is no more than `limit`.
+/// in the way of and that clears it of all of the piece there, if it is no more than `limit`.
 fn turn(
     ground: &[Placed<'_>],
     own: usize,
     body: &Placed<'_>,
     p: Vec3,
     limit: f64,
-    near: &mut Vec<u32>,
+    [near, parts]: [&mut Vec<u32>; 2],
     scratch: &mut Scratch,
 ) -> Option<Turned> {
     let shape = &ground[own].shape;
     let (at, body_at) = (frame(&ground[own], p)?, frame(body, p)?);
-    shape.near(&Bounds::of([V::ZERO]).grown(TOUCH), &at, near);
-    let parts = std::mem::take(near);
+    shape.near(&Bounds::of([V::ZERO]).grown(TOUCH), &at, parts);
     let mut best: Option<(f64, V, Vec3)> = None;
     for part in parts.iter().map(|i| shape.solid(*i, &at)) {
         if nearest(&part, V::ZERO, TOUCH, &mut scratch.polytope).is_none() {
@@ -356,12 +498,13 @@ fn turn(
             // It would push from over the place the contact was found.
             let top = n * (part.support(n).dot(n) + part.radius);
             let from = [p + top.f32()];
-            if most_moved(ground, own, &from, n.f32(), near, scratch).is_none_or(|m| m <= FLUSH) {
+            if most_moved(ground, own, &from, n.f32(), near, scratch).is_none_or(|m| m <= FLUSH)
+                && clears(&ground[own], body, &[p], n, gap, near, scratch)
+            {
                 best = Some((gap, n, p + (lowest - n * gap).f32()));
             }
         });
     }
-    *near = parts;
     best.map(|(gap, n, point)| Turned {
         normal: n.f32(),
         points: [(point, gap as f32); 4],

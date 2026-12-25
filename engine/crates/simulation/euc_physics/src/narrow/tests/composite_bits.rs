@@ -130,7 +130,7 @@ fn the_composite_bits_are_the_golden_ones() {
     assert!(found > 600, "{found}");
     assert_eq!(
         &hash.finalize().to_hex()[..32],
-        "529530d656d75343b9071a95e9168160"
+        "919cec6fa4bbba01d4c916810e4dc6bf"
     );
 }
 

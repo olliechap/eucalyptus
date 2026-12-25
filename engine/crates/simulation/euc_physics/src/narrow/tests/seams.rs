@@ -126,6 +126,7 @@ fn held(
                 &mut scratch,
             ) {
                 Weighed::Kept => out.push((patch.normal, push.gap)),
+                Weighed::Leaned(n) => out.push((n, push.gap)),
                 Weighed::Needless => {}
                 Weighed::Turned(t) => out.push((t.normal, t.gap())),
             }
@@ -216,6 +217,72 @@ fn a_floor_in_separate_colliders_is_as_smooth_as_a_slab() {
     }
     for f in failures.iter().take(30) {
         println!("{}", &f[..f.len().min(1500)]);
+    }
+    assert!(failures.is_empty(), "{}", failures.len());
+}
+
+/// Pieces a little higher and lower than each other still hold what lies on them: the push straight up is as
+/// long as off the highest that is under it, and each push up stays where the body stands on more than one.
+#[test]
+fn a_floor_of_uneven_pieces_holds_what_lies_on_it() {
+    let mut rng = Rng::stream(59, StreamId(0));
+    let hulls = hulls(&mut rng);
+    let here = at(0.0, 0.0, 0.0);
+    let mut failures = Vec::new();
+    for (floor_kind, name) in ["boxes", "hulls", "meshes", "fields", "mixed"]
+        .iter()
+        .enumerate()
+    {
+        for step in [1e-5f32, 5e-5, 1e-4, 2e-4, 4e-4] {
+            let mut ground = floor(floor_kind, 4);
+            for (_, place) in &mut ground {
+                place.position.y += between(&mut rng, -step, step);
+            }
+            for case in 0..count(60) {
+                let kind = case % KINDS.len();
+                if KINDS[kind] == "triangle" {
+                    continue;
+                }
+                let shape = random_shape(&mut rng, kind, &hulls);
+                let lean = between(&mut rng, 0.0, 0.002);
+                let spin = Quat::from_axis_angle(UP, between(&mut rng, 0.0, TAU));
+                let turn = Quat::from_axis_angle(direction(&mut rng), lean) * spin;
+                let sunk = between(&mut rng, -0.005, 0.0);
+                let mut place = |x: f32| x + between(&mut rng, -0.003, 0.003);
+                let (x, z) = (
+                    place(1.3 * (case % 5) as f32 / 4.0),
+                    place(-0.7 * (case % 2) as f32),
+                );
+                let there = Placement {
+                    position: vec3(x, depth_below(&shape, turn) + sunk, z),
+                    rotation: turn,
+                };
+                let got = held(&ground, &here, &shape, &there, 0.02);
+                // How deep it is in the pieces, by each alone.
+                let slab = boxed(HALF * 4.0, THICK, HALF * 4.0);
+                let low = find(&slab, &at(0.0, -THICK - step, 0.0), &shape, &there, 0.02);
+                let high = find(&slab, &at(0.0, -THICK + step, 0.0), &shape, &there, 0.02);
+                let least = got.iter().map(|p| p.1).fold(f32::MAX, f32::min);
+                // Nothing it touches pushes it aside.
+                let is_up = |p: &(Vec3, f32)| p.1 > 1e-3 || (p.0 - UP).length() < 0.01;
+                let is_up = got.iter().all(is_up);
+                let is_held = match (low, high) {
+                    (Some(low), Some(high)) => {
+                        (gap(&high) - 1e-4..=gap(&low) + 1e-4).contains(&least)
+                    }
+                    _ => true,
+                };
+                if !(is_up && is_held) {
+                    failures.push(format!(
+                        "{name} {step:e} {} #{case} {there:?}: {got:?}",
+                        KINDS[kind]
+                    ));
+                }
+            }
+        }
+    }
+    for f in failures.iter().take(12) {
+        println!("{}", &f[..f.len().min(700)]);
     }
     assert!(failures.is_empty(), "{}", failures.len());
 }
