@@ -1366,7 +1366,7 @@ fn cooked_parts_can_be_taken() {
         holes: None,
         materials: None,
     });
-    for mut w in worlds() {
+    for (mut w, marked) in worlds_twice() {
         let cooked = |i, x, y| StaticBatchPart {
             shape: PartShape::Cooked(i),
             ..part([0.0; 3], [x, y, 0.0], 0)
@@ -1384,10 +1384,13 @@ fn cooked_parts_can_be_taken() {
                 cooked(1, 4.0, 0.0),
             ],
         };
-        let cell = match w.region_grid() {
+        let mut cell = match w.region_grid() {
             Some(g) => PreparedStaticBatch::prepare(&data, Some(g)).unwrap(),
             None => PreparedStaticBatch::prepare_at(&data, w.origin()).unwrap(),
         };
+        if marked {
+            cell = cell.destructible();
+        }
         w.insert_static_batch(&cell).unwrap();
         w.replace_static_with_compound(cell.part_collider(1), &[])
             .unwrap();

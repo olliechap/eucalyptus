@@ -42,7 +42,9 @@ fn none_gone(cut: &Cut) -> Vec<u64> {
 
 impl PhysicsWorld {
     /// Puts a prepared static batch into the world: one fixed backend body with the batch's
-    /// colliders and one leaf in the static query layer. The tick-thread cost does not grow
+    /// colliders and one leaf in the static query layer. A batch marked
+    /// [`destructible`](PreparedStaticBatch::destructible) adds a body for each of its pieces too, so what
+    /// follows holds for it but for those: one for about every 64 parts. The tick-thread cost does not grow
     /// with the batch's parts or with the statics already loaded, except on a world without a
     /// grid whose origin is not the one the batch was prepared for
     /// ([`PreparedStaticBatch::prepare_at`]): there the batch's query tree is moved first, in

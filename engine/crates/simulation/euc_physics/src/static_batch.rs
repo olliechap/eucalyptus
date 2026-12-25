@@ -6,7 +6,8 @@
 //! own for each triangle mesh or height field part (a backend compound holds no composite
 //! children), and the query tree over every part. [`crate::PhysicsWorld::insert_static_batch`]
 //! then adds one fixed backend body with those colliders and one leaf to the world's top-level
-//! static query tree: no work in proportion to the batch's parts.
+//! static query tree: no work in proportion to the batch's parts. A batch marked destructible (PHYS-56) goes in
+//! as pieces, a body for about every 64 children of a layer and material, in every region that holds a copy.
 //!
 //! A batch's query entries carry handles taken from the content hash of its bytes, so they are
 //! known before the batch meets a world and are the same on every machine. The body's index is

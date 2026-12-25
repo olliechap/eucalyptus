@@ -160,7 +160,7 @@
     },
     {
       "bench": "euc_physics::bench_activate_chunks_40",
-      "metric": "Static part swapped for 40 chunks, batch prepared (physics' share of destruction's activation)",
+      "metric": "Static part swapped for 40 chunks, batch marked destructible (physics' share of destruction's activation)",
       "unit": "s",
       "dimension": "time",
       "target": 0.00003,

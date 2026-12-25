@@ -1863,6 +1863,8 @@ stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deter
   detection's share; and how much of the in-house step is the backend building its solver graph again each step.
 - A gate that stacks of four bodies of two bricks each fall asleep: about half do not on rapier's solver.
 - The time and size of a full snapshot with in-house detection, whose pairs keep their patches.
+- `pieces_fly_over_a_region_edge` (`tests/destruction_bulk.rs`) with in-house detection: a piece is still awake after 300
+  ticks (found again in PHYS-56's review).
 
 **Spec.** Task slicing step 12.
 
@@ -4116,6 +4118,9 @@ kept buffers. `tests/region_alloc.rs` counts a mover on a seam at 0 allocations 
   round the corner of four regions took 6.2 to 6.4 ms and take 5.4 to 5.6; the same in one region takes 4.6 to 4.8. So a
   move at a seam costs 0.8 µs more than one away from it, where it cost 1.6. Moves elsewhere cost the same.
 
+**Review.** Approved (Decision Maker, 2026-12-25). 52,416 moves at a corner of four regions, live and rewound, were bit for
+bit those of the view as it was built before.
+
 **Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover; invariant 1); PHYS-06d.
 
 ### PHYS-53 Contacts across a split group, and joined clusters longer than the margin
@@ -4155,15 +4160,17 @@ row at 20,000 bodies, and `bench_region_queries` must not get slower.
 
 - The route tables and each region's table are in pages of 128 handles. A copy shares every page until one of the two changes
   it, so a crossing copies the 3.5 KB pages its handles are in. The list of pages is still copied, eight bytes for each
-  128 handles.
+  128 handles, which shows in a world of 100,000 bodies (37 µs for six crossings' maps, against 11 at 6,000).
 - The static batches' map is shared whole, since a crossing changes none; it was copied batch by batch.
 - What is still copied whole is the handles retired in the rewind window. Those grow with what crossed or was destroyed in the
   window, not with the world.
 - **Cost.** `bench_seam_crossings` has a row at 20,000 bodies (`crossings_20k`), whose queries are taken after each step.
   All of a step's transfers, 6.5 bodies in the mean, timed on their own, release, a shared cloud machine, medians of
-  two runs in turn: at 6,064 bodies from 64 and 67 µs to 32 and 33; at 20,066 from 139 and 140 µs to 31 and 32. So the
-  cost no longer grows with the world. The row's whole step went from between 2.21 and 2.36 ms to between 2.13 and 2.19.
+  two runs in turn: at 6,064 bodies from 64 and 67 µs to 32 and 33; at 20,066 from 139 and 140 µs to 31 and 32. So it
+  is the same at 6,064 and at 20,066 bodies. A temporary timer took these; the bench prints whole steps. The row's whole step went from between 2.21 and 2.36 ms to between 2.13 and 2.19.
 - `bench_region_queries` is not slower: over 20 rows, four runs of each binary in turn, the least times are × 0.99 to 1.01.
+
+**Review.** Approved with two changes of wording, made (Decision Maker, 2026-12-25).
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (world, regions and coordinates); PHYS-06e.
 
@@ -4313,6 +4320,10 @@ row, and a batch not marked stays bit for bit as it is. Before DEST-04's gate.
   first cut, not the unmarked one, against a later one, the slower.
 - The insert of a marked batch of 5,000 parts takes 0.036 ms, against 0.016 ms for one not marked and the 0.2 ms row
   (`cell_insert_destructible`).
+
+**Review.** Approved with changes, all made (Decision Maker, 2026-12-25): the budget row and its baseline name the marked
+batch, two docs that said every insert adds one body, and `cooked_parts_can_be_taken` runs marked. The first cut on an edge
+is a recorded miss here, not a pass; the row stays judged on the reference machine.
 
 **Spec.** PHYS-13a; [physics.md](../../modules/simulation/physics.md) (Performance budgets).
 
