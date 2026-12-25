@@ -2054,6 +2054,7 @@ fn an_entitys_body_can_be_made_before_the_sync_and_held() {
     assert!(!physics.is_held(body));
     physics.hold_body(body);
     assert!(physics.is_held(body));
+    assert!(physics.is_held_from_next_step(body));
     assert!(!hit(&ecs), "held: in no query");
     let y = |ecs: &World| ecs.get::<WorldTransform>(e).unwrap().position.0.y;
     ecs.run_schedule();
@@ -2063,6 +2064,10 @@ fn an_entitys_body_can_be_made_before_the_sync_and_held() {
     assert_eq!(physics.bodies().len(), 1);
     assert_eq!(y(&ecs), 10.0, "held out of that step");
     assert!(physics.is_held(body), "and until the next step starts");
+    assert!(
+        !physics.is_held_from_next_step(body),
+        "the next step moves it"
+    );
     assert!(!hit(&ecs));
     assert!(!recorded(&ecs, first), "nor in that tick's rewind slot");
     ecs.run_schedule();

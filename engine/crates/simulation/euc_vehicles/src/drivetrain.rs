@@ -45,8 +45,8 @@ pub struct Drivetrain {
     /// What the engine gives, as a share of its full torque at this speed: a result, for
     /// telemetry.
     pub load: f32,
-    /// The mean torque through the clutch in the last step, positive when the engine drives: a
-    /// result.
+    /// The mean torque through the clutch in the last step, positive when the engine drives: what
+    /// the next shift lets go of.
     pub clutch_nm: f32,
 }
 
@@ -95,6 +95,12 @@ pub(crate) struct Driveline {
 }
 
 impl Driveline {
+    /// The engine's speed at its redline and what its clutch carries; nothing without an engine.
+    pub fn redline_and_clutch(&self) -> Option<(f32, f32)> {
+        let motor = self.motor.as_ref()?;
+        Some((motor.redline, motor.clutch_nm))
+    }
+
     pub fn new(desc: &VehicleDesc) -> Self {
         let motor = desc.engine.as_ref().map(|engine| {
             let peak = engine.torque_curve.iter().fold(0.0f32, |m, p| m.max(p.y));
