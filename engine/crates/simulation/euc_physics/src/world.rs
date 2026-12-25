@@ -358,8 +358,8 @@ pub struct PhysicsStats {
     pub split_groups: u32,
     /// Kinematic copies of a neighbour's bodies in the regions the last step stepped.
     pub ghosts: u32,
-    /// Overlaps parted since the world was made whose push the search did not prove the least, to
-    /// tolerance (PHYS-09c); 0 unless in-house detection is on.
+    /// Overlaps parted since the world was made, or on a grid since each region it has now was, whose push
+    /// the search did not prove the least, to tolerance (PHYS-09c); 0 unless in-house detection is on.
     pub unproven_pushes: u64,
 }
 
@@ -1086,6 +1086,12 @@ fn check_body(desc: &BodyDesc, origin: WorldPos) -> Result<Pose, PhysicsError> {
     Ok(pose(local, rotation))
 }
 
+fn surface_refused(whose: &str) -> PhysicsError {
+    PhysicsError::InvalidShape(format!(
+        "{whose}: a triangle mesh or height field has no inside to be solid, so it cannot be on a dynamic body; use a compound of convex parts"
+    ))
+}
+
 impl PhysicsWorld {
     pub fn new(desc: PhysicsWorldDesc) -> Result<Self, PhysicsError> {
         let shapes = desc.in_house_detection.then(Arc::<Shapes>::default);
@@ -1751,6 +1757,7 @@ impl PhysicsWorld {
         body: BodyHandle,
         desc: &ColliderDesc,
     ) -> Result<ColliderHandle, PhysicsError> {
+        self.refuse_surfaces(self.moves_freely(body), std::slice::from_ref(desc))?;
         if self.grid.is_some() {
             return self.lent(|w| w.grid_attach_collider(body, desc));
         }
@@ -1781,6 +1788,50 @@ impl PhysicsWorld {
         Ok(handle)
     }
 
+    /// Whether `body` is pushed about, or will be once it is let go from being frozen.
+    fn moves_freely(&self, body: BodyHandle) -> bool {
+        self.body_kind(body) == Some(BodyKind::Dynamic) || self.is_frozen(body)
+    }
+
+    /// Refuses meshes and height fields on a body that `moves`, with in-house detection on. Every call that
+    /// puts colliders on a body asks first, before it changes anything.
+    fn refuse_surfaces(&self, moves: bool, descs: &[ColliderDesc]) -> Result<(), PhysicsError> {
+        if self.detector.is_none() || !moves {
+            return Ok(());
+        }
+        let is_surface = |d: &&ColliderDesc| !d.sensor && d.shape.is_surface();
+        match descs.iter().find(is_surface) {
+            Some(d) => Err(surface_refused(&format!("entity {:?}", d.entity))),
+            None => Ok(()),
+        }
+    }
+
+    /// [`PhysicsWorld::refuse_surfaces`] for colliders that are in the world already.
+    fn refuse_surface_children(&self, children: &[ColliderHandle]) -> Result<(), PhysicsError> {
+        if self.detector.is_none() {
+            return Ok(());
+        }
+        let is_surface = |c: &&ColliderHandle| {
+            let (world, inner) = match self.grid.as_deref() {
+                Some(g) => match g.collider(**c) {
+                    Ok(route) => (g.region(route.region), route.inner),
+                    Err(_) => return false,
+                },
+                None => (self, **c),
+            };
+            let collider = world.state.colliders.get(raw_collider(inner));
+            collider.is_some_and(|c| {
+                let shape = c.shape();
+                let is_surface = shape.as_trimesh().is_some() || shape.as_heightfield().is_some();
+                is_surface && !c.is_sensor()
+            })
+        };
+        match children.iter().find(is_surface) {
+            Some(c) => Err(surface_refused(&format!("collider {:#x}", c.to_bits()))),
+            None => Ok(()),
+        }
+    }
+
     /// What a collider for `body` is made of, or why it is refused.
     fn ready_collider(
         &mut self,
@@ -1804,16 +1855,6 @@ impl PhysicsWorld {
             return Err(PhysicsError::InvalidShape(why));
         }
         if let Some(d) = &self.detector {
-            let moves = body
-                .and_then(|b| self.state.body_meta.get(&b))
-                .is_some_and(|m| m.kind == BodyKind::Dynamic);
-            let is_surface = shape.as_trimesh().is_some() || shape.as_heightfield().is_some();
-            if moves && is_surface && !desc.sensor {
-                return Err(PhysicsError::InvalidShape(format!(
-                    "{}: a triangle mesh or height field has no inside to be solid, so it cannot be on a dynamic body; use a compound of convex parts",
-                    whose()
-                )));
-            }
             match &desc.shape {
                 ShapeRef::Cooked(cooked) => d.shapes().add_cooked(cooked, &shape)?,
                 _ => d.shapes().add(&shape)?,

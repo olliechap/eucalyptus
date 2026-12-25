@@ -71,6 +71,7 @@ impl Form {
 /// A shape's content, hashed.
 type Hash = [u8; 32];
 
+#[derive(Clone)]
 struct Known {
     /// Holds the backend shape's allocation, though not the shape, so its address stays this one's.
     backend: Weak<dyn Backend>,
@@ -374,17 +375,18 @@ impl Shapes {
 
     /// Takes in what another world has registered, for a snapshot of it restored here.
     pub fn absorb(&self, other: &Shapes) {
-        let other = other.0.read().unwrap_or_else(PoisonError::into_inner);
+        // Never both locks at once: two worlds may be taking in each other.
+        let theirs: Vec<(usize, Known)> = {
+            let other = other.0.read().unwrap_or_else(PoisonError::into_inner);
+            other.known.iter().map(|(at, k)| (*at, k.clone())).collect()
+        };
         let mut registry = self.0.write().unwrap_or_else(PoisonError::into_inner);
         let registry = &mut *registry;
-        for (at, known) in &other.known {
-            registry.known.entry(*at).or_insert_with(|| {
+        for (at, mut known) in theirs {
+            registry.known.entry(at).or_insert_with(|| {
                 let form = registry.by_content.entry(known.hash);
-                Known {
-                    backend: known.backend.clone(),
-                    hash: known.hash,
-                    form: form.or_insert_with(|| known.form.clone()).clone(),
-                }
+                known.form = form.or_insert_with(|| known.form.clone()).clone();
+                known
             });
         }
     }

@@ -1744,7 +1744,8 @@ world, as the kernel's patches are already one for each flat.
 - **Impulses** go to the point of the same name, else to the nearest one left within 1 cm on either body whose
   normal is within 26 degrees.
 - **Meshes.** `Mesh::from_content` leaves a closed mesh wound outwards one-sided and gives every other piece
-  its backs. A mesh or height field on a dynamic body is refused, pointing to compounds, unless it is a sensor.
+  its backs. A mesh or height field on a dynamic or frozen body is refused, pointing to compounds, unless it is a
+  sensor: when attached, and by the calls that make, swap and detach many at once, before they change anything.
 - **Kernel changes.** The overlap search tries every edge of a hull's outline along a cylinder's axis, and prisms
   of 21 to 127 sides are held to 1e-6 m. A triangle that finds the least push but no point to push at is kept in
   hand and used when nothing else pushes, which closes the 8 cm limit. `is_cleared` and `gather_patches` sort
@@ -1775,22 +1776,36 @@ A wide flat box, in µs, against PHYS-09b's table. Warm and cold differ by under
 | rough mesh | 37 | 180 | 771 | 2,332 |
 | flush boxes | 89 | 471 | 1,815 | 4,009 |
 
-Level ground grows as the area does. Rough ground grows faster, 2.9 to 3.1 times for 2.25 times the area.
+Level ground grows as the area does. Rough ground grows faster, 2.9 to 3.1 times for 2.25 times the area: it has
+nearly a normal for each triangle, and the contacts are sorted by normal. Accepted as an amendment of ruling 4;
+the rest is PHYS-09d's.
 
 **The suites on in-house detection.** 22 test programs of this crate and all of `euc_vehicles` were run on both. On
 the backend's all pass. On the in-house, all pass but five tests, which expect the backend's own numbers:
 - `no_grid_world_is_unchanged` holds the backend's exact hashes.
 - `seam_crossing_at_200_kmh` is 1.03e-4 m off at 256 m regions against a bar of 1e-4 m.
-- `a_fast_box_passes_over_every_seam` and `nothing_goes_deeper_into_ground_in_small_cells_than_it_did` first show
-  the harm PHYS-57 mends, and in-house detection does not do it.
-- `pieces_fly_over_a_region_edge` has a thin stack of four asleep by 300 ticks. Over 40 such stacks the mean time
-  to sleep is 210 ticks against 190, and level for three other stacks.
+- `a_fast_box_passes_over_every_seam` first shows the harm PHYS-57 mends on each of five roads, and in-house
+  detection does not do it on two. With PHYS-57 none is caught on any road, on either detection. Caught without it:
+
+  | Road | Backend | In-house |
+  |---|---|---|
+  | boxes | 1,888 | 2,120 |
+  | hulls | 2,120 | 2,120 |
+  | meshes | 1,083 | 2,120 |
+  | batches | 1,881 | 0 |
+  | fields | 1,591 | 0 |
+- `nothing_goes_deeper_into_ground_in_small_cells_than_it_did` asks that PHYS-57 moves something at every speed.
+  Nothing goes deeper.
+- `pieces_fly_over_a_region_edge` has a thin stack of four, each of two bricks, asleep by 300 ticks. On in-house
+  detection that one still rocks after 2,400. It is the solver's: of 200 such stacks 91 are awake after 2,400 ticks
+  on the backend's detection and 96 on the in-house, and with one box a body all sleep on both.
 
 PHYS-11, which turns the switch, settles each.
 
 **Limits.**
 - 9 of 117,709 random overlaps of a body with a closed mesh have no push: the body's middle is outside, and
-  the one triangle it is in front of is clear of the body.
+  the one triangle it is in front of is clear of the body. All are over 0.2 m deep. Accepted as an amendment of
+  ruling 4, whose "always" is now all but 1 in 10,000; PHYS-11 closes or bounds them.
 - One-sided by the content's own choice is not built: it needs a field in the cooked format, and no content
   asks for it.
 - A mesh ring round a post keeps PHYS-09b's limit, and seams between colliders are PHYS-09d's.
@@ -1799,7 +1814,11 @@ PHYS-11, which turns the switch, settles each.
 look at a pair at rest, sharing, a refused hull. `src/narrow/tests/warm.rs`: warm against cold over 48,000
 contacts (3.6e-7 m at most) and nested round pairs, a rocking plate, two-sided sheets. `tests/detection.rs`:
 full restores bit for bit into the same and other worlds with and without a grid, a heap of every shape,
-sheets from both sides, refusals. `tests/detection_alloc.rs`: a warm step allocates no more than on the backend.
+sheets from both sides, refusals, two worlds restoring each other on two threads. `tests/detection_alloc.rs`: a
+warm step allocates no more than on the backend.
+
+**Reviewed.** Algorithm review, golden hashes and the points left open: `reviews/phys09c-ruling.md` (Decision Maker,
+2026-12-25), approved with five changes, all made.
 
 **Spec.** Task slicing step 11.
 
@@ -1814,6 +1833,9 @@ of one shape, and knows nothing of the collider beside it: flush boxes, two mesh
 tiles that meet at a ridge can still trip a body. The step's detection sees every collider a body is near, so
 it weighs their contacts together as PHYS-09b weighs one shape's parts. It covers static colliders in one
 batch, in two, and on either side of a region's edge. Real steps, walls and lips stay.
+
+**From PHYS-09c** (`reviews/phys09c-ruling.md`, 6). Limit the search for a contact that others clear by place as well
+as by normal, so that a wide body on rough ground costs as its area does. Measure with PHYS-09c's table of wide boxes.
 
 **Gate.** `a_floor_in_pieces_is_as_smooth_as_a_slab` with the pieces as separate colliders, across batches
 and across region edges, and two terrain tiles that meet at a ridge. `a_step_is_felt_by_its_riser` and
@@ -1836,6 +1858,12 @@ contact whatever the world's state at restore; a version 3 reader still reads ve
 TGS soft-step solver, then SIMD in `euc_physics_simd` (allowed `unsafe`). Gate:
 stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deterministic mode. `step_subset` solves only the islands of listed bodies, with statics and kinematic proxies, and `bench_step_subset` meets `bench_resim_window`'s physics share.
 
+**From PHYS-09c** (`reviews/phys09c-ruling.md`, 8 and 9).
+- `bench_city_step` and `bench_nested_step` on both detections, on one machine, before and after the solver, with
+  detection's share; and how much of the in-house step is the backend building its solver graph again each step.
+- A gate that stacks of four bodies of two bricks each fall asleep: about half do not on rapier's solver.
+- The time and size of a full snapshot with in-house detection, whose pairs keep their patches.
+
 **Spec.** Task slicing step 12.
 
 ### PHYS-11 Swept CCD and D6 joints
@@ -1847,6 +1875,13 @@ stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deter
 **Scope.** Speculative and swept CCD in the in-house solver; D6 joints for ragdolls, props and off-road
 vehicles. Name what builds hulls from bare points once the backend goes (PHYS-09c). PHYS-57's gate (`tests/unreached.rs`, and `a_fast_chassis_passes_over_every_seam` of `euc_vehicles`) runs on it too, and so does its harness of bodies turned aside within a tick (`tests/unreached.rs`, `thrown_about`), with none deeper by over 1 cm allowed at any speed (`reviews/seams-handling-ruling.md`, A1). Run the whole vehicle suite on both backends and record its feel goldens again; the default
 backend changes only when a person approves the feel (`reviews/physics-vehicles-recut-ruling.md`, 2).
+
+**From PHYS-09c** (`reviews/phys09c-ruling.md`, 3, 7, 8 and 9).
+- The default does not change while the in-house city step is slower than the backend's on the same machine, unless
+  a person accepts the number.
+- Settle one by one the five tests that differ on in-house detection.
+- Close or bound the overlaps with a closed mesh that have no push, once sweeps keep bodies out.
+- One-sided meshes by the content's choice need a flag in the cooked format; file a package when content asks.
 
 **Spec.** Task slicing step 13.
 

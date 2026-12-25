@@ -240,6 +240,113 @@ fn a_surface_on_a_dynamic_body_is_refused() {
     }
 }
 
+/// The calls that make, swap and let go of many at once refuse the same, and change nothing.
+#[test]
+fn the_bulk_calls_refuse_a_surface_that_would_be_dynamic() {
+    let jobs = JobSystem::new(0);
+    let refused = |got: Result<(), PhysicsError>| {
+        let why = got.unwrap_err().to_string();
+        assert!(why.contains("use a compound of convex parts"), "{why}");
+    };
+    let grid = RegionGrid::new(at(-125.0, 0.0, 0.0), 256.0).unwrap();
+    for (regions, in_house) in [(None, true), (Some(grid), true), (None, false)] {
+        let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+            regions,
+            ..desc(in_house)
+        })
+        .unwrap();
+        let mesh = ColliderDesc::new(sheet(1, true));
+        let sensor = ColliderDesc {
+            sensor: true,
+            ..mesh.clone()
+        };
+        let place = at(0.0, 0.0, 0.0);
+        let moving = BodyDesc::dynamic(place);
+        w.create_bodies(&[
+            (moving.clone(), std::slice::from_ref(&sensor)),
+            (BodyDesc::fixed(place), std::slice::from_ref(&mesh)),
+        ])
+        .unwrap();
+        let fixed = w.create_body(&BodyDesc::fixed(place)).unwrap();
+        let sheets = [(); 2].map(|()| w.attach_collider(fixed, &mesh).unwrap());
+        let cube = ColliderDesc::new(ShapeRef::cuboid(Vec3::new(0.2, 0.2, 0.2)));
+        let one = [cube];
+        let made = w.create_bodies(&[(moving.clone(), &one)]).unwrap();
+        let (body, cube) = (made[0].body, made[0].colliders[0]);
+        w.step(&jobs, DT);
+        assert_eq!(w.freeze_to_count(&[body], 0).unwrap(), [body]);
+        let before = w.bodies();
+        let meshes = std::slice::from_ref(&mesh);
+        let results = [
+            w.create_bodies(&[(moving.clone(), meshes)]).map(|_| ()),
+            w.detach_children(&sheets[..1], &moving).map(|_| ()),
+            w.replace_static_with_compound(cube, meshes).map(|_| ()),
+            w.attach_collider(body, &mesh).map(|_| ()),
+        ];
+        if !in_house {
+            assert!(results.iter().take(2).all(Result::is_ok), "{results:?}");
+            continue;
+        }
+        results.into_iter().for_each(refused);
+        assert_eq!(w.bodies(), before);
+        assert_eq!(w.colliders_of(fixed), sheets);
+        assert_eq!(w.colliders_of(body), [cube]);
+        // A body that is moved but not pushed may have one.
+        let carried = BodyDesc::new(BodyKind::Kinematic, place);
+        w.detach_children(&sheets[..1], &carried).unwrap();
+        w.unfreeze_bodies(&[body], 1).unwrap();
+        w.step(&jobs, DT);
+    }
+}
+
+/// Two worlds that take each other's snapshots at once, on two threads, both go on.
+#[test]
+fn worlds_can_restore_each_other_at_once() {
+    let make = |lift: f32| {
+        let mut w = PhysicsWorld::new(desc(true)).unwrap();
+        for i in 0..40 {
+            let shape = ShapeRef::TriMesh {
+                vertices: vec![Vec3::ZERO, Vec3::Z, Vec3::new(1.0 + i as f32, lift, 0.0)],
+                indices: vec![[0, 1, 2]],
+            };
+            add(
+                &mut w,
+                &BodyDesc::fixed(at(0.0, 0.0, 0.0)),
+                &[(Vec3::ZERO, shape)],
+            );
+        }
+        let snapshot = w.snapshot();
+        (w, snapshot)
+    };
+    let ((mut a, of_a), (mut b, of_b)) = (make(0.1), make(0.2));
+    let (done, wait) = std::sync::mpsc::channel();
+    let threads = [
+        (a.snapshot(), of_b, done.clone()),
+        (b.snapshot(), of_a, done),
+    ];
+    let [one, two] = threads;
+    let run = |w: &mut PhysicsWorld,
+               (own, theirs, done): (
+        PhysicsSnapshot,
+        PhysicsSnapshot,
+        std::sync::mpsc::Sender<()>,
+    )| {
+        for _ in 0..20_000 {
+            w.restore(&theirs).unwrap();
+            w.restore(&own).unwrap();
+        }
+        done.send(()).unwrap();
+    };
+    // Not scoped: were they to stop for good, the test has to fail and not wait for them.
+    std::thread::spawn(move || run(&mut a, one));
+    std::thread::spawn(move || run(&mut b, two));
+    for _ in 0..2 {
+        let limit = std::time::Duration::from_secs(100);
+        wait.recv_timeout(limit)
+            .expect("the two worlds wait for each other");
+    }
+}
+
 /// Nothing but a test turns it on, and it is no setting.
 #[test]
 fn it_is_off_by_default() {

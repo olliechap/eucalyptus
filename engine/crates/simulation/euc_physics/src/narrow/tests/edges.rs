@@ -548,8 +548,9 @@ fn what_sinks_into_the_ground_is_pushed_up() {
 }
 
 /// Whatever has sunk into a closed mesh with its middle still outside has a contact that pushes it out,
-/// however deep it is, and pushed so it comes all the way out. (Of 117,709 random ones, 9 have none: the
-/// one triangle with the middle in front is clear of the body, and only the others are in it.)
+/// however deep it is, and pushed so it comes all the way out. One in 10,000 may have none: of 117,709
+/// random ones 9 had, 0.2 m deep or more, where the one triangle with the middle in front is clear of the
+/// body and only the others are in it (accepted by the Decision Maker; PHYS-11 closes or bounds it).
 #[test]
 fn a_closed_mesh_pushes_out_what_has_its_middle_outside() {
     let mut rng = Rng::stream(46, StreamId(0));
@@ -618,7 +619,8 @@ fn a_closed_mesh_pushes_out_what_has_its_middle_outside() {
         }
     }
     println!("{sunk} sunk in, {missed} with nothing to push them, {stuck} not out; {worst} pushes at most");
-    assert!(sunk > 1000 && missed + stuck == 0);
+    assert!(sunk > 1000 && stuck == 0);
+    assert!(missed * 10_000 <= sunk, "{missed} of {sunk}");
 }
 
 type Name = ([u32; 2], [FeatureId; 2]);

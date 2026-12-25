@@ -179,7 +179,11 @@ fn city(w: &mut PhysicsWorld) -> City {
 
 /// The cars go up and down their street at 10 m/s, and the ragdolls stay awake.
 fn drive(w: &mut PhysicsWorld, city: &City) {
-    let way = if (w.tick() / 40).is_multiple_of(2) { 1.0 } else { -1.0 };
+    let way = if (w.tick() / 40).is_multiple_of(2) {
+        1.0
+    } else {
+        -1.0
+    };
     for (car, side) in &city.cars {
         let (v, spin) = w.body_velocity(*car).unwrap();
         let ahead = Vec3::new(0.0, v.y, 10.0 * way * side);
