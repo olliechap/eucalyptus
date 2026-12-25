@@ -4142,7 +4142,7 @@ the other before they are linked (`reviews/physics-vehicles-ruling-2.md`, A1).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | PHYS-06e | todo |
+| P5 | S | PHYS-06e | review |
 
 **Scope.** What is left of finding 12 of `reviews/phys06e-ruling.md`. The engine's handle maps
 (`HandleMaps`) are shared with the published queries, so the first body to cross in a tick copies
@@ -4150,6 +4150,20 @@ both route tables and the tables of the two regions, whose size grows with the w
 6,064 bodies all of a step's transfers, the copy included, take about 0.12 ms. Keep the routes in
 shared pages, so a crossing copies the pages it changes. `bench_seam_crossings` logs the cost, with a
 row at 20,000 bodies, and `bench_region_queries` must not get slower.
+
+**Built.** As above (`src/region.rs`, `ByHandle`).
+
+- The route tables and each region's table are in pages of 128 handles. A copy shares every page until one of the two changes
+  it, so a crossing copies the 3.5 KB pages its handles are in. The list of pages is still copied, eight bytes for each
+  128 handles.
+- The static batches' map is shared whole, since a crossing changes none; it was copied batch by batch.
+- What is still copied whole is the handles retired in the rewind window. Those grow with what crossed or was destroyed in the
+  window, not with the world.
+- **Cost.** `bench_seam_crossings` has a row at 20,000 bodies (`crossings_20k`), whose queries are taken after each step.
+  All of a step's transfers, 6.5 bodies in the mean, timed on their own, release, a shared cloud machine, medians of
+  two runs in turn: at 6,064 bodies from 64 and 67 µs to 32 and 33; at 20,066 from 139 and 140 µs to 31 and 32. So the
+  cost no longer grows with the world. The row's whole step went from between 2.21 and 2.36 ms to between 2.13 and 2.19.
+- `bench_region_queries` is not slower: over 20 rows, four runs of each binary in turn, the least times are × 0.99 to 1.01.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (world, regions and coordinates); PHYS-06e.
 

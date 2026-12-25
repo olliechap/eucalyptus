@@ -57,6 +57,34 @@ fn field(w: &mut PhysicsWorld) {
     }
 }
 
+/// 64 balls that fly over the edge, half of them each way, and how fast.
+fn balls(w: &mut PhysicsWorld) -> Vec<(BodyHandle, f32)> {
+    (0..64)
+        .map(|i| {
+            let x = -1.0 + 2.0 * f64::from(i % 10) / 10.0;
+            let v = if i % 2 == 0 { 12.0 } else { -12.0 };
+            let ball = BodyDesc {
+                linear_velocity: Vec3::new(v, 0.0, 0.0),
+                gravity_scale: 0.0,
+                ..awake(at(x, 3.0, 3.0 * f64::from(i)))
+            };
+            (add(w, &ball, ShapeRef::sphere(0.3)), v)
+        })
+        .collect::<Vec<_>>()
+}
+
+/// Sends each ball that is well past the edge back over it.
+fn turn_back(w: &mut PhysicsWorld, balls: &mut [(BodyHandle, f32)]) {
+    for (b, v) in balls {
+        let x = w.body_pose(*b).unwrap().0 .0.x - EDGE;
+        if x * f64::from(*v) > 12.0 {
+            *v = -*v;
+            w.set_velocity(*b, Vec3::new(*v, 0.0, 0.0), Vec3::ZERO)
+                .unwrap();
+        }
+    }
+}
+
 fn median(v: &[f64]) -> f64 {
     let mut v = v.to_vec();
     v.sort_by(f64::total_cmp);
@@ -155,28 +183,37 @@ fn bench_seam_crossings() {
                 })
                 .unwrap();
             }
-            (0..64)
-                .map(|i| {
-                    let x = -1.0 + 2.0 * f64::from(i % 10) / 10.0;
-                    let v = if i % 2 == 0 { 12.0 } else { -12.0 };
-                    let ball = BodyDesc {
-                        linear_velocity: Vec3::new(v, 0.0, 0.0),
-                        gravity_scale: 0.0,
-                        ..awake(at(x, 3.0, 3.0 * f64::from(i)))
-                    };
-                    (add(w, &ball, ShapeRef::sphere(0.3)), v)
-                })
-                .collect::<Vec<_>>()
+            balls(w)
+        },
+        |w, balls| turn_back(w, balls),
+    );
+}
+
+/// 20,000 fixed bodies on both sides of the edge, whose handles the maps hold too, while 64 balls fly over it and
+/// back and the queries are taken after each step, as a server does (PHYS-54). The step itself is short, so what a
+/// crossing copies shows.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_seam_crossings_20k() {
+    let _alone = exclusive();
+    compare(
+        "crossings_20k",
+        30,
+        |w| {
+            for i in 0..20_000 {
+                let (col, row) = (f64::from(i % 200), f64::from(i / 200));
+                let p = at(-300.0 + 3.0 * col, 8.0, -200.0 + 3.0 * row);
+                add(
+                    w,
+                    &BodyDesc::fixed(p),
+                    ShapeRef::cuboid(Vec3::new(0.4, 0.4, 0.4)),
+                );
+            }
+            balls(w)
         },
         |w, balls| {
-            for (b, v) in balls {
-                let x = w.body_pose(*b).unwrap().0 .0.x - EDGE;
-                if x * f64::from(*v) > 12.0 {
-                    *v = -*v;
-                    w.set_velocity(*b, Vec3::new(*v, 0.0, 0.0), Vec3::ZERO)
-                        .unwrap();
-                }
-            }
+            turn_back(w, balls);
+            std::hint::black_box(w.query());
         },
     );
 }
