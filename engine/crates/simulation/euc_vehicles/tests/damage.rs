@@ -520,7 +520,7 @@ fn losing_a_wheel_gives_no_energy() {
 }
 
 /// On ground of one shape with inner edges the bare corner of the chassis is caught by them: from
-/// 20 m/s it loses up to 13 in one tick and is thrown up. A plain box is caught as well.
+/// 20 m/s it loses over 13 in one tick and is thrown up. A plain box is caught as well.
 #[test]
 #[ignore = "PHYS-09d: a box that slides on its belly catches on inner edges"]
 fn a_lost_front_wheel_does_not_stop_a_car_dead() {
