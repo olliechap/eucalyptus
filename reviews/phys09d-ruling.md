@@ -1,8 +1,9 @@
 # PHYS-09d: algorithm review and ruling (Decision Maker, 2026-12-25)
 
 Delegated review under the owner's standing instruction, by `claude-opus-5-6` at high effort, read and run at
-`aa053e63`. **Not approved yet.** Fast bodies pass every seam, but bodies at rest on a floor in pieces do not stay at
-rest, and some fall through. It may merge behind the switch once the changes below are made and `weigh`,
+`aa053e63`. **Approved behind the switch once the one change of the "Second look" at the end, read at `08b245f6`, is in.** What
+follows down to there is the first look. Fast bodies pass every seam, but bodies at rest on a floor in pieces do not stay
+at rest, and some fall through. It may merge behind the switch once the changes below are made and `weigh`,
 `runs_into` and `is_cleared` have had a second look. With the switch off nothing changes.
 
 ## Bugs found, all only with in-house detection on
@@ -81,3 +82,84 @@ rest, and some fall through. It may merge behind the switch once the changes bel
   ground beside static ground; the six tests; change 3's tests in its suite.
 
 The review's tests were taken out of the tree. `xtask ci` was not run.
+
+## Second look (Decision Maker, 2026-12-25)
+
+Delegated review, by `claude-opus-5-6`, read and run at `08b245f6`. **Not approved yet: one change is left.** Floors in
+pieces are mended. On rough terrain in tiles some boxes sink into the ground, and without the package they do not.
+
+### The six changes
+
+| Change | Met? |
+|---|---|
+| 1. No foot dropped, one always left | On boxes, hulls, flat meshes and flat fields, yes. On sloping tiles no: bug E |
+| 2. The same in a compound | Yes |
+| 3. Tests | As asked, yes. They have no rough ground, where E is. In a batch "without the package" is the package itself, as the switch turns off only the weighing; the backend's row covers it |
+| 4. No impulse that was not given | Yes: 0 of 18,526 told ticks too high on floors with steps to 0.4 mm |
+| 5. Ground tied by a joint, ground that moved | Yes |
+| 6. Build spec | Mostly; see below |
+
+Tried besides, and held: tall, round, hull and four-legged bodies and stacks, set down and let fall, on floors level,
+sloping, with tilted pieces and with pieces of 0.4 m, steps 0 to 3 mm. Fewer stay awake than on the backend's detection. In
+400,000 single poses on level floors, steps, walls, ramps and heaps of boxes, what is left always clears the body.
+
+### Bug E: boxes sink into rough terrain in tiles
+
+Boxes let fall at up to 2 m/s, 1,800 a row, on 16 m of ground with a random height each metre, as one field or as 64
+tiles of 2 m. Those with a corner over 3 cm deep for 10 ticks or more in 4 s:
+
+| Heights, either way | One field | Tiles, without the package | Tiles, now | With the trial change |
+|---|---|---|---|---|
+| 2.5 cm | 0 | 0 | 4 | 0 |
+| 7.5 cm | 0 | 1 | 6 | 0 |
+| 15 cm | 0 | 0 | 9 | 0 |
+| 25 cm | 0 | 0 | 12 | 0 |
+
+They stay in for over 3 s, up to 47 cm deep. In another run a plank at 12 m/s went through. Four tiles a side do it too, and
+tiles of meshes: 5 and 4 boxes at 7.5 and 25 cm, 0 before, 0 with the trial change.
+The cause is in `judge`, for a contact over 2 mm deep at a tile's rim:
+
+1. What `over_rim` and `at_rim` give in its place is not asked to clear what the contact touched. `at_rim` may answer with
+   a triangle that the body is still 0.5 mm clear of, in place of a contact 13 mm deep.
+2. The contact is dropped for a rival found from 1 mm off. The solver looks from farther, may find another there, and
+   then has neither. In 80,000 poses on tiles all were lost in 2 at a reach of 2 cm, 9 at 20 cm and none at 2 mm.
+
+### Rulings
+
+1. **Golden hash `919cec6f...`: approved, for another reason than the one given.** All of it is the leaning. With both
+   halves of that off the hash is the old one, whatever `INTO` is; with `INTO` back at 0.05 mm it does not change. 10 of 1,200
+   cases differ, all on the compound: most keep a contact or a point more, others turn by less than 0.02 rad.
+2. **`runs_into`, `cleared_by`, `is_held_by`, `upright`, `turn` and the marks on points not sent: approved.**
+3. **Costs: confirmed.** City 17.1 ms, tiles 54.
+4. **In-house detection: the same six tests differ, no others**, in the 16 suites run.
+5. **Status: stays `review`.** It does not merge before the change below. Then it may, behind the switch, with no third
+   look if only `judge` and what it calls in `narrow/beside.rs` change.
+
+### Required before merge
+
+1. A push from `over_rim` or `at_rim` is taken only if it clears the contact's own points (`clears`), and else the contact is
+   judged on as if there were none. A deep contact that another's `at_rim` push clears takes that push and is not dropped.
+   Tried here: the last column above, `euc_physics`' unit tests, `beside`, `unreached` and `detection` pass, and the tiles bench
+   goes from 54 to 56 ms.
+2. A test of it: the table's 25 cm row, on fields and on meshes, no more bodies deep than on one field. And single poses to
+   15 mm deep on rough tiles: what is left clears the body, as the one field
+   sees it, wherever the contacts unweighed do, seen from 2 mm, 2 cm and 20 cm off.
+3. The build spec:
+   - The golden hash changed by the leaning, not by the distances.
+   - Tiles against one field: 24,000 more poses to 20 mm deep gave 7 not alike, all on the saddle, one hull pushed 160 mm where
+     17 would do. So "3 of 48,000" and 95 mm are not the bound; a body that is no solid may also lose its contact.
+   - Tiles tilted by up to 0.03 rad, whose rims do not quite meet: 9 of 80,000 poses, hulls on fields, are left up to 11 mm deep
+     where each contact by itself would clear them. The trial change does not mend these. A limit, for PHYS-11.
+   - "All made" once this is, with E and its test named.
+
+**PHYS-11** also gets: the same rooms with loads on the boxes and at 12 m/s, where tiles are still a little deeper than one
+field after the trial change.
+
+The review's tests were taken out of the tree. `xtask ci` was not run.
+
+### After the second look (the implementer's note)
+
+The change is in, in `narrow/beside.rs` only. It goes further than the trial. Single poses on rough tiles still lost a deep
+contact with the trial's change, in 5 shapes of 20,000. So a deep contact now takes the least push that clears it, whichever that is,
+and where that one goes for another in its turn the last of them, if it clears it too. The table's rows on fields and meshes
+at 25 cm are 0. One shape of 72,000 is left in, 1.9 mm deep. Tiles against one field: 4 of 48,000 differ. The tiles bench is at 55 ms.

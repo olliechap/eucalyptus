@@ -1905,6 +1905,8 @@ the ignored `a_lost_front_wheel_does_not_stop_a_car_dead` (`euc_vehicles`, `test
 - `src/narrow/beside.rs` weighs one contact of one piece of ground against the other pieces near the body: it keeps
   it, drops it when another piece's contact clears the body of all it touches, or turns it to where the ground does
   hold the body. The rule is PHYS-09b's: a push that goes along or into ground that meets it is a seam's.
+- A contact over 2 mm deep in a mesh or a field is never just dropped. It takes the least push that clears what it touched, or
+  what that one goes for in its turn, so a body that is in the ground is always pushed out.
 - A push within 0.02 rad of straight out of its own flat is set upright and keeps all its points, and none is dropped for
   one that pushes nearly the same way. A body on pieces a little higher and lower than each other leans, and those
   contacts are its feet. The same holds among the parts of one compound.
@@ -1917,8 +1919,8 @@ the ignored `a_lost_front_wheel_does_not_stop_a_car_dead` (`euc_vehicles`, `test
 - Ground whose contacts with the body a joint turns off is left out, and so is ground that moved since the last step.
 - In `src/narrow/midphase.rs`, for compounds: how far the ground beside moves with a push is asked for as distances, so a
   piece that stands up to 0.5 mm proud is flush. Before, a flush floor in one batch caught 22 of 6,000 fast boxes, and
-  let up to 15 of 400 resting ones through. This changes what compounds with flush pieces give, and so the golden hash of
-  `composite_bits.rs`.
+  let up to 15 of 400 resting ones through. The leaning above changes what compounds give, and so the golden hash of
+  `composite_bits.rs`: 10 of its 1,200 cases.
 
 **Measured.** Release, on a cloud VM.
 
@@ -1948,10 +1950,13 @@ left. Instructions a step grow 2.78, 11.0 and 26.1 million for boxes 5, 10 and 1
 area. So the work already grows about as the area does.
 
 **Limits.**
+- On tiles tilted by up to 0.03 rad, whose rims do not quite meet, 9 of 80,000 poses are left up to 11 mm deep where each
+  contact by itself would clear them (the review's count). For PHYS-11.
+- On rough tiles 1 shape of 72,000, up to 15 mm deep, is left 1.9 mm deep. A contact under 2 mm deep may still be dropped.
 - Terrain in four tiles against the same in one, 48,000 poses over a ridge, a valley, a slope and a saddle (16,000 each up to
-  1, 5 and 20 mm deep): 3 differ. Two are 1 and 3 mm too far on a saddle. One is a hull that is pushed 95 mm out along one
-  tile's face where 1 mm out of the other's would do. The review's 48,000 gave 8, three of them pushed 0.11 to 0.33 m too
-  far. PHYS-11 mends or bounds them before the switch turns.
+  1, 5 and 20 mm deep): 4 differ. Three are 1 to 5 mm too far on a saddle. One is a hull that is pushed 95 mm out along one
+  tile's face where 1 mm out of the other's would do. These are counts, not bounds: the review's
+  48,000 gave 8, three of them pushed 0.11 to 0.33 m too far. PHYS-11 mends or bounds them before the switch turns.
 - Uneven pieces up to 0.4 mm apart, 75,000 poses: 2 are held up to a few tenths of a millimetre off.
 - Of 90,000 poses on flat floors in pieces, 5 stand up to 0.7 mm lower than on a slab.
 - Contacts with a static collider that was made or moved since the last tick, and those of a body that wakes within a
@@ -1960,14 +1965,17 @@ area. So the work already grows about as the area does.
 - On in-house detection `nothing_goes_deeper_into_a_wall_than_it_did` joins PHYS-09c's list of tests that differ: it asks
   that PHYS-57 moves something at every speed, and at 90 m/s nothing is left for it to move. Nothing goes deeper. PHYS-11's.
 
-**Reviewed.** `reviews/phys09d-ruling.md` (Decision Maker, 2026-12-25), sent back with six changes, all made. The
-step's rows of resting boxes, at 0.01 to 0.4 mm, had up to 76 of 200 awake before; now none.
+**Reviewed.** `reviews/phys09d-ruling.md` (Decision Maker, 2026-12-25), sent back with six changes, then with
+one more, all made. Rows of resting boxes had up to 76 of 200 awake before the first; now none. The second was that boxes let
+fall on rough terrain in tiles sank in: with heights of 25 cm either way 12 of 1,800 were over 3 cm deep for 10 ticks or
+more, now none, as on one field. The hash is approved there too.
 
 **Tests.** `src/narrow/tests/seams.rs`: floors in separate boxes, hulls, meshes and fields against a slab, fast bodies, a
-step, a wall and a lip, terrain in tiles against one field, uneven pieces. `tests/unreached.rs`: the fast boxes above, on six roads and on
+step, a wall and a lip, terrain in tiles against one field, uneven pieces, and what is
+left on rough tiles clears the ground. `tests/unreached.rs`: the fast boxes above, on six roads and on
 a region's edge. `tests/beside.rs`: a box slides over the ridge of two tiles as over one field, to 4 mm, on a region's edge
-too, and is stopped by a step, a wall and a lip; boxes at rest, above; impacts tell no more than was given; ground that a
-body is tied to does not hold it. `tests/detection.rs`: full snapshots with bodies that slide over borders.
+too, and is stopped by a step, a wall and a lip; boxes at rest, above; boxes on rough tiles of fields and of meshes; impacts tell no more than was given; ground that a
+body is tied to does not hold it. A debug build rests 40 boxes a row and lets 240 fall. `tests/detection.rs`: full snapshots with bodies that slide over borders.
 `tests/detection_alloc.rs`: no more allocations on two floors than on one. `euc_vehicles` `tests/damage.rs`: VEH-12's.
 
 **Spec.** Task slicing step 11.
@@ -2002,7 +2010,7 @@ stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deter
 | P4 | L | PHYS-09d, PHYS-10 | todo |
 
 **Scope.** Speculative and swept CCD in the in-house solver; D6 joints for ragdolls, props and off-road
-vehicles. Name what builds hulls from bare points once the backend goes (PHYS-09c). PHYS-57's gate (`tests/unreached.rs`, and `a_fast_chassis_passes_over_every_seam` of `euc_vehicles`) runs on it too, and so does its harness of bodies turned aside within a tick (`tests/unreached.rs`, `thrown_about`), with none deeper by over 1 cm allowed at any speed (`reviews/seams-handling-ruling.md`, A1). Before the switch turns (`reviews/phys09d-ruling.md`): what a border of tiles costs a body, about 35 µs; the poses on tiles that are pushed far too deep; kinematic ground beside static ground; the six tests that differ; and PHYS-09d's boxes at rest in its suite. Run the whole vehicle suite on both backends and record its feel goldens again; the default
+vehicles. Name what builds hulls from bare points once the backend goes (PHYS-09c). PHYS-57's gate (`tests/unreached.rs`, and `a_fast_chassis_passes_over_every_seam` of `euc_vehicles`) runs on it too, and so does its harness of bodies turned aside within a tick (`tests/unreached.rs`, `thrown_about`), with none deeper by over 1 cm allowed at any speed (`reviews/seams-handling-ruling.md`, A1). Before the switch turns (`reviews/phys09d-ruling.md`): what a border of tiles costs a body, about 35 µs; the poses on tiles that are pushed far too deep, or left in where rims do not quite meet; boxes under a load and at 12 m/s on rough tiles, where they still go a little deeper than on one field; kinematic ground beside static ground; the six tests that differ; and PHYS-09d's boxes at rest in its suite. Run the whole vehicle suite on both backends and record its feel goldens again; the default
 backend changes only when a person approves the feel (`reviews/physics-vehicles-recut-ruling.md`, 2).
 
 And, from VEH-16 (`reviews/veh16-ruling.md`): the ignored `a_light_plank_on_what_moves_carries_a_car` (`euc_vehicles`,

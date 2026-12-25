@@ -430,3 +430,92 @@ fn terrain_in_tiles_is_as_smooth_as_in_one() {
     }
     assert!(failures.is_empty(), "{}", failures.len());
 }
+
+/// A shape some way into rough terrain in tiles, pushed out by what is left of its contacts until none pushes,
+/// is out of the ground wherever all of its contacts together would have it out.
+#[test]
+fn what_is_left_on_rough_tiles_clears_the_ground() {
+    const LEFT: f32 = -1.2e-3;
+    let mut rng = Rng::stream(105, StreamId(0));
+    let hulls = hulls(&mut rng);
+    let here = at(0.0, 0.0, 0.0);
+    let all = |ground: &Ground, body: &Convex<'_>, there: &Placement, prediction: f32| {
+        let mut out = Vec::new();
+        for (piece, place) in ground {
+            let body = Shape::Convex(*body);
+            let patches = touch(&piece.shape(), place, &body, there, prediction);
+            out.extend(patches.iter().map(|p| (p.normal, least_gap(&[*p]))));
+        }
+        out
+    };
+    let deepest = |c: &[(Vec3, f32)]| c.iter().copied().min_by(|a, b| a.1.total_cmp(&b.1));
+    let mut failures = Vec::new();
+    let mut touched = 0;
+    for case in 0..count(600) {
+        let mut b = |to: f32| between(&mut rng, -to, to);
+        let k = [b(0.4), b(0.4), b(0.09), b(0.09)];
+        let height = move |x: f32, z: f32| {
+            let wave = k[2] * (x * 1.7).round() + k[3] * (z * x).clamp(-1.0, 1.0);
+            k[0] * x.abs() + k[1] * z.abs() + wave
+        };
+        let is_field = case % 2 == 0;
+        let piece = |n: u32, half: f32, x: f32, z: f32| {
+            let height = move |u: f32, w: f32| height(u + x, w + z);
+            let piece = match is_field {
+                true => Piece1::Field(field(n, half, height)),
+                false => Piece1::Mesh(sheet(n, half, height)),
+            };
+            (piece, at(x, 0.0, z))
+        };
+        let whole = vec![piece(8, HALF, 0.0, 0.0)];
+        let half = HALF * 0.5;
+        let tiles: Ground = [(-half, -half), (half, -half), (-half, half), (half, half)]
+            .map(|(x, z)| piece(4, half, x, z))
+            .into();
+        let (x, z) = (b(0.6), b(0.6));
+        let kind = case / 2 % (KINDS.len() - 1);
+        let shape = random_shape(&mut rng, kind, &hulls);
+        let rotation = Quat::from_axis_angle(direction(&mut rng), between(&mut rng, 0.0, TAU));
+        let lie = |position: Vec3| Placement { position, rotation };
+        // Down on it, then some way in.
+        let mut start = vec3(x, 4.0, z);
+        for _ in 0..60 {
+            let gap = deepest(&all(&tiles, &shape, &lie(start), 5.0)).map_or(4.0, |c| c.1);
+            if gap < 1e-5 {
+                break;
+            }
+            start.y -= gap.min(4.0) * 0.7;
+        }
+        let deep = [0.0005, 0.003, 0.015][case / 3 % 3];
+        start += vec3(between(&mut rng, -0.3, 1.0), -1.0, 0.0) * deep;
+        for reach in [0.002, 0.02, 0.2] {
+            let out = |is_weighed: bool| {
+                let mut p = start;
+                for _ in 0..400 {
+                    let contacts = match is_weighed {
+                        true => held(&tiles, &here, &shape, &lie(p), reach),
+                        false => all(&tiles, &shape, &lie(p), reach),
+                    };
+                    match deepest(&contacts) {
+                        Some((normal, gap)) if gap < -2e-5 => p += normal * (1e-5 - gap),
+                        _ => break,
+                    }
+                }
+                deepest(&all(&whole, &shape, &lie(p), reach)).map_or(0.0, |c| c.1)
+            };
+            let (before, now) = (out(false), out(true));
+            touched += 1;
+            if before > LEFT && now < LEFT {
+                failures.push(format!(
+                    "{} #{case} from {reach}, {start:?} {rotation:?}: left {now}, with all {before}",
+                    KINDS[kind]
+                ));
+            }
+        }
+    }
+    println!("{touched} poses");
+    for f in failures.iter().take(12) {
+        println!("{f}");
+    }
+    assert!(failures.is_empty(), "{}", failures.len());
+}

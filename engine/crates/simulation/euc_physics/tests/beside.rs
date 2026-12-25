@@ -158,10 +158,10 @@ struct Rest {
     sunk: f32,
 }
 
-/// `BODIES` boxes set down, a little apart from each other, each on a floor of its own, of pieces up to `step`
+/// 200 boxes, or 40 in a debug build, which is slow, set down, a little apart from each other, each on a floor of its own, of pieces up to `step`
 /// higher or lower than the next: in the open, by a wall or in a corner of two.
 fn rest(in_house: bool, floor: Floor, step: f32, walls: u32) -> Vec<Rest> {
-    const BODIES: u64 = 200;
+    const BODIES: u64 = if cfg!(debug_assertions) { 40 } else { 200 };
     let mut w = PhysicsWorld::new(PhysicsWorldDesc {
         deterministic: true,
         in_house_detection: in_house,
@@ -426,4 +426,165 @@ fn ground_a_body_is_tied_to_does_not_hold_it() {
         }
         assert!((ends[0] - ends[1]).length() < 1e-3, "{x}: {ends:?}");
     }
+}
+
+/// Ground of 1 m cells, 16 m a side, with a height each metre up to 25 cm either way and a bank round it: in
+/// one piece or in tiles of 2 m.
+struct Rough(Vec<f32>);
+
+impl Rough {
+    const SIDE: usize = 16;
+
+    fn new(rng: &mut Rng) -> Rough {
+        let n = Self::SIDE + 1;
+        let height = |i: usize| {
+            let is_bank = [i % n, i / n].iter().any(|k| k % Self::SIDE == 0);
+            rng.f32() * 0.5 - 0.25 + if is_bank { 3.0 } else { 0.0 }
+        };
+        Rough((0..n * n).map(height).collect())
+    }
+
+    fn corner(&self, x: usize, z: usize) -> f32 {
+        self.0[z * (Self::SIDE + 1) + x]
+    }
+
+    /// How high it is at a place, by whichever way a cell is cut is the lower.
+    fn height(&self, x: f32, z: f32) -> f32 {
+        let last = Self::SIDE as f32;
+        let (x, z) = ((x + last * 0.5).max(0.0), (z + last * 0.5).max(0.0));
+        let (i, k) = (
+            (x as usize).min(Self::SIDE - 1),
+            (z as usize).min(Self::SIDE - 1),
+        );
+        let (u, w) = (x - i as f32, z - k as f32);
+        let [a, b, c, d] = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, z)| self.corner(i + x, k + z));
+        let one = match u + w <= 1.0 {
+            true => a + (b - a) * u + (c - a) * w,
+            false => d + (c - d) * (1.0 - u) + (b - d) * (1.0 - w),
+        };
+        let two = match u >= w {
+            true => a + (b - a) * u + (d - b) * w,
+            false => a + (c - a) * w + (d - c) * u,
+        };
+        one.min(two)
+    }
+
+    /// Puts it in `w` as tiles of `cells` cells a side.
+    fn lay(&self, w: &mut PhysicsWorld, cells: usize, is_mesh: bool) {
+        let n = cells + 1;
+        let half = cells as f32 * 0.5;
+        for tile in 0..(Self::SIDE / cells).pow(2) {
+            let (x, z) = (
+                tile % (Self::SIDE / cells) * cells,
+                tile / (Self::SIDE / cells) * cells,
+            );
+            let heights = (0..n * n).map(|i| self.corner(x + i % n, z + i / n));
+            let shape = if is_mesh {
+                let place = |(i, y)| Vec3::new((i % n) as f32 - half, y, (i / n) as f32 - half);
+                let cells = (0..n * cells).filter(|i| i % n != cells);
+                let halves = |i: usize| {
+                    let (i, n) = (i as u32, n as u32);
+                    [[i, i + n, i + 1], [i + 1, i + n, i + n + 1]]
+                };
+                ShapeRef::TriMesh {
+                    vertices: heights.enumerate().map(place).collect(),
+                    indices: cells.flat_map(halves).collect(),
+                }
+            } else {
+                ShapeRef::HeightField {
+                    rows: n as u32,
+                    cols: n as u32,
+                    heights: heights.collect(),
+                    scale: Vec3::new(cells as f32, 1.0, cells as f32),
+                }
+            };
+            let middle = |k: usize| k as f32 + half - Self::SIDE as f32 * 0.5;
+            let at = WorldPos::ORIGIN.offset(Vec3::new(middle(x), 0.0, middle(z)));
+            let body = w.create_body(&BodyDesc::fixed(at)).unwrap();
+            w.attach_collider(body, &ColliderDesc::new(shape)).unwrap();
+        }
+    }
+}
+
+/// How many of twelve boxes let fall on rough ground have a corner over 3 cm in it for 10 ticks or more.
+fn boxes_that_sink(seed: u64, cells: usize, is_mesh: bool) -> usize {
+    let jobs = JobSystem::new(0);
+    let mut rng = Rng::stream(seed, StreamId(3));
+    let ground = Rough::new(&mut rng);
+    let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+        deterministic: true,
+        in_house_detection: true,
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap();
+    ground.lay(&mut w, cells, is_mesh);
+    let mut within = |a: f32, b: f32| a + (b - a) * rng.f32();
+    let mut boxes = Vec::new();
+    for i in 0..12 {
+        let mut any = |to: f32| Vec3::new(within(-to, to), within(-to, to), within(-to, to));
+        let (off, axis, spin) = (any(0.5), any(1.0), any(4.0));
+        let velocity = any(2.0);
+        let half = Vec3::new(within(0.2, 0.7), within(0.1, 0.4), within(0.2, 0.7));
+        let (x, z) = ((i % 4) as f32 * 3.0 - 4.5, (i / 4) as f32 * 4.0 - 4.0);
+        let at = Vec3::new(x + off.x, 1.4, z + off.z);
+        let body = BodyDesc {
+            linear_velocity: Vec3::new(velocity.x, -velocity.y.abs(), velocity.z),
+            angular_velocity: spin,
+            rotation: Quat::from_axis_angle(axis.normalize_or_zero(), within(0.0, 6.0)),
+            ..BodyDesc::dynamic(WorldPos::ORIGIN.offset(at))
+        };
+        let body = w.create_body(&body).unwrap();
+        w.attach_collider(body, &ColliderDesc::new(ShapeRef::cuboid(half)))
+            .unwrap();
+        boxes.push((body, half, 0));
+    }
+    for _ in 0..240 {
+        w.step(&jobs, DT);
+        for (body, half, sunk) in &mut boxes {
+            let (at, turn) = w.body_pose(*body).unwrap();
+            let at = at.relative_to(WorldPos::ORIGIN);
+            // Not up on the bank.
+            let is_in = at.x.abs().max(at.z.abs()) < 6.0;
+            let is_deep = (0..8).any(|i| {
+                let side = |bit: i32| if i & bit == 0 { -1.0 } else { 1.0 };
+                let corner = Vec3::new(half.x * side(1), half.y * side(2), half.z * side(4));
+                let corner = at + turn.rotate(corner);
+                ground.height(corner.x, corner.z) - corner.y > 0.03
+            });
+            *sunk += usize::from(is_in && is_deep);
+        }
+    }
+    boxes.iter().filter(|b| b.2 >= 10).count()
+}
+
+/// The rooms, of twelve boxes each. A debug build is slow, and has some of those where boxes sank in before a
+/// deep contact was always made good.
+const ROOMS: std::ops::Range<u64> = if cfg!(debug_assertions) {
+    100..120
+} else {
+    0..150
+};
+
+/// Boxes let fall on rough ground in tiles sink into it no more than on the same ground in one.
+fn boxes_stay_on_rough_tiles(is_mesh: bool) {
+    let sunk = |cells| -> usize {
+        let each = ROOMS.map(|i| boxes_that_sink(i, cells, is_mesh));
+        each.sum()
+    };
+    let (whole, tiles) = (sunk(Rough::SIDE), sunk(2));
+    println!(
+        "of {} boxes {whole} sink in one piece, {tiles} in tiles",
+        ROOMS.count() * 12
+    );
+    assert!(tiles <= whole, "{tiles} sink in tiles, {whole} in one");
+}
+
+#[test]
+fn boxes_stay_on_rough_tiles_of_fields() {
+    boxes_stay_on_rough_tiles(false);
+}
+
+#[test]
+fn boxes_stay_on_rough_tiles_of_meshes() {
+    boxes_stay_on_rough_tiles(true);
 }
