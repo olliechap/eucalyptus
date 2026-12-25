@@ -65,10 +65,9 @@ pub(crate) struct Stood {
     pub body: BodyHandle,
     /// Where it was.
     at: WorldTransform,
-    /// How it moved then ([`Stood::moved`]), what physics gave as its velocity, and what the pushes
-    /// of all vehicles added to that.
+    /// How it moved then ([`Stood::moved`]), and what the pushes of all vehicles added to the
+    /// velocity that physics gave for it. Until [`Pushed::keep`] that is less that velocity.
     moved: [[f32; 3]; 2],
-    had: [[f32; 3]; 2],
     given: [[f32; 3]; 2],
     /// Its velocity as the dampers feel it ([`Stood::feel`]).
     felt: [[f32; 3]; 2],
@@ -84,8 +83,7 @@ impl Stood {
                 rotation: motion.rotation,
             },
             moved: [motion.linear, motion.angular].map(array),
-            had: had.map(array),
-            given: Default::default(),
+            given: had.map(|had| array(-had)),
             felt: [motion.linear, motion.angular].map(array),
         }
     }
@@ -188,8 +186,8 @@ impl Pushed {
     pub fn keep(&self, physics: &PhysicsWorld, wheels: &mut Wheels) {
         for stood in wheels.stood.iter_mut().flatten() {
             if let Some((linear, angular)) = physics.body_velocity(stood.body) {
-                let had = stood.had.map(vec3);
-                stood.given = [linear - had[0], angular - had[1]].map(array);
+                let less = stood.given.map(vec3);
+                stood.given = [linear + less[0], angular + less[1]].map(array);
             }
         }
     }

@@ -1271,6 +1271,12 @@ Still open:
   three runs with nothing else running (Decision Maker), and VER-20 has the reference run. The 0.4 ms target is met
   driving along and missed while the player jumps about. Four workers save only 12 to 15 % over one. A Reduced step was over its hard limit before this
   (VEH-08), and still is.
+- **The three runs with nothing else running** (2026-12-25, load average 0.6 to 0.7, with VEH-12 and VEH-16 in): at 4
+  workers the worst tick was 1.19, 0.83 and 0.85 ms on the height field and 1.23, 1.19 and 1.11 ms on the mesh. Each was
+  another tick: jumping's 40th on the height field; driving's 137th, jumping's 235th and jumping's 121st on the mesh. The
+  bench names only the worst of each part, and the mesh's ticks with changes come near 1 ms in every run (99 in 100
+  within 0.99, 0.95 and 0.98 ms). The machine was slower than for the table: at this package's own code it now takes
+  0.35 to 0.41 ms on the height field. The hard limit is an open miss for VER-20.
 - Nothing publishes `VehicleLodStats` yet: the client that owns the world and the metrics does it once a tick.
 - The city's 400 vehicles are VEH-13's.
 - A car parked on a ferry that lies still can give its body up, and stays where it is when the ferry leaves.
@@ -1492,6 +1498,7 @@ that moves, `bench_car_moving_ground` against `bench_car_level`.
 | A plank of 50 or 200 kg on a lift that gathers speed to 3 m/s | the car 0.03 mm off its height | 10 mm |
 | A Full step on ground that stands still | 8.99 and 9.12 µs; 9.01 before | at most 2 % more |
 | A Full step with four wheels on a body that moves | 7.2 µs; 5.9 to 6.0 on level ground that does not | stated |
+| A tick of VEH-09's 150 cars, none on such a body, the best of five runs of each in turn | about 4 % more than before, within the noise between runs: a vehicle carries 650 bytes more | stated |
 
 Times are from a shared cloud machine with 4 virtual processors.
 

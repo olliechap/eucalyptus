@@ -912,14 +912,14 @@ impl SimulateSystem {
                     dt: if work.paired { 2.0 * tick_dt } else { tick_dt },
                     tick_dt,
                 };
-                let before = work.wheels;
+                let before = work.paired.then_some(work.wheels);
                 let step = |ctx: &VehicleStepContext<'_>, wheels: &mut Wheels| {
                     let (model, chassis) = (&work.model, &work.chassis);
                     step_vehicle(ctx, model, work.fidelity, &work.input, chassis, wheels)
                 };
                 work.forces = step(&ctx, &mut work.wheels);
                 // Ground that gives way changes too much within two ticks.
-                if work.paired && work.wheels.on_moving_ground() {
+                if let Some(before) = before.filter(|_| work.wheels.on_moving_ground()) {
                     ctx.dt = tick_dt;
                     work.wheels = before;
                     work.forces = step(&ctx, &mut work.wheels);
