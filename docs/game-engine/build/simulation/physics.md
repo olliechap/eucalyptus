@@ -2162,7 +2162,18 @@ so the bound is 20 mm, where PHYS-10a's is 10 on its own towers. A disc on its e
 
 `boxes_come_to_rest_*` and `pieces_fly_over_a_region_edge` pass.
 
-@@COST@@
+**Cost.** Release, one core of a cloud Xeon, medians. The city without its 50 ragdolls, 2,040 bodies awake and 900 asleep:
+
+| | Backend | In-house detection | Whole step |
+|---|---|---|---|
+| City, ms a step | 6.2 | 14.6 | 17.9 |
+| Nested round bodies, ms, cold and warm | 0.59, 0.42 | 0.86, 0.74 | 0.90, 0.80 |
+| Full snapshot, ms | 2.2 | 1.7 | 1.0 |
+| Full snapshot, MB | 12.4 | 10.1 | 7.5 |
+
+Of the whole step contacts take 8.8 ms, the ground beside the bodies 0.8, pairs 0.7, islands 0.1 and the solver 7.5. All that the backend does in the PHYS-09c step besides
+detection, its solver graph and its solver together, is about 5.3 ms. A warm step allocates a third as often as the backend's (720 times against 2,100 in 60 steps).
+It is behind the switch, and PHYS-10d has to win it back.
 
 **Known limits.** Kinematic bodies that stand still do not join islands. The backend's own list of changed bodies grows by a handle for each body made, for nothing here empties it (PHYS-10e).
 A cylinder rolling over a mesh at 100 rad/s hops by up to 1 mm. A light body between two heavy ones that move gives way, as in the ignored
