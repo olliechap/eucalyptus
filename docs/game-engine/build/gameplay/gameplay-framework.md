@@ -1101,7 +1101,8 @@ xtask -- ci` (corrected by the plan ruling).
 |---|---|---|---|
 | P4 | L | VEH-10 | todo |
 
-**Scope.** Enter and exit, seat requests, the mount, race rules, the race replay viewer and photo mode.
+**Scope.** Enter and exit, seat requests, the mount, race rules, the race replay viewer and photo mode. A pawn
+seated in a networked vehicle has no body on any client: its capsule would push the car it sits in (VEH-17).
 
 **Spec.** Evolution path v1 (P4); task slicing steps 12 and 14.
 

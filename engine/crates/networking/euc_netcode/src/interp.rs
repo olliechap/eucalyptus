@@ -899,7 +899,6 @@ impl InterpolationClock {
     }
 }
 
-/// Samples one interpolated type each frame, type-erased.
 /// Where a remote entity is at a tick, for NETC-42's led proxies.
 pub(crate) struct LedPose {
     pub entity: Entity,
@@ -909,6 +908,7 @@ pub(crate) struct LedPose {
     pub before: (WorldPos, Quat),
 }
 
+/// Samples one interpolated type each frame, type-erased.
 pub(crate) trait Sampler: Send + Sync {
     fn run(
         &mut self,
@@ -1290,7 +1290,14 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
             if moving {
                 let cap = f64::from(cap_s) / buffer.tick_s;
                 let furthest = buffer.newest_tick().map_or(f64::MAX, |t| t as f64 + cap);
-                before = sample((tick as f64).min(furthest) - 1.0).unwrap_or(pose);
+                let at = (tick as f64).min(furthest);
+                // One that was placed here in this tick did not come from where it was.
+                let placed = buffer
+                    .cut
+                    .is_some_and(|cut| cut as f64 > at - 1.0 && cut as f64 <= at);
+                if !placed {
+                    before = sample(at - 1.0).unwrap_or(pose);
+                }
             }
             out.push(LedPose {
                 entity: e,

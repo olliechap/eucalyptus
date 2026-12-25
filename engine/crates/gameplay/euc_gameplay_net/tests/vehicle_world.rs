@@ -6,11 +6,14 @@ mod common;
 
 use cars::*;
 use common::*;
+use euc_animation::{RiderSeat, SocketAttach};
 use euc_asset_db::AssetId;
 use euc_ecs::{Entity, SystemDesc, World};
-use euc_gameplay_net::{make_networked_vehicle, HAND_OVER_VEHICLES};
+use euc_gameplay_net::{make_networked_vehicle, NetPawn, NetVehicle, HAND_OVER_VEHICLES};
 use euc_math::{Quat, Vec3};
-use euc_physics::{Velocity, WorldTransform, PHYSICS_ACCESS, TRANSFORM_ACCESS};
+use euc_physics::{
+    Collider, RigidBody, Velocity, WorldTransform, PHYSICS_ACCESS, TRANSFORM_ACCESS,
+};
 use euc_replication::ReplicationRegistry;
 use euc_vehicles::{
     spawn_vehicle, ExternalVehicle, VehicleDesc, VehicleEvent, VehicleInput, VehicleModel,
@@ -431,4 +434,65 @@ fn a_driver_close_behind_another_is_not_held_up() {
         assert!(end.linear().z < -20.0, "{end:?}");
         assert!(log.corrections.iter().all(|c| c.1 < 0.05));
     }
+}
+
+/// How often the driver's client stopped another's car, close behind, at one of its own bodies. The
+/// driver's pawn goes with the car it drives, and sits in it or not.
+fn stopped_behind(seated: bool) -> u64 {
+    let setup = Setup {
+        server: |world, reg, _| {
+            stage(world);
+            for z in [0.0, 5.0] {
+                spawn_car(world, reg, at(30.0, RIDE_M, z), 20.0);
+            }
+        },
+        ..driving(|_, _| &["slot_1"])
+    };
+    let mut scene = Scene::with(2, clean(50.0), false, setup);
+    scene.connect_and_own();
+    let cars = vehicles(&mut scene.server_world.lock().unwrap());
+    let mut log = Log::default();
+    for (i, car) in cars.iter().enumerate() {
+        own(&scene, i, *car);
+    }
+    let mut met = 0;
+    for frame in 0..180 {
+        {
+            let mut w = scene.server_world.lock().unwrap();
+            let pawn = scene.pawns[0];
+            let _ = w.remove::<Collider>(pawn);
+            let _ = w.remove::<RigidBody>(pawn);
+            let place = w.get::<NetVehicle>(cars[0]).unwrap().position().0;
+            let mut m = *w.get::<NetPawn>(pawn).unwrap();
+            (m.x, m.y, m.z) = (place.x as f32, place.y as f32, place.z as f32);
+            w.insert(pawn, m).unwrap();
+        }
+        if let (true, Some(pawn), Some(car)) = (seated, scene.own_pawn(0), here(&scene, 0, cars[0]))
+        {
+            let mut w = scene.clients[0].world.lock().unwrap();
+            let seat = SocketAttach::SocketName("seat".into());
+            w.insert(pawn, RiderSeat::new(car, seat)).unwrap();
+        }
+        log.frame(&mut scene, 0, cars[0]);
+        if frame == 60 {
+            met = times_stopped(&scene);
+        }
+    }
+    times_stopped(&scene) - met
+}
+
+fn times_stopped(scene: &Scene) -> u64 {
+    scene.clients[0]
+        .netcode
+        .inspect(|p, _, _| p.proxy_lead_stats().met)
+        .unwrap()
+}
+
+/// Whoever sits in a vehicle is met with it, and not as one who stands on the road.
+#[test]
+fn a_seated_driver_does_not_stop_the_car_behind() {
+    let (stands, sits) = (stopped_behind(false), stopped_behind(true));
+    println!("{stands} times by a pawn that stands there, {sits} by one that sits");
+    assert!(stands > 0);
+    assert_eq!(sits, 0);
 }

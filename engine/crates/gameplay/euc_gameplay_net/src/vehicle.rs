@@ -201,7 +201,13 @@ struct Ready;
 
 impl Component for Ready {}
 
-/// The agreement a client found it does not have, or whose bytes it refused.
+/// The agreement a client found it does not have: counted once. It may come to have it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Mismatched(NetVehicleModel);
+
+impl Component for Mismatched {}
+
+/// The agreement of a vehicle whose bytes a client refused: not predicted under it again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Refused(NetVehicleModel);
 
@@ -1180,15 +1186,14 @@ fn agrees(world: &mut World, e: Entity, sent: NetVehicleModel) -> bool {
     let Some(agreement) = agreement(world, sent.model()) else {
         return false;
     };
-    let refused = world.get::<Refused>(e).copied();
     if agreement != sent.agreement() {
-        if refused != Some(Refused(sent)) {
+        if world.get::<Mismatched>(e) != Some(&Mismatched(sent)) {
             tracing::warn!(
                 "gameplay_net: vehicle model {:?}, its surfaces or the physics materials are not \
                  the server's, so the vehicle is not predicted",
                 sent.model()
             );
-            let _ = world.insert(e, Refused(sent));
+            let _ = world.insert(e, Mismatched(sent));
             count(world, |stats| stats.model_mismatches += 1);
         }
         return false;
@@ -1196,7 +1201,7 @@ fn agrees(world: &mut World, e: Entity, sent: NetVehicleModel) -> bool {
     let has_body = world
         .resource::<PhysicsWorld>()
         .is_some_and(|physics| physics.body_of(e).is_some());
-    rules.is_some() && refused != Some(Refused(sent)) && has_body
+    rules.is_some() && has_body && world.get::<Refused>(e) != Some(&Refused(sent))
 }
 
 /// Tells the game what the server's damage says happened to a vehicle.

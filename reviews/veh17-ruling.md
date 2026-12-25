@@ -68,3 +68,35 @@ decoding fuzzed; no allocation on a steady predicted or re-simulated tick; the 1
 vehicle (over 1.5 ms on a shared machine goes to VER-20); the offline suite unchanged and bit identical and the pawn and
 led-proxy tests passing; misses reported and not loosened, all docs in the same change; the code reviewed by the Decision
 Maker; and `cargo run -p xtask -- ci --affected --test-jobs 4` passing on the final commit with cargo-deny and cargo-vet.
+
+## The code: approved with changes
+
+Decision Maker (delegated), 2026-12-25, on `d3cc0b36d` against `4f100ca71`; condensed, not a transcript.
+
+**Required, and made.**
+
+1. A mismatch of models that has ended is forgiven: counted once, and the vehicle is predicted as soon as the hashes
+   agree. Refused bytes stay refused.
+2. Tests for `repair_networked_vehicle` (R9), for a seated pawn that stops nothing, and for a vehicle out of reach (A).
+3. A passenger's capsule breaks the driver's prediction (299 corrections in 299 frames, up to 0.24 m): written down, and
+   added to GAME-15's scope.
+4. The allocation row names the two systems that were measured.
+5. The bandwidth miss stands beside replication's budget row.
+
+**Differences from the plan's ruling, all approved.** (a) Physics settles a touch between two vehicles, and a proxy moves
+through the step; R5 was wrong there, for a proxy that stands still stops a car that only brushes it. (b) A seated pawn
+stops nothing. (c) Codecs on inner types. (d) `NetVehicleShown` is held to 15 Hz by the server's writes.
+
+**`engine/ci/code-pins/allow.ron`.** `pending_max` from 197 to 201 is approved for exactly `Prediction.lead_contacts`,
+`Prediction.ready`, `Prediction::lead_contacts` and `Prediction::predict_while`; the other three rows too.
+
+**Misses, accepted as reported.** 35.4 KB/s without a budget (the P4 gate runs with the budget set, or shows that the
+default fits); 62 mm and 0.70 degrees when rounded on every tick, which no client is; crashes between players put right by
+up to 1.55 m, a question of feel for the P4 gate.
+
+**`done` by delegated review when** the five changes are in with their tests passing, the documents say so in the same
+change, the three crates' full suites have passed, and `cargo run -p xtask -- ci --affected --test-jobs 4` passes on the
+final merged commit with cargo-deny, cargo-vet and nothing skipped (the merge thread's run on its batch counts).
+
+**Not checked:** the full suites and the gate, that the offline suite is bit identical, Windows, macOS, a browser, a real
+network, a remote pawn that stands on the driver's moving vehicle, a streamed physics world, and how it feels to drive.

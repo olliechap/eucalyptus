@@ -572,7 +572,7 @@
         (file: "crates/networking/euc_netcode/src/input.rs", item: "fn read_message", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/networking/euc_netcode/src/lagcomp.rs", item: "LagCompensator::retain", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/networking/euc_netcode/src/lead.rs", item: "Lead.contacts", class: "call-only", reason: "borrowed from the prediction for one lead (VEH-17); nothing kept"),
-        (file: "crates/networking/euc_netcode/src/lead.rs", item: "Lead.stops", class: "call-only", reason: "borrowed from the prediction for one lead ; nothing kept"),
+        (file: "crates/networking/euc_netcode/src/lead.rs", item: "Lead.stops", class: "call-only", reason: "borrowed from the prediction for one lead; nothing kept"),
         (file: "crates/networking/euc_netcode/src/lead.rs", item: "ProxyLead::forward", class: "call-only", reason: "calls the stop function and the samplers during the call; keeps only poses and colliders"),
         (file: "crates/networking/euc_netcode/src/linger.rs", item: "Afterimages.carried", class: "pending: SCRIPT-32b", reason: "netcode input sources, prediction components and hit registration the netcode keeps"),
         (file: "crates/networking/euc_netcode/src/linger.rs", item: "Afterimages.types", class: "pending: SCRIPT-32b", reason: "netcode input sources, prediction components and hit registration the netcode keeps"),

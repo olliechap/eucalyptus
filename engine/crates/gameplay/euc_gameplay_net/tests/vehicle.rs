@@ -7,7 +7,7 @@ mod common;
 use cars::*;
 use common::*;
 use euc_ecs::World;
-use euc_gameplay_net::NetVehicle;
+use euc_gameplay_net::{repair_networked_vehicle, NetVehicle, NetVehicleStats};
 use euc_math::Vec3;
 use euc_physics::{PhysicsWorld, WorldTransform};
 use euc_transport::NetCodec;
@@ -207,6 +207,65 @@ fn a_burst_reaches_the_driver_at_its_tick() {
     );
     assert!(mine.is_some() && !theirs.unwrap().is_whole());
     assert!(!mine.unwrap().is_whole());
+}
+
+/// A burst tyre is mended as the car drives on: it is stood on its wheels, which is no correction.
+#[test]
+fn a_repair_is_no_correction() {
+    let (mut scene, car, mut log) = drive_alone(clean(50.0), driving(|_, _| &["slot_1"]));
+    run(&mut scene, &mut log, car, 90);
+    {
+        let mut w = scene.server_world.lock().unwrap();
+        damage_vehicle(&mut w, car, DamageComponentId(1), 1000.0, None).unwrap();
+    }
+    run(&mut scene, &mut log, car, 90);
+    log.corrections.clear();
+    let had = totals(&scene, 0).teleports;
+    repair_networked_vehicle(&mut scene.server_world.lock().unwrap(), car).unwrap();
+    run(&mut scene, &mut log, car, 60);
+    assert_eq!(totals(&scene, 0).teleports, had + 1);
+    assert!(log.corrections.is_empty(), "{:?}", log.corrections);
+    let e = here(&scene, 0, car).unwrap();
+    {
+        let w = scene.clients[0].world.lock().unwrap();
+        assert!(w.get::<VehicleDamage>(e).unwrap().is_whole());
+    }
+    let apart = now_apart(&mut scene, &mut log, 0, car);
+    println!("{apart:?}");
+    assert!(apart.0 < 0.05 && apart.1 < 0.5, "{apart:?}");
+}
+
+/// Further out than its place can be sent: counted, and others see it at the edge.
+#[test]
+fn a_vehicle_out_of_reach_is_seen_at_the_edge() {
+    let setup = Setup {
+        server: |world, reg, _| {
+            stage(world);
+            slab(world, at(8100.0, -1.0, 0.0), Vec3::new(400.0, 1.0, 400.0));
+            for x in [8050.0, 8300.0] {
+                spawn_car(world, reg, at(x, RIDE_M, 0.0), 0.0);
+            }
+        },
+        client: |world| {
+            stage(world);
+            slab(world, at(8100.0, -1.0, 0.0), Vec3::new(400.0, 1.0, 400.0));
+        },
+        ..driving(|_, _| &[])
+    };
+    let (mut scene, near, _) = drive_alone(clean(50.0), setup);
+    leave_pawn(&scene, 0);
+    let far = vehicles(&mut scene.server_world.lock().unwrap())[1];
+    assert_ne!(near, far);
+    scene.frames(120);
+    let counted = {
+        let w = scene.server_world.lock().unwrap();
+        w.resource::<NetVehicleStats>().unwrap().out_of_reach
+    };
+    assert!(counted >= 120, "{counted}");
+    let e = here(&scene, 0, far).expect("it is near enough to be seen");
+    let w = scene.clients[0].world.lock().unwrap();
+    let x = w.get::<NetVehicle>(e).unwrap().x;
+    assert!((8191.0..=8192.0).contains(&x), "{x}");
 }
 
 /// How many impacts the driver's client hears of when it drives into a wall, with its ticks

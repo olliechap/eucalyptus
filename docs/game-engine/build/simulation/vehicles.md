@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, review) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -19,7 +19,7 @@ forces, with a standstill hold (VEH-03, done), and the drivetrain: wheel spin, e
 gearbox and differentials (VEH-05, done), the driver assists, drag and lift (VEH-06, done), and
 telemetry with impact events (VEH-07, done), a net state (VEH-08, done), fidelity by distance (VEH-09,
 done), damage that changes how it drives (VEH-12, done), wheels on bodies that move (VEH-16, done) and
-vehicles that players drive over the network (VEH-17, review; in `euc_gameplay_net`). A
+vehicles that players drive over the network (VEH-17, done; in `euc_gameplay_net`). A
 vehicle drives, brakes, steers and parks, and tells audio and effects about it. The review of VEH-02 to
 VEH-04 (`reviews/vehicles-cloth-ruling.md`) is carried out. The rest are outlines, to be expanded as they
 start. Since 2026-12-23
@@ -1543,7 +1543,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VEH-08, VEH-09, VEH-12, VEH-16 | review |
+| P4 | L | VEH-08, VEH-09, VEH-12, VEH-16 | done |
 
 **Scope.** Filed by `reviews/veh08-ruling.md`, 3. Players drive vehicles in a session: the owner predicts, the
 server corrects, the others see it move. Before the P4 gate.
@@ -1601,11 +1601,15 @@ a race.
 7. **Moving ground** (scope 7) is kinematic to the driver, and seen by the wheels a tick earlier than the physics step
    sees it, as on the server (`Prediction::lead_proxies_before`).
 8. **Disagreement.** A client without the model waits (`Prediction::predict_while`); with another model, or bytes that say
-   nothing, it counts that once and sees its own vehicle as others do. Its pawn is predicted all the same.
+   nothing, it counts that once and sees its own vehicle as others do. Its pawn is predicted all the same. When the
+   models agree again, the vehicle is predicted again; refused bytes stay refused.
 9. A vehicle that is owned by a client without a pawn gives that client its view for interest management.
 
-**Tests.** In `euc_gameplay_net`: `tests/vehicle.rs` (10 and a benchmark), `vehicle_hands.rs` (15), `vehicle_world.rs`
-(8), `vehicle_soak.rs` (1), `vehicle_alloc.rs`, and four in `src/vehicle_mirror.rs`. In `euc_vehicles`:
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-25): `reviews/veh17-ruling.md`, on the merge check that
+the pull request must pass on the merged tree. Every dependency is `done`.
+
+**Tests.** In `euc_gameplay_net`: `tests/vehicle.rs` (12 and a benchmark), `vehicle_hands.rs` (16), `vehicle_world.rs`
+(9), `vehicle_soak.rs` (1), `vehicle_alloc.rs`, and four in `src/vehicle_mirror.rs`. In `euc_vehicles`:
 `tests/external.rs` (10).
 
 | What | Measured | Bound |
@@ -1625,7 +1629,7 @@ a race.
 | The same with a budget of 64 KB/s, which it does not fill | **35.4 KB/s**, 37.4 in the worst second | 24 KB/s target, 32 hard |
 | Corrections in the soak, whose drivers run into each other | 52 to 390 a minute a driver; three in the minute above 25 cm, 0.31 m the largest | reported |
 | A window of 15 ticks with a pawn and a vehicle | 0.64 ms | 0.8 ms; 1.5 hard |
-| Allocations on a tick, on the server, predicted and simulated again | 0 | 0 |
+| Allocations of the vehicles' two prediction systems on a tick, on the server, predicted and simulated again | 0; the four world systems (hand over, publish, follow, show) each make a list a tick | 0 |
 
 Times are from a shared cloud machine with 4 virtual processors.
 
@@ -1648,7 +1652,12 @@ Still open:
   needed for that.
 - A crash with another car is put right by up to 1.5 m a round trip later: each driver's client takes the other car
   for one that nothing moves.
-- Two cars that lean on each other are corrected on nearly every tick, by about 1 cm.
+- Two cars that lean on each other are corrected on nearly every tick, by about 1 cm, and one that drives into a pawn
+  on foot at full throttle by about 2 cm, 6.8 cm at most.
+- **A passenger breaks the driver's prediction.** Every remote pawn has a kinematic capsule on a client, and nothing
+  takes it away when that pawn sits in a vehicle. With another player's pawn inside the car the driver was corrected on
+  every one of 299 frames, by up to 0.24 m. Networked seats are GAME-15's, which must take that body away.
+- One client that owns a truck and the car on it steps both; the truck is then neither carried ground nor pushed there.
 - After a stall of 50 ticks netcode snaps some 145 ticks later, for pawns too.
 - `euc_gameplay` and `euc_vehicles` in one world without this plugin have no fixed order between their systems, and a
   deterministic world refuses that.

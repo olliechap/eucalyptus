@@ -423,6 +423,37 @@ fn a_model_that_is_not_loaded_yet_is_waited_for() {
     assert!(apart.0 < 0.05 && apart.1 < 0.5, "{apart:?}");
 }
 
+/// The server's model is loaded anew, and the client's a third of a second later: until then the
+/// vehicle is followed, and from then on it is predicted again.
+#[test]
+fn a_model_that_is_loaded_anew_is_predicted_again() {
+    let (mut scene, car, mut log) = drive_alone(clean(50.0), driving(throttle));
+    run(&mut scene, &mut log, car, 60);
+    let reload = |world: &mut World| {
+        let mut other = cars::car();
+        other.chassis.mass_kg += 10.0;
+        let models = world.resource_mut::<VehicleModels>().unwrap();
+        models.insert(CAR, VehicleModel::new(other).unwrap());
+    };
+    reload(&mut scene.server_world.lock().unwrap());
+    run(&mut scene, &mut log, car, 20);
+    let e = here(&scene, 0, car).unwrap();
+    assert!(is_followed(&scene, e));
+    assert_eq!(stats(&scene, 0).model_mismatches, 1);
+    reload(&mut scene.clients[0].world.lock().unwrap());
+    run(&mut scene, &mut log, car, 30);
+    log.corrections.clear();
+    run(&mut scene, &mut log, car, 90);
+    assert!(!is_followed(&scene, e));
+    let now = stats(&scene, 0);
+    assert_eq!((now.started, now.model_mismatches, now.refused), (2, 1, 0));
+    assert!(
+        log.corrections.iter().all(|c| c.1 < 0.05),
+        "{:?}",
+        log.corrections
+    );
+}
+
 /// Wheels whose bytes say nothing: refused and counted once, and the vehicle is followed.
 #[test]
 fn wheels_that_say_nothing_are_refused() {

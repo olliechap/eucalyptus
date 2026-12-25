@@ -1656,7 +1656,7 @@ Server measured on the dedicated-server reference VM; client on console baseline
 |---|---|---|---|
 | P3: server replication CPU per 60 Hz tick, P3 mission (16 clients, 2k entities) | ≤ 0.2 ms | 0.4 ms | `bench_repl_16x60` (roadmap P3 server tick ≤ 3 ms) |
 | P3: downstream per client, P3 mission | ≤ 24 KB/s avg | 48 KB/s peak | 16-client bot soak (roadmap P3) |
-| P4: downstream per client, 8-client soak on the streamed roads (30 Hz vehicle replication) | ≤ 24 KB/s | 32 KB/s | 8-client soak (roadmap P4) |
+| P4: downstream per client, 8-client soak on the streamed roads (30 Hz vehicle replication) | ≤ 24 KB/s | 32 KB/s | 8-client soak (roadmap P4). With 32 cars about (VEH-17): 25.0 KB/s with `repl.budget_kbps_avg` at 24; **35.4 KB/s, over the limit, at its default of 64** |
 | P6: server replication CPU per 60 Hz tick, 150-participant session (150 clients, 60k entities, ~3k changes/tick), critical path with 14 workers | ≤ 2.5 ms | 3.5 ms | `bench_repl_150x60` (roadmap P6 server tick ≤ 12 ms; ≤ 8 ms at P6 M1) |
 | P6: same, total CPU summed across workers | ≤ 16 ms | 24 ms | same |
 | P6: server replication CPU per 128 Hz tick, sessions of ≤ 48 (48 clients, 20k entities) | ≤ 0.8 ms | 1.2 ms | `bench_repl_48x128` (roadmap P6 sessions of ≤ 48, ≤ 6 ms) |
