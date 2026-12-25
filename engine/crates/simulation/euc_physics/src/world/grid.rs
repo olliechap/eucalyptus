@@ -366,6 +366,11 @@ impl Grid {
         self.body(body).is_some_and(|(w, b)| w.is_held(b))
     }
 
+    pub(super) fn is_held_from_next_step(&self, body: BodyHandle) -> bool {
+        self.body(body)
+            .is_some_and(|(w, b)| w.is_held_from_next_step(b))
+    }
+
     pub(super) fn hold_body(&mut self, body: BodyHandle) {
         if let Ok((w, b)) = self.body_mut(body) {
             w.hold_body(b);

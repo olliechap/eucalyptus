@@ -2469,6 +2469,16 @@ impl PhysicsWorld {
         self.held.contains(&body) || self.rested.contains(&body)
     }
 
+    /// Whether `body` is held out of the step that follows. Unlike [`PhysicsWorld::is_held`] it
+    /// is false for a body that the last step left out and the next one moves: whoever pushes
+    /// bodies before a step pushes that one.
+    pub fn is_held_from_next_step(&self, body: BodyHandle) -> bool {
+        if let Some(g) = self.grid.as_deref() {
+            return g.is_held_from_next_step(body);
+        }
+        self.held.contains(&body)
+    }
+
     fn tick_dt(&self, dt: f64) -> f32 {
         if self.desc.deterministic || !dt.is_finite() || dt <= 0.0 {
             self.desc.tick_dt()

@@ -191,8 +191,7 @@ spec's sketch and choices made here:
   physics `BodyHandle`), `spawn_vehicle`, `VehiclesPlugin` and `VehicleError::NoChassis` come with
   VEH-02; `SurfaceGripTable` (keyed by physics' `SurfaceType`) with VEH-03;
   `VehicleTelemetry` and `VehicleEvent` with VEH-07; `VehicleSimState`, `VehicleNetState`,
-  `step_vehicle` and the pack functions with VEH-08 (the net state's layout is a wire format a
-  person approves); `VehicleCapabilities`, `capabilities` and `predict_path` with VEH-11;
+  `step_vehicle` and the pack functions with VEH-08 (which dropped `VehicleSimState`: `Wheels` is it); `VehicleCapabilities`, `capabilities` and `predict_path` with VEH-11;
   `KinematicPath` with VEH-09. A stub function that panics, or a wire struct nothing fills, would
   be an API nobody can call or review, so the skeleton has none.
 - **`Vec`, not `SmallVec`.** The workspace has no `smallvec`, and a description is a shared asset
@@ -317,9 +316,10 @@ description's. Nothing names the physics backend.
   (VEH-12).
 - **`spawn_vehicle` takes a `VehicleSpawn` and returns a `Result`**, with a start velocity, and has
   a form for the world and one for a system's commands.
-- `VehicleTelemetry` and `VehicleNetState` are not attached: VEH-07 and VEH-08 add them.
+- `VehicleTelemetry` is not attached: VEH-07 adds it. `VehicleNetState` is no component (VEH-08): the
+  mirror that carries it is VEH-17's.
 - In a networked client the world is stepped by prediction, not by `physics.step`
-  (`StepMode::External`); running `vehicles.simulate` inside that loop is VEH-08's.
+  (`StepMode::External`); running `vehicles.simulate` inside that loop is VEH-17's.
 - **A Kinematic vehicle keeps the collider it had as a component of its own**, private to the crate
   and in snapshots, so that the game's settings come back with the body (the review's finding 3). A
   reloaded model's new material or layer therefore does not reach vehicles that already have a
@@ -360,11 +360,12 @@ pub struct WheelState { pub deflection_m: [f32; 2], pub compression_m: f32, pub 
 pub struct Wheels { /* up to 16 WheelState, the last pose */ }           // Component
 impl Wheels { pub fn states(&self) -> &[WheelState]; pub fn grounded(&self) -> usize; }
 pub struct ChassisKinematics { position, rotation, linear, angular, body: Option<BodyHandle> }
-pub struct WheelStepContext<'a> { query: &'a SceneQuery, filter: QueryFilter,
+// Named WheelStepContext and step_wheels until VEH-08.
+pub struct VehicleStepContext<'a> { query: &'a SceneQuery, filter: QueryFilter,
     materials: &'a MaterialTable, surfaces: &'a SurfaceGripTable, tyres: TyreModelKind,
     wetness: f32, dt: f32 }
 pub struct ChassisForces { .. }  impl ChassisForces { pub fn impulses(&self) -> &[(Vec3, WorldPos)]; }
-pub fn step_wheels(ctx: &WheelStepContext, model: &VehicleModel, fidelity: Fidelity,
+pub fn step_vehicle(ctx: &VehicleStepContext, model: &VehicleModel, fidelity: Fidelity,
     input: &VehicleInput, chassis: &ChassisKinematics, wheels: &mut Wheels) -> ChassisForces;
 pub struct SurfaceGrip { surface: u32, grip, wet_grip_scale, rolling_resistance: f32 }  // Reflect
 pub struct SurfaceGripTable { .. }                                       // Resource; new, from_ron, get
@@ -420,7 +421,7 @@ a setting: gameplay writes it (VEH-D6).
 **Done when.** `cargo test -p euc_vehicles`, `xtask check-settings`, `check-deps`, `check-server`,
 `check-plan` and `cargo run -p xtask -- ci` pass.
 
-**Review.** `step_wheels` reads nothing but its arguments. Nothing names or works around the physics
+**Review.** `step_vehicle` (then `step_wheels`) reads nothing but its arguments. Nothing names or works around the physics
 backend. No coefficient a designer would tune is in code: the constants in `wheels.rs` say where the
 step's own approximations hold.
 
@@ -480,8 +481,8 @@ Choices and differences from the module spec:
   ground was off by up to 3 degrees, the ball's by about 0.1. Since PHYS-55 the ball is exact.
 - **The last pose is in `Wheels`.** A body's velocity at a tick's edge is not its mean over the tick:
   at rest it still holds part of a tick's gravity. Read as slip, that walked a parked car 1.25 m a
-  minute along a 20 degree slope. VEH-08 carries the pose and the bends in its net state, or derives
-  them.
+  minute along a 20 degree slope. VEH-08's net state carries the bends, and of the pose how far the motion
+  since differs from the chassis' velocity.
 - **A Reduced vehicle asks the Magic Formula's table when the game uses the Magic Formula, and the
   brush itself otherwise** (VEH-04's finding; accepted, ruling 5).
 - **`SurfaceGrip` has no `roughness` and `deform`**: nothing reads them. They come with the code that
@@ -491,10 +492,9 @@ Choices and differences from the module spec:
   out as the middles of the wheels.
 
 Still open:
-- For VEH-08: a body that netcode holds out of one step (`PhysicsWorld::is_held`) is passed over in the
-  next one too, so it takes one tick of gravity without its wheels. Nothing holds a body but
-  prediction, whose loop does not run the wheels yet; telling the two steps apart needs an accessor in
-  physics for "held out of the step that follows" (the review's finding 6).
+- Closed by VEH-08: a body that netcode held out of one step was passed over in the next one too, so it took
+  one tick of gravity without its wheels (the review's finding 6). `PhysicsWorld::is_held_from_next_step`
+  tells the two steps apart.
 - Closed by PHYS-57: a fast chassis caught on a seam of a tilted road, on a speculative contact with
   the end of the next slab, and fell from 37 to between 13 and 31 m/s in one tick.
   `tests/drivetrain.rs::a_fast_chassis_passes_over_every_seam` holds it.
@@ -622,7 +622,7 @@ pub struct Drivetrain { pub engine_rad_s: f32, pub gear: i8, pub shift_left_s: f
 impl Drivetrain { pub fn engine_rpm(&self) -> f32; }
 impl Wheels { pub fn drivetrain(&self) -> &Drivetrain; }     // stepped with the wheels
 // WheelState gains spin_rad_s; force_n is now the mean over the step.
-// WheelStepContext and VehicleSettings gain substeps: u32. SETTING_KEYS: [&str; 2].
+// VehicleStepContext and VehicleSettings gain substeps: u32. SETTING_KEYS: [&str; 2].
 // GearboxDesc gains clutch_torque_nm: f32, 0 for half as much again as the engine's peak.
 ```
 
@@ -688,7 +688,7 @@ example car at 60 Hz:
 
 Choices and differences from the module spec:
 - **The state is in `Wheels`**, not a component of its own: one step writes both, and prediction
-  has one thing to restore. VEH-08 names it `VehicleSimState`.
+  has one thing to restore.
 - **The solve is not one matrix.** Torque limits make the couplings switch between holding and
   slipping, so they are found one by one to the exact answer and then against each other. An axle's
   lock and the clutch barely interact, so a few rounds settle it (8 at most).
@@ -697,7 +697,7 @@ Choices and differences from the module spec:
 - **The torque curve is sampled where it is**, not from a 64-entry table: it is a handful of points,
   read once a substep.
 - **A shift's clutch opens over a quarter of the shift**, not at once: the torque it carried falls evenly
-  to nothing (`letting_go_nm`, one more number of state for VEH-08). Opened at once, the bend of the
+  to nothing (`letting_go_nm`, one more number of state, in VEH-08's net state). Opened at once, the bend of the
   driven tyres sprang back and slowed the car by 1.7 m/s² for a tick. Shifting up, the engine is losing its speed for
   the next gear meanwhile, which holds several times that work.
 - **A Reduced vehicle runs the same drivetrain in one substep**, not a lookup of its own. Reduced's
@@ -819,7 +819,7 @@ harness); `src/drivetrain.rs` (a brake with a slowest speed, a clutch and an eng
 ```rust
 // AssistDesc gains, with defaults: stability_slip_rad 0.1, stability_gain 8, stability_yaw_rad_s 0.03,
 //   stability_yaw_gain 10. WheelState and WheelTelemetry gain steer_rad: f32.
-// WheelStepContext and VehicleSettings gain assists: AssistMask. SETTING_KEYS: [&str; 7].
+// VehicleStepContext and VehicleSettings gain assists: AssistMask. SETTING_KEYS: [&str; 7].
 // VehicleInput::assists_override decides when it is there; else the description and the setting both must allow.
 // ChassisForces::impulses() ends with the air's, when there is wind.
 ```
@@ -945,7 +945,7 @@ allocate nothing.
 Choices and differences from the module spec and from the method above:
 - **The assists hold a slip, they do not chase it.** Inside VEH-05's implicit solve a slip limit is a
   bound on a speed, so there is no controller to tune and no pulsing.
-- **`expected_rad_s` joins the state in `Wheels`**: VEH-08 must carry it.
+- **`expected_rad_s` joins the state in `Wheels`**; VEH-08's net state carries it.
 - **Steering assist limits by slip angle, not by a curve over speed**: nothing to tune, and it lets a driver
   steer into a slide.
 - **A tyre's relaxation length is its own along and across.** A stiffer rear tyre across had lengthened
@@ -1044,7 +1044,7 @@ tells one impact of 13,698 N s, against 13,500 of momentum. Differences from the
 - **Wheels are a fixed array behind `wheels()`**, as in `Wheels`.
 
 Still open:
-- For VEH-08: a client that re-simulates raises impacts again; prediction decides which are first.
+- Carried to VEH-17: a client that re-simulates raises impacts again; prediction decides which are first.
 - For VEH-10 to VEH-13: haptics' hints are the slip, load and compression here; no curve is given.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-23): `reviews/rays-kernel-seams-handling-ruling.md`, E; on the full check at `d5b1a6de4` (pull request 1149). Every dependency is `done`.
@@ -1053,20 +1053,101 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-05, NETC-03, PHYS-06e | todo |
+| P4 | M | VEH-05, NETC-03, PHYS-06e | done |
 
-**Scope.** A pure `step_vehicle` and compact net state for prediction (8-client soak at 30 Hz). Gate:
-re-simulation and round-trip drift tests. Report the step's own cost apart from the physics share.
+**Goal.** One vehicle's step can be run again from a few bytes: a pure `step_vehicle`, and a compact net
+state that holds everything the next step reads beside the chassis. The networked session itself is VEH-17.
 
-**Carried here** (`reviews/vehicles-cloth-ruling.md`, finding 6): a vehicle whose body is held out of its
-first step (NETC-22) must have its wheels in the step after. `vehicles.simulate` passes a body over while
-`PhysicsWorld::is_held` says so, which lasts one step too long; ask physics for the bodies held out of
-the step that follows, and test that a held vehicle's second step is a normal one's first.
+**Read first.** Module spec: Networking, invariants 1 and 2, Task slicing step 8. `euc_netcode`
+(prediction's loop), `euc_physics` (`step_subset`, holds), `euc_math` (`BitWriter`).
 
-**From VEH-06.** The state has one more number, `Wheels`' `expected_rad_s`, the yaw rate the stability
-assist expects by now.
+**Change.** `euc_vehicles`: new `src/net.rs`, `tests/net.rs`, `tests/bench.rs`, `tests/support/mod.rs`; the
+step's names in `src/wheels.rs`; `src/plugin.rs`; `tests/fuzz.rs`. `euc_physics`: one accessor.
 
-**Spec.** Task slicing step 8.
+**API.**
+
+```rust
+pub struct VehicleNetState { /* private */ }        // Copy; Default is a vehicle not stepped yet
+impl VehicleNetState {
+    pub const MAX_BYTES: usize;
+    pub fn pack(model: &VehicleModel, chassis: &ChassisKinematics, dt: f32, wheels: &Wheels) -> Self;
+    pub fn unpack(&self, model: &VehicleModel, chassis: &ChassisKinematics, dt: f32)
+        -> Result<Wheels, VehicleError>;            // NetStateMismatch: other wheels or gears
+    pub fn to_bytes(&self, out: &mut Vec<u8>);
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, VehicleError>;
+}
+pub fn step_vehicle(ctx: &VehicleStepContext, ..) -> ChassisForces;  // was step_wheels, WheelStepContext
+// euc_physics: a body held out of the step that follows, not of the one that ran
+impl PhysicsWorld { pub fn is_held_from_next_step(&self, body: BodyHandle) -> bool; }
+```
+
+**The layout** (approved: `reviews/veh08-ruling.md`; any change of a field, a width or a range needs a
+ruling again). Signed numbers are a share of a range that comes from the description.
+
+| Field | Bits | Range |
+|---|---|---|
+| Started; wheel count | 1; 5 | |
+| Engine speed; gear | 14; 6 | twice the redline |
+| Shift: flag, then time left, torque let go, gear asked for | 1, 10, 10, 6 | |
+| Clutch torque, when not shifting | 10 | 1.5 times what the clutch holds |
+| Yaw rate the stability assist expects | 13 | 8 rad/s |
+| Motion since the last pose less the velocity now: flag, 6 numbers | 1, 6 × 7 | a little past what a step believes |
+| Ground: one for all wheels, or one a wheel | 2, 16 each | |
+| A wheel: grounded, rim speed, bend along and across | 1, 16, 2 × 11 | 256 m/s; full slide at six times the nominal load |
+| The bends of a vehicle that stands still, which sends no motion | 2 × 16 | full slide at twice the nominal load |
+
+**Tests.** `tests/net.rs`: `a_drive_runs_again_bit_for_bit_from_any_tick`,
+`a_step_reads_what_a_net_state_carries_and_nothing_else`, `net_roundtrip_drift`,
+`a_second_from_a_net_state_ends_where_the_server_does`,
+`a_parked_vehicle_does_not_creep_on_rounded_state`, `a_landing_survives_rounding`,
+`a_net_state_is_small_and_whole`, `a_model_reloaded_in_mid_shift_reads_its_own_state`,
+`a_state_of_another_vehicle_is_refused`, `a_held_vehicles_second_step_is_another_ones_first`,
+`one_vehicle_steps_again_alone`. `tests/fuzz.rs` has the target `vehicle_net_state`; `euc_physics`'
+`tests/regions.rs` has `a_region_says_which_step_a_body_is_held_out_of`.
+
+**Settings.** None change.
+
+**Done when.** The tests above and the pre-merge `xtask ci` pass.
+
+**Built.** As above. Measured on a shared 4-core cloud machine, brush and Magic Formula:
+
+| What | Measured | Bound |
+|---|---|---|
+| Restored from a full snapshot at any tick, stepped again | bit for bit the same | the same |
+| State rounded on every tick for 1 s of hard driving, car and cart, Full and Reduced | at most 7.0 mm and 0.08 degrees | 5 cm, 0.5 degrees |
+| The same through a landing from 0.5 and 1 m at speed | at most 0.8 mm and 0.02 degrees | the same |
+| Parked for a minute on 20 degrees, rounded on every tick | car 3.9 mm, cart 1.6 mm | 10 mm |
+| Size of the car's state, all wheels on surface 0; on one other; on mixed ones | 32, **34**, **40** bytes; 2 more in a shift | 32 target, 48 hard |
+| 16 ticks run again, release | **223 µs** (214 in the reviewed run): 145 of vehicle steps, 78 of `step_subset` | 200 target, 400 hard |
+| One Full step; one Reduced, on rolling ground | 9.4 µs; **3.6 µs** | 15; 3 hard |
+| A state packed and unpacked | 0.18 µs | |
+
+In bold, over a target or, for the Reduced step, the hard limit it already missed on such ground (VEH-05,
+VEH-06). None of this ran on the reference machine: VER-20 carries that. The physics share is PHYS-10's.
+
+Choices and differences from the module spec:
+- **There is no `VehicleSimState`.** `Wheels` is the state, and holds the results of the last step beside it.
+- **`pack` and `unpack` take the chassis and the tick's length.** The step reads where the chassis stood a
+  tick ago. How far that motion differs from the velocity now is small, so it is sent instead of the pose.
+- **No steer, suspension, rotor speed or damage bits.** The next step reads none of them; steer is in the
+  input, and the rest comes with the work packages that build it.
+- **It is no component, and derives neither `Reflect` nor serde**: every state is made by `pack` or checked by
+  `from_bytes`.
+- **A standing vehicle has a form of its own.** Its bent tyres are all that holds it: with 11 bit bends it
+  crept 33 to 60 mm in a minute.
+- **A bend past its range is held to it.** At 1.5 times the nominal load's bend a car's landing came out up to
+  50 mm and 1 degree off, so the range covers six times the load. Ground that grips much harder than dry road
+  can still pass it.
+- **The size target is missed** on every surface but 0. No field was narrowed for it.
+
+Still open:
+- No networked session has run with vehicles. VEH-17 builds it, and measures the drift again with the
+  chassis itself rounded.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-25): `reviews/veh08-ruling.md`, 5. The pre-merge check
+passed in parts, not in one run: the affected tests at `87dd6de3` with one failure (two benches that did not take the bench
+guard), fixed in `1aee9d89`; the tests of `euc_vehicles` and `xtask`, the doc tests and every other step at `1aee9d89`.
+Every dependency is `done`.
 
 ### VEH-09 Fidelity LOD
 
@@ -1126,7 +1207,7 @@ level moved in 0 ticks (ENV-37) reads as its whole speed for one tick.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | L | VEH-13, PHYS-11 | todo |
+| P6 | L | VEH-13, VEH-17, PHYS-11 | todo |
 
 **Scope.** Rider and passenger prediction at 150 participants (60 Hz, 128 Hz under 48), off-road
 articulation, tyre temperature and wear, slipstream.
@@ -1155,7 +1236,7 @@ a moving truck's bed and stands on a raft, and a plank tips under a wheel. Today
 that stands still and weighs without end.
 
 It probably needs the velocity of dynamic bodies in the physics query snapshot (`SceneQuery::body_move`
-answers for kinematic bodies alone), so that `step_wheels` still reads nothing but its arguments; that
+answers for kinematic bodies alone), so that `step_vehicle` still reads nothing but its arguments; that
 is a physics change, reviewed as one. `ChassisForces` then also says which body each impulse has its
 opposite on, applied in entity order. A light body under a heavy car must not be thrown: the pair's
 mass, not the chassis' alone, bounds what a tick can move.
@@ -1167,6 +1248,37 @@ and a restore repeat the ticks.
 **Done when.** The tests above, before the P4 gate.
 
 **Spec.** Tick pipeline; VEH-D1.
+
+### VEH-17 Networked vehicles
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | VEH-08 | todo |
+
+**Scope.** Filed by `reviews/veh08-ruling.md`, 3. Players drive vehicles in a session: the owner predicts, the
+server corrects, the others see it move. Before the P4 gate.
+
+1. **Where it lives.** The mirrors, the owner's prediction and remote drawing are a plugin of their own in
+   `euc_gameplay_net`, as `NetAnim` is. `euc_vehicles` gains no edge.
+2. **Carried here.** The vehicle step runs inside prediction's loop under `StepMode::External` (from
+   VEH-02). A client that re-simulates raises impacts again: only a tick's first run reaches the game (from
+   VEH-07).
+3. **Both sides agree.** The mirror carries the model's identity and a hash of its description, as
+   `NetAnimGraph` does; a mismatch is refused and counted. Tyre model, substeps, assists, wetness, grip table
+   and tick length must agree too.
+4. **One fidelity.** The server and the owner step a vehicle at the same fidelity. Whichever of VEH-09 and
+   this lands second tests it.
+5. **What remotes draw** (steer, compression, skid) is sent or worked out again; say which and why. Its mirror
+   has its own layout ruling.
+
+**Tests.** The drift of VEH-08 again, with the chassis itself rounded as replication sends it: 5 cm and 0.5
+degrees after 1 s. A drive through the real reconciliation loop with `NetConditioner`'s latency and loss. The
+8-client soak at 30 Hz against replication's P4 row (24 KB/s target, 32 KB/s hard, a client), and two players in
+a race.
+
+**Done when.** The tests above, before the P4 gate.
+
+**Spec.** Networking; Definition of done, the re-simulation line.
 
 ## Module rules for implementers
 
