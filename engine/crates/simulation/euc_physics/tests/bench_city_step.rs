@@ -258,6 +258,57 @@ fn bench_city_step() {
     }
 }
 
+/// 1,000 awake things on rough ground of one field and of 144 tiles, each over a border between two tiles:
+/// what the ground beside a contact costs (PHYS-09d) where every body has some.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_tiles_step() {
+    let _alone = exclusive();
+    let jobs = JobSystem::new(0);
+    const TILES: usize = 12;
+    const CELLS: usize = 16;
+    let side = TILES * CELLS + 1;
+    let mut rng = Rng::stream(9, StreamId(3));
+    let heights: Vec<f32> = (0..side * side).map(|_| 0.1 * rng.f32()).collect();
+    let half = (TILES * CELLS) as f32 * 0.5;
+    let mut worlds = [1, TILES].map(|tiles| {
+        let mut w = world(true, -9.81);
+        let cells = CELLS * TILES / tiles;
+        let across = cells as f32;
+        for (i, k) in (0..tiles).flat_map(|i| (0..tiles).map(move |k| (i, k))) {
+            let row = |z: usize| (k * cells + z) * side + i * cells;
+            let field = ShapeRef::HeightField {
+                rows: cells as u32 + 1,
+                cols: cells as u32 + 1,
+                heights: (0..=cells)
+                    .flat_map(|z| heights[row(z)..=row(z) + cells].iter().copied())
+                    .collect(),
+                scale: Vec3::new(across, 1.0, across),
+            };
+            let middle = |i: usize| (i as f32 + 0.5) * across - half;
+            add(
+                &mut w,
+                &BodyDesc::fixed(at(middle(i), 0.0, middle(k))),
+                field,
+            );
+        }
+        for i in 0..1_000 {
+            let line = (i % 10 + 1) as f32 * CELLS as f32 - half;
+            let along = (i / 10) as f32 * 1.7 - half + 8.0;
+            add(&mut w, &awake(at(line, 0.6, along)), thing(i));
+        }
+        for _ in 0..60 {
+            w.step(&jobs, DT);
+        }
+        (w, ())
+    });
+    let ms = compare(&mut worlds, |_, ()| {});
+    for (ms, name) in ms.iter().zip(["one_field", "tiles"]) {
+        println!("ROW {name}: {:.3} ms a step", median(ms));
+        record(&format!("euc_physics::bench_tiles_step_{name}"), "ms", ms);
+    }
+}
+
 /// 20 round bodies overlapping cylinders near their axes, moved a little every step. A cold step is the
 /// first after they are put there.
 #[test]

@@ -31,6 +31,7 @@
 use euc_math::{Quat, Vec3};
 
 mod analytic;
+mod beside;
 mod compound;
 mod epa;
 mod facing;
@@ -46,6 +47,7 @@ mod surface;
 mod tree;
 mod vec;
 
+pub(crate) use beside::{weigh, Memory as Weighing, Placed, Push, Seen, Weighed};
 pub(crate) use compound::{Compound, Piece};
 pub(crate) use hull::Hull;
 pub(crate) use manifold::FeatureId;

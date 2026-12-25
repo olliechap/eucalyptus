@@ -92,6 +92,7 @@ thread_local! {
     static PHYS39_OFF: Cell<bool> = Cell::new(before("phys39"));
     static EXACT_BALL_OFF: Cell<bool> = Cell::new(before("phys27"));
     static EXACT_FIELD_RAYS_OFF: Cell<bool> = Cell::new(before("phys58"));
+    static SEAMS_KEPT: Cell<bool> = Cell::new(before("phys09d"));
     static UNREACHED_KEPT: Cell<bool> = Cell::new(before("phys57"));
     static HULLSHIFT_OFF: Cell<bool> =
         Cell::new(before("phys24") || before("clip") || before("rebase") || before("hullshift"));
@@ -225,6 +226,16 @@ pub fn set_unreached_kept(kept: bool) -> bool {
 
 pub(crate) fn unreached_kept() -> bool {
     UNREACHED_KEPT.with(Cell::get)
+}
+
+/// Keeps every contact with ground on this thread (`true`), whatever lies beside that ground, as before
+/// PHYS-09d, or turns that back off. A world with regions is as for [`set_unreached_kept`].
+pub fn set_seams_kept(kept: bool) -> bool {
+    SEAMS_KEPT.with(|c| c.replace(kept))
+}
+
+pub(crate) fn seams_kept() -> bool {
+    SEAMS_KEPT.with(Cell::get)
 }
 
 /// How many times this thread's credit rule zeroed a credit across that still pointed out of a

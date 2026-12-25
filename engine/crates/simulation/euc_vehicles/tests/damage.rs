@@ -519,12 +519,16 @@ fn losing_a_wheel_gives_no_energy() {
     }
 }
 
-/// On ground of one shape with inner edges the bare corner of the chassis is caught by them: from
-/// 20 m/s it loses over 13 in one tick and is thrown up. A plain box is caught as well.
+/// On ground of one shape with inner edges the bare corner of the chassis is caught by them on the
+/// backend's detection: from 20 m/s it loses over 13 in one tick and is thrown up, as a plain box is. The
+/// in-house one, which becomes the default with PHYS-11, slides it over them (PHYS-09b, PHYS-09d).
 #[test]
-#[ignore = "PHYS-09d: a box that slides on its belly catches on inner edges"]
 fn a_lost_front_wheel_does_not_stop_a_car_dead() {
-    let mut drive = Drive::new(&car(), Ground::Rolling, 20.0);
+    let in_house = PhysicsWorldDesc {
+        in_house_detection: true,
+        ..PhysicsWorldDesc::default()
+    };
+    let mut drive = Drive::new_in(in_house, &car(), Ground::Rolling, 20.0);
     for _ in 0..90 {
         drive.step(throttle(0.0));
     }

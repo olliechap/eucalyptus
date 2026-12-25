@@ -804,6 +804,7 @@ struct Hooks<'a> {
     prediction: f32,
     /// Shapes that stay further apart than this do not meet.
     apart: f32,
+    detector: Option<&'a Detector>,
 }
 
 impl Hooks<'_> {
@@ -841,14 +842,16 @@ impl Hooks<'_> {
     }
 
     fn allowed(&self, ctx: &rp::PairFilterContext) -> bool {
-        let layer = |h: rp::ColliderHandle| {
-            ctx.colliders
-                .get(h)
-                .and_then(|c| CollisionLayer::new(c.user_data as u8))
+        let [a, b] = [ctx.collider1, ctx.collider2].map(|h| ctx.colliders.get(h));
+        self.layers_meet(a, b)
+    }
+
+    fn layers_meet(&self, a: Option<&rp::Collider>, b: Option<&rp::Collider>) -> bool {
+        let layer = |c: Option<&rp::Collider>| {
+            c.and_then(|c| CollisionLayer::new(c.user_data as u8))
                 .unwrap_or_default()
         };
-        self.matrix
-            .collides(layer(ctx.collider1), layer(ctx.collider2))
+        self.matrix.collides(layer(a), layer(b))
     }
 
     fn solid_ghost(&self, ctx: &rp::PairFilterContext) -> bool {
@@ -899,9 +902,13 @@ impl rp::PhysicsHooks for Hooks<'_> {
         self.allowed(ctx) && self.ghost(ctx) != Some(false)
     }
 
-    /// Drops the speculative contacts that the bodies' motion does not reach (PHYS-57). Only
-    /// colliders of dynamic bodies with speculative contacts ask for it.
+    /// Drops the contacts with ground that other ground makes needless (PHYS-09d), with in-house detection,
+    /// and the speculative contacts that the bodies' motion does not reach (PHYS-57). Only colliders of
+    /// dynamic bodies that may have either ask for it.
     fn modify_solver_contacts(&self, ctx: &mut rp::ContactModificationContext) {
+        if let Some(d) = self.detector {
+            d.weigh(ctx);
+        }
         #[cfg(feature = "test-faults")]
         if crate::faults::unreached_kept() {
             return;
@@ -1929,7 +1936,7 @@ impl PhysicsWorld {
         let dt = self.desc.tick_dt();
         let mut hooks =
             rp::ActiveHooks::FILTER_CONTACT_PAIRS | rp::ActiveHooks::FILTER_INTERSECTION_PAIR;
-        if meta.kind == BodyKind::Dynamic && meta.ccd != Ccd::Off {
+        if self.detector.is_some() || (meta.kind == BodyKind::Dynamic && meta.ccd != Ccd::Off) {
             hooks |= rp::ActiveHooks::MODIFY_SOLVER_CONTACTS;
         }
         let mut builder = rp::ColliderBuilder::new(shape)
@@ -2542,8 +2549,18 @@ impl PhysicsWorld {
             dt,
             prediction: self.state.params.prediction_distance(),
             apart: self.state.params.allowed_linear_error(),
+            detector: self.detector.as_deref(),
         };
         let st = &mut self.state;
+        if let Some(d) = &self.detector {
+            d.look_around(
+                &st.params,
+                &st.broad_phase,
+                &st.bodies,
+                &st.colliders,
+                |a, b| hooks.layers_meet(Some(a), Some(b)),
+            );
+        }
         self.pipeline.step(
             v3(self.desc.gravity),
             &st.params,

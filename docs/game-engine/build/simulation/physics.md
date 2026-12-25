@@ -1880,7 +1880,7 @@ warm step allocates no more than on the backend.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-09c | todo |
+| P4 | M | PHYS-09c | review |
 
 **Scope.** Filed by `reviews/exact-sweeps-midphase-ruling.md`, B, ruling 2. PHYS-09b smooths the inner edges
 of one shape, and knows nothing of the collider beside it: flush boxes, two meshes side by side and terrain
@@ -1899,6 +1899,60 @@ And, from PHYS-57 (`reviews/seams-handling-ruling.md`, A2), what a fast box clos
 sliding on its belly, on all five kinds of road, tilted 0 to 20 degrees, at 20 to 80 m/s: 0 of 60 starts caught.
 And, from VEH-12 (`reviews/veh12-ruling.md`), a car that slides on one corner of its chassis over a height field:
 the ignored `a_lost_front_wheel_does_not_stop_a_car_dead` (`euc_vehicles`, `tests/damage.rs`) runs and passes with the in-house detection on.
+
+**Built.** On in-house detection only, so behind the same switch; the backend's detection is untouched.
+
+- `src/narrow/beside.rs` weighs one contact of one piece of ground against the other pieces near the body: it keeps
+  it, drops it when another piece's contact clears the body of all it touches, or turns it to where the ground does
+  hold the body. The rule is PHYS-09b's: a push that goes along or into ground that meets it is a seam's.
+- The rim of a mesh or a height field: a contact there is taken again from its triangle alone, and one deeper than
+  2 mm by the least push over the rim, between straight out of the one tile and of the other.
+- `src/detect/beside.rs`: before a step, the static colliders near each awake body are listed from the broad phase of
+  the last tick; a body with fewer than two is left alone. The solver's contacts are weighed as the backend hands
+  them over. Contacts that are dropped keep no impulse. Nothing is kept for the next tick, so snapshots are the same.
+- In `src/narrow/midphase.rs`, for compounds: how far the ground beside moves with a push is asked for as distances, and
+  of two pieces that push the same way one goes only if the other clears it by 0.1 mm. Before, a flush floor in one
+  batch caught 22 of 6,000 fast boxes. The composite goldens are unchanged.
+
+**Measured.** Release, on a cloud VM.
+
+- Fast boxes at 0 (sliding, and clear), 0.5, 1 and 1.9 cm, 0 to 20 degrees, 20 to 80 m/s, 6,000 starts a road:
+
+  | Road | Caught before | Now |
+  |---|---|---|
+  | boxes | 3,430 | 0 |
+  | hulls | 3,393 | 0 |
+  | meshes | 3,437 | 0 |
+  | one batch | 22 | 0 |
+  | two batches | 3,422 | 0 |
+  | fields | 0 | 0 |
+
+  On a region's edge, on boxes, batches and fields: 729 of 2,160 before, 0 now.
+- VEH-12's car without a front wheel loses at most 0.15 m/s in a tick; 13.5 on the backend's detection.
+- `bench_city_step`: 17.1 ms a step against 16.2 without this (8.5 on the backend's detection).
+- `bench_tiles_step`, the worst there is, 1,000 bodies that each lie over a border of terrain tiles: 53 ms against 19
+  without this and 16 on one field, about 35 µs a body on a border. A body on no border costs the look around only.
+
+**A deviation.** "Limit the search by place" (from PHYS-09c) was built, measured and taken out. A 10 m box on the
+bench's rough field took 0.81 to 2.3 ms with and without it, and on another field it was slower, as more patches were
+left. Instructions a step grow 2.78, 11.0 and 26.1 million for boxes 5, 10 and 15 m wide: 2.4 times for 2.25 times the
+area. So the work already grows about as the area does.
+
+**Limits.**
+- Terrain in four tiles against the same in one, 48,000 poses over a ridge, a valley, a slope and a saddle: about 3 differ
+  by more than 1 mm. Two or so are 1 to 5 mm too far on a saddle 2 cm deep. One is a hull that is pushed 95 mm out along
+  one tile's face where 1 mm out of the other's would do.
+- Of 90,000 poses on flat floors in pieces, 5 stand up to 0.7 mm lower than on a slab.
+- A static collider made or moved since the last tick, and a body that wakes within a tick, are weighed a tick later.
+- Kinematic ground and dynamic bodies are not ground here.
+- On in-house detection `nothing_goes_deeper_into_a_wall_than_it_did` joins PHYS-09c's list of tests that differ: it asks
+  that PHYS-57 moves something at every speed, and at 90 m/s nothing is left for it to move. Nothing goes deeper. PHYS-11's.
+
+**Tests.** `src/narrow/tests/seams.rs`: floors in separate boxes, hulls, meshes and fields against a slab, fast bodies, a
+step, a wall and a lip, terrain in tiles against one field. `tests/unreached.rs`: the fast boxes above, on six roads and on
+a region's edge. `tests/beside.rs`: a box slides over the ridge of two tiles as over one field, to 4 mm, on a region's edge
+too, and is stopped by a step, a wall and a lip. `tests/detection.rs`: full snapshots with bodies that slide over borders.
+`tests/detection_alloc.rs`: no more allocations on two floors than on one. `euc_vehicles` `tests/damage.rs`: VEH-12's.
 
 **Spec.** Task slicing step 11.
 

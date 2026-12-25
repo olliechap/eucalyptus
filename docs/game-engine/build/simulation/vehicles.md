@@ -1360,7 +1360,7 @@ so a car that hit a wall head on was damaged on one side.
 
 **Settings.** `vehicles.impact_damage_scale` (1.0, live).
 
-**Tests.** `tests/damage.rs` (24, and one that waits for PHYS-09d), a fuzz target for the net state, `tests/lod_alloc.rs` with damaged and burning cars
+**Tests.** `tests/damage.rs` (25, one of them on the in-house detection, from PHYS-09d), a fuzz target for the net state, `tests/lod_alloc.rs` with damaged and burning cars
 among the 150, `bench_car_damaged`, and `tests/physics.rs` for the impact's point.
 
 **Done when.** The ruling's fifteen criteria hold.
@@ -1405,8 +1405,8 @@ Still open:
   on the ground's inner edges, as a plain box of its size does (16.0 to 5.3 m/s in one tick): on a height field one tick
   takes 6.6 m/s off a car at 10 m/s, 12.7 at 20 and 15.9 at 30, it goes up at up to 3.8 m/s, and the blow damages it
   further. Joints between flat slabs do it too. A lost rear wheel and burst tyres are fine (at most 0.35 m/s in a tick).
-  Only games that give wheels health meet it. It is PHYS-09d's, whose gate has the ignored test
-  `a_lost_front_wheel_does_not_stop_a_car_dead`.
+  Only games that give wheels health meet it. PHYS-09d mends it on the in-house detection (0.15 m/s at most in a tick,
+  `a_lost_front_wheel_does_not_stop_a_car_dead`), which becomes the default with PHYS-11.
 - A car that lost a wheel lies on a corner of its chassis and crawls about 6 mm/s, since its other wheels hold it only
   against the ground they stand on and its chassis is left to physics' friction. VEH-18 lets it sleep.
 - Kerbs and hard landings do not damage wheels: VEH-19.
