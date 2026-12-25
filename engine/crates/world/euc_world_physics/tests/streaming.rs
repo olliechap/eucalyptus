@@ -9,17 +9,19 @@ use euc_ecs::{EntityGuid, World, WorldDesc};
 use euc_kernel::{JobDesc, JobSystem, TaskPriority};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_physics::{
-    PhysicsWorld, PhysicsWorldDesc, QueryFilter, Ray, RayHit, RegionGrid, RegionId, SimJobs,
+    BodyDesc, ColliderDesc, PhysicsWorld, PhysicsWorldDesc, QueryFilter, Ray, RayHit, RegionGrid,
+    RegionId, ShapeRef, SimJobs,
 };
 use euc_physics_cook::{cook_trimesh, CookBudgets, MeshInput};
+use euc_reflect::settings::Values;
 use euc_world::{
     payload_kind_hash, Activation, CellId, CellState, CellStreamer, DataLayerId, DataLayerKind,
     GridDesc, ManifestLayer, PartitionRole, PayloadRecord, ScriptedIo, StreamConfig, WorldManifest,
     ENTITIES_KIND,
 };
 use euc_world_cook::{
-    build_static_colliders, ColliderShape, EntityPayloadBuilder, ManifestBuilder,
-    StaticColliderObject,
+    build_static_colliders, physics_region_size_m, ColliderShape, EntityPayloadBuilder,
+    ManifestBuilder, StaticColliderObject,
 };
 use euc_world_physics::{
     align_regions, grid_for, StaticCollidersKind, StreamedColliders, WorldPhysicsError,
@@ -85,6 +87,20 @@ impl Rig {
         workers: usize,
         region_size_m: f64,
     ) -> Rig {
+        Rig::build(objects, entities, workers, region_size_m, region_size_m)
+    }
+
+    fn cooked_for(objects: &[StaticColliderObject<'_>], cooked_m: f64, region_size_m: f64) -> Rig {
+        Rig::build(objects, &[], 0, cooked_m, region_size_m)
+    }
+
+    fn build(
+        objects: &[StaticColliderObject<'_>],
+        entities: &[CellId],
+        workers: usize,
+        cooked_m: f64,
+        region_size_m: f64,
+    ) -> Rig {
         let mut world = World::new(WorldDesc::default());
         let mut desc = PhysicsWorldDesc {
             region_size_m,
@@ -94,7 +110,7 @@ impl Rig {
         world.insert_resource(PhysicsWorld::new(desc).unwrap());
         world.insert_resource(SimJobs::new(workers));
 
-        let build = build_static_colliders(&grid(), WORLD, objects).unwrap();
+        let build = build_static_colliders(&grid(), cooked_m, WORLD, objects).unwrap();
         let mut builder = ManifestBuilder::new(grid());
         for id in [NIGHT, MISSION] {
             builder.add_layer(ManifestLayer {
@@ -413,7 +429,7 @@ fn a_bad_payload_fails_its_cell_and_leaves_nothing() {
         let (a, b) = (cell(0, 0), cell(1, 0));
         let objects = [cube(1, a, 0.0, None), cube(2, b, 0.0, None)];
         let mut rig = Rig::new(&objects, &[], workers);
-        let build = build_static_colliders(&grid(), WORLD, &objects).unwrap();
+        let build = build_static_colliders(&grid(), 2_048.0, WORLD, &objects).unwrap();
         let of = |c| build.payload(c, None).unwrap();
         // One cell's bytes in place of another's, then bytes that are not a batch.
         let junk = vec![7; of(a).bytes.len()];
@@ -542,4 +558,105 @@ fn a_job_frees_what_a_cell_leaves_behind() {
         "the cell is gone and the job that frees its batch has not run"
     );
     go.send(()).unwrap();
+}
+
+/// Flat ground `half` metres each way from its middle, in two triangles.
+fn ground(half: f32) -> Vec<u8> {
+    let positions = [
+        [-half, 0.0, -half],
+        [-half, 0.0, half],
+        [half, 0.0, half],
+        [half, 0.0, -half],
+    ];
+    let mesh = MeshInput {
+        positions: &positions,
+        triangles: &[[0, 1, 2], [0, 2, 3]],
+        materials: None,
+    };
+    cook_trimesh(&mesh, &CookBudgets::default()).unwrap().bytes
+}
+
+#[test]
+fn ground_over_a_regions_corner_holds_everywhere() {
+    // The cell of 4,096 m over the corner of four regions of 2,048 m, and 300 m of ground on it.
+    let c = CellId::from_world(wp(150_000.0, 0.0, 150_000.0), 5, &grid());
+    let bytes = ground(150.0);
+    let turn = 0.2_f32;
+    let mut object = cube(6, c, 0.0, None);
+    object.shape = ColliderShape::Cooked(&bytes);
+    object.rotation = Quat {
+        x: 0.0,
+        y: turn.sin(),
+        z: 0.0,
+        w: turn.cos(),
+    };
+    let mut rig = Rig::new(&[object], &[], 2);
+    rig.want(c, true);
+    rig.until(c, CellState::Active);
+    assert_eq!(rig.batches(), 4);
+    let corner = object.position;
+    let falls = |x: f64, z: f64| {
+        let from = wp(corner.0.x + x, corner.0.y + 20.0, corner.0.z + z);
+        let ray = Ray::new(from, Vec3::new(0.0, -1.0, 0.0), 50.0);
+        let hit = rig.physics().query().raycast(&ray, &QueryFilter::default());
+        assert_eq!(hit.map(|h| h.user_tag), Some(object.user_tag), "{x}, {z}");
+        assert!((hit.unwrap().distance - 20.0).abs() < 1e-3);
+    };
+    // On the regions' edges, a hair to either side, and out to the ground's rim.
+    for along in (-28..=28).map(|i| f64::from(i) * 5.0) {
+        for side in [-1.0, -0.001, 0.0, 0.001, 1.0] {
+            falls(along, side);
+            falls(side, along);
+        }
+    }
+
+    // Balls dropped at the corner and along an edge come to rest on it.
+    let jobs = rig.world.resource::<SimJobs>().unwrap().0.clone();
+    let physics = rig.world.resource_mut::<PhysicsWorld>().unwrap();
+    let balls: Vec<_> = [(0.0, 0.0), (0.2, 60.0), (-90.0, -0.2), (70.0, 70.0)]
+        .into_iter()
+        .map(|(x, z)| {
+            let at = wp(corner.0.x + x, corner.0.y + 1.0, corner.0.z + z);
+            let ball = physics.create_body(&BodyDesc::dynamic(at)).unwrap();
+            let shape = ColliderDesc::new(ShapeRef::sphere(0.5));
+            physics.attach_collider(ball, &shape).unwrap();
+            ball
+        })
+        .collect();
+    for _ in 0..180 {
+        physics.step(&jobs, 1.0 / 60.0);
+    }
+    for ball in balls {
+        let (at, _) = rig.physics().body_pose(ball).unwrap();
+        assert!((at.0.y - corner.0.y - 0.5).abs() < 0.02, "{at:?}");
+    }
+}
+
+#[test]
+fn a_world_cooked_for_other_regions_says_so() {
+    // 150 m of ground over an edge that only regions of 1,024 m have: not cut for 2,048 m.
+    let regions = grid_for(&grid(), 2_048.0).unwrap();
+    let c = CellId::from_world(wp(150_000.0, 0.0, 150_000.0), 3, &grid());
+    let bytes = ground(75.0);
+    let mut object = cube(6, c, 0.0, None);
+    object.shape = ColliderShape::Cooked(&bytes);
+    let middle = regions.origin(regions.region_of(centre(c))).0;
+    object.position.0.x = middle.x;
+    object.position.0.z = middle.z;
+    object.cell = CellId::from_world(object.position, 3, &grid());
+    let c = object.cell;
+    let mut rig = Rig::cooked_for(&[object], 2_048.0, 1_024.0);
+    rig.want(c, true);
+    rig.run(50);
+    let failure = rig.streamer.failure(c).expect("it failed");
+    assert!(
+        failure.contains("regions are 1024 m here") && failure.contains("cooked again"),
+        "{failure}"
+    );
+}
+
+#[test]
+fn the_cook_and_physics_agree_on_the_region_size() {
+    let default = PhysicsWorldDesc::default().region_size_m;
+    assert_eq!(physics_region_size_m(&Values::new()), default);
 }

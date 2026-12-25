@@ -875,4 +875,15 @@ fn the_world_command_writes_static_collider_payloads() {
 
     hlod(&project, &world);
     assert_eq!(outputs(&project), files);
+
+    // The project's own physics region size is the one its colliders are cooked for: regions of
+    // 300 m do not fit 128 m cells.
+    std::fs::create_dir_all(project.path().join("config")).unwrap();
+    std::fs::write(
+        project.path().join("config/physics.ron"),
+        "{\"physics.region_size_m\": 300}",
+    )
+    .unwrap();
+    let err = cook(&project, &world).unwrap_err();
+    assert!(err.contains("physics regions of 300 m"), "{err}");
 }

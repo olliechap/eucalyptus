@@ -26,6 +26,7 @@ mod hlod_atlas;
 mod hlod_cache;
 mod instances;
 mod manifest;
+mod regions;
 mod statics;
 mod world_command;
 
@@ -58,6 +59,7 @@ pub use instances::{
     InstanceOverride, LevelBuilder,
 };
 pub use manifest::{InteriorDesc, ManifestBuilder, ManifestError, PortalDesc, PORTAL_SLACK_M};
+pub use regions::physics_region_size_m;
 pub use statics::{
     build_interior_static_meshes, build_static_meshes, interior_static_meshes_asset_id,
     static_meshes_asset_id, InteriorStaticBuild, InteriorStaticMesh, InteriorStaticPayload,

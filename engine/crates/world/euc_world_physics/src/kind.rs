@@ -287,20 +287,26 @@ fn prepare(bytes: &[u8], to: &Target) -> Result<Vec<PreparedStaticBatch>, String
     if data.parts.is_empty() {
         return Ok(Vec::new());
     }
-    let batches = match &to.regions {
-        None => vec![PreparedStaticBatch::prepare_at(&data, to.origin)],
+    let batches: Vec<PreparedStaticBatch> = match &to.regions {
+        None => vec![PreparedStaticBatch::prepare_at(&data, to.origin).map_err(|e| e.to_string())?],
         Some(regions) => by_region(data, regions)?
             .iter()
             .map(|data| PreparedStaticBatch::prepare(data, Some(regions)))
-            .collect(),
+            .collect::<Result<_, _>>()
+            .map_err(|err| {
+                // The cook keeps colliders inside the regions it is told of (PHYS-61).
+                format!(
+                    "{err} (physics regions are {} m here: a world cooked for another \
+                     `physics.region_size_m` must be cooked again)",
+                    regions.size_m
+                )
+            })?,
     };
-    batches
-        .into_iter()
-        .map(|batch| match batch {
-            Ok(batch) if to.destructible => Ok(batch.destructible()),
-            batch => batch.map_err(|err| err.to_string()),
-        })
-        .collect()
+    Ok(if to.destructible {
+        batches.into_iter().map(|b| b.destructible()).collect()
+    } else {
+        batches
+    })
 }
 
 impl CellPayloadKind for StaticCollidersKind {

@@ -1043,8 +1043,7 @@ second cook, each shape once, scaled and mirrored shapes keep their volume and t
 free of the batch's size: about 5, 30 and 200 µs for 500, 5,000 and 50,000 colliders (release, a
 cloud container, the review's measurement). A tick thread that waits on the pool can be given a
 prepare job to run meanwhile (about 3 ms for 5,000 colliders), until waits take jobs by priority
-(KERN-11d). A browser build has no workers and prepares on its one thread. A collider that reaches
-more than 64 m past its region's edge fails its cell at load (PHYS-61).
+(KERN-11d). A browser build has no workers and prepares on its one thread.
 
 **Review.** Approved with changes, all made (Decision Maker, 2026-12-25): batches measured from
 their region's origin, without which a cell in the corner of a very wide region went live with no
@@ -4934,18 +4933,46 @@ at every speed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | PHYS-06c | todo |
+| P5 | S | PHYS-06c | review |
 
 **Scope.** Found by PHYS-06c's review. A static batch may reach 64 m past its region's core, so one
-collider over 128 m wide whose middle is near a region's edge fails its whole cell at load
-(`PreparedStaticBatch::prepare`). The world cook does not know the region size, so nothing says so
-before the game runs. Give the cook the region size and have it split a triangle mesh along the
-region's edges, or refuse a shape it cannot split with the object's guid, so that no cooked cell fails
-for this.
+collider over 128 m wide whose middle is near a region's edge failed its whole cell at load
+(`PreparedStaticBatch::prepare`), and nothing said so before the game ran. Give the cook the region
+size and have it split a triangle mesh along the region's edges, or refuse a shape it cannot split
+with the object's guid, so that no cooked cell fails for this.
 
-**Tests.** A 300 m ground mesh across a region corner cooks, loads, and stops rays and bodies on
-both sides of each edge; a hull as wide is refused at cook with its guid; a world cooked for one region
-size and loaded with another says so.
+**Built.**
+- `build_static_colliders` takes the region size. A collider that fits its region is cooked as before,
+  byte for byte. A triangle mesh that does not is cut along the region edges (`euc_world_cook`,
+  `src/regions.rs`): every triangle over an edge is cut, a side two triangles share is cut at the
+  same points in both, and each region's part is a mesh of its own, turned already, with the
+  object's material, layer and tag and its triangles' own materials.
+- Any other shape that does not fit is refused with its object's guid: a box or a height field over
+  128 m wide, or a compound with parts that far apart. Hulls are at most 20 m.
+- `eucalyptus-cook world hlod` reads `physics.region_size_m` from the project's `config/physics.ron`
+  (`physics_region_size_m`). A size that is not a whole number of leaf cells is refused once the world
+  has a collider, since `grid_for` would refuse it at load.
+- A cell that still fails at load names the region size there and says the world must be cooked again
+  for it. A world cooked for another size whose colliders all fit loads as usual.
+- `SEAM_MARGIN_M` and the largest region size are in `euc_physics_format`, which the cook and
+  `euc_physics` share; the cook still links no physics engine.
+- `scale_cooked_shape` refuses a scale that makes a hull or a triangle larger than physics takes,
+  which also used to fail the cell at load.
+
+**Where it differs.** The mesh's rotation is baked into a cut one, since physics measures a turned
+mesh by its turned box, which can be 1.4 times too wide. The world file has no field for the region
+size: it is the project's setting.
+
+**Tests.** `regions.rs`: turned hills of 700 × 500 m over 256 m regions keep each material's area, and
+no side but the rim is on one triangle. `colliders.rs`: 300 m of ground on a region corner becomes four
+parts, 120 m stays whole, a 128 m box is refused by guid. `streaming.rs`: turned ground over a corner
+stops 570 rays on, beside and between the edges and holds four balls; a world cooked for 2,048 m and
+loaded with 1,024 m says so. `world_command.rs`: the project's setting reaches the cook.
+
+**Still open.** A ball rolling over a cut crosses between two meshes, as it does between any two
+colliders: physics' smoothing of a mesh's inner edges does not reach across. A game that streams
+colliders into a physics world with no regions has its wide meshes cut and its wide boxes refused
+all the same.
 
 **Done when.** `cargo test -p euc_world_cook -p euc_world_physics`; `cargo run -p xtask -- ci`.
 

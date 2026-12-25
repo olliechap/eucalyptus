@@ -3317,6 +3317,7 @@ dependencies = [
  "euc_physics",
  "euc_physics_cook",
  "euc_physics_format",
+ "euc_reflect",
  "euc_world",
  "euc_world_cook",
  "thiserror 2.0.21",

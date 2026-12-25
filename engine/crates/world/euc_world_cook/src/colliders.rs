@@ -4,22 +4,25 @@
 //! the world manifest. Clients and servers load them through `euc_world_physics`.
 //!
 //! Each collider goes in the cell its object is assigned to and must lie in the cell's loose
-//! bounds. Those of a leaf cell reach no further past a physics region's edge than physics lets a
-//! region's colliders hang over it, at up to 128 m a leaf. The bytes depend on the colliders and never on the order
-//! they arrive in: a payload lists them by guid and holds each cooked shape once.
+//! bounds. Physics lets a region's colliders hang only so far over its edge: a triangle mesh
+//! that reaches further is cut there, and any other shape that does is refused (PHYS-61). The
+//! bytes depend on the colliders and the region size, and never on the order the colliders
+//! arrive in: a payload lists them by guid and holds each cooked shape once.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use euc_asset_db::AssetId;
 use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
 use euc_physics_format::{
-    decode, encode, encode_static_batch, read_header, ConvexHull, CookedShape, DecodeLimits,
-    FormatError, PartShape, StaticBatchData, StaticBatchPart,
+    check_hulls, check_triangles, decode, encode, encode_static_batch, read_header, ConvexHull,
+    CookedShape, DecodeLimits, FormatError, PartShape, StaticBatchData, StaticBatchPart,
+    MAX_REGION_SIZE_M, SEAM_MARGIN_M,
 };
 use euc_world::{
     payload_kind_hash, CellId, DataLayerId, GridDesc, PayloadRecord, STATIC_COLLIDERS_KIND,
 };
 
+use crate::regions::Regions;
 use crate::ManifestBuilder;
 
 /// How far a rotation's length may be from 1, as for a static mesh.
@@ -89,6 +92,15 @@ pub struct StaticColliderBuild {
 /// Why a world's static colliders cannot be cooked.
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum StaticColliderError {
+    #[error(
+        "physics regions of {region_size_m} m (`physics.region_size_m`) do not fit the world's \
+         {leaf_size_m} m cells: they must be a whole number of cells, and at most \
+         {MAX_REGION_SIZE_M} m"
+    )]
+    Regions {
+        region_size_m: f64,
+        leaf_size_m: f64,
+    },
     #[error("object {guid}: cell {cell} is not in the world's grid")]
     CellOutsideGrid { guid: u64, cell: CellId },
     #[error("object {guid}: its collider is outside the loose bounds of its cell {cell}")]
@@ -116,16 +128,24 @@ pub fn static_colliders_asset_id(
     AssetId::derive(world, &name)
 }
 
-/// Cooks the `static_colliders` payloads of the world `world` on `grid`.
+/// Cooks the `static_colliders` payloads of the world `world` on `grid`, for a game whose
+/// physics regions are `region_size_m` wide (`physics.region_size_m`).
 pub fn build_static_colliders(
     grid: &GridDesc,
+    region_size_m: f64,
     world: AssetId,
     objects: &[StaticColliderObject<'_>],
 ) -> Result<StaticColliderBuild, StaticColliderError> {
+    if objects.is_empty() {
+        return Ok(StaticColliderBuild::default());
+    }
+    let regions = Regions::new(grid, region_size_m).ok_or(StaticColliderError::Regions {
+        region_size_m,
+        leaf_size_m: grid.leaf_size_m,
+    })?;
     let mut seen = BTreeSet::new();
     // Keyed by Morton key first, so the payloads come in manifest order.
-    let mut sets: BTreeMap<(u64, CellId, Option<DataLayerId>), Vec<&StaticColliderObject<'_>>> =
-        BTreeMap::new();
+    let mut sets: BTreeMap<(u64, CellId, Option<DataLayerId>), Vec<Placed<'_>>> = BTreeMap::new();
     for object in objects {
         let (guid, cell) = (object.guid, object.cell);
         if !seen.insert(guid) {
@@ -139,13 +159,15 @@ pub fn build_static_colliders(
         if !cell.loose_bounds(grid).contains(bounds) {
             return Err(StaticColliderError::OutsideCell { guid, cell });
         }
+        let pieces = pieces(object, &bounds, &regions)
+            .map_err(|reason| StaticColliderError::Collider { guid, reason })?;
         sets.entry((cell.morton_key(), cell, object.layer))
             .or_default()
-            .push(object);
+            .push(Placed { object, pieces });
     }
     let mut payloads = Vec::with_capacity(sets.len());
     for ((_, cell, layer), mut set) in sets {
-        set.sort_by_key(|object| object.guid);
+        set.sort_by_key(|placed| placed.object.guid);
         payloads.push(StaticColliderPayload {
             cell,
             layer,
@@ -156,6 +178,36 @@ pub fn build_static_colliders(
         });
     }
     Ok(StaticColliderBuild { payloads })
+}
+
+/// A collider, and what it is cut into when it reaches too far past its physics region.
+struct Placed<'a> {
+    object: &'a StaticColliderObject<'a>,
+    /// Cooked meshes at the object's position, turned already. Empty for a collider that is
+    /// whole.
+    pieces: Vec<Vec<u8>>,
+}
+
+/// The pieces of a collider that is too wide for the region its middle is in; none when it fits.
+fn pieces(
+    object: &StaticColliderObject<'_>,
+    bounds: &DAabb,
+    regions: &Regions,
+) -> Result<Vec<Vec<u8>>, String> {
+    if regions.hold(bounds) {
+        return Ok(Vec::new());
+    }
+    let cut = match object.shape {
+        ColliderShape::Cooked(bytes) => regions.cut(bytes, object.position, object.rotation)?,
+        _ => None,
+    };
+    cut.ok_or_else(|| {
+        format!(
+            "reaches more than {SEAM_MARGIN_M} m past the edge of the physics region its middle \
+             is in, and only a triangle mesh can be cut there: move it, or make it of smaller \
+             colliders or a triangle mesh"
+        )
+    })
 }
 
 /// The world bounds of a collider, or what is wrong with it.
@@ -223,14 +275,36 @@ fn bounds(object: &StaticColliderObject<'_>) -> Result<DAabb, String> {
 }
 
 /// The static batch of a set of colliders in guid order, measured from `origin`.
-fn encode_set(origin: WorldPos, set: &[&StaticColliderObject<'_>]) -> Result<Vec<u8>, FormatError> {
+fn encode_set(origin: WorldPos, set: &[Placed<'_>]) -> Result<Vec<u8>, FormatError> {
     let mut data = StaticBatchData {
         origin: [origin.0.x, origin.0.y, origin.0.z],
         ..StaticBatchData::default()
     };
     // The encoder keeps each shape once by its content; this saves copying the same one again.
     let mut shapes: BTreeMap<&[u8], u32> = BTreeMap::new();
-    for object in set {
+    let mut cooked = |data: &mut StaticBatchData, bytes| {
+        PartShape::Cooked(*shapes.entry(bytes).or_insert_with_key(|bytes| {
+            data.shapes.push(bytes.to_vec());
+            data.shapes.len() as u32 - 1
+        }))
+    };
+    for Placed { object, pieces } in set {
+        let at = object.position.relative_to(origin);
+        let part = |shape, q: Quat| StaticBatchPart {
+            shape,
+            translation: [at.x, at.y, at.z],
+            rotation: [q.x, q.y, q.z, q.w],
+            material: object.material,
+            layer: object.collision_layer,
+            user_tag: object.user_tag,
+        };
+        if !pieces.is_empty() {
+            for piece in pieces {
+                let shape = cooked(&mut data, piece.as_slice());
+                data.parts.push(part(shape, Quat::IDENTITY));
+            }
+            continue;
+        }
         let shape = match object.shape {
             ColliderShape::Ball(r) => PartShape::Ball(r),
             ColliderShape::Cuboid(h) => PartShape::Cuboid([h.x, h.y, h.z]),
@@ -248,29 +322,16 @@ fn encode_set(origin: WorldPos, set: &[&StaticColliderObject<'_>]) -> Result<Vec
                 half_height,
                 radius,
             },
-            ColliderShape::Cooked(bytes) => {
-                PartShape::Cooked(*shapes.entry(bytes).or_insert_with(|| {
-                    data.shapes.push(bytes.to_vec());
-                    data.shapes.len() as u32 - 1
-                }))
-            }
+            ColliderShape::Cooked(bytes) => cooked(&mut data, bytes),
         };
-        let at = object.position.relative_to(origin);
-        let q = object.rotation;
-        data.parts.push(StaticBatchPart {
-            shape,
-            translation: [at.x, at.y, at.z],
-            rotation: [q.x, q.y, q.z, q.w],
-            material: object.material,
-            layer: object.collision_layer,
-            user_tag: object.user_tag,
-        });
+        data.parts.push(part(shape, object.rotation));
     }
     encode_static_batch(&data)
 }
 
 /// A cooked shape's `.mphys` with `scale` in its vertices: physics has no scale, so each scale
-/// an object is placed with is a shape of its own. A negative scale mirrors it.
+/// an object is placed with is a shape of its own. A negative scale mirrors it. One that makes a
+/// hull or a triangle larger than physics takes is refused.
 pub fn scale_cooked_shape(bytes: &[u8], scale: Vec3) -> Result<Vec<u8>, String> {
     let s = [scale.x, scale.y, scale.z];
     if s.iter().any(|v| !v.is_finite() || *v == 0.0) {
@@ -312,7 +373,10 @@ pub fn scale_cooked_shape(bytes: &[u8], scale: Vec3) -> Result<Vec<u8>, String> 
             }
         }
     }
-    encode(&shape, header.cook_fingerprint).map_err(|err| format!("scaled by {scale:?}: {err}"))
+    let scaled = |err: String| format!("scaled by {scale:?}: {err}");
+    check_hulls(&shape).map_err(|err| scaled(err.to_string()))?;
+    check_triangles(&shape).map_err(|err| scaled(err.to_string()))?;
+    encode(&shape, header.cook_fingerprint).map_err(|err| scaled(err.to_string()))
 }
 
 impl StaticColliderBuild {
@@ -408,7 +472,7 @@ mod tests {
             object(3, a, 20.0, night, ColliderShape::Cooked(&one)),
             object(2, a, 40.0, None, ColliderShape::Cooked(&two)),
         ];
-        let build = build_static_colliders(&grid(), world, &objects).unwrap();
+        let build = build_static_colliders(&grid(), 2_048.0, world, &objects).unwrap();
         let sets: Vec<_> = build
             .payloads
             .iter()
@@ -418,7 +482,7 @@ mod tests {
         let mut reversed = objects;
         reversed.reverse();
         assert_eq!(
-            build_static_colliders(&grid(), world, &reversed).unwrap(),
+            build_static_colliders(&grid(), 2_048.0, world, &reversed).unwrap(),
             build
         );
         let base = decode_static_batch(&build.payload(a, None).unwrap().bytes).unwrap();
@@ -443,7 +507,7 @@ mod tests {
         let a = CellId::new(0, 512, 512, 0).unwrap();
         let ball = ColliderShape::Ball(1.0);
         let build = |objects: &[StaticColliderObject<'_>]| {
-            build_static_colliders(&grid(), AssetId(1), objects)
+            build_static_colliders(&grid(), 2_048.0, AssetId(1), objects)
         };
         // The loose bounds end 128 m from the middle, and all of the collider is inside them.
         assert!(build(&[object(1, a, 127.0, None, ball)]).is_ok());
@@ -498,6 +562,61 @@ mod tests {
             let err = build(&[bad]).unwrap_err().to_string();
             assert!(err.starts_with("object 2") && err.contains(why), "{err}");
         }
+    }
+
+    #[test]
+    fn a_shape_too_wide_for_its_region_is_cut_or_refused() {
+        // A cell of 1,024 m, its middle on a corner of the 512 m regions.
+        let cell = CellId::new(3, 64, 64, 0).unwrap();
+        let build = |object| build_static_colliders(&grid(), 512.0, AssetId(1), &[object]);
+        let plate = |half: f32| {
+            let mut plate = object(
+                8,
+                cell,
+                0.0,
+                None,
+                ColliderShape::Cuboid(Vec3::new(half, 1.0, half)),
+            );
+            plate.position.0.y = cell.bounds(&grid()).center().0.y;
+            plate
+        };
+        assert!(build(plate(63.9)).is_ok());
+        let err = build(plate(64.0)).unwrap_err().to_string();
+        assert!(
+            err.starts_with("object 8: its collider reaches more than 64 m"),
+            "{err}"
+        );
+        let mesh = |half: f32| {
+            cooked(&CookedShape::TriMesh(TriMesh {
+                vertices: vec![
+                    [-half, 0.0, -half],
+                    [-half, 0.0, half],
+                    [half, 0.0, half],
+                    [half, 0.0, -half],
+                ],
+                triangles: vec![[0, 1, 2], [0, 2, 3]],
+                materials: None,
+            }))
+        };
+        let (small, wide) = (mesh(60.0), mesh(150.0));
+        for (bytes, parts) in [(&small, 1), (&wide, 4)] {
+            let ground = StaticColliderObject {
+                shape: ColliderShape::Cooked(bytes),
+                ..plate(1.0)
+            };
+            let built = build(ground).unwrap();
+            assert_eq!(built.payloads[0].colliders, 1);
+            let batch = decode_static_batch(&built.payloads[0].bytes).unwrap();
+            assert_eq!((batch.parts.len(), batch.shapes.len()), (parts, parts));
+            assert!(batch.parts.iter().all(|p| p.user_tag == 80));
+        }
+        // Regions that are not whole cells matter only once something collides.
+        let regions = |objects: &[StaticColliderObject<'_>]| {
+            build_static_colliders(&grid(), 500.0, AssetId(1), objects)
+        };
+        assert!(regions(&[]).unwrap().payloads.is_empty());
+        let err = regions(&[plate(1.0)]).unwrap_err().to_string();
+        assert!(err.contains("regions of 500 m"), "{err}");
     }
 
     /// Six times the volume a closed surface encloses: negative when it is inside out.
@@ -555,7 +674,12 @@ mod tests {
             };
             assert_eq!(volume(&m.vertices, &m.triangles), 6.0, "{scale:?}");
         }
-        for bad in [Vec3::new(0.0, 1.0, 1.0), Vec3::new(1.0, f32::NAN, 1.0)] {
+        // The last makes the hull 24 m wide, over physics' 20 m.
+        for bad in [
+            Vec3::new(0.0, 1.0, 1.0),
+            Vec3::new(1.0, f32::NAN, 1.0),
+            Vec3::new(8.0, 1.0, 1.0),
+        ] {
             assert!(scale_cooked_shape(&hull, bad).is_err());
         }
     }

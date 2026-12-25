@@ -17,7 +17,7 @@ use crate::types::{finite_pos, BodyHandle, ColliderHandle, PhysicsError};
 /// How far past its core a region's frame still reaches: a body that leaves its region's core
 /// by less than this stays in that region. Half a region plus the margin fits
 /// [`WorldPos::MAX_LOCAL_RANGE`], which [`RegionGrid::new`] checks.
-pub const SEAM_MARGIN_M: f64 = 64.0;
+pub const SEAM_MARGIN_M: f64 = euc_physics_format::SEAM_MARGIN_M;
 
 /// One region of a [`RegionGrid`]: its column on x and its row on z, counted from the grid's
 /// anchor. Ordered by `x`, then `z`, which is the order regions step and merge in.
@@ -46,7 +46,7 @@ impl RegionGrid {
     /// are then 3,982 m apart, inside [`WorldPos::MAX_LOCAL_RANGE`], so what is near one
     /// region's corner can be placed in the frame of any region there, and a body can be
     /// anywhere in its region's core and margin up to 3,460 m above or below the origin.
-    pub const MAX_SIZE_M: f64 = 2816.0;
+    pub const MAX_SIZE_M: f64 = euc_physics_format::MAX_REGION_SIZE_M;
 
     /// Refuses a non-finite anchor, a size that is not a positive whole number of metres, and a
     /// size over [`RegionGrid::MAX_SIZE_M`].

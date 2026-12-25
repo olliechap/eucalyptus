@@ -50,7 +50,8 @@
 //! An object whose mesh's source has a `collision` importer setting also collides (PHYS-06c):
 //! the command writes each cell's and data layer's `static_colliders` payload
 //! ([`crate::build_static_colliders`]) from the colliders the same cook made, with the object's
-//! scale baked in. `collides: false` leaves an object out, and `physics_material`,
+//! scale baked in, for the project's `physics.region_size_m` (`config/physics.ron`): cook the
+//! world again when that changes. `collides: false` leaves an object out, and `physics_material`,
 //! `collision_layer` and `user_tag` (0 when left out) are what physics is told of it. The
 //! colliders of an object in an interior are its host cell's: they are there whenever the host
 //! is, not only while the interior is.
@@ -67,9 +68,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use euc_asset_db::{types, AssetDb, AssetId, DbSettings};
+use euc_asset_pipeline::collider_cook::ColliderCookSettings;
 use euc_asset_pipeline::{CookMode, CookTarget, Cooker};
 use euc_ecs::EntityGuid;
 use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
+use euc_reflect::settings::Values;
 use euc_world::{
     CellId, DataLayerId, DataLayerKind, GridDesc, InteriorId, ManifestLayer, PortalId, PortalKind,
     PORTAL_STARTS_OPEN, PORTAL_STARTS_SEALED,
@@ -77,10 +80,11 @@ use euc_world::{
 use serde::Deserialize;
 
 use crate::{
-    build_interior_static_meshes, build_static_colliders, build_static_meshes, rebuild_reasons,
-    scale_cooked_shape, ColliderShape, HlodCookRecord, HlodCooker, HlodMaterialBytes, HlodRebuild,
-    HlodSettings, HlodSource, InteriorDesc, InteriorStaticMesh, ManifestBuilder, PortalDesc,
-    StaticColliderObject, StaticMeshError, StaticMeshObject,
+    build_interior_static_meshes, build_static_colliders, build_static_meshes,
+    physics_region_size_m, rebuild_reasons, scale_cooked_shape, ColliderShape, HlodCookRecord,
+    HlodCooker, HlodMaterialBytes, HlodRebuild, HlodSettings, HlodSource, InteriorDesc,
+    InteriorStaticMesh, ManifestBuilder, PortalDesc, StaticColliderObject, StaticMeshError,
+    StaticMeshObject,
 };
 
 /// Where a world's last HLOD cook record is kept, under the project.
@@ -382,6 +386,7 @@ pub fn cook_world_hlod(
 
     // The meshes come from the project's own cook, so they are the bytes a build ships.
     let cooker = Cooker::new(project, content).map_err(|e| e.to_string())?;
+    let region_size_m = region_size_m(project)?;
     let mut db = AssetDb::open(
         content,
         DbSettings::load(project).map_err(|e| e.to_string())?,
@@ -566,7 +571,8 @@ pub fn cook_world_hlod(
             }
         })
         .collect();
-    let colliders = build_static_colliders(&grid, world, &colliders).map_err(|e| e.to_string())?;
+    let colliders = build_static_colliders(&grid, region_size_m, world, &colliders)
+        .map_err(|e| e.to_string())?;
     let interior_statics =
         build_interior_static_meshes(&grid, world, &interiors, &interior_statics)
             .map_err(|e| e.to_string())?;
@@ -680,6 +686,17 @@ pub fn cook_world_hlod(
         static_colliders: colliders.payloads.iter().map(|p| p.colliders).sum(),
         manifest,
     })
+}
+
+/// The project's physics region size, or the default's when it saves none.
+fn region_size_m(project: &Path) -> Result<f64, String> {
+    let path = project.join(ColliderCookSettings::CONFIG_PATH);
+    let values = match std::fs::read_to_string(&path) {
+        Ok(text) => Values::from_ron(&text).map_err(|e| format!("{}: {e}", path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Values::default(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    Ok(physics_region_size_m(&values))
 }
 
 /// A cooked collider and the bits of the scale an object gives it.
