@@ -54,7 +54,7 @@ fn run_on(desc: &VehicleDesc, height: f64, body: RigidBody, expected: [usize; 2]
         brake: if tick % 20 > 14 { 0.5 } else { 0.0 },
         steer: 0.3,
         // The motorbike shifts by hand.
-        gear: GearRequest::Set(1),
+        gear_request: GearRequest::Set(1),
         ..VehicleInput::default()
     };
     let mut wheels = Wheels::default();

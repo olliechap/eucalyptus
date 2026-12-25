@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done); predicted paths, capabilities and agent tools (VEH-11, done) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done); predicted paths, capabilities and agent tools (VEH-11, done); two-wheelers (VEH-10, review) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -19,16 +19,17 @@ forces, with a standstill hold (VEH-03, done), and the drivetrain: wheel spin, e
 gearbox and differentials (VEH-05, done), the driver assists, drag and lift (VEH-06, done), and
 telemetry with impact events (VEH-07, done), a net state (VEH-08, done), fidelity by distance (VEH-09,
 done), damage that changes how it drives (VEH-12, done), wheels on bodies that move (VEH-16, done),
-vehicles that players drive over the network (VEH-17, done; in `euc_gameplay_net`), and predicted paths,
-capabilities and the `vehicles_*` tools (VEH-11, done). A
+vehicles that players drive over the network (VEH-17, done; in `euc_gameplay_net`), predicted paths,
+capabilities and the `vehicles_*` tools (VEH-11, done), and two-wheelers with a rider who leans and
+balances them (VEH-10, review). A
 vehicle drives, brakes, steers and parks, and tells audio and effects about it. The review of VEH-02 to
 VEH-04 (`reviews/vehicles-cloth-ruling.md`) is carried out. The rest are outlines, to be expanded as they
 start. Since 2026-12-23
 (`reviews/physics-vehicles-recut-ruling.md`, 2) they run on the physics backend there is and no
 longer wait for the in-house solver. That ruling's conditions hold for every package below: nothing
 here mentions the backend or works around it, gates before PHYS-11 are analytic or plausibility
-ranges, and feel goldens recorded before PHYS-11 are marked provisional. Settings: 16 keys,
-`vehicles.tyre_model`, `vehicles.substeps`, the five `vehicles.assists_default.*`, the five of fidelity (VEH-09) and
+ranges, and feel goldens recorded before PHYS-11 are marked provisional. Settings: 17 keys,
+`vehicles.tyre_model`, `vehicles.substeps`, the six `vehicles.assists_default.*`, the five of fidelity (VEH-09) and
 `vehicles.impact_damage_scale` (VEH-12) live.
 
 ## Work packages
@@ -590,7 +591,8 @@ Choices and differences from the module spec:
   which is itself a few multiplications, and less than half the Magic Formula, whose trigonometry
   it saves. So Reduced vehicles should ask the brush itself when the game uses the brush, and the
   table when it uses the Magic Formula (VEH-03).
-- **Camber is not read.** Camber thrust is the two-wheelers' (VEH-10), with the parameter it needs.
+- **Camber is not read.** Camber thrust was left to the two-wheelers (VEH-10), which do
+  without it: slip alone gives a motorbike its 1.0 g (`reviews/veh10-ruling.md`, 9).
 - **Low-speed standstill friction** (spec, Tyre model step 2) needs state, so it is the wheel step's
   (VEH-03), not a model's.
 
@@ -761,8 +763,8 @@ Formula). A bound not in this table is the starting bound of `reviews/physics-ve
 
 | Example motorbike and boat | Target | Judged by |
 |---|---|---|
-| Motorbike 0 to 100, 100 to 0 km/h | 4.0 s, 45 m without lifting a wheel for good | VEH-10: nothing balances it yet |
-| Motorbike steady cornering | 45 degrees of lean, 1.0 g | VEH-10 |
+| Motorbike 0 to 100, 100 to 0 km/h | 4.0 s, 45 m without lifting a wheel for good | VEH-10: 4.05 s, the front off for 0.22 s; 44.8 m, the rear off for 0.03 s |
+| Motorbike steady cornering | 45 degrees of lean, 1.0 g | VEH-10: 44.7 degrees, 1.04 g |
 | Boat top speed, 0 to 40 km/h | 60 km/h, 6 s | VEH-13: nothing floats yet |
 
 **How each trace is measured, also written before.** 60 Hz; assists as the description has them; the
@@ -972,7 +974,7 @@ Choices and differences from the module spec and from the method above:
   `a_rolling_wheel_corners_as_its_tyre_says` has brake torques of its own.
   The last starts of `a_fast_chassis_passes_over_every_seam` keep the centre of mass the fault was found
   with.
-- The motorbike and the boat have targets and no traces (VEH-10, VEH-13).
+- The motorbike's targets are tests (VEH-10, `tests/lean.rs`), not traces; the boat has targets only (VEH-13).
 
 Still open:
 - The P4 blind feel test, which needs people: not run.
@@ -1286,15 +1288,103 @@ Still open:
 - A car parked on a ferry that lies still can give its body up, and stays where it is when the ferry leaves.
 - A vehicle without wheels gets a body without a look for ground.
 
-### VEH-10 Two-wheelers and mounts
+### VEH-10 Two-wheelers
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VEH-06, ANIM-09 | todo |
+| P4 | L | VEH-06, ANIM-09 | review |
 
-**Scope.** Dirt bike balance and lean, a ridden animal mount as a vehicle, rider animation hooks.
+**Goal.** A motorbike or a bicycle is ridden: it leans into the turn it is steered for, stands while it is parked, and
+falls when it should. Mounts as vehicles are VEH-21 (`reviews/veh10-ruling.md`, A).
 
-**Spec.** Task slicing step 14.
+**Change.** `euc_vehicles`: new `src/lean.rs` and `tests/lean.rs`; `src/wheels.rs` (the rider in the step),
+`src/desc.rs` (`LeanDesc`, `AssistDesc::balance`), `src/net.rs`, `src/telemetry.rs`, `src/repair.rs`, `src/lod.rs`,
+`src/follow.rs`, `src/path.rs`, `src/capabilities.rs`, `src/manoeuvre/`; the example motorbike's collider, centre of mass
+and engine inertia. `euc_gameplay_net`: `src/vehicle_mirror.rs`. No new dependency.
+
+```rust
+pub struct LeanDesc { most_rad, pace_rad_s, rate_rad_s, counter_mps2, follow, steady_s, couple_share, air_share, slow_mps,
+    spare_lock, grip_share, turn_share, keep_front, keep_rear, ease_rear, lift_rad, look_s, fallen_rad, slide_rad, thrown_mps }
+// VehicleDesc::lean, AssistDesc::balance, AssistMask::balance.
+impl Wheels { pub fn has_fallen(&self) -> bool; }
+// VehicleTelemetry gains lean_rad and fallen; VehicleEvent gains RiderEjected { vehicle, velocity }.
+pub fn stand_up_vehicle(..);  // repair_vehicle stands one up too, or refuses
+```
+
+**Behaviour.**
+
+1. **`steer` is a turn.** From twice `slow_mps` it is a share of the deepest turn the ground holds, below `slow_mps` a
+   share of the lock, and between them a blend. The turn calls for a lean.
+2. **The front tyre leans the vehicle.** The missing lean and the lean's speed say how fast it must lean over; that says
+   which push across the ground must give; the brush's slip for that push, with what the brakes take of the tyre, is the
+   handlebars' angle. So a turn begins with a steer the other way.
+3. **A couple about the nose does the rest**, at most `couple_share` of weight times height, less in the air. It goes by
+   what the tyres give now, by how they are bent, and by the slope each wheel stands on.
+4. **One ground.** Turning takes its share of the grip first, braking and pulling the rest. Each brake gets its wheel's
+   share of the load, and the rear keeps some of its own. The throttle closes as the nose rises.
+5. **It falls** past `fallen_rad` of lean, past `slide_rad` of slide above `slow_mps`, or when physics changes its speed by
+   `thrown_mps` in a tick. That latches: no steer, brake, throttle or couple until `stand_up_vehicle` or a repair.
+6. **`RiderEjected`** is told once, in a tick's first run, with the driver's seat's velocity from before the hit; not for
+   a bike that nobody holds. Who rides is gameplay's to know.
+7. **`AssistMask::balance`** off means that nobody holds it. On is also a parked bike's stand, so gameplay clears it for
+   one that is left moving.
+8. **Fidelity.** A Reduced two-wheeler steps on every tick, never every second one, and so does its predicted path.
+   Kinematic leans by the path's bend a little ahead. A change judges upright against the lean that the motion calls for,
+   and one that has fallen keeps its body.
+9. **Net.** One bit for a fallen two-wheeler: 22 bytes, 24 in a shift; a car's bytes are as they were. Slower than 2 cm/s
+   a two-wheeler's state has its motion in place of its drift, and its bends in the fine steps of one that stands
+   still, in no more bytes. A client learns of a hit's fall by correction.
+10. **`capabilities` and the six manoeuvres** take two-wheelers. A metric that means nothing there, as understeer, is null.
+
+**Settings.** `vehicles.assists_default.balance`, live. `NetVehicleRules` goes to 0..=63.
+
+**Tests.** `tests/lean.rs`, 19 of them; the motorbike joins the cases of `tests/net.rs`, `tests/lod.rs`,
+`tests/planner.rs`, `tests/capabilities.rs`, `tests/wheels.rs` (the crowd at 1, 4 and 14 workers), `tests/wheels_alloc.rs` and the
+manoeuvres; `a_lossy_link_never_corrects_a_rider_far` and `a_rider_learns_of_a_fall` in `euc_gameplay_net`; benches
+`bench_motorbike_full` and `bench_motorbike_reduced`.
+
+**Done when.** The 14 conditions of `reviews/veh10-ruling.md`.
+
+| What | Measured | Bound |
+|---|---|---|
+| Standing for 60 s, level | 0.00 degrees, no creep | 1 degree, 1 cm a minute |
+| The same on 20 degrees | 0.54 degrees, 2.1 mm in all; its state rounded on every tick 5.2 mm | the same |
+| Full steer and flips, 5 to 35 m/s, Full and Reduced, slabs, rolling ground, terrain: off the aim after 1.5 s | 2.5 degrees | 3 degrees |
+| The same: sideslip then; the deepest lean | 7.0 degrees; 45.0 degrees | 10 degrees; no fall |
+| Opposite steer first, from 7 m/s | 15.6 degrees at 7 m/s, 3.8 to 4.8 from 20 m/s | there is one |
+| Couple off, 10 and 15 m/s turns and flips | hold | hold |
+| 0 to 100 km/h; the front wheel off the ground | 4.05 s; 0.22 s | 4.0 s within 5 %; 0.3 s |
+| 100 to 0 km/h; the rear wheel off the ground | 44.8 m; 0.03 s | 45 m within 5 %; 0.3 s |
+| Steady cornering | 1.036 g at 44.7 degrees | 1.0 g at 45, within 5 % |
+| 36 braked turns on the road | none falls; 17.3 degrees of sideslip | 20 degrees |
+| The same on ice | none falls or passes 45 degrees | fallen within 0.5 s of 45 degrees |
+| Kick of 200 N s, standing and at 15 m/s | back within 1 degree in 1.5 s, 12.3 and 3.5 degrees at most | 1 degree |
+| Kick of 800 N s; a wall at 20 m/s | one `RiderEjected`; one, with 20.1 m/s | one |
+| One second rounded on every tick | 6.2 mm, 0.03 degrees | 5 cm, 0.5 degrees |
+| Two seconds of `predict_path`, seven grounds | 0.53 m | 1 m |
+| `capabilities` against riding | within 8.3 % | 10 % |
+| VEH-17's loop, 100 ms there and back, 2 % lost, 10 s and 180 m with bends | one correction, 2.6 mm | reported |
+| Full step; Reduced step (Xeon at 2.3 GHz, shared, 4 virtual processors, release) | 4.6 µs; 2.1 µs | 15 µs; 3 µs |
+| Allocations in 200 steps | 0 | 0 |
+| The 151 traces of the car and the cart | byte identical | the same |
+
+**Differences from the plan.**
+- **Tyres that brake slip along too**, so they need more slip for the same push across. Without that the rider steered too
+  little under full braking: from 35 m/s on rolling ground the motorbike slid ever further sideways.
+- **The couple reads the ground's normal** under each wheel. On 20 degrees it leaned by 2.7 degrees without.
+- **A two-wheeler that crawls has a net form of its own** (Behaviour 9). Its rider never quite rests, so its motion fell
+  between the steps of the drift and of the bends, and rounded on every tick it crept 0.54 m in a minute.
+- The example motorbike's collider was wide enough to scrape in a turn. A loaded collider is not checked for that.
+
+Still open:
+- The blind feel test needs people: not run.
+- The couple still carries a part of a steady turn: the 1.04 g is 0.05 g over what the lean alone calls for.
+- A clutch let in from neutral on ice in a turn slides the rear out.
+- Nothing pedals a bicycle: out of scope. It rolls, leans and brakes.
+- Rider animation goes by `lean_rad` and `fallen`; the ragdoll and who sits where are gameplay's (GAME-15).
+- A curb or landing does not damage its wheels yet: VEH-19.
+
+**Spec.** Task slicing step 14; Two-wheelers, boats and aircraft.
 
 ### VEH-11 AI interface and tuning panel data
 
@@ -1380,7 +1470,6 @@ Still open:
 - The time is over the hard limit, as an open miss for VER-20. A Reduced step takes 3.7 µs here, against its own row's 2.
 - The assists on kinematic ground: VEH-20.
 - A snapshot does not hold the models, so a restore does not undo `vehicles_tune`; its `inverse` does.
-- Two-wheelers cannot be driven through a manoeuvre before VEH-10.
 
 **Done when.** The conditions of `reviews/veh11-ruling.md`.
 
@@ -1505,7 +1594,7 @@ level moved in 0 ticks (ENV-37) reads as its whole speed for one tick.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | L | VEH-13, VEH-17, PHYS-11 | todo |
+| P6 | L | VEH-13, VEH-17, VEH-21, PHYS-11 | todo |
 
 **Scope.** Rider and passenger prediction at 150 participants (60 Hz, 128 Hz under 48), off-road
 articulation, tyre temperature and wear, slipstream.
@@ -1804,6 +1893,18 @@ kinematic one (VEH-17): its corrections on a truck's bed and a lift are measured
 **Done when.** The tests above.
 
 **Spec.** Assists; wheels on bodies that move.
+
+### VEH-21 Mounts as vehicles
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | VEH-10 | todo |
+
+**Scope.** Split from VEH-10 (`reviews/veh10-ruling.md`, A). A ridden animal is `euc_gameplay::riding`'s (ANIM-25,
+GAME-15), on the character controller. This would make one a `VehicleClass::Mount` too, so that it shares seats, net
+state, fidelity and computer riders with vehicles. The plan first asks whether that is still wanted.
+
+**Spec.** In scope, Mounts; evolution path v2.
 
 ## Module rules for implementers
 

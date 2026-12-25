@@ -48,6 +48,8 @@
 
 **Done (AI interface and tools, VEH-11, done).** `predict_path` and `predict_vehicle` say where a vehicle goes with a list of inputs, by the Reduced step on a free body, without a write to the world. Over two seconds and 280 cases it is at most 0.53 m and 11.7 degrees off what the Full simulation does, and 6 mm in the median; a vehicle on something that moves is predicted relative to it, as long as that keeps its motion. `capabilities` works out top speed, acceleration, braking, cornering and the tightest circle from the description, the damage and the grip, within 10 % of driving it but for one named case. The `vehicles_*` tools spawn, drive, read, damage and tune vehicles in a headless session, and drive a description through six standard manoeuvres. Two seconds of path in steps of two ticks take 237 µs, over the 80 µs limit.
 
+**Done (two-wheelers, VEH-10, review).** A motorbike's `steer` is the turn its rider wants. `lean.rs`, a pure part of the step, steers the front tyre to the force that brings the vehicle to the lean the turn needs, which starts with a short steer the other way, and shares the ground between turning, braking and pulling so that neither wheel is let off it. What the tyres do not give, a bounded couple about the nose does: the rider's weight, and the stand of a parked bike. `AssistMask::balance` switches the rider off. Past a lean or a slide of its description, or when a hit throws its rider, the vehicle has fallen: `fallen` latches in `Wheels`, on the network and in the telemetry, `VehicleEvent::RiderEjected` tells once with the speed from before the hit, and `stand_up_vehicle` or a repair puts it on its wheels again. The example motorbike does 0 to 100 km/h in 4.05 s, stops from 100 in 44.8 m and turns with 1.04 g at 44.7 degrees; full steer thrown from side to side at 5 to 35 m/s does not bring it down. A Full step takes 4.6 µs. Pedalling is not built: a bicycle rolls, leans and brakes. Nobody has ridden it yet: the feel test needs people.
+
 **Still to do.** Parked vehicles that sleep (VEH-18) and the rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*`, the five of fidelity and `vehicles.impact_damage_scale` are read.
 
 ## Purpose and scope
@@ -73,7 +75,7 @@ Targets that drive the design:
 
 - Wheeled vehicles: tyre model (brush model with a Pacejka-lite fit), suspension, anti-roll bars, steering geometry, drivetrain (engine torque curve, clutch, gearbox, differentials, AWD split), brakes/ABS/TCS/ESC, aerodynamics (drag, downforce).
 - Two-wheelers: motorbikes and bicycles with lean/countersteer model and rider balance assist.
-- Mounts: a ridden animal, not wheeled. It moves through physics character-controller primitives (`move_and_slide`) driven by `VehicleInput`, and shares seats, net state, LOD and AI riders with vehicles. How it behaves is game rules.
+- Mounts: a ridden animal, not wheeled. In P4 a mount is `euc_gameplay::riding`'s (ANIM-25), on the character controller; whether it also becomes a vehicle is VEH-21's question. As one it moves through physics character-controller primitives (`move_and_slide`) driven by `VehicleInput`, and shares seats, net state, LOD and AI riders with vehicles. How it behaves is game rules.
 - Boats and personal watercraft: hull buoyancy and drag via `WaterQuery`, propeller thrust, planing.
 - Aircraft: helicopters (collective/cyclic/tail rotor, ground effect) and fixed-wing (lift/drag polars, control surfaces, stall), simplified "game-sim" fidelity.
 - Damage states: component health (engine, wheels, tyres, steering, rotors), performance degradation, burst tyres, fire/explosion state; mesh deformation is delegated to [destruction](destruction.md).
@@ -104,7 +106,7 @@ Targets that drive the design:
 6. **Drivetrain**: engine torque curve (RPM → Nm), idle/rev limiter, clutch model, gearbox (manual/automatic with shift logic), open/locked/limited-slip differentials, AWD centre split, EV single-speed mode; solved as an implicit rotating-inertia system per tick.
 7. **Assists**: ABS, TCS, ESC, steering assist and counter-steer helper; each a tunable layer that game modes can disable.
 8. **Aerodynamics**: drag, lift/downforce coefficients by speed, slipstream factor (optional, for racing modes).
-9. **Two-wheeler model**: lean angle dynamics with countersteer, rider-balance controller, wheelie/stoppie limits, crash threshold that emits a `RiderEjected` event.
+9. **Two-wheeler model**: lean angle dynamics with countersteer, rider-balance controller, wheelie/stoppie limits, crash threshold that emits a `RiderEjected` event. No pedalling.
 10. **Boat model**: hull sampled as a grid of buoyancy points querying `WaterQuery` (height, flow velocity), Archimedes force with drag per point, propeller thrust and rudder, planing lift.
 11. **Helicopter model**: rotor thrust from collective, cyclic tilt torque, tail rotor anti-torque, ground effect, vortex-ring-state approximation, auto-hover assist for casual modes.
 12. **Fixed-wing model**: lift/drag polars per surface, stall and spin approximation, control surface moments, throttle/thrust, landing gear as wheels.
@@ -203,9 +205,10 @@ throttle thresholds with hysteresis and a shift time during which torque is cut.
 
 ### Two-wheelers, boats and aircraft
 
-- **Motorbikes**: chassis body plus two wheel states; a lean controller computes the roll torque
-  that a rider would apply (countersteer: brief opposite steer initiates lean) so players steer by
-  intent; a crash detector triggers ragdoll ejection via an event that
+- **Motorbikes**: chassis body plus two wheel states. Players steer by intent: `steer` is a turn,
+  the turn calls for a lean, and the front tyre is steered to the force that leans the vehicle there
+  (countersteer: a brief opposite steer starts the lean). A bounded roll torque, the rider's weight,
+  does what the tyres do not. A crash detector triggers ragdoll ejection via an event that
   [animation](animation.md)/gameplay consume.
 - **Boats**: the hull is sampled at a grid of 8–64 buoyancy points (authored). Each point asks
   `WaterQuery` for surface height and flow velocity; submerged depth gives buoyancy (ρ g V) and
@@ -317,6 +320,7 @@ pub struct VehicleDesc {
     pub rotor: Option<RotorDesc>,
     pub wings: SmallVec<[WingSurfaceDesc; 8]>,
     pub assists: AssistDesc,
+    pub lean: LeanDesc,                   // how a two-wheeler is ridden (VEH-10)
     pub damage: DamageDesc,               // components, thresholds, effects
     pub seats: SmallVec<[SeatDesc; 8]>,
     pub lod: LodDesc,                     // distances, promotion hysteresis
@@ -452,7 +456,7 @@ pub enum VehicleEvent {
     TyreBurst { vehicle: Entity, wheel: u8 },
     CaughtFire { vehicle: Entity },
     Destroyed { vehicle: Entity },
-    RiderEjected { vehicle: Entity, rider: Entity, velocity: Vec3 },
+    RiderEjected { vehicle: Entity, velocity: Vec3 },  // the driver's seat's, before the hit; gameplay knows who rides
     OccupantChanged { vehicle: Entity, seat: u8, occupant: Option<Entity> },
 }
 impl Event for VehicleEvent {}
@@ -561,8 +565,8 @@ here is reference models and test data, not code.
 
 ### Definition of done (v1, P4)
 
-- [ ] Items 1–9, 13–17 and 19–20 of "What to build" and a ridden mount implemented behind this API (the roadmap's P4 scope: a car, a motorbike, a gravity cart, trucks as traffic).
-- [ ] The P4 car, motorbike and cart ride the streamed world without instability; the mount and the motorbike pass the blind feel test (≥ 4/5).
+- [ ] Items 1–9, 13–17 and 19–20 of "What to build" implemented behind this API (the roadmap's P4 scope: a car, a motorbike, a gravity cart, trucks as traffic); the ridden mount is `euc_gameplay::riding` (GAME-15).
+- [ ] The P4 car, motorbike and cart ride the streamed world without instability; the motorbike passes the blind feel test (≥ 4/5), and `euc_gameplay::riding`'s mount passes its own (GAME-15).
 - [ ] Feel goldens recorded and approved by a human for every starter vehicle.
 - [ ] Re-simulation determinism and net round-trip drift tests pass (P4 online: two riders in a race; 8-client soak at 30 Hz vehicle replication: VEH-17, done).
 - [ ] P4 traffic scale met: 150 active vehicles near the player within ≤ 1 ms vehicle simulation.
@@ -669,7 +673,7 @@ most). There is no `golden_diff`: no feel golden has been approved, so a manoeuv
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P4–P5 | P4: a car, a motorbike, a gravity cart, road traffic and a ridden mount, with brush tyres, drivetrain, assists, aero, damage states, LOD, net state (8-client soak, 30 Hz), AI riders, tuning panel; 150 active vehicles. P5: the launch vehicle list, boats, law-response pursuit inputs, 400 active vehicles | P6 needs the car, motorbike and mount networked at session scale; the 400-vehicle bench exceeds 1 ms |
+| v1 | P4–P5 | P4: a car, a motorbike, a gravity cart, road traffic and a ridden mount (`euc_gameplay::riding`), with brush tyres, drivetrain, assists, aero, damage states, LOD, net state (8-client soak, 30 Hz), AI riders, tuning panel; 150 active vehicles. P5: the launch vehicle list, boats, law-response pursuit inputs, 400 active vehicles | P6 needs the car, motorbike and mount networked at session scale; the 400-vehicle bench exceeds 1 ms |
 | v2 | P6 | The car, motorbike and mount networked at session scale (150 participants at 60 Hz; 128 Hz for sessions of 48 or fewer) with rider and passenger prediction, articulated off-road mode, tyre temperature/wear, slipstream | P7 needs fixed-wing aircraft and 800 active vehicles; the 800-vehicle bench exceeds 1 ms; designers ask for per-surface deformation (mud ruts, snow) |
 | v3 | P7 | Fixed-wing aircraft at 500 km/h, 800 active vehicles, learned residual handling models for Reduced fidelity (small MLPs trained on Full-model data), trailers and towing at scale, terrain deformation coupling, GPU-batched Kinematic traffic, cross-shard vehicle handoff (`ShardHandoff` with passengers) | — (10-year target) |
 
