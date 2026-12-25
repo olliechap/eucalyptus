@@ -105,6 +105,9 @@ pub struct Wheels {
     pub(crate) expected_rad_s: f32,
     /// Where the chassis stood in the last step.
     pub(crate) last: Option<WorldTransform>,
+    /// How fast it moved and turned then.
+    #[serde(default)]
+    pub(crate) velocity: [[f32; 3]; 2],
     /// How long that step was: a Reduced vehicle's steps are two ticks long.
     pub(crate) step_s: f32,
     /// The dynamic bodies they stood on, and which wheel on which.
@@ -514,6 +517,16 @@ fn suspension_force(
     let landed = held + (beyond + stiff * closing_mps) / (1.0 + stiff * dt / corner_kg);
     let falling = (beyond / held).min(1.0);
     (force + (landed - force) * falling).max(0.0)
+}
+
+/// Whether a place on the chassis that moved at `moved` since the last step went there by itself
+/// and was not put there. What stops it on the way, such as the ground that the chassis comes down
+/// on after its wheels, only slows it: it went no faster, and no faster down, than at one of the
+/// two ends.
+fn drove(moved: Vec3, then: Vec3, now: Vec3, up: Vec3) -> bool {
+    let down = |v: Vec3| -v.dot(up);
+    moved.length() <= then.length().max(now.length()) + LARGEST_DRIFT_MPS
+        && down(moved) <= down(then).max(down(now)) + LARGEST_DRIFT_MPS
 }
 
 /// How fast a wheel ran into its bump stop, from how fast its suspension closed over this step and
@@ -1038,6 +1051,7 @@ pub fn step_vehicle(
             position: chassis.position,
             rotation: chassis.rotation,
         }),
+        velocity: [array(chassis.linear), array(chassis.angular)],
         step_s: ctx.dt,
         ..Wheels::default()
     };
@@ -1326,13 +1340,18 @@ pub fn step_vehicle(
                 let ground = carried.map_or(contact.ground, |by| by * (1.0 / since_s));
                 now.relative_to(from) * (1.0 / since_s) - ground
             });
-            // Otherwise it was put there.
-            let drove = (went - speed).length() <= LARGEST_DRIFT_MPS;
-            let went = if drove { went } else { speed };
+            let moved = went;
+            let went = if (went - speed).length() <= LARGEST_DRIFT_MPS {
+                went
+            } else {
+                speed
+            };
             let was = &before.states[index];
             // A state from the network says that a wheel stood, not how deep in its spring.
             let known = !was.grounded || was.compression_m > 0.0;
-            if drove && known && !new {
+            let [linear, angular] = before.velocity.map(vec3);
+            let then = linear + angular.cross(contact.point - com) - contact.ground;
+            if known && !new && drove(moved, then, speed, up) {
                 let falls = -speed.dot(n) / n.dot(up).max(GROUND_COSINE);
                 let closing = (contact.compression_m - was.compression_m) * (1.0 / since_s);
                 wheels.states[index].closing_mps = closing;

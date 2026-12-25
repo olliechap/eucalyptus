@@ -105,7 +105,7 @@ fn without(wheels: &Wheels, path: &[&str]) -> Wheels {
 /// server's to know, and moves nothing.
 #[test]
 fn a_step_reads_what_a_net_state_carries_and_nothing_else() {
-    let found: [&[&str]; 11] = [
+    let found: [&[&str]; 12] = [
         &["states", "*", "steer_rad"],
         &["states", "*", "compression_m"],
         &["states", "*", "closing_mps"],
@@ -117,6 +117,7 @@ fn a_step_reads_what_a_net_state_carries_and_nothing_else() {
         &["states", "*", "point"],
         &["states", "*", "normal"],
         &["drivetrain", "load"],
+        &["velocity"],
     ];
     let carried: [&[&str]; 12] = [
         &["states", "*", "deflection_m"],

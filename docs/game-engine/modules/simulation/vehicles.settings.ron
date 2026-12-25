@@ -211,7 +211,7 @@
         (
             key: "vehicles.impact_damage_scale",
             name: "Impact damage",
-            help: "How much of its damage a crash does to a vehicle. At 0 only the game's own damage counts.",
+            help: "How much of its damage a crash, a kerb or a hard landing does to a vehicle. At 0 only the game's own damage counts.",
             section: "Damage",
             kind: Float(min: 0.0, max: 5.0),
             default: 1.0,

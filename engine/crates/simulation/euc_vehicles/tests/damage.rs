@@ -1494,6 +1494,62 @@ fn a_flat_landing_hurts_all_tyres_alike() {
     }
 }
 
+/// From the height at which its chassis comes down on the ground too, wherever the ticks fall.
+#[test]
+fn the_hardest_landings_burst_every_tyre() {
+    let mut missed = Vec::new();
+    for speed in [0.0, 15.0] {
+        for step in 0..180 {
+            let height = 3.0 + 0.05 * step as f32;
+            let mut drive = Drive::new(&examples::car().unwrap(), Ground::Slabs, speed);
+            drive.step(VehicleInput::default());
+            drive.lift(height);
+            for _ in 0..150 {
+                drive.step(VehicleInput::default());
+            }
+            if tyres(&drive) != [0.0; 4] {
+                missed.push((speed, height, tyres(&drive)));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{} missed: {missed:?}", missed.len());
+}
+
+/// A wheel is hurt as its tyre is, and a world may turn that down or off.
+#[test]
+fn what_a_landing_takes_is_scaled() {
+    let lost = |scale: f32| {
+        let mut desc = car();
+        let stop = Some(BumpStopDamageDesc {
+            harmless_mps: 3.0,
+            ruinous_mps: 12.0,
+        });
+        for component in &mut desc.damage.components[1..] {
+            if matches!(component.part, DamagePart::Tyre(_) | DamagePart::Wheel(_)) {
+                component.bump_stop = stop;
+            }
+        }
+        let mut drive = Drive::new(&desc, Ground::Slabs, 0.0);
+        let settings = drive.world.resource_mut::<VehicleSettings>().unwrap();
+        settings.impact_damage_scale = scale;
+        drive.step(VehicleInput::default());
+        drive.lift(2.1);
+        for _ in 0..90 {
+            drive.step(VehicleInput::default());
+        }
+        let damage = drive.damage();
+        let wheels: [f32; 4] = std::array::from_fn(|wheel| damage.shares()[7 + wheel]);
+        assert_eq!(wheels, tyres(&drive), "a wheel and its tyre");
+        1.0 - wheels[0]
+    };
+    assert_eq!(lost(0.0), 0.0);
+    let (half, whole) = (lost(0.5), lost(1.0));
+    assert!(
+        whole > 0.2 && (whole - 2.0 * half).abs() < 1e-5,
+        "{half} {whole}"
+    );
+}
+
 /// Rolling ground, joints and a car that is put somewhere else take nothing.
 #[test]
 fn ordinary_driving_hurts_no_wheel() {
@@ -1521,14 +1577,24 @@ fn ordinary_driving_hurts_no_wheel() {
         println!("{ground:?} at {speed} m/s: springs down to {deepest} m");
         assert!(drive.damage().is_whole());
     }
-    let mut drive = Drive::new(&car(), Ground::Slabs, 0.0);
-    for _ in 0..30 {
+    for speed in [0.0, 30.0] {
+        let mut drive = Drive::new(&car(), Ground::Slabs, speed);
+        for _ in 0..30 {
+            drive.step(VehicleInput::default());
+        }
+        drive.lift(-0.2);
         drive.step(VehicleInput::default());
+        assert!(drive.wheels().states()[0].compression_m > 0.2);
+        assert!(drive.damage().is_whole());
+        // A repair stands it on its springs again.
+        drive.hurt("tyre_front_left", 1.0);
+        drive.step(VehicleInput::default());
+        repair_vehicle(&mut drive.world, drive.vehicle).unwrap();
+        for _ in 0..30 {
+            drive.step(VehicleInput::default());
+        }
+        assert!(drive.damage().is_whole());
     }
-    drive.lift(-0.2);
-    drive.step(VehicleInput::default());
-    assert!(drive.wheels().states()[0].compression_m > 0.2);
-    assert!(drive.damage().is_whole());
 }
 
 /// A restore on any tick of the climb and of a landing comes to the same.

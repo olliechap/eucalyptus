@@ -18,7 +18,7 @@ three tyre models (VEH-04, done), and the wheel step: contacts, suspension, anti
 forces, with a standstill hold (VEH-03, done), and the drivetrain: wheel spin, engine, clutch,
 gearbox and differentials (VEH-05, done), the driver assists, drag and lift (VEH-06, done), and
 telemetry with impact events (VEH-07, done), a net state (VEH-08, done), fidelity by distance (VEH-09,
-done), damage that changes how it drives (VEH-12, done; kerbs and landings, VEH-19, review), wheels on bodies that move (VEH-16, done),
+done), damage that changes how it drives (VEH-12, done; kerbs and landings, VEH-19, done), wheels on bodies that move (VEH-16, done),
 vehicles that players drive over the network (VEH-17, done; in `euc_gameplay_net`), predicted paths,
 capabilities and the `vehicles_*` tools (VEH-11, done), and two-wheelers with a rider who leans and
 balances them (VEH-10, done). A
@@ -1865,7 +1865,7 @@ a restore repeats while asleep and on waking; the cost of 100 parked cars.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | VEH-12 | review |
+| P5 | S | VEH-12 | done |
 
 **Scope.** Filed by `reviews/veh12-ruling.md`. The wheels are rays and sweeps, so physics raises no impact when one
 hits a kerb or lands hard, and only a hit on the chassis damaged it. A wheel whose suspension runs into its bump stop
@@ -1883,17 +1883,20 @@ fast enough now loses health of its wheel and its tyre.
    The example car's tyres have 5.5 and 6.2 m/s: about a flat drop of 2 m and one of 2.5.
 3. **Only Full vehicles.** Reduced looks with one ray, to which every kerb is a step however slowly it is driven up, and its
    steps may cover two ticks. Kinematic has no suspension.
-4. **What does not count.** A vehicle that is put somewhere else, a first step, and the step after a state from the network,
+4. **What does not count.** A vehicle that is put somewhere else (its wheel went faster, or faster down, than it moved at
+   either end of the step; a chassis that strikes the ground in the same tick only slows it), a first step, and the step after a state from the network,
    which does not say how deep a wheel was in its spring.
 
 **Tests.** `tests/damage.rs`: `a_kerb_bursts_the_tyre_that_meets_it_fast`, `only_a_full_vehicle_feels_a_kerb`,
-`a_flat_landing_hurts_all_tyres_alike`, `ordinary_driving_hurts_no_wheel`, `a_blow_on_the_bump_stop_runs_again`.
+`a_flat_landing_hurts_all_tyres_alike`, `the_hardest_landings_burst_every_tyre`, `what_a_landing_takes_is_scaled`,
+`ordinary_driving_hurts_no_wheel`, `a_blow_on_the_bump_stop_runs_again`.
 
 | What, for the example car | Measured |
 |---|---|
 | A 15 cm kerb at 15 and 25 m/s, the ticks falling in 30 ways | bursts the front tyre that meets it, every time |
 | 12 and 15 cm at 3 m/s | nothing |
 | A flat drop of 1 m, 2.1 m and 3 m | nothing; 0.38 to 0.49 left in front and 0.61 to 0.75 behind; all four burst |
+| Flat drops of 3 to 12 m every 5 cm, standing and at 15 m/s (360) | all four burst, every time |
 | Rolling ground at 12, 25 and 35 m/s, terrain at 30, joints at 40 | springs down to 0.16 m of 0.2, nothing |
 | The 151 handling traces | byte identical |
 
@@ -1906,10 +1909,17 @@ fast enough now loses health of its wheel and its tyre.
 **Done when.** The tests above, before the P5 gate.
 
 Still open:
-- A kerb that only just takes a suspension to its stop does so on some ticks and not on others: 12 cm at 15 m/s bursts the
-  tyre in 8 of 12 runs, and 10 cm does nothing. At 40 m/s the chassis can be thrown up before the stop is met.
+- **Slower and lower kerbs go by where the ticks fall.** Of 24 ways, a 15 cm kerb bursts the tyre in 4 at 6 m/s, 15 at 8, 21
+  at 10 and all from 12; one of 12 cm at 15 m/s in 9, and one of 10 cm in none. At 40 m/s the chassis can be thrown up before
+  the stop is met.
+- **The figures are for ticks of 60 Hz.** At 120 Hz the 15 cm kerb bursts the tyre in 14 of 24 at 6 m/s and in all from 8, and
+  the 12 cm one in 13. At 30 Hz no kerb did, since 15 cm in one tick is 4.5 m/s, and drops go by the tick up to
+  about 3 m: 2.0 m burst all four, 2.1 and 3.0 did nothing, and from 3.2 all burst. A game at 30 Hz needs lower figures.
 - The network's step after a rounded state cannot tell, so a server that takes a vehicle over from one misses that tick.
 - A wheel that is on its stop already takes no second blow.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-25): `reviews/veh19-ruling.md`, on the merge check that
+the pull request must pass on the merged tree. Every dependency is `done`.
 
 **Spec.** What to build, 13.
 
